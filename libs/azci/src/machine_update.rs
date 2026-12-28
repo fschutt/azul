@@ -18,9 +18,10 @@ use std::{
 
 use azlin_update_flow::{
     check::{short, Finding, Findings},
-    flow::{self, BackAlone, Bench, End, Hands, NotBegun, Report, Task, When},
+    flow::{self, BackAlone, Bench, Closed, End, Hands, NotBegun, Opened, Overtime, Report, Task, When},
     journal::{Journal, Place, Stage},
     lock::{self, NoTurn, Turn},
+    said::Said,
 };
 
 use crate::{clock::now_ms, job::Store, mesh::net::release, node_bring};
@@ -183,14 +184,44 @@ fn exchange(_one: &Path, _other: &Path) -> bool {
     false
 }
 
+impl Program<'_> {
+    /// Jobs and settings are files that the old and the new program read: an open azci loses nothing on the way back.
+    fn stays_open() -> Closed {
+        Closed::NotNeeded("the jobs and the settings stay where they are".into())
+    }
+}
+
 impl Hands for Program<'_> {
-    fn test(&mut self, when: When) -> Findings {
+    fn begins(&mut self, _journal: &Journal) {}
+
+    /// Each step ends by itself in time ([`Overtime::EndsItself`]): this says how long the slowest one of a stage waits.
+    fn limit(&self, stage: Stage) -> Duration {
+        match stage {
+            Stage::Keeping => JOBS_TIME + TEST_TIME,
+            Stage::Known | Stage::PutIn | Stage::Opened | Stage::OldInPlace => TEST_TIME * 2,
+            Stage::Closing | Stage::PuttingIn | Stage::Opening | Stage::GoingBack => TEST_TIME,
+        }
+    }
+
+    fn test(&mut self, when: When, _before: &Findings) -> Findings {
         self.machine.test(&self.files.program, when)
     }
 
-    fn keep(&mut self) -> Result<String, String> {
+    fn close(&mut self) -> Closed {
+        Program::stays_open()
+    }
+
+    fn closed(&mut self) -> Closed {
+        Program::stays_open()
+    }
+
+    fn open(&mut self) -> Opened {
+        Opened::Answers
+    }
+
+    fn keep(&mut self) -> Result<String, Said> {
         if !self.files.new.is_file() {
-            return Err(format!("{} is not there", self.files.new.display()));
+            return Err(format!("{} is not there", self.files.new.display()).into());
         }
         self.machine.wait_for_jobs()?;
         let _ = fs::remove_file(&self.files.failed); // drop: not there, or it stays and takes room
@@ -200,14 +231,18 @@ impl Hands for Program<'_> {
         Ok(self.files.prev.display().to_string())
     }
 
-    fn put_in(&mut self) -> Result<(), String> {
+    fn put_in(&mut self) -> Result<(), Said> {
         swap(&self.files)?;
-        self.machine.restart(&self.files.program)
+        Ok(self.machine.restart(&self.files.program)?)
     }
 
-    fn take_back(&mut self) -> Result<(), String> {
-        swap_back(&self.files)?;
-        self.machine.restart(&self.files.program)
+    /// The new program goes on in the memory of the listener until [`Hands::start_old`] starts that again.
+    fn put_back(&mut self) -> Result<(), Said> {
+        Ok(swap_back(&self.files)?)
+    }
+
+    fn start_old(&mut self) -> Result<(), Said> {
+        Ok(self.machine.restart(&self.files.program)?)
     }
 
     /// The jobs and the settings are files that both programs read: nothing is lost with the old one.
@@ -261,7 +296,7 @@ pub fn turn(files: &Files) -> Result<Turn, NoUpdate> {
 pub fn bring(turn: &Turn, files: Files, from: &str, to: &str, machine: &mut dyn Machine, on: &mut dyn FnMut(Stage)) -> Result<Report, NoUpdate> {
     let task = Task { part: "azci".to_string(), from: from.to_string(), to: to.to_string() };
     let place = Place::new(&files.state);
-    flow::run(turn, &task, &mut Program { files, machine }, &mut Bench { place: &place, clock: &now_ms, on }).map_err(NoUpdate::NotBegun)
+    flow::run(turn, &task, &mut Program { files, machine }, &mut Bench { place: &place, clock: &now_ms, on, overtime: Overtime::EndsItself }).map_err(NoUpdate::NotBegun)
 }
 
 /// The update that was broken off here, or that waits for a person.
@@ -277,7 +312,7 @@ pub fn unfinished(files: &Files) -> Result<Option<Journal>, String> {
 pub fn go_on(files: Files, machine: &mut dyn Machine, on: &mut dyn FnMut(Stage)) -> Result<Option<Report>, NoUpdate> {
     let turn = turn(&files)?;
     let place = Place::new(&files.state);
-    flow::resume(&turn, &mut Program { files, machine }, &mut Bench { place: &place, clock: &now_ms, on }).map_err(NoUpdate::NotBegun)
+    flow::resume(&turn, &mut Program { files, machine }, &mut Bench { place: &place, clock: &now_ms, on, overtime: Overtime::EndsItself }).map_err(NoUpdate::NotBegun)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -568,11 +603,11 @@ mod services {
 pub fn step_line(stage: Stage) -> &'static str {
     match stage {
         Stage::Known => "tests before the update",
-        Stage::TestedBefore => "keeps the program of now",
-        Stage::CopyKept => "the program of now is kept",
+        Stage::Closing | Stage::Keeping => "keeps the program of now",
         Stage::PuttingIn => "puts the new program in",
-        Stage::PutIn => "tests after the update",
+        Stage::PutIn | Stage::Opening | Stage::Opened => "tests after the update",
         Stage::GoingBack => "goes back",
+        Stage::OldInPlace => "starts the old program and tests it",
     }
 }
 
@@ -589,7 +624,11 @@ pub fn end_lines(report: &Report) -> Vec<String> {
         End::StayedOld { why } => vec![format!("azci {from} stays: {why}")],
         End::WentBack { why, .. } => vec![format!("azci {from} runs again. {to} was not good: {why}")],
         End::Undecided { why, loses, .. } => vec![format!("azci {to} runs and is not good: {why}. Going back loses {loses}")],
-        End::Broken { why, back, copy } => vec![format!("azci {to} was not good: {why}"), format!("azci {from} did not come back: {back}"), format!("the old program is {copy}")],
+        End::Broken { why, back, copy, .. } => {
+            let mut lines = vec![format!("azci {to} was not good: {why}"), format!("azci {from} did not come back: {back}")];
+            lines.extend(copy.iter().map(|copy| format!("the old program is {copy}")));
+            lines
+        }
     };
     if let flow::Record::NotWritten(why) = &report.record {
         lines.push(format!("the end was not written down: {why}"));
@@ -602,9 +641,9 @@ pub fn end_json(report: &Report) -> serde_json::Value {
     let (good, worse, copy) = match &report.end {
         End::Done { tests, copy } => (Some(tests), None, Some(copy.clone())),
         End::WentBack { why, tests } => (Some(tests), Some(why.to_string()), None),
-        End::StayedOld { why } => (None, Some(why.clone()), None),
+        End::StayedOld { why } => (None, Some(why.to_string()), None),
         End::Undecided { why, copy, .. } => (None, Some(why.to_string()), Some(copy.clone())),
-        End::Broken { why, back, copy } => (None, Some(format!("{why}; {back}")), Some(copy.clone())),
+        End::Broken { why, back, copy, .. } => (None, Some(format!("{why}; {back}")), copy.clone()),
     };
     serde_json::json!({
         "end": report.end.word(), "from": report.from, "to": report.to, "why": worse, "previous": copy, "tests": good,

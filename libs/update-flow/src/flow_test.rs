@@ -8,7 +8,7 @@ use std::{
 
 use super::*;
 use crate::{
-    check::Finding,
+    check::{Finding, Side},
     lock,
     lock::Turn,
 };
@@ -35,23 +35,49 @@ impl Drop for Folder {
     }
 }
 
-/// A program in a file: `old`, `new`, or `half` while it is replaced. What lies on the disk outlives a cut; the counter of steps does not.
-struct Program<'a> {
+/// How the new version is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum New {
+    Good,
+    /// The test on the machine finds it.
+    BadInside,
+    /// Only somebody outside sees it.
+    BadOutside,
+}
+
+/// What the part says when it is opened with the new version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opens {
+    Well,
+    Never,
+    NotKnown,
+}
+
+/// A part in files: `program` is `old`, `new`, or `half` while it is replaced; `shut` and `runs` are there or not; `letters` came in from outside and lie in
+/// the store, which the copy holds as well. What lies on the disk outlives a cut; the counter of steps does not.
+struct Part<'a> {
     folder: &'a Path,
-    /// The new version does not work.
-    broken: bool,
+    new: New,
+    opens: Opens,
+    /// A kind that stays open.
+    stays_open: bool,
+    /// What `close` and `closed` say in place of the truth.
+    says: Option<Closed>,
     alone: BackAlone,
     /// The power goes at this step.
     cut_at: Option<u32>,
     steps: &'a Cell<u32>,
     keep_fails: bool,
     back_fails: bool,
+    ends: Vec<End>,
 }
 
-impl<'a> Program<'a> {
-    fn new(folder: &'a Path, steps: &'a Cell<u32>) -> Program<'a> {
+impl<'a> Part<'a> {
+    fn new(folder: &'a Path, steps: &'a Cell<u32>) -> Part<'a> {
         fs::write(folder.join("program"), "old").unwrap();
-        Program { folder, broken: false, alone: BackAlone::Yes, cut_at: None, steps, keep_fails: false, back_fails: false }
+        fs::write(folder.join("runs"), "").unwrap();
+        fs::write(folder.join("letters"), "").unwrap();
+        Part { folder, new: New::Good, opens: Opens::Well, stays_open: false, says: None, alone: BackAlone::Yes, cut_at: None, steps, keep_fails: false, back_fails: false, ends: Vec::new() }
     }
 
     fn step(&self) {
@@ -62,66 +88,163 @@ impl<'a> Program<'a> {
         }
     }
 
-    fn runs(&self) -> String {
-        fs::read_to_string(self.folder.join("program")).unwrap()
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.folder.join(name)).unwrap()
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.folder.join(name), text).unwrap();
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.folder.join(name).exists()
+    }
+
+    fn take(&self, name: &str) {
+        let _ = fs::remove_file(self.folder.join(name));
+    }
+
+    fn is_open(&self) -> bool {
+        self.has("runs") && !self.has("shut")
+    }
+
+    /// Somebody outside writes to whatever answers.
+    fn letter(&self) {
+        if self.is_open() {
+            self.write("letters", &format!("{}x", self.read("letters")));
+        }
     }
 
     fn put(&self, text: &str) {
-        fs::write(self.folder.join("program"), "half").unwrap();
+        self.write("program", "half");
         self.step();
-        fs::write(self.folder.join("program"), text).unwrap();
+        self.write("program", text);
         self.step();
+    }
+
+    fn truth(&self) -> Closed {
+        if self.stays_open {
+            return Closed::NotNeeded("nothing is written".into());
+        }
+        self.says.clone().unwrap_or_else(|| if self.is_open() { Closed::Open("port".into()) } else { Closed::Shut("asked".into()) })
     }
 }
 
-impl Hands for Program<'_> {
-    fn test(&mut self, _when: When) -> Findings {
+impl Hands for Part<'_> {
+    fn begins(&mut self, journal: &Journal) {
+        assert!(!journal.run.is_empty());
+    }
+
+    fn limit(&self, _stage: Stage) -> Duration {
+        Duration::from_secs(60)
+    }
+
+    fn test(&mut self, when: When, before: &Findings) -> Findings {
         self.step();
-        let runs = self.runs();
+        let (program, runs) = (self.read("program"), self.has("runs"));
         let mut out = Findings::default();
-        out.note("job", if runs == "old" || (runs == "new" && !self.broken) { Finding::Works } else { Finding::Bad(format!("{runs} does not run")) });
+        let inside = runs && (program == "old" || (program == "new" && self.new != New::BadInside));
+        out.note("job", if inside { Finding::Works } else { Finding::Bad(format!("{program} does not run")) });
         out.note("always bad", Finding::Bad("x".into()));
+        let outside = inside && self.is_open() && !(program == "new" && self.new == New::BadOutside);
+        out.note_at(Side::Outside, "port", if outside { Finding::Works } else { Finding::Bad("no answer".into()) });
+        match when {
+            When::Before => assert!(out.keep_fact("key", "k")),
+            When::After | When::Opened | When::Back => assert_eq!(before.fact("key"), Some("k")),
+        }
+        self.letter();
         out
     }
 
-    fn keep(&mut self) -> Result<String, String> {
+    fn close(&mut self) -> Closed {
         self.step();
+        if !self.stays_open {
+            self.write("shut", "");
+            self.step();
+        }
+        self.truth()
+    }
+
+    fn closed(&mut self) -> Closed {
+        self.step();
+        self.truth()
+    }
+
+    fn keep(&mut self) -> Result<String, Said> {
+        self.step();
+        self.letter();
+        if !self.stays_open {
+            self.take("runs");
+        }
         if self.keep_fails {
             return Err("no room".into());
         }
-        fs::copy(self.folder.join("program"), self.folder.join("copy")).unwrap();
+        self.write("copy", &self.read("program"));
+        self.write("copy of letters", &self.read("letters"));
         self.step();
         Ok("copy".into())
     }
 
-    fn put_in(&mut self) -> Result<(), String> {
+    fn put_in(&mut self) -> Result<(), Said> {
         self.step();
         self.put("new");
+        self.write("runs", "");
+        self.letter();
         Ok(())
     }
 
-    fn take_back(&mut self) -> Result<(), String> {
+    fn put_back(&mut self) -> Result<(), Said> {
         self.step();
+        self.take("runs");
         if self.back_fails {
             return Err("the disk is gone".into());
         }
-        let kept = fs::read_to_string(self.folder.join("copy")).unwrap();
-        self.put(&kept);
+        self.put(&self.read("copy"));
+        if !self.stays_open {
+            self.write("letters", &self.read("copy of letters"));
+        }
         Ok(())
+    }
+
+    fn start_old(&mut self) -> Result<(), Said> {
+        self.step();
+        assert_eq!(self.read("program"), "old", "only a whole old version is started");
+        self.write("runs", "");
+        Ok(())
+    }
+
+    fn open(&mut self) -> Opened {
+        self.step();
+        assert!(!self.stays_open);
+        if self.read("program") == "new" {
+            match self.opens {
+                Opens::Well => {}
+                Opens::Never => return Opened::NeverAnswered("no answer".into()),
+                Opens::NotKnown => return Opened::NotKnown("no word".into()),
+            }
+        }
+        self.take("shut");
+        self.write("was open", &format!("{} ", self.read("program")));
+        self.letter();
+        self.step();
+        Opened::Answers
     }
 
     fn back_alone(&mut self) -> BackAlone {
         self.alone.clone()
     }
 
-    fn tidy(&mut self, _end: &End) {}
+    fn tidy(&mut self, end: &End) {
+        self.ends.push(end.clone());
+    }
 }
 
 fn task() -> Task {
     Task { part: "p".into(), from: "old".into(), to: "new".into() }
 }
 
-fn with<T>(folder: &Path, go: impl FnOnce(&Turn, &mut Bench<'_>) -> T) -> (T, Vec<Stage>) {
+/// With a hook that hears every stage.
+fn heard_by<T>(folder: &Path, on: &mut dyn FnMut(Stage), go: impl FnOnce(&Turn, &mut Bench<'_>) -> T) -> T {
     let place = Place::new(&folder.join("state"));
     let turn = lock::take(&folder.join("state")).unwrap();
     let time = Cell::new(0);
@@ -129,147 +252,436 @@ fn with<T>(folder: &Path, go: impl FnOnce(&Turn, &mut Bench<'_>) -> T) -> (T, Ve
         time.set(time.get() + 10);
         time.get()
     };
+    go(&turn, &mut Bench { place: &place, clock: &clock, on, overtime: Overtime::EndsItself })
+}
+
+fn with<T>(folder: &Path, go: impl FnOnce(&Turn, &mut Bench<'_>) -> T) -> (T, Vec<Stage>) {
     let mut heard = Vec::new();
-    let out = go(&turn, &mut Bench { place: &place, clock: &clock, on: &mut |stage| heard.push(stage) });
+    let out = heard_by(folder, &mut |stage| heard.push(stage), go);
     (out, heard)
 }
 
+fn run_it(part: &mut Part<'_>) -> (Report, Vec<Stage>) {
+    let folder = part.folder;
+    with(folder, |turn, bench| run(turn, &task(), part, bench).unwrap())
+}
+
+fn resume_it(part: &mut Part<'_>) -> Option<Report> {
+    let folder = part.folder;
+    with(folder, |turn, bench| resume(turn, part, bench).unwrap()).0
+}
+
+fn record(folder: &Path) -> Option<Journal> {
+    Place::new(&folder.join("state")).read().unwrap()
+}
+
+/// Runs `go` without the words of its panic; true when it was cut.
+fn is_cut(go: impl FnOnce()) -> bool {
+    match catch_unwind(AssertUnwindSafe(go)) {
+        Ok(()) => false,
+        Err(what) if what.downcast_ref::<&str>() == Some(&"cut") => true,
+        Err(what) => std::panic::resume_unwind(what),
+    }
+}
+
+/// All stages, by [`Stage::next`]: a new one cannot be left out.
+fn stages() -> Vec<Stage> {
+    std::iter::successors(Some(Stage::FIRST), |stage| stage.next()).collect()
+}
+
+/// A whole version runs, open, and what came in to it was not lost.
+fn is_well(part: &Part<'_>, about: &str) {
+    let program = part.read("program");
+    assert!(program == "old" || (program == "new" && part.new == New::Good), "{about}: {program} is in place");
+    assert!(part.is_open(), "{about}: {program} is not open");
+    assert_eq!(record(part.folder), None, "{about}");
+}
+
 #[test]
-fn a_good_version_stays() {
+fn a_good_version_stays_and_is_opened() {
     let (folder, steps) = (Folder::new("good"), Cell::new(0));
-    let mut program = Program::new(folder.path(), &steps);
-    let (report, heard) = with(folder.path(), |turn, bench| run(turn, &task(), &mut program, bench).unwrap());
-    assert!(matches!(&report.end, End::Done { tests, .. } if tests.good == 1 && tests.bad_before == ["always bad"]), "{report:?}");
-    assert_eq!(program.runs(), "new");
-    assert_eq!(heard, [Stage::Known, Stage::TestedBefore, Stage::CopyKept, Stage::PuttingIn, Stage::PutIn]);
-    assert_eq!(report.took.iter().map(|(_, ms)| *ms).collect::<Vec<_>>(), [10; 5]);
-    // nothing is left to take up
-    let (left, _) = with(folder.path(), |turn, bench| resume(turn, &mut program, bench).unwrap());
-    assert_eq!(left, None);
+    let mut part = Part::new(folder.path(), &steps);
+    let (report, heard) = run_it(&mut part);
+    assert!(matches!(&report.end, End::Done { tests, .. } if tests.good == 2 && tests.bad_before == ["always bad"]), "{report:?}");
+    is_well(&part, "good");
+    assert_eq!(part.read("program"), "new");
+    assert_eq!(heard, [Stage::Known, Stage::Closing, Stage::Keeping, Stage::PuttingIn, Stage::PutIn, Stage::Opening, Stage::Opened]);
+    assert_eq!(report.took.len(), heard.len());
+    assert_eq!(part.ends, [report.end]);
+    assert_eq!(resume_it(&mut part), None, "nothing is left to take up");
 }
 
 #[test]
-fn a_broken_version_goes_back_by_itself() {
+fn a_part_that_stays_open_is_never_opened() {
+    let (folder, steps) = (Folder::new("open"), Cell::new(0));
+    let mut part = Part::new(folder.path(), &steps);
+    part.stays_open = true;
+    let (report, heard) = run_it(&mut part);
+    assert!(matches!(&report.end, End::Done { .. }), "{report:?}");
+    assert_eq!(heard, [Stage::Known, Stage::Closing, Stage::Keeping, Stage::PuttingIn, Stage::PutIn]);
+    // it is asked from outside at once
+    let (folder, steps) = (Folder::new("open-bad"), Cell::new(0));
+    let mut part = Part::new(folder.path(), &steps);
+    (part.stays_open, part.new) = (true, New::BadOutside);
+    let (report, _) = run_it(&mut part);
+    assert!(matches!(&report.end, End::WentBack { why: Why::Worse(worse), .. } if worse[0].name == "port"), "{report:?}");
+    is_well(&part, "went back");
+}
+
+#[test]
+fn a_broken_version_goes_back_by_itself_and_was_never_open() {
     let (folder, steps) = (Folder::new("broken"), Cell::new(0));
-    let mut program = Program::new(folder.path(), &steps);
-    program.broken = true;
-    let (report, heard) = with(folder.path(), |turn, bench| run(turn, &task(), &mut program, bench).unwrap());
+    let mut part = Part::new(folder.path(), &steps);
+    part.new = New::BadInside;
+    let (report, heard) = run_it(&mut part);
     assert!(matches!(&report.end, End::WentBack { why: Why::Worse(worse), .. } if worse.len() == 1), "{report:?}");
-    assert_eq!(program.runs(), "old");
-    assert_eq!(heard.last(), Some(&Stage::GoingBack));
+    is_well(&part, "broken");
+    assert_eq!(heard[heard.len() - 3..], [Stage::PutIn, Stage::GoingBack, Stage::OldInPlace]);
+    assert_eq!(part.read("was open"), "old ");
 }
 
 #[test]
-fn without_a_copy_nothing_is_changed() {
+fn what_shows_only_after_the_opening_is_left_to_a_person() {
+    let (folder, steps) = (Folder::new("outside"), Cell::new(0));
+    let mut part = Part::new(folder.path(), &steps);
+    part.new = New::BadOutside;
+    let (report, _) = run_it(&mut part);
+    assert!(matches!(&report.end, End::Undecided { why: Why::Worse(_), loses: Loses::SinceOpened, door: Door::Open, .. }), "{report:?}");
+    assert_eq!(record(folder.path()).unwrap().standing, Standing::Waits);
+    assert!(record(folder.path()).unwrap().opened_ms.is_some());
+    // the person goes back, and that is the only way in which letters are lost
+    let (report, _) = with(folder.path(), |turn, bench| back_by_hand(turn, &mut part, bench).unwrap().unwrap());
+    assert!(matches!(report.end, End::WentBack { .. }), "{report:?}");
+    is_well(&part, "back by hand");
+}
+
+#[test]
+fn a_part_that_is_not_surely_closed_is_not_touched() {
+    for says in [Closed::Open("port 25".into()), Closed::NotKnown("no word".into())] {
+        let (folder, steps) = (Folder::new("notshut"), Cell::new(0));
+        let mut part = Part::new(folder.path(), &steps);
+        part.says = Some(says);
+        let (report, heard) = run_it(&mut part);
+        assert!(matches!(&report.end, End::StayedOld { why: Why::NotClosed(_) }), "{report:?}");
+        assert_eq!(heard, [Stage::Known, Stage::Closing, Stage::OldInPlace]);
+        is_well(&part, "not closed");
+        assert!(!part.has("copy"));
+    }
+}
+
+/// It was closed, and with the new version in place nobody knows that any more.
+#[test]
+fn a_door_that_nobody_knows_counts_what_came_in_before_it_goes_back() {
+    for (new, alone, expected) in [(New::Good, BackAlone::AskFirst("?".into()), "done"), (New::BadInside, BackAlone::Yes, "went-back"), (New::BadInside, BackAlone::AskFirst("3 letters".into()), "undecided")] {
+        let (folder, steps) = (Folder::new("door"), Cell::new(0));
+        let mut part = Part::new(folder.path(), &steps);
+        (part.new, part.alone) = (new, alone);
+        // broken off as the tests after begin
+        assert!(is_cut(|| heard_by(folder.path(), &mut |stage| if stage == Stage::PutIn { std::panic::panic_any("cut") }, |turn, bench| drop(run(turn, &task(), &mut part, bench)))));
+        part.says = Some(Closed::NotKnown("no word".into()));
+        let report = resume_it(&mut part).unwrap();
+        assert_eq!(report.end.word(), expected, "{report:?}");
+        match report.end {
+            End::Undecided { door, loses, .. } => assert_eq!((door, loses, part.is_open()), (Door::NotKnown, Loses::Said("3 letters".into()), false)),
+            End::Done { .. } | End::WentBack { .. } | End::StayedOld { .. } | End::Broken { .. } => is_well(&part, expected),
+        }
+    }
+}
+
+#[test]
+fn a_version_that_does_not_open_goes_back_only_when_nothing_came_in() {
+    let (folder, steps) = (Folder::new("never"), Cell::new(0));
+    let mut part = Part::new(folder.path(), &steps);
+    part.opens = Opens::Never;
+    let (report, _) = run_it(&mut part);
+    assert!(matches!(&report.end, End::WentBack { why: Why::NotOpened(_), .. }), "{report:?}");
+    is_well(&part, "never answered");
+
+    let (folder, steps) = (Folder::new("unknown"), Cell::new(0));
+    let mut part = Part::new(folder.path(), &steps);
+    part.opens = Opens::NotKnown;
+    let (report, _) = run_it(&mut part);
+    assert!(matches!(&report.end, End::Undecided { why: Why::NotOpened(_), loses: Loses::PerhapsSinceOpened, door: Door::Closed, .. }), "{report:?}");
+    // a person looked, and it opens now
+    part.opens = Opens::Well;
+    let (report, _) = with(folder.path(), |turn, bench| stay_by_hand(turn, &mut part, bench).unwrap().unwrap());
+    assert!(matches!(&report.end, End::Done { .. }), "{report:?}");
+    is_well(&part, "opened by hand");
+    assert_eq!(part.read("program"), "new");
+}
+
+#[test]
+fn without_a_copy_nothing_is_changed_and_it_runs_again() {
     let (folder, steps) = (Folder::new("nocopy"), Cell::new(0));
-    let mut program = Program::new(folder.path(), &steps);
-    program.keep_fails = true;
-    let (report, _) = with(folder.path(), |turn, bench| run(turn, &task(), &mut program, bench).unwrap());
-    assert_eq!(report.end, End::StayedOld { why: "no room".into() });
-    assert_eq!(program.runs(), "old");
+    let mut part = Part::new(folder.path(), &steps);
+    part.keep_fails = true;
+    let (report, _) = run_it(&mut part);
+    assert_eq!(report.end, End::StayedOld { why: Why::NoCopy("no room".into()) });
+    is_well(&part, "no copy");
 }
 
 #[test]
-fn a_way_back_that_fails_is_said_and_stays_open() {
+fn a_way_back_that_fails_is_said_and_stays_closed() {
     let (folder, steps) = (Folder::new("noback"), Cell::new(0));
-    let mut program = Program::new(folder.path(), &steps);
-    program.broken = true;
-    program.back_fails = true;
-    let (report, _) = with(folder.path(), |turn, bench| run(turn, &task(), &mut program, bench).unwrap());
-    assert!(matches!(&report.end, End::Broken { back, .. } if back.contains("disk is gone")), "{report:?}");
+    let mut part = Part::new(folder.path(), &steps);
+    (part.new, part.back_fails) = (New::BadInside, true);
+    let (report, _) = run_it(&mut part);
+    assert!(matches!(&report.end, End::Broken { back, door: Door::Closed, copy: Some(_), .. } if back.contains("disk is gone")), "{report:?}");
     // the next update is refused until this one is over
-    let (again, _) = with(folder.path(), |turn, bench| run(turn, &task(), &mut program, bench));
+    let (again, _) = with(folder.path(), |turn, bench| run(turn, &task(), &mut part, bench));
     assert!(matches!(again, Err(NotBegun::Unfinished(_))));
-    program.back_fails = false;
-    let (report, _) = with(folder.path(), |turn, bench| resume(turn, &mut program, bench).unwrap().unwrap());
+    part.back_fails = false;
+    let report = resume_it(&mut part).unwrap();
     assert!(matches!(report.end, End::WentBack { why: Why::Decided(_), .. }), "{report:?}");
-    assert_eq!(program.runs(), "old");
+    is_well(&part, "back at last");
+}
+
+/// The run is killed as each stage begins, for every kind of new version; then it goes on without anybody.
+#[test]
+fn a_run_that_is_killed_in_any_stage_ends_by_itself() {
+    let mut cuts = Vec::new();
+    for stays_open in [false, true] {
+        for (new, opens) in [(New::Good, Opens::Well), (New::BadInside, Opens::Well), (New::Good, Opens::Never)] {
+            for stage in stages() {
+                let about = format!("{} of {new:?} {opens:?}, stays open: {stays_open}", stage.word());
+                let (folder, steps) = (Folder::new("kill"), Cell::new(0));
+                let mut part = Part::new(folder.path(), &steps);
+                (part.new, part.opens, part.stays_open) = (new, opens, stays_open);
+                let cut = is_cut(|| heard_by(folder.path(), &mut |now| if now == stage { std::panic::panic_any("cut") }, |turn, bench| drop(run(turn, &task(), &mut part, bench))));
+                if !cut {
+                    continue;
+                }
+                cuts.push(stage);
+                // the old version was whole before the cut: what came in to it since is kept
+                let came = part.read("letters");
+                let report = resume_it(&mut part).unwrap();
+                assert!(report.end.is_over(), "{about}: {report:?}");
+                is_well(&part, &about);
+                if stage == Stage::OldInPlace {
+                    assert!(part.read("letters").starts_with(&came), "{about}: letters are gone");
+                }
+            }
+        }
+    }
+    for stage in stages() {
+        assert!(cuts.contains(&stage), "no run was killed in {}", stage.word());
+    }
 }
 
 /// The power goes at every step once, for a good and for a broken version, and once more at every step while it is taken up.
 #[test]
 fn a_cut_at_any_moment_leaves_a_version_that_works() {
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
     let mut cuts = 0;
-    for broken in [false, true] {
+    for (new, stays_open) in [(New::Good, false), (New::BadInside, false), (New::Good, true), (New::BadInside, true)] {
         for first in 0..40 {
-            for second in std::iter::once(None).chain((0..12).map(Some)) {
+            for second in std::iter::once(None).chain((0..16).map(Some)) {
+                let about = format!("cut at {first} and {second:?}, {new:?}, stays open: {stays_open}");
                 let (folder, steps) = (Folder::new("cut"), Cell::new(0));
-                let mut program = Program::new(folder.path(), &steps);
-                program.broken = broken;
-                program.cut_at = Some(first);
-                let done = catch_unwind(AssertUnwindSafe(|| with(folder.path(), |turn, bench| run(turn, &task(), &mut program, bench).unwrap())));
-                if done.is_ok() {
+                let mut part = Part::new(folder.path(), &steps);
+                (part.new, part.stays_open, part.cut_at) = (new, stays_open, Some(first));
+                if !is_cut(|| drop(run_it(&mut part))) {
                     continue;
                 }
                 cuts += 1;
                 if second.is_some() {
-                    program.steps.set(0);
-                    program.cut_at = second;
-                    let _ = catch_unwind(AssertUnwindSafe(|| with(folder.path(), |turn, bench| resume(turn, &mut program, bench).unwrap())));
+                    part.steps.set(0);
+                    part.cut_at = second;
+                    is_cut(|| drop(resume_it(&mut part)));
                 }
-                program.cut_at = None;
-                let (report, _) = with(folder.path(), |turn, bench| resume(turn, &mut program, bench).unwrap());
-                assert!(report.as_ref().is_none_or(|report| report.end.is_over()), "cut at {first} and {second:?}: {report:?}");
-                let runs = program.runs();
-                assert!(runs == "old" || (runs == "new" && !broken), "cut at {first} and {second:?}, broken {broken}: {runs} is in place, {report:?}");
-                assert_eq!(Place::new(&folder.path().join("state")).read().unwrap(), None);
+                part.cut_at = None;
+                let report = resume_it(&mut part);
+                assert!(report.as_ref().is_none_or(|report| report.end.is_over()), "{about}: {report:?}");
+                is_well(&part, &about);
             }
         }
     }
-    std::panic::set_hook(hook);
-    assert!(cuts > 200, "only {cuts} cuts");
+    assert!(cuts > 400, "only {cuts} cuts");
+}
+
+/// Once the old version may have taken something, no start puts the copy over it.
+#[test]
+fn the_copy_is_never_put_back_twice() {
+    let (folder, steps) = (Folder::new("twice"), Cell::new(0));
+    let mut part = Part::new(folder.path(), &steps);
+    part.new = New::BadInside;
+    let cut = |part: &mut Part<'_>, first: bool| {
+        let heard = &mut |stage: Stage| if stage == Stage::OldInPlace && first { std::panic::panic_any("cut") };
+        is_cut(|| heard_by(folder.path(), heard, |turn, bench| drop(if first { run(turn, &task(), part, bench).map(Some) } else { resume(turn, part, bench) })))
+    };
+    assert!(cut(&mut part, true));
+    // the old version came up and took letters, then the power went again
+    fs::write(folder.path().join("runs"), "").unwrap();
+    let _ = fs::remove_file(folder.path().join("shut"));
+    part.write("letters", "abc");
+    assert!(!cut(&mut part, false));
+    assert!(part.read("letters").starts_with("abc"));
+    is_well(&part, "twice");
+}
+
+#[test]
+fn a_step_that_never_ends_is_given_up() {
+    // the tests after are killed again and again
+    let (folder, steps) = (Folder::new("often"), Cell::new(0));
+    let mut part = Part::new(folder.path(), &steps);
+    let kill = |part: &mut Part<'_>| is_cut(|| heard_by(folder.path(), &mut |stage| if stage == Stage::PutIn { std::panic::panic_any("cut") }, |turn, bench| drop(resume(turn, part, bench))));
+    assert!(is_cut(|| heard_by(folder.path(), &mut |stage| if stage == Stage::PutIn { std::panic::panic_any("cut") }, |turn, bench| drop(run(turn, &task(), &mut part, bench)))));
+    assert!(kill(&mut part));
+    assert_eq!(record(folder.path()).unwrap().starts, 2);
+    let report = resume_it(&mut part).unwrap();
+    assert!(matches!(&report.end, End::WentBack { why: Why::TooOften(Stage::PutIn), .. }), "{report:?}");
+    is_well(&part, "too often");
+
+    // one that ran out of time is not begun again
+    let (folder, steps) = (Folder::new("late"), Cell::new(0));
+    let mut part = Part::new(folder.path(), &steps);
+    for (stage, end) in [(Stage::PutIn, "went-back"), (Stage::Opening, "undecided"), (Stage::Opened, "undecided")] {
+        part.write("program", "new");
+        part.write("copy", "old");
+        part.write("copy of letters", "");
+        let mut before = Findings::default();
+        before.note("job", Finding::Works);
+        assert!(before.keep_fact("key", "k"));
+        let journal = Journal { stage, starts: 1, late: true, gate: Gate::Shut, before, copy: Some("copy".into()), ..Journal::new("p", "old", "new", 1) };
+        Place::new(&folder.path().join("state")).write(&journal).unwrap();
+        let _ = fs::remove_file(folder.path().join("runs"));
+        let report = resume_it(&mut part).unwrap();
+        assert_eq!(report.end.word(), end, "{report:?}");
+        assert_eq!(record(folder.path()).is_some(), end == "undecided");
+    }
+}
+
+/// Only the variable of the test below makes this one do something: it hangs in the tests after.
+#[test]
+fn hangs_when_it_is_told_to() {
+    let Some(folder) = std::env::var_os("AZLIN_UPDATE_FLOW_HANGS").map(PathBuf::from) else { return };
+    let steps = Cell::new(0);
+    let mut part = Part::new(&folder, &steps);
+    struct Hangs<'a, 'b>(&'a mut Part<'b>);
+    impl Hands for Hangs<'_, '_> {
+        fn begins(&mut self, journal: &Journal) {
+            self.0.begins(journal);
+        }
+        fn limit(&self, _stage: Stage) -> Duration {
+            Duration::from_secs(2)
+        }
+        fn test(&mut self, when: When, before: &Findings) -> Findings {
+            if when == When::After {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            self.0.test(when, before)
+        }
+        fn close(&mut self) -> Closed {
+            self.0.close()
+        }
+        fn closed(&mut self) -> Closed {
+            self.0.closed()
+        }
+        fn keep(&mut self) -> Result<String, Said> {
+            self.0.keep()
+        }
+        fn put_in(&mut self) -> Result<(), Said> {
+            self.0.put_in()
+        }
+        fn put_back(&mut self) -> Result<(), Said> {
+            self.0.put_back()
+        }
+        fn start_old(&mut self) -> Result<(), Said> {
+            self.0.start_old()
+        }
+        fn open(&mut self) -> Opened {
+            self.0.open()
+        }
+        fn back_alone(&mut self) -> BackAlone {
+            self.0.back_alone()
+        }
+        fn tidy(&mut self, end: &End) {
+            self.0.tidy(end);
+        }
+    }
+    let place = Place::new(&folder.join("state"));
+    let turn = lock::take(&folder.join("state")).unwrap();
+    let report = run(&turn, &task(), &mut Hangs(&mut part), &mut Bench { place: &place, clock: &|| 1, on: &mut |_| {}, overtime: Overtime::EndsProcess }).unwrap();
+    panic!("the process goes on: {report:?}");
+}
+
+#[test]
+fn a_step_that_hangs_ends_the_run_and_the_next_start_goes_back() {
+    let (folder, steps) = (Folder::new("hangs"), Cell::new(0));
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "flow::tests::hangs_when_it_is_told_to", "--test-threads=1"])
+        .env("AZLIN_UPDATE_FLOW_HANGS", folder.path())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(LATE_EXIT));
+    let journal = record(folder.path()).unwrap();
+    assert_eq!((journal.stage, journal.late), (Stage::PutIn, true));
+    // the files of the other process, not new ones
+    let mut part = Part { folder: folder.path(), new: New::Good, opens: Opens::Well, stays_open: false, says: None, alone: BackAlone::Yes, cut_at: None, steps: &steps, keep_fails: false, back_fails: false, ends: Vec::new() };
+    let report = resume_it(&mut part).unwrap();
+    assert!(matches!(&report.end, End::WentBack { why: Why::Late(Stage::PutIn), .. }), "{report:?}");
+    is_well(&part, "late");
 }
 
 #[test]
 fn a_version_that_was_used_is_not_taken_back_alone() {
     let (folder, steps) = (Folder::new("used"), Cell::new(0));
-    let mut program = Program::new(folder.path(), &steps);
-    program.broken = true;
-    // the test after the new version was put in: before, keep, keep, put in, half, whole
-    program.cut_at = Some(6);
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let cut = catch_unwind(AssertUnwindSafe(|| with(folder.path(), |turn, bench| run(turn, &task(), &mut program, bench).unwrap())));
-    std::panic::set_hook(hook);
-    assert!(cut.is_err());
-    program.cut_at = None;
-    program.alone = BackAlone::AskFirst("3 orders".into());
-    let (report, _) = with(folder.path(), |turn, bench| resume(turn, &mut program, bench).unwrap().unwrap());
-    assert!(matches!(&report.end, End::Undecided { loses, .. } if loses == "3 orders"), "{report:?}");
-    assert_eq!(program.runs(), "new");
+    let mut part = Part::new(folder.path(), &steps);
+    (part.new, part.stays_open) = (New::BadInside, true);
+    assert!(is_cut(|| heard_by(folder.path(), &mut |stage| if stage == Stage::PutIn { std::panic::panic_any("cut") }, |turn, bench| drop(run(turn, &task(), &mut part, bench)))));
+    part.alone = BackAlone::AskFirst("3 orders".into());
+    let report = resume_it(&mut part).unwrap();
+    assert!(matches!(&report.end, End::Undecided { loses: Loses::Said(what), door: Door::Open, .. } if what.to_string() == "3 orders"), "{report:?}");
+    assert_eq!(part.read("program"), "new");
     // it still waits, and the person goes back
-    let (report, _) = with(folder.path(), |turn, bench| back_by_hand(turn, &mut program, bench).unwrap().unwrap());
+    let (report, _) = with(folder.path(), |turn, bench| back_by_hand(turn, &mut part, bench).unwrap().unwrap());
     assert!(matches!(report.end, End::WentBack { .. }), "{report:?}");
-    assert_eq!(program.runs(), "old");
+    is_well(&part, "used");
 }
 
 #[test]
 fn a_person_can_stay_with_the_new_version() {
     let (folder, steps) = (Folder::new("stay"), Cell::new(0));
-    let mut program = Program::new(folder.path(), &steps);
-    fs::write(folder.path().join("program"), "new").unwrap();
-    program.broken = true;
-    let place = Place::new(&folder.path().join("state"));
-    let mut before = Findings::default();
-    before.note("job", Finding::Works);
-    let journal = Journal { format: FORMAT, part: "p".into(), from: "old".into(), to: "new".into(), stage: Stage::PutIn, began_ms: 0, times: Vec::new(), before, copy: Some("copy".into()), why: None };
-    place.write(&journal).unwrap();
-    let (report, _) = with(folder.path(), |turn, bench| stay_by_hand(turn, &mut program, bench).unwrap().unwrap());
+    let mut part = Part::new(folder.path(), &steps);
+    (part.new, part.stays_open) = (New::BadInside, true);
+    assert!(is_cut(|| heard_by(folder.path(), &mut |stage| if stage == Stage::PutIn { std::panic::panic_any("cut") }, |turn, bench| drop(run(turn, &task(), &mut part, bench)))));
+    let (report, _) = with(folder.path(), |turn, bench| stay_by_hand(turn, &mut part, bench).unwrap().unwrap());
     assert!(matches!(&report.end, End::Done { tests, .. } if tests.worse.len() == 1), "{report:?}");
-    assert_eq!((program.runs().as_str(), place.read().unwrap()), ("new", None));
+    assert_eq!((part.read("program").as_str(), record(folder.path())), ("new", None));
+}
+
+/// Where the record cannot be written, what was opened is never taken for closed.
+#[test]
+fn a_disk_that_takes_no_line_opens_nothing_new() {
+    let (folder, steps) = (Folder::new("full"), Cell::new(0));
+    let mut part = Part::new(folder.path(), &steps);
+    let state = folder.path().join("state");
+    // a folder in the place of the file that is written first: from the tests after on, no line gets to the disk
+    let mut on = |stage| {
+        if stage == Stage::PutIn {
+            fs::create_dir_all(state.join("update.json.part")).unwrap();
+        }
+    };
+    let report = heard_by(folder.path(), &mut on, |turn, bench| run(turn, &task(), &mut part, bench).unwrap());
+    // the copy is back, and nobody wrote that down: opened, the next start would put it back once more
+    assert!(matches!(&report.end, End::Broken { why: Why::Disk(_), door: Door::Closed, .. }), "{report:?}");
+    assert!(matches!(report.record, Record::NotWritten(_)));
+    assert_eq!((part.read("program").as_str(), part.is_open()), ("old", false));
+    fs::remove_dir(state.join("update.json.part")).unwrap();
+    let report = resume_it(&mut part).unwrap();
+    assert!(report.end.is_over(), "{report:?}");
+    is_well(&part, "the disk is well again");
 }
 
 #[test]
 fn a_record_that_cannot_be_read_stops_the_next_update() {
     let (folder, steps) = (Folder::new("unread"), Cell::new(0));
-    let mut program = Program::new(folder.path(), &steps);
+    let mut part = Part::new(folder.path(), &steps);
     fs::create_dir_all(folder.path().join("state")).unwrap();
     fs::write(folder.path().join("state/update.json"), "?").unwrap();
-    let (got, _) = with(folder.path(), |turn, bench| run(turn, &task(), &mut program, bench));
+    let (got, _) = with(folder.path(), |turn, bench| run(turn, &task(), &mut part, bench));
     assert!(matches!(got, Err(NotBegun::Unreadable(_))));
-    let (got, _) = with(folder.path(), |turn, bench| resume(turn, &mut program, bench));
+    let (got, _) = with(folder.path(), |turn, bench| resume(turn, &mut part, bench));
     assert!(matches!(got, Err(NotBegun::Unreadable(_))));
-    assert_eq!(program.runs(), "old");
+    assert_eq!(part.read("program"), "old");
 }

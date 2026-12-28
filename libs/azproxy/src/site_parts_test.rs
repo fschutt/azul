@@ -109,7 +109,7 @@ impl World {
         let desk = self.desk();
         let turn = lock::take(&desk.dir).unwrap();
         let task = Task { part: "site".to_string(), from: "5.9.3".to_string(), to: "6.0".to_string() };
-        let report = flow::run(&turn, &task, &mut self.hands(servers, text), &mut Bench { place: &Place::new(&desk.dir), clock: &|| 1, on: &mut |_| {} }).unwrap();
+        let report = flow::run(&turn, &task, &mut self.hands(servers, text), &mut Bench { place: &Place::new(&desk.dir), clock: &|| 1, on: &mut |_| {}, overtime: Overtime::EndsItself }).unwrap();
         if matches!(report.end, End::Done { .. }) {
             desk.note_last(Some(&Last { from: "5.9.3".to_string(), to: "6.0".to_string(), at_ms: 1 })).unwrap();
         }
@@ -155,7 +155,7 @@ fn a_version_that_breaks_a_page_in_the_preview_is_never_live() {
     let world = World::new();
     let (before, mut servers) = (world.files(), Memory::new(&world.site()));
     let report = world.update(&mut servers, "BROKEN");
-    assert!(matches!(&report.end, End::WentBack { why: Why::NotPutIn(why), .. } if why.contains("/form")), "{report:?}");
+    assert!(matches!(&report.end, End::WentBack { why: Why::NotPutIn(why), .. } if why.to_string().contains("/form")), "{report:?}");
     assert_eq!((servers.calls.as_slice(), servers.live), (["stage".to_string()].as_slice(), 0));
     assert_eq!(world.files(), before);
 }

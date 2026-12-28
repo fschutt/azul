@@ -135,7 +135,7 @@ fn a_listener_that_does_not_start_takes_the_program_back() {
     let dir = folder("listener");
     let files = put(&dir, &says("0.2.0", "new"));
     let report = go(&files, &mut Made { no_start: true, ..Made::default() });
-    assert!(matches!(&report.end, End::WentBack { why: Why::NotPutIn(why), .. } if why.contains("exit 1")), "{report:?}");
+    assert!(matches!(&report.end, End::WentBack { why: Why::NotPutIn(why), .. } if why.to_string().contains("exit 1")), "{report:?}");
     assert!(text(&files.program).contains("0.1.0"));
 }
 
@@ -145,7 +145,7 @@ fn jobs_that_do_not_end_leave_everything_as_it_was() {
     let files = put(&dir, &says("0.2.0", "new"));
     let mut machine = Made { jobs_run: true, ..Made::default() };
     let report = go(&files, &mut machine);
-    assert_eq!(report.end, End::StayedOld { why: "2 jobs still run".to_string() });
+    assert_eq!(report.end, End::StayedOld { why: Why::NoCopy("2 jobs still run".into()) });
     assert!(text(&files.program).contains("0.1.0") && !files.prev.exists() && !files.new.exists());
     assert_eq!(machine.restarts, 0);
 }

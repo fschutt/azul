@@ -4,7 +4,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use azlin_update_flow::{
     check::Comparison,
-    flow::{End, Record, Report, Why},
+    flow::{Door, End, Loses, Record, Report, Why},
     journal::Stage,
     part::{Have, Kind, Newer, Offer, Part, Way, Weight, Where},
 };
@@ -272,7 +272,7 @@ impl FleetBackend for FakeFleet {
         if wanted.is_empty() {
             return Ok(None);
         }
-        for stage in [Stage::Known, Stage::TestedBefore, Stage::CopyKept, Stage::PuttingIn, Stage::PutIn] {
+        for stage in [Stage::Known, Stage::Closing, Stage::Keeping, Stage::PuttingIn, Stage::PutIn] {
             on(stage);
         }
         let named = |new: bool, site: &SiteParts| {
@@ -290,7 +290,7 @@ impl FleetBackend for FakeFleet {
             Some(SiteFails::GoesBack) => End::WentBack { why, tests },
             Some(SiteFails::Waits) => {
                 site.open = Some((from.clone(), to.clone()));
-                End::Undecided { why, copy: "copy".to_string(), loses: "what was written since".to_string() }
+                End::Undecided { why, copy: "copy".to_string(), loses: Loses::Said("what was written since".into()), door: Door::Open }
             }
             None => {
                 for at in wanted {

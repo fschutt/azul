@@ -11,6 +11,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use azdrive_cli::tools::exit::{self, Failure};
@@ -20,11 +21,12 @@ use azlin_sdt::{
     updates::{self, AddonKind, Addons, Knowledge},
 };
 use azlin_update_flow::{
-    check::{compare, Finding, Findings},
-    flow::{self, BackAlone, Bench, End, Hands, Report, Task, When},
-    journal::{Place, Stage},
+    check::{compare, Finding, Findings, Sides},
+    flow::{self, BackAlone, Bench, Closed, End, Hands, Opened, Overtime, Report, Task, When},
+    journal::{Journal, Place, Stage},
     lock,
     part::{Have, Kind, Newer, Offer, Part, Way, Weight, Where},
+    said::Said,
 };
 use azul_storage::{CallLimits, HttpCall, Method, Transport};
 
@@ -83,7 +85,7 @@ pub fn look(transport: &dyn Transport, dir: &Path, host: &str) -> Result<(Knowle
     let (offer, source) = match (&version, offered) {
         (Some(version), Some((part, new))) if updates::order(version, &new).is_lt() => (newer(new), Some(Source::Known(part))),
         (Some(_), Some(_)) => (Offer::None, None),
-        (_, None) | (None, _) => (Offer::NoAnswer("its version is not known".to_string()), None),
+        (_, None) | (None, _) => (Offer::NoAnswer("its version is not known".into()), None),
     };
     let part = Part { id: format!("framework@{host}"), kind: Kind::Framework, name: knowledge.core.name.clone(), place: place.clone(), have: have(version), offer, way: Way::Flow, kept: None };
     out.push(Found { part, source });
@@ -373,45 +375,74 @@ impl SiteHands<'_> {
     }
 }
 
+/// The database is no part of the copy, and what is written stays in it on the way back. Whether the old version can read it asks [`Hands::back_alone`].
+fn stays_open() -> Closed {
+    Closed::NotNeeded("the way back changes files and no data".into())
+}
+
+/// Every question and every upload has its own end ([`Overtime::EndsItself`]); this is more than all of them together.
+const STEP_TIME: Duration = Duration::from_secs(3600);
+
 impl Hands for SiteHands<'_> {
-    fn test(&mut self, when: When) -> Findings {
+    fn begins(&mut self, _journal: &Journal) {}
+
+    fn limit(&self, _stage: Stage) -> Duration {
+        STEP_TIME
+    }
+
+    fn close(&mut self) -> Closed {
+        stays_open()
+    }
+
+    fn closed(&mut self) -> Closed {
+        stays_open()
+    }
+
+    fn open(&mut self) -> Opened {
+        Opened::Answers
+    }
+
+    fn test(&mut self, when: When, _before: &Findings) -> Findings {
         match when {
             When::Before => self.choose_pages(),
-            When::After | When::Back if self.pages.is_empty() => {
+            When::After | When::Opened | When::Back if self.pages.is_empty() => {
                 self.pages = fs::read_to_string(self.pages_file()).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default();
                 if self.pages.is_empty() {
                     self.pages = self.knowledge.pages.clone();
                 }
             }
-            When::After | When::Back => {}
+            When::After | When::Opened | When::Back => {}
         }
         self.ask_all(None)
     }
 
-    fn keep(&mut self) -> Result<String, String> {
+    fn keep(&mut self) -> Result<String, Said> {
         self.copy.make(&self.folder, &self.fresh.paths())?;
         take_away(&self.live_file())?;
         fs::write(self.pages_file(), self.pages.join("\n")).map_err(|error| named(&self.pages_file(), &error))?;
         Ok(self.copy.dir.display().to_string())
     }
 
-    fn put_in(&mut self) -> Result<(), String> {
+    fn put_in(&mut self) -> Result<(), Said> {
         self.fresh.write(&self.folder)?;
         let word = self.servers.stage()?;
         // both are asked now: a page that somebody wrote since the first test is on both
         let live = self.ask_all(None);
         let preview = self.ask_all(Some(&word));
-        let compared = compare(&live, &preview);
+        let compared = compare(&live, &preview, Sides::Both);
         if !compared.worse.is_empty() {
-            return Err(format!("in the preview {}", flow::Why::Worse(compared.worse)));
+            return Err(format!("in the preview {}", flow::Why::Worse(compared.worse)).into());
         }
         // written before the switch: a way back has to go to the servers from now on
         fs::write(self.live_file(), "").map_err(|error| named(&self.live_file(), &error))?;
-        self.servers.live()
+        Ok(self.servers.live()?)
     }
 
-    fn take_back(&mut self) -> Result<(), String> {
-        self.copy.put_back(&self.folder)?;
+    fn put_back(&mut self) -> Result<(), Said> {
+        Ok(self.copy.put_back(&self.folder)?)
+    }
+
+    fn start_old(&mut self) -> Result<(), Said> {
         if self.live_file().exists() {
             self.servers.back()?;
             take_away(&self.live_file())?;
@@ -423,8 +454,8 @@ impl Hands for SiteHands<'_> {
         match self.schema {
             _ if !self.live_file().exists() => BackAlone::Yes,
             Schema::Same => BackAlone::Yes,
-            Schema::Changes => BackAlone::AskFirst("nothing that was written, but the new version changed the form of the data, and the old one may not read it".to_string()),
-            Schema::NotKnown => BackAlone::AskFirst("it is not known what: the form of the data is not known".to_string()),
+            Schema::Changes => BackAlone::AskFirst("nothing that was written, but the new version changed the form of the data, and the old one may not read it".into()),
+            Schema::NotKnown => BackAlone::AskFirst("it is not known what: the form of the data is not known".into()),
         }
     }
 
@@ -526,7 +557,7 @@ pub fn update(transport: &dyn Transport, desk: &Desk, folder: &Path, host: &str,
     let task = Task { part: format!("the site {host}"), from: from.clone(), to: to.clone() };
     let place = Place::new(&desk.dir);
     // the copy of the last update goes when this one keeps its own
-    let report = flow::run(&turn, &task, &mut hands, &mut Bench { place: &place, clock, on }).map_err(failed)?;
+    let report = flow::run(&turn, &task, &mut hands, &mut Bench { place: &place, clock, on, overtime: Overtime::EndsItself }).map_err(failed)?;
     let last = matches!(report.end, End::Done { .. }).then(|| Last { from, to, at_ms: clock() });
     desk.note_last(last.as_ref()).map_err(failed)?;
     Ok(report)
@@ -570,7 +601,7 @@ pub fn choose(choice: Choice, desk: &Desk, folder: &Path, host: &str, servers: &
     let knowledge = updates::of_folder(folder).map_err(|error| failure_of("the parts", &error))?.ok_or_else(|| Failure::new(exit::REFUSED, "no-parts", format!("{} holds no app whose versions this program knows", folder.display())))?;
     // what a copy cannot tell any more: a person is asked before the program goes back
     let mut hands = SiteHands { host: host.to_string(), folder: folder.to_path_buf(), knowledge, fresh: Fresh::default(), copy: desk.copy(), servers, pages: Vec::new(), schema: Schema::NotKnown };
-    let mut bench = Bench { place: &place, clock, on };
+    let mut bench = Bench { place: &place, clock, on, overtime: Overtime::EndsItself };
     let now = Copy { dir: hands.copy.dir.with_extension("newer") };
     // a way back that was broken off goes on as one
     let is_backwards = now.list().exists();
@@ -616,11 +647,31 @@ struct Backwards<'a, 'b> {
 }
 
 impl Hands for Backwards<'_, '_> {
-    fn test(&mut self, when: When) -> Findings {
-        self.site.test(when)
+    fn begins(&mut self, journal: &Journal) {
+        self.site.begins(journal);
     }
 
-    fn keep(&mut self) -> Result<String, String> {
+    fn limit(&self, stage: Stage) -> Duration {
+        self.site.limit(stage)
+    }
+
+    fn close(&mut self) -> Closed {
+        stays_open()
+    }
+
+    fn closed(&mut self) -> Closed {
+        stays_open()
+    }
+
+    fn open(&mut self) -> Opened {
+        Opened::Answers
+    }
+
+    fn test(&mut self, when: When, before: &Findings) -> Findings {
+        self.site.test(when, before)
+    }
+
+    fn keep(&mut self) -> Result<String, Said> {
         let file = self.site.copy.list();
         let list = fs::read_to_string(&file).map_err(|error| named(&file, &error))?;
         let paths: Vec<String> = list.lines().filter_map(|line| line.split_once(' ')).map(|(_, path)| path.to_string()).collect();
@@ -628,17 +679,21 @@ impl Hands for Backwards<'_, '_> {
         Ok(self.now.dir.display().to_string())
     }
 
-    fn put_in(&mut self) -> Result<(), String> {
+    fn put_in(&mut self) -> Result<(), Said> {
         fs::write(self.site.live_file(), "").map_err(|error| named(&self.site.live_file(), &error))?;
-        self.site.take_back()
+        self.site.put_back()?;
+        self.site.start_old()
     }
 
-    fn take_back(&mut self) -> Result<(), String> {
-        self.now.put_back(&self.site.folder)?;
+    fn put_back(&mut self) -> Result<(), Said> {
+        Ok(self.now.put_back(&self.site.folder)?)
+    }
+
+    fn start_old(&mut self) -> Result<(), Said> {
         // the servers have no way forward: the version is put on again from the folder
         self.site.servers.stage()?;
         fs::write(self.site.live_file(), "").map_err(|error| named(&self.site.live_file(), &error))?;
-        self.site.servers.live()
+        Ok(self.site.servers.live()?)
     }
 
     /// The version that ran until a moment ago comes back: what it wrote, it reads.

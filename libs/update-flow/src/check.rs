@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 /// The most findings that are kept, and the most characters of a reason.
 pub const MOST_FINDINGS: usize = 1_000;
 pub const MOST_WHY: usize = 300;
+/// The most facts that a round of tests keeps, and the most characters of one: a public key of 4096 bits is about 750.
+pub const MOST_FACTS: usize = 100;
+pub const MOST_FACT: usize = 4_096;
 
 /// What one test found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,36 +61,92 @@ impl Finding {
     }
 }
 
-/// What a round of tests found, by the name of the test.
+/// From where a test looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// On the machine itself: it can be asked while the part is closed to the outside.
+    Inside,
+    /// The way that everybody comes: only an open part answers.
+    Outside,
+}
+
+/// Which findings are compared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sides {
+    /// The part is closed: nobody outside can be served, and that is no fault.
+    Inside,
+    Both,
+}
+
+/// What a round of tests found, by the name of the test, and what it noted for the next rounds.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Findings(BTreeMap<String, Finding>);
+pub struct Findings {
+    inside: BTreeMap<String, Finding>,
+    outside: BTreeMap<String, Finding>,
+    facts: BTreeMap<String, String>,
+}
 
 impl Findings {
-    /// Notes a finding. Over [`MOST_FINDINGS`] names a new one is left out, and [`Findings::is_full`] says so.
-    pub fn note(&mut self, name: &str, finding: Finding) {
-        let name = short(name);
-        if self.0.len() < MOST_FINDINGS || self.0.contains_key(&name) {
-            self.0.insert(name, finding);
+    fn of(&self, side: Side) -> &BTreeMap<String, Finding> {
+        match side {
+            Side::Inside => &self.inside,
+            Side::Outside => &self.outside,
         }
+    }
+
+    /// Notes a finding of a test on the machine itself. Over [`MOST_FINDINGS`] names a new one is left out, and [`Findings::is_full`] says so.
+    pub fn note(&mut self, name: &str, finding: Finding) {
+        self.note_at(Side::Inside, name, finding);
+    }
+
+    /// The same for a test from where `side` says.
+    pub fn note_at(&mut self, side: Side, name: &str, finding: Finding) {
+        let name = short(name);
+        let has_room = self.inside.len() + self.outside.len() < MOST_FINDINGS;
+        let findings = match side {
+            Side::Inside => &mut self.inside,
+            Side::Outside => &mut self.outside,
+        };
+        if has_room || findings.contains_key(&name) {
+            findings.insert(name, finding);
+        }
+    }
+
+    /// Keeps something that a later round needs, like a public key that a server of names gave before. It stands in a file: never a password or another
+    /// secret. False when it has no room; it is not kept in part.
+    #[must_use]
+    pub fn keep_fact(&mut self, name: &str, value: &str) -> bool {
+        let fits = value.chars().count() <= MOST_FACT && (self.facts.len() < MOST_FACTS || self.facts.contains_key(name));
+        if fits {
+            self.facts.insert(name.to_string(), value.to_string());
+        }
+        fits
+    }
+
+    #[must_use]
+    pub fn fact(&self, name: &str) -> Option<&str> {
+        self.facts.get(name).map(String::as_str)
     }
 
     #[must_use]
     pub fn is_full(&self) -> bool {
-        self.0.len() >= MOST_FINDINGS
+        self.inside.len() + self.outside.len() >= MOST_FINDINGS
     }
 
+    /// A finding of the machine itself.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Finding> {
-        self.0.get(name)
+        self.inside.get(name)
     }
 
+    /// All findings, the ones of the machine itself first.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Finding)> {
-        self.0.iter().map(|(name, finding)| (name.as_str(), finding))
+        self.inside.iter().chain(&self.outside).map(|(name, finding)| (name.as_str(), finding))
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.inside.is_empty() && self.outside.is_empty()
     }
 }
 
@@ -103,6 +162,8 @@ pub enum How {
     Shorter { before: u64, after: u64 },
     /// The test did not come back with an answer at all.
     Gone,
+    /// It worked, and nobody could look now: why. What is not known is not good.
+    NotTested(String),
 }
 
 /// A test that is worse than before.
@@ -120,6 +181,7 @@ impl std::fmt::Display for Worse {
             How::Status { before, after } => write!(f, "{name}: status {after}, it was {before}"),
             How::Shorter { before, after } => write!(f, "{name}: {after} bytes, it was {before}"),
             How::Gone => write!(f, "{name}: no answer to the test"),
+            How::NotTested(why) => write!(f, "{name}: worked before and could not be tested, {why}"),
         }
     }
 }
@@ -132,24 +194,32 @@ pub struct Comparison {
     pub worse: Vec<Worse>,
     /// It did not work before either. The update is not to blame.
     pub bad_before: Vec<String>,
-    /// Nobody looked before or after, with the reason: not known, never good.
+    /// Nobody looked before, or the test is new, with the reason: not known, never good.
     pub not_tested: Vec<(String, String)>,
     /// It works as before.
     pub good: usize,
 }
 
 /// Compares the tests after an update with the ones before it.
-pub fn compare(before: &Findings, after: &Findings) -> Comparison {
+pub fn compare(before: &Findings, after: &Findings, sides: Sides) -> Comparison {
     let mut out = Comparison::default();
-    for (name, was) in before.iter() {
+    compare_side(before.of(Side::Inside), after.of(Side::Inside), &mut out);
+    match sides {
+        Sides::Inside => {}
+        Sides::Both => compare_side(before.of(Side::Outside), after.of(Side::Outside), &mut out),
+    }
+    out
+}
+
+fn compare_side(before: &BTreeMap<String, Finding>, after: &BTreeMap<String, Finding>, out: &mut Comparison) {
+    for (name, was) in before {
         let worse = |how: How| Worse { name: name.to_string(), how };
         match (was, after.get(name)) {
             (Finding::Bad(_), None | Some(Finding::Bad(_) | Finding::NotTested(_))) => out.bad_before.push(name.to_string()),
             // it did not work, and does now
             (Finding::Bad(_), Some(Finding::Works | Finding::Page { .. })) => out.good += 1,
-            (Finding::NotTested(why), None) | (Finding::NotTested(_) | Finding::Works | Finding::Page { .. }, Some(Finding::NotTested(why))) => {
-                out.not_tested.push((name.to_string(), why.clone()));
-            }
+            (Finding::NotTested(why), None) | (Finding::NotTested(_), Some(Finding::NotTested(why))) => out.not_tested.push((name.to_string(), why.clone())),
+            (Finding::Works | Finding::Page { .. }, Some(Finding::NotTested(why))) => out.worse.push(worse(How::NotTested(why.clone()))),
             // nobody looked before, so nobody knows whose fault it is
             (Finding::NotTested(why), Some(Finding::Bad(_))) => out.not_tested.push((name.to_string(), why.clone())),
             (Finding::NotTested(_), Some(Finding::Works | Finding::Page { .. })) => out.good += 1,
@@ -167,13 +237,12 @@ pub fn compare(before: &Findings, after: &Findings) -> Comparison {
         }
     }
     // a test that is there only now: nobody looked before
-    for (name, now) in after.iter().filter(|(name, _)| before.get(name).is_none()) {
+    for (name, now) in after.iter().filter(|(name, _)| !before.contains_key(*name)) {
         match now {
             Finding::Works | Finding::Page { .. } => out.good += 1,
             Finding::Bad(why) | Finding::NotTested(why) => out.not_tested.push((name.to_string(), why.clone())),
         }
     }
-    out
 }
 
 #[cfg(test)]

@@ -12,62 +12,155 @@ use serde::{Deserialize, Serialize};
 use crate::check::Findings;
 
 /// The number of the form of the file.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 /// The most bytes of the file.
 pub const MOST_BYTES: u64 = 4 << 20;
 const FILE: &str = "update.json";
 
-/// How far an update got. The order is the order of the steps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// How far an update got: what is being done now. What comes next says [`Stage::next`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Stage {
     /// A new version is known and checked. The tests before run.
     Known,
-    /// The tests before are written down. The copy is made.
-    TestedBefore,
-    /// The copy is whole. Nothing is replaced yet.
-    CopyKept,
-    /// The new version is being put in: it may be there, or half of it.
+    /// The part is being closed to the outside.
+    Closing,
+    /// Nothing comes in any more. The copy is made.
+    Keeping,
+    /// The copy is whole. The new version is being put in: it may be there, or half of it.
     PuttingIn,
     /// The new version is in place. The tests after run.
     PutIn,
+    /// The new version is good and stays. It is being opened: from here on something may have come in, and the copy is old.
+    Opening,
+    /// The new version is open. The tests run once more, now from outside as well.
+    Opened,
     /// The copy is being put back.
     GoingBack,
+    /// The old version is whole in its place, and the copy is never put back again. It is being started, opened and tested.
+    OldInPlace,
 }
 
 impl Stage {
+    pub const FIRST: Stage = Stage::Known;
+
+    /// The next one in the order of the file: the way forward to its end, then the way back. `None` after the last. What has to hold for every stage goes
+    /// from [`Stage::FIRST`] to the end with it, so no new one is left out.
+    #[must_use]
+    pub const fn next(self) -> Option<Stage> {
+        match self {
+            Stage::Known => Some(Stage::Closing),
+            Stage::Closing => Some(Stage::Keeping),
+            Stage::Keeping => Some(Stage::PuttingIn),
+            Stage::PuttingIn => Some(Stage::PutIn),
+            Stage::PutIn => Some(Stage::Opening),
+            Stage::Opening => Some(Stage::Opened),
+            Stage::Opened => Some(Stage::GoingBack),
+            Stage::GoingBack => Some(Stage::OldInPlace),
+            Stage::OldInPlace => None,
+        }
+    }
+
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
             Stage::Known => "known",
-            Stage::TestedBefore => "tested-before",
-            Stage::CopyKept => "copy-kept",
+            Stage::Closing => "closing",
+            Stage::Keeping => "keeping",
             Stage::PuttingIn => "putting-in",
             Stage::PutIn => "put-in",
+            Stage::Opening => "opening",
+            Stage::Opened => "opened",
             Stage::GoingBack => "going-back",
+            Stage::OldInPlace => "old-in-place",
         }
     }
+
+    /// How often a stage is begun before it counts as not possible. Where there is another way, the third start takes it. Where there is none, giving up
+    /// leaves the part closed, so it is tried longer.
+    #[must_use]
+    pub const fn most_starts(self) -> u32 {
+        match self {
+            Stage::Known | Stage::Closing | Stage::Keeping | Stage::PuttingIn | Stage::PutIn => 2,
+            Stage::Opening | Stage::Opened | Stage::GoingBack | Stage::OldInPlace => 10,
+        }
+    }
+}
+
+/// Whether the part was closed for this update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Gate {
+    NotAsked,
+    /// It was closed, or that was tried: it has to be opened at the end.
+    Shut,
+    /// This kind of part stays open.
+    NotNeeded,
+}
+
+/// Who is at work on the update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Standing {
+    /// A run, or it was broken off.
+    Runs,
+    /// The run is over and could not end the update: a person looks.
+    Waits,
 }
 
 /// What is written down.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Journal {
     pub format: u32,
+    /// The name of this update, for what it makes and has to find again.
+    pub run: String,
     /// Which part: a name of [`crate::part::Part::id`].
     pub part: String,
     pub from: String,
     pub to: String,
     pub stage: Stage,
+    /// How often this stage was begun.
+    pub starts: u32,
+    /// The stage took longer than it may, and the run was ended.
+    pub late: bool,
+    pub standing: Standing,
+    pub gate: Gate,
     /// Milliseconds since 1970.
     pub began_ms: u64,
     /// When each stage began, in milliseconds since 1970: what took how long.
     pub times: Vec<(Stage, u64)>,
+    /// The first moment in which something may have come in to the new version. None: it was never opened.
+    pub opened_ms: Option<u64>,
     /// What the tests before found.
     pub before: Findings,
-    /// Where the copy is, when it is whole.
+    /// Where the copy is, when it is whole. None: nothing was changed.
     pub copy: Option<String>,
     /// Why it goes back.
     pub why: Option<String>,
+}
+
+impl Journal {
+    #[must_use]
+    pub fn new(part: &str, from: &str, to: &str, now_ms: u64) -> Journal {
+        Journal {
+            format: FORMAT,
+            run: format!("{now_ms}-{}", std::process::id()),
+            part: part.to_string(),
+            from: from.to_string(),
+            to: to.to_string(),
+            stage: Stage::FIRST,
+            starts: 0,
+            late: false,
+            standing: Standing::Runs,
+            gate: Gate::NotAsked,
+            began_ms: now_ms,
+            times: Vec::new(),
+            opened_ms: None,
+            before: Findings::default(),
+            copy: None,
+            why: None,
+        }
+    }
 }
 
 /// Makes the folder, and forces each new one into the one above it: else a power cut takes the folder away with the file in it.

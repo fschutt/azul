@@ -667,7 +667,7 @@ fn failed(error: &FleetError, at: u64, cmds: &mut Vec<Cmd>) {
 fn why_of(end: &End) -> Option<String> {
     match end {
         End::Done { .. } => None,
-        End::StayedOld { why } => Some(why.clone()),
+        End::StayedOld { why } => Some(why.to_string()),
         End::WentBack { why, .. } | End::Undecided { why, .. } => Some(why.to_string()),
         End::Broken { why, back, .. } => Some(format!("{why}; {back}")),
     }

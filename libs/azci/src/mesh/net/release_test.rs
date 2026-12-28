@@ -242,9 +242,9 @@ fn release_of(file: &Path, version: &str) -> Release {
 }
 
 fn open_update(files: &Files) -> azlin_update_flow::journal::Place {
-    use azlin_update_flow::{check::Findings, journal::{Journal, Place, Stage, FORMAT}};
+    use azlin_update_flow::journal::{Journal, Place, Stage};
     let place = Place::new(&files.state);
-    let journal = Journal { format: FORMAT, part: "azci".into(), from: "1".into(), to: "2".into(), stage: Stage::PutIn, began_ms: 1, times: Vec::new(), before: Findings::default(), copy: None, why: None };
+    let journal = Journal { stage: Stage::PutIn, ..Journal::new("azci", "1", "2", 1) };
     place.write(&journal).unwrap();
     place
 }

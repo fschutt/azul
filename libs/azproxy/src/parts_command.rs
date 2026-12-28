@@ -87,11 +87,11 @@ impl Servers for Commands<'_> {
 fn step_line(stage: Stage) -> &'static str {
     match stage {
         Stage::Known => "asks the pages of now",
-        Stage::TestedBefore => "keeps the files of now",
-        Stage::CopyKept => "the files of now are kept",
+        Stage::Closing | Stage::Keeping => "keeps the files of now",
         Stage::PuttingIn => "makes the new version, looks at it in a preview, and puts it on",
-        Stage::PutIn => "asks the pages again",
+        Stage::PutIn | Stage::Opening | Stage::Opened => "asks the pages again",
         Stage::GoingBack => "goes back",
+        Stage::OldInPlace => "asks the pages of the old version",
     }
 }
 
@@ -110,7 +110,10 @@ fn end_text(host: &str, report: &Report) -> String {
         End::StayedOld { why } => format!("{host}: {from} stays: {why}\n"),
         End::WentBack { why, .. } => format!("{host}: {from} runs again. {to} was not good: {why}\n"),
         End::Undecided { why, loses, .. } => format!("{host}: {to} runs and is not good: {why}\nGoing back loses {loses}\nNext: azproxy parts back --site {host}   or: azproxy parts stay --site {host}\n"),
-        End::Broken { why, back, copy } => format!("{host}: {to} was not good: {why}\n{from} did not come back: {back}\nThe old files are in {copy}\n"),
+        End::Broken { why, back, copy, .. } => {
+            let files = copy.as_ref().map(|copy| format!("The old files are in {copy}\n")).unwrap_or_default();
+            format!("{host}: {to} was not good: {why}\n{from} did not come back: {back}\n{files}")
+        }
     }
 }
 
@@ -118,7 +121,7 @@ fn end_json(host: &str, report: &Report) -> serde_json::Value {
     let (tests, why) = match &report.end {
         End::Done { tests, .. } => (Some(tests), None),
         End::WentBack { why, tests } => (Some(tests), Some(why.to_string())),
-        End::StayedOld { why } => (None, Some(why.clone())),
+        End::StayedOld { why } => (None, Some(why.to_string())),
         End::Undecided { why, loses, .. } => (None, Some(format!("{why}. Going back loses {loses}"))),
         End::Broken { why, back, .. } => (None, Some(format!("{why}; {back}"))),
     };

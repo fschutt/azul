@@ -190,10 +190,10 @@ fn server_cards(ws: &Ws, server: &Server) -> Vec<Card> {
 fn stage_words(stage: Option<Stage>) -> String {
     t(match stage {
         None | Some(Stage::Known) => "azworkspace-site-step-before",
-        Some(Stage::TestedBefore | Stage::CopyKept) => "azworkspace-site-step-copy",
+        Some(Stage::Closing | Stage::Keeping) => "azworkspace-site-step-copy",
         Some(Stage::PuttingIn) => "azworkspace-site-step-putting-in",
-        Some(Stage::PutIn) => "azworkspace-site-step-after",
-        Some(Stage::GoingBack) => "azworkspace-site-step-back",
+        Some(Stage::PutIn | Stage::Opening | Stage::Opened) => "azworkspace-site-step-after",
+        Some(Stage::GoingBack | Stage::OldInPlace) => "azworkspace-site-step-back",
     })
 }
 

@@ -5,18 +5,7 @@ fn journal() -> Journal {
     let mut before = Findings::default();
     before.note("job", Finding::Works);
     before.note("page", Finding::Page { status: 200, bytes: 7 });
-    Journal {
-        format: FORMAT,
-        part: "azci@here".into(),
-        from: "1".into(),
-        to: "2".into(),
-        stage: Stage::PuttingIn,
-        began_ms: 5,
-        times: vec![(Stage::Known, 5)],
-        before,
-        copy: Some("/x".into()),
-        why: None,
-    }
+    Journal { stage: Stage::PuttingIn, times: vec![(Stage::Known, 5)], before, copy: Some("/x".into()), ..Journal::new("azci@here", "1", "2", 5) }
 }
 
 #[test]
@@ -38,7 +27,7 @@ fn what_cannot_be_read_is_never_no_update() {
     let file = folder.path().join("update.json");
     std::fs::write(&file, "").unwrap();
     assert!(place.read().is_err());
-    std::fs::write(&file, serde_json::to_string(&journal()).unwrap().replace("\"format\":1", "\"format\":2")).unwrap();
+    std::fs::write(&file, serde_json::to_string(&journal()).unwrap().replace("\"format\":2", "\"format\":3")).unwrap();
     assert!(place.read().unwrap_err().contains("another version"));
     std::fs::write(&file, serde_json::to_string(&journal()).unwrap().replace("putting-in", "sleeping")).unwrap();
     assert!(place.read().is_err());
@@ -53,4 +42,15 @@ fn half_a_file_beside_it_changes_nothing() {
     place.write(&journal()).unwrap();
     std::fs::write(folder.path().join("update.json.part"), "{\"form").unwrap();
     assert_eq!(place.read().unwrap(), Some(journal()));
+}
+
+#[test]
+fn every_stage_has_its_own_word_and_the_file_says_the_same_one() {
+    let all: Vec<Stage> = std::iter::successors(Some(Stage::FIRST), |stage| stage.next()).take(50).collect();
+    assert_eq!(all.last(), Some(&Stage::OldInPlace));
+    let words: std::collections::BTreeSet<&str> = all.iter().map(|stage| stage.word()).collect();
+    assert_eq!(words.len(), all.len());
+    for stage in all {
+        assert_eq!(serde_json::to_string(&stage).unwrap(), format!("\"{}\"", stage.word()));
+    }
 }
