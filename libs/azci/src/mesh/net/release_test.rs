@@ -241,6 +241,15 @@ mod swap {
         path
     }
 
+    /// What an update does with the files: beside the program, a copy of the old one, a rename.
+    fn install(file: &Path, exe: &Path, version: &str, digest: Digest) -> Result<PathBuf, NotReplaced> {
+        let new = stage(file, exe, version, digest)?;
+        let prev = crate::machine_update::Files::of(exe).prev;
+        fs::copy(exe, &prev).unwrap();
+        fs::rename(new, exe).unwrap();
+        Ok(prev)
+    }
+
     /// [`install`] with the digest that the file has.
     fn swap_in(file: &Path, exe: &Path, version: &str) -> Result<PathBuf, NotReplaced> {
         install(file, exe, version, Digest::Id(&blobs::id_of_file(file).unwrap()))
@@ -270,46 +279,15 @@ mod swap {
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
         assert!(fs::read_to_string(&prev).unwrap().contains("0.1.0"));
         assert!(!dir.join("azci.new").exists(), "the copy beside it is gone");
-        // and back
-        rollback(&exe).unwrap();
-        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
-        assert!(fs::read_to_string(dir.join("azci.prev")).unwrap().contains("0.1.1"));
-        // one that was ended after the program was back and before the other one had its name
-        fs::rename(dir.join("azci.prev"), dir.join("azci.swap")).unwrap();
-        rollback(&exe).unwrap();
+        // the kept one is put beside it for the way back, and stays itself
+        assert_eq!(stage_kept(&exe).unwrap(), "0.1.0");
+        assert!(fs::read_to_string(dir.join("azci.new")).unwrap().contains("0.1.0"));
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
-        assert!(fs::read_to_string(dir.join("azci.prev")).unwrap().contains("0.1.0"));
         // what lies there does not run: the program stays
+        fs::remove_file(dir.join("azci.new")).unwrap();
         fs::write(dir.join("azci.prev"), "a part of a pro").unwrap();
-        assert!(rollback(&exe).unwrap_err().contains("nothing was changed"));
-        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
-        let left: Vec<_> = fs::read_dir(&*dir).unwrap().flatten().map(|entry| entry.file_name()).filter(|name| [".part", ".swap", ".new"].iter().any(|end| name.to_string_lossy().ends_with(end))).collect();
-        assert!(left.is_empty(), "{left:?}");
-    }
-
-    #[test]
-    fn there_is_a_program_at_every_moment_of_a_swap() {
-        let dir = scratch("release-moment");
-        let exe = program(&dir, "azci", "0.1.0");
-        let new = program(&dir, "downloaded", "0.1.1");
-        let (ends, seen) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0));
-        std::thread::scope(|scope| {
-            let look = scope.spawn(|| {
-                let mut gone = 0;
-                while !ends.load(std::sync::atomic::Ordering::Relaxed) {
-                    gone += usize::from(!exe.is_file());
-                    seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                gone
-            });
-            for _ in 0..10 {
-                swap_in(&new, &exe, "0.1.1").unwrap();
-                rollback(&exe).unwrap();
-            }
-            ends.store(true, std::sync::atomic::Ordering::Relaxed);
-            assert_eq!(look.join().unwrap(), 0);
-        });
-        assert!(seen.into_inner() > 0);
+        assert!(stage_kept(&exe).unwrap_err().contains("nothing was changed"));
+        assert!(!dir.join("azci.new").exists());
     }
 
     #[test]
@@ -434,7 +412,7 @@ mod swap {
     fn there_is_nothing_to_go_back_to_without_a_previous_file() {
         let dir = scratch("release-noprev");
         let exe = program(&dir, "azci", "0.1.0");
-        assert!(rollback(&exe).is_err());
+        assert!(stage_kept(&exe).unwrap_err().contains("to go back to"));
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
     }
 }

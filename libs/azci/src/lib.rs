@@ -245,6 +245,8 @@ mod tools;
 mod tools_list;
 pub mod update;
 #[cfg(feature = "mesh")]
+mod machine_update;
+#[cfg(feature = "mesh")]
 mod update_host;
 pub mod update_record;
 mod upload_paths;

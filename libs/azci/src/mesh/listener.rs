@@ -280,7 +280,7 @@ fn user_name() -> Option<String> {
 
 /// The service manager of this machine; `None` on a system without one, and when `AZCI_SERVICE=off` says the person wants no service
 /// made (a test bed, a machine where units are written by hand).
-fn manager_here() -> Option<Manager> {
+pub(crate) fn manager_here() -> Option<Manager> {
     if std::env::var("AZCI_SERVICE").is_ok_and(|v| v == "off") {
         return None;
     }
@@ -445,11 +445,31 @@ pub fn restart_if_installed(store: &Store, firewall: Option<Mode>) -> Option<Str
         .unwrap_or_else(|why| Some(format!("the listener could not be started again: {why}")))
 }
 
-/// Starts the listener again after `update` replaced the file `program`; the unit then runs that file by its own name.
-pub fn restart_after_update(store: &Store, program: &Path) -> Option<String> {
-    manager_here()?;
-    with_program(store, Some(program), |env, unit| restart_unit(env, unit, None, &mut service::run_for_real, &mut service::ask_for_real))
-        .unwrap_or_else(|why| Some(format!("the listener could not be started again: {why}")))
+/// Starts the listener again when one is installed; the unit then runs the file `program` by this name.
+///
+/// # Errors
+///
+/// It was not started.
+pub fn restart_with(store: &Store, program: &Path) -> Result<(), String> {
+    if manager_here().is_none() {
+        return Ok(());
+    }
+    with_program(store, Some(program), |env, unit| restart_unit(env, unit, None, &mut service::run_for_real, &mut service::ask_for_real)).map(drop)
+}
+
+/// Whether this machine has the service of the listener.
+pub fn is_installed_here(store: &Store) -> bool {
+    with_here(store, |env, unit| Ok(service::is_installed(env.manager, env.user_home, unit, &mut service::ask_for_real))).unwrap_or(false)
+}
+
+/// Whether the listener has nobody to serve: the machine is in no network yet.
+pub fn waits_for_a_network(store: &Store) -> bool {
+    with_here(store, |env, unit| Ok(state(env, unit, &mut service::ask_for_real, now_s()).waiting)).unwrap_or(false)
+}
+
+/// What the listener that serves now said last, when its process is there.
+pub fn serving(home: &Home) -> Option<Beat> {
+    beat_of(home, now_s()).filter(|beat| crate::ci_watch::process_is_alive(beat.pid))
 }
 
 /// Writes the unit again and starts it when the machine has one; the line to print, or `None` when no listener is installed.

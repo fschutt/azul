@@ -5,7 +5,12 @@
 //! taken over cannot bring back an older program. A program without that file did not come from the host: it is replaced only when the
 //! version of the release is higher.
 
-use std::{fmt, path::PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
+
+use azlin_update_flow::{flow::Report, journal::Stage};
 
 use serde_json::{json, Value};
 
@@ -13,6 +18,7 @@ use crate::{
     artifact::Machine,
     fsio,
     job::Store,
+    machine_update::{self, Files, Machine, NoUpdate, ThisMachine},
     mesh::net::release::{self, NotReplaced},
     program_source::{self, Newest, Source},
     runtime, update,
@@ -89,22 +95,14 @@ fn day_of(seconds: u64) -> String {
     crate::clock::iso_time(seconds.saturating_mul(1000)).chars().take(10).collect()
 }
 
-/// Whether the serial of the release stands beside the new program.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[must_use]
-pub enum SerialKept {
-    Kept,
-    /// The program is in place, and the file still holds the serial of the release before.
-    NotWritten(String),
-}
-
 /// What `--apply` did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Applied {
     /// Nothing was changed: the program is [`Standing::Current`], [`Standing::Ahead`] or [`Standing::OtherBuild`].
     Stayed { standing: Standing, newest: Newest },
-    Updated { to: String, previous: PathBuf, serial: SerialKept },
+    /// An update was made; its end says which program runs now.
+    Ran(Report),
 }
 
 /// Why there is no answer, or no new program. The program is as it was.
@@ -127,6 +125,7 @@ pub enum Trouble {
     /// Every file that this processor should run stopped on an illegal instruction.
     NoLevelRuns { version: String, tried: Vec<String> },
     NotReplaced(NotReplaced),
+    NoUpdate(NoUpdate),
 }
 
 impl fmt::Display for Trouble {
@@ -139,6 +138,7 @@ impl fmt::Display for Trouble {
             Trouble::NoProgram { version } => write!(f, "the newest release, azci {version}, has no program for {}", release::target()),
             Trouble::NoLevelRuns { version, tried } => write!(f, "this processor runs no program of azci {version} (tried: {}); the program is unchanged", tried.join(", ")),
             Trouble::NotReplaced(why) => write!(f, "{why}"),
+            Trouble::NoUpdate(why) => write!(f, "{why}"),
         }
     }
 }
@@ -213,20 +213,16 @@ fn turn(here: &Here) -> Result<std::fs::File, Trouble> {
     fsio::lock_file_for(&lock, TURN_WAIT).map_err(Trouble::Program)?.ok_or(Trouble::Busy(lock))
 }
 
-/// Writes the serial of the release beside the program. It is no secret: the next one who asks can be another user than root.
-fn keep_serial(here: &Here, serial: u128) -> SerialKept {
-    let file = here.serial_file();
-    let written = fsio::write_private(&file, format!("{serial}\n"));
+/// Writes the serial of a release into `file`. It is no secret: the next one who asks can be another user than root.
+fn keep_serial(file: &Path, serial: u128) -> Result<(), String> {
+    fsio::write_private(file, format!("{serial}\n"))?;
     #[cfg(unix)]
-    let written = written.and_then(|()| std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644)).map_err(|e| fsio::io_error(&file, &e)));
-    match written {
-        Ok(()) => SerialKept::Kept,
-        Err(why) => SerialKept::NotWritten(why),
-    }
+    std::fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o644)).map_err(|e| fsio::io_error(file, &e))?;
+    Ok(())
 }
 
-/// Puts the program of the newest release in the place of this one.
-pub fn apply(source: &Source, here: &Here) -> Result<Applied, Trouble> {
+/// Puts the program of the newest release in the place of this one, in the order of [`machine_update`].
+pub fn apply(source: &Source, here: &Here, machine: &mut dyn Machine, on: &mut dyn FnMut(Stage)) -> Result<Applied, Trouble> {
     release::replaceable(&here.program).map_err(Trouble::NotReplaced)?;
     let newest = program_source::look(source).map_err(Trouble::Host)?;
     let _turn = match standing(here, &newest)? {
@@ -236,7 +232,7 @@ pub fn apply(source: &Source, here: &Here) -> Result<Applied, Trouble> {
             // the bytes say that it came from this release: an update that was ended before its last step did not write that down
             if !matches!(origin_of(here)?, Origin::Release(installed) if installed == newest.serial) {
                 if let Ok(_turn) = turn(here) {
-                    let _ = keep_serial(here, newest.serial); // drop: the program is the right one, and the next look tries it again
+                    let _ = keep_serial(&here.serial_file(), newest.serial); // drop: the program is the right one, and the next look tries it again
                 }
             }
             return Ok(Applied::Stayed { standing: Standing::Current, newest });
@@ -249,18 +245,20 @@ pub fn apply(source: &Source, here: &Here) -> Result<Applied, Trouble> {
         Standing::NoProgram => return Err(Trouble::NoProgram { version: newest.version }),
         stays @ (Standing::Current | Standing::Ahead | Standing::OtherBuild) => return Ok(Applied::Stayed { standing: stays, newest }),
     }
+    let files = Files::of(&here.program);
+    let own = machine_update::turn(&files).map_err(Trouble::NoUpdate)?;
     let mut tried = Vec::new();
     for file in newest.files_for(here.os, here.arch, &here.levels) {
         let was_here = program_source::place_of(source.store_root, file).is_file();
         let fetched = program_source::fetch(source, &newest, file).map_err(Trouble::Host)?;
-        let done = release::install(&fetched, &here.program, &newest.version, release::Digest::Sha256(&file.sha256));
+        let done = release::stage(&fetched, &here.program, &newest.version, release::Digest::Sha256(&file.sha256));
         match done {
-            Ok(previous) => {
+            Ok(_) => {
                 if !was_here {
                     let _ = std::fs::remove_file(&fetched); // drop: a second copy of the program that is in place now
                 }
-                let serial = keep_serial(here, newest.serial);
-                return Ok(Applied::Updated { to: newest.version, previous, serial });
+                keep_serial(&files.new_serial, newest.serial).map_err(Trouble::Serial)?;
+                return machine_update::bring(&own, files, &here.azci, &newest.version, machine, on).map(Applied::Ran).map_err(Trouble::NoUpdate);
             }
             Err(NotReplaced::IllegalInstruction) => {
                 let _ = std::fs::remove_file(&fetched); // drop: a program that this processor does not run
@@ -323,25 +321,22 @@ pub fn show(store: &Store, json_out: bool) -> Result<u8, String> {
 
 /// `azci update --apply` without a network.
 pub fn take(store: &Store, json_out: bool) -> Result<u8, String> {
+    machine_update::stay_without_a_terminal();
     let fetched = Fetched::into(store)?;
     let (source, here) = (Source::of_this_computer(&fetched.folder), Here::this_computer()?);
-    let applied = apply(&source, &here)?;
+    let applied = apply(&source, &here, &mut ThisMachine::new(store), &mut machine_update::say_step)?;
     if json_out {
         crate::say_json(&answer(&source.base, &here, &applied));
-        return Ok(0);
     }
     match applied {
-        Applied::Stayed { standing, newest } => crate::say(&standing.sentence(&here, &newest)),
-        Applied::Updated { to, previous, serial } => {
-            crate::say(&format!("updated azci {} -> {to} (from {}): {}", here.azci, source.base, here.program.display()));
-            crate::say(&format!("the old file is {}; `azci update --rollback` puts it back.", previous.display()));
-            match serial {
-                SerialKept::Kept => {}
-                SerialKept::NotWritten(why) => crate::say(&format!("the program is in place, but the serial of the release was not written: {why}")),
+        Applied::Stayed { standing, newest } => {
+            if !json_out {
+                crate::say(&standing.sentence(&here, &newest));
             }
+            Ok(0)
         }
+        Applied::Ran(report) => Ok(machine_update::say_end(&report, json_out)),
     }
-    Ok(0)
 }
 
 /// The JSON of `--apply`: the keys are the ones of an update from a member of a network.
@@ -351,11 +346,7 @@ fn answer(base: &str, here: &Here, applied: &Applied) -> Value {
             "v": 1, "ok": true, "updated": false, "version": here.azci, "target": release::target(), "source": base, "latest": newest.version,
             "state": standing.word(), "why": standing.sentence(here, newest),
         }),
-        Applied::Updated { to, previous, serial } => json!({
-            "v": 1, "ok": true, "updated": true, "from": here.azci, "to": to, "source": base, "file": here.program.display().to_string(),
-            "previous": previous.display().to_string(), "listener": Value::Null,
-            "serial_not_written": match serial { SerialKept::Kept => None, SerialKept::NotWritten(why) => Some(why) },
-        }),
+        Applied::Ran(report) => machine_update::answer(report, base, &here.program),
     }
 }
 

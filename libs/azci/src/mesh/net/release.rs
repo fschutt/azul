@@ -421,40 +421,18 @@ pub fn replaceable(exe: &Path) -> Result<(), NotReplaced> {
     }
 }
 
-/// Swaps the program at `exe` for `file`: the file is copied beside it, the copy must have the `digest` of the signed text, it is run
-/// once with `--version` (which must say `azci <version>`, with or without the build part `+g<commit>` after the version), the running
-/// one stays as `<exe>.prev`, and the new one takes its name in one step: whatever happens, there is a whole program at `exe`. The path
-/// of the old file is the result.
-pub fn install(file: &Path, exe: &Path, version: &str, digest: Digest) -> Result<PathBuf, NotReplaced> {
+/// Puts `file` beside the program at `exe`, as `<exe>.new`: the copy must have the `digest` of the signed text, and it is run once with
+/// `--version` (which must say `azci <version>`, with or without the build part `+g<commit>` after the version). `machine_update` then puts it in.
+pub fn stage(file: &Path, exe: &Path, version: &str, digest: Digest) -> Result<PathBuf, NotReplaced> {
     replaceable(exe)?;
-    let disk = |path: &Path, e: io::Error| NotReplaced::Disk(format!("{}: {e}", path.display()));
-    let (Some(name), Some(dir)) = (exe.file_name().map(|name| name.to_string_lossy().to_string()), exe.parent()) else {
-        return Err(NotReplaced::Disk(format!("{} is not the path of a program", exe.display())));
-    };
-    let (new, prev) = (dir.join(format!("{name}.new")), dir.join(format!("{name}.prev")));
-    let done = put_beside(file, exe, &new, version, digest).and_then(|()| {
-        // the old program keeps its name until the new one takes it
-        keep_as(exe, &prev).map_err(|e| disk(&prev, e))?;
-        fs::rename(&new, exe).map_err(|e| disk(exe, e))
-    });
-    if done.is_err() {
-        let _ = fs::remove_file(&new);
+    let new = crate::machine_update::Files::of(exe).new;
+    match put_beside(file, exe, &new, version, digest) {
+        Ok(()) => Ok(new),
+        Err(why) => {
+            let _ = fs::remove_file(&new); // drop: the copy that does not fit; the reason is told
+            Err(why)
+        }
     }
-    done.map(|()| prev)
-}
-
-/// Gives the file at `from` the second name `to`, or a copy where the disk has no second names. What stood at `to` stays until the
-/// new one is whole.
-fn keep_as(from: &Path, to: &Path) -> io::Result<()> {
-    let mut name = to.as_os_str().to_os_string();
-    name.push(".part");
-    let part = PathBuf::from(name);
-    let _ = fs::remove_file(&part); // drop: what an earlier try left there; one that stays makes the next line fail
-    let made = fs::hard_link(from, &part).or_else(|_| fs::copy(from, &part).and_then(|_| fs::File::open(&part)?.sync_all()));
-    let done = made.and_then(|()| fs::rename(&part, to));
-    // two names of one file are not renamed: the first one stays
-    let _ = fs::remove_file(&part); // drop: it is gone already, or the error above says why it was not made
-    done
 }
 
 /// Copies `file` to `new`, whole on the disk and with the mode of the program at `exe`, looks whether it has the `digest`, and runs it once.
@@ -498,33 +476,18 @@ pub fn program_mode(exe: &Path) -> u32 {
     }
 }
 
-/// Puts the file that `install` kept as `<exe>.prev` back; the file that runs now becomes the new `.prev`. There is a program at `exe`
-/// at every moment.
-pub fn rollback(exe: &Path) -> Result<PathBuf, String> {
-    if cfg!(windows) {
-        return Err("a running program cannot be replaced on Windows".to_string());
+/// Puts the kept program beside the one that runs, as [`stage`] does with a new one, and says its version: going back is an update like any other, with its
+/// tests and its own way back.
+pub fn stage_kept(exe: &Path) -> Result<String, String> {
+    replaceable(exe)?;
+    let files = crate::machine_update::Files::of(exe);
+    if !files.prev.is_file() {
+        return Err(format!("there is no {} to go back to", files.prev.display()));
     }
-    if let Some(who) = owned_by(exe) {
-        return Err(format!("{} belongs to {who}", exe.display()));
-    }
-    let name = exe.file_name().ok_or("the program has no file name")?.to_string_lossy().to_string();
-    let dir = exe.parent().ok_or("the program has no folder")?;
-    let (prev, swap) = (dir.join(format!("{name}.prev")), dir.join(format!("{name}.swap")));
-    // one that was ended before its last step left the other program there
-    if !prev.is_file() && swap.is_file() {
-        fs::rename(&swap, &prev).map_err(|e| format!("{}: {e}", prev.display()))?;
-    }
-    if !prev.is_file() {
-        return Err(format!("there is no {} to go back to", prev.display()));
-    }
-    let said = version_of(&prev).map_err(|why| format!("{why}; nothing was changed"))?;
-    keep_as(exe, &swap).map_err(|e| format!("{}: {e}; nothing was changed", swap.display()))?;
-    if let Err(e) = fs::rename(&prev, exe) {
-        let _ = fs::remove_file(&swap); // drop: the second name of the program that stays; the error is told
-        return Err(format!("{}: {e}; nothing was changed", prev.display()));
-    }
-    fs::rename(&swap, &prev).map_err(|e| format!("azci {said} is back, but the other one is still called {}: {e}", swap.display()))?;
-    Ok(prev)
+    let version = version_of(&files.prev).map_err(|why| format!("{why}; nothing was changed"))?;
+    let sha256 = crate::runtime::sha256(&files.prev)?;
+    stage(&files.prev, exe, &version, Digest::Sha256(&sha256))?;
+    Ok(version)
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -1063,6 +1063,7 @@ dependencies = [
  "azlin-storage-azul",
  "azlin-tls",
  "azlin-trust",
+ "azlin-update-flow",
  "azlin-workspace-core",
  "azul-dll",
  "flate2",

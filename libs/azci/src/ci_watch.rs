@@ -1166,7 +1166,7 @@ fn removal_line(manager_word: &str, unit_name: &str, was_there: bool) -> String 
 
 /// Whether a process with this id exists.
 #[cfg(unix)]
-fn process_is_alive(pid: u32) -> bool {
+pub(crate) fn process_is_alive(pid: u32) -> bool {
     let Ok(pid) = i32::try_from(pid) else { return false };
     // SAFETY: signal 0 only asks whether the process exists; every error except ESRCH means that it exists.
     unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) }
@@ -1174,7 +1174,7 @@ fn process_is_alive(pid: u32) -> bool {
 
 /// A process of another kind of system is taken as alive: the pid file of the run is the only word about it.
 #[cfg(not(unix))]
-fn process_is_alive(_pid: u32) -> bool {
+pub(crate) fn process_is_alive(_pid: u32) -> bool {
     true
 }
 

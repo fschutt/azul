@@ -21,6 +21,7 @@
 
 use std::{io::BufRead, sync::Arc, time::Duration};
 
+use azlin_update_flow::flow::End;
 use serde_json::{json, Value};
 
 use crate::{
@@ -28,6 +29,7 @@ use crate::{
     clock::now_s,
     job::Store,
     log_keep,
+    machine_update::{self, Files, ThisMachine},
     mesh::{firewall, listener, settings},
     textfmt::id12,
 };
@@ -959,13 +961,14 @@ fn update_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let json_out = take_flag(&mut args, "--json");
     let (apply, rollback) = (take_flag(&mut args, "--apply"), take_flag(&mut args, "--rollback"));
+    let go_on = take_flag(&mut args, "--continue");
     let publish = take_value(&mut args, "--publish")?;
     let (version, target) = (take_value(&mut args, "--version")?, take_value(&mut args, "--target")?);
     if let Some(extra) = args.first() {
-        return Err(format!("usage: azci update [--json] | --apply | --rollback | --publish FILE [--version V] [--target T]; not {extra:?}"));
+        return Err(format!("usage: azci update [--json] | --apply | --rollback | --continue | --publish FILE [--version V] [--target T]; not {extra:?}"));
     }
-    if usize::from(apply) + usize::from(rollback) + usize::from(publish.is_some()) > 1 {
-        return Err("--apply, --rollback and --publish are three different things: one at a time".to_string());
+    if [apply, rollback, go_on, publish.is_some()].iter().filter(|given| **given).count() > 1 {
+        return Err("--apply, --rollback, --continue and --publish are different things: one at a time".to_string());
     }
     if (version.is_some() || target.is_some()) && publish.is_none() {
         return Err("--version and --target go with --publish".to_string());
@@ -973,16 +976,20 @@ fn update_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     if let Some(file) = publish {
         return publish_release(&file, version, target, json_out);
     }
+    if go_on {
+        return machine_update::continue_command(store, json_out);
+    }
     if rollback {
-        // the file and not a link to it: the old one lies beside the file
-        let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(s)?;
-        let prev = release::rollback(&exe)?;
+        machine_update::stay_without_a_terminal();
+        let files = Files::of_this_process()?;
+        let turn = machine_update::turn(&files).map_err(|why| why.to_string())?;
+        let version = release::stage_kept(&files.program)?;
+        let program = files.program.clone();
+        let report = machine_update::bring(&turn, files, &crate::update::build(), &version, &mut ThisMachine::new(store), &mut machine_update::say_step).map_err(|why| why.to_string())?;
         if json_out {
-            crate::say_json(&json!({"v": 1, "ok": true, "rolled_back": true, "file": exe.display().to_string(), "previous": prev.display().to_string()}));
-        } else {
-            crate::say(&format!("went back: {} is the file that was {}; the one that ran is {} now", exe.display(), prev.display(), prev.display()));
+            crate::say_json(&machine_update::answer(&report, "", &program));
         }
-        return Ok(0);
+        return Ok(machine_update::say_end(&report, json_out));
     }
     if apply {
         return apply_update(store, json_out);
@@ -1049,6 +1056,9 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
         return crate::update_host::take(store, json_out);
     }
     release::replaceable(&exe)?;
+    machine_update::stay_without_a_terminal();
+    let files = Files::of(&exe);
+    let turn = machine_update::turn(&files).map_err(|why| why.to_string())?;
     let relay = settings::load(store).relay;
     let rt = runtime()?;
     // The kinds of file this machine takes, the best processor level first (`artifact::release_kinds`).
@@ -1058,7 +1068,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
         let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
         let caller = Caller::new(&bound.endpoint, &home, &identity)?;
         let blob_store = BlobStore::open(home.blobs_dir())?;
-        let mut got: Option<(release::Release, Value, String, std::path::PathBuf)> = None;
+        let mut got: Option<(release::Release, Value, String)> = None;
         let mut notes: Vec<String> = Vec::new();
         let mut failure: Option<String> = None;
         'kinds: for (at, kind) in kinds.iter().enumerate() {
@@ -1095,9 +1105,9 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
                     continue;
                 }
                 let blob = blob_store.path(&found.id);
-                match release::install(&blob, &exe, &found.version, release::Digest::Id(&found.id)) {
-                    Ok(prev) => {
-                        got = Some((found, envelope, target.name.clone(), prev));
+                match release::stage(&blob, &exe, &found.version, release::Digest::Id(&found.id)) {
+                    Ok(_) => {
+                        got = Some((found, envelope, target.name.clone()));
                         break 'kinds;
                     }
                     Err(release::NotReplaced::IllegalInstruction) if at + 1 < kinds.len() => {
@@ -1121,7 +1131,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     for note in &notes {
         eprintln!("AzCI: {note}");
     }
-    let Some((found, envelope, from, prev)) = got else {
+    let Some((found, envelope, from)) = got else {
         if json_out {
             crate::say_json(&json!({"v": 1, "ok": true, "updated": false, "version": current, "target": mine, "why": "no member holds a newer release for this machine", "notes": notes}));
         } else {
@@ -1129,23 +1139,19 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
         }
         return Ok(0);
     };
-    // this machine holds it now and hands it on
     let blob = BlobStore::open(home.blobs_dir())?.path(&found.id);
-    let _ = release::keep(&home, &envelope, &found, Some(&blob));
-    let _ = std::fs::remove_file(&blob);
-    // the listener service runs the new program from its next start; it is started again here when no job runs on this machine
-    let restarted = if crate::update::running_here(store) == 0 { listener::restart_after_update(store, &exe) } else { None };
-    if json_out {
-        crate::say_json(&json!({"v": 1, "ok": true, "updated": true, "from": current, "to": found.version, "source": from, "file": exe.display().to_string(), "previous": prev.display().to_string(), "listener": restarted}));
-    } else {
-        crate::say(&format!("updated azci {current} -> {} (from {from}): {}", found.version, exe.display()));
-        crate::say(&format!("the old file is {}; `azci update --rollback` puts it back.", prev.display()));
-        match restarted {
-            Some(line) => crate::say(&line),
-            None => crate::say("A running listener keeps the old version until it is started again: `azci join NAME` does that when no job runs here."),
+    let report = machine_update::bring(&turn, files, current, &found.version, &mut ThisMachine::new(store), &mut machine_update::say_step).map_err(|why| why.to_string())?;
+    // a machine hands on only what it runs itself
+    if matches!(report.end, End::Done { .. }) {
+        if let Err(why) = release::keep(&home, &envelope, &found, Some(&blob)) {
+            eprintln!("AzCI: this machine does not hand the release on: {why}");
         }
     }
-    Ok(0)
+    let _ = std::fs::remove_file(&blob); // drop: a second copy; the next clean-up of the folder takes it
+    if json_out {
+        crate::say_json(&machine_update::answer(&report, &from, &exe));
+    }
+    Ok(machine_update::say_end(&report, json_out))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
