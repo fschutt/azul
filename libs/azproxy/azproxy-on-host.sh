@@ -65,6 +65,7 @@ on_server() { ssh "${ssh_words[@]}" "$login" 'set -eu; if [ "$(id -u)" = 0 ]; th
 wait_for() {
   local got="" until=$((SECONDS + $4))
   while [ "$SECONDS" -lt "$until" ]; do
+    # drop: no answer yet is a wrong answer, which is asked for again until the time is over
     got="$(on_server "curl -s --max-time 20 -H 'Host: $1' 'http://127.0.0.1:$port$2'" || true)"
     case "$got" in *"$3"*) return 0 ;; esac
     sleep 2
@@ -153,10 +154,10 @@ step "take one site away, then azproxy"
 installed=no
 left="$(there)"
 [ -z "$left" ] || fail "still there: $left"
-active="$(on_server "for U in $units; do $systemctl is-active \"\$U\" || true; done" | grep -cx active || true)"
-[ "$active" = 0 ] || fail "a service still runs"
+active="$(on_server "for U in $units; do if $systemctl is-active --quiet \"\$U\"; then echo \"\$U\"; fi; done")"
+[ -z "$active" ] || fail "still runs: $active"
 kept='/var/backups/azproxy'
 [ "$mode" = system ] || kept='$HOME/azproxy-kept'
-on_server "echo \"kept  \$(\$S ls -d $kept/* 2>/dev/null | tr '\n' ' ')\"" || true
+on_server "echo \"kept  \$(\$S ls -d $kept/* 2>/dev/null | tr '\n' ' ')\""
 
 printf '\nPROVED on %s (%s), mode %s. The files of this try: %s\n' "$login" "$arch" "$mode" "$base"
