@@ -5754,3 +5754,59 @@ azworkspace-address-add-title = Add address
 azworkspace-address-add = Add address
 azworkspace-address-label = Email address
 azworkspace-address-placeholder = anna@example.com
+
+# The test of the mail server ("Test mail"), before and after an update
+azworkspace-mail-needs-update = Mail server needs an update
+azworkspace-mail-needs-update-body = The mail server on { $server } has a known security hole. An update closes it.
+azworkspace-mailcheck-title = Test mail
+azworkspace-mailcheck-go = Test mail
+azworkspace-mailcheck-again = Test again
+azworkspace-mailcheck-busy = Testing mail
+azworkspace-mailcheck-works = Mail works.
+azworkspace-mailcheck-broken = The mail test found a fault.
+azworkspace-mailcheck-sign-ok = { $address } can sign in ({ $way }).
+azworkspace-mailcheck-sign-refused = { $address } cannot sign in ({ $way }): the password is refused.
+azworkspace-mailcheck-sign-certificate = { $address } cannot sign in ({ $way }): the certificate is not valid.
+azworkspace-mailcheck-sign-closed = { $address } cannot sign in ({ $way }): the mail server does not answer.
+azworkspace-mailcheck-sign-failed = { $address } cannot sign in ({ $way }, code { $code }).
+azworkspace-mailcheck-mail-ok = Mail from { $from } to { $to } arrived.
+azworkspace-mailcheck-mail-not-sent = { $from } cannot send mail.
+azworkspace-mailcheck-mail-late = Mail from { $from } to { $to } did not arrive within { $seconds } seconds.
+azworkspace-mailcheck-incoming-ok = Mail from other servers is accepted and delivered.
+azworkspace-mailcheck-incoming-bad = Mail from other servers does not arrive.
+azworkspace-mailcheck-signature-ok = Sent mail carries the valid signature of { $domain } (DKIM).
+azworkspace-mailcheck-signature-bad = The signature of sent mail is wrong or missing (DKIM, { $domain }).
+azworkspace-mailcheck-signature-unknown = Signature not tested: the DKIM key of { $domain } was not found in DNS.
+azworkspace-mailcheck-stranger-ok = Strangers cannot send through the server.
+azworkspace-mailcheck-stranger-bad = Strangers can send mail through the server.
+azworkspace-mailcheck-stranger-unknown = Not tested: whether strangers can send through the server.
+azworkspace-mailcheck-dav-ok = { $what ->
+    [CalDAV] Calendars work.
+   *[other] Contacts work.
+}
+azworkspace-mailcheck-dav-bad = { $what ->
+    [CalDAV] Calendars do not answer (code { $code }).
+   *[other] Contacts do not answer (code { $code }).
+}
+azworkspace-mailcheck-port-ok = Port { $port } answers from here.
+azworkspace-mailcheck-port-bad = Port { $port } does not answer from here.
+azworkspace-mailcheck-port-25 = Port { $port } not tested: this network lets nobody out to it.
+azworkspace-mailcheck-record-ok = { $what } record of { $domain } found.
+azworkspace-mailcheck-record-none = { $domain } has no { $what } record.
+azworkspace-mailcheck-record-unknown = { $what } record not tested: DNS does not answer.
+azworkspace-mailcheck-record-changed = The { $what } record changed during the update.
+azworkspace-mailcheck-outside = Not tested: a mail from the internet.
+azworkspace-mailcheck-others = { $count ->
+    [one] 1 mailbox not tested: its password is not on this computer.
+   *[other] { $count } mailboxes not tested: their passwords are not on this computer.
+}
+azworkspace-mailcheck-no-tester = The server did not make the test mailbox.
+azworkspace-mailcheck-tester-left = The test mailbox { $name } is still on the server. The next test removes it.
+azworkspace-mailcheck-no-answer = The mail test did not finish.
+azworkspace-mailcheck-silent = Incoming mail was paused for { $minutes ->
+    [one] 1 minute.
+   *[other] { $minutes } minutes.
+}
+azworkspace-upgrade-step-mail-before = Test mail
+azworkspace-upgrade-step-mail-after = Test mail with new version
+azworkspace-upgrade-change-test = Mail is tested before and after. If something stops working, Azlin goes back by itself.

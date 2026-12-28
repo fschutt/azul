@@ -5754,3 +5754,59 @@ azworkspace-address-add-title = Adresse hinzufügen
 azworkspace-address-add = Adresse hinzufügen
 azworkspace-address-label = E-Mail-Adresse
 azworkspace-address-placeholder = anna@example.com
+
+# Der Test des Mailservers („Mail testen“), vor und nach einem Update
+azworkspace-mail-needs-update = Mailserver braucht ein Update
+azworkspace-mail-needs-update-body = Der Mailserver auf { $server } hat eine bekannte Sicherheitslücke. Ein Update schließt sie.
+azworkspace-mailcheck-title = Mail testen
+azworkspace-mailcheck-go = Mail testen
+azworkspace-mailcheck-again = Noch einmal testen
+azworkspace-mailcheck-busy = Mail wird getestet
+azworkspace-mailcheck-works = Mail funktioniert.
+azworkspace-mailcheck-broken = Der Mailtest hat einen Fehler gefunden.
+azworkspace-mailcheck-sign-ok = { $address } kann sich anmelden ({ $way }).
+azworkspace-mailcheck-sign-refused = { $address } kann sich nicht anmelden ({ $way }): Das Passwort wird abgelehnt.
+azworkspace-mailcheck-sign-certificate = { $address } kann sich nicht anmelden ({ $way }): Das Zertifikat ist nicht gültig.
+azworkspace-mailcheck-sign-closed = { $address } kann sich nicht anmelden ({ $way }): Der Mailserver antwortet nicht.
+azworkspace-mailcheck-sign-failed = { $address } kann sich nicht anmelden ({ $way }, Code { $code }).
+azworkspace-mailcheck-mail-ok = Mail von { $from } an { $to } ist angekommen.
+azworkspace-mailcheck-mail-not-sent = { $from } kann keine Mail senden.
+azworkspace-mailcheck-mail-late = Mail von { $from } an { $to } ist nicht innerhalb von { $seconds } Sekunden angekommen.
+azworkspace-mailcheck-incoming-ok = Mail von anderen Servern wird angenommen und zugestellt.
+azworkspace-mailcheck-incoming-bad = Mail von anderen Servern kommt nicht an.
+azworkspace-mailcheck-signature-ok = Gesendete Mail trägt die gültige Signatur von { $domain } (DKIM).
+azworkspace-mailcheck-signature-bad = Die Signatur gesendeter Mail ist falsch oder fehlt (DKIM, { $domain }).
+azworkspace-mailcheck-signature-unknown = Signatur nicht getestet: Der DKIM-Schlüssel von { $domain } wurde im DNS nicht gefunden.
+azworkspace-mailcheck-stranger-ok = Fremde können nicht über den Server senden.
+azworkspace-mailcheck-stranger-bad = Fremde können Mail über den Server senden.
+azworkspace-mailcheck-stranger-unknown = Nicht getestet: ob Fremde über den Server senden können.
+azworkspace-mailcheck-dav-ok = { $what ->
+    [CalDAV] Kalender funktionieren.
+   *[other] Kontakte funktionieren.
+}
+azworkspace-mailcheck-dav-bad = { $what ->
+    [CalDAV] Kalender antworten nicht (Code { $code }).
+   *[other] Kontakte antworten nicht (Code { $code }).
+}
+azworkspace-mailcheck-port-ok = Port { $port } antwortet von hier aus.
+azworkspace-mailcheck-port-bad = Port { $port } antwortet von hier aus nicht.
+azworkspace-mailcheck-port-25 = Port { $port } nicht getestet: Dieses Netz lässt niemanden dorthin.
+azworkspace-mailcheck-record-ok = { $what }-Eintrag von { $domain } gefunden.
+azworkspace-mailcheck-record-none = { $domain } hat keinen { $what }-Eintrag.
+azworkspace-mailcheck-record-unknown = { $what }-Eintrag nicht getestet: Das DNS antwortet nicht.
+azworkspace-mailcheck-record-changed = Der { $what }-Eintrag hat sich während des Updates geändert.
+azworkspace-mailcheck-outside = Nicht getestet: eine Mail aus dem Internet.
+azworkspace-mailcheck-others = { $count ->
+    [one] 1 Postfach nicht getestet: Sein Passwort ist nicht auf diesem Computer.
+   *[other] { $count } Postfächer nicht getestet: Ihre Passwörter sind nicht auf diesem Computer.
+}
+azworkspace-mailcheck-no-tester = Der Server hat das Testpostfach nicht angelegt.
+azworkspace-mailcheck-tester-left = Das Testpostfach { $name } ist noch auf dem Server. Der nächste Test entfernt es.
+azworkspace-mailcheck-no-answer = Der Mailtest wurde nicht fertig.
+azworkspace-mailcheck-silent = Eingehende Mail war { $minutes ->
+    [one] 1 Minute
+   *[other] { $minutes } Minuten
+} angehalten.
+azworkspace-upgrade-step-mail-before = Mail testen
+azworkspace-upgrade-step-mail-after = Mail mit der neuen Version testen
+azworkspace-upgrade-change-test = Mail wird vorher und nachher getestet. Funktioniert danach etwas nicht mehr, geht Azlin von selbst zurück.

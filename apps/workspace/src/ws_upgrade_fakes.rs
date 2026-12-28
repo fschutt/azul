@@ -10,6 +10,7 @@
 use std::sync::Mutex;
 
 use azworkspace_core::{
+    mail_check_fake::Sick,
     ssh::Output,
     upgrade_run::Baseline,
     words::{Outcome, Words},
@@ -38,6 +39,8 @@ pub(crate) enum Trouble {
     NoSpace,
     /// The new version does not start: the app goes back by itself.
     NewDoesNotStart,
+    /// The new version runs, and nobody can sign in over TLS: the app goes back by itself.
+    NewLosesMail,
     /// The new version does not start and the old one cannot be put back.
     RollbackFails,
     /// The connection breaks after the copy was made.
@@ -310,6 +313,11 @@ impl UpgradeServer {
     /// The version of the mail program that runs, as `1.2.4`.
     pub(crate) fn version(&self) -> String {
         self.with(|state| state.version())
+    }
+
+    /// What does not work for mail programs with the version that runs.
+    pub(crate) fn sick(&self) -> Sick {
+        self.with(|state| if state.trouble == Trouble::NewLosesMail && state.link != OLD { Sick::Certificate } else { Sick::Nothing })
     }
 
     /// Whether the mail program runs.

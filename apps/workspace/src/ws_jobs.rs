@@ -1109,7 +1109,10 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 ws.services.approved = Arc::new(Approved::default().with_list(Some(*list)));
             }
             crate::ws_versions::tell(ws);
-            Next::nothing()
+            // the page of the programs asks the servers itself; with another page open they are asked here, when their keys are at hand
+            let asks = ws.services.sample_dns.is_none() && !ws.shows_programs() && !ws.servers_wait_for_keys();
+            let servers: Vec<String> = ws.workspace.servers.iter().filter(|server| asks && server.roles.contains(&admin_model::ServerRole::Mail)).map(|server| server.id.clone()).collect();
+            Next { jobs: servers.iter().filter_map(|server| facts_job(ws, server)).collect(), ..Next::nothing() }
         }
         WsResult::Facts { server, result, at } => {
             let look = VersionsLook { server: server.clone(), at, facts: result.map(|f| *f) };
