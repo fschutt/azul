@@ -122,6 +122,81 @@ pub enum RefKind {
     PageSender,
     /// A deploy key of a site. The id is the one on the list of the servers, the label its name and its last use.
     DeployKey,
+    /// Everything that runs as an account of a server: [`Ends::EverythingOf`]. The id is the account. It lets nobody in, and goes with the keys.
+    ServerAccount,
+}
+
+/// What ends at a server when a key is taken out of the file of an account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ends {
+    /// The ssh sessions that were opened with the key. Everything else of the account goes on.
+    SessionsOfKey,
+    /// All programs and services of the account.
+    EverythingOf(String),
+}
+
+impl Ends {
+    /// What ends with a thing. `None`: it is no thing of a server login.
+    #[must_use]
+    pub fn of(item: &Ref) -> Option<Ends> {
+        match item.kind {
+            RefKind::SshKey => Some(Ends::SessionsOfKey),
+            RefKind::ServerAccount => Some(Ends::EverythingOf(item.id.clone())),
+            RefKind::Mailbox
+            | RefKind::AppPassword
+            | RefKind::ApiKey
+            | RefKind::MailApp
+            | RefKind::MailGrant
+            | RefKind::AdminPassword
+            | RefKind::SiteMember
+            | RefKind::PreviewLinks
+            | RefKind::Machine
+            | RefKind::DriveMember
+            | RefKind::PageSender
+            | RefKind::DeployKey => None,
+        }
+    }
+}
+
+/// Who an account of a server is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountUse {
+    /// One key opens it, and nothing runs there without that person.
+    OnePerson,
+    /// Services, timers or other programs run there, more than one key opens it, or nobody can say.
+    Shared,
+    /// Root, or the login of the workspace itself: its programs are never ended.
+    Ours,
+}
+
+/// An account of a server whose file of keys has one in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub name: String,
+    pub usage: AccountUse,
+    /// The ids of the keys that open it.
+    pub keys: Vec<String>,
+}
+
+impl Account {
+    /// The thing that stands for everything that runs there. `None`: that may not be ended.
+    #[must_use]
+    pub fn everything(&self) -> Option<Ref> {
+        match self.usage {
+            AccountUse::OnePerson | AccountUse::Shared => Some(Ref::new(RefKind::ServerAccount, self.name.as_str(), "")),
+            AccountUse::Ours => None,
+        }
+    }
+}
+
+/// The ssh sessions that are open at a server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Sessions {
+    /// The place is no server, or its log does not say which key opened which session.
+    #[default]
+    NotKnown,
+    /// The key of each session, one entry for each session. Not the one of this computer.
+    Of(Vec<String>),
 }
 
 /// One thing that lets somebody in.
@@ -176,6 +251,9 @@ pub struct Seen {
     /// What else lets somebody in or sends something out, by name: a mailing list with an address of another
     /// domain, a hook, a program that hands out keys. A person has to look at these.
     pub outside: Vec<String>,
+    /// The accounts of a server that somebody has a key for.
+    pub accounts: Vec<Account>,
+    pub sessions: Sessions,
 }
 
 /// Something a person holds, when the place itself does not say whose it is.
@@ -257,6 +335,9 @@ pub enum Hand {
     /// Things that were taken away and are there again, where it is not sure that they should go: the person is
     /// here, or somebody else has a machine of that name now.
     Back { place: Place, items: Vec<Ref> },
+    /// Keys that were taken out of a server and were there again at once: a program of these accounts writes them. `items` are the keys, and
+    /// the accounts whose programs may be ended.
+    WroteBack { place: Place, items: Vec<Ref>, accounts: Vec<String> },
     /// Only one login of a server could be read.
     ServerPartial { server: Id },
     /// The mailbox on a device that is lost.
@@ -291,6 +372,7 @@ impl Hand {
             Hand::Foreign { place: Place::DeployKeys { .. }, .. } => Words::new("azworkspace-access-keys-ask"),
             Hand::Foreign { items, .. } => Words::new("azworkspace-access-hand-foreign").arg("count", items.len()),
             Hand::Back { items, .. } => Words::new("azworkspace-access-hand-back").arg("count", items.len()),
+            Hand::WroteBack { accounts, .. } => Words::new("azworkspace-access-hand-wrote-back").arg("names", outside_name(&accounts.join(", "))),
             Hand::ServerPartial { .. } => Words::new("azworkspace-access-hand-partial"),
             Hand::DeviceMail { address } => Words::new("azworkspace-access-hand-device-mail").arg("address", address),
             Hand::Devices { count, max } => Words::new("azworkspace-access-hand-devices").arg("count", count).arg("max", max),
@@ -328,7 +410,7 @@ impl Work {
     #[must_use]
     pub fn place(&self) -> Option<&Place> {
         match self {
-            Work::Take { place, .. } | Work::Look { place, .. } | Work::Hours { place, .. } | Work::Hand(Hand::Unassigned { place, .. } | Hand::Foreign { place, .. } | Hand::Back { place, .. }) => Some(place),
+            Work::Take { place, .. } | Work::Look { place, .. } | Work::Hours { place, .. } | Work::Hand(Hand::Unassigned { place, .. } | Hand::Foreign { place, .. } | Hand::Back { place, .. } | Hand::WroteBack { place, .. }) => Some(place),
             Work::Hand(_) => None,
         }
     }

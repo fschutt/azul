@@ -5330,9 +5330,20 @@ azworkspace-access-foreign-effect = Wer einen entfernten Zugang benutzt, muss si
 azworkspace-access-foreign-all-go = Alle entfernen
 azworkspace-access-foreign-all-stay = Alle behalten
 azworkspace-access-hand-ways = Prüfen Sie die anderen Anmeldewege auf diesem Server
+azworkspace-access-ends-sessions = { $count ->
+    [0] Keine offene Sitzung
+    [one] Beendet 1 Sitzung
+   *[other] Beendet { $count } Sitzungen
+}
+azworkspace-access-ends-its-sessions = Beendet die Sitzungen des Schlüssels
+azworkspace-access-ends-only-sessions = Nur Sitzungen des Schlüssels
+azworkspace-access-ends-all = Beendet alle Programme von { $name }
+azworkspace-access-shared = Auch andere nutzen { $name }
+azworkspace-access-hand-wrote-back = Der Schlüssel ist wieder da. Ein Programm schreibt ihn neu: { $names }
+azworkspace-access-open-sessions-unread = Die offenen Sitzungen des Servers ließen sich nicht lesen.
 azworkspace-access-open-sessions = { $count ->
-    [one] 1 offene Verbindung lässt sich nicht zuordnen. Sie wird erneut geprüft, bis sie beendet ist.
-   *[other] { $count } offene Verbindungen lassen sich nicht zuordnen. Sie werden erneut geprüft, bis sie beendet sind.
+    [one] Es ist nicht bekannt, wer diese Sitzung geöffnet hat: { $names }
+   *[other] Es ist nicht bekannt, wer diese { $count } Sitzungen geöffnet hat: { $names }
 }
 azworkspace-access-hand-foreign = { $count ->
     [one] 1 Schlüssel an einem anderen Postfach kann von dieser Person stammen:

@@ -3,7 +3,7 @@ use std::{io::Write, path::PathBuf, process::{Command, Stdio}};
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::{ssh::{HostKey, Output}, words::Outcome};
+use crate::{access::model::{AccountUse, Sessions}, ssh::{HostKey, Output}, words::Outcome};
 
 const KEEP: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA azlin-workspace";
 const CLARA: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB";
@@ -34,6 +34,8 @@ enum Meddles {
     Never,
     /// It puts a link to the key file of root in the place of each new file, at once.
     PutsLinks,
+    /// It puts the key file back as it was, a moment after the change.
+    WritesBack,
 }
 
 fn program(path: &std::path::Path, text: &str) {
@@ -71,6 +73,14 @@ impl LocalSh {
             &bin.join("kill"),
             &format!("shift\nfor P; do\n  echo \"$P\" >> '{home}/ended'\n  if grep -q \"^$P \" '{home}/programs'; then cp '{home}/deploy/.ssh/authorized_keys' '{home}/when-ended'; {gone}\n  fi\ndone"),
         );
+        program(
+            &bin.join("systemctl"),
+            &format!("case \"$1\" in show) printf 'User=\\nId=ssh.service\\n\\nUser=2\\nId=user@2.service\\n\\n'; cat '{home}/services' 2>/dev/null ;; stop) shift; echo \"$@\" >> '{home}/stopped' ;; esac"),
+        );
+        if let Meddles::WritesBack = self.meddles {
+            std::fs::copy(self.home.join("deploy/.ssh/authorized_keys"), self.home.join("as-it-was")).unwrap();
+            program(&bin.join("sleep"), &format!("if [ \"$1\" = 5 ] && [ -s '{home}/programs' ]; then cp '{home}/as-it-was' '{home}/deploy/.ssh/authorized_keys'; fi"));
+        }
         if let Meddles::PutsLinks = self.meddles {
             let link = format!("ln -sf '{home}/root/.ssh/authorized_keys'");
             program(&bin.join("rm"), &format!("/bin/rm \"$@\"; C=$?\nfor F; do case \"$F\" in '{home}/deploy/'*.azlin-*) {link} \"$F\" ;; esac; done\nexit $C"));
@@ -90,6 +100,7 @@ impl SshTransport for LocalSh {
         std::fs::create_dir_all(&bin).unwrap();
         let home = self.home.display();
         program(&bin.join("ps"), &format!("case \"$2\" in *stat=*) echo \"$(cat '{home}/shell') 1 1000 1000 S\"; cat '{home}/programs' ;; *) if [ \"$1\" = -eo ]; then cat <<'LIST'\n{}\nLIST\nfi ;; esac", self.processes));
+        program(&bin.join("sleep"), "exit 0");
         // a Mac has none
         program(&bin.join("timeout"), "if [ \"$1\" = -k ]; then shift 2; fi\nshift\nexec \"$@\"");
         let sudo = match &self.root {
@@ -241,13 +252,13 @@ fn a_session_the_log_does_not_name_is_left_alone_and_keeps_the_step_open() {
     bed.ssh.processes = format!("999999991 1 sshd: {me} [priv]\n999999992 999999991 sshd: {me}@pts/0\n999999993 1 sshd: someone-else@pts/1\n1 0 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups");
     let taken = bed.access().take(&[key(CLARA)]).unwrap();
     assert_eq!((taken.gone.len(), taken.left.len()), (1, 0), "the key itself is gone: {taken:?}");
-    assert_eq!(taken.open.unwrap().get("count"), Some("2"));
+    assert_eq!(taken.open.unwrap().get("count"), Some("1"), "two processes are one session");
     bed.ssh.processes.clear();
     assert_eq!(bed.access().take(&[key(CLARA)]).unwrap().open, None);
 }
 
 #[test]
-fn as_root_every_user_is_read_and_only_the_sessions_of_the_key_and_unnamed_ones_are_ended() {
+fn as_root_every_user_is_read_and_only_the_sessions_of_the_key_are_ended() {
     let mut bed = Bed::as_root("shell-root", &format!("ssh-ed25519 {CLARA} clara\nssh-ed25519 {BEN} ben\n"));
     let deploy = bed.deploy();
     let line = |pid: u32, how: &str| format!("1700000000.0 h sshd[{pid}]: Accepted {how}");
@@ -259,7 +270,11 @@ fn as_root_every_user_is_read_and_only_the_sessions_of_the_key_and_unnamed_ones_
     assert_eq!(std::fs::read_to_string(&deploy).unwrap(), format!("ssh-ed25519 {BEN} ben\n"));
     let ended = std::fs::read_to_string(bed.dir.path().join("ended")).unwrap();
     let ended: std::collections::BTreeSet<&str> = ended.lines().collect();
-    assert_eq!(ended.into_iter().collect::<Vec<_>>(), ["900001", "900004", "900011"], "Ben's key and Ben's password go on");
+    assert_eq!(ended.into_iter().collect::<Vec<_>>(), ["900001", "900011"], "Ben's key and Ben's password go on");
+    let open = taken.open.as_ref().unwrap();
+    assert_eq!((open.get("count"), open.get("names")), (Some("1"), Some("ghost (900004)")), "whose key nobody can tell is named, and not ended");
+    let Sessions::Of(sessions) = seen.sessions else { panic!("the log names the session of the script") };
+    assert_eq!(sessions.iter().filter(|key| **key == print_of(CLARA)).count(), 1, "and said before: {sessions:?}");
     assert_eq!(taken.left.len(), 1, "the list of the test never gets shorter, so the sessions count as still open");
 }
 
@@ -316,11 +331,13 @@ fn a_key_file_that_is_a_link_is_followed_as_its_user_only() {
 
 #[test]
 #[cfg(unix)]
-fn the_programs_of_the_user_end_before_the_file_changes() {
+fn when_everything_ends_it_ends_before_the_file_changes() {
     let mut bed = Bed::as_root("shell-programs", &format!("ssh-ed25519 {CLARA} clara\nssh-ed25519 {BEN} ben\n"));
     bed.ssh.programs = vec![900_021, 900_022];
-    let taken = bed.access().take(&[key(CLARA)]).unwrap();
-    assert_eq!((taken.gone, taken.left), (vec![key(CLARA)], vec![]));
+    std::fs::write(bed.dir.path().join("services"), "User=deploy\nId=site.service\n\n").unwrap();
+    let taken = bed.access().take(&[key(CLARA), everything()]).unwrap();
+    assert_eq!((taken.gone, taken.left), (vec![key(CLARA), everything()], vec![]));
+    assert_eq!(bed.noted("stopped"), "site.service user@2.service\n");
     assert_eq!(bed.noted("ended"), "900021\n900022\n");
     assert!(bed.noted("when-ended").contains(CLARA), "the file was not touched before");
     assert_eq!(std::fs::read_to_string(bed.deploy()).unwrap(), format!("ssh-ed25519 {BEN} ben\n"));
@@ -334,7 +351,7 @@ fn a_user_whose_programs_do_not_end_is_named_and_the_step_stays_open() {
     let mut bed = Bed::as_root("shell-stays", &lines);
     bed.ssh.programs = vec![900_021];
     bed.ssh.ending = Ending::Stays;
-    let open = bed.access().take(&[key(CLARA)]).unwrap_err();
+    let open = bed.access().take(&[key(CLARA), everything()]).unwrap_err();
     assert_eq!((open.why.key.as_str(), open.why.get("names"), open.again), ("azworkspace-access-shell-programs", Some("deploy"), true));
     assert_eq!(std::fs::read_to_string(bed.deploy()).unwrap(), lines, "the next try finds the key and ends them then");
 }
@@ -366,15 +383,106 @@ fn a_server_that_cannot_take_the_rights_of_a_user_is_left_as_it_is() {
     assert_eq!((refused.why.key.as_str(), refused.again), ("azworkspace-access-shell-switch", false));
 }
 
+fn everything() -> Ref {
+    Ref::new(RefKind::ServerAccount, "deploy", "")
+}
+
+#[test]
+#[cfg(unix)]
+fn the_services_of_an_account_go_on_when_a_key_goes() {
+    let mut bed = Bed::as_root("shell-shared", &format!("ssh-ed25519 {CLARA} clara\nssh-ed25519 {BEN} ben\n"));
+    bed.ssh.programs = vec![900_021];
+    let taken = bed.access().take(&[key(CLARA)]).unwrap();
+    assert_eq!((taken.gone, taken.left, taken.back), (vec![key(CLARA)], vec![], vec![]));
+    assert_eq!((bed.noted("ended"), bed.noted("stopped")), (String::new(), String::new()));
+    assert_eq!(std::fs::read_to_string(bed.deploy()).unwrap(), format!("ssh-ed25519 {BEN} ben\n"));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_look_says_which_account_is_one_persons() {
+    let (one, two) = (format!("ssh-ed25519 {CLARA} clara\n"), format!("ssh-ed25519 {CLARA} clara\nssh-ed25519 {BEN} ben\n"));
+    let of = |lines: &str, programs: Vec<u32>, services: &str| {
+        let mut bed = Bed::as_root("shell-accounts", lines);
+        bed.ssh.programs = programs;
+        std::fs::write(bed.dir.path().join("services"), services).unwrap();
+        let seen = bed.access().look().unwrap();
+        assert!(seen.accounts.iter().any(|a| a.name == "u" && a.usage == AccountUse::Ours && a.everything().is_none()), "{seen:?}");
+        seen.accounts.into_iter().find(|a| a.name == "deploy").unwrap().usage
+    };
+    assert_eq!(of(&one, vec![], ""), AccountUse::OnePerson);
+    assert_eq!(of(&two, vec![], ""), AccountUse::Shared, "two keys");
+    assert_eq!(of(&one, vec![900_021], ""), AccountUse::Shared, "a program that no session holds");
+    assert_eq!(of(&one, vec![], "User=deploy\nId=site.service\n\n"), AccountUse::Shared, "a service");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_key_that_is_written_back_is_no_success_until_everything_ends() {
+    let lines = format!("ssh-ed25519 {CLARA} clara\n");
+    let mut bed = Bed::as_root("shell-back", &lines);
+    bed.ssh.programs = vec![900_021];
+    bed.ssh.meddles = Meddles::WritesBack;
+    let taken = bed.access().take(&[key(CLARA)]).unwrap();
+    assert_eq!((taken.gone, taken.back.iter().map(|a| a.name.as_str()).collect::<Vec<_>>()), (vec![], vec!["deploy"]));
+    let taken = bed.access().take(&[key(CLARA), everything()]).unwrap();
+    assert_eq!((taken.gone, taken.back), (vec![key(CLARA), everything()], vec![]));
+    assert_eq!(std::fs::read_to_string(bed.deploy()).unwrap(), "");
+}
+
 /// Whoever adds a step for root to one of the two scripts comes by here: a file of a user goes through `crate::as_user`.
 #[test]
 fn root_itself_touches_no_file_of_a_user() {
-    let known = ["true ", "sh -c 'PATH=", "grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/", "journalctl ", "cat \"$L\" ", "kill -\"$ROUND\" \"$P\" "];
-    for script in [look_script(), take_script(&[], &[], "k")] {
+    let known = ["true ", "sh -c 'PATH=", "grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/", "journalctl ", "cat \"$L\" ", "kill -\"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "ps ", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "grep -rhsE '^[^#]' /etc/crontab /etc/cron.d "];
+    for script in [look_script(), take_script(&[], &[], &[], "k")] {
         let own = script.replacen(PRELUDE, "", 1).replacen(AS_USER, "", 1);
         assert!(own.len() + PRELUDE.len() + AS_USER.len() == script.len());
         for step in own.split("$SUDO ").skip(1) {
             assert!(known.iter().any(|k| step.starts_with(k)), "a new step as root: {}", step.lines().next().unwrap_or_default());
         }
+    }
+}
+
+/// The scripts on the server this runs on, without a stand-in. AZ_PROOF_KEEP is the line of a key in root's own file, AZ_PROOF_TAKE the public key
+/// to take away, AZ_PROOF_ALL the account in which everything ends. Without a key to take it only looks.
+#[test]
+#[ignore = "changes the key files of the server it runs on, and has to be root"]
+fn on_this_server_as_root() {
+    struct Here;
+    impl SshTransport for Here {
+        fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
+            Err(Words::new("azworkspace-ssh-no-key"))
+        }
+        fn run(&self, _target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
+            let mut child = Command::new("sh").arg("-s").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            Ok(Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into(), stderr: String::from_utf8_lossy(&out.stderr).into(), truncated: false, ..Output::default() })
+        }
+    }
+    let given = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let bed = Bed::new("shell-here", "");
+    let keep = given("AZ_PROOF_KEEP").expect("AZ_PROOF_KEEP");
+    let access = ShellAccess { ssh: &Here, target: &bed.target, keep: &keep, limits: &bed.limits };
+    let Some(blob) = given("AZ_PROOF_TAKE") else {
+        let seen = access.look().unwrap();
+        for account in &seen.accounts {
+            println!("PROOF account {} {:?} {}", account.name, account.usage, account.keys.len());
+        }
+        match &seen.sessions {
+            Sessions::Of(open) => open.iter().for_each(|key| println!("PROOF session {key}")),
+            Sessions::NotKnown => println!("PROOF sessions not known"),
+        }
+        println!("PROOF looked {} unread {:?}", seen.entries.len(), seen.outside);
+        return;
+    };
+    let mut items = vec![key(&blob)];
+    items.extend(given("AZ_PROOF_ALL").map(|name| Ref::new(RefKind::ServerAccount, name, "")));
+    match access.take(&items) {
+        Ok(taken) => {
+            let back: Vec<&str> = taken.back.iter().map(|a| a.name.as_str()).collect();
+            println!("PROOF taken gone {} left {} back {back:?} open {:?}", taken.gone.len(), taken.left.len(), taken.open);
+        }
+        Err(off) => println!("PROOF refused {} {:?}", off.why.key, off.why.get("names")),
     }
 }

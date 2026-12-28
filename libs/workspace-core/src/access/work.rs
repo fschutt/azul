@@ -6,7 +6,7 @@ use crate::{
     access::{
         audit::{Act, Event, MAX_WAITING},
         model::{
-            Book, Cause, Gone, Hand, Holding, Job, Kept, LeftAccount, Phase, Place, Ref, RefKind, Seen, Step, StepState, Work, MAX_FINISHED, MAX_GONE, MAX_HOLDINGS, MAX_OPEN, MAX_STEPS,
+            Account, Book, Cause, Gone, Hand, Holding, Job, Kept, LeftAccount, Phase, Place, Ref, RefKind, Seen, Step, StepState, Work, MAX_FINISHED, MAX_GONE, MAX_HOLDINGS, MAX_OPEN, MAX_STEPS,
         },
         plan::{self, Choice, Looks},
         seam::{Off, Take, Taken},
@@ -259,6 +259,14 @@ impl Book {
         let missed_words = |missed: &[String]| Words::new("azworkspace-access-open-missed").arg("names", missed.join(", "));
         let mut gone = Vec::new();
         let mut marks = Vec::new();
+        let wrote_back = match (&came, &entry.work) {
+            (Came::Take(Ok(taken)), Work::Take { place, items, .. }) if !taken.back.is_empty() => {
+                let keys = items.iter().filter(|i| i.kind != RefKind::ServerAccount).cloned();
+                let everything = taken.back.iter().filter_map(Account::everything);
+                Some(Hand::WroteBack { place: place.clone(), items: keys.chain(everything).collect(), accounts: taken.back.iter().map(|a| a.name.clone()).collect() })
+            }
+            _ => None,
+        };
         let open: Option<(Words, u64, bool)> = match came {
             Came::Take(Ok(taken)) => {
                 gone = taken.gone;
@@ -279,6 +287,14 @@ impl Book {
             Came::Take(Err(off)) | Came::Look(Err(off)) | Came::Hours(Err(off)) => Some((off.why, if off.again { retry } else { 0 }, !off.again)),
         };
         let first_time = entry.tries == 1;
+        // a program writes the key back: taking it out once more is no answer to that, a person decides
+        if let (Some(hand), Some(place)) = (wrote_back, &place) {
+            let why = hand.words();
+            entry.work = Work::Hand(hand);
+            entry.state = StepState::Waiting;
+            self.note(now, &by, &person.id, Act::StillOpen, Some(place.clone()), Vec::new(), Some(why));
+            return;
+        }
         match open {
             None if more => entry.state = StepState::Waiting,
             None => {
@@ -404,7 +420,7 @@ impl Book {
         let mut opened = false;
         for (person, name, items) in back {
             // a job that works on it now is enough
-            let busy = self.jobs.iter().filter(|j| j.person == person.id).flat_map(|j| &j.steps).any(|s| !s.is_done() && matches!(&s.work, Work::Take { place: p, .. } | Work::Hand(Hand::Back { place: p, .. }) if p == place));
+            let busy = self.jobs.iter().filter(|j| j.person == person.id).flat_map(|j| &j.steps).any(|s| !s.is_done() && matches!(&s.work, Work::Take { place: p, .. } | Work::Hand(Hand::Back { place: p, .. } | Hand::WroteBack { place: p, .. }) if p == place));
             if busy {
                 continue;
             }
@@ -770,10 +786,10 @@ impl Workspace {
     }
 
     /// Takes away what was asked about: what a place that answered later showed as maybe made by the person for
-    /// others, or what was there again.
+    /// others, or what was there again. Of accounts that wrote their keys back everything ends.
     pub fn take_foreign(&mut self, job: &str, step: u32) {
         if let Some(entry) = self.access.step_mut(job, step).filter(|s| !s.is_done()) {
-            if let Work::Hand(Hand::Foreign { place, items } | Hand::Back { place, items }) = &entry.work {
+            if let Work::Hand(Hand::Foreign { place, items } | Hand::Back { place, items } | Hand::WroteBack { place, items, .. }) = &entry.work {
                 entry.work = Work::Take { place: place.clone(), items: items.clone(), whole: false };
                 entry.state = StepState::Waiting;
             }

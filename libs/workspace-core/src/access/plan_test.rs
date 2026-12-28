@@ -64,7 +64,7 @@ fn an_admin_who_leaves_takes_keys_on_other_mailboxes_along_unless_they_are_spare
     let plan = plan_of(&ws, &Choice::default());
     assert_eq!(plan.foreign.len(), 2);
     assert_eq!(takes(&plan), [(&mail, vec![bens.as_str(), "c/1", "app"])]);
-    let spare = Choice { spare: vec![Ref::new(RefKind::AppPassword, "c/1", "")] };
+    let spare = Choice { spare: vec![Ref::new(RefKind::AppPassword, "c/1", "")], ..Choice::default() };
     assert_eq!(takes(&plan_of(&ws, &spare)), [(&mail, vec![bens.as_str(), "app"])]);
 }
 
@@ -229,7 +229,7 @@ fn the_deploy_keys_of_a_person_are_decided_on_and_never_taken_by_themselves() {
     let all = plan_removal(&ws, &ws.access, &looks, &places, &ben, &Choice::default(), 0).unwrap();
     assert_eq!(all.foreign.iter().map(|(_, e)| e.item.id.as_str()).collect::<Vec<_>>(), ["k1", "k2"], "both are asked about");
     assert_eq!(takes(&all), [(&keys, vec!["k1", "k2"])]);
-    let one = Choice { spare: vec![Ref::new(RefKind::DeployKey, "k1", "")] };
+    let one = Choice { spare: vec![Ref::new(RefKind::DeployKey, "k1", "")], ..Choice::default() };
     assert_eq!(takes(&plan_removal(&ws, &ws.access, &looks, &places, &ben, &one, 0).unwrap()), [(&keys, vec!["k2"])]);
     // A lost device asks the same, and a place that was not looked at yet is looked at.
     let sites = |looks| Sites { looks, places: &places, choice: &one };
@@ -263,4 +263,28 @@ fn a_new_person_with_an_old_address_does_not_bring_back_the_key_of_the_one_befor
     assert_eq!(now(&ws), [true, true], "as long as Ben is there");
     ws.people[ben].id = "person-99".to_string();
     assert_eq!(now(&ws), [true, false]);
+}
+
+#[test]
+fn a_whole_account_ends_by_itself_only_when_it_was_one_persons() {
+    let mut ws = sample_with_groups();
+    let clara = id(&ws, "clara");
+    let shell = Place::Shell { server: "s".into() };
+    ws.access.holdings.push(Holding { person: clara.clone(), place: shell.clone(), item: Ref::new(RefKind::SshKey, "SHA256:clara", ""), device: String::new() });
+    let account = |name: &str, usage: AccountUse, key: &str| crate::access::model::Account { name: name.into(), usage, keys: vec![key.into()] };
+    let seen = Seen {
+        entries: vec![entry(RefKind::SshKey, "SHA256:clara", None), entry(RefKind::SshKey, "SHA256:ben", None)],
+        accounts: vec![account("clara", AccountUse::OnePerson, "SHA256:clara"), account("deploy", AccountUse::Shared, "SHA256:clara"), account("root", AccountUse::Ours, "SHA256:clara"), account("ben", AccountUse::OnePerson, "SHA256:ben")],
+        ..Seen::default()
+    };
+    let looks: Looks = [(shell.clone(), Ok(seen))].into();
+    let plan_of = |choice: &Choice| plan_removal(&ws, &ws.access, &looks, &[shell.clone()], &clara, choice, 0).unwrap();
+    let plan = plan_of(&Choice::default());
+    assert_eq!(takes(&plan), [(&shell, vec!["SHA256:clara", "clara"])], "the services of deploy go on, and nothing of root ends");
+    let deploy = Ref::new(RefKind::ServerAccount, "deploy", "");
+    assert_eq!(plan.shared, [(shell.clone(), deploy.clone())]);
+    let all = plan_of(&Choice { everything: vec![(shell.clone(), deploy)], ..Choice::default() });
+    assert_eq!(takes(&all), [(&shell, vec!["SHA256:clara", "clara", "deploy"])]);
+    let lost = plan_device(&ws, &clara, "");
+    assert!(takes(&lost).iter().all(|(_, items)| !items.contains(&"clara")), "a lost device ends no account");
 }
