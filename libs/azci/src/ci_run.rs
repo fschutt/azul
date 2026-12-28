@@ -39,13 +39,14 @@ use crate::{
     expr::Tri,
     ci_cache::{self, Memory},
     ci_handover, ci_pages, ci_secrets, own_lane,
-    dircache::Listing,
+    dircache::{Listing, Shelf},
     end::{self, Basis, Cause, Judged, Left, Part, Silent, Standing, Verdict},
     job::{Code, Status, Store},
     job_run::{self, Act},
     refusal::Refusal,
     runner, system,
     plan,
+    standing::KeptFor,
     terminal::plain,
     tool_version::{self, Ours, Program},
     verdict::{self, JobVerdict, Lane},
@@ -1946,6 +1947,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         _ => Files::Other,
     };
     let (mut opened, stands) = crate::azci_approve::for_run(&store.root, root, pull.then_some(at), &files_are)?;
+    opened.kept_for = KeptFor::of(&stands, at, head.as_deref().ok());
     // a person who names a secret on the command line gives it to this run, whatever branch it is
     let by_person = !agent && std::io::IsTerminal::is_terminal(&std::io::stdin());
     let is_free = stands.gives_secrets() || by_person;
@@ -1990,7 +1992,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let mut step_lines: Vec<String> = Vec::new();
     let mut versions = tool_version::Told::default();
     let mut step_cache = options.dry.then(|| {
-        let run_info = crate::step_plan::Run::for_event(root, event.as_ref().map(|e| e.name.as_str()), at.map(RunRef::full), options.bust.clone());
+        let run_info = crate::step_plan::Run::for_event(root, event.as_ref().map(|e| e.name.as_str()), at.map(RunRef::full), options.bust.clone()).kept_for(&opened.kept_for);
         (crate::step_plan::open_cache(), run_info)
     });
     for file in &files {
@@ -2054,6 +2056,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         // what passed on one processor says nothing about another
         about.push_str(&format!(" native {}", plan::arch_name(plan::this_arch())));
     }
+    // what passed in a pull request says nothing about the main branch, also when somebody gives both the same name
+    about.push_str(&format!(" kept for {}", opened.kept_for.folder().display()));
     let tree = match &native {
         Some(sha) => ci_cache::Tree::of_commit(root, sha),
         None => ci_cache::Tree::read(root),
@@ -2072,7 +2076,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         dir: store.root.join("ci").join("memory"),
         run,
         run_dir: dir.to_path_buf(),
-        dircache: crate::nodehome::node_dir()?.join("dircache"),
+        dircache: Shelf::of(&crate::nodehome::node_dir()?, None, &opened.repository, &opened.kept_for),
         here: "here".to_string(),
         at_start,
     };

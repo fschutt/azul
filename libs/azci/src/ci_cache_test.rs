@@ -2,7 +2,7 @@ use std::process::Command;
 
 use super::*;
 use crate::scratch::Scratch;
-use crate::{ci_run::{CacheUse, Fate, Final}, dircache::DirCache, end::{Agreed, Cause, HadBegun, Left, Silent}};
+use crate::{ci_run::{CacheUse, Fate, Final}, end::{Agreed, Cause, HadBegun, Left, Silent}};
 
 fn c(n: u64) -> Code {
     Code::from_value(n).unwrap()
@@ -214,9 +214,13 @@ fn a_folder_that_is_not_a_checkout_says_so() {
 // ---------------------------------------------------------------------------------------------------------------
 // the memory on disk
 
+fn shelf_in(root: &Path) -> Shelf {
+    Shelf::of(root, None, "github.com/acme/site", &KeptFor::Main)
+}
+
 fn files_in(name: &str) -> (Files, Scratch) {
     let root = scratch(name);
-    let files = Files { dir: root.join("memory"), run: Some(c(10)), run_dir: root.join("run"), dircache: root.join("dircache"), here: "here".to_string(), at_start: None };
+    let files = Files { dir: root.join("memory"), run: Some(c(10)), run_dir: root.join("run"), dircache: shelf_in(&root), here: "here".to_string(), at_start: None };
     for id in ["build", "lint"] {
         put(&root, &format!("{}/logs/{id}.log", c(10)), "it passed");
     }
@@ -349,8 +353,7 @@ fn the_directory_caches_of_a_job_are_looked_up_on_the_node_that_has_them() {
     let (memory, root) = files_in("hits");
     let work = root.join("work");
     put(&work, "deps/a", "x");
-    let cache = DirCache { root: memory.dircache.clone() };
-    cache.save("deps-1", &["deps".to_string()], &work, 1 << 20).unwrap();
+    memory.dircache.save("deps-1", &["deps".to_string()], &work, 1 << 20).unwrap();
     let mut build = printed("build");
     build.caches = vec![
         CacheUse { key: "deps-1".to_string(), restore_keys: Vec::new(), paths: vec!["deps".to_string()] },
@@ -495,7 +498,7 @@ fn a_pass_is_not_remembered_when_the_files_were_edited_during_the_run() {
     fs::write(repo.join("a.txt"), "broken").unwrap();
     git(&["add", "a.txt"]);
     let at_start = Some((repo.clone(), Tree::read(&repo).unwrap()));
-    let files = Files { dir: root.join("memory"), run: Some(Code::from_value(10).unwrap()), run_dir: root.join("run"), dircache: root.join("dircache"), here: "here".to_string(), at_start };
+    let files = Files { dir: root.join("memory"), run: Some(Code::from_value(10).unwrap()), run_dir: root.join("run"), dircache: shelf_in(&root), here: "here".to_string(), at_start };
     put(&root, &format!("{}/logs/build.log", c(10)), "it passed");
     let build = printed("build");
     let passed = Done::without_running(Final::Passed);

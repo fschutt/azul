@@ -16,7 +16,8 @@
 //!   container (`outputs.azs`: zstd frames of at most 1 MiB, a file after a file). The text is signed with suite 3 by the node that
 //!   saved it; a reader believes it when the signer is in the key list of the network, and a run of scope `push` believes entries of
 //!   scope `push` only. A run of scope `pr` reads its own scope first and then `push`, and writes `pr` only.
-//! * The scope comes from the event and the ref of the run.
+//! * The scope comes from the event and the ref of the run, and is `push` only when its commit is on the main branch. Entries of scope `pr` name
+//!   the ref too: a pull request does not read what another one saved.
 //! * Restore and save are library functions: the planner calls them with a [`StepRun`], a [`StepStore`], a [`StepTrust`] and a
 //!   [`StepSigner`]. `azci cache step` is the same code for a terminal.
 
@@ -40,6 +41,7 @@ use crate::{
     clock::ago,
     git::Repository,
     job_run::glob_match,
+    standing::KeptFor,
 };
 
 /// The first line of the text a key is made of.
@@ -63,6 +65,10 @@ const MOST_PLAIN_BYTES: u64 = 16 << 30;
 const KEPT_PER_STEP: usize = 3;
 /// The most files one step lists, as dependencies or as outputs.
 const MOST_FILES: usize = 200_000;
+/// The newest entries of one step of scope `pr` that stay, of all refs of the repository together.
+const KEPT_OF_ALL_REFS: usize = 12;
+/// Between the repository and the ref in an entry of scope `pr`.
+const OF_REF: char = '#';
 /// The longest entry text read, in bytes.
 const MOST_ENTRY_BYTES: u64 = 64 << 20;
 /// The longest path in an entry.
@@ -376,6 +382,8 @@ pub struct StepRun {
     pub scope: Scope,
     /// The repository: `GITHUB_REPOSITORY`, else the digest of the origin address.
     pub repo: String,
+    /// Whose entries of scope `pr` the run uses, as the name of a folder ([`KeptFor::folder`]): one pull request does not read what another one saved.
+    pub of_ref: String,
     /// `os-arch-cpu_class-guest` of this machine.
     pub platform: String,
     /// Steps whose restore is a miss in this run: names, or `all`.
@@ -424,10 +432,28 @@ impl StepRun {
             root: root.to_path_buf(),
             scope: scope_of(&event, &git_ref, &protected),
             repo: repo_of(get, root),
+            of_ref: KeptFor::Unsaid.or_side(Some(&git_ref)).folder().display().to_string(),
             platform: platform_here(),
             busted: get("AZCI_BUST_CACHE").map(|t| t.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect()).unwrap_or_default(),
             secrets: crate::rustc_cache::secret_values(env),
             now_s: crate::clock::now_s(),
+        }
+    }
+
+    /// For a run whose standing is known. What its variables say makes nothing an entry of the main branch.
+    pub fn kept_for(mut self, kept_for: &KeptFor) -> StepRun {
+        if !kept_for.is_main() {
+            self.scope = Scope::Pr;
+        }
+        self.of_ref = kept_for.folder().display().to_string();
+        self
+    }
+
+    /// The repository as an entry of the scope names it: those of scope `pr` name the ref too.
+    fn repo_in(&self, scope: Scope) -> String {
+        match scope {
+            Scope::Push => self.repo.clone(),
+            Scope::Pr => format!("{}{OF_REF}{}", self.repo, self.of_ref),
         }
     }
 
@@ -658,7 +684,7 @@ pub fn key_of(text: &str) -> String {
 }
 
 fn key_for(spec: &StepSpec, run: &StepRun, scope: Scope, deps: &[(String, String)]) -> String {
-    key_of(&key_text(&spec.name, &run.repo, scope, &run.platform, &spec.bust, &spec.outputs, deps))
+    key_of(&key_text(&spec.name, &run.repo_in(scope), scope, &run.platform, &spec.bust, &spec.outputs, deps))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -686,7 +712,7 @@ impl Record {
     fn new(spec: &StepSpec, run: &StepRun) -> Record {
         Record {
             name: spec.name.clone(),
-            repo: run.repo.clone(),
+            repo: run.repo_in(run.scope),
             scope: run.scope,
             platform: run.platform.clone(),
             bust: spec.bust.clone(),
@@ -1305,6 +1331,11 @@ impl StepStore for LocalStepStore {
         for old in same.iter().filter(|e| e.key != entry.key).skip(KEPT_PER_STEP - 1) {
             self.drop_folder(old.scope, &old.key);
         }
+        let whole = |repo: &str| repo.split(OF_REF).next().unwrap_or(repo).to_string();
+        let of_refs: Vec<StepEntry> = self.all().into_iter().filter(|e| e.scope == Scope::Pr && e.name == entry.name && whole(&e.repo) == whole(&entry.repo)).collect();
+        for old in of_refs.iter().filter(|e| e.key != entry.key).skip(KEPT_OF_ALL_REFS - 1) {
+            self.drop_folder(old.scope, &old.key);
+        }
         Ok(())
     }
 
@@ -1318,7 +1349,7 @@ impl StepStore for LocalStepStore {
 
     fn remove(&self, repo: &str, name: &str, scope: Option<Scope>) -> Result<usize, String> {
         let mut removed = 0;
-        for entry in self.all().into_iter().filter(|e| e.repo == repo && e.name == name && scope.is_none_or(|s| s == e.scope)) {
+        for entry in self.all().into_iter().filter(|e| (e.repo == repo || e.repo.strip_prefix(repo).is_some_and(|rest| rest.starts_with(OF_REF))) && e.name == name && scope.is_none_or(|s| s == e.scope)) {
             removed += self.drop_folder(entry.scope, &entry.key);
         }
         Ok(removed)
@@ -1448,7 +1479,7 @@ fn check_entry(entry: &StepEntry, spec: &StepSpec, run: &StepRun, scope: Scope, 
     let same = entry.key == key
         && entry.scope == scope
         && entry.name == spec.name
-        && entry.repo == run.repo
+        && entry.repo == run.repo_in(scope)
         && entry.platform == run.platform
         && entry.bust == spec.bust
         && entry.outputs == spec.outputs;
@@ -1497,7 +1528,7 @@ fn reason_for_miss(spec: &StepSpec, run: &StepRun, store: &dyn StepStore, deps: 
             return "an entry of scope pr is not used by a push run".to_string();
         }
     }
-    let newest = scopes_read(run.scope).into_iter().find_map(|scope| store.newest(&run.repo, &spec.name, scope).ok().flatten());
+    let newest = scopes_read(run.scope).into_iter().find_map(|scope| store.newest(&run.repo_in(scope), &spec.name, scope).ok().flatten());
     let Some(old) = newest else {
         return format!("no earlier entry for {} with scope {}", spec.name, run.scope.as_str());
     };
