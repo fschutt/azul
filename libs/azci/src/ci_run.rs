@@ -1978,7 +1978,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let site_key = opened.rules.deploy().map(|to| to.secret.clone()).filter(|_| !pull && options.pages_to.is_none());
     let from_names: Vec<String> = if pull { Vec::new() } else { opened.rules.from_stores().into_iter().map(|(name, ..)| name).collect() };
     let given = crate::azci_approve::give(&mut opened, &stands, &options.wanted.names, by_person, &from_names);
-    let wanted = crate::secrets::Wanted { names: options.wanted.names.iter().filter(|name| given.contains(*name)).cloned().collect(), store: options.wanted.store.clone().filter(|_| is_free), ..options.wanted.clone() };
+    let wanted = crate::secrets::Wanted { names: options.wanted.names.iter().filter(|name| given.contains(*name)).cloned().collect(), store: options.wanted.store.clone().filter(|_| is_free), needs: if stands.gives_secrets() { crate::secrets::Needs::TheApproval } else { crate::secrets::Needs::APerson }, ..options.wanted.clone() };
     opened.notes.iter().for_each(|line| eprintln!("AzCI: {}", plain(line)));
     if native.is_some() {
         own_lane::in_its_box(&repo_of_lane, &opened.rules)?;
@@ -2049,6 +2049,11 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                 entry.stays = Some("a native job runs on the machine that starts the run".to_string());
                 // its place has every file of the commit, whatever its checkout step names, or without one
                 entry.reads = ci_cache::Reads::Whole;
+            }
+        }
+        for (entry, job) in entries[from..].iter_mut().zip(&workflow.jobs).filter(|(entry, _)| entry.fate == Fate::Run) {
+            if let Err(why) = opened.rules.may_enter(&job.environment) {
+                entry.fate = Fate::Block(why);
             }
         }
         let ours = |program: Program| if native.is_some() { own_lane::own_version(program) } else { catalogue.get(program.tool()).filter(|entry| !entry.version.is_empty()).map(|entry| Ours::of_tool(program, &entry.version)) };

@@ -65,7 +65,7 @@ mod unix {
     use zeroize::Zeroizing;
 
     use super::Typed;
-    use crate::local_account::MOST_BYTES;
+    use crate::MOST_BYTES;
 
     const CTRL_C: u8 = 3;
     const CTRL_D: u8 = 4;
@@ -141,5 +141,5 @@ mod unix {
 }
 
 #[cfg(all(test, unix))]
-#[path = "local_account_terminal_test.rs"]
-mod local_account_terminal_test;
+#[path = "terminal_test.rs"]
+mod tests;
