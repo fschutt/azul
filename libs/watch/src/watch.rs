@@ -47,9 +47,9 @@ const SAME_PLACE_MS: u64 = 500;
 const PIECE: usize = 64 << 10;
 /// How long a look goes through the names of files: a name that the server has to fetch from its disk takes many times as long as another one. More in
 /// the first round, which finds what is there.
-const WALK: Duration = Duration::from_millis(1);
+const WALK: Duration = Duration::from_micros(750);
 const WALK_FIRST: Duration = Duration::from_millis(20);
-const NAMES: usize = 50;
+const NAMES: usize = 25;
 /// One place is read whole again in this time, whatever the kernel said.
 const ONE_PLACE_MS: u64 = 10_000;
 /// A port that was closed is gone after this time: a service that starts again opens it again.
