@@ -59,7 +59,7 @@ fn each_key_is_a_row_with_its_stop_and_an_ended_one_says_so() {
     let dom = page(part(&looked(&site.host, |_| {}), &site, &model, &stage.facts(), &app));
     assert_ids(&dom, &["workspace-site-key-new", "workspace-site-key-0", "workspace-site-key-stop-2"], &["workspace-site-keys-missed", "workspace-site-keys-none"]);
     let said = said_on(&dom);
-    for text in ["GitHub previews", "Previews", "74 days", "Version 44, 1f2e3d4c5b, 203.0.113.24", "Ended", "Never used"] {
+    for text in ["GitHub previews", "Previews", "74 days", "Version 44, 1f2e3d4c5b, 203.0.113.24", "Expired", "Never used"] {
         assert!(said.contains(text), "{text}: {said}");
     }
     let empty = |seen: &mut Seen| {

@@ -172,6 +172,7 @@ fn secret_value_is_passed_to_backend_and_wiped_and_never_saved_in_workspace_json
     m.ws.keep_draft(&Field::Databases(DatabaseField::SecretName), "WP_DB_PASS");
     m.ws.keep_draft(&Field::Databases(DatabaseField::SecretValue), "super-secret-99");
     m.ws.keep_draft(&Field::Databases(DatabaseField::BindHost), "wp.azlin.io");
+    reduce(&mut m.ws, DatabasesAct::Access(DbAccess::ReadOnly), &mut out);
     reduce(&mut m.ws, DatabasesAct::Add, &mut out);
     assert!(m.ws.draft(&Field::Databases(DatabaseField::SecretValue)).is_empty(), "wiped immediately");
     let json = serde_json::to_string(&m.ws.workspace).unwrap();
