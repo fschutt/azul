@@ -291,7 +291,7 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
     ];
     for (act, tried) in &acts {
         match tried {
-            Tried::NotTried => say(&format!("{act:?} was not tried: {}", steps.iter().find(|(one, _)| one == act).map_or("its bait was not good", |(_, why)| why))),
+            Tried::NotTried => say(&format!("{act:?} was not tried: {}", steps.iter().find(|(one, _)| one == act).map_or("its bait was not good", |(_, why)| why.as_str()))),
             Tried::Refused | Tried::GotOut => {}
         }
     }
