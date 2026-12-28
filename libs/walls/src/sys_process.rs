@@ -134,7 +134,9 @@ fn members(group: i32) -> io::Result<Vec<u32>> {
 /// The user who started a process.
 #[cfg(target_os = "linux")]
 fn user_of(number: u32) -> io::Result<u32> {
-    let status = fs::read_to_string(format!("/proc/{number}/status"))?;
+    // it can end between the opening and the reading
+    let ended = |e: io::Error| if e.raw_os_error() == Some(libc::ESRCH) { io::ErrorKind::NotFound.into() } else { e };
+    let status = fs::read_to_string(format!("/proc/{number}/status")).map_err(ended)?;
     let real = status.lines().find_map(|line| line.strip_prefix("Uid:")?.split_whitespace().next()?.parse().ok());
     real.ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
