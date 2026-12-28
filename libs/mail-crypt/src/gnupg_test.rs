@@ -490,7 +490,7 @@ fn gnupg_writes_a_corpus() {
         put(&format!("public-{sign}.bin"), &gpg.ok(&["--export", &fpr], b""));
         put(&format!("directory-{sign}.bin"), &gpg.ok(&["--export", &fpr], b""));
         put(&format!("secret-{sign}.bin"), &gpg.ok(&["--passphrase", "", "--export-secret-keys", &fpr], b""));
-        let locked = Rpgp.lock(&gpg.secret(&fpr), &SecretText::new("fuzz".into()), &mut OsRng).unwrap();
+        let locked = Rpgp.lock(&gpg.secret(&fpr), &SecretText::new("fuzz"), &mut OsRng).unwrap();
         put(&format!("secret-{sign}-locked.bin"), &locked);
         let by = ["--local-user", fpr.as_str()];
         put(&format!("signature-{sign}.bin"), &gpg.ok(&[&["--detach-sign"][..], &by].concat(), text.as_bytes()));

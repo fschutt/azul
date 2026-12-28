@@ -240,9 +240,9 @@ fn what_a_key_did_not_sign_itself_does_not_count() {
 #[test]
 fn a_locked_key_opens_with_its_passphrase_only() {
     let ada = ada();
-    let pass = SecretText::new("correct horse".into());
+    let pass = SecretText::new("correct horse");
     let locked = Rpgp.lock(&ada, &pass, &mut OsRng).unwrap();
-    let open = |p: Option<&str>| Rpgp.secret_keys(&locked, p.map(|p| SecretText::new(p.into())).as_ref(), &limits());
+    let open = |p: Option<&str>| Rpgp.secret_keys(&locked, p.map(|p| SecretText::new(p)).as_ref(), &limits());
     let keys = open(Some("correct horse")).unwrap();
     assert_eq!((keys.len(), keys[0].secret.expose()), (1, ada.secret.expose()));
     for wrong in [None, Some(""), Some("correct horsf")] {
@@ -287,7 +287,7 @@ fn a_passphrase_that_asks_for_too_much_work_is_refused() {
         key.to_bytes().unwrap()
     };
     let small = Limits { s2k_memory_kib: 1 << 10, s2k_bytes: 1 << 20, ..limits() };
-    let read = |data: Vec<u8>| Rpgp.secret_keys(&data, Some(&SecretText::new("x".into())), &small).map(|_| ());
+    let read = |data: Vec<u8>| Rpgp.secret_keys(&data, Some(&SecretText::new("x")), &small).map(|_| ());
     assert!(matches!(
         read(locked(StringToKey::Argon2 { salt: [0; 16], t: 1, p: 1, m_enc: 11 })),
         Err(Error::TooLarge { what: "passphrase-memory", .. })
@@ -397,7 +397,7 @@ fn a_random_source_that_fails_gives_nothing_out() {
     let new = NewKey { user_id: "a@b.org".into(), created: T0, expires: None };
     assert!(matches!(Rpgp.create(&new, &mut Dry), Err(Error::Rng)));
     assert!(matches!(Rpgp.seal(b"x", &[&ada.cert], None, T0, &mut Dry), Err(Error::Rng)));
-    assert!(matches!(Rpgp.lock(&ada, &SecretText::new("x".into()), &mut Dry), Err(Error::Rng)));
+    assert!(matches!(Rpgp.lock(&ada, &SecretText::new("x"), &mut Dry), Err(Error::Rng)));
     // One that ends in the middle.
     for bytes in [16, 40, 70] {
         assert!(matches!(Rpgp.seal(b"x", &[&ada.cert], None, T0, &mut SeqRng::counting(1, bytes)), Err(Error::Rng)), "{bytes}");

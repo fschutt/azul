@@ -766,7 +766,7 @@ impl Engine for Rpgp {
     }
 
     fn secret_keys(&self, data: &[u8], passphrase: Option<&SecretText>, limits: &Limits) -> Result<Vec<SecretKey>, Error> {
-        let password = passphrase.map_or_else(Password::empty, |p| Password::from(p.expose()));
+        let password = passphrase.map_or_else(Password::empty, |p| p.with(|text| Password::from(text)));
         packets::keys(data, true, limits)?
             .into_iter()
             .map(|key| {
@@ -794,7 +794,7 @@ impl Engine for Rpgp {
     fn lock(&self, key: &SecretKey, passphrase: &SecretText, rng: &mut dyn Rng) -> Result<Vec<u8>, Error> {
         let source = &mut Source::new(rng);
         let (mut key, _) = read_secret(key)?;
-        let password = Password::from(passphrase.expose());
+        let password = passphrase.with(|text| Password::from(text));
         let version = key.primary_key.version();
         key.primary_key.set_password_with_s2k(&password, S2kParams::new_default(source, version)).map_err(refused)?;
         for sub in &mut key.secret_subkeys {

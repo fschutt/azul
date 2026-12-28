@@ -267,7 +267,7 @@ impl Bench {
     }
 
     fn secret(&self, data: &[u8]) {
-        for passphrase in [None, Some(SecretText::new(PASSPHRASE.into()))] {
+        for passphrase in [None, Some(SecretText::new(PASSPHRASE))] {
             for key in Rpgp.secret_keys(data, passphrase.as_ref(), &self.limits).unwrap_or_default() {
                 let _ = Rpgp.sign(b"x", &key, T + 100, &mut OsRng);
             }
@@ -407,7 +407,7 @@ fn targets(b: &Bench, corpus: Option<&PathBuf>) -> Vec<Target> {
     };
     let expiring = Rpgp.set_expiry(ada, Some(T + 9999), T + 1, rng).unwrap();
     let revoked = Rpgp.revoke(&expiring, RevocationReason::Superseded, T + 2, rng).unwrap();
-    let locked = Rpgp.lock(ada, &SecretText::new(PASSPHRASE.into()), rng).unwrap();
+    let locked = Rpgp.lock(ada, &SecretText::new(PASSPHRASE), rng).unwrap();
     let signatures: Vec<Vec<u8>> = SIGNED.iter().map(|text| Rpgp.sign(text.as_bytes(), ada, T + 3, rng).unwrap().signature).collect();
     let messages = vec![
         Rpgp.seal(SIGNED[0].as_bytes(), &[&b.me.cert], Some(ada), T + 3, rng).unwrap(),

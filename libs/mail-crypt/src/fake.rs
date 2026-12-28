@@ -206,14 +206,14 @@ impl Engine for FakeEngine {
             .iter()
             .map(|record| match &record.secret {
                 None => Err(Error::Malformed("no-secret-key")),
-                Some(lock) if !lock.is_empty() && passphrase.is_none_or(|p| digest(p.expose().as_bytes()) != *lock) => Err(Error::WrongPassphrase),
+                Some(lock) if !lock.is_empty() && passphrase.is_none_or(|p| p.with(|text| digest(text.as_bytes())) != *lock) => Err(Error::WrongPassphrase),
                 Some(_) => secret_of(record),
             })
             .collect()
     }
 
     fn lock(&self, key: &SecretKey, passphrase: &SecretText, _: &mut dyn Rng) -> Result<Vec<u8>, Error> {
-        Ok(write(&KeyRecord { secret: Some(digest(passphrase.expose().as_bytes())), ..record_of(key)? }))
+        Ok(write(&KeyRecord { secret: Some(passphrase.with(|text| digest(text.as_bytes()))), ..record_of(key)? }))
     }
 
     fn set_expiry(&self, key: &SecretKey, expires: Option<i64>, now: i64, _: &mut dyn Rng) -> Result<SecretKey, Error> {
