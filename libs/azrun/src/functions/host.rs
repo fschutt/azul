@@ -23,10 +23,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::{
-        fs::{DirBuilderExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
@@ -51,6 +47,10 @@ use crate::{
     cap::{Caps, Group, Place},
     engine::{self, Walled},
     logs::{redact, Logs},
+    os::{
+        fs::{set_mode, DirBuilderExt},
+        net::{UnixListener, UnixStream},
+    },
     refusals::{Heard, Refusals},
     room, sys,
     walls::Walls,
@@ -181,7 +181,7 @@ impl Sandboxes {
             fs::remove_file(&socket).map_err(|error| format!("{}: {error}", socket.display()))?;
         }
         let listener = UnixListener::bind(&socket).map_err(|error| format!("{}: {error}", socket.display()))?;
-        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(|error| format!("{}: {error}", socket.display()))?;
+        set_mode(&socket, 0o600).map_err(|error| format!("{}: {error}", socket.display()))?;
         let arrivals = Arc::new(Arrivals::default());
         let table = Arc::clone(&arrivals);
         thread::Builder::new().name("azrun-sandbox-door".to_string()).spawn(move || crate::fault::again("azrun", "the door for new sandboxes", &|| false, &mut || arrive(&listener, &table))).map_err(|error| format!("cannot start a thread: {error}"))?;

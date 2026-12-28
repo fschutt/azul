@@ -9,7 +9,10 @@ use std::{
 
 use serde_json::Value;
 
-use crate::http::{self, Framing};
+use crate::{
+    http::{self, Framing},
+    os::net::UnixStream,
+};
 
 /// The most bytes of an answer that this client reads.
 const MAX_ANSWER_BYTES: u64 = 16 * 1024 * 1024;

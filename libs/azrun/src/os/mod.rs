@@ -9,7 +9,11 @@ pub mod fs;
 #[cfg(unix)]
 pub mod net {
     pub use std::os::unix::net::{UnixListener, UnixStream};
+
+    pub use super::unix::{call_from, is_free, stdio_pair, take_open, send_open};
 }
+#[cfg(unix)]
+mod unix;
 #[cfg(windows)]
 #[path = "net_windows.rs"]
 pub mod net;

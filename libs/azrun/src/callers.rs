@@ -10,17 +10,13 @@
 
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddrV4, TcpStream},
+    net::TcpStream,
     ops::RangeInclusive,
-    os::fd::OwnedFd,
     sync::atomic::{AtomicU16, Ordering},
     time::Duration,
 };
 
-use rustix::{
-    io::{fcntl_setfd, Errno, FdFlags},
-    net::{self, sockopt, AddressFamily, SocketType},
-};
+use crate::os::net::{call_from, is_free};
 
 /// The ports of a row. An app has at most 256 requests at once, and a port calls every app at the same time.
 const WIDTH: u16 = 512;
@@ -47,11 +43,11 @@ impl Callers {
     /// A row of ports that nobody listens on, beside the ports of the apps.
     #[must_use]
     pub fn find(apps: &RangeInclusive<u16>) -> Option<Callers> {
-        let is_free = |first: &u16| {
+        let has_room = |first: &u16| {
             let mut row = *first..=*first + (WIDTH - 1);
-            (row.end() < apps.start() || row.start() > apps.end()) && row.all(|port| socket_at(port).is_ok())
+            (row.end() < apps.start() || row.start() > apps.end()) && row.all(is_free)
         };
-        FIRST.iter().cloned().flat_map(|firsts| firsts.step_by(usize::from(WIDTH))).find(is_free).map(|first| Callers { first, next: AtomicU16::new(0) })
+        FIRST.iter().cloned().flat_map(|firsts| firsts.step_by(usize::from(WIDTH))).find(has_room).map(|first| Callers { first, next: AtomicU16::new(0) })
     }
 
     /// The process that listens on `port` for the calls from here.
@@ -76,28 +72,6 @@ impl Callers {
         }
         Err(io::Error::new(io::ErrorKind::AddrNotAvailable, "every port of the runner has a connection to this app"))
     }
-}
-
-/// A socket at a port of the loopback, which several sockets have side by side as long as none of them listens.
-fn socket_at(port: u16) -> io::Result<OwnedFd> {
-    let socket = net::socket(AddressFamily::INET, SocketType::STREAM, None)?;
-    fcntl_setfd(&socket, FdFlags::CLOEXEC)?;
-    sockopt::set_socket_reuseaddr(&socket, true)?;
-    net::bind(&socket, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))?;
-    Ok(socket)
-}
-
-fn call_from(from: u16, port: u16, wait: Duration) -> io::Result<TcpStream> {
-    let socket = socket_at(from)?;
-    // The time to send is also the time to connect; zero would be no limit.
-    sockopt::set_socket_timeout(&socket, sockopt::Timeout::Send, Some(wait.max(Duration::from_millis(1))))?;
-    net::connect(&socket, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).map_err(|error| match error {
-        Errno::INPROGRESS => io::Error::from(io::ErrorKind::TimedOut),
-        error => error.into(),
-    })?;
-    let stream = TcpStream::from(socket);
-    stream.set_write_timeout(None)?;
-    Ok(stream)
 }
 
 #[cfg(test)]

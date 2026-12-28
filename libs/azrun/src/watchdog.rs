@@ -4,7 +4,6 @@
 //! rest runs counts as a program that hangs.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
-use std::os::unix::net::UnixDatagram;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,8 +36,9 @@ impl Watched {
     /// # Errors
     ///
     /// When nobody reads the socket.
+    #[cfg(unix)]
     pub fn tell(&self) -> io::Result<()> {
-        let from = UnixDatagram::unbound()?;
+        let from = std::os::unix::net::UnixDatagram::unbound()?;
         from.set_write_timeout(Some(Duration::from_secs(5)))?;
         #[cfg(target_os = "linux")]
         if let Some(name) = self.socket.strip_prefix('@') {
@@ -47,6 +47,16 @@ impl Watched {
             return from.send_to_addr(b"WATCHDOG=1", &to).map(|_| ());
         }
         from.send_to(b"WATCHDOG=1", &self.socket).map(|_| ())
+    }
+
+    /// There is no systemd.
+    ///
+    /// # Errors
+    ///
+    /// Always.
+    #[cfg(not(unix))]
+    pub fn tell(&self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 
     /// [`Watched::tell`], with a line in the log when nobody took the word. For a start of several steps, each of which may take its time.
