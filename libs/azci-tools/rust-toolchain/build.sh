@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds rustc, clippy-driver, rustfmt, cargo-clippy, cargo-fmt and the standard library of wasm32-wasip1 from the source of one Rust release, as
+# Builds rustc, rustdoc, clippy-driver, rustfmt, cargo-clippy, cargo-fmt and the standard library of wasm32-wasip1 from the source of one Rust release, as
 # WebAssembly programs of wasm32-wasip1-threads. usage, in the patched source folder, with wasi-sdk and rust-std unpacked next to it:
 #   build.sh llvm | compiler | tools | install     one after the other; `install` writes the tree into $AZCI_STAGE
 # A phase that stopped goes on where it was. About 30 GB, and 3 hours with 6 processes ($AZCI_JOBS). Needs python3, cmake, make, gcc, g++, curl, xz.
@@ -14,6 +14,10 @@ S="$SDK/share/wasi-sysroot"
 HOST=wasm32-wasip1-threads
 NATIVE="$(uname -m)-unknown-linux-gnu"
 [ -f "$SRC/x.py" ] && [ -d "$S" ] || { echo "build.sh runs in the source folder of Rust, with $SDK beside it" >&2; exit 1; }
+
+# the programs of the computer that this build starts; the settings of its cargo and its language do not count
+for program in python3 cmake make gcc g++ curl xz; do command -v "$program" > /dev/null || { echo "build.sh needs $program" >&2; exit 1; }; done
+export CARGO_HOME="$TOP/cargo-home" LC_ALL=C TZ=UTC
 
 cat > "$TOP/config.toml" <<EOF
 profile = "compiler"
@@ -47,7 +51,7 @@ static-libstdcpp = true
 ninja = false
 download-ci-llvm = false
 link-shared = false
-targets = "WebAssembly;X86"
+targets = "WebAssembly;X86;AArch64"
 experimental-targets = ""
 [target.'wasm32-wasip1']
 wasi-root = "$S"
@@ -66,7 +70,10 @@ codegen-backends = ["llvm"]
 [target.'$NATIVE']
 cc = "gcc"
 EOF
-export WASI_SDK_PATH="$SDK" WASI_SYSROOT="$S" RUSTFLAGS_NOT_BOOTSTRAP="" AZ_NO_SCCACHE=1 RUSTC_LLVM_ONLY_TARGETS=webassembly
+export WASI_SDK_PATH="$SDK" WASI_SYSROOT="$S" RUSTFLAGS_NOT_BOOTSTRAP="" AZ_NO_SCCACHE=1
+# rustc asks LLVM about the processor of a target even for `cargo check`: without x86 and aarch64 it stops at `--target x86_64-unknown-linux-gnu`.
+# The standard libraries of these targets are those that Rust publishes for the same release. The guest has no linker for them.
+export RUSTC_LLVM_ONLY_TARGETS=webassembly,x86,aarch64
 export CFLAGS_wasm32_wasip1_threads="--target=$HOST" CXXFLAGS_wasm32_wasip1_threads="--target=$HOST"
 # ingest.sh names the compiler of the C rows in CC and AR
 unset CC AR NM RANLIB CFLAGS CXXFLAGS RUSTC RUSTFLAGS RUSTC_WRAPPER CARGO_TARGET_DIR RUSTUP_TOOLCHAIN \
@@ -76,7 +83,7 @@ X() { ./x.py "$@" -j "${AZCI_JOBS:-5}" --config "$TOP/config.toml"; }
 case "${1:-}" in
   llvm) X build src/llvm-project/llvm ;;
   compiler) X build --stage 2 compiler/rustc ;;
-  tools) X build --stage 2 clippy rustfmt ;;
+  tools) X build --stage 2 clippy rustfmt src/tools/rustdoc ;;
   install)
     OUT="${AZCI_STAGE:?the folder of the tree}"
     # last of all, since every other build makes the folder of the native compiler anew, without this library
@@ -85,9 +92,11 @@ case "${1:-}" in
     mkdir -p "$OUT/bin" "$OUT/programs" "$OUT/lib/rustlib" "$OUT/share/licenses"
     BIN="$TOP/build/$HOST/stage2/bin"
     "$SDK/bin/llvm-strip" --strip-all -o "$OUT/bin/rustc.wasm" "$BIN/rustc.wasm"
-    for c in clippy-driver rustfmt cargo-clippy cargo-fmt; do "$SDK/bin/llvm-strip" --strip-all -o "$OUT/programs/$c.wasm" "$BIN/$c.wasm"; done
+    for c in rustdoc clippy-driver rustfmt cargo-clippy cargo-fmt; do "$SDK/bin/llvm-strip" --strip-all -o "$OUT/programs/$c.wasm" "$BIN/$c.wasm"; done
     cp -RL "$TOP/build/$NATIVE/stage1/lib/rustlib/wasm32-wasip1" "$OUT/lib/rustlib/wasm32-wasip1"
-    cp -RL "$TOP/rust-std-1.100.1-wasm32-unknown-unknown/rust-std-wasm32-unknown-unknown/lib/rustlib/wasm32-unknown-unknown" "$OUT/lib/rustlib/"
+    for a in wasm32-unknown-unknown x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+      cp -RL "$TOP/rust-std-1.100.1-$a/rust-std-$a/lib/rustlib/$a" "$OUT/lib/rustlib/"
+    done
     cp COPYRIGHT LICENSE-MIT LICENSE-APACHE "$HERE/LICENSE-homescoop.txt" "$OUT/share/licenses/"
     cp src/llvm-project/llvm/LICENSE.TXT "$OUT/share/licenses/LICENSE-llvm.txt"
     (cd "$OUT" && find . -type f -name '*.wasm' -exec sha256sum {} +) ;;

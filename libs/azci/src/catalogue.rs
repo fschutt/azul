@@ -97,7 +97,7 @@ static PROVIDES: [(&str, &[&str]); 66] = [
         &["strings", "objdump", "readelf", "nm", "size", "strip", "objcopy", "ar", "ranlib", "addr2line", "c++filt", "elfedit"],
     ),
     ("cargo", &["cargo"]),
-    ("rustc", &["rustc", "clippy-driver", "rustfmt", "cargo-clippy", "cargo-fmt"]),
+    ("rustc", &["rustc", "rustdoc", "clippy-driver", "rustfmt", "cargo-clippy", "cargo-fmt"]),
     ("sqlite3", &["sqlite3"]),
     ("lua", &["lua", "lua5.1"]),
     ("luau", &["luau"]),
