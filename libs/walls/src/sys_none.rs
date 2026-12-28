@@ -30,6 +30,7 @@ pub fn locks(_may: &May, _offers: Offers) -> Locks {
     let none = || Lock::Refused(Fault::NotBuilt);
     Locks {
         files: none(),
+        attributes: none(),
         ports: none(),
         datagrams: none(),
         streams: none(),

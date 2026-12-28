@@ -121,6 +121,24 @@ mod on_unix {
     }
 
     #[test]
+    fn a_group_ends_also_while_nobody_has_waited_for_the_one_that_led_it() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 120 & echo $!"]).process_group(0).stdout(std::process::Stdio::piped());
+        let (mut child, process) = begun(command);
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
+        let left = Process::of(line.trim().parse().unwrap()).unwrap();
+        has_ended(&child);
+        assert_eq!((process.runs(), left.runs()), (Runs::Yes, Runs::Yes));
+        assert_eq!(process.end(What::ItsGroup), Ended::Told);
+        child.wait().unwrap();
+        assert!((0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            left.runs() == Runs::No
+        }), "{left} goes on");
+    }
+
+    #[test]
     fn a_process_in_the_group_of_others_does_not_take_them_along() {
         let mut command = Command::new("/bin/sleep");
         command.arg("120");

@@ -1,7 +1,7 @@
-//! `connect` and `bind` of the engine of a step ([`crate::Who::CiEngine`]): the process may not make them, it asks here.
+//! `connect`, `bind` and `listen` of the engine of a step ([`crate::Who::CiEngine`]): the process may not make them, it asks here.
 //!
 //! The filter sees the numbers of a call and not the address behind its pointer, and Landlock does not look at a unix socket that is reached by a
-//! path (Linux 6.12). So the kernel gives both calls to this watch. It copies the address once out of the process, looks at it, and makes the call by
+//! path (Linux 6.12). So the kernel gives these calls to this watch. It copies the address once out of the process, looks at it, and makes the call by
 //! itself on a copy of the socket. Nothing is read twice, so a process that changes the address behind the back of the watch changes nothing.
 //!
 //! A path is opened first and judged by where it really leads: a link out of the folder of the job is refused.
@@ -13,14 +13,14 @@ use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+        fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::{ffi::OsStrExt, net::UnixStream},
     },
     path::{Path, PathBuf},
 };
 
 use crate::{
-    linux::{here, receive, Answered, Asked, Watching, ANSWER, STACK},
+    linux::{answer, handle, here, listened, receive, socket_of, Asked, Listened, Listens, Said, Watching, STACK},
     name_of, Machine, Refused,
 };
 
@@ -42,8 +42,6 @@ pub struct Ways {
     pub local: Option<PathBuf>,
 }
 
-/// `struct seccomp_notif` is answered only while its call waits (`SECCOMP_IOCTL_NOTIF_ID_VALID`).
-const STILL_WAITS: libc::c_ulong = 0x4008_2102;
 const LONGEST: usize = size_of::<libc::sockaddr_storage>();
 
 /// An address, aligned as the kernel wants it.
@@ -69,44 +67,14 @@ fn done(result: libc::c_int) -> io::Result<()> {
 pub fn serve(listener: OwnedFd, child: u32, ways: Ways, mut heard: impl FnMut(Refused) + Send + 'static) -> io::Result<Watching> {
     let machine = here()?;
     let ways = Ways { local: ways.local.map(|folder| folder.canonicalize()).transpose()?, ..ways };
-    // SAFETY: plain numbers; the descriptor is new and nobody else's.
-    let process = unsafe {
-        let fd = libc::syscall(libc::SYS_pidfd_open, child, 0u32);
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        OwnedFd::from_raw_fd(RawFd::try_from(fd).map_err(|_| error(libc::EBADF))?)
-    };
+    let process = handle(child)?;
     let (stop, stopped) = UnixStream::pair()?;
     let thread = std::thread::Builder::new().name("ways-of-a-step".to_string()).stack_size(STACK).spawn(move || {
         while let Some(asked) = receive(&listener, &stopped) {
-            let answer = match judged(&asked, &listener, &process, &ways, machine) {
-                Ok(()) => 0,
-                Err(Said::System(why)) => why.raw_os_error().unwrap_or(libc::EACCES),
-                Err(Said::Refused(refused)) => {
-                    heard(refused);
-                    refused.error()
-                }
-            };
-            let answer = Answered { id: asked.id, value: 0, error: -answer, flags: 0 };
-            // SAFETY: the kernel reads one struct of this size. The process may have ended while it waited: then nobody takes the answer.
-            unsafe { libc::syscall(libc::SYS_ioctl, listener.as_raw_fd(), ANSWER, &raw const answer) };
+            answer(&listener, asked.id, judged(&asked, &listener, &process, &ways, machine), &mut heard);
         }
     })?;
     Ok(Watching { stop: Some(stop), thread: Some(thread) })
-}
-
-/// Why a call did not happen.
-enum Said {
-    /// It was allowed, and the system said no.
-    System(io::Error),
-    Refused(Refused),
-}
-
-impl From<io::Error> for Said {
-    fn from(why: io::Error) -> Said {
-        Said::System(why)
-    }
 }
 
 /// Which of the two calls.
@@ -120,21 +88,18 @@ fn judged(asked: &Asked, listener: &OwnedFd, process: &OwnedFd, ways: &Ways, mac
     let call = match u32::try_from(asked.number).ok().and_then(|number| name_of(number, machine)) {
         Some("connect") => Call::Connect,
         Some("bind") => Call::Bind,
+        Some("listen") => {
+            let socket = socket_of(asked, listener, process)?;
+            return match listened(&socket, asked.arguments[1], Listens::Nowhere)? {
+                Listened::Done => Ok(()),
+                Listened::Refused => Err(Said::Refused(Refused::Address)),
+            };
+        }
         _ => return Err(Said::Refused(asked.refused(machine))),
     };
     let address = copied(asked)?;
-    let socket = i32::try_from(asked.arguments[0] & 0xFFFF_FFFF).map_err(|_| error(libc::EBADF))?;
-    // SAFETY: plain numbers; the descriptor is new and nobody else's.
-    let socket = unsafe {
-        let fd = libc::syscall(libc::SYS_pidfd_getfd, process.as_raw_fd(), socket, 0u32);
-        if fd < 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        OwnedFd::from_raw_fd(RawFd::try_from(fd).map_err(|_| error(libc::EBADF))?)
-    };
-    // the number of a thread can be somebody else's by now: what was copied counts only while the call still waits
-    // SAFETY: the kernel reads one number.
-    done(unsafe { libc::syscall(libc::SYS_ioctl, listener.as_raw_fd(), STILL_WAITS, &raw const asked.id) } as libc::c_int)?;
+    // what was copied counts only while the call still waits: this looks at that after it
+    let socket = socket_of(asked, listener, process)?;
     let outside = Said::Refused(Refused::Address);
     if address.length < 2 {
         return Err(error(libc::EINVAL).into());

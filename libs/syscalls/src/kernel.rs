@@ -11,8 +11,10 @@ static KNOWN: &str = include_str!("kernel.txt");
 /// The operations of `prctl` that `who` may ask for.
 pub(crate) fn settings(who: Who) -> Vec<u32> {
     let open = |word: &str| match who {
-        Who::Job { .. } => matches!(word, "engine" | "job"),
-        Who::Engine | Who::Host | Who::CiEngine(_) => word == "engine",
+        Who::Job { .. } => matches!(word, "engine" | "job" | "host"),
+        // it sets the end of its sandboxes with its own; an engine could switch its end off and go on without the one that started it
+        Who::Host => matches!(word, "engine" | "host"),
+        Who::Engine | Who::CiEngine(_) => word == "engine",
     };
     let read = |line: &str| {
         let mut words = line.split(' ').skip(1);

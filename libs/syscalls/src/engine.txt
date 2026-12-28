@@ -63,7 +63,6 @@ gettimeofday
 getuid
 link
 linkat
-listen
 lseek
 lstat
 madvise
@@ -147,6 +146,7 @@ ioctl
 socket
 socketpair
 fallocate
+listen
 [quiet]
 clone3
 copy_file_range

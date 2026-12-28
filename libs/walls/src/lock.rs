@@ -45,7 +45,9 @@ pub enum Lack {
     CutsFiles,
     /// Before Landlock 4 (Linux 6.7): it connects to every TCP port and listens on it.
     EveryPort,
-    /// Before Landlock 10 (Linux 7.2): it sends datagrams to every address.
+    /// It listens on ports that the system chooses, on every address: a `listen` without a `bind` goes past the rules for ports of every version.
+    ListensAnywhere,
+    /// Before Landlock 10 (Linux 7.2), and for a program that may `ping`: it sends datagrams to every address.
     EveryDatagram,
     /// Streams that are no plain TCP (MPTCP, SCTP, SMC) are open, and the rules for ports do not see them.
     OtherStreams,
@@ -57,6 +59,9 @@ pub enum Lack {
     SignalsToOthers,
     /// `/proc` is open to it: it sees the command lines of other processes. Their environments stay closed.
     CommandLinesOfOthers,
+    /// It changes the rights, the times or the attributes of files that it cannot open, when they belong to its user: `chmod 000` on a file outside of its
+    /// folders. No version of Landlock looks at that.
+    AttributesOfFiles,
     /// It runs as the same user as other programs.
     SharedUser,
     /// Nobody holds its memory.
@@ -81,6 +86,8 @@ pub enum Fault {
     /// The description opens the whole disk.
     OpensEverything(PathBuf),
     OpensHidden { open: PathBuf, hidden: PathBuf },
+    /// This path leads into `/proc` and does not say so.
+    LeadsToProcesses(PathBuf),
     /// A path that the caller named, and what the system says of it.
     Path { path: PathBuf, error: io::ErrorKind },
     /// [`crate::Net::ByTheWatch`] and [`crate::Who::CiEngine`] go together, and one of them is missing.
@@ -102,6 +109,8 @@ pub enum Fault {
 /// The fields of [`crate::May`] and [`crate::Words`] that not every system knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
+    /// [`crate::May::around`]
+    Around,
     /// [`crate::May::net`]
     Net,
     /// [`crate::May::user`]
@@ -135,12 +144,14 @@ pub enum Step {
     /// The root of the disk was opened behind Landlock, which has to fail.
     TryLandlock,
     Calls,
+    /// The limit on open files. It comes last: the handles that go away when the program begins still count until then.
+    OpenFiles,
 }
 
 impl Step {
     #[cfg(any(target_os = "linux", test))]
     pub(crate) fn of(byte: u8) -> Option<Step> {
-        [Step::Session, Step::Parent, Step::Group, Step::Handles, Step::Limits, Step::NoNewRights, Step::OwnProcess, Step::Landlock, Step::TryLandlock, Step::Calls]
+        [Step::Session, Step::Parent, Step::Group, Step::Handles, Step::Limits, Step::NoNewRights, Step::OwnProcess, Step::Landlock, Step::TryLandlock, Step::Calls, Step::OpenFiles]
             .into_iter()
             .find(|step| *step as u8 == byte)
     }
@@ -168,6 +179,8 @@ pub enum Seen {
 pub enum Which {
     /// Files and folders, and which programs may start.
     Files,
+    /// Rights, times and attributes of files that it cannot open.
+    Attributes,
     /// TCP ports to connect to and to listen on.
     Ports,
     /// UDP.
@@ -195,6 +208,7 @@ pub enum Which {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Locks {
     pub files: Lock,
+    pub attributes: Lock,
     pub ports: Lock,
     pub datagrams: Lock,
     pub streams: Lock,
@@ -238,11 +252,12 @@ pub enum NotStarted {
 }
 
 impl Locks {
-    fn all(&self) -> [(Which, &Lock); 12] {
+    fn all(&self) -> [(Which, &Lock); 13] {
         // by name, so that a new field does not compile until it stands here
-        let Locks { files, ports, datagrams, streams, services, calls, processes, words_of_others, rights, handles, user, limits } = self;
+        let Locks { files, attributes, ports, datagrams, streams, services, calls, processes, words_of_others, rights, handles, user, limits } = self;
         [
             (Which::Files, files),
+            (Which::Attributes, attributes),
             (Which::Ports, ports),
             (Which::Datagrams, datagrams),
             (Which::Streams, streams),
