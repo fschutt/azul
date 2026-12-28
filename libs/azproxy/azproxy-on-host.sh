@@ -223,7 +223,8 @@ left="$(there)"
 active="$(on_server "for U in $units; do if $systemctl is-active --quiet \"\$U\"; then echo \"\$U\"; fi; done")"
 [ -z "$active" ] || fail "still runs: $active"
 if [ "$mode" = system ]; then
-  users="$(on_server "for U in azproxy$tail azrun$tail; do getent passwd \$U || getent group \$U || true; done")"
+  # getent answers 0 for a name it knows and 2 for one it does not know; any other answer means that it could not look
+  users="$(on_server "for U in azproxy$tail azrun$tail; do for T in passwd group; do r=0; getent \$T \$U || r=\$?; case \$r in 0|2) ;; *) exit 1 ;; esac; done; done")" || fail "could not look for the users of the services"
   [ -z "$users" ] || fail "the users of the services are still there: $users"
 fi
 kept='/var/backups/azproxy'
