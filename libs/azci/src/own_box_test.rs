@@ -20,6 +20,17 @@ fn the_packages_of_the_steps_are_read_with_and_without_sudo() {
     assert_eq!(packages_in(scripts.into_iter()), ["fonts-dejavu-core", "libv4l-dev", "libxml2-utils"]);
 }
 
+/// Only looks at what the box is told to mount: native-box-smoke.sh has the same with a real job of a side branch.
+#[test]
+fn a_job_of_another_branch_writes_into_no_folder_that_the_next_job_has() {
+    let of_main = shared_folders(true);
+    let of_others = shared_folders(false);
+    assert_eq!(of_main.len(), of_others.len());
+    assert!(of_main.iter().all(|(_, _, how)| matches!(how, How::Write)));
+    assert!(of_others.iter().all(|(_, _, how)| matches!(how, How::Over)));
+    assert!(matches!(shared_with_the_next(false), How::Over), "the toolchains of a machine without Rust");
+}
+
 #[test]
 fn a_step_gets_the_names_of_the_box_and_nothing_of_the_machine() {
     let names = [("/home/me/places/build".to_string(), "/home/runner/work/shop/shop".to_string()), ("/home/me/jobs/x/seen".to_string(), SEEN.to_string())];
