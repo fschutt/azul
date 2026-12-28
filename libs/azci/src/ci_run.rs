@@ -40,6 +40,7 @@ use crate::{
     ci_cache::{self, Memory},
     ci_handover, ci_pages, ci_secrets, own_lane,
     dircache::Listing,
+    door_guest::{Feature, Has},
     end::{self, Basis, Cause, Judged, Left, Part, Silent, Standing, Verdict},
     job::{Code, Status, Store},
     job_run::{self, Act},
@@ -1882,6 +1883,16 @@ fn file_in(root: &Path, repo: &Path, file: &Path) -> PathBuf {
     }
 }
 
+/// What a run says about the network of its jobs in WASM; `None` when they have one.
+fn no_door_line(has: &Has) -> Option<String> {
+    match has {
+        Has::Here => None,
+        Has::WithTheRun => Some("the engine is not on this machine yet: a run fetches it".to_string()),
+        Has::No => Some("the engine of this machine gives a job in WASM no network, and an action the API of GitHub at most: the rule that opens the hosts of azci.json or of the workflows is not in force there yet".to_string()),
+        Has::NotKnown(why) => Some(format!("whether a job in WASM has a network is not known, so it gets none: {why}")),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, at: Option<&RunRef>, run: Option<Code>, dir: &Path, (logs_to, artifacts_to): (Option<&crate::location::Folder>, Option<&crate::location::Folder>)) -> Result<u8, String> {
     let from = check::repo_root().unwrap_or_else(|| root.to_path_buf());
@@ -1926,9 +1937,10 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     check::require_tool_list(&catalogue)?;
     let table = apt::Table::builtin();
     // the door of a job answers for GitHub and reaches what azci.json opens, when the engine of this machine has a way to it
-    let doors = native.is_none() && crate::door_guest::machine_has_one(store, !options.dry);
+    let door = native.is_none().then(|| crate::door_guest::machine_has(store, Feature::Door, !options.dry));
+    let doors = door.as_ref().is_some_and(Has::in_a_run);
     // the engine has a network inside of a job, for its services
-    let loopback = doors && crate::door_guest::machine_has(store, "net-loopback", !options.dry);
+    let loopback = doors && crate::door_guest::machine_has(store, Feature::Loopback, !options.dry).in_a_run();
     let listing = Listing::new(root);
     // a commit that this clone has from a pull request only is one of somebody else, whatever the run calls it
     let foreign = || native.is_none() && own_lane::head_of(root).is_ok_and(|sha| own_lane::own_commit(root, &sha).is_err());
@@ -1958,11 +1970,12 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         own_lane::in_its_box(&repo_of_lane, &opened.rules)?;
     }
     let own_door = native.is_some() && crate::door_guest::native_has_one();
-    if native.is_none() && !doors {
-        eprintln!("AzCI: the engine of this machine gives a job in WASM no network, and an action the API of GitHub at most: the rule that opens the hosts of azci.json or of the workflows is not in force there yet");
-    } else if native.is_some() && !own_door {
+    if let Some(line) = door.as_ref().and_then(no_door_line) {
+        eprintln!("AzCI: {}", plain(&line));
+    }
+    if native.is_some() && !own_door {
         eprintln!("AzCI: the jobs have no network: azci has no door for native jobs on this machine (a proxy is set in its variables, or the roots that it trusts are not found)");
-    } else if opened.takes_derived() {
+    } else if (doors || own_door) && opened.takes_derived() {
         let read: Vec<PathBuf> = files.iter().map(|file| read_from(root, file, options, word)).collect();
         let derived = crate::azci_derive::of_run(&store.root, root, &read, pull.then_some(at));
         derived.told().for_each(|line| eprintln!("AzCI: {}", plain(line)));

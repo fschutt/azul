@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use crate::{
     docker_image, docker_run,
+    door_guest::Feature,
     door_reach::Reach,
     action_check::{self, Seen},
     action_live::Actions,
@@ -336,6 +337,8 @@ pub struct Report {
     pub commands: Vec<Ran>,
     /// The file is too large for a check: something was not looked at, and a job that reads as fine may not be.
     pub is_cut: bool,
+    /// The jobs of this machine have a network: a door that decides about each host.
+    pub has_door: bool,
 }
 
 /// Whether the check knows what stands in for an action, or why nothing does.
@@ -1544,6 +1547,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         checker.tell(line);
     }
     let readiness = ready::judge(workflow, &checker.demands);
+    let has_door = checker.reach.has_a_door();
     let mut jobs: BTreeMap<String, Verdict> = BTreeMap::new();
     for job in workflow.jobs.iter().filter(|job| job.condition != Tri::False) {
         jobs.entry(job.key.clone()).or_insert(Verdict::Ok);
@@ -1584,6 +1588,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         demands: checker.demands,
         commands: checker.commands,
         is_cut,
+        has_door,
     }
 }
 
@@ -2260,8 +2265,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         }
         None => None,
     };
-    // an engine that is not here yet is not fetched for a check
-    let doors = store.as_ref().is_some_and(|store| crate::door_guest::machine_has_one(store, false));
+    // an engine that is not here yet is not fetched for a check: the one that a run fetches is judged
+    let has = |feature: Feature| store.as_ref().is_some_and(|store| crate::door_guest::machine_has(store, feature, false).in_a_run());
+    let (doors, loopback) = (has(Feature::Door), has(Feature::Loopback));
     let (mut code, mut documents) = (0u8, Vec::new());
     let mut step_cache = crate::step_plan::open_cache();
     let mut lacking_all: BTreeMap<String, (usize, String)> = BTreeMap::new();
@@ -2284,7 +2290,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                         notes.push(line);
                     }
                 }
-                if doors { Reach::new(opened.rules).with_services(crate::door_guest::machine_has(store, "net-loopback", false)) } else { Reach::none() }
+                if doors { Reach::new(opened.rules).with_services(loopback) } else { Reach::none() }
             }
             _ => Reach::none(),
         };

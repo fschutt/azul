@@ -1999,3 +1999,12 @@ fn a_job_that_deploys_its_own_pages_runs_when_the_run_has_a_place_for_them() {
     // without a place the job runs too: its pages stay here, and its verdict says so
     assert_eq!((fate(true), fate(false)), (Fate::Run, Fate::Run));
 }
+
+#[test]
+fn a_run_says_that_an_engine_is_not_here_yet_and_never_that_it_gives_no_network() {
+    assert_eq!(no_door_line(&Has::Here), None);
+    let coming = no_door_line(&Has::WithTheRun).unwrap();
+    assert!(coming.contains("not on this machine yet") && !coming.contains("no network"), "{coming}");
+    assert!(no_door_line(&Has::No).unwrap().contains("gives a job in WASM no network"));
+    assert!(no_door_line(&Has::NotKnown("it did not start".to_string())).unwrap().contains("it did not start"));
+}

@@ -414,11 +414,18 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
                         "name it in network.allow of azci.json on the main branch and approve that: azci config approve".to_string(),
                     ))
                 }
+                // the door is there, and the words of the command do not say the host
+                Ask::Network if report.has_door => Some((
+                    Lane::Native,
+                    Cause::Network(demand.what.clone()),
+                    format!("starts {}, and which host it reaches is not known before it runs", demand.what),
+                    "write the https address into the command, or run the job on a native node".to_string(),
+                )),
                 Ask::Network => Some((
                     Lane::Native,
                     Cause::Network(demand.what.clone()),
-                    format!("starts {}, and the guest of a job has no network of its own", demand.what),
-                    "run the job on a native node, or give the file as a store tool".to_string(),
+                    format!("starts {}, and the engine of this machine gives a job no network", demand.what),
+                    "fetch the engine that this azci names, or run the job on a native node".to_string(),
                 )),
                 Ask::Artifact | Ask::Output => {
                     let label = if demand.kind == Ask::Output {

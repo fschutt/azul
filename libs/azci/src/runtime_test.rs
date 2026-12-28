@@ -273,3 +273,16 @@ fn two_first_jobs_fetch_the_wasmer_once() {
     assert_eq!(once(&store, Duration::from_secs(1), &|| there.is_file(), &|| Err("no network".to_string())), Err("no network".to_string()));
     assert_eq!(once(&store, Duration::from_secs(1), &|| there.is_file(), &|| Ok(())), Ok(()));
 }
+
+#[test]
+fn a_patch_counts_only_when_the_pinned_engine_was_built_with_it() {
+    let manifest = |built: &str| {
+        let engine = format!(r#"{{"sha384": "{}", "store_version": "7.6.0-p{built}"}}"#, "a".repeat(96));
+        format!(r#"{{"tools": [{{"name": "wasmer", "version": "{WASMER_VERSION}", "patches": [{{"file": "x/one.patch"}}, {{"file": "x/two.patch"}}], "engines": {{"x86_64-unknown-linux-gnu": {engine}}}}}]}}"#)
+    };
+    let has = |built: &str, target: &str, file: &str| has_patch(&manifest(built), target, file);
+    let linux = "x86_64-unknown-linux-gnu";
+    assert!(has("2", linux, "two.patch") && has("1", linux, "one.patch"));
+    assert!(!has("1", linux, "two.patch"), "the patch came after the build");
+    assert!(!has("2", linux, "three.patch") && !has("2", "aarch64-apple-darwin", "one.patch"));
+}

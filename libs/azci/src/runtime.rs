@@ -305,6 +305,23 @@ fn patches_in(manifest: &str, target: &str) -> u32 {
     store_version_in(manifest, target).rsplit_once("-p").and_then(|(_, patches)| patches.parse().ok()).unwrap_or(0)
 }
 
+/// Whether the engine that azci pins for this machine is built with that patch (`net-via.patch`).
+pub(crate) fn pins_patch(file: &str) -> bool {
+    target(std::env::consts::OS, std::env::consts::ARCH).is_some_and(|target| has_patch(MANIFEST, target, file))
+}
+
+/// The version of the engine counts its patches (`7.6.0-p64`): one further down the list is not in the pinned build yet.
+fn has_patch(manifest: &str, target: &str, file: &str) -> bool {
+    if pinned_in(manifest, target).is_none() {
+        return false;
+    }
+    let list: serde_json::Value = serde_json::from_str(manifest).unwrap_or_default();
+    let built = usize::try_from(patches_in(manifest, target)).unwrap_or(0);
+    let rows = list["tools"].as_array().into_iter().flatten().filter(|row| row["name"] == "wasmer" && row["version"] == WASMER_VERSION);
+    let mut patches = rows.flat_map(|row| row["patches"].as_array().into_iter().flatten()).take(built);
+    patches.any(|patch| patch["file"].as_str().and_then(|path| path.rsplit('/').next()) == Some(file))
+}
+
 /// The number of patches of the engine of this machine. A Wasmer of the user's own (`AZCI_WASMER`) counts as the pinned one.
 pub(crate) fn engine_patches() -> u32 {
     target(std::env::consts::OS, std::env::consts::ARCH).map_or(0, |target| patches_in(MANIFEST, target))
