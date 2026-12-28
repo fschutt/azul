@@ -483,6 +483,7 @@ def main(argv=None):
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--online", action="store_true")
     args = parser.parse_args(argv)
+    os.environ["TZ"] = "UTC"  # V8 takes the zone of the computer: a server in Berlin closed the gap of linux-tz-node
     cases = load(HERE / "cases.json")
     if len({c["id"] for c in cases}) != len(cases):
         print("cases.json has an id twice", file=sys.stderr)
