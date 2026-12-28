@@ -13,7 +13,7 @@ pub enum Life {
     OfThisThread,
     /// As long as its [`Running`](crate::Running), which can go to another thread.
     OfTheValue,
-    /// It reads our input. When that is a terminal, the system lets only a process of our session do that.
+    /// It stays in our session, because it reads from our terminal.
     InOurSession,
 }
 

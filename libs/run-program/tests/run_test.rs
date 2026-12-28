@@ -1,6 +1,7 @@
 //! Real programs that behave badly. Each test ends long before the program would.
 
 use std::{
+    io::Read,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -72,6 +73,20 @@ fn what_is_over_the_cap_is_counted_and_the_program_ends_by_itself() {
 fn a_program_can_end_as_soon_as_it_is_over_the_cap() {
     let ran = child(&["say-and-wait"], LONG).out(Output::Kept(Cap::first(2).ends_over())).run().unwrap();
     assert_eq!((ran.end, ran.out.text().as_ref()), (End::TooMuch, "he"));
+}
+
+#[test]
+fn the_caller_reads_a_long_output_while_it_comes() {
+    // far more than what waits for the reader, and the other output is full meanwhile
+    let (count, ran) = child(&["flood", "10"], LONG).read_by(|out| std::io::copy(out, &mut std::io::sink())).unwrap();
+    assert_eq!((count.unwrap(), ran.end, ran.out.bytes.len(), ran.err.bytes.len()), (10 << 20, End::Code(0), 0, 4 << 20));
+    // enough after ten bytes
+    let mut ten = [0u8; 10];
+    let (said, ran) = child(&["say-and-wait"], LONG).read_by(|out| out.read_exact(&mut ten[..5]).map(|()| 5)).unwrap();
+    assert_eq!((said.unwrap(), &ten[..5], ran.end), (5, &b"here\n"[..], End::Stopped));
+    // the time is over while the caller waits for more
+    let (said, ran) = child(&["say-and-wait"], SHORT).read_by(|out| std::io::read_to_string(out)).unwrap();
+    assert_eq!((said.unwrap().trim(), ran.end), ("here", End::OverTime(Duration::from_millis(400))));
 }
 
 #[test]
@@ -159,6 +174,7 @@ fn variables_and_the_folder_arrive() {
     assert_eq!(variable(child(&["variable", "CARGO_PKG_NAME"], LONG).variable("CARGO_PKG_NAME", "x y")), "x y");
     assert_eq!(variable(child(&["variable", "CARGO_MANIFEST_DIR"], LONG).without("CARGO_MANIFEST_DIR")), "not set");
     assert_eq!(variable(child(&["variable", "CARGO_MANIFEST_DIR"], LONG).only_named_variables()), "not set");
+    assert_eq!(variable(child(&["variable", "CARGO_MANIFEST_DIR"], LONG).without_those("CARGO_")), "not set");
     assert_eq!(variable(child(&["variable", "LC_ALL"], LONG).plain_words()), "C");
     let folder = std::env::temp_dir().canonicalize().unwrap();
     let there = PathBuf::from(variable(child(&["folder"], LONG).folder(&folder)));
@@ -217,6 +233,10 @@ fn the_thread_of_the_window_does_not_wait() {
 
 #[cfg(unix)]
 mod on_unix {
+    use std::io::BufRead;
+
+    use azlin_run_program::process::{Ended, What};
+
     use super::*;
 
     #[test]
@@ -238,7 +258,21 @@ mod on_unix {
         assert!(took < Duration::from_secs(10), "{took:?}");
         let far = Process::of(printed(&ran)).unwrap();
         assert_eq!(far.runs(), Runs::Yes);
-        assert_eq!(far.end(azlin_run_program::process::What::TheProcess), azlin_run_program::process::Ended::Told);
+        assert_eq!(far.end(What::TheProcess), Ended::Told);
+    }
+
+    #[test]
+    fn a_reader_does_not_wait_for_a_child_in_a_session_of_its_own() {
+        let run = child(&["leaves-a-far-child"], LONG).drain(Duration::from_millis(200));
+        let mut number = String::new();
+        let (more, ran) = run
+            .read_by(|out| {
+                out.read_line(&mut number).unwrap();
+                out.read_line(&mut String::new()).map_err(|e| e.kind())
+            })
+            .unwrap();
+        assert_eq!((more, ran.end), (Err(std::io::ErrorKind::TimedOut), End::Code(0)));
+        assert_eq!(Process::of(number.trim().parse().unwrap()).unwrap().end(What::TheProcess), Ended::Told);
     }
 
     #[test]
