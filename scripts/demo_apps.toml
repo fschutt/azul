@@ -31,6 +31,9 @@
 # an iOS app. `demo_apps.py check` holds the flag to the app's Cargo.toml (a dependency on azlin-localai with the feature `loader`), and
 # scripts/ci/check_localai_bundle.py holds every bundle to the flag: the library is in the bundle of an app that says true and in none other.
 #
+# AZCI IN THE PACKAGE (`azci = true`): the program azci of the same commit lies next to the program of the app, on Linux in the .tar.gz and on
+# macOS inside the .app, signed with it (scripts/demo_build.py builds it, the command line build). There is none for Windows.
+#
 # QA-ONLY APPS (`qa_only = true`, AzSelfTest: every device capability, one probe each): an app that exists only as a QA build. It is
 # built when a run asks for QA builds (rust.yml's demos_e2e), for the phone columns of the artifact-only library its `mobile_lib` names
 # (which is its QA library: android-arm64, android-x86_64, ios-sim), as <Name>-e2e-<column> in artifacts named demoe2e-*. It is no row or
@@ -382,6 +385,7 @@ weight = 1
 # database of its own and no iroh. The SSH client of the phones is the pure-Rust russh that azlin-workspace-core brings (a phone has no `ssh`
 # program); it is a dependency of the app on every platform, not a feature of the build, so no build key of this list names it. The Android
 # entry is the constructor `azul_android_init` of src/lib.rs, an iPhone starts the binary.
+azci = true   # "Run" on the page of the CI jobs starts the azci of the package
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the scripted scenarios of apps/workspace/e2e with their pictures (scripts/ci/azworkspace_pictures.sh), an artifact, never shipped; the phone QA libraries too
 
