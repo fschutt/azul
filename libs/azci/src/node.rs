@@ -269,8 +269,8 @@ impl Node {
         Ok(())
     }
 
-    /// The `-o` words that say which host key ssh takes: with a pin in the store only that one, else the rule of the user's own file (a new
-    /// host is taken once).
+    /// The `-o` words that say which host key ssh takes: with a pin in the store only that one, else one that the user's own file has.
+    /// Neither takes a new key by itself.
     fn host_key_options(&self) -> Vec<String> {
         match &self.pins {
             Some(file) => vec![
@@ -280,7 +280,7 @@ impl Node {
                 // the line is found by the name it was written with, whatever HostName or HostKeyAlias of the user's own config make of the host
                 format!("HostKeyAlias={}", pinned_name(&self.login, self.port)),
             ],
-            None => vec!["StrictHostKeyChecking=accept-new".to_string()],
+            None => vec!["StrictHostKeyChecking=yes".to_string()],
         }
     }
 
@@ -784,8 +784,9 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     new_name(&name)?;
     let kex = Kex::of_this_computer(told.allow_classical)?;
     // the key that the person read there is the one ssh takes, before it connects
-    if let Some(fingerprint) = &told.host_key {
-        host_key::confirm(&store.root, &login, port, fingerprint)?;
+    match &told.host_key {
+        Some(fingerprint) => host_key::confirm(&store.root, &login, port, fingerprint)?,
+        None => host_key::first_contact(&store.root, &login, port)?,
     }
     let pins = pins_for(&store.root, &login, port);
     let node = Node { name, login, port, key, control: control_folder(&store.root, user_home().as_deref()).ok(), pins, kex };

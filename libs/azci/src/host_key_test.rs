@@ -16,7 +16,7 @@ fn fingerprint_of(line: &str) -> Option<String> {
 }
 
 fn confirm_scan(root: &Path, login: &str, port: u16, wanted: &str, scan: &str) -> Result<(), String> {
-    confirm_with(root, login, port, wanted, &Tools { scan: &|| Ok(scan.to_string()), fingerprint_of: &fingerprint_of })
+    confirm_with(root, login, port, wanted, &Tools { scan: &|| Ok(scan.to_string()), fingerprint_of: &fingerprint_of, known: &String::new })
 }
 
 #[test]
@@ -62,4 +62,40 @@ fn a_wrong_or_changed_key_pins_nothing_and_says_what_the_machine_shows() {
     let why = confirm_scan(&root, "me@box", 22, SHA_A, scan).unwrap_err();
     assert!(why.contains("another key was confirmed") && why.contains("ssh-keygen -f") && why.contains("-R 'box'"), "{why}");
     assert_eq!(fs::read_to_string(root.join("known_hosts")).unwrap(), before);
+}
+
+#[test]
+fn the_first_contact_shows_the_fingerprint_and_a_yes_pins_it() {
+    let scan = "box ssh-rsa AAAArsa\nbox ssh-ed25519 AAAAed25519\n";
+    let contact = |root: &Path, known: &str, answer: Option<bool>| {
+        let mut asked = Vec::new();
+        let known = || known.to_string();
+        let tools = Tools { scan: &|| Ok(scan.to_string()), fingerprint_of: &fingerprint_of, known: &known };
+        let done = first_contact_with(root, "me@box", 22, &tools, &mut |question| {
+            asked.push(question.to_string());
+            answer
+        });
+        (done, asked)
+    };
+    let of_ed = fingerprint_of("box ssh-ed25519 AAAAed25519").unwrap();
+    for no in [Some(false), None] {
+        let root = folder("first-no");
+        let (done, asked) = contact(&root, "", no);
+        assert!(done.unwrap_err().contains("nothing was sent") || no == Some(false));
+        assert!(asked.len() == 1 && asked[0].contains(&of_ed) && !root.join("known_hosts").exists(), "{asked:?}");
+    }
+    let root = folder("first-yes");
+    let (done, asked) = contact(&root, "", Some(true));
+    assert_eq!((done, asked.len()), (Ok(()), 1));
+    assert_eq!(fs::read_to_string(root.join("known_hosts")).unwrap(), "box ssh-ed25519 AAAAed25519\n");
+    // the second contact asks nothing
+    let (done, asked) = contact(&root, "", None);
+    assert_eq!((done, asked.len()), (Ok(()), 0));
+    // a machine that the person's own ssh knows by this key is no first contact, and one that it knows by another key is said to be one
+    let root = folder("first-known");
+    let (done, asked) = contact(&root, "# Host box found\nbox ssh-ed25519 AAAAed25519\n", None);
+    assert_eq!((done, asked.len()), (Ok(()), 0));
+    let root = folder("first-other");
+    let (done, asked) = contact(&root, "box ssh-ed25519 CCCC\n", None);
+    assert!(done.is_err() && asked[0].contains("ANOTHER key"), "{asked:?}");
 }
