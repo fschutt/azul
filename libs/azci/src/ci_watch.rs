@@ -42,7 +42,7 @@ use crate::{
     git::Repository,
     job::{Code, Store},
     own_end::Refused,
-    process_id::{self, Note, Runs},
+    process_id::{self, Note},
     service::{self, Manager, Unit},
     textfmt::id8,
 };
@@ -1436,9 +1436,9 @@ impl Runs for RealRuns {
         let folder = self.folder(run);
         match process_id::note_in(&folder.join("run.pid")) {
             Note::Named(process) => match process.runs() {
-                Runs::Yes => Going::Yes,
-                Runs::No => Going::No,
-                Runs::NotKnown(why) => Going::NotKnown(why.to_string()),
+                process_id::Runs::Yes => Going::Yes,
+                process_id::Runs::No => Going::No,
+                process_id::Runs::NotKnown(why) => Going::NotKnown(why.to_string()),
             },
             Note::NotThere => match fs::metadata(&folder).and_then(|m| m.modified()) {
                 // a folder from the future is a clock that was set back: the run is young
