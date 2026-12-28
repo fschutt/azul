@@ -60,7 +60,9 @@ if [ "$mode" = system ]; then
   [ -z "${RUNNER_FILES:-}" ] || install_words+=(--runner-files "$RUNNER_FILES")
 fi
 
-on_server() { ssh "${ssh_words[@]}" "$login" 'set -eu; if [ "$(id -u)" = 0 ]; then S=""; else S="sudo -n"; fi; '"$1"; }
+# In the mode of a user nothing is asked as root, also where sudo would need no password.
+if [ "$mode" = user ]; then as_root='S=""'; else as_root='if [ "$(id -u)" = 0 ]; then S=""; else S="sudo -n"; fi'; fi
+on_server() { ssh "${ssh_words[@]}" "$login" "set -eu; $as_root; $1"; }
 # asks for a page on the server until it is the one that is wanted: SITE PATH WORDS SECONDS
 wait_for() {
   local got="" until=$((SECONDS + $4))
