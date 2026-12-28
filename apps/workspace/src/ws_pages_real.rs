@@ -364,7 +364,7 @@ pub(crate) fn delivery_of(ran: &Ran, members: &[String]) -> Result<Delivery, Pag
     }
     // No row: the command asked nobody. Its status alone says nothing of a server, also when it is 0.
     match ran.status {
-        0 => Err(PagesError::Failed("azproxy named no server".to_string())),
+        0 => Err(PagesError::Refused(Words::new("azworkspace-pages-backend-no-server-named"))),
         LATER => Err(PagesError::Unreachable),
         _ => Err(PagesError::Failed(ran.why.clone())),
     }
