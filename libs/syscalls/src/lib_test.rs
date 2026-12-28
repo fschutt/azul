@@ -286,6 +286,23 @@ fn an_engine_opens_a_file_to_read_or_to_write_it() {
     assert_eq!([0, 2, 3].map(old), [OPEN, OPEN, TELL]);
 }
 
+/// Before Linux 6.12 Landlock lets a signal go to every process of the same user, such as azrun and the apps of other sites.
+#[test]
+fn a_signal_reaches_the_process_itself_and_no_other_one() {
+    assert_eq!([0, 1, 5, 6, 8].map(Signals::of_landlock), [Signals::ByFilter, Signals::ByFilter, Signals::ByFilter, Signals::ByLandlock, Signals::ByLandlock]);
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        let filter = ToItself::new(machine).unwrap().of(4711);
+        let ask = |name: &str, arguments: [u64; 3]| run(&filter, machine.way(), number(machine, name), [arguments[0], arguments[1], arguments[2], 0, 0, 0]);
+        assert_eq!(ask("tgkill", [4711, 4712, 6]), OPEN, "a thread of its own");
+        assert_eq!([0, 1, 4710, 4712, u64::MAX].map(|other| ask("tgkill", [other, 4711, 9])), [REFUSED; 5]);
+        assert_eq!(ask("read", [1, 0, 0]), OPEN, "the first filter looks at everything else");
+        // the other ways to send one
+        for name in ["kill", "tkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo", "pidfd_send_signal"] {
+            assert_eq!(engine(machine, Who::Engine, name, [4711, 9, 0]).0, TELL, "{name}");
+        }
+    }
+}
+
 #[test]
 fn a_sandbox_loses_what_only_its_host_needed() {
     for machine in [Machine::X86_64, Machine::Arm64] {

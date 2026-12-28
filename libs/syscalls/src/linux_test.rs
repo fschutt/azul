@@ -191,7 +191,11 @@ fn inside(rounds: u32) -> Started {
 }
 
 fn started(test: &str, variable: &str, rounds: u32) -> Started {
-    let (ready, ear) = ready(Who::Engine).unwrap();
+    started_with(test, variable, rounds, Signals::ByFilter)
+}
+
+fn started_with(test: &str, variable: &str, rounds: u32, signals: Signals) -> Started {
+    let (ready, ear) = ready(Who::Engine, signals).unwrap();
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args([test, "--nocapture", "--test-threads", "1"]).env(variable, rounds.to_string()).env(PORT, port.to_string());
@@ -249,6 +253,48 @@ fn a_flood_ends_the_watch_and_not_the_walls() {
     // It is refused with another error after that, so it ends with a failed comparison.
     assert!(!child.wait().unwrap().success());
     assert_eq!(heard.iter().count(), MOST as usize);
+}
+
+/// Tells the test program that it is the process that sends a signal, and what it has to get for the one to its parent: 0 or 1.
+static SIGNALS: &str = "AZLIN_SYSCALLS_SIGNALS";
+
+/// `tgkill` with the signal 0, which asks whether a signal may be sent and sends none. The error, or 0.
+fn asks(process: u32, thread: u32) -> i32 {
+    call(number_of("tgkill", Machine::here().unwrap()).unwrap(), [process.into(), thread.into(), 0])
+}
+
+#[test]
+fn the_process_with_a_signal() {
+    let Ok(wanted) = std::env::var(SIGNALS) else { return };
+    let (own, parent) = (std::process::id(), std::os::unix::process::parent_id());
+    assert_eq!(asks(own, own), 0, "itself");
+    assert_eq!(asks(parent, parent).to_string(), wanted, "its parent");
+}
+
+/// These tests put no rules of Landlock on the process, so the kernel lets a signal through as Linux 6.1 does.
+#[test]
+fn an_older_kernel_gets_a_filter_for_signals() {
+    // without the filter the signal arrives: the test sees a filter that is missing
+    for (signals, wanted) in [(Signals::ByLandlock, 0), (Signals::ByFilter, libc::EPERM)] {
+        let Started { mut child, ear, port } = started_with("the_process_with_a_signal", SIGNALS, u32::try_from(wanted).unwrap(), signals);
+        let _watching = watch(ear.listener().unwrap().expect("a listener"), child.id(), vec![port], |refused| panic!("{refused}")).unwrap();
+        assert!(child.wait().unwrap().success(), "{signals:?}");
+    }
+}
+
+/// A filter belongs to the thread that puts it on, so the test program goes on without.
+#[test]
+fn a_sandbox_on_an_older_kernel_gets_it_too() {
+    let (own, parent) = (std::process::id(), std::os::unix::process::parent_id());
+    for (signals, wanted) in [(Signals::ByLandlock, 0), (Signals::ByFilter, libc::EPERM)] {
+        let asked = std::thread::spawn(move || {
+            // SAFETY: a plain call of the system that sets one flag of this thread.
+            assert_eq!(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) }, 0);
+            install_last(signals).unwrap();
+            (asks(own, own), asks(parent, parent))
+        });
+        assert_eq!(asked.join().unwrap(), (0, wanted), "{signals:?}");
+    }
 }
 
 /// The end of an app waits for the end of its watch, and that one may close a socket which still sends.

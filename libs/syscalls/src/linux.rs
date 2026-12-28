@@ -16,7 +16,7 @@ use std::{
 use crate::{
     compiled, last, name_of,
     ways::{copied, internet, made, Address, Call},
-    Machine, Refused, Step, Told, Who,
+    Machine, Refused, Signals, Step, ToItself, Told, Who,
 };
 
 const SET_FILTER: libc::c_ulong = 1;
@@ -51,13 +51,22 @@ pub fn install(who: Who) -> io::Result<()> {
     put(&compiled(here()?, who, Told::Nobody), flags).map(|_| ())
 }
 
-/// Closes in this process, a sandbox of the server functions, what only its host needed ([`last`]).
+/// Closes in this process, a sandbox of the server functions, what only its host needed ([`last`]), and with [`Signals::ByFilter`] the signals to others.
 ///
 /// # Errors
 ///
 /// As [`install`].
-pub fn install_last() -> io::Result<()> {
-    put(&last(here()?), KEEP_SPEED).map(|_| ())
+pub fn install_last(signals: Signals) -> io::Result<()> {
+    let machine = here()?;
+    if signals == Signals::ByFilter {
+        // before the other one: that closes the call which puts a filter on
+        put(&to_itself(machine)?.of(std::process::id()), KEEP_SPEED)?;
+    }
+    put(&last(machine), KEEP_SPEED).map(|_| ())
+}
+
+fn to_itself(machine: Machine) -> io::Result<ToItself> {
+    ToItself::new(machine).ok_or_else(|| io::ErrorKind::Unsupported.into())
 }
 
 /// The filter for a process that is about to be started, made ready before the fork.
@@ -65,6 +74,7 @@ pub fn install_last() -> io::Result<()> {
 pub struct Ready {
     told: Vec<Step>,
     alone: Vec<Step>,
+    signals: Option<ToItself>,
     tell: UnixStream,
 }
 
@@ -72,16 +82,22 @@ pub struct Ready {
 #[derive(Debug)]
 pub struct Ear(UnixStream);
 
-/// Makes the filter of `who` ready for a process that this one starts, and the way on which the listener comes back.
+/// Makes the filter of `who` ready for a process that this one starts, and the way on which the listener comes back. An engine gets the second filter for
+/// [`Signals::ByFilter`]. A host does not: it ends its sandboxes with `kill`, and each of them gets that filter by [`install_last`].
 ///
 /// # Errors
 ///
 /// As [`install`].
-pub fn ready(who: Who) -> io::Result<(Ready, Ear)> {
+pub fn ready(who: Who, signals: Signals) -> io::Result<(Ready, Ear)> {
     let machine = here()?;
+    let signals = match (who, signals) {
+        (Who::Engine | Who::CiEngine(_), Signals::ByFilter) => Some(to_itself(machine)?),
+        // the box of a job has a list of processes of its own
+        (Who::Engine | Who::CiEngine(_), Signals::ByLandlock) | (Who::Host | Who::Job { .. }, _) => None,
+    };
     let (tell, ear) = UnixStream::pair()?;
     ear.set_nonblocking(true)?;
-    Ok((Ready { told: compiled(machine, who, Told::ToTheWatch), alone: compiled(machine, who, Told::Nobody), tell }, Ear(ear)))
+    Ok((Ready { told: compiled(machine, who, Told::ToTheWatch), alone: compiled(machine, who, Told::Nobody), signals, tell }, Ear(ear)))
 }
 
 #[repr(C)]
@@ -98,6 +114,9 @@ impl Ready {
     ///
     /// The error of the system.
     pub fn enter(&self) -> io::Result<()> {
+        if let Some(signals) = &self.signals {
+            put(&signals.of(std::process::id()), KEEP_SPEED)?;
+        }
         match put(&self.told, KEEP_SPEED | LISTENER) {
             Ok(listener) => {
                 let listener = RawFd::try_from(listener).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?;

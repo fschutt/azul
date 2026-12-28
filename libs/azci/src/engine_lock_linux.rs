@@ -14,7 +14,7 @@ use std::{
 use azlin_syscalls::{
     linux::{self, Ear, Watching},
     ways::{self, Internet, Ways},
-    Local, Sockets, Who,
+    Local, Signals, Sockets, Who,
 };
 
 use super::{Lock, Net, Reach, Refusal};
@@ -165,7 +165,7 @@ pub fn put(command: &mut Command, program: &Path, version: u32, reach: &Reach) -
         Net::Ports(ports) => (azlin_syscalls::Internet::TcpAndUdp, Internet::Ports(ports.iter().copied().chain([53]).collect())),
     };
     let local = if reach.loopback.is_some() { Local::Open } else { Local::Closed };
-    let (calls, ear) = linux::ready(Who::CiEngine(Sockets { local, internet: sockets })).map_err(|e| format!("the lock of the engine: {e}"))?;
+    let (calls, ear) = linux::ready(Who::CiEngine(Sockets { local, internet: sockets }), Signals::of_landlock(version)).map_err(|e| format!("the lock of the engine: {e}"))?;
     // SAFETY: the closure runs between fork and exec, takes no lock, allocates nothing and makes calls of the system only.
     unsafe {
         command.pre_exec(move || {

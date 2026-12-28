@@ -148,8 +148,9 @@ fn the_engine_that_tries_calls() {
     if std::env::var(TRIES).is_err() {
         return;
     }
-    // SAFETY: two calls that are refused before they do anything.
-    let errors = unsafe { [libc::syscall(libc::SYS_ptrace, 0, 0, 0, 0), libc::syscall(libc::SYS_socket, libc::AF_ALG, 5, 0), libc::syscall(libc::SYS_socket, libc::AF_ALG, 5, 0)] }.map(|done| if done < 0 { "refused" } else { "OPEN" });
+    let parent = std::os::unix::process::parent_id();
+    // SAFETY: calls that are refused before they do anything; the signal 0 would only ask whether another one may be sent.
+    let errors = unsafe { [libc::syscall(libc::SYS_ptrace, 0, 0, 0, 0), libc::syscall(libc::SYS_socket, libc::AF_ALG, 5, 0), libc::syscall(libc::SYS_socket, libc::AF_ALG, 5, 0), libc::syscall(libc::SYS_tgkill, parent, parent, 0)] }.map(|done| if done < 0 { "refused" } else { "OPEN" });
     println!("tried {}", errors.join(" "));
 }
 
@@ -166,9 +167,10 @@ fn what_an_engine_never_needs_is_refused_counted_and_said() {
     let mut child = spawn(&line, &logs, &[], 4096, Place::NoCaps, &Caps::default()).unwrap();
     let _ = child.wait_for(Duration::from_secs(20), Duration::from_secs(1));
     let said = logs.tail(100).join("\n");
-    assert!(said.contains("tried refused refused refused"), "{said}");
+    assert!(said.contains("tried refused refused refused refused"), "{said}");
     assert_eq!(said.matches("a socket of the family 38").count(), 1, "each kind is said once: {said}");
     let view = logs.refusals.view();
+    // the signal is refused by Landlock or by the filter for an older kernel, and neither of them counts
     assert_eq!(view["all"], 3, "{view}");
     assert!(view["kinds"].as_array().unwrap().iter().any(|kind| kind["name"] == "ptrace" && kind["times"] == 1), "{view}");
 }

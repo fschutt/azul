@@ -330,8 +330,8 @@ impl Ear {
 #[cfg(target_os = "linux")]
 pub fn rules(walls: &crate::walls::Walls, who: azlin_syscalls::Who) -> std::io::Result<(Rules, Ear)> {
     use std::io;
-    let (calls, ear) = azlin_syscalls::linux::ready(who)?;
     let version = landlock::version();
+    let (calls, ear) = azlin_syscalls::linux::ready(who, azlin_syscalls::Signals::of_landlock(version))?;
     if version == 0 {
         return Ok((Rules { fd: None, calls }, Ear { ear, ports: walls.bind.clone() }));
     }
@@ -614,7 +614,7 @@ pub mod split {
             super::landlock::allow(&rules, version, read, super::landlock::READ)?;
             super::landlock::enter(rules.as_raw_fd())?;
         }
-        azlin_syscalls::linux::install_last()?;
+        azlin_syscalls::linux::install_last(azlin_syscalls::Signals::of_landlock(version))?;
         Ok(version)
     }
 

@@ -9,7 +9,8 @@
 //! - **Ports (from Landlock 4, Linux 6.7):** it listens on its own port, and connects to the doors that the proxy has for it. The engine asks the same
 //!   on every kernel ([`crate::ways`]).
 //!
-//! What stays open: before Linux 6.12 a process may send signals to others of the same user.
+//! - **Signals:** to itself. Landlock keeps them inside from its version 6 on (Linux 6.12), and a second filter of the calls does it before that. The host of
+//!   the server functions has no such filter on an older kernel, because it ends its sandboxes with a signal; each sandbox has one.
 //!
 //! On a kernel before Linux 6.2 (Landlock 1 and 2) nothing is said when a file is cut short; before 5.19 (Landlock 1) a file is not moved from one
 //! folder to another: the app gets the error of another disk and copies, as every program has to.

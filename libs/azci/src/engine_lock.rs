@@ -23,6 +23,7 @@
 //!   Opening `node.key` ends with `EACCES`.
 //! - **A system call filter (seccomp)**, `azlin_syscalls::Who::CiEngine`. `fork`, `ptrace`, `unshare` or an `AF_PACKET` socket end with an error, and
 //!   the log of the job has a line such as "the engine was refused the system call ptrace".
+//! - **Signals to itself only.** Landlock keeps them inside from Linux 6.12 on; an older kernel gets a second filter for `tgkill`.
 //! - **Connections through azci.** The kernel hands each `connect` and `bind` to azci, which compares the address with `net` and makes the
 //!   connection itself (`azlin_syscalls::ways`). A connection to another port of the machine ends with `EACCES`.
 //!
@@ -34,7 +35,6 @@
 //!
 //! Known gaps:
 //!
-//! - Before Linux 6.12 (Landlock 6) the engine can send a signal to another process of the same user with `tgkill`.
 //! - It can read the files below `/usr/lib` and the machine-wide files of `/proc`, such as `/proc/meminfo`.
 //! - A step that has hosts and no door (a JavaScript action without one, a package from the registry of Wasmer) may send UDP to any address, because it
 //!   asks the DNS itself: a seccomp filter sees no addresses, and Landlock has no UDP rules. A step with a door has TCP only, and one without a network
@@ -162,8 +162,7 @@ impl Lock {
 pub fn state(lock: Result<Lock, String>) -> String {
     match lock {
         Ok(Lock::Linux { landlock }) => {
-            let gap = if landlock < 6 { "; before Linux 6.12 it can send signals to other processes of this user" } else { "" };
-            format!("the engine of WASM jobs is locked: Landlock {landlock}, a list of system calls, connections made by azci{gap}")
+            format!("the engine of WASM jobs is locked: Landlock {landlock}, a list of system calls, connections made by azci")
         }
         Ok(Lock::Mac) => "the engine of WASM jobs is locked: a profile of sandbox-exec, no list of system calls; it can read the command lines and environments of the other programs of this user".to_string(),
         Ok(lock @ (Lock::Off | Lock::NotBuilt)) => lock.warning().unwrap_or_default().to_string(),

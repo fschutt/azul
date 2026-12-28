@@ -510,6 +510,54 @@ pub fn last(machine: Machine) -> Vec<Step> {
     out
 }
 
+/// How the signals of a process are kept inside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signals {
+    /// By the rules of Landlock that the caller puts on the process too: they do it from version 6 on (Linux 6.12).
+    ByLandlock,
+    /// By a second filter, on an older kernel ([`ToItself`]).
+    ByFilter,
+}
+
+impl Signals {
+    /// `version` is the one of Landlock on this machine, 0 without it. The caller puts its rules on the process, with the scope for signals.
+    #[must_use]
+    pub fn of_landlock(version: u32) -> Signals {
+        if version >= 6 { Signals::ByLandlock } else { Signals::ByFilter }
+    }
+}
+
+/// The second filter for an older kernel: `tgkill` reaches the process itself and no other one. Every program ends with it when it calls `abort`, so it
+/// stays open. The other ways to send a signal are closed in the list of an engine.
+///
+/// The number of the process is known after the fork only, so the filter is made before it with a gap.
+#[derive(Clone, Copy, Debug)]
+pub struct ToItself([Step; 12]);
+
+impl ToItself {
+    /// Where the number of the process stands.
+    const OWN: usize = 8;
+
+    /// `None` for a machine without the call.
+    #[must_use]
+    pub fn new(machine: Machine) -> Option<ToItself> {
+        let mut then = vec![argument(0)];
+        then.extend(when(0, &[answer(OPEN)]));
+        then.push(answer(REFUSED));
+        let mut out = begun(machine);
+        out.extend(when(number_of("tgkill", machine)?, &then));
+        out.push(answer(OPEN));
+        out.try_into().ok().map(ToItself)
+    }
+
+    /// The filter for the process with the number `own`. Allocates nothing.
+    #[must_use]
+    pub fn of(mut self, own: u32) -> [Step; 12] {
+        self.0[Self::OWN].k = own;
+        self.0
+    }
+}
+
 /// What a process asked for that its list does not have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Refused {
