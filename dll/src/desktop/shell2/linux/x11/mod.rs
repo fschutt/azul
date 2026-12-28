@@ -3738,6 +3738,7 @@ impl X11Window {
             needs_redraw: crate::desktop::shell2::common::event::LatchedRequest::raised(),
             preference_watcher: super::system_style::PreferenceWatcher::start(
                 &resources.app_shared.settings().platform,
+                resources.app_shared.settings().desktop_answer,
             ),
             size_to_content_pending: options.size_to_content,
             webviews: None,
@@ -7775,11 +7776,11 @@ impl X11Window {
             if self.adopt_reported_preferences_and_tell(reported.preferences).is_some() {
                 self.needs_redraw.raise();
             }
-            // Another accent or selection colour: the whole palette is read again.
+            // Another accent or selection colour, or the answer that was not there at the start.
             match reported.palette {
                 super::system_style::PaletteNews::Same => {}
-                super::system_style::PaletteNews::Moved => {
-                    let style = super::system_style::restyled_in_new_colors(&self.common);
+                super::system_style::PaletteNews::Moved(style) => {
+                    let style = super::system_style::in_the_language_of(&self.common, *style);
                     self.snapshot_window_state_baseline("linux.palette_moved");
                     if self.adopt_system_style(style) {
                         let _ = self.process_window_events(0); // drop: the window is drawn again below in any case

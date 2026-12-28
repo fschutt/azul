@@ -2129,6 +2129,7 @@ impl WaylandWindow {
             needs_redraw: super::super::common::event::LatchedRequest::default(),
             preference_watcher: super::system_style::PreferenceWatcher::start(
                 &resources.app_shared.settings().platform,
+                resources.app_shared.settings().desktop_answer,
             ),
             gpu_damage_rects: Vec::new(),
             gpu_last_render_presented: true,
@@ -8460,11 +8461,11 @@ impl WaylandWindow {
                 self.needs_redraw.raise();
                 self.generate_frame_if_needed();
             }
-            // Another accent or selection colour: the whole palette is read again.
+            // Another accent or selection colour, or the answer that was not there at the start.
             match reported.palette {
                 super::system_style::PaletteNews::Same => {}
-                super::system_style::PaletteNews::Moved => {
-                    let style = super::system_style::restyled_in_new_colors(&self.common);
+                super::system_style::PaletteNews::Moved(style) => {
+                    let style = super::system_style::in_the_language_of(&self.common, *style);
                     self.snapshot_window_state_baseline("linux.palette_moved");
                     if self.adopt_system_style(style) {
                         let _ = self.process_window_events(0); // drop: the window is drawn again below in any case

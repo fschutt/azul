@@ -677,31 +677,47 @@ impl AudioDeviceList {
         data: azul_core::refany::RefAny,
         on_result: azul_layout::callbacks::ResumeCallback,
     ) -> azul_core::task::RequestId {
-        let devices = Self::enumerate_blocking();
-        azul_layout::request::complete(data, on_result, AudioDeviceListResult { devices })
+        if let Some(devices) = Self::mocked() {
+            return azul_layout::request::complete(data, on_result, AudioDeviceListResult { devices });
+        }
+        // The sound server is asked on a thread of its own: one that hangs does not stop the window.
+        let (sent, answer) = std::sync::mpsc::channel();
+        let asked = std::thread::Builder::new().name("azul-audio-devices".into()).spawn(move || {
+            drop(sent.send(Self::of_this_computer()));
+            crate::desktop::loop_waker::wake();
+        });
+        if asked.is_err() {
+            return azul_layout::request::complete(data, on_result, AudioDeviceListResult { devices: Self::none() });
+        }
+        let poll = move || {
+            let devices = match answer.try_recv() {
+                Ok(devices) => devices,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Self::none(),
+            };
+            Some(azul_core::refany::RefAny::new(AudioDeviceListResult { devices }))
+        };
+        azul_layout::request::defer(data, on_result, Box::new(poll))
     }
 
-    /// The synchronous enumeration behind [`Self::enumerate`] (Rust-internal;
-    /// `enumerate` is the API on every target because the browser's
-    /// `enumerateDevices()` is asynchronous).
-    pub fn enumerate_blocking() -> AudioDeviceList {
-        // Deterministic under e2e: the mock store's lists, or empty lists
-        // (recorded as unmocked) - never the machine's real devices.
+    fn none() -> AudioDeviceList {
+        AudioDeviceList { outputs: StringVec::from_vec(Vec::new()), inputs: StringVec::from_vec(Vec::new()) }
+    }
+
+    /// The lists of the mock store in a scripted run: never the machine's real devices. A run that armed none gets empty lists
+    /// (recorded as unmocked).
+    fn mocked() -> Option<AudioDeviceList> {
         match azul_layout::request::mock::take_audio_devices() {
-            azul_layout::request::mock::Answer::NotArmed => {}
+            azul_layout::request::mock::Answer::NotArmed => None,
             azul_layout::request::mock::Answer::Mocked((outputs, inputs)) => {
-                return AudioDeviceList {
-                    outputs: StringVec::from_vec(outputs),
-                    inputs: StringVec::from_vec(inputs),
-                };
+                Some(AudioDeviceList { outputs: StringVec::from_vec(outputs), inputs: StringVec::from_vec(inputs) })
             }
-            azul_layout::request::mock::Answer::Unmocked => {
-                return AudioDeviceList {
-                    outputs: StringVec::from_vec(Vec::new()),
-                    inputs: StringVec::from_vec(Vec::new()),
-                };
-            }
+            azul_layout::request::mock::Answer::Unmocked => Some(Self::none()),
         }
+    }
+
+    /// The devices, read now.
+    fn of_this_computer() -> AudioDeviceList {
         #[cfg(target_os = "linux")]
         {
             AudioDeviceList {
@@ -745,14 +761,8 @@ impl AudioDeviceList {
 /// tab-separated column of each line.
 #[cfg(target_os = "linux")]
 fn pactl_device_names(kind: &str) -> StringVec {
-    let stdout = match std::process::Command::new("pactl")
-        .args(["list", "short", kind])
-        .output()
-    {
-        Ok(o) if o.status.success() => o.stdout,
-        _ => return StringVec::from_vec(Vec::new()),
-    };
-    let text = String::from_utf8_lossy(&stdout);
+    use crate::desktop::desktop_tools::{answer, Patience};
+    let text = answer("pactl", &["list", "short", kind], &Patience::of(std::time::Duration::from_secs(5))).unwrap_or_default();
     let names: Vec<AzString> = text
         .lines()
         .filter_map(|l| l.split('\t').nth(1))
@@ -1209,7 +1219,7 @@ mod audio_device_tests {
 
     #[test]
     fn audio_device_enumerate() {
-        let list = AudioDeviceList::enumerate_blocking();
+        let list = AudioDeviceList::of_this_computer();
         let outs: Vec<&str> = list.outputs.as_ref().iter().map(|s| s.as_str()).collect();
         let ins: Vec<&str> = list.inputs.as_ref().iter().map(|s| s.as_str()).collect();
         eprintln!("audio outputs ({}): {:?}", outs.len(), outs);

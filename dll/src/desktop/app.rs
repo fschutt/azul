@@ -12,6 +12,7 @@ use rust_fontconfig::{registry::FcFontRegistry, FcFontCache};
 
 use crate::desktop::{
     app_settings::AppSettings,
+    shell2::common::style_discovery::DesktopAnswer,
     shell2::common::{debug_server, log_gate},
     startup_timeline::StartupTimeline,
 };
@@ -411,11 +412,13 @@ impl App {
         lap("identity_and_trust", &mut told);
         startup.mark("app_create:identity_and_trust");
         // Discover the real system style (replaces the hard-coded default from AppConfig::create)
-        app_config.system_style = discover_system_style_timed(
+        let (system_style, desktop_answer) = discover_system_style_timed(
             app_config.localization.known_languages.as_slice(),
             &settings.platform,
             &startup,
         );
+        app_config.system_style = system_style;
+        let settings = AppSettings { desktop_answer, ..settings };
         // What the environment pins of the user's accessibility settings (`AZ_A11Y_*`) is laid
         // over what the platform reported, so a run that asks for a text size or a contrast gets
         // it on every host; every later re-discovery meets the same pins in `adopt_system_style`.
@@ -1105,7 +1108,7 @@ pub(crate) fn discover_system_style(
     known_languages: &[azul_css::system::SystemLanguage],
     env: &crate::desktop::platform_settings::PlatformEnv,
 ) -> azul_css::system::SystemStyle {
-    discover_system_style_timed(known_languages, env, &StartupTimeline::disabled())
+    discover_system_style_timed(known_languages, env, &StartupTimeline::disabled()).0
 }
 
 /// The language the platform reports now, before an app exists, with no known languages to
@@ -1172,21 +1175,21 @@ pub(crate) fn discover_system_style_timed(
     known_languages: &[azul_css::system::SystemLanguage],
     env: &crate::desktop::platform_settings::PlatformEnv,
     startup: &StartupTimeline,
-) -> azul_css::system::SystemStyle {
+) -> (azul_css::system::SystemStyle, DesktopAnswer) {
     // `known_languages`, `env`, and `startup` are only consumed by specific desktop platform branches.
     let _ = (known_languages, env, startup);
     // Under Miri, platform discovery spawns tools or FFI calls that Miri cannot emulate; use pure-Rust defaults.
     #[cfg(miri)]
     {
-        azul_css::system::SystemStyle::detect()
+        (azul_css::system::SystemStyle::detect(), DesktopAnswer::Whole)
     }
     #[cfg(all(not(miri), target_os = "macos"))]
     {
-        crate::desktop::shell2::macos::system_style::discover_timed(known_languages, startup)
+        (crate::desktop::shell2::macos::system_style::discover_timed(known_languages, startup), DesktopAnswer::Whole)
     }
     #[cfg(all(not(miri), target_os = "windows"))]
     {
-        crate::desktop::shell2::windows::system_style::discover_timed(known_languages, startup)
+        (crate::desktop::shell2::windows::system_style::discover_timed(known_languages, startup), DesktopAnswer::Whole)
     }
     #[cfg(all(not(miri), target_os = "linux"))]
     {
@@ -1197,7 +1200,7 @@ pub(crate) fn discover_system_style_timed(
         not(any(target_os = "macos", target_os = "windows", target_os = "linux"))
     ))]
     {
-        azul_css::system::SystemStyle::detect()
+        (azul_css::system::SystemStyle::detect(), DesktopAnswer::Whole)
     }
 }
 

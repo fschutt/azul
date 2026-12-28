@@ -199,6 +199,8 @@ pub mod zip {
 pub mod native_screenshot;
 /// The desktop wallpaper the materials' metals reflect: the platform readers.
 pub mod wallpaper;
+#[cfg(target_os = "linux")]
+pub(crate) mod desktop_tools;
 /// Re-exports of errors
 pub(crate) mod errors {
     #[cfg(all(feature = "font_loading", feature = "std"))]

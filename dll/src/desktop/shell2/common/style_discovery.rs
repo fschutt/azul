@@ -2,6 +2,15 @@
 
 use azul_css::dynamic_selector::BoolCondition;
 
+/// Whether the desktop answered in the time that a window waits for its style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopAnswer {
+    /// Every question was answered.
+    Whole,
+    /// Some were given up (Linux): the window's settings watcher brings the whole style later.
+    Late,
+}
+
 /// Returns `true` if a CLI fallback should query an accessibility flag (`native_answered` is false and native value is `False`), avoiding redundant 7 ms `defaults read` subprocesses.
 #[must_use]
 pub fn cli_fallback_wanted(native_answered: bool, native: BoolCondition) -> bool {

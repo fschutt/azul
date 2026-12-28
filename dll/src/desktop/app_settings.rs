@@ -17,7 +17,7 @@ use azul_layout::settings::LayoutSettings;
 #[cfg(az_x11)]
 use super::shell2::linux::linux_settings::LinuxSettings;
 use super::{
-    platform_settings::PlatformEnv, shell_settings::ShellSettings,
+    platform_settings::PlatformEnv, shell2::common::style_discovery::DesktopAnswer, shell_settings::ShellSettings,
     webrender_settings::WebRenderSettings,
 };
 
@@ -38,6 +38,8 @@ pub struct AppSettings {
     pub core: CoreSettings,
     /// The platform lookups: the session, the desktop, the user's directories.
     pub platform: PlatformEnv,
+    /// Whether the desktop had answered when the style of the start was read.
+    pub desktop_answer: DesktopAnswer,
     /// The Linux shell's switches (X11 and Wayland); where the X11 backend is built.
     #[cfg(az_x11)]
     pub linux: LinuxSettings,
@@ -58,6 +60,7 @@ impl AppSettings {
             css: CssSettings::from_lookup(env),
             core: CoreSettings::from_lookup(env),
             platform: PlatformEnv::from_lookup(env),
+            desktop_answer: DesktopAnswer::Whole,
             #[cfg(az_x11)]
             linux: LinuxSettings::from_lookup(env),
             #[cfg(feature = "web-package")]

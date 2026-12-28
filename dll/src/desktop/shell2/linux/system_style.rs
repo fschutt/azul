@@ -11,7 +11,11 @@
 
 use alloc::{boxed::Box, string::String};
 
-use crate::desktop::platform_settings::PlatformEnv;
+use crate::desktop::{
+    desktop_tools::{answer, Patience},
+    platform_settings::PlatformEnv,
+    shell2::common::style_discovery::DesktopAnswer,
+};
 use azul_css::{
     corety::{AzString, OptionF32, OptionString},
     dynamic_selector::{BoolCondition, OsFamily, OsVersion},
@@ -72,8 +76,8 @@ fn send_all_nosignal(
 ///
 /// Tried before desktop-specific probes because KDE, GNOME, XFCE, and wlroots compositors share
 /// it; failure paths log so portal mismatches can be diagnosed.
-fn query_xdg_portal(env: &PlatformEnv) -> Option<(u32, Option<(f64, f64, f64)>)> {
-    match query_xdg_portal_inner(env) {
+fn query_xdg_portal(env: &PlatformEnv, patience: &Patience) -> Option<(u32, Option<(f64, f64, f64)>)> {
+    match query_xdg_portal_inner(env, patience) {
         Ok(v) => Some(v),
         Err(e) => {
             crate::plog_debug!("system style: xdg-desktop-portal probe failed: {}", e);
@@ -86,9 +90,10 @@ fn query_xdg_portal(env: &PlatformEnv) -> Option<(u32, Option<(f64, f64, f64)>)>
 ///
 /// The steps are the ones the one-shot probes need before their first call: the session bus address, EXTERNAL
 /// authentication, `BEGIN` after the server's `OK`, `Hello` and its reply.
-fn portal_connect(
+fn portal_connect<'a>(
     env: &PlatformEnv,
-) -> Result<(std::os::unix::net::UnixStream, DBusReader), String> {
+    patience: &'a Patience,
+) -> Result<(std::os::unix::net::UnixStream, DBusReader<'a>), String> {
     use std::{os::unix::net::UnixStream, time::Duration};
 
     let bus_addr = env
@@ -105,9 +110,6 @@ fn portal_connect(
     let mut stream =
         UnixStream::connect(path).map_err(|e| alloc::format!("connect {path}: {e}"))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .map_err(|e| alloc::format!("set_read_timeout: {e}"))?;
-    stream
         .set_write_timeout(Some(Duration::from_secs(2)))
         .map_err(|e| alloc::format!("set_write_timeout: {e}"))?;
 
@@ -116,7 +118,7 @@ fn portal_connect(
     let auth = alloc::format!("\0AUTH EXTERNAL {}\r\n", hex_encode_uid(uid));
     send_all_nosignal(&stream, auth.as_bytes()).map_err(|e| alloc::format!("send AUTH: {e}"))?;
 
-    let mut sasl = DBusReader::new();
+    let mut sasl = DBusReader::new(patience);
     let line = sasl
         .read_line(&mut stream)
         .map_err(|e| alloc::format!("read AUTH reply: {e}"))?;
@@ -144,7 +146,7 @@ fn portal_connect(
 
 /// `Settings.Read(namespace, key)` of the settings portal: the body of the reply (`v` wrapping the setting's own `v`).
 fn portal_read(
-    reader: &mut DBusReader,
+    reader: &mut DBusReader<'_>,
     stream: &mut std::os::unix::net::UnixStream,
     namespace: &str,
     key: &str,
@@ -174,8 +176,8 @@ pub(crate) struct PortalPreferences {
 }
 
 /// One connection, two `Read`s; every failure is `None` of that key.
-pub(crate) fn query_portal_preferences(env: &PlatformEnv) -> PortalPreferences {
-    let Ok((mut stream, mut reader)) = portal_connect(env) else {
+fn query_portal_preferences(env: &PlatformEnv, patience: &Patience) -> PortalPreferences {
+    let Ok((mut stream, mut reader)) = portal_connect(env, patience) else {
         return PortalPreferences::default();
     };
     let mut ask = |key: &str, serial: u32| {
@@ -189,10 +191,10 @@ pub(crate) fn query_portal_preferences(env: &PlatformEnv) -> PortalPreferences {
     }
 }
 
-fn query_xdg_portal_inner(env: &PlatformEnv) -> Result<(u32, Option<(f64, f64, f64)>), String> {
-    let (mut stream, mut sasl) = portal_connect(env)?;
+fn query_xdg_portal_inner(env: &PlatformEnv, patience: &Patience) -> Result<(u32, Option<(f64, f64, f64)>), String> {
+    let (mut stream, mut sasl) = portal_connect(env, patience)?;
     // Settings.Read("org.freedesktop.appearance", ...)
-    let read_setting = |reader: &mut DBusReader,
+    let read_setting = |reader: &mut DBusReader<'_>,
                         stream: &mut std::os::unix::net::UnixStream,
                         key: &str,
                         serial: u32| {
@@ -218,19 +220,29 @@ fn query_xdg_portal_inner(env: &PlatformEnv) -> Result<(u32, Option<(f64, f64, f
 // Minimal D-Bus wire reader
 
 /// Buffered reader that frames the D-Bus stream into whole messages and matches replies by serial.
-struct DBusReader {
+///
+/// Each read waits as long as the patience lasts. A portal that has to be started first may take many seconds.
+struct DBusReader<'a> {
     buf: Vec<u8>,
+    patience: &'a Patience,
 }
 
-impl DBusReader {
-    fn new() -> Self {
-        Self { buf: Vec::new() }
+impl<'a> DBusReader<'a> {
+    fn new(patience: &'a Patience) -> Self {
+        Self { buf: Vec::new(), patience }
     }
 
     fn fill(&mut self, stream: &mut std::os::unix::net::UnixStream) -> Result<(), String> {
         use std::io::Read;
+        let left = self.patience.left().ok_or("no answer in time")?;
+        stream.set_read_timeout(Some(left)).map_err(|e| alloc::format!("set_read_timeout: {e}"))?;
         let mut chunk = [0u8; 4096];
-        let n = stream.read(&mut chunk).map_err(|e| alloc::format!("read: {e}"))?;
+        let n = stream.read(&mut chunk).map_err(|e| {
+            if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
+                self.patience.give_up();
+            }
+            alloc::format!("read: {e}")
+        })?;
         if n == 0 {
             return Err("connection closed by the bus".to_string());
         }
@@ -580,25 +592,9 @@ fn hex_encode_uid(uid: u32) -> String {
 
 // ── GSettings / CLI fallback helpers ─────────────────────────────────────
 
-/// Run `gsettings get <schema> <key>` and return the trimmed, unquoted value.
-fn gsettings_get_raw(schema: &str, key: &str) -> Option<String> {
-    use std::process::{Command, Stdio};
-    let out = Command::new("gsettings")
-        .args(["get", schema, key])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if out.status.success() {
-        Some(
-            String::from_utf8_lossy(&out.stdout)
-                .trim()
-                .trim_matches('\'')
-                .to_string(),
-        )
-    } else {
-        None
-    }
+/// The value of one key, without its quotes.
+fn gsettings_get_raw(schema: &str, key: &str, patience: &Patience) -> Option<String> {
+    answer("gsettings", &["get", schema, key], patience).map(|value| value.trim_matches('\'').to_string())
 }
 
 /// GSettings schema families matching GNOME's key names (GNOME, Cinnamon, MATE).
@@ -620,7 +616,8 @@ fn schema_family(gnome_schema: &str) -> Vec<String> {
 
 /// Cached GSettings reader: spawns `gsettings list-recursively` once per schema and locks onto
 /// the first responding family (GNOME, Cinnamon, or MATE) for the discovery pass.
-struct Gsettings {
+struct Gsettings<'a> {
+    patience: &'a Patience,
     /// 0 = not resolved yet, 1 = GNOME, 2 = Cinnamon, 3 = MATE, 4 = none of them (a bare KDE/Wayland session).
     family: core::cell::Cell<usize>,
     /// Cached keys per GNOME schema name (empty map avoids re-querying missing schemas).
@@ -629,29 +626,20 @@ struct Gsettings {
     >,
 }
 
-impl Gsettings {
-    fn new() -> Self {
+impl<'a> Gsettings<'a> {
+    fn new(patience: &'a Patience) -> Self {
         Self {
+            patience,
             family: core::cell::Cell::new(0),
             schemas: core::cell::RefCell::new(alloc::collections::BTreeMap::new()),
         }
     }
 
     /// `gsettings list-recursively <schema>`: the keys of the schema, or `None` when the process did not answer
-    /// (no `gsettings`, no such schema).
-    fn list(schema: &str) -> Option<alloc::collections::BTreeMap<String, String>> {
-        use std::process::{Command, Stdio};
-        let out = Command::new("gsettings")
-            .args(["list-recursively", schema])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        out.status.success().then(|| {
-            crate::desktop::shell2::common::style_discovery::parse_gsettings_listing(
-                &String::from_utf8_lossy(&out.stdout),
-            )
-        })
+    /// (no `gsettings`, no such schema, no answer in time).
+    fn list(&self, schema: &str) -> Option<alloc::collections::BTreeMap<String, String>> {
+        answer("gsettings", &["list-recursively", schema], self.patience)
+            .map(|listing| crate::desktop::shell2::common::style_discovery::parse_gsettings_listing(&listing))
     }
 
     /// Finds the family this desktop answers on; the interface schema it listed is kept for the questions about it.
@@ -659,7 +647,7 @@ impl Gsettings {
         let interface = "org.gnome.desktop.interface";
         let mut found = 4; // none
         for (i, candidate) in schema_family(interface).iter().enumerate() {
-            if let Some(keys) = Self::list(candidate) {
+            if let Some(keys) = self.list(candidate) {
                 self.schemas.borrow_mut().insert(interface.to_owned(), keys);
                 found = i + 1;
                 break;
@@ -681,7 +669,7 @@ impl Gsettings {
         if !self.schemas.borrow().contains_key(schema) {
             let candidates = schema_family(schema);
             let idx = (family - 1).min(candidates.len() - 1);
-            let keys = Self::list(&candidates[idx]).unwrap_or_default();
+            let keys = self.list(&candidates[idx]).unwrap_or_default();
             self.schemas.borrow_mut().insert(schema.to_owned(), keys);
         }
         self.schemas
@@ -697,12 +685,12 @@ fn discover_linux_extras(
     style: &mut SystemStyle,
     env: &PlatformEnv,
     desktop_env: &DesktopEnvironment,
-    gs: &Gsettings,
+    gs: &Gsettings<'_>,
 ) {
     // Query the desktop's own store first so stale GNOME/KDE gsettings cannot override XFCE or KDE.
     let source = linux_settings_source(desktop_env);
     let de_answered = match source {
-        LinuxSettingsSource::Xfconf => xfce_extras(style),
+        LinuxSettingsSource::Xfconf => xfce_extras(style, gs.patience),
         LinuxSettingsSource::KdeConfig => kde_extras(style, env),
         _ => false,
     };
@@ -722,7 +710,7 @@ fn discover_linux_extras(
 
 /// Icon, cursor, widget-theme, and titlebar-button settings from GNOME schemas
 /// (used when a desktop lacks its own reader).
-fn discover_gsettings_appearance(style: &mut SystemStyle, gs: &Gsettings) {
+fn discover_gsettings_appearance(style: &mut SystemStyle, gs: &Gsettings<'_>) {
     // Icon theme
     if let Some(icon) = gs.get("org.gnome.desktop.interface", "icon-theme") {
         style.linux.icon_theme = OptionString::Some(icon.into());
@@ -755,7 +743,7 @@ fn discover_gsettings_appearance(style: &mut SystemStyle, gs: &Gsettings) {
 
 /// Desktop-independent settings (animation, sound, menu/toolbar hints, caret blink),
 /// queried via gsettings on all desktops.
-fn discover_shared_behaviour(style: &mut SystemStyle, gs: &Gsettings) {
+fn discover_shared_behaviour(style: &mut SystemStyle, gs: &Gsettings<'_>) {
     // ── Animation metrics ────────────────────────────────────────────
     if let Some(anim_s) = gs.get("org.gnome.desktop.interface", "enable-animations") {
         let enabled = anim_s.trim() != "false";
@@ -799,49 +787,6 @@ fn discover_shared_behaviour(style: &mut SystemStyle, gs: &Gsettings) {
     if let Some(blink_time) = gs.get("org.gnome.desktop.interface", "cursor-blink-time") {
         if let Ok(ms) = blink_time.trim().parse::<u32>() {
             style.input.caret_blink_rate_ms = ms;
-        }
-    }
-}
-
-// ── CLI subprocess helper ───────────────────────────────────────────────
-
-/// Spawn a subprocess with a timeout and return its stdout as a trimmed string.
-///
-/// Returns `Err(())` if the process fails to spawn, exits non-zero, or the
-/// timeout expires.
-fn run_command_with_timeout(program: &str, args: &[&str], timeout_ms: u64) -> Result<String, ()> {
-    use std::{
-        process::{Command, Stdio},
-        time::{Duration, Instant},
-    };
-
-    let mut child = Command::new(program)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| ())?;
-
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return Err(());
-                }
-                let output = child.wait_with_output().map_err(|_| ())?;
-                let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                return Ok(s);
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    return Err(());
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => return Err(()),
         }
     }
 }
@@ -1074,24 +1019,8 @@ pub(crate) fn theme_name_is_dark(name: &str) -> bool {
 
 /// Read one xfconf property. `xfconf-query` prints the bare value and exits
 /// non-zero when the property does not exist.
-fn xfconf_get(channel: &str, prop: &str) -> Option<String> {
-    use std::process::{Command, Stdio};
-
-    let out = Command::new("xfconf-query")
-        .args(["-c", channel, "-p", prop])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if v.is_empty() || v.contains("does not exist") {
-        None
-    } else {
-        Some(v)
-    }
+fn xfconf_get(channel: &str, prop: &str, patience: &Patience) -> Option<String> {
+    answer("xfconf-query", &["-c", channel, "-p", prop], patience).filter(|v| !v.is_empty() && !v.contains("does not exist"))
 }
 
 /// Parse xfwm4 single-letter button layout split by `|` (`O`=menu, `H`=hide, `M`=maximize,
@@ -1223,15 +1152,15 @@ fn titlebar_side_from_layout(layout: &str) -> TitlebarButtonSide {
 
 /// XFCE settings store (`xfconf`), matching what `xfsettingsd` publishes via XSETTINGS.
 /// Returns `Err` if `xfconf-query` is unavailable or fails.
-fn discover_xfce_style() -> Result<SystemStyle, ()> {
+fn discover_xfce_style(patience: &Patience) -> Result<SystemStyle, ()> {
     // The theme name is the probe: if xfconf cannot answer this, it is not
     // answering anything and a fallback is honest.
-    let theme_name = xfconf_get("xsettings", "/Net/ThemeName").ok_or(())?;
+    let theme_name = xfconf_get("xsettings", "/Net/ThemeName", patience).ok_or(())?;
 
     // Prefer the window manager's theme (matching the titlebar) over `gtk-application-prefer-dark-theme`,
     // which may hold stale state from another session.
     let polarity_theme =
-        xfconf_get("xfwm4", "/general/theme").unwrap_or_else(|| theme_name.clone());
+        xfconf_get("xfwm4", "/general/theme", patience).unwrap_or_else(|| theme_name.clone());
 
     let mut style = if theme_name_is_dark(&polarity_theme) {
         defaults::gnome_adwaita_dark()
@@ -1239,7 +1168,7 @@ fn discover_xfce_style() -> Result<SystemStyle, ()> {
         defaults::gnome_adwaita_light()
     };
 
-    if let Some(font) = xfconf_get("xsettings", "/Gtk/FontName") {
+    if let Some(font) = xfconf_get("xsettings", "/Gtk/FontName", patience) {
         if let Some((name, size)) = parse_font_name_and_size(&font) {
             style.fonts.ui_font = OptionString::Some(name.into());
             style.fonts.ui_font_size = OptionF32::Some(size);
@@ -1247,7 +1176,7 @@ fn discover_xfce_style() -> Result<SystemStyle, ()> {
             style.fonts.ui_font = OptionString::Some(font.into());
         }
     }
-    if let Some(mono) = xfconf_get("xsettings", "/Gtk/MonospaceFontName") {
+    if let Some(mono) = xfconf_get("xsettings", "/Gtk/MonospaceFontName", patience) {
         if let Some((name, size)) = parse_font_name_and_size(&mono) {
             style.fonts.monospace_font = OptionString::Some(name.into());
             style.fonts.monospace_font_size = OptionF32::Some(size);
@@ -1256,7 +1185,7 @@ fn discover_xfce_style() -> Result<SystemStyle, ()> {
         }
     }
     // The titlebar font is xfwm4's, not xsettings'.
-    if let Some(title) = xfconf_get("xfwm4", "/general/title_font") {
+    if let Some(title) = xfconf_get("xfwm4", "/general/title_font", patience) {
         if let Some((name, size)) = parse_font_name_and_size(&title) {
             style.fonts.title_font = OptionString::Some(name.into());
             style.fonts.title_font_size = OptionF32::Some(size);
@@ -1270,29 +1199,29 @@ fn discover_xfce_style() -> Result<SystemStyle, ()> {
 
 /// Discover XFCE icon theme, cursor, and titlebar buttons via xfconf.
 /// Returns `false` if xfconf returned no values.
-fn xfce_extras(style: &mut SystemStyle) -> bool {
+fn xfce_extras(style: &mut SystemStyle, patience: &Patience) -> bool {
     let mut answered = false;
 
-    if let Some(icon) = xfconf_get("xsettings", "/Net/IconThemeName") {
+    if let Some(icon) = xfconf_get("xsettings", "/Net/IconThemeName", patience) {
         style.linux.icon_theme = OptionString::Some(icon.into());
         answered = true;
     }
-    if let Some(theme) = xfconf_get("xsettings", "/Net/ThemeName") {
+    if let Some(theme) = xfconf_get("xsettings", "/Net/ThemeName", patience) {
         style.linux.gtk_theme = OptionString::Some(theme.into());
         answered = true;
     }
-    if let Some(cursor) = xfconf_get("xsettings", "/Gtk/CursorThemeName") {
+    if let Some(cursor) = xfconf_get("xsettings", "/Gtk/CursorThemeName", patience) {
         style.linux.cursor_theme = OptionString::Some(cursor.into());
         answered = true;
     }
-    if let Some(size) = xfconf_get("xsettings", "/Gtk/CursorThemeSize") {
+    if let Some(size) = xfconf_get("xsettings", "/Gtk/CursorThemeSize", patience) {
         if let Ok(sz) = size.parse::<u32>() {
             if sz > 0 {
                 style.linux.cursor_size = sz;
             }
         }
     }
-    if let Some(layout) = xfconf_get("xfwm4", "/general/button_layout") {
+    if let Some(layout) = xfconf_get("xfwm4", "/general/button_layout", patience) {
         let (side, buttons) = titlebar_from_xfwm_layout(&layout);
         style.metrics.titlebar.button_side = side;
         style.metrics.titlebar.buttons = buttons;
@@ -1364,7 +1293,7 @@ fn gtk_ini_extras(style: &mut SystemStyle, env: &PlatformEnv) {
     }
 }
 
-fn discover_gnome_style(env: &PlatformEnv, gs: &Gsettings) -> Result<SystemStyle, ()> {
+fn discover_gnome_style(env: &PlatformEnv, gs: &Gsettings<'_>) -> Result<SystemStyle, ()> {
     // Check color-scheme first (GNOME 42+)
     let color_scheme =
         gs.get("org.gnome.desktop.interface", "color-scheme").unwrap_or_default();
@@ -1507,7 +1436,7 @@ fn discover_gnome_style(env: &PlatformEnv, gs: &Gsettings) -> Result<SystemStyle
 /// Discover system style from KDE Plasma via `kreadconfig5` / `kreadconfig6`.
 ///
 /// Queries kdeglobals for theme, fonts, and color scheme.
-fn discover_kde_style(env: &PlatformEnv, gs: &Gsettings) -> Result<SystemStyle, ()> {
+fn discover_kde_style(env: &PlatformEnv, gs: &Gsettings<'_>) -> Result<SystemStyle, ()> {
     // Parsed KDE config files in precedence order: `kcminputrc`, user `kdeglobals`,
     // named `.colors` scheme, and system defaults (avoids spawning `kreadconfig` per key).
     // Empty means non-KDE, falling through to GNOME/riced discovery.
@@ -1821,7 +1750,7 @@ fn discover_kde_style(env: &PlatformEnv, gs: &Gsettings) -> Result<SystemStyle, 
 /// Checks for pywal `colors.json`, parses Hyprland/Sway/i3 configs for
 /// rounding, borders, and accent colors.  Falls back to gsettings for the
 /// GTK font if available.
-fn discover_riced_style(env: &PlatformEnv, gs: &Gsettings) -> Result<SystemStyle, ()> {
+fn discover_riced_style(env: &PlatformEnv, gs: &Gsettings<'_>) -> Result<SystemStyle, ()> {
     let home = env.home().ok_or(())?;
 
     let is_hyprland = env.hyprland_instance_signature.is_some();
@@ -2092,7 +2021,7 @@ pub(crate) fn linux_version_of(release: &str) -> OsVersion {
 /// text" is 1.25), the animations, the high contrast, the pointer size, the screen reader and the
 /// magnifier. A key the schema does not have (a KDE session, GNOME before the move of
 /// `high-contrast` into `org.gnome.desktop.a11y.interface`) is `None`: unknown, not off.
-fn read_gnome_raw(gs: &Gsettings, portal: PortalPreferences) -> azul_css::accessibility_raw::RawGnome {
+fn read_gnome_raw(gs: &Gsettings<'_>, portal: PortalPreferences) -> azul_css::accessibility_raw::RawGnome {
     let flag = |schema: &str, key: &str| gs.get(schema, key).map(|value| value.trim() == "true");
     let number = |schema: &str, key: &str| -> Option<f32> {
         gs.get(schema, key).and_then(|value| value.trim().parse::<f32>().ok())
@@ -2235,21 +2164,38 @@ fn font_weight_from_family_name(name: &str) -> u16 {
 
 // ── Public entry point ───────────────────────────────────────────────────
 
-/// Discover the Linux system style.
+/// Discover the Linux system style for a window that waits for it: half a second at most. A desktop that is slower is
+/// [`DesktopAnswer::Late`]: the style holds what the files say, and the window's [`PreferenceWatcher`] brings the whole one.
 ///
 /// Tries XDG Desktop Portal first (raw D-Bus), then CLI-based discovery
 /// (KDE, GNOME, riced desktops), and finally hardcoded GNOME Adwaita defaults.
 pub(crate) fn discover(
     known_languages: &[azul_css::system::SystemLanguage],
     env: &PlatformEnv,
+) -> (SystemStyle, DesktopAnswer) {
+    let patience = Patience::for_a_window();
+    let style = discover_with(known_languages, env, &patience);
+    if patience.ran_out() {
+        crate::plog_info!("system style: the desktop has not answered yet, the window starts without it");
+        return (style, DesktopAnswer::Late);
+    }
+    (style, DesktopAnswer::Whole)
+}
+
+fn discover_with(
+    known_languages: &[azul_css::system::SystemLanguage],
+    env: &PlatformEnv,
+    patience: &Patience,
 ) -> SystemStyle {
     // Query session desktop once; subsequent discovery branches key on it.
     let desktop_env = azul_css::system::detect_linux_desktop_env(env);
     // The GSettings of this discovery: a schema is read with one process, on its first question.
-    let gs = Gsettings::new();
+    let gs = Gsettings::new(patience);
 
     // ── 1. Try XDG Desktop Portal (D-Bus) ───────────────────────────
-    let portal_result = query_xdg_portal(env);
+    // Two fifths of the time at most: a portal that hangs leaves the desktop's own store its turn.
+    let for_the_portal = patience.left().map_or(core::time::Duration::ZERO, |left| left * 2 / 5);
+    let portal_result = query_xdg_portal(env, &patience.part(for_the_portal));
 
     if let Some((color_scheme, _)) = portal_result {
         crate::plog_debug!(
@@ -2293,7 +2239,7 @@ pub(crate) fn discover(
             LinuxSettingsSource::Gsettings => {
                 discover_gnome_style(env, &gs).or_else(|_| discover_kde_style(env, &gs))
             }
-            LinuxSettingsSource::Xfconf => discover_xfce_style()
+            LinuxSettingsSource::Xfconf => discover_xfce_style(patience)
                 .or_else(|_| discover_gnome_style(env, &gs))
                 .or_else(|_| discover_riced_style(env, &gs)),
             LinuxSettingsSource::LxqtConfig | LinuxSettingsSource::Riced => {
@@ -2355,9 +2301,8 @@ pub(crate) fn discover(
     // pointer, the screen reader. The desktop's own answer (GNOME's gsettings; KDE's was read with
     // its other settings above) is laid over nothing: every option a desktop does not have stays
     // unknown.
-    let reported = style
-        .preferences
-        .overlaid(&read_gnome_raw(&gs, query_portal_preferences(env)).into_preferences());
+    let portal = if portal_result.is_some() { query_portal_preferences(env, patience) } else { PortalPreferences::default() };
+    let reported = style.preferences.overlaid(&read_gnome_raw(&gs, portal).into_preferences());
     style.set_preferences(reported);
 
     // The user's stylesheets (`~/.azul/css/<theme>/`, and the legacy
@@ -2481,6 +2426,11 @@ fn publish_color_scheme(scheme: u32) {
     if previous == scheme as u8 {
         return;
     }
+    wake_windows();
+}
+
+/// Wakes the loop of every window that waits for an event.
+fn wake_windows() {
     let fd = THEME_WAKE_FD.load(core::sync::atomic::Ordering::Relaxed);
     if fd < 0 {
         return;
@@ -2878,30 +2828,25 @@ pub(crate) fn adopt_observed_theme(
     // Re-discover the full style (colors, fonts, metrics) on theme switch, matching Windows
     // `WM_THEMECHANGED`, so `@theme` conditions and the system palette stay in sync.
     //
-    // The held language is the one the app's known languages resolved at
-    // startup; handing it back as the known list keeps its RTL-ness across
-    // the switch.
-    let held_language = common.system_style.language.clone();
-    Some(rediscovered_style_for(
-        theme,
-        core::slice::from_ref(&held_language),
-        &common.app.settings().platform,
-    ))
+    Some(rediscovered_style_for(theme, &common.system_style, &common.app.settings().platform))
+}
+
+/// `style` as the watcher discovered it, in the language of the window: the watcher does not know the app's languages.
+pub(crate) fn in_the_language_of(
+    common: &crate::desktop::shell2::common::event::CommonWindowState,
+    mut style: SystemStyle,
+) -> alloc::sync::Arc<SystemStyle> {
+    style.language = common.system_style.language.clone();
+    alloc::sync::Arc::new(style)
 }
 
 /// Re-discovered style cached by theme so multi-window theme switches run discovery once
 /// per transition rather than once per window.
-/// The style discovered again because the accent or the selection colour moved ([`PaletteNews::Moved`]). Not from the
-/// cache of the light and dark switch: that one holds the colours before.
-pub(crate) fn restyled_in_new_colors(
-    common: &crate::desktop::shell2::common::event::CommonWindowState,
-) -> alloc::sync::Arc<SystemStyle> {
-    alloc::sync::Arc::new(discover(&common.languages_known(), &common.app.settings().platform))
-}
-
+///
+/// `held` is the style of the window. Its language stays: it is the one that the app's known languages resolved at the start.
 fn rediscovered_style_for(
     theme: azul_core::window::DarkLightMode,
-    known_languages: &[azul_css::system::SystemLanguage],
+    held: &SystemStyle,
     env: &PlatformEnv,
 ) -> alloc::sync::Arc<SystemStyle> {
     use std::sync::Mutex;
@@ -2921,8 +2866,25 @@ fn rediscovered_style_for(
             return alloc::sync::Arc::clone(style);
         }
     }
-    let style = alloc::sync::Arc::new(discover(known_languages, env));
-    *guard = Some((theme, alloc::sync::Arc::clone(&style)));
+    match discover(core::slice::from_ref(&held.language), env) {
+        (style, DesktopAnswer::Whole) => {
+            let style = alloc::sync::Arc::new(style);
+            *guard = Some((theme, alloc::sync::Arc::clone(&style)));
+            style
+        }
+        // The desktop is slow: the colours of the mode, in the window's own fonts and sizes.
+        (_, DesktopAnswer::Late) => alloc::sync::Arc::new(in_mode(held, theme)),
+    }
+}
+
+/// `held` with the built-in colours of `mode`.
+fn in_mode(held: &SystemStyle, mode: DarkLightMode) -> SystemStyle {
+    let mut style = held.clone();
+    style.colors = match mode {
+        DarkLightMode::Dark => defaults::gnome_adwaita_dark().colors,
+        DarkLightMode::Light => defaults::gnome_adwaita_light().colors,
+    };
+    style.mode = mode;
     style
 }
 
@@ -2932,7 +2894,8 @@ fn rediscovered_style_for(
 pub fn dump_discovered_style(env: &PlatformEnv) -> String {
     use core::fmt::Write;
 
-    let s = discover(&[], env);
+    let patience = Patience::in_background();
+    let s = discover_with(&[], env, &patience);
     let mut o = String::new();
     let c = |v: &OptionColorU| -> String {
         v.as_option().map_or_else(
@@ -2958,7 +2921,7 @@ pub fn dump_discovered_style(env: &PlatformEnv) -> String {
     let settings_source = match resolved {
         LinuxSettingsSource::KdeConfig => "kdeglobals".to_string(),
         LinuxSettingsSource::Xfconf => {
-            if xfconf_get("xsettings", "/Net/ThemeName").is_some() {
+            if xfconf_get("xsettings", "/Net/ThemeName", &patience).is_some() {
                 "xfconf".to_string()
             } else {
                 "xfconf (no answer -> fallback)".to_string()
@@ -2967,11 +2930,11 @@ pub fn dump_discovered_style(env: &PlatformEnv) -> String {
         LinuxSettingsSource::LxqtConfig => "lxqt".to_string(),
         LinuxSettingsSource::Riced => "riced/gtk-ini".to_string(),
         LinuxSettingsSource::Gsettings => {
-            if gsettings_get_raw("org.gnome.desktop.interface", "font-name").is_some() {
+            if gsettings_get_raw("org.gnome.desktop.interface", "font-name", &patience).is_some() {
                 "gsettings:gnome".to_string()
-            } else if gsettings_get_raw("org.cinnamon.desktop.interface", "font-name").is_some() {
+            } else if gsettings_get_raw("org.cinnamon.desktop.interface", "font-name", &patience).is_some() {
                 "gsettings:cinnamon".to_string()
-            } else if gsettings_get_raw("org.mate.interface", "font-name").is_some() {
+            } else if gsettings_get_raw("org.mate.interface", "font-name", &patience).is_some() {
                 "gsettings:mate".to_string()
             } else {
                 "none".to_string()
@@ -3129,15 +3092,15 @@ pub fn dump_discovered_style(env: &PlatformEnv) -> String {
 /// The desktop's own answer to the accessibility questions, read now: GNOME's settings (and the settings portal's
 /// `contrast` and `reduced-motion`) and, in a KDE session, the Plasma animation speed. Every option a desktop does not
 /// have stays unknown. This is the read the discovery makes at the start ([`discover`]) without the rest of the style.
-pub(crate) fn read_preferences(env: &PlatformEnv) -> azul_css::accessibility::AccessibilityPreferences {
+fn read_preferences(env: &PlatformEnv, patience: &Patience) -> azul_css::accessibility::AccessibilityPreferences {
     let desktop_env = azul_css::system::detect_linux_desktop_env(env);
     let mut preferences = if matches!(linux_settings_source(&desktop_env), LinuxSettingsSource::KdeConfig) {
         read_kde_preferences(env)
     } else {
         azul_css::accessibility::AccessibilityPreferences::default()
     };
-    let gs = Gsettings::new();
-    preferences = preferences.overlaid(&read_gnome_raw(&gs, query_portal_preferences(env)).into_preferences());
+    let gs = Gsettings::new(patience);
+    preferences = preferences.overlaid(&read_gnome_raw(&gs, query_portal_preferences(env, patience)).into_preferences());
     preferences
 }
 
@@ -3173,7 +3136,7 @@ const PREFERENCE_SETTLE: core::time::Duration = core::time::Duration::from_milli
 const PREFERENCE_BACKSTOP: core::time::Duration = core::time::Duration::from_secs(120);
 
 /// What a read of the settings found that the one before had not.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SettingsReport {
     /// The accessibility settings as they are now.
     pub(crate) preferences: azul_css::accessibility::AccessibilityPreferences,
@@ -3182,12 +3145,12 @@ pub(crate) struct SettingsReport {
 }
 
 /// Whether the accent or the selection colour of the desktop moved between two reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PaletteNews {
     /// They are what they were.
     Same,
-    /// The style is to be discovered again.
-    Moved,
+    /// They moved, or the desktop had not answered when the app started: this is the whole style now.
+    Moved(Box<SystemStyle>),
 }
 
 /// The colours a person chooses in the desktop's settings, as the desktop writes them: Plasma's selection pair and
@@ -3196,7 +3159,7 @@ pub(crate) enum PaletteNews {
 struct ChosenColors(Vec<Option<String>>);
 
 impl ChosenColors {
-    fn read(env: &PlatformEnv) -> Self {
+    fn read(env: &PlatformEnv, patience: &Patience) -> Self {
         let desktop_env = azul_css::system::detect_linux_desktop_env(env);
         if matches!(linux_settings_source(&desktop_env), LinuxSettingsSource::KdeConfig) {
             let sources = kde_color_sources(env);
@@ -3209,7 +3172,7 @@ impl ChosenColors {
                 read("General", "AccentColor"),
             ]);
         }
-        Self(vec![Gsettings::new().get("org.gnome.desktop.interface", "accent-color")])
+        Self(vec![Gsettings::new(patience).get("org.gnome.desktop.interface", "accent-color")])
     }
 }
 
@@ -3217,8 +3180,7 @@ impl ChosenColors {
 /// No global state: the watcher belongs to the window that made it, and its thread ends with the window (a send to a
 /// receiver that is gone fails, and the thread returns).
 ///
-/// The window takes what changed in its next loop turn ([`Self::newest`]); an idle window wakes on its next event,
-/// which is when the user comes back from the Settings window they changed it in.
+/// The window takes what changed in its next loop turn ([`Self::newest`]); a report wakes an idle window.
 pub(crate) struct PreferenceWatcher {
     receiver: std::sync::mpsc::Receiver<SettingsReport>,
     /// The thread holds a `Weak` of this: when the window (and with it the watcher) is gone, the
@@ -3230,14 +3192,14 @@ impl PreferenceWatcher {
     /// Starts watching. A thread that cannot be made leaves a watcher that never says anything (the settings are then
     /// read at the start only).
     #[must_use]
-    pub(crate) fn start(env: &PlatformEnv) -> Self {
+    pub(crate) fn start(env: &PlatformEnv, at_the_start: DesktopAnswer) -> Self {
         let (sender, receiver) = std::sync::mpsc::channel();
         let env = env.clone();
         let alive = std::sync::Arc::new(());
         let watching = std::sync::Arc::downgrade(&alive);
         if let Err(error) = std::thread::Builder::new()
             .name("azul-preferences".into())
-            .spawn(move || watch_preferences(&env, &sender, &watching))
+            .spawn(move || watch_preferences(&env, at_the_start, &sender, &watching))
         {
             crate::plog_debug!("accessibility settings: no watcher thread: {}", error);
         }
@@ -3250,9 +3212,9 @@ impl PreferenceWatcher {
     pub(crate) fn newest(&self) -> Option<SettingsReport> {
         self.receiver.try_iter().reduce(|before, now| SettingsReport {
             preferences: now.preferences,
-            palette: match (before.palette, now.palette) {
-                (PaletteNews::Same, PaletteNews::Same) => PaletteNews::Same,
-                (PaletteNews::Moved, _) | (_, PaletteNews::Moved) => PaletteNews::Moved,
+            palette: match now.palette {
+                PaletteNews::Same => before.palette,
+                PaletteNews::Moved(style) => PaletteNews::Moved(style),
             },
         })
     }
@@ -3271,23 +3233,37 @@ enum Wait {
 /// The thread: read, wait for an announcement or the backstop, read again, send what differs.
 fn watch_preferences(
     env: &PlatformEnv,
+    at_the_start: DesktopAnswer,
     sender: &std::sync::mpsc::Sender<SettingsReport>,
     window: &std::sync::Weak<()>,
 ) {
-    let mut sent = (read_preferences(env), ChosenColors::read(env));
+    let read = || {
+        let patience = Patience::in_background();
+        (read_preferences(env, &patience), ChosenColors::read(env, &patience))
+    };
+    let whole_style = || PaletteNews::Moved(Box::new(discover_with(&[], env, &Patience::in_background())));
+    let mut sent = read();
+    // `false`: the window is gone, nobody wants the report
+    let tell = |report: SettingsReport| {
+        let is_wanted = sender.send(report).is_ok();
+        wake_windows();
+        is_wanted
+    };
+    if at_the_start == DesktopAnswer::Late && !tell(SettingsReport { preferences: sent.0, palette: whole_style() }) {
+        return;
+    }
     let mut on_change = || {
         // the window is gone: nobody wants the settings, and the read is not made
         if window.strong_count() == 0 {
             return false;
         }
-        let now = (read_preferences(env), ChosenColors::read(env));
+        let now = read();
         if now == sent {
             return true;
         }
-        let palette = if now.1 == sent.1 { PaletteNews::Same } else { PaletteNews::Moved };
+        let palette = if now.1 == sent.1 { PaletteNews::Same } else { whole_style() };
         sent = now;
-        // `false`: the window is gone, nobody wants it
-        sender.send(SettingsReport { preferences: sent.0, palette }).is_ok()
+        tell(SettingsReport { preferences: sent.0, palette })
     };
     loop {
         match wait_for_announcements(env, &mut on_change) {
@@ -3309,7 +3285,8 @@ fn watch_preferences(
 fn wait_for_announcements(env: &PlatformEnv, on_change: &mut dyn FnMut() -> bool) -> Wait {
     use std::io::Read;
 
-    let Ok((mut stream, reader)) = portal_connect(env) else {
+    let patience = Patience::in_background();
+    let Ok((mut stream, reader)) = portal_connect(env, &patience) else {
         return Wait::NoBus;
     };
     for (index, rule) in PREFERENCE_MATCH_RULES.iter().enumerate() {

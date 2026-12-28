@@ -41,7 +41,10 @@ pub(crate) mod system_style {
 
     impl PreferenceWatcher {
         /// Nothing to watch.
-        pub(crate) fn start(_env: &crate::desktop::platform_settings::PlatformEnv) -> Self {
+        pub(crate) fn start(
+            _env: &crate::desktop::platform_settings::PlatformEnv,
+            _at_the_start: crate::desktop::shell2::common::style_discovery::DesktopAnswer,
+        ) -> Self {
             Self
         }
 
@@ -57,16 +60,17 @@ pub(crate) mod system_style {
         pub(crate) palette: PaletteNews,
     }
 
-    /// As in the Linux module: whether the accent or the selection colour moved.
+    /// As in the Linux module: whether the accent or the selection colour moved, and the style then.
     #[allow(dead_code)] // nobody reports here, the X11 window matches on both
     pub(crate) enum PaletteNews {
         Same,
-        Moved,
+        Moved(Box<azul_css::system::SystemStyle>),
     }
 
     /// The style stays the one of the start.
-    pub(crate) fn restyled_in_new_colors(
+    pub(crate) fn in_the_language_of(
         common: &crate::desktop::shell2::common::event::CommonWindowState,
+        _style: azul_css::system::SystemStyle,
     ) -> std::sync::Arc<azul_css::system::SystemStyle> {
         std::sync::Arc::clone(&common.system_style)
     }

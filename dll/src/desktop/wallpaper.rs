@@ -339,6 +339,8 @@ mod platform {
 mod platform {
     use azul_layout::texture::environment::Wallpaper;
 
+    use crate::desktop::desktop_tools::{answer, Patience};
+
     /// The screen a Linux wallpaper is taken to cover: the platform does not
     /// say here, so a common one (the reflection is blurred anyway).
     const SCREEN: [f32; 4] = [0.0, 0.0, 1920.0, 1080.0];
@@ -369,17 +371,10 @@ mod platform {
         String::from_utf8_lossy(&out).into_owned()
     }
 
-    fn gsettings(schema: &str, key: &str) -> Option<String> {
-        let out = std::process::Command::new("gsettings")
-            .args(["get", schema, key])
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    }
-
     fn gnome() -> Option<std::path::PathBuf> {
+        // A window waits for its wallpaper.
+        let patience = Patience::for_a_window();
+        let gsettings = |schema: &str, key: &str| answer("gsettings", &["get", schema, key], &patience);
         let dark = gsettings("org.gnome.desktop.interface", "color-scheme")
             .is_some_and(|v| v.contains("dark"));
         let key = if dark { "picture-uri-dark" } else { "picture-uri" };
