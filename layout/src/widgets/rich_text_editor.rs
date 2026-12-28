@@ -3705,8 +3705,9 @@ extern "C" fn on_link_click(mut data: RefAny, info: CallbackInfo) -> Update {
             .callback
             .invoke(on_link.refany.clone(), info, AzString::from(url))
     } else {
-        if let Ok(parsed) = azul_core::url::Url::parse(&url) {
-            let _ = parsed.open();
+        // an app that wants to show the sentence sets `on_link`
+        if let Err(why) = azul_core::opener::open_link(&url) {
+            eprintln!("[azul][opener] {why}");
         }
         Update::DoNothing
     }

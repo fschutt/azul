@@ -287157,9 +287157,9 @@
                             },
                             "open": {
                                 "doc": [
-                                    "Opens this URL in the system's default browser, returning `true` if the opener launched (`false` when unavailable).",
+                                    "Opens this address in the person's browser, mail program or phone, returning `true` if that program was started.",
                                     "",
-                                    "- In `test-hooks` builds running headless or scripted (`AZ_BACKEND=headless`, `AZ_E2E_TEST`), skips launching a browser and returns `true`; release builds always invoke the system opener regardless of environment."
+                                    "Only `https:`, `http:`, `mailto:`, `tel:` and `azlin:` addresses are opened. Any other returns `false` and is named on stderr: a `file:` link in a text from somebody else could start a program. A run of tests starts no program and returns `true`."
                                 ],
                                 "fn_args": [
                                     {
@@ -287169,14 +287169,16 @@
                                 "returns": {
                                     "type": "bool",
                                     "doc": [
-                                        "`true` if `open` succeeded or matched, or `false` otherwise."
+                                        "`true` when a program was started."
                                     ]
                                 },
                                 "fn_body": "object.open()"
                             },
                             "open_path": {
                                 "doc": [
-                                    "Opens a file in its default application or reveals a folder in the system file manager, returning `true` if launched."
+                                    "Opens a file in its default application, or a folder in the file manager, returning `true` if that program was started.",
+                                    "",
+                                    "The path has to be absolute, on this computer and there; a Windows share is not opened."
                                 ],
                                 "fn_args": [
                                     {
@@ -287185,13 +287187,13 @@
                                 ],
                                 "arg_docs": {
                                     "path": [
-                                        "Filesystem or resource path string (for example `\"./output/report.pdf\"`)."
+                                        "Filesystem or resource path string (for example `\"/home/me/report.pdf\"`)."
                                     ]
                                 },
                                 "returns": {
                                     "type": "bool",
                                     "doc": [
-                                        "`true` if `open_path` succeeded or matched, or `false` otherwise."
+                                        "`true` when a program was started."
                                     ]
                                 },
                                 "fn_body": "azul_core::url::Url::open_path(path.as_str())"

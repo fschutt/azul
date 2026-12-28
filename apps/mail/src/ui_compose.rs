@@ -33,7 +33,7 @@ use std::{path::PathBuf, time::Instant};
 use azul::{
     callbacks::{
         ButtonOnClickCallbackType, ModalOnCloseCallbackType, ResumeCallbackType,
-        RichTextEditorOnChangeCallbackType, StandardDialogOnEventCallbackType,
+        RichTextEditorOnChangeCallbackType, RichTextEditorOnLinkCallbackType, StandardDialogOnEventCallbackType,
         TextInputOnTextInputCallbackType, TimerCallbackInfo, TimerCallbackReturn,
         TokenInputOnEventCallbackType, TokenInputOnValidateCallbackType,
     },
@@ -1439,7 +1439,8 @@ fn editor_dom(c: &Compose, app: &RefAny, face: TextFace<'_>) -> Dom {
         .with_on_change(
             compose_ref(app, c.id),
             on_compose_body_change as RichTextEditorOnChangeCallbackType,
-        );
+        )
+        .with_on_link(compose_ref(app, c.id), on_compose_link as RichTextEditorOnLinkCallbackType);
     // The message is running text: flat's sans, flora's serif (the `system:serif` role is
     // flora's Garamond under flora).
     let paper = Dom::create_div()
@@ -1606,6 +1607,18 @@ extern "C" fn on_compose_body_change(
         update
     })
     .unwrap_or(Update::DoNothing)
+}
+
+/// Ctrl/Cmd + click on a link of the message: it opens, or the notice says why not.
+extern "C" fn on_compose_link(mut data: RefAny, _info: CallbackInfo, address: AzString) -> Update {
+    let Err(why) = azul_appkit::files::open_link(address.as_str()) else {
+        return Update::DoNothing;
+    };
+    let Some((mut app, id)) = target_of(&mut data) else {
+        return Update::DoNothing;
+    };
+    with_compose(&mut app, id, |s, _, _| s.notice = why);
+    Update::RefreshDom
 }
 
 /// Ctrl/Cmd+Enter sends, Ctrl/Cmd+S saves the draft (Ctrl/Cmd+B / I / U - at a caret and over

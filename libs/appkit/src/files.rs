@@ -16,31 +16,7 @@ use azul_pim::{
     shared_files::{self, Base, Checked},
     write_queue::{CloseHold, MainClose, Write},
 };
-use azul_storage::{key::System, Drive, DriveError};
-
-/// A `file://` URL of a local path, percent-encoded, for the OS to open.
-#[must_use]
-pub fn file_url(path: &Path) -> String {
-    #[cfg(windows)]
-    let text = path.to_string_lossy().replace('\\', "/");
-    #[cfg(not(windows))]
-    let text = path.to_string_lossy().into_owned();
-    // `C:/Users/..`: the drive letter and its colon stay as they are.
-    let bytes = text.as_bytes();
-    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
-        return format!(
-            "file:///{}{}",
-            &text[..2],
-            azul_storage::sigv4::uri_encode(&text[2..], false)
-        );
-    }
-    let absolute = if text.starts_with('/') {
-        text
-    } else {
-        format!("/{text}")
-    };
-    format!("file://{}", azul_storage::sigv4::uri_encode(&absolute, false))
-}
+use azul_storage::{Drive, DriveError};
 
 use crate::safe_write::{self, Landed, Was};
 
@@ -276,118 +252,47 @@ pub fn read_outside(path: &Path) -> Result<Vec<u8>, String> {
     }
 }
 
-/// What [`open_external`] may hand to the system: a web address (`http:` / `https:`) or a file or
-/// folder that exists. Anything else (`javascript:`, `file:` addresses, a made-up path, on Windows
-/// a network or device path) is refused with a sentence.
-pub fn external_target(target: &str) -> Result<String, String> {
-    external_target_on(target, System::here())
-}
-
-/// [`external_target`] as `system` reads a path: the same text is judged the same on every host, so
-/// the Windows rules are tested on a Mac.
-pub(crate) fn external_target_on(target: &str, system: System) -> Result<String, String> {
-    let t = target.trim();
-    if is_web_address(t) {
-        if t.chars().any(char::is_whitespace) {
-            return Err(format!("\u{201c}{t}\u{201d} is not a web address."));
-        }
-        return Ok(t.to_string());
-    }
-    // The text is judged before the disk is asked: `exists()` of a network path makes Windows connect
-    // to it and offer the user's credentials.
-    if path_may_be_opened(t, system) && Path::new(t).exists() {
-        return Ok(t.to_string());
-    }
-    Err(format!("\u{201c}{t}\u{201d} cannot be opened."))
-}
-
-/// Whether the text `t` may be a file or folder the system is asked to open, before the disk is asked
-/// whether it exists. Everywhere: no `:` (it keeps `smb:`, `file:` and `javascript:` out). On
-/// Windows a path is also one of the drive (`C:\...`, `C:/...`) or relative: never a network share or
-/// a device (`\\server\share`, `//server/share`, `\\?\...`, `\\.\...`, `\??\...`), a stream
-/// (`a.txt:s`) or a drive-relative `C:x`. `explorer <path>` runs what it is given, and a share is
-/// where an attacker's `x.exe` lives (AZ-W18).
-#[must_use]
-pub(crate) fn path_may_be_opened(t: &str, system: System) -> bool {
-    if t.is_empty() {
-        return false;
-    }
-    if system != System::Windows {
-        return !t.contains(':');
-    }
-    let rest = match t.as_bytes() {
-        // `C:\x` and `C:/x`: a drive and a root after it.
-        [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic() => &t[2..],
-        _ => t,
-    };
-    // Windows reads both slashes as the separator, mixed too: `/\x` and `\/x` are `\\x` (a share),
-    // `/\?\UNC\x` and `\/??/x` the device paths. The text is judged as Windows reads it
-    // (X-DELTA-AZDRIVE-FILES-10).
-    let windows: String = t.chars().map(|c| if c == '/' { '\\' } else { c }).collect();
-    let network_or_device = windows.starts_with("\\\\") || windows.starts_with("\\??\\");
-    !network_or_device && !rest.contains(':')
-}
-
-/// Whether `target` is a web address (`http:` / `https:`, any case).
-fn is_web_address(target: &str) -> bool {
-    let lower = target.to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
-}
-
-/// Opens a web address in the default browser, or a file / folder in its default app - see
-/// [`external_target`] for what is passed on. Returns once the opener started.
+/// Opens an address that stood in a text: a web address in the browser, a mail address in the mail program, a phone number on the
+/// phone. azul's opener decides which addresses are opened (`core/src/opener.rs`).
 ///
-/// With feature `azul` everything goes through azul's one opener: a web address through
-/// `Url::open`, a file or a folder through `Url::open_path` (the target is one argument that no
-/// shell parses again, so an `&` in a name stays in it).
-pub fn open_external(target: &str) -> Result<(), String> {
-    let target = external_target(target)?;
-    open_target(&target)
+/// # Errors
+/// The sentence for the person: the address is of another kind (`file:`, a program's own), or no program took it.
+#[cfg(feature = "look")]
+pub fn open_link(address: &str) -> Result<(), String> {
+    let address = address.trim();
+    if azul::url::Url::parse(address).into_result().is_ok_and(|url| url.open()) {
+        return Ok(());
+    }
+    let is_ours = address.split_once(':').is_some_and(|(scheme, _)| {
+        ["https", "http", "mailto", "tel", "azlin"].iter().any(|ours| scheme.eq_ignore_ascii_case(ours))
+    });
+    let key = if is_ours { "kit-link-no-program" } else { "kit-link-refused" };
+    Err(crate::l10n::t_args(key, &[("address", crate::l10n::Arg::from(shown(address)))]))
 }
 
-/// [`open_external`] after the check: azul's opener.
-#[cfg(feature = "azul")]
-fn open_target(target: &str) -> Result<(), String> {
-    if is_web_address(target) {
-        return match azul::url::Url::parse(target).into_result() {
-            Ok(url) if url.open() => Ok(()),
-            Ok(_) => Err(format!("{target} could not be opened.")),
-            Err(e) => Err(format!(
-                "{target} is not a web address: {}",
-                e.message.as_str()
-            )),
-        };
+/// Opens a file in its program, or a folder in the file manager. A Windows share is not opened: its `x.exe` would start.
+///
+/// # Errors
+/// The sentence for the person: it is not there, not on this computer, or no program took it.
+#[cfg(feature = "look")]
+pub fn open_file(path: &Path) -> Result<(), String> {
+    // a relative path is one of the folder the app runs in; the disk is not asked for it
+    let whole = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if whole.to_str().is_some_and(azul::url::Url::open_path) {
+        return Ok(());
     }
-    if azul::url::Url::open_path(target) {
-        Ok(())
-    } else {
-        Err(format!("{target} could not be opened."))
-    }
+    Err(crate::l10n::t_args("kit-file-not-opened", &[("path", crate::l10n::Arg::from(shown(&whole.to_string_lossy())))]))
 }
 
-/// [`open_external`] after the check, without azul (the kit's plain-Rust build): the system's
-/// opener, the target as one argument (`open` on macOS, `xdg-open` on Linux and the BSDs;
-/// `explorer` for a path and `rundll32 url.dll` for a web address on Windows - never
-/// `cmd /C start`, which splits a target at its `&`).
-#[cfg(not(feature = "azul"))]
-fn open_target(target: &str) -> Result<(), String> {
-    let system = System::here();
-    let mut command = if system == System::Macos {
-        std::process::Command::new("open")
-    } else if system == System::Windows && is_web_address(target) {
-        let mut c = std::process::Command::new("rundll32");
-        c.arg("url.dll,FileProtocolHandler");
-        c
-    } else if system == System::Windows {
-        std::process::Command::new("explorer")
-    } else {
-        std::process::Command::new("xdg-open")
-    };
-    command
-        .arg(target)
-        .spawn()
-        .map(|_child| ())
-        .map_err(|e| format!("{target} could not be opened: {e}"))
+/// The part of an address or a path that a notice has room for.
+#[cfg(feature = "look")]
+fn shown(text: &str) -> String {
+    const MOST: usize = 120;
+    let mut short: String = text.chars().filter(|c| !c.is_control()).take(MOST).collect();
+    if text.chars().nth(MOST).is_some() {
+        short.push('\u{2026}');
+    }
+    short
 }
 
 #[cfg(test)]
@@ -585,113 +490,5 @@ mod tests {
         let out = run_job(&drive, put("../escape.txt", "x"));
         let error = out.error().expect("refused");
         assert!(error.contains("not a valid name"), "{error}");
-    }
-    #[test]
-    fn only_web_addresses_and_existing_paths_are_handed_to_the_system() {
-        assert_eq!(external_target(" https://example.org/a?b=1 "), Ok("https://example.org/a?b=1".to_string()));
-        assert!(external_target("HTTP://example.org").is_ok());
-        assert!(external_target("javascript:alert(1)").is_err());
-        assert!(external_target("file:///etc/passwd").is_err());
-        assert!(external_target("https://exa mple.org").is_err());
-        assert!(external_target("").is_err());
-        let dir = TempDir::new("external-target");
-        let path = dir.path().display().to_string();
-        assert_eq!(external_target(&path), Ok(path.clone()));
-        assert!(external_target(&format!("{path}/missing")).is_err());
-    }
-
-    /// AZ-W18: Windows accepted ANY existing path, a network share and a device included -
-    /// `Path::exists()` of `\\attacker\share\x.exe` makes Windows connect and offer the user's
-    /// credentials, and `explorer` then opens it. The text is judged first, for Windows, on any host.
-    #[test]
-    fn az_w18_a_network_or_device_path_is_never_opened_on_windows_nor_asked_about() {
-        for evil in [
-            r"\\attacker\share\x.exe",
-            "//attacker/share/x.exe",
-            r"\\?\C:\Windows\notepad.exe",
-            r"\\?\UNC\attacker\share\x.exe",
-            r"\\.\pipe\x",
-            r"\??\C:\x",
-            "/??/C:/x",
-            // Windows reads a mixed pair of slashes as the separator too (X-DELTA-AZDRIVE-FILES-10).
-            r"/\attacker\share\x.exe",
-            r"\/attacker/share/x.exe",
-            r"/\?\UNC\attacker\share\x.exe",
-            r"\/?/UNC/attacker/share/x.exe",
-            r"\/??\GLOBALROOT\x",
-            r"/\??/GLOBALROOT/x",
-            r"/\.\pipe\x",
-            r"C:\docs\a.txt:stream",
-            "a.txt:stream",
-            "C:x",
-            "C:",
-            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
-            "",
-        ] {
-            assert!(!path_may_be_opened(evil, System::Windows), "{evil:?}");
-            assert_eq!(
-                external_target_on(evil, System::Windows),
-                Err(format!("\u{201c}{evil}\u{201d} cannot be opened.")),
-                "{evil:?}"
-            );
-        }
-        for fine in [
-            r"C:\Users\me\Documents",
-            "C:/Users/me/Documents",
-            "d:\\data",
-            r"docs\report.docx",
-            "report.docx",
-            "/rooted/on/this/drive",
-            r"\rooted\on\this\drive",
-        ] {
-            assert!(path_may_be_opened(fine, System::Windows), "{fine:?}");
-        }
-        // Elsewhere nothing changed: no ':' and it exists.
-        for fine in ["/etc/hosts", "docs/a.txt", r"a\b"] {
-            assert!(path_may_be_opened(fine, System::Linux), "{fine:?}");
-            assert!(path_may_be_opened(fine, System::Macos), "{fine:?}");
-        }
-        for evil in [
-            "smb://x/y",
-            "file:///etc/passwd",
-            "javascript:alert(1)",
-            "a:b",
-            "",
-        ] {
-            assert!(!path_may_be_opened(evil, System::Linux), "{evil:?}");
-            assert!(!path_may_be_opened(evil, System::Macos), "{evil:?}");
-        }
-    }
-
-    /// A folder that exists is opened as before (the control of the test above), on this host.
-    #[test]
-    fn az_w18_an_existing_folder_of_this_system_is_still_opened() {
-        let dir = TempDir::new("external-target-here");
-        let path = dir.path().display().to_string();
-        assert_eq!(external_target_on(&path, System::here()), Ok(path));
-    }
-}
-
-#[cfg(test)]
-mod file_url_tests {
-    use super::*;
-
-    #[cfg(not(windows))]
-    #[test]
-    fn a_file_url_percent_encodes_the_path() {
-        assert_eq!(
-            file_url(Path::new("/tmp/a b/\u{fc}.txt")),
-            "file:///tmp/a%20b/%C3%BC.txt"
-        );
-        assert_eq!(file_url(Path::new("/tmp/x#1.pdf")), "file:///tmp/x%231.pdf");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_file_url_percent_encodes_the_path() {
-        assert_eq!(
-            file_url(Path::new("C:\\Users\\a b\\x.pdf")),
-            "file:///C:/Users/a%20b/x.pdf"
-        );
     }
 }

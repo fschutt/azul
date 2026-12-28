@@ -874,9 +874,7 @@ extern "C" fn on_link_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |s, _, _| {
         if let Overlay::Link { url, was, .. } = &s.overlay {
             let url = editor::link_address(url, was);
-            if editor::open_url(&url) {
-                println!("AZNOTES_OPENED_LINK {url}");
-            }
+            return editor::open_url(s, &url);
         }
         Update::DoNothing
     })

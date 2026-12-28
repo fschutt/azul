@@ -362,7 +362,7 @@ fn print_page(app: &mut RefAny, info: &mut CallbackInfo, which: Which) -> Update
         let note = match paper_pdf(info, &paper).and_then(|bytes| {
             let path = print_copy(&paper.file_name, &bytes)?;
             println!("AZDRIVE_KIT_PRINT {}", bytes.len());
-            azul_appkit::files::open_external(&path.to_string_lossy())
+            azul_appkit::files::open_file(&path)
         }) {
             Ok(()) => t("azdrive-kit-print-open"),
             Err(why) => t_args("azdrive-kit-print-failed", &[("why", Arg::from(why))]),
