@@ -164,7 +164,7 @@ static RESERVING: [u32; 3] = [0x4030_5828, 0x4030_582A, 0x4030_5839];
 static REQUESTS: [u32; 5] = [0x5401, 0x5413, 0x541B, 0x5421, 0x5451];
 
 /// The lines of the part `part` of a list.
-fn part_of<'a>(list: &'a str, part: &'a str) -> impl Iterator<Item = &'a str> {
+fn part_of<'a, 'b>(list: &'a str, part: &'b str) -> impl Iterator<Item = &'a str> + use<'a, 'b> {
     let mut inside = false;
     list.lines().filter(|line| !line.starts_with('#')).filter(move |line| {
         if let Some(name) = line.strip_prefix('[').and_then(|line| line.strip_suffix(']')) {

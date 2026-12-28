@@ -1,0 +1,88 @@
+//! The lock of an engine on macOS: a profile for `sandbox-exec`, which every Mac has and which needs no administrator. The kernel holds the engine to it
+//! and to everything that it starts.
+//!
+//! Paths go into the profile as parameters and not into its text, so no name of a folder can write a rule.
+
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use super::{Lock, Net, Reach, Refusal};
+
+static PROGRAM: &str = "/usr/bin/sandbox-exec";
+
+pub fn lock() -> Result<Lock, Refusal> {
+    if Path::new(PROGRAM).is_file() { Ok(Lock::Mac) } else { Err(Refusal::NoSandboxExec) }
+}
+
+/// What every program of a Mac needs before its first line stands in a profile of Apple: the libraries, the numbers of the machine, a few devices.
+/// Of Homebrew the libraries: an engine that somebody built for himself is linked to them, and ends before its first line without.
+static START: &str = r#"(version 1)
+(deny default)
+(import "system.sb")
+(allow process-info* (target self))
+(allow signal (target self))
+(allow sysctl-read)
+(allow file-read-metadata)
+(allow file-read* (literal "/") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (subpath "/private/etc/ssl"))
+(allow file-read* (subpath "/opt/homebrew/opt") (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/lib"))
+"#;
+
+/// The profile, and the paths that its parameters stand for.
+fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBuf)>), String> {
+    let real = |path: &Path| path.canonicalize().map_err(|e| format!("the lock of the engine: {}", crate::fsio::io_error(path, &e)));
+    let mut text = START.to_string();
+    let mut named = vec![("PROGRAM".to_string(), real(program)?)];
+    text.push_str("(allow process-exec* file-read* (literal (param \"PROGRAM\")))\n");
+    // V8 and Cranelift write code and run it
+    text.push_str("(allow dynamic-code-generation)\n");
+    let mut place = |path: &Path, rights: &str| -> Result<(), String> {
+        let name = format!("P{}", named.len());
+        text.push_str(&format!("(allow {rights} (subpath (param \"{name}\")))\n"));
+        named.push((name, real(path)?));
+        Ok(())
+    };
+    for path in &reach.read {
+        place(path, "file-read*")?;
+    }
+    for path in reach.write.iter().chain(&reach.cache).chain(&reach.loopback) {
+        place(path, "file-read* file-write*")?;
+    }
+    if let Some(folder) = &reach.loopback {
+        // the sockets of the job, by where they really lie
+        place(folder, "network-outbound network-bind network-inbound")?;
+    }
+    match &reach.net {
+        Net::Closed => {}
+        // a rule for an address knows `localhost` and `*` only
+        Net::Door(door) => text.push_str(&format!("(allow network-outbound (remote tcp \"localhost:{}\"))\n", door.port())),
+        Net::Ports(ports) => {
+            ports.iter().for_each(|port| text.push_str(&format!("(allow network-outbound (remote tcp \"*:{port}\"))\n")));
+            text.push_str("(allow network-outbound (remote udp \"*:53\") (literal \"/private/var/run/mDNSResponder\"))\n");
+        }
+    }
+    Ok((text, named))
+}
+
+/// The engine behind its profile. `sandbox-exec` becomes the engine, so the number of the process is that of the engine. It gives the program its path as
+/// its name; an engine that needs another one is started by `azci __run`, which sets it.
+pub fn command(program: &Path, args: &[String], arg0: Option<&'static str>, reach: &Reach) -> Result<Command, String> {
+    let (text, named) = profile(program, reach)?;
+    let mut command = Command::new(PROGRAM);
+    for (name, path) in &named {
+        let mut word = std::ffi::OsString::from(format!("{name}="));
+        word.push(path);
+        command.arg("-D").arg(word);
+    }
+    command.arg("-p").arg(text).arg(program);
+    if arg0.is_some() {
+        command.arg("__run");
+    }
+    command.args(args);
+    Ok(command)
+}
+
+#[cfg(test)]
+#[path = "engine_lock_mac_test.rs"]
+mod tests;
