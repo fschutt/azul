@@ -124,7 +124,7 @@ fn a_lockdown_refuses_every_other_device_until_the_recovery_code_cancels_it() {
     assert_eq!(mine.drive().unwrap().get("after.txt").unwrap(), b"3");
 }
 
-/// Whoever was taken out gives the keys up and comes back only with a new code; whoever is in keeps them.
+/// A member cannot delete the own keys. After the removal it can, and joins again with a new code.
 #[test]
 fn a_device_that_was_taken_out_forgets_its_keys() {
     let dir = folder();

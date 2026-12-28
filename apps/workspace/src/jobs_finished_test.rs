@@ -13,7 +13,7 @@ fn manager() -> Manager {
     Manager::for_test(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), UpdatesSection::default())
 }
 
-/// A build that can fetch the apps: without a source the install is not offered (`install_way`).
+/// A window with an address to download the apps from. The install of the apps is only offered with such an address (`install_way`).
 fn manager_that_fetches() -> Manager {
     let mut m = manager();
     m.updates = azul_appkit::azlin_config::AzlinConfig::parse(r#"{"updates": {"allow_unsigned": true, "manifest_url": "https://example.org/updates.json"}}"#).0.updates;

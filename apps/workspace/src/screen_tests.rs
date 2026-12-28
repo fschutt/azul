@@ -12,7 +12,7 @@ fn manager() -> Manager {
     Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), UpdatesSection::default())
 }
 
-/// A build that can fetch the apps: without a source the install is not offered (`install_way`).
+/// A window with an address to download the apps from. The install of the apps is only offered with such an address (`install_way`).
 fn manager_that_fetches() -> Manager {
     let mut m = manager();
     m.updates = azul_appkit::azlin_config::AzlinConfig::parse(r#"{"updates": {"allow_unsigned": true, "manifest_url": "https://example.org/updates.json"}}"#).0.updates;
@@ -43,7 +43,7 @@ fn every_start_opens_the_frame_and_never_the_install_by_itself() {
     let app = RefAny::new(0u8);
     for case in &CASES {
         let mut m = manager_that_fetches();
-        // whoever has not said yet what he wants sees that question and nothing else
+        // a new user is first asked what the workspace is for: answer it with "office", so that the pages are shown
         m.ws.workspace.wants = azworkspace_core::wants::Wants::of(&[azworkspace_core::wants::Want::Office]);
         if case.apps {
             m.apps = model::sample_installed(1_800_000_000);

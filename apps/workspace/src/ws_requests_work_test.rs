@@ -150,7 +150,7 @@ impl Bench {
     /// A page of `owner`, packaged from a folder as AzDrive does it.
     fn page(&self, owner: &OwnerKeys, version: u64, more: &str, body: &str) -> PathBuf {
         let folder = self.dir.path().join(format!("site-{version}"));
-        // a second page of the same version is a folder of its own: packing left an azproxy.json in the first one
+        // start with an empty folder: packing an earlier page of the same version has left an azproxy.json in it
         if folder.exists() {
             std::fs::remove_dir_all(&folder).unwrap();
         }

@@ -377,7 +377,7 @@ fn a_removal_that_no_machine_heard_of_is_not_shown_as_done() {
     let (gone, cmds) = take_out(&mut model);
     assert_eq!((said(&cmds), model.network(&main).expect("main").sent), (Some("azworkspace-networks-unsent-silent"), Sent::NotYet(NotYet::Silent)));
     assert!(shown(&model).contains(&gone), "it still has its access");
-    // the activity says which servers missed it, and never that the server left
+    // the activity log lists the servers that did not get the change
     let logged: Vec<&str> = cmds.iter().filter_map(|cmd| if let Cmd::Log(_, words) = cmd { Some(words.key.as_str()) } else { None }).collect();
     assert_eq!(logged, ["azworkspace-pages-delivery-missed"]);
     let line = |model: &Workspace| crate::ws_lines::lines(model, 0).into_iter().find(|line| line.id == format!("network:{main}:unsent"));

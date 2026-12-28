@@ -360,7 +360,7 @@ pub(crate) struct Found {
 }
 
 impl Found {
-    /// Before anything was looked at.
+    /// The result before the first step: the list as it is in `file`, and the door is open.
     fn new(file: TeamFile, service: Service) -> Found {
         Found {
             file,
@@ -521,7 +521,7 @@ fn work(job: &Job) -> Result<Found, Stop> {
         })?,
     };
     let info = service.info()?;
-    // Whoever may not act in the account is answered nothing more: for this computer the workspace has ended.
+    // This computer was removed, or the account is locked. Stop here, because all following steps need its keys.
     if !info.active {
         let file = job.file.clone().ok_or_else(|| Words::new("azworkspace-team-nobody"))?;
         return Ok(ended(job, &service, &info, file));
@@ -630,8 +630,8 @@ fn work(job: &Job) -> Result<Found, Stop> {
     Ok(found)
 }
 
-/// What a computer has that may not act in the account. One that was taken out gives its keys up; it has not ended before they are gone, so that the next
-/// look does it again.
+/// The result for a computer that may not act in the account any more. If it was removed, its keys are deleted. Only then it counts as `Standing::Out`: if
+/// the keyring reports an error, the standing is `Closed`, and the next look tries to delete the keys again.
 fn ended(job: &Job, service: &Service, info: &AccountInfo, file: TeamFile) -> Found {
     let mut found = Found::new(file, service.clone());
     found.file.read_at = job.now;
@@ -800,7 +800,8 @@ fn take_out(job: &Job, service: &Service, file: &TeamFile) -> TakenOut {
                 Ok(all) => all.into_iter().find(|one| one.id == *member),
                 Err(why) => return TakenOut::Failed(why),
             };
-            // Out already: by somebody else, or by this very look, which comes here once for the closed space and once for the list without a key.
+            // The person is already removed, by another owner or earlier in this look. The look gets here twice if the space is closed and its list
+            // has no key.
             let Some(stranger) = there else { return taken };
             (Some(stranger.name), remove_person(service, member))
         }

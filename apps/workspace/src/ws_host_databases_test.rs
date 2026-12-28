@@ -172,7 +172,7 @@ fn secret_value_is_passed_to_backend_and_wiped_and_never_saved_in_workspace_json
     m.ws.keep_draft(&Field::Databases(DatabaseField::SecretName), "WP_DB_PASS");
     m.ws.keep_draft(&Field::Databases(DatabaseField::SecretValue), "super-secret-99");
     m.ws.keep_draft(&Field::Databases(DatabaseField::BindHost), "wp.azlin.io");
-    // nobody said yet whether the page writes: the form stays open with what was typed, and nothing is added or saved
+    // "read only" or "read and write" is still missing: the form stays open, and the database is not added
     reduce(&mut m.ws, DatabasesAct::Add, &mut out);
     run_jobs(&mut m.ws, &mut out);
     assert!(matches!(m.ws.sheet, Sheet::Databases(DatabaseSheet::Add)) && m.ws.workspace.databases.list.is_empty());
@@ -187,7 +187,7 @@ fn secret_value_is_passed_to_backend_and_wiped_and_never_saved_in_workspace_json
     run_jobs(&mut m.ws, &mut out);
     assert_eq!(m.ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-databases-done-bind"));
     assert_eq!(m.ws.workspace.databases.list[0].bindings.iter().map(|b| b.host.as_str()).collect::<Vec<_>>(), ["wp.azlin.io"], "the typed page uses it");
-    // whoever closes the form without adding leaves no password in it
+    // closing the form deletes the typed password
     reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Add), &mut out);
     m.ws.keep_draft(&Field::Databases(DatabaseField::SecretValue), "super-secret-99");
     m.ws.close_sheet();

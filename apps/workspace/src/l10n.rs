@@ -37,8 +37,8 @@ pub(crate) fn in_english() -> l10n::FluentWordsGuard {
     l10n::keep(&sources())
 }
 
-/// A test that makes a window says its words in English from then on, as every callback and every layout pass of the window does: the
-/// thread of a test ends with it, so nothing takes the words back.
+/// Sets the language of the running test to English until its thread ends, so that a text is "Saved" and not the name of its translation.
+/// In the app, the engine does this around every callback and layout pass.
 #[cfg(test)]
 pub(crate) fn in_english_as_a_callback() {
     if FluentLocalizerHandle::of_running_callback().into_option().is_none() {

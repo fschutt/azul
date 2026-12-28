@@ -489,10 +489,11 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     Next { act: crate::ws_invite::still_to_ask(ws), ..Next::save() }
 }
 
-/// This computer was taken out: nothing of the list stays in the window, in its connection or in the files. The place and the account stay, so that the
-/// window can say what happened. The workspace is an empty one, which a new code can fill.
+/// Deletes the shared workspace from this computer after it was removed from the team: people, servers, invitations and the connection. `team.json` keeps the
+/// place and the account, so that the window can explain why the workspace is empty. Example: Anna removes Ben. At the next look, Ben's window shows
+/// an empty workspace and "This computer was taken out of the workspace".
 fn forget_all(ws: &mut Ws) {
-    // drop: that something gives way to the list is told to somebody who is in it
+    // `take_list` returns notices about own changes that were replaced by the list. They only matter to members, so drop them.
     drop(take_list(ws, &Team::default()));
     let file = ws.team.file.take().map(|file| TeamFile { state: Team::default(), news: Vec::new(), ..file });
     ws.team = TeamUi { file, asked_at: ws.team.asked_at, ..TeamUi::default() };
@@ -671,7 +672,7 @@ fn take_list(ws: &mut Ws, state: &Team) -> Vec<Words> {
     gives_way.then(|| Words::new(OTHER_STATE)).into_iter().collect()
 }
 
-/// Whether this computer was taken out: it has no keys to look with.
+/// Whether this computer was removed from the team. Its keys are deleted, so it can no longer read the shared list.
 pub(crate) fn is_out(ws: &Ws) -> bool {
     ws.team.file.as_ref().is_some_and(|file| file.standing == Standing::Out)
 }

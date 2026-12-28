@@ -33,15 +33,16 @@ pub enum Place {
     Drive(String),
 }
 
-/// How the person here stands to the shared workspace.
+/// Whether the person at this computer is a member of the shared workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Standing {
-    /// The signed list says who the person is.
+    /// A member. The name and the role are in the signed list.
     In,
-    /// The space is closed for the person, or the account is locked down. That can end again, so what was read is kept, and nobody sees it.
+    /// The person has no access to the space at the moment, for example during a lockdown. The copy of the list is kept, because the access can come back,
+    /// but the window hides it.
     Closed,
-    /// This computer was taken out of the account: it comes back only with a new code, and keeps nothing of the list.
+    /// This computer was removed from the account. Its copy of the list is deleted, and it can join again with a new code.
     Out,
 }
 
@@ -57,7 +58,7 @@ pub struct TeamFile {
     pub state: Team,
     /// When it was read last, in seconds since 1970.
     pub read_at: u64,
-    /// A file that does not say it cannot be read: nobody is in by default.
+    /// This field is required: a file without it is rejected, so that a damaged file does not make anybody a member.
     pub standing: Standing,
     /// What the person here has to know of the changes of the others, and was not told yet: nobody was signed in when they came.
     #[serde(default)]

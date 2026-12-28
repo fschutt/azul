@@ -337,7 +337,7 @@ fn a_key_is_sent_only_for_the_domain_and_to_the_company_it_was_pasted_for() {
     let mut ws = at("Gandi");
     paste(&mut ws, CASE_NO_TEMPLATE, GANDI_KEY);
     assert!(token(&ws, CASE_NO_TEMPLATE).is_ok());
-    // with an empty field Cloudflare is asked with the saved token: what was typed for Gandi does not come along
+    // the field of the Cloudflare domain is empty, so the saved Cloudflare token is used, and not the key typed for Gandi
     assert!(matches!(token(&ws, CASE_CONNECT), Ok((Company::Cloudflare, KeyFrom::Saved(_)))), "the domain at Cloudflare does not get it");
     ws.domain_view(CASE_NO_TEMPLATE).cf = Cf::ReadyAt { company: ProviderId::Gandi };
     // its names moved to another company while the key was in the field

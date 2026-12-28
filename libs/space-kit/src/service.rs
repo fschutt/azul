@@ -533,13 +533,13 @@ impl Service {
         Service::known(host, &stored, people)
     }
 
-    /// Forgets the keys of a device that was taken out of the account, and what it kept of the account and its spaces: it comes back with a new
-    /// code, and with new keys. Again and again until it says yes: what is gone already is no error.
+    /// Deletes the keys of this device and its copies of the account and the spaces, after the device was removed from the account. It can join again with
+    /// a new code, and then gets new keys. If the function returns an error, call it again: parts that are already deleted are skipped.
     ///
     /// # Errors
     ///
-    /// `Denied` for a device that is still in the account, a lockdown included, `Conflict` as long as nobody has settled which of two histories of the
-    /// account is right, and what the drive, the keyring or this computer's disk says.
+    /// `Denied` if the device is still in the account, also during a lockdown. `Conflict` if the list of the account has two different histories and no
+    /// owner has decided which one is right. Also the errors of the drive, the keyring and the disk.
     pub fn forget_device(&self) -> Result<()> {
         let inner = &self.inner;
         let mut people = inner.lock();
@@ -547,7 +547,7 @@ impl Service {
         if !people.is_removed(&inner.me.keys.id) {
             return Err(denied("this device is still in the account"));
         }
-        // Of two histories the other one may turn out right, and in that one the device can be in.
+        // If the list has two histories, the device may still be a member in the other one, so it keeps its keys until an owner has decided.
         people.is_mended()?;
         if people.is_forked() {
             return Err(conflict(String::from("the list of the account, which has two histories")));
@@ -562,7 +562,7 @@ impl Service {
                 Ok(()) | Err(_) => {}
             }
         }
-        // The keys are last: as long as they are there, this can be asked again.
+        // Delete the keys last: they are needed to connect, and so to call this function again after an error.
         host.keyring.delete(&entry).map_err(keyring)
     }
 
