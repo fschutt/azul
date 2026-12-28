@@ -83,6 +83,10 @@ const fn memory(url: &'static str) -> Cite {
 
 const NOT_FOUND: Cite = Cite { basis: Basis::NotFound, url: "", read: READ_ON };
 
+/// The firewall policies of a server in the panel of netcup, seen on 2026-12-28: "netcup Mail block" drops outgoing TCP to 25, 465 and
+/// 587. ("netcup Ping allow" beside it has nothing to do with mail.)
+const PANEL_NETCUP: Cite = Cite { basis: Basis::Page, url: "https://www.servercontrolpanel.de/", read: "2026-12-28" };
+
 /// The page that lists what is filtered and does not list this.
 const fn silent(url: &'static str) -> Cite {
     Cite { basis: Basis::NotFound, url, read: READ_ON }
@@ -171,8 +175,8 @@ pub enum UnblockWay {
     WaitThenRequest,
     /// A check box in the panel, after the identity check.
     CheckboxAfterIdentity,
-    /// The customer removes a rule of the provider's firewall in the panel.
-    PanelRule,
+    /// The customer removes a rule of the provider's firewall in the panel: what the rule is called there, and the button.
+    PanelRule { rule: &'static str, button: &'static str },
     /// A call to the customer service.
     Phone,
     /// The provider does not open it.
@@ -191,12 +195,28 @@ impl UnblockWay {
             UnblockWay::Ticket => "azworkspace-vm-way-ticket",
             UnblockWay::WaitThenRequest => "azworkspace-vm-way-wait-then-request",
             UnblockWay::CheckboxAfterIdentity => "azworkspace-vm-way-checkbox",
-            UnblockWay::PanelRule => "azworkspace-vm-way-panel-rule",
+            UnblockWay::PanelRule { .. } => "azworkspace-vm-way-panel-rule",
             UnblockWay::Phone => "azworkspace-vm-way-phone",
             UnblockWay::NotAtAll => "azworkspace-vm-way-not-at-all",
             UnblockWay::NotNeeded => "azworkspace-vm-way-not-needed",
             UnblockWay::Unknown => "azworkspace-vm-way-unknown",
         }
+    }
+
+    /// The sentence, with the names the panel of `provider` uses.
+    #[must_use]
+    pub fn words(self, provider: &str) -> Words {
+        let words = Words::new(self.key()).arg("provider", provider);
+        match self {
+            UnblockWay::PanelRule { rule, button } => words.arg("rule", rule).arg("button", button),
+            UnblockWay::Ticket | UnblockWay::WaitThenRequest | UnblockWay::CheckboxAfterIdentity | UnblockWay::Phone | UnblockWay::NotAtAll | UnblockWay::NotNeeded | UnblockWay::Unknown => words,
+        }
+    }
+
+    /// The customer opens the port himself, and nobody has to be written to.
+    #[must_use]
+    pub const fn by_customer(self) -> bool {
+        matches!(self, UnblockWay::PanelRule { .. } | UnblockWay::CheckboxAfterIdentity)
     }
 
     /// Whether a written request is part of the way.
@@ -541,9 +561,9 @@ pub static TABLE: [Unblock; 15] = [
         in_smtp: src(Reach::Disputed, page("https://www.netcup.com/en/helpcenter/documentation/server/firewall")),
         out_https: src(Reach::Open, page("https://www.netcup.com/en/helpcenter/documentation/server/firewall")),
         out_smtp: src(Reach::ClosedAtFirst, page("https://www.netcup.com/en/helpcenter/documentation/server/firewall")),
-        out_587: src(Reach::ClosedAtFirst, search("https://forum.netcup.de/thread/22247-netcup-firewall-blockiert-smtp-ports-warum/")),
-        out_465: src(Reach::ClosedAtFirst, search("https://forum.netcup.de/thread/22247-netcup-firewall-blockiert-smtp-ports-warum/")),
-        way: src(UnblockWay::PanelRule, page("https://www.netcup.com/en/helpcenter/documentation/server/firewall")),
+        out_587: src(Reach::ClosedAtFirst, PANEL_NETCUP),
+        out_465: src(Reach::ClosedAtFirst, PANEL_NETCUP),
+        way: src(UnblockWay::PanelRule { rule: "netcup Mail block", button: "Delete" }, PANEL_NETCUP),
         support_url: src("https://www.servercontrolpanel.de/", page("https://www.netcup.com/en/helpcenter/documentation/server/firewall")),
         wait: src(Wait::Instant, search("https://forum.netcup.de/thread/22247-netcup-firewall-blockiert-smtp-ports-warum/")),
         asks: src(&NO_ASKS, NOT_FOUND),
@@ -681,7 +701,7 @@ impl Unblock {
     #[must_use]
     pub fn card(&self) -> Card {
         Card {
-            way: Words::new(self.way.value.key()).arg("provider", self.name),
+            way: self.way.value.words(self.name),
             wait: self.wait.value.words(),
             asks: self.asks.value.iter().map(|a| Words::new(a.key())).collect(),
             url: self.support_url.value,
