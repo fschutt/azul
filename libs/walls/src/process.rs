@@ -26,7 +26,11 @@ pub enum Runs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum What {
     TheProcess,
-    /// It and the processes of its group. It has to lead that group, or have led it.
+    /// It and the processes of its group, for example a shell and the `sleep` that it started. It has to lead that group, or have led it.
+    ///
+    /// When it has ended before, one case cannot be told apart: its group was gone completely, a later process got its number, led a group of its own and
+    /// ended too, and the children of that one still run. They are left alone when one of them belongs to another user or is older than this process.
+    /// Otherwise they are ended. Whoever has a control group (Linux) or a job object (Windows) for a program ends that instead: it holds nobody else.
     ItsGroup,
 }
 
@@ -36,10 +40,13 @@ pub enum What {
 pub enum Ended {
     /// The system was told to end it. It is gone when [`Process::runs`] says so, and for a child when somebody has waited for it.
     Told,
-    /// There was nothing left to end.
+    /// It had ended before.
     Gone,
-    /// It leads no group of its own: its neighbours would have ended with it. Nothing was done.
+    /// It is in the group of others, for example in the one of the shell that started it, and they would have ended with it. The process keeps running.
     NoGroup,
+    /// It has ended, and the group with its number may be the one of a later process: somebody in it is older than this process or belongs to another
+    /// user. That group keeps running.
+    NotItsGroup,
     Failed(io::ErrorKind),
 }
 
@@ -62,7 +69,8 @@ impl Process {
         self.number
     }
 
-    /// On Linux and macOS a process that has ended counts until its parent has waited for it.
+    /// On Linux and macOS a child that has ended is still [`Runs::Yes`] until its parent has waited for it: so long the system keeps its number. On Windows
+    /// it is [`Runs::No`] as soon as it has ended.
     #[must_use]
     pub fn runs(&self) -> Runs {
         self.against(moment(self.number))
@@ -73,6 +81,14 @@ impl Process {
     pub(crate) fn same_start(&self, other: &Process) -> bool {
         let start = |process: &Process| process.moment.split_once('-').map(|(_, start)| start.to_string());
         start(self) == start(other)
+    }
+
+    /// When it started, as numbers that can be compared within one start of the machine.
+    #[cfg(unix)]
+    pub(crate) fn began(&self) -> Option<(u64, u64)> {
+        let (began, _) = self.moment.split_once('-')?;
+        let (whole, part) = began.split_once('.').unwrap_or((began, "0"));
+        Some((whole.parse().ok()?, part.parse().ok()?))
     }
 
     fn against(&self, found: io::Result<String>) -> Runs {

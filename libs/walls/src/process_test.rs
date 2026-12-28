@@ -58,6 +58,25 @@ mod on_unix {
         assert_eq!(process.end(What::ItsGroup), Ended::Gone);
     }
 
+    /// Waits for the end of a child without taking its number away: nobody has waited for it after this.
+    fn has_ended(child: &Child) {
+        // SAFETY: the struct holds numbers only, all zero is a value of it, and it lives until the call returns.
+        let mut about: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::waitid(libc::P_PID, child.id(), &raw mut about, libc::WEXITED | libc::WNOWAIT) }, 0);
+    }
+
+    #[test]
+    fn a_child_that_has_ended_counts_until_its_parent_has_waited() {
+        let mut child = Command::new("/bin/sleep").arg("0").process_group(0).spawn().unwrap();
+        has_ended(&child);
+        // a program that ends at once has a moment all the same
+        let process = Process::of(child.id()).unwrap();
+        assert_eq!(process.runs(), Runs::Yes);
+        child.wait().unwrap();
+        assert_eq!(process.runs(), Runs::No);
+    }
+
     #[test]
     fn another_process_with_the_number_is_left_alone() {
         let mut child = sleeping();
@@ -84,6 +103,9 @@ mod on_unix {
         child.wait().unwrap();
         let left = Process::of(line.trim().parse().unwrap()).unwrap();
         assert_eq!((process.runs(), left.runs()), (Runs::No, Runs::Yes));
+        // a process that got the number later than anybody in the group began: the group is not its own
+        let later = Process { number: process.number, moment: format!("9{}", process.moment) };
+        assert_eq!((later.end(What::ItsGroup), left.runs()), (Ended::NotItsGroup, Runs::Yes));
         assert_eq!(process.end(What::ItsGroup), Ended::Told);
         for _ in 0..200 {
             // whoever took it over waits for it
