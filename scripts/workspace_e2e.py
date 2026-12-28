@@ -382,8 +382,10 @@ def table(app, box, rel, writer_bytes, out):
 
     # AzTasks to beta: the beta's 0.3.0 at once, whatever the rollout.
     rel.publish("aztasks", "beta", "0.3.0", b"tasks 0.3.0", slow={"50": now + DAY, "100": now + 3 * DAY})
-    app.click(selector="#workspace-nav-updates-2")
-    app.until("the settings", lambda: app.last("AZWORKSPACE_TAB") == "updates 2")
+    app.click(selector="#workspace-nav-settings")
+    app.until("the settings", lambda: (app.last("AZWORKSPACE_TAB") or "").startswith("settings"))
+    app.click(selector="#workspace-nav-settings-3")
+    app.until("the channels", lambda: app.last("AZWORKSPACE_TAB") == "settings 3")
     app.click_within("#workspace-channel-aztasks", "Beta")
     app.until("the channel", lambda: app.last("AZWORKSPACE_SETTING") == "channel aztasks beta")
     app.screenshot(os.path.join(out, "11-settings.png"))
