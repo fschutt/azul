@@ -216,7 +216,7 @@ pub fn add_pasted(
 ) -> Result<Account, ForgeError> {
     add_pasted_with(
         &|root: &ApiRoot, token: &Secret| -> Box<dyn ApiTransport> {
-            Box::new(HttpTransport::new(Arc::clone(&http), root.clone(), Some(token.clone())))
+            Box::new(HttpTransport::new(Arc::clone(&http), root.clone(), Some(token.duplicate())))
         },
         index,
         grants,
@@ -243,7 +243,7 @@ pub fn add_pasted_through(
     now_ms: i64,
 ) -> Result<Account, ForgeError> {
     add_pasted_with(
-        &|root: &ApiRoot, token: &Secret| doors.http(root, Some(token.clone())),
+        &|root: &ApiRoot, token: &Secret| doors.http(root, Some(token.duplicate())),
         index,
         grants,
         forge,
@@ -263,7 +263,7 @@ fn add_pasted_with(
     now_ms: i64,
 ) -> Result<Account, ForgeError> {
     let token = clean_token(pasted)?;
-    let grant = Grant::pasted(token.expose());
+    let grant = Grant::pasted(token.duplicate());
     let landing = Landing {
         index,
         grants,
@@ -300,7 +300,7 @@ pub fn add_oauth(
 ) -> Result<Account, ForgeError> {
     add_oauth_with(
         &|root: &ApiRoot, token: &Secret| -> Box<dyn ApiTransport> {
-            Box::new(HttpTransport::new(Arc::clone(&http), root.clone(), Some(token.clone())))
+            Box::new(HttpTransport::new(Arc::clone(&http), root.clone(), Some(token.duplicate())))
         },
         landing,
         tokens,
@@ -320,7 +320,7 @@ pub fn add_oauth_through(
     method: SignIn,
 ) -> Result<Account, ForgeError> {
     add_oauth_with(
-        &|root: &ApiRoot, token: &Secret| doors.http(root, Some(token.clone())),
+        &|root: &ApiRoot, token: &Secret| doors.http(root, Some(token.duplicate())),
         landing,
         tokens,
         method,
@@ -338,7 +338,7 @@ fn add_oauth_with(
             "only a device or browser sign-in brings OAuth tokens",
         )));
     }
-    let access = tokens.access.clone();
+    let access = tokens.access.duplicate();
     let grant = tokens.into_grant(landing.now_ms, None);
     add_with_grant(open, landing, &access, grant, method)
 }

@@ -7,7 +7,7 @@
 //!
 //! ```compile_fail,E0616
 //! use azul_crypto::{Scoped, SecretText};
-//! let key = Scoped::new("kestrel.test", SecretText::copied("k"));
+//! let key = Scoped::new("kestrel.test", SecretText::new("k"));
 //! let secret = &key.secret;
 //! ```
 //!

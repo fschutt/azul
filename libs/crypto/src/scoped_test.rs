@@ -1,7 +1,7 @@
 use super::*;
 
 fn key(scope: &str) -> Scoped<String> {
-    Scoped::new(scope.to_string(), SecretText::copied("Kestrel-7"))
+    Scoped::new(scope.to_string(), SecretText::new("Kestrel-7"))
 }
 
 #[test]
@@ -20,8 +20,8 @@ fn a_request_is_made_of_both() {
 
 #[test]
 fn what_is_read_again_stays_for_the_same_scope() {
-    let short = key("a.test").try_map(|_, text| Ok::<_, ()>(SecretText::copied(&text[..7]))).unwrap();
-    assert_eq!(short, Scoped::new("a.test".to_string(), SecretText::copied("Kestrel")));
+    let short = key("a.test").try_map(|_, text| Ok::<_, ()>(SecretText::new(&text[..7]))).unwrap();
+    assert_eq!(short, Scoped::new("a.test".to_string(), SecretText::new("Kestrel")));
     assert_eq!(key("a.test").try_map(|_, _| Err("no key")), Err("no key"));
 }
 

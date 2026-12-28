@@ -199,7 +199,7 @@ fn the_token_never_shows_in_debug_output() {
     assert!(transport.send(&ApiRequest::get("user")).is_ok());
     let call_shown = format!("{:?}", http.calls());
     assert!(!call_shown.contains("sekrit-token-value"), "{call_shown}");
-    assert_eq!(format!("{:?}", Secret::new("sekrit-token-value")), "Secret(***)");
+    assert_eq!(format!("{:?}", Secret::new("sekrit-token-value")), "SecretText(..)");
 }
 
 #[test]

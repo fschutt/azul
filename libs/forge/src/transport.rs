@@ -513,7 +513,7 @@ impl ApiTransport for HttpTransport {
         if let Some(token) = &self.token {
             headers.push((
                 String::from("Authorization"),
-                format!("Bearer {}", token.expose()),
+                token.with(|token| format!("Bearer {token}")),
             ));
         }
         headers.extend(request.headers.iter().cloned());

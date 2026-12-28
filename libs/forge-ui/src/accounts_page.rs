@@ -284,15 +284,16 @@ impl AccountsJob {
                 }
             },
             Work::AddPasted { forge, host, token } => {
-                match add_pasted_through(
+                let added = token.with(|token| add_pasted_through(
                     env.forge.doors.as_ref(),
                     &env.forge.index,
                     &env.forge.grants,
                     forge,
                     &host,
-                    token.expose(),
+                    token,
                     now_ms,
-                ) {
+                ));
+                match added {
                     Ok(account) => Finding::Added(vec![account]),
                     Err(error) => Finding::NotAdded(error),
                 }
@@ -489,7 +490,7 @@ impl AccountsPage {
     pub fn act(&mut self, action: Action, env: &AccountsEnv, now_ms: i64) -> Step {
         match action {
             Action::Typed(Field::Host, text) => {
-                self.host = text.expose().to_string();
+                self.host = text.with(str::to_string);
                 Step::default()
             }
             Action::Typed(Field::Token, text) => {

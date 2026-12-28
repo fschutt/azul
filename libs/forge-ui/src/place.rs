@@ -762,20 +762,20 @@ impl Place {
         // Typing keeps the text and builds nothing: a new window would empty the field.
         if let Action::Typed(field, text) = &action {
             if *field == Field::CommitSearch {
-                self.commit_search = text.expose().to_string();
+                self.commit_search = text.with(str::to_string);
                 return Step::default();
             }
             if *field == Field::Comment {
-                self.comment = text.expose().to_string();
+                self.comment = text.with(str::to_string);
                 return Step::default();
             }
             if *field == Field::Name {
-                self.name = text.expose().to_string();
+                self.name = text.with(str::to_string);
                 self.page.name = self.name.clone();
                 return Step::default();
             }
             if let Some(form) = self.compose.as_mut() {
-                if form.set(*field, text.expose()) {
+                if text.with(|text| form.set(*field, text)) {
                     return Step::default();
                 }
             }

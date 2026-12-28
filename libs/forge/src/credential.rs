@@ -153,7 +153,7 @@ impl Silence {
 }
 
 /// The answer to `get`: the lines to print, or silence.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Reply {
     Credential {
         username: String,
@@ -174,7 +174,7 @@ impl Reply {
                 password,
                 expiry_utc,
             } => {
-                let mut out = format!("username={username}\npassword={}\n", password.expose());
+                let mut out = password.with(|password| format!("username={username}\npassword={password}\n"));
                 if let Some(at) = expiry_utc {
                     out.push_str(&format!("password_expiry_utc={at}\n"));
                 }

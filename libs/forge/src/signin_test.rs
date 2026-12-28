@@ -56,7 +56,7 @@ fn a_pasted_github_token_is_checked_then_stored_and_the_account_is_added() {
     assert!(!stored.contains("private.example"), "{stored}");
     // The token is in the keyring, trimmed; the index has none.
     let grant = w.grants.load(&account.id).expect("load").expect("there");
-    assert_eq!(grant.access.expose(), TOKEN);
+    assert_eq!(grant.access, Secret::new(TOKEN));
     assert!(!stored.contains(TOKEN));
     // The two calls went to api.github.com with the token as a Bearer header.
     let calls = w.http.calls();
@@ -159,7 +159,7 @@ fn a_full_index_removes_the_token_again() {
 
 #[test]
 fn clean_token_trims_and_bounds() {
-    assert_eq!(clean_token("  abc123\n").expect("ok").expose(), "abc123");
+    assert_eq!(clean_token("  abc123\n").expect("ok"), Secret::new("abc123"));
     assert!(clean_token("a b").is_err());
     assert!(clean_token("").is_err());
     assert!(clean_token(&"a".repeat(MAX_TOKEN_LEN)).is_ok());

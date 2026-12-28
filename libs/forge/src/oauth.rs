@@ -314,7 +314,7 @@ pub fn scopes_for_client(forge: ForgeKind, write: bool, kind: ClientKind) -> &'s
 }
 
 /// What a token endpoint handed out. `Debug` hides the tokens.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct Tokens {
     pub access: Secret,
     pub refresh: Option<Secret>,
@@ -347,7 +347,7 @@ impl Tokens {
         Grant {
             kind: GrantKind::Oauth,
             access: self.access,
-            refresh: self.refresh.or_else(|| previous.and_then(|p| p.refresh.clone())),
+            refresh: self.refresh.or_else(|| previous.and_then(|p| p.refresh.as_ref().map(Secret::duplicate))),
             expires_at,
         }
     }
@@ -362,7 +362,7 @@ pub trait Pacer {
 }
 
 /// The code a person enters at the host.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct DeviceCode {
     /// What the person types (`WDJB-MJHT`).
     pub user_code: String,
@@ -580,15 +580,15 @@ pub fn device_poll(
     client_id: &str,
     device: &DeviceCode,
 ) -> Result<Poll, SignInError> {
-    let (status, json) = post_form(
+    let (status, json) = device.device_code.with(|device_code| post_form(
         http,
         &ep.token,
         &[
             ("client_id", client_id),
-            ("device_code", device.device_code.expose()),
+            ("device_code", device_code),
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
         ],
-    )?;
+    ))?;
     match text(&json, "error").as_deref() {
         Some("authorization_pending") => Ok(Poll::Waiting),
         Some("slow_down") => Ok(Poll::SlowDown(number(&json, "interval").unwrap_or(0))),
@@ -664,7 +664,6 @@ pub fn device_wait(
 
 /// What the browser sign-in needs to remember between the URL and the code: the verifier stays
 /// here, the challenge and the state go in the URL.
-#[derive(Clone)]
 pub struct Pkce {
     pub verifier: Secret,
     pub challenge: String,
@@ -763,7 +762,7 @@ pub fn exchange_code(
             "the code the browser brought back cannot be right",
         )));
     }
-    let (status, json) = post_form(
+    let (status, json) = pkce.verifier.with(|verifier| post_form(
         http,
         &ep.token,
         &[
@@ -771,9 +770,9 @@ pub fn exchange_code(
             ("client_id", client_id),
             ("code", code),
             ("redirect_uri", redirect_uri),
-            ("code_verifier", pkce.verifier.expose()),
+            ("code_verifier", verifier),
         ],
-    )?;
+    ))?;
     tokens_from(status, &json)
 }
 
@@ -789,15 +788,15 @@ pub fn refresh_tokens(
     client_id: &str,
     refresh: &Secret,
 ) -> Result<Tokens, SignInError> {
-    let (status, json) = post_form(
+    let (status, json) = refresh.with(|refresh| post_form(
         http,
         &ep.token,
         &[
             ("grant_type", "refresh_token"),
             ("client_id", client_id),
-            ("refresh_token", refresh.expose()),
+            ("refresh_token", refresh),
         ],
-    )?;
+    ))?;
     tokens_from(status, &json)
 }
 
@@ -829,7 +828,7 @@ pub fn revoke(http: &dyn Transport, ep: &Endpoints, client_id: &str, token: &Sec
             ),
         });
     };
-    match post_form(http, url, &[("client_id", client_id), ("token", token.expose())]) {
+    match token.with(|token| post_form(http, url, &[("client_id", client_id), ("token", token)])) {
         Ok((status, _)) if (200..300).contains(&status) => Revoked::Done,
         Ok((status, json)) => Revoked::Failed(format!(
             "the host answered HTTP {status}{}",

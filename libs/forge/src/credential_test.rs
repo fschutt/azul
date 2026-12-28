@@ -94,7 +94,7 @@ fn the_action_is_read_from_the_first_argument() {
 fn get_answers_with_the_token_of_the_only_account() {
     let f = fixture(vec![(
         account(ForgeKind::Github, "github.com", "mia-k", SignIn::Pasted),
-        Some(Grant::pasted("tok-1")),
+        Some(Grant::pasted(Secret::new("tok-1"))),
     )]);
     let reply = f.helper().get(&https("github.com", Some("acme/api.git"), None), NOW);
     assert_eq!(reply.render(), "username=mia-k\npassword=tok-1\n\n");
@@ -122,8 +122,8 @@ fn get_adds_the_expiry_in_seconds_and_names_the_gitlab_oauth_user() {
 #[test]
 fn a_username_in_the_request_picks_the_account() {
     let f = fixture(vec![
-        (account(ForgeKind::Github, "github.com", "mia-k", SignIn::Pasted), Some(Grant::pasted("tok-k"))),
-        (account(ForgeKind::Github, "github.com", "mia-work", SignIn::Pasted), Some(Grant::pasted("tok-w"))),
+        (account(ForgeKind::Github, "github.com", "mia-k", SignIn::Pasted), Some(Grant::pasted(Secret::new("tok-k")))),
+        (account(ForgeKind::Github, "github.com", "mia-work", SignIn::Pasted), Some(Grant::pasted(Secret::new("tok-w")))),
     ]);
     let reply = f.helper().get(&https("github.com", Some("x/y"), Some("Mia-Work")), NOW);
     assert_eq!(reply.render(), "username=mia-work\npassword=tok-w\n\n");
@@ -135,8 +135,8 @@ fn a_username_in_the_request_picks_the_account() {
 #[test]
 fn two_accounts_and_nothing_to_decide_is_silence_that_names_them() {
     let f = fixture(vec![
-        (account(ForgeKind::Github, "github.com", "mia-k", SignIn::Pasted), Some(Grant::pasted("tok-k"))),
-        (account(ForgeKind::Github, "github.com", "mia-work", SignIn::Pasted), Some(Grant::pasted("tok-w"))),
+        (account(ForgeKind::Github, "github.com", "mia-k", SignIn::Pasted), Some(Grant::pasted(Secret::new("tok-k")))),
+        (account(ForgeKind::Github, "github.com", "mia-work", SignIn::Pasted), Some(Grant::pasted(Secret::new("tok-w")))),
     ]);
     let reply = f.helper().get(&https("github.com", None, None), NOW);
     assert_eq!(reply.render(), "", "nothing on stdout");
@@ -224,7 +224,7 @@ fn a_missing_grant_in_the_keyring_is_silence() {
 fn erase_marks_the_account_and_keeps_the_token() {
     let f = fixture(vec![(
         account(ForgeKind::Github, "github.com", "mia-k", SignIn::Pasted),
-        Some(Grant::pasted("tok-1")),
+        Some(Grant::pasted(Secret::new("tok-1"))),
     )]);
     f.helper().erase(&https("github.com", Some("acme/api"), None));
     let index = f.index.read().expect("read");

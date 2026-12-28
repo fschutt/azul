@@ -170,7 +170,7 @@ fn an_account_with_a_token_opens_the_https_door_and_the_token_never_shows() {
     let id = mia.id.clone();
     let index = index_of(vec![mia]);
     let grants = grants();
-    grants.save(&id, &Grant::pasted(TOKEN)).expect("saved");
+    grants.save(&id, &Grant::pasted(Secret::new(TOKEN))).expect("saved");
     let mut reach = reached(
         connector(&index, &grants, &doors)
             .reach(&remote("github.com"), NOW)
@@ -220,7 +220,7 @@ fn the_token_is_the_first_door_and_the_cli_the_second() {
     assert_eq!(reach.door, TransportKind::Cli);
 
     // With the token stored the first door wins and the CLI is not asked.
-    grants.save(&id, &Grant::pasted(TOKEN)).expect("saved");
+    grants.save(&id, &Grant::pasted(Secret::new(TOKEN))).expect("saved");
     let reach = reached(
         connector(&index, &grants, &doors)
             .reach(&remote("github.com"), NOW)
@@ -277,10 +277,10 @@ fn two_accounts_that_fit_are_asked_about_once_and_the_pick_opens() {
     let index = index_of(vec![work, home]);
     let grants = grants();
     grants
-        .save(&work_id, &Grant::pasted("work-token"))
+        .save(&work_id, &Grant::pasted(Secret::new("work-token")))
         .expect("saved");
     grants
-        .save(&home_id, &Grant::pasted("home-token"))
+        .save(&home_id, &Grant::pasted(Secret::new("home-token")))
         .expect("saved");
     let connect = connector(&index, &grants, &doors);
     match connect.reach(&remote("github.com"), NOW).expect("answer") {
@@ -385,7 +385,7 @@ fn the_door_to_the_files_gets_the_token_for_the_accounts_own_host_and_no_other()
     let doors = Doors::new(false);
     let mine = account(ForgeKind::Forgejo, "git.example", "mia", SignIn::Pasted);
     let (id, index, grants) = (mine.id.clone(), index_of(vec![mine]), grants());
-    grants.save(&id, &Grant::pasted(TOKEN)).expect("save");
+    grants.save(&id, &Grant::pasted(Secret::new(TOKEN))).expect("save");
     let mut source = AccountSource {
         connector: connector(&index, &grants, &doors),
         account: Some(id),

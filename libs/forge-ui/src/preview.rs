@@ -516,9 +516,9 @@ fn handle(app: &mut RefAny, action: Action, info: &mut CallbackInfo) -> Update {
     // Typing keeps the text and builds nothing: a new window would empty the field.
     if let Action::Typed(field, text) = action {
         match field {
-            Field::Host => preview.host = text.expose().to_string(),
+            Field::Host => preview.host = text.with(str::to_string),
             Field::Token => preview.token = text,
-            Field::CommitSearch => preview.commit_search = text.expose().to_string(),
+            Field::CommitSearch => preview.commit_search = text.with(str::to_string),
             // The preview's data is a stand-in that takes no writes.
             Field::Comment | Field::Name | Field::NewTitle | Field::NewBody | Field::NewHead | Field::NewBase => {}
         }

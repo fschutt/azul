@@ -4,31 +4,31 @@
 //! save or silently copy it: these do not compile.
 //!
 //! ```compile_fail,E0277
-//! let key = azul_crypto::SecretText::copied("k");
+//! let key = azul_crypto::SecretText::new("k");
 //! println!("{key}");
 //! ```
 //!
 //! ```compile_fail,E0277
 //! fn saves<T: serde::Serialize>(_: &T) {}
-//! saves(&azul_crypto::SecretText::copied("k"));
+//! saves(&azul_crypto::SecretText::new("k"));
 //! ```
 //!
 //! ```compile_fail,E0599
-//! let key = azul_crypto::SecretText::copied("k");
+//! let key = azul_crypto::SecretText::new("k");
 //! let second = key.clone();
 //! ```
 //!
 //! The text does not leave the closure as a reference:
 //!
 //! ```compile_fail
-//! let key = azul_crypto::SecretText::copied("k");
+//! let key = azul_crypto::SecretText::new("k");
 //! let text: &str = key.with(|text| text);
 //! ```
 //!
 //! What the closure makes of it, it may:
 //!
 //! ```
-//! let key = azul_crypto::SecretText::copied("k");
+//! let key = azul_crypto::SecretText::new("k");
 //! assert_eq!(key.with(str::len), 1);
 //! ```
 
@@ -43,16 +43,10 @@ use crate::ct::ct_eq;
 pub struct SecretText(Zeroizing<String>);
 
 impl SecretText {
-    /// Takes the text itself: there is no second copy of it.
+    /// Takes a `String` itself, without a second copy of it. Of a `&str` it makes a copy, and the text of the caller is his to wipe.
     #[must_use]
-    pub fn new(text: String) -> SecretText {
-        SecretText(Zeroizing::new(text))
-    }
-
-    /// Copies `text`. The copy of the caller is his to wipe.
-    #[must_use]
-    pub fn copied(text: &str) -> SecretText {
-        SecretText::new(text.to_string())
+    pub fn new(text: impl Into<String>) -> SecretText {
+        SecretText(Zeroizing::new(text.into()))
     }
 
     /// Takes the text out of `field`, which is wiped and empty then: for the field somebody typed into.
@@ -77,7 +71,7 @@ impl SecretText {
     /// The same without the white space around it.
     #[must_use]
     pub fn trimmed(&self) -> SecretText {
-        self.with(|text| SecretText::copied(text.trim()))
+        self.with(|text| SecretText::new(text.trim()))
     }
 
     /// Whether there is no text in it.

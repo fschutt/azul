@@ -558,7 +558,7 @@ pub enum GrantKind {
 }
 
 /// What an account may use: the secrets.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Grant {
     pub kind: GrantKind,
     pub access: Secret,
@@ -567,8 +567,18 @@ pub struct Grant {
     pub expires_at: Option<i64>,
 }
 
+/// The stored shape as it is written: the texts stay in their secrets.
+#[derive(Serialize)]
+struct GrantOut<'a> {
+    v: u32,
+    kind: GrantKind,
+    access: &'a str,
+    refresh: Option<&'a str>,
+    expires_at: Option<i64>,
+}
+
 /// The stored shape: a version, so a field can be added; nothing here prints.
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct GrantJson {
     v: u32,
     kind: GrantKind,
@@ -582,24 +592,22 @@ struct GrantJson {
 impl Grant {
     /// A pasted token.
     #[must_use]
-    pub fn pasted(token: &str) -> Self {
+    pub fn pasted(token: Secret) -> Self {
         Grant {
             kind: GrantKind::Pasted,
-            access: Secret::new(token),
+            access: token,
             refresh: None,
             expires_at: None,
         }
     }
 
-    fn to_json(&self) -> Result<String, ForgeError> {
-        serde_json::to_string(&GrantJson {
-            v: 1,
-            kind: self.kind,
-            access: self.access.expose().to_string(),
-            refresh: self.refresh.as_ref().map(|r| r.expose().to_string()),
-            expires_at: self.expires_at,
-        })
-        .map_err(|_| ForgeError::Keyring(String::from("the grant cannot be written")))
+    fn to_json(&self) -> Result<Secret, ForgeError> {
+        let write = |access: &str, refresh: Option<&str>| serde_json::to_string(&GrantOut { v: 1, kind: self.kind, access, refresh, expires_at: self.expires_at });
+        let text = self.access.with(|access| match &self.refresh {
+            Some(refresh) => refresh.with(|refresh| write(access, Some(refresh))),
+            None => write(access, None),
+        });
+        text.map(Secret::new).map_err(|_| ForgeError::Keyring(String::from("the grant cannot be written")))
     }
 
     /// Reads a stored grant. The error never repeats the stored text.
@@ -711,8 +719,9 @@ impl GrantStore {
     pub fn save(&self, id: &AccountId, grant: &Grant) -> Result<(), ForgeError> {
         let key = id.grant_key();
         let _held = self.keyring.hold(&key).map_err(|e| keyring_error(&e))?;
-        self.keyring
-            .set(&key, &grant.to_json()?)
+        grant
+            .to_json()?
+            .with(|text| self.keyring.set(&key, text))
             .map_err(|e| keyring_error(&e))
     }
 
@@ -754,7 +763,7 @@ impl GrantStore {
             .get(&key)
             .map_err(|e| keyring_error(&e))?
             .ok_or_else(|| ForgeError::Keyring(String::from("no token is stored for this account")))?;
-        let grant = Grant::from_json(&text)?;
+        let grant = Secret::new(text).with(Grant::from_json)?;
         if !grant.needs_refresh(now_ms) {
             return Ok(grant.access);
         }
@@ -765,8 +774,9 @@ impl GrantStore {
                 // The old refresh token is used up now. If the keyring does not take the new one, a
                 // second try is the last chance to keep it; the access token works in any case.
                 let text = fresh.to_json()?;
-                if self.keyring.set(&key, &text).is_err() {
-                    let _ = self.keyring.set(&key, &text);
+                let keep = || text.with(|text| self.keyring.set(&key, text));
+                if keep().is_err() {
+                    let _ = keep();
                 }
                 Ok(fresh.access)
             }

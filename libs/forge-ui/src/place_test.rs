@@ -102,7 +102,7 @@ fn add(env: &ForgeEnv, login: &str, token: Option<&str>) -> AccountId {
         .edit(|i| i.upsert(account.clone()))
         .expect("written");
     if let Some(token) = token {
-        env.grants.save(&id, &Grant::pasted(token)).expect("saved");
+        env.grants.save(&id, &Grant::pasted(Secret::new(token))).expect("saved");
     }
     id
 }

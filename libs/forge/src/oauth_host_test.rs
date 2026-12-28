@@ -248,7 +248,7 @@ fn device(second: i64, answer_after: (u32, &'static str), cancel_after: u32) -> 
 fn the_device_flow_ends_with_tokens_when_the_person_agrees() {
     let (got, slower) = device(1000, (4, "yes"), 100);
     let tokens = got.expect("tokens");
-    assert_eq!(tokens.access.expose(), "access-1");
+    assert_eq!(tokens.access, Secret::new("access-1"));
     assert_eq!(slower, [0u64; 0]);
 }
 
@@ -276,7 +276,7 @@ fn the_browser_sign_in_works_once_and_only_with_its_own_verifier() {
         let mine = pkce(&mut rng).expect("pkce");
         let other = pkce(&mut rng).expect("pkce");
         let url = authorize_url(&ep, CLIENT, REDIRECT, scopes_for(forge, true), &mine).expect("url");
-        assert!(!url.contains(mine.verifier.expose()), "the verifier stays here");
+        assert!(!mine.verifier.with(|verifier| url.contains(verifier)), "the verifier stays here");
 
         let (code, state) = host.agree(&url);
         assert_eq!(state, mine.state);
@@ -384,7 +384,7 @@ fn child_asks_for_a_token() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let said = match token_of(&dir) {
-        Ok(token) => token.expose().to_string(),
+        Ok(token) => token.with(str::to_string),
         Err(e) => format!("failed: {e}"),
     };
     std::fs::write(dir.join(format!("said-{}", std::process::id())), said).expect("write");

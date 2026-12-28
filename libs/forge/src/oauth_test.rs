@@ -213,8 +213,8 @@ fn a_poll_says_waiting_slower_done_denied_or_expired() {
     let Poll::Done(tokens) = device_poll(&http, &github(), "client-1", &device).expect("done") else {
         panic!("tokens expected");
     };
-    assert_eq!(tokens.access.expose(), ACCESS);
-    assert_eq!(tokens.refresh.as_ref().map(Secret::expose), Some(REFRESH));
+    assert_eq!(tokens.access, Secret::new(ACCESS));
+    assert_eq!(tokens.refresh, Some(Secret::new(REFRESH)));
     assert_eq!(tokens.expires_in, Some(28800));
     assert_eq!(tokens.scopes, vec!["repo", "read:org"]);
     // The poll named the grant type of RFC 8628 and the device code, and no secret of an app.
@@ -237,7 +237,7 @@ fn waiting_polls_at_the_interval_slows_by_five_and_ends_with_the_tokens() {
     let mut seen = Vec::new();
     let tokens = device_wait(&http, &github(), "client-1", &device, &pacer, &mut |p| seen.push(p))
         .expect("tokens");
-    assert_eq!(tokens.access.expose(), ACCESS);
+    assert_eq!(tokens.access, Secret::new(ACCESS));
     assert_eq!(*pacer.slept.borrow(), vec![5, 5, 10, 10]);
     assert!(seen.contains(&Progress::SlowedDown { interval: 10 }), "{seen:?}");
     assert_eq!(seen.iter().filter(|p| matches!(p, Progress::Polling { .. })).count(), 4);
@@ -336,8 +336,8 @@ fn the_pkce_pair_is_a_known_answer_and_is_made_from_the_random_source() {
         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
     );
     let pair = pkce(&mut SeqRng::counting(0, 48)).expect("pkce");
-    assert_eq!(pair.verifier.expose().len(), 43);
-    assert_eq!(pair.challenge, pkce_s256_challenge(pair.verifier.expose()));
+    assert_eq!(pair.verifier.with(str::len), 43);
+    assert_eq!(pair.challenge, pair.verifier.with(pkce_s256_challenge));
     assert_eq!(pair.state.len(), 22);
     let other = pkce(&mut SeqRng::counting(9, 48)).expect("pkce");
     assert_ne!(pair.verifier, other.verifier);
@@ -361,7 +361,7 @@ fn the_authorize_url_names_s256_the_state_and_an_encoded_redirect() {
     assert!(url.contains("scope=read_api%20read_user"), "{url}");
     assert!(url.contains(&format!("state={}", pair.state)), "{url}");
     assert!(url.contains(&format!("code_challenge={}&code_challenge_method=S256", pair.challenge)), "{url}");
-    assert!(!url.contains(pair.verifier.expose()), "the verifier never goes in the URL");
+    assert!(!pair.verifier.with(|verifier| url.contains(verifier)), "the verifier never goes in the URL");
     let error = authorize_url(&gitlab("gitlab.com"), "c", "http://evil.example/cb", "", &pair).expect_err("http");
     assert!(matches!(error, SignInError::Protocol(_)));
 }
@@ -435,7 +435,7 @@ fn a_refresh_sends_the_refresh_token_and_keeps_the_old_one_when_none_comes_back(
     let grant = tokens.into_grant(NOW, None);
     assert_eq!(grant.kind, GrantKind::Oauth);
     assert_eq!(grant.expires_at, Some(NOW + 28_800_000));
-    assert_eq!(grant.refresh.as_ref().map(Secret::expose), Some(NEW_REFRESH));
+    assert_eq!(grant.refresh, Some(Secret::new(NEW_REFRESH)));
     // A host that does not repeat the refresh token: the old one stays.
     let old = Grant {
         kind: GrantKind::Oauth,
@@ -450,7 +450,7 @@ fn a_refresh_sends_the_refresh_token_and_keeps_the_old_one_when_none_comes_back(
         scopes: Vec::new(),
     }
     .into_grant(NOW, Some(&old));
-    assert_eq!(kept.refresh.as_ref().map(Secret::expose), Some(REFRESH));
+    assert_eq!(kept.refresh, Some(Secret::new(REFRESH)));
     // A lifetime that cannot be right is cut, and none or zero means "no expiry stated".
     let long = Tokens {
         access: Secret::new("a"),
@@ -492,12 +492,12 @@ fn the_grant_store_renews_a_grant_near_its_end_once_and_a_second_caller_reads_th
     grants.save(&id, &near_end()).expect("save");
     let r = refresher(http.clone());
     let first = grants.access_token(&id, NOW, Some(&r)).expect("token");
-    assert_eq!(first.expose(), NEW_ACCESS);
+    assert_eq!(first, Secret::new(NEW_ACCESS));
     let second = grants.access_token(&id, NOW + 1000, Some(&r)).expect("token");
-    assert_eq!(second.expose(), NEW_ACCESS);
+    assert_eq!(second, Secret::new(NEW_ACCESS));
     assert_eq!(http.calls().len(), 1, "one refresh, not two");
     let stored = grants.load(&id).expect("load").expect("there");
-    assert_eq!(stored.refresh.as_ref().map(Secret::expose), Some(NEW_REFRESH));
+    assert_eq!(stored.refresh, Some(Secret::new(NEW_REFRESH)));
     assert_eq!(stored.expires_at, Some(NOW + 28_800_000));
 }
 
@@ -540,7 +540,7 @@ fn an_account_on_a_host_with_a_port_finds_its_client() {
     let r = OAuthRefresher::new(http.clone(), clients, Arc::new(|| NOW));
     let id = AccountId::of("git.corp.example:8443", "mia");
     let fresh = r.refresh_account(&id, &near_end()).expect("fresh");
-    assert_eq!(fresh.access.expose(), "at2");
+    assert_eq!(fresh.access, Secret::new("at2"));
     assert_eq!(http.calls()[0].url, "https://git.corp.example:8443/oauth/token");
     assert!(body_of(&http.calls()[0]).contains("client_id=lab-app"));
     // The plain refresh, with no account, says what is missing.
@@ -599,7 +599,7 @@ fn a_device_sign_in_ends_with_an_account_in_the_index_and_the_grant_in_the_keyri
     assert_eq!(account.orgs, vec!["acme"]);
     let stored = grants.load(&account.id).expect("load").expect("there");
     assert_eq!(stored.kind, GrantKind::Oauth);
-    assert_eq!(stored.refresh.as_ref().map(Secret::expose), Some(REFRESH));
+    assert_eq!(stored.refresh, Some(Secret::new(REFRESH)));
     let index_text = serde_json::to_string(&index.read().expect("read")).expect("json");
     assert!(!index_text.contains(ACCESS) && !index_text.contains(REFRESH), "{index_text}");
     // The first call asked who the access token belongs to, as a Bearer token.

@@ -308,11 +308,11 @@ fn a_token_far_from_its_end_is_returned_without_a_refresh() {
     grants.save(&who, &oauth(Some(NOW + 3_600_000), true)).expect("saved");
     let refresher = Counting { calls: AtomicUsize::new(0), fail: false };
     let token = grants.access_token(&who, NOW, Some(&refresher)).expect("token");
-    assert_eq!(token.expose(), "old-access");
+    assert_eq!(token, Secret::new("old-access"));
     assert_eq!(refresher.calls.load(Ordering::SeqCst), 0);
     // A pasted token has no expiry and is returned as it is.
-    grants.save(&who, &Grant::pasted("pasted")).expect("saved");
-    assert_eq!(grants.access_token(&who, NOW, None).expect("token").expose(), "pasted");
+    grants.save(&who, &Grant::pasted(Secret::new("pasted"))).expect("saved");
+    assert_eq!(grants.access_token(&who, NOW, None).expect("token"), Secret::new("pasted"));
 }
 
 #[test]
@@ -324,11 +324,11 @@ fn a_token_near_its_end_is_renewed_once_and_written_back() {
     let refresher = Counting { calls: AtomicUsize::new(0), fail: false };
     let first = grants.access_token(&who, NOW, Some(&refresher)).expect("token");
     let second = grants.access_token(&who, NOW, Some(&refresher)).expect("token");
-    assert_eq!(first.expose(), "new-access");
-    assert_eq!(second.expose(), "new-access");
+    assert_eq!(first, Secret::new("new-access"));
+    assert_eq!(second, Secret::new("new-access"));
     assert_eq!(refresher.calls.load(Ordering::SeqCst), 1, "the second caller saw the new token");
     let stored = grants.load(&who).expect("loaded").expect("there");
-    assert_eq!(stored.refresh.as_ref().map(Secret::expose), Some("new-refresh"));
+    assert_eq!(stored.refresh, Some(Secret::new("new-refresh")));
 }
 
 #[test]
@@ -338,7 +338,7 @@ fn a_token_that_cannot_be_renewed_is_used_until_it_runs_out() {
     // Near its end, no refresh token: still good for 60 s.
     grants.save(&who, &oauth(Some(NOW + 60_000), false)).expect("saved");
     let refresher = Counting { calls: AtomicUsize::new(0), fail: false };
-    assert_eq!(grants.access_token(&who, NOW, Some(&refresher)).expect("token").expose(), "old-access");
+    assert_eq!(grants.access_token(&who, NOW, Some(&refresher)).expect("token"), Secret::new("old-access"));
     assert_eq!(refresher.calls.load(Ordering::SeqCst), 0);
     // Past its end: the user must sign in again.
     assert_eq!(grants.access_token(&who, NOW + 120_000, Some(&refresher)), Err(ForgeError::Unauthorized));
@@ -355,7 +355,7 @@ fn a_rejected_refresh_token_is_unauthorized_and_leaves_the_grant_alone() {
     let refresher = Counting { calls: AtomicUsize::new(0), fail: true };
     assert_eq!(grants.access_token(&who, NOW, Some(&refresher)), Err(ForgeError::Unauthorized));
     let stored = grants.load(&who).expect("loaded").expect("there");
-    assert_eq!(stored.access.expose(), "old-access");
+    assert_eq!(stored.access, Secret::new("old-access"));
 }
 
 #[test]

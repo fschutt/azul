@@ -132,7 +132,7 @@ fn add(env: &AccountsEnv, host: &str, login: &str, forge: ForgeKind, token: bool
     if token {
         env.forge
             .grants
-            .save(&id, &Grant::pasted("tok-1"))
+            .save(&id, &Grant::pasted(Secret::new("tok-1")))
             .expect("saved");
     }
     id

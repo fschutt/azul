@@ -198,7 +198,7 @@ impl DoorMaker for GatedDoors {
         let who = token.as_ref().map_or_else(
             || String::from("anonymous "),
             |t| {
-                let hash = azul_crypto::hash::sha256_parts(&[b"azlin-forge limit", t.expose().as_bytes()]);
+                let hash = t.with(|t| azul_crypto::hash::sha256_parts(&[b"azlin-forge limit", t.as_bytes()]));
                 format!("{} ", crate::ops::hex(hash.get(..8).unwrap_or_default()))
             },
         );
