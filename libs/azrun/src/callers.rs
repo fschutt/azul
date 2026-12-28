@@ -13,7 +13,6 @@ use std::{
     path::Path,
     net::TcpStream,
     ops::RangeInclusive,
-    sync::atomic::AtomicU16,
     time::Duration,
 };
 
@@ -32,7 +31,8 @@ static FIRST: [RangeInclusive<u16>; 2] = [30_208..=32_256, 10_000..=19_456];
 pub struct Callers {
     first: u16,
     /// The one that is next; it counts on and on, and is taken modulo [`WIDTH`].
-    next: AtomicU16,
+    #[cfg(unix)]
+    next: std::sync::atomic::AtomicU16,
     /// Where the socket of each port lies ([`crate::inward`]). A port that is given out again takes the place of the one before, so it grows no further.
     #[cfg(windows)]
     folders: std::sync::Mutex<std::collections::HashMap<u16, std::path::PathBuf>>,
@@ -55,7 +55,8 @@ impl Callers {
         };
         FIRST.iter().cloned().flat_map(|firsts| firsts.step_by(usize::from(WIDTH))).find(has_room).map(|first| Callers {
             first,
-            next: AtomicU16::new(0),
+            #[cfg(unix)]
+            next: std::sync::atomic::AtomicU16::new(0),
             #[cfg(windows)]
             folders: Default::default(),
         })

@@ -12,7 +12,7 @@ fn a_word_for_the_end_of_a_run_is_read_back_and_an_unknown_one_is_none() {
 fn every_standing_has_a_word_of_its_own_and_says_whether_the_cap_is_in_force() {
     for standing in Standing::ALL {
         assert_eq!(Standing::of_word(standing.word()), Some(standing));
-        assert_eq!(standing.sentence().to_lowercase().starts_with("not in force"), !matches!(standing, Standing::InForce | Standing::LittleRoom | Standing::NotMeasured));
+        assert_eq!(standing.sentence().to_lowercase().starts_with("not in force"), !matches!(standing, Standing::InForce | Standing::EachProcess | Standing::LittleRoom | Standing::NotMeasured));
     }
     assert_eq!(Standing::of_word("in force"), None);
 }

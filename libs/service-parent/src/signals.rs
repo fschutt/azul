@@ -10,6 +10,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Got {
     /// The service may have ended.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Child,
     /// A signal that asks for the end.
     #[cfg_attr(not(unix), allow(dead_code))]

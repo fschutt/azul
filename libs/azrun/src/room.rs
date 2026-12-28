@@ -8,6 +8,7 @@ use std::{
 };
 
 /// The MiB of a line `NAME: N kB` of `/proc/meminfo`.
+#[cfg_attr(windows, allow(dead_code))]
 fn field(meminfo: &str, name: &str) -> Option<u64> {
     meminfo.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))?.split_whitespace().next()?.parse::<u64>().ok().map(|kib| kib / 1024)
 }
