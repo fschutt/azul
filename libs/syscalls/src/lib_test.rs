@@ -20,6 +20,7 @@ fn run(filter: &[Step], way: u32, number: u32, arguments: [u64; 6]) -> u32 {
             EQUAL => at += jump(held == step.k),
             ABOVE => at += jump(held >= step.k),
             ANY_BIT => at += jump(held & step.k != 0),
+            AND => held &= step.k,
             ANSWER => return step.k,
             other => panic!("{other}"),
         }
@@ -210,5 +211,28 @@ fn a_refused_call_is_read_as_what_it_was() {
     // the same errors with and without the watch
     for (refused, word) in [(Refused::Call(1), NOT_THERE), (Refused::Socket(38), NO_SUCH_SOCKET), (Refused::Namespace, REFUSED), (Refused::Request(1), NO_SUCH_REQUEST)] {
         assert_eq!(refused.error(), (word & 0xFFFF) as i32);
+    }
+}
+
+#[test]
+fn the_engine_of_a_step_makes_no_process_and_asks_before_it_connects() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        let of = |local, datagrams| Who::CiEngine(Sockets { local, datagrams });
+        let closed = of(Local::Closed, Datagrams::Closed);
+        let ask = |who, name: &str, arguments: [u64; 4]| run(&compiled(machine, who, Told::Nobody), machine.way(), number(machine, name), [arguments[0], arguments[1], arguments[2], arguments[3], 0, 0]);
+        // a thread, and a process
+        assert_eq!((ask(closed, "clone", [0x3D_0F00, 0, 0, 0]), ask(closed, "clone", [17, 0, 0, 0]), ask(closed, "clone", [0x3D_0F00 | 1 << 28, 0, 0, 0])), (OPEN, REFUSED, REFUSED));
+        // with a listener or without: nobody but the watch answers these
+        assert_eq!((ask(closed, "connect", [3, 0, 16, 0]), ask(closed, "bind", [3, 0, 16, 0])), (TELL, TELL));
+        // the flags of a type do not change it
+        let stream = 1 | 0o2000 | 0o2000000;
+        assert_eq!((ask(closed, "socket", [2, stream, 0, 0]), ask(closed, "socket", [2, 2, 0, 0]), ask(closed, "socket", [2, 3, 0, 0]), ask(closed, "socket", [1, stream, 0, 0])), (OPEN, NO_SUCH_SOCKET, NO_SUCH_SOCKET, NO_SUCH_SOCKET));
+        let open = of(Local::Open, Datagrams::Open);
+        assert_eq!((ask(open, "socket", [10, 2, 0, 0]), ask(open, "socket", [1, stream, 0, 0]), ask(open, "socket", [1, 2, 0, 0]), ask(open, "socket", [38, 5, 0, 0])), (OPEN, OPEN, NO_SUCH_SOCKET, NO_SUCH_SOCKET));
+        // out of band, and a send that connects
+        assert_eq!((ask(open, "sendto", [3, 0, 1, 0x4000]), ask(open, "sendto", [3, 0, 1, 1]), ask(open, "sendto", [3, 0, 1, 0x2000_0000]), ask(open, "sendmsg", [3, 0, 1, 0])), (OPEN, REFUSED, REFUSED, REFUSED));
+        for name in ["kill", "unshare", "ptrace", "bpf", "keyctl", "pidfd_getfd", "splice", "vmsplice", "memfd_create"] {
+            assert_ne!(ask(closed, name, [0; 4]), OPEN, "{name}");
+        }
     }
 }
