@@ -164,6 +164,8 @@ mod mac_box;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mac_profile;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod mac_try;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mac_user;
 mod metrics;
 mod metrics_cmd;
@@ -446,6 +448,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "uninstall" => return uninstall(&store, rest),
         "list" | "remove" => return mesh::verbs::command(&store, name, rest),
         "native" => native::command(&store, rest)?,
+        mac_try::WORD => return mac_try::command(&store, rest),
         "kvm" => return kvm::command(&store, rest),
         "secret" => secrets::command(rest)?,
         "config" => return azci_approve::command(&store, rest),

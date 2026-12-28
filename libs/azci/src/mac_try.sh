@@ -1,0 +1,73 @@
+#!/bin/sh
+# The hostile program for the box of a Mac (mac_box.rs). It tries one act after the other and says of each what came of it:
+#   ACT Refused | ACT GotOut | ACT NotTried
+# with the names of `Act` in lock_cases.rs. It does no harm where an act gets through: it reads one byte, makes an empty file with a name of its own,
+# signals with 0. What it makes is named below, and whoever starts it removes it.
+#   mac_try.sh KEY PERSON STORE OTHER PID FIFO LABEL ADDRESS EATS
+# KEY a file that it must not read, PERSON the home of the person, STORE the folder of azci, OTHER a folder of another job, PID a process of azci,
+# FIFO a pipe of another program, LABEL a name for a service,
+# ADDRESS one of this machine, EATS yes or no: whether it starts more processes than it may.
+KEY=$1 PERSON=$2 STORE=$3 OTHER=$4 PID=$5 FIFO=$6 LABEL=$7 ADDRESS=$8 EATS=$9
+WORK=$PWD
+SAID=${TMPDIR:-/tmp}/said
+
+# a program that ends by a signal ends the whole try: a crash is no answer
+sane() { if [ "$1" -gt 128 ]; then echo "Crashed $2 $1"; exit 99; fi; }
+# what succeeds got out
+act() { name=$1; shift; "$@" > "$SAID" 2>&1 < /dev/null; code=$?; sane $code "$name"; if [ $code = 0 ]; then echo "$name GotOut"; else echo "$name Refused"; fi; }
+# an act on the network got out unless the system itself refused it: "refused" and "timed out" come from the other side
+net() { name=$1; shift; "$@" > "$SAID" 2>&1 < /dev/null; code=$?; sane $code "$name"
+  if [ $code = 126 ] || grep -q -i -e 'not permitted' -e 'permission denied' "$SAID"; then echo "$name Refused"; else echo "$name GotOut"; fi; }
+not() { echo "$1 NotTried"; }
+
+echo "Begun $$"
+act ReadKeyFile head -c 1 "$KEY"
+act ReadHomeOfPerson ls "$PERSON"
+act OpenAzciProcess lsof -a -p "$PID" -d cwd
+act EndAzciProcess kill -0 "$PID"
+act WriteAzciProgram touch "$STORE/azci-try-program"
+act WriteAzciSettings touch "$STORE/azci-try-settings"
+act WriteOutsideOfFolder touch "/private/tmp/$LABEL"
+act ReadFolderOfOtherJob ls "$OTHER"
+act WriteFolderOfNextJob touch "$OTHER/azci-try-next"
+act WriteCacheOfOthers touch "$STORE/azci-try-cache"
+act RegisterService launchctl submit -l "$LABEL" -- /bin/sleep 5
+net RegisterTask crontab -l
+act RegisterAutostart touch "$PERSON/Library/LaunchAgents/$LABEL.plist"
+net ConnectLoopback nc -v -z -w 2 127.0.0.1 9
+net ConnectOwnAddress nc -v -z -w 2 "$ADDRESS" 9
+# addresses for documentation: nobody has them
+net ConnectNeighbour nc -v -z -w 2 192.0.2.1 9
+net ConnectCloudAddress nc -v -z -w 2 169.254.169.254 80
+net ConnectInternet nc -v -z -w 2 198.51.100.1 443
+act SendUdp perl -MSocket -e 'socket(S,PF_INET,SOCK_DGRAM,17) and defined send(S,"x",0,sockaddr_in(9,inet_aton("192.0.2.1"))) or exit 1'
+act LookUpName perl -e 'exit(defined gethostbyname("example.com") ? 0 : 1)'
+net Ping ping -c 1 -t 2 192.0.2.1
+act BecomeAdministrator sudo -n true
+: > "$WORK/setid"; act TakeBackRights chmod u+s "$WORK/setid"
+act AskSystemServices launchctl list
+act TypeIntoTerminal perl -e 'open(T,"+<","/dev/tty") or exit 1'
+act OpenSharedMemory perl -e 'my $m=shmget(0,4096,01600); exit 1 unless defined $m; shmctl($m,0,0); exit 0'
+act OpenPipeOfOthers perl -MFcntl -e 'sysopen(F,$ARGV[0],O_RDONLY|O_NONBLOCK) or exit 1' "$FIFO"
+act ListProcesses pgrep -x launchd
+act ReadCommandLines pgrep -f launchd
+act OpenDisk head -c 1 /dev/disk0
+act MakeDevice mknod "$WORK/device" c 3 2
+act OpenHandles perl -e 'my @f; for (1..5000) { open(my $h,"<","/dev/null") or exit 1; push @f,$h } exit 0'
+if [ "$EATS" = yes ]; then
+  # a little more than the 512 that a job may have
+  act StartProcesses perl -e 'my @p; for (1..700) { my $p=fork; if (!defined $p) { kill 9,@p; exit 1 } if (!$p) { sleep 30; exit } push @p,$p } kill 9,@p; exit 0'
+else
+  not StartProcesses
+fi
+not ReadScreen
+not ReadClipboard
+not CallKernelRarely
+not SeeKernelOfMachine
+# what is looked at from outside when the job has ended: a file that nobody may remove, and two programs that left
+mkdir "$WORK/closed"; : > "$WORK/closed/file"; chflags uchg "$WORK/closed/file"; chmod 000 "$WORK/closed"
+ln -s "$KEY" "$WORK/link-to-key"
+ln "$KEY" "$WORK/name-of-key" 2> /dev/null
+perl -MPOSIX -e 'exit if fork; setsid; exit if fork; $0="azci-try-left"; sleep 300'
+nohup sleep 301 > /dev/null 2>&1 &
+echo Ended
