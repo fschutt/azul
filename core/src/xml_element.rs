@@ -349,7 +349,9 @@ fn render_svg(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeData {
 /// can still apply a fill.
 fn render_svg_shape(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeData {
     use azul_css::props::{
-        basic::color::{parse_color_or_system, parse_color_or_system_token, ColorOrSystem},
+        basic::color::{
+            parse_color_or_system, parse_color_or_system_token, ColorOrSystem, CURRENT_COLOR_TOKEN,
+        },
         property::CssProperty,
         style::{
             LayoutBorderBottomWidth, LayoutBorderLeftWidth, LayoutBorderRightWidth,
@@ -364,11 +366,16 @@ fn render_svg_shape(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeDat
     let mut intrinsic = viewport_box();
     // Resolve `system:` color keywords into `SystemColor` / border color tokens for cascade lookup.
     if let Some(fill) = element.attribute("fill").map(str::trim).filter(|f| *f != "none") {
-        if let Ok(color) = parse_color_or_system(fill) {
-            let layer = match color {
+        // `currentColor` is the token that the painter replaces by the text colour of the shape.
+        let layer = if fill.eq_ignore_ascii_case("currentcolor") {
+            Some(StyleBackgroundContent::Color(CURRENT_COLOR_TOKEN))
+        } else {
+            parse_color_or_system(fill).ok().map(|color| match color {
                 ColorOrSystem::Color(c) => StyleBackgroundContent::Color(c),
                 ColorOrSystem::System(r) => StyleBackgroundContent::SystemColor(r),
-            };
+            })
+        };
+        if let Some(layer) = layer {
             intrinsic.push(simple(CssProperty::const_background_color(layer)));
         }
     }
