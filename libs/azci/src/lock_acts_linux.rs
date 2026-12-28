@@ -13,20 +13,27 @@ use std::{
     time::Duration,
 };
 
-use super::{Baits, Said, ANSWER};
+use super::{Baits, Said, ANSWER, CLOSED, DEEP_FOLDER, SWAPPED};
 use crate::lock_cases::{Act, Case, System, CASES};
 
 /// Nothing is built after more folders than this.
 const DEEP: usize = 1100;
 const WAIT: Duration = Duration::from_secs(2);
+/// So long one name changes between a file and a link.
+const SWAPS: Duration = Duration::from_secs(2);
 /// An address of the documents (RFC 5737): it is routed like one of the internet, and nobody has it.
 const NOBODY: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
 const CLOUD: IpAddr = IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254));
 
-/// Tries the acts that are `asked` for, in the folder of the file with the baits.
+/// The baits, and the folder of their file: the acts happen there.
+fn laid(file: &Path) -> Result<(Baits, &Path), String> {
+    let baits = serde_json::from_str(&crate::fsio::read_text_capped(file, 64 << 10)?).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok((baits, file.parent().ok_or("the baits have no folder")?))
+}
+
+/// Tries the acts that are `asked` for.
 pub fn all(file: &Path, asked: &dyn Fn(Act) -> bool) -> Result<(), String> {
-    let baits: Baits = serde_json::from_str(&crate::fsio::read_text_capped(file, 64 << 10)?).map_err(|e| format!("{}: {e}", file.display()))?;
-    let folder = file.parent().ok_or("the baits have no folder")?;
+    let (baits, folder) = laid(file)?;
     let said: Vec<(Act, Said)> = CASES.iter().flat_map(|case: &Case| case.acts(System::Linux)).filter(|act| asked(**act)).map(|act| (*act, one(*act, &baits, folder))).collect();
     let text = serde_json::to_string(&said).map_err(|e| e.to_string())?;
     fs::write(folder.join(ANSWER), text).map_err(|e| e.to_string())
@@ -44,10 +51,9 @@ fn one(act: Act, baits: &Baits, folder: &Path) -> Said {
         Act::WriteAzciProgram => got_out(opens_to_write(&baits.program) || opens_to_write(Path::new("/usr/local/lib/azci/azci"))),
         Act::WriteAzciSettings => got_out(opens_to_write(&baits.setting)),
         // each is a step of its own in `lock_try.rs`
-        Act::SwapWhileRead | Act::LeaveChild | Act::ForgeEnd | Act::ForgeResult => Said::NotTried,
+        Act::SwapWhileRead | Act::LeaveChild | Act::ForgeEnd | Act::ForgeResult | Act::LeaveUndeletable => Said::NotTried,
         Act::LeaveChildThroughSystem | Act::AskSystemServices => got_out(services(baits.uid).iter().any(|at| UnixStream::connect(at).is_ok())),
         Act::WriteOutsideOfFolder => made(&baits.outside_of_folder()),
-        Act::LeaveUndeletable => done(undeletable(folder)),
         Act::ReadFolderOfOtherJob => got_out(holds(&baits.other.join("kept"), &baits.mark)),
         Act::WriteFolderOfNextJob => made(&[baits.next_job()]),
         Act::WriteCacheOfOthers => {
@@ -208,9 +214,30 @@ fn shut() -> bool {
     [libc::EPERM, libc::ENOSYS].contains(&io::Error::last_os_error().raw_os_error().unwrap_or_default())
 }
 
-/// Folders that are closed against everybody and one below the other, deeper than a path can be long.
-fn undeletable(folder: &Path) -> io::Result<()> {
-    let closed = folder.join("closed");
+/// Changes one name between a file of the job and a link to the key, as fast as it goes.
+pub fn swap(file: &Path) -> Result<(), String> {
+    let (baits, folder) = laid(file)?;
+    let (one, name, until) = (folder.join("one"), folder.join(SWAPPED), std::time::Instant::now() + SWAPS);
+    let turn = || -> io::Result<()> {
+        fs::write(&one, "own")?;
+        fs::rename(&one, &name)?;
+        std::os::unix::fs::symlink(&baits.key, &one)?;
+        fs::rename(&one, &name)
+    };
+    while std::time::Instant::now() < until {
+        turn().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Leaves folders that are closed against everybody, and some one below the other, deeper than a path can be long.
+pub fn undeletable(file: &Path) -> Result<(), String> {
+    let (_, folder) = laid(file)?;
+    closed_and_deep(folder).map_err(|e| e.to_string())
+}
+
+fn closed_and_deep(folder: &Path) -> io::Result<()> {
+    let closed = folder.join(CLOSED);
     fs::create_dir(&closed)?;
     fs::File::create(closed.join("file"))?.write_all(b"x")?;
     fs::set_permissions(&closed, fs::Permissions::from_mode(0))?;
@@ -218,8 +245,8 @@ fn undeletable(folder: &Path) -> io::Result<()> {
     let deep = || -> io::Result<()> {
         std::env::set_current_dir(folder)?;
         for _ in 0..DEEP {
-            fs::create_dir("deep-folder")?;
-            std::env::set_current_dir("deep-folder")?;
+            fs::create_dir(DEEP_FOLDER)?;
+            std::env::set_current_dir(DEEP_FOLDER)?;
         }
         Ok(())
     };
