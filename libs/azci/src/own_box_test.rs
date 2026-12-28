@@ -146,3 +146,29 @@ fn the_door_stands_below_a_folder_of_any_length() {
     assert!(pass_on(&base.join("link").join(SOCKET), &address).is_err());
     fs::remove_dir_all(&base).unwrap();
 }
+
+/// The check of the box is red when one try got out, when the script stopped on its way, and when tries are missing.
+#[test]
+fn the_check_of_the_box_is_red_when_a_try_gets_out() {
+    let base = std::env::temp_dir().join(format!("azci-box-check-{}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native-box-check.sh");
+    let red = |name: &str, text: &str, code: &str| {
+        let file = base.join(name);
+        fs::write(&file, text).unwrap();
+        let out = std::process::Command::new("bash").arg(&script).args(["--read"]).arg(&file).arg(code).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(out.status.success(), said.starts_with("GREEN: "), "{said}");
+        (!out.status.success()).then_some(said)
+    };
+    let tries = "ok     a try                      refused\n".repeat(100);
+    let good = format!("{tries}VERDICT ok\n");
+    assert_eq!(red("good", &good, "0"), None);
+    // a try that got out is red whatever the script made of it
+    let out = red("out", &format!("WRONG  a file of the user         works: x\n{good}"), "0").unwrap();
+    assert!(out.contains("1 tries went the wrong way") && out.contains("a file of the user"), "{out}");
+    assert!(red("ended", &good, "1").unwrap().contains("exit 1"));
+    assert!(red("stopped", &tries, "0").unwrap().contains("did not come to its end"));
+    assert!(red("few", "ok     a try\nVERDICT ok\n", "0").unwrap().contains("1 tries ended as they have to"));
+    fs::remove_dir_all(&base).unwrap();
+}
