@@ -131,7 +131,8 @@ fn mail_update_live() {
     let limits = Limits::default();
     let target = Target { host: "192.0.2.1".into(), port: 22, user: "root".into(), key_path: PathBuf::new(), known_hosts: PathBuf::new() };
     let bed = Bed { dir: dir.into(), plant: Mutex::new(Plant::Nothing) };
-    let old = Approved { release: Release { stalwart: "v1.3.2".into(), cli: "v2.0.1".into() }, files: old_files(), ..Approved::default() };
+    // the app as it was before 1.4.0: it installs 1.3.2 and knows of no hole in it
+    let old = Approved { release: Release { stalwart: "v1.3.2".into(), cli: "v2.0.1".into() }, files: old_files(), holes: Approved::default().holes.into_iter().filter(|hole| Some(hole.fixed_in) != parse_version("1.4.0")).collect(), ..Approved::default() };
 
     // ---- set up as the app does it: 1.3.2, a mailbox with a mail, a second domain
     let spec = Spec::approved("example.org", &old, &limits).unwrap();
@@ -162,7 +163,15 @@ fn mail_update_live() {
     assert_eq!(report.domains.len(), 2);
 
     // ---- the app is told: the installed version has a hole that the approved one closes
-    let new = Approved { files: old_files(), ..Approved::default() };
+    assert!(security_line(&old, parse_version(&report.version).unwrap()).is_none());
+    let new = match std::env::var("AZ_MAIL_LIST") {
+        Ok(list) => {
+            let now = i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()).unwrap();
+            old.clone().with_list(Some(Approved::parse(&std::fs::read_to_string(list).unwrap(), now).unwrap()))
+        }
+        Err(_) => Approved { files: old_files(), ..Approved::default() },
+    };
+    assert_eq!(new.release.stalwart, "v1.4.0");
     let line = security_line(&new, parse_version(&report.version).unwrap()).expect("1.3.2 has a known hole");
     say(&format!("known hole: {}", line.words));
 
