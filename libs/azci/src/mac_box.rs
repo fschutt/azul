@@ -238,7 +238,11 @@ fn held(wanted: &Wanted, gaps: &mut Vec<Gap>, told: &mut Vec<String>, say: &mut 
     let me = may_start()?;
     let (user, lacks) = user_for(wanted.sender, mac_user::look(me), me)?;
     if let (User::Person { .. }, Some(variable)) = (&user, holds(std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()))) {
-        return Err(NoBox::AzciHolds { variable }.into());
+        // the kernel leaves the environment of an azci out that is signed with `restrict`
+        match Planted::start()?.environment() {
+            mac_ask::Seen::Planted => return Err(NoBox::AzciHolds { variable }.into()),
+            mac_ask::Seen::Closed => {}
+        }
     }
     for gap in &lacks {
         say(&format!("this job has {gap}"));
