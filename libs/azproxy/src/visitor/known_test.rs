@@ -57,3 +57,21 @@ fn a_server_that_leaves_takes_no_knowledge_with_it() {
     leaves(&home, &two, Some(&[])).unwrap();
     assert_eq!((unheard(&home).unwrap(), of(&home, sites[1]).unwrap().unwrap()), (Vec::new(), Known::Out));
 }
+
+#[test]
+fn the_newest_settings_are_noted_for_each_family_and_a_damaged_note_is_no_zero() {
+    let dir = TempDir::new("known");
+    let home = Home::new(dir.path());
+    assert_eq!(newest(&home, SITE, "aa").unwrap(), 0);
+    note_newest(&home, SITE, "aa", 1_797_944_700).unwrap();
+    note_newest(&home, SITE, "bb", 7).unwrap();
+    assert_eq!((newest(&home, SITE, "aa").unwrap(), newest(&home, SITE, "bb").unwrap(), of(&home, SITE).unwrap()), (1_797_944_700, 7, None), "two sites of one name have nothing to do with each other");
+    for at in 0..20 {
+        note_newest(&home, SITE, &format!("c{at}"), 1).unwrap();
+    }
+    assert_eq!(families(&home, SITE).unwrap().len(), MOST_FAMILIES);
+    for damaged in ["", "\n", "aa many\n", "aa 12"] {
+        std::fs::write(newest_file(&home, SITE), damaged).unwrap();
+        assert_eq!(newest(&home, SITE, "aa").unwrap_err().code, "access-note", "{damaged:?}");
+    }
+}

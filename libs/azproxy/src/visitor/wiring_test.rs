@@ -894,6 +894,10 @@ pub(crate) mod owner_side {
         net.clock.fetch_add(60, Ordering::SeqCst);
         change(&ssh, &home, &["a", "b"], &titled("without Bob"), Trust::Own).unwrap();
         *ssh.off.lock().unwrap() = names(&["a"]);
+        // Other settings made from the ones of b would take the place of the ones of a, and Bob would be back.
+        let failure = change(&ssh, &home, &["a", "b"], &titled("a new title, and Bob"), Trust::Own).unwrap_err();
+        assert!(failure.code == "access-behind" && failure.exit == 75 && failure.message.contains("a (") && failure.message.contains("--replace"), "{}", failure.message);
+        assert_eq!(title_on("b"), "with Bob");
         // A sign-out and a new key are made from the settings of b, and the ones of a stay the newer ones.
         for what in [Change::SignOutAll, Change::Rotate] {
             let report = change(&ssh, &home, &["a", "b"], &what, Trust::Own).unwrap();
