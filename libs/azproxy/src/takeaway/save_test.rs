@@ -28,6 +28,7 @@ fn everything_of_the_list_is_in_the_folder_and_no_password_is() {
     let how = read(kept.join("PUT-BACK.txt"));
     assert!(how.find("access.txt").unwrap() < how.find("azproxy deploy").unwrap(), "a closed website is never open: {how}");
     assert!(how.contains(HOST) && how.contains("DB_PASSWORD") && how.contains("azproxy deploy") && how.contains("blog.example.org/version holds"), "{how}");
+    assert!(how.contains("scp USER@SERVER:"), "the files of a user's own service are his: {how}");
     assert_eq!(fs::metadata(dir.path().join("kept")).unwrap().permissions().mode() & 0o077, 0);
     // The originals are where they were, and a second save is a second folder.
     assert_eq!(read(runner.join(format!("mounts/{HOST}/uploads/2026/a.jpg"))), "picture");
