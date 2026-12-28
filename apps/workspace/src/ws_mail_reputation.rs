@@ -233,7 +233,17 @@ pub(crate) fn findings_of(ws: &Ws, domain: &str) -> Vec<Check> {
         delivery: look.and_then(|l| l.delivery.as_ref()),
         age_days: None,
     };
-    reputation::findings(&inputs)
+    let mut out = reputation::findings(&inputs);
+    // the server was asked, and these two parts of its answer are missing: said, and not left out as if all were well
+    if let Some(look) = look.filter(|l| l.server.is_none()) {
+        if look.delivery.is_none() {
+            out.push(Check::new("rep-delivery", Level::Warn, Words::new("azworkspace-rep-delivery-not-known")));
+        }
+        if look.dmarc.is_none() {
+            out.push(Check::new("rep-reports", Level::Warn, Words::new("azworkspace-rep-reports-not-known")));
+        }
+    }
+    out
 }
 
 fn level_name(level: Level) -> &'static str {

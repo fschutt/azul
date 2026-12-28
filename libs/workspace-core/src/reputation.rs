@@ -143,7 +143,8 @@ const P_DEFERRED: &str = "\\(queue\\.rescheduled\\)";
 const P_PLAIN: &str = "\\(delivery\\.start-tls-(unavailable|disabled)\\)";
 
 /// The script that counts the outcomes of the last `hours` hours in the log of the mail service. It
-/// prints `AZ-DELIVERY=<delivered> <plain> <deferred> <bounced>` and holds no secret.
+/// prints `AZ-DELIVERY=<delivered> <plain> <deferred> <bounced>`, or `AZ-DELIVERY=not-known` when the log could not be read
+/// to its end, and holds no secret.
 #[must_use]
 pub fn delivery_script(hours: u32) -> String {
     delivery_script_in(hours, LOG_DIR, "if [ \"$(id -u)\" = 0 ]; then AS='runuser -u stalwart --'; else AS='sudo -n -u stalwart'; fi")
@@ -158,18 +159,19 @@ pub(crate) fn delivery_script_in(hours: u32, dir: &str, become_user: &str) -> St
     let minutes = u64::from(hours) * 60 + 24 * 60;
     format!(
         "{become_user}\ncd /\n\
-         CUT=$(date -u -d \"{hours} hours ago\" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)\n\
-         $AS find '{dir}' -maxdepth 1 -type f -name 'stalwart.log*' -mmin -{minutes} -exec cat {{}} + 2>/dev/null | awk -v cut=\"$CUT\" '\n\
-         cut != \"\" && $1 < cut {{ next }}\n\
+         CUT=$(date -u -d \"{hours} hours ago\" +%Y-%m-%dT%H:%M:%SZ) || CUT=''\n\
+         {{ $AS find '{dir}' -maxdepth 1 -type f -name 'stalwart.log*' -mmin -{minutes} -exec cat {{}} + && printf '\\nAZ-LOG-READ\\n'; }} 2>/dev/null | awk -v cut=\"$CUT\" '\n\
+         $0 == \"AZ-LOG-READ\" {{ all = 1; next }}\n\
+         $1 < cut {{ next }}\n\
          /{P_DELIVERED}/ {{ delivered++ }}\n\
          /{P_PLAIN}/ {{ plain++ }}\n\
          /{P_DEFERRED}/ {{ deferred++ }}\n\
          /{P_BOUNCED}/ {{ bounced++ }}\n\
-         END {{ printf \"AZ-DELIVERY=%d %d %d %d\\n\", delivered, plain, deferred, bounced }}'\n"
+         END {{ if (cut == \"\" || !all) print \"AZ-DELIVERY=not-known\"; else printf \"AZ-DELIVERY=%d %d %d %d\\n\", delivered, plain, deferred, bounced }}'\n"
     )
 }
 
-/// Reads the answer of [`delivery_script`]. `None` when the line is missing or malformed.
+/// Reads the answer of [`delivery_script`]. `None` when the log could not be read, or the line is missing or malformed.
 #[must_use]
 pub fn parse_delivery(stdout: &str, limits: &Limits) -> Option<Delivery> {
     let line = values(stdout, "AZ-DELIVERY", limits.name_chars).into_iter().next()?;

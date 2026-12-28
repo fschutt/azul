@@ -77,7 +77,10 @@ fn tools() -> bool {
 
 /// Runs the script for a log directory of the test (no root needed) and reads its answer.
 fn counted(hours: u32, dir: &std::path::Path) -> Option<Delivery> {
-    let script = delivery_script_in(hours, &dir.display().to_string(), "AS=''");
+    answer_of(&delivery_script_in(hours, &dir.display().to_string(), "AS=''"))
+}
+
+fn answer_of(script: &str) -> Option<Delivery> {
     let mut child = Command::new("sh").arg("-s").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
@@ -120,20 +123,25 @@ fn a_line_older_than_the_window_and_a_file_older_than_the_window_are_left_out() 
 }
 
 #[test]
-fn a_server_with_no_log_says_nothing_happened_and_never_an_error() {
+fn a_log_that_cannot_be_read_is_not_a_count_of_zero() {
     if !tools() {
         return;
     }
-    // the first real run found exactly this: no log directory, so no line, so four zeros
     let dir = TempDir::new("reputation-log-none");
-    assert_eq!(counted(24, &dir.path().join("not-there")), Some(Delivery::default()));
-    assert_eq!(counted(24, dir.path()), Some(Delivery::default()));
+    assert_eq!(counted(24, dir.path()), Some(Delivery::default()), "the folder can be read, and there is no log in it");
+    assert_eq!(counted(24, &dir.path().join("not-there")), None, "no folder: the server writes its log elsewhere, or nowhere");
+    // a file that is a log by its name, and that `cat` fails on (root may read every file, so no rights are taken away here)
+    std::fs::write(dir.path().join("stalwart.log.2026-12-10"), lines_at(600)).unwrap();
+    let whole = delivery_script_in(24, &dir.path().display().to_string(), "AS=''");
+    assert_eq!(answer_of(&whole), Some(Delivery { delivered: 3, plain: 1, deferred: 4, bounced: 3 }));
+    assert_eq!(answer_of(&whole.replace("-exec cat {} +", "-exec cat /not/there {} +")), None);
+    assert_eq!(answer_of(&whole.replace("-exec cat {} +", "-exec sh -c 'cat \"$@\"; exit 1' sh {} +")), None, "read in part");
 }
 
 #[test]
 fn the_script_reads_the_log_files_of_the_install_as_the_user_of_the_mail_service() {
     let script = delivery_script(24);
-    assert!(script.contains("$AS find '/var/log/stalwart' -maxdepth 1 -type f -name 'stalwart.log*'"), "{script}");
+    assert!(script.contains("{ $AS find '/var/log/stalwart' -maxdepth 1 -type f -name 'stalwart.log*'"), "{script}");
     assert!(script.contains("AS='sudo -n -u stalwart'") && script.contains("AS='runuser -u stalwart --'"), "{script}");
     assert!(!script.contains("journalctl"), "the server writes no journal lines: the log is a file");
     assert!(script.contains("AZ-DELIVERY="));
@@ -147,7 +155,7 @@ fn the_script_reads_the_log_files_of_the_install_as_the_user_of_the_mail_service
 fn the_script_counts_the_log_files_and_its_answer_is_read_back() {
     assert_eq!(parse_delivery("noise\nAZ-DELIVERY=120 3 7 2\n", &Limits::default()), Some(Delivery { delivered: 120, plain: 3, deferred: 7, bounced: 2 }));
     assert_eq!(parse_delivery("AZ-DELIVERY=10 50 0 0\n", &Limits::default()).unwrap().plain, 10, "plain cannot exceed delivered");
-    for bad in ["", "AZ-DELIVERY=", "AZ-DELIVERY=1 2 3", "AZ-DELIVERY=a b c d", "AZ-DELIVERY=1 2 3 4 5", "AZ-DELIVERY=-1 0 0 0"] {
+    for bad in ["", "AZ-DELIVERY=", "AZ-DELIVERY=not-known", "AZ-DELIVERY=1 2 3", "AZ-DELIVERY=a b c d", "AZ-DELIVERY=1 2 3 4 5", "AZ-DELIVERY=-1 0 0 0"] {
         assert_eq!(parse_delivery(bad, &Limits::default()), None, "{bad:?}");
     }
 }
