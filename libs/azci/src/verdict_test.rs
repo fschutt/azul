@@ -292,3 +292,34 @@ fn a_command_whose_host_is_not_said_is_not_told_that_there_is_no_network() {
     let without = why(crate::door_reach::Reach::none());
     assert!(without.contains("the engine of this machine gives a job no network"), "{without}");
 }
+
+#[test]
+fn a_program_of_an_earlier_job_is_named_with_the_job_that_makes_it() {
+    let text = |needs: &str| format!("jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/upload-artifact@v4
+        with:
+          name: doc-bin-${{{{ runner.os }}}}
+          path: |
+            target/release/doc-tool
+            target/release/doc-tool.exe
+  use:
+    runs-on: ubuntu-22.04
+{needs}    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: doc-bin-${{{{ runner.os }}}}
+          path: .bin
+      - run: doc-tool check
+      - run: other-tool check
+");
+    let of = |needs: &str| job(&judged(&text(needs)), "use").blockers.iter().map(|one| (one.cause.clone(), one.lane, one.why.clone())).collect::<Vec<_>>();
+    let found = of("    needs: build\n");
+    let from = Cause::FromJob { program: "doc-tool".to_string(), maker: "build".to_string() };
+    assert!(found.iter().any(|(cause, lane, why)| *cause == from && *lane == Lane::Native && why.contains("the job build builds it")), "{found:?}");
+    // a program that is in no artifact, and one of a job that this one does not wait for, have no maker
+    assert!(found.iter().any(|(cause, ..)| *cause == Cause::NoTool("other-tool".to_string())), "{found:?}");
+    assert!(of("").iter().any(|(cause, ..)| *cause == Cause::NoTool("doc-tool".to_string())));
+}

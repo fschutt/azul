@@ -66,6 +66,8 @@ pub enum Cause {
     NoTool(String),
     /// A name or a list is made up while the step runs.
     MadeUp,
+    /// This program is made by another job, for the system that the job ran on.
+    FromJob { program: String, maker: String },
     Container,
     Services,
     /// A script, an action or a called workflow that was not read.
@@ -217,6 +219,7 @@ fn cause_of(workflow: &Workflow, f: &Finding) -> Cause {
             (None, _) => Cause::System(Os::Unknown),
         },
         Need::Script => Cause::NotRead(what()),
+        Need::Program if f.maker.is_some() => Cause::FromJob { program: what(), maker: f.maker.clone().unwrap_or_default() },
         Need::Program | Need::Action => match (f.verdict, &f.linux) {
             (_, Some(program)) => Cause::Native(program.clone()),
             (Verdict::Native, None) => Cause::Native(what()),
@@ -237,6 +240,7 @@ fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
         None => why.to_string(),
     };
     let (lane, fix) = match (f.verdict, f.kind) {
+        _ if f.maker.is_some() => (Lane::Native, format!("run the job on the native node that runs {}", f.maker.as_deref().unwrap_or_default())),
         (Verdict::Native, _) if f.linux.is_some() => {
             let program = f.linux.as_deref().unwrap_or_default();
             let node = if f.kvm { "a Linux node with /dev/kvm (azci kvm test)" } else { "a Linux node" };

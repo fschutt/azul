@@ -5488,6 +5488,7 @@ azworkspace-ci-system-unknown = ein System, das erst bei der Ausführung festste
 azworkspace-ci-why-needs = braucht { $name }
 azworkspace-ci-why-no-tool = kein Werkzeug für { $name }
 azworkspace-ci-why-made-up = der Name eines Programms steht erst bei der Ausführung fest
+azworkspace-ci-why-from-job = { $name } kommt aus dem Job { $job } und läuft nur auf dessen System
 azworkspace-ci-why-container = braucht einen Container
 azworkspace-ci-why-services = braucht Service-Container
 azworkspace-ci-why-not-read = { $name } wurde nicht gelesen

@@ -149,6 +149,8 @@ pub struct Finding {
     pub kvm: bool,
     /// The step is `@linux PROGRAM ...`: only a node that put PROGRAM on its list can take the job.
     pub linux: Option<String>,
+    /// The program comes from this job, as an artifact.
+    pub maker: Option<String>,
 }
 
 /// Whether a step can run in WASM, from what was found in it.
@@ -272,6 +274,8 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         evidence: Vec::new(),
         functions: BTreeSet::new(),
         artifacts: false,
+        made: Vec::new(),
+        before: BTreeSet::new(),
         demands: Vec::new(),
         commands: Vec::new(),
         kept: 0,
@@ -493,6 +497,9 @@ struct Checker<'a> {
     functions: BTreeSet<String>,
     /// The job being read downloads artifacts of earlier jobs.
     artifacts: bool,
+    /// The artifacts of all jobs, and the keys of the jobs that the job being read waits for.
+    made: Vec<ready::Made>,
+    before: BTreeSet<String>,
     /// What the steps need besides programs (`ready.rs`).
     demands: Vec<Demand>,
     commands: Vec<Ran>,
@@ -708,6 +715,7 @@ impl Checker<'_> {
             reason: reason_of(verdict, what, &note),
             kvm: verdict == Verdict::Native && note.contains(kvm::MARK),
             linux,
+            maker: None,
             note: line,
             via: site.via.clone(),
         });
@@ -774,7 +782,20 @@ impl Checker<'_> {
 
     fn program(&mut self, site: &Site, name: &str) {
         let (verdict, note) = self.program_verdict(name);
-        self.add(site, Need::Program, program_base(name), verdict, note);
+        let name = program_base(name);
+        let maker = if verdict == Verdict::Missing { self.maker_of(site, name) } else { None };
+        let Some(maker) = maker else { return self.add(site, Need::Program, name, verdict, note) };
+        let kept = self.findings.len();
+        self.add(site, Need::Program, name, Verdict::Native, format!("the job {maker} builds it for its own system and hands it on as an artifact"));
+        if let Some(finding) = self.findings.get_mut(kept) {
+            finding.maker = Some(maker);
+        }
+    }
+
+    /// The job that makes a program which this job took from an artifact before.
+    fn maker_of(&self, site: &Site, program: &str) -> Option<String> {
+        let mut taken = self.demands.iter().filter(|demand| demand.job == site.job && demand.kind == Ask::Artifact);
+        taken.find_map(|demand| self.made.iter().find(|made| self.before.contains(&made.maker) && made.maker != site.job && made.holds(&demand.what, program)).map(|made| made.maker.clone()))
     }
 
     fn cargo(&mut self, site: &Site, command: &Command) {
@@ -1423,6 +1444,7 @@ impl Checker<'_> {
             Err(why) => self.add(&site, Need::Runner, "services", Verdict::Missing, why),
         }
         self.artifacts = job.steps.iter().any(|s| matches!(&s.what, What::Uses { action, .. } if action.contains("download-artifact")));
+        self.before = if self.made.is_empty() { BTreeSet::new() } else { ready::needs_closure(workflow, &job.key) };
         self.scope = Scope::of_in(workflow, job);
         for text in job.image.iter().flat_map(|image| &image.flags) {
             let text = self.scope.fill(text);
@@ -1508,6 +1530,8 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         evidence: Vec::new(),
         functions: BTreeSet::new(),
         artifacts: false,
+        made: ready::made(workflow),
+        before: BTreeSet::new(),
         demands: Vec::new(),
         commands: Vec::new(),
         kept: 0,
