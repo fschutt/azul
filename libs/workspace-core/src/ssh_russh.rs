@@ -399,7 +399,7 @@ impl RusshSsh {
 
     /// The keys pinned for the server; none is the same refusal as another key.
     fn pinned(target: &Target) -> Result<Vec<Vec<u8>>, Words> {
-        let pinned = pinned_blobs(&target.known_hosts, &target.host, target.port);
+        let pinned = pinned_blobs(&target.known_hosts, &target.host, target.port)?;
         if pinned.is_empty() {
             return Err(classify_ssh_failure("Host key verification failed.", target));
         }

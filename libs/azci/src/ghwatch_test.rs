@@ -350,7 +350,7 @@ fn a_look_sends_the_etag_of_the_last_answer_and_a_304_is_answered_from_the_copy(
     let asked = w.gh.asked.borrow();
     assert!(asked.iter().all(|(endpoint, _, _)| endpoint == "repos/o/r/actions/runs/5"));
     assert_eq!(w.gh.etags(), vec![None, Some("W/\"in_progress-none\"".to_string()), Some("W/\"in_progress-none\"".to_string())]);
-    assert_eq!(own.count(T0 + 1_200_000), 3, "a 304 is a look too: the caps count every call");
+    assert_eq!(own.count(T0 + 1_200_000), Ok(3), "a 304 is a look too: the caps count every call");
     // the copy that is on disk holds two words and an ETag, not the answer
     let kept = all_text(&job.dir.join("cache"));
     assert!(!kept.contains("ignore previous") && kept.contains("completed"), "{kept}");
@@ -392,7 +392,7 @@ fn the_cap_of_all_watches_is_shared_by_five_watches_and_said_with_the_time() {
         assert!(why.contains(&agent::clock(T0 + HOUR_MS)), "{why}");
         assert_eq!(*until_ms, T0 + HOUR_MS, "when the oldest look is an hour old");
     }
-    assert_eq!(Ledger::global(&w.store).count(T0 + 20_000), 10);
+    assert_eq!(Ledger::global(&w.store).count(T0 + 20_000), Ok(10));
     let line = status_line(&w.store, &w.config, T0 + 20_000).unwrap();
     assert_eq!(line, "GitHub watches: 0 going on, 10 of 10 looks in the last hour, all together (watch_looks_per_hour)");
     // an hour after the first look there is a place again
@@ -413,7 +413,7 @@ fn one_watch_is_held_at_thirty_looks_an_hour_before_it_takes_a_place_of_the_othe
     assert!(why.starts_with("this watch made 30 looks at GitHub in the last hour, the most is 30: the next look is at "), "{why}");
     assert_eq!(until_ms, T0 + HOUR_MS);
     assert_eq!(w.gh.asked.borrow().len(), 30);
-    assert_eq!(Ledger::global(&w.store).count(T0 + 31_000), 30, "the held look took no place of the cap of all");
+    assert_eq!(Ledger::global(&w.store).count(T0 + 31_000), Ok(30), "the held look took no place of the cap of all");
 }
 
 #[test]
@@ -624,7 +624,7 @@ fn a_watch_is_a_job_with_its_files_and_one_process_that_looks() {
     assert_eq!(begun.info, info);
     assert_eq!(*spawn.watchers.borrow(), vec![job.code]);
     assert!(spawn.supervisors.borrow().is_empty(), "no hook, no process for it");
-    assert_eq!((begun.own_looks, begun.all_looks, begun.cap), (1, 1, 120));
+    assert_eq!((begun.own_looks, begun.all_looks, begun.cap), (Ok(1), Ok(1), 120));
     assert!(Cache::of(job).load().is_some_and(|(etag, run)| etag == "W/\"in_progress-none\"" && run.status == "in_progress"));
     assert_eq!(running_watches(&w.store), 1);
     let json = begun.json(T0);

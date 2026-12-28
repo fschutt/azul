@@ -21,7 +21,9 @@ use std::{
 
 use serde_json::Value;
 
-use crate::{job::Store, ledger::{Full, Ledger}};
+use azlin_known::text_of;
+
+use crate::{job::Store, ledger::{shown, Full, Ledger}};
 
 /// The workflow of the repository that runs one command (`.github/workflows/remote.yml`).
 const WORKFLOW: &str = "remote.yml";
@@ -136,7 +138,7 @@ impl Budget {
         Budget { ledger: Ledger::at(&dir_of(store, &node.name).join("ledger")), limit: node.calls_per_hour }
     }
 
-    pub fn used(&self, now: u64) -> u32 {
+    pub fn used(&self, now: u64) -> Result<u32, String> {
         self.ledger.count(now * 1000)
     }
 
@@ -175,6 +177,9 @@ fn write_counter(file: &Path, text: &str) -> Result<(), String> {
     fs::File::open(file).and_then(|opened| opened.sync_all()).map_err(|e| crate::fsio::io_error(file, &e))
 }
 
+/// The longest list of runs that is read.
+const MOST_RUNNING_BYTES: u64 = 4 * 1024 * 1024;
+
 /// The runs this node started and has not seen end: `<run id> <second it began>`.
 pub struct Running {
     file: PathBuf,
@@ -186,24 +191,26 @@ impl Running {
         Running { file: dir_of(store, &node.name).join("running"), most: node.parallel }
     }
 
-    fn entries(&self, now: u64) -> Vec<(u64, u64)> {
-        let text = fs::read_to_string(&self.file).unwrap_or_default();
-        text.lines()
+    /// A list that cannot be read is a failure: as an empty one it would let any number of runs start.
+    fn entries(&self, now: u64) -> Result<Vec<(u64, u64)>, String> {
+        let text = text_of(&self.file, MOST_RUNNING_BYTES).or_empty(String::new()).map_err(|why| format!("{}: {why}", self.file.display()))?;
+        Ok(text
+            .lines()
             .filter_map(|l| {
                 let (id, began) = l.split_once(' ')?;
                 Some((id.parse::<u64>().ok()?, began.parse::<u64>().ok()?))
             })
             // a run that nobody has asked about for this long is over, or its wait is gone
             .filter(|(_, began)| began + MOST_WAIT_S > now)
-            .collect()
+            .collect())
     }
 
-    pub fn count(&self, now: u64) -> u32 {
-        self.entries(now).len() as u32
+    pub fn count(&self, now: u64) -> Result<u32, String> {
+        Ok(self.entries(now)?.len() as u32)
     }
 
     pub fn room(&self, now: u64) -> Result<(), String> {
-        let count = self.count(now);
+        let count = self.count(now)?;
         if count < self.most {
             return Ok(());
         }
@@ -223,7 +230,7 @@ impl Running {
     /// same moment leave the last place to one of them. `held` stands for the run until `settle` puts its id there.
     pub fn hold(&self, held: u64, now: u64) -> Result<(), String> {
         crate::fsio::locked(&self.file, || {
-            let mut entries = self.entries(now);
+            let mut entries = self.entries(now)?;
             entries.retain(|(id, _)| *id != held);
             if entries.len() as u32 >= self.most {
                 return Err(self.full(entries.len() as u32));
@@ -236,7 +243,7 @@ impl Running {
     /// Puts the id of a run in the list, in the place that `hold` took for it.
     pub fn settle(&self, held: Option<u64>, id: u64, now: u64) -> Result<(), String> {
         crate::fsio::locked(&self.file, || {
-            let mut entries = self.entries(now);
+            let mut entries = self.entries(now)?;
             entries.retain(|(there, _)| *there != id && Some(*there) != held);
             entries.push((id, now));
             self.write(&entries)
@@ -249,7 +256,7 @@ impl Running {
 
     pub fn remove(&self, id: u64, now: u64) {
         let _ = crate::fsio::locked(&self.file, || {
-            let entries: Vec<(u64, u64)> = self.entries(now).into_iter().filter(|(there, _)| *there != id).collect();
+            let entries: Vec<(u64, u64)> = self.entries(now)?.into_iter().filter(|(there, _)| *there != id).collect();
             self.write(&entries)
         });
     }
@@ -884,9 +891,9 @@ fn list(store: &Store) {
                 "{name:<16}  github:{}  {}  {} of {} calls in the last hour, {} of {} runs in flight",
                 node.repo,
                 node.workflow,
-                github.budget.used(now),
+                shown(&github.budget.used(now)),
                 limits.calls_per_hour,
-                github.running.count(now),
+                shown(&github.running.count(now)),
                 limits.parallel
             ));
         }

@@ -268,11 +268,11 @@ fn a_server_that_leaves_is_in_no_network_and_may_come_back_with_a_new_key() {
     // the same address with another host key: it is confirmed like any new server, and vps1 keeps its key
     let again = Scripted::on("203.0.113.11", 22, 9).answering(vec![output(0, &answer(&public(), "", ""), "")]);
     adopt_at(&again, &home, &Address { login: "root@203.0.113.11".to_string(), ..address(&again) }, &Instance::default(), Some("vps2"), NOW).unwrap();
-    assert_eq!(azworkspace_core::ssh::pinned_fingerprints(&home.known_hosts(), "203.0.113.10", 22).len(), 1);
+    assert_eq!(azworkspace_core::ssh::pinned_fingerprints(&home.known_hosts(), "203.0.113.10", 22).unwrap().len(), 1);
     assert_eq!(leave(&nobody, &home, "nobody", NOW).unwrap_err().code, "unknown-proxy");
     // a host that another proxy of this computer uses keeps its key
     forget_host(&home, "203.0.113.10", 22).unwrap();
-    assert_eq!(azworkspace_core::ssh::pinned_fingerprints(&home.known_hosts(), "203.0.113.10", 22).len(), 1);
+    assert_eq!(azworkspace_core::ssh::pinned_fingerprints(&home.known_hosts(), "203.0.113.10", 22).unwrap().len(), 1);
 }
 
 /// Reader's point 3 of 23 December: the sentence told the person to type the same command again, which would have asked nobody.

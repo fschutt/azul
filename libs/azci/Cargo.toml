@@ -57,6 +57,8 @@ azlin-contract = { path = "../../libs/contract" }
 azlin-metrics = { path = "../../libs/metrics" }
 # Does the name of a host only look like a well-known one (`azci config generate`): no dependencies, no network.
 azlin-lookalike = { path = "../../libs/lookalike" }
+# An answer that can say "not known": a file that cannot be read is not an empty one.
+azlin-known = { path = "../../libs/known" }
 # The records of the tool store.
 serde_json = "1"
 # A job code is written to JSON as its text (the version of serde_json's own).
