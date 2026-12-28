@@ -1098,7 +1098,8 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
             sites.get(name)?
         }
         _ => match sites.route_plain(Some(host.as_str())) {
-            Route::Site(shared) => shared,
+            // The listener gives the page for a foreign name then.
+            Route::Site(shared) if sites.is_name_for_an_app(&host) => shared,
             _ => return None,
         },
     };

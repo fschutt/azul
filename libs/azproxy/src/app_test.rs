@@ -1233,15 +1233,56 @@ fn with_server(dir: &TempDir, shared: Shared, ask: impl FnOnce(&dyn Fn(&str) -> 
     handle.join().unwrap();
 }
 
+/// A person's page at an address that looks like a file of everybody: the app answers `/account/x.css` with the account.
+#[test]
+fn a_page_of_one_person_at_the_address_of_a_file_is_given_to_nobody_else() {
+    let dir = TempDir::new("app");
+    let text = format!("{}\n[app_cache]\nttl = \"60s\"\n", wasix_text());
+    with_server(&dir, Shared::new(Some(version_of(&dir, 1, &text))), |ask, fake| {
+        for path in ["/page/account/x.css", "/page/account/x.css?v=1", "/page/account/%2E%2E/x.js", "/page/account;x.css"] {
+            let get = |cookie: &str| ask(&format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\n{cookie}Connection: close\r\n\r\n"));
+            let anna = get("Cookie: login=anna\r\n");
+            let of_anna = anna.split("\r\n\r\n").nth(1).unwrap().to_string();
+            assert!(of_anna.starts_with("page ") && fake.seen().last().unwrap().ends_with("cookie=login=anna"), "{path}: {anna}");
+            // Stranger, another person, and a stranger again, who may get the page that is kept by now.
+            for cookie in ["", "Cookie: login=bob\r\n", ""] {
+                let other = get(cookie);
+                assert!(other.starts_with("HTTP/1.1 200") && !other.ends_with(&of_anna), "{path} {cookie:?}: {other}");
+            }
+        }
+        assert!(fake.seen().iter().filter(|line| line.ends_with("cookie=-")).count() >= 1);
+    });
+}
+
+/// The app writes the host of a request into the links of its mails. On the plain listener a lone site answers every host, and its app only its own names.
+#[test]
+fn an_app_never_hears_a_foreign_host_on_the_plain_listener() {
+    let dir = TempDir::new("app");
+    with_server(&dir, Shared::new(Some(version(&dir, 1))), |ask, fake| {
+        for host in ["evil.example", "evil.example:80", "EVIL.example", "site.example.org.evil.example", "evil.example."] {
+            for method in ["GET", "POST"] {
+                let answer = ask(&format!("{method} /reset HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+                assert!(!answer.contains("app says hi"), "{host}: {answer}");
+            }
+        }
+        assert_eq!(fake.seen(), Vec::<String>::new());
+        for host in [HOST, "127.0.0.1:8080", "localhost:8080", "studio.local"] {
+            assert!(ask(&format!("GET /reset HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")).contains("app says hi"), "{host}");
+        }
+    });
+}
+
 /// One address begins forty uploads and sends a byte now and then. Before 2026-12-28 each byte bought ten more seconds, without an end, and there was
 /// no cap for an address: all threads waited, and nobody reached any app.
 #[test]
 fn slow_uploads_of_one_address_end_and_leave_the_app_to_everybody_else() {
     let dir = TempDir::new("app-slow");
+    // The folder of the proxy, in which the socket lies.
+    let site = version(&dir, 1);
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
     let sites = Arc::new(Sites::with_runner(socket));
-    sites.add(HOST, Arc::new(Shared::new(Some(version(&dir, 1)))));
+    sites.add(HOST, Arc::new(Shared::new(Some(site))));
     let clock: Clock = Arc::new(|| 1_800_000_000);
     let limits = Limits { requests: 24, read_seconds: 1, ..Limits::default() };
     // The addresses of the visitors come from a balancer, so that there are two of them on one computer.

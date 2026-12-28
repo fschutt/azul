@@ -22,7 +22,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::TcpStream,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, UNIX_EPOCH},
@@ -409,11 +409,11 @@ fn mount_file(instance: &Instance, request: &Request) -> Option<MountFile> {
     }
     let (host, persist) = instance.mounts().iter().find_map(|mount| mount.persist.as_ref().filter(|persist| persist.name == route.mount).map(|persist| (&mount.host, persist)))?;
     // Behind the own folder of a preview is the live one, which its app cannot reach.
-    let (base, (mut file, mut opened)) = std::iter::once(host).chain(&persist.behind).find_map(|base| Some((base, plain_file(base, relative)?)))?;
+    let (base, (mut file, mut opened)) = std::iter::once(host).chain(&persist.behind).find_map(|base| Some((base, inside::open(base, relative)?)))?;
     let mut kind = content_type_of(name);
     let varies = matches!(kind, "image/jpeg" | "image/png");
     if let Some(accept) = request.header("Accept").filter(|_| varies) {
-        let forms = FORMS.iter().filter(|(_, kind)| azlin_sdt::text::accepts(accept, kind)).filter_map(|&(folder, kind)| Some((kind, plain_file(base, &format!("{FORMS_DIR}/{folder}/{relative}"))?)));
+        let forms = FORMS.iter().filter(|(_, kind)| azlin_sdt::text::accepts(accept, kind)).filter_map(|&(folder, kind)| Some((kind, inside::open(base, &format!("{FORMS_DIR}/{folder}/{relative}"))?)));
         // The site gives a form the time of the picture it read. Another time is the one of the picture that was there before, also when that
         // one is newer: a picture that is put back keeps its old time.
         let second = |file: &fs::Metadata| file.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|time| time.as_secs());
@@ -434,23 +434,6 @@ fn is_elsewhere(instance: &Instance, request: &Request) -> bool {
     let Some(route) = instance.plan.statics.iter().filter(|route| path.starts_with(&route.prefix)).max_by_key(|route| route.prefix.len()) else { return false };
     let named = path.len() > route.prefix.len() && !path.ends_with('/') && !runs_as_code(&path);
     named && instance.mounts().iter().any(|mount| mount.persist.as_ref().is_some_and(|persist| persist.everywhere && persist.name == route.mount))
-}
-
-/// Opens the plain file `relative` of the folder `base`. The path is resolved first and must lie inside the folder; the file is then opened by
-/// its resolved path and must be the one that was looked at (same device and inode), so a link that is put in place between the two steps cannot
-/// change which file is sent.
-fn plain_file(base: &Path, relative: &str) -> Option<(File, fs::Metadata)> {
-    let real = fs::canonicalize(base.join(relative)).ok()?;
-    if !real.starts_with(fs::canonicalize(base).ok()?) {
-        return None;
-    }
-    let resolved = fs::metadata(&real).ok()?;
-    if !resolved.is_file() {
-        return None;
-    }
-    let file = File::open(&real).ok()?;
-    let opened = file.metadata().ok()?;
-    ((opened.dev(), opened.ino()) == (resolved.dev(), resolved.ino())).then_some((file, opened))
 }
 
 /// Answers a request from a file of a mount: the file with its type, length and ETag, or a 304 for a visitor that has this ETag already.
