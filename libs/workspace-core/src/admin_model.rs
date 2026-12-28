@@ -181,6 +181,38 @@ impl Install {
     }
 }
 
+/// The processor of a server, as the server says it. Nobody is asked for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Cpu {
+    X86_64,
+    Arm64,
+    /// Another one, by the name the system has for it.
+    Other(String),
+}
+
+impl Cpu {
+    /// The processor of the machine word of `uname -m`; none for no word.
+    #[must_use]
+    pub fn of(machine: &str) -> Option<Cpu> {
+        match machine.trim() {
+            "" => None,
+            "x86_64" | "amd64" => Some(Cpu::X86_64),
+            "aarch64" | "arm64" => Some(Cpu::Arm64),
+            other => Some(Cpu::Other(other.chars().take(32).collect())),
+        }
+    }
+
+    /// The name that a person reads: the same in every language.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Cpu::X86_64 => "x86-64",
+            Cpu::Arm64 => "ARM64",
+            Cpu::Other(name) => name,
+        }
+    }
+}
+
 /// A server of the company.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Server {
@@ -203,6 +235,9 @@ pub struct Server {
     pub roles: Vec<ServerRole>,
     /// The server's public IPv4 address, once the host check found it.
     pub ipv4: Option<String>,
+    /// The processor, once a look found it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<Cpu>,
     pub install: Install,
     /// What the last look found, and when (seconds since 1970; 0: never).
     pub checks: Vec<Check>,
@@ -269,6 +304,7 @@ impl Server {
             kex_rule: None,
             roles: Vec::new(),
             ipv4: None,
+            cpu: None,
             install: Install::default(),
             checks: Vec::new(),
             checked_at: 0,
@@ -955,6 +991,7 @@ impl Workspace {
             server.host_key = None;
             server.host_key_record = None;
             server.ipv4 = None;
+            server.cpu = None;
             server.checks.clear();
             server.checked_at = 0;
             server.openssh.clear();
@@ -1562,6 +1599,7 @@ pub fn sample() -> Workspace {
     if let Some(s) = workspace.server_mut(&server) {
         s.host_key = Some("SHA256:k3Fq9vL2mN8xP1rT5wZ7cB4hJ6dY0sA9Xc2uE1vW5nM".to_string());
         s.ipv4 = Some("203.0.113.7".to_string());
+        s.cpu = Some(Cpu::Arm64);
         for step in StepId::ALL {
             s.install.set(step, StepStatus::Done(StepState::Changed));
         }

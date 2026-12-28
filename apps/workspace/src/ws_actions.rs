@@ -9,7 +9,7 @@ use azworkspace_core::{
     advanced::{self, PtrSpec},
     checks::Fix,
     dns::Kind,
-    dns_records::{self, Expected, MailSpec},
+    dns_records::{self, Expected},
     half::{self, Stand, Thing},
     presets,
     stalwart_plan::{Secret, StepId},
@@ -145,6 +145,8 @@ pub(crate) enum Act {
     RemoveDomain(String),
     /// New mail of the domain comes here from now on.
     MailMove(String),
+    /// The set-up of the mail goes on with a server that is in the list.
+    UseServer(String),
     /// A text on the clipboard (a public key, an address).
     CopyText(String),
     /// The password of a mailbox that is on the screen, on the clipboard.
@@ -447,6 +449,12 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
                 ws.notice = Some(Words::new("azworkspace-ssh-port-invalid"));
                 return;
             }
+            // another address than the one of the server that was used: it is another server
+            let host = ws.drafts.server_host.trim();
+            let is_other = ws.workspace.onboarding.server.as_deref().and_then(|id| ws.workspace.server(id)).is_some_and(|s| s.host_key.is_some() && !s.host.eq_ignore_ascii_case(host));
+            if is_other {
+                ws.workspace.onboarding.server = None;
+            }
         }
         Page::Key => {
             // Back, another address, Next: the server that was added and never confirmed makes room for the corrected one
@@ -497,6 +505,30 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
         make_key(ws, out);
     }
     out.push(Effect::Save);
+}
+
+/// What keeps the mail server off `server`: websites and the mail server both need the ports 80 and 443.
+pub(crate) fn no_mail_there(server: &azworkspace_core::admin_model::Server) -> Option<&'static str> {
+    server.programs.iter().any(|have| have.program == azworkspace_core::installs::Program::Azproxy).then_some("azworkspace-ob-server-websites")
+}
+
+/// The set-up of the mail goes on with a server that is in the list: its key and its host key are known, so the look at it is next.
+fn use_server(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
+    let Some(server) = ws.workspace.server_mut(id).filter(|server| server.host_key.is_some()) else { return };
+    if let Some(why) = no_mail_there(server) {
+        ws.notice = Some(Words::new(why));
+        return;
+    }
+    if !server.roles.contains(&ServerRole::Mail) {
+        server.roles.push(ServerRole::Mail);
+    }
+    let setup = &mut ws.workspace.onboarding;
+    setup.server = Some(id.to_string());
+    setup.page = Page::HostCheck;
+    setup.furthest = setup.furthest.max(Page::HostCheck);
+    out.push(Effect::Save);
+    let job = ws_jobs::check_job(ws, id);
+    start_or_say(ws, "azworkspace-busy-server", id, job, out);
 }
 
 /// Starts the job that makes the mailbox of `local@domain` on the server that holds the mail of the
@@ -1396,6 +1428,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::ChangeServer => change_server(ws, &mut out),
         Act::MailMove(name) => crate::ws_mail_move::press(ws, &name, &mut out),
+        Act::UseServer(id) => use_server(ws, &id, &mut out),
         Act::RemoveDomain(name) => match ws.workspace.remove_domain(&name) {
             Ok(()) => {
                 ws.domains.retain(|view| view.name != name);

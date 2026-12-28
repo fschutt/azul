@@ -332,7 +332,7 @@ fn the_plain_words_never_say_that_nothing_leaves_the_server() {
     assert_eq!(PLAIN_TRUTH, "azworkspace-relay-plain-truth");
     let en = include_str!("../../../apps/workspace/resources/en.ftl");
     let de = include_str!("../../../apps/workspace/resources/de.ftl");
-    for (text, must) in [(en, ["sees every message", "costs money", "own signup"]), (de, ["sieht jede Nachricht", "kostet Geld", "eigene Anmeldung"])] {
+    for (text, must) in [(en, ["sees every message", "costs money", "own account"]), (de, ["sieht jede Nachricht", "kostet Geld", "eigenes Konto"])] {
         let line = text.lines().find(|l| l.starts_with("azworkspace-relay-plain-truth")).unwrap();
         for part in must {
             assert!(line.contains(part), "{line}");

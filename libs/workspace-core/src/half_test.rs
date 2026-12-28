@@ -85,7 +85,7 @@ fn whatever_is_added_first_the_same_presses_are_left_and_all_is_ready_at_the_end
         ends.push(press_all(&mut ws));
         assert!(ws.things().iter().all(|thing| ws.stand(thing) == Some(Stand::Ready)), "{order:?}");
     }
-    assert_eq!(ends[0].len(), 5);
+    assert_eq!(ends[0].len(), 7, "the lines come twice: ahead, and with the move");
     assert!(ends.iter().all(|end| *end == ends[0]), "{ends:?}");
 }
 

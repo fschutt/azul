@@ -92,7 +92,7 @@ fn case_five_the_zones_own_name_servers_are_each_asked_by_the_check() {
     let records = sample().domains[0].records.clone();
     let services = Services { sample_dns: Some(3), ..Services::sample() };
     let answer = run(
-        WsJob::Look { domain: CASE_OWN_NS.to_string(), records, source: CheckSource::ZoneServers, ptr: None, services },
+        WsJob::Look { domain: CASE_OWN_NS.to_string(), records, source: CheckSource::ZoneServers, ptr: None, holder: Vec::new(), services },
         &Limits::default(),
     );
     match answer {
@@ -110,7 +110,7 @@ fn case_five_the_zones_own_name_servers_are_each_asked_by_the_check() {
 fn a_look_of_the_public_resolvers_asks_one_and_holds_every_line_when_the_sample_does() {
     let records = sample().domains[0].records.clone();
     let services = Services { sample_dns: Some(99), ..Services::sample() };
-    let job = WsJob::Look { domain: CASE_CONNECT.to_string(), records: records.clone(), source: CheckSource::PublicResolvers, ptr: None, services };
+    let job = WsJob::Look { domain: CASE_CONNECT.to_string(), records: records.clone(), source: CheckSource::PublicResolvers, ptr: None, holder: Vec::new(), services };
     match run(job, &Limits::default()) {
         WsResult::Looked { records: looked, view, .. } => {
             assert_eq!(view.servers.len(), 1);
@@ -127,7 +127,7 @@ fn an_old_spf_line_is_a_line_with_another_value_and_the_reverse_name_is_a_row_of
     let records = sample().domains[0].records.clone();
     let services = Services { sample_dns: Some(0), ..Services::sample() };
     let ptr = Some(PtrSpec::new("203.0.113.10", "mail.example.org"));
-    let job = WsJob::Look { domain: CASE_CONNECT.to_string(), records: records.clone(), source: CheckSource::ZoneServers, ptr, services };
+    let job = WsJob::Look { domain: CASE_CONNECT.to_string(), records: records.clone(), source: CheckSource::ZoneServers, ptr, holder: Vec::new(), services };
     match run(job, &Limits::default()) {
         WsResult::Looked { records: looked, view, .. } => {
             // providers merge the SPF line into the one that is there: it is no line "in the way"
