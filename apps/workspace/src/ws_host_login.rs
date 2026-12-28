@@ -57,7 +57,7 @@ fn job(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, question: Question,
     let services = if doing == Doing::Create { ws.services.at(&dir, &entry) } else { ws.services.clone() };
     let any_account = doing == Doing::LogIn && file.as_ref().is_some_and(|file| !ws.workspace.names(file.key_id())) && ws.login.accounts.all().count() < 2;
     if let Some(file) = &file {
-        crate::ws_accounts::introduce(services.keyring.as_ref(), &ws.login.accounts, file.key_id());
+        crate::ws_accounts::introduce(services.keyring.as_ref(), &ws.login.accounts, file.key_id(), &ws.system_language);
     }
     // a sample run asks nobody
     let question = if services.is_real() { question } else { Question::NotNeeded };
