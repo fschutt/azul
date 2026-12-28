@@ -205,7 +205,7 @@ fn password_at(ask: &mut dyn FnMut(&str) -> Typed, question: &Question, password
 }
 
 /// The dialog that opens from a window of azul. The window ends its process, so it gets one of its own: `azci __person`, with the reason on its stdin.
-mod window {
+pub mod window {
     use std::{
         io::Read,
         process::{Command, Stdio},
@@ -253,8 +253,6 @@ mod window {
         code(if is_read { crate::keychain::person_at_the_window(reason) } else { Said::NotAsked })
     }
 }
-
-pub use window::{code as code_of_the_window, command as window_command};
 
 #[cfg(test)]
 #[path = "person_test.rs"]

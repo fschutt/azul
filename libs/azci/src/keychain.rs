@@ -254,7 +254,7 @@ mod presence {
 
     /// The question is over: ends the process with its outcome.
     fn end(said: Said) -> ! {
-        std::process::exit(i32::from(crate::person::code_of_the_window(said)))
+        std::process::exit(i32::from(crate::person::window::code(said)))
     }
 
     extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {

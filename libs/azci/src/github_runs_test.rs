@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use super::*;
-use crate::{end::{Agreed, Cause, Final, Left, Standing}, github_api::tests::bed};
+use crate::{end::{Agreed, Cause, Final, Left, Standing}, github_api::tests::{bed, Bed}};
 
 #[test]
 fn a_run_is_told_with_its_jobs_and_its_artifact_comes_as_a_zip() {

@@ -483,13 +483,15 @@ impl Source<'_> {
         self.read_checked(wanted, machine)
     }
 
-    /// The secrets for the jobs of one run, for this machine first and then for each of `machines`. The values that azci reads itself
-    /// are asked for once. A machine that gets none has the reason in its place.
+    /// [`Source::for_run_from`] without stores of an azci.json.
+    #[cfg(test)]
     pub fn for_run(&self, wanted: &Wanted, machines: &[String]) -> Result<Vec<Result<Got, String>>, String> {
         self.confirmed(wanted, &[], HERE)?;
         self.for_run_confirmed(wanted, machines)
     }
 
+    /// The secrets for the jobs of one run, for this machine first and then for each of `machines`. The values that azci reads itself
+    /// are asked for once. A machine that gets none has the reason in its place.
     fn for_run_confirmed(&self, wanted: &Wanted, machines: &[String]) -> Result<Vec<Result<Got, String>>, String> {
         if names_none(wanted) {
             return Ok((0..=machines.len()).map(|_| Ok(Got::default())).collect());
@@ -498,7 +500,7 @@ impl Source<'_> {
         Ok(std::iter::once(self.read_open(wanted, HERE)).chain(others).collect())
     }
 
-    /// [`Source::for_run`] with the secrets that azci.json takes out of stores that it names: the name in the job, the store, the name
+    /// The secrets for the jobs of one run, with those that azci.json takes out of stores that it names: the name in the job, the store, the name
     /// there. The settings of a machine have to allow both names. A name of the command line wins.
     pub fn for_run_from(&self, wanted: &Wanted, from: &[(String, String, String)], machines: &[String]) -> Result<Vec<Result<Got, String>>, String> {
         // one question for all of them
