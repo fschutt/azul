@@ -201,7 +201,7 @@ pub struct Limits {
     pub time: Time,
     /// It is ended when it has printed nothing for this long.
     pub quiet: Option<Duration>,
-    /// How long it has between the word to end (SIGTERM) and the end by force. git uses it to remove its lock files.
+    /// How long it has between the word to end (SIGTERM) and the end by force. git uses it to remove its lock files. Zero: by force at once.
     pub grace: Duration,
     /// How long its outputs are read after it has ended.
     pub drain: Duration,
@@ -340,12 +340,14 @@ impl Run {
         self
     }
 
+    /// How long it has to end by itself when we stop it: [`Limits::grace`].
     #[must_use]
     pub fn grace(mut self, grace: Duration) -> Run {
         self.limits.grace = grace;
         self
     }
 
+    /// How long its outputs are read after its end: [`Limits::drain`].
     #[must_use]
     pub fn drain(mut self, drain: Duration) -> Run {
         self.limits.drain = drain;
