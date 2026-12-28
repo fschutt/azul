@@ -62,6 +62,7 @@ pub mod catchup;
 pub mod changes;
 pub mod check;
 pub mod certs;
+pub mod certshare;
 pub mod cli;
 pub mod clock;
 pub mod commands;
