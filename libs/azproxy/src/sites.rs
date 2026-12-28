@@ -51,6 +51,8 @@ pub struct Sites {
     count_keys: OnceLock<Arc<crate::numbers::key::Keys>>,
     /// The way in of the deploy keys.
     uploads: Arc<crate::deploykey::door::Uploads>,
+    /// The bodies that are on their way now, for each address, over all listeners.
+    bodies: Arc<crate::server::AddressCounts>,
 }
 
 /// What the plain listener does with a request.
@@ -153,6 +155,12 @@ impl Sites {
     #[must_use]
     pub fn uploads(&self) -> &Arc<crate::deploykey::door::Uploads> {
         &self.uploads
+    }
+
+    /// The bodies of requests that are on their way, for each address.
+    #[must_use]
+    pub fn bodies(&self) -> &Arc<crate::server::AddressCounts> {
+        &self.bodies
     }
 
     /// The WebSockets of the pages of all sites.
