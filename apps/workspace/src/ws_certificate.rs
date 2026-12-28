@@ -11,7 +11,6 @@ use azul_appkit::{l10n::t, pieces};
 use azworkspace_core::{
     admin_model::Server,
     checks::{Fix, Level},
-    dns_records::required_ready,
 };
 
 use crate::{
@@ -54,7 +53,7 @@ pub(crate) fn state(ws: &Ws, domain: &str) -> State {
     if ws.cert_asked.contains(&server.id) {
         return State::Asked;
     }
-    let lines = ws.workspace.domain(domain).is_some_and(|d| !d.records.is_empty() && required_ready(&d.records));
+    let lines = ws.workspace.domain(domain).is_some_and(azworkspace_core::admin_model::Domain::lines_ready);
     if lines { State::Ready } else { State::WaitingForLines }
 }
 
