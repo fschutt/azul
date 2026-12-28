@@ -171,6 +171,8 @@ pub struct Server {
     me: Arc<Me>,
     endpoint: Mutex<Option<Endpoint>>,
     jobs: Arc<Semaphore>,
+    /// The places of the native ones among them, one less: they leave one for the other jobs.
+    native_jobs: Arc<Semaphore>,
     /// The places of the jobs of workflow runs, counted apart from the single jobs.
     ci_jobs: Arc<Semaphore>,
     ci_slots: usize,
@@ -191,6 +193,12 @@ pub struct Server {
     lets_in: Mutex<LetsIn>,
     awake: Awake,
     pub quiet: bool,
+}
+
+/// What a job holds among the ones that run here at once.
+struct Places {
+    _job: tokio::sync::OwnedSemaphorePermit,
+    _native: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 /// A stranger connection of one address: the address is free for the next one when this is dropped.
@@ -264,6 +272,7 @@ impl Server {
             me,
             endpoint: Mutex::new(None),
             jobs: Arc::new(Semaphore::new(MAX_JOBS)),
+            native_jobs: Arc::new(Semaphore::new(MAX_JOBS - 1)),
             ci_jobs: Arc::new(Semaphore::new(crate::ci_box::slots())),
             ci_slots: crate::ci_box::slots(),
             sums: Semaphore::new(1),
@@ -1125,7 +1134,7 @@ impl Server {
         applied.takes_from(origin)?;
         if native_sent::is_ask(command) {
             let ask = native_sent::Ask::parse(command).map_err(Refusal::Unjudged)?;
-            return ask.admit(&applied, sender, &|repository| super::approved::find_in(&self.home, repository));
+            return ask.admit(&applied, rights::native_of_members(&self.home)?, sender, &|repository| super::approved::find_in(&self.home, repository));
         }
         if crate::ci_ask::is_ask(command) {
             applied.takes(&Kinds::default(), origin, Size::here())?;
@@ -1419,7 +1428,11 @@ impl Server {
                 return Err("the job has no command, a command over the cap or too many tools".into());
             }
             let (places, most) = if crate::ci_ask::is_ask(&spec.command) { (&self.ci_jobs, self.ci_slots) } else { (&self.jobs, MAX_JOBS) };
-            let permit = places.clone().try_acquire_owned().map_err(|_| format!("the box runs {most} jobs already"))?;
+            let native = match native_sent::is_ask(&spec.command) {
+                true => Some(self.native_jobs.clone().try_acquire_owned().map_err(|_| format!("the box runs {} native jobs of other machines already", MAX_JOBS - 1))?),
+                false => None,
+            };
+            let permit = Places { _job: places.clone().try_acquire_owned().map_err(|_| format!("the box runs {most} jobs already"))?, _native: native };
             // the nonce is taken last: a job the box refuses for a reason of its own (a full box, a bad command) leaves the table as it was
             locked(&self.nonces).take(&job.nonce, job.expires, now, &sender)?;
             let secrets = match &job.sealed {
@@ -1511,7 +1524,7 @@ impl Server {
 
     /// A job that runs on its own: the box looks at it until it has ended (and stops it when it runs too long). The place it holds
     /// among the jobs the box runs at once is free again after that.
-    async fn watch_alone(&self, mut running: Box<dyn Running>, permit: tokio::sync::OwnedSemaphorePermit) {
+    async fn watch_alone(&self, mut running: Box<dyn Running>, permit: Places) {
         let began = Instant::now();
         let mut over_time = false;
         loop {
@@ -1576,7 +1589,7 @@ impl Server {
                 talk.log(format!("[box {}] the job ran over {} hours and was cancelled\n", self.name, MAX_JOB_S / 3600).as_bytes(), false).await.map_err(s)?;
             }
         };
-        let (status, exit, seconds, count) = (JobStatus::of_word(&finished.status), finished.exit.map(i64::from), finished.seconds, finished.outputs.len());
+        let (status, exit, seconds, count) = (finished.status, finished.exit.map(i64::from), finished.seconds, finished.outputs.len());
         let listed = tokio::task::spawn_blocking(move || list_outputs(&finished)).await.map_err(s)?;
         let (outputs, list, paths) = match listed {
             Ok(Listed { list, paths }) => (Outputs::Listed { count }, list, paths),
@@ -1749,7 +1762,7 @@ async fn saying<T>(talk: &mut Talk, work: impl std::future::Future<Output = T>) 
 /// What a box says of a job: that it runs, or how it ended.
 fn state_message(job: String, finished: Option<Finished>) -> Said {
     match finished {
-        Some(finished) => Said::JobState { job, status: JobStatus::of_word(&finished.status), exit: finished.exit.map(i64::from), seconds: finished.seconds },
+        Some(finished) => Said::JobState { job, status: finished.status, exit: finished.exit.map(i64::from), seconds: finished.seconds },
         None => Said::JobState { job, status: JobStatus::Running, exit: None, seconds: 0 },
     }
 }

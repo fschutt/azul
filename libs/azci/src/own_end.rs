@@ -97,6 +97,10 @@ pub enum NoBox {
     FewFiles { percent: u64 },
     /// The job was cancelled while it waited for room beside the others.
     Cancelled,
+    /// The memory was taken by other jobs for as long as a job of another member waits.
+    NoMemoryFor { minutes: u64 },
+    /// A job of another member would take the last place, which is the person's: the megabytes of all native jobs, and what it needs with that place free.
+    LastIsThePersons { all: u64, needs: u64 },
     /// It stood, and is no more what it was.
     Lost(Lost),
     /// The folder of azci lies in a checkout: an earlier job can have written there.
@@ -351,6 +355,8 @@ impl fmt::Display for NoBox {
             NoBox::Disk { free, needs } => write!(f, "the disk has {free} MB free, and a native job needs {needs} MB: what it may still take and what stays free beside it"),
             NoBox::FewFiles { percent } => write!(f, "the disk has room for only {percent} percent of its files, and a native job starts at 10"),
             NoBox::Cancelled => f.write_str("the job was cancelled while it waited for room on this machine"),
+            NoBox::NoMemoryFor { minutes } => write!(f, "the memory for native jobs was taken for {minutes} minutes, and a job of another machine waits no longer"),
+            NoBox::LastIsThePersons { all, needs } => write!(f, "a job of another machine needs {needs} MB of memory here, with room for one job of this machine beside it, and all native jobs together have {all} MB"),
             NoBox::Lost(why) => why.fmt(f),
             NoBox::StoreInCheckout { store, top } => {
                 write!(f, "the job gets no box, because the folder of azci, {}, lies in the checkout {}, and an earlier job can have written there. Give AZCI_HOME another folder", store.display(), top.display())

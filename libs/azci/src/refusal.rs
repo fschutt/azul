@@ -183,6 +183,8 @@ pub enum Refusal {
     Unjudged(String),
     /// The owner did not switch on the native jobs of other machines there.
     NativeOff { settings: u64 },
+    /// The person at the machine did not say yes to them.
+    NativeNotHere,
     /// The line `native` of the repository is not approved on the machine; `why` is the sentence of its check.
     NativeLane { repository: String, why: String },
     /// A native job of another machine came with a secret, or with tools and packages of its own.
@@ -218,6 +220,7 @@ impl Refusal {
             Refusal::Withheld { version } => json!({"no": "withheld", "version": version}),
             Refusal::Unjudged(why) => json!({"no": "unjudged", "detail": why}),
             Refusal::NativeOff { settings } => json!({"no": "native-off", "settings": settings}),
+            Refusal::NativeNotHere => json!({"no": "native-not-here"}),
             Refusal::NativeLane { repository, why } => json!({"no": "native-lane", "repository": repository, "detail": why}),
             Refusal::NativeBrings { what } => json!({"no": "native-brings", "what": what.tag()}),
             Refusal::Processor { wanted, here } => json!({"no": "processor", "wanted": arch_name(*wanted), "here": arch_name(*here)}),
@@ -251,6 +254,7 @@ impl Refusal {
             Some("withheld") => Refusal::Withheld { version: value["version"].as_u64().unwrap_or(0) },
             Some("unjudged") => Refusal::Unjudged(text("detail")),
             Some("native-off") => Refusal::NativeOff { settings },
+            Some("native-not-here") => Refusal::NativeNotHere,
             Some("native-lane") => Refusal::NativeLane { repository: text("repository"), why: text("detail") },
             Some("native-brings") => Brings::of(value["what"].as_str().unwrap_or("")).map_or(Refusal::Unknown, |what| Refusal::NativeBrings { what }),
             Some("processor") => {
@@ -296,6 +300,7 @@ impl fmt::Display for Refusal {
             Refusal::Withheld { version } => write!(f, "the machine follows version {version} of its settings and does not hand them over"),
             Refusal::Unjudged(why) => write!(f, "what the job is cannot be read: {why}"),
             Refusal::NativeOff { settings } => write!(f, "{} allow no native jobs of other machines", By(*settings)),
+            Refusal::NativeNotHere => write!(f, "nobody said on the machine itself that it takes native jobs of other machines (there: azci set native-from-members on)"),
             Refusal::NativeLane { repository, why } => write!(f, "{repository} runs no native jobs there: {why}"),
             Refusal::NativeBrings { what: Brings::Secrets } => write!(f, "a native job of another machine gets no secrets"),
             Refusal::NativeBrings { what: Brings::Tools } => write!(f, "a native job of another machine brings no tools: it has the programs of its box"),

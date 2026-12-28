@@ -164,13 +164,13 @@ impl Running for Shell {
         let mut outputs = Vec::new();
         files_below(&self.work.join("out"), &self.work, &mut outputs);
         let ended = if self.cancelled.load(Ordering::SeqCst) {
-            "cancelled"
+            JobStatus::Cancelled
         } else if status.success() {
-            "passed"
+            JobStatus::Passed
         } else {
-            "failed"
+            JobStatus::Failed
         };
-        Some(Finished { status: ended.to_string(), exit: status.code(), work: self.work.clone(), outputs, seconds: self.began.elapsed().as_secs() })
+        Some(Finished { status: ended, exit: status.code(), work: self.work.clone(), outputs, seconds: self.began.elapsed().as_secs() })
     }
 
     fn cancel(&mut self) -> Result<(), crate::refusal::Fault> {

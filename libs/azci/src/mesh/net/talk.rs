@@ -79,40 +79,38 @@ pub enum JobStatus {
     Failed,
     Cancelled,
     Lost,
+    /// No program of it ran: its log says why.
+    NotStarted,
     /// A word that this azci has no name for. It is no end that can be believed.
     #[serde(other)]
     NotKnown,
 }
 
 impl JobStatus {
-    /// The state of a job of the store, which has the words. `None`: no state that this azci can believe.
-    const fn status(self) -> Option<Status> {
+    pub fn word(self) -> &'static str {
         match self {
-            JobStatus::Running => Some(Status::Running),
-            JobStatus::Passed => Some(Status::Passed),
-            JobStatus::Partly => Some(Status::Partly),
-            JobStatus::Failed => Some(Status::Failed),
-            JobStatus::Cancelled => Some(Status::Cancelled),
-            JobStatus::Lost => Some(Status::Lost),
-            JobStatus::NotKnown => None,
+            JobStatus::Running => Status::Running.name(),
+            JobStatus::Passed => Status::Passed.name(),
+            JobStatus::Partly => Status::Partly.name(),
+            JobStatus::Failed => Status::Failed.name(),
+            JobStatus::Cancelled => Status::Cancelled.name(),
+            JobStatus::Lost => Status::Lost.name(),
+            JobStatus::NotStarted => "not started",
+            JobStatus::NotKnown => "not known",
         }
     }
 
-    pub fn word(self) -> &'static str {
-        self.status().map_or("not known", Status::name)
-    }
-
-    /// The word of the runner of this machine.
-    pub fn of_word(word: &str) -> JobStatus {
-        match Status::parse(word) {
-            Some(Status::Running) => JobStatus::Running,
-            Some(Status::Passed) => JobStatus::Passed,
-            Some(Status::Partly) => JobStatus::Partly,
-            Some(Status::Failed) => JobStatus::Failed,
-            Some(Status::Cancelled) => JobStatus::Cancelled,
-            Some(Status::Lost) => JobStatus::Lost,
+    /// How a job of this machine is.
+    pub fn of(status: Status) -> JobStatus {
+        match status {
+            Status::Running => JobStatus::Running,
+            Status::Passed => JobStatus::Passed,
+            Status::Partly => JobStatus::Partly,
+            Status::Failed => JobStatus::Failed,
+            Status::Cancelled => JobStatus::Cancelled,
+            Status::Lost => JobStatus::Lost,
             // the runner of a machine says a word only about a job that it started
-            Some(Status::Preparing) | None => JobStatus::NotKnown,
+            Status::Preparing => JobStatus::NotKnown,
         }
     }
 }

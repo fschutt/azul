@@ -367,6 +367,36 @@ pub fn applied(home: &Home, me: &str) -> Result<Option<Applied>, Refusal> {
     Ok(Some(Applied { rule, native, version, me: me.to_string(), agent: takes_none, keeper: view.founder().map(|member| member.id_text()).unwrap_or_default() }))
 }
 
+/// The one text of the file that is a yes.
+const YES: &str = "on\n";
+
+/// What the person at this machine says to native jobs of other machines: a yes only when it stands there, whatever else the file is.
+pub fn native_of_members(home: &Home) -> Result<OfMembers, Refusal> {
+    match std::fs::read(home.native_file()) {
+        Ok(text) if text == YES.as_bytes() => Ok(OfMembers::Taken),
+        Ok(_) => Ok(OfMembers::NotTaken),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(OfMembers::NotTaken),
+        Err(e) => Err(Fault::System(crate::fsio::io_error(&home.native_file(), &e)).into()),
+    }
+}
+
+/// Writes down what the person at this machine says.
+pub fn set_native_of_members(home: &Home, says: OfMembers) -> Result<(), String> {
+    let file = home.native_file();
+    match says {
+        OfMembers::Taken => crate::private::write(&file, YES).map_err(|e| crate::fsio::io_error(&file, &e)),
+        OfMembers::NotTaken => match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(crate::fsio::io_error(&file, &e)),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// [`native_of_members`] for this machine and this process.
+pub fn native_of_members_here() -> Result<OfMembers, Refusal> {
+    home_in_network()?.map_or(Ok(OfMembers::NotTaken), |home| native_of_members(&home))
+}
+
 /// The folder of the network of this machine. Most machines are in none: they are not asked for a key.
 pub(super) fn home_in_network() -> Result<Option<Home>, Refusal> {
     let dir = Home::dir_in(&|name| std::env::var(name).ok()).map_err(Fault::System)?;
@@ -508,7 +538,8 @@ pub fn pong_part(home: &Home, me: &str) -> Value {
     let since = State::load(home).map_or(0, |state| state.since);
     match applied(home, me) {
         Ok(Some(applied)) => json!({
-            "epoch": applied.version, "since": since, "builds": applied.rule.builds, "tests": applied.rule.tests, "native": applied.native,
+            "epoch": applied.version, "since": since, "builds": applied.rule.builds, "tests": applied.rule.tests,
+            "native": NativeJobs::of(applied.native, native_of_members(home).unwrap_or(OfMembers::NotTaken)).tag(),
             "heavy": HeavyRuns::of(&applied.rule, Size::here()).tag(), "compute": compute_hardware().tag(), "fault": Value::Null, "refuses": Value::Null,
         }),
         Ok(None) => json!({"epoch": 0, "since": 0, "fault": Fault::NoNetwork.to_json()}),

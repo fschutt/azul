@@ -185,7 +185,7 @@ async fn the_jobs_of_a_sender_that_went_out_end() {
     let code = net.send("sleep 300", None).await.unwrap();
     net.save(Rule { senders: some(&[&pc]), ..Rule::default() });
     net.hand_over().await;
-    assert_eq!(ended(code).await, "cancelled");
+    assert_eq!(ended(code).await, JobStatus::Cancelled);
     // the agent is taken out of the network
     net.save(Rule::default());
     net.hand_over().await;
@@ -193,7 +193,7 @@ async fn the_jobs_of_a_sender_that_went_out_end() {
     let gone = net.agent.id_text();
     net.pc.server.edit_list(move |network, owner| network.remove(owner, &gone)).await.unwrap();
     net.hand_over().await;
-    assert_eq!(ended(code).await, "cancelled");
+    assert_eq!(ended(code).await, JobStatus::Cancelled);
     assert!(net.send("echo again", None).await.is_err());
     assert_eq!(net.started(), 2);
 }

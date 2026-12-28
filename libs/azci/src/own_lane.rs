@@ -39,7 +39,8 @@ use crate::{
     git,
     job::{Job, Printed, Spec, State, Status, Store},
     job_run::{self, StepReport},
-    native_linux, nodejs, own_box,
+    native_linux, nodejs,
+    own_box::{self, By},
     own_end::{BoxEnd, Has, Left, Limit, NotStarted, Refused},
     own_limits, private, processor, runner, system,
     tool_version::{self, Ours, Program},
@@ -51,8 +52,6 @@ use crate::{
 pub static PLACE_VARIABLE: &str = "AZCI_PLACE";
 /// The place of a job that names none.
 static DEFAULT_PLACE: &str = "build";
-/// The place of the commands that other machines send. No job can name it: a name has no dot.
-const SENT_PLACE: &str = "sent.by-others";
 /// The folder of the places, in the folder of the store.
 pub const PLACES: &str = "places";
 /// The file in the folder of a job that makes it a command of this lane: the folder that the command runs in.
@@ -302,6 +301,13 @@ fn is_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// The place of the commands that the member `sender` sends. Each one has a place of its own for each repository: what one leaves in the build folders
+/// decides no result of another. No job can name it, because a name has no `+`.
+fn place_of_member(sender: &str) -> String {
+    let id = crate::cache::id_of(azul_crypto::hash::HashRole::Id, &[b"the place of a member\0", sender.as_bytes()]);
+    format!("by+{}", &id[id.len() - 24..])
+}
+
 /// The place that the variables of a job name.
 pub fn place_of(env: &[(String, String)]) -> Result<String, String> {
     match env.iter().rev().find(|(name, _)| name == PLACE_VARIABLE) {
@@ -478,20 +484,37 @@ impl Place {
         Ok(place)
     }
 
-    /// Takes the place of the commands that other machines send for `repo`, and moves the files of `from` into it. The commands of all senders share its
-    /// build folders, and no job of this machine reads them.
-    pub fn of_sent(root: &Path, from: &Path, repo: &str, wait: Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Place, String> {
-        let place = Place::hold(root, repo, SENT_PLACE, wait, stop, say)?;
-        let dir = &place.dir;
-        let url = format!("https://github.com/{repo}");
-        let kept = crate::native_sent::settle(from, dir, &is_marked_and_open).map_err(|why| format!("the place {}: {why}", dir.display()))?;
-        git::init(dir, git::Made::ForFiles, git::Format::Sha1)?;
-        settle(&dir.join(".git"), &url, false)?;
-        crate::native_sent::name_files(dir)?;
+    /// Takes the place of the commands that the member `sender` sends for `repo`. No job of this machine reads it. Its files are those of the job before
+    /// until [`Place::fill`].
+    pub fn of_member(root: &Path, sender: &str, repo: &str, wait: Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Place, String> {
+        Place::hold(root, repo, &place_of_member(sender), wait, stop, say)
+    }
+
+    /// Moves the files of `from`, which another member sent for `repo`, into the place.
+    pub fn fill(&self, root: &Path, from: &Path, repo: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+        let dir = &self.dir;
+        let below = walked(dir).below;
+        if below != Below::Open {
+            // the files of the job are moved, so a second try would not find them: a place in which something cannot be read or written goes before
+            say(&format!("the place {} is made anew: the job before left something in it that cannot be read or written", dir.display()));
+            remove_tree(dir)?;
+        }
+        let filled = (|| {
+            let kept = crate::native_sent::settle(from, dir, &is_marked_and_open)?;
+            git::init(dir, git::Made::ForFiles, git::Format::Sha1)?;
+            settle(&dir.join(".git"), &format!("https://github.com/{repo}"), false)?;
+            crate::native_sent::name_files(dir)?;
+            Ok::<Vec<String>, String>(kept)
+        })();
+        let kept = filled.map_err(|why| {
+            // half of it is no place for the next one
+            let left = remove_tree(dir).err().map(|why| format!("; it stays: {why}")).unwrap_or_default();
+            format!("the place {}: {why}{left}", dir.display())
+        })?;
         let kept = if kept.is_empty() { "nothing".to_string() } else { kept.join(", ") };
         say(&format!("{} has the files of the sender; kept from the jobs before: {kept}", dir.display()));
-        place.used(root, say);
-        Ok(place)
+        self.used(root, say);
+        Ok(())
     }
 
     /// Notes that the place was used, and removes the build folders of others when the disk has no room.
@@ -512,7 +535,8 @@ impl Place {
     fn hold(root: &Path, repo: &str, name: &str, wait: Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Place, String> {
         let folder = root.join(PLACES).join(repo.replace('/', "--"));
         private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        let lock = folder.join(format!("{name}.lock"));
+        let dir = folder.join(name);
+        let lock = lock_file_of(&dir);
         // a lock that is free can look taken for a moment: a program that starts right now has the open file until its exec
         let held = match crate::fsio::lock_file_for(&lock, Duration::from_secs(2).min(wait))? {
             Some(held) => held,
@@ -532,7 +556,6 @@ impl Place {
                 }
             }
         };
-        let dir = folder.join(name);
         // the box of the last job of the place, when its azci was killed: as long as it stands, its programs write here
         let stands = box_file(&dir);
         if let Ok(last) = crate::fsio::read_text_capped(&stands, 4096) {
@@ -864,11 +887,13 @@ pub struct Room {
     pub all: u64,
     pub cache: u64,
     pub places: u64,
+    /// The layers with the packages that jobs install.
+    pub layers: u64,
 }
 
 impl Room {
     fn of(all: u64) -> Room {
-        Room { all, cache: all / 5, places: all - all / 5 - all / 10 }
+        Room { all, cache: all / 5, places: all - all / 5 - all / 10, layers: all / 10 }
     }
 
     /// The room on this machine: the variable, the setting, or a third of the disk.
@@ -890,6 +915,11 @@ fn all_places(places: &Path) -> Vec<(std::time::SystemTime, PathBuf, Held)> {
     }
     found.sort_by(|one, other| (one.0, &one.1).cmp(&(other.0, &other.1)));
     found
+}
+
+/// The lock beside a place: whoever has it has the place.
+fn lock_file_of(dir: &Path) -> PathBuf {
+    dir.with_extension("lock")
 }
 
 /// The file beside a place whose time says when a job took it last.
@@ -948,7 +978,7 @@ fn make_room(places: &Path, own: &Path, most: u64, mut short: Short) -> Vec<Stri
             marked(&dir).iter().try_for_each(|folder| remove_tree(folder)).map(|()| "the build folder of ")
         } else {
             // the lock of a place that a job has stays with that job
-            let Ok(Some(_held)) = crate::fsio::lock_file(&dir.with_extension("lock")) else { continue };
+            let Ok(Some(_held)) = crate::fsio::lock_file(&lock_file_of(&dir)) else { continue };
             // a box that outlived its azci still writes there
             if fs::symlink_metadata(box_file(&dir)).is_ok() && crate::fsio::read_text_capped(&box_file(&dir), 4096).map_or(Left::Programs, |name| own_box::gone_from(name.trim())) == Left::Programs {
                 Err("the box of its last job does not end".to_string())
@@ -985,7 +1015,7 @@ pub fn room_line(root: &Path) -> Option<String> {
     let (room, size) = (Room::here(root), crate::textfmt::size);
     let places = there.iter().fold(0u64, |sum, (_, _, held)| sum.saturating_add(held.bytes));
     let cache = bytes_of(&cache_folder(root));
-    Some(format!("disk: native jobs may hold {} (AZCI_DISK_MAX_MB, or [disk] max_mb of ci.toml); now checkouts and build folders {} of {}, compile cache {} of {}", size(room.all), size(places), size(room.places), size(cache), size(room.cache)))
+    Some(format!("disk: native jobs may hold {} (AZCI_DISK_MAX_MB, or [disk] max_mb of ci.toml); now checkouts and build folders {} of {}, compile cache {} of {}, packages {} of {}", size(room.all), size(places), size(room.places), size(cache), size(room.cache), size(own_box::package_bytes(root)), size(room.layers)))
 }
 
 /// The folder of the compile cache of this lane. It is not the one of the person: jobs write there, and what they write goes into no program that
@@ -1208,9 +1238,7 @@ pub fn cache_variables(root: &Path, log: &Path) -> Vec<(String, String)> {
         ("AZCI_CACHE_LOG".to_string(), log.display().to_string()),
     ];
     variables.push(("AZCI_CACHE_DIR".to_string(), folder.display().to_string()));
-    if std::env::var_os("AZCI_CACHE_MAX_MB").is_none() {
-        variables.push(("AZCI_CACHE_MAX_MB".to_string(), most_cache_mb(root).to_string()));
-    }
+    variables.push(("AZCI_CACHE_MAX_MB".to_string(), most_cache_mb(root).to_string()));
     variables
 }
 
@@ -1448,7 +1476,7 @@ impl Own {
                 place.on_branch(branch, sha)?;
             }
             let limits = own_limits::Limits::here(line)?;
-            let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
+            let outside = own_box::Outside { by: own_box::By::Person, store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
             place.note_box(&own_box::name_of(&job.dir))?;
             let emulation = emulation_of(plan, &place.dir)?;
             note_handlers(&job, &emulation);
@@ -1511,15 +1539,18 @@ pub fn is_native(job: &Job) -> bool {
 /// Runs the command of the job in its folder. How it ended: its status, exit code and signal.
 pub fn supervise(store: &Store, job: &Job) -> native_linux::Done {
     if crate::native_sent::is_one(job) {
-        return told(job, crate::native_sent::run(store, job, &recorded));
+        return told(job, crate::native_sent::run(store, job, &crate::native_sent::ThisMachine { store }));
     }
     supervise_by(store, job, &recorded)
 }
 
 /// Runs the command of the job in a box of its own, and says in its log what the door closed and what the compile cache did.
-pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &crate::door_guest::Keeper) -> Result<(BoxEnd, own_box::Sealed), NotStarted> {
+pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &crate::door_guest::Keeper, boxes: &dyn own_box::Boxes) -> Result<(BoxEnd, Box<dyn own_box::Stands>), NotStarted> {
     let (command, machine) = (job.spec().command, processor::Machine::here());
-    let emulation = processor::Emulation::of(std::iter::empty(), &crate::azci_json::of(outside.files)?.unwrap_or_default().emulate);
+    let emulation = match outside.by {
+        By::Person => processor::Emulation::of(std::iter::empty(), &crate::azci_json::of(outside.files)?.unwrap_or_default().emulate),
+        By::Member { emulate, .. } => processor::Emulation::of(std::iter::empty(), emulate),
+    };
     match machine.check_script(&command, outside.files, outside.below, &emulation) {
         Ok(processor::Runs::Itself) => {}
         Ok(processor::Runs::Emulated(by)) => {
@@ -1530,23 +1561,34 @@ pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &c
     }
     note_handlers(job, &emulation);
     keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
-    let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(command.as_str())), node: None, emulation };
-    let sealed = own_box::Sealed::start(outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
-    let open = || private::append(&job.log_path()).map_err(|e| format!("{}: {e}", job.log_path().display()));
+    let packages = match outside.by {
+        By::Person => own_box::packages_in(std::iter::once(command.as_str())),
+        // a layer stays for days: the command of another member installs its packages into its box, and they go with it
+        By::Member { .. } => Vec::new(),
+    };
+    let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages, node: None, emulation };
+    let sealed = boxes.start(outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
     let vars = crate::environment::variables();
-    let own = std::env::current_exe().ok();
-    let (kept, left) = job_run::step_environment(vars, std::env::var(job_run::KEEP_VARIABLE).ok().as_deref(), own.as_deref());
-    if !left.is_empty() {
-        crate::ci_log::line(job, &job_run::left_out_text(&left));
-    }
+    let kept = match outside.by {
+        By::Person => {
+            let (kept, left) = job_run::step_environment(vars, std::env::var(job_run::KEEP_VARIABLE).ok().as_deref(), std::env::current_exe().ok().as_deref());
+            if !left.is_empty() {
+                crate::ci_log::line(job, &job_run::left_out_text(&left));
+            }
+            kept
+        }
+        // the sender reads the log: it says nothing about the variables of this machine
+        By::Member { .. } => job_run::member_environment(vars),
+    };
     let log = sealed.seen().join(CACHE_LOG);
     let mut more = cache_variables(&store.root, &log);
     let pass = keeper.let_native_in(sealed.seen(), 1, "the command")?;
     more.extend(pass.iter().flat_map(|(variables, _)| variables.clone()));
-    let mut step = sealed.step(&command, &merged(kept, &more, &[]));
-    step.command.stdout(open()?).stderr(open()?);
-    private::like_the_user(&mut step.command);
-    let end = run_noted(job, &sealed, step, COMMAND_LIMIT);
+    match outside.by {
+        By::Person => {}
+        By::Member { still, .. } => still()?,
+    }
+    let end = sealed.command(job, &command, &merged(kept, &more, &[]), COMMAND_LIMIT)?;
     if let (BoxEnd::Code(_), Some(foreign)) = (&end, machine.refused_in(&crate::stepwise::tail_of(&job.log_path()), outside.files, outside.below)) {
         crate::ci_log::line(job, &foreign.with_member(store));
     }
@@ -1569,8 +1611,8 @@ fn supervise_by(store: &Store, job: &Job, find: Find) -> native_linux::Done {
         private::make_folder(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
         let keeper = crate::door_guest::Keeper::for_a_command(store, &let_in, job, COMMAND_LIMIT.as_secs(), find)?;
         let limits = own_limits::Limits::here(in_its_box(repo, &crate::azci_approve::load_of(&store.root, top, common, None, find)?.rules)?)?;
-        let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
-        let (end, sealed) = in_a_box(store, job, &outside, &keeper)?;
+        let outside = own_box::Outside { by: own_box::By::Person, store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
+        let (end, sealed) = in_a_box(store, job, &outside, &keeper, &own_box::OfThisMachine)?;
         // the next git of the person that looks into such a folder starts the programs that its settings name
         match strangers(top) {
             Ok(after) => {

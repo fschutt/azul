@@ -133,7 +133,7 @@ pub fn state_on_box(store: &Store, job: &Job) -> Result<String, String> {
     let exit = state.exit.map_or(String::new(), |exit| format!(" (exit {exit})"));
     Ok(match state.status {
         JobStatus::Running => "running".to_string(),
-        JobStatus::Passed | JobStatus::Partly | JobStatus::Failed | JobStatus::Cancelled | JobStatus::Lost | JobStatus::NotKnown => {
+        JobStatus::Passed | JobStatus::Partly | JobStatus::Failed | JobStatus::Cancelled | JobStatus::Lost | JobStatus::NotStarted | JobStatus::NotKnown => {
             format!("{}{exit}, {} s there", state.status.word(), state.seconds)
         }
     })
@@ -460,6 +460,7 @@ pub(super) async fn late_word(setup: &Setup, caller: &Caller, target: &Target, c
         JobStatus::Passed => Late::Ended { status: Status::Passed, exit, at_ms },
         JobStatus::Partly => Late::Ended { status: Status::Partly, exit, at_ms },
         JobStatus::Failed => Late::Ended { status: Status::Failed, exit, at_ms },
+        JobStatus::NotStarted => Late::Ended { status: Status::Failed, exit: Some(i32::from(end::NOT_RUN_EXIT)), at_ms },
         JobStatus::Lost => Late::Ended { status: Status::Lost, exit, at_ms },
         JobStatus::NotKnown => Late::NotKnown { at_ms },
     })
@@ -534,6 +535,8 @@ fn end_of(status: JobStatus, exit: Option<i32>, missing: &[String]) -> (Status, 
         JobStatus::Failed => (Status::Failed, bad),
         JobStatus::Cancelled => (Status::Cancelled, bad),
         JobStatus::Lost => (Status::Lost, bad),
+        // the code of a command that ran is another one
+        JobStatus::NotStarted => (Status::Failed, Some(i32::from(end::NOT_RUN_EXIT))),
         JobStatus::Running | JobStatus::NotKnown => (Status::Failed, bad.or(Some(1))),
     }
 }
@@ -571,6 +574,12 @@ fn finish(job: &Job, record: &Record, outcome: &Outcome) {
             end(job, Status::Failed, exit, Some(&format!("what is not here could not be written down: {why}")));
             return;
         }
+    }
+    if outcome.status == JobStatus::NotStarted {
+        let mut state = job.state();
+        state.printed = Printed::NotStarted(format!("it did not start on {}, and its log says why", record.node));
+        // drop: the next write of the state says how the job ended, and it fails in the same way
+        let _ = job.write_state(&state);
     }
     end(job, status, exit, None);
 }

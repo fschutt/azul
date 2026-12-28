@@ -140,13 +140,51 @@ impl Drop for Room {
     }
 }
 
-/// Waits until the memory of the slice has room for `limits` beside the boxes that stand.
-pub fn room(folder: &Path, name: &str, limits: Limits, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Room, NoBox> {
-    room_in(memory_mb().unwrap_or(0) / 2, folder, name, limits.memory, std::time::Duration::from_secs(3), stop, say)
+/// For whom a box asks for memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum For {
+    /// The person at this machine: such a job waits as long as it takes, and one alone always has room.
+    Person,
+    /// Another member of the network. It waits this long, and what a small box needs stays free beside it: the last place is the person's.
+    Member { wait: std::time::Duration },
 }
 
-/// The same for `wants` of `all` megabytes. One alone always has room.
-pub fn room_in(all: u64, folder: &Path, name: &str, wants: u64, again: std::time::Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Room, NoBox> {
+impl For {
+    /// What stays free beside a box, in MB.
+    fn keeps_free(self) -> u64 {
+        match self {
+            For::Person => 0,
+            For::Member { .. } => Limits::small().memory,
+        }
+    }
+}
+
+/// Whether this machine can ever give a box with these limits to a job of another member.
+pub fn fits_a_member(limits: Limits) -> Result<(), NoBox> {
+    fits_in(memory_mb().unwrap_or(0) / 2, limits.memory)
+}
+
+fn fits_in(all: u64, wants: u64) -> Result<(), NoBox> {
+    let needs = wants.saturating_add(Limits::small().memory);
+    if needs > all { Err(NoBox::LastIsThePersons { all, needs }) } else { Ok(()) }
+}
+
+/// Waits until the memory of the slice has room for `limits` beside the boxes that stand.
+pub fn room(folder: &Path, name: &str, limits: Limits, whom: For, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Room, NoBox> {
+    room_in(memory_mb().unwrap_or(0) / 2, folder, name, limits.memory, whom, std::time::Duration::from_secs(3), stop, say)
+}
+
+/// The same for `wants` of `all` megabytes.
+#[allow(clippy::too_many_arguments)]
+pub fn room_in(all: u64, folder: &Path, name: &str, wants: u64, whom: For, again: std::time::Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Room, NoBox> {
+    let most = match whom {
+        For::Person => None,
+        For::Member { wait } => {
+            fits_in(all, wants)?;
+            Some(wait)
+        }
+    };
+    let began = std::time::Instant::now();
     crate::private::make_folder(folder).map_err(|e| crate::fsio::io_error(folder, &e))?;
     let file = folder.join(format!("{name}.wants"));
     let mut told = false;
@@ -160,7 +198,7 @@ pub fn room_in(all: u64, folder: &Path, name: &str, wants: u64, again: std::time
                     None => sum = fs::read_to_string(&entry).ok().and_then(|text| text.trim().parse::<u64>().ok()).unwrap_or(all).saturating_add(sum),
                 }
             }
-            if sum > 0 && wants.saturating_add(sum) > all {
+            if sum > 0 && wants.saturating_add(sum).saturating_add(whom.keeps_free()) > all {
                 return Ok(None);
             }
             let held = crate::fsio::lock_file(&file)?.ok_or("the job has a box already")?;
@@ -172,6 +210,9 @@ pub fn room_in(all: u64, folder: &Path, name: &str, wants: u64, again: std::time
         }
         if stop() {
             return Err(NoBox::Cancelled);
+        }
+        if let Some(wait) = most.filter(|wait| began.elapsed() >= *wait) {
+            return Err(NoBox::NoMemoryFor { minutes: wait.as_secs() / 60 });
         }
         if !std::mem::replace(&mut told, true) {
             say(&format!("the native jobs that run have the {all} MB of memory that all together may take: this one waits"));

@@ -820,6 +820,8 @@ pub static COMMANDS: &[Cmd] = &[
             "azci set keys file",
             "azci set compiled-modules local",
             "azci set compiled-modules signed",
+            "azci set native-from-members on",
+            "azci set native-from-members off",
             "azci set storage-location LOCATION",
             "azci set storage-location off",
             "azci set storage-when-full evict",

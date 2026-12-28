@@ -66,8 +66,10 @@ pub struct Row {
     pub agent: bool,
     /// What the owner decided for it.
     pub rule: Rule,
-    /// Whether native jobs of other machines run there.
+    /// Whether the owner lets native jobs of other machines run there.
     pub native: bool,
+    /// Whether it takes them, as it says itself: the person there decides too. `None` when it did not say.
+    pub native_there: Option<NativeJobs>,
     pub follows: Follows,
     /// Whether it takes heavy runs of others as it is now; `None` when it did not say.
     pub heavy: Option<HeavyRuns>,
@@ -131,6 +133,7 @@ pub fn look(store: &Store, home: &Home) -> Result<Option<Overview>, String> {
             agent: member.role == Role::Agent,
             rule: held.as_ref().map(|held| held.record.rule_of(&id)).unwrap_or_default(),
             native: held.as_ref().is_some_and(|held| held.record.native_of(&id)),
+            native_there: part.as_ref().and_then(|part| NativeJobs::of_tag(part["native"].as_str()?)),
             follows: follows_of(&answer),
             heavy: part.as_ref().and_then(|part| HeavyRuns::of_tag(part["heavy"].as_str()?)),
             compute: part.as_ref().and_then(|part| Compute::of_tag(part["compute"].as_str()?)),
@@ -167,36 +170,31 @@ async fn ask(caller: &Caller, target: &Target) -> Result<Value, String> {
     Ok(pong.about)
 }
 
-/// Signs `rule` for the machine `id` and hands the settings out. `was`: the rule that the change was made from; when another one holds by
-/// now, nothing is signed. What each machine follows afterwards.
-pub fn save(store: &Store, home: &Home, id: &str, was: &Rule, rule: Rule) -> Result<Overview, String> {
+/// What the owner decides for one machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Decided {
+    pub rule: Rule,
+    /// Native jobs of other machines run there, when the person there says yes too.
+    pub native: bool,
+}
+
+/// Signs `now` for the machine `id` and hands the settings out. `was`: what the change was made from; when something else holds by now, nothing is
+/// signed. What each machine follows afterwards.
+pub fn save(store: &Store, home: &Home, id: &str, was: &Decided, now: Decided) -> Result<Overview, String> {
     let owner = keys::load_owner(home)?.ok_or("only the machine with the owner key changes the settings of the machines")?;
     // a record that this machine lost comes back from the others first: the settings of the other machines stay in it
     let known = look(store, home)?.ok_or_else(|| client::no_network(home))?;
-    if !known.rows.iter().any(|row| row.id == id) {
-        return Err("there is no such machine in the network any more".to_string());
-    }
-    rights::commit(home, &owner, rights::Part::Machines, |record| {
-        if record.rule_of(id) != *was {
-            return Err("somebody else changed the settings of this machine meanwhile".to_string());
-        }
-        record.set(id, rule);
-        Ok(())
-    })?;
-    look(store, home)?.ok_or_else(|| client::no_network(home))
-}
-
-/// Switches the native jobs of other machines for the machine `id`, signs that and hands the settings out. What each machine follows afterwards.
-pub fn set_native(store: &Store, home: &Home, id: &str, native: bool) -> Result<Overview, String> {
-    let owner = keys::load_owner(home)?.ok_or("only the machine with the owner key changes the settings of the machines")?;
-    let known = look(store, home)?.ok_or_else(|| client::no_network(home))?;
     match known.rows.iter().find(|row| row.id == id) {
         None => return Err("there is no such machine in the network any more".to_string()),
-        Some(row) if row.agent => return Err("an agent of the network takes no jobs".to_string()),
+        Some(row) if row.agent && now.native => return Err("an agent of the network takes no jobs".to_string()),
         Some(_) => {}
     }
     rights::commit(home, &owner, rights::Part::Machines, |record| {
-        record.set_native(id, native);
+        if (Decided { rule: record.rule_of(id), native: record.native_of(id) }) != *was {
+            return Err("somebody else changed the settings of this machine meanwhile".to_string());
+        }
+        record.set(id, now.rule);
+        record.set_native(id, now.native);
         Ok(())
     })?;
     look(store, home)?.ok_or_else(|| client::no_network(home))

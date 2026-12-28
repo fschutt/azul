@@ -4,20 +4,23 @@
 //!
 //! - the owner of the network switched the native jobs of other machines on for this machine, in the settings that he signs (`mesh/net/rights.rs`), and
 //!   those settings let this sender send;
+//! - the person at this machine said yes too (`azci set native-from-members on`): each of the two can say no;
 //! - the line `native` of the azci.json of the repository is approved, as this machine finds the approval, and it counts for the files that came;
 //! - the job brings no secret and no tool of its own;
 //! - it is for the processor of this machine, and this machine makes the closed box in which a native job runs.
 //!
 //! It is asked when the job is offered, before a nonce or a file of it is taken, again when the files are here, and by the process that runs the
-//! job. The switch is off until somebody turns it on.
+//! job: at its start, when it has waited for its place, and when its box stands, directly before the command. Both switches are off until somebody turns
+//! them on.
 //!
 //! What cannot be known: the name of the repository is the word of the sender, whose key signed the job. A member that may send jobs can name an
 //! approved repository and send other files. What holds the command then is the box: it has the limits of the approved line and the hosts that were
-//! approved, and sees no file of this machine but its own place, the programs, and what was fetched and compiled for the repository, to read.
+//! approved, and sees no file of this machine but its own place, the programs, and what was fetched and compiled for the repository, to read. So whoever
+//! may send can read the compile cache and the cargo folders of an approved repository, also of a private one.
 //!
 //! The question travels as the command of a signed job, one line: `@azci-native {json}`. An older azci hands it to bash, which knows no such program.
-//! The files run in a place that only such commands use; what is the same as before keeps its time, and the build folders of cargo stay. The files that
-//! the command writes stay here.
+//! The files run in a place that only the commands of this sender for this repository use; what is the same as before keeps its time, and the build folders
+//! of cargo stay. The files that the command writes stay here.
 
 use std::{
     collections::BTreeSet,
@@ -29,7 +32,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::{
-    azci_approve::{self, native_lane, Find, Sent},
+    approval::{Approval, Loaded, Shut},
+    azci_approve::{self, native_lane, Find, NotTaken, Sent},
     azci_json,
     ci_ask,
     door_guest::{Keeper, Opening, Work},
@@ -40,11 +44,11 @@ use crate::{
     own_box,
     own_end::{BoxEnd, NotStarted},
     own_lane::{self, Admitted, Place},
-    own_limits::Limits,
+    own_limits::{self, Limits},
     plan::{arch_name, arch_of, this_arch},
     private,
     refusal::{Brings, Fault, Refusal},
-    rights::{self, Applied, Size},
+    rights::{self, Applied, OfMembers, Size},
     runner,
     workflow::Arch,
 };
@@ -122,8 +126,8 @@ impl Ask {
     }
 
     /// Whether this machine runs the job for `sender`, as far as it can say before the files are here. `find` gives the approvals.
-    pub fn admit(&self, applied: &Applied, sender: &str, find: Find) -> Result<(), Refusal> {
-        applied.takes_native(&rights::kinds_of(&self.command), sender, Size::here())?;
+    pub fn admit(&self, applied: &Applied, here: OfMembers, sender: &str, find: Find) -> Result<(), Refusal> {
+        applied.takes_native(&rights::kinds_of(&self.command), here, sender, Size::here())?;
         if self.arch != this_arch() {
             return Err(Refusal::Processor { wanted: self.arch, here: this_arch() });
         }
@@ -139,7 +143,7 @@ impl Ask {
 pub fn question(store: &Store, of: &Admitted, arch: Arch, command: &str) -> Result<Ask, String> {
     let loaded = azci_approve::load_of(&store.root, &of.top, &of.common, None, &azci_approve::recorded)?;
     own_lane::in_its_box(&of.repo, &loaded.rules).map_err(|why| why.to_string())?;
-    let below = of.below.to_str().ok_or("the name of this folder is no text")?.replace('\\', "/");
+    let below = name_in_git(of.below.to_str().ok_or("the name of this folder is no text")?);
     let file = azci_json::text_of(&of.top)?.as_deref().map(azci_json::digest_of);
     let sent = Sent { repository: format!("{HOST}{}", of.repo), commit: own_lane::head_of(&of.top)?, file, known: loaded.known, asks: loaded.rules.asks, by_person: BTreeSet::new() };
     Ask::parse(&Ask { arch, below, command: command.to_string(), sent }.to_command())
@@ -159,6 +163,58 @@ pub fn question_of(job: &Job) -> Result<Option<String>, String> {
 // ---------------------------------------------------------------------------------------------------------------
 // the machine that runs it
 
+/// What a sent command asks of the machine that runs it. A test gives answers of its own.
+pub trait Here {
+    /// What the owner of the network and the person at this machine say now.
+    fn applied(&self) -> Result<(Applied, OfMembers), Refusal>;
+    fn approval(&self, repository: &str) -> Result<Option<Approval>, Shut>;
+    /// The rules of the files in `root`, as the approval of this machine counts them.
+    fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded, NotTaken>;
+    fn boxes(&self) -> &dyn own_box::Boxes;
+}
+
+pub struct ThisMachine<'a> {
+    pub store: &'a Store,
+}
+
+impl Here for ThisMachine<'_> {
+    fn applied(&self) -> Result<(Applied, OfMembers), Refusal> {
+        Ok((rights::here()?.ok_or(Refusal::Unreadable(Fault::NoNetwork))?, rights::native_of_members()?))
+    }
+
+    fn approval(&self, repository: &str) -> Result<Option<Approval>, Shut> {
+        azci_approve::recorded(repository)
+    }
+
+    fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded, NotTaken> {
+        azci_approve::for_sent(&self.store.root, root, sent, &[])
+    }
+
+    fn boxes(&self) -> &dyn own_box::Boxes {
+        &own_box::OfThisMachine
+    }
+}
+
+/// What holds for a sent command at one moment.
+struct Look {
+    loaded: Loaded,
+    limits: Limits,
+    /// The processors that it may emulate. The azci.json of the files is the word of the sender, so its list counts only when it is the approved file.
+    emulate: BTreeSet<Arch>,
+}
+
+/// Asks everything that lets the command run here: both switches, the approval, the files in `files`, and what the machine has room for.
+fn look(here: &dyn Here, ask: &Ask, sender: &str, files: &Path) -> Result<Look, NotStarted> {
+    let (applied, of_members) = here.applied().map_err(String::from)?;
+    ask.admit(&applied, of_members, sender, &|repository| here.approval(repository)).map_err(String::from)?;
+    let loaded = here.loaded(files, &ask.sent).map_err(String::from)?;
+    let limits = Limits::here(own_lane::in_its_box(ask.repository()?, &loaded.rules)?)?;
+    own_limits::fits_a_member(limits)?;
+    let approved = here.approval(&ask.sent.repository).ok().flatten().and_then(|approval| approval.file);
+    let emulate = if approved.is_some() && approved == ask.sent.file { azci_json::of(files)?.unwrap_or_default().emulate } else { BTreeSet::new() };
+    Ok(Look { loaded, limits, emulate })
+}
+
 /// Whether the job is a native command that another machine sent.
 pub fn is_one(job: &Job) -> bool {
     job.dir.join(SENT_FILE).is_file()
@@ -168,12 +224,13 @@ pub fn is_one(job: &Job) -> bool {
 pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Job, String> {
     let ask = Ask::parse(&spec.command)?;
     brings_nothing(spec, secrets)?;
-    let applied = rights::here()?.ok_or(Refusal::Unreadable(Fault::NoNetwork))?;
-    ask.admit(&applied, sender, &azci_approve::recorded)?;
+    let here = ThisMachine { store };
+    let (applied, of_members) = here.applied()?;
+    ask.admit(&applied, of_members, sender, &azci_approve::recorded)?;
     if native_linux::current_uid() == 0 {
         return Err(crate::own_end::Refused::Root.to_string());
     }
-    own_box::possible(&store.root).map_err(|why| Refusal::NoBox(why.to_string()))?;
+    here.boxes().possible(&store.root).map_err(|why| Refusal::NoBox(why.to_string()))?;
     crate::disk_guard::admit(store)?;
     crate::retention::admit(store)?;
     let job = store.create(&Spec { command: ask.command.clone(), ..Spec::default() }).map_err(|e| format!("new job: {e}"))?;
@@ -188,8 +245,7 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mu
         if let Some(path) = crate::ci_box::git_inside(&job.work())? {
             return Err(format!("the files of the job hold {}: a git folder is not taken from another machine", path.strip_prefix(job.work()).unwrap_or(&path).display()));
         }
-        let loaded = azci_approve::for_sent(&store.root, &job.work(), &ask.sent, &[])?;
-        own_lane::in_its_box(ask.repository()?, &loaded.rules).map(|_| ()).map_err(|why| why.to_string())
+        look(&here, &ask, sender, &job.work()).map(|_| ()).map_err(|why| why.to_string())
     })();
     made.map_err(|why| runner::failed(&job, why))?;
     runner::launch(store, &job, &[])?;
@@ -207,18 +263,18 @@ pub fn brings_nothing(spec: &Spec, secrets: &[u8]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Runs the command in its place. Everything is asked again here: a switch or an approval that was taken back meanwhile stops it.
-pub fn run(store: &Store, job: &Job, find: Find) -> Result<BoxEnd, NotStarted> {
+/// Runs the command in its place. Everything is asked again here, after each wait too: a switch or an approval that was taken back meanwhile stops it.
+pub fn run(store: &Store, job: &Job, here: &dyn Here) -> Result<BoxEnd, NotStarted> {
     let value: Value = serde_json::from_str(&crate::fsio::read_text_capped(&job.dir.join(SENT_FILE), MOST_BYTES * 2)?).map_err(|e| format!("who sent the job: {e}"))?;
     let part = |key: &str| value[key].as_str().ok_or_else(|| format!("the job does not say its {key}"));
     let (sender, ask) = (part("sender")?, Ask::parse(part("question")?)?);
-    let applied = rights::here().and_then(|applied| applied.ok_or(Refusal::Unreadable(Fault::NoNetwork))).map_err(String::from)?;
-    ask.admit(&applied, sender, find).map_err(String::from)?;
+    // what does not hold now waits for nothing
+    let Look { .. } = look(here, &ask, sender, &job.work())?;
     let repo = ask.repository()?;
-    let loaded = azci_approve::for_sent(&store.root, &job.work(), &ask.sent, &[]).map_err(String::from)?;
-    let limits = Limits::here(own_lane::in_its_box(repo, &loaded.rules)?)?;
     let stop = || job.cancel_requested();
-    let place = Place::of_sent(&store.root, &job.work(), repo, own_lane::MOST_WAIT, &stop, &mut |text| crate::ci_log::line(job, text))?;
+    let place = Place::of_member(&store.root, sender, repo, own_lane::MOST_WAIT, &stop, &mut |text| crate::ci_log::line(job, text))?;
+    let Look { loaded, limits, emulate } = look(here, &ask, sender, &job.work())?;
+    place.fill(&store.root, &job.work(), repo, &mut |text| crate::ci_log::line(job, text))?;
     if !place.dir.join(&ask.below).is_dir() {
         return Err(format!("the files of the job have no folder {}", ask.below).into());
     }
@@ -234,12 +290,17 @@ pub fn run(store: &Store, job: &Job, find: Find) -> Result<BoxEnd, NotStarted> {
         store, root: &place.dir, clone: &place.dir, facts: &facts, workflow: "a command of another machine", job: &name, work: Work::Command(&ask.command),
         permissions: crate::github_rights::Rights::default(), has_engine: true, away: true, seconds, native: true, no_login: true,
     };
+    let counted = loaded.rules.clone();
+    let still = || {
+        let now = look(here, &ask, sender, &place.dir)?;
+        if now.loaded.rules == counted && now.limits == limits && now.emulate == emulate { Ok(()) } else { Err(NotStarted::NotReady(format!("what is approved here for {repo} changed while the job waited: send it again"))) }
+    };
     let keeper = Keeper::open(&opening, loaded, &crate::secrets::pack(&crate::secrets::Values::default())).map(|(keeper, _, _)| keeper)?;
     // what such a command compiles and fetches stays in its place and never comes to a job of this machine
     let cache = own_lane::cache_folder(&store.root).join(repo.replace('/', "--"));
-    let outside = own_box::Outside { store: &store.root, limits, stop: &stop, job: &job.dir, files: &place.dir, below: Path::new(&ask.below), temporary: &temporary, persons: None, keeps: false, repo, cache };
+    let outside = own_box::Outside { by: own_box::By::Member { emulate: &emulate, still: &still }, store: &store.root, limits, stop: &stop, job: &job.dir, files: &place.dir, below: Path::new(&ask.below), temporary: &temporary, persons: None, keeps: false, repo, cache };
     place.note_box(&own_box::name_of(&job.dir))?;
-    own_lane::in_a_box(store, job, &outside, &keeper).map(|(end, _)| end)
+    own_lane::in_a_box(store, job, &outside, &keeper, here.boxes()).map(|(end, _)| end)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -283,11 +344,32 @@ fn same_bytes(one: &Path, other: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// Moves the files of `from` into the place `to`. A file that is the same there stays, with its time, so a build tool sees what changed. What `from` does
-/// not have goes, but for the build folders that `keeps` names: their names are the answer. No link in the place is followed.
+/// Puts what lies at `new` to `old`, with the time of now. The files of a job are written when it comes, and it can wait for its place while the job before
+/// it compiles: with their own time a build tool would take them for older than what it made of the other ones, and what passed would be the job before.
+fn moved(new: &Path, old: &Path) -> std::io::Result<Moved> {
+    if fs::symlink_metadata(new)?.is_symlink() {
+        fs::rename(new, old)?;
+        return Ok(Moved::Link);
+    }
+    fs::rename(new, old)?;
+    fs::File::open(old)?.set_modified(std::time::SystemTime::now())?;
+    Ok(Moved::File)
+}
+
+/// What was moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moved {
+    File,
+    /// A build tool asks for the time of the file behind it, which says nothing about the link.
+    Link,
+}
+
+/// Moves the files of `from` into the place `to`. A file that is the same there stays, with its time, and one that is moved is newer than all that was there,
+/// so a build tool sees what changed. What `from` does not have goes, but for the build folders that `keeps` names: their names are the answer. When a
+/// link changed they go too. No link in the place is followed.
 pub fn settle(from: &Path, to: &Path, keeps: &dyn Fn(&Path) -> bool) -> Result<Vec<String>, String> {
     private::make_folder(to).map_err(|e| io_error(to, &e))?;
-    let (mut kept, mut todo) = (Vec::new(), vec![PathBuf::new()]);
+    let (mut kept, mut todo, mut links) = (Vec::new(), vec![PathBuf::new()], false);
     let is_folder = |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
     while let Some(at) = todo.pop() {
         let (source, target) = (from.join(&at), to.join(&at));
@@ -313,12 +395,20 @@ pub fn settle(from: &Path, to: &Path, keeps: &dyn Fn(&Path) -> bool) -> Result<V
                 todo.push(at.join(&name));
             } else if !is_same(&new, &old) {
                 own_lane::remove_tree(&old)?;
-                fs::rename(&new, &old).map_err(|e| io_error(&old, &e))?;
+                links |= moved(&new, &old).map_err(|e| io_error(&old, &e))? == Moved::Link;
             }
         }
     }
+    if links {
+        kept.drain(..).try_for_each(|folder: String| own_lane::remove_tree(&to.join(folder)))?;
+    }
     kept.sort();
     Ok(kept)
+}
+
+/// The name of a file as git has it. A backslash parts folders on Windows, and elsewhere it is a letter like others.
+fn name_in_git(name: &str) -> String {
+    if cfg!(windows) { name.replace('\\', "/") } else { name.to_string() }
 }
 
 /// Tells the new repository of a place which files are in it, as `git add -N` does: a tool that asks git for the files finds them. It has no commit. The
@@ -336,7 +426,7 @@ pub fn name_files(place: &Path) -> Result<(), String> {
             if entry.file_type().map_err(|e| io_error(&path, &e))?.is_dir() {
                 todo.push(name);
             } else if let Some(name) = name.to_str() {
-                names.extend_from_slice(name.replace('\\', "/").as_bytes());
+                names.extend_from_slice(name_in_git(name).as_bytes());
                 names.push(0);
             }
         }
