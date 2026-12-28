@@ -84,7 +84,7 @@ impl Server {
     pub fn spawn(runner: Arc<Runner>, listener: UnixListener, path: PathBuf) -> Server {
         let stopping = Arc::new(AtomicBool::new(false));
         let (loop_stopping, loop_runner) = (Arc::clone(&stopping), runner);
-        let thread = thread::Builder::new().name("azrun-accept".to_string()).spawn(move || accept_loop(&loop_runner, &listener, &loop_stopping)).ok();
+        let thread = thread::Builder::new().name("azrun-accept".to_string()).spawn(move || crate::fault::again("azrun", "the door for the proxy", &|| loop_stopping.load(Ordering::SeqCst), &mut || accept_loop(&loop_runner, &listener, &loop_stopping))).ok();
         Server { path, stopping, thread: Mutex::new(thread) }
     }
 
