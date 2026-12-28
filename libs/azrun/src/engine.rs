@@ -102,8 +102,6 @@ pub(crate) fn kept(engine: &Engine) -> Kept {
 pub(crate) fn may_start(kept: Kept) -> Result<(), NoLine> {
     match kept {
         Kept::NotAsked | Kept::EngineAgreed | Kept::Files | Kept::FilesAndPorts => Ok(()),
-        // Another system than Linux has no such walls: there a person tries a site of his own.
-        Kept::EngineOnly if !cfg!(target_os = "linux") => Ok(()),
         Kept::EngineOnly => Err("no app starts on this server: it has no Landlock, which keeps a website out of the files of the others. It needs Linux 5.13 or newer with Landlock switched on. On a machine whose websites are all your own: azrun serve --without-landlock".into()),
     }
 }
