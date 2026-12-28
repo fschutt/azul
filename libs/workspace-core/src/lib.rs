@@ -326,3 +326,8 @@ mod upgrade_tests;
 mod words_tests;
 #[cfg(test)]
 mod zone_net_tests;
+
+// the update with the real programs
+#[cfg(all(test, feature = "mail-names", unix))]
+#[path = "mail_update_live_test.rs"]
+mod mail_update_live_test;
