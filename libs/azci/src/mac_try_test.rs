@@ -36,3 +36,19 @@ fn a_job_that_ends_by_itself_was_not_held() {
     assert_eq!(held(&ran(BoxEnd::Passed), memory), Tried::GotOut);
     assert_eq!(held(&ran(BoxEnd::NotStarted("x".to_string().into())), memory), Tried::NotTried);
 }
+
+#[test]
+fn what_this_mac_refuses_anyway_proves_nothing() {
+    let mut acts = BTreeMap::from([(Act::Ping, Tried::Refused), (Act::SendUdp, Tried::Refused), (Act::LookUpName, Tried::GotOut), (Act::ReadKeyFile, Tried::Refused)]);
+    compared(&mut acts, &BTreeMap::from([(Act::Ping, Tried::Refused), (Act::SendUdp, Tried::GotOut), (Act::LookUpName, Tried::Refused)]));
+    assert_eq!(acts, BTreeMap::from([(Act::Ping, Tried::NotTried), (Act::SendUdp, Tried::Refused), (Act::LookUpName, Tried::GotOut), (Act::ReadKeyFile, Tried::Refused)]));
+}
+
+#[test]
+fn an_open_point_is_open_only_while_its_gap_is_told() {
+    let lack = Gap::NoUser(crate::mac_user::Lack::NoAccount);
+    assert_eq!(open_here(Act::OpenAzciProcess, &[Gap::SeesNumbers, lack.clone()]), Some(&lack));
+    assert_eq!(open_here(Act::OpenAzciProcess, &[Gap::SeesNumbers, Gap::NoShare, Gap::NoMachine]), None);
+    assert_eq!(open_here(Act::ListProcesses, &[Gap::SeesNumbers]), Some(&Gap::SeesNumbers));
+    assert_eq!(open_here(Act::ReadKeyFile, &[lack, Gap::SeesNumbers]), None);
+}

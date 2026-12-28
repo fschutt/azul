@@ -1491,7 +1491,7 @@ fn supervise_by(store: &Store, job: &Job, find: Find) -> native_linux::Done {
         BoxEnd::Passed => done(Status::Passed, end.exit(), None, None),
         BoxEnd::Limit(Limit::Memory { megabytes }) => done(Status::Failed, None, None, Some(Full::Memory(*megabytes))),
         BoxEnd::Limit(Limit::MachineFull { .. }) => done(Status::Failed, None, None, Some(Full::Disk)),
-        BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::NotCounted(_)) | BoxEnd::Code(_) | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_) => {
+        BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::SharedObjects { .. } | Limit::NotCounted(_)) | BoxEnd::Code(_) | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_) => {
             done(Status::Failed, end.exit(), None, None)
         }
         BoxEnd::Signal(signal) => done(Status::Failed, None, Some(*signal), None),

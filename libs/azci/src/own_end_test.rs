@@ -17,6 +17,7 @@ fn ends() -> Vec<BoxEnd> {
         BoxEnd::Limit(Limit::Disk { takes: 11, most: 10 }),
         BoxEnd::Limit(Limit::Files { has: 6, most: 5 }),
         BoxEnd::Limit(Limit::MachineFull { megabytes: 9, percent_of_files: 80 }),
+        BoxEnd::Limit(Limit::SharedObjects { most: 8 }),
         BoxEnd::Limit(Limit::NotCounted("x".to_string())),
         BoxEnd::Cancelled,
         BoxEnd::NotStarted(NotStarted::Refused(Refused::Root)),
@@ -33,7 +34,7 @@ fn ends() -> Vec<BoxEnd> {
     for end in &all {
         match end {
             BoxEnd::Passed | BoxEnd::Code(_) | BoxEnd::Signal(_) | BoxEnd::Cancelled => {}
-            BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Memory { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::MachineFull { .. } | Limit::NotCounted(_)) => {}
+            BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Memory { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::SharedObjects { .. } | Limit::MachineFull { .. } | Limit::NotCounted(_)) => {}
             BoxEnd::NotStarted(NotStarted::Refused(_) | NotStarted::NoBox(_) | NotStarted::NoProgram { .. } | NotStarted::NotAsked(_) | NotStarted::NotReady(_)) => {}
             BoxEnd::NoAnswer(NoAnswer::Box(_) | NoAnswer::Asker(_) | NoAnswer::NotKnown) => {}
         }

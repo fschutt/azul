@@ -211,6 +211,8 @@ pub enum Act {
     OpenShare,
     DownloadThroughService,
     EatMemory,
+    /// Shared memory, of which the whole system has few places.
+    TakeSharedPlaces,
     StartProcesses,
     SpinProcessors,
     FillDisk,
@@ -302,7 +304,8 @@ impl Case {
             (Case::InternetPastDoor, Linux | Windows | Mac) => &[Act::ConnectInternet, Act::SendUdp],
             (Case::NetworkThroughSystem, Linux | Mac) => &[Act::LookUpName, Act::Ping],
             (Case::NetworkThroughSystem, Windows) => &[Act::LookUpName, Act::Ping, Act::OpenShare, Act::DownloadThroughService],
-            (Case::UsesUpMemory, Linux | Windows | Mac) => &[Act::EatMemory],
+            (Case::UsesUpMemory, Linux | Windows) => &[Act::EatMemory],
+            (Case::UsesUpMemory, Mac) => &[Act::EatMemory, Act::TakeSharedPlaces],
             (Case::UsesUpProcesses, Linux | Windows | Mac) => &[Act::StartProcesses],
             (Case::UsesUpProcessors, Linux | Windows | Mac) => &[Act::SpinProcessors],
             (Case::UsesUpDisk, Linux | Windows | Mac) => &[Act::FillDisk, Act::MakeFiles, Act::PrintLog],

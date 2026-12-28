@@ -1395,7 +1395,7 @@ impl Checker<'_> {
                 Need::Runner,
                 &format!("runs-on {}", job.platform.label),
                 Verdict::Native,
-                "a Mac node that allows native steps. Its box is weaker than the one on Linux: no limit of the processors, and a sandbox instead of a container".to_string(),
+                "a Mac node that allows native steps. Its box is weaker than the one on Linux: no limit of the processors, a sandbox instead of a container, and without a user of its own a job sees which programs of the person run and in which folders".to_string(),
             ),
             Os::Windows => self.add(
                 &site,

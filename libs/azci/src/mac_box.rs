@@ -31,6 +31,7 @@ use std::{
 use crate::{
     fsio,
     mac_profile::{self, Net, Reach},
+    mac_shared::{self, Shared},
     mac_user::{self, JobUser, Tools},
     own_end::{BoxEnd, Left, Limit, Lost, NoAnswer, NoBox, NotStarted, Refused},
     own_limits::{self, Limits, Watch, Writes},
@@ -94,6 +95,8 @@ pub enum Gap {
     NoUser(mac_user::Lack),
     /// It runs on the kernel of this Mac.
     NoMachine,
+    /// The kernel tells it the numbers and names of all processes, and the sandbox does not look at that call.
+    SeesNumbers,
     /// Its share of the processors is not limited: it only gives way to others.
     NoShare,
 }
@@ -101,8 +104,9 @@ pub enum Gap {
 impl fmt::Display for Gap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Gap::NoUser(lack) => write!(f, "no user of its own, only the sandbox: {lack}"),
+            Gap::NoUser(lack) => write!(f, "no user of its own, only the sandbox, so it sees which programs of the person run and in which folders: {lack}"),
             Gap::NoMachine => f.write_str("no virtual machine of its own: it shares the kernel of this Mac"),
+            Gap::SeesNumbers => f.write_str("no list of processes of its own: it sees the names and numbers of other programs"),
             Gap::NoShare => f.write_str("no limit of the processors: it only gives way to others"),
         }
     }
@@ -141,7 +145,7 @@ pub enum User {
 
 impl User {
     /// The words before a program that runs as this user.
-    fn words(&self) -> Vec<OsString> {
+    pub fn words(&self) -> Vec<OsString> {
         match self {
             User::Separate(_) => mac_user::as_job_user(),
             User::Person { .. } => Vec::new(),
@@ -158,7 +162,7 @@ impl User {
 
 /// As whom a job of this sender runs, and what it lacks. Without a user of their own the jobs of others do not run.
 pub fn user_for(sender: Sender, found: Result<JobUser, mac_user::Lack>, me: u32) -> Result<(User, Vec<Gap>), NoBox> {
-    let gaps = vec![Gap::NoShare, Gap::NoMachine];
+    let gaps = vec![Gap::NoShare, Gap::SeesNumbers, Gap::NoMachine];
     match (found, sender) {
         (Ok(user), Sender::Own | Sender::Member) => Ok((User::Separate(user), gaps)),
         (Err(lack), Sender::Own) => Ok((User::Person { uid: me }, std::iter::once(Gap::NoUser(lack)).chain(gaps).collect())),
@@ -297,6 +301,7 @@ fn swept(base: &Path, user: &User) -> Result<(), NoBox> {
         }
         cleared(&entry.path(), user)?;
     }
+    mac_shared::swept(user)?;
     Ok(emptied(user)?)
 }
 
@@ -335,7 +340,7 @@ fn cleared(job: &Path, user: &User) -> Result<(), String> {
         return Ok(());
     }
     // files that nobody may remove: a job can set that on its own files
-    let mut open = |program: &str, words: &[&str]| -> Result<(), String> {
+    let open = |program: &str, words: &[&str]| -> Result<(), String> {
         let mut words: Vec<OsString> = user.words().into_iter().chain([program.into()]).chain(words.iter().map(Into::into)).collect();
         words.push(job.into());
         // not all of them belong to this user, so its code says nothing: what stays is found below
@@ -354,7 +359,7 @@ fn cleared(job: &Path, user: &User) -> Result<(), String> {
 }
 
 /// Runs a small program of the system to its end, without its output. Whether it passed.
-fn quiet(words: &[OsString]) -> Result<bool, String> {
+pub fn quiet(words: &[OsString]) -> Result<bool, String> {
     let mut command = mac_profile::command(words).ok_or("no program")?;
     command.current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     command.status().map(|status| status.success()).map_err(|e| format!("{}: {e}", words[0].to_string_lossy()))
@@ -408,16 +413,23 @@ fn in_folder(wanted: &Wanted, user: &User, base: &Path, job: &Path, lock: &fs::F
         User::Person { uid } => processes().map_err(|why| format!("the processes of this Mac are not known: {why}"))?.iter().filter(|one| one.uid == *uid).count() as u64,
     };
     limited(&mut command, wanted.limits, has);
+    let mut shared = Shared::begin()?;
     // first the guard: there is no moment in which the job runs and nobody would end it
     let guard = Guard::start(user, job, lock)?;
     let child = command.spawn().map_err(|e| NotStarted::NoProgram { program: wanted.program.display().to_string(), why: e.to_string() })?;
-    let mut end = watched(child, wanted, user, base, job);
+    shared.saw(child.id());
+    let mut end = watched(child, wanted, user, base, job, &mut shared);
     match end_all(user, job) {
         Left::Nothing => {}
         // what one of them writes meanwhile could be anything, so nothing is taken
         Left::Programs => return Ok(BoxEnd::NoAnswer(NoAnswer::Box(Lost::GoesOn))),
     }
     drop(guard);
+    // a list that cannot be read leaves them there, and the person is told
+    match processes().and_then(|lives| shared.removed(user, &lives)) {
+        Ok(left) => told.extend(left),
+        Err(why) => told.push(format!("shared memory that the job made can still be here: {why}")),
+    }
     if let User::Separate(_) = user {
         let words: Vec<OsString> = user.words().into_iter().chain(["/bin/chmod", "-R", "-P", "u+rwX,go+rX"].map(Into::into)).chain([files.clone().into()]).collect();
         // files of azci are there too, which it may not change: a file that cannot be read is told below
@@ -539,7 +551,7 @@ fn tried(inside: &dyn Fn(Vec<OsString>) -> Vec<OsString>, may: &Path, may_not: &
 }
 
 /// Waits for the program and looks at its limits.
-fn watched(mut child: Child, wanted: &Wanted, user: &User, base: &Path, job: &Path) -> BoxEnd {
+fn watched(mut child: Child, wanted: &Wanted, user: &User, base: &Path, job: &Path, shared: &mut Shared) -> BoxEnd {
     let limits = wanted.limits;
     let until = Instant::now() + Duration::from_secs(limits.minutes * 60);
     // it looks at the free room and at the log; the files of the job are counted here, by the user who may read them
@@ -573,8 +585,13 @@ fn watched(mut child: Child, wanted: &Wanted, user: &User, base: &Path, job: &Pa
         }
         if looked.elapsed() >= LOOK {
             looked = Instant::now();
-            match takes(user, job) {
-                Ok(megabytes) if megabytes > limits.memory => break BoxEnd::Limit(Limit::Memory { megabytes: limits.memory }),
+            match now_of_job(user, job) {
+                Ok(there) if megabytes(&there) > limits.memory => break BoxEnd::Limit(Limit::Memory { megabytes: limits.memory }),
+                Ok(there) => there.iter().for_each(|one| shared.saw(one.pid)),
+                Err(why) => break BoxEnd::Limit(Limit::NotCounted(why)),
+            }
+            match shared.has(user) {
+                Ok(has) if has > mac_shared::MOST => break BoxEnd::Limit(Limit::SharedObjects { most: mac_shared::MOST as u64 }),
                 Ok(_) => {}
                 Err(why) => break BoxEnd::Limit(Limit::NotCounted(why)),
             }
@@ -784,9 +801,9 @@ fn signal_ours(there: &[Process], marks: &Marks, signal: Signal) {
     }
 }
 
-/// The megabytes that the programs of the job take together.
-fn takes(user: &User, job: &Path) -> Result<u64, String> {
-    Ok(now_of_job(user, job)?.iter().map(|one| one.memory).sum::<u64>() / 1024)
+/// The megabytes that these programs take together.
+fn megabytes(there: &[Process]) -> u64 {
+    there.iter().map(|one| one.memory).sum::<u64>() / 1024
 }
 
 /// Ends all programs of the job, until none is found twice in a row. Each is stopped first, so that it starts no other while the list is gone through.

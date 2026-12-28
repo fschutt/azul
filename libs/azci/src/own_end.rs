@@ -40,6 +40,8 @@ pub enum Limit {
     Log { megabytes: u64 },
     Disk { takes: u64, most: u64 },
     Files { has: u64, most: u64 },
+    /// Shared memory, message queues and semaphores, of which the system has few places for all.
+    SharedObjects { most: u64 },
     /// The machine itself has hardly any room, whoever took it.
     MachineFull { megabytes: u64, percent_of_files: u64 },
     /// What azci cannot count is over the limit.
@@ -269,7 +271,7 @@ impl BoxEnd {
             BoxEnd::Passed => Some(0),
             BoxEnd::Code(code) => Some(i32::from(code.get())),
             BoxEnd::Limit(Limit::Memory { .. }) => Some(137),
-            BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::MachineFull { .. } | Limit::NotCounted(_)) => Some(system::LIMIT_EXIT),
+            BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::SharedObjects { .. } | Limit::MachineFull { .. } | Limit::NotCounted(_)) => Some(system::LIMIT_EXIT),
             BoxEnd::Cancelled => Some(130),
             BoxEnd::NotStarted(_) => Some(127),
             BoxEnd::Signal(_) | BoxEnd::NoAnswer(_) => None,
@@ -301,6 +303,7 @@ impl fmt::Display for Limit {
             Limit::MachineFull { megabytes, percent_of_files } => {
                 write!(f, "the disk is nearly full ({megabytes} MB and {percent_of_files} percent of its files are free): the job was ended before the files of the others broke")
             }
+            Limit::SharedObjects { most } => write!(f, "the job was ended: it has more than {most} places of shared memory, message queues and semaphores"),
             Limit::NotCounted(why) => write!(f, "the job was ended: its files cannot be counted: {why}"),
         }
     }
