@@ -243,6 +243,27 @@ pub fn handlers(folder: &Path) -> Vec<Handler> {
     all
 }
 
+/// The names of the handlers of this machine that run programs of other processors by an emulator, for the list of the machines. Those of Python, LLVM or
+/// Java are for files that no processor runs, and are none of them.
+pub fn emulators() -> Vec<String> {
+    named_well(handlers(Path::new(HANDLERS)).into_iter().filter(Handler::is_for_programs).map(|handler| handler.name))
+}
+
+/// At most 16 names that can stand in a command line. They come from another machine, and end up in one that a person runs as root.
+pub fn named_well(names: impl Iterator<Item = String>) -> Vec<String> {
+    let is_plain = |name: &String| !name.is_empty() && name.len() <= 64 && !name.starts_with(['-', '.']) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    names.filter(is_plain).take(16).collect()
+}
+
+/// What a machine with such handlers is told, with the line that takes them away; `None` for one without.
+pub fn emulates_line(names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let off: Vec<String> = names.iter().map(|name| format!("echo -1 > {HANDLERS}/{name}")).collect();
+    Some(format!("programs of other processors run emulated there, many times slower ({}). To remove it: sudo sh -c 'apt-get remove -y qemu-user-static; apt-get remove -y qemu-user-binfmt; {}'", names.join(", "), off.join("; ")))
+}
+
 /// Whether a box without a list of its own can still be sure that nothing in it is emulated: this machine has no handler for programs of another
 /// processor. The error is for an older Linux that has one.
 #[cfg(any(target_os = "linux", test))]
