@@ -218,6 +218,16 @@ impl Step {
     }
 }
 
+/// `environment:` of a job. At GitHub it can have reviewers, who are asked before the job runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Environment {
+    #[default]
+    None,
+    Named(String),
+    /// As it is written: its name is not known before the run.
+    Open(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
     /// The name in the file.
@@ -250,6 +260,7 @@ pub struct Job {
     /// The cell, as `name` and its value as text.
     pub matrix: Vec<(String, String)>,
     pub timeout_minutes: Option<u32>,
+    pub environment: Environment,
     /// `strategy.max-parallel`: how many cells of the job run at the same time.
     pub max_parallel: Option<u32>,
     pub steps: Vec<Step>,
@@ -1268,6 +1279,13 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
             let timeout = get(job, "timeout-minutes")
                 .and_then(Yaml::as_u64)
                 .and_then(|m| u32::try_from(m).ok());
+            let environment = match get(job, "environment").map(|value| value.get("name").unwrap_or(value)) {
+                None => Environment::None,
+                Some(value) => match scalar_text(value) {
+                    Some(text) => reader.room.known(&text, &context).map_or(Environment::Open(text), |name| if name.trim().is_empty() { Environment::None } else { Environment::Named(name) }),
+                    None => Environment::Open("(it has no name)".to_string()),
+                },
+            };
             let max_parallel = get(job, "strategy")
                 .and_then(|s| get(s, "max-parallel"))
                 .and_then(Yaml::as_u64)
@@ -1314,6 +1332,7 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
                 condition_text: get(job, "if").and_then(scalar_text).unwrap_or_default(),
                 matrix: shown,
                 timeout_minutes: timeout,
+                environment,
                 max_parallel,
                 steps,
                 reusable: get(job, "uses").and_then(text_of),
