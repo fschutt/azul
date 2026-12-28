@@ -35,7 +35,7 @@ impl Direct {
     #[must_use]
     pub fn new() -> Direct {
         let (jobs, rest) = channel();
-        let _ = thread::Builder::new().name("azrun-direct".to_string()).spawn(move || spawner(&rest));
+        let _ = thread::Builder::new().name("azrun-direct".to_string()).spawn(move || crate::fault::again("azrun", "the start of programs", &|| false, &mut || spawner(&rest)));
         Direct { jobs: Mutex::new(jobs) }
     }
 }

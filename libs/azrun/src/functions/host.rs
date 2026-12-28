@@ -172,7 +172,7 @@ impl Sandboxes {
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(|error| format!("{}: {error}", socket.display()))?;
         let arrivals = Arc::new(Arrivals::default());
         let table = Arc::clone(&arrivals);
-        thread::Builder::new().name("azrun-sandbox-door".to_string()).spawn(move || arrive(&listener, &table)).map_err(|error| format!("cannot start a thread: {error}"))?;
+        thread::Builder::new().name("azrun-sandbox-door".to_string()).spawn(move || crate::fault::again("azrun", "the door for new sandboxes", &|| false, &mut || arrive(&listener, &table))).map_err(|error| format!("cannot start a thread: {error}"))?;
         Ok(Sandboxes { program, tools, cache: cache.join("sandbox"), socket, arrivals, hosts: Mutex::new(BTreeMap::new()), caps })
     }
 
@@ -225,7 +225,7 @@ fn start_host(start: impl Fn(Option<&Group>) -> io::Result<Child> + Send + 'stat
             let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return };
             let host = Arc::new(Host { commands: Mutex::new(stdin), processes: Mutex::new(HashMap::new()), place, state: Mutex::new(None), changed: Condvar::new() });
             let _ = tell.send(Ok(Arc::clone(&host)));
-            host.listen(stdout);
+            crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the engine of the sandboxes", || host.listen(stdout));
             sys::signal_group(child.id(), true);
             let how = host.place.how(child.wait().ok());
             host.set(Err(format!("the engine of the sandboxes ended ({how})")));
@@ -245,7 +245,7 @@ fn arrive(listener: &UnixListener, table: &Arc<Arrivals>) {
             continue;
         };
         let table = Arc::clone(table);
-        let _ = thread::Builder::new().name("azrun-sandbox-arrival".to_string()).spawn(move || {
+        let _ = thread::Builder::new().name("azrun-sandbox-arrival".to_string()).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the arrival of one sandbox", || {
             let mut head = [0u8; ID_DIGITS + 1];
             if stream.set_read_timeout(Some(ARRIVE_WAIT)).is_err() || stream.read_exact(&mut head).is_err() || stream.set_read_timeout(None).is_err() {
                 return;
@@ -255,7 +255,7 @@ fn arrive(listener: &UnixListener, table: &Arc<Arrivals>) {
             if let Some(to) = to {
                 let _ = to.send((head[ID_DIGITS], stream));
             }
-        });
+        }));
     }
 }
 

@@ -157,7 +157,7 @@ impl Door {
         let (listener, made) = listen(socket, group)?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
-        thread::Builder::new().name(format!("{name}-door")).spawn(move || accept(&listener, &flag, name, most, &serve)).map_err(|error| format!("no thread for {}: {error}", socket.display()))?;
+        thread::Builder::new().name(format!("{name}-door")).spawn(move || crate::fault::again(format_args!("the door of {name}"), &|| flag.load(Ordering::SeqCst), &mut || accept(&listener, &flag, name, most, &serve))).map_err(|error| format!("no thread for {}: {error}", socket.display()))?;
         Ok(Door { socket: socket.to_path_buf(), stop, made })
     }
 

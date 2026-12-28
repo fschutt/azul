@@ -116,7 +116,11 @@ impl Hot {
         let hot = Arc::new(hot);
         for (number, (desk, poll)) in hot.workers.iter().zip(worker_polls).enumerate() {
             let (own, desk, lane) = (Arc::clone(&hot), Arc::clone(desk), Arc::clone(lane));
-            let started = thread::Builder::new().name("azproxy-hot".to_string()).spawn(move || worker::Worker::new(poll, desk, lane, number).run(&own.stop));
+            let started = thread::Builder::new().name("azproxy-hot".to_string()).spawn(move || {
+                // The connections that it holds stay with it over a fault.
+                let mut worker = worker::Worker::new(poll, desk, lane, number);
+                crate::fault::again("the pages in memory of one thread", &|| own.stop.load(Ordering::SeqCst), &mut || worker.run(&own.stop));
+            });
             if started.is_err() {
                 hot.stop();
                 return None;
@@ -124,7 +128,10 @@ impl Hot {
         }
         for (desk, poll) in hot.shakers.iter().zip(shaker_polls) {
             let (own, desk, lane) = (Arc::clone(&hot), Arc::clone(desk), Arc::clone(lane));
-            let started = thread::Builder::new().name("azproxy-shake".to_string()).spawn(move || shake::Shaker::new(poll, desk, lane, Arc::clone(&own)).run(&own.stop));
+            let started = thread::Builder::new().name("azproxy-shake".to_string()).spawn(move || {
+                let mut shaker = shake::Shaker::new(poll, desk, lane, Arc::clone(&own));
+                crate::fault::again("the handshakes of one thread", &|| own.stop.load(Ordering::SeqCst), &mut || shaker.run(&own.stop));
+            });
             if started.is_err() {
                 hot.stop();
                 return None;
