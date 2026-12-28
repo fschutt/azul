@@ -1,0 +1,44 @@
+[package]
+name = "azlin-rdp-setup"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Sets up a Windows server over remote desktop, with the address, the user and the password that a provider
+    mails. It signs in, starts one line of PowerShell, reads what the line prints and signs out. The protocol is
+    a state machine that takes bytes and gives bytes; the connection to the network is one small module.
+"""
+publish = false
+
+[dependencies]
+# SHA-256 for the fingerprint of the certificate.
+azlin-crypto = { path = "../crypto", default-features = false }
+# The provider for TLS, and the named allowance for a server that has no hybrid key exchange group.
+azlin-tls = { path = "../tls", default-features = false }
+# The dates and the public key of a certificate.
+azlin-tls-server = { path = "../tls-server" }
+# A panic in a decoder of the protocol ends this one piece of work and not the program.
+azlin-contain = { path = "../contain" }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+zeroize = "1"
+# Only to keep the messages of the protocol crates out of the log: they print what the server sent.
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+# The protocol (Devolutions, MIT or Apache-2.0). Exact versions: newer ones were younger than 14 days on 29 Dec 2026.
+ironrdp-connector = { version = "=0.13.0", default-features = false }
+ironrdp-core = { version = "=0.3.1", default-features = false, features = ["std"] }
+ironrdp-pdu = { version = "=0.11.1", default-features = false, features = ["std"] }
+ironrdp-graphics = { version = "=0.11.2", default-features = false }
+ironrdp-rdpdr = { version = "=0.9.1", default-features = false }
+ironrdp-session = { version = "=0.14.1", default-features = false }
+ironrdp-svc = { version = "=0.10.1", default-features = false }
+
+[dev-dependencies]
+# The server half of the handshake, for the test server that lives in the memory of the test.
+ironrdp-acceptor = "=0.13.0"
+azlin-tls = { path = "../tls", default-features = false, features = ["run-ca"] }
+
+[lib]
+name = "azlin_rdp_setup"
+path = "src/lib.rs"
