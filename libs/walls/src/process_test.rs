@@ -106,6 +106,9 @@ mod on_unix {
         // a process that got the number later than anybody in the group began: the group is not its own
         let later = Process { number: process.number, moment: format!("9{}", process.moment) };
         assert_eq!((later.end(What::ItsGroup), left.runs()), (Ended::NotItsGroup, Runs::Yes));
+        // the words of a damaged file: the start of the machine is right, the moment is no number
+        let damaged = Process { number: process.number, moment: format!("x{}", process.moment) };
+        assert_eq!((damaged.end(What::ItsGroup), left.runs()), (Ended::Failed(io::ErrorKind::InvalidData), Runs::Yes));
         assert_eq!(process.end(What::ItsGroup), Ended::Told);
         for _ in 0..200 {
             // whoever took it over waits for it

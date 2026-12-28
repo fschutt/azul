@@ -182,6 +182,8 @@ fn end_what_it_left(process: &Process, number: i32) -> Ended {
         Ok(_) => return Ended::Gone,
         Err(error) => return Ended::Failed(error.kind()),
     }
+    // a file with these words can be damaged: without a moment nobody can say who came first
+    let Some(began) = process.began() else { return Ended::Failed(io::ErrorKind::InvalidData) };
     let members = match members(number) {
         Ok(members) if members.is_empty() => return Ended::Gone,
         Ok(members) => members,
@@ -190,7 +192,7 @@ fn end_what_it_left(process: &Process, number: i32) -> Ended {
     // SAFETY: a plain number.
     let us = unsafe { libc::getuid() };
     for member in members {
-        match Process::of(member).and_then(|member| Ok((member.began() >= process.began(), user_of(member.number())? == us))) {
+        match Process::of(member).and_then(|member| Ok((member.began().is_some_and(|moment| moment >= began), user_of(member.number())? == us))) {
             Ok((true, true)) => {}
             Ok((false, _) | (_, false)) => return Ended::NotItsGroup,
             // it has ended since
