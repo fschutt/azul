@@ -54,7 +54,7 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     assert!(text.starts_with(&format!("/opt/wasmer run --cranelift --offline --net={} --volume ", ways::rules(Some(&at(20007)), &[]))), "{text}");
     assert!(text.contains(&format!("--volume {}:/app", plan.tree.display())) && text.contains("/data/db --volume"), "{text}");
     assert!(text.contains(&format!("--volume {}:/run/secrets", secrets_dir.display())), "{text}");
-    assert!(text.contains("--cwd /app") && text.contains("--env AZRUN_FAKE_APP_PORT=20007") && text.contains("--env HOST_SEEN=blog.test"), "{text}");
+    assert!(text.contains("--cwd /app"), "{text}");
     assert!(text.contains(&format!("{} --entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -S 127.0.0.1:20007 -t /app", tools.join(hex).display())), "{text}");
     assert!(!text.contains("the-secret-value") && !text.contains("AZRUN_TEST_SECRET"), "a secret is never a word of the command line: {text}");
     // The engine reads it from a file that nobody else reads, and gives it to the guest; its own environment has none.
@@ -62,6 +62,10 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     assert!(text.contains(&format!("--env-file {}", file.display())), "{text}");
     let held = std::fs::read_to_string(&file).unwrap();
     assert!(held.lines().any(|line| line == "AZRUN_TEST_SECRET=\"the-secret-value\""));
+    for (name, value) in [("AZRUN_FAKE_APP_PORT", "20007"), ("HOST_SEEN", "blog.test")] {
+        let (on_line, in_file) = (text.contains(&format!("--env {name}={value}")), held.contains(&format!("{name}=\"{value}\"\n")));
+        assert_eq!((on_line, in_file), (System::HERE.on_the_line(), !System::HERE.on_the_line()), "{name}: {text}");
+    }
     // The engine refuses `--env NAME=` and would take the spaces away, so such a value is in the file too.
     assert!(held.contains("MAIL_ENCRYPTION=\"\"\n") && held.contains("TITLE=\" Kestrel \"\n") && !text.contains("MAIL_ENCRYPTION") && !text.contains("TITLE"), "{text}");
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o400);
@@ -305,4 +309,10 @@ fn node_gets_the_n_api_of_the_engine_and_no_other_tool_does() {
         let at = |word: &str| argv.iter().position(|one| one.contains(word)).unwrap();
         assert!(at("--experimental-napi") < at(hex) && at(hex) < at("/app/server.mjs"), "{argv:?}");
     }
+}
+
+/// On a Mac an app that got out of its engine reads the lines of the others.
+#[test]
+fn a_variable_stands_on_the_line_only_where_no_other_app_reads_it() {
+    assert_eq!([System::Linux, System::Mac, System::Other].map(System::on_the_line), [true, false, false]);
 }

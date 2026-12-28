@@ -316,7 +316,7 @@ impl Kept {
             Kept::EngineOnly => "none: nothing on this server keeps a website out of the files of the others. Linux needs version 5.13 or newer with Landlock switched on, a Mac a sandbox that holds",
             Kept::Files => "the engine keeps each app to its own connections, the kernel to its own files (from Linux 6.7 on to its own ports too)",
             Kept::FilesAndPorts => "the engine keeps each app to its own connections, the kernel to its own files and ports",
-            Kept::Profile => "the engine keeps each app to its own connections, the sandbox of macOS to its own files, ports and program. A Mac has no list of system calls and no memory cap for it",
+            Kept::Profile => "the engine keeps each app to its own connections, the sandbox of macOS to its own files, ports and program. A Mac has no list of system calls and no memory cap for it, and shows the environments of the programs of one user to each other: no app gets a secret there",
         }
     }
 }
