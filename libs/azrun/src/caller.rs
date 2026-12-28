@@ -20,6 +20,7 @@ pub enum Caller {
 }
 
 /// A process: its user, its number, and how many filters of system calls stand around it (on a Mac 1 for what the runner started, 0 for all else).
+#[cfg(any(test, not(windows)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Process {
     user: u32,
@@ -39,6 +40,7 @@ impl Caller {
 
     /// As a service the runner has a user for itself and its apps. By hand it shares him with the proxy: then the filters tell them apart, which each
     /// process of an app has over the ones of the runner and cannot take off.
+    #[cfg(any(test, not(windows)))]
     fn told_from(own: Process, other: Process, began: Began) -> Caller {
         if other.user != own.user {
             return Caller::Another;
