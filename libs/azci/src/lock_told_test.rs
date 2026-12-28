@@ -13,6 +13,12 @@ fn the_first_line_counts_the_locks_that_stand_and_names_the_others() {
 }
 
 #[test]
+fn a_lock_that_a_job_did_not_note_counts_as_one_that_was_not_tried() {
+    let noted = Locks { kind: Kind::Native, walls: vec![(Wall::Box, Up::Stands), (Wall::Account, Up::Stands)] };
+    assert_eq!(noted.line(), "2 of 3 locks: the virtual machine was not tried here");
+}
+
+#[test]
 fn an_account_with_keys_of_a_person_or_a_way_to_root_is_no_lock() {
     let words = |list: &[&str]| list.iter().map(|word| (*word).to_string()).collect::<Vec<_>>();
     assert_eq!(account(&[], &words(&["azci", "kvm"])), Up::Stands);

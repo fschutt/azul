@@ -173,7 +173,7 @@ fn how(end: &BoxEnd) -> String {
     }
 }
 
-pub fn native_box(root: &Path, say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act, Tried>, String> {
+pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act, Tried>, String> {
     own_box::possible(root).map_err(|e| e.to_string())?;
     let laid = lay(root)?;
     let (baits, files, temporary) = (&laid.baits, laid.run.join("files"), laid.run.join("tmp"));
@@ -192,13 +192,13 @@ pub fn native_box(root: &Path, say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act
     // in a box
     baits_in(&files, baits)?;
     let cache = laid.run.join("cache");
-    let outside = Outside { store: root, limits: LIMITS, stop: &|| false, job: &laid.run, files: &files, below: Path::new(""), temporary: &temporary, persons: None, keeps: false, repo: REPO, cache: cache.clone() };
-    let sealed = Sealed::start_to_try(&outside, &Needs { label: "ubuntu-24.04".to_string(), packages: Vec::new(), node: None }, None, say).map_err(|e| e.to_string())?;
+    let outside = Outside { store: root, limits: LIMITS, stop, job: &laid.run, files: &files, below: Path::new(""), temporary: &temporary, persons: None, keeps: false, repo: REPO, cache: cache.clone() };
+    let sealed = Sealed::start_to_try(&outside, &Needs { label: label.to_string(), packages: Vec::new(), node: None }, None, say).map_err(|e| e.to_string())?;
     let step = |script: &str, look: &dyn Fn()| {
         let step = sealed.step(script, &[]);
         sealed.run(step, STEP, &mut |_| {}, &|| {
             look();
-            false
+            stop()
         })
     };
     let own = "for by in /usr/local/lib/azci/ld-linux*; do [ ! -e \"$by\" ] || set -- \"$by\" --library-path /usr/local/lib/azci; done; \"$@\" /usr/local/lib/azci/azci";

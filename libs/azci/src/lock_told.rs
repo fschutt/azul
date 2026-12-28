@@ -2,14 +2,46 @@
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     lock_cases::{missing, Act, Case, Kind, Lane, Tried, Up, Wall, CASES},
     lock_tries, lock_try,
 };
 
-/// How the locks round a native job stand here.
-pub fn native(root: &Path) -> Vec<(Wall, Up)> {
-    Kind::Native.walls().into_iter().map(|wall| (wall, one(root, wall))).collect()
+/// The file of a job with the locks round it, in the folder of the job. azci writes it, and no step of the job sees that folder.
+const FILE: &str = "locks.json";
+const MOST_BYTES: u64 = 4096;
+
+/// The locks round one job, as they stood when it started. Its page shows them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Locks {
+    pub kind: Kind,
+    pub walls: Vec<(Wall, Up)>,
+}
+
+impl Locks {
+    /// How the locks round a native job stand here.
+    pub fn native(root: &Path) -> Locks {
+        Locks { kind: Kind::Native, walls: Kind::Native.walls().into_iter().map(|wall| (wall, one(root, wall))).collect() }
+    }
+
+    /// The one line for a person. A lock that the list does not name counts as one that was not tried.
+    pub fn line(&self) -> String {
+        line(self.kind, &|wall| self.walls.iter().find(|(one, _)| *one == wall).map_or(Up::Untried, |(_, up)| *up))
+    }
+
+    /// Notes them in the folder of the job.
+    pub fn keep(&self, job: &Path) -> Result<(), String> {
+        let (file, text) = (job.join(FILE), serde_json::to_string(self).map_err(|e| e.to_string())?);
+        crate::private::write(&file, text).map_err(|e| crate::fsio::io_error(&file, &e))
+    }
+
+    /// Those that were noted for a job; `None` for a job without the note, or with one that this azci does not know.
+    pub fn of_job(job: &Path) -> Option<Locks> {
+        serde_json::from_str(&crate::fsio::read_text_capped(&job.join(FILE), MOST_BYTES).ok()?).ok()
+    }
 }
 
 fn one(root: &Path, wall: Wall) -> Up {
@@ -47,7 +79,7 @@ fn groups() -> Vec<String> {
 }
 
 /// The first line: how many of the locks stand, and why the others do not.
-pub fn line(kind: Kind, up: &dyn Fn(Wall) -> Up) -> String {
+fn line(kind: Kind, up: &dyn Fn(Wall) -> Up) -> String {
     let all = kind.walls().len();
     let missing = missing(kind, up);
     let why: Vec<&str> = missing.iter().filter_map(|(wall, up)| words(*wall, *up)).collect();

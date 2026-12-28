@@ -1195,7 +1195,8 @@ impl Exec for NativeExec {
     }
 
     fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
-        crate::native_policy::may_start_natively(self.owner)?;
+        let lane = if self.own.is_some() { crate::lock_cases::Lane::LinuxBox } else { crate::native_policy::lane_without_a_box() };
+        crate::native_policy::may_start_natively(self.owner, lane)?;
         self.count += 1;
         // the log of a job in a box lies where the box does not reach: a link in its place would lead what the step prints anywhere
         let log = match &self.own {

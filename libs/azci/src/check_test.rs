@@ -842,11 +842,12 @@ fn a_step_that_starts_a_guest_with_kvm_is_native_for_the_reason_kernel_and_not_a
 fn a_report_with_a_native_step_names_the_refusal_of_third_parties() {
     let native = of("      - run: qemu-system-x86_64 -enable-kvm -m 1G disk.img\n");
     let wasm = of("      - run: echo hello\n");
-    assert_eq!(third_party_line(&native, false).as_deref(), Some(crate::native_policy::THIRD_PARTY_REFUSED));
+    let refused = crate::native_policy::takes_others(crate::native_policy::lane_without_a_box()).unwrap_err();
+    assert_eq!(third_party_line(&native, false).as_ref(), Some(&refused));
     assert_eq!(third_party_line(&wasm, false), None);
     for report in [&native, &wasm] {
         let line = third_party_line(report, true).unwrap();
-        assert!(line.contains("[jobs] third_party = true has no effect") && line.ends_with(crate::native_policy::THIRD_PARTY_REFUSED), "{line}");
+        assert!(line.contains("[jobs] third_party = true has no effect") && line.ends_with(&refused), "{line}");
     }
 }
 
