@@ -83,7 +83,6 @@ fn cause_words(cause: &Cause) -> Words {
         Cause::Native(program) => needs(program),
         Cause::NoTool(program) => Words::new("azworkspace-ci-why-no-tool").arg("name", program),
         Cause::MadeUp => Words::new("azworkspace-ci-why-made-up"),
-        Cause::LineBreak(program) => Words::new("azworkspace-ci-why-line-break").arg("name", program),
         Cause::Container => Words::new("azworkspace-ci-why-container"),
         Cause::Services => Words::new("azworkspace-ci-why-services"),
         Cause::NotRead(file) => Words::new("azworkspace-ci-why-not-read").arg("name", file),

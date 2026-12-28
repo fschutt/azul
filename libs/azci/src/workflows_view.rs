@@ -690,7 +690,6 @@ fn shown(cause: &Cause) -> Cause {
         Cause::Native(name) => Cause::Native(short(name)),
         Cause::NoTool(name) => Cause::NoTool(short(name)),
         Cause::MadeUp => Cause::MadeUp,
-        Cause::LineBreak(name) => Cause::LineBreak(short(name)),
         Cause::Container => Cause::Container,
         Cause::Services => Cause::Services,
         Cause::NotRead(name) => Cause::NotRead(short(name)),

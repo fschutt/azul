@@ -5488,7 +5488,6 @@ azworkspace-ci-system-unknown = a system that is known only during the run
 azworkspace-ci-why-needs = needs { $name }
 azworkspace-ci-why-no-tool = no tool for { $name }
 azworkspace-ci-why-made-up = the name of a program is known only during the run
-azworkspace-ci-why-line-break = { $name } gets an argument of several lines
 azworkspace-ci-why-container = needs a container
 azworkspace-ci-why-services = needs service containers
 azworkspace-ci-why-not-read = { $name } was not read

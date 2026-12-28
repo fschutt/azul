@@ -1802,11 +1802,6 @@ pub fn guest_reason(script: &str, kind: Shell, lanes: &LaneModel) -> Option<(Rea
     commands.iter().find_map(check::reason_of_command)
 }
 
-/// The program of the first command of a script that has a multi-line argument.
-fn line_break_in(script: &str, kind: Shell) -> Option<String> {
-    shell::commands(script, kind).iter().find(|command| shell::broken_argument(command).is_some()).map(|command| shell::program_base(&command.program).to_string())
-}
-
 /// The sentence for a step over the memory of a guest: the step, the heap it needs, the crate, and the two ways out: a native node, or the step
 /// written as a native step (only a command that begins with `@linux` runs from the list of a node). `None` for a
 /// step that fits in a guest.
@@ -1899,11 +1894,6 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
         let limit_s = of_step.min(left_s);
         exec.grant(live.grant(planned));
         let mut report = StepReport { guess: planned.guess, ..StepReport::new(planned.number, &planned.label, StepEnd::CouldNotRun, "") };
-        // in a guest, bash hands the arguments of a program on separated by line breaks: a multi-line argument is cut
-        let cut = match (&planned.act, place) {
-            (Act::Run { script, interpreter, .. }, Place::Guest) => line_break_in(script, kind_of(interpreter)),
-            _ => None,
-        };
         match (&planned.act, &held) {
             (_, Some(hold)) => report.set(hold.end(), hold.why().to_string()),
             (act, None) if act.needs_run() && options.unready.is_some() => {
@@ -1912,10 +1902,6 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                 }
             }
             (act, None) if act.needs_run() && limit_s == 0 => report.set(StepEnd::JobTimedOut, format!("the {} minutes of the job were over", time_of_job.as_secs() / 60)),
-            (Act::Run { .. }, _) if cut.is_some() => {
-                let program = cut.as_deref().unwrap_or("");
-                report.reason = format!("{}: {}", check::line_break_note(program, Some(planned.number)), check::line_break_fix(program));
-            }
             (Act::Skip(why), _) => report.set(StepEnd::Skipped, why.clone()),
             (Act::Own(why, outputs), _) => {
                 report.set(StepEnd::Provided, why.clone());

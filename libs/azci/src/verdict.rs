@@ -66,8 +66,6 @@ pub enum Cause {
     NoTool(String),
     /// A name or a list is made up while the step runs.
     MadeUp,
-    /// This program gets an argument of several lines.
-    LineBreak(String),
     Container,
     Services,
     /// A script, an action or a called workflow that was not read.
@@ -218,10 +216,7 @@ fn cause_of(workflow: &Workflow, f: &Finding) -> Cause {
             (Some(job), _) => Cause::System(job.platform.os),
             (None, _) => Cause::System(Os::Unknown),
         },
-        Need::Script => match f.verdict {
-            Verdict::Missing => Cause::LineBreak(what()),
-            Verdict::Ok | Verdict::Patched | Verdict::Unsure | Verdict::Native => Cause::NotRead(what()),
-        },
+        Need::Script => Cause::NotRead(what()),
         Need::Program | Need::Action => match (f.verdict, &f.linux) {
             (_, Some(program)) => Cause::Native(program.clone()),
             (Verdict::Native, None) => Cause::Native(what()),
@@ -250,7 +245,6 @@ fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
         (_, _) if f.reason.is_some() => (Lane::Native, "run the job on a native node of that system (azci node add)".to_string()),
         (Verdict::Native, _) => (Lane::Native, "run the job on a native node of that system (azci node add)".to_string()),
         (Verdict::Missing, Need::Runner) => (Lane::Native, "a node of that system runs it (azci node add): the WASM lane has Linux only".to_string()),
-        (Verdict::Missing, Need::Script) => (Lane::Tool, crate::check::line_break_fix(&f.what)),
         (Verdict::Missing, Need::Action) => (Lane::Tool, format!("the store has no WASM build for `{}`: add one, or replace the action with run lines that use store tools", f.what)),
         (Verdict::Missing, _) => (Lane::Tool, format!("add a WASM build of `{}` to the store, or replace the step", f.what)),
         _ => (Lane::Tool, "write the program's name in the script: a name made up when the script runs cannot be checked".to_string()),
