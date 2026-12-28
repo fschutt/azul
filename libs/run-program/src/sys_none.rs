@@ -9,7 +9,7 @@ use std::{
 pub enum Life {
     OfThisThread,
     OfTheValue,
-    AtTheTerminal,
+    InOurSession,
 }
 
 pub struct Tree;

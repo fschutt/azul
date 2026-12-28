@@ -13,8 +13,8 @@ pub enum Life {
     OfThisThread,
     /// As long as its [`Running`](crate::Running), which can go to another thread.
     OfTheValue,
-    /// It uses the terminal of the person. The system lets only a process of our session do that.
-    AtTheTerminal,
+    /// It reads our input. When that is a terminal, the system lets only a process of our session do that.
+    InOurSession,
 }
 
 /// What ends with a program.
@@ -27,7 +27,7 @@ pub enum Tree {
 }
 
 pub fn start(command: &mut Command, life: Life) -> io::Result<(Child, Tree)> {
-    if life == Life::AtTheTerminal {
+    if life == Life::InOurSession {
         return Ok((command.spawn()?, Tree::OnlyIt));
     }
     #[cfg(target_os = "linux")]
