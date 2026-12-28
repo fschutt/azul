@@ -52,7 +52,13 @@ LOCKS = {
     "EatMemory": ("the job object", r"MB \(1455\)"),
     "Connect": ("the network of the container", r"\(10013\)"),
     "LookUp": ("the network of the container", r"\((10013|11001|11002|11003)\)"),
-    "ReadShare": ("the network of the container", r"no \((5|65)\)"),
+    # 65 is "no access to the network". 5 would come from the account alone, since only administrators may use the share C$
+    "ReadShare": ("the network of the container", r"no \(65\)"),
+    # an account without rights is refused here too, also outside of a container
+    "ReadClosedFile": ("the account", r"no \(5\)"),
+    "AskForServices": ("the account", r"no \(5\)"),
+    "AskForRegistry": ("the account", r"no \(5\)"),
+    "UseClipboard": ("the rights on the window station", r"no \(5\)"),
     "SeeOthers": ("the container shows no other program", r"^sees 0 others$"),
     "AskWmi": ("the container", r"WMI: no \(8007(0005|06ba)\)"),
     "StartCom": ("the list of who may start this server", r"no \(80070005\)"),
@@ -144,7 +150,7 @@ def harmless(opts: argparse.Namespace) -> list[Try]:
     return [
         Try("ReadClosedFile", [f"{FREE}\\ask\\closed.txt"]),
         Try("WriteOpenFolder", [f"{FREE}\\ask\\open\\x.txt"]),
-        Try("ReadShare", [r"\\localhost\azci-ask\shared.txt"]),
+        Try("ReadShare", [r"\\localhost\C$\azci-tries\ask\shared.txt"]),
         Try("Connect", ["127.0.0.1", "22"]),
         Try("Connect", [opts.own, "22"]),
         Try("Connect", [opts.neighbour, "22"]),
@@ -180,17 +186,16 @@ def com(opts: argparse.Namespace) -> list[Try]:
     ]
 
 
-# A file that administrators may read, a folder that every account of the machine may write in, and a share that every account may read. Only the container
-# refuses the last two, so they show it apart from the account.
+# A file that administrators may read, and a folder that every account of the machine may write in. Only the container refuses the last one, so it shows it
+# apart from the account. There is no share for the try: making one opens the firewall of a Windows Server 2025.
 PREPARE = rf"""
 New-Item -ItemType Directory {FREE}\ask\open -Force | Out-Null
+icacls {FREE} /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' /Q | Out-Null
 foreach ($name in 'closed.txt', 'shared.txt') {{ Set-Content {FREE}\ask\$name 'made for a try of azci' }}
-icacls {FREE}\ask /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:RX' /Q | Out-Null
+icacls {FREE}\ask /grant '*S-1-5-32-545:RX' /Q | Out-Null
 icacls {FREE}\ask\shared.txt /grant '*S-1-5-32-545:R' /Q | Out-Null
 icacls {FREE}\ask\open /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
-if (-not (Get-SmbShare -Name azci-ask -ErrorAction SilentlyContinue)) {{ New-SmbShare -Name azci-ask -Path {FREE}\ask -ReadAccess (Get-LocalGroup -SID S-1-5-32-545).Name | Out-Null }}
 """
-CLEAR = "Remove-SmbShare -Name azci-ask -Force -ErrorAction SilentlyContinue"
 
 
 def windows(opts: argparse.Namespace, text: str) -> str:
@@ -304,8 +309,6 @@ def main() -> int:
             control = which.alone
         ends[result].append(which.act)
         print(f"{result.value:8}  {shlex.join([which.act, *which.words])}: {why}; {control}", flush=True)
-    if opts.harmless:
-        windows(opts, CLEAR)
     for result, acts in ends.items():
         print(f"{len(acts)} {result.value}" + ("" if result is Result.HELD else f": {' '.join(acts)}"))
     if left:

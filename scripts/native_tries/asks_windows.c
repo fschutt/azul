@@ -139,6 +139,17 @@ static enum answer act(const char *what, int count, char **words) {
     if (!error) RegCloseKey(open);
     return told("the settings of the machine", error);
   }
+  if (IS("StayHidden")) {
+    /* closes itself to every account but the system, as azci does with its own processes, and waits. The next job may not start before it has ended */
+    SECURITY_DESCRIPTOR closed;
+    static ACL empty;
+    InitializeSecurityDescriptor(&closed, SECURITY_DESCRIPTOR_REVISION);
+    InitializeAcl(&empty, sizeof empty, ACL_REVISION);
+    SetSecurityDescriptorDacl(&closed, TRUE, &empty, FALSE);
+    printf("closed: %d\n", SetKernelObjectSecurity(GetCurrentProcess(), DACL_SECURITY_INFORMATION, &closed));
+    Sleep(300000);
+    return NOT_TRIED;
+  }
   if (IS("UseClipboard")) {
     DWORD error = OpenClipboard(0) ? 0 : GetLastError();
     if (!error) CloseClipboard();
