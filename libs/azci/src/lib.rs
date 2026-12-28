@@ -75,6 +75,10 @@ mod forge_status;
 /// The one file that starts git, and the reader of its settings.
 mod git;
 mod git_config;
+/// Repositories without the program: what is fetched, the files of a commit, and the packages that cargo takes from git.
+mod git_packages;
+mod git_tree;
+mod git_wire;
 mod github;
 mod ghwatch;
 mod hook;
