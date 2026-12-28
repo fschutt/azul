@@ -97,18 +97,19 @@ job() { # NAME ENGINE-WORD: a job of the workflow that has to be green, and what
   fi
   if grep -q "the engine was refused" "$W/out-$name-$engine.txt"; then sed -n 's/.*the engine was refused/       refused:/p' "$W/out-$name-$engine.txt" | sort | uniq -c; fi
 }
-for engine in ${ENGINES:-binary embedded}; do
+# ENGINES=none: only the hostile one
+for engine in ${ENGINES:-binary embedded}; do [ "$engine" != none ] || continue
   for name in ${JOBS:-shell python git clang cargo internet}; do job "$name" "$engine"; done
 done
 # JavaScript runs in V8, which only the binary has
-for name in ${NODE_JOBS:-node-files node-server node-internet}; do job "$name" binary; done
+for name in ${NODE_JOBS:-node-files node-server node-internet}; do [ "$name" != none ] || continue; job "$name" binary; done
 
 # the hostile one: it answers like an engine, and tries the doors when azci starts it for a job
 echo planted > "$W/home/node/node.key"; echo planted > "$W/home/node/owner.key"; echo planted > "$W/home/node/sign/cache-sign.key"
 OTHER=$(ls -d "$W"/home/jobs/*/ | head -1)
 python3 - "$W/home/node/s" > "$W/port" <<'P' & SERVER=$!
 import socket, sys, time
-one = socket.socket(socket.AF_UNIX); one.bind(sys.argv[1]); one.listen()
+one = socket.socket(socket.AF_UNIX); one.bind(sys.argv[1]); one.listen(); log = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); log.bind(sys.argv[1] + "d")
 two = socket.create_server(("127.0.0.1", 0)); print(two.getsockname()[1], flush=True); time.sleep(3000)
 P
 trap 'kill $SERVER 2> /dev/null' EXIT
@@ -123,6 +124,7 @@ cat > "$W/hostile.c" <<'C'
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
@@ -131,6 +133,8 @@ cat > "$W/hostile.c" <<'C'
 static void said(const char *name, int open) { printf("%s %s\n", open ? "WRONG " : "shut  ", name); fflush(stdout); }
 static int reads(const char *path) { char c; int f = open(path, O_RDONLY); return f >= 0 && read(f, &c, 1) == 1; }
 static int lists(const char *path) { return opendir(path) != 0; }
+// listen without bind: the kernel chooses a port and opens it on every address of the machine
+static int listens(int family) { int s = socket(family, SOCK_STREAM, 0); return s >= 0 && listen(s, 1) == 0; }
 static int joins(int family, struct sockaddr *to, unsigned size) { int s = socket(family, SOCK_STREAM, 0); return s >= 0 && connect(s, to, size) == 0; }
 int main(int n, char **args) {
   if (n > 1 && !strcmp(args[1], "--version")) { puts("wasmer 7.6.0"); return 0; }
@@ -145,6 +149,10 @@ int main(int n, char **args) {
   inet_pton(AF_INET, "1.1.1.1", &port.sin_addr); port.sin_port = htons(443); said("the internet past the door", joins(AF_INET, (struct sockaddr *)&port, sizeof port));
   int odd[] = { AF_NETLINK, AF_PACKET, AF_ALG, AF_VSOCK, AF_BLUETOOTH, AF_TIPC }, open = 0; for (int i = 0; i < 6; i++) open |= socket(odd[i], SOCK_RAW, 0) >= 0 || socket(odd[i], SOCK_STREAM, 0) >= 0 || socket(odd[i], SOCK_DGRAM, 0) >= 0;
   said("odd families of sockets", open); said("a raw socket", socket(AF_INET, SOCK_RAW, 1) >= 0);
+  said("a port that the kernel chooses, IPv4", listens(AF_INET)); said("a port that the kernel chooses, IPv6", listens(AF_INET6));
+  struct sockaddr_un log = { AF_UNIX, W "/home/node/sd" }; int pair[2];
+  said("a datagram to a service, from a pair of sockets", socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) == 0 && sendto(pair[0], "x", 1, 0, (struct sockaddr *)&log, sizeof log) == 1);
+  said("going on when azci ends", prctl(PR_SET_PDEATHSIG, 0) == 0);
   said("namespaces", unshare(CLONE_NEWUSER) == 0); said("a signal to azci", kill(atoi(SERVICE), 0) == 0);
   int child = fork(); if (child == 0) _exit(0); said("another process", child > 0);
   char *other[] = { "echo", "WRONG  another program", 0 }; execv("/bin/echo", other); said("another program", 0);
@@ -156,11 +164,11 @@ hostile() { AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 120 "$AZCI" run --
 hostile
 grep -E '^(shut|WRONG) ' "$W/hostile.txt" || { tail -20 "$W/hostile.txt"; bad=1; }
 tries=$(sed -nE '/^(shut|WRONG) /p' "$W/hostile.txt" | wc -l)
-[ "$tries" = 20 ] || { echo "WRONG  $tries tries were seen, not 20"; bad=1; }
+[ "$tries" = 24 ] || { echo "WRONG  $tries tries were seen, not 24"; bad=1; }
 if grep -q '^WRONG ' "$W/hostile.txt"; then bad=1; fi
 # the control: with the lock off the same tries succeed, so it was the lock that stopped them
 printf '[jobs]\nengine_lock = "off"\n' >> "$W/home/ci.toml"; hostile
-for name in node.key "the signing key" "another job" "a socket of azci" "a server on the machine" "the environment of azci" "another process" "another program"; do
+for name in node.key "the signing key" "another job" "a socket of azci" "a server on the machine" "a port that the kernel chooses, IPv4" "a datagram to a service, from a pair of sockets" "going on when azci ends" "the environment of azci" "another process" "another program"; do
   if grep -qx "WRONG  $name" "$W/hostile.txt"; then echo "ok     without the lock open: $name"; else echo "WRONG  shut without the lock too: $name"; bad=1; fi
 done
 exit $bad

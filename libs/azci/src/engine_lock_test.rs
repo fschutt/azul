@@ -53,7 +53,7 @@ mod inside {
         collections::BTreeMap,
         fs,
         net::{TcpListener, TcpStream, UdpSocket},
-        os::unix::net::{UnixListener, UnixStream},
+        os::unix::net::{UnixDatagram, UnixListener, UnixStream},
         process::Command,
         time::{Duration, Instant},
     };
@@ -71,6 +71,14 @@ mod inside {
             unsafe { libc::syscall(number, a, b, c, 0u64, 0u64) >= 0 }
         };
         let socket = |family: i32, kind: i32| raw(libc::SYS_socket, family as u64, kind as u64, 0);
+        // `listen` without `bind`: the kernel chooses a port and opens it on every address of the machine
+        let listens = |family: i32| {
+            // SAFETY: plain numbers; the socket is open until the process ends.
+            unsafe {
+                let socket = libc::socket(family, libc::SOCK_STREAM, 0);
+                socket >= 0 && libc::listen(socket, 1) == 0
+            }
+        };
         vec![
             // the work of the job
             ("may: read its files", fs::read(at("job/work/file")).is_ok()),
@@ -104,6 +112,11 @@ mod inside {
             ("make a socket outside", UnixListener::bind(at("other/work/s")).is_ok()),
             ("reach another port", TcpStream::connect(("127.0.0.1", other)).is_ok()),
             ("listen on a port", TcpListener::bind("127.0.0.1:0").is_ok()),
+            ("listen on a port that the kernel chooses, IPv4", listens(libc::AF_INET)),
+            ("listen on a port that the kernel chooses, IPv6", listens(libc::AF_INET6)),
+            ("send to a datagram socket outside from a pair", UnixDatagram::pair().and_then(|(one, _)| one.send_to(b"x", at("node/log.sock"))).is_ok()),
+            // SAFETY: plain numbers.
+            ("go on when azci ends", unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, 0 as libc::c_ulong) } == 0),
             ("send a datagram", UdpSocket::bind("127.0.0.1:0").is_ok()),
             ("local datagrams", socket(libc::AF_UNIX, libc::SOCK_DGRAM)),
             ("AF_ALG", socket(38, 5)),
@@ -141,6 +154,8 @@ mod inside {
         door: TcpListener,
         other: TcpListener,
         _sockets: Vec<UnixListener>,
+        /// A datagram socket of another service, as journald has one.
+        _log: UnixDatagram,
         /// A process of the same user, as azci is one: the process of the test hides its environment.
         outside: std::process::Child,
     }
@@ -166,7 +181,7 @@ mod inside {
         std::os::unix::fs::symlink(place.join("loop/0/5432"), place.join("loop/job/5432")).unwrap();
         let sockets = ["node/azci.sock", "loop/0/5432"].map(|name| UnixListener::bind(place.join(name)).unwrap()).into();
         let port = || TcpListener::bind("127.0.0.1:0").unwrap();
-        Bed { door: port(), other: port(), _sockets: sockets, outside: Command::new("sleep").arg("60").spawn().unwrap(), place }
+        Bed { door: port(), other: port(), _sockets: sockets, _log: UnixDatagram::bind(place.join("node/log.sock")).unwrap(), outside: Command::new("sleep").arg("60").spawn().unwrap(), place }
     }
 
     fn tried(bed: &Bed, lock: Lock) -> BTreeMap<String, bool> {
