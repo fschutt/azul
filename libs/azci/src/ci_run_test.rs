@@ -629,6 +629,23 @@ fn a_step_name_with_an_escape_sequence_reaches_the_summary_as_plain_text() {
 }
 
 #[test]
+fn a_job_that_failed_on_a_smaller_machine_than_it_asks_for_says_so_in_the_run() {
+    let less = json!([{"what": "memory", "asked": 7168, "got": 4000}]);
+    for (step, passed) in [(StepEnd::OutOfMemory, false), (StepEnd::JobTimedOut, false), (StepEnd::Failed, false), (StepEnd::Passed, true)] {
+        let mut doc = report(&[("Test", step, "why")]);
+        let before = outcome_of(Some(i32::from(!passed)), &doc.to_string(), "").end;
+        doc["less"] = less.clone();
+        let end = outcome_of(Some(i32::from(!passed)), &doc.to_string(), "").end;
+        assert_eq!(end.standing(), before.standing());
+        if passed {
+            assert_eq!(end, before);
+        } else {
+            assert_eq!(end.reason(), format!("{}; ran with less than asked for: memory 4000 instead of 7168 MB", before.reason()));
+        }
+    }
+}
+
+#[test]
 fn the_last_line_of_a_log_reaches_the_reason_as_plain_text() {
     let end = outcome_of(Some(1), "", "start\n\u{1b}]0;owned\u{7}panic: it broke\u{1b}[0m\n").end;
     assert_eq!(end, Final::Failed("azci job ended with exit 1: panic: it broke".to_string()));

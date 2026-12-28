@@ -274,7 +274,7 @@ pub fn run(store: &Store, job: &Job, here: &dyn Here) -> Result<BoxEnd, NotStart
     let stop = || job.cancel_requested();
     let place = Place::of_member(&store.root, sender, repo, own_lane::MOST_WAIT, &stop, &mut |text| crate::ci_log::line(job, text))?;
     let Look { loaded, limits, emulate } = look(here, &ask, sender, &job.work())?;
-    own_limits::less_text(own_lane::in_its_box(repo, &loaded.rules)?, limits).iter().for_each(|text| crate::ci_log::line(job, text));
+    own_lane::note_size(job, own_lane::in_its_box(repo, &loaded.rules)?.beside(limits))?;
     place.fill(&store.root, &job.work(), repo, &mut |text| crate::ci_log::line(job, text))?;
     if !place.dir.join(&ask.below).is_dir() {
         return Err(format!("the files of the job have no folder {}", ask.below).into());
