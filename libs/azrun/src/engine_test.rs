@@ -244,11 +244,10 @@ fn a_start_with_the_same_variables_writes_nothing_and_a_full_disk_is_no_wrong_ve
 #[test]
 fn an_app_needs_the_walls_of_the_kernel() {
     for kept in Kept::ALL {
-        assert_eq!(may_start(kept).is_err(), cfg!(target_os = "linux") && kept == Kept::EngineOnly, "{kept:?}");
+        assert_eq!(may_start(kept).is_err(), kept == Kept::EngineOnly, "{kept:?}");
     }
-    if let Err(why) = may_start(Kept::EngineOnly) {
-        assert!(why.to_string().contains("Linux 5.13"), "{why}");
-    }
+    let why = may_start(Kept::EngineOnly).unwrap_err().to_string();
+    assert!(why.contains("Linux 5.13") && why.contains("--without-landlock"), "{why}");
 }
 
 /// The engine believes a package what hash its program has: only a process without anything of a site writes where all sites read.
