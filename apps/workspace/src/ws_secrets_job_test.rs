@@ -1,4 +1,4 @@
-//! From the screen to a running job: a secret is typed into the form of the Stores tab, kept by the real library with its keys in
+//! From the screen to a running job: a secret is typed into the form of the page Secrets, kept by the real library with its keys in
 //! the keyring, and an azci without a keyring of its own runs a job that names it. It gets the value through this program
 //! (`AzWorkspace ci-secrets`). Then the secret is replaced, made anew and deleted, and the runs are read back as the Runs tab
 //! reads them.

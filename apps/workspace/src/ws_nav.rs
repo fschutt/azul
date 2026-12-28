@@ -71,7 +71,6 @@ pub(crate) enum View {
     /// The workflows of a repository that a person opened, and where their jobs run.
     CiJobs,
     /// The stores of secrets and what is kept in them.
-    Stores,
     Pages,
     Links,
     /// How many people a site has, over days and years.
@@ -171,7 +170,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-runners",
         icon: "memory",
         id: "workspace-nav-runners",
-        views: &[View::CiJobs, View::Runs, View::Secrets, View::Runners, View::Agents, View::Stores, View::Times],
+        views: &[View::CiJobs, View::Runs, View::Secrets, View::Runners, View::Agents, View::Times],
     },
     SectionDef {
         section: Section::Updates,
@@ -305,7 +304,6 @@ impl View {
             View::Runs => SOFTWARE,
             View::CiJobs => For::Everybody,
             View::Secrets => SOFTWARE,
-            View::Stores => EVERYTHING,
             View::Agents => EVERYTHING,
             View::Times => EVERYTHING,
             View::Pages => For::Everybody,
@@ -368,7 +366,6 @@ impl View {
             View::Agents => "azworkspace-view-agents",
             View::Times => "azworkspace-view-times",
             View::CiJobs => "azworkspace-view-ci-jobs",
-            View::Stores => "azworkspace-view-stores",
             View::Pages => "azworkspace-view-pages",
             View::Links => "azworkspace-view-links",
             View::SiteVisitors => "azworkspace-view-site-visitors",
