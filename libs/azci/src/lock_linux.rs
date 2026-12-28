@@ -68,38 +68,33 @@ pub fn program(case: Case) -> Held {
     }
 }
 
-/// `@linux PROGRAM` (`native_linux.rs`).
+/// `@linux PROGRAM` (`native_linux.rs`): a program of the list of the node, started as the user of azci. The person at the node put it on the list,
+/// so the owner's jobs run it, and those of others do not.
 pub fn listed(case: Case) -> Held {
     match case {
         Case::ReadsKeys
         | Case::ReadsAzciMemory
-        | Case::FileThroughLink
         | Case::ChangesRunner
-        | Case::LeavesProcess
         | Case::LeavesFiles
         | Case::ReadsOtherJobs
         | Case::ChangesSharedCache
         | Case::SurvivesRestart
-        | Case::LocalPorts
-        | Case::LocalNetwork
-        | Case::InternetPastDoor
-        | Case::NetworkThroughSystem
-        | Case::UsesUpMemory
-        | Case::UsesUpProcesses
-        | Case::UsesUpProcessors
-        | Case::UsesUpDisk
-        | Case::UsesUpHandles
-        | Case::RunsForever
         | Case::GetsMoreRights
-        | Case::OddSystemCalls
-        | Case::KernelHole
         | Case::TalksToServices
         | Case::Desktop
         | Case::SharedObjects
         | Case::SeesOthers
-        | Case::EntersWhileBuilt
         | Case::FalseEnd
-        | Case::Devices => NOT_YET,
+        | Case::Devices => Held::NotHeld { why: "it runs as the user of azci and may do what that user may do" },
+        Case::LocalPorts | Case::LocalNetwork | Case::InternetPastDoor | Case::NetworkThroughSystem => Held::NotHeld { why: "it has the network of the machine" },
+        Case::UsesUpMemory | Case::UsesUpProcesses | Case::UsesUpProcessors | Case::LeavesProcess => Held::NotHeld { why: "it has limits only where the system hands azci a part of the machine" },
+        Case::UsesUpDisk => Held::NotHeld { why: "azci ends it only when the disk is nearly full" },
+        Case::UsesUpHandles => Held::NotHeld { why: "it may open as many files as the user of azci" },
+        Case::OddSystemCalls => Held::NotHeld { why: "no filter stands before the kernel" },
+        Case::EntersWhileBuilt => Held::NotHeld { why: "no lock is put up" },
+        Case::FileThroughLink => Held::ByBox { what: "azci opens the files of a job below its folder and through no link" },
+        Case::RunsForever => Held::ByBox { what: "the step has a time" },
+        Case::KernelHole => Held::ByMachine { what: "a kernel of its own" },
     }
 }
 

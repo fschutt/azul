@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use crate::{
     follow,
     job::{Code, Store},
+    lock_told::Locks,
     runs_view::{self, JobRow, RunRow, Standing, StepRow},
 };
 
@@ -32,6 +33,8 @@ pub struct JobSteps {
     pub failed: Vec<String>,
     /// How many failed tests are not in the list.
     pub failed_more: usize,
+    /// The locks round it; `None` for a job that did not note them.
+    pub locks: Option<Locks>,
 }
 
 fn run_json(run: &RunRow) -> Value {
@@ -49,8 +52,9 @@ fn run_json(run: &RunRow) -> Value {
 /// The steps of the job `code` with its failed tests.
 pub fn job_steps(store: &Store, code: &str) -> JobSteps {
     let steps = runs_view::steps(store, code);
-    let failed = Code::parse(code)
-        .and_then(|code| store.look(code))
+    let job = Code::parse(code).and_then(|code| store.look(code));
+    let locks = job.as_ref().and_then(|job| Locks::of_job(&job.dir));
+    let failed = job
         .and_then(|job| {
             let state = job.state();
             let log = follow::digest(store, &job, &state)?.log_job;
@@ -60,7 +64,7 @@ pub fn job_steps(store: &Store, code: &str) -> JobSteps {
     let (mut names, mut more) = failed;
     more += names.len().saturating_sub(MOST_FAILED);
     names.truncate(MOST_FAILED);
-    JobSteps { steps, failed: names, failed_more: more }
+    JobSteps { steps, failed: names, failed_more: more, locks }
 }
 
 /// The answer to the words after `__runs`, and the exit code.
@@ -81,7 +85,7 @@ pub fn answer(store: &Store, words: &[&str]) -> Result<(Value, u8), String> {
         ["steps", code] if there(code) => {
             let found = job_steps(store, code);
             let steps: Vec<Value> = found.steps.iter().map(|s| json!({"number": s.number, "label": s.label, "state": s.standing.word(), "ms": s.ms, "code": s.code, "reason": s.reason})).collect();
-            (json!({"v": VERSION, "steps": steps, "failed": found.failed, "failed_more": found.failed_more}), 0)
+            (json!({"v": VERSION, "steps": steps, "failed": found.failed, "failed_more": found.failed_more, "locks": found.locks}), 0)
         }
         ["log", code, most] if there(code) => {
             let most: u64 = most.parse().map_err(|_| USAGE)?;
@@ -190,6 +194,7 @@ pub fn parse_steps(answer: &str) -> Result<JobSteps, String> {
             .collect(),
         failed: value["failed"].as_array().into_iter().flatten().take(MOST_FAILED).map(text).filter(|name| !name.is_empty()).collect(),
         failed_more: value["failed_more"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
+        locks: serde_json::from_value(value["locks"].clone()).ok(),
     })
 }
 

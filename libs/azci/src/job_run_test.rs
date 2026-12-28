@@ -1352,7 +1352,7 @@ fn a_native_step_of_a_third_party_starts_nothing() {
     fs::create_dir_all(work.join(WORK)).unwrap();
     let mut exec = NativeExec::new(work.clone()).with_owner(JobOwner::ThirdParty);
     let Err(line) = exec.run("echo started > started.txt", 60) else { panic!("the step ran") };
-    assert!(line.contains(crate::native_policy::THIRD_PARTY_REFUSED), "{line}");
+    assert_eq!(line, format!("AzCI: {}", crate::native_policy::takes_others(crate::native_policy::lane_without_a_box()).unwrap_err()));
     assert!(!work.join("started.txt").exists() && fs::read_dir(work.join(WORK)).unwrap().next().is_none());
     // the same step as the owner's runs
     let mut own = NativeExec::new(work.clone()).with_owner(JobOwner::Own);

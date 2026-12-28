@@ -149,16 +149,14 @@ mod login_keychain;
 mod location;
 mod loopback;
 mod lost;
-// `azci check --machine` and the refusal of other people's jobs read it next
 #[allow(dead_code)]
-mod lock_cases;
+pub mod lock_cases;
 mod lock_acts;
 mod lock_linux;
 mod lock_mac;
 #[allow(dead_code)]
 mod lock_tries;
-#[allow(dead_code)]
-mod lock_told;
+pub mod lock_told;
 mod lock_try;
 mod lock_windows;
 mod retention;

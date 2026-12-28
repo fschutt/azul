@@ -154,6 +154,8 @@ pub struct Sealed {
     node: bool,
     limits: Limits,
     began: Instant,
+    /// How long it took to make the box, without the wait for its room.
+    made: Duration,
     /// The repositories in the checkout of the person that git does not know, as they were before the job.
     repositories: BTreeMap<PathBuf, crate::own_lane::Settings>,
     watch: std::cell::RefCell<own_limits::Watch>,
@@ -778,15 +780,31 @@ impl Sealed {
     ///
     /// The box cannot be made, or the last try of it on this machine found a way out.
     pub fn start(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
-        match crate::lock_told::faults(outside.store).as_slice() {
-            [] => Sealed::start_to_try(outside, needs, door, say),
-            faults => Err(NoBox::LetThrough(faults.to_vec())),
+        possible(outside.store)?;
+        crate::lock_try::when_due(outside.store, &needs.label, outside.stop, say);
+        if (outside.stop)() {
+            return Err(NoBox::Cancelled);
         }
+        let faults = crate::lock_told::faults(outside.store);
+        if !faults.is_empty() {
+            return Err(NoBox::LetThrough(faults));
+        }
+        let made = Sealed::start_to_try(outside, needs, door, say)?;
+        match made.raised.under {
+            Under::Landlock { .. } => {}
+            Under::Nothing(lack) => say(&format!("the box has no Landlock: {lack}")),
+        }
+        say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", release_of(&needs.label).folder, made.made.as_secs()));
+        let locks = crate::lock_told::Locks::native(outside.store);
+        say(&locks.line());
+        if let Err(why) = locks.keep(outside.job) {
+            say(&format!("the page of this job does not show its locks: {why}"));
+        }
+        Ok(made)
     }
 
-    /// The same whatever the last try said: for the next try, and for nothing else.
+    /// The same whatever the last try said: for the next try, and for nothing else. The caller has asked [`possible`].
     pub fn start_to_try(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
-        possible(outside.store)?;
         // what the job may not see is said before anything is made for it
         let guarded = Private::of(outside.store);
         guarded.store(outside.store)?;
@@ -921,13 +939,8 @@ impl Sealed {
         // the lock is the box's: a sweep of another job leaves its files alone
         std::mem::forget(held);
         let watch = own_limits::Watch::new(limits, own_limits::Writes::default(), outside.job.join("log")).into();
-        let made = Sealed { raised, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some(), limits, began: Instant::now(), repositories, watch, _room: room };
+        let made = Sealed { raised, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some(), limits, began: Instant::now(), made: began.elapsed(), repositories, watch, _room: room };
         made.raised.rest().map_err(NoBox::Lost)?;
-        match made.raised.under {
-            Under::Landlock { .. } => {}
-            Under::Nothing(lack) => say(&format!("the box has no Landlock: {lack}")),
-        }
-        say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", release_of(&needs.label).folder, began.elapsed().as_secs()));
         let names = [(outside.files, checkout.as_str()), (outside.temporary, TEMPORARY), (made.seen.as_path(), SEEN)].iter().map(|(from, to)| (from.display().to_string(), (*to).to_string())).collect();
         let own = [outside.files.to_path_buf(), outside.temporary.to_path_buf(), made.seen.clone()].into_iter().chain(made.raised.writes()).collect();
         let writes = own_limits::Writes { own, ..writes };

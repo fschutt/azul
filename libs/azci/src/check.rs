@@ -2210,7 +2210,8 @@ fn third_party_line(report: &Report, option: bool) -> Option<String> {
     if option {
         return Some(crate::native_policy::third_party_option_line("ci.toml"));
     }
-    report.findings.iter().any(|f| f.verdict == Verdict::Native).then(|| crate::native_policy::THIRD_PARTY_REFUSED.to_string())
+    let native = report.findings.iter().any(|f| f.verdict == Verdict::Native);
+    crate::native_policy::takes_others(crate::native_policy::lane_without_a_box()).err().filter(|_| native)
 }
 
 /// What is wrong in the `[agent]` table of `ci.toml` in the AzCI folder `root`, and that nobody is woken because of it.
