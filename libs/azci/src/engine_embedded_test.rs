@@ -150,7 +150,7 @@ fn the_command_of_the_embedded_engine_carries_the_arguments_and_its_own_cache() 
     assert_eq!(args, ["run", "--cranelift", "wasmer/bash"]);
     let cache = command.get_envs().find(|(name, _)| *name == "WASMER_CACHE_DIR").and_then(|(_, value)| value).unwrap();
     assert_eq!(Path::new(cache), engine.cache_dir().unwrap());
-    assert!(command.get_envs().any(|(name, value)| name == "TZ" && value == Some("UTC".as_ref())), "the zone of the computer reaches no guest");
+    assert!(command.get_envs().any(|(name, value)| name == "TZ" && value == Some("UTC".as_ref())), "the engine runs in UTC on every computer");
 }
 
 #[test]
