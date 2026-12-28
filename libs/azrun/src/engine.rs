@@ -425,7 +425,6 @@ pub fn forget(run_dir: &Path) {
 fn env_file(run_dir: &Path, hidden: &[(String, String)], port: Option<u16>) -> Result<PathBuf, String> {
     use std::io::Write;
 
-    #[allow(unused_imports)]
     use crate::os::fs::OpenOptionsExt;
     let mut text = String::new();
     for (name, value) in hidden {

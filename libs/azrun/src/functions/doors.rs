@@ -5,21 +5,16 @@
 //! One question is one line (`{"host": "127.0.0.1", "port": 3306}`), one answer is one byte ([`Word`]), with the connection when it is [`Word::Open`].
 
 use std::{
-    io::{self, BufRead, BufReader, IoSlice, IoSliceMut, Read, Write},
-    mem::MaybeUninit,
-    os::{
-        fd::{AsFd, OwnedFd},
-        unix::net::UnixStream,
-    },
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
-use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use serde_json::{json, Value};
 
 use super::set::{Function, FunctionSet, DATABASE_PORT};
+use crate::os::net::{send_open, take_open, UnixStream};
 
 /// The name under which a program finds the database.
 pub const DATABASE_HOST: &str = "127.0.0.1";
@@ -49,20 +44,6 @@ impl Word {
     }
 }
 
-fn answer(way: &UnixStream, word: Word, connection: Option<&UnixStream>) -> io::Result<()> {
-    let byte = [word.byte()];
-    let mut room = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut more = SendAncillaryBuffer::new(&mut room);
-    let fds = connection.map(|connection| [connection.as_fd()]);
-    if let Some(fds) = &fds {
-        if !more.push(SendAncillaryMessage::ScmRights(fds)) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-    }
-    rustix::net::sendmsg(way, &[IoSlice::new(&byte)], &mut more, SendFlags::empty())?;
-    Ok(())
-}
-
 /// Asks for a connection, in the sandbox.
 ///
 /// # Errors
@@ -71,20 +52,10 @@ fn answer(way: &UnixStream, word: Word, connection: Option<&UnixStream>) -> io::
 pub fn ask(way: &UnixStream, host: &str, port: u16) -> io::Result<Result<UnixStream, Word>> {
     let mut writer = way;
     writer.write_all(format!("{}\n", json!({ "host": host, "port": port })).as_bytes())?;
-    let mut byte = [0u8; 1];
-    let mut room = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut more = RecvAncillaryBuffer::new(&mut room);
-    let came = rustix::io::retry_on_intr(|| rustix::net::recvmsg(way, &mut [IoSliceMut::new(&mut byte)], &mut more, RecvFlags::empty()))?;
-    if came.bytes == 0 {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    let connection: Option<OwnedFd> = more.drain().find_map(|message| match message {
-        RecvAncillaryMessage::ScmRights(mut fds) => fds.next(),
-        _ => None,
-    });
-    let word = Word::ALL.into_iter().find(|word| word.byte() == byte[0]).ok_or(io::ErrorKind::InvalidData)?;
+    let (byte, connection) = take_open(way)?;
+    let word = Word::ALL.into_iter().find(|word| word.byte() == byte).ok_or(io::ErrorKind::InvalidData)?;
     match (word, connection) {
-        (Word::Open, Some(connection)) => Ok(Ok(UnixStream::from(connection))),
+        (Word::Open, Some(connection)) => Ok(Ok(connection)),
         (Word::Open, None) => Err(io::ErrorKind::InvalidData.into()),
         (word @ (Word::Refused | Word::TimedOut), _) => Ok(Err(word)),
     }
@@ -160,8 +131,8 @@ impl Open {
             // A sandbox of ours asks in one way only: another question ends the way.
             let Some((host, port)) = place else { return };
             let sent = match self.connect(host, port, said) {
-                Ok(connection) => answer(way, Word::Open, Some(&connection)),
-                Err(word) => answer(way, word, None),
+                Ok(connection) => send_open(way, Word::Open.byte(), Some(&connection)),
+                Err(word) => send_open(way, word.byte(), None),
             };
             if sent.is_err() {
                 return;

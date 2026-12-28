@@ -8,12 +8,13 @@ use std::{
     net::{Shutdown, TcpStream},
     os::windows::io::{AsRawSocket, AsSocket, BorrowedSocket, FromRawSocket, OwnedSocket, RawSocket},
     path::Path,
+    process::Stdio,
     ptr,
     time::Duration,
 };
 
 use windows_sys::Win32::Networking::WinSock::{
-    accept, bind, connect, listen, WSAGetLastError, WSAIoctl, WSASocketW, WSAStartup, AF_UNIX, INVALID_SOCKET, SIO_AF_UNIX_GETPEERPID, SOCKADDR, SOCKADDR_UN, SOCKET, SOCK_STREAM, WSADATA, WSA_FLAG_NO_HANDLE_INHERIT,
+    accept, bind, connect, listen, setsockopt, WSAGetLastError, WSAIoctl, WSAPoll, WSASocketW, WSAStartup, AF_INET, AF_UNIX, INVALID_SOCKET, POLLOUT, SIO_AF_UNIX_GETPEERPID, SOCKADDR, SOCKADDR_IN, SOCKADDR_UN, SOCKET, SOCK_STREAM, SOL_SOCKET, SO_REUSEADDR, WSAPOLLFD, WSADATA, WSA_FLAG_NO_HANDLE_INHERIT,
     WSA_FLAG_OVERLAPPED,
 };
 
@@ -40,13 +41,18 @@ fn raw(socket: &impl AsRawSocket) -> SOCKET {
     socket.as_raw_socket() as SOCKET
 }
 
-fn fresh() -> io::Result<OwnedSocket> {
+/// Windows counts the calls, and the end of the process takes them all back.
+fn start() -> io::Result<()> {
     let mut about = WSADATA::default();
-    // SAFETY: the pointer is to a local value. Windows counts the calls, and the end of the process takes them all back.
-    let code = unsafe { WSAStartup(VERSION, &raw mut about) };
-    if code != 0 {
-        return Err(io::Error::from_raw_os_error(code));
+    // SAFETY: the pointer is to a local value.
+    match unsafe { WSAStartup(VERSION, &raw mut about) } {
+        0 => Ok(()),
+        code => Err(io::Error::from_raw_os_error(code)),
     }
+}
+
+fn fresh() -> io::Result<OwnedSocket> {
+    start()?;
     // SAFETY: no pointer is given but null, which stands for the usual.
     owned(unsafe { WSASocketW(i32::from(AF_UNIX), SOCK_STREAM, 0, ptr::null(), 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT) })
 }
@@ -226,6 +232,91 @@ impl UnixListener {
     pub fn try_clone(&self) -> io::Result<UnixListener> {
         self.0.try_clone().map(UnixListener)
     }
+}
+
+/// A socket at a port of the loopback, which several sockets have side by side as long as none of them listens.
+fn socket_at(port: u16) -> io::Result<OwnedSocket> {
+    start()?;
+    // SAFETY: no pointer is given but null, which stands for the usual.
+    let socket = owned(unsafe { WSASocketW(i32::from(AF_INET), SOCK_STREAM, 0, ptr::null(), 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT) })?;
+    let on = 1i32;
+    let at = loopback(port);
+    // SAFETY: the socket is open, and both pointers are to local values with their lengths.
+    let bound = unsafe { setsockopt(raw(&socket), SOL_SOCKET, SO_REUSEADDR, (&raw const on).cast(), size_of::<i32>() as i32) == 0 && bind(raw(&socket), (&raw const at).cast::<SOCKADDR>(), size_of::<SOCKADDR_IN>() as i32) == 0 };
+    if bound { Ok(socket) } else { Err(last()) }
+}
+
+fn loopback(port: u16) -> SOCKADDR_IN {
+    let mut at = SOCKADDR_IN { sin_family: AF_INET, sin_port: port.to_be(), ..Default::default() };
+    at.sin_addr.S_un.S_addr = u32::from_ne_bytes([127, 0, 0, 1]);
+    at
+}
+
+/// Whether nobody listens on this port of the loopback. Windows would let a second socket share it, so the port is asked for alone.
+#[must_use]
+pub fn is_free(port: u16) -> bool {
+    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok()
+}
+
+/// Connects to `port` of the loopback from the port `from`.
+///
+/// # Errors
+///
+/// The one of the system; [`io::ErrorKind::TimedOut`] after `wait`.
+pub fn call_from(from: u16, port: u16, wait: Duration) -> io::Result<TcpStream> {
+    let (stream, at) = (TcpStream::from(socket_at(from)?), loopback(port));
+    stream.set_nonblocking(true)?;
+    // SAFETY: the socket is open, and the address lives until the call returns.
+    if unsafe { connect(raw(&stream), (&raw const at).cast::<SOCKADDR>(), size_of::<SOCKADDR_IN>() as i32) } != 0 {
+        let error = last();
+        if error.kind() != io::ErrorKind::WouldBlock {
+            return Err(error);
+        }
+        let mut waits = WSAPOLLFD { fd: raw(&stream), events: POLLOUT, revents: 0 };
+        // SAFETY: one entry, a local value.
+        match unsafe { WSAPoll(&raw mut waits, 1, i32::try_from(wait.as_millis().max(1)).unwrap_or(i32::MAX)) } {
+            0 => return Err(io::ErrorKind::TimedOut.into()),
+            1.. => {}
+            _ => return Err(last()),
+        }
+        if let Some(error) = stream.take_error()? {
+            return Err(error);
+        }
+    }
+    stream.set_nonblocking(false)?;
+    Ok(stream)
+}
+
+/// One byte for the process at the other end. Windows gives no open connection over with it.
+///
+/// # Errors
+///
+/// The one of the system; [`io::ErrorKind::Unsupported`] with a connection.
+pub fn send_open(way: &UnixStream, byte: u8, connection: Option<&UnixStream>) -> io::Result<()> {
+    match connection {
+        Some(_) => Err(io::ErrorKind::Unsupported.into()),
+        None => (&*way).write_all(&[byte]),
+    }
+}
+
+/// What [`send_open`] sent.
+///
+/// # Errors
+///
+/// The one of the system.
+pub fn take_open(way: &UnixStream) -> io::Result<(u8, Option<UnixStream>)> {
+    let mut byte = [0u8; 1];
+    (&*way).read_exact(&mut byte)?;
+    Ok((byte[0], None))
+}
+
+/// A connection whose other end is the standard input and output of a program: only the tests of the runner ask for one, and not on Windows.
+///
+/// # Errors
+///
+/// [`io::ErrorKind::Unsupported`].
+pub fn stdio_pair() -> io::Result<(UnixStream, Stdio, Stdio)> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(test)]
