@@ -371,7 +371,7 @@ fn of_secrets(act: &SecretsAct) -> Wants {
 
 fn of_ssh(act: &SshAct) -> Wants {
     match act {
-        SshAct::Key(KeyAct::Delete(_) | KeyAct::WriteBack(_) | KeyAct::Replace(_)) | SshAct::RemoveClassical(_) => touches(),
+        SshAct::Key(KeyAct::Delete(_) | KeyAct::WriteBack(_) | KeyAct::Replace(_) | KeyAct::NewPassword(_) | KeyAct::ShowPassword(_)) | SshAct::RemoveClassical(_) => touches(),
         SshAct::Key(
             KeyAct::NewAsk
             | KeyAct::New
@@ -386,7 +386,8 @@ fn of_ssh(act: &SshAct) -> Wants {
             | KeyAct::FirstLogin(_)
             | KeyAct::PasswordOffAsk(_)
             | KeyAct::PasswordOff(_)
-            | KeyAct::PasswordOn(_),
+            | KeyAct::PasswordOn(_)
+            | KeyAct::NewPasswordAsk(_),
         )
         | SshAct::PickProvider(_)
         | SshAct::OpenKey(_)

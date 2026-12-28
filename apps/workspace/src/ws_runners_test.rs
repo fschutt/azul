@@ -78,8 +78,8 @@ fn a_change_goes_when_it_is_held_and_when_somebody_else_was_first() {
     use azworkspace_core::runner_rules::{Follows, Hardware, Heavy, Runner};
     let (mut model, stage) = world();
     let list = |rules: Rules| {
-        let runner = |id: &str, rules: Rules| Runner { id: id.to_string(), name: "build".to_string(), this: false, keeper: false, agent: false, rules, follows: Follows::Silent, heavy: Heavy::NotSaid, compute: Hardware::NotSaid };
-        RunnerList { version: 1, may_sign: true, list: vec![runner("a", rules)] }
+        let runner = |id: &str, rules: Rules| Runner { id: id.to_string(), name: "build".to_string(), dial: None, this: false, keeper: false, agent: false, rules, follows: Follows::Silent, heavy: Heavy::NotSaid, compute: Hardware::NotSaid };
+        RunnerList { network: "n".to_string(), version: 1, may_sign: true, list: vec![runner("a", rules)] }
     };
     let mut st = RunnersUi::default();
     go(&mut st, &mut model, &stage, None, no_tests_of("a"));

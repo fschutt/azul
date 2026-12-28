@@ -8,7 +8,7 @@ use azul_appkit::{
 use azworkspace_core::{admin_model::{sample, ServerRole}, limits::Limits, wants::{Want, Wants}};
 
 use super::*;
-use crate::{has_id, ws::Services, ABOUT, SHORTCUTS, SPEC};
+use crate::{has_id, ws::{Services, Ws}, ABOUT, SHORTCUTS, SPEC};
 
 fn manager(want: Want) -> Manager {
     let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), AzlinConfig::parse("{}").0.updates);
