@@ -21,7 +21,7 @@ use crate::job::{own, Job};
 pub enum Life {
     OfThisThread,
     OfTheValue,
-    /// It reads our input, and uses our console.
+    /// It uses our console.
     InOurSession,
 }
 

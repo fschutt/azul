@@ -51,10 +51,10 @@ use std::{
     ffi::{OsStr, OsString},
     fmt,
     fs::File,
-    io,
+    io::{self, BufRead},
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{atomic::Ordering, Arc},
     time::Duration,
 };
 
@@ -223,7 +223,17 @@ pub struct Run {
     out: Output,
     err: Output,
     heard: Option<Heard>,
+    /// For [`Run::read_by`].
+    pieces: Option<pipes::Give>,
+    session: Session,
     limits: Limits,
+}
+
+/// Whose session it runs in (Unix). Only a process of our own session can read from the terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Session {
+    Own,
+    Ours,
 }
 
 impl Run {
@@ -238,6 +248,8 @@ impl Run {
             out: Output::Kept(Cap::first(KEPT_BYTES)),
             err: Output::Kept(Cap::first(KEPT_BYTES)),
             heard: None,
+            pieces: None,
+            session: Session::Own,
             limits: Limits { time, quiet: None, grace: Duration::from_secs(3), drain: Duration::from_secs(2) },
         }
     }
@@ -262,6 +274,15 @@ impl Run {
         self
     }
 
+    /// It gets none of our variables whose names begin like this. `GIT_` for example, where `GIT_DIR` would name another repository than the folder.
+    /// Call it before [`Run::variable`].
+    #[must_use]
+    pub fn without_those(mut self, start: &str) -> Run {
+        let is_one = |name: &OsString| name.to_string_lossy().get(..start.len()).is_some_and(|its| if cfg!(windows) { its.eq_ignore_ascii_case(start) } else { its == start });
+        self.variables.extend(std::env::vars_os().map(|(name, _)| name).filter(is_one).map(|name| (name, None)));
+        self
+    }
+
     /// It gets no variable of ours, only those that [`Run::variable`] names after this. For a program that shall not see a token in our environment.
     #[must_use]
     pub fn only_named_variables(mut self) -> Run {
@@ -279,6 +300,14 @@ impl Run {
     #[must_use]
     pub fn input(mut self, input: Input) -> Run {
         self.input = input;
+        self
+    }
+
+    /// It stays in our session and can ask the person at the terminal, as `ssh` does for the passphrase of a key. At its end only the program itself is
+    /// ended, not what it started: a group of its own would have no terminal.
+    #[must_use]
+    pub fn may_ask_at_the_terminal(mut self) -> Run {
+        self.session = Session::Ours;
         self
     }
 
@@ -338,13 +367,53 @@ impl Run {
     ///
     /// It did not start.
     pub fn run_until(mut self, stop: &dyn Fn() -> Stop) -> Result<Ran, NotStarted> {
-        if window_thread::is_here() {
-            return Err(NotStarted { program: self.program.name(), why: Why::OnTheWindowThread });
-        }
+        self.not_on_the_window_thread()?;
         if matches!(self.input, Input::Written) {
             self.input = Input::Closed;
         }
         Ok(running::start(self, sys::Life::OfThisThread)?.wait_until(stop))
+    }
+
+    fn not_on_the_window_thread(&self) -> Result<(), NotStarted> {
+        if window_thread::is_here() { Err(NotStarted { program: self.program.name(), why: Why::OnTheWindowThread }) } else { Ok(()) }
+    }
+
+    /// Runs it, and `read` gets its standard output while it is printed. For a long list: it takes little memory, and the program waits while `read` works.
+    ///
+    /// When `read` returns before the end of the output the program is ended, and [`Ran::end`] is [`End::Stopped`], or how it ended if it was quicker. An
+    /// output can also end early because the time was over: look at [`Ran::end`] before you believe that it was whole. [`Ran::out`] is empty.
+    ///
+    /// ```no_run
+    /// # use std::{io::BufRead, time::Duration};
+    /// # use azlin_run_program::{Program, Run, Time};
+    /// let (count, ran) = Run::new(Program::on_path("git"), ["ls-files"], Time::AtMost(Duration::from_secs(60))).read_by(|out| out.lines().count())?;
+    /// # Ok::<(), azlin_run_program::NotStarted>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// It did not start.
+    pub fn read_by<T>(mut self, read: impl FnOnce(&mut dyn BufRead) -> T) -> Result<(T, Ran), NotStarted> {
+        self.not_on_the_window_thread()?;
+        if matches!(self.input, Input::Written) {
+            self.input = Input::Closed;
+        }
+        let (give, mut pieces) = pipes::Pieces::new(self.limits.drain);
+        self.pieces = Some(give);
+        let (gone, left, program) = (pieces.gone(), pieces.left(), self.program.name());
+        let running = running::start(self, sys::Life::OfThisThread)?;
+        std::thread::scope(|scope| {
+            let waits = pipes::thread("program end").spawn_scoped(scope, move || {
+                let ran = running.wait_until(&|| if left.load(Ordering::Relaxed) { Stop::Now } else { Stop::GoOn });
+                let _ = gone.set(std::time::Instant::now());
+                ran
+            });
+            let waits = waits.map_err(|e| NotStarted { program, why: Why::Other(e.kind()) })?;
+            let said = read(&mut pieces);
+            drop(pieces);
+            let unknown = |_| Ran { end: End::NotKnown(io::ErrorKind::Other), out: Printed::default(), err: Printed::default() };
+            Ok((said, waits.join().unwrap_or_else(unknown)))
+        })
     }
 
     /// Starts it and returns while it runs. It ends when the [`Running`] is dropped.

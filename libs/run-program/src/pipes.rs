@@ -2,10 +2,10 @@
 
 use std::{
     collections::VecDeque,
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
     sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc, Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc, Arc, Mutex, OnceLock, PoisonError,
     },
     time::{Duration, Instant},
 };
@@ -127,6 +127,122 @@ impl Reader {
         kept.cap.bytes = 0;
         Printed { bytes, rest }
     }
+}
+
+/// How much of an output waits for a reader that is busy. When it is full the program waits too, so a long output takes no more memory than this.
+const PIECES: usize = 8;
+
+/// The end that puts pieces of an output into [`Pieces`]. An empty piece is the end of the output.
+pub type Give = mpsc::SyncSender<io::Result<Vec<u8>>>;
+
+/// An output that the caller reads while it is printed.
+pub struct Pieces {
+    from: mpsc::Receiver<io::Result<Vec<u8>>>,
+    piece: Vec<u8>,
+    read: usize,
+    at_end: bool,
+    drain: Duration,
+    /// When the program was gone.
+    gone: Arc<OnceLock<Instant>>,
+    /// The caller has read as much as it wants, and there is more.
+    left: Arc<AtomicBool>,
+}
+
+impl Pieces {
+    pub fn new(drain: Duration) -> (Give, Pieces) {
+        let (give, from) = mpsc::sync_channel(PIECES);
+        (give, Pieces { from, piece: Vec::new(), read: 0, at_end: false, drain, gone: Arc::default(), left: Arc::default() })
+    }
+
+    pub fn gone(&self) -> Arc<OnceLock<Instant>> {
+        Arc::clone(&self.gone)
+    }
+
+    pub fn left(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.left)
+    }
+
+    fn next(&mut self) -> io::Result<Vec<u8>> {
+        let asked = Instant::now();
+        loop {
+            match self.from.recv_timeout(Duration::from_millis(20)) {
+                Ok(piece) => return piece,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(io::ErrorKind::BrokenPipe.into()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if self.gone.get().is_some_and(|gone| (*gone).max(asked).elapsed() >= self.drain) {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "the program has ended, and a process that it left behind has its output open"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl BufRead for Pieces {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.read >= self.piece.len() && !self.at_end {
+            self.piece = self.next()?;
+            self.read = 0;
+            self.at_end = self.piece.is_empty();
+        }
+        Ok(self.piece.get(self.read..).unwrap_or_default())
+    }
+
+    fn consume(&mut self, count: usize) {
+        self.read = self.read.saturating_add(count).min(self.piece.len());
+    }
+}
+
+impl Read for Pieces {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let count = self.fill_buf()?.read(into)?;
+        self.consume(count);
+        Ok(count)
+    }
+}
+
+impl Drop for Pieces {
+    fn drop(&mut self) {
+        self.left.store(!self.at_end, Ordering::Relaxed);
+    }
+}
+
+/// Hands an output on, piece by piece, until its end or until nobody reads it any more.
+///
+/// # Errors
+///
+/// The system gives no more threads.
+pub fn hand_on(mut from: impl Read + Send + 'static, give: Give, last_word: LastWord) -> io::Result<()> {
+    thread("program output").spawn(move || loop {
+        let mut piece = vec![0u8; 32 * 1024];
+        let said = match from.read(&mut piece) {
+            Ok(count) => {
+                piece.truncate(count);
+                Ok(piece)
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => Err(e),
+        };
+        last_word.now();
+        let is_last = said.as_ref().map_or(true, Vec::is_empty);
+        let mut waits = Some(said);
+        while let Some(said) = waits.take() {
+            match give.try_send(said) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(said)) => {
+                    // the reader takes its time, and the program cannot print meanwhile: that is no silence of the program
+                    last_word.now();
+                    std::thread::sleep(Duration::from_millis(2));
+                    waits = Some(said);
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => return,
+            }
+        }
+        if is_last {
+            return;
+        }
+    })?;
+    Ok(())
 }
 
 /// Writes `bytes` and closes the input.

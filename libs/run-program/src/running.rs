@@ -8,9 +8,9 @@ use std::{
 };
 
 use crate::{
-    pipes::{feed, thread, LastWord, Reader},
+    pipes::{feed, hand_on, thread, LastWord, Reader},
     sys::{self, Life, Tree},
-    End, Input, Limits, NotStarted, Output, Printed, Ran, Run, Stop, Stream, Time, Why,
+    End, Input, Limits, NotStarted, Output, Printed, Ran, Run, Session, Stop, Stream, Time, Why,
 };
 
 /// How often a program is looked at while it runs: at first often, since most of them end soon.
@@ -70,9 +70,9 @@ fn spawn(command: &mut Command, name: &str, start: impl Fn(&mut Command) -> io::
 pub fn start(run: Run, life: Life) -> Result<Running, NotStarted> {
     let (mut command, name) = run.command()?;
     let not = |error: &io::Error| NotStarted { program: name.clone(), why: Why::Other(error.kind()) };
-    let Run { input, out, err, heard, limits, .. } = run;
+    let Run { input, out, err, heard, limits, pieces, session, .. } = run;
     let mut bytes = None;
-    let mut life = life;
+    let life = if session == Session::Ours || matches!(input, Input::Ours) { Life::InOurSession } else { life };
     command.stdin(match input {
         Input::Closed => Stdio::null(),
         Input::Bytes(given) => {
@@ -81,19 +81,18 @@ pub fn start(run: Run, life: Life) -> Result<Running, NotStarted> {
         }
         Input::File(file) => file.into(),
         Input::Written => Stdio::piped(),
-        Input::Ours => {
-            life = Life::InOurSession;
-            Stdio::inherit()
-        }
+        Input::Ours => Stdio::inherit(),
     });
     let ((out, keep_out), (err, keep_err)) = (into(out), into(err));
-    command.stdout(out).stderr(err);
+    command.stdout(if pieces.is_some() { Stdio::piped() } else { out }).stderr(err);
     let (child, tree) = spawn(&mut command, &name, |command| sys::start(command, life))?;
     // from here on every way out ends the program
     let mut running = Running { child: Some(child), tree, input: None, out: None, err: None, last_word: LastWord::new(), limits };
     let (input, out, err) = running.child.as_mut().map_or((None, None, None), |child| (child.stdin.take(), child.stdout.take(), child.stderr.take()));
-    if let (Some(out), Some(cap)) = (out, keep_out) {
-        running.out = Some(Reader::start(out, Stream::Out, cap, running.last_word.clone(), heard.clone()).map_err(|e| not(&e))?);
+    match (out, pieces, keep_out) {
+        (Some(out), Some(give), _) => hand_on(out, give, running.last_word.clone()).map_err(|e| not(&e))?,
+        (Some(out), None, Some(cap)) => running.out = Some(Reader::start(out, Stream::Out, cap, running.last_word.clone(), heard.clone()).map_err(|e| not(&e))?),
+        _ => {}
     }
     if let (Some(err), Some(cap)) = (err, keep_err) {
         running.err = Some(Reader::start(err, Stream::Err, cap, running.last_word.clone(), heard).map_err(|e| not(&e))?);
