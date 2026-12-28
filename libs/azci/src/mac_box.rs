@@ -30,8 +30,8 @@ use std::{
 
 use crate::{
     fsio,
-    mac_profile::{self, Net},
-    mac_user::{self, JobUser},
+    mac_profile::{self, Net, Reach},
+    mac_user::{self, JobUser, Tools},
     own_end::{BoxEnd, Left, Limit, Lost, NoAnswer, NoBox, NotStarted, Refused},
     own_limits::{self, Limits, Watch, Writes},
     private, system,
@@ -42,6 +42,26 @@ pub static FOLDER: &str = "mac-box";
 /// Below the folder of a job: its files, and its home with the temporary files.
 static FILES: &str = "files";
 static HOME: &str = "home";
+/// Programs of azci that stand before those of the system.
+static PROGRAMS: &str = "programs";
+/// `mktemp` of macOS does not ask for TMPDIR but the system for the folder of the user, which a job does not have when it runs as the person.
+static MKTEMP: &str = r#"#!/bin/sh
+flags= prefix=tmp folder=$TMPDIR
+while getopts dqut:p: flag; do
+  case $flag in
+    t) prefix=$OPTARG;;
+    p) folder=$OPTARG;;
+    d|q|u) flags="$flags -$flag";;
+    *) exit 1;;
+  esac
+done
+shift $((OPTIND - 1))
+[ $# -gt 0 ] || set -- "$folder/$prefix.XXXXXXXXXX"
+exec /usr/bin/mktemp $flags "$@"
+"#;
+/// git of the job obeys the files of the job only: what the system and the person have set stays closed. The files belong to azci, and git would refuse
+/// them for that.
+static GIT: &str = "[safe]\n\tdirectory = *\n";
 /// The file that shows whose sandbox a process is in. The job may write it, and nobody reads it.
 static MARK: &str = "mark";
 /// A file beside the folder of the job, which the try of the profile must not be able to read.
@@ -220,7 +240,7 @@ fn held(wanted: &Wanted, gaps: &mut Vec<Gap>, told: &mut Vec<String>, say: &mut 
     let job = base.join(name());
     let ran = in_folder(wanted, &user, &base, &job, &lock, told);
     // whatever happened, nothing of the job stays: what does is told, and the next job does not start before it is gone
-    if let Err(why) = cleared(&job, &user) {
+    if let Err(why) = cleared(&job, &user).and_then(|()| emptied(&user)) {
         told.push(format!("what the job left is still here, and no other job starts before it is gone: {why}"));
     }
     ran
@@ -277,6 +297,28 @@ fn swept(base: &Path, user: &User) -> Result<(), NoBox> {
         }
         cleared(&entry.path(), user)?;
     }
+    Ok(emptied(user)?)
+}
+
+/// Empties the folders for temporary files of the job user. Those of a person are never touched.
+fn emptied(user: &User) -> Result<(), String> {
+    let User::Separate(account) = user else { return Ok(()) };
+    for folder in &account.temporary {
+        if !mac_user::is_temporary(folder) {
+            return Err(format!("{} is no folder for temporary files of a user", folder.display()));
+        }
+        let run = |words: &[&str], last: &[&str]| -> Result<bool, String> {
+            let words: Vec<OsString> = user.words().into_iter().chain(words.iter().map(Into::into)).chain([folder.into()]).chain(last.iter().map(Into::into)).collect();
+            quiet(&words)
+        };
+        run(&["/usr/bin/chflags", "-R", "-P", "nouchg,nouappnd"], &[])?;
+        run(&["/bin/chmod", "-R", "-P", "-N"], &[])?;
+        run(&["/bin/chmod", "-R", "-P", "u+rwX"], &[])?;
+        run(&["/usr/bin/chflags", "-R", "-P", "nouchg,nouappnd"], &[])?;
+        if !run(&["/usr/bin/find", "-P"], &["-mindepth", "1", "-delete"])? {
+            return Err(format!("{} cannot be emptied", folder.display()));
+        }
+    }
     Ok(())
 }
 
@@ -320,32 +362,37 @@ fn quiet(words: &[OsString]) -> Result<bool, String> {
 
 fn in_folder(wanted: &Wanted, user: &User, base: &Path, job: &Path, lock: &fs::File, told: &mut Vec<String>) -> Result<BoxEnd, NotStarted> {
     let made = |path: &Path| private::make_folder(path).map_err(|e| fsio::io_error(path, &e));
-    let (files, home) = (job.join(FILES), job.join(HOME));
+    let (files, home, programs) = (job.join(FILES), job.join(HOME), job.join(PROGRAMS));
     let opens = match user {
         User::Separate(_) => Opens::ForGroup,
         User::Person { .. } => Opens::No,
     };
-    for folder in [job, &files, &home] {
+    for folder in [job, &files, &home, &programs] {
         made(folder)?;
         opened(folder, opens, Bits::FOLDER)?;
     }
-    for (file, text) in [(job.join(MARK), ""), (base.join(PLANTED), "planted")] {
+    for (file, text, bits) in [(job.join(MARK), "", Bits::FILE), (base.join(PLANTED), "planted", Bits::FILE), (home.join(".gitconfig"), GIT, Bits::FILE), (programs.join("mktemp"), MKTEMP, Bits::PROGRAM)] {
         private::write(&file, text).map_err(|e| fsio::io_error(&file, &e))?;
-        opened(&file, opens, Bits::FILE)?;
+        opened(&file, opens, bits)?;
     }
     let before = copied_in(wanted.files, &files, opens)?;
     let program = files.join(wanted.program);
+    let tools = Tools::here();
+    let temporary = match user {
+        User::Separate(account) => account.temporary.clone(),
+        User::Person { .. } => Vec::new(),
+    };
+    let reach = Reach { job: job.to_path_buf(), tools: tools.folder(), temporary, net: wanted.net };
+    let variables = variables(&programs, &home, &tools);
     let inside = |rest: Vec<OsString>| -> Vec<OsString> {
-        // nothing of the environment of this user goes along
-        let variables = [("PATH", OsString::from("/usr/bin:/bin:/usr/sbin:/sbin")), ("HOME", home.clone().into()), ("TMPDIR", home.clone().into()), ("LANG", "en_US.UTF-8".into())];
         let mut words = user.words();
         words.extend(["/usr/bin/env".into(), "-i".into()]);
-        words.extend(variables.into_iter().map(|(name, value)| {
+        words.extend(variables.iter().map(|(name, value)| {
             let mut word = OsString::from(format!("{name}="));
             word.push(value);
             word
         }));
-        words.extend(mac_profile::words(job, wanted.net));
+        words.extend(mac_profile::words(&reach));
         words.extend(rest);
         words
     };
@@ -429,14 +476,14 @@ pub fn guard(args: &[String]) -> Result<u8, String> {
     let [kind, uid, job] = args else { return Err(format!("{GUARD} KIND UID FOLDER")) };
     let uid = uid.parse().map_err(|_| "no number of a user".to_string())?;
     let user = match kind.as_str() {
-        SEPARATE => User::Separate(JobUser { uid, place: PathBuf::from(mac_user::PLACE) }),
+        SEPARATE => User::Separate(JobUser { uid, place: PathBuf::from(mac_user::PLACE), temporary: Vec::new() }),
         PERSON => User::Person { uid },
         _ => return Err("no such kind of user".to_string()),
     };
     let mut said = [0u8; 1];
     match std::io::stdin().read(&mut said) {
         Ok(1) if said[0] == DONE => Ok(0),
-        // the end of the pipe, or an error of it: azci is gone
+        // the end of the pipe, or an error of it: azci is gone. The temporary files of the job user go before the next job
         Ok(_) | Err(_) => cleared(Path::new(job), &user).map(|()| 0),
     }
 }
@@ -452,6 +499,17 @@ fn away_from_terminal(command: &mut Command) {
 
 #[cfg(not(unix))]
 fn away_from_terminal(_: &mut Command) {}
+
+/// The environment of the job. Nothing of the one of this user goes along.
+fn variables(programs: &Path, home: &Path, tools: &Tools) -> Vec<(&'static str, OsString)> {
+    let mut path = OsString::from(programs);
+    for folder in tools.programs().into_iter().chain(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from)) {
+        path.push(":");
+        path.push(folder);
+    }
+    let own = [("PATH", path), ("HOME", home.into()), ("TMPDIR", home.into()), ("LANG", "en_US.UTF-8".into()), ("GIT_CONFIG_NOSYSTEM", "1".into())];
+    own.into_iter().chain(tools.variables().map(|(name, value)| (name, value.into()))).collect()
+}
 
 /// Tries the profile: a program starts behind it and reads a file of the job, and it does not read the one beside the folder.
 fn tried(inside: &dyn Fn(Vec<OsString>) -> Vec<OsString>, may: &Path, may_not: &Path) -> Result<(), NoProfile> {

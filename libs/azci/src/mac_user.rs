@@ -19,6 +19,8 @@ static CLOSED_GROUPS: [&str; 5] = ["admin", "wheel", "staff", "_developer", "com
 pub struct JobUser {
     pub uid: u32,
     pub place: PathBuf,
+    /// The folders for temporary files that macOS gives this account. They are emptied before and after each job.
+    pub temporary: Vec<PathBuf>,
 }
 
 /// Why the jobs have no user of their own here.
@@ -138,7 +140,77 @@ pub fn look(me: u32) -> Result<JobUser, Lack> {
     }
     let place = PathBuf::from(PLACE);
     look_at_place(&place, me, said.gid).map_err(|why| Lack::Place { path: place.clone(), why })?;
-    Ok(JobUser { uid: said.uid, place })
+    let temporary = ["DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR"].map(|name| {
+        let said = asked(SUDO, &["-n", "-u", NAME, "--", "/usr/bin/getconf", name]).ok_or_else(|| Lack::NoAnswer(format!("getconf {name}")))?;
+        let real = Path::new(&said).canonicalize().map_err(|e| Lack::NoAnswer(format!("{said}: {e}")))?;
+        if is_temporary(&real) { Ok(real) } else { Err(Lack::NoAnswer(format!("{} is no folder for temporary files", real.display()))) }
+    });
+    Ok(JobUser { uid: said.uid, place, temporary: temporary.into_iter().collect::<Result<_, _>>()? })
+}
+
+/// Whether a path is one of the two folders that macOS makes for a user: `/private/var/folders/XX/NAME/T` or `C`. Only such a one is ever emptied.
+pub fn is_temporary(path: &Path) -> bool {
+    let Ok(below) = path.strip_prefix("/private/var/folders") else { return false };
+    let parts: Vec<_> = below.components().collect();
+    parts.len() == 3 && parts.iter().all(|part| matches!(part, std::path::Component::Normal(_))) && (path.ends_with("T") || path.ends_with("C"))
+}
+
+/// The developer tools that this Mac has chosen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tools {
+    /// The folder that `xcode-select -p` names.
+    root: PathBuf,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    CommandLine,
+    Xcode,
+}
+
+static COMMAND_LINE: &str = "/Library/Developer/CommandLineTools";
+
+impl Tools {
+    /// From the path that this Mac names. One that lies elsewhere is not opened for a job, and the command line tools stand for it.
+    fn from(chosen: Option<&Path>) -> Tools {
+        let xcode = chosen.filter(|path| path.ends_with("Contents/Developer") && path.starts_with("/Applications") && path.components().count() == 5);
+        match xcode {
+            Some(root) => Tools { root: root.to_path_buf(), kind: Kind::Xcode },
+            None => Tools { root: PathBuf::from(COMMAND_LINE), kind: Kind::CommandLine },
+        }
+    }
+
+    pub fn here() -> Tools {
+        let chosen = asked("/usr/bin/xcode-select", &["-p"]).and_then(|text| Path::new(&text).canonicalize().ok());
+        Tools::from(chosen.as_deref())
+    }
+
+    /// The folder that the profile opens.
+    pub fn folder(&self) -> PathBuf {
+        match self.kind {
+            Kind::CommandLine => self.root.clone(),
+            // the bundle itself: the tools use frameworks beside their folder
+            Kind::Xcode => self.root.ancestors().nth(2).unwrap_or(&self.root).to_path_buf(),
+        }
+    }
+
+    /// The folders of the programs. The ones of the same names in `/usr/bin` only ask where these are, and keep the answer in a folder of the user.
+    pub fn programs(&self) -> Vec<PathBuf> {
+        match self.kind {
+            Kind::CommandLine => vec![self.root.join("usr/bin")],
+            Kind::Xcode => vec![self.root.join("Toolchains/XcodeDefault.xctoolchain/usr/bin"), self.root.join("usr/bin")],
+        }
+    }
+
+    /// What those in `/usr/bin` would have told the compiler.
+    pub fn variables(&self) -> [(&'static str, PathBuf); 2] {
+        let sdk = match self.kind {
+            Kind::CommandLine => "SDKs/MacOSX.sdk",
+            Kind::Xcode => "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+        };
+        [("DEVELOPER_DIR", self.root.clone()), ("SDKROOT", self.root.join(sdk))]
+    }
 }
 
 #[cfg(unix)]

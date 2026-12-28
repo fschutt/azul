@@ -8,7 +8,7 @@ fn scratch(name: &str) -> Scratch {
 }
 
 fn account() -> JobUser {
-    JobUser { uid: 471, place: "/private/var/azci-job".into() }
+    JobUser { uid: 471, place: "/private/var/azci-job".into(), temporary: vec!["/private/var/folders/zz/abc/T".into()] }
 }
 
 #[test]
@@ -64,6 +64,21 @@ fn a_number_that_another_process_has_by_now_gets_no_signal() {
     for (before, now) in [(Some(Start(5, 1)), Some(Start(5, 2))), (Some(Start(5, 1)), None), (None, Some(Start(5, 1))), (None, None)] {
         assert!(!is_same(before, now));
     }
+}
+
+#[test]
+fn the_environment_names_nothing_of_the_person() {
+    let all = variables(Path::new("/j/programs"), Path::new("/j/home"), &Tools::here());
+    let of = |name: &str| all.iter().find(|(there, _)| *there == name).and_then(|(_, value)| value.to_str()).unwrap_or_else(|| panic!("{name}"));
+    assert!(of("PATH").starts_with("/j/programs:/") && of("PATH").ends_with("/usr/bin:/bin:/usr/sbin:/sbin"));
+    assert_eq!((of("HOME"), of("TMPDIR"), of("GIT_CONFIG_NOSYSTEM"), all.len()), ("/j/home", "/j/home", "1", 7));
+}
+
+#[test]
+fn the_folder_of_a_person_is_never_emptied() {
+    assert_eq!(emptied(&User::Person { uid: 501 }), Ok(()));
+    let wrong = User::Separate(JobUser { temporary: vec!["/Users/me".into()], ..account() });
+    assert!(emptied(&wrong).is_err());
 }
 
 #[test]

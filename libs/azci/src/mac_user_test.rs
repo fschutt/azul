@@ -41,3 +41,24 @@ fn no_other_system_has_the_account() {
     }
     assert_eq!(as_job_user().len(), 5);
 }
+
+#[test]
+fn only_the_two_folders_of_the_system_are_temporary() {
+    for path in ["/private/var/folders/zz/abc/T", "/private/var/folders/zz/abc/C"] {
+        assert!(is_temporary(Path::new(path)), "{path}");
+    }
+    for path in ["/", "/private/var/folders", "/private/var/folders/zz/abc", "/private/var/folders/zz/abc/0", "/private/var/folders/zz/../T", "/Users/x/T", "/private/var/folders/zz/abc/T/x", "/private/var/folders/T"] {
+        assert!(!is_temporary(Path::new(path)), "{path}");
+    }
+}
+
+#[test]
+fn tools_from_elsewhere_are_not_opened() {
+    let xcode = Tools::from(Some(Path::new("/Applications/Xcode_27.app/Contents/Developer")));
+    assert_eq!(xcode.folder(), Path::new("/Applications/Xcode_27.app"));
+    assert!(xcode.programs()[0].ends_with("XcodeDefault.xctoolchain/usr/bin"));
+    for other in [None, Some("/Library/Developer/CommandLineTools"), Some("/Users/x/Xcode.app/Contents/Developer"), Some("/Applications/a/Xcode.app/Contents/Developer"), Some("/")] {
+        let tools = Tools::from(other.map(Path::new));
+        assert_eq!((tools.folder(), tools.programs()), (COMMAND_LINE.into(), vec!["/Library/Developer/CommandLineTools/usr/bin".into()]), "{other:?}");
+    }
+}

@@ -1,8 +1,12 @@
 use super::*;
 
+fn reach(net: Net) -> Reach {
+    Reach { job: "/private/j/job-1".into(), tools: "/Library/Developer/CommandLineTools".into(), temporary: vec!["/private/var/folders/zz/x/T".into()], net }
+}
+
 /// The profile without its comments.
 fn rules(net: Net) -> String {
-    text(net).lines().filter(|line| !line.starts_with(';')).collect::<Vec<_>>().join("\n")
+    text(&reach(net)).lines().filter(|line| !line.starts_with(';')).collect::<Vec<_>>().join("\n")
 }
 
 #[test]
@@ -25,7 +29,7 @@ fn what_is_closed_comes_after_what_opens_it() {
     let at = |what: &str| rules.find(what).unwrap_or_else(|| panic!("{what}"));
     assert!(at("(import \"system.sb\")") < at("(deny mach-lookup"));
     assert!(at("(import \"system.sb\")") < at("(deny sysctl-read"));
-    assert!(at("(allow process-exec* file-read* file-write*") < at("(deny file-write-setugid)"));
+    assert!(rules.ends_with("(deny file-write-setugid)") && self::rules(Net::Door(1)).ends_with("(deny file-write-setugid)"));
     let after = &rules[at("(deny mach-lookup")..];
     assert!(!after.contains("(allow mach-lookup") && !after.contains("(allow sysctl-read") && !after.contains("(import"));
 }
@@ -40,12 +44,18 @@ fn the_network_is_one_port_or_nothing() {
 
 #[test]
 fn a_folder_is_a_parameter_and_never_a_rule() {
-    let folder = Path::new("/private/x\")(allow default)(\"");
-    let words = words(folder, Net::Closed);
+    let odd = "/private/x\")(allow default)(\"";
+    let words = words(&Reach { job: odd.into(), tools: odd.into(), temporary: vec![odd.into()], net: Net::Closed });
     let text = words.last().and_then(|word| word.to_str()).unwrap();
     assert!(!text.contains("allow default"));
-    assert_eq!(words[2], OsString::from("JOB=/private/x\")(allow default)(\""));
-    assert_eq!(words[0], PROGRAM);
-    let command = command(&words).unwrap();
-    assert_eq!((command.get_program(), command.get_args().count()), (std::ffi::OsStr::new(PROGRAM), 4));
+    for name in ["JOB", "TOOLS", "TEMPORARY0"] {
+        assert!(words.contains(&OsString::from(format!("{name}={odd}"))) && text.contains(&format!("(param \"{name}\")")), "{name}");
+    }
+    assert_eq!(command(&words).unwrap().get_program(), std::ffi::OsStr::new(PROGRAM));
+}
+
+#[test]
+fn the_temporary_folder_of_a_person_is_never_opened() {
+    let text = text(&Reach { temporary: Vec::new(), ..reach(Net::Closed) });
+    assert!(!text.contains("TEMPORARY") && !text.contains("/var/folders"));
 }
