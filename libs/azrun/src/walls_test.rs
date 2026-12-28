@@ -37,7 +37,7 @@ fn a_process_reaches_its_own_folders_and_nothing_of_another_site() {
     let shell = fs::canonicalize("/bin/sh").unwrap();
     let walls = Walls { run: vec![shell], read: vec![dir.join("tree")], write: vec![dir.join("run"), dir.join("own")], bind: vec![], connect: vec![] };
     let (at, sum) = (dir.display(), std::process::id());
-    let script = format!("read a < {at}/tree/index.php && echo page:$a; echo x > {at}/own/new && echo wrote; echo x > {at}/run/new && echo ran; (read b < {at}/other/secret && echo stolen:$b) 2>/dev/null; (echo x > {at}/other/new && echo spoiled) 2>/dev/null; (echo x > {at}/tree/index.php && echo changed) 2>/dev/null; (read c < /proc/{sum}/environ && echo environment) 2>/dev/null; (/bin/true && echo started) 2>/dev/null; echo end");
+    let script = format!("read a < {at}/tree/index.php && echo page:$a; echo x > {at}/own/new && echo wrote; echo x > {at}/run/new && echo ran; (read b < {at}/other/secret && echo stolen:$b) 2>/dev/null; (echo x > {at}/other/new && echo spoiled) 2>/dev/null; (echo x > {at}/tree/index.php && echo changed) 2>/dev/null; (read c < /proc/{sum}/environ && echo environment) 2>/dev/null; (read d < /proc/{sum}/cmdline; [ -n \"$d\" ] && echo words-of-the-line) 2>/dev/null; (/bin/true && echo started) 2>/dev/null; echo end");
     let said = run(dir, walls, &script);
     for wanted in ["page:the-page", "wrote", "ran", "end"] {
         assert!(said.contains(wanted), "{wanted}: {said}");
@@ -46,7 +46,7 @@ fn a_process_reaches_its_own_folders_and_nothing_of_another_site() {
         leave_out(Needs::Landlock, "the kernel has none: what the walls keep is not looked at");
         return;
     }
-    for never in ["stolen", "spoiled", "changed", "environment", "started"] {
+    for never in ["stolen", "spoiled", "changed", "environment", "words-of-the-line", "started"] {
         assert!(!said.contains(never), "{never}: {said}");
     }
     assert_eq!(fs::read_to_string(dir.join("tree/index.php")).unwrap(), "the-page\n");

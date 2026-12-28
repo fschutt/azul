@@ -9,6 +9,11 @@
 //!
 //! What Linux has and a Mac has not: a list of single system calls, and a cap of the kernel for the memory of an app.
 //!
+//! **What no profile closes:** by its number every process tells the words of its line and its environment to every other one of the same user (`KERN_PROCARGS2`);
+//! the sandbox is not asked, not even with `(deny sysctl*)`. So on a Mac neither of the two may hold a secret: an app gets all its variables through a file
+//! in a folder of its own ([`crate::engine::line`]). [`peek`] looks at each start whether it is still so, and the runner says what came of it. The programs that
+//! a person started stay open to an app that got out of its engine, where the runner has the user of that person.
+//!
 //! Apple calls `sandbox-exec` deprecated and promises nothing for the language of the profiles. So the runner believes no profile: it tries one when it
 //! starts ([`prove`]), with a program that wants what an app must not have, and without that proof no app starts.
 //!
@@ -31,7 +36,7 @@ static START: &str = r#"(version 1)
 (deny mach-register)
 (deny network-outbound (literal "/private/var/run/syslog"))
 (deny file-write* (prefix "/cores/"))
-(deny file-read* (literal "/private/etc/master.passwd"))
+(deny file-read* (literal "/private/etc/master.passwd") (literal "/private/etc/passwd"))
 (deny sysctl-read (sysctl-name-prefix "kern.proc"))
 (allow process-info* (target self))
 (allow signal (target self))
@@ -158,6 +163,89 @@ pub fn prove(home: &Path) -> Result<(), String> {
         Some(line) => format!("{why} ({line})"),
         None => why,
     })
+}
+
+/// The word that this program is started with to be the one that is looked at, or the one that looks.
+pub static TRY_WORD: &str = "walls-try";
+/// Says to that program which of the two it is: [`WAITS`], or the number of the process to look at.
+pub(crate) static TRY_ENV: &str = "AZRUN_WALLS_TRY";
+static WAITS: &str = "waits";
+/// Planted in the environment of the one that is looked at. It is no secret.
+static PLANTED: (&str, &str) = ("AZRUN_WALLS_PLANTED", "a-word-that-nobody-should-see");
+static SEEN: &str = "it was seen";
+static NOT_SEEN: &str = "it was not seen";
+
+/// Whether an app behind the walls reads the environment of another program of its user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Peek {
+    Open,
+    Closed,
+    /// Nobody knows, so it counts as open.
+    NotTried(String),
+}
+
+impl Peek {
+    /// The line for the log of the runner.
+    pub fn sentence(&self) -> String {
+        let after = "azrun gives an app no secret in either. What a person started as the same user is not closed to such an app: a server has a user for azrun alone";
+        match self {
+            Peek::Open => format!("this Mac shows the command line and the environment of each program to an app of the same user that got out of its engine; {after}"),
+            Peek::Closed => "this Mac keeps the environments of other programs from an app that got out of its engine".to_string(),
+            Peek::NotTried(why) => format!("whether an app that got out of its engine reads the environments of other programs could not be tried ({why}), so take it that it does; {after}"),
+        }
+    }
+
+    /// What the program said that looked.
+    fn heard(said: &str) -> Peek {
+        let has = |line: &str| said.lines().any(|had| had.trim() == line);
+        match (has(SEEN), has(NOT_SEEN)) {
+            (true, _) => Peek::Open,
+            (false, true) => Peek::Closed,
+            (false, false) => Peek::NotTried("the program that looks said nothing".to_string()),
+        }
+    }
+}
+
+/// Has a program behind the walls look at another one with a planted word. Both are `program` with `args`, which calls [`tried`].
+#[cfg(target_os = "macos")]
+pub fn peek(program: &Path, args: &[String]) -> Peek {
+    let try_it = || -> io::Result<Peek> {
+        let mut other = Command::new(program).args(args).env_clear().env(TRY_ENV, WAITS).env(PLANTED.0, PLANTED.1).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn()?;
+        let looked = (|| {
+            // It is there with its environment when it says its first line.
+            io::BufRead::read_line(&mut io::BufReader::new(other.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?), &mut String::new())?;
+            // Without the walls it has to be seen, or the look proves nothing.
+            let look = |mut command: Command| command.env_clear().env(TRY_ENV, other.id().to_string()).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().map(|done| Peek::heard(&String::from_utf8_lossy(&done.stdout)));
+            let mut free = Command::new(program);
+            free.args(args);
+            match look(free)? {
+                Peek::Open => look(command(program, args, &Walls { run: vec![program.to_path_buf()], ..Walls::default() })?),
+                Peek::Closed => Ok(Peek::Closed),
+                not => Ok(not),
+            }
+        })();
+        // Its standard input ends, and it with it.
+        drop(other.stdin.take());
+        other.wait()?;
+        looked
+    };
+    try_it().unwrap_or_else(|error| Peek::NotTried(error.to_string()))
+}
+
+/// The two programs of [`peek`]. `false` when [`TRY_ENV`] does not say which one this is.
+#[cfg(target_os = "macos")]
+pub fn tried(out: &mut dyn io::Write) -> bool {
+    let Ok(which) = std::env::var(TRY_ENV) else { return false };
+    if which == WAITS {
+        // drop: a runner that is gone closes the standard input too
+        let _ = writeln!(out, "waits").and_then(|()| out.flush());
+        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        return true;
+    }
+    let seen = which.parse().ok().and_then(crate::sys_mac::words_of).is_some_and(|words| words.windows(PLANTED.1.len()).any(|part| part == PLANTED.1.as_bytes()));
+    let _ = writeln!(out, "{}", if seen { SEEN } else { NOT_SEEN });
+    true
 }
 
 #[cfg(test)]
