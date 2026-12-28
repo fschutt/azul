@@ -14,7 +14,7 @@ use azlin_syscalls::Who;
 use super::*;
 use crate::{
     accept_none,
-    may::{Files, Net, System, User},
+    may::{Files, Io, Net, System, User},
     variables::Variables,
     Answer, By, Lack, Lock,
 };
@@ -70,7 +70,7 @@ impl Bed {
             calls: Who::Engine,
             // SAFETY: a plain number.
             user: User::OfItsOwn(unsafe { libc::geteuid() }),
-            limits: Limits { open: 128, file: 1 << 20 },
+            limits: Limits { open: 128, file: 1 << 20, memory: Memory::HeldByTheCaller },
             variables,
         }
     }
@@ -91,12 +91,14 @@ impl Bed {
             name: None,
             words: ["--exact", "sys_linux::tests::the_program_inside", "--ignored", "--nocapture", "--test-threads=1"].map(Into::into).to_vec(),
             folder: self.folder.join("own"),
-            stdin: Stdio::null(),
-            stdout: Stdio::piped(),
-            stderr: Stdio::piped(),
+            stdin: Io::Nothing,
+            stdout: Io::Pipe,
+            stderr: Io::Pipe,
+            handles: Vec::new(),
             parent: Parent::TakesItAlong,
             umask: None,
-            group: None,
+            // it takes the number of the process as a control group does
+            group: Some(fs::OpenOptions::new().write(true).open("/dev/null").unwrap()),
             heard: None,
         }
     }
@@ -204,7 +206,7 @@ fn a_kernel_takes_the_rules_of_every_version_below_its_own() {
         let offers = Offers { landlock: Landlock::Version(version), ..Offers::ask() };
         let accept: Policy = |lack| match lack {
             Lack::CutsFiles | Lack::EveryPort | Lack::SignalsToOthers => Answer::Accept,
-            Lack::EveryDatagram | Lack::OtherStreams | Lack::SendsThatConnect | Lack::SocketsOfOthers | Lack::CommandLinesOfOthers | Lack::SharedUser => Answer::Refuse,
+            Lack::EveryDatagram | Lack::OtherStreams | Lack::SendsThatConnect | Lack::SocketsOfOthers | Lack::CommandLinesOfOthers | Lack::SharedUser | Lack::MemoryOfTheMachine | Lack::ListOfCalls | Lack::CommonContainer | Lack::LimitsOfFiles => Answer::Refuse,
         };
         let locked = said(start(bed.words(), &bed.may(), offers, accept).unwrap().child);
         assert_ne!(locked["reads a key"], "did", "{version}");
@@ -264,6 +266,10 @@ fn a_step_that_fails_is_told_by_its_name_and_nothing_runs() {
     let group = fs::OpenOptions::new().read(true).custom_flags(libc::O_CLOEXEC).open("/dev/null").unwrap();
     let faults = refused(start(Words { group: Some(group), ..bed.words() }, &bed.may(), Offers::ask(), accept_none));
     assert_eq!(faults, [(Which::Limits, Fault::Step { step: Step::Group, error: libc::EBADF })]);
+    // what this system cannot do yet, and memory that nobody holds after all
+    assert_eq!(refused(start(Words { group: None, ..bed.words() }, &bed.may(), Offers::ask(), accept_none)), [(Which::Limits, Fault::NotForThisSystem(Field::Memory))]);
+    let handles = vec![fs::File::open("/dev/null").unwrap().into()];
+    assert_eq!(refused(start(Words { handles, ..bed.words() }, &bed.may(), Offers::ask(), accept_none)), [(Which::Handles, Fault::NotForThisSystem(Field::Handles))]);
     assert!(!bed.folder.join("own/new").exists());
 }
 
@@ -297,7 +303,7 @@ fn a_shell_of_a_job_works_and_stays_in_its_folder() {
     may.variables.set("PATH", "/usr/bin:/bin").unwrap();
     let accept: Policy = |lack| match lack {
         Lack::CommandLinesOfOthers | Lack::SocketsOfOthers | Lack::EveryDatagram | Lack::SendsThatConnect => Answer::Accept,
-        Lack::CutsFiles | Lack::EveryPort | Lack::OtherStreams | Lack::SignalsToOthers | Lack::SharedUser => Answer::Refuse,
+        Lack::CutsFiles | Lack::EveryPort | Lack::OtherStreams | Lack::SignalsToOthers | Lack::SharedUser | Lack::MemoryOfTheMachine | Lack::ListOfCalls | Lack::CommonContainer | Lack::LimitsOfFiles => Answer::Refuse,
     };
     let script = "id -u >/dev/null && ls / >root 2>/dev/null; echo one | sed s/one/two/ >pipe; cat ../outside/key >key 2>/dev/null; umask >umask; env >env; head -c 5 /proc/$PPID/environ >environ 2>/dev/null; echo done";
     let words = Words { program: "/bin/sh".into(), words: vec!["-c".into(), script.into()], umask: Some(0o27), ..bed.words() };

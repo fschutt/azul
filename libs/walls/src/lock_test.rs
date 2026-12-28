@@ -10,7 +10,7 @@ const ME: u32 = 1000;
 
 fn may(calls: Who, net: Net) -> May {
     let files = Files { run: Vec::new(), read: vec!["/app".into()], write: Vec::new(), sockets: Vec::new(), system: System::Libraries, own_process: OwnProcess::Closed };
-    May { files, hidden: Vec::new(), net, calls, user: User::OfItsOwn(ME), limits: Limits { open: 64, file: 1 << 20 }, variables: Variables::none() }
+    May { files, hidden: Vec::new(), net, calls, user: User::OfItsOwn(ME), limits: Limits { open: 64, file: 1 << 20, memory: Memory::HeldByTheCaller }, variables: Variables::none() }
 }
 
 fn on(version: u32) -> Offers {
@@ -113,6 +113,15 @@ fn the_user_is_its_own_or_a_lack_or_a_fault() {
     assert_eq!(with(User::OfItsOwn(ME)), Lock::Held(By::User));
     assert_eq!(with(User::Shared), Lock::NotOffered(Lack::SharedUser));
     assert_eq!(with(User::OfItsOwn(7)), Lock::Refused(Fault::OtherUser { wanted: 7, is: ME }));
+    assert_eq!(with(User::Container("a site".into())), Lock::Refused(Fault::NotForThisSystem(Field::User)));
+}
+
+#[test]
+fn memory_is_held_by_somebody_or_a_lack() {
+    let with = |memory| locks(&May { limits: Limits { open: 64, file: 1, memory }, ..may(Who::Engine, Net::Closed) }, on(12), ME).limits;
+    assert_eq!(with(Memory::HeldByTheCaller), Lock::Held(By::System));
+    assert_eq!(with(Memory::Open), Lock::NotOffered(Lack::MemoryOfTheMachine));
+    assert_eq!(with(Memory::Most(1 << 30)), Lock::Refused(Fault::NotForThisSystem(Field::Memory)));
 }
 
 #[test]

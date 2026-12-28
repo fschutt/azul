@@ -6,7 +6,7 @@ use azlin_syscalls::{Machine, Who};
 
 use crate::{
     asks::{Asks, Meets},
-    may::{May, Net, System, User},
+    may::{May, Memory, Net, System, User},
     offers::{Filter, Landlock, Offers},
 };
 
@@ -36,6 +36,12 @@ pub enum By {
     User,
     /// The box around it, which the caller answers for.
     Box,
+    /// Windows: the container, which opens only what names it.
+    Container,
+    /// Windows: the job object.
+    Job,
+    /// Windows: the switches of the process, which it cannot take back.
+    Switches,
 }
 
 /// What a machine does not have, one name for each. A new one does not compile until every [`Policy`] says something about it.
@@ -59,6 +65,14 @@ pub enum Lack {
     CommandLinesOfOthers,
     /// It runs as the same user as other programs.
     SharedUser,
+    /// Nobody holds its memory.
+    MemoryOfTheMachine,
+    /// Windows has no list of the system calls that a program may make.
+    ListOfCalls,
+    /// The usual container of Windows and not the strict one: what Windows opens to every container is open, its own files and some of its services.
+    CommonContainer,
+    /// Windows does not limit the open files of a program and the size of a file.
+    LimitsOfFiles,
 }
 
 /// What is wrong.
@@ -77,12 +91,39 @@ pub enum Fault {
     Path { path: PathBuf, error: io::ErrorKind },
     /// [`Net::ByTheWatch`] and [`Who::CiEngine`] go together, and one of them is missing.
     NetWithoutItsCalls,
+    /// This system, or this crate on it, cannot do what this field says.
+    NotForThisSystem(Field),
+    /// Windows: the container of the program could not be made. The number is the error of the system.
+    Container(i32),
+    /// Windows: the job object could not be made. The number is the error of the system.
+    Job(i32),
     /// This process is not the user that the program shall be.
     OtherUser { wanted: u32, is: u32 },
     /// The new process could not take this step before the program began. The number is the error of the system.
     Step { step: Step, error: i32 },
     /// The program was started, and the system does not say of it what it should. It was ended.
     NotSeen(Seen),
+}
+
+/// The fields of [`May`] and [`crate::Words`] that not every system knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    /// [`May::net`]
+    Net,
+    /// [`May::user`]
+    User,
+    /// [`crate::Limits::memory`], also when the caller says that he holds it and names no control group.
+    Memory,
+    /// [`crate::Words::handles`]
+    Handles,
+    /// [`crate::Words::group`]
+    Group,
+    /// [`crate::Words::umask`]
+    Umask,
+    /// [`crate::Words::name`]
+    Name,
+    /// [`crate::Words::parent`]
+    Parent,
 }
 
 /// What the new process does before the program begins, in this order.
@@ -119,6 +160,12 @@ pub enum Seen {
     Filter,
     /// The kernel gave no watch over its calls: another one stands above this process.
     Watch,
+    /// Windows: it is in another container than it should be, or it has rights that nobody gave it.
+    Container,
+    /// Windows: it is not in its job object.
+    Job,
+    /// Windows: one of its switches is not on.
+    Switches,
 }
 
 /// The names of the locks.
@@ -324,12 +371,17 @@ pub fn locks(may: &May, offers: Offers, me: u32) -> Locks {
         }),
         rights: Lock::Held(By::System),
         handles: Lock::Held(By::System),
-        user: match may.user {
+        user: match &may.user {
             User::Shared => Lock::NotOffered(Lack::SharedUser),
-            User::OfItsOwn(wanted) if wanted == me => Lock::Held(By::User),
-            User::OfItsOwn(wanted) => Lock::Refused(Fault::OtherUser { wanted, is: me }),
+            User::OfItsOwn(wanted) if *wanted == me => Lock::Held(By::User),
+            User::OfItsOwn(wanted) => Lock::Refused(Fault::OtherUser { wanted: *wanted, is: me }),
+            User::Container(_) => Lock::Refused(Fault::NotForThisSystem(Field::User)),
         },
-        limits: Lock::Held(By::System),
+        limits: match may.limits.memory {
+            Memory::HeldByTheCaller => Lock::Held(By::System),
+            Memory::Most(_) => Lock::Refused(Fault::NotForThisSystem(Field::Memory)),
+            Memory::Open => Lock::NotOffered(Lack::MemoryOfTheMachine),
+        },
     }
 }
 

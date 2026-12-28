@@ -9,7 +9,7 @@ use std::{
         unix::{ffi::OsStrExt, process::CommandExt},
     },
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::Command,
     sync::{Arc, RwLock},
     time::Duration,
 };
@@ -22,11 +22,13 @@ use azlin_syscalls::{
 
 use crate::{
     landlock::{length, Missing, Plan, Rule, OF_A_FILE, READ},
-    lock::{locks, Fault, Locks, NotStarted, Policy, Seen, Step, Which},
-    may::{Heard, Limits, May, Net, OwnProcess, Parent, To, Words},
+    lock::{locks, Fault, Field, Locks, NotStarted, Policy, Seen, Step, Which},
+    may::{Heard, Limits, May, Memory, Net, OwnProcess, Parent, To, Words},
     offers::{Filter, Landlock, Offers},
     process::Process,
 };
+
+pub use std::process::Child;
 
 /// `struct landlock_ruleset_attr`, `struct landlock_path_beneath_attr` and `struct landlock_net_port_attr`.
 #[repr(C)]
@@ -185,6 +187,12 @@ pub fn start(words: Words, may: &May, offers: Offers, policy: Policy) -> Result<
     let me = unsafe { libc::geteuid() };
     let locks = locks(may, offers, me);
     locks.judged(policy)?;
+    if may.limits.memory == Memory::HeldByTheCaller && words.group.is_none() {
+        return Err(NotStarted::Refused(vec![(Which::Limits, Fault::NotForThisSystem(Field::Memory))]));
+    }
+    if !words.handles.is_empty() {
+        return Err(NotStarted::Refused(vec![(Which::Handles, Fault::NotForThisSystem(Field::Handles))]));
+    }
     // no version is a fault of the locks above
     let Landlock::Version(version) = offers.landlock else { return Err(files(Fault::NoLandlock(offers.landlock))) };
     let rules = made(&Plan::of(&words.program, may, version), version, &may.hidden).map_err(files)?;
@@ -193,7 +201,7 @@ pub fn start(words: Words, may: &May, offers: Offers, policy: Policy) -> Result<
     let calls = Arc::new(RwLock::new(calls));
     let (mut said, say) = pipe().map_err(NotStarted::System)?;
 
-    let Words { program, name, words, folder, stdin, stdout, stderr, parent, umask, group, heard } = words;
+    let Words { program, name, words, folder, stdin, stdout, stderr, handles: _, parent, umask, group, heard } = words;
     let mut command = Command::new(&program);
     command.args(words).env_clear().envs(may.variables.iter()).current_dir(folder).stdin(stdin).stdout(stdout).stderr(stderr);
     if let Some(name) = name {

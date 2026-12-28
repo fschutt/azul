@@ -31,9 +31,9 @@ use sys_none as system;
 pub mod variables;
 
 pub use azlin_syscalls::{Internet, Local, Refused, Sockets, Who};
-pub use lock::{accept_none, locks, Answer, By, Fault, Lack, Lock, Locks, NotStarted, Policy, Seen, Step, Which};
-pub use may::{Files, Heard, Limits, May, Net, OwnProcess, Parent, System, To, User, Words};
+pub use lock::{accept_none, locks, Answer, By, Fault, Field, Lack, Lock, Locks, NotStarted, Policy, Seen, Step, Which};
+pub use may::{Files, Heard, Io, Limits, May, Memory, Net, OwnProcess, Parent, System, To, User, Words};
 pub use offers::Offers;
 pub use process::{Process, Runs};
-pub use system::{start, Started};
+pub use system::{start, Child, Started};
 pub use variables::{Secret, Variables};

@@ -1,6 +1,6 @@
 //! A system that this crate has no locks for yet. Nothing starts here.
 
-use std::process::Child;
+pub use std::process::Child;
 
 use crate::{
     lock::{Fault, Locks, NotStarted, Policy, Which},
