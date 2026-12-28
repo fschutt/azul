@@ -690,7 +690,33 @@ fn check_generated_files() {
         }
         println!("cargo:rerun-if-changed={}", path.display());
     }
+
+    let reads_bindings = checks.iter().map(|(feature, _)| *feature).chain(["CARGO_FEATURE_RUST_API"]).any(|feature| env::var(feature).is_ok());
+    if reads_bindings {
+        check_the_api_of_the_bindings(&manifest_dir, &codegen_dir);
+    }
 }
+
+/// Stops the build when the bindings were made from another api.json. A package without an api.json beside it has nothing to compare with.
+fn check_the_api_of_the_bindings(manifest_dir: &str, codegen_dir: &Path) {
+    use sha2::{Digest, Sha256};
+    let api = Path::new(manifest_dir).join("../api.json");
+    let text = match fs::read(&api) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => panic!("{}: {e}", api.display()),
+    };
+    println!("cargo:rerun-if-changed={}", api.display());
+    let list = codegen_dir.join("inputs.json");
+    println!("cargo:rerun-if-changed={}", list.display());
+    let digest: String = Sha256::digest(&text).iter().map(|byte| format!("{byte:02x}")).collect();
+    let named = env::var("AZ_CODEGEN_DIR").ok().filter(|dir| !dir.is_empty());
+    if let Some(sentence) = stops_the_build(&made_from(fs::read_to_string(&list).map_err(|e| e.to_string()), &digest), codegen_dir, named.as_deref()) {
+        panic!("{sentence}");
+    }
+}
+
+include!("build_codegen.rs");
 
 // Dynamic linking (shared with the pre-rendered `azul` crate; see build_link.rs).
 include!("build_link.rs");
