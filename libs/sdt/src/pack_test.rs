@@ -1183,3 +1183,33 @@ fn a_folder_with_the_paths_of_the_proxy_is_refused() {
     put(dir.path(), "_azl/rt/x.js", "x");
     fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-statements", "_azl/rt/x.js: the path /_azl/ of a site belongs to the proxy");
 }
+
+/// The other settings files, the folder of a version control, and what an editor leaves of a source file. The sentence names the file, and an example
+/// of a settings file goes in without a word.
+#[test]
+fn settings_repositories_and_copies_of_source_files_are_refused_by_name() {
+    for (name, rule) in [
+        (".env.production", ".env.*"),
+        (".svn/entries", ".svn/"),
+        ("lib/db.php.bak", "a copy of a source file"),
+        ("lib/.db.php.swp", "a copy of a source file"),
+        ("server.key", "*.key"),
+        ("shop.p12", "*.p12"),
+    ] {
+        let dir = TempDir::new("sdt-pack");
+        let out_dir = TempDir::new("sdt-pack-out");
+        site(dir.path(), &minimal(""));
+        put(dir.path(), "index.html", "x");
+        put(dir.path(), ".env.example", "K=");
+        let out = out_dir.path().join("x.sdt");
+        run(dir.path(), &out).unwrap();
+        put(dir.path(), name, "K=V");
+        let error = fails(run(dir.path(), &out_dir.path().join("y.sdt")), "sdt-secret-name", &format!("{name} looks like a secret (it matches "));
+        assert!(error.detail.contains(rule), "{error}");
+        // What holds no key is none, whatever its name says.
+        if name == "server.key" {
+            put(dir.path(), name, "PK\u{3}\u{4}a talk");
+            run(dir.path(), &out_dir.path().join("z.sdt")).unwrap();
+        }
+    }
+}
