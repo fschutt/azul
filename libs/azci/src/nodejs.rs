@@ -1,8 +1,8 @@
 //! Node 22 for the steps of a node that run the real Node: the pinned archive of nodejs.org, the check of `node --version`, and the folder
 //! `node22` of the store that holds the unpacked archive.
 //!
-//! The row `node22` of `tools.json` pins one archive for linux x86_64: its file name, its address and its SHA-256, as nodejs.org lists
-//! them in SHASUMS256.txt. A node whose Node answers `node --version` with the floor (major 22) or a later major is ready as it is. A node
+//! The row `node22` of `tools.json` pins one archive for each linux processor, x86_64 and aarch64: its file name, its address and its
+//! SHA-256, as nodejs.org lists them in SHASUMS256.txt. A node whose Node answers `node --version` with the floor (major 22) or a later major is ready as it is. A node
 //! whose Node is below the floor, or absent, gets the archive into the folder `node22` of its store: the digest is checked ahead of the
 //! unpack, the folders and files get their modes explicitly (0700 and 0600), and the digest of the archive is written last, so that a
 //! folder with a digest is a complete one.
@@ -68,10 +68,11 @@ impl Pin {
     }
 }
 
-/// The key of the pin for a system: `linux_amd64` for linux x86_64. The owner approved an archive for linux x86_64 alone.
+/// The key of the pin for a system: `linux_amd64` for linux x86_64, `linux_aarch64` for linux aarch64. Other systems have no approved archive.
 pub fn platform_key(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
         ("linux", "x86_64") => Some("linux_amd64"),
+        ("linux", "aarch64") => Some("linux_aarch64"),
         _ => None,
     }
 }
@@ -109,7 +110,7 @@ pub fn pin_here(manifest: &str) -> Result<Pin, String> {
     match platform_key(os, arch) {
         Some(key) => pin_of(manifest, key),
         None => Err(format!(
-            "Node 22 comes as an archive for linux x86_64 only, and this node is {os} {arch}: a Node of version 22 or later on the path of the node is the way"
+            "Node 22 comes as an archive for linux x86_64 and aarch64 only, and this node is {os} {arch}: a Node of version 22 or later on the path of the node is the way"
         )),
     }
 }

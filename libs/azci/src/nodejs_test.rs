@@ -7,6 +7,7 @@ use super::*;
 use crate::scratch::Scratch;
 
 const SHA: &str = "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2";
+const SHA_ARM: &str = "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152";
 
 fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-nodejs-{name}-{}", std::process::id()));
@@ -30,10 +31,34 @@ fn the_manifest_pins_the_archive_of_node_22_24_0_for_linux_x86_64() {
     assert_eq!(pin.top(), "node-v22.24.0-linux-x64");
     assert_eq!(pin.program(Path::new("/store")), Path::new("/store/node22/node-v22.24.0-linux-x64/bin/node"));
     assert_eq!(platform_key("linux", "x86_64"), Some("linux_amd64"));
-    for (os, arch) in [("linux", "aarch64"), ("macos", "aarch64"), ("macos", "x86_64"), ("windows", "x86_64")] {
+    for (os, arch) in [("linux", "riscv64"), ("macos", "aarch64"), ("macos", "x86_64"), ("windows", "x86_64"), ("windows", "aarch64")] {
         assert_eq!(platform_key(os, arch), None, "{os} {arch}");
     }
-    assert!(pin_of(crate::runtime::MANIFEST, "linux_aarch64").unwrap_err().contains("linux_aarch64_file is missing"));
+    assert!(pin_of(crate::runtime::MANIFEST, "darwin_arm64").unwrap_err().contains("darwin_arm64_file is missing"));
+}
+
+#[test]
+fn the_manifest_pins_the_archive_of_the_same_version_for_linux_aarch64() {
+    assert_eq!(platform_key("linux", "aarch64"), Some("linux_aarch64"));
+    let pin = pin_of(crate::runtime::MANIFEST, "linux_aarch64").unwrap();
+    assert_eq!((pin.version.as_str(), pin.floor), ("22.24.0", 22));
+    assert_eq!(pin.url, "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-arm64.tar.xz");
+    assert_eq!(pin.sha256, SHA_ARM);
+    assert_eq!(pin.program(Path::new("/store")), Path::new("/store/node22/node-v22.24.0-linux-arm64/bin/node"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn this_machine_takes_the_archive_of_its_own_processor() {
+    let named = match std::env::consts::ARCH {
+        "x86_64" => "node-v22.24.0-linux-x64.tar.xz",
+        "aarch64" => "node-v22.24.0-linux-arm64.tar.xz",
+        other => {
+            assert!(pin_here(crate::runtime::MANIFEST).unwrap_err().contains(other));
+            return;
+        }
+    };
+    assert_eq!(pin_here(crate::runtime::MANIFEST).unwrap().file, named);
 }
 
 #[test]

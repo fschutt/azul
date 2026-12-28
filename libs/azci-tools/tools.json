@@ -46,7 +46,10 @@
     "linux_amd64_file": "node-v22.24.0-linux-x64.tar.xz",
     "linux_amd64_url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz",
     "linux_amd64_sha256": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
-    "checked_against": "the SHASUMS256.txt of https://nodejs.org/dist/v22.24.0/, approved by the owner on 2026-12-17; other platforms get a pin with a new approval",
+    "linux_aarch64_file": "node-v22.24.0-linux-arm64.tar.xz",
+    "linux_aarch64_url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-arm64.tar.xz",
+    "linux_aarch64_sha256": "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152",
+    "checked_against": "the SHASUMS256.txt of https://nodejs.org/dist/v22.24.0/, approved for x86-64 on 2026-12-17 and for ARM64 on 2026-12-28; other platforms get a pin with a new approval",
     "license": "MIT"
   },
   "wasixcc": {
