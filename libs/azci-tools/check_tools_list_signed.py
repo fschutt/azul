@@ -33,10 +33,8 @@ from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import release_check  # noqa: E402  (next to this file, from any working folder)
+import release_files  # noqa: E402
 
-# Programs whose files are named by a signed manifest of their own (`<name>-install`), and which no azci takes by the list (MANIFEST_PROGRAMS in
-# libs/azci/src/tools_list.rs). This check says how many it saw and does not compare them with that manifest.
-MANIFEST_PROGRAMS = frozenset({"azproxy"})
 # Native release binaries uploaded by server-tools.yml rather than tools-store.yml
 # (present in live /v1/index.json, absent from repo store-held.json).
 RELEASE_BINARIES = frozenset({"azci", "azlin-verify"})
@@ -49,10 +47,10 @@ WITHDRAWN = "withdrawn/"
 
 
 def off_the_list(name: str, target: str) -> bool:
-    """A row that holds a signed text of its own (is_signed_text in libs/azci/src/tools_list.rs), or a program that such a text names."""
+    """A row that holds a signed text of its own (is_signed_text in libs/azci/src/tools_list.rs)."""
     if name == "azlin-tools-list":
         return target in ("list", "list.sig")
-    return name in MANIFEST_PROGRAMS or (name.endswith("-install") and target in ("manifest", "manifest.sig"))
+    return name.endswith("-install") and target in ("manifest", "manifest.sig")
 
 
 def read_source(target: str, timeout: int = 15) -> bytes:
@@ -187,10 +185,27 @@ def pinned_patch_sets() -> set[str]:
     return sets
 
 
-def rows_with_a_manifest(index_data: dict[str, Any]) -> int:
-    """How many files of MANIFEST_PROGRAMS the store has: they are not compared here."""
-    keys = [o.get("key") or [] for o in index_data["objects"]] if "objects" in index_data else [["tools", t.get("name")] for t in index_data.get("tools", [])]
-    return sum(1 for key in keys if len(key) > 1 and key[0] == "tools" and key[1] in MANIFEST_PROGRAMS)
+def rows_by_key(index_data: dict[str, Any]) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """{(name, version, target): row} of the tools in either format, for release_files."""
+    if "objects" in index_data:
+        found = [dict(zip(("name", "version", "target"), o["key"][1:4]), digest=o["digest"], size=o.get("size")) for o in index_data["objects"] if o["key"][0] == "tools"]
+    else:
+        found = index_data.get("tools", [])
+    return {(str(r["name"]), str(r["version"]), str(r["target"])): r for r in found}
+
+
+def settle_release_files(report: dict[str, Any], index_data: dict[str, Any], fault_of: Any) -> None:
+    """Takes the files of a signed release out of "uploaded_not_signed". `fault_of(row, rows)` is None for a row that a signed manifest names. One that
+    is none keeps its place there, with the reason."""
+    store, left, good = rows_by_key(index_data), [], []
+    for row in report["uploaded_not_signed"]:
+        fault = fault_of(store[(row["name"], row["version"], row["target"])], store)
+        if fault is None:
+            good.append(f"{row['name']} {row['version']} {row['target']}")
+        else:
+            left.append({**row, "why": fault.value})
+    report["uploaded_not_signed"], report["files_of_a_signed_release"] = left, good
+    report["ok"] = not any(report[part] for part in ("uploaded_not_signed", "signed_not_in_store", "digest_mismatches", "artifact_differences", "variable_differences"))
 
 
 def compare_store_and_list(
@@ -257,7 +272,6 @@ def compare_store_and_list(
         "withdrawn_in_store": kept,
         "left_off_the_list": sorted(" ".join(k) for k in off),
         "retired_artifacts_in_store": len(retired),
-        "manifest_programs_in_store": rows_with_a_manifest(index_data),
     }
 
 
@@ -278,9 +292,16 @@ def main(argv: list[str] | None = None) -> int:
         list_text = list_bytes.decode("utf-8")
         report = compare_store_and_list(index_data, list_text, allow_missing_release_rows=args.allow_missing_release_rows, withdrawn=withdrawn_digests(),
                                         patch_sets=pinned_patch_sets(), gone=left_off())
-        report["signature"] = "good"
+        report["signature"], keys = "good", []
+
+        def verify(text: bytes, signature: bytes) -> None:
+            if not keys:
+                keys.append(release_check.release_key(args.key))
+            release_check.verify(keys[0], text, signature)
+
+        settle_release_files(report, index_data, lambda row, store: release_files.fault_of(row, store, release_files.from_store, verify))
         try:
-            release_check.verify(release_check.release_key(args.key), list_bytes, read_source(list_target + ".sig"))
+            verify(list_bytes, read_source(list_target + ".sig"))
         except release_check.Refused as why:
             report.update(ok=False, signature=str(why))
     except Exception as exc:  # noqa: BLE001
@@ -299,13 +320,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"withdrawn, no node takes them: {', '.join(report['withdrawn_in_store'])}")
         if report["left_off_the_list"]:
             print(f"in the store and left off the list, each named with its reason in tools-gone.json: {len(report['left_off_the_list'])}")
-        if report["retired_artifacts_in_store"] or report["manifest_programs_in_store"]:
-            print(f"not on the list and not compared: {report['retired_artifacts_in_store']} modules of engines that are not pinned, "
-                  f"{report['manifest_programs_in_store']} files that a manifest of their own names")
+        if report["retired_artifacts_in_store"]:
+            print(f"not on the list and not compared: {report['retired_artifacts_in_store']} modules of engines that are not pinned")
+        if report["files_of_a_signed_release"]:
+            print(f"not on the list, each read and found in the signed manifest of its release: {len(report['files_of_a_signed_release'])}")
         if report["uploaded_not_signed"]:
             print(f"UPLOADED BUT NOT SIGNED ({len(report['uploaded_not_signed'])}):")
             for row in report["uploaded_not_signed"]:
-                print(f"  - {row['name']} {row['version']} {row['target']} {row['digest']}")
+                print(f"  - {row['name']} {row['version']} {row['target']} {row['digest']} ({row['why']})")
         if report["digest_mismatches"]:
             print(f"DIGEST MISMATCHES ({len(report['digest_mismatches'])}):")
             for row in report["digest_mismatches"]:
