@@ -32,10 +32,11 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
-/// A leather drawn from a function of the place: nothing but the shader.
-const LEATHER: &str = "width: 200px; height: 60px; background: builtin(leather);";
+/// A leather drawn from a function of the place: nothing but the shader. It is lit evenly, as every surface is in a
+/// window without a GPU: such a window draws what the window on the GPU has to show.
+const LEATHER: &str = "width: 200px; height: 60px; background: builtin(leather); --azul-material-shine: 0;";
 /// A leather drawn from its tile: from two textures.
-const TILED: &str = "width: 200px; height: 60px; background: builtin(leather); \
+const TILED: &str = "width: 200px; height: 60px; background: builtin(leather); --azul-material-shine: 0; \
                      --azul-material-source: tile;";
 
 // -- The driver ---------------------------------------------------------------------------------
@@ -711,6 +712,21 @@ fn without_memory_the_cpu_draws_the_leather_and_with_it_the_gpu_does_again() {
     assert_eq!(shown(&lw), Shown::Gpu(leather));
 }
 
+/// The other surfaces of a window on the GPU keep their light, so the one the CPU draws for it has its own as well.
+/// Only a window without a GPU is lit evenly.
+#[test]
+fn a_leather_the_cpu_draws_for_the_gpu_keeps_its_light() {
+    let lit = "width: 200px; height: 60px; background: builtin(leather);";
+    let (mut lw, gl, even) = on_the_gpu(lit);
+    assert_eq!(even, on_the_cpu(LEATHER), "a window without a GPU has no light of its own");
+    with(|d| d.trouble = Trouble::OutOfMemory);
+    another_frame(&mut lw, &gl);
+    match shown(&lw) {
+        Shown::Cpu(pixels) => assert_ne!(pixels, even, "the light is there"),
+        other @ (Shown::Gpu(_) | Shown::Nothing) => panic!("the CPU draws it: {other:?}"),
+    }
+}
+
 #[test]
 fn a_surface_too_long_for_a_texture_is_the_cpus_and_the_others_stay_the_gpus() {
     let (mut lw, gl, leather) = on_the_gpu(LEATHER);
@@ -719,7 +735,7 @@ fn a_surface_too_long_for_a_texture_is_the_cpus_and_the_others_stay_the_gpus() {
         another_frame(&mut lw, &gl);
         assert_eq!(shown(&lw), Shown::Cpu(leather.clone()));
     }
-    let short = "width: 100px; height: 60px; background: builtin(leather);";
+    let short = "width: 100px; height: 60px; background: builtin(leather); --azul-material-shine: 0;";
     let picture = on_the_cpu(short);
     with(|d| d.picture.clone_from(&picture));
     lay_out(&mut lw, short);
