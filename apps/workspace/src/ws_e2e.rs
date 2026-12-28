@@ -1170,6 +1170,8 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "names-wrong-line" => {
             reset(ws, admin_model::sample());
             add_case(ws, CASE_NO_TEMPLATE, 4);
+            // the mail is here already: the domain has every line
+            let _planned = ws.workspace.note_holder(CASE_NO_TEMPLATE, Holder::Us); // drop: the scene shows the lines
             if let Some(entry) = ws.workspace.domain_mut(CASE_NO_TEMPLATE) {
                 if let Some(record) = entry.records.get_mut(1) {
                     record.state = State::Wrong("v=spf1 include:_spf.old-provider.example -all".to_string());
