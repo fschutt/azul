@@ -19,13 +19,12 @@
 
 use std::{
     ffi::OsString,
-    io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+use azlin_run_program::{Cap, End, Input, Output, Program, Rest, Run, Time};
 use zeroize::Zeroizing;
 
 use crate::keyring::{hold_entry_of, KeyringError, KeyringStore, Protection, ENTRY_LOCK_WAIT};
@@ -37,7 +36,7 @@ pub const DEADLINE: Duration = Duration::from_secs(10);
 /// The longest line of the interactive mode that is sent: the tool reads 4096 bytes.
 const MAX_LINE: usize = 4000;
 /// The most bytes of an answer that are read: two digits for each byte of an entry.
-const MAX_ANSWER: u64 = 64 << 10;
+const MAX_ANSWER: usize = 64 << 10;
 
 /// The entries of one service, through the tool.
 pub struct SecurityTool {
@@ -151,44 +150,21 @@ impl SecurityTool {
     fn run(&self, args: &[&str], input: &[u8]) -> Result<Said, KeyringError> {
         let failed = |what: &str| KeyringError::Failed(format!("{PROGRAM} {what}"));
         let (program, before) = self.command.split_first().ok_or_else(|| failed("is not there"))?;
-        let mut command = Command::new(program);
-        command.args(before).args(args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut run = Run::new(Program::file(program), before.iter().map(OsString::as_os_str).chain(args.iter().map(AsRef::as_ref)), Time::AtMost(self.deadline))
+            .only_named_variables()
+            .input(Input::Bytes(Zeroizing::new(input.to_vec())))
+            .out(Output::Kept(Cap::first(MAX_ANSWER)))
+            .err(Output::Dropped);
         if let Some(home) = &self.home {
-            command.env("HOME", home);
+            run = run.variable("HOME", home);
         }
-        let mut child = command.spawn().map_err(|_| failed("could not be started"))?;
-        let reader = child.stdout.take().map(|out| {
-            std::thread::spawn(move || {
-                // room from the start: a buffer that grows leaves copies behind
-                let mut answer = Zeroizing::new(Vec::with_capacity(MAX_ANSWER as usize + 1));
-                out.take(MAX_ANSWER + 1).read_to_end(&mut answer).map(|_| answer)
-            })
-        });
-        // the pipe takes a line whole, and is closed when it goes out of scope: the end of the input ends the interactive mode
-        let sent = child.stdin.take().is_some_and(|mut to| to.write_all(input).is_ok());
-        let code = wait(&mut child, self.deadline);
-        let answer = reader.and_then(|reader| reader.join().ok()).and_then(Result::ok);
-        match (code, answer) {
-            (Some(Some(0)), Some(answer)) if (sent || input.is_empty()) && answer.len() as u64 <= MAX_ANSWER => Ok(Said::Done(answer)),
-            (Some(Some(0)), _) => Err(failed("did not answer whole")),
-            (Some(code), _) => Ok(Said::Refused(code)),
-            (None, _) => Ok(Said::Refused(None)),
-        }
-    }
-}
-
-/// The exit status of `child` (the inner `None`: a signal ended it); `None` when it was still there at the deadline and was ended.
-fn wait(child: &mut Child, deadline: Duration) -> Option<Option<i32>> {
-    let until = Instant::now() + deadline;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status.code()),
-            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
-            Ok(None) | Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
+        let ran = run.run().map_err(|_| failed("could not be started"))?;
+        let (answer, rest) = (Zeroizing::new(ran.out.bytes), ran.out.rest);
+        match (ran.end, rest) {
+            (End::Code(0), Rest::Complete) => Ok(Said::Done(answer)),
+            (End::Code(0), _) => Err(failed("did not answer whole")),
+            (End::Code(code), _) => Ok(Said::Refused(Some(code))),
+            (End::Signal(_) | End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_), _) => Ok(Said::Refused(None)),
         }
     }
 }
