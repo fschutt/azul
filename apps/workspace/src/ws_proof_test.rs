@@ -231,6 +231,8 @@ fn no_secret_is_touched_without_a_proof() {
         Act::NewSite(NewAct::NewPassword(id())),
         Act::Fleet(FleetAct::DeleteKeys),
         Act::CfForget(id()),
+        Act::Ci(CiAct::Allow),
+        Act::Ci(CiAct::Server(CiServerAct::Start)),
     ];
     let before = ws.workspace.clone();
     for act in acts {

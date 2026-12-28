@@ -22,6 +22,7 @@ use crate::{
     ci_ref::RunRef,
     git::{Repository, Trouble},
     job::Store,
+    person::{Answer, Ask as AskPerson, Question},
     standing::KeptFor,
 };
 
@@ -598,6 +599,14 @@ impl Proposal {
         }
     }
 
+    /// What the person says yes to.
+    pub fn question(&self) -> Question {
+        let freed = self.freed.iter().map(|name| format!("no longer hold back the secret {name}"));
+        let new: Vec<String> = self.main_was.iter().map(|_| format!("main branch {}", self.main)).chain(self.new.iter().map(Ask::to_string)).chain(freed).collect();
+        let what = if new.is_empty() { format!("main branch {}", self.main) } else { new.join("; ") };
+        Question::new(self.sheet(), &format!("approve {}: {what}", self.repository))
+    }
+
     /// What it opens, in short: the hosts, the secrets and where they go, the branches, the size of a job.
     pub fn sheet(&self) -> String {
         let holds = match self.holds {
@@ -714,28 +723,14 @@ fn accept_here(_: &Store, _: &Proposal) -> Result<(), String> {
 /// Shows a question and gives the answer; `None`: nobody is there to ask.
 pub type Confirm<'a> = &'a mut dyn FnMut(&str) -> Option<bool>;
 
-/// What a person answered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[must_use]
-pub enum Answered {
-    Yes,
-    No,
-    /// Nobody is there to ask, or an agent said it.
-    Nobody,
-}
-
 /// The one question before a repository is approved, with what it opens. There is no other way on a command line: no word on it, no variable and no pipe
-/// says yes.
-fn answered(proposal: &Proposal, agent: bool, confirm: Confirm) -> Answered {
-    // an agent can make itself a terminal and type into it: it is not asked
+/// says yes, and no program of this user can answer it (`person.rs`).
+fn answered(proposal: &Proposal, agent: bool, ask: AskPerson) -> Answer {
+    // the ones that say what they are open no dialog in front of a person
     if agent {
-        return Answered::Nobody;
+        return Answer::Nobody("an agent started this".to_string());
     }
-    match confirm(&format!("{}\nAllow this? Type yes:", proposal.sheet())) {
-        Some(true) => Answered::Yes,
-        Some(false) => Answered::No,
-        None => Answered::Nobody,
-    }
+    ask(&proposal.question())
 }
 
 /// How it stands about a repository that was added to this machine.
@@ -751,7 +746,7 @@ pub enum Added {
 }
 
 /// Whoever adds the repository of `clone` to this machine approves with it what its main branch opens.
-pub fn add(store: &Store, clone: &Path, confirm: Confirm) -> Added {
+pub fn add(store: &Store, clone: &Path, ask: AskPerson) -> Added {
     let proposal = match propose(&store.root, clone) {
         Ok(proposal) => proposal,
         Err(why) => return Added::Waits(why),
@@ -759,10 +754,10 @@ pub fn add(store: &Store, clone: &Path, confirm: Confirm) -> Added {
     if proposal.waits() == Waits::No {
         return Added::Approved;
     }
-    match answered(&proposal, crate::agent::strict_caller().is_agent(), confirm) {
-        Answered::Yes => accept_here(store, &proposal).map_or_else(Added::Waits, |()| Added::Approved),
-        Answered::No => Added::Refused,
-        Answered::Nobody => Added::Waits(format!("a person approves it (azci config approve)\n{}", proposal.sheet())),
+    match answered(&proposal, crate::agent::strict_caller().is_agent(), ask) {
+        Answer::Yes => accept_here(store, &proposal).map_or_else(Added::Waits, |()| Added::Approved),
+        Answer::No => Added::Refused,
+        Answer::Nobody(why) => Added::Waits(format!("{why}: a person approves it (azci config approve)\n{}", proposal.sheet())),
     }
 }
 
@@ -873,10 +868,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             let proposal = propose(&store.root, &root)?;
             match proposal.waits() {
                 Waits::No => crate::say(&format!("every line is approved: {}", proposal.repository)),
-                Waits::New | Waits::More => match answered(&proposal, crate::agent::strict_caller().is_agent(), &mut crate::secrets::ask_on_the_terminal) {
-                    Answered::Yes => accept_here(store, &proposal)?,
-                    Answered::No => return Err("the approval stays as it was".to_string()),
-                    Answered::Nobody => return Err(format!("a person approves this at a terminal (azci config approve)\n{}", proposal.sheet())),
+                Waits::New | Waits::More => match answered(&proposal, crate::agent::strict_caller().is_agent(), &mut crate::person::asks) {
+                    Answer::Yes => accept_here(store, &proposal)?,
+                    Answer::No => return Err("the approval stays as it was".to_string()),
+                    Answer::Nobody(why) => return Err(format!("{why}: a person approves this at a terminal (azci config approve)\n{}", proposal.sheet())),
                 },
             }
             Ok(0)
