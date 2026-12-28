@@ -46,11 +46,11 @@ def main():
     os.chmod(work, 0o755)
 
     tgz = os.path.join(work, 'stalwart.tar.gz')
-    S.checked_download('https://github.com/stalwartlabs/stalwart/releases/download/%s/stalwart-x86_64-unknown-linux-musl.tar.gz' % args.version, tgz, 'stalwart', args.version)
+    S.checked_download('https://github.com/stalwartlabs/stalwart/releases/download/%s/stalwart-%s-unknown-linux-musl.tar.gz' % (args.version, S.MACHINE), tgz, 'stalwart', args.version)
     with tarfile.open(tgz) as t:
         t.extractall(os.path.join(work, 'bin'))
     xz = os.path.join(work, 'stalwart-cli.tar.xz')
-    S.checked_download('https://github.com/stalwartlabs/cli/releases/download/%s/stalwart-cli-x86_64-unknown-linux-musl.tar.xz' % S.CLI_VERSION, xz, 'stalwart-cli', S.CLI_VERSION)
+    S.checked_download('https://github.com/stalwartlabs/cli/releases/download/%s/stalwart-cli-%s-unknown-linux-musl.tar.xz' % (S.CLI_VERSION, S.MACHINE), xz, 'stalwart-cli', S.CLI_VERSION)
     with tarfile.open(xz) as t:
         t.extractall(os.path.join(work, 'bin'))
     binary = cli = None
