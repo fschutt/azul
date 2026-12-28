@@ -1,4 +1,4 @@
-use std::process::Output;
+use std::{fs, process::Output};
 
 use super::*;
 use crate::scratch::Scratch;
