@@ -102,6 +102,43 @@ fn a_process_opens_no_unix_socket_and_may_have_a_pair() {
     assert!(said.contains("pair True refused 97 tcp ring -1 38 end"), "{said}");
 }
 
+/// The variable that makes this test program a process of an app that has got a socket after all.
+static ASKS: &str = "AZRUN_ASKS_THE_RUNNER";
+
+#[test]
+fn the_app_that_asks_the_runner() {
+    use std::io::{Read, Write};
+    let Ok(socket) = std::env::var(ASKS) else { return };
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let _ = stream.write_all(b"GET /v1/state HTTP/1.1\r\nhost: azrun\r\nconnection: close\r\n\r\n");
+    let mut said = Vec::new();
+    let _ = stream.read_to_end(&mut said);
+    println!("the runner said {} bytes", said.len());
+}
+
+/// The second wall: the filter of this process lets the connection through (it is the one of a host), and the runner gives it nothing.
+#[test]
+fn a_process_of_an_app_gets_no_answer_from_the_runner() {
+    let running = crate::testkit::running(Limits::default());
+    assert_eq!(crate::client::get(&running.socket, "/v1/state").unwrap().status, 200, "who starts both by hand is answered");
+    let ask = |walls: bool| {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["the_app_that_asks_the_runner", "--nocapture"]).env(ASKS, &running.socket).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let ear = walls.then(|| {
+            let (rules, ear) = sys::rules(&Walls { run: vec![std::env::current_exe().unwrap()], read: vec!["/proc".into()], ..Walls::default() }, azlin_syscalls::Who::Host).unwrap();
+            sys::own_group(&mut command, Some(rules));
+            ear
+        });
+        let done = command.spawn().unwrap().wait_with_output().unwrap();
+        drop(ear);
+        String::from_utf8_lossy(&done.stdout).into_owned()
+    };
+    let free = ask(false);
+    assert!(free.contains("the runner said ") && !free.contains("said 0 bytes"), "{free}");
+    let kept = ask(true);
+    assert!(kept.contains("the runner said 0 bytes"), "{kept}");
+}
+
 /// The variable that makes this test program the engine of [`what_an_engine_never_needs_is_refused_counted_and_said`].
 static TRIES: &str = "AZRUN_TRIES_CALLS";
 
