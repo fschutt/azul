@@ -24,7 +24,12 @@ use azul_crypto::sig::VerifyKeys;
 use serde_json::{json, Value};
 
 pub use crate::update::newer;
-use crate::{artifact, clock::now_s, fsio::read_capped};
+use crate::{
+    artifact,
+    clock::now_s,
+    fsio::read_capped,
+    machine_update::{self, Files},
+};
 
 use super::{
     blobs, client,
@@ -308,11 +313,40 @@ pub fn keep_for_trial(home: &Home, envelope: &Value, release: &Release, file: &P
     keep(home, envelope, release, Some(file)).map(drop)
 }
 
-/// Whether the release came with an update of this machine and `running` is another version: the update is not over, or it went back.
-pub fn is_on_trial(home: &Home, release: &Release, running: &str) -> bool {
+/// The program that runs, for [`is_on_trial`].
+pub struct Running {
+    pub version: String,
+    /// Its own file: another one can stand in its place already.
+    pub file: PathBuf,
+    /// The files of its updates.
+    pub files: Files,
+}
+
+impl Running {
+    pub fn this_process() -> Result<Running, String> {
+        let file = if cfg!(target_os = "linux") { PathBuf::from("/proc/self/exe") } else { std::env::current_exe().map_err(|e| e.to_string())? };
+        Ok(Running { version: env!("CARGO_PKG_VERSION").to_string(), file, files: Files::of_this_process()? })
+    }
+
+    /// Whether this is the program of the release, and the update that brought it is over. Two builds can have one version, so the bytes count. An update
+    /// that is open, also one that was broken off, or whose record cannot be read, is not over.
+    fn has_passed(&self, release: &Release) -> bool {
+        self.version == release.version && matches!(machine_update::unfinished(&self.files), Ok(None)) && blobs::id_of_file(&self.file).is_ok_and(|id| id == release.id)
+    }
+}
+
+/// Whether the release came with an update of this machine that is not over, or that went back. `running` is asked only when there is a mark.
+pub fn is_on_trial(home: &Home, release: &Release, running: &dyn Fn() -> Result<Running, String>) -> bool {
     let path = trial_file(home, &release.target);
     // a mark that cannot be read holds the release back
-    path.exists() && release.version != running && read_capped(&path, 200).map_or(true, |id| id == release.id.as_bytes())
+    if !path.exists() || read_capped(&path, 200).is_ok_and(|id| id != release.id.as_bytes()) {
+        return false;
+    }
+    if !running().is_ok_and(|running| running.has_passed(release)) {
+        return true;
+    }
+    let _ = fs::remove_file(&path); // drop: the answer stays the same, it is only worked out again
+    false
 }
 
 /// The owner keys that the body of a record names (the record is checked against the pinned ones elsewhere).
@@ -335,7 +369,7 @@ pub fn summary(home: &Home, owner: &VerifyKeys) -> Value {
                 break;
             }
             if let Ok(Some((_, release))) = load(home, owner, target) {
-                if blob_file(home, &release.id).is_file() && !is_on_trial(home, &release, env!("CARGO_PKG_VERSION")) {
+                if blob_file(home, &release.id).is_file() && !is_on_trial(home, &release, &Running::this_process) {
                     all.insert(release.target, json!({"version": release.version, "id": release.id}));
                 }
             }
@@ -376,6 +410,8 @@ pub fn publish(home: &Home, owner: &Owner, file: &Path, version: &str, target: &
     let envelope = release.sign(owner)?;
     // the same version published again replaces the file (a rebuilt file of one version)
     let _ = fs::remove_file(record_file(home, target));
+    // the owner says that these bytes are good, also when an update with them went back here
+    let _ = fs::remove_file(trial_file(home, target)); // drop: not there, or the release is held back here until this machine runs it
     keep(home, &envelope, &release, Some(file))?;
     Ok((envelope, release))
 }

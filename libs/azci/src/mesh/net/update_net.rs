@@ -111,6 +111,14 @@ fn take(home: &Home, envelope: &Value, owner: &VerifyKeys, net: &str, me: &str, 
     Ok(order)
 }
 
+/// Takes an order when no update runs here. The one that runs keeps its answer file, and the owner's machine hears at once why nothing began. An update that
+/// begins between this look and the start of ours is only heard of later.
+fn accept(home: &Home, files: &Files, envelope: &Value, owner: &VerifyKeys, net: &str, me: &str, now: u64) -> Result<Order, String> {
+    let order = take(home, envelope, owner, net, me, now)?;
+    machine_update::turn(files).map_err(|why| why.to_string()).map(drop)?;
+    Ok(order)
+}
+
 /// Starts the update in a process of its own: neither the end of this one nor its session ends it.
 fn begin(program: &Path, run: &str) -> Result<(), String> {
     let mut command = std::process::Command::new(program);
@@ -134,7 +142,7 @@ pub async fn answer_order(server: &Server, talk: &mut Talk, envelope: &Value) ->
     let (home, view, me, envelope) = (server.home.clone(), server.list()?, server.identity.id_text(), envelope.clone());
     let done = tokio::task::spawn_blocking(move || {
         let files = Files::of_this_process()?;
-        let order = take(&home, &envelope, &view.owner, &view.id(), &me, now_ms())?;
+        let order = accept(&home, &files, &envelope, &view.owner, &view.id(), &me, now_ms())?;
         begin(&files.program, &order.run)
     })
     .await

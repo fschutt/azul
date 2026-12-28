@@ -193,6 +193,33 @@ fn a_process_that_runs_still_finds_its_own_file() {
 }
 
 #[test]
+fn whichever_name_the_file_of_a_running_program_has_its_place_is_the_same() {
+    let files = Files::of(Path::new("/opt/azci"));
+    for own in [&files.program, &files.prev, &files.new, &files.failed, &PathBuf::from("/opt/azci.new")] {
+        assert_eq!(Files::of(&program_of(own)), files, "{}", own.display());
+    }
+}
+
+#[test]
+fn after_a_way_back_a_process_of_the_new_program_still_finds_its_own_file() {
+    let dir = folder("own-file-back");
+    let files = put(&dir, &says("0.2.0", "broken"));
+    let new = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&files.new).unwrap());
+    assert!(matches!(go(&files, &mut Made::default()).end, End::WentBack { .. }));
+    assert!(text(&files.program).contains("0.1.0") && text(&files.prev).contains("0.1.0") && !files.new.exists());
+    if cfg!(target_os = "linux") {
+        assert_eq!(std::os::unix::fs::MetadataExt::ino(&fs::metadata(&files.failed).unwrap()), new, "the file itself, not a copy");
+        // the way back comes a second time when it was broken off
+        swap_back(&files).unwrap();
+        assert!(text(&files.program).contains("0.1.0") && text(&files.failed).contains("0.2.0"));
+    }
+    // the next update takes it away
+    write_exe(&files.new, &says("0.3.0", "new")).unwrap();
+    assert!(matches!(go(&files, &mut Made::default()).end, End::Done { .. }));
+    assert!(!files.failed.exists());
+}
+
+#[test]
 fn two_updates_of_one_program_do_not_run_at_once() {
     let dir = folder("turn");
     let files = Files::of(&dir.join("azci"));

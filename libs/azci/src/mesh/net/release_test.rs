@@ -230,21 +230,59 @@ fn a_record_that_is_taken_over_does_not_replace_a_newer_one() {
     assert_eq!(load(&home, &owner.verify, "x86_64-unknown-linux-musl").unwrap().unwrap().1.version, "0.4.0");
 }
 
+/// The program at `file` runs, with its updates in the folder of the network.
+fn runs(home: &Home, version: &str, file: &Path) -> impl Fn() -> Result<Running, String> {
+    let running = (version.to_string(), file.to_path_buf(), Files::of(&home.dir.join("azci")));
+    move || Ok(Running { version: running.0.clone(), file: running.1.clone(), files: running.2.clone() })
+}
+
+/// A release whose id is the one of the bytes of `file`.
+fn release_of(file: &Path, version: &str) -> Release {
+    Release { id: blobs::id_of_file(file).unwrap(), size: fs::metadata(file).unwrap().len(), ..release(version) }
+}
+
+fn open_update(files: &Files) -> azlin_update_flow::journal::Place {
+    use azlin_update_flow::{check::Findings, journal::{Journal, Place, Stage, FORMAT}};
+    let place = Place::new(&files.state);
+    let journal = Journal { format: FORMAT, part: "azci".into(), from: "1".into(), to: "2".into(), stage: Stage::PutIn, began_ms: 1, times: Vec::new(), before: Findings::default(), copy: None, why: None };
+    place.write(&journal).unwrap();
+    place
+}
+
 #[test]
 fn a_release_that_an_update_brings_is_handed_on_only_when_this_machine_runs_it() {
     let (home, owner, file, _kept) = founded("release-trial");
     let target = "x86_64-unknown-linux-musl";
-    let coming = release("98.0.0");
+    let coming = release_of(&file, "98.0.0");
     keep_for_trial(&home, &coming.sign(&owner).unwrap(), &coming, &file).unwrap();
     let held = load(&home, &owner.verify, target).unwrap().unwrap().1;
     assert_eq!(held, coming, "the watch of this machine finds the record before the program is replaced");
-    assert!(is_on_trial(&home, &held, "0.2.0"), "the old program runs: before the end, and after a way back");
-    assert!(!is_on_trial(&home, &held, "98.0.0"), "the new program runs");
+    assert!(is_on_trial(&home, &held, &runs(&home, "0.2.0", &file)), "the old program runs: before the end, and after a way back");
+    assert!(is_on_trial(&home, &held, &|| Err("not known".to_string())));
     assert!(summary(&home, &owner.verify).get(target).is_none(), "nobody hears of it");
+    assert!(!is_on_trial(&home, &held, &runs(&home, "98.0.0", &file)), "the new program runs");
     // what the owner publishes here is no trial, whatever this machine runs
     let (_, published) = publish(&home, &owner, &file, "99.0.0", target).unwrap();
-    assert!(!is_on_trial(&home, &published, "0.2.0"));
+    assert!(!is_on_trial(&home, &published, &runs(&home, "0.2.0", &file)));
     assert_eq!(summary(&home, &owner.verify)[target]["version"], "99.0.0");
+}
+
+#[test]
+fn another_build_of_the_same_version_and_an_update_that_is_open_keep_a_release_back() {
+    let (home, owner, file, _kept) = founded("release-same-version");
+    let coming = release_of(&file, "98.0.0");
+    let old_build = home.dir.join("old-build");
+    fs::write(&old_build, b"\x7fELF another build of 98.0.0").unwrap();
+    keep_for_trial(&home, &coming.sign(&owner).unwrap(), &coming, &file).unwrap();
+    assert!(is_on_trial(&home, &coming, &runs(&home, "98.0.0", &old_build)), "the version is the same and the program is not");
+    // the new program runs already and its tests are not over, or the update was broken off there
+    let running = runs(&home, "98.0.0", &file);
+    let place = open_update(&running().unwrap().files);
+    assert!(is_on_trial(&home, &coming, &running));
+    fs::write(place.folder().join("update.json"), "x").unwrap();
+    assert!(is_on_trial(&home, &coming, &running), "nobody knows whether it is over");
+    place.clear().unwrap();
+    assert!(!is_on_trial(&home, &coming, &running));
 }
 
 #[cfg(unix)]

@@ -37,8 +37,7 @@ pub struct Here {
 
 impl Here {
     pub fn this_computer() -> Result<Here, Trouble> {
-        let failed = |e: std::io::Error| Trouble::Program(format!("the file of this program is not known: {e}"));
-        let program = std::env::current_exe().and_then(std::fs::canonicalize).map_err(failed)?;
+        let program = Files::of_this_process().map_err(Trouble::Program)?.program;
         let levels = crate::artifact::Machine::here().map(|machine| machine.baselines).unwrap_or_default();
         Ok(Here { program, azci: update::build(), os: std::env::consts::OS, arch: std::env::consts::ARCH, levels })
     }

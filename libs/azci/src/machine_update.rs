@@ -43,6 +43,8 @@ pub struct Files {
     pub new: PathBuf,
     /// The old program.
     pub prev: PathBuf,
+    /// The new program after a way back: a process that it started still finds its own file. The next update takes it away.
+    pub failed: PathBuf,
     /// The serial of the release: of the one in place, and of the one that comes.
     pub serial: PathBuf,
     pub new_serial: PathBuf,
@@ -61,18 +63,27 @@ impl Files {
             program: program.to_path_buf(),
             new: beside(".next"),
             prev: beside(".prev"),
+            failed: beside(".failed"),
             serial: program.with_file_name(".azci.serial"),
             new_serial: program.with_file_name(".azci.serial.new"),
             state: program.with_file_name(".azci.update"),
         }
     }
 
-    /// The files of the program that runs, also when it is the kept one or one that was sent to a node.
+    /// The files of the program that runs, whichever name its file has now.
     pub fn of_this_process() -> Result<Files, String> {
         let own = std::env::current_exe().and_then(fs::canonicalize).map_err(|e| format!("the file of this program is not known: {e}"))?;
-        let program = own.to_str().and_then(|path| path.strip_suffix(".prev").or_else(|| path.strip_suffix(".new"))).map_or_else(|| own.clone(), PathBuf::from);
-        Ok(Files::of(&program))
+        Ok(Files::of(&program_of(&own)))
     }
+}
+
+/// The names that the file of a running azci can get: the kept one, the one that was sent, the old one in the moment of the swap, and the new one after a
+/// way back.
+const ENDS: [&str; 4] = [".prev", ".new", ".next", ".failed"];
+
+/// The place of the program whose file is `own` now.
+fn program_of(own: &Path) -> PathBuf {
+    own.to_str().and_then(|path| ENDS.iter().find_map(|end| path.strip_suffix(end))).map_or_else(|| own.to_path_buf(), PathBuf::from)
 }
 
 /// The machine around the program: what is tested, and what is started again. The tests of this module have a made-up one.
@@ -143,6 +154,21 @@ fn swap(files: &Files) -> Result<(), String> {
     sync_folder(&files.program)
 }
 
+/// Puts the kept program back. The file of the new one keeps a name, `failed`, for the processes that it started: with a deleted file they could start
+/// nothing more. Comes twice when it was broken off: with the old program in place it changes nothing.
+fn swap_back(files: &Files) -> Result<(), String> {
+    let same = |one: &Path, other: &Path| matches!((crate::runtime::sha256(one), crate::runtime::sha256(other)), (Ok(one), Ok(other)) if one == other);
+    if !same(&files.program, &files.prev) {
+        give(&files.prev, &files.new)?;
+        if exchange(&files.new, &files.program) {
+            fs::rename(&files.new, &files.failed).map_err(|e| named(&files.failed, &e))?;
+        } else {
+            fs::rename(&files.new, &files.program).map_err(|e| named(&files.program, &e))?;
+        }
+    }
+    sync_folder(&files.program)
+}
+
 /// Swaps two names in one step; false where the system or the disk cannot.
 #[cfg(target_os = "linux")]
 fn exchange(one: &Path, other: &Path) -> bool {
@@ -167,6 +193,7 @@ impl Hands for Program<'_> {
             return Err(format!("{} is not there", self.files.new.display()));
         }
         self.machine.wait_for_jobs()?;
+        let _ = fs::remove_file(&self.files.failed); // drop: not there, or it stays and takes room
         give(&self.files.program, &self.files.prev)?;
         sync_folder(&self.files.prev)?;
         self.machine.watch_over(&self.files.prev)?;
@@ -179,8 +206,7 @@ impl Hands for Program<'_> {
     }
 
     fn take_back(&mut self) -> Result<(), String> {
-        give(&self.files.prev, &self.files.program)?;
-        sync_folder(&self.files.program)?;
+        swap_back(&self.files)?;
         self.machine.restart(&self.files.program)
     }
 

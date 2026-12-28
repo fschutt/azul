@@ -58,3 +58,18 @@ fn an_order_that_was_taken_is_not_taken_again_and_a_damaged_note_of_it_lets_none
     std::fs::write(home.dir.join(LAST), "x").unwrap();
     assert!(take(&Order { issued_ms: NOW + 2, ..order() }.sign(&owner).unwrap()).unwrap_err().contains("something else"));
 }
+
+#[test]
+fn an_order_that_comes_while_an_update_runs_is_refused_with_the_reason_and_leaves_its_answer_alone() {
+    let dir = Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-update-busy-{}", std::process::id())));
+    std::fs::create_dir_all(&*dir).unwrap();
+    let (home, files, owner) = (Home::at(dir.to_path_buf()), Files::of(&dir.join("azci")), owner());
+    let held = machine_update::turn(&files).unwrap();
+    let answer = files.state.join(node_bring::ANSWER);
+    std::fs::write(&answer, "of the other update").unwrap();
+    let accept = |issued_ms: u64| accept(&home, &files, &Order { issued_ms, ..order() }.sign(&owner).unwrap(), &owner.verify, "net", "me", NOW);
+    assert!(accept(NOW).unwrap_err().contains("another update runs"));
+    assert_eq!(std::fs::read_to_string(&answer).unwrap(), "of the other update");
+    drop(held);
+    assert!(accept(NOW + 1).is_ok());
+}
