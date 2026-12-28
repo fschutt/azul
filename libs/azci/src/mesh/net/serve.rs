@@ -42,6 +42,7 @@ use serde_json::{json, Value};
 use tokio::sync::{oneshot, watch, Semaphore};
 
 use crate::clock::{now_ms, now_s};
+use crate::exe_ask::No;
 use crate::job::{Spec, Store};
 use crate::mesh::listener::LetsIn;
 use crate::refusal::{Fault, Refusal};
@@ -1076,6 +1077,7 @@ impl Server {
             "cores": cores, "free_mb": free_mb, "disk_max_mb": self.limit_bytes >> 20,
             "jobs": running, "azci": env!("CARGO_PKG_VERSION"), "epoch": view.serial, "founder": self.owner.is_some(),
             "target": release::target(), "releases": releases, "kvm": kvm.usable, "kvm_why": kvm.why, "hints": self.hints_now(), "rights": rights,
+            "programs": crate::exe_box::pong_part(self.store.as_ref(), &member.id_text()),
             "ci": ci_net::pong_part(self.store.as_ref(), self.ci_slots, self.ci_slots - self.ci_jobs.available_permits().min(self.ci_slots)),
         });
         talk.reply(&Said::Pong { keys: self.identity.keys_hex(), about }, &[]).await.map_err(s)
@@ -1121,6 +1123,12 @@ impl Server {
     fn takes(&self, sender: &str, command: &str) -> Result<(), Refusal> {
         let (applied, origin) = (self.applied()?, Origin::Member(sender));
         applied.takes_from(origin)?;
+        if crate::exe_ask::is_ask(command) {
+            applied.takes(&Kinds::default(), origin, Size::here())?;
+            let store = self.store.as_ref().ok_or(Refusal::Program(No::Off))?;
+            return crate::exe_box::takes(&store.root, sender, command).map(drop).map_err(Refusal::Program);
+        }
+        crate::exe_box::other_jobs().map_err(Refusal::Program)?;
         if crate::ci_ask::is_ask(command) {
             applied.takes(&Kinds::default(), origin, Size::here())?;
             return applied.may_see_all(crate::ci_ask::Ask::parse(command).map_err(Refusal::Unjudged)?.secrets.iter().map(String::as_str));
@@ -1130,6 +1138,9 @@ impl Server {
 
     /// Whether a job here may have every secret of `pack`. One that the job of a workflow does not name does not come in beside the others.
     fn may_have(&self, command: &str, pack: &[u8]) -> Result<(), Refusal> {
+        if crate::exe_ask::is_ask(command) {
+            return if pack.is_empty() { Ok(()) } else { Err(Refusal::Program(No::Secrets)) };
+        }
         let values = crate::secrets::unpack(pack).map_err(Refusal::Unjudged)?;
         self.applied()?.may_see_all(values.keys().map(String::as_str))?;
         if crate::ci_ask::is_ask(command) {
@@ -1407,7 +1418,12 @@ impl Server {
                 return Err("the job has no command, a command over the cap or too many tools".into());
             }
             let (places, most) = if crate::ci_ask::is_ask(&spec.command) { (&self.ci_jobs, self.ci_slots) } else { (&self.jobs, MAX_JOBS) };
-            let permit = places.clone().try_acquire_owned().map_err(|_| format!("the box runs {most} jobs already"))?;
+            let permit = match places.clone().try_acquire_owned() {
+                Ok(permit) => Some(permit),
+                // it waits below, with everything of it checked
+                Err(_) if crate::exe_ask::is_ask(&spec.command) => None,
+                Err(_) => return Err(format!("the box runs {most} jobs already").into()),
+            };
             // the nonce is taken last: a job the box refuses for a reason of its own (a full box, a bad command) leaves the table as it was
             locked(&self.nonces).take(&job.nonce, job.expires, now, &sender)?;
             let secrets = match &job.sealed {
@@ -1430,6 +1446,16 @@ impl Server {
                 self.say(&format!("refused a job from {}: {why}", member.name));
                 return talk.reply(&said, &[]).await.map_err(s);
             }
+        };
+        let permit = match permit {
+            Some(permit) => permit,
+            None => match saying(talk, tokio::time::timeout(PLACE_WAIT, self.jobs.clone().acquire_owned())).await {
+                Ok(Ok(permit)) => permit,
+                Ok(Err(_)) | Err(_) => {
+                    let why = format!("the box runs {MAX_JOBS} jobs, and no place was free for {} minutes", PLACE_WAIT.as_secs() / 60);
+                    return talk.reply(&Said::Rejected { why }, &[]).await.map_err(s);
+                }
+            },
         };
         talk.say(&Said::Accepted).await.map_err(s)?;
         self.say(&format!("job from {}: {}", member.name, crate::textfmt::one_line(spec.command.lines().next().unwrap_or(""), 200)));

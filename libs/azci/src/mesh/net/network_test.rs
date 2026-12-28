@@ -66,13 +66,16 @@ fn the_selection_takes_the_own_network_in_any_case_and_the_hosted_one_with_its_l
 #[test]
 fn an_address_is_an_id_and_an_ip_and_a_port() {
     let id = Identity::generate().unwrap().dial().to_string();
-    let direct = parse_at(&format!("{id}@192.168.1.5:7477")).unwrap();
+    let At::Known(direct) = parse_at(&format!("{id}@192.168.1.5:7477")).unwrap() else { panic!("an id is named") };
     assert_eq!(direct.addr.to_string(), "192.168.1.5:7477");
     assert_eq!(direct.id.to_string(), id);
-    for bad in ["", "192.168.1.5:7477", &format!("{id}@192.168.1.5"), &format!("{id}@nowhere:7477"), "xyz@192.168.1.5:7477", &format!("@{id}")] {
+    for bad in ["", "192.168.1", "nowhere:7477", &format!("{id}@nowhere:7477"), "xyz@192.168.1.5:7477", &format!("@{id}")] {
         assert!(parse_at(bad).is_err(), "{bad}");
     }
-    assert!(parse_at("192.168.1.5:7477").unwrap_err().contains("ID@IP:PORT"));
+    // an address alone is asked who answers there
+    assert_eq!(parse_at("192.168.1.5:7000"), Ok(At::Asked("192.168.1.5:7000".parse().unwrap())));
+    assert_eq!(parse_at("192.168.1.5"), Ok(At::Asked("192.168.1.5:7477".parse().unwrap())));
+    assert_eq!(address_of(&format!("{id}@192.168.1.5")).unwrap().to_string(), "192.168.1.5:7477");
 }
 
 #[test]

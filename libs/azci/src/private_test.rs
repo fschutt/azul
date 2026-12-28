@@ -472,3 +472,15 @@ fn the_folder_that_is_restricted_is_the_top_of_what_is_new() {
     fs::create_dir_all(base.join("a")).unwrap();
     assert_eq!(topmost_missing(&base.join("a/b/c")), Some(base.join("a/b")));
 }
+
+#[test]
+fn a_folder_below_a_closed_one_is_not_closed_again() {
+    let base = folder("closed");
+    fs::create_dir_all(&*base).unwrap();
+    let deep = base.join("jobs").join("one");
+    assert!(!is_closed_above(&deep));
+    fs::write(base.join(CLOSED), "").unwrap();
+    assert!(is_closed_above(&deep));
+    // the folder itself is not below itself
+    assert!(!is_closed_above(&base));
+}

@@ -11,7 +11,7 @@
 //! azci network role MACHINE agent       .. or makes it an agent: it sends runs and takes none
 //! azci leave                            this machine leaves its network
 //! azci set port N                       the UDP port of the listener service
-//! azci join NAME [--lan | --ssh USER@HOST | --at ID@IP:PORT] [--id SHORT] [--name M]
+//! azci join NAME [--lan | --ssh USER@HOST | --at IP] [--id SHORT] [--name M]
 //!                                       this machine asks to join the network NAME; prints its code and fingerprint, waits for a person
 //! azci node requests | accept N | refuse N | ask N      (the same words under `azci mesh`, and alone)
 //! azci mesh ls | set | status

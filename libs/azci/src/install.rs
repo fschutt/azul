@@ -221,7 +221,7 @@ fn split_login(login: &str) -> Result<(&str, &str), Failure> {
         .ok_or_else(|| Failure::usage(format!("{login:?} is not user@host")))
 }
 
-fn describe_ssh(words: &Words) -> String {
+pub(crate) fn describe_ssh(words: &Words) -> String {
     let get = |name: &str| words.get(name).unwrap_or("?").to_string();
     match words.key.as_str() {
         "azworkspace-ssh-kex-refused" => format!("{} offers no post-quantum key exchange (it offers: {})", get("host"), get("offer")),

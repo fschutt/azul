@@ -24,7 +24,7 @@
 //! The list of members, the proof, the records of a stream and the transfer of files are those of the crate `azlin-mesh`.
 //!
 //! Modules: `keys` (the key of a machine, the owner key), `members` (the list of members as azci reads it), `rights` (what each machine may do, signed by the owner), `pair` (the join protocol),
-//! `signed` (a signed job, and a signed message about one), `remote` (the machine that sent a job follows it), `endpoint` (the iroh endpoint), `link` (a proven link to a member), `talk` (what is said on it),
+//! `signed` (a signed job, and a signed message about one), `remote` (the machine that sent a job follows it), `endpoint` (the iroh endpoint), `dial_ask` (who answers at an address), `link` (a proven link to a member), `talk` (what is said on it),
 //! `stranger` (what a machine that is no member may say), `relay` (whether the relay is reachable), `blobs` (the files of a job by hash), `seal` (the secrets of a job),
 //! `ci_net` (the members a workflow run spreads over), `exec` (the runner
 //! behind a seam), `serve` (the serving machine), `client` (this machine's side), `cli` (the words), `limits` (every cap).
@@ -35,6 +35,7 @@ pub mod ci_net;
 pub mod cli;
 pub mod client;
 pub mod custody;
+pub mod dial_ask;
 pub mod endpoint;
 pub mod exec;
 pub mod keys;

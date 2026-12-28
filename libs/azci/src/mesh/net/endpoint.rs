@@ -135,7 +135,7 @@ async fn bind_on(identity: &Identity, relay: Option<&str>, lan: Lan, port: Optio
                 Some(mdns)
             }
             Err(why) => {
-                lan_note = Some(format!("the search of the local network did not start ({why}); name a machine with --at ID@IP:PORT"));
+                lan_note = Some(format!("the search of the local network did not start ({why}); name a machine with --at IP"));
                 None
             }
         }

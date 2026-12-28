@@ -250,7 +250,7 @@ enum Start {
 async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, caller: &Caller, target: &Target, blob_store: &BlobStore) -> Start {
     let mut spec = job.spec();
     // a workflow job is a question, not a command: a machine that does not know it fails it
-    if !crate::ci_ask::is_ask(&spec.command) {
+    if !crate::ci_ask::is_ask(&spec.command) && !crate::exe_ask::is_ask(&spec.command) {
         spec.command = crate::tool_use::handed_command(&spec.command);
     }
     let built = match Parts::of(job) {

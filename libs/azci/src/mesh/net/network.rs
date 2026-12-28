@@ -325,7 +325,7 @@ pub fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     if json_out {
         let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
         json_line(&json!({
-            "v": 1, "ok": installed.is_ok(), "name": have.this_name, "network": have.name, "id": have.id, "epoch": have.epoch,
+            "v": 1, "ok": did_its_work(&installed), "name": have.this_name, "network": have.name, "id": have.id, "epoch": have.epoch,
             "owner_fingerprint": have.fingerprint, "listener": listener_json, "listener_error": installed.as_ref().err(),
             "error": installed.as_ref().err().map(|why| not_installed(why)),
         }));
@@ -350,9 +350,13 @@ fn not_installed(why: &str) -> String {
     format!("the listener service was not installed: {why}")
 }
 
-/// A machine whose listener is not installed takes no jobs, so the command did not do all of its work.
+/// A machine whose listener is not installed takes no jobs, so the command did not do all of its work, unless the person makes the service.
+fn did_its_work(installed: &Installed) -> bool {
+    installed.is_ok() || listener::left_to_the_person()
+}
+
 fn code_of(installed: &Installed) -> u8 {
-    u8::from(installed.is_err())
+    u8::from(!did_its_work(installed))
 }
 
 fn say_installed(installed: &Installed) {
@@ -362,6 +366,11 @@ fn say_installed(installed: &Installed) {
             for line in &done.next {
                 crate::say(line);
             }
+        }
+        Err(_) if listener::left_to_the_person() => {
+            // the keys that were just made belong to this person, and the service of a Windows server has an account of its own
+            let next = if cfg!(windows) { ". Next: azci native server starts it with the new keys" } else { "" };
+            crate::say(&format!("the service of this machine is as it was (AZCI_SERVICE=off){next}"));
         }
         Err(why) => eprintln!("AzCI: {}\nNext: azci mesh serve runs the listener in this terminal", not_installed(why)),
     }
@@ -877,7 +886,7 @@ pub fn leave_command(store: &Store, rest: &[String]) -> Result<u8, String> {
 enum Where {
     Lan,
     Ssh { login: String, port: u16, key: Option<String> },
-    At(Direct),
+    At(At),
 }
 
 /// The key of the person in the folder of ssh, as the program looks for it.
@@ -892,7 +901,7 @@ fn already_in(store: &Store, mode: firewall::Mode, have: &Summary, json_out: boo
     if json_out {
         let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
         json_line(&json!({
-            "v": 1, "ok": installed.is_ok(), "already": true, "name": have.this_name, "network": have.name, "id": have.id, "epoch": have.epoch,
+            "v": 1, "ok": did_its_work(&installed), "already": true, "name": have.this_name, "network": have.name, "id": have.id, "epoch": have.epoch,
             "owner_fingerprint": have.fingerprint, "listener": listener_json, "listener_error": installed.as_ref().err(),
             "error": installed.as_ref().err().map(|why| not_installed(why)),
         }));
@@ -928,12 +937,33 @@ fn direct_over_ssh(login: &str, port: u16, key: Option<&str>) -> Result<(Direct,
     Ok((Direct { id: id.parse().map_err(|e| format!("the id of the machine at {login} is none: {e}"))?, addr }, said.get("network").cloned()))
 }
 
-/// Reads `ID@IP:PORT`.
-fn parse_at(text: &str) -> Result<Direct, String> {
-    let (id, addr) = text.split_once('@').ok_or_else(|| format!("--at takes ID@IP:PORT, for example --at {}@192.168.1.5:7477; azci network --json on the machine prints it as \"dial\"", "9c8a62b5".repeat(8)))?;
-    Ok(Direct {
-        id: id.parse().map_err(|e| format!("--at {text:?}: {id:?} is not an id: {e}"))?,
-        addr: addr.parse().map_err(|e| format!("--at {text:?}: {addr:?} is not an address like 192.168.1.5:7477: {e}"))?,
+/// The machine that `--at` names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum At {
+    /// With its id: only that machine is spoken to.
+    Known(Direct),
+    /// By its address alone: whoever answers there says its id (`dial_ask`), as on the local network.
+    Asked(SocketAddr),
+}
+
+/// Reads `ID@IP:PORT`, `IP:PORT` or `IP`; without a port it is the one that azci listens on.
+fn parse_at(text: &str) -> Result<At, String> {
+    let address = |text: &str| -> Result<SocketAddr, String> {
+        text.parse()
+            .or_else(|_| text.parse::<std::net::IpAddr>().map(|ip| SocketAddr::new(ip, settings::LISTENER_PORT)))
+            .map_err(|_| format!("--at takes the address of a machine of the network, for example --at 192.168.1.5; {text:?} is none"))
+    };
+    match text.split_once('@') {
+        Some((id, addr)) => Ok(At::Known(Direct { id: id.parse().map_err(|e| format!("--at {text:?}: {id:?} is not an id: {e}"))?, addr: address(addr)? })),
+        None => Ok(At::Asked(address(text)?)),
+    }
+}
+
+/// The address that `--at` names, for the firewall of a machine that is set up.
+pub fn address_of(text: &str) -> Result<SocketAddr, String> {
+    Ok(match parse_at(text)? {
+        At::Known(direct) => direct.addr,
+        At::Asked(addr) => addr,
     })
 }
 
@@ -986,7 +1016,7 @@ fn before_joining(home: &Home) -> Result<Option<Current>, String> {
     }
 }
 
-/// `azci join NAME [--lan | --ssh USER@HOST [--key FILE] | --at ID@IP:PORT] [--id SHORT] [--name MACHINE] [--json]
+/// `azci join NAME [--lan | --ssh USER@HOST [--key FILE] | --at IP[:PORT]] [--id SHORT] [--name MACHINE] [--json]
 /// [--firewall ask|yes|no]`.
 pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
@@ -998,7 +1028,7 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let ssh = take_value(&mut args, "--ssh")?;
     let at = take_value(&mut args, "--at")?;
     let lan = take_flag(&mut args, "--lan");
-    let usage = "usage: azci join NAME [--lan | --ssh USER@HOST [--key FILE] | --at ID@IP:PORT] [--id SHORT] [--name MACHINE] [--json] [--firewall ask|yes|no]";
+    let usage = "usage: azci join NAME [--lan | --ssh USER@HOST [--key FILE] | --at IP[:PORT]] [--id SHORT] [--name MACHINE] [--json] [--firewall ask|yes|no]";
     let [asked] = args.as_slice() else { return Err(format!("{usage}; NAME is the name of the network to join, for example home")) };
     let network = names::check(asked)?;
     if let Some(id) = &typed_id {
@@ -1027,9 +1057,11 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     };
     let conf = settings::load(store);
     let wait = Duration::from_secs(conf.request_minutes() * 60);
+    let rt = runtime()?;
     let direct = match place {
         Where::Lan => None,
-        Where::At(direct) => Some(direct),
+        Where::At(At::Known(direct)) => Some(direct),
+        Where::At(At::Asked(addr)) => Some(Direct { id: rt.block_on(super::dial_ask::ask(addr))?, addr }),
         Where::Ssh { login, port, key } => Some(direct_over_ssh(&login, port, key.as_deref())?.0),
     };
     // with --json the lines of waiting go to stderr and the one line of the result to stdout
@@ -1042,7 +1074,6 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     };
     let want = JoinWant { network: Some(&network), id: typed_id.as_deref(), listen: Some(conf.listener_port()) };
     let mut confirm = confirmation(typed_id.as_deref(), current.as_ref().map(|have| (have.name().to_string(), have.id().to_string())), json_out);
-    let rt = runtime()?;
     let accepted = rt.block_on(client::join_with(&home, &identity, &want, machine.as_deref(), direct, conf.relay.as_deref(), wait, &mut confirm, &mut say))?;
     // a machine that is in a network leaves it, and the files of the new network take their place
     let mut left_lines = Vec::new();
@@ -1069,7 +1100,7 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         let members: Vec<Value> = view.members.iter().map(member_json).collect();
         let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
         json_line(&json!({
-            "v": 1, "ok": installed.is_ok(), "name": me, "network": view.name, "id": view.short_id(), "epoch": view.serial,
+            "v": 1, "ok": did_its_work(&installed), "name": me, "network": view.name, "id": view.short_id(), "epoch": view.serial,
             "owner_fingerprint": pair::owner_fingerprint(&view.owner), "members": members, "left": current.as_ref().map(|have| have.name().to_string()),
             "left_lines": left_lines, "listener": listener_json, "listener_error": installed.as_ref().err(),
             "error": installed.as_ref().err().map(|why| not_installed(why)),

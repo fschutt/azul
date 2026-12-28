@@ -64,6 +64,29 @@ mod engine;
 pub mod engine_embedded;
 mod event;
 mod expr;
+mod exe_ask;
+mod exe_back;
+mod exe_box;
+#[cfg(target_os = "linux")]
+mod exe_filter;
+#[cfg(target_os = "linux")]
+mod exe_jail_linux;
+#[cfg(not(any(target_os = "linux", windows)))]
+mod exe_jail_none;
+#[cfg(windows)]
+mod exe_jail_windows;
+#[cfg(windows)]
+mod exe_container_windows;
+#[cfg(windows)]
+mod exe_look_windows;
+#[cfg(windows)]
+mod exe_net_windows;
+mod exe_list;
+mod exe_send;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod exe_words;
+pub mod machine_check;
+mod windows_setup;
 mod export;
 mod follow;
 mod help;
@@ -203,6 +226,8 @@ mod own_limits;
 mod own_sources;
 mod pack;
 mod landlock;
+#[cfg(windows)]
+pub mod own_process_windows;
 pub mod private;
 mod profile;
 pub mod program_source;
@@ -408,6 +433,15 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_box::TRY) => return own_jail::try_it(),
         // one of the programs that try what the walls hold
         Some(lock_acts::WORD) => return lock_acts::command(&args[1..]),
+        // the first process of a program of another machine, and the one that ends what it left
+        #[cfg(target_os = "linux")]
+        Some(exe_jail_linux::FIRST) => return exe_jail_linux::first(&args[1..]),
+        #[cfg(windows)]
+        Some(exe_container_windows::FIRST) => exe_container_windows::first(&args[1..]),
+        #[cfg(windows)]
+        Some(exe_look_windows::VERB) => return exe_look_windows::command(&args[1..]),
+        #[cfg(windows)]
+        Some(exe_net_windows::VERB) => return exe_net_windows::command(&args[1..]).map(|()| 0),
         _ => {}
     }
     if let Some((way, program)) = own_box_setup::asked(args) {
@@ -419,6 +453,11 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     if !args.first().is_some_and(|a| a.starts_with("__") || matches!(a.as_str(), "hook-run" | "help" | "-h" | "--help" | "-V" | "--version")) {
         jobhook::sweep_at_start(&store);
         retention::sweep_at_start(&store);
+    }
+    // a program for another machine: its words are its own, and it goes to a member of the network only
+    match args.first().map_or("", String::as_str) {
+        "run-program" => return exe_send::command(&store, &args[1..]),
+        _ => {}
     }
     let (via, args) = nodes::take_via(args)?;
     let (nodes, args) = take_nodes(&args)?;
@@ -458,6 +497,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "advise" => return advise::command(rest),
         "context-pack" => return context_pack::command(rest),
         "export" => return export::command(rest),
+        "check" if rest.iter().any(|arg| arg == "--machine") => return machine_check::command(rest),
         "check" => return check::command(rest),
         "__runs" => return runs_answer::command(&store, rest),
         "__person" => return Ok(person::window::command()),
@@ -610,6 +650,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "job" => return job_run::command(&store, rest),
         "regress" => return regress::command(&store, rest),
         ci_box::VERB => ci_box::supervise(&store, &job_named(&store, rest)?)?,
+        exe_box::VERB => exe_box::supervise(&store, &job_named(&store, rest)?)?,
         "__supervise" => runner::supervise(&store, &job_named(&store, rest)?)?,
         "__remote" => remote::follow(&store, &job_named(&store, rest)?)?,
         "-V" | "--version" => say(&format!("azci {}", update::build())),

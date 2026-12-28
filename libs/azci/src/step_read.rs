@@ -4,7 +4,7 @@
 //! holds azci for ever, the link gives it a file of this machine. Here each folder on the way is opened below the one before it and held, a link
 //! is never followed, an open never waits, and the kind, the size and the mode are those of the open file. No more bytes are read of a file than
 //! it had when it was opened. The folder of the job itself is no link either. The rest of azci sees `below`, `file`, `text_inside` and
-//! `remove_below`; what opens and lists is in [`Folder`], once for each kind of system. The one for a system without `openat` looks at the names.
+//! `remove_below`; what opens and lists is in [`Folder`], once for each kind of system.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -13,6 +13,10 @@ use std::{
     path::{Path, PathBuf},
     time::SystemTime,
 };
+
+#[cfg(windows)]
+#[path = "step_read_windows.rs"]
+mod system;
 
 /// The most folders inside each other that are gone through. Each one is held open.
 pub const MOST_DEEP: usize = 128;
@@ -80,10 +84,7 @@ impl Open {
 
 /// An open folder. Its messages show a path as it is below the folder where the way began.
 pub struct Folder {
-    #[cfg(unix)]
     held: fs::File,
-    #[cfg(not(unix))]
-    path: PathBuf,
     shown: PathBuf,
 }
 
@@ -236,52 +237,50 @@ fn set_no_error() {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 impl Folder {
+    /// Opens the folder where a way begins. Its own path is azci's, so a link in it is followed.
     fn open(root: &Path) -> Result<Folder, String> {
-        Ok(Folder { path: root.to_path_buf(), shown: PathBuf::new() })
+        Folder::open_with(root, false)
     }
 
+    /// Opens the folder of a job. A link in its place is refused.
     fn of_job(root: &Path) -> Result<Folder, String> {
-        // a junction of Windows counts as a link here
-        if fs::symlink_metadata(root).map_err(|e| crate::fsio::io_error(root, &e))?.file_type().is_symlink() {
-            return Err(format!("{} is a link", root.display()));
+        Folder::open_with(root, true)
+    }
+
+    fn open_with(root: &Path, itself: bool) -> Result<Folder, String> {
+        let failed = |e: io::Error| crate::fsio::io_error(root, &e);
+        let held = system::root(root, itself).map_err(failed)?;
+        match system::is(&held.metadata().map_err(failed)?) {
+            system::Is::Folder => Ok(Folder { held, shown: PathBuf::new() }),
+            system::Is::Link => Err(format!("{} is a link", root.display())),
+            system::Is::File | system::Is::Other => Err(format!("{} is no folder", root.display())),
         }
-        Folder::open(root)
     }
 
     fn look(&self, name: &OsStr) -> Result<Stands, String> {
-        let (path, shown) = (self.path.join(name), self.shown.join(name));
+        let shown = self.shown.join(name);
         let failed = |e: io::Error| crate::fsio::io_error(&shown, &e);
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Stands::Nothing),
-            Err(e) => return Err(failed(e)),
-        };
-        if meta.file_type().is_symlink() {
-            return fs::read_link(&path).map(Stands::Link).map_err(failed);
-        }
-        if meta.is_dir() {
-            return Ok(Stands::Folder(Folder { path, shown }));
-        }
-        if !meta.is_file() {
-            return Ok(Stands::Other(shown));
-        }
-        let file = fs::File::open(&path).map_err(failed)?;
+        let Some(file) = system::look(&self.held, name).map_err(failed)? else { return Ok(Stands::Nothing) };
         let meta = file.metadata().map_err(failed)?;
-        Ok(Stands::File(Open::of(file, &meta, shown)))
+        Ok(match system::is(&meta) {
+            system::Is::Folder => Stands::Folder(Folder { held: file, shown }),
+            system::Is::File => Stands::File(Open::of(file, &meta, shown)),
+            system::Is::Link => Stands::Link(system::leads(&file).map_err(failed)?),
+            system::Is::Other => Stands::Other(shown),
+        })
     }
 
+    /// The names in it, in their order.
     pub fn names(&self) -> Result<Vec<OsString>, String> {
-        let failed = |e: io::Error| crate::fsio::io_error(&self.shown, &e);
-        let mut names = fs::read_dir(&self.path).map_err(failed)?.map(|entry| entry.map(|entry| entry.file_name())).collect::<io::Result<Vec<_>>>().map_err(failed)?;
+        let mut names = system::names(&self.held).map_err(|e| crate::fsio::io_error(&self.shown, &e))?;
         names.sort_unstable();
         Ok(names)
     }
 
-    fn unlink(&self, name: &OsStr, folder: bool) -> io::Result<()> {
-        let path = self.path.join(name);
-        if folder { fs::remove_dir(path) } else { fs::remove_file(path) }
+    fn unlink(&self, name: &OsStr, _folder: bool) -> io::Result<()> {
+        system::unlink(&self.held, name)
     }
 }
 

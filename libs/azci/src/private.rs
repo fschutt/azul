@@ -55,7 +55,7 @@ pub fn make_folder(folder: &Path) -> io::Result<()> {
     {
         let top = topmost_missing(folder);
         fs::create_dir_all(folder)?;
-        if let Some(top) = top {
+        if let Some(top) = top.filter(|top| !is_closed_above(top)) {
             restrict_to_user(&top);
         }
         Ok(())
@@ -66,6 +66,18 @@ pub fn make_folder(folder: &Path) -> io::Result<()> {
 #[cfg(any(not(unix), test))]
 fn topmost_missing(folder: &Path) -> Option<PathBuf> {
     folder.ancestors().take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.exists()).last().map(Path::to_path_buf)
+}
+
+/// The file that the set-up of a Windows server puts into a folder that it closed: administrators, the system and the service open it, and what is
+/// made below it has the same rights.
+#[cfg(any(not(unix), test))]
+const CLOSED: &str = ".closed";
+
+/// Whether a folder above `folder` was closed by the set-up. A folder that is closed to its maker alone would shut out the administrator below it, or the
+/// service when an administrator made it.
+#[cfg(any(not(unix), test))]
+fn is_closed_above(folder: &Path) -> bool {
+    folder.ancestors().skip(1).any(|above| above.join(CLOSED).is_file())
 }
 
 /// The arguments of `icacls` that leave a folder and everything made below it to one user: the rights of the folder above stop at this

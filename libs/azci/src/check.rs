@@ -2189,6 +2189,9 @@ pub fn read_for(file: &Path, event: Option<&Event>, at: Option<&RunRef>, called:
 /// Whether these arguments are ones of `azci check`, read by its own parser; nothing is run.
 #[cfg(test)]
 pub fn accepts(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--machine") {
+        return crate::machine_check::accepts(args);
+    }
     parse(args).map(|_| ())
 }
 

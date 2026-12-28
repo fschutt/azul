@@ -1071,6 +1071,8 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "libc",
  "n0-future",
+ "noq",
+ "rustls",
  "security-framework",
  "serde",
  "serde_json",

@@ -26,7 +26,7 @@ test-hooks = ["azul?/test-hooks"]
 # node's key), a request to join that a person accepts, signed jobs and files by hash. Off unless asked for: without it nothing of this
 # is built or listed in `help`. Local-network discovery only; the public relay is a named setting (off). Randomness for the keys: the OS
 # source of azlin-crypto.
-mesh = ["dep:azlin-storage", "dep:security-framework", "dep:iroh", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:tokio", "dep:azlin-mesh", "azlin-tls/quic", "azlin-crypto/os-rng"]
+mesh = ["dep:azlin-storage", "dep:security-framework", "dep:iroh", "dep:iroh-mdns-address-lookup", "dep:noq", "dep:rustls", "dep:n0-future", "dep:tokio", "dep:azlin-mesh", "azlin-tls/quic", "azlin-crypto/os-rng"]
 # For tests: the tests that reach the internet (tools.azlin.io, archive.ubuntu.com) run instead of being ignored. Off by default.
 real-network-tests = []
 # For tests: the test that starts the cache Worker code with node runs instead of being ignored. Off by default.
@@ -110,6 +110,9 @@ tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-t
 azlin-mesh = { path = "../../libs/mesh", features = ["tokio"], optional = true }
 # The iroh transport of the feature `mesh`: the version, the features and the crypto provider of the dll's `iroh` feature (same lock entries).
 iroh = { version = "1.2", default-features = false, features = ["tls-ring"], optional = true }
+# The QUIC and the TLS of iroh itself (same lock entries), for one handshake: which machine answers at an address (src/mesh/net/dial_ask.rs).
+noq = { version = "1.5", default-features = false, features = ["runtime-tokio", "rustls"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"], optional = true }
 iroh-mdns-address-lookup = { version = "0.6.1", optional = true }
 n0-future = { version = "0.3", optional = true }
 
@@ -129,9 +132,32 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3", optional = true }
 
-# Windows: the free space of a disk. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
+# Windows: the free space of a disk, and the job object, the account and the processes of a program of another machine. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", default-features = false, features = [
+    "Win32_Foundation",
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Wdk_System_SystemServices",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Rpc",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+] }
 
 [dev-dependencies]
 # Whether a client asks what the person has blocked (`azlin_trust::testing`).

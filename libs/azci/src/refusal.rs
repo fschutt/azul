@@ -8,6 +8,7 @@ use std::fmt;
 use serde_json::{json, Value};
 
 use crate::{
+    exe_ask::No,
     rights::{HEAVY_CORES, HEAVY_MEMORY_GB},
     textfmt::one_line,
 };
@@ -163,6 +164,8 @@ pub enum Refusal {
     NoMember,
     /// The machine has the files of a network and is none of its members: it was taken out, or its key is another one.
     Outside,
+    /// It is about a ready-made program (`azci run-program`).
+    Program(No),
     /// The machine gave a reason that this azci does not know, or none.
     Unknown,
 }
@@ -187,6 +190,7 @@ impl Refusal {
             Refusal::Unjudged(why) => json!({"no": "unjudged", "detail": why}),
             Refusal::NoMember => json!({"no": "no-member"}),
             Refusal::Outside => json!({"no": "outside"}),
+            Refusal::Program(no) => json!({"no": "program", "program": no.to_json()}),
             Refusal::Unknown => json!({"no": "unknown"}),
         }
     }
@@ -215,6 +219,7 @@ impl Refusal {
             Some("unjudged") => Refusal::Unjudged(text("detail")),
             Some("no-member") => Refusal::NoMember,
             Some("outside") => Refusal::Outside,
+            Some("program") => Refusal::Program(No::from_json(&value["program"])),
             Some(_) | None => Refusal::Unknown,
         }
     }
@@ -252,6 +257,7 @@ impl fmt::Display for Refusal {
             Refusal::Unjudged(why) => write!(f, "what the job is cannot be read: {why}"),
             Refusal::NoMember => write!(f, "its sender was taken out of the network"),
             Refusal::Outside => write!(f, "the machine is no member of its network any more (azci leave takes it out here too)"),
+            Refusal::Program(no) => no.fmt(f),
             Refusal::Unknown => write!(f, "it does not say why in a way that this azci knows (azci update)"),
         }
     }
