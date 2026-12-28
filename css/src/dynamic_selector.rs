@@ -2712,6 +2712,13 @@ impl CssPropertyWithConditions {
             .collect()
     }
 
+    /// Every condition but the one for the colour scheme: the two halves of a light and dark pair agree in all of them
+    /// (the state, the app theme, and what the person asked of the system).
+    #[must_use]
+    pub fn beside_the_mode(&self) -> Vec<&DynamicSelector> {
+        self.apply_if.as_slice().iter().filter(|c| !matches!(c, DynamicSelector::Mode(_))).collect()
+    }
+
     /// Strips app-theme conditions while keeping color scheme and pseudo-state conditions
     /// (used when pinning a widget to one theme via `with_theme`).
     #[must_use]

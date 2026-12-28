@@ -2581,8 +2581,11 @@ mod autotest_generated {
             "unselected root uses ROW_STYLE"
         );
         assert!(
-            style_is(rows[1], &flat_part(ROW_BASE, ROW_SELECTED_STYLE)),
-            "the selected node must switch to the selected style"
+            style_is(
+                rows[1],
+                &flat_part(&flat_part(ROW_BASE, ROW_SELECTED_STYLE), &crate::widgets::themes::decl::selected_mark())
+            ),
+            "the selected node must switch to the selected style, with the bar for who tells no colours apart"
         );
         assert!(style_is(rows[2], &flat_part(ROW_BASE, ROW_STYLE)));
         assert!(
