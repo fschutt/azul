@@ -1,7 +1,8 @@
 //! What this computer knows of who may see a site, beside what the servers say: a site that may ask its visitors to sign in never goes out open
 //! because a server is silent, or because it was taken out of the list.
 //!
-//! `access/HOST.txt` says one of three things ([`Known`]). `unheard/ID` names a server that was taken out of this computer and did not say which
+//! `access/HOST.txt` says one of three things ([`Known`]). `access/HOST.newest` has how new the newest settings are that this computer read or gave
+//! out ([`newest`]). `unheard/ID` names a server that was taken out of this computer and did not say which
 //! sites it had: what it knew of a site is known nowhere else.
 
 use std::{
@@ -117,6 +118,50 @@ pub fn asks_for_sign_in(home: &Home, site: &str) -> bool {
 pub fn note(home: &Home, site: &str, known: &Known) -> Result<(), Failure> {
     perm::make_private_dir(&home.dir().join("access"))?;
     perm::write_file(&file(home, site), known.to_text().as_bytes(), 0o600, true)
+}
+
+fn newest_file(home: &Home, site: &str) -> PathBuf {
+    home.dir().join("access").join(format!("{site}.newest"))
+}
+
+/// The most families of settings that are noted for one host.
+const MOST_FAMILIES: usize = 8;
+
+fn families(home: &Home, site: &str) -> Result<Vec<(String, u64)>, Failure> {
+    let path = newest_file(home, site);
+    let Some(text) = read(&path)? else { return Ok(Vec::new()) };
+    let line = |line: &str| line.split_once(' ').and_then(|(family, serial)| Some((family.to_string(), serial.parse().ok()?)));
+    text.lines().map(line).collect::<Option<Vec<_>>>().filter(|found| !found.is_empty() && text.ends_with('\n')).ok_or_else(|| {
+        Failure::config("access-note", format!("{} says how new the settings of {site} are and cannot be read. When every server of the site answers, remove it: the next look writes it again", path.display()))
+    })
+}
+
+/// The serial of the newest settings of `site` that this computer has read or given to a server; 0 when it has seen none. One host name can stand on
+/// servers that have nothing to do with each other: `family` ([`super::access::Access::family`]) says whose settings are meant.
+///
+/// # Errors
+///
+/// `access-note` (78) for a file that cannot be read: what the servers say now may be older than what was known.
+pub fn newest(home: &Home, site: &str, family: &str) -> Result<u64, Failure> {
+    Ok(families(home, site)?.into_iter().find(|(one, _)| one == family).map_or(0, |(_, serial)| serial))
+}
+
+/// Notes `serial` as the newest one of the settings `family` of `site`.
+///
+/// # Errors
+///
+/// As [`newest`], and an IO failure (74).
+pub fn note_newest(home: &Home, site: &str, family: &str, serial: u64) -> Result<(), Failure> {
+    let mut all = families(home, site)?;
+    if all.first().is_some_and(|(one, have)| one == family && *have == serial) {
+        return Ok(());
+    }
+    all.retain(|(one, _)| one != family);
+    all.insert(0, (family.to_string(), serial));
+    all.truncate(MOST_FAMILIES);
+    let text: String = all.iter().map(|(family, serial)| format!("{family} {serial}\n")).collect();
+    perm::make_private_dir(&home.dir().join("access"))?;
+    perm::write_file(&newest_file(home, site), text.as_bytes(), 0o600, true)
 }
 
 /// A version of `site` went to a server from here. What is known of settings stays.
@@ -235,6 +280,20 @@ pub fn unsure(site: &str, silent: &[String], gone: &[Server], place: &str) -> Fa
         format!(
             "nobody who answered knows whether the visitors of {site} have to sign in, and there is no word from {}. The site would be open to everybody. {again}{settled}, say who may see it: azproxy access set --site {site} {place} --replace < FILE (for a site that everybody may see, the file is {{\"mode\":\"anonymous\"}})",
             who.join(", ")
+        ),
+    )
+}
+
+/// Why the settings of `site` are not changed: the servers that answered hold older ones than this computer has seen, and `silent` did not
+/// answer, so what is newer may be there. Somebody who was taken off the site would be back.
+#[must_use]
+pub fn behind(site: &str, silent: &[String], place: &str) -> Failure {
+    Failure::new(
+        exit::TRY_LATER,
+        "access-behind",
+        format!(
+            "the servers that answered have older sign-in settings of {site} than this computer has seen, and there is no word from {}. Made from the old ones, a change could let in who was taken off since. Try again when everybody answers. For a server that is gone for good, begin again: azproxy access set --site {site} {place} --replace < FILE (the people of the site get new ids)",
+            silent.join(", ")
         ),
     )
 }
