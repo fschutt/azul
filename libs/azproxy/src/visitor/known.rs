@@ -137,7 +137,7 @@ fn families(home: &Home, site: &str) -> Result<Vec<(String, u64)>, Failure> {
 }
 
 /// The serial of the newest settings of `site` that this computer has read or given to a server; 0 when it has seen none. One host name can stand on
-/// servers that have nothing to do with each other: `family` ([`super::access::Access::family`]) says whose settings are meant.
+/// servers of two owners who do not know each other: `family` ([`super::access::Access::family`]) says whose settings are meant.
 ///
 /// # Errors
 ///

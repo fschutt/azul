@@ -925,7 +925,7 @@ fn a_file_that_the_release_lacks_for_one_processor_is_named_before_any_server_ch
     let one = Scripted::new(7).answering(vec![on_arm(true)]);
     let refused = world.upgrade(&one).unwrap_err();
     assert_eq!((refused.code.as_str(), one.scripts().len(), one.copies().len()), ("no-server-build", 1, 0));
-    // The whole command, with a release that has nothing for ARM.
+    // The whole command, with a release that has no programs for ARM.
     let both = Scripted::new(7).answering(vec![look_of(OLD_SHA), on_arm(false)]);
     let (status, out, _) = told(&world, &both, &["a", "b"], Wish::Update, false);
     assert_eq!(status.unwrap(), exit::REFUSED, "{out}");

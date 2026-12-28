@@ -1697,7 +1697,7 @@ fn a_removal_that_the_others_do_not_hear_of_stops_before_the_server_and_can_be_s
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, format!("{}sig 00\n", list.body())).unwrap();
     assert!(crate::proxylist::saved(&home, "main").unwrap().list().is_some(), "the file of the list is where this test puts it");
-    // It is looked at first: one that does not answer changes nothing, here neither.
+    // The server is looked at first. When it does not answer, the command ends and all settings stay as they were.
     let (code, _, err) = go(&env, "remove web --yes");
     assert_ne!(code, 0);
     assert!(err.contains("Nothing was changed. Next: azproxy remove web --forget"), "{err}");
