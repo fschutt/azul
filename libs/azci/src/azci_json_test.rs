@@ -171,7 +171,7 @@ fn a_line_counts_only_when_an_approved_one_covers_it() {
 fn the_schema_knows_the_keys_that_the_reader_knows() {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
     let keys = |value: &Value| value["properties"].as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-    assert_eq!(keys(&schema), ["$schema", "commit_status", "hooks", "images", "native", "network", "pages", "pass_without", "secrets", "version"]);
+    assert_eq!(keys(&schema), ["$schema", "commit_status", "emulate", "hooks", "images", "native", "network", "pages", "pass_without", "secrets", "version"]);
     assert_eq!(keys(&schema["properties"]["network"]), ["allow", "default", "github", "providers", "redirects"]);
     let network = &schema["properties"]["network"]["properties"];
     assert_eq!(keys(&network["github"]["oneOf"][1]), KINDS.iter().map(|kind| (*kind).to_string()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
