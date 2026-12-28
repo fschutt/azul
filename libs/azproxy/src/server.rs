@@ -1082,6 +1082,8 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
 /// The answer of the plain listener: the site the `Host` names (or the only site), a 421 otherwise.
 fn plain_site(sites: &Sites, request: &http::Request, visit: &Visit<'_>, nobody: &Nobody<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     match sites.route_plain(request.host.as_deref()) {
+        // A lone site answers every host, but its app does not ([`Sites::is_name_for_an_app`]).
+        Route::Site(shared) if request.host.as_deref().is_some_and(|host| !sites.is_name_for_an_app(host)) && shared.get().is_some_and(|site| site.meta.as_ref().is_some_and(|meta| meta.run.is_some())) => (nobody.page(request.host.as_deref(), now), None),
         Route::Site(shared) => from_site(&shared, request, visit, now),
         Route::Nobody => (http::respond(None, request, now), None),
         Route::Foreign => (nobody.page(request.host.as_deref(), now), None),
@@ -1401,6 +1403,9 @@ impl Lane {
         if let Ok(head) = &head {
             let door = crate::visitor::front::Door { listener: mode, sites, server_name: server_name.as_deref(), address, port: local.map(|address| address.port()), read_seconds: limits.read_seconds, now };
             taken = crate::visitor::front::own(head, &mut rest, &mut wire, &door);
+        }
+        if let (Ok(head), None) = (&head, &taken) {
+            taken = crate::webclient::cleared(head, mode, sites, server_name.as_deref(), now).map(|response| (response, false));
         }
         // An upload with a deploy key, on every site too. The connection ends after it.
         if let (Ok(head), None) = (&head, &taken) {

@@ -164,6 +164,40 @@ pub fn farewell(shared: &Shared, request: &Request, now: u64) -> Option<Response
     }
 }
 
+/// The cookie by which a browser says with which clean start it has removed the workers of this site.
+pub const CLEAN_COOKIE: &str = "azp-clean";
+/// The longest that browsers keep a cookie.
+const CLEAN_COOKIE_SECONDS: u64 = 400 * 86_400;
+
+/// What a browser gets that asks for the script of a worker which is not ours, once after each clean start: the word to remove every worker of the
+/// site and all that they kept. `None` for every other request. A browser without cookies has no workers.
+#[must_use]
+pub fn cleared(head: &[u8], mode: &crate::server::Mode, sites: &crate::sites::Sites, server_name: Option<&str>, now: u64) -> Option<Response> {
+    // Nearly every request ends here.
+    if matches!(mode, crate::server::Mode::Redirect { .. }) || !head.windows(15).any(|part| part.eq_ignore_ascii_case(b"service-worker:")) {
+        return None;
+    }
+    let extras = http::extras(head);
+    let request = http::parse(head).ok().filter(|request| extras.service_worker && request.path != WORKER_PATH)?;
+    let shared = match mode {
+        crate::server::Mode::Tls { .. } => sites.get(server_name?)?,
+        _ => match sites.route_plain(request.host.as_deref()) {
+            crate::sites::Route::Site(shared) => shared,
+            _ => return None,
+        },
+    };
+    let clean = shared.desk.told().clean;
+    let has = extras.cookie.as_deref().and_then(|cookies| http::cookie_value(cookies, CLEAN_COOKIE)).and_then(|value| value.parse().ok());
+    if clean == 0 || has == Some(clean) {
+        return None;
+    }
+    let mut response = http::plain(404, "this site starts clean: ask again", now);
+    response.headers.push(("Clear-Site-Data", "\"storage\"".to_string()));
+    response.headers.push(("Set-Cookie", format!("{CLEAN_COOKIE}={clean}; Max-Age={CLEAN_COOKIE_SECONDS}; Path=/; HttpOnly; SameSite=Lax{}", if mode.is_tls() { "; Secure" } else { "" })));
+    response.send_body = request.method == Method::Get;
+    Some(response)
+}
+
 /// The answer for a path of this module, or for a file of a named version. `None`: the request is an ordinary one.
 #[must_use]
 pub fn answer(shared: &Shared, request: &Request, visit: &Visit<'_>, now: u64) -> Option<(Response, Option<Arc<Site>>)> {
