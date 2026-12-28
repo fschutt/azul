@@ -15,8 +15,6 @@ fn plan(open: (Section, usize), rail: bool) -> Vec<Row> {
 
 #[test]
 fn every_section_has_a_row_a_place_and_at_least_one_view() {
-    assert_eq!(SECTIONS.len(), SECTION_COUNT);
-    assert_eq!(SECTION_COUNT, 10);
     for (i, def) in SECTIONS.iter().enumerate() {
         assert_eq!(def.section.index(), i);
         assert_eq!(of_tag(sidebar_rules::page_tag(i, None)), Some((def.section, None)));
@@ -158,14 +156,14 @@ fn the_graphs_stand_once() {
 #[test]
 fn the_row_of_every_page_is_found_by_its_id() {
     let rows = plan((Section::Overview, 0), false);
-    let folded = plan((Section::Overview, 0), true);
     for def in &SECTIONS {
         for tab in 0..def.views.len() {
             let ids = row_ids(def.section, tab, last_word);
             assert!(rows.iter().any(|row| row.dom_id == ids[0]), "{ids:?}");
             // a page without a row is found by the one of its section
-            assert_eq!(ids.len(), 1 + usize::from(def.views[tab].has_row() && (tab != 0 || last_word(def.views[tab].name()) != last_word(def.name))));
-            assert!(folded.iter().any(|row| row.in_rail && ids.last() == Some(&row.dom_id)), "{ids:?}");
+            let has_own = def.views[tab].has_row() && (tab != 0 || last_word(def.views[tab].name()) != last_word(def.name));
+            assert_eq!(ids[0] == def.id, !has_own, "{ids:?}");
+            assert!(ids.iter().any(|id| id == def.id) && Area::ALL.iter().any(|area| ids.last().is_some_and(|id| id == area.id())), "{ids:?}");
         }
     }
 }
@@ -222,4 +220,29 @@ fn a_shop_and_a_team_see_no_view_of_an_administrator() {
 #[test]
 fn the_row_that_lists_everything_is_no_page() {
     assert_eq!(of_tag(ALL_TAG), None);
+    assert_eq!(Area::of_tag(ALL_TAG), None);
+}
+
+#[test]
+fn the_tag_of_an_area_is_its_own_and_no_section() {
+    for area in Area::ALL {
+        assert_eq!(Area::of_tag(area.tag()), Some(area));
+        assert_eq!(of_tag(area.tag()), None);
+    }
+    for section in Section::all() {
+        assert_eq!(Area::of_tag(sidebar_rules::page_tag(section.index(), None)), None);
+    }
+}
+
+/// Every page is in one of the five areas, and an area begins with the section it is named after.
+#[test]
+fn every_page_is_in_an_area() {
+    for area in Area::ALL {
+        assert_eq!(Area::of(area.main(), None), area);
+    }
+    let of = |view: View| place_of(view).map(|(section, _)| Area::of(section, Some(view)));
+    assert_eq!(of(View::Fleet), Some(Area::Servers), "the versions of the servers are with the servers");
+    assert_eq!(of(View::Apps), Some(Area::Overview));
+    assert_eq!(of(View::Databases), Some(Area::Pages));
+    assert_eq!(of(View::Runs), Some(Area::Runners));
 }

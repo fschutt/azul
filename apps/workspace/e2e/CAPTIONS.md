@@ -1527,3 +1527,25 @@ A server that is in the list is changed on the phone's layout (Pixel 8, 412 x 91
 
 1. Change server: the name, the address, the user and the port of mail1, with Cancel and Save
 2. Updates > Servers: the two servers that run an older azproxy, and Update all
+
+## workspace_desktop_sidebars
+
+The two sidebars of AzWorkspace on a desktop window (1280 x 800 and 900 x 420, flora): the areas above, the pages of the open area below. Each closes at its heading and then says there what is open behind it. An area shows the page again that was open last in it.
+
+1. Overview: the areas above, its pages below
+2. Mail: the lower sidebar has its pages
+3. The lower one closed: its heading names the open page
+4. Both closed: each heading says what is open behind it
+5. The upper one closed: its heading names the area, the pages have the room
+6. A low window: both share the height and scroll by themselves
+7. Mail, dark
+8. The upper one closed, dark
+
+## workspace_phone_sidebars
+
+The two sidebars of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the bar has the areas, the drawer both lists. An area leaves the drawer open, a page closes it.
+
+1. A phone: the bar has the areas
+2. The drawer: the areas, then the pages of the open one
+3. Step one: the area Mail, and the drawer stays open
+4. Step two: the page, and the drawer closes

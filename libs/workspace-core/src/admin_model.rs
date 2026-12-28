@@ -793,6 +793,9 @@ pub struct Workspace {
     /// What the person at this account wants to do: what the window shows from the start. Left out of the file until the question is answered.
     #[serde(default, skip_serializing_if = "Wants::is_open")]
     pub wants: Wants,
+    /// The sidebars that the person at this account closed. Left out of the file while both are open.
+    #[serde(default, skip_serializing_if = "crate::sidebars::ClosedBars::is_empty")]
+    pub closed_bars: crate::sidebars::ClosedBars,
     /// The folders that wait for a web server ([`crate::half::SentFolder`]). Left out of the file while there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sent: Vec<crate::half::SentFolder>,
@@ -832,7 +835,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), sent: Vec::new(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), closed_bars: crate::sidebars::ClosedBars::default(), sent: Vec::new(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
     }
 }
 

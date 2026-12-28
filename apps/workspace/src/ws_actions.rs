@@ -12,6 +12,7 @@ use azworkspace_core::{
     dns_records::{self, Expected, MailSpec},
     half::{self, Stand, Thing},
     presets,
+    sidebars::{Bar, Fold},
     stalwart_plan::{Secret, StepId},
     wants::{Want, Wants},
     words::{Outcome, Words},
@@ -42,6 +43,8 @@ pub(crate) enum Act {
     OpenView(Section, usize),
     /// Starts one of the things that the Overview offers ("Publish website").
     Start(crate::ws_guide::Step),
+    /// Opens or closes one of the two sidebars.
+    FoldBar(Bar, Fold),
     /// An answer to the question of a new account is ticked or not, there or in the settings.
     Want(Want),
     /// The question of a new account is answered.
@@ -974,6 +977,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::KeyMore => ws.key_more = ws.key_more.other(),
+        Act::FoldBar(bar, fold) => {
+            ws.workspace.closed_bars.set(bar, fold);
+            out.push(Effect::Save);
+        }
         Act::Unfold(part) => {
             if !ws.unfolded.remove(&part) {
                 ws.unfolded.insert(part);

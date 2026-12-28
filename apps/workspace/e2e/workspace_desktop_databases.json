@@ -113,7 +113,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-nav-runners"
+        "selector": "#workspace-area-runners"
       },
       {
         "op": "assert_exists",

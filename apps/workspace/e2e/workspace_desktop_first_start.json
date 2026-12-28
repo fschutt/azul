@@ -374,7 +374,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-nav-servers"
+        "selector": "#workspace-area-servers"
       },
       {
         "op": "scroll_into_view",
@@ -412,7 +412,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-nav-servers"
+        "selector": "#workspace-area-servers"
       },
       {
         "op": "assert_exists",

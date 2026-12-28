@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_dashboard",
-    "description": "The Overview of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with the invented company of the docs, signed in. The bar at the foot holds the first sections; the drawer pushes the page aside and lists every section with its sub pages and the account at its foot. Choosing a page closes the drawer. The Overview offers what is left to do and has a card per section.",
+    "description": "The Overview of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with the invented company of the docs, signed in. The bar at the foot holds the first areas; the drawer pushes the page aside and lists the areas, the pages of the open one and the account at its foot. Choosing an area leaves it open. Choosing a page closes the drawer. The Overview offers what is left to do and has a card per section.",
     "only_on": [
       "linux",
       "windows",
@@ -113,7 +113,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The Overview on a phone in the middle of the setup: the bar of the first sections, the things that are left to do, a card per section"
+        "text": "SHOT The Overview on a phone in the middle of the setup: the bar of the first areas, the things that are left to do, a card per section"
       },
       {
         "op": "take_screenshot"
@@ -145,7 +145,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-nav-servers"
+        "selector": "#workspace-area-servers"
       },
       {
         "op": "azworkspace_state"
@@ -157,7 +157,43 @@
       },
       {
         "op": "print",
-        "text": "SHOT The drawer pushed in: every section with its sub pages, the account at the foot with the settings and Sign out"
+        "text": "SHOT The drawer pushed in: the areas, the pages of the open one, the account at the foot with the settings and Sign out"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-area-servers"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-servers"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar_open",
+        "equals": true
+      },
+      {
+        "op": "print",
+        "text": "SHOT An area chosen in the drawer: it stays open and lists the pages of Servers"
       },
       {
         "op": "take_screenshot"
@@ -201,7 +237,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT A sub page chosen: the drawer closes on Activity"
+        "text": "SHOT A page chosen: the drawer closes on it"
       },
       {
         "op": "take_screenshot"

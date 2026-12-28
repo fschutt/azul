@@ -1,8 +1,11 @@
-//! What the sidebar lists now. What the person wants to do says what is listed from the start (the table in `ws_nav`). Beside that, everything is listed
-//! that there is something in, that needs a look, or that is open: the answer hides, it never forbids. "Show all" at the foot of the
-//! sidebar lists every area there is.
+//! What the two sidebars list now: the areas, and the pages of the open one. What the person wants to do says what is listed from the start (the table in `ws_nav`). Beside that, everything is listed
+//! that there is something in, that needs a look, or that is open: the answer hides, it never forbids. "Show all" below the areas lists
+//! every area and page there is.
 
-use azul_appkit::{l10n::t, sidebar_rules::Row};
+use azul_appkit::{
+    l10n::t,
+    sidebar_rules::{self, Glyph, Row},
+};
 use azworkspace_core::{
     checks::Level,
     groups::GroupKind,
@@ -12,8 +15,9 @@ use azworkspace_core::{
 
 use crate::{
     ws::Ws,
+    ws_actions::Act,
     ws_lines::{self, Line, MailState, Place},
-    ws_nav::{self, Section, View, SECTIONS},
+    ws_nav::{self, Area, Section, View, SECTIONS, SECTION_COUNT},
 };
 
 /// Which areas the sidebar lists. It is a choice of the window and is not saved: who wants everything all the time says so in the settings.
@@ -142,7 +146,92 @@ pub(crate) fn listed(ws: &Ws, lines: &[Line], mut rows: Vec<Row>) -> Vec<Row> {
     rows
 }
 
-/// The names of the areas that are listed, as a scenario reads them.
+/// The rows of the upper sidebar: the areas with something listed in them, a mark on one where something is wrong, and at the foot the row
+/// that lists everything. `rows` is what [`listed`] gave, `levels` the worst level of each section.
+pub(crate) fn area_rows(ws: &Ws, rows: &[Row], levels: &[Level; SECTION_COUNT]) -> Vec<Row> {
+    let open = ws.area();
+    let is_there = |area: Area| area == open || rows.iter().any(|row| area_of(ws, row) == Some(area));
+    let mut areas: Vec<Row> = Area::ALL
+        .into_iter()
+        .filter(|area| is_there(*area))
+        .map(|area| Row {
+            selected: area == open,
+            dom_id: area.id().to_string(),
+            glyph: glyph(level_of(levels, area)),
+            ..Row::page(area.tag(), t(area.name()), area.main().def().icon)
+        })
+        .collect();
+    areas.extend(rows.iter().filter(|row| row.tag == ws_nav::ALL_TAG).cloned());
+    areas
+}
+
+/// The rows of the lower sidebar: the pages of `area` in `rows`. A sub page of a section that is not the area's own stands one step in. An
+/// area with a single page has none: the row of the area stands for it.
+pub(crate) fn page_rows(ws: &Ws, rows: &[Row], area: Area) -> Vec<Row> {
+    let mut pages: Vec<Row> = Vec::new();
+    for row in rows.iter().filter(|row| area_of(ws, row) == Some(area)) {
+        let Some((section, number)) = ws_nav::of_tag(row.tag) else { continue };
+        // "CI jobs", the first page of the area's own section, has a row: the section needs none beside it
+        let is_twice = number.is_none() && section == area.main() && rows.iter().any(|other| ws_nav::of_tag(other.tag) == Some((section, Some(0))));
+        if is_twice {
+            continue;
+        }
+        let is_below = number.is_some() && section != area.main() && Area::of(section, None) == area;
+        pages.push(Row { depth: usize::from(is_below), icon: "", in_rail: false, ..row.clone() });
+    }
+    if pages.len() > 1 { pages } else { Vec::new() }
+}
+
+/// The area that `row` of the tree is listed in. None for the row that lists everything.
+fn area_of(ws: &Ws, row: &Row) -> Option<Area> {
+    let (section, number) = ws_nav::of_tag(row.tag)?;
+    Some(Area::of(section, number.and_then(|number| ws.views_of(section).get(number).copied())))
+}
+
+/// The worst level of the sections in `area`.
+pub(crate) fn level_of(levels: &[Level; SECTION_COUNT], area: Area) -> Level {
+    let of_area = SECTIONS.iter().zip(levels).filter(|(def, _)| Area::of(def.section, None) == area);
+    of_area.map(|(_, level)| *level).max().unwrap_or(Level::Ok)
+}
+
+/// The mark of a level.
+pub(crate) fn glyph(level: Level) -> Option<Glyph> {
+    ws_nav::level_glyph(level).map(|(icon, words)| Glyph { icon, tip: t(words) })
+}
+
+/// The whole tree of the sidebars as it is listed now.
+pub(crate) fn tree(ws: &Ws, lines: &[Line], levels: &[Level; SECTION_COUNT]) -> Vec<Row> {
+    let open = (ws.section.index(), ws.tab.min(ws.views().len().saturating_sub(1)));
+    listed(ws, lines, sidebar_rules::tree(&ws_nav::pages(levels, |section| ws.views_of(section), t), open, false))
+}
+
+/// What a press on the row of `area` does: it goes back to the page that was last open there. In the area that is open already, or where
+/// that page is gone, it opens the first one.
+pub(crate) fn way_into(ws: &Ws, area: Area) -> Act {
+    let lines = ws.lines();
+    if area != ws.area() {
+        let last = ws.last_open.get(&area).and_then(|(section, view)| Some((*section, ws.views_of(*section).iter().position(|one| one == view)?)));
+        if let Some((section, number)) = last.filter(|(section, number)| lists(ws, &lines, *section) && lists_view(ws, &lines, *section, *number)) {
+            return Act::OpenView(section, number);
+        }
+    }
+    let main = area.main();
+    if lists(ws, &lines, main) {
+        return Act::Open(main);
+    }
+    first_in(ws, &tree(ws, &lines, &[Level::Ok; SECTION_COUNT]), area).unwrap_or(Act::Open(main))
+}
+
+/// What opens the first page of `area` in `rows`.
+fn first_in(ws: &Ws, rows: &[Row], area: Area) -> Option<Act> {
+    let row = rows.iter().find(|row| area_of(ws, row) == Some(area))?;
+    ws_nav::of_tag(row.tag).map(|(section, number)| match number {
+        Some(number) => Act::OpenView(section, number),
+        None => Act::Open(section),
+    })
+}
+
+/// The names of the sections that are listed, as a scenario reads them.
 pub(crate) fn names(ws: &Ws) -> Vec<&'static str> {
     let lines = ws.lines();
     SECTIONS.iter().map(|def| def.section).filter(|section| lists(ws, &lines, *section)).map(Section::name).collect()

@@ -902,6 +902,8 @@ pub(crate) struct Ws {
     pub(crate) unfolded: std::collections::BTreeSet<crate::ws_look::Part>,
     /// Which areas the sidebar lists.
     pub(crate) listed: crate::ws_shown::Listed,
+    /// The page that was open last in each area. An area shows it again.
+    pub(crate) last_open: std::collections::BTreeMap<crate::ws_nav::Area, (Section, View)>,
     /// What is ticked in the question of a new account, until "Next" is pressed.
     pub(crate) wanting: Wants,
     /// The flows that were begun, and the one in the content area.
@@ -1248,6 +1250,7 @@ impl Ws {
             key_more: crate::ws_servers::KeyMore::default(),
             unfolded: std::collections::BTreeSet::new(),
             listed: crate::ws_shown::Listed::default(),
+            last_open: std::collections::BTreeMap::new(),
             wanting: Wants::default(),
             flows: crate::ws_flow::Flows::default(),
             errand: None,
@@ -1357,6 +1360,11 @@ impl Ws {
         views[self.tab.min(views.len() - 1)]
     }
 
+    /// The area the open page is in.
+    pub(crate) fn area(&self) -> crate::ws_nav::Area {
+        crate::ws_nav::Area::of(self.section, Some(self.view()))
+    }
+
     /// One step back on a phone: the open server or the open workflow closes, the way to a missing thing ends where it began, then the overview
     /// shows. False on the overview: the phone leaves the app. An open drawer closes itself (`AppFrame`).
     pub(crate) fn step_back(&mut self) -> bool {
@@ -1386,6 +1394,7 @@ impl Ws {
 
     /// Goes to `section`, on its first tab.
     pub(crate) fn open_section(&mut self, section: Section) {
+        self.last_open.insert(self.area(), (self.section, self.view()));
         self.section = section;
         self.tab = 0;
         self.monitor.export = None;

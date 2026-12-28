@@ -486,6 +486,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     crate::ws::sample_maker(&mut ws.workspace);
     crate::ws::sample_wants(&mut ws.workspace);
     ws.listed = crate::ws_shown::Listed::default();
+    ws.last_open.clear();
     ws.key_work = crate::ws_servers::KeyWork::default();
     ws.key_more = crate::ws_servers::KeyMore::default();
     ws.unfolded.clear();
@@ -1539,6 +1540,8 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     state["cards"] = serde_json::json!(cards.join(" "));
     state["wants"] = serde_json::json!(ws.workspace.wants.names());
     state["sidebar"] = serde_json::json!(crate::ws_shown::names(ws).join(" "));
+    state["area"] = serde_json::json!(ws.area().id().trim_start_matches("workspace-area-"));
+    state["bars_closed"] = serde_json::json!(ws.workspace.closed_bars.names());
     state["sidebar_open"] = serde_json::json!(ws.sidebar == azul::widgets::SidebarState::Expanded);
     crate::ws_e2e_upgrade::add_state(&mut state, ws);
     crate::ws_e2e_move_dns::add_state(&mut state, ws);

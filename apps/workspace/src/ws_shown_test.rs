@@ -136,3 +136,102 @@ fn the_row_of_a_section_opens_the_first_view_that_is_listed() {
     let ws = new_one(&[Want::Everything]);
     assert_eq!(first_view(&ws, Section::Settings), 0);
 }
+
+/// The rows of the two sidebars, as the ids of the upper one and the names of the lower one.
+fn bars(ws: &Ws) -> (Vec<String>, Vec<String>) {
+    let _words = crate::l10n::in_english();
+    let lines = ws.lines();
+    let levels = ws_lines::section_levels(&lines);
+    let rows = tree(ws, &lines, &levels);
+    let id = |row: &Row| row.dom_id.trim_start_matches("workspace-area-").to_string();
+    (area_rows(ws, &rows, &levels).iter().map(id).collect(), page_rows(ws, &rows, ws.area()).iter().map(|row| row.label.clone()).collect())
+}
+
+fn go(ws: &mut Ws, act: Act) {
+    crate::ws_actions::reduce(ws, act);
+}
+
+#[test]
+fn the_lower_sidebar_has_the_pages_of_the_area_that_is_open() {
+    let mut ws = new_one(&[Want::Everything]);
+    assert_eq!(bars(&ws).0, ["overview", "servers", "mail", "runners", "pages"]);
+    ws.open_section(Section::Mail);
+    assert_eq!(bars(&ws).1, ["Mail", "Mailboxes", "Health", "Backup", "Sending", "Deliverability"]);
+    ws.open_section(Section::Runners);
+    let runners = bars(&ws).1;
+    assert_eq!(runners.first().map(String::as_str), Some("CI jobs"), "no row for the section beside its first page: {runners:?}");
+    ws.open_section(Section::Databases);
+    assert!(bars(&ws).1.iter().any(|row| row == "Databases"));
+    assert_eq!(ws.area(), Area::Pages);
+}
+
+/// An area with one page has no lower sidebar: its row stands for the page.
+#[test]
+fn an_area_with_one_page_has_no_lower_sidebar() {
+    let mut ws = new_one(&[Want::Office]);
+    ws.open_section(Section::Servers);
+    assert!(bars(&ws).1.is_empty(), "{:?}", bars(&ws).1);
+    let plan = crate::ws_frame::sidebar_plan(&ws, &ws.lines());
+    assert_eq!(plan.sections.iter().map(|section| section.dom_id.as_str()).collect::<Vec<_>>(), ["workspace-bar-areas"]);
+}
+
+/// Every page that the tree lists is in exactly one lower sidebar, or its area has it alone.
+#[test]
+fn no_page_is_lost_between_the_areas() {
+    let ws = new_one(&[Want::Everything]);
+    let _words = crate::l10n::in_english();
+    let lines = ws.lines();
+    let rows = tree(&ws, &lines, &[Level::Ok; SECTION_COUNT]);
+    let below: Vec<usize> = Area::ALL.iter().flat_map(|area| page_rows(&ws, &rows, *area)).map(|row| row.tag).collect();
+    for row in &rows {
+        let is_a_heading = ws_nav::of_tag(row.tag).is_some_and(|(section, number)| number.is_none() && section == Section::Runners);
+        assert_eq!(below.iter().filter(|tag| **tag == row.tag).count(), usize::from(!is_a_heading), "{}", row.label);
+    }
+}
+
+#[test]
+fn an_area_shows_the_page_that_was_open_last_in_it() {
+    let mut ws = new_one(&[Want::Everything]);
+    let health = ws.views_of(Section::Mail).iter().position(|view| *view == View::Health).unwrap_or(0);
+    go(&mut ws, Act::OpenView(Section::Mail, health));
+    let act = way_into(&ws, Area::Servers);
+    go(&mut ws, act);
+    assert_eq!(ws.area(), Area::Servers);
+    let act = way_into(&ws, Area::Mail);
+    go(&mut ws, act);
+    assert_eq!(ws.view(), View::Health);
+    let act = way_into(&ws, Area::Mail);
+    go(&mut ws, act);
+    assert_eq!(ws.view(), View::Mail, "a second press opens the first page");
+}
+
+/// The page that was open last can be gone from the list since: the area opens its first one.
+#[test]
+fn a_page_that_is_not_listed_any_more_is_not_opened_again() {
+    let mut ws = new_one(&[Want::Everything]);
+    let health = ws.views_of(Section::Mail).iter().position(|view| *view == View::Health).unwrap_or(0);
+    go(&mut ws, Act::OpenView(Section::Mail, health));
+    go(&mut ws, Act::Open(Section::Overview));
+    ws.workspace.wants = Wants::of(&[Want::Office]);
+    assert_eq!(way_into(&ws, Area::Mail), Act::Open(Section::Mail));
+}
+
+#[test]
+fn an_area_whose_own_section_is_not_listed_opens_what_it_has() {
+    let ws = new_one(&[Want::Office]);
+    let fleet = Line {
+        id: "fleet".to_string(),
+        level: Level::Warn,
+        source: String::new(),
+        words: azworkspace_core::words::Words::new("azworkspace-level-warn"),
+        fix: None,
+        place: Place::Fleet,
+    };
+    let _words = crate::l10n::in_english();
+    let lines = [fleet];
+    assert!(!lists(&ws, &lines, Section::Servers));
+    let rows = tree(&ws, &lines, &[Level::Ok; SECTION_COUNT]);
+    let number = ws.views_of(Section::Updates).iter().position(|view| *view == View::Fleet).unwrap_or(0);
+    assert_eq!(first_in(&ws, &rows, Area::Servers), Some(Act::OpenView(Section::Updates, number)));
+    assert_eq!(first_in(&ws, &rows, Area::Runners), None);
+}

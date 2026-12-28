@@ -258,6 +258,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         Act::Open(_)
         | Act::OpenView(..)
         | Act::Start(_)
+        | Act::FoldBar(..)
         | Act::Want(_)
         | Act::Wanted
         | Act::Unfold(_)

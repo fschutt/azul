@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_dashboard",
-    "description": "The Overview of AzWorkspace on a desktop window (1280 x 800, flora) with the invented company of the docs (the server mail1, the domain, the mailboxes, the team), signed in. The sidebar is the navigation: every section with its sub pages under it, all shown, and the account at its foot with the settings and Sign out. The window has no tabs. The Overview guides: Set up your first ... (a runner, a domain, a mailbox, a team, a page, a database), one entry per thing that is not there yet, each starts its flow, and a card per section with one fact and Open.",
+    "description": "The Overview of AzWorkspace on a desktop window (1280 x 800, flora) with the invented company of the docs (the server mail1, the domain, the mailboxes, the team), signed in. Two sidebars are the navigation: the areas, and under them the pages of the open one, with the account at the foot with the settings and Sign out. The window has no tabs. The Overview guides: Set up your first ... (a runner, a domain, a mailbox, a team, a page, a database), one entry per thing that is not there yet, each starts its flow, and a card per section with one fact and Open.",
     "only_on": [
       "linux",
       "windows",
@@ -85,7 +85,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-nav-databases"
+        "selector": "#workspace-area-pages"
       },
       {
         "op": "assert_exists",
@@ -169,7 +169,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-nav-servers"
+        "selector": "#workspace-area-servers"
       },
       {
         "op": "assert_exists",
@@ -201,14 +201,14 @@
       },
       {
         "op": "print",
-        "text": "SHOT In the middle of the setup: the server, the domain, the mailboxes and the team are there, a website, CI jobs and a database are left to do; every page is in the sidebar, the account at its foot"
+        "text": "SHOT In the middle of the setup: the server, the domain, the mailboxes and the team are there, a website, CI jobs and a database are left to do; the areas and the pages of the open one are the two sidebars, the account at their foot"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "click",
-        "selector": "#workspace-nav-servers"
+        "selector": "#workspace-area-servers"
       },
       {
         "op": "wait_frame"
@@ -253,10 +253,27 @@
       },
       {
         "op": "print",
-        "text": "SHOT A sub page chosen in the sidebar: Activity under Servers, with no tabs over the page"
+        "text": "SHOT An area chosen in the upper sidebar: Servers, and its pages in the lower one"
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-area-overview"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "click",

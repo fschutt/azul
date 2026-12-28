@@ -199,6 +199,7 @@ pub mod secret_stores;
 pub mod secret_stores_fake;
 pub mod secret_stores_library;
 pub mod secrets_flow;
+pub mod sidebars;
 pub mod signed_doc;
 pub mod server_files;
 pub mod server_key;

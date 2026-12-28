@@ -204,7 +204,7 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-nav-servers"
+        "selector": "#workspace-area-servers"
       },
       {
         "op": "wait_frame"
@@ -241,7 +241,7 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-nav-overview"
+        "selector": "#workspace-area-overview"
       },
       {
         "op": "wait_frame"

@@ -1,8 +1,8 @@
 //! The sections of the window, the views of each (its sub pages), and what the sidebar shows for them.
 //! Plain data: no widgets, nothing to open a window for.
 //!
-//! The sidebar is the navigation: it lists the sections with their views under them, none folded (`azul_appkit::sidebar`). The window has
-//! no tabs. Which of them are for whom says one table ([`Section::is_for`], [`View::is_for`]); what is listed now says `ws_shown`.
+//! The navigation is two sidebars, one above the other (`azul_appkit::sidebar`): the areas ([`Area`]), and the pages of the area that is
+//! open, which are the sections in it with their views. The window has no tabs. Which of them are for whom says one table ([`Section::is_for`], [`View::is_for`]); what is listed now says `ws_shown`.
 
 use azul_appkit::sidebar_rules::{self, Glyph, Page, Row, Sub};
 use azworkspace_core::{
@@ -23,6 +23,75 @@ pub(crate) enum Section {
     Databases,
     Updates,
     Settings,
+}
+
+/// An area of the window: one row of the upper sidebar. Its sections and their views are the rows of the lower one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Area {
+    Overview,
+    Servers,
+    Mail,
+    Runners,
+    Pages,
+}
+
+impl Area {
+    /// The areas, from the top.
+    pub(crate) const ALL: [Area; 5] = [Area::Overview, Area::Servers, Area::Mail, Area::Runners, Area::Pages];
+
+    /// The section the area is named after: its pages stand first, and none of them is a sub page of another.
+    pub(crate) const fn main(self) -> Section {
+        match self {
+            Area::Overview => Section::Overview,
+            Area::Servers => Section::Servers,
+            Area::Mail => Section::Mail,
+            Area::Runners => Section::Runners,
+            Area::Pages => Section::Pages,
+        }
+    }
+
+    /// The key of its name.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Area::Overview => "azworkspace-section-overview",
+            Area::Servers => "azworkspace-section-servers",
+            Area::Mail => "azworkspace-section-mail",
+            Area::Runners => "azworkspace-area-runners",
+            Area::Pages => "azworkspace-area-pages",
+        }
+    }
+
+    /// The id of its row (what a scenario addresses it by).
+    pub(crate) const fn id(self) -> &'static str {
+        match self {
+            Area::Overview => "workspace-area-overview",
+            Area::Servers => "workspace-area-servers",
+            Area::Mail => "workspace-area-mail",
+            Area::Runners => "workspace-area-runners",
+            Area::Pages => "workspace-area-pages",
+        }
+    }
+
+    /// The tag of its row: past the ones of the sections and [`ALL_TAG`].
+    pub(crate) fn tag(self) -> usize {
+        sidebar_rules::page_tag(SECTION_COUNT + 1 + self as usize, None)
+    }
+
+    /// The area a row's tag stands for.
+    pub(crate) fn of_tag(tag: usize) -> Option<Area> {
+        Area::ALL.into_iter().find(|area| area.tag() == tag)
+    }
+
+    /// Where the page `view` of `section` is listed. The versions of the servers are with the servers; the rest of a section stays together.
+    pub(crate) const fn of(section: Section, view: Option<View>) -> Area {
+        match (section, view) {
+            (Section::Updates, Some(View::Fleet)) | (Section::Servers, _) => Area::Servers,
+            (Section::Overview | Section::Domains | Section::People | Section::Updates | Section::Settings, _) => Area::Overview,
+            (Section::Mail, _) => Area::Mail,
+            (Section::Runners, _) => Area::Runners,
+            (Section::Pages | Section::Databases, _) => Area::Pages,
+        }
+    }
 }
 
 /// A view: one tab of a section.
@@ -362,7 +431,7 @@ impl View {
             View::People => "azworkspace-view-people",
             View::Groups => "azworkspace-view-groups",
             View::Permissions => "azworkspace-view-permissions",
-            View::Runners => "azworkspace-section-runners",
+            View::Runners => "azworkspace-area-runners",
             View::Runs => "azworkspace-view-runs",
             View::Secrets => "azworkspace-view-secrets",
             View::Agents => "azworkspace-view-agents",
@@ -426,13 +495,14 @@ pub(crate) fn pages(levels: &[Level; SECTION_COUNT], views: impl Fn(Section) -> 
         .collect()
 }
 
-/// The ids of the row of an open page, the closest first: its own when it has one, then the one of its section (all that a folded sidebar has).
+/// The ids of the row of an open page, the closest first: its own when it has one, then the one of its section, then the one of its area (all that the rail has).
 pub(crate) fn row_ids(section: Section, tab: usize, say: impl Fn(&str) -> String) -> Vec<String> {
     let def = section.def();
     let has_row = def.views.get(tab).is_none_or(|view| view.has_row());
     let own = has_row && (tab != 0 || def.views.first().is_some_and(|view| say(view.name()) != say(def.name)));
     let mut ids = if own { vec![format!("{}-{tab}", def.id)] } else { Vec::new() };
     ids.push(def.id.to_string());
+    ids.push(Area::of(section, def.views.get(tab).copied()).id().to_string());
     ids
 }
 

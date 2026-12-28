@@ -1,0 +1,519 @@
+[
+  {
+    "name": "azworkspace_desktop_sidebars",
+    "description": "The two sidebars of AzWorkspace on a desktop window (1280 x 800 and 900 x 420, flora): the areas above, the pages of the open area below. Each closes at its heading and then says there what is open behind it. An area shows the page again that was open last in it.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "dashboard"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sidebar"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-bar-areas"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-bar-pages"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.bars_closed",
+        "equals": ""
+      },
+      {
+        "op": "print",
+        "text": "SHOT Overview: the areas above, its pages below"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-area-mail"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.area",
+        "equals": "mail"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-bar-areas"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-bar-pages"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-mail-1"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Mail: the lower sidebar has its pages"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-nav-mail-2"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "health"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-area-servers"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.area",
+        "equals": "servers"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-area-mail"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "health"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-bar-pages"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.bars_closed",
+        "equals": "pages"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-nav-mail-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-area-mail"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-bar-pages.__azul-native-sidebar-section-current"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The lower one closed: its heading names the open page"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-bar-areas"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.bars_closed",
+        "equals": "areas pages"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-area-mail"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-bar-areas.__azul-native-sidebar-section-current"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Both closed: each heading says what is open behind it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-bar-pages"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.bars_closed",
+        "equals": "areas"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-mail-1"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The upper one closed: its heading names the area, the pages have the room"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-bar-areas"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.bars_closed",
+        "equals": ""
+      },
+      {
+        "op": "resize",
+        "width": 900,
+        "height": 420
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-area-overview"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-bar-areas"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-bar-pages"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A low window: both share the height and scroll by themselves"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  },
+  {
+    "name": "azworkspace_desktop_sidebars_dark",
+    "description": "The same in the dark mode.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "dashboard"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-area-mail"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.area",
+        "equals": "mail"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-bar-areas"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-bar-pages"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-mail-1"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Mail, dark"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-bar-areas"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The upper one closed, dark"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
