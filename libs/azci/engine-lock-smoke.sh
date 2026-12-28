@@ -97,8 +97,8 @@ job() { # NAME ENGINE-WORD: a job of the workflow that has to be green, and what
   fi
   if grep -q "the engine was refused" "$W/out-$name-$engine.txt"; then sed -n 's/.*the engine was refused/       refused:/p' "$W/out-$name-$engine.txt" | sort | uniq -c; fi
 }
-# ENGINES=none: only the hostile one
-for engine in ${ENGINES:-binary embedded}; do [ "$engine" != none ] || continue
+# ENGINES=binary JOBS=shell NODE_JOBS=none: little more than the hostile one, which needs a job before it whose folder it tries to read
+for engine in ${ENGINES:-binary embedded}; do
   for name in ${JOBS:-shell python git clang cargo internet}; do job "$name" "$engine"; done
 done
 # JavaScript runs in V8, which only the binary has
