@@ -159,6 +159,8 @@ fn the_password_of_a_server_is_gone_as_soon_as_the_work_has_it() {
 fn passwords_are_turned_off_and_on() {
     let mut ws = window(Services::sample());
     let server = ws.workspace.servers[0].id.clone();
+    // the buttons are there for a server that the app signs in to with a key
+    ws.workspace.servers[0].key = Some(made());
     let mut out = Vec::new();
     for (act, to, said) in [(KeyAct::PasswordOff(server.clone()), Passwords::Off, "azworkspace-password-off-done"), (KeyAct::PasswordOn(server.clone()), Passwords::On, "azworkspace-password-on-done")] {
         reduce(&mut ws, act, &mut out);
