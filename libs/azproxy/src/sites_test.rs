@@ -61,3 +61,29 @@ fn the_plain_listener_picks_the_site_by_its_host() {
     assert_eq!(hosts_of(&sites.route_plain(None), &a, &b), "foreign");
 }
 
+
+#[test]
+fn a_link_with_the_host_of_a_request_leads_to_a_site_to_this_server_near_here_or_to_a_stranger() {
+    let sites = Sites::new();
+    sites.add("a.test", shared());
+    let own: IpAddr = "::ffff:6.6.6.6".parse().unwrap();
+    for (host, local, wanted) in [
+        ("a.test:80", None, Leads::KnownName),
+        ("A.test", Some(own), Leads::KnownName),
+        ("6.6.6.6:80", Some(own), Leads::OwnAddress),
+        ("[2600::6]:80", Some("2600::6".parse().unwrap()), Leads::OwnAddress),
+        ("127.0.0.1", Some("127.0.0.1".parse().unwrap()), Leads::OwnAddress),
+        ("6.6.6.6", None, Leads::Stranger),
+        ("6.6.6.7:80", Some(own), Leads::Stranger),
+        ("[2600::7]", Some("2600::6".parse().unwrap()), Leads::Stranger),
+        ("b.test", Some(own), Leads::Stranger),
+        ("10.1.2.3:80", Some(own), Leads::NearHere),
+        ("169.254.1.1", None, Leads::NearHere),
+        ("[fd00::1]", None, Leads::NearHere),
+        ("[fe80::1]:80", None, Leads::NearHere),
+        ("localhost", None, Leads::NearHere),
+        ("box.lan:8080", None, Leads::NearHere),
+    ] {
+        assert_eq!(sites.leads(&crate::http::host_said(host).unwrap(), local), wanted, "{host} at {local:?}");
+    }
+}

@@ -11,6 +11,7 @@
 //! Everything here is pure (text in, text out) except [`write_response`], which copies the body to a writer.
 
 use std::io::{self, Seek, SeekFrom, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
 use crate::site::{Encoding, Route, Site, SiteFile};
@@ -303,6 +304,33 @@ pub const MAX_ENCODING_CHARS: usize = 256;
 const MAX_ACCEPT_CHARS: usize = 1024;
 /// The most characters of a `Range` header that are kept.
 pub const MAX_RANGE_CHARS: usize = 128;
+
+/// What a `Host` header names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostSaid {
+    /// A name, lower case, without the port.
+    Name(String),
+    Address(IpAddr),
+}
+
+/// Reads a `Host` header to its end; `None` for one that is neither a name nor an address, with or without a port. A browser takes a name whose
+/// last part is a number for an IPv4 address (`1684300900`, `0x64.1`), so one that is not written in the usual way is none of the two.
+#[must_use]
+pub fn host_said(value: &str) -> Option<HostSaid> {
+    if let Some(rest) = value.trim().strip_prefix('[') {
+        let (address, after) = rest.split_once(']')?;
+        let port = after.is_empty() || after.strip_prefix(':').is_some_and(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()));
+        return address.parse::<Ipv6Addr>().ok().filter(|_| port).map(|address| HostSaid::Address(IpAddr::V6(address)));
+    }
+    let name = clean_host(value)?;
+    if let Ok(address) = name.parse::<Ipv4Addr>() {
+        return Some(HostSaid::Address(IpAddr::V4(address)));
+    }
+    let whole = name.strip_suffix('.').unwrap_or(&name);
+    let last = whole.rsplit('.').next().unwrap_or("");
+    let number = last.strip_prefix("0x").map_or_else(|| !last.is_empty() && last.bytes().all(|byte| byte.is_ascii_digit()), |hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    (!number).then_some(HostSaid::Name(name))
+}
 
 /// The host of a `Host` header, or a refusal: a name (lower case, without the port), or an address in brackets (no site has
 /// that name, so the request is answered as one without a host). A header that is neither is a mistake that two readers could
