@@ -32,9 +32,9 @@ use crate::{
 };
 
 /// The server version the install uses unless the caller names another. Its hashes are in
-/// [`crate::stalwart_files`]: change both together. Versions before 1.3.2 have known holes, and the project took the
+/// [`crate::stalwart_files`]: change both together. Versions before 1.4.0 have known holes, and the project took the
 /// files of 1.2.0 to 1.3.1 away.
-pub const DEFAULT_STALWART: &str = "v1.3.2";
+pub const DEFAULT_STALWART: &str = "v1.4.0";
 /// The command line tool version the install uses. (2.0.1 cannot start a device sign-in at a server from 1.3.2 on. The scripts
 /// sign in with the administrator's secret and need none.)
 pub const DEFAULT_CLI: &str = "v2.0.1";
