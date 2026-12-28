@@ -5,6 +5,8 @@
 //! node/bun/deno (`AZ_E2E_RUNTIME` overrides), and exits with its status code.
 //! Dependency-free (TLV + FNV) so it builds into every flavor.
 
+use azlin_run_program::{End, Input, Output, Program, Run, Time};
+
 /// FNV-1a 64-bit hash of the bundle for the extraction directory name so unchanged bundles reuse cached files.
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -77,14 +79,8 @@ fn pick_runtime(
         ("bun", vec![]),
         ("deno", vec!["run".to_string(), "-A".to_string()]),
     ] {
-        let ok = std::process::Command::new(cand)
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if ok {
+        let version = Run::new(Program::on_path(cand), ["--version"], Time::AtMost(std::time::Duration::from_secs(10)));
+        if version.run().is_ok_and(|ran| ran.went_well()) {
             return Some((cand.to_string(), extra));
         }
     }
@@ -123,14 +119,16 @@ pub fn maybe_run_and_exit(shell: &crate::desktop::shell_settings::ShellSettings)
     // AZ_BACKEND / AZ_E2E pass through the inherited environment; run.mjs
     // reads them (desktop-parity invocation). Node self-re-execs with
     // --experimental-websocket where needed.
-    let status = std::process::Command::new(&rt)
-        .args(&extra)
-        .arg(&run_mjs)
-        .status();
-    match status {
-        Ok(s) => std::process::exit(s.code().unwrap_or(2)),
+    let words = extra.iter().map(std::ffi::OsStr::new).chain([run_mjs.as_os_str()]);
+    let because = "each test in it has a limit of its own";
+    let run = Run::new(Program::named(&rt), words, Time::NoLimit { because }).input(Input::Ours).out(Output::Ours).err(Output::Ours);
+    match run.run() {
+        Ok(ran) => std::process::exit(match ran.end {
+            End::Code(code) => code,
+            _ => 2,
+        }),
         Err(e) => {
-            eprintln!("error: failed to spawn {rt}: {e}");
+            eprintln!("error: {e}");
             std::process::exit(2);
         }
     }

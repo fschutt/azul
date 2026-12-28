@@ -28,6 +28,8 @@ azul-layout = { path = "../layout", version = "0.0.24", default-features = false
 # The Sync SDK (api.json's `storage`). Its types are in every build with azul-core, so the C API is the same everywhere;
 # without the feature `storage` each method answers `Unsupported`.
 azlin-storage-sdk = { path = "../libs/storage-sdk", default-features = false, features = ["std"], optional = true }
+# Runs other programs (`gsettings`, `apt-get`): a time limit, caps, and the end of what they started.
+azlin-run-program = { path = "../libs/run-program", optional = true }
 # A panic of its decoders is an error of that file and not the end of the program: `App::run` says when the panic hooks are set.
 azlin-contain = { path = "../libs/contain", optional = true }
 # The packager of `AZ_BACKEND=App.sdt` (feature `web-package`): the description of the app, the folder of the site.
@@ -528,7 +530,7 @@ default = [
 ]
 
 # Makes every app a runner of browser tests (scripts/e2e-web). In `build-dll`, never in a default or in `dist`.
-web-e2e-runner = ["dep:brotli-decompressor"]
+web-e2e-runner = ["dep:brotli-decompressor", "dep:azlin-run-program"]
 
 # Each of these switches one generated file on
 
@@ -646,7 +648,7 @@ engine = [
     "libm",
 ]
 # The windows (src/desktop); see `az_desktop` in build.rs.
-desktop = []
+desktop = ["dep:azlin-run-program"]
 
 # Nightly Rust: `?` on the Option and Result types of the API. Stable Rust has `Update::with`.
 try-trait = []
@@ -781,7 +783,7 @@ web = [
 web-package = ["_internal_deps", "dep:azlin-sdt"]
 
 # Lifts the machine code of callbacks to WASM. Off: without it callbacks run on the server.
-web-transpiler = ["web", "dep:goblin", "dep:pdb", "dep:iced-x86", "azul-layout?/web_lift"]
+web-transpiler = ["web", "dep:azlin-run-program", "dep:goblin", "dep:pdb", "dep:iced-x86", "azul-layout?/web_lift"]
 
 # The lifter inside the library instead of external programs: about 120 MB of static libraries, made by
 # `scripts/build_remill.sh`.
