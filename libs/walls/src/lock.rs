@@ -2,13 +2,7 @@
 
 use std::{io, path::PathBuf};
 
-use azlin_syscalls::{Machine, Who};
-
-use crate::{
-    asks::{Asks, Meets},
-    may::{May, Net, System, User},
-    offers::{Filter, Landlock, Offers},
-};
+use crate::offers::Landlock;
 
 /// How one lock stands.
 #[must_use]
@@ -36,6 +30,12 @@ pub enum By {
     User,
     /// The box around it, which the caller answers for.
     Box,
+    /// Windows: the container, which opens only what names it.
+    Container,
+    /// Windows: the job object.
+    Job,
+    /// Windows: the switches of the process, which it cannot take back.
+    Switches,
 }
 
 /// What a machine does not have, one name for each. A new one does not compile until every [`Policy`] says something about it.
@@ -59,6 +59,14 @@ pub enum Lack {
     CommandLinesOfOthers,
     /// It runs as the same user as other programs.
     SharedUser,
+    /// Nobody holds its memory.
+    MemoryOfTheMachine,
+    /// Windows has no list of the system calls that a program may make.
+    ListOfCalls,
+    /// The usual container of Windows and not the strict one: what Windows opens to every container is open, its own files and some of its services.
+    CommonContainer,
+    /// Windows does not limit the open files of a program and the size of a file.
+    LimitsOfFiles,
 }
 
 /// What is wrong.
@@ -75,14 +83,41 @@ pub enum Fault {
     OpensHidden { open: PathBuf, hidden: PathBuf },
     /// A path that the caller named, and what the system says of it.
     Path { path: PathBuf, error: io::ErrorKind },
-    /// [`Net::ByTheWatch`] and [`Who::CiEngine`] go together, and one of them is missing.
+    /// [`crate::Net::ByTheWatch`] and [`crate::Who::CiEngine`] go together, and one of them is missing.
     NetWithoutItsCalls,
+    /// This system, or this crate on it, cannot do what this field says.
+    NotForThisSystem(Field),
+    /// Windows: the container of the program could not be made. The number is the error of the system.
+    Container(i32),
+    /// Windows: the job object could not be made. The number is the error of the system.
+    Job(i32),
     /// This process is not the user that the program shall be.
     OtherUser { wanted: u32, is: u32 },
     /// The new process could not take this step before the program began. The number is the error of the system.
     Step { step: Step, error: i32 },
     /// The program was started, and the system does not say of it what it should. It was ended.
     NotSeen(Seen),
+}
+
+/// The fields of [`crate::May`] and [`crate::Words`] that not every system knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    /// [`crate::May::net`]
+    Net,
+    /// [`crate::May::user`]
+    User,
+    /// [`crate::Limits::memory`], also when the caller says that he holds it and names no control group.
+    Memory,
+    /// [`crate::Words::handles`]
+    Handles,
+    /// [`crate::Words::group`]
+    Group,
+    /// [`crate::Words::umask`]
+    Umask,
+    /// [`crate::Words::name`]
+    Name,
+    /// [`crate::Words::parent`]
+    Parent,
 }
 
 /// What the new process does before the program begins, in this order.
@@ -103,6 +138,7 @@ pub enum Step {
 }
 
 impl Step {
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn of(byte: u8) -> Option<Step> {
         [Step::Session, Step::Parent, Step::Group, Step::Handles, Step::Limits, Step::NoNewRights, Step::OwnProcess, Step::Landlock, Step::TryLandlock, Step::Calls]
             .into_iter()
@@ -119,6 +155,12 @@ pub enum Seen {
     Filter,
     /// The kernel gave no watch over its calls: another one stands above this process.
     Watch,
+    /// Windows: it is in another container than it should be, or it has rights that nobody gave it.
+    Container,
+    /// Windows: it is not in its job object.
+    Job,
+    /// Windows: one of its switches is not on.
+    Switches,
 }
 
 /// The names of the locks.
@@ -241,95 +283,6 @@ impl Locks {
             (true, false) => Err(NotStarted::NotAccepted(lacks)),
             (true, true) => Ok(()),
         }
-    }
-}
-
-const TCP: u64 = 1;
-const UDP: u64 = 2;
-/// IPv4 and IPv6.
-static INTERNET: [u64; 2] = [2, 10];
-/// SCTP, SMC and MPTCP.
-static OTHER_STREAMS: [u64; 3] = [132, 256, 262];
-/// `MSG_FASTOPEN`.
-const CONNECTS: u64 = 0x2000_0000;
-
-/// How the locks for `may` stand on a machine that offers `offers`. It starts nothing. `me` is the user of this process.
-pub fn locks(may: &May, offers: Offers, me: u32) -> Locks {
-    let asks = Machine::here().filter(|_| offers.filter == Filter::There).map(|machine| Asks::of(may.calls, machine));
-    let version = match offers.landlock {
-        Landlock::Version(version @ 1..) => version,
-        // a kernel does not say 0
-        Landlock::Version(0) | Landlock::NotBuilt | Landlock::SwitchedOff | Landlock::Closed(_) => 0,
-    };
-    let landlock = |lock: Lock| if version == 0 { Lock::Refused(Fault::NoLandlock(offers.landlock)) } else { lock };
-    let from = |least: u32, lack: Lack| if version >= least { Lock::Held(By::Landlock(version)) } else { Lock::NotOffered(lack) };
-    let by_filter = |lock: &dyn Fn(&Asks) -> Lock| asks.as_ref().map_or(Lock::Refused(Fault::NoFilter), lock);
-    let closed = |asks: &Asks, kind: u64, protocol: u64| INTERNET.iter().all(|family| asks.call("socket", [*family, kind, protocol, 0, 0, 0]) == Meets::Refusal);
-    let watched = |asks: &Asks| ["connect", "bind"].iter().all(|call| asks.call(call, [0; 6]) == Meets::TheWatch);
-    let is_ci = matches!(may.calls, Who::CiEngine(_));
-
-    let ports = match &may.net {
-        Net::OfItsBox => Lock::Held(By::Box),
-        Net::ByTheWatch { .. } => by_filter(&|asks| if is_ci && watched(asks) { Lock::Held(By::Watch) } else { Lock::Refused(Fault::NetWithoutItsCalls) }),
-        Net::Closed | Net::Only { .. } if is_ci => Lock::Refused(Fault::NetWithoutItsCalls),
-        Net::Closed => by_filter(&|asks| if closed(asks, TCP, 0) { Lock::Held(By::Filter) } else { from(4, Lack::EveryPort) }),
-        Net::Only { .. } => from(4, Lack::EveryPort),
-    };
-    let datagrams = match &may.net {
-        Net::OfItsBox => Lock::Held(By::Box),
-        Net::Closed | Net::Only { .. } | Net::ByTheWatch { .. } => by_filter(&|asks| if closed(asks, UDP, 0) { Lock::Held(By::Filter) } else { from(10, Lack::EveryDatagram) }),
-    };
-    let streams = match &may.net {
-        Net::OfItsBox => Lock::Held(By::Box),
-        Net::Closed | Net::Only { .. } | Net::ByTheWatch { .. } => by_filter(&|asks| {
-            // the watch sees every connection, whatever its protocol, but not a send
-            let others = watched(asks) || OTHER_STREAMS.iter().all(|protocol| closed(asks, TCP, *protocol));
-            let sends = closed(asks, TCP, 0)
-                || [("sendto", 3), ("sendmsg", 2), ("sendmmsg", 3)].iter().all(|(call, at)| {
-                    let mut arguments = [0; 6];
-                    arguments[*at] = CONNECTS;
-                    asks.call(call, arguments) == Meets::Refusal
-                });
-            match (others, sends) {
-                (true, true) => Lock::Held(By::Filter),
-                (false, _) => Lock::NotOffered(Lack::OtherStreams),
-                (true, false) => from(12, Lack::SendsThatConnect),
-            }
-        }),
-    };
-    let services = by_filter(&|asks| {
-        if asks.call("socket", [1, TCP, 0, 0, 0, 0]) == Meets::Refusal {
-            Lock::Held(By::Filter)
-        } else if watched(asks) {
-            Lock::Held(By::Watch)
-        } else if may.net == Net::OfItsBox {
-            Lock::Held(By::Box)
-        } else {
-            from(9, Lack::SocketsOfOthers)
-        }
-    });
-    let opens_processes = may.files.system == System::Programs || may.files.read.iter().chain(&may.files.write).any(|path| path.starts_with("/proc"));
-    Locks {
-        files: landlock(from(3, Lack::CutsFiles)),
-        ports: landlock(ports),
-        datagrams: landlock(datagrams),
-        streams: landlock(streams),
-        services: landlock(services),
-        calls: by_filter(&|_| Lock::Held(By::Filter)),
-        processes: landlock(from(6, Lack::SignalsToOthers)),
-        words_of_others: landlock(match (opens_processes, may.net == Net::OfItsBox) {
-            (false, _) => Lock::Held(By::Landlock(version)),
-            (true, true) => Lock::Held(By::Box),
-            (true, false) => Lock::NotOffered(Lack::CommandLinesOfOthers),
-        }),
-        rights: Lock::Held(By::System),
-        handles: Lock::Held(By::System),
-        user: match may.user {
-            User::Shared => Lock::NotOffered(Lack::SharedUser),
-            User::OfItsOwn(wanted) if wanted == me => Lock::Held(By::User),
-            User::OfItsOwn(wanted) => Lock::Refused(Fault::OtherUser { wanted, is: me }),
-        },
-        limits: Lock::Held(By::System),
     }
 }
 

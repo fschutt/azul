@@ -1,6 +1,11 @@
 //! What a program may do.
 
-use std::{ffi::OsString, fmt, net::SocketAddr, path::PathBuf, process::Stdio};
+use std::{ffi::OsString, fmt, net::SocketAddr, path::PathBuf};
+
+#[cfg(unix)]
+use std::os::fd::OwnedFd as Handle;
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle as Handle;
 
 use azlin_syscalls::{Refused, Who};
 
@@ -77,10 +82,12 @@ pub enum To {
 }
 
 /// The user that the program runs as.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum User {
     /// This number, which nothing else on the machine has that matters. The process that starts it has to be that user already.
     OfItsOwn(u32),
+    /// Windows: an AppContainer with this name, at most 64 characters. Its number comes from the name alone, so the programs of one name share their files.
+    Container(String),
     /// The same as other programs, whose processes and files the system then does not keep from it. The other locks have to.
     Shared,
 }
@@ -92,6 +99,18 @@ pub struct Limits {
     pub open: u64,
     /// The bytes of one file.
     pub file: u64,
+    pub memory: Memory,
+}
+
+/// Who holds the memory of the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Memory {
+    /// The system: so many bytes. The program and what it started end when they take more, or are given none.
+    Most(u64),
+    /// The control group that the caller made ([`Words::group`]).
+    HeldByTheCaller,
+    /// Nobody: it can take what the machine has.
+    Open,
 }
 
 /// Hears of each call that the program was refused.
@@ -104,9 +123,11 @@ pub struct Words {
     pub name: Option<OsString>,
     pub words: Vec<OsString>,
     pub folder: PathBuf,
-    pub stdin: Stdio,
-    pub stdout: Stdio,
-    pub stderr: Stdio,
+    pub stdin: Io,
+    pub stdout: Io,
+    pub stderr: Io,
+    /// Other handles that go along under their own numbers. Everything else that is open here is closed to the program.
+    pub handles: Vec<Handle>,
     pub parent: Parent,
     /// The umask of its files. `None`: that of this process.
     pub umask: Option<u32>,
@@ -114,6 +135,27 @@ pub struct Words {
     pub group: Option<std::fs::File>,
     /// `None`: nobody hears of what it is refused.
     pub heard: Option<Heard>,
+}
+
+/// Where a stream of the program goes.
+#[derive(Debug)]
+pub enum Io {
+    /// It reads an end, and what it writes is gone.
+    Nothing,
+    /// The other end is in [`crate::Child`].
+    Pipe,
+    To(Handle),
+}
+
+#[cfg(unix)]
+impl From<Io> for std::process::Stdio {
+    fn from(io: Io) -> std::process::Stdio {
+        match io {
+            Io::Nothing => std::process::Stdio::null(),
+            Io::Pipe => std::process::Stdio::piped(),
+            Io::To(handle) => handle.into(),
+        }
+    }
 }
 
 /// Without the words of the program: a caller may have put into them what no log should have.

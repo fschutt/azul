@@ -13,9 +13,13 @@
 //!
 //! What is not here: which program gets which folder, the root and the mounts of a box, memory and processors (cgroups), and the words for people.
 
+#[cfg(target_os = "linux")]
 mod asks;
+#[cfg(target_os = "linux")]
 pub mod landlock;
 mod lock;
+#[cfg(target_os = "linux")]
+mod lock_linux;
 mod may;
 pub mod offers;
 pub mod process;
@@ -31,9 +35,9 @@ use sys_none as system;
 pub mod variables;
 
 pub use azlin_syscalls::{Internet, Local, Refused, Sockets, Who};
-pub use lock::{accept_none, locks, Answer, By, Fault, Lack, Lock, Locks, NotStarted, Policy, Seen, Step, Which};
-pub use may::{Files, Heard, Limits, May, Net, OwnProcess, Parent, System, To, User, Words};
+pub use lock::{accept_none, Answer, By, Fault, Field, Lack, Lock, Locks, NotStarted, Policy, Seen, Step, Which};
+pub use may::{Files, Heard, Io, Limits, May, Memory, Net, OwnProcess, Parent, System, To, User, Words};
 pub use offers::Offers;
 pub use process::{Process, Runs};
-pub use system::{start, Started};
+pub use system::{locks, start, Child, Started};
 pub use variables::{Secret, Variables};
