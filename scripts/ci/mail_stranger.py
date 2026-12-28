@@ -187,11 +187,11 @@ def sign_in_link(bed):
     status, client = registered(mine)
     bed.say(status == 201 and bool(client), 'a program on the computer of the person is registered (%d)' % status)
     status, said = code(client, mine)
-    bed.say('code=' in said, 'it gets its code at its own address, so the question is asked rightly (%d %s)' % (status, said[:90]))
+    bed.say('"consentRequired"' in said, 'at its own address the person is asked, so the question is put rightly (%d %s)' % (status, said[:60]))
     for name, who in [('that program', client), ('an unknown program', 'x'), ('no program', ''), ('a program at the foreign address', EVIL + 'client.json')]:
         for address in (EVIL, 'http://127.0.0.1@evil.example/', 'http://127.0.0.1.evil.example/cb'):
             status, said = code(who, address)
-            bed.say('code=' not in said and 'evil.example' not in said, '%s gets no code sent to %s (%d %s)' % (name, address, status, said[:90]))
+            bed.say('"type":"invalid"' in said and 'code=' not in said, '%s gets no code sent to %s (%d %s)' % (name, address, status, said[:90]))
 
 
 def main():

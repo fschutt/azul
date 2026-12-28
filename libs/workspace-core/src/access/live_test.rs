@@ -398,7 +398,8 @@ fn the_administrators_password_is_another_one_and_a_server_that_does_not_take_it
     let (bed, etc) = admin_bed(&mail, true);
     // what an administrator took along: a token of the administration, which no password ends
     let (admin_token, _, _) = device_tokens_with("admin", "admin-test-password-0001", None);
-    let (phone, phone_refresh, phone_app) = device_tokens("t16@example.org", None);
+    // a mailbox of its own: the tests before this one gave t16 another password
+    let (phone, phone_refresh, phone_app) = device_tokens("t19@example.org", None);
     jmap("admin", "admin-test-password-0001", json!([["x:Account/get", {"ids": null}, "a"]]));
     assert_eq!((bearer(&admin_token), bearer(&phone)), (200, 200));
     let done = crate::access::mail::rotate_admin(&bed, &target(), &mail.limits).unwrap();
@@ -407,8 +408,8 @@ fn the_administrators_password_is_another_one_and_a_server_that_does_not_take_it
     assert_eq!((session("admin", "admin-test-password-0001"), session("admin", &new)), (401, 200), "whoever saw the old one is out");
     assert_eq!(bearer(&admin_token), 401, "and so is a token of before");
     assert!(bearer(&phone) == 401 && refresh(&phone_app, &phone_refresh) >= 400, "every app signs in again");
-    assert_eq!(session("t16@example.org", PASSWORD), 200, "a password works on");
-    let (again, _, _) = device_tokens("t16@example.org", None);
+    assert_eq!(session("t19@example.org", PASSWORD), 200, "a password works on");
+    let (again, _, _) = device_tokens("t19@example.org", None);
     assert_eq!(bearer(&again), 200);
 
     // back to the password of the bed, then a server that does not take the new one
