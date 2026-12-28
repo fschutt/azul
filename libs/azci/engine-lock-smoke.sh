@@ -20,6 +20,9 @@ printf '#include <stdio.h>\nint main(void) { puts("compiled"); return 0; }\n' > 
 git init -q -b master; git remote add origin https://github.com/alice/shop; git add -A
 git -c user.name=t -c user.email=t@localhost commit -qm one; git update-ref refs/remotes/origin/master HEAD; "$APPROVE" > "$W/approve.txt"
 "$AZCI" native setup --print | grep '^engine:'
+# A build of a developer has no release key and cannot check the signed list of the tools: UNSIGNED=yes takes them on the digests in the program, for the
+# folder of this test alone.
+if [ "${UNSIGNED:-no}" = yes ]; then printf '[tools]\nrequire_list = false\n' > "$W/home/ci.toml"; echo "note   the list of the tools is not checked here, their digests are"; fi
 bad=0
 job() { # NAME ENGINE-WORD ARGS..: a job that has to be green, and what its engine was refused
   local name=$1 engine=$2 code=0 began; shift 2; began=$(date +%s%N)
