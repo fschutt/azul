@@ -31,7 +31,7 @@ struct Run {
 }
 
 impl Run {
-    /// Puts the tree `from` at `to`, which is made. Nothing there is followed.
+    /// Copies the folder `from` to the new folder `to`. A link in it stays a link: `uploads/x -> /etc/shadow` does not bring /etc/shadow into the copy.
     fn tree(&mut self, from: &Path, to: &Path) -> Result<(), Failure> {
         let mut pending = vec![(from.to_path_buf(), to.to_path_buf())];
         while let Some((source, target)) = pending.pop() {
@@ -133,7 +133,7 @@ fn room(listing: &Listing, root: &Path, runner: Option<&Path>, to: &Path) -> Res
     Ok(())
 }
 
-/// Saves everything that [`super::look`] lists below `to` and gives the folder: `to/DATE-TIME`. `None` when there is nothing to keep; then no folder is
+/// Saves everything that [`super::look`] lists below `to` and gives the folder: `to/DATE-TIME`. `None` for a server without a file to keep; then no folder is
 /// made. The services must not run: a database in a file that is written to meanwhile would be kept half.
 ///
 /// # Errors

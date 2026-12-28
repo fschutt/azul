@@ -297,8 +297,8 @@ fn obey(control: UnixStream, doors: &Doors, own: &Memory) {
     }
 }
 
-/// What a guest that got out of its engine would try first, tried from here: each try and what came of it, for the test that reads the log. Nothing
-/// of it does harm where it comes through.
+/// What a guest that got out of its engine would try first, tried from here: each try and what came of it, for the test that reads the log. A try
+/// that comes through is harmless: it opens a port or makes an empty file.
 #[cfg(feature = "real-engine-tests")]
 fn try_the_walls(when: &str, args: &Args) {
     let tries: [(&str, std::io::Result<()>); 7] = [

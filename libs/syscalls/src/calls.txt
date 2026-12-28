@@ -268,7 +268,7 @@ wait4 61 260
 waitid 247 95
 write 1 64
 writev 20 66
-# They look at their arguments: own_filter.rs.
+# Open for some arguments only; which ones is written in lib.rs (`asked`). Example: socket opens a local or an internet socket, and no raw one.
 [asked]
 prctl 157 167
 clone 56 220
@@ -277,8 +277,9 @@ socketpair 53 199
 fallocate 285 47
 personality 135 92
 ioctl 16 29
-# They say yes and do nothing: the box has one user.
-[nothing]
+# Answered with "done" (0) without being carried out: chown answers 0 and leaves the owner as it is. The box has one user, and tools such as tar stop
+# when chown fails.
+[pretend]
 chown 92 -
 fchown 93 55
 fchownat 260 54

@@ -506,11 +506,11 @@ mod remote {
         match change {
             // These never take the place of newer settings that a silent server holds ([`Access::serial`]).
             Change::SignOutAll | Change::Rotate => {}
-            // Whoever begins again takes nothing over.
+            // The owner begins with new settings, so there are no older ones that these have to follow.
             Change::Settings(_) if trust == Trust::Nothing => {}
             Change::Settings(_) => is_newest(home, site, &read, servers)?,
         }
-        // Whoever begins again does not wait for a server that says nothing.
+        // Whoever begins again does not wait for a server that gives no answer.
         let nobody = (trust == Trust::Nothing || read.servers.all_done().is_some()) && read.servers.split().done.iter().all(|(_, holding)| !holding.site);
         let mut names = Vec::new();
         let mut ids = Vec::new();

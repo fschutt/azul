@@ -447,8 +447,8 @@ impl std::io::Read for EndsTheApp<'_> {
     }
 }
 
-/// An app that has admitted a request owes it an answer: found and admitted are one step, and nothing that happens to the process afterwards
-/// turns the visitor away while he may still wait.
+/// An app that has admitted a request owes it an answer: found and admitted are one step. When the process ends
+/// afterwards, the visitor waits for the next process and is not turned away.
 #[test]
 fn a_request_that_was_let_in_gets_the_next_process_when_the_first_one_ends_during_its_body() {
     let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
@@ -481,7 +481,7 @@ struct Word {
     given: std::sync::atomic::AtomicBool,
 }
 
-/// A body of which nothing comes before the word is given.
+/// A body whose first byte comes only when the test says so.
 struct Slow<'a>(Option<&'a Word>, Cursor<Vec<u8>>);
 
 impl std::io::Read for Slow<'_> {

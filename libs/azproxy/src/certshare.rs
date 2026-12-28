@@ -268,7 +268,7 @@ fn remove_if_there(path: &std::path::Path) -> Result<(), Failure> {
 }
 
 /// Puts the site under the authority as it is on the server that answered, when this server has no other account. The certificate must name the
-/// names of the settings, so that nothing is ordered by a word that does not go with it.
+/// names of the settings, so that this server never orders a certificate for a name that the settings do not have.
 ///
 /// The settings are written before the certificate, with a hold on the first order, so that a server that ends in between does not have one
 /// without the other for good: it has no certificate then, and asks again.

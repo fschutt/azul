@@ -1495,7 +1495,7 @@ impl Hub {
     /// apps have a thread of their own: a runner that hangs must not keep a server that was taken off the list in the network.
     pub fn run(self: &Arc<Hub>, stop: &AtomicBool, log: &mut dyn FnMut(&str)) {
         let ended = Arc::new(AtomicBool::new(false));
-        // Also after a fault, before this begins anew: nothing looks at the same things twice.
+        // Dropped also after a fault. It stops the threads below before `run` begins anew, so that there are never two that look at the same apps.
         let _ends = Ends(Arc::clone(&ended));
         let (apps, flag) = (Arc::downgrade(self), Arc::clone(&ended));
         let own = Arc::clone(&ended);

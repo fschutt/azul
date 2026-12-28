@@ -1,6 +1,6 @@
 //! What a server has that nobody can make again, and what becomes of it when azproxy, or one website, goes from there.
 //!
-//! [`look`] lists it and changes nothing: for each website its signed file, the folders that its app writes (uploads, a database in a file), the
+//! [`look`] only reads and lists it: for each website its signed file, the folders that its app writes (uploads, a database in a file), the
 //! files that were replaced in them, the app's own keys, how visitors sign in, and the visitors with their passkeys. `save::save` puts all of that into one folder that only
 //! root reads, before anything is deleted. The keys of the server itself, the keys of the certificates and the passwords of other services
 //! (a database, a mail server) are in neither: they go for good, and the list names them.
@@ -205,7 +205,7 @@ impl Listing {
         Some(Listing { sites: value["sites"].as_array()?.iter().map(SiteHas::parse).collect::<Option<Vec<_>>>()? })
     }
 
-    /// Whether nothing here is worth a folder.
+    /// Whether there is no file to keep. Then `save::save` makes no folder.
     #[must_use]
     pub fn has_nothing(&self) -> bool {
         self.sites.iter().all(SiteHas::has_nothing)
@@ -510,8 +510,8 @@ pub fn look(root: &Path, runner: Option<&Path>, only: Option<&str>) -> Result<Li
     Ok(Listing { sites })
 }
 
-/// `azproxy keep`: the list as one line `KEEP={...}`, and with `--to DIR` the folder where all of it lies now, `KEPT=PATH`, or `KEPT=` when there was
-/// nothing. `remove` and `site remove` run it on the server.
+/// `azproxy keep`: the list as one line `KEEP={...}`, and with `--to DIR` the folder where all of it lies now, `KEPT=PATH`, or `KEPT=` for a
+/// server without a website. `remove` and `site remove` run it on the server.
 ///
 /// # Errors
 ///

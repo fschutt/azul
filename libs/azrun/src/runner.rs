@@ -514,8 +514,8 @@ impl Runner {
         Ok(instance.view())
     }
 
-    /// The instance a request is for: the live version, or the version the proxy names (a preview). It says nothing about whether the app takes the
-    /// request: [`Runner::enter`] does both.
+    /// The instance a request is for: the live version, or the version the proxy names (a preview). Whether the app takes the request is not
+    /// asked here: [`Runner::enter`] does both in one step.
     fn find(&self, site_name: &str, version: Option<u64>) -> Result<Arc<Instance>, Refusal> {
         let sites = locked(&self.sites);
         let Some(site) = sites.get(site_name) else {
