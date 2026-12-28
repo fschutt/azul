@@ -1482,6 +1482,7 @@ impl Ws {
         lines.extend(crate::ws_sync::lines(self));
         lines.extend(crate::ws_host_pages::lines(self));
         lines.extend(crate::ws_mail_work::lines(self));
+        lines.extend(crate::ws_vm_picker::lines(self));
         lines.extend(crate::ws_buy::lines(self));
         lines.extend(crate::ws_host_deploy::lines(self));
         lines.extend(crate::ws_host_mesh::lines(self));

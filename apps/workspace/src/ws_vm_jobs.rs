@@ -14,10 +14,12 @@ use std::{
 use azul_storage::{keyring::KeyringStore, transport::Transport};
 use azworkspace_core::{
     admin_model::ServerRole,
+    dns::DnsLookup,
     key_store::KeyStore,
     limits::Limits,
     ssh_keys::{self, KeyRef},
     vm::{
+        leftover::{Leftover, Points},
         model::ProviderId,
         ordered::{self, ConfirmedDelete, DeleteOrder, Deletion, ShownDelete, VmJournal, VmJournalFile},
         remove::ServerApi,
@@ -87,6 +89,8 @@ pub(crate) enum Job {
     End { env: Env, seq: u64, shown: ShownDelete },
     /// The person looked at the account and the server of order `seq` is gone there.
     Gone { env: Env, seq: u64 },
+    /// Whether the names of servers that are gone still point to them.
+    Names { dns: Arc<dyn DnsLookup>, names: Vec<Leftover> },
     /// The server is among the servers: the key made for it does not wait any more.
     ForgetKey { dir: PathBuf },
 }
@@ -106,6 +110,7 @@ pub(crate) enum Answer {
     Looked { file: Result<VmJournalFile, Words>, pending: Result<Option<Pending>, Words>, sweep: Sweep },
     Key(Result<Pending, Words>),
     Ended { seq: u64, deletion: Deletion, file: Result<VmJournalFile, Words>, sweep: Sweep },
+    Names(Vec<(Leftover, Points)>),
     /// The note about the key was changed or taken away.
     Noted,
     /// The note could not be written: the flow does not go on after a restart.
@@ -212,6 +217,7 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             };
             Answer::Ended { seq, deletion, file: read_file(&env), sweep: sweep_tokens(&env) }
         }
+        Job::Names { dns, names } => Answer::Names(names.into_iter().map(|left| { let points = left.look(dns.as_ref()); (left, points) }).collect()),
         Job::ForgetKey { dir } => match std::fs::remove_file(dir.join(PENDING_FILE)) {
             Ok(()) => Answer::Noted,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Answer::Noted,

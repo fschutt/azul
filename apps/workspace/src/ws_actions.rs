@@ -885,7 +885,7 @@ fn show_view(ws: &mut Ws, index: usize) {
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
     // the timer of the monitor is no act of the user: it leaves what was last said where it is
-    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Vm(crate::ws_vm_picker::VmAct::Load) | Act::Deploy(crate::ws_deploy::DeployAct::Look | crate::ws_deploy::DeployAct::LookFolder) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain) | Act::Team(crate::ws_team::TeamAct::Look));
+    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Vm(crate::ws_vm_picker::VmAct::Load | crate::ws_vm_picker::VmAct::LookNames) | Act::Deploy(crate::ws_deploy::DeployAct::Look | crate::ws_deploy::DeployAct::LookFolder) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain) | Act::Team(crate::ws_team::TeamAct::Look));
     if !by_timer && !matches!(&act, Act::Buy(buy) if buy.by_timer()) {
         ws.notice = None;
     }
@@ -1441,6 +1441,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             // azproxy has a list of its own: a server that stays on it goes on getting the pages
             let leaves = crate::ws_host_fleet::forget_job(ws, &id);
             let _removed = ws.workspace.remove_server(&id);
+            // its names are looked at now, and then every few hours
+            ws.vm.names_at = 0;
             ws.server_open = None;
             out.push(Effect::Save);
             if let Some(job) = leaves {
@@ -1963,6 +1965,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if let Some(act) = app.downcast_ref::<Manager>().and_then(|m| crate::ws_host_requests::due(&m.ws, now())) {
         let _updated = run_timed(app, &mut info.callback_info, Act::Requests(act));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_vm_picker::names_due(&m.ws, now())) {
+        let _updated = run_timed(app, &mut info.callback_info, Act::Vm(crate::ws_vm_picker::VmAct::LookNames));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if redraw {
