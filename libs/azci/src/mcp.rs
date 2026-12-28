@@ -23,7 +23,7 @@ use serde_json::Value;
 
 use crate::{
     agent::{self, Advice, Caller},
-    follow,
+    as_data, follow,
     clock::now_ms,
     job::{Code, Job, Store},
     nodes::{self, Resolved},
@@ -44,6 +44,10 @@ const MOST_COUNTED_LOG: u64 = 64 << 20;
 /// What the client is told about the server: how its tools are used together.
 pub const INSTRUCTIONS: &str = "Background jobs: azci_run starts one, azci_wait waits; for a GitHub Actions run, azci_watch_github first.";
 
+/// Whose words the lines of a log are, and those of a machine that tells how a job of it ended.
+static OF_THE_JOB: &str = "The lines come from the job";
+static OF_A_NODE: &str = "The end of the job and its lines come from the node";
+
 static TOOLS: [Tool; 6] = [
     Tool {
         name: "azci_run",
@@ -57,7 +61,7 @@ static TOOLS: [Tool; 6] = [
     },
     Tool {
         name: "azci_logs",
-        description: "Gives the last log lines of a job (tail, 40 by default) or of a workflow step.",
+        description: "Gives the last log lines of a job, as data between markers (tail, 40 by default) or of a workflow step.",
         schema: r#"{"type":"object","properties":{"job":{"type":"string"},"node":{"type":"string"},"step":{"type":"integer"},"tail":{"type":"integer"}},"required":["job"]}"#,
     },
     Tool {
@@ -358,7 +362,7 @@ impl<'a> Server<'a> {
             let running: Vec<Job> = outcome.running;
             let ended = follow::Outcome { ended: outcome.ended, running: Vec::new(), timed_out: false };
             if !ended.ended.is_empty() {
-                text.push_str(&follow::answer(self.store, &ended, None, false).0);
+                text.push_str(&follow::answer(self.store, &ended, None, false, follow::Reader::Agent).0);
             }
             if !running.is_empty() && !text.is_empty() {
                 text.push('\n');
@@ -380,7 +384,7 @@ impl<'a> Server<'a> {
                     again.push(format!("\"{code}\""));
                 }
                 Ok(Ended { exit: Some(exit), text: said }) => {
-                    text.push_str(said.trim_end());
+                    text.push_str(&as_data::lines(OF_A_NODE, &said));
                     text.push_str(&format!("\njob {code} on {node} ended with exit code {exit}\n"));
                 }
                 Err(why) => return Reply::Failed(why),
@@ -454,7 +458,7 @@ impl<'a> Server<'a> {
             None => format!("the last {tail} lines of a long log. The whole log: azci logs {}, or the file {}\n", source.code, path.display()),
             Some(_) => String::new(),
         };
-        out.push_str(text.trim_end());
+        out.push_str(&as_data::lines(OF_THE_JOB, &text));
         if let Some(note) = note {
             out.push_str(&format!("\n{note}"));
         }
@@ -501,7 +505,7 @@ impl<'a> Server<'a> {
         };
         match self.starter.on_node("logs", node, &number.text(), &["--tail".to_string(), tail.to_string()], ON_NODE_LIMIT) {
             Ok(Ended { exit: Some(0), text }) if text.trim().is_empty() => Reply::Text("the log is empty".to_string()),
-            Ok(Ended { exit: Some(0), text }) => Reply::Text(format!("the last {tail} lines of {number} on {node}. The whole log: azci logs {number} --node {node}\n{}", text.trim_end())),
+            Ok(Ended { exit: Some(0), text }) => Reply::Text(format!("the last {tail} lines of {number} on {node}. The whole log: azci logs {number} --node {node}\n{}", as_data::lines(OF_THE_JOB, &text))),
             Ok(Ended { exit: None, .. }) => Reply::Failed(format!("{node} did not answer in {} seconds", ON_NODE_LIMIT.as_secs())),
             Ok(Ended { text, .. }) => Reply::Failed(text.trim().to_string()),
             Err(why) => Reply::Failed(why),

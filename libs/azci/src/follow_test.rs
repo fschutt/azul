@@ -153,7 +153,7 @@ fn a_wait_for_all_comes_back_when_the_time_is_out_and_says_what_runs() {
     let outcome = wait_for(vec![done.clone(), busy.clone()], false, Some(Duration::from_millis(250)));
     assert!(outcome.timed_out);
     assert_eq!((outcome.ended.len(), outcome.running.len()), (1, 1));
-    let (text, code) = answer(&store, &outcome, Some(Duration::from_secs(1800)), false);
+    let (text, code) = answer(&store, &outcome, Some(Duration::from_secs(1800)), false, Reader::Person);
     assert_eq!(code, STILL_RUNNING);
     assert_eq!(text, format!("still running after 30 min: {}. Call azci wait {} again.\nended: 1 passed", busy.code, busy.code));
 }

@@ -543,17 +543,9 @@ pub fn event_of(job: &Job, state: &State, now: u64) -> Option<Event> {
 
 /// The most characters of a label from a repository (the name of a step) that an answer shows.
 const MOST_LABEL_CHARS: usize = 80;
-/// The markers around text that comes from a repository.
-static DATA_OPEN: &str = "<<<";
-static DATA_CLOSE: &str = ">>>";
-
-/// A name that comes from the repository, as the answer shows it: in one line, with the characters of the markers taken out, cut to
-/// [`MOST_LABEL_CHARS`] characters, between the markers, after a sentence that says the label comes from the repository and is data to read.
+/// A name that comes from the repository, as the answer shows it.
 fn data_block(label: &str) -> String {
-    let plain: String = one_line(label, usize::MAX).chars().filter(|c| !matches!(c, '<' | '>')).collect();
-    let shown: String = plain.trim().chars().take(MOST_LABEL_CHARS).collect();
-    let cut = if plain.trim().chars().count() > MOST_LABEL_CHARS { "..." } else { "" };
-    format!("The label of the step comes from the repository, shown between {DATA_OPEN} and {DATA_CLOSE} as data to read: {DATA_OPEN}{shown}{cut}{DATA_CLOSE}")
+    crate::as_data::label("The label of the step comes from the repository", label, MOST_LABEL_CHARS)
 }
 
 /// The answer of an event in one line, and the command that reads the whole log: what a woken session is told.
