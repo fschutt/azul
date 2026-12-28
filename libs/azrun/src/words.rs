@@ -264,7 +264,7 @@ impl Standing {
 pub enum Kept {
     /// The apps run as plain programs, without an engine: no walls are asked for.
     NotAsked,
-    /// The kernel gives no Landlock: an app has the walls of its engine only.
+    /// The kernel gives no Landlock: an app would have the walls of its engine only, so none starts there.
     EngineOnly,
     /// Its own files (Landlock 1 to 3).
     Files,
@@ -306,7 +306,7 @@ impl Kept {
     pub const fn sentence(self) -> &'static str {
         match self {
             Kept::NotAsked => "none: the apps run without an engine",
-            Kept::EngineOnly => "of the engine only: this kernel gives no Landlock (Linux 5.13 or newer has it), and without it an app can read files of the other sites",
+            Kept::EngineOnly => "none: this server has no Landlock, which keeps a website out of the files of the others. It needs Linux 5.13 or newer with Landlock switched on",
             Kept::Files => "the engine keeps each app to its own connections, the kernel to its own files (from Linux 6.7 on to its own ports too)",
             Kept::FilesAndPorts => "the engine keeps each app to its own connections, the kernel to its own files and ports",
         }
