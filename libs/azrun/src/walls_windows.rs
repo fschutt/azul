@@ -8,6 +8,8 @@
 //!
 //! What Linux has and Windows has not: a list of the system calls that a program may make.
 
+#![allow(unsafe_code)]
+
 use std::{
     ffi::{c_void, OsStr},
     io,
@@ -46,9 +48,9 @@ use windows_sys::Win32::{
 /// `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`.
 const NO_CHILD: u32 = 1;
 /// The switches of `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`, each "always on": data is no code and the heap ends the process when it is damaged; addresses are
-/// random (forced for every image, bottom up, with high entropy); a wrong handle ends the process; no win32k; no extension points; no fonts of the program;
+/// random (bottom up, with high entropy); a wrong handle ends the process; no win32k; no extension points; no fonts of the program;
 /// no image from another machine, none that a low program wrote, and those of Windows first. Not among them: "no code of its own", because the engine makes code.
-const SWITCHES: u64 = 0x01 | 0x04 | 1 << 12 | 1 << 16 | 1 << 20 | 1 << 24 | 1 << 28 | 1 << 32 | 1 << 48 | 1 << 52 | 1 << 56 | 1 << 60;
+pub const SWITCHES: u64 = 0x01 | 0x04 | 1 << 12 | 1 << 16 | 1 << 20 | 1 << 24 | 1 << 28 | 1 << 32 | 1 << 48 | 1 << 52 | 1 << 56 | 1 << 60;
 /// The exit code of a program that the runner ended.
 pub const ENDED: u32 = 0x4000_0001;
 
@@ -236,6 +238,8 @@ pub struct Start<'a> {
     pub handles: &'a [BorrowedHandle<'a>],
     /// The most memory of the job, in bytes.
     pub memory: u64,
+    /// [`SWITCHES`], or fewer for a program that does not start with all of them.
+    pub switches: u64,
 }
 
 /// A running program. It ends when this goes.
@@ -298,7 +302,7 @@ impl Start<'_> {
         list.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &named, "the handles of the program")?;
         list.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs, "the job object of the program")?;
         list.add(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &[NO_CHILD], "no process of the program's own")?;
-        list.add(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &[SWITCHES], "the switches of the program")?;
+        list.add(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &[self.switches], "the switches of the program")?;
         let about = STARTUPINFOEXW {
             StartupInfo: STARTUPINFOW { cb: size_of::<STARTUPINFOEXW>() as u32, dwFlags: STARTF_USESTDHANDLES, hStdInput: handles[0], hStdOutput: handles[1], hStdError: handles[2], ..Default::default() },
             lpAttributeList: list.pointer(),

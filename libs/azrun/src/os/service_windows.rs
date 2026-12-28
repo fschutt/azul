@@ -2,6 +2,8 @@
 //!
 //! A service has to tell the service manager that it runs, and that it stopped: a process that ends without a word counts as a crash and is started again.
 
+#![allow(unsafe_code)]
+
 use std::{
     ptr,
     sync::{Condvar, Mutex, OnceLock, PoisonError},
