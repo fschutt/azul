@@ -8,6 +8,8 @@ use crate::{
     localserve,
     serve_command::serve_file,
 };
+#[cfg(feature = "install")]
+use crate::scripted::{output, Scripted};
 
 fn words(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_string).collect()
@@ -1249,7 +1251,7 @@ fn a_site_is_taken_away_only_after_the_answer_yes_and_the_folder_is_kept() {
     let failure = result.unwrap_err();
     assert_eq!((failure.exit, failure.code.as_str()), (2, "not-confirmed"));
     assert_eq!(asked.len(), 1, "it asks once");
-    assert!(asked[0].contains("a.example.org") && asked[0].contains("only a token of its DNS zone is deleted"), "{asked:?}");
+    assert!(asked[0].contains("a.example.org") && asked[0].starts_with("Take the site "), "{asked:?}");
     assert_eq!(store.site_names(), ["a.example.org"], "nothing changed");
     assert!(!dir.path().join("home").join("issued").exists(), "nothing was signed");
     let (result, out, asked) = site_with(&env, &format!("remove a.example.org {root_flag}"), true);
@@ -1572,7 +1574,7 @@ fn remove_and_update_refuse_before_they_ask_a_server_and_forget_needs_no_server(
         asked.push(question.to_string());
         false
     };
-    let refused = remove_command(&parsed, &env, &mut no, &mut Vec::<u8>::new(), &mut Vec::<u8>::new()).unwrap_err();
+    let refused = remove_command(&Scripted::new(1), &parsed, &env, &mut no, &mut Vec::<u8>::new(), &mut Vec::<u8>::new()).unwrap_err();
     assert_eq!((refused.exit, refused.code.as_str()), (2, "not-confirmed"));
     assert!(asked[0].ends_with("It leaves the network main and its proxy list."), "{asked:?}");
     assert_eq!(home.names(), ["web"]);
@@ -1581,7 +1583,7 @@ fn remove_and_update_refuse_before_they_ask_a_server_and_forget_needs_no_server(
     let (code, out, err) = go(&env, "remove web --forget --yes --json");
     assert_eq!(code, 0, "{err}");
     let json: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!((json["name"].as_str(), json["stopped"].as_str()), (Some("web"), Some("not-asked")));
+    assert_eq!((json["name"].as_str(), json["state"].as_str()), (Some("web"), Some("forgotten")));
     assert_eq!(json["networks_left"], serde_json::json!(["main"]));
     assert!(err.contains("network main: web left, 0 servers now"), "{err}");
     assert!(home.names().is_empty());
@@ -1695,9 +1697,19 @@ fn a_removal_that_the_others_do_not_hear_of_stops_before_the_server_and_can_be_s
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, format!("{}sig 00\n", list.body())).unwrap();
     assert!(crate::proxylist::saved(&home, "main").unwrap().list().is_some(), "the file of the list is where this test puts it");
+    // It is looked at first: one that does not answer changes nothing, here neither.
+    let (code, _, err) = go(&env, "remove web --yes");
+    assert_ne!(code, 0);
+    assert!(err.contains("Nothing was changed. Next: azproxy remove web --forget"), "{err}");
+    assert_eq!(home.network("main").unwrap().members, ["eu", "web"]);
+    let parsed = args::parse(help::find("remove").unwrap(), &words("web --yes")).unwrap();
     for _ in 0..2 {
-        let (code, _, err) = go(&env, "remove web --yes");
-        assert_ne!(code, 0);
+        let mut ssh = Scripted::new(1).answering(vec![output(0, "HAS=unit\nHAS=program\nLOOKED=yes\n", "")]);
+        ssh.key.line = crate::scripted::ed25519_line("192.0.2.1", 22, 1);
+        azworkspace_core::ssh::pin(&home.known_hosts(), &ssh.key).unwrap();
+        let mut err = Vec::<u8>::new();
+        let failure = remove_command(&ssh, &parsed, &env, &mut |_| false, &mut Vec::<u8>::new(), &mut err).unwrap_err();
+        let err = format!("{}{}", String::from_utf8(err).unwrap(), failure.message);
         assert!(err.contains("still runs as before") && err.contains("Next: azproxy remove web   (the same command again"), "{err}");
         assert_eq!(home.names(), ["eu", "web"], "the server stays in the list of this computer");
         assert_eq!(still_in(&home, "web"), ["main"], "the network is tried again, though the file here does not name it any more");
@@ -1716,32 +1728,30 @@ fn a_removal_that_the_others_do_not_hear_of_stops_before_the_server_and_can_be_s
 
 #[cfg(feature = "install")]
 #[test]
-fn remove_uninstall_needs_the_server_and_cannot_be_forgotten_at_once() {
+fn remove_shows_what_goes_before_it_asks_and_an_empty_server_is_no_question() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
-    let (code, _, err) = go(&env, "remove web --uninstall --forget --yes");
-    assert_eq!(code, 64);
-    assert!(err.contains("--uninstall deletes on the server"), "{err}");
     let home = Home::new(env.home.clone().unwrap());
     let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], link: crate::fixtures::link(1), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
-    // The question names what is deleted, and without an answer nothing happens.
-    let parsed = args::parse(help::find("remove").unwrap(), &words("web --uninstall")).unwrap();
-    let mut asked = Vec::new();
-    let refused = remove_command(
-        &parsed,
-        &env,
-        &mut |question| {
-            asked.push(question.to_string());
-            false
-        },
-        &mut Vec::<u8>::new(),
-        &mut Vec::<u8>::new(),
-    )
-    .unwrap_err();
+    let parsed = args::parse(help::find("remove").unwrap(), &words("web")).unwrap();
+    let ssh = Scripted::new(1).answering(vec![output(0, "HAS=unit\nHAS=folder\nLOOKED=yes\n", "")]);
+    azworkspace_core::ssh::pin(&home.known_hosts(), &ssh.key).unwrap();
+    let (mut out, mut asked) = (Vec::<u8>::new(), Vec::new());
+    let mut no = |question: &str| {
+        asked.push(question.to_string());
+        false
+    };
+    let refused = remove_command(&ssh, &parsed, &env, &mut no, &mut out, &mut Vec::<u8>::new()).unwrap_err();
     assert_eq!((refused.exit, refused.code.as_str()), (2, "not-confirmed"));
-    assert!(asked.len() == 1 && asked[0].contains("Delete azproxy on u@example.org: azproxy.service") && asked[0].contains("/var/lib/azproxy") && asked[0].contains("cannot be undone"), "{asked:?}");
-    assert_eq!(home.names(), ["web"]);
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("the service azproxy.service") && out.contains("/var/lib/azproxy"), "{out}");
+    assert!(asked.len() == 1 && asked[0].contains("Take azproxy away from u@example.org?"), "{asked:?}");
+    assert_eq!((home.names(), ssh.scripts().len()), (vec!["web".to_string()], 1), "it was only looked at");
+    let ssh = Scripted::new(1).answering(vec![output(0, "LOOKED=yes\n", ""), output(0, "LOOKED=yes\n", "")]);
+    let done = remove_command(&ssh, &parsed, &env, &mut |question| panic!("{question}"), &mut Vec::<u8>::new(), &mut Vec::<u8>::new());
+    assert_eq!(done.unwrap(), 0);
+    assert!(home.names().is_empty());
 }
 
 #[test]

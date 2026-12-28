@@ -298,7 +298,8 @@ impl<'a> Old<'a> {
 }
 
 /// The bytes that are free on the disk of `folder`; `None` when the system does not say.
-fn free(folder: &Path) -> Option<u64> {
+#[must_use]
+pub fn free(folder: &Path) -> Option<u64> {
     let disk = rustix::fs::statvfs(folder).ok()?;
     Some(disk.f_bavail.saturating_mul(disk.f_frsize))
 }
