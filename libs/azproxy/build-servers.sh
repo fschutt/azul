@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # build-servers.sh SHA OUT_DIR
 #
-# Builds the programs that azproxy and AzWorkspace put on servers, on a Linux x86_64 build host without root:
+# Builds the programs that azproxy and AzWorkspace put on servers, on a Linux build host of either processor, without root:
 #   OUT_DIR/azproxy-server-x86_64-linux    azproxy without its ssh part and without a keyring
 #   OUT_DIR/azproxy-server-aarch64-linux
 #   OUT_DIR/azproxy-runner-x86_64-linux    azrun, the app runner of the same commit, with the engine for server functions
@@ -25,7 +25,8 @@ die() { printf 'build-servers.sh: %s\n' "$*" >&2; exit 2; }
 SHA="$1"
 case "$SHA" in *[!0-9a-f]*) die "the commit must be its full id" ;; esac
 [ "${#SHA}" = 40 ] || die "the commit must be its full id (40 digits)"
-[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || die "the build host must be Linux on x86_64"
+HOST="$(uname -m)"
+case "$(uname -s)-$HOST" in Linux-x86_64 | Linux-aarch64) ;; *) die "the build host must be Linux on x86_64 or aarch64" ;; esac
 [ ! -e "$2/built.txt" ] || die "$2 holds a build already: give a new folder"
 mkdir -p "$2"
 OUT="$(cd "$2" && pwd)"
@@ -92,9 +93,11 @@ for arch in x86_64 aarch64; do
 done
 # The paths of sources stand in the programs (the place of a panic). The last one that fits counts.
 paths="--remap-path-prefix=$CARGO_FILES=/cargo --remap-path-prefix=$WORK=/build --remap-path-prefix=$CARGO_TARGET_DIR=/build/target"
-export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="$paths"
-export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
-export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes $paths"
+# The linker of rustc, not that of the host, which knows only the processor of the host.
+for upper in X86_64 AARCH64; do
+  export "CARGO_TARGET_${upper}_UNKNOWN_LINUX_MUSL_LINKER=rust-lld"
+  export "CARGO_TARGET_${upper}_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C linker-flavor=ld.lld -C link-self-contained=yes $paths"
+done
 
 machine_of() { od -An -tu2 -j18 -N2 "$1" | tr -d ' '; }
 for arch in x86_64 aarch64; do
@@ -131,8 +134,8 @@ git -C "$WASMER" submodule update -q --init --depth 1 lib/napi < /dev/null || di
 RUSTUP_TOOLCHAIN="$pinned" python3 "$SRC/libs/azci-tools/install/licences/make.py" engine php "crates:$SRC/Cargo.toml:azlin-azproxy:x86_64-unknown-linux-musl:server" \
   "crates:$SRC/Cargo.toml:azlin-azrun:x86_64-unknown-linux-musl:sandbox" "crates:$WASMER/lib/cli/Cargo.toml:wasmer-cli:x86_64-unknown-linux-gnu:$features" \
   > "$OUT/azproxy-licences" < /dev/null || die "the notice of the licences cannot be made"
-version="$("$OUT/azproxy-server-x86_64-linux" version | awk '$1 == "azproxy" { print $2 }')"
-case "$("$OUT/azproxy-runner-x86_64-linux" version)" in "azrun "*) ;; *) die "azrun does not run" ;; esac
+version="$("$OUT/azproxy-server-$HOST-linux" version | awk '$1 == "azproxy" { print $2 }')"
+case "$("$OUT/azproxy-runner-$HOST-linux" version)" in "azrun "*) ;; *) die "azrun does not run" ;; esac
 level="$(sed -n 's/^pub const CLIENT_LEVEL: u32 = \([0-9]*\);$/\1/p' libs/azproxy/src/server_program.rs)"
 [ -n "$version" ] && [ -n "$level" ] || die "the build says no version or no client level"
 {

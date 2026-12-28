@@ -1,0 +1,1030 @@
+fix(deps): cranelift 0.137.4, for RUSTSEC-2026-0634 and RUSTSEC-2026-0637
+
+In a very large function two values could get the same place on the stack, and a jump at
+the end of its range could go elsewhere: a made-up program could leave its sandbox. The
+compiler is moved to the interface of this cranelift, serde_json 1.0.157 goes with it, and
+modules that the compiler of before wrote are compiled again.
+
+Fork branch ci-wip/azci-engine-25 at 09723a514ca0, commits 13d2850, 87bcd17, 7db6f81, dac55b9, 185735f.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after bulk-length.patch.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 119da24..13952ce 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1117,132 +1117,64 @@ dependencies = [
+ 
+ [[package]]
+ name = "cranelift-assembler-x64"
+-version = "0.136.7"
++version = "0.137.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c19fba13ee427c4dd29488ea51127e945bf07fd9d79093f14c9cc57f74acf757"
++checksum = "f38bf5d4505bbdbb7b5703a5a9fe33479f1de3bfe5784848df0851c1d8e8964a"
+ dependencies = [
+- "cranelift-assembler-x64-meta 0.136.7",
+-]
+-
+-[[package]]
+-name = "cranelift-assembler-x64"
+-version = "0.137.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "147e998317ed418623afd8dc719b3413d391a3b2f048100f459a90dadfd4fd72"
+-dependencies = [
+- "cranelift-assembler-x64-meta 0.137.3",
+-]
+-
+-[[package]]
+-name = "cranelift-assembler-x64-meta"
+-version = "0.136.7"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "dd88c766346fcc14bbadbd68cb11e9bc1e555e99f7e8f6b1f4c27a73ca659bec"
+-dependencies = [
+- "cranelift-srcgen 0.136.7",
++ "cranelift-assembler-x64-meta",
+ ]
+ 
+ [[package]]
+ name = "cranelift-assembler-x64-meta"
+-version = "0.137.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "775c4e3222b290bc05e07e73e0cfab0b3b4c6510034f70585fa7cbf4feb9f0ea"
+-dependencies = [
+- "cranelift-srcgen 0.137.3",
+-]
+-
+-[[package]]
+-name = "cranelift-bforest"
+-version = "0.136.5"
++version = "0.137.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "01b3675b13214270fddbd257d5fbf4109be8b02d92fc636fe96e2829514a7235"
++checksum = "e2306010ef312ac5b75914520f48f530ec1f9b2e5cde66535c99777e96b3b7ef"
+ dependencies = [
+- "cranelift-entity 0.136.5",
+- "wasmtime-internal-core 49.0.5",
++ "cranelift-srcgen",
+ ]
+ 
+ [[package]]
+ name = "cranelift-bforest"
+-version = "0.137.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f64e582cbf252e01cbcf4c701b26a349fab461a9f0c327025995db64b1364a78"
+-dependencies = [
+- "cranelift-entity 0.137.3",
+- "wasmtime-internal-core 50.0.3",
+-]
+-
+-[[package]]
+-name = "cranelift-bitset"
+-version = "0.136.5"
++version = "0.137.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d7c1d67aa02b6e174bd2b165c113e94af9498fcc20e2892d0f4d5ab8c9618d09"
++checksum = "a2d5f61872f4d70c6b01c6daba211bdd13868ee0b037303f770d26a8c0f7ad2a"
+ dependencies = [
+- "serde",
+- "serde_derive",
+- "wasmtime-internal-core 49.0.5",
++ "cranelift-entity",
++ "wasmtime-internal-core",
+ ]
+ 
+ [[package]]
+ name = "cranelift-bitset"
+-version = "0.137.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ba37434039b4cdc98d3178eefca3f5bd180b955e49c0787e9cc0eee3de182fcb"
+-dependencies = [
+- "serde",
+- "serde_derive",
+- "wasmtime-internal-core 50.0.3",
+-]
+-
+-[[package]]
+-name = "cranelift-codegen"
+-version = "0.136.5"
++version = "0.137.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "26fe6f3ec5344c32602c414e986dcbe699fa501a3e3e7b02f887d9d12b14ae42"
++checksum = "978c27ac4fc70edb3125e93822eeda4ddda09762004f3241d39d919bb4bde1ce"
+ dependencies = [
+- "bumpalo",
+- "cranelift-assembler-x64 0.136.7",
+- "cranelift-bforest 0.136.5",
+- "cranelift-bitset 0.136.5",
+- "cranelift-codegen-meta 0.136.5",
+- "cranelift-codegen-shared 0.136.7",
+- "cranelift-control 0.136.7",
+- "cranelift-entity 0.136.5",
+- "cranelift-isle 0.136.5",
+- "gimli 0.33.0",
+- "hashbrown 0.17.2",
+- "libm",
+- "log",
+- "pulley-interpreter 49.0.5",
+- "regalloc2",
+- "rustc-hash 2.1.3",
+  "serde",
+  "serde_derive",
+- "smallvec",
+- "target-lexicon 0.13.6",
+- "wasmtime-internal-core 49.0.5",
++ "wasmtime-internal-core",
+ ]
+ 
+ [[package]]
+ name = "cranelift-codegen"
+-version = "0.137.3"
++version = "0.137.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "028652607246c4117796ed9ab9e966994b4ee12146b329a91e85c8fd1335152f"
++checksum = "3debb84e4a6d8799134b546cf2f6d7e23dad13e87cd590a8bd583c59bab9677f"
+ dependencies = [
+  "bumpalo",
+- "cranelift-assembler-x64 0.137.3",
+- "cranelift-bforest 0.137.3",
+- "cranelift-bitset 0.137.3",
+- "cranelift-codegen-meta 0.137.3",
+- "cranelift-codegen-shared 0.137.3",
+- "cranelift-control 0.137.3",
+- "cranelift-entity 0.137.3",
+- "cranelift-isle 0.137.3",
++ "cranelift-assembler-x64",
++ "cranelift-bforest",
++ "cranelift-bitset",
++ "cranelift-codegen-meta",
++ "cranelift-codegen-shared",
++ "cranelift-control",
++ "cranelift-entity",
++ "cranelift-isle",
+  "gimli 0.33.0",
+  "hashbrown 0.17.2",
+  "libm",
+  "log",
+  "postcard",
+- "pulley-interpreter 50.0.3",
++ "pulley-interpreter",
+  "regalloc2",
+  "rustc-hash 2.1.3",
+  "serde",
+@@ -1250,109 +1182,56 @@ dependencies = [
+  "sha2 0.10.9",
+  "smallvec",
+  "target-lexicon 0.13.6",
+- "wasmtime-internal-core 50.0.3",
+-]
+-
+-[[package]]
+-name = "cranelift-codegen-meta"
+-version = "0.136.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "96c5e6323d458486d95781defdb5016a1176fc911d8bc8e64b696adbda6e9044"
+-dependencies = [
+- "cranelift-assembler-x64-meta 0.136.7",
+- "cranelift-codegen-shared 0.136.7",
+- "cranelift-srcgen 0.136.7",
+- "heck 0.5.0",
+- "pulley-interpreter 49.0.5",
++ "wasmtime-internal-core",
+ ]
+ 
+ [[package]]
+ name = "cranelift-codegen-meta"
+-version = "0.137.3"
++version = "0.137.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "21ba849e90d3398951aef9a9a3d2fa1e7df6196836ae1d0723ec24b091215b84"
++checksum = "9ba5da58e6613818d80a7df8f3db8a4a92660385071a01ecc81a94393132f9ca"
+ dependencies = [
+- "cranelift-assembler-x64-meta 0.137.3",
+- "cranelift-codegen-shared 0.137.3",
+- "cranelift-srcgen 0.137.3",
++ "cranelift-assembler-x64-meta",
++ "cranelift-codegen-shared",
++ "cranelift-srcgen",
+  "heck 0.5.0",
+- "pulley-interpreter 50.0.3",
++ "pulley-interpreter",
+ ]
+ 
+ [[package]]
+ name = "cranelift-codegen-shared"
+-version = "0.136.7"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ba5d321229c3e00a17d7bb3633529ffdf97a13bcf4962fd2e92f1e0fd39360aa"
+-
+-[[package]]
+-name = "cranelift-codegen-shared"
+-version = "0.137.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6116ab06dc15034ee1b4e3124371acb6742c189b438040837aeb0cfcf790e356"
+-
+-[[package]]
+-name = "cranelift-control"
+-version = "0.136.7"
++version = "0.137.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "71cd63450256d0f80f7a0527e133452f84fa6e1ca73c7db6ca2a9e8cc89d1c18"
+-dependencies = [
+- "arbitrary",
+-]
++checksum = "d551c69e6c47a3dcf7eb14311b33536cada4d77ada4b5c051f6691ff09f44e9c"
+ 
+ [[package]]
+ name = "cranelift-control"
+-version = "0.137.3"
++version = "0.137.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "33a932ab1cef0158e6b0f0360139d5d19bdf7a3bee0160f02865b1bdafb218c7"
++checksum = "a86cc0d0b3efcbc0b58f32b42e4a62fb7407564c5e73044afae9201670442cbb"
+ dependencies = [
+  "arbitrary",
+ ]
+ 
+ [[package]]
+ name = "cranelift-entity"
+-version = "0.136.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d8c071188cb1c3b1803e23ae415a8d5f58d741d3a4b26a79b83dd61921112eac"
+-dependencies = [
+- "cranelift-bitset 0.136.5",
+- "serde",
+- "serde_derive",
+- "wasmtime-internal-core 49.0.5",
+-]
+-
+-[[package]]
+-name = "cranelift-entity"
+-version = "0.137.3"
++version = "0.137.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7c048097f9ae9b7c23db66e6f35882f6e1fbcd522f3db2a520d5c7aaa0079a67"
++checksum = "0198d1cbae8035d2c6b819bfcd76d8b70b48f9c576d8635ab68bbce47cf8015d"
+ dependencies = [
+- "cranelift-bitset 0.137.3",
++ "cranelift-bitset",
+  "serde",
+  "serde_derive",
+- "wasmtime-internal-core 50.0.3",
+-]
+-
+-[[package]]
+-name = "cranelift-frontend"
+-version = "0.136.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e2b85ba0a55d7685117b275fe6f36c819d438862e4223d28f0b97902460ff0ac"
+-dependencies = [
+- "cranelift-codegen 0.136.5",
+- "hashbrown 0.17.2",
+- "log",
+- "smallvec",
+- "target-lexicon 0.13.6",
++ "wasmtime-internal-core",
+ ]
+ 
+ [[package]]
+ name = "cranelift-frontend"
+-version = "0.137.3"
++version = "0.137.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3b45328ff7bac253860079032352989eae50341e155ddd4c6cfb8f5d40c490fa"
++checksum = "a702f06f1c2ca8bf9f2d793a12353232f29c918ef894c053638d3bf096e66b54"
+ dependencies = [
+- "cranelift-codegen 0.137.3",
++ "cranelift-codegen",
+  "hashbrown 0.17.2",
+  "log",
+  "smallvec",
+@@ -1361,23 +1240,17 @@ dependencies = [
+ 
+ [[package]]
+ name = "cranelift-isle"
+-version = "0.136.5"
++version = "0.137.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "20ed364edcaed769da7b2709d540f8f7d0ff257749ba193f475e22dba6a0178b"
+-
+-[[package]]
+-name = "cranelift-isle"
+-version = "0.137.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ff643d297ee16c7a8a6aba6bf526b610879635275ec14e7ee75b94f0b46e9514"
++checksum = "e5f395540ba008ebd90dcee392cf056cc7013af0e83e910a8cdf10efb1f2c70e"
+ 
+ [[package]]
+ name = "cranelift-native"
+-version = "0.137.3"
++version = "0.137.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "66b186c9de1edc598d055ff3f13918fc8f49d3e23811b99ab45a3cbf52dc2a7b"
++checksum = "1a210a586bb6acdc3cca81e9b85f1f7fec52644d6b6225ac15eb49f1bb8f0ed0"
+ dependencies = [
+- "cranelift-codegen 0.137.3",
++ "cranelift-codegen",
+  "libc",
+  "mach2 0.6.0",
+  "target-lexicon 0.13.6",
+@@ -1385,15 +1258,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "cranelift-srcgen"
+-version = "0.136.7"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3748e3c77c0717359cd4c089e1dc057221eb8598a9c18b0b5afccb5685975abb"
+-
+-[[package]]
+-name = "cranelift-srcgen"
+-version = "0.137.3"
++version = "0.137.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e30dff68753c0933cb30eb445d75d6b3cdcc0f7f0121b9c5aaabbe4a8315617d"
++checksum = "b83f46d2bed8db39aaca16b85570e4da8f1e4b6ecf7df77bd18cf4452b42b014"
+ 
+ [[package]]
+ name = "crc"
+@@ -4700,43 +4567,21 @@ dependencies = [
+ 
+ [[package]]
+ name = "pulley-interpreter"
+-version = "49.0.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1d74df9e20cba0f6dd07f01c3140535a6b23e40aecccfcacfb921621b41d0acb"
+-dependencies = [
+- "cranelift-bitset 0.136.5",
+- "log",
+- "pulley-macros 49.0.5",
+-]
+-
+-[[package]]
+-name = "pulley-interpreter"
+-version = "50.0.3"
++version = "50.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "aeb7ed128aa5734a9bbad079eede1861ffd6362745cb595967f9fb78e2eba3de"
++checksum = "b873aa99d158ccb3dda25ee63f58ecf6eacf9a2aade8a0fca5c19c3bad643e7b"
+ dependencies = [
+- "cranelift-bitset 0.137.3",
++ "cranelift-bitset",
+  "log",
+- "pulley-macros 50.0.3",
+- "wasmtime-internal-core 50.0.3",
+-]
+-
+-[[package]]
+-name = "pulley-macros"
+-version = "49.0.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8415513bfa407c06de6f11dbe9437f2352e075a5520ff491a131166d3d90aed1"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 2.0.119",
++ "pulley-macros",
++ "wasmtime-internal-core",
+ ]
+ 
+ [[package]]
+ name = "pulley-macros"
+-version = "50.0.3"
++version = "50.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f56330a5820c87d062fe79e3e2fa68dd96d4f6f11a3e299dcf16df35acc02b19"
++checksum = "6b0286e22b76b83345337f67713ab8e027968405edbb72de2fabfe36a61c6e0a"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -5556,9 +5401,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "serde_json"
+-version = "1.0.154"
++version = "1.0.157"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
++checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+ dependencies = [
+  "itoa",
+  "memchr",
+@@ -7785,9 +7630,9 @@ dependencies = [
+ name = "wasmer-compiler-cranelift"
+ version = "7.6.0"
+ dependencies = [
+- "cranelift-codegen 0.136.5",
+- "cranelift-entity 0.136.5",
+- "cranelift-frontend 0.136.5",
++ "cranelift-codegen",
++ "cranelift-entity",
++ "cranelift-frontend",
+  "hashbrown 0.17.2",
+  "indexmap",
+  "itertools 0.15.0",
+@@ -7795,7 +7640,6 @@ dependencies = [
+  "more-asserts",
+  "object 0.41.0",
+  "rayon",
+- "regalloc2",
+  "serde",
+  "serde_derive",
+  "smallvec",
+@@ -8333,9 +8177,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "wasmtime"
+-version = "50.0.3"
++version = "50.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3231d67bedf0f4849558b01ee5accd0283469cff7ee6746ce6a9742ddc178312"
++checksum = "3734a35a03318ab6d39220039e5cc754de6322241efa34247ce23034298e41e7"
+ dependencies = [
+  "addr2line 0.26.1",
+  "async-trait",
+@@ -8350,7 +8194,7 @@ dependencies = [
+  "object 0.40.0",
+  "once_cell",
+  "postcard",
+- "pulley-interpreter 50.0.3",
++ "pulley-interpreter",
+  "rustix",
+  "serde",
+  "serde_derive",
+@@ -8358,7 +8202,7 @@ dependencies = [
+  "target-lexicon 0.13.6",
+  "wasmparser 0.261.0",
+  "wasmtime-environ",
+- "wasmtime-internal-core 50.0.3",
++ "wasmtime-internal-core",
+  "wasmtime-internal-cranelift",
+  "wasmtime-internal-fiber",
+  "wasmtime-internal-jit-debug",
+@@ -8370,15 +8214,15 @@ dependencies = [
+ 
+ [[package]]
+ name = "wasmtime-environ"
+-version = "50.0.3"
++version = "50.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a24cca20d8f3525071fcc71c0de558c754894934c43fb5550b4d23ada3523e92"
++checksum = "b01f0cafa0c74744447476886ca1c0baa99c07d2002369140f5832fbef6fb1a5"
+ dependencies = [
+  "anyhow",
+  "cpp_demangle 0.5.1",
+- "cranelift-bforest 0.137.3",
+- "cranelift-bitset 0.137.3",
+- "cranelift-entity 0.137.3",
++ "cranelift-bforest",
++ "cranelift-bitset",
++ "cranelift-entity",
+  "gimli 0.33.0",
+  "hashbrown 0.17.2",
+  "indexmap",
+@@ -8395,30 +8239,20 @@ dependencies = [
+  "wasmparser 0.261.0",
+  "wasmprinter 0.261.0",
+  "wasmtime-internal-component-util",
+- "wasmtime-internal-core 50.0.3",
++ "wasmtime-internal-core",
+ ]
+ 
+ [[package]]
+ name = "wasmtime-internal-component-util"
+-version = "50.0.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d58085475f745779eb5c2d5cd3d60695d280d9c2cf261f7e96e9949b293f7a82"
+-
+-[[package]]
+-name = "wasmtime-internal-core"
+-version = "49.0.5"
++version = "50.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7ad86a65d12c6a9202584ceb658c9a20cf5b25c32eed61c9be5e5f863f88f0d9"
+-dependencies = [
+- "hashbrown 0.17.2",
+- "libm",
+-]
++checksum = "37825b5597cb8e708468dcb3529b421e1de90eed8cc2e61448c6df210294bfb3"
+ 
+ [[package]]
+ name = "wasmtime-internal-core"
+-version = "50.0.3"
++version = "50.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b4668db5cde6343ae9c7c188741689d30bcefa40c70647b87be2afb2c14511aa"
++checksum = "50c48d3a7d53cd72b149ef54031783c7b66cbdf9fc4bc3b264e63992fb4051d9"
+ dependencies = [
+  "hashbrown 0.17.2",
+  "libm",
+@@ -8427,35 +8261,35 @@ dependencies = [
+ 
+ [[package]]
+ name = "wasmtime-internal-cranelift"
+-version = "50.0.3"
++version = "50.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8c5744433223d6dca55e8933510f73cf7e2aa06ca53e3f039fd3c309e315546a"
++checksum = "a5e555b7c6bcd18267698e51d4e713b2a51c599502f3d1988fbc4dbef8a7dbd1"
+ dependencies = [
+- "cranelift-codegen 0.137.3",
+- "cranelift-control 0.137.3",
+- "cranelift-entity 0.137.3",
+- "cranelift-frontend 0.137.3",
++ "cranelift-codegen",
++ "cranelift-control",
++ "cranelift-entity",
++ "cranelift-frontend",
+  "cranelift-native",
+  "gimli 0.33.0",
+  "itertools 0.14.0",
+  "log",
+  "object 0.40.0",
+- "pulley-interpreter 50.0.3",
++ "pulley-interpreter",
+  "smallvec",
+  "target-lexicon 0.13.6",
+  "thiserror 2.0.21",
+  "wasmparser 0.261.0",
+  "wasmtime-environ",
+- "wasmtime-internal-core 50.0.3",
++ "wasmtime-internal-core",
+  "wasmtime-internal-unwinder",
+  "wasmtime-internal-versioned-export-macros",
+ ]
+ 
+ [[package]]
+ name = "wasmtime-internal-fiber"
+-version = "50.0.3"
++version = "50.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ead05f9d1428e98562bef6d3c42c5c9911ac25373e9d5f6d81fa26a3efb74ae3"
++checksum = "68fd76f217ab62fe7058bf13adb41596662f8dce3020768a86996032ac35b235"
+ dependencies = [
+  "cc",
+  "libc",
+@@ -8467,9 +8301,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "wasmtime-internal-jit-debug"
+-version = "50.0.3"
++version = "50.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "89ea96d3eac206f9e088ebfc13a27f6353bdaa6a9e467e0ba9b05e00c79cee27"
++checksum = "d9d6ff8c3cdd29e7021429bb09a5952d37866a7ed9c1ad0929252c374000c44c"
+ dependencies = [
+  "cc",
+  "wasmtime-internal-versioned-export-macros",
+@@ -8477,22 +8311,22 @@ dependencies = [
+ 
+ [[package]]
+ name = "wasmtime-internal-jit-icache-coherence"
+-version = "50.0.3"
++version = "50.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "62a0d73e89a065e74332c8651d27bbc9fa1e4c7357ff219c3929aa9c02b6a31e"
++checksum = "0d8175e665e809047c26c5cb1b8b077c3f10cc450adcef5d845ed1a6b708885a"
+ dependencies = [
+  "libc",
+- "wasmtime-internal-core 50.0.3",
++ "wasmtime-internal-core",
+  "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+ name = "wasmtime-internal-unwinder"
+-version = "50.0.3"
++version = "50.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b413aca82d92129c193752d8109c1101d2b49090ea8e3028d7c7514dbb9750c2"
++checksum = "8990417ef2011a2155be1884af6f5f2f9f2773e2e11be3e88592c85cc74f84a2"
+ dependencies = [
+- "cranelift-codegen 0.137.3",
++ "cranelift-codegen",
+  "log",
+  "object 0.40.0",
+  "wasmtime-environ",
+@@ -8500,9 +8334,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "wasmtime-internal-versioned-export-macros"
+-version = "50.0.3"
++version = "50.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e084771993bee8dd7dd0af42f10b56e1f665d67c8adbef340991e268b03289d1"
++checksum = "fc87bd20576bd108d1496af1c1f6fdbb3cc6a57a0a98a1c3c54352b93e38362f"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+diff --git a/Cargo.toml b/Cargo.toml
+index 1a6ad02..f67e0d3 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -130,9 +130,9 @@ console = "0.16.1"
+ console-subscriber = "0.5.0"
+ cooked-waker = "5"
+ corosensei = "0.3.0"
+-cranelift-codegen = { version = "=0.136.5", default-features = false }
+-cranelift-entity = { version = "=0.136.5", default-features = false }
+-cranelift-frontend = { version = "=0.136.5", default-features = false }
++cranelift-codegen = { version = "=0.137.4", default-features = false }
++cranelift-entity = { version = "=0.137.4", default-features = false }
++cranelift-frontend = { version = "=0.137.4", default-features = false }
+ crc32fast = "1.5.0"
+ criterion = { version = "0.8.1", default-features = false }
+ crossbeam-channel = "0.5.15"
+diff --git a/lib/compiler-cranelift/Cargo.toml b/lib/compiler-cranelift/Cargo.toml
+index fb4557e..644e602 100644
+--- a/lib/compiler-cranelift/Cargo.toml
++++ b/lib/compiler-cranelift/Cargo.toml
+@@ -36,7 +36,6 @@ smallvec.workspace = true
+ target-lexicon.workspace = true
+ leb128.workspace = true
+ indexmap.workspace = true
+-regalloc2.workspace = true
+ serde_derive = { workspace = true, optional = true }
+ serde = { workspace = true, default-features = false, features = [
+   "derive",
+diff --git a/lib/compiler-cranelift/src/address_map.rs b/lib/compiler-cranelift/src/address_map.rs
+index cdef052..fe703b0 100644
+--- a/lib/compiler-cranelift/src/address_map.rs
++++ b/lib/compiler-cranelift/src/address_map.rs
+@@ -17,8 +17,15 @@ pub fn get_function_address_map(
+     // tuples.
+     let mcr = context.compiled_code().unwrap();
+     for &MachSrcLoc { start, end, loc } in mcr.buffer.get_srclocs_sorted() {
++        // The base of the function is applied by the time the code is compiled,
++        // and Cranelift's value for "no location" is not ours.
++        let loc = loc.as_abs();
+         instructions.push(InstructionAddressMap {
+-            srcloc: SourceLoc::new(loc.bits()),
++            srcloc: if loc.is_default() {
++                SourceLoc::default()
++            } else {
++                SourceLoc::new(loc.bits())
++            },
+             code_offset: start as usize,
+             code_len: (end - start) as usize,
+         });
+diff --git a/lib/compiler-cranelift/src/compiler.rs b/lib/compiler-cranelift/src/compiler.rs
+index 4841f6a..d58d2d3 100644
+--- a/lib/compiler-cranelift/src/compiler.rs
++++ b/lib/compiler-cranelift/src/compiler.rs
+@@ -25,10 +25,13 @@ use crate::{
+     unwind_plan::UnwindPlan,
+ };
+ use cranelift_codegen::{
+-    Context, FinalizedMachReloc, FinalizedRelocTarget, MachTrap,
++    Context, MachReloc, MachTrap, RelocTarget,
+     ir::{self, ExternalName, UserFuncName},
+ };
+ 
++#[cfg(feature = "unwind")]
++use cranelift_codegen::isa::unwind::{UnwindInfo as ClifUnwindInfo, UnwindInfoKind};
++
+ #[cfg(feature = "unwind")]
+ use cranelift_codegen::gimli::{
+     constants::DW_EH_PE_absptr,
+@@ -314,14 +317,22 @@ impl CraneliftCompiler {
+ 
+             #[cfg(feature = "unwind")]
+             let compact_unwind_encoding = if emit_macho_compact_unwind {
+-                Some(
+-                    compact_unwind_encoding_aarch64(&result.buffer.unwind_info).map_err(|error| {
+-                        CompileError::Codegen(format!(
+-                            "failed to encode aarch64 Mach-O compact unwind for function {}: {error}",
+-                            i.index()
+-                        ))
+-                    })?,
+-                )
++                let failed = |error: String| {
++                    CompileError::Codegen(format!(
++                        "failed to encode aarch64 Mach-O compact unwind for function {}: {error}",
++                        i.index()
++                    ))
++                };
++                let Some(ClifUnwindInfo::SystemV(prologue)) = result
++                    .create_unwind_info_of_kind(&*isa, UnwindInfoKind::SystemV)
++                    .map_err(|error| failed(error.to_string()))?
++                else {
++                    return Err(failed("no description of the prologue".to_owned()));
++                };
++                let cie = isa
++                    .create_systemv_cie()
++                    .ok_or_else(|| failed("no common information entry".to_owned()))?;
++                Some(compact_unwind_encoding_aarch64(&prologue, cie).map_err(failed)?)
+             } else {
+                 None
+             };
+@@ -821,17 +832,17 @@ impl Compiler for CraneliftCompiler {
+ fn mach_reloc_to_reloc(
+     module: &ModuleInfo,
+     func_index_map: &cranelift_entity::PrimaryMap<ir::UserExternalNameRef, ir::UserExternalName>,
+-    reloc: &FinalizedMachReloc,
++    reloc: &MachReloc,
+ ) -> Relocation {
+-    let FinalizedMachReloc {
++    let MachReloc {
+         offset,
+         kind,
+         addend,
+         target,
+     } = &reloc;
+     let name = match target {
+-        FinalizedRelocTarget::ExternalName(external_name) => external_name,
+-        FinalizedRelocTarget::Func(_) => {
++        RelocTarget::ExternalName(external_name) => external_name,
++        RelocTarget::Label(_) => {
+             unimplemented!("relocations to offset in the same function are not yet supported")
+         }
+     };
+diff --git a/lib/compiler-cranelift/src/eh.rs b/lib/compiler-cranelift/src/eh.rs
+index c4e7e6e..6d5029a 100644
+--- a/lib/compiler-cranelift/src/eh.rs
++++ b/lib/compiler-cranelift/src/eh.rs
+@@ -5,8 +5,13 @@
+ //! the tables without any runtime changes.
+ 
+ use cranelift_codegen::{
+-    ExceptionContextLoc, FinalizedMachCallSite, FinalizedMachExceptionHandler,
+-    isa::unwind::UnwindInst,
++    ExceptionContextLoc, MachCallSiteItem, MachExceptionHandler,
++    gimli::{
++        LittleEndian,
++        read::{self, BaseAddresses, CallFrameInstruction, CieOrFde, UnwindSection},
++        write::{Address, CommonInformationEntry, EhFrame, EndianVec, FrameTable},
++    },
++    isa::unwind::systemv,
+ };
+ use cranelift_entity::EntityRef;
+ use itertools::Itertools;
+@@ -41,7 +46,7 @@ pub struct FunctionLsdaData {
+ /// Build the LSDA for a single function given the finalized Cranelift
+ /// call-site metadata.
+ pub fn build_function_lsda<'a>(
+-    call_sites: impl Iterator<Item = FinalizedMachCallSite<'a>>,
++    call_sites: impl Iterator<Item = MachCallSiteItem<'a>>,
+     function_length: usize,
+     pointer_bytes: u8,
+     pcrel_type_table: bool,
+@@ -56,17 +61,17 @@ pub fn build_function_lsda<'a>(
+         // we use the latest landing pad.
+         for handler in site.exception_handlers {
+             match handler {
+-                FinalizedMachExceptionHandler::Tag(tag, offset) => {
+-                    landing_pad = Some(landing_pad.unwrap_or(*offset));
++                MachExceptionHandler::Tag(tag, offset) => {
++                    landing_pad = Some(landing_pad.unwrap_or(offset.as_offset()));
+                     catches.push(ExceptionType::Tag {
+                         tag: u32::try_from(tag.index()).expect("tag index fits in u32"),
+                     });
+                 }
+-                FinalizedMachExceptionHandler::Default(offset) => {
+-                    landing_pad = Some(landing_pad.unwrap_or(*offset));
++                MachExceptionHandler::Default(offset) => {
++                    landing_pad = Some(landing_pad.unwrap_or(offset.as_offset()));
+                     catches.push(ExceptionType::CatchAll);
+                 }
+-                FinalizedMachExceptionHandler::Context(context) => {
++                MachExceptionHandler::Context(context) => {
+                     // Context records are used by Cranelift to thread VMContext
+                     // information through the landing pad. We emit the LSDA
+                     // regardless of whether we see them; nothing to do here.
+@@ -403,7 +408,6 @@ pub fn build_compact_unwind_section(
+ const UNWIND_ARM64_MODE_FRAMELESS: u32 = 0x02000000;
+ const UNWIND_ARM64_MODE_FRAME: u32 = 0x04000000;
+ 
+-const UNWIND_ARM64_FRAMELESS_STACK_SIZE_SHIFT: u32 = 12;
+ const UNWIND_ARM64_FRAME_X19_X20_PAIR: u32 = 0x00000001;
+ const UNWIND_ARM64_FRAME_X21_X22_PAIR: u32 = 0x00000002;
+ const UNWIND_ARM64_FRAME_X23_X24_PAIR: u32 = 0x00000004;
+@@ -414,41 +418,76 @@ const UNWIND_ARM64_FRAME_D10_D11_PAIR: u32 = 0x00000200;
+ const UNWIND_ARM64_FRAME_D12_D13_PAIR: u32 = 0x00000400;
+ const UNWIND_ARM64_FRAME_D14_D15_PAIR: u32 = 0x00000800;
+ 
+-const STACK_SIZE_UNIT: u32 = 16;
++/// The frame pointer, x29, in DWARF's numbers.
++const DWARF_AARCH64_FP: u16 = 29;
++/// The link register, x30, in DWARF's numbers.
++const DWARF_AARCH64_LR: u16 = 30;
++/// The first vector register, v0, in DWARF's numbers.
++const DWARF_AARCH64_V0: u16 = 64;
++
++/// The compact unwind encoding of one function.
++///
++/// Cranelift hands out the prologue only as DWARF call frame instructions, so
++/// these are read back. They do not say how large a frame without a frame
++/// pointer is, and need not: on aarch64 Cranelift sets up a frame pointer for
++/// every function that takes stack space.
++pub fn compact_unwind_encoding_aarch64(
++    unwind_info: &systemv::UnwindInfo,
++    cie: CommonInformationEntry,
++) -> Result<u32, String> {
++    let mut table = FrameTable::default();
++    let cie = table.add_cie(cie);
++    table.add_fde(cie, unwind_info.to_fde(Address::Constant(0)));
++    let mut written = EhFrame(EndianVec::new(LittleEndian));
++    table
++        .write_eh_frame(&mut written)
++        .map_err(|error| error.to_string())?;
+ 
+-pub fn compact_unwind_encoding_aarch64(unwind_info: &[(u32, UnwindInst)]) -> Result<u32, String> {
+     let mut has_frame = false;
+-    let mut stack_size = 0u32;
+     let mut saved_int = HashSet::new();
+     let mut saved_float = HashSet::new();
++    let mut save = |register: u16| match register {
++        DWARF_AARCH64_FP | DWARF_AARCH64_LR => {}
++        DWARF_AARCH64_V0.. => {
++            saved_float.insert(register - DWARF_AARCH64_V0);
++        }
++        _ => {
++            saved_int.insert(register);
++        }
++    };
+ 
+-    for (_, inst) in unwind_info {
+-        match inst {
+-            UnwindInst::PushFrameRegs { .. } | UnwindInst::DefineNewFrame { .. } => {
+-                has_frame = true;
+-            }
+-            UnwindInst::StackAlloc { size } => {
+-                stack_size = stack_size
+-                    .checked_add(*size)
+-                    .ok_or_else(|| "aarch64 compact-unwind stack size overflow".to_string())?;
+-            }
+-            UnwindInst::SaveReg { reg, .. } => match reg.class() {
+-                regalloc2::RegClass::Int => {
+-                    saved_int.insert(reg.hw_enc());
+-                }
+-                regalloc2::RegClass::Float => {
+-                    saved_float.insert(reg.hw_enc());
++    let mut section = read::EhFrame::new(written.0.slice(), LittleEndian);
++    section.set_address_size(8);
++    let bases = BaseAddresses::default();
++    let mut entries = section.entries(&bases);
++    while let Some(entry) = entries.next().map_err(|error| error.to_string())? {
++        let CieOrFde::Fde(partial) = entry else {
++            continue;
++        };
++        let fde = partial
++            .parse(read::EhFrame::cie_from_offset)
++            .map_err(|error| error.to_string())?;
++        let mut instructions = fde.instructions(&section, &bases);
++        while let Some(instruction) = instructions.next().map_err(|error| error.to_string())? {
++            match instruction {
++                CallFrameInstruction::DefCfaRegister { register }
++                    if register.0 == DWARF_AARCH64_FP =>
++                {
++                    has_frame = true;
+                 }
+-                regalloc2::RegClass::Vector => {
+-                    return Err(
+-                        "aarch64 compact-unwind cannot encode vector register saves".to_owned()
+-                    );
++                CallFrameInstruction::Offset { register, .. }
++                | CallFrameInstruction::OffsetExtendedSf { register, .. } => save(register.0),
++                // The offset of the frame below the caller's, the place in the
++                // code and the signing state of the return address have no
++                // place in the encoding.
++                CallFrameInstruction::DefCfaOffset { .. }
++                | CallFrameInstruction::AdvanceLoc { .. }
++                | CallFrameInstruction::ValExpression { .. }
++                | CallFrameInstruction::Nop => {}
++                other => {
++                    return Err(format!("aarch64 compact-unwind cannot encode {other:?}"));
+                 }
+-            },
+-            UnwindInst::RegStackOffset { .. } => {
+-                return Err("aarch64 compact-unwind cannot encode RegStackOffset".to_owned());
+             }
+-            UnwindInst::Aarch64SetPointerAuth { .. } => {}
+         }
+     }
+ 
+@@ -456,16 +495,7 @@ pub fn compact_unwind_encoding_aarch64(unwind_info: &[(u32, UnwindInst)]) -> Res
+         if !saved_int.is_empty() || !saved_float.is_empty() {
+             return Err("aarch64 frameless compact-unwind cannot encode saved registers".into());
+         }
+-        if !stack_size.is_multiple_of(STACK_SIZE_UNIT) {
+-            return Err("aarch64 compact-unwind stack size must be 16-byte aligned".into());
+-        }
+-        let stack_units = stack_size / STACK_SIZE_UNIT;
+-        if stack_units > 0x0fff {
+-            return Err("aarch64 compact-unwind stack size is too large".into());
+-        }
+-        return Ok(
+-            UNWIND_ARM64_MODE_FRAMELESS | (stack_units << UNWIND_ARM64_FRAMELESS_STACK_SIZE_SHIFT)
+-        );
++        return Ok(UNWIND_ARM64_MODE_FRAMELESS);
+     }
+ 
+     let encode_saved_pair = |saved: &mut HashSet<_>, lo, hi, bit, class_name| match (
+@@ -668,3 +698,7 @@ fn uleb128_len(value: u64) -> usize {
+     let mut cursor = Cursor::new([0u8; 10]);
+     leb128::write::unsigned(&mut cursor, value).unwrap()
+ }
++
++#[cfg(test)]
++#[path = "eh_test.rs"]
++mod tests;
+diff --git a/lib/compiler-cranelift/src/eh_test.rs b/lib/compiler-cranelift/src/eh_test.rs
+new file mode 100644
+index 0000000..64ab7e1
+--- /dev/null
++++ b/lib/compiler-cranelift/src/eh_test.rs
+@@ -0,0 +1,83 @@
++use super::*;
++use cranelift_codegen::Context;
++use cranelift_codegen::control::ControlPlane;
++use cranelift_codegen::ir::{AbiParam, Function, InstBuilder, Signature, UserFuncName, types::I64};
++use cranelift_codegen::isa::unwind::{UnwindInfo, UnwindInfoKind};
++use cranelift_codegen::isa::{self, CallConv};
++use cranelift_codegen::settings::{self, Configurable};
++use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
++use target_lexicon::triple;
++
++/// The encoding of a function that keeps `kept` values over a call, or makes
++/// no call at all.
++fn encoding(kept: Option<usize>) -> u32 {
++    let mut flags = settings::builder();
++    // as the compiler has it for macOS: registers are saved in pairs
++    flags.enable("enable_compact_unwind_abi").unwrap();
++    let isa = isa::lookup(triple!("aarch64-apple-darwin"))
++        .unwrap()
++        .finish(settings::Flags::new(flags))
++        .unwrap();
++    let mut signature = Signature::new(CallConv::AppleAarch64);
++    signature.params.push(AbiParam::new(I64));
++    signature.returns.push(AbiParam::new(I64));
++    let mut function = Function::with_name_signature(UserFuncName::default(), signature.clone());
++    let mut builder_context = FunctionBuilderContext::new();
++    let mut builder = FunctionBuilder::new(&mut function, &mut builder_context);
++    let block = builder.create_block();
++    builder.append_block_params_for_function_params(block);
++    builder.switch_to_block(block);
++    let param = builder.block_params(block)[0];
++    let result = match kept {
++        None => builder.ins().iadd_imm(param, 1),
++        Some(kept) => {
++            let values: Vec<_> = (0..kept)
++                .map(|value| builder.ins().imul_imm(param, value as i64 + 3))
++                .collect();
++            let signature = builder.import_signature(signature);
++            let call = builder.ins().call_indirect(signature, param, &[param]);
++            let mut sum = builder.inst_results(call)[0];
++            for value in values {
++                sum = builder.ins().iadd(sum, value);
++            }
++            sum
++        }
++    };
++    builder.ins().return_(&[result]);
++    builder.seal_all_blocks();
++    builder.finalize(isa.frontend_config());
++
++    let mut context = Context::for_function(function);
++    let code = context
++        .compile(&*isa, &mut ControlPlane::default())
++        .unwrap();
++    let Some(UnwindInfo::SystemV(prologue)) = code
++        .create_unwind_info_of_kind(&*isa, UnwindInfoKind::SystemV)
++        .unwrap()
++    else {
++        panic!("no description of the prologue");
++    };
++    compact_unwind_encoding_aarch64(&prologue, isa.create_systemv_cie().unwrap()).unwrap()
++}
++
++#[test]
++fn a_leaf_function_has_no_frame() {
++    assert_eq!(encoding(None), UNWIND_ARM64_MODE_FRAMELESS);
++}
++
++#[test]
++fn a_function_that_calls_has_a_frame() {
++    assert_eq!(encoding(Some(0)), UNWIND_ARM64_MODE_FRAME);
++}
++
++#[test]
++fn the_saved_registers_are_in_the_encoding() {
++    assert_eq!(
++        encoding(Some(2)),
++        UNWIND_ARM64_MODE_FRAME | UNWIND_ARM64_FRAME_X19_X20_PAIR
++    );
++    assert_eq!(
++        encoding(Some(4)),
++        UNWIND_ARM64_MODE_FRAME | UNWIND_ARM64_FRAME_X19_X20_PAIR | UNWIND_ARM64_FRAME_X21_X22_PAIR
++    );
++}
+diff --git a/lib/types/src/serialize.rs b/lib/types/src/serialize.rs
+index 1a1150b..2d4cbd8 100644
+--- a/lib/types/src/serialize.rs
++++ b/lib/types/src/serialize.rs
+@@ -14,7 +14,7 @@ pub struct MetadataHeader {
+ impl MetadataHeader {
+     /// Current ABI version. Increment this any time breaking changes are made
+     /// to the format of the serialized data.
+-    pub const CURRENT_VERSION: u32 = 26;
++    pub const CURRENT_VERSION: u32 = 27;
+ 
+     /// Magic number to identify wasmer metadata.
+     const MAGIC: [u8; 8] = *b"WASMER\0\0";

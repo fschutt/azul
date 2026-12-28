@@ -28,6 +28,8 @@ use azul_crypto::{
 };
 use azul_storage::{CallLimits, HttpCall, Method, Transport};
 
+use crate::package::browser::KIT_MAX_BYTES;
+
 /// The domain that the release key signs a manifest under (`azlin_sign`, `azlin_verify`).
 pub const DOMAIN: &str = "azlin-install-manifest v1";
 
@@ -115,6 +117,9 @@ impl Part {
     }
 }
 
+/// The platform of the manifest line for PHP in the browsers of visitors: it is no program of a server, and one file for every processor.
+pub const PHP_FOR_BROWSERS: &str = "package-php-browser";
+
 /// What this program can speak to a server of. A release says with the line `needs-client N` which level the program that
 /// updates a server to it must have: it rises when a server reads a record, a package or a list that an older command line or an
 /// older AzWorkspace cannot write.
@@ -139,6 +144,8 @@ pub struct Release {
     /// The newest AzWorkspace that goes with the release, when the manifest names one (the line `azworkspace VERSION`).
     pub workspace: Option<String>,
     files: Vec<(Part, &'static str, Listed)>,
+    /// PHP for the browsers of visitors, when the release has it.
+    php_for_browsers: Option<Listed>,
 }
 
 impl Release {
@@ -326,7 +333,12 @@ pub fn parse_release(manifest: &str, now: u64) -> Result<Release, Failure> {
             }
         }
     }
-    Ok(Release { version: version.to_string(), serial, issued, needs_client, workspace, files })
+    let php_for_browsers = match listed(manifest, PHP_FOR_BROWSERS, now) {
+        Ok(file) => Some(file),
+        Err(failure) if failure.code == "no-server-build" => None,
+        Err(failure) => return Err(failure),
+    };
+    Ok(Release { version: version.to_string(), serial, issued, needs_client, workspace, files, php_for_browsers })
 }
 
 /// The newest release of the source. The highest serial seen is kept beside the programs, and a manifest with a lower one is
@@ -368,6 +380,31 @@ pub fn newest_text(source: &ServerSource) -> Result<(Release, String), Failure> 
 pub fn program(source: &ServerSource, release: &Release, part: Part, triple: &str) -> Result<PathBuf, Failure> {
     let file = release.file(part, triple).ok_or_else(|| refused("no-server-build", format!("the release {} has no {} for a server of {triple}", release.version, part.bin())))?;
     keep(source, file, &format!("{}-{triple}", part.bin()))
+}
+
+/// The file with PHP for the browsers of visitors of the newest release: the kept one when the manifest names its SHA-256, else fetched and kept.
+/// `None`: the release has none.
+///
+/// # Errors
+///
+/// As [`fetch`].
+pub fn php_for_browsers(source: &ServerSource) -> Result<Option<Vec<u8>>, Failure> {
+    let release = newest(source)?;
+    release.usable()?;
+    let Some(file) = &release.php_for_browsers else { return Ok(None) };
+    if file.size > KIT_MAX_BYTES {
+        return Err(bad(format!("{} has {} bytes, more than the runtime can have ({KIT_MAX_BYTES})", file.name, file.size)));
+    }
+    read_again(&keep(source, file, "php-browser")?, file).map(Some)
+}
+
+/// The kept file. It is read a second time, so it is compared a second time: every visitor runs these bytes.
+fn read_again(kept: &Path, file: &Listed) -> Result<Vec<u8>, Failure> {
+    let bytes = perm::read_capped(kept, KIT_MAX_BYTES)?;
+    if hex(&Suite::V1.digest(&[&bytes])) != file.sha256 {
+        return Err(refused("program-changed", format!("{} is not the file of the release any more", kept.display())));
+    }
+    Ok(bytes)
 }
 
 /// The program for a server of `triple`: the kept one when the manifest names its SHA-256, else fetched and kept. The manifest passes

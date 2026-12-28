@@ -192,3 +192,49 @@ fn the_holes_that_a_release_mends_stand_in_its_signed_manifest() {
     assert_eq!(holes("0.0.9"), [("AZ-1".to_string(), Some("0.1.0".to_string()))]);
     assert_eq!(holes("0.1.0"), []);
 }
+
+#[test]
+fn php_for_browsers_comes_from_the_signed_release_and_from_nowhere_else() {
+    let dir = TempDir::new("azproxy-php-browser");
+    let keys = release();
+    let php = b"azlin-php-browser 1 and more".to_vec();
+    let text = format!("{}file package-php-browser azproxy-package-php-browser {} {}\n", manifest(b"p", NOW), sha(&php), php.len());
+    let from = source(&dir, &keys, &text, b"p");
+    let there = dir.path().join("source/azproxy/azproxy-package-php-browser");
+    std::fs::write(&there, b"azlin-php-browser 1 and evil").unwrap();
+    assert!(php_for_browsers(&from).unwrap_err().message.contains("the manifest says"));
+    assert!(!from.cache.join("php-browser").exists());
+    std::fs::write(&there, &php).unwrap();
+    assert_eq!(php_for_browsers(&from).unwrap(), Some(php.clone()));
+    // the kept file is taken without the source, and a kept one that was changed is fetched again
+    std::fs::write(&there, b"other").unwrap();
+    assert_eq!(php_for_browsers(&from).unwrap(), Some(php.clone()));
+    std::fs::write(&there, &php).unwrap();
+    std::fs::write(from.cache.join("php-browser"), b"changed").unwrap();
+    assert_eq!(php_for_browsers(&from).unwrap(), Some(php));
+    let other = ServerSource { release: Some(release_hex(&release())), ..from };
+    assert!(php_for_browsers(&other).unwrap_err().message.contains("not signed by the release key"));
+
+    let dir = TempDir::new("azproxy-php-browser-none");
+    assert_eq!(php_for_browsers(&source(&dir, &keys, &manifest(b"p", NOW), b"p")).unwrap(), None);
+}
+
+#[test]
+fn a_kept_file_that_changes_before_it_is_read_again_is_refused() {
+    let dir = TempDir::new("azproxy-php-browser-again");
+    let kept = dir.path().join("php-browser");
+    let file = Listed { name: "php-browser".to_string(), sha256: sha(b"good"), size: 4 };
+    std::fs::write(&kept, b"good").unwrap();
+    assert_eq!(read_again(&kept, &file).unwrap(), b"good");
+    std::fs::write(&kept, b"evil").unwrap();
+    assert_eq!(read_again(&kept, &file).unwrap_err().code, "program-changed");
+}
+
+#[test]
+fn a_runtime_that_the_manifest_says_is_too_large_is_not_fetched() {
+    let dir = TempDir::new("azproxy-php-browser-large");
+    let keys = release();
+    let text = format!("{}file package-php-browser azproxy-package-php-browser {} {}\n", manifest(b"p", NOW), sha(b"x"), KIT_MAX_BYTES + 1);
+    let refused = php_for_browsers(&source(&dir, &keys, &text, b"p")).unwrap_err();
+    assert!(refused.message.contains("more than the runtime can have"), "{}", refused.message);
+}

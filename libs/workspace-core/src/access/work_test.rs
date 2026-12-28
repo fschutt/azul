@@ -274,7 +274,7 @@ fn one_lost_device_is_closed_and_the_rest_of_the_person_goes_on() {
     assert!(world.ws.person(&clara).is_some());
     // the mail server does not say on which device a sign-in is: that is asked about for any device
     let job = world.ws.lose_device(&c, &clara, "Fridge", world.now).unwrap().unwrap();
-    assert_eq!(world.ws.access.job(&job).unwrap().steps[0].work, Work::Hand(Hand::DeviceMail { address: clara.clone() }));
+    assert_eq!(world.ws.access.job(&job).unwrap().steps[0].work, Work::Hand(Hand::DeviceMail { address: "clara@example.org".to_string() }));
     world.ws.people.iter_mut().for_each(|p| p.mail = None);
     assert_eq!(world.ws.lose_device(&c, &clara, "Fridge", world.now).unwrap_err().key, "azworkspace-access-device-empty");
 }
