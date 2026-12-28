@@ -1,7 +1,7 @@
 //! What a server has that nobody can make again, and what becomes of it when azproxy, or one website, goes from there.
 //!
 //! [`look`] lists it and changes nothing: for each website its signed file, the folders that its app writes (uploads, a database in a file), the
-//! files that were replaced in them, the app's own keys, and the visitors with their passkeys. `save::save` puts all of that into one folder that only
+//! files that were replaced in them, the app's own keys, how visitors sign in, and the visitors with their passkeys. `save::save` puts all of that into one folder that only
 //! root reads, before anything is deleted. The keys of the server itself, the keys of the certificates and the passwords of other services
 //! (a database, a mail server) are in neither: they go for good, and the list names them.
 //!
@@ -63,7 +63,9 @@ impl Amount {
     }
 
     fn text(self) -> String {
-        format!("{} in {} file{}", size(self.bytes), self.files, if self.files == 1 { "" } else { "s" })
+        let plural = |count: u64| if count == 1 { "" } else { "s" };
+        let others = if self.others == 0 { String::new() } else { format!(" ({} link{} not kept)", self.others, plural(self.others)) };
+        format!("{} in {} file{}{others}", size(self.bytes), self.files, plural(self.files))
     }
 }
 
@@ -86,9 +88,17 @@ pub struct SiteHas {
     pub certificate: bool,
     /// Whether it has visitors with passkeys.
     pub visitors: bool,
+    /// Whether it has settings for the sign-in, with the key that makes the ids of its visitors.
+    pub access: bool,
 }
 
 impl SiteHas {
+    /// What it has, without how much.
+    pub(crate) fn names(&self) -> (&str, Standing, Vec<&str>, &[String], &[String], [bool; 4]) {
+        let data = self.data.iter().map(|(name, _)| name.as_str()).collect();
+        (&self.host, self.standing, data, &self.keys, &self.passwords, [self.version.is_some(), self.certificate, self.visitors, self.access])
+    }
+
     /// What is kept, in one line.
     #[must_use]
     pub fn kept_text(&self) -> String {
@@ -102,6 +112,9 @@ impl SiteHas {
         }
         if !self.keys.is_empty() {
             parts.push(format!("keys of the app: {}", names(&self.keys)));
+        }
+        if self.access {
+            parts.push("the settings of the sign-in".to_string());
         }
         if self.visitors {
             parts.push("visitors with their passkeys".to_string());
@@ -127,7 +140,7 @@ impl SiteHas {
     }
 
     fn has_nothing(&self) -> bool {
-        self.version.is_none() && self.data.is_empty() && self.replaced.files == 0 && self.keys.is_empty() && !self.visitors
+        self.version.is_none() && self.data.is_empty() && self.replaced.files == 0 && self.keys.is_empty() && !self.visitors && !self.access
     }
 
     fn to_json(&self) -> Value {
@@ -141,6 +154,7 @@ impl SiteHas {
             "passwords": self.passwords,
             "certificate": self.certificate,
             "visitors": self.visitors,
+            "access": self.access,
         })
     }
 
@@ -157,6 +171,7 @@ impl SiteHas {
             passwords: words(&value["passwords"])?,
             certificate: value["certificate"].as_bool()?,
             visitors: value["visitors"].as_bool()?,
+            access: value["access"].as_bool()?,
         })
     }
 }
@@ -346,7 +361,10 @@ struct Secrets {
 fn secrets(root: &Path, host: &str, folder: Option<&Path>) -> Result<Secrets, Failure> {
     let mut found = Secrets::default();
     let Some(dir) = below(root, &["secrets", host])? else { return Ok(found) };
-    let relay = folder.map(|folder| crate::relay::store::secrets_named(&Store::new(folder).relay_dir())).unwrap_or_default();
+    // The newest folder of the site that has settings of a relay says which name is its password. A name that only an older one used can be a key
+    // of the app by now.
+    let removed = removed_of(root, host)?.into_iter().rev();
+    let relay = folder.map(Path::to_path_buf).into_iter().chain(removed).map(|folder| crate::relay::store::secrets_named(&Store::new(&folder).relay_dir())).find(|named| !named.names.is_empty()).unwrap_or_default();
     for (name, kind) in entries(&dir)? {
         if !kind.is_file() || name.starts_with('.') {
             continue;
@@ -360,14 +378,8 @@ fn secrets(root: &Path, host: &str, folder: Option<&Path>) -> Result<Secrets, Fa
     Ok(found)
 }
 
-/// The files that go when the website `host` is taken away: the folder of the certificate in each of its removed folders, and the passwords of other
-/// services.
-///
-/// # Errors
-///
-/// As [`look`].
-pub(crate) fn doors(root: &Path, host: &str) -> Result<Vec<PathBuf>, Failure> {
-    let mut found = Vec::new();
+/// The folders of `host` in `sites/.removed`, the oldest first.
+fn removed_of(root: &Path, host: &str) -> Result<Vec<PathBuf>, Failure> {
     let mut names: Vec<(u64, u32, PathBuf)> = Vec::new();
     if let Some(removed) = below(root, &["sites", ".removed"])? {
         for (name, kind) in entries(&removed)? {
@@ -378,19 +390,25 @@ pub(crate) fn doors(root: &Path, host: &str) -> Result<Vec<PathBuf>, Failure> {
         }
     }
     names.sort();
-    // What the relay of any of them named is a password; the newest folder may have lost the settings that name it.
-    let mut passwords = secrets(root, host, None)?.passwords;
-    for (_, _, folder) in &names {
-        passwords.extend(secrets(root, host, Some(folder))?.passwords);
+    Ok(names.into_iter().map(|(_, _, folder)| folder).collect())
+}
+
+/// The files that go when the website `host` is taken away: the folder of the certificate in each of its removed folders, and the passwords of other
+/// services.
+///
+/// # Errors
+///
+/// As [`look`].
+pub(crate) fn doors(root: &Path, host: &str) -> Result<Vec<PathBuf>, Failure> {
+    let mut found = Vec::new();
+    for folder in &removed_of(root, host)? {
         if let Some(tls) = Store::new(folder).bundle_file().parent() {
             if let Some(tls) = tls.file_name().and_then(|name| name.to_str()).map(|name| below(folder, &[name])).transpose()?.flatten() {
                 found.push(tls);
             }
         }
     }
-    passwords.sort();
-    passwords.dedup();
-    found.extend(passwords.iter().map(|name| root.join("secrets").join(host).join(name)));
+    found.extend(secrets(root, host, None)?.passwords.iter().map(|name| root.join("secrets").join(host).join(name)));
     Ok(found)
 }
 
@@ -447,7 +465,11 @@ pub fn look(root: &Path, runner: Option<&Path>, only: Option<&str>) -> Result<Li
             Some(folder) => is_file(&crate::visitor::journal::file(&Store::new(folder)))?,
             None => false,
         };
-        sites.push(SiteHas { host, standing: place.standing, version, data, replaced, keys, passwords, certificate, visitors });
+        let access = match folder {
+            Some(folder) => is_file(&crate::visitor::access::file(&Store::new(folder)))?,
+            None => false,
+        };
+        sites.push(SiteHas { host, standing: place.standing, version, data, replaced, keys, passwords, certificate, visitors, access });
     }
     Ok(Listing { sites })
 }

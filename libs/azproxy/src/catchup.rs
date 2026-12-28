@@ -304,7 +304,10 @@ pub fn answer(proxy: &Store, path: &str, client: Option<IpAddr>, rng: &mut dyn R
             let own = proxy.bridge_public().ok().and_then(|key| { let id = fingerprint(&key); list.members.iter().find(|member| member.id == id).cloned() });
             match limits_of(proxy).and_then(|limits| certshare::export(proxy, host, &asked.network, own.as_ref(), &limits, now)) {
                 // It is wiped after it was sealed.
-                Some(bytes) => return Some(sealed(&asked, &bytes, rng, now)),
+                Some(bytes) => return Some(match certshare::signed(proxy, &asked.network, host, &asked.key, &bytes, rng, now) {
+                    Ok(bytes) => sealed(&asked, &bytes, rng, now),
+                    Err(failure) => http::plain(500, &failure.message, now),
+                }),
                 None => return Some(http::plain(404, "not found", now)),
             }
         }
@@ -706,7 +709,7 @@ impl CatchUp<'_> {
             }
             let question = Question { network: told.network.to_string(), key: public.to_vec(), what: What::Certificate { host: host.to_string() } };
             let Some(bytes) = self.ask(told.address, told.peer.port, &question, secret, certshare::most_bytes(self.limits), proxylist::PEER_SECONDS) else { continue };
-            match certshare::take(self.store, host, told.network, &bytes, self.limits, now) {
+            match certshare::opened(&bytes, &told.peer.link, told.network, host, public, now).and_then(|bytes| certshare::take(self.store, host, told.network, bytes, self.limits, now)) {
                 Ok(shared) => {
                     done.push(host);
                     match shared {

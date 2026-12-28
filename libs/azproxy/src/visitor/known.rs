@@ -164,6 +164,16 @@ pub fn note_newest(home: &Home, site: &str, family: &str, serial: u64) -> Result
     perm::write_file(&newest_file(home, site), text.as_bytes(), 0o600, true)
 }
 
+/// Notes `serial` as the only one of `site`, whatever was noted before: for an owner who begins again, and for a note that nobody took.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn begin_newest(home: &Home, site: &str, family: &str, serial: u64) -> Result<(), Failure> {
+    perm::make_private_dir(&home.dir().join("access"))?;
+    perm::write_file(&newest_file(home, site), format!("{family} {serial}\n").as_bytes(), 0o600, true)
+}
+
 /// A version of `site` went to a server from here. What is known of settings stays.
 ///
 /// # Errors

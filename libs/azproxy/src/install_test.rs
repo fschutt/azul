@@ -755,6 +755,7 @@ fn a_new_server_on_the_internet_is_there_for_visitors_without_a_flag() {
         ("another program has the port", "8.8.8.8", "SETTINGS=0\nFREE_80=1\n", None),
         ("it is in the house", "192.168.1.9", NEW, None),
         ("an address was named", "8.8.8.8", NEW, Some("127.0.0.1")),
+        ("a network of machines (Tailscale)", "100.64.7.7", NEW, None),
     ] {
         let (_, _, script) = first_install(host, more, |args| args.bind = change.map(str::to_string));
         assert_eq!(lines(&script), lines(&plain), "{what}");
