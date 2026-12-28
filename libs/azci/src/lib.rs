@@ -232,6 +232,7 @@ mod system;
 pub mod terminal;
 mod verdict;
 mod static_reading;
+mod standing;
 pub mod stats;
 pub mod stats_cmd;
 mod step_class;

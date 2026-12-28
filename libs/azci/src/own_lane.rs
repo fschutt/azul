@@ -40,7 +40,9 @@ use crate::{
     job_run::{self, StepReport},
     native_linux, nodejs, own_box,
     own_end::{BoxEnd, Has, Left, Limit, NotStarted, Refused},
-    own_limits, private, processor, runner, system,
+    own_limits, private, processor, runner,
+    standing::KeptFor,
+    system,
     tool_version::{self, Ours, Program},
     verdict::{JobVerdict, Lane},
     workflow::{self, Workflow},
@@ -1388,14 +1390,14 @@ fn of_the_default(clone: &Path, sha: &str) -> bool {
 }
 
 impl Own {
-    /// `branch`: the run is for this one. `door`: the address of the door of the job, the only way out of its box. `rules`: those of the run.
+    /// `branch`: the run is for this one. `kept_for`: only a commit of the main branch leaves something for the next jobs. `door`: the address of the door of the job, the only way out of its box. `rules`: those of the run.
     #[allow(clippy::too_many_arguments)]
-    pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>, rules: &Rules) -> Result<Own, String> {
+    pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>, rules: &Rules, kept_for: &KeptFor) -> Result<Own, String> {
         let let_in = admitted(&store.root, checkout)?;
         let Admitted { repo, top: checkout, .. } = &let_in;
         let line = in_its_box(repo, rules)?;
         // what a run of another branch leaves is not what the runs of the default branch begin with: a place of its own, and of the caches it reads only
-        let keeps = branch.map_or_else(|| of_the_default(checkout, sha), |branch| branch == default_branch(checkout));
+        let keeps = kept_for.is_main();
         let name = place_of(&plan.job_env)? + if keeps { "" } else { "-other" };
         let record = Record::start(store, &of.id, checkout)?;
         let job = record.job.clone();

@@ -18,6 +18,7 @@ use crate::{
     azci_json::{self, Ask, File, Met, Once, Rules},
     branches::{Branches, Stands},
     refusal::Fault,
+    standing::KeptFor,
 };
 
 /// The most bytes of the rules that a run hands to a job.
@@ -184,6 +185,8 @@ pub struct Loaded {
     pub withheld: Vec<Withheld>,
     /// What a report says about the file, one line each.
     pub notes: Vec<String>,
+    /// Which kept things the run may write.
+    pub kept_for: KeptFor,
     #[serde(skip)]
     pub commit_status: crate::azci_approve::CommitStatus,
 }
