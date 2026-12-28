@@ -2867,6 +2867,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-directory",
  "azlin-keyfind",
+ "azlin-mail-core",
  "azlin-metrics",
  "azlin-sdt",
  "azlin-secrets",

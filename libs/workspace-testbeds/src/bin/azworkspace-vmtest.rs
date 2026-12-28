@@ -143,7 +143,7 @@ echo "MAIL-COUNT=${{COUNT:-unknown}}"
 fn send_script(address: &str, domain: &str) -> String {
     format!(
         r#"printf 'From: probe@example.net\r\nTo: {address}\r\nSubject: azworkspace vmtest\r\n\r\nthe one mail of the test\r\n' > /tmp/azworkspace-vmtest.eml
-curl -s --url smtp://127.0.0.1:25 --mail-from probe@example.net --mail-rcpt '{address}' -T /tmp/azworkspace-vmtest.eml && echo "SENT={domain}"
+curl -s --url smtp://127.0.0.1:25/probe.example.net --mail-from probe@example.net --mail-rcpt '{address}' -T /tmp/azworkspace-vmtest.eml && echo "SENT={domain}"
 rm -f /tmp/azworkspace-vmtest.eml
 "#
     )

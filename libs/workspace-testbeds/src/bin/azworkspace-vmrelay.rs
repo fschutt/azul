@@ -294,7 +294,7 @@ impl Server<'_> {
              cat \"$Z\"\n\
              printf -- '\\r\\n--AZB--\\r\\n'\n\
              }} > \"$M\"\n\
-             curl -sS --url smtp://127.0.0.1:25 --mail-from noreply-dmarc@reporter.example --mail-rcpt 'postmaster@{domain}' -T \"$M\" 2>&1 && echo SENT=yes || echo SENT=no\n\
+             curl -sS --url smtp://127.0.0.1:25/probe.example.net --mail-from noreply-dmarc@reporter.example --mail-rcpt 'postmaster@{domain}' -T \"$M\" 2>&1 && echo SENT=yes || echo SENT=no\n\
              rm -f \"$X\" \"$Z\" \"$M\"\n"
         );
         self.run(&script, 60).1
@@ -323,7 +323,7 @@ impl Server<'_> {
         let script = format!(
             "F=$(mktemp)\n\
              printf 'From: probe@example.net\\r\\nTo: {address}\\r\\nSubject: azworkspace vmrelay local\\r\\n\\r\\nthe local mail of the test\\r\\n' > \"$F\"\n\
-             curl -sS --url smtp://127.0.0.1:25 --mail-from probe@example.net --mail-rcpt '{address}' -T \"$F\" 2>&1 && echo SENT=yes || echo SENT=no\n\
+             curl -sS --url smtp://127.0.0.1:25/probe.example.net --mail-from probe@example.net --mail-rcpt '{address}' -T \"$F\" 2>&1 && echo SENT=yes || echo SENT=no\n\
              rm -f \"$F\"\n"
         );
         self.run(&script, 60).1

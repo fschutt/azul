@@ -55,6 +55,9 @@ tokio = { version = "1", default-features = false, features = ["rt", "net", "tim
 # by the owner on 2026-12-19) and `p256` signs with an ECDSA P-256 key in the agent.
 ssh-key = { version = "=0.7.0-rc.13", default-features = false, features = ["std", "encryption", "p256"], optional = true }
 
+# `mail_names`: the check of a signature (DKIM) with the key out of DNS.
+azlin-mail-core = { path = "../mail-core", default-features = false, optional = true }
+
 # The agent's socket asks the kernel which program is at the other end (LOCAL_PEERPID on macOS,
 # SO_PEERCRED on Linux) and reads its program file (`ssh_agent_peer`).
 [target.'cfg(unix)'.dependencies]
@@ -65,6 +68,8 @@ libc = "0.2"
 real-stalwart-tests = []
 real-sshd-tests = []
 russh = ["dep:russh", "dep:tokio", "dep:ssh-key"]
+# The signature and the records of the check of the mail (`mail_names`), with the code AzMail checks its mail with.
+mail-names = ["dep:azlin-mail-core"]
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).
