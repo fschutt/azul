@@ -79,8 +79,6 @@ pub struct Bed {
     programs: Vec<(&'static str, Program)>,
     /// The values of every JavaScript action that ran, with the secrets by their names.
     pub calls: Vec<Json>,
-    /// The hosts that each of them could reach.
-    pub hosts: Vec<Vec<String>>,
     /// The variables that came over the standard input of each step, and how many values were blanked in its log only.
     pub blank: Vec<usize>,
     pub handed: Vec<Vec<String>>,
@@ -90,7 +88,7 @@ impl Bed {
     pub fn new(name: &str) -> Bed {
         let root = scratch(name);
         fs::create_dir_all(root.join("work")).unwrap();
-        Bed { root, secrets: BTreeMap::new(), given: BTreeSet::new(), grant: Grant::default(), programs: Vec::new(), calls: Vec::new(), hosts: Vec::new(), handed: Vec::new(), blank: Vec::new() }
+        Bed { root, secrets: BTreeMap::new(), given: BTreeSet::new(), grant: Grant::default(), programs: Vec::new(), calls: Vec::new(), handed: Vec::new(), blank: Vec::new() }
     }
 
     /// The function that stands for the program whose path ends in `file`.
@@ -168,7 +166,6 @@ impl Exec for Bed {
             let main = call["main"].as_str().unwrap().to_string();
             assert!(work.join(main.strip_prefix(&format!("{GUEST_ROOT}/")).unwrap()).is_file(), "{main}");
             fs::write(&log, "").unwrap();
-            self.hosts.push(self.grant.hosts.clone());
             self.calls.push(call.clone());
             let program = self.programs.iter().find(|(end, _)| main.ends_with(end)).unwrap_or_else(|| panic!("no program {main}")).1;
             program(&work, &call)

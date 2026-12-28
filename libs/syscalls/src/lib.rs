@@ -58,14 +58,13 @@ pub enum Local {
     Closed,
 }
 
-/// The sockets for the internet. Where they lead is looked at when they connect ([`ways`]); UDP needs no connection, so nobody looks at that.
+/// The sockets for the internet. Where they lead is looked at when they connect ([`ways`]). UDP needs no connection, so nobody could look at that, and no
+/// engine has it: a door asks the DNS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Internet {
     /// None at all.
     Closed,
     Tcp,
-    /// And UDP, for an engine that asks the DNS by itself.
-    TcpAndUdp,
 }
 
 /// Who hears of a call that an engine may not make.
@@ -266,12 +265,9 @@ fn internet(open: Internet, refused: &impl Fn(u32) -> u32) -> Vec<Step> {
         out
     };
     let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
-    then.extend(when(STREAM, &by_protocol(match open { Internet::Closed => &[], Internet::Tcp | Internet::TcpAndUdp => &OF_STREAMS }, OPEN)));
-    then.extend(when(DATAGRAM, &match open {
-        Internet::TcpAndUdp => by_protocol(&[0, 17], OPEN),
-        // the C library sorts the addresses of a name with such a socket and goes on without: refused, and not told
-        Internet::Closed | Internet::Tcp => by_protocol(&[0], NO_SUCH_SOCKET),
-    }));
+    then.extend(when(STREAM, &by_protocol(match open { Internet::Closed => &[], Internet::Tcp => &OF_STREAMS }, OPEN)));
+    // the C library sorts the addresses of a name with such a socket and goes on without: refused, and not told
+    then.extend(when(DATAGRAM, &by_protocol(&[0], NO_SUCH_SOCKET)));
     then.push(answer(refused(NO_SUCH_SOCKET)));
     [2, 10].iter().flat_map(|family| when(*family, &then)).collect()
 }

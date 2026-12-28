@@ -9,7 +9,7 @@ fn workspace(name: &str) -> Held<Workspace> {
     let job = store.create(&Spec::default()).expect("a job");
     fs::write(job.work().join("generated.txt"), "made by the run").expect("a file of the run");
     let shared = job.make_shared().expect("the shared folders");
-    Held::new(Workspace { job, secrets: azlin_secrets::Zeroizing::new(Vec::new()), hosts: Vec::new(), via: None, shared }, root)
+    Held::new(Workspace { job, secrets: azlin_secrets::Zeroizing::new(Vec::new()), via: None, shared }, root)
 }
 
 #[test]

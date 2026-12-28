@@ -63,10 +63,6 @@ fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBu
         Net::Closed => {}
         // a rule for an address knows `localhost` and `*` only
         Net::Door(door) => text.push_str(&format!("(allow network-outbound (remote tcp \"localhost:{}\"))\n", door.port())),
-        Net::Ports(ports) => {
-            ports.iter().for_each(|port| text.push_str(&format!("(allow network-outbound (remote tcp \"*:{port}\"))\n")));
-            text.push_str("(allow network-outbound (remote udp \"*:53\") (literal \"/private/var/run/mDNSResponder\"))\n");
-        }
     }
     text.push_str("(deny process-fork)\n(deny file-write-setugid)\n");
     Ok((text, named))

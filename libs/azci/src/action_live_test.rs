@@ -124,7 +124,6 @@ fn a_javascript_action_gets_its_inputs_and_gives_its_outputs() {
     assert_eq!(call["platform"], "linux");
     // the program after the job has the same inputs, and what the action noted for itself
     assert_eq!((env_of(&bed.calls[1], "INPUT_TEXT"), env_of(&bed.calls[1], "STATE_pid")), ("hello a", "7"));
-    assert!(bed.hosts.iter().all(Vec::is_empty), "no network without a token");
 }
 
 #[test]
@@ -245,7 +244,6 @@ fn a_secret_goes_to_the_step_that_names_it_and_into_no_file() {
     // the quote of the secret ends the text of the script, as it does on GitHub: the paste is a paste
     assert_eq!(step(&report, "pasted").end, StepEnd::Failed, "{}", bed.log());
     assert_eq!(bed.handed[..3], [vec!["GITHUB_TOKEN".to_string()], vec![], vec!["OTHER".to_string()]]);
-    assert_eq!(bed.hosts[0], ["api.github.com:443", "uploads.github.com:443"], "the action was given the token");
     let mut files = vec![bed.root.join("work")];
     while let Some(at) = files.pop() {
         if at.is_dir() {

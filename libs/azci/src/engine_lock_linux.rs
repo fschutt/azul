@@ -157,11 +157,9 @@ impl Watch {
 /// Puts the lock on the process that `command` starts.
 pub fn put(command: &mut Command, program: &Path, version: u32, reach: &Reach) -> Result<Watch, String> {
     let rules = rules_of(program, version, reach)?;
-    // the engine asks the DNS by itself only where no door does it
     let (sockets, internet) = match &reach.net {
         Net::Closed => (azlin_syscalls::Internet::Closed, Internet::Closed),
         Net::Door(door) => (azlin_syscalls::Internet::Tcp, Internet::Only(*door)),
-        Net::Ports(ports) => (azlin_syscalls::Internet::TcpAndUdp, Internet::Ports(ports.iter().copied().chain([53]).collect())),
     };
     let local = if reach.loopback.is_some() { Local::Open } else { Local::Closed };
     let (calls, ear) = linux::ready(Who::CiEngine(Sockets { local, internet: sockets })).map_err(|e| format!("the lock of the engine: {e}"))?;

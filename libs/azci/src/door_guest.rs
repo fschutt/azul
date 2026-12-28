@@ -81,8 +81,6 @@ pub fn lead(args: &mut Vec<String>, via: &Via) {
     if args.first().is_none_or(|first| first != "run") {
         return;
     }
-    // the older way for an action that was handed the token
-    args.retain(|arg| !arg.starts_with("--net="));
     let mut own = vec![format!("{OPTION}={}", via.address)];
     own.extend(via.loopback.as_ref().map(|folder| format!("--net-loopback={}", folder.display())));
     args.splice(1..1, own);
@@ -220,13 +218,13 @@ impl Provider for Away {
     }
 }
 
-/// A door for the packages of an image: it leads to `hosts` and nowhere else, knows no secret and answers for nobody. With the variables by which
-/// apt finds it.
-pub fn for_packages(hosts: &[&str], seconds: u64) -> Result<(Door, Vec<(String, String)>), String> {
+/// A door for the packages of `whom`: it leads to `hosts` and nowhere else, knows no secret and answers for nobody. With the variables by which apt and
+/// the engine find it.
+pub fn for_packages(whom: &str, hosts: &[&str], seconds: u64) -> Result<(Door, Vec<(String, String)>), String> {
     let rules = crate::azci_json::Rules { derived: hosts.iter().map(|host| (*host).to_string()).collect(), ..Default::default() };
     let (vault, _) = Vault::new(&Values::default(), &BTreeMap::new(), BTreeSet::new())?;
     let setup = Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world: Box::new(Web::new(&[])?), log: None, token: door_secrets::word("ghs_")?, straight: true, public_only: true };
-    let door = Door::open("the image of the boxes", seconds, setup)?;
+    let door = Door::open(whom, seconds, setup)?;
     let pass = door.step(1, "packages", false, false)?;
     let proxy = format!("http://azci:{}@{}", pass.word.trim_start_matches("Bearer "), door.address());
     let variables = PROXIES[..2].iter().chain([&PLAIN_PROXY]).map(|name| ((*name).to_string(), proxy.clone())).collect();

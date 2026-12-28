@@ -163,10 +163,8 @@ pub fn state(lock: Result<Lock, String>) -> String {
 pub enum Net {
     #[default]
     Closed,
-    /// The door of the job.
+    /// The door of the job, or the one to the registry of Wasmer.
     Door(std::net::SocketAddr),
-    /// These ports of any address, and the DNS.
-    Ports(Vec<u16>),
 }
 
 /// What one process of the engine needs of this machine.
