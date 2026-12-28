@@ -28,14 +28,15 @@ const OPEN_PX: isize = 106;
 
 // ---- the window ----
 
-/// A ribbon command: its icon over its label.
+/// A ribbon command: its icon over its label. The label's line is 14 px in every font: two commands (100 px) stand in a column
+/// of the open band and one in the closed band's.
 fn button(group: usize, b: usize) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; align-items: center; padding: 2px 4px;")
         .with_child(Dom::create_div().with_css("width: 32px; height: 32px; background: #8899aa;"))
         .with_child(
             Dom::create_div_with_text(format!("Command {group}.{b}"))
-                .with_css("font-size: 12px;"),
+                .with_css("font-size: 12px; line-height: 14px;"),
         )
 }
 
