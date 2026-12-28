@@ -4,9 +4,8 @@
 //! names the newest key. A program cannot tell the two apart: the file is missing now, and may be there at the next look.
 //!
 //! The files of the space are read without it, because their keys are sealed anew at each key change. Two things need the older keys. Each line of a log
-//! stays under the key of its day. And the folder of a log or a document is named by the first key, so that the drive does not learn the name: the
-//! document "plan" lies in `d/3f…/`, a keyed hash of "plan". Whoever took the newest key for the first one would look into another folder. There "plan" is
-//! empty, and what is typed goes into a second "plan".
+//! stays under the key of its day. And the folder of a log or a document is named by a key that is derived from the first one ([`crate::names`]). Whoever
+//! took the newest key for the first one would look into another folder. There the document "plan" is empty, and what is typed goes into a second "plan".
 
 use azul_storage::{crypto::DriveKey, DriveError};
 

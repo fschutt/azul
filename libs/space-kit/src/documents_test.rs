@@ -289,38 +289,32 @@ fn a_new_key_after_somebody_went_opens_for_those_who_were_there_all_the_time() {
     assert_eq!(texts(&mut ben)[3].as_deref(), Some("after"));
 }
 
-/// The boxes with the older keys of the space "team".
-fn older_boxes(w: &World) -> Vec<String> {
-    names_below(w, "s/").into_iter().filter(|key| key.contains("/o/")).collect()
-}
-
-fn names_below(w: &World, folder: &str) -> Vec<String> {
-    azul_storage::ops::list_all(w.drive().as_ref(), folder).unwrap().into_iter().map(|object| object.key).collect()
-}
-
 /// Anna has typed "one" into "letter", and the space has got a new key. The file with the older keys is not there yet when she opens "letter" on her
-/// other computer: she is told so, and no second "letter" begins. The file arrives: "one" is there, and she types on.
+/// other computer. She finds "one" and types "two" behind it: the entry of the key change says where "letter" lies.
 #[test]
-fn a_document_waits_for_the_older_keys_and_no_second_one_begins() {
+fn a_document_is_found_while_the_older_keys_are_missing() {
     let w = world(Role::Editor);
     let mut anna = w.doc(&w.anna);
     anna.add(0, b"one").unwrap();
     w.anna.invite_device().unwrap();
     w.anna.withdraw(&w.anna.invitations().unwrap()[0].id).unwrap();
     assert_eq!(texts(&mut w.doc(&w.anna)), [Some("one".to_string())]);
-    let boxes = older_boxes(&w);
+    let below = |part: &str| -> Vec<String> {
+        let all = azul_storage::ops::list_all(w.drive().as_ref(), "s/").unwrap();
+        all.into_iter().map(|object| object.key).filter(|key| key.contains(part)).collect()
+    };
+    let boxes = below("/o/");
     assert_eq!(boxes.len(), 1, "{boxes:?}");
     let late = w.drive().get(&boxes[0]).unwrap();
     w.drive().delete(&boxes[0]).unwrap();
     let space = w.computers[0].connect().unwrap().space("team", false).unwrap();
-    let before = names_below(&w, "s/");
-    let why = space.document("letter").map(|_| ()).unwrap_err();
-    assert!(why.to_string().contains("have not arrived yet"), "{why}");
-    assert_eq!(names_below(&w, "s/"), before);
-    w.drive().put(&boxes[0], &late).unwrap();
     let mut again = space.document("letter").unwrap();
     assert_eq!((again.id(), texts(&mut again)), (anna.id(), vec![Some("one".to_string())]));
     assert_eq!(again.add(1, b"two").unwrap(), 2);
+    let folder = anna.at("");
+    assert!(below("/d/").iter().all(|key| key.starts_with(&folder)), "there is one folder, {folder}");
+    w.drive().put(&boxes[0], &late).unwrap();
+    assert_eq!(texts(&mut w.doc(&w.ben)), [Some("one".to_string()), Some("two".to_string())]);
 }
 
 #[test]
