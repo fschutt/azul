@@ -101,7 +101,10 @@ fn a_printed_add_path_changes_no_later_step() {
     let flow = job("      - name: prints\n        run: echo '::add-path::/work/planted'\n      - name: after\n        run: case \":$PATH:$(cat .azci-github-path 2>/dev/null):\" in *planted*) exit 9 ;; esac\n");
     let report = bed.run(&flow, &source);
     assert_eq!(states(&report), [("prints", StepEnd::Passed), ("after", StepEnd::Passed)], "{:?}", report.steps);
-    assert!(bed.log().contains("::add-path::/work/planted"), "the step did print it");
+    // the bed keeps the log of the last step only
+    let prints = bed.run(&job("      - name: prints\n        run: echo '::add-path::/work/planted'\n"), &source);
+    assert_eq!(states(&prints), [("prints", StepEnd::Passed)]);
+    assert!(bed.log().contains("::add-path::/work/planted"), "the step does print it");
 }
 
 #[test]

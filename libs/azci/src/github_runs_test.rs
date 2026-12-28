@@ -30,7 +30,8 @@ fn a_run_is_told_with_its_jobs_and_its_artifact_comes_as_a_zip() {
     assert_eq!(bed.ask("GET", &url, &[], b"").unwrap().status, 302);
     let zip = bed.fetch(&url, &[]);
     assert!(zip.starts_with(b"PK\x03\x04") && zip.windows(7).any(|part| part == b"out.txt"));
-    assert_eq!(bed.get("/actions/artifacts?name=other")["total_count"], json!(1));
+    assert_eq!(bed.get("/actions/artifacts?name=site")["total_count"], json!(1));
+    assert_eq!(bed.get(&format!("/actions/runs/{}/artifacts", new.value()))["artifacts"][0]["name"], "other");
     assert!(std::fs::read_dir(bed.local.store.root.join("ci-door")).unwrap().next().is_none(), "no zip stays behind");
     let logs = bed.fetch(&format!("https://api.github.com/repos/acme/site/actions/runs/{id}/logs"), &[]);
     assert!(logs.windows(9).any(|part| part == b"build.log"));

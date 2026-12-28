@@ -954,7 +954,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--wait", "SECONDS", "with discover: how long to listen (3; at most 30)"),
             JSON,
             ("--ssh-port", "PORT", "with announce: the port of the sshd of this machine (22)"),
-            ("--host-key", "SHA256:HASH", "with add: the host key of its sshd: ssh takes exactly this key. Without it azci shows the key and asks"),
+            ("--host-key", "SHA256:HASH", "with add: the host key of its sshd: ssh takes exactly this key. When you leave it away, azci shows the key and asks"),
         ],
         notes: &[
             "update replaces azci on a node: the signed record of the file is verified, the sha384 is checked on both sides, a smoke job runs, and the old program stays as ~/.local/bin/azci.prev.",
