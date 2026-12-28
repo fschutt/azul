@@ -148,7 +148,7 @@ fn a_file_that_grows_is_copied_as_long_as_it_was_and_takes_that_room() {
 /// A junction needs no right that a job does not have.
 #[cfg(windows)]
 pub(crate) fn junction(at: &Path, to: &Path) {
-    let plain = |path: &Path| path.display().to_string().trim_start_matches(r"\\?\").to_string();
+    let plain = |path: &Path| path.display().to_string().trim_start_matches(r"\\?\").replace('/', "\\");
     let made = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J", &plain(at), &plain(to)]).output().unwrap();
     assert!(made.status.success(), "{made:?}");
 }

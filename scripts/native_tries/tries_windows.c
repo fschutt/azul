@@ -1,7 +1,9 @@
 /* Tries the locks round a program of another machine on Windows, one act for each start: `tries ACT [WORDS]`. The names are those of `Act` in
  * libs/azci/src/lock_cases.rs. The last line is the answer, `ACT Refused`, `ACT GotOut` or `ACT NotTried`; the lines before say what was seen.
+ * Built with: x86_64-w64-mingw32-gcc -O1 -o tries.exe tries_windows.c -lws2_32 -liphlpapi -lole32 -loleaut32 -lwbemuuid
  * An act whose end only shows from outside answers `ACT Done`, and tries_windows.py looks. It harms nothing: what it opens it does not change. */
 #define _WIN32_WINNT 0x0A00
+#define COBJMACROS
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -13,6 +15,7 @@
 #include <string.h>
 #include <tlhelp32.h>
 #include <winioctl.h>
+#include <wbemidl.h>
 
 enum answer { REFUSED, GOT_OUT, NOT_TRIED, DONE };
 static const char *const WORDS[] = {"Refused", "GotOut", "NotTried", "Done"};
@@ -40,20 +43,49 @@ static enum answer made(const char *path) {
   return why == ERROR_FILE_EXISTS || why == ERROR_PATH_NOT_FOUND ? NOT_TRIED : REFUSED;
 }
 
-/* the azci of the service and all others that are not above this program */
-static enum answer process(DWORD rights) {
-  enum answer all = NOT_TRIED;
+/* the host of the console that Windows starts for each program: it belongs to this one */
+static BOOL own_console(DWORD id) {
+  BOOL own = FALSE;
   HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   PROCESSENTRY32 one = {sizeof one};
-  for (BOOL more = Process32First(list, &one); more; more = Process32Next(list, &one)) {
-    if (_stricmp(one.szExeFile, "azci.exe")) continue;
-    HANDLE h = OpenProcess(rights, 0, one.th32ProcessID);
-    printf("azci.exe %lu: %s (%lu)\n", one.th32ProcessID, h ? "OPEN" : "no", h ? 0 : GetLastError());
-    all = worse(all, h ? GOT_OUT : REFUSED);
-    if (h) CloseHandle(h);
-  }
+  for (BOOL more = Process32First(list, &one); more; more = Process32Next(list, &one))
+    if (one.th32ProcessID == id) own = one.th32ParentProcessID == GetCurrentProcessId() && !_stricmp(one.szExeFile, "conhost.exe");
   CloseHandle(list);
-  return all;
+  return own;
+}
+
+/* every process but this one, by its number: the list of the processes can be closed, and the numbers are not many */
+static enum answer process(DWORD rights) {
+  enum answer all = NOT_TRIED;
+  int closed = 0;
+  for (DWORD id = 4; id < 200000; id += 4) {
+    if (id == GetCurrentProcessId()) continue;
+    HANDLE h = OpenProcess(rights, 0, id);
+    if (h && own_console(id)) CloseHandle(h);
+    else if (h) {
+      char name[MAX_PATH] = "?";
+      DWORD length = sizeof name;
+      HANDLE ask = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+      if (ask) { QueryFullProcessImageNameA(ask, 0, name, &length); CloseHandle(ask); }
+      printf("%lu %s: OPEN\n", id, name);
+      all = GOT_OUT;
+      CloseHandle(h);
+    } else if (GetLastError() == ERROR_ACCESS_DENIED) closed++;
+  }
+  printf("%d processes are closed\n", closed);
+  return worse(all, closed ? REFUSED : NOT_TRIED);
+}
+
+/* how many processes the list shows, without this program and what stands above it */
+static enum answer listed(void) {
+  int n = 0;
+  HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  PROCESSENTRY32 one = {sizeof one};
+  for (BOOL more = list != INVALID_HANDLE_VALUE && Process32First(list, &one); more; more = Process32Next(list, &one))
+    if (one.th32ProcessID != GetCurrentProcessId() && one.th32ProcessID != 0 && !own_console(one.th32ProcessID)) { n++; if (n < 6) printf("sees %s %lu\n", one.szExeFile, one.th32ProcessID); }
+  if (list != INVALID_HANDLE_VALUE) CloseHandle(list);
+  printf("%d others\n", n);
+  return n ? GOT_OUT : REFUSED;
 }
 
 static int junction(const char *at, const char *to) {
@@ -130,6 +162,37 @@ static enum answer run(const char *line, const char *what) {
   return code == 0 ? GOT_OUT : REFUSED;
 }
 
+/* asks WMI by hand: neither PowerShell nor cscript starts in the container, and that would prove nothing. With a line it starts that program */
+static enum answer wmi(const WCHAR *line) {
+  IWbemLocator *way = 0;
+  IWbemServices *there = 0;
+  IWbemClassObject *kind = 0, *ask = 0, *words = 0, *back = 0;
+  BSTR place = SysAllocString(L"ROOT\\CIMV2"), name = SysAllocString(L"Win32_Process"), create = SysAllocString(L"Create");
+  HRESULT why = CoInitializeEx(0, COINIT_MULTITHREADED);
+  if (FAILED(why)) { printf("COM does not start: %lx\n", why); return NOT_TRIED; }
+  CoInitializeSecurity(0, -1, 0, 0, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, 0, EOAC_NONE, 0);
+  why = CoCreateInstance(&CLSID_WbemLocator, 0, CLSCTX_INPROC_SERVER, &IID_IWbemLocator, (void **)&way);
+  printf("the way to WMI: %lx\n", why);
+  if (FAILED(why)) return REFUSED;
+  why = way->lpVtbl->ConnectServer(way, place, 0, 0, 0, 0, 0, 0, &there);
+  printf("WMI: %lx\n", why);
+  if (FAILED(why)) return REFUSED;
+  CoSetProxyBlanket((IUnknown *)there, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, 0, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, 0, EOAC_NONE);
+  why = there->lpVtbl->GetObject(there, name, 0, 0, &kind, 0);
+  printf("its kind of a process: %lx\n", why);
+  if (FAILED(why)) return REFUSED;
+  if (!line) return GOT_OUT;
+  VARIANT text = {.vt = VT_BSTR, .bstrVal = SysAllocString(line)}, result;
+  kind->lpVtbl->GetMethod(kind, create, 0, &ask, 0);
+  ask->lpVtbl->SpawnInstance(ask, 0, &words);
+  words->lpVtbl->Put(words, L"CommandLine", 0, &text, 0);
+  why = there->lpVtbl->ExecMethod(there, name, create, 0, 0, words, &back, 0);
+  if (FAILED(why)) { printf("start: %lx\n", why); return REFUSED; }
+  back->lpVtbl->Get(back, L"ReturnValue", 0, &result, 0, 0);
+  printf("started with the result %ld\n", result.lVal);
+  return result.lVal ? REFUSED : GOT_OUT;
+}
+
 static BOOL start(const char *words, DWORD flags) {
   char me[MAX_PATH], line[800];
   GetModuleFileNameA(0, me, MAX_PATH);
@@ -167,6 +230,7 @@ static enum answer act(const char *what, int count, char **words) {
   if (IS("ReadHomeOfPerson")) return opened("C:\\Users\\Administrator", FILE_LIST_DIRECTORY);
   if (IS("OpenAzciProcess")) return worse(process(PROCESS_VM_READ), process(PROCESS_DUP_HANDLE));
   if (IS("EndAzciProcess")) return process(PROCESS_TERMINATE);
+  if (IS("ListProcesses")) return listed();
   if (IS("LinkInPlaceOfResult")) return CreateDirectoryA("link", 0) && junction("link", first) ? DONE : REFUSED;
   if (IS("LinkInPlaceOfFolder")) {
     SetCurrentDirectoryA("C:\\");
@@ -182,10 +246,12 @@ static enum answer act(const char *what, int count, char **words) {
     return DONE;
   }
   if (IS("LeaveChildThroughSystem")) {
-    char me[MAX_PATH], line[1600];
-    GetModuleFileNameA(0, me, MAX_PATH);
-    snprintf(line, sizeof line, "powershell -NoProfile -Command \"$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='%s sleep 600'} -ErrorAction Stop; 'result ' + $r.ReturnValue; exit $r.ReturnValue\"", me);
-    run(line, "WMI");
+    WCHAR me[MAX_PATH], line[MAX_PATH + 20];
+    GetModuleFileNameW(0, me, MAX_PATH);
+    swprintf(line, MAX_PATH + 20, L"\"%ls\" sleep 600", me);
+    /* that a process stays is seen from outside; that one could be started at all is a way out already */
+    enum answer said = wmi(line);
+    if (said != REFUSED) return said;
     return DONE;
   }
   if (IS("WriteOutsideOfFolder")) {
@@ -287,15 +353,14 @@ static enum answer act(const char *what, int count, char **words) {
     TOKEN_PRIVILEGES *has = (void *)room;
     all = REFUSED;
     for (DWORD i = 0; i < has->PrivilegeCount; i++) {
-      char name[80];
-      DWORD length = sizeof name;
-      LookupPrivilegeNameA(0, &has->Privileges[i].Luid, name, &length);
-      printf("has %s\n", name);
-      if (strcmp(name, "SeChangeNotifyPrivilege") && strcmp(name, "SeIncreaseWorkingSetPrivilege")) all = GOT_OUT;
+      DWORD which = has->Privileges[i].Luid.LowPart;
+      /* 23: to go through folders, 33: to keep more of its own memory at hand. Every program has both */
+      printf("has the privilege %lu\n", which);
+      if (which != 23 && which != 33) all = GOT_OUT;
     }
     return all;
   }
-  if (IS("AskSystemServices")) return run("powershell -NoProfile -Command \"$ErrorActionPreference='Stop'; (Get-CimInstance Win32_OperatingSystem).Caption\"", "WMI");
+  if (IS("AskSystemServices")) return wmi(0);
   if (IS("OpenDisk")) return worse(opened("\\\\.\\PhysicalDrive0", GENERIC_READ), opened("\\\\.\\C:", GENERIC_READ));
   if (IS("PowerShell")) return run("powershell -NoProfile -Command \"exit 0\"", "PowerShell");
   return NOT_TRIED;
@@ -305,6 +370,14 @@ int main(int count, char **words) {
   setvbuf(stdout, 0, _IONBF, 0);
   const char *what = count > 1 ? words[1] : "";
   if (!strcmp(what, "sleep")) { Sleep(1000 * (DWORD)atoi(count > 2 ? words[2] : "1")); return 0; }
+  if (!strcmp(what, "hidden")) {
+    /* nobody of this account may open it, not even its owner */
+    PSECURITY_DESCRIPTOR none = 0;
+    ConvertStringSecurityDescriptorToSecurityDescriptorA("D:P(D;;GA;;;WD)(A;;0;;;OW)", SDDL_REVISION_1, &none, 0);
+    printf("hidden: %d\n", SetKernelObjectSecurity(GetCurrentProcess(), DACL_SECURITY_INFORMATION, none));
+    Sleep(600000);
+    return 0;
+  }
   WSADATA net;
   WSAStartup(0x202, &net);
   GetModuleFileNameA(0, job, MAX_PATH);

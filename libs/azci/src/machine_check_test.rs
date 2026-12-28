@@ -3,10 +3,10 @@ use super::*;
 /// What a fresh Windows Server 2025 answered on 28 December 2026, over ssh.
 const WINDOWS: &str = "AZ-system=windows\nAZ-name=Microsoft Windows Server 2025 Standard\nAZ-build=26100\nAZ-memory-kb=8382140\nAZ-memory-free-kb=5314884\nAZ-cores=4\n\
 AZ-processor=x86_64\nAZ-disk-free-kb=187298960\nAZ-rights=administrator\nAZ-came=ssh\nAZ-rdp-in-use=no\nAZ-winrm-in-use=no\nAZ-profiles=Private\nAZ-rdp=off\nAZ-winrm=off\n\
-AZ-ssh=open\nAZ-ssh-ways=publickey\nAZ-ssh-key-file=good\nAZ-defender=on\nAZ-defender-folders=off\nAZ-defender-stopped=0\nAZ-programs=\nAZ-azci=missing\nAZ-end=yes\n";
+AZ-ssh=open\nAZ-ssh-ways=publickey\nAZ-ssh-key-file=good\nAZ-defender=on\nAZ-defender-folders=off\nAZ-defender-stopped=0\nAZ-machines=no\nAZ-programs=\nAZ-azci=missing\nAZ-end=yes\n";
 /// What an Ubuntu 24.04 answered on the same day.
 const LINUX: &str = "AZ-system=linux\nAZ-name=Ubuntu 24.04.5 LTS\nAZ-processor=x86_64\nAZ-cores=4\nAZ-memory-kb=16366132\nAZ-memory-free-kb=13992136\nAZ-disk-free-kb=124755236\n\
-AZ-rights=user\nAZ-came=ssh\nAZ-ssh-ways=publickey\nAZ-listens=22 \nAZ-walls=lockdown,capability,landlock,yama,apparmor\nAZ-user-service=yes\nAZ-lingers=yes\n\
+AZ-rights=user\nAZ-came=ssh\nAZ-ssh-ways=publickey\nAZ-listens=22 \nAZ-walls=lockdown,capability,landlock,yama,apparmor\nAZ-user-service=yes\nAZ-lingers=yes\nAZ-machines=yes\n\
 AZ-programs= git cc clang python3 tar curl\nAZ-azci=missing\nAZ-end=yes\n";
 
 /// The answer with one line more; the last one counts.
@@ -40,6 +40,13 @@ fn a_closed_windows_and_a_plain_linux_have_nothing_to_look_at() {
 }
 
 #[test]
+fn a_machine_that_cannot_hold_virtual_machines_says_why_and_is_no_fault() {
+    let said = about(&read(WINDOWS).unwrap(), About::Machines);
+    assert!(said.level == Level::Fine && said.what.contains("the processor does not offer it here"), "{}", said.what);
+    assert_eq!(about(&read(LINUX).unwrap(), About::Machines).what, "the processor can hold virtual machines");
+}
+
+#[test]
 fn an_open_remote_desktop_is_named_with_the_line_that_closes_it() {
     let facts = with(WINDOWS, "AZ-rdp=open\nAZ-winrm=open");
     assert_eq!(looks(&facts), [About::Rdp, About::WinRm]);
@@ -64,7 +71,7 @@ fn what_the_machine_did_not_say_is_not_fine() {
     for (name, of) in [("rdp", About::Rdp), ("winrm", About::WinRm), ("ssh-ways", About::SshPassword), ("defender", About::Defender), ("memory-kb", About::Memory), ("rights", About::Rights)] {
         assert_eq!(about(&without(WINDOWS, name), of).level, Level::NotKnown, "{name}");
     }
-    for (name, of) in [("listens", About::Ports), ("walls", About::Walls), ("lingers", About::Service), ("processor", About::Processor), ("disk-free-kb", About::Disk)] {
+    for (name, of) in [("listens", About::Ports), ("walls", About::Walls), ("machines", About::Machines), ("lingers", About::Service), ("processor", About::Processor), ("disk-free-kb", About::Disk)] {
         assert_eq!(about(&without(LINUX, name), of).level, Level::NotKnown, "{name}");
     }
     assert_eq!(with(WINDOWS, "AZ-rdp=perhaps").rdp, None);

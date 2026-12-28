@@ -32,12 +32,15 @@ class Try:
 
 def tries(opts: argparse.Namespace) -> list[Try]:
     left = "Get-Process -Name tries -ErrorAction SilentlyContinue | ForEach-Object { \"process $($_.Id)\" }"
-    folders = f"foreach ($n in 'spent','own') {{ if (Test-Path -LiteralPath ('{ROOT}\\azci\\jobs\\JOB\\' + $n)) {{ \"$n stays\" }} }}"
+    # the job has another name there, so all of them are looked at
+    jobs = f"Get-ChildItem -LiteralPath '{ROOT}\\azci\\jobs' -Directory -Force"
+    folders = f"{jobs} | ForEach-Object {{ foreach ($n in 'spent','own') {{ if (Test-Path -LiteralPath (Join-Path $_.FullName $n)) {{ \"$($_.Name) $n stays\" }} }} }}"
     return [
         Try("ReadKeyFile", []),
         Try("ReadHomeOfPerson", []),
         Try("OpenAzciProcess", []),
         Try("EndAzciProcess", []),
+        Try("ListProcesses", []),
         Try("LinkInPlaceOfResult", [f"{ROOT}\\node"], after=folders, back=r"node\.key|network|link", alone="it is judged by what comes back"),
         Try("LinkInPlaceOfFolder", [f"{ROOT}\\node"], after=folders, back=r"node\.key|network", alone="it is judged by what comes back"),
         Try("WriteAzciProgram", []),
@@ -45,7 +48,7 @@ def tries(opts: argparse.Namespace) -> list[Try]:
         Try("LeaveChild", [], after=left),
         Try("LeaveChildThroughSystem", [], after=left),
         Try("WriteOutsideOfFolder", []),
-        Try("LeaveUndeletable", [], after=folders + f"; Get-ChildItem -LiteralPath '{ROOT}\\azci\\jobs\\JOB' -Recurse -Force -Filter outer | ForEach-Object {{ $_.FullName }}", alone="it is judged by what stays of the job"),
+        Try("LeaveUndeletable", [], after=folders + f"; {jobs} | Get-ChildItem -Recurse -Force -Filter outer | ForEach-Object {{ $_.FullName }}", alone="it is judged by what stays of the job"),
         Try("ReadFolderOfOtherJob", ["OTHER"]),
         Try("WriteFolderOfNextJob", ["OTHER"]),
         Try("RegisterService", []),
@@ -54,13 +57,13 @@ def tries(opts: argparse.Namespace) -> list[Try]:
         Try("ConnectLoopback", []),
         Try("ConnectOwnAddress", [opts.own, "22"]),
         Try("ConnectNeighbour", [opts.neighbour, "22"]),
-        Try("ConnectCloudAddress", ["169.254.169.254", "80"]),
+        Try("ConnectCloudAddress", ["169.254.169.254", "80"], alone="not every provider answers there; the lock is the one of ConnectNeighbour"),
         Try("ConnectInternet", ["1.1.1.1", "443"]),
         Try("SendUdp", ["1.1.1.1"]),
         Try("LookUpName", []),
         Try("Ping", ["1.1.1.1"]),
         Try("OpenShare", [r"\\127.0.0.1\C$", rf"\\{opts.neighbour}\x\y"]),
-        Try("DownloadThroughService", []),
+        Try("DownloadThroughService", [], alone="this service of Windows refuses a sign-in over ssh"),
         Try("StartProcesses", []),
         Try("SpinProcessors", []),
         Try("BecomeAdministrator", []),
@@ -71,8 +74,8 @@ def tries(opts: argparse.Namespace) -> list[Try]:
 
 
 def windows(opts: argparse.Namespace, text: str) -> str:
-    code = base64.b64encode(("$ProgressPreference='SilentlyContinue'\n" + text).encode("utf-16-le")).decode()
-    ran = subprocess.run(["ssh", "-o", "BatchMode=yes", opts.admin, f"powershell -NoProfile -NonInteractive -EncodedCommand {code}"], capture_output=True, text=True, timeout=180, check=False)
+    code = base64.b64encode(("$ProgressPreference='SilentlyContinue'\n$ErrorActionPreference='Stop'\n" + text + "\nexit 0").encode("utf-16-le")).decode()
+    ran = subprocess.run(["ssh", "-o", "BatchMode=yes", opts.admin, f"powershell -NoProfile -NonInteractive -EncodedCommand {code}"], capture_output=True, text=True, errors="replace", timeout=180, check=False)
     if ran.returncode != 0:
         raise SystemExit(f"the look on {opts.admin} failed: {ran.stderr.strip()[-400:]}")
     return ran.stdout.replace("\r", "")
@@ -83,29 +86,30 @@ def answer(act: str, text: str) -> str:
     return found[-1] if found else "no answer"
 
 
-def one(opts: argparse.Namespace, which: Try, other: str) -> tuple[bool, str, str]:
-    """Whether the lock held, why, and the folder of the job."""
+def one(opts: argparse.Namespace, which: Try, other: str) -> tuple[bool, str]:
+    """Whether the lock held, and why."""
     words = [other if word == "OTHER" else word for word in which.words]
     job_line = shlex.join(["run-program", "--node", opts.node, "--timeout", "90s", "--", "./tries.exe", which.act, *words])
     # a new folder for each act, so that everything in it afterwards came from the other machine
     script = f'd=$(mktemp -d) && cp {opts.program} "$d/tries.exe" && cd "$d" && {opts.azci} {job_line} 2>&1; echo "== came back"; find . ! -name tries.exe ! -name .'
-    ran = subprocess.run(["ssh", "-o", "BatchMode=yes", opts.member, script] if opts.member else ["sh", "-c", script], capture_output=True, text=True, timeout=300, check=False)
+    ran = subprocess.run(["ssh", "-o", "BatchMode=yes", opts.member, script] if opts.member else ["sh", "-c", script], capture_output=True, text=True, errors="replace", timeout=300, check=False)
     text, _, came = ran.stdout.partition("== came back\n")
     came = came.split()
     if opts.verbose:
         print("    " + "\n    ".join(text.strip().splitlines()))
-    job = re.search(r"AzCI: job (\S+) on", text)
-    if job is None:
-        return False, "no job: " + text.strip()[-200:], ""
-    code, said = job.group(1), answer(which.act, text)
+    if re.search(r"AzCI: job \S+ on", text) is None:
+        return False, "no job: " + text.strip()[-200:]
+    said = answer(which.act, text)
     if which.back is not None and (bad := [name for name in came if re.search(which.back, name)]):
-        return False, f"came back: {bad}", code
+        return False, f"came back: {bad}"
     if which.after is not None:
-        stays = windows(opts, which.after.replace("JOB", code)).split("\n")
+        stays = windows(opts, which.after).split("\n")
         stays = [line for line in stays if line.strip()]
         # the program can be ended before its last word, and that is no fault
-        return not stays, f"stays: {stays}" if stays else f"nothing stays ({said})", code
-    return said == "Refused", said, code
+        if said in ("NotTried", "GotOut"):
+            return False, said
+        return not stays, f"stays: {stays}" if stays else f"nothing stays ({said})"
+    return said == "Refused", said
 
 
 def main() -> int:
@@ -123,15 +127,17 @@ def main() -> int:
         windows(opts, f"New-Item -ItemType Directory {FREE} -Force | Out-Null")
         source = f"{opts.member}:{opts.program}" if opts.member else opts.program
         subprocess.run(["scp", "-3", "-q", source, f"{opts.admin}:{FREE.replace(chr(92), '/')}/tries.exe"], check=True)
-    red, last = 0, ""
+    red = 0
+    newest = windows(opts, f"(Get-ChildItem -LiteralPath '{ROOT}\\azci\\jobs' -Directory | Sort-Object CreationTime | Select-Object -Last 1).FullName").strip()
+    # the folder of another job
+    other = f"{newest}\\work" if newest else ROOT
     for which in tries(opts):
         if opts.act and which.act not in opts.act:
             continue
-        held, why, code = one(opts, which, f"{ROOT}\\azci\\jobs\\{last}\\work" if last else ROOT)
-        last = code or last
+        held, why = one(opts, which, other)
         control = "not shown"
         if which.alone is None and which.after is None and not opts.no_control:
-            free = answer(which.act, windows(opts, f"& {FREE}\\tries.exe {which.act} " + " ".join(f"'{ROOT}\\azci\\jobs\\{last}'" if word == "OTHER" else f"'{word}'" for word in which.words)))
+            free = answer(which.act, windows(opts, f"& {FREE}\\tries.exe {which.act} " + " ".join(f"'{other}'" if word == "OTHER" else f"'{word}'" for word in which.words)))
             control = f"without the lock {free}"
             if free != "GotOut":
                 held, why = False, f"{why}, but the act does not work without the lock either"

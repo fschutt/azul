@@ -28,6 +28,8 @@ if has ss; then
   say listens "$(ss -Hltn 2>/dev/null | awk '{print $4}' | grep -Ev '^(127\.|\[::1\]|\[::ffff:127\.)' | sed 's/.*://' | sort -un | tr '\n' ' ')"
 fi
 if [ -r /sys/kernel/security/lsm ]; then say walls "$(cat /sys/kernel/security/lsm)"; fi
+# the features of the processor on x86; on ARM the kernel has the device when it can
+if grep -Eqw 'vmx|svm' /proc/cpuinfo 2>/dev/null || [ -e /dev/kvm ]; then say machines yes; elif [ -r /proc/cpuinfo ]; then say machines no; fi
 if has systemctl; then
   systemctl --user show-environment >/dev/null 2>&1 && say user-service yes || say user-service no
 fi

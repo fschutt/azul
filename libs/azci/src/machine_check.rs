@@ -175,6 +175,8 @@ pub struct Facts {
     pub defender_stopped: Option<u32>,
     /// The security modules of a Linux kernel.
     pub walls: Option<Vec<String>>,
+    /// Whether the processor lets this machine hold virtual machines.
+    pub machines: Option<Switch>,
     pub user_service: Option<Switch>,
     pub lingers: Option<Switch>,
     pub programs: Option<Vec<String>>,
@@ -260,6 +262,7 @@ pub fn read(answer: &str) -> Result<Facts, String> {
         walls: list("walls"),
         user_service: switch("user-service"),
         lingers: switch("lingers"),
+        machines: switch("machines"),
         programs: list("programs"),
     })
 }
@@ -279,6 +282,7 @@ pub enum About {
     Ports,
     Defender,
     Walls,
+    Machines,
     Service,
     Program(Tool),
 }
@@ -298,6 +302,7 @@ impl About {
             About::Ports => "ports",
             About::Defender => "defender",
             About::Walls => "walls",
+            About::Machines => "machines",
             About::Service => "service",
             About::Program(tool) => tool.word(),
         }
@@ -526,6 +531,33 @@ fn walls(facts: &Facts) -> Finding {
     }
 }
 
+/// Never a fault: jobs run without it, in the box of azci.
+fn machines(facts: &Facts) -> Finding {
+    match facts.machines {
+        None => Finding::unknown(About::Machines, "whether this machine can hold virtual machines: not known", Press::Nothing),
+        Some(Switch::On) => Finding::fine(About::Machines, "the processor can hold virtual machines"),
+        Some(Switch::Off) => Finding::fine(
+            About::Machines,
+            "no virtual machine for each job: the processor does not offer it here, since this is a rented virtual machine itself or it is switched off in the firmware. Jobs share the kernel of this machine",
+        ),
+    }
+}
+
+/// Asks the processor itself: what Windows says of it is wrong inside a virtual machine.
+#[cfg(target_arch = "x86_64")]
+fn holds_machines() -> Switch {
+    use std::arch::x86_64::__cpuid;
+    // the features of Intel and those of AMD
+    let has = |leaf: u32, base: u32, bit: u32| __cpuid(base).eax >= leaf && __cpuid(leaf).ecx >> bit & 1 == 1;
+    let (plain, under) = (has(1, 0, 5) || has(0x8000_0001, 0x8000_0000, 2), __cpuid(1).ecx >> 31 & 1 == 1);
+    // where Hyper-V runs already it keeps the feature for itself, and says that it makes machines from here: bit 0 of the third leaf of "Microsoft Hv"
+    let hyper_v = || {
+        let top = __cpuid(0x4000_0000);
+        top.eax >= 0x4000_0003 && [top.ebx, top.ecx, top.edx].map(u32::to_le_bytes).concat() == b"Microsoft Hv" && __cpuid(0x4000_0003).ebx & 1 == 1
+    };
+    if plain || (under && hyper_v()) { Switch::On } else { Switch::Off }
+}
+
 fn service(facts: &Facts) -> Finding {
     match (facts.user_service, facts.lingers) {
         (Some(Switch::Off), _) => Finding::look(About::Service, "systemd keeps no services for this user", "azci has to be started by hand after a restart", Press::Do("sign in with ssh as this user, not with su, and check again".to_string())),
@@ -581,11 +613,13 @@ pub fn judge(facts: &Facts, needs: &[Tool]) -> Vec<Finding> {
                 }
             }
             found.push(defender(facts));
+            found.push(machines(facts));
         }
         Os::Linux | Os::MacOs => {
             found.push(ssh_password(facts));
             found.push(ports(facts.listens.as_ref()));
             found.push(walls(facts));
+            found.push(machines(facts));
             found.push(service(facts));
         }
     }
@@ -626,7 +660,10 @@ pub fn exit_code(findings: &[Finding]) -> u8 {
 /// The probe did not start or did not end, or the system is one without a probe.
 pub fn here() -> Result<Facts, String> {
     if cfg!(windows) {
-        return crate::windows_setup::powershell(WINDOWS_PROBE, &[], PROBE_TIME).and_then(|answer| read(&answer));
+        let facts = crate::windows_setup::powershell(WINDOWS_PROBE, &[], PROBE_TIME).and_then(|answer| read(&answer))?;
+        #[cfg(target_arch = "x86_64")]
+        let facts = Facts { machines: Some(holds_machines()), ..facts };
+        return Ok(facts);
     }
     if !cfg!(target_os = "linux") {
         return Err("azci checks Linux and Windows machines; name one with --node NAME".to_string());
