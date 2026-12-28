@@ -1418,7 +1418,12 @@ impl Server {
                 return Err("the job has no command, a command over the cap or too many tools".into());
             }
             let (places, most) = if crate::ci_ask::is_ask(&spec.command) { (&self.ci_jobs, self.ci_slots) } else { (&self.jobs, MAX_JOBS) };
-            let permit = places.clone().try_acquire_owned().map_err(|_| format!("the box runs {most} jobs already"))?;
+            let permit = match places.clone().try_acquire_owned() {
+                Ok(permit) => Some(permit),
+                // it waits below, with everything of it checked
+                Err(_) if crate::exe_ask::is_ask(&spec.command) => None,
+                Err(_) => return Err(format!("the box runs {most} jobs already").into()),
+            };
             // the nonce is taken last: a job the box refuses for a reason of its own (a full box, a bad command) leaves the table as it was
             locked(&self.nonces).take(&job.nonce, job.expires, now, &sender)?;
             let secrets = match &job.sealed {
@@ -1441,6 +1446,16 @@ impl Server {
                 self.say(&format!("refused a job from {}: {why}", member.name));
                 return talk.reply(&said, &[]).await.map_err(s);
             }
+        };
+        let permit = match permit {
+            Some(permit) => permit,
+            None => match saying(talk, tokio::time::timeout(PLACE_WAIT, self.jobs.clone().acquire_owned())).await {
+                Ok(Ok(permit)) => permit,
+                Ok(Err(_)) | Err(_) => {
+                    let why = format!("the box runs {MAX_JOBS} jobs, and no place was free for {} minutes", PLACE_WAIT.as_secs() / 60);
+                    return talk.reply(&Said::Rejected { why }, &[]).await.map_err(s);
+                }
+            },
         };
         talk.say(&Said::Accepted).await.map_err(s)?;
         self.say(&format!("job from {}: {}", member.name, crate::textfmt::one_line(spec.command.lines().next().unwrap_or(""), 200)));

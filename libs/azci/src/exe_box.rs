@@ -48,6 +48,8 @@ const COUNT_EVERY: Duration = Duration::from_secs(2);
 const MOST_BACK: usize = 19_999;
 
 /// What a program gets of the machine.
+// each system reads what it has: Windows knows no signals, and macOS starts nothing
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Most {
     pub cpus: u64,
@@ -64,6 +66,8 @@ pub struct Most {
 }
 
 /// What the walls get to start a program.
+// each system reads what it has: Windows knows no signals, and macOS starts nothing
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct Plan<'a> {
     pub job: &'a Path,
     pub program: PathBuf,
@@ -79,6 +83,8 @@ pub struct Plan<'a> {
 }
 
 /// How the first process ended, as the walls say it.
+// each system reads what it has: Windows knows no signals, and macOS starts nothing
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum First {

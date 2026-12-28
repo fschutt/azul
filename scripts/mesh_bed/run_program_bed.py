@@ -83,10 +83,11 @@ def network():
         code, out = azci(who, "set", "port", str(PORT[who]))
         assert code == 0, out
     code, out = azci("maker", "network", "create", "bed", "--name", "maker", "--firewall", "no")
-    assert code == 0, out
+    # it ends with 1 because no service is installed here (AZCI_SERVICE=off)
+    assert "created the network bed" in out, out
     background("maker", "maker", "__serve", "--port", str(PORT["maker"]))
     me = json.JSONDecoder().raw_decode(azci("maker", "network", "--json")[1].lstrip())[0]
-    at = f"{me['this_machine']['id']}@127.0.0.1:{PORT['maker']}"
+    at = f"{me['this_machine']['dial']}@127.0.0.1:{PORT['maker']}"
     time.sleep(2)
     joining = background("runner", "join", "join", "bed", "--at", at, "--id", str(me["network"]["id"]), "--name", "runner", "--firewall", "no")
     code = until(lambda: re.search(r"code:\s*([0-9 ]{6,8})", text("join")))
@@ -96,7 +97,7 @@ def network():
     assert done == 0, out
     joining.wait(60)
     background("runner", "runner", "__serve", "--port", str(PORT["runner"]))
-    assert until(lambda: '"online": true' in azci("maker", "network", "--json")[1].split('"runner"')[-1], 30), "the runner never answered"
+    assert until(lambda: os.path.exists(f"{BED}/runner/node/listening"), 30), text("runner")
 
 
 def cases():
@@ -159,6 +160,10 @@ def cases():
     row("one that eats the memory is ended, and is no pass", code not in (0, 9), f"{code} {out}")
     code, out = run("talk")
     row("one that writes without end is ended", code == 124 and "log is over" in out, f"{code} {out[-300:]}")
+
+    side = [background("maker", f"side{n}", "run-program", "--node", "runner", "--", f"{BED}/src/probe", "exit", str(n)) for n in range(5)]
+    until(lambda: all(child.poll() is not None for child in side), 90)
+    row("five at once wait for a place, and each has its own exit code", [child.returncode for child in side] == [0, 1, 2, 3, 4], str([child.returncode for child in side]) + text("side4"))
 
     going = background("maker", "cancel", "run-program", "--node", "runner", "--", f"{BED}/src/probe", "hang")
     until(lambda: "hanging" in text("cancel"))

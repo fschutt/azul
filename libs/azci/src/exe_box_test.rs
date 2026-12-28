@@ -50,3 +50,16 @@ fn the_list_is_asked_first_and_then_the_program() {
     assert!(matches!(takes(&root, "aa", "@azci-exe nonsense"), Err(No::Question(_))));
     assert!(takes(&root, "aa", &question(here)).is_ok());
 }
+
+#[test]
+fn a_pong_says_for_the_one_that_asks_whether_its_programs_run() {
+    let root = store("pong");
+    let store = Store { root: root.to_path_buf() };
+    let of = |sender: &str| pong_part(Some(&store), sender);
+    assert_eq!(No::from_json(&of("aa")["refuses"]), No::Off);
+    exe_list::add(&root, exe_list::Allowed { id: "aa".to_string(), name: "mac".to_string() }).unwrap();
+    assert_eq!(No::from_json(&of("bb")["refuses"]), No::Sender);
+    assert_eq!(of("aa")["refuses"].is_null(), walls().is_ok());
+    assert_eq!(Kind::named(of("aa")["os"].as_str().unwrap(), of("aa")["arch"].as_str().unwrap()), Kind::here());
+    assert_eq!(No::from_json(&pong_part(None, "aa")["refuses"]), No::Off);
+}

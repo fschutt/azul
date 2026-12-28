@@ -38,8 +38,10 @@ pub const MAX_DEVICES: usize = 16;
 pub const MAX_CONNECTIONS: usize = 48;
 /// Streams at once on one connection.
 pub const MAX_STREAMS: usize = 64;
-/// Jobs at once on a box.
-pub const MAX_JOBS: usize = 2;
+/// Jobs at once on a box. On Windows one: what is left of a program is found there by its account, which all of them have.
+pub const MAX_JOBS: usize = if cfg!(windows) { 1 } else { 2 };
+/// How long a ready-made program waits for a place: tests come as one program after the other, faster than a place is free again.
+pub const PLACE_WAIT: Duration = Duration::from_secs(600);
 /// Requests to join that one serving machine holds open at once.
 pub const MAX_REQUESTS: usize = 8;
 /// Requests to join one serving machine takes per minute, from all addresses.
