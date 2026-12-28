@@ -239,6 +239,7 @@ mod step_adapter;
 mod step_place;
 mod step_plan;
 mod stepwise;
+mod tag_wait;
 mod tool_use;
 mod tool_version;
 mod trace_cmd;
@@ -573,6 +574,10 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             let run = ci_run::run_of(&store, rest).ok_or("which run?")?;
             let stopped = ci_run::cancel_run(&store, run)?;
             say(&format!("run {run} stopped: {stopped} jobs"));
+        }
+        "cancel" if rest.iter().any(|a| a.starts_with(tag_wait::TAGS)) => {
+            let left = tag_wait::leave(&store, &runner::checkout_root()?, rest)?;
+            say(&format!("left as they are: {}", left.into_iter().collect::<Vec<_>>().join(", ")));
         }
         "cancel" => {
             let job = job_named(&store, rest)?;

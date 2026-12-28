@@ -29,7 +29,7 @@ use std::{
 };
 
 use azlin_secrets::Zeroizing;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::{
     azci_approve::{Added, CommitStatus},
@@ -44,6 +44,7 @@ use crate::{
     own_end::Refused,
     process_id::{self, Note},
     service::{self, Manager, Unit},
+    tag_wait,
     textfmt::id8,
 };
 
@@ -63,6 +64,8 @@ const MOST_FILES: usize = 500;
 pub const MOST_ACCOUNTS: usize = 50;
 /// The longest pause after a failed question of `gh`, in looks.
 const MOST_ASK_PAUSE: u64 = 64;
+/// The most tags that wait and are said in full in the log; `azci check` lists all.
+const MOST_SAID: usize = 5;
 /// The most damaged state files of one moment that are kept.
 const MOST_DAMAGED: usize = 20;
 /// How long one call of `git` or `gh` may take, and how long it has to end after the first signal.
@@ -110,6 +113,10 @@ pub struct State {
     pub ask_from: u64,
     pub ask_pause: u64,
     pub tags: Tags,
+    /// The tags that may be new or old after the state file was damaged. They wait until a person has decided, see [`crate::tag_wait`].
+    pub waiting: tag_wait::Waiting,
+    /// Why the decisions about them could not be read, as it was said last. It is not kept over a restart.
+    pub said_of_decisions: String,
     /// How often the branches of a pull request were asked for without an answer. It is not kept over a restart.
     pub unsaid: BTreeMap<String, u32>,
     /// The commits whose run ended without a result and that ran once more for it.
@@ -231,9 +238,14 @@ impl State {
                 Tags::Noted => "tags\n",
                 Tags::InDoubt => "tags\tin doubt\n",
             });
-            for (name, sha) in seen {
+            // a tag that waits has a line of its own: when that line is lost, the tag is in doubt again and does not count as seen
+            for (name, sha) in seen.iter().filter(|(name, sha)| self.waiting.get(*name).is_none_or(|tag| tag.commit != **sha)) {
                 out.push_str(&format!("seen\t{name}\t{sha}\n"));
             }
+        }
+        for (name, tag) in &self.waiting {
+            // as JSON: the command may hold a tab or a line break of the options that the person typed
+            out.push_str(&format!("waits\t{name}\t{}\t{}\n", tag.commit, json!(tag.command)));
         }
         for (name, active) in &self.active {
             out.push_str(&format!("run\t{name}\t{}\t{}\n", active.sha, active.run));
@@ -293,6 +305,11 @@ impl State {
             ["seen", name, sha] if fine(name, sha) => {
                 self.seen.get_or_insert_with(BTreeMap::new).insert((*name).to_string(), (*sha).to_string());
             }
+            ["waits", name, sha, command] if fine(name, sha) && name.starts_with(tag_wait::TAGS) => {
+                let Ok(command) = serde_json::from_str::<String>(command) else { return LineRead::NotUnderstood };
+                self.seen.get_or_insert_with(BTreeMap::new).insert((*name).to_string(), (*sha).to_string());
+                self.waiting.insert((*name).to_string(), tag_wait::Tag { commit: (*sha).to_string(), command });
+            }
             ["run", name, sha, run] if fine(name, sha) => {
                 let Some(run) = Code::parse(run) else { return LineRead::NotUnderstood };
                 self.active.insert((*name).to_string(), Active { sha: (*sha).to_string(), run });
@@ -331,7 +348,7 @@ impl State {
     fn proved(mut self) -> State {
         let mut seen = self.seen.take().unwrap_or_default();
         seen.retain(|name, _| number_of(name).is_none());
-        State { seen: Some(seen), tags: Tags::InDoubt, active: self.active, again: self.again, book: self.book, ..State::default() }
+        State { seen: Some(seen), tags: Tags::InDoubt, waiting: self.waiting, active: self.active, again: self.again, book: self.book, ..State::default() }
     }
 
     /// Reads the state file. Only a file that is not there is a first look.
@@ -535,6 +552,8 @@ pub struct Watch<'a> {
     pub only: &'a [String],
     /// `--file`: the names of the workflow files that this watcher runs; none are all.
     pub files: &'a [String],
+    /// The words that every run of this watcher gets, for example `--native`.
+    pub extra: &'a [String],
 }
 
 /// An account that runs: compared by its id when GitHub gave one, by its login otherwise (an app has an id of another kind than a user).
@@ -720,10 +739,9 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             Tags::NotNoted => true,
             Tags::Noted => false,
             Tags::InDoubt => {
-                if !open.is_empty() {
-                    let names: Vec<&str> = open.iter().map(|(name, _)| name.as_str()).collect();
-                    lines.push(format!("{} may be new and may be old, because the state file was damaged: {}. None is run by itself, it could publish an old release again; `azci run {} --ref TAG --as refs/tags/TAG` runs one", counted(open.len(), "tag", "tags"), named(&names), watch.word));
-                }
+                let new: tag_wait::Waiting = open.iter().map(|(name, sha)| ((*name).clone(), tag_wait::Tag::new(&watch.remote, &watch.word, name, sha, watch.extra))).collect();
+                lines.extend(waiting_lines(&new));
+                state.waiting.extend(new);
                 true
             }
         };
@@ -732,7 +750,12 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             seen.extend(open);
         }
     }
-    state.tags = if pull_requests { Tags::NotNoted } else { Tags::Noted };
+    state.tags = match (pull_requests, watch.only.is_empty(), state.tags) {
+        (false, true, _) => Tags::Noted,
+        // `--only` leaves the tags out: their doubt stays, and a later watch without `--only` notes the tags that it finds and builds none of them
+        (false, false, Tags::InDoubt) => Tags::InDoubt,
+        (false, false, Tags::NotNoted | Tags::Noted) | (true, _, _) => Tags::NotNoted,
+    };
     if pull_requests && watch.accept.any {
         lines.push("pull requests of every account run here".to_string());
     }
@@ -989,6 +1012,10 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
     state.authors.retain(|name, (head, _)| current.get(name) == Some(head));
     state.refused.retain(|name, head| current.get(name) == Some(head));
     state.unsaid.retain(|name, _| current.contains_key(name));
+    if watch.only.is_empty() && !pull_requests {
+        // a tag that was taken away waits no more, and one that was moved to another commit is new
+        state.waiting.retain(|name, tag| current.get(name) == Some(&tag.commit));
+    }
     state.seen = Some(seen);
     Ok(lines)
 }
@@ -1013,9 +1040,51 @@ pub struct Round {
     pub save_failed: Option<String>,
 }
 
+/// The lines of the log about tags that begin to wait: the first ones in full, and how many more there are.
+fn waiting_lines(waiting: &tag_wait::Waiting) -> Vec<String> {
+    let mut lines: Vec<String> = waiting.iter().take(MOST_SAID).map(|(name, tag)| tag.line(name)).collect();
+    if waiting.len() > MOST_SAID {
+        lines.push(format!("{} more wait for a decision: `azci check` in the checkout lists all of them", counted(waiting.len() - MOST_SAID, "tag", "tags")));
+    }
+    lines
+}
+
+/// Takes the tags off the list that a person has decided about since the last look.
+fn take_decisions(state: &mut State, file: &Path) -> Vec<String> {
+    if state.waiting.is_empty() {
+        return Vec::new();
+    }
+    let decided = match tag_wait::decided(file) {
+        Ok(decided) => decided,
+        Err(why) if why == state.said_of_decisions => return Vec::new(),
+        Err(why) => {
+            let line = format!("the tags keep waiting, because the decisions about them cannot be read: {why}");
+            state.said_of_decisions = why;
+            return vec![line];
+        }
+    };
+    state.said_of_decisions.clear();
+    let mut lines = Vec::new();
+    state.waiting.retain(|name, tag| {
+        let settled = decided.contains(&(name.clone(), tag.commit.clone()));
+        if settled {
+            lines.push(format!("{name}: decided, it waits no more"));
+        }
+        !settled
+    });
+    lines
+}
+
+/// The tags that wait in the text of a state file, or what is wrong with the text.
+pub fn waiting_tags(text: &str) -> Result<tag_wait::Waiting, String> {
+    let (state, whole) = State::parse(text);
+    whole.map(|()| state.waiting).map_err(|why| why.text())
+}
+
 /// One look, and the save of the state to its file.
 pub fn round(watch: &Watch, state: &mut State, file: &Path) -> Result<Round, String> {
-    let lines = look(watch, state)?;
+    let mut lines = look(watch, state)?;
+    lines.extend(take_decisions(state, file));
     Ok(Round { lines, save_failed: state.save(file).err() })
 }
 
@@ -1614,9 +1683,34 @@ pub fn account_is_fine(text: &str) -> bool {
 /// Where the watcher keeps what it saw: one file for each repository, remote and event.
 pub fn state_file(store: &Store, repo: &Path, remote: &str, word: &str) -> PathBuf {
     let key = service::clean_name(&format!("{}-{remote}-{word}", repo.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())));
-    // two repositories of one name stay apart by a digest of the whole path
+    watch_folder(store).join(format!("{key}{}", state_ending(repo)))
+}
+
+/// Two repositories of one name stay apart by a digest of the whole path.
+fn state_ending(repo: &Path) -> String {
     let digest: u32 = repo.display().to_string().bytes().fold(2166136261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16777619));
-    store.root.join("ci").join("watch").join(format!("{key}-{digest:08x}.state"))
+    format!("-{digest:08x}.state")
+}
+
+/// The state files of all watchers of this checkout, for each remote and event. The path counts as it was typed and with its links followed, because
+/// a service sees the second one.
+pub fn state_files(store: &Store, repo: &Path) -> Result<Vec<PathBuf>, String> {
+    let folder = watch_folder(store);
+    let endings = [state_ending(repo), state_ending(&fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf()))];
+    let entries = match fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(crate::fsio::io_error(&folder, &e)),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| crate::fsio::io_error(&folder, &e))?;
+        if endings.iter().any(|ending| entry.file_name().to_string_lossy().ends_with(ending)) {
+            files.push(entry.path());
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 /// The unit of the service of this watch.
@@ -1899,7 +1993,7 @@ fn once(store: &Store, arguments: &Arguments, repo: &Path, exe: &Path) -> Result
     for line in start {
         crate::say(&line);
     }
-    let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only, files: &files };
+    let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only, files: &files, extra: &arguments.extra };
     let (mut state, wrong) = State::load(&file).state(&file);
     if let Some(line) = wrong {
         eprintln!("AzCI: {line}");
@@ -1963,6 +2057,8 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
     if let Some(line) = wrong {
         eprintln!("AzCI: {line}");
     }
+    // said at each start of the service, until somebody has decided
+    waiting_lines(&state.waiting).iter().for_each(|line| crate::say(line));
     let mut told = String::new();
     let mut last_failure = String::new();
     let mut reask = Reask::default();
@@ -1980,7 +2076,7 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             accept = again;
         }
-        let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only, files: &files };
+        let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only, files: &files, extra: &arguments.extra };
         state.tells(server.as_ref().and_then(|server| telling(store, arguments.comment, &repo, server, &mut told)));
         // asked at every look: a repository whose approval was taken back starts no run more
         match may_run(store, &arguments, &repo).map_err(String::from).and_then(|()| round(&watch, &mut state, &file)) {

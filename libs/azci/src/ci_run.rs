@@ -1847,6 +1847,13 @@ pub fn run_command(store: &Store, args: &[String], given: &crate::secrets::Given
         None => (repo.clone(), None),
     };
     let result = run_in(store, &options, word.as_deref(), &root, at.as_ref(), run, &dir, (places.0.as_ref(), places.1.as_ref()));
+    // a tag that waits for a person is settled by this run, see tag_wait.rs
+    if let (Ok(_), false, Some(reference), Some(name)) = (&result, options.dry, &options.reference, options.at.as_ref().map(RunRef::full).filter(|name| name.starts_with(crate::tag_wait::TAGS))) {
+        let commit = crate::git::line_in(&repo, &["rev-parse", "--verify", &format!("{reference}^{{commit}}")]).map_err(|why| why.to_string());
+        if let Err(why) = commit.and_then(|commit| crate::tag_wait::built_by_hand(store, &repo, name, commit.trim())) {
+            eprintln!("AzCI: {name} may still be shown as waiting for a decision: {why}");
+        }
+    }
     if let Some(tree) = tree {
         forget_checkout(&repo, &tree);
     }
