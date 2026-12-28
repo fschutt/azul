@@ -1,7 +1,7 @@
 //! Where a program is.
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
 };
 
@@ -43,6 +43,12 @@ pub fn find_in(name: &str, path: Option<&OsStr>, places: Places) -> Result<PathB
         folders.extend(usual());
     }
     among(name, &folders, &has_developer_tools)
+}
+
+/// The value of `PATH` without its empty and relative parts. `None` when no other part is there.
+pub(crate) fn full_paths(path: &OsStr) -> Option<OsString> {
+    let folders: Vec<PathBuf> = std::env::split_paths(path).filter(|folder| folder.is_absolute()).collect();
+    std::env::join_paths(folders).ok().filter(|path| !path.is_empty())
 }
 
 /// Looks through `folders` in their order.

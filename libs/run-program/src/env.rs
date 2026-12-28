@@ -7,7 +7,7 @@
 //! let fetch = Run::new(Program::on_path("git"), ["fetch"], Env::ours(&[SYSTEM, NETWORK, SSH]), Time::AtMost(Duration::from_secs(600)));
 //! ```
 
-use crate::variables::Variables;
+use crate::{find::full_paths, variables::Variables};
 
 /// Which variables a program gets. Each start says it: our own environment can hold a token, for example `GITHUB_TOKEN` in a CI job, and a program that
 /// gets it can pass it on.
@@ -25,11 +25,15 @@ pub enum Env {
 impl Env {
     /// Those of our own variables that stand in these lists and are set. The lists of this module can be mixed with one of the caller:
     /// `Env::ours(&[SYSTEM, &["JAVA_HOME"]])`.
+    ///
+    /// `PATH` is passed on without its empty and relative parts. They mean the folder that the program is started in, and a repository of a stranger
+    /// can hold a file with the name `ssh`, which `git` would start.
     #[must_use]
     pub fn ours(lists: &[&[&str]]) -> Env {
         let mut variables = Variables::none();
         for name in lists.iter().copied().flatten() {
-            if let Some(value) = std::env::var_os(name) {
+            let value = std::env::var_os(name);
+            if let Some(value) = if *name == "PATH" { value.and_then(|path| full_paths(&path)) } else { value } {
                 // drop: our own environment holds this name and value, so the system can hold them
                 let _ = variables.set(name, value);
             }

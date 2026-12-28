@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::*;
 use crate::variables::{looks, Looks};
 
@@ -7,6 +9,15 @@ fn only_those_of_ours_that_a_list_names_are_taken() {
     let Env::Named(variables) = Env::ours(&[&["CARGO_PKG_NAME", "RUN_PROGRAM_IS_NOT_SET"]]) else { panic!("named") };
     assert_eq!(variables.iter().collect::<Vec<_>>(), [("CARGO_PKG_NAME".as_ref(), "azlin-run-program".as_ref())]);
     assert!(std::env::var_os("CARGO_PKG_VERSION").is_some());
+}
+
+#[test]
+fn a_relative_folder_of_the_path_is_not_passed_on() {
+    let whole = std::env::temp_dir();
+    let given = std::env::join_paths([Path::new("bin"), whole.as_path(), Path::new("")]).unwrap();
+    assert_eq!(full_paths(&given), Some(whole.into_os_string()));
+    // an empty PATH would mean the current folder again
+    assert_eq!(full_paths("bin".as_ref()), None);
 }
 
 #[test]
