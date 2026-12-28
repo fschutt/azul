@@ -96,11 +96,23 @@ def add_bytes(tar, name, data, mode):
     tar.addfile(info, io.BytesIO(data))
 
 
-def tar_desktop(app, col, src, dst, runtime=None, speech=None):
+def azci_for(app, col, src):
+    """The azci to pack beside the program `src` of `app`: none for a macOS app, which has it inside its .app. An app that brings it and has none stops
+    the publication."""
+    if col.startswith("macos") or not demo_apps.brings_azci(app, col):
+        return None
+    path = src.with_name(demo_apps.azci_name(col))
+    if not path.is_file():
+        raise SystemExit(f"demo_publish: {app['package']} brings azci, and there is no {path.name} beside {src.name}")
+    return path
+
+
+def tar_desktop(app, col, src, dst, runtime=None, speech=None, azci=None):
     """<Name>-<os>[.exe] -> <same>.tar.gz with what makes it an app of its system: on Linux the desktop file, the metainfo and the icons in
     share/, on macOS the .app that the build job packed beside the program (<src>.app.tar.gz) and the script that clears its quarantine; a
     Windows program carries its icon and names itself. `runtime`: the runtime library of the on-device AI (a path), for an app that offers
-    it: it goes next to the program, where the app looks first. `speech`: {path: (bytes, mode)} of the speech engine, for an app that ships it."""
+    it: it goes next to the program, where the app looks first. `speech`: {path: (bytes, mode)} of the speech engine, for an app that ships it.
+    `azci`: the program azci (a path), for an app that brings it."""
     name = src.name
     beside = {}
     if col == "linux":
@@ -132,6 +144,8 @@ def tar_desktop(app, col, src, dst, runtime=None, speech=None):
             add_bytes(tar, path, data, 0o644)
         if runtime is not None:
             add_bytes(tar, check_localai_bundle.path_in_bundle(col, app["package"]), pathlib.Path(runtime).read_bytes(), 0o755)
+        if azci is not None:
+            add_bytes(tar, "azci", pathlib.Path(azci).read_bytes(), 0o755)
         for path, (data, mode) in sorted((speech or {}).items()):
             add_bytes(tar, path, data, mode)
 
@@ -226,9 +240,11 @@ def assemble(in_dir, out_dir, version, sha, consume=False, runtime_dir=None, spe
     for name, (app, col, path) in sorted(files.items()):
         if col in demo_apps.DESKTOP:
             dst = out / demo_apps.release_name(app, col)
-            tar_desktop(app, col, path, dst, runtime_for(app, col, runtime_dir), speech_for(manifest, app, col, speech_dir))
+            tar_desktop(app, col, path, dst, runtime_for(app, col, runtime_dir), speech_for(manifest, app, col, speech_dir), azci_for(app, col, path))
             if consume:
                 path.unlink()
+                if demo_apps.brings_azci(app, col):
+                    path.with_name(demo_apps.azci_name(col)).unlink(missing_ok=True)
                 path.with_name(demo_apps.macos_app_name(app, col)).unlink(missing_ok=True)
         elif consume:
             dst = out / name
