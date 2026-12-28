@@ -12,7 +12,7 @@ use std::{
 
 use gix::{
     objs::Kind as ObjectKind,
-    odb::HeaderExt,
+    odb::{Header, HeaderExt},
     prelude::FindExt,
 };
 
@@ -141,6 +141,11 @@ impl Objects {
         let read = self.0.find(id.raw(), &mut buffer).map(|data| data.data.len()).map_err(|e| Refused::Unreadable { path: path.to_string(), why: e.to_string() })?;
         buffer.truncate(read);
         Ok(buffer)
+    }
+
+    /// What an object is and how many bytes it has, if it is here.
+    pub fn find(&self, id: Id) -> Result<Option<(ObjectKind, u64)>, gix::Error> {
+        self.0.try_header(id.raw()).map(|found| found.map(|header| (header.kind(), header.size())))
     }
 
     /// What an object is, and its bytes.
