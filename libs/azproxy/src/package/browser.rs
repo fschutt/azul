@@ -55,10 +55,12 @@ use super::{
 
 /// The script that runs the PHP of a tab; it lies beside the runtime, because a worker reads its parts from its own folder.
 pub static HOST: &str = include_str!("../../../php-client/web/host.js");
-/// The folder of the runtime below the folder of azproxy.
-pub const KIT_DIR: &str = "php-browser";
 static KIT_FILES: [&str; 3] = ["php.wasm", "php.js", "LICENSES.txt"];
 const KIT_MAX_BYTES: u64 = 32 * 1024 * 1024;
+/// The first line of the runtime in one file, as a release has it (written by `php-client/runtime/pack.mjs`).
+const PACK_HEAD: &str = "azlin-php-browser 1";
+/// The most bytes of the lines before the files.
+const PACK_HEAD_MAX: usize = 1024;
 /// The hexadecimal digits of a name below `/_azl/`.
 const NAME_DIGITS: usize = 32;
 /// The most bytes of the archive, unpacked. What is over it is asked for by name.
@@ -115,6 +117,40 @@ impl Kit {
         }
         let wasm_br = if wanted.contains_key("php.wasm.br") { Some(checked("php.wasm.br")?) } else { None };
         Ok(Kit { files, wasm_br })
+    }
+
+    /// Reads the runtime from the one file of a release. Whoever calls this has compared `bytes` with the SHA-256 of the signed manifest.
+    ///
+    /// # Errors
+    ///
+    /// A failure (78) for bytes that are no such file, or that lack a part of the runtime.
+    pub fn unpack(bytes: &[u8]) -> Result<Kit, Failure> {
+        let bad = |why: &str| Failure::config("php-browser", format!("the PHP runtime for browsers cannot be read: {why}"));
+        let end = bytes.windows(2).take(PACK_HEAD_MAX).position(|two| two == b"\n\n").ok_or_else(|| bad("its list has no end"))?;
+        let head = std::str::from_utf8(&bytes[..end]).map_err(|_| bad("its list is not text"))?;
+        let mut lines = head.lines();
+        if lines.next() != Some(PACK_HEAD) {
+            return Err(bad("it is of another version"));
+        }
+        let mut rest = &bytes[end + 2..];
+        let mut parts: BTreeMap<&str, Vec<u8>> = BTreeMap::new();
+        for line in lines {
+            let (name, size) = line.strip_prefix("file ").and_then(|line| line.split_once(' ')).ok_or_else(|| bad("a line of its list names no file"))?;
+            let size = size.parse::<usize>().ok().filter(|size| *size <= rest.len()).ok_or_else(|| bad(&format!("{name} is not whole")))?;
+            let (part, after) = rest.split_at(size);
+            rest = after;
+            if parts.insert(name, part.to_vec()).is_some() {
+                return Err(bad(&format!("{name} is there twice")));
+            }
+        }
+        if !rest.is_empty() {
+            return Err(bad("there is more in it than its list says"));
+        }
+        let mut files = Vec::with_capacity(KIT_FILES.len());
+        for name in KIT_FILES {
+            files.push((name, parts.remove(name).ok_or_else(|| bad(&format!("{name} is missing")))?));
+        }
+        Ok(Kit { files, wasm_br: parts.remove("php.wasm.br") })
     }
 
     fn add_to(&self, out: &mut Vec<Extra>) -> azlin_sdt::Result<()> {

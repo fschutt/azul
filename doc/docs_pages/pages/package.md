@@ -150,7 +150,7 @@ With `"php": { "runs": "browser" }` the first page comes from the server. The br
 - WordPress, Drupal, Joomla and phpBB run on the server, and so does a site with server functions.
 - No approved statement reads a table of settings or sessions, or names a column with a password. What everybody may see of such a table is read through a view with another name.
 - `env` in `php` names the variables of `run.env` that every visitor can read.
-- PHP in the browser needs its runtime: the folder `php-browser` in the folder of azproxy, or `--php-runtime DIR`. Without it the site runs on the server.
+- `azproxy package` and `azproxy deploy` fetch the PHP for browsers from the signed release and keep it. `--php-runtime DIR` takes it from a folder.
 - `azproxy site client HOST off` ends it for every browser.
 - `azproxy site client HOST clean` has every browser delete what it kept and load the site again. Use it when somebody could run a script on a page of the site, after the hole is closed.
 
