@@ -1,3 +1,6 @@
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
 use azlin_sdt::sitemeta::{self, Mode as SdtMode, Options};
 
 use super::*;
@@ -316,4 +319,41 @@ fn node_gets_the_n_api_of_the_engine_and_no_other_tool_does() {
 #[test]
 fn a_variable_stands_on_the_line_only_where_no_other_app_reads_it() {
     assert_eq!([System::Linux, System::Mac, System::Other].map(System::on_the_line), [true, false, false]);
+}
+
+/// Two websites side by side, as the runner lays them out: the first one has its variables in its file, and what gets out of the engine of the second one
+/// reads its own file and not that one.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_variables_of_one_website_are_closed_to_another_one() {
+    if System::HERE == System::Linux && crate::sys::landlock_version() == 0 {
+        leave_out::leave_out(leave_out::Needs::Landlock, "the kernel has none: what the walls keep is not looked at");
+        return;
+    }
+    let scratch = Scratch::new("engine-two-sites");
+    let shell = std::fs::canonicalize("/bin/bash").unwrap();
+    let engine = Engine::Wasmer { program: shell.clone(), tools: scratch.path().join("tools"), compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), kept: kept_here(Walled::Needed, scratch.path()).0 };
+    let made = ["one", "two"].map(|site| {
+        let dir = scratch.path().join(site);
+        let mut plan = plan_in(&dir, "");
+        std::fs::create_dir_all(plan.dir.join("db")).unwrap();
+        std::fs::write(plan.tree.join("app.wasm"), b"wasm").unwrap();
+        plan.run.program = Program::Module("files/app.wasm".to_string());
+        let secrets = crate::mounts::write_secrets(&dir.join("run"), &plan).unwrap();
+        let line = line(&engine, &plan, &mounts(&plan), &secrets, &dir.join("run"), Some(&at(20001)), &["app".to_string()]).unwrap();
+        (dir, line)
+    });
+    let [(first, _), (second, mut line)] = made;
+    let file = |site: &Path| site.join("run/env-server").display().to_string();
+    let script = r#"read -r a < "$1" && echo "own $a"; { read -r b < "$2"; } 2>/dev/null && echo "of the other $b"; { read -r c < "$3"; } 2>/dev/null && echo "secret of the other $c"; echo end"#;
+    let secret = std::fs::read_dir(first.join("run/secrets")).unwrap().next().unwrap().unwrap().path();
+    line.argv = [shell.display().to_string(), "-c".to_string(), script.to_string(), "try".to_string(), file(&second), file(&first), secret.display().to_string()].to_vec();
+    assert!(line.walls.is_some());
+    let logs = crate::logs::Logs::open(None, &crate::limits::Limits::default());
+    let mut child = crate::child::spawn(&line, &logs, &[], 4096, crate::cap::Place::NoCaps, &crate::cap::Caps::default()).unwrap();
+    let _ = child.wait_for(std::time::Duration::from_secs(20), std::time::Duration::from_secs(1));
+    let said = logs.tail(100).join("\n");
+    assert!(said.contains("own ") && said.contains("end") && !said.contains("of the other"), "{said}");
+    // The files are there for whoever has no walls.
+    assert!(std::fs::read_to_string(file(&first)).unwrap().contains("the-secret-value"));
 }

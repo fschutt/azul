@@ -10,9 +10,15 @@
 //! What Linux has and a Mac has not: a list of single system calls, and a cap of the kernel for the memory of an app.
 //!
 //! **What no profile closes:** by its number every process tells the words of its line and its environment to every other one of the same user (`KERN_PROCARGS2`);
-//! the sandbox is not asked, not even with `(deny sysctl*)`. So on a Mac neither of the two may hold a secret: an app gets all its variables through a file
-//! in a folder of its own ([`crate::engine::line`]). [`peek`] looks at each start whether it is still so, and the runner says what came of it. The programs that
-//! a person started stay open to an app that got out of its engine, where the runner has the user of that person.
+//! the sandbox is not asked, not even with `(deny sysctl*)`. Three things stand against that:
+//!
+//! - Neither of the two holds a secret: an app gets all its variables through a file in a folder of its own ([`crate::engine::line`]).
+//! - macOS leaves the environment out for a program that is signed with the flag `restrict`. Ours are for a Mac; azrun says it when its own flag is missing
+//!   ([`crate::sys_mac::restricted`]), and has a program behind the walls look at a second azrun ([`peek`]). The line of the program is shown all the same.
+//! - The kernel keeps both from another user. As a service azrun has a user for itself; by hand the other programs of the person stay open to an app
+//!   that got out of its engine.
+//!
+//! Which program file a process of the same user runs can be asked by its number too, and stays open.
 //!
 //! Apple calls `sandbox-exec` deprecated and promises nothing for the language of the profiles. So the runner believes no profile: it tries one when it
 //! starts ([`prove`]), with a program that wants what an app must not have, and without that proof no app starts.
@@ -187,13 +193,19 @@ pub enum Peek {
 
 impl Peek {
     /// The line for the log of the runner.
-    pub fn sentence(&self) -> String {
+    pub fn sentence(&self, restricted: Option<bool>) -> String {
         let after = "azrun gives an app no secret in either. What a person started as the same user is not closed to such an app: a server has a user for azrun alone";
-        match self {
-            Peek::Open => format!("this Mac shows the command line and the environment of each program to an app of the same user that got out of its engine; {after}"),
-            Peek::Closed => "this Mac keeps the environments of other programs from an app that got out of its engine".to_string(),
+        let flag = match restricted {
+            Some(true) => "",
+            Some(false) => "azrun is not signed with the flag `restrict`, as the released one is; ",
+            None => "macOS does not say whether azrun is signed with the flag `restrict`; ",
+        };
+        let said = match self {
+            Peek::Open => format!("an app that got out of its engine reads the command line and the environment of azrun; {after}"),
+            Peek::Closed => format!("an app that got out of its engine does not read the environment of azrun, but the command lines; {after}"),
             Peek::NotTried(why) => format!("whether an app that got out of its engine reads the environments of other programs could not be tried ({why}), so take it that it does; {after}"),
-        }
+        };
+        format!("{flag}{said}")
     }
 
     /// What the program said that looked.
