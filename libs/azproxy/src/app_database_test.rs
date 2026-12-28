@@ -151,6 +151,11 @@ fn a_share_waits_while_the_version_for_the_rest_would_begin_with_a_file() {
         .unwrap();
     };
     let joined = bench();
+    Plan::update(&joined.site, |plan| {
+        plan.mode = Mode::Staged;
+        Ok(())
+    })
+    .unwrap();
     joined.put(1, ON_A_FILE, Put::AsSet);
     joined.put(2, NO_FILE, Put::AsSet);
     share(&joined);

@@ -54,7 +54,7 @@ impl Refusals {
         let counts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let name = |refused: &Refused| match refused {
             Refused::Call(number) => Machine::here().and_then(|machine| name_of(*number, machine)),
-            Refused::Socket(_) | Refused::Namespace | Refused::LimitsOfAnother | Refused::Request(_) | Refused::Address | Refused::Sending => None,
+            Refused::Socket(_) | Refused::Namespace | Refused::LimitsOfAnother | Refused::Request(_) | Refused::Setting(_) | Refused::Address | Refused::Sending => None,
         };
         let kinds: Vec<Value> = counts.kinds.iter().map(|(refused, times)| json!({ "kind": refused.word(), "number": refused.number(), "name": name(refused), "times": times })).collect();
         json!({ "all": counts.all, "kinds": kinds })

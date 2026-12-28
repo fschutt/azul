@@ -84,7 +84,6 @@ pipe
 pipe2
 poll
 ppoll
-prctl
 pread64
 preadv
 pselect6
@@ -141,6 +140,7 @@ waitid
 write
 writev
 [asked]
+prctl
 prlimit64
 clone
 ioctl

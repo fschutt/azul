@@ -6,13 +6,14 @@
 //! smaller one for the engine of an app in azrun ([`Who::Engine`], [`Who::Host`]): only what that program calls itself.
 //!
 //! Some calls look at their arguments: `clone` makes no namespace, `socket` opens a few families, `socketpair` one, `personality` turns nothing off,
-//! `prlimit64` is for the process itself, and `ioctl` types nothing into a terminal and gives it no other driver; for an engine it does five things.
+//! `prlimit64` is for the process itself, `prctl` has the operations that kernel.txt names, and `ioctl` types nothing into a terminal and gives it no other driver; for an engine it does five things.
 //! `fallocate` says that the disk cannot do it, as some disks do: it would take the whole disk between two looks of azci, and programs write their
 //! files without it. Programs of 32 bit, which count their calls in another way, end.
 //!
 //! What an engine is refused can be told to another process ([`Told::ToTheWatch`]): the kernel gives that one the call, and it answers and counts
 //! ([`linux::watch`]). When nobody listens, the kernel says ENOSYS by itself, so the wall stands also without the watch.
 
+pub mod kernel;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "linux")]
@@ -115,7 +116,7 @@ const ERROR: u32 = 0x0005_0000;
 /// `EINVAL`: not with these two files. A program copies the bytes by itself after it.
 pub const NOT_THESE: u32 = ERROR | 22;
 /// `ENOPROTOOPT`: this socket has no such setting.
-pub const NO_SUCH_SETTING: u32 = ERROR | 92;
+pub const NO_SUCH_OPTION: u32 = ERROR | 92;
 pub const NOTHING: u32 = ERROR;
 pub const NOT_THERE: u32 = ERROR | 38;
 pub const REFUSED: u32 = ERROR | 1;
@@ -124,6 +125,8 @@ pub const NOT_ALLOWED: u32 = ERROR | 13;
 /// `EAFNOSUPPORT`: this kernel has no such sockets. Programs that can do without one go on after it, and end after a refusal: `groupadd` asks for the
 /// kernel's audit socket that way, and with it every package that brings a group.
 pub const NO_SUCH_SOCKET: u32 = ERROR | 97;
+/// `EINVAL`: what an older kernel says of an operation of `prctl` that it does not know.
+pub const NO_SUCH_SETTING: u32 = ERROR | 22;
 /// `ENOTTY`: this file knows no such request.
 pub const NO_SUCH_REQUEST: u32 = ERROR | 25;
 /// `EOPNOTSUPP`: the C library then writes the file instead.
@@ -312,6 +315,15 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
             }
             out.push(answer(refused(NO_SUCH_SOCKET)));
         }
+        // by the operations that kernel.txt names: one of a newer kernel is not there
+        "prctl" => {
+            out.push(argument(0));
+            kernel::settings(who).into_iter().for_each(|setting| out.extend(when(setting, &[answer(OPEN)])));
+            out.push(answer(match who {
+                Who::Job { .. } => NO_SUCH_SETTING,
+                Who::Engine | Who::Host | Who::CiEngine(_) => refused(NO_SUCH_SETTING),
+            }));
+        }
         "socketpair" => {
             out.push(argument(0));
             out.extend(when(LOCAL, &[answer(OPEN)]));
@@ -332,7 +344,7 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
         "setsockopt" => {
             for (level, names) in SETTINGS {
                 let mut then = vec![argument(2)];
-                names.iter().for_each(|name| then.extend(when(*name, &[answer(NO_SUCH_SETTING)])));
+                names.iter().for_each(|name| then.extend(when(*name, &[answer(NO_SUCH_OPTION)])));
                 then.push(answer(OPEN));
                 out.push(argument(1));
                 out.extend(when(level, &then));
@@ -444,6 +456,8 @@ pub enum Refused {
     Address,
     /// A way of sending that nobody needs (`MSG_OOB`, `MSG_FASTOPEN`).
     Sending,
+    /// An operation of `prctl`.
+    Setting(u32),
 }
 
 impl Refused {
@@ -458,6 +472,7 @@ impl Refused {
             Some("ioctl") => Refused::Request(word(1)),
             Some("connect" | "bind") => Refused::Address,
             Some("sendto" | "sendmsg" | "sendmmsg") => Refused::Sending,
+            Some("prctl") => Refused::Setting(word(0)),
             Some(_) | None => Refused::Call(number),
         }
     }
@@ -471,6 +486,7 @@ impl Refused {
             Refused::Namespace | Refused::LimitsOfAnother | Refused::Sending => REFUSED,
             Refused::Address => NOT_ALLOWED,
             Refused::Request(_) => NO_SUCH_REQUEST,
+            Refused::Setting(_) => NO_SUCH_SETTING,
         };
         i32::try_from(word & 0xFFFF).unwrap_or(1)
     }
@@ -486,6 +502,7 @@ impl Refused {
             Refused::Request(_) => "request",
             Refused::Address => "address",
             Refused::Sending => "sending",
+            Refused::Setting(_) => "setting",
         }
     }
 
@@ -493,7 +510,7 @@ impl Refused {
     #[must_use]
     pub fn number(self) -> Option<u32> {
         match self {
-            Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) => Some(number),
+            Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) | Refused::Setting(number) => Some(number),
             Refused::Namespace | Refused::LimitsOfAnother | Refused::Address | Refused::Sending => None,
         }
     }
@@ -512,6 +529,7 @@ impl std::fmt::Display for Refused {
             Refused::Address => f.write_str("an address outside of the job"),
             Refused::Sending => f.write_str("a way of sending that is closed"),
             Refused::Request(request) => write!(f, "the request {request:#x} to a driver"),
+            Refused::Setting(setting) => write!(f, "the operation {setting} of prctl"),
         }
     }
 }
