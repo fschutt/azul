@@ -19,7 +19,9 @@ use azlin_syscalls::Who;
 use windows_sys::{
     core::GUID,
     Win32::{
-        Networking::WinSock::{bind, connect, listen, socket, AF_UNIX, SOCKADDR, SOCKADDR_UN, SOCK_STREAM},
+        Networking::WinSock::{
+            bind, connect, listen, socket, WSADuplicateSocketW, WSASocketW, AF_UNIX, FROM_PROTOCOL_INFO, SOCKADDR, SOCKADDR_UN, SOCK_STREAM, WSAPROTOCOL_INFOW, WSA_FLAG_OVERLAPPED,
+        },
         Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES},
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED},
@@ -518,4 +520,106 @@ fn variables_stand_in_the_order_of_their_names() {
     }
     assert_eq!(String::from_utf16(&block(&variables)).unwrap(), "A=1\0b=2\0C=\0\0");
     assert_eq!(block(&Variables::none()), [0, 0]);
+}
+
+/// What a program does with one socket that it was given: takes a caller or answers on the connection.
+fn uses(kind: &str, raw: u64) -> io::Result<()> {
+    // SAFETY: the socket was made for this process and is used once.
+    let socket = unsafe { OwnedSocket::from_raw_socket(raw) };
+    let mut stream = if kind.starts_with("listens") {
+        let listener = TcpListener::from(socket);
+        listener.set_nonblocking(true)?;
+        let until = Instant::now() + Duration::from_secs(3);
+        let (stream, _) = loop {
+            match listener.accept() {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+                other => break other?,
+            }
+        };
+        stream.set_nonblocking(false)?;
+        stream
+    } else {
+        TcpStream::from(socket)
+    };
+    stream.write_all(b"hello")
+}
+
+static LENT: [&str; 4] = ["listens on a port", "listens on a path", "has a connection of a port", "has a connection of a path"];
+
+/// It gets each socket twice: under a number that it inherits, and as a description of `WSADuplicateSocketW` on its input.
+#[test]
+#[ignore = "a test below starts it"]
+fn uses_lent_sockets() {
+    drop(UdpSocket::bind("127.0.0.1:0"));
+    let numbers = std::env::var("TRY_SOCKETS").unwrap();
+    println!();
+    for (kind, number) in LENT.iter().zip(numbers.split(' ')) {
+        println!("TRY inherited: {kind}={:?}", uses(kind, number.parse().unwrap()).map_err(|error| error.raw_os_error()));
+    }
+    for kind in LENT {
+        let mut bytes = [0u8; size_of::<WSAPROTOCOL_INFOW>()];
+        std::io::stdin().read_exact(&mut bytes).unwrap();
+        // SAFETY: the struct holds numbers only, and these are its bytes.
+        let about: WSAPROTOCOL_INFOW = unsafe { bytes.as_ptr().cast::<WSAPROTOCOL_INFOW>().read_unaligned() };
+        // SAFETY: the description lives until the call returns.
+        let raw = unsafe { WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &raw const about, 0, WSA_FLAG_OVERLAPPED) };
+        let did = if raw == usize::MAX { Err(io::Error::last_os_error()) } else { uses(kind, raw as u64) };
+        println!("TRY duplicated: {kind}={:?}", did.map_err(|error| error.raw_os_error()));
+    }
+}
+
+/// Whether a program in a container can use a socket that this process made. Its own sockets reach nobody.
+#[test]
+fn a_socket_can_be_lent_to_a_program_in_a_container() {
+    use std::os::windows::io::{AsRawSocket, FromRawHandle, IntoRawSocket};
+    let bed = Bed::new("lent");
+    // for each way of lending: four sockets for the program, and the four callers here
+    let make = |way: &str| -> (Vec<OwnedSocket>, Vec<TcpStream>) {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap();
+        let caller = TcpStream::connect(port.local_addr().unwrap()).unwrap();
+        let path = bed.folder.join("outside").join(way);
+        let path_listens = local(&path, true).unwrap();
+        let path_caller = TcpStream::from(local(&path, false).unwrap());
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let connection = TcpStream::connect(other.local_addr().unwrap()).unwrap();
+        let answers = other.accept().unwrap().0;
+        let path = bed.folder.join("outside").join(format!("{way}2"));
+        let other = TcpListener::from(local(&path, true).unwrap());
+        let path_connection = local(&path, false).unwrap();
+        let path_answers = other.accept().unwrap().0;
+        (vec![port.into(), path_listens, connection.into(), path_connection], vec![caller, path_caller, answers, path_answers])
+    };
+    let ((inherited, callers), (duplicated, more)) = (make("a"), make("b"));
+    let numbers: Vec<String> = inherited.iter().map(|one| one.as_raw_socket().to_string()).collect();
+    let mut may = bed.may();
+    may.variables.set("TRY_SOCKETS", numbers.join(" ")).unwrap();
+    let mut words = bed.words("uses_lent_sockets");
+    words.stdin = Io::Pipe;
+    // SAFETY: a socket is a handle too, and this one has no other owner from here on.
+    words.handles = inherited.into_iter().map(|one| unsafe { OwnedHandle::from_raw_handle(one.into_raw_socket() as HANDLE) }).collect();
+    let mut started = start(words, &may, Offers::ask(), accept).unwrap();
+    let mut input = started.child.stdin.take().unwrap();
+    for one in &duplicated {
+        // SAFETY: all zero is a value of this struct of numbers, and it lives until the call returns.
+        let mut about: WSAPROTOCOL_INFOW = unsafe { std::mem::zeroed() };
+        // SAFETY: as above; the socket is open.
+        assert_eq!(unsafe { WSADuplicateSocketW(one.as_raw_socket() as usize, started.child.id(), &raw mut about) }, 0);
+        // SAFETY: the bytes of a struct that lives longer than this use.
+        input.write_all(unsafe { std::slice::from_raw_parts((&raw const about).cast::<u8>(), size_of::<WSAPROTOCOL_INFOW>()) }).unwrap();
+    }
+    drop(input);
+    let (text, status) = said(&mut started);
+    println!("{text}\n{status:?}");
+    drop(duplicated);
+    let heard: Vec<String> = callers
+        .into_iter()
+        .chain(more)
+        .map(|mut one| {
+            one.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let mut text = [0u8; 5];
+            one.read_exact(&mut text).map_or_else(|error| format!("{error}"), |()| String::from_utf8_lossy(&text).into_owned())
+        })
+        .collect();
+    println!("the callers heard: {heard:?}");
+    assert!(heard.iter().all(|one| one == "hello"), "{heard:?} {text}");
 }
