@@ -10,18 +10,22 @@ use std::{
 };
 
 const SCRIPT: &str = include_str!("windows_setup.ps1");
-const USAGE: &str = "usage: azci native server --join NAME --at ID@IP:PORT [--name MACHINE] [--allow-programs MACHINE], or azci native server --undo";
+const USAGE: &str = "usage: azci native server --join NAME --at ID@IP:PORT [--name MACHINE] [--allow-programs MACHINE], and later azci native server or azci native server --undo";
 
 /// What the person asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Wanted {
     Undo,
+    /// The machine is a server already: a newer program, new passwords, the same network.
+    Again,
     Join { network: String, at: String, name: Option<String>, programs: Option<String> },
 }
 
 fn parse(args: &[&str]) -> Result<Wanted, String> {
-    if args == ["--undo"] {
-        return Ok(Wanted::Undo);
+    match args {
+        [] => return Ok(Wanted::Again),
+        ["--undo"] => return Ok(Wanted::Undo),
+        _ => {}
     }
     let (mut network, mut at, mut name, mut programs) = (None, None, None, None);
     let mut args = args.iter();
@@ -54,6 +58,7 @@ pub fn command(args: &[&str]) -> Result<(), String> {
     let mut more = Vec::new();
     match &wanted {
         Wanted::Undo => more.push("-Undo".to_string()),
+        Wanted::Again => {}
         Wanted::Join { at, .. } => more.extend(["-From".to_string(), address(at)?.ip().to_string(), "-Port".to_string(), crate::mesh::settings::LISTENER_PORT.to_string()]),
     }
     let root = std::env::var_os("ProgramData").map(std::path::PathBuf::from).ok_or("the variable ProgramData is not set")?.join("Azlin");

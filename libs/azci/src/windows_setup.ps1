@@ -8,10 +8,10 @@
 #   4. two rules of the firewall: UDP on the port of azci in, from the local network and the addresses in -From; nothing out for `azci-job`
 #   5. the task `azci-listener`, which starts with the machine, without a login, and again after a crash
 # The passwords are made here, and nobody sees them: that of `azci` goes to the task, that of `azci-job` into a file for the service.
-# A second run makes new passwords and leaves the network, the keys and the jobs as they are. -Undo takes 1, 3, 4 and 5 back, and the folder stays.
+# A second run makes new passwords and leaves the network, the keys, the jobs and the addresses of the firewall as they are. -Undo takes 1, 3, 4 and 5 back, and the folder stays.
 param(
   [Parameter(Mandatory = $true)][string]$Exe,
-  [int]$Port = 7477,
+  [int]$Port = 0,
   [string[]]$From = @(),
   [switch]$Undo
 )
@@ -122,6 +122,11 @@ foreach ($name in $Variables.Keys) {
   [Environment]::SetEnvironmentVariable($name, $Variables[$name], 'Machine')
 }
 
+# without an address or a port, those of the rule that is there
+$rule = Get-NetFirewallRule -DisplayName $RuleIn -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($rule -and $From.Count -eq 0) { $From = @(($rule | Get-NetFirewallAddressFilter).RemoteAddress | Where-Object { $_ -ne 'LocalSubnet' }) }
+if ($rule -and $Port -eq 0) { $Port = [int]($rule | Get-NetFirewallPortFilter).LocalPort }
+if ($Port -eq 0) { $Port = 7477 }
 Write-Host "AzCI: the firewall, UDP port $Port"
 Remove-AzciRules
 New-NetFirewallRule -DisplayName $RuleIn -Direction Inbound -Action Allow -Protocol UDP -LocalPort $Port -Program $program -RemoteAddress (@('LocalSubnet') + $From) | Out-Null

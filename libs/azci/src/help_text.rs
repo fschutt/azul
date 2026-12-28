@@ -1430,6 +1430,7 @@ pub static COMMANDS: &[Cmd] = &[
             "azci native allow programs NAME",
             "azci native forbid programs NAME",
             "azci native server --join NAME --at ID@IP:PORT --name MACHINE --allow-programs MACHINE",
+            "azci native server",
             "azci native server --undo",
             "sudo azci native box",
             "sudo azci native box --undo",
@@ -1446,6 +1447,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("make a user of its own for the steps", "azci native setup --print"),
             ("a job that runs it", "azci run -- '@linux --until-line AZCI-KVM-OK --timeout 120 qemu-system-x86_64 -accel kvm -m 64 -nographic -drive format=raw,file=boot.img'"),
             ("allow the Mac", "azci native allow macos"),
+            ("a newer azci for the service of this Windows machine", "azci native server"),
             ("run the programs that the machine laptop sends", "azci native allow programs laptop"),
         ],
         flags: &[
