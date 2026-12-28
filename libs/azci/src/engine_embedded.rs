@@ -31,14 +31,14 @@ use crate::{
 /// The name the engine process runs under (`argv[0]`).
 pub const ARG0: &str = "azci-wasmer";
 
-/// The commit of the fork of Wasmer in `Cargo.toml` (a test holds the two together): branch `ci-wip/azci-engine-23`, one commit for each fault. Its
+/// The commit of the fork of Wasmer in `Cargo.toml` (a test holds the two together): branch `ci-wip/azci-engine-25`, one commit for each fault. Its
 /// patch files in `libs/azci-tools/wasmer-bugs` are the ones that the engine of the tool store is built with.
 #[cfg(test)]
-const ENGINE_REV: &str = "2df597a468bb8aacb43c0832f8078c1a9e791c4f";
+const ENGINE_REV: &str = "dac55b9ee0673770a4423c8c944df7748a0c5e2a";
 
 /// The patch set of that commit as the artifacts of the store name it: the sha384 of the sha384 of each patch file of
 /// `tools.json`, one per line. `tools.json` with other patches than the commit has is a new commit to pin.
-pub const ENGINE_PATCH_SET: &str = "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997";
+pub const ENGINE_PATCH_SET: &str = "sha384:5f0ec0e0995f47b27abc854466f59270a3e4d1a3bf6f09ca5797f860a64396e50f91b4b9f1eb73a3e8a0d6a3ff84db8e";
 
 /// Whether this build has Wasmer in it. Wasmer ends a guest and takes a trap by unwinding, so a build that aborts on a panic has
 /// it linked and cannot use it (`--profile azci-embedded` unwinds).
