@@ -729,3 +729,45 @@ fn a_version_that_was_refused_is_asked_for_again_hours_later() {
     };
     assert_eq!((files(NOW), files(NOW + 60), files(NOW + REFUSED_SECONDS)), (1, 0, 1));
 }
+
+/// The certificate goes from `a` to a server that has none, and the renewed one after it.
+#[test]
+fn a_certificate_and_its_renewal_reach_the_other_servers() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b, keys, owner) = staged_two(&dir);
+    let limits = Limits::default();
+    let one = crate::pki::make_with(&[HOST], (NOW - 86_400, NOW + 30 * 86_400), 1, 2);
+    let two = crate::pki::make_with(&[HOST], (NOW - 86_400, NOW + 90 * 86_400), 1, 3);
+    let blocks = |pem: &[u8]| -> Vec<String> { String::from_utf8(pem.to_vec()).unwrap().split_inclusive("-----END CERTIFICATE-----\n").map(str::to_string).collect() };
+    // the renewal comes with the same certificate of the authority
+    let renewed = [blocks(&two.chain_pem)[0].clone(), blocks(&one.chain_pem)[1].clone()].concat();
+    let put = |store: &Store, chain: &[u8], key: &[u8]| {
+        let site = store.site(HOST).unwrap();
+        azdrive_cli::tools::perm::make_private_dir(&site.tls_dir()).unwrap();
+        azdrive_cli::tools::perm::write_file(&site.bundle_file(), &crate::certs::join_bundle(chain, key), 0o600, true).unwrap();
+    };
+    let certificates = |store: &Store| crate::certs::Keeper::new(std::sync::Arc::new(crate::tls::Certificates::new()), crate::tls::Policy::Hybrid, HOST.to_string()).look(&store.site(HOST).unwrap(), &limits, NOW).0;
+    put(&a, &one.chain_pem, &one.key_pem);
+    let shown = certificates(&a).sha256;
+    assert_eq!(certificates(&b).state, crate::certs::State::SelfSigned);
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let look = || CatchUp { store: &b, limits: &limits, transport: &net }.look(NOW);
+    assert!(look().is_empty(), "the owner did not put the site on the network: its key stays");
+    netsite::apply(&a, &on_network(&keys, &owner, |_| ()), NOW).unwrap();
+    let lines = look();
+    assert!(lines.iter().any(|line| line.contains("certificate") && line.contains("30 days left") && line.ends_with("from a")), "{lines:?}");
+    assert_eq!(certificates(&b).sha256, shown);
+    assert!(look().is_empty());
+    put(&a, renewed.as_bytes(), &two.key_pem);
+    certificates(&a);
+    assert!(look().iter().any(|line| line.contains("90 days left")));
+    assert_eq!(certificates(&b).sha256, certificates(&a).sha256);
+    // One of another authority that ends later is not as good.
+    let stranger = crate::pki::make_with(&[HOST], (NOW - 86_400, NOW + 900 * 86_400), 7, 8);
+    put(&a, &stranger.chain_pem, &stranger.key_pem);
+    certificates(&a);
+    let lines = look();
+    assert!(lines.len() == 1 && lines[0].contains("is refused"), "{lines:?}");
+    assert_ne!(certificates(&b).sha256, certificates(&a).sha256);
+    assert!(look().is_empty(), "said once");
+}
