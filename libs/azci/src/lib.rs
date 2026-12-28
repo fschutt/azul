@@ -59,6 +59,8 @@ mod context_pack;
 mod encoding;
 mod end;
 mod engine;
+mod engine_cache;
+mod engine_lock;
 pub mod engine_embedded;
 mod event;
 mod expr;

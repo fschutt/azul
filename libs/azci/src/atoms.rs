@@ -302,6 +302,30 @@ fn upper_hex(bytes: &[u8]) -> String {
     azul_crypto::vectors::encode_hex(bytes).to_ascii_uppercase()
 }
 
+/// Writes the bytes of the atom `name` of a package to the file `to`, when they are those that [`of`] has named.
+pub fn write_atom(store: &Store, used: &Used, name: &str, to: &Path) -> Result<(), String> {
+    let known = of(store, used)?;
+    let atom = known.atoms.iter().find(|atom| atom.name == name).ok_or_else(|| format!("{} has no program {name}", used.name))?;
+    let path = tool_use::blob(store, used);
+    let failed = |e: io::Error| format!("{}: {e}", path.display());
+    let mut file = fs::File::open(&path).map_err(failed)?;
+    let length = file.metadata().map_err(failed)?.len();
+    let section = sections(&mut file, length)?.into_iter().find(|section| section.tag == ATOMS).ok_or("the package has no atoms")?;
+    let header_len = Bytes::new(&bytes_at(&mut file, section.start, 8)?).u64_le()?;
+    if header_len > LARGEST_HEADER {
+        return Err("the header of the atoms is too long".to_string());
+    }
+    let header = bytes_at(&mut file, section.start + 8, usize::try_from(header_len).map_err(|e| e.to_string())?)?;
+    let member = members(&header)?.0.into_iter().find(|member| member.name == name).ok_or_else(|| format!("{} has no program {name}", used.name))?;
+    let at = section.start + 16 + header_len + member.start;
+    if digest_of(&mut file, at, atom.size)? != atom.digest {
+        return Err(format!("{}: the program {name} is not the one that was read before", path.display()));
+    }
+    file.seek(SeekFrom::Start(at)).map_err(failed)?;
+    let mut out = crate::private::create(to).map_err(|e| crate::fsio::io_error(to, &e))?;
+    io::copy(&mut (&mut file).take(atom.size), &mut out).map_err(failed).map(|_| ())
+}
+
 /// The atoms of the package in `file`, which is `length` bytes long.
 fn read<F: Read + Seek>(file: &mut F, length: u64) -> Result<Package, String> {
     let start = bytes_at(file, 0, 8).map_err(|_| "the file is too short to be a package".to_string())?;

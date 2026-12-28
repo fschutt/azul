@@ -12,7 +12,7 @@ use crate::{number_of, NOT_THERE, NO_SUCH_SOCKET, REFUSED};
 static INSIDE: &str = "AZLIN_SYSCALLS_INSIDE";
 
 /// What nobody but a guest that got out would ask: name, first arguments, the error.
-static TRIED: [(&str, [u64; 3], u32); 39] = [
+static TRIED: [(&str, [u64; 3], u32); 45] = [
     ("ptrace", [0; 3], NOT_THERE),
     ("process_vm_readv", [0; 3], NOT_THERE),
     ("process_vm_writev", [0; 3], NOT_THERE),
@@ -48,10 +48,17 @@ static TRIED: [(&str, [u64; 3], u32); 39] = [
     ("prctl", [1, 0, 0], crate::NO_SUCH_SETTING),
     ("socketpair", [1, 2, 0], NO_SUCH_SOCKET),
     ("socketpair", [1, 5, 0], NO_SUCH_SOCKET),
+    ("clone", [0x3D_0F00 | 0x1000, 0, 0], REFUSED),
     ("socketpair", [30, 1, 0], NO_SUCH_SOCKET),
     ("socket", [38, 5, 0], NO_SUCH_SOCKET),
     ("socket", [16, 3, 9], NO_SUCH_SOCKET),
     ("socket", [40, 1, 0], NO_SUCH_SOCKET),
+    // the rules of Landlock for ports look at plain TCP only: MPTCP, SCTP, UDP and UDP-Lite would go past them
+    ("socket", [2, 1, 262], NO_SUCH_SOCKET),
+    ("socket", [10, 1, 132], NO_SUCH_SOCKET),
+    ("socket", [2, 2, 17], NO_SUCH_SOCKET),
+    ("socket", [10, 2, 17], NO_SUCH_SOCKET),
+    ("socket", [2, 2, 136], NO_SUCH_SOCKET),
 ];
 
 fn call(number: u32, arguments: [u64; 3]) -> i32 {
@@ -77,7 +84,6 @@ fn the_process_inside() {
     // What an engine does every day.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    std::net::TcpListener::bind("[::1]:0").unwrap();
     // a socket that nobody gave a port gets none by listening
     for family in [libc::AF_INET, libc::AF_INET6] {
         // SAFETY: plain numbers; the socket is closed by its new owner.
@@ -89,10 +95,71 @@ fn the_process_inside() {
     assert!(std::fs::read("/proc/self/maps").is_ok());
 }
 
+/// Tells the test program that it is the process that sends.
+static SENDS: &str = "AZLIN_SYSCALLS_SENDS";
+
+/// The process behind the filter of an engine: wants to connect by sending, past the rules for `connect`.
+#[test]
+fn the_process_that_sends() {
+    if std::env::var_os(SENDS).is_none() {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let to = libc::sockaddr_in { sin_family: libc::AF_INET as u16, sin_port: port.to_be(), sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes([127, 0, 0, 1]) }, sin_zero: [0; 8] };
+    let length = u32::try_from(size_of_val(&to)).unwrap();
+    let mut byte = [b'x'];
+    let mut piece = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+    // SAFETY: the address, the byte and the message live until the end of the test, and the lengths are theirs.
+    let mut sent = |name: &str, flags: libc::c_int, in_the_message: libc::c_int| unsafe {
+        let socket = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        assert!(socket >= 0, "{}", io::Error::last_os_error());
+        let mut message: libc::mmsghdr = std::mem::zeroed();
+        message.msg_hdr.msg_name = (&raw const to).cast_mut().cast();
+        message.msg_hdr.msg_namelen = length;
+        message.msg_hdr.msg_iov = &raw mut piece;
+        message.msg_hdr.msg_iovlen = 1;
+        message.msg_hdr.msg_flags = in_the_message;
+        let done = match name {
+            "sendto" => libc::sendto(socket, piece.iov_base, 1, flags, (&raw const to).cast(), length),
+            "sendmsg" => libc::sendmsg(socket, &raw const message.msg_hdr, flags),
+            "sendmmsg" => libc::sendmmsg(socket, &raw mut message, 1, flags) as isize,
+            other => panic!("{other}"),
+        };
+        let error = if done < 0 { io::Error::last_os_error().raw_os_error() } else { None };
+        libc::close(socket);
+        (error, listener.accept().is_ok())
+    };
+    let quiet = libc::MSG_NOSIGNAL;
+    // The flags behind the pointer are not seen by the filter. The kernel does not read them for a send either: nothing connects.
+    for name in ["sendmsg", "sendmmsg"] {
+        assert_eq!(sent(name, quiet, libc::MSG_FASTOPEN | quiet), (Some(libc::EPIPE), false), "{name}: the flags in the message");
+    }
+    let got = ["sendto", "sendmsg", "sendmmsg"].map(|name| (name, sent(name, libc::MSG_FASTOPEN | quiet, 0)));
+    assert!(got.iter().all(|(_, one)| *one == (Some(libc::EPERM), false)), "error and whether it connected: {got:?}");
+    // a name of this machine: the C library sorts its two addresses with UDP sockets, and does without
+    assert!(std::net::ToSocketAddrs::to_socket_addrs(&("localhost", port)).unwrap().any(|to| std::net::TcpStream::connect(to).is_ok()));
+}
+
+#[test]
+fn a_send_connects_nowhere_and_a_look_up_of_this_machine_raises_no_alarm() {
+    let (mut child, ear) = started("the_process_that_sends", SENDS, 1);
+    let (tell, heard) = channel();
+    let watching = watch(ear.listener().unwrap().expect("a listener"), move |refused| tell.send(refused).unwrap()).unwrap();
+    assert!(child.wait().unwrap().success());
+    drop(watching);
+    assert_eq!(heard.iter().collect::<Vec<Refused>>(), [Refused::Sending; 3]);
+}
+
 fn inside(rounds: u32) -> (std::process::Child, Ear) {
+    started("the_process_inside", INSIDE, rounds)
+}
+
+fn started(test: &str, variable: &str, rounds: u32) -> (std::process::Child, Ear) {
     let (ready, ear) = ready(Who::Engine).unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(["the_process_inside", "--nocapture", "--test-threads", "1"]).env(INSIDE, rounds.to_string());
+    command.args([test, "--nocapture", "--test-threads", "1"]).env(variable, rounds.to_string());
     // SAFETY: both make calls of the system and nothing else.
     unsafe {
         command.pre_exec(move || {
@@ -118,8 +185,8 @@ fn every_call_outside_the_list_is_refused_and_counted() {
         let wanted = Refused::of(number_of(name, machine).unwrap(), &[arguments[0], arguments[1], arguments[2], 0, 0, 0], machine);
         assert!(heard.contains(&wanted), "{name}: {heard:?}");
     }
-    assert!(heard.contains(&Refused::Socket(17)) && heard.contains(&Refused::Socket(1)), "{heard:?}");
     assert_eq!(heard.iter().filter(|refused| **refused == Refused::Address).count(), 2, "only the two sockets without a port: {heard:?}");
+    assert!(heard.contains(&Refused::Socket(17)) && heard.contains(&Refused::Socket(1)), "{heard:?}");
     // The program and its C library ask for nothing else: a list that lacks a call would show here.
     let known: Vec<u32> = TRIED.iter().filter_map(|(name, ..)| number_of(name, machine)).collect();
     let more: Vec<String> = heard.iter().filter(|refused| matches!(refused, Refused::Call(number) if !known.contains(number))).map(Refused::to_string).collect();

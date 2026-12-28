@@ -4,7 +4,9 @@
 # `host` is open besides, for the process that has the engine for the server functions: it splits off a process for each sandbox and builds its walls.
 # `last` is closed for good in such a sandbox, once its walls stand.
 # A `*` says that the call has kinds (commands, options, flags) that this list does not name: all of them are open, also one that a newer kernel brings.
-# Example: every command of `fcntl`. The calls of `asked` have theirs named in lib.rs. A test counts the stars, so that a new one is a decision.
+# Example: every command of `fcntl`. Some calls of `asked` have one too: of `setsockopt` a few settings are refused, and every other one is open.
+# A test counts the stars, so that a new one is a decision.
+# `ci` is open besides, for the engine of a step in azci ([`Who::CiEngine`]). `ci-asked` looks at the arguments there, whatever `open` says.
 [open]
 accept
 accept4 *
@@ -112,12 +114,8 @@ sched_getparam
 sched_getscheduler
 sched_yield
 select
-sendmmsg *
-sendmsg *
-sendto *
 set_robust_list
 set_tid_address
-setsockopt *
 shutdown
 sigaltstack
 stat
@@ -140,6 +138,10 @@ waitid *
 write
 writev
 [asked]
+sendmmsg *
+sendmsg *
+sendto *
+setsockopt *
 prctl
 prlimit64
 clone
@@ -189,3 +191,7 @@ seccomp
 setpgid
 signalfd
 signalfd4
+[ci]
+[ci-asked]
+connect
+bind

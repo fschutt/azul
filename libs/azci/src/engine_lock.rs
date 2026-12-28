@@ -1,0 +1,338 @@
+//! The lock around the WebAssembly engine (Wasmer) that runs the steps of a job.
+//!
+//! WebAssembly is a sandbox of its own: a step sees only the folders that the engine gives it. If the engine itself has a bug and a step breaks out of
+//! it, the step would run as the user of azci and could read `node.key`, `ci.toml` and the folders of all other jobs. The lock closes that second way:
+//! the operating system holds the engine process to the files and connections of its own job.
+//!
+//! Every start of the engine has the lock: a step, the warm-up, a compile, the packing of a tool, and `node`, whose JavaScript runs in V8 beside the
+//! WebAssembly sandbox. [`crate::engine::Runtime::command`] takes a [`Reach`], the list of what this start needs, for example:
+//!
+//! ```text
+//! read:  the packages of the tools, the compiled modules that all jobs share
+//! write: the work folder of the job, its own cache folder
+//! net:   127.0.0.1:41873, the proxy ("door") that lets the job reach the hosts of its azci.json
+//! ```
+//!
+//! # Linux
+//!
+//! azci needs no root for it and makes no namespace. The engine process gets:
+//!
+//! - **An empty environment.** Each variable is set here or by the caller. A token in the environment of the azci service stays there.
+//! - **`PR_SET_NO_NEW_PRIVS`**, so a setuid program such as `sudo` gives it no rights, and only the open files 0, 1 and 2.
+//! - **File rules (Landlock).** It reads the system libraries and what `read` lists, writes what `write` lists, and can execute one file: the engine.
+//!   Opening `node.key` ends with `EACCES`.
+//! - **A system call filter (seccomp)**, `azlin_syscalls::Who::CiEngine`. `fork`, `ptrace`, `unshare` or an `AF_PACKET` socket end with an error, and
+//!   the log of the job has a line such as "the engine was refused the system call ptrace".
+//! - **Connections through azci.** The kernel hands each `connect` and `bind` to azci, which compares the address with `net` and makes the
+//!   connection itself (`azlin_syscalls::ways`). A connection to another port of the machine ends with `EACCES`.
+//!
+//! All jobs share one folder of compiled modules, and the engine runs a module from there without checking it. So the engine of a job only reads that
+//! folder and writes its own modules into a folder of the job ([`crate::engine_cache`]).
+//!
+//! A kernel without Landlock refuses WASM jobs. The owner of a machine can write `engine_lock = "off"` under `[jobs]` in its `ci.toml`; the engine then
+//! runs with the empty environment only, and `azci native setup --print` and the log of each job say so.
+//!
+//! Known gaps:
+//!
+//! - Before Linux 6.12 (Landlock 6) the engine can send a signal to another process of the same user with `tgkill`.
+//! - It can read the files below `/usr/lib` and the machine-wide files of `/proc`, such as `/proc/meminfo`.
+//! - A step that has hosts and no door (a JavaScript action without one, a package from the registry of Wasmer) may send UDP to any address, because it
+//!   asks the DNS itself: a seccomp filter sees no addresses, and Landlock has no UDP rules. A step with a door has TCP only, and one without a network
+//!   has no internet sockets.
+//!
+//! # macOS
+//!
+//! `sandbox-exec` starts the engine with a profile (`engine_lock_mac.rs`) that has the same file and address rules, one program to execute, and no system
+//! services by name (Mach look-ups). There is no filter for single system calls. Apple calls `sandbox-exec` deprecated and still ships it; on a Mac
+//! without it WASM jobs are refused, as on Linux without Landlock.
+//!
+//! Known gaps:
+//!
+//! - macOS tells every process the command line and the environment of the other processes of the same user, also through the profile. An engine that was
+//!   broken out of could read a token that the person has set in a terminal, so a Mac that runs jobs of strangers needs a user for azci alone.
+//! - The engine can read the system settings below `/System` and `/usr/share`, and the name, size and date of every file.
+//!
+//! # Windows
+//!
+//! The tool store has no engine for Windows. One that `AZCI_WASMER` names runs with the empty environment and WITHOUT a lock; the state and the log of
+//! each job say so.
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+    process::{Child, Command, Output},
+};
+
+use crate::{job::Store, mesh::settings};
+
+#[cfg(target_os = "linux")]
+#[path = "engine_lock_linux.rs"]
+mod system;
+#[cfg(target_os = "macos")]
+#[path = "engine_lock_mac.rs"]
+mod system;
+
+/// What the `ci.toml` of this machine says (`[jobs] engine_lock`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Setting {
+    #[default]
+    On,
+    Off,
+}
+
+impl Setting {
+    pub fn parse(word: &str) -> Option<Setting> {
+        match word {
+            "on" => Some(Setting::On),
+            "off" => Some(Setting::Off),
+            _ => None,
+        }
+    }
+}
+
+/// How an engine of this machine is held.
+// no system makes all of them
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lock {
+    /// Landlock of this version, the list of system calls, and azci that makes the connections.
+    Linux { landlock: u32 },
+    /// A profile of `sandbox-exec`.
+    Mac,
+    /// The owner switched it off.
+    Off,
+    /// azci has none for this system.
+    NotBuilt,
+}
+
+/// Why no engine starts.
+// no system makes all of them
+#[allow(dead_code)]
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    NoLandlock,
+    NoSandboxExec,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let what = match self {
+            Refusal::NoLandlock => "this kernel has no Landlock (Linux 5.13 or newer has it, unless it was started without)",
+            Refusal::NoSandboxExec => "this macOS has no /usr/bin/sandbox-exec",
+        };
+        write!(f, "WASM jobs are refused on this machine: {what}, so nothing would hold a program that breaks out of the engine. On a machine that runs only your own code you can write engine_lock = \"off\" under [jobs] in the ci.toml of AzCI")
+    }
+}
+
+impl Lock {
+    /// The lock of this machine for the jobs of `store`.
+    pub fn of(store: &Store) -> Result<Lock, String> {
+        Lock::with(settings::load(store).jobs_engine_lock.unwrap_or_default()).map_err(|why| why.to_string())
+    }
+
+    pub fn with(setting: Setting) -> Result<Lock, Refusal> {
+        match setting {
+            Setting::Off => Ok(Lock::Off),
+            Setting::On => Lock::here(),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn here() -> Result<Lock, Refusal> {
+        system::lock()
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn here() -> Result<Lock, Refusal> {
+        Ok(Lock::NotBuilt)
+    }
+
+    /// The line for the log of a job that runs without one.
+    pub fn warning(self) -> Option<&'static str> {
+        match self {
+            Lock::Linux { .. } | Lock::Mac => None,
+            Lock::Off => Some("the engine runs WITHOUT its lock: engine_lock = \"off\" stands in the ci.toml of this machine"),
+            Lock::NotBuilt => Some("the engine runs WITHOUT a lock: AzCI has none for this system"),
+        }
+    }
+}
+
+/// What the state of this machine says about the engine.
+pub fn state(lock: Result<Lock, String>) -> String {
+    match lock {
+        Ok(Lock::Linux { landlock }) => {
+            let gap = if landlock < 6 { "; before Linux 6.12 it can send signals to other processes of this user" } else { "" };
+            format!("the engine of WASM jobs is locked: Landlock {landlock}, a list of system calls, connections made by azci{gap}")
+        }
+        Ok(Lock::Mac) => "the engine of WASM jobs is locked: a profile of sandbox-exec, no list of system calls; it can read the command lines and environments of the other programs of this user".to_string(),
+        Ok(lock @ (Lock::Off | Lock::NotBuilt)) => lock.warning().unwrap_or_default().to_string(),
+        Err(why) => why,
+    }
+}
+
+/// Where the engine may connect to besides the network inside of the job.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Net {
+    #[default]
+    Closed,
+    /// The door of the job.
+    Door(std::net::SocketAddr),
+    /// These ports of any address, and the DNS.
+    Ports(Vec<u16>),
+}
+
+/// What one process of the engine needs of this machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reach {
+    pub lock: Lock,
+    pub read: Vec<PathBuf>,
+    pub write: Vec<PathBuf>,
+    pub net: Net,
+    /// The folder with the unix sockets of the network inside of the job.
+    pub loopback: Option<PathBuf>,
+    /// The folder of the engine for this job ([`crate::engine_cache`]).
+    pub cache: Option<PathBuf>,
+}
+
+/// The variables of an engine that has a folder of its own, and the folders below it that they name.
+pub static OWN_FOLDERS: [(&str, &str); 3] = [("WASMER_CACHE_DIR", "cache"), ("WASMER_DIR", "dir"), ("TMPDIR", "tmp")];
+
+impl Reach {
+    /// No folders and no network: enough to ask the engine for its version.
+    pub fn nothing(lock: Lock) -> Reach {
+        Reach { lock, read: Vec::new(), write: Vec::new(), net: Net::Closed, loopback: None, cache: None }
+    }
+
+    /// Refuses a folder that would give the engine what this machine keeps from its jobs. A job names files (`--use`), so the names are not trusted.
+    pub fn check(&self, kept: &[PathBuf]) -> Result<(), String> {
+        for path in self.read.iter().chain(&self.write).chain(&self.loopback).chain(&self.cache) {
+            let real = path.canonicalize().map_err(|e| crate::fsio::io_error(path, &e))?;
+            if let Some(kept) = kept.iter().filter_map(|kept| kept.canonicalize().ok()).find(|kept| kept.starts_with(&real) || real.starts_with(kept)) {
+                return Err(format!("the job may not have {}: AzCI keeps {} from its jobs", path.display(), kept.display()));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What no engine gets: the keys and lists of this node, and its settings.
+pub fn kept(store: &Store, node: Option<&Path>) -> Vec<PathBuf> {
+    let mut kept = vec![settings::file(store)];
+    if let Some(node) = node {
+        kept.extend(crate::landlock::machine_keys_beside(&node.join("node.key")));
+        kept.push(node.join("sign"));
+    }
+    kept
+}
+
+/// An engine that is ready to start behind its lock.
+#[must_use]
+pub struct Start {
+    command: Command,
+    #[cfg(target_os = "linux")]
+    watch: Option<system::Watch>,
+}
+
+/// An engine that runs. Its connections are made as long as this value lives.
+pub struct Running {
+    pub child: Child,
+    #[cfg(target_os = "linux")]
+    _ways: Option<azlin_syscalls::linux::Watching>,
+}
+
+impl Start {
+    /// The process of `program` behind the lock of `reach`. Its environment holds only the variables that `reach` brings, for example `WASMER_DIR`.
+    pub fn new(program: &Path, args: &[String], arg0: Option<&'static str>, reach: &Reach) -> Result<Start, String> {
+        #[cfg(target_os = "macos")]
+        let mut command = match reach.lock {
+            Lock::Mac => system::command(program, args, arg0, reach)?,
+            Lock::Linux { .. } | Lock::Off | Lock::NotBuilt => plain(program, args, arg0),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let mut command = plain(program, args, arg0);
+        command.env_clear();
+        if let Some(cache) = &reach.cache {
+            command.envs(OWN_FOLDERS.iter().map(|(name, folder)| (name, cache.join(folder))));
+        } else {
+            // the engine looks for its folder before it answers any question, and ends when there is none: one that is there and that it cannot write
+            command.env("WASMER_DIR", "/");
+        }
+        crate::private::like_the_user(&mut command);
+        #[cfg(target_os = "linux")]
+        let watch = match reach.lock {
+            Lock::Linux { landlock } => Some(system::put(&mut command, program, landlock, reach)?),
+            Lock::Mac | Lock::Off | Lock::NotBuilt => None,
+        };
+        Ok(Start {
+            command,
+            #[cfg(target_os = "linux")]
+            watch,
+        })
+    }
+
+    /// A program without a lock, for the tests of what goes on around an engine.
+    #[cfg(test)]
+    pub fn unlocked(command: Command) -> Start {
+        Start {
+            command,
+            #[cfg(target_os = "linux")]
+            watch: None,
+        }
+    }
+
+    /// For the streams, and for the variables that the caller names.
+    pub fn command(&mut self) -> &mut Command {
+        &mut self.command
+    }
+
+    pub fn spawn(mut self) -> io::Result<Running> {
+        #[allow(unused_mut)]
+        let mut child = self.command.spawn()?;
+        #[cfg(target_os = "linux")]
+        let ways = match self.watch.map(|watch| watch.over(child.id())).transpose() {
+            Ok(ways) => ways,
+            Err(why) => {
+                // drop: the engine waits for the watch that failed to start, so it is ended; the caller gets the reason of that failure
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(why);
+            }
+        };
+        Ok(Running {
+            child,
+            #[cfg(target_os = "linux")]
+            _ways: ways,
+        })
+    }
+
+    /// Starts it, reads what it prints and waits for its end. Both streams have to be asked for, or go nowhere.
+    pub fn output(mut self) -> io::Result<Output> {
+        self.command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let Running { child, .. } = &mut self.spawn()?;
+        let (mut out, mut errors) = (Vec::new(), Vec::new());
+        let (from_out, from_errors) = (child.stdout.take(), child.stderr.take());
+        std::thread::scope(|scope| -> io::Result<()> {
+            let reads = scope.spawn(|| from_errors.map_or(Ok(0), |mut from| io::Read::read_to_end(&mut from, &mut errors)));
+            from_out.map_or(Ok(0), |mut from| io::Read::read_to_end(&mut from, &mut out))?;
+            reads.join().map_err(|_| io::Error::other("the reader of the engine ended"))?.map(|_| ())
+        })?;
+        Ok(Output { status: child.wait()?, stdout: out, stderr: errors })
+    }
+}
+
+fn plain(program: &Path, args: &[String], arg0: Option<&'static str>) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(unix)]
+    if let Some(arg0) = arg0 {
+        std::os::unix::process::CommandExt::arg0(&mut command, arg0);
+    }
+    #[cfg(not(unix))]
+    let _ = arg0;
+    command.args(args);
+    command
+}
+
+#[cfg(test)]
+#[path = "engine_lock_test.rs"]
+mod tests;

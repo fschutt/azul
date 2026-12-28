@@ -14,7 +14,7 @@ pub(crate) fn settings(who: Who) -> Vec<u32> {
         Who::Job { .. } => matches!(word, "engine" | "job" | "host"),
         // PR_SET_PDEATHSIG: the host ends its sandboxes with itself that way. An engine could switch it off and run on after azrun has ended.
         Who::Host => matches!(word, "engine" | "host"),
-        Who::Engine => word == "engine",
+        Who::Engine | Who::CiEngine(_) => word == "engine",
     };
     let read = |line: &str| {
         let mut words = line.split(' ').skip(1);

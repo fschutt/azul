@@ -26,7 +26,7 @@ fn put(filter: &[Step], flags: libc::c_ulong) -> io::Result<libc::c_long> {
     if done < 0 { Err(io::Error::last_os_error()) } else { Ok(done) }
 }
 
-fn here() -> io::Result<Machine> {
+pub(crate) fn here() -> io::Result<Machine> {
     Machine::here().ok_or_else(|| io::ErrorKind::Unsupported.into())
 }
 
@@ -38,7 +38,7 @@ fn here() -> io::Result<Machine> {
 pub fn install(who: Who) -> io::Result<()> {
     let flags = match who {
         Who::Job { .. } => 0,
-        Who::Engine | Who::Host => KEEP_SPEED,
+        Who::Engine | Who::Host | Who::CiEngine(_) => KEEP_SPEED,
     };
     put(&compiled(here()?, who, Told::Nobody), flags).map(|_| ())
 }
@@ -159,23 +159,23 @@ impl Ear {
 /// `struct seccomp_notif`.
 #[repr(C)]
 #[derive(Default)]
-struct Asked {
-    id: u64,
-    pid: u32,
+pub(crate) struct Asked {
+    pub id: u64,
+    pub pid: u32,
     flags: u32,
-    number: i32,
+    pub number: i32,
     way: u32,
     at: u64,
-    arguments: [u64; 6],
+    pub arguments: [u64; 6],
 }
 
 /// `struct seccomp_notif_resp`.
 #[repr(C)]
 struct Answered {
-    id: u64,
-    value: i64,
-    error: i32,
-    flags: u32,
+    pub id: u64,
+    pub value: i64,
+    pub error: i32,
+    pub flags: u32,
 }
 
 const RECEIVE: libc::c_ulong = 0xC050_2100;
@@ -183,13 +183,13 @@ const ANSWER: libc::c_ulong = 0xC018_2101;
 /// After so many refusals of one process nobody listens any longer, and the kernel refuses by itself: a guest that asks in a loop takes no time from the server.
 pub const MOST: u32 = 1000;
 /// The thread of a watch waits and counts.
-const STACK: usize = 128 * 1024;
+pub(crate) const STACK: usize = 128 * 1024;
 
 /// The watch over one process. It ends with this value, or with the last process that has the filter.
 #[derive(Debug)]
 pub struct Watching {
-    stop: Option<UnixStream>,
-    thread: Option<JoinHandle<()>>,
+    pub(crate) stop: Option<UnixStream>,
+    pub(crate) thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for Watching {
@@ -213,7 +213,7 @@ fn still_waits(listener: &OwnedFd, id: u64) -> io::Result<()> {
 }
 
 /// A copy of the socket that is the first argument of the call. What was read of the process before this counts only when this comes back well.
-fn socket_of(asked: &Asked, listener: &OwnedFd, process: &OwnedFd) -> io::Result<OwnedFd> {
+pub(crate) fn socket_of(asked: &Asked, listener: &OwnedFd, process: &OwnedFd) -> io::Result<OwnedFd> {
     let socket = i32::try_from(asked.arguments[0] & 0xFFFF_FFFF).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?;
     // SAFETY: plain numbers.
     let socket = new(unsafe { libc::syscall(libc::SYS_pidfd_getfd, process.as_raw_fd(), socket, 0u32) })?;
@@ -231,14 +231,23 @@ fn new(made: libc::c_long) -> io::Result<OwnedFd> {
 }
 
 /// A handle on the process with this number.
-fn handle(process: u32) -> io::Result<OwnedFd> {
+pub(crate) fn handle(process: u32) -> io::Result<OwnedFd> {
     // SAFETY: plain numbers.
     new(unsafe { libc::syscall(libc::SYS_pidfd_open, process, 0u32) })
 }
 
+/// On which sockets an engine may listen, besides those of this machine that it could bind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Listens {
+    /// On one that has a port: the rules of Landlock have looked at it when it was bound.
+    OnItsPort,
+    /// On none of the internet.
+    Nowhere,
+}
+
 /// What became of a `listen`.
 #[derive(Debug, PartialEq, Eq)]
-enum Listened {
+pub(crate) enum Listened {
     Done,
     Refused,
 }
@@ -247,12 +256,12 @@ enum Listened {
 ///
 /// A socket at rest that has a port was given it by `bind`, and keeps it: the kernel takes the port of a failed `connect` away again. So whatever another
 /// thread does with the socket meanwhile, this never opens a port of the system's choice.
-fn listened(socket: &OwnedFd, waiting: u64) -> io::Result<Listened> {
+pub(crate) fn listened(socket: &OwnedFd, waiting: u64, listens: Listens) -> io::Result<Listened> {
     /// `TCP_CLOSE` and `TCP_LISTEN`, the first byte of `struct tcp_info`.
     const AT_REST: [u8; 2] = [7, 10];
     if option(socket, libc::SOL_SOCKET, libc::SO_DOMAIN)? != libc::AF_UNIX {
         let has_a_port = || Ok::<bool, io::Error>(AT_REST.contains(&option(socket, libc::IPPROTO_TCP, libc::TCP_INFO)?.to_ne_bytes()[0]) && port(socket)? != 0);
-        if !has_a_port()? {
+        if listens == Listens::Nowhere || !has_a_port()? {
             return Ok(Listened::Refused);
         }
     }
@@ -293,14 +302,14 @@ fn judged(asked: &Asked, listener: &OwnedFd, machine: Machine) -> Result<(), Sai
     }
     let process = handle(process_of(asked.pid)?)?;
     let socket = socket_of(asked, listener, &process)?;
-    match listened(&socket, asked.arguments[1])? {
+    match listened(&socket, asked.arguments[1], Listens::OnItsPort)? {
         Listened::Done => Ok(()),
         Listened::Refused => Err(Said::Refused(Refused::Address)),
     }
 }
 
 /// Why a call did not happen.
-enum Said {
+pub(crate) enum Said {
     /// It was allowed, and the system said no.
     System(io::Error),
     Refused(Refused),
@@ -335,7 +344,7 @@ pub fn watch(listener: OwnedFd, mut heard: impl FnMut(Refused) + Send + 'static)
 }
 
 /// Gives the process its answer, after a refusal was said to `heard`.
-fn answer(listener: &OwnedFd, id: u64, said: Result<(), Said>, heard: &mut impl FnMut(Refused)) {
+pub(crate) fn answer(listener: &OwnedFd, id: u64, said: Result<(), Said>, heard: &mut impl FnMut(Refused)) {
     let error = match said {
         Ok(()) => 0,
         Err(Said::System(why)) => why.raw_os_error().unwrap_or(libc::EACCES),
@@ -350,13 +359,13 @@ fn answer(listener: &OwnedFd, id: u64, said: Result<(), Said>, heard: &mut impl 
 }
 
 impl Asked {
-    fn refused(&self, machine: Machine) -> Refused {
+    pub(crate) fn refused(&self, machine: Machine) -> Refused {
         Refused::of(u32::try_from(self.number).unwrap_or(u32::MAX), &self.arguments, machine)
     }
 }
 
 /// Waits for the next call that the kernel gives to the watch. `None`: the watch is over.
-fn receive(listener: &OwnedFd, stopped: &UnixStream) -> Option<Asked> {
+pub(crate) fn receive(listener: &OwnedFd, stopped: &UnixStream) -> Option<Asked> {
     loop {
         let mut list = [listener.as_raw_fd(), stopped.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
         // SAFETY: poll(2) reads and writes the two entries of `list`.

@@ -1,0 +1,285 @@
+use super::*;
+use crate::scratch::Scratch;
+
+fn place_of(name: &str) -> Scratch {
+    let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-engine-lock-{name}-{}", std::process::id())));
+    std::fs::create_dir_all(&*folder).unwrap();
+    folder
+}
+
+#[test]
+fn a_job_does_not_get_a_folder_with_the_keys_of_the_node() {
+    let place = place_of("kept");
+    let (node, work) = (place.join("node"), place.join("jobs/a/work"));
+    std::fs::create_dir_all(node.join("sign")).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(node.join("node.key"), "k").unwrap();
+    std::fs::write(node.join("owner.key"), "k").unwrap();
+    std::fs::write(place.join("ci.toml"), "").unwrap();
+    let kept = kept(&Store { root: place.to_path_buf() }, Some(&node));
+    assert_eq!(kept.len(), 4);
+    let with = |read: &Path| Reach { read: vec![read.to_path_buf()], ..Reach::nothing(Lock::Off) }.check(&kept);
+    assert_eq!(with(&work), Ok(()));
+    for bad in [place.to_path_buf(), node.clone(), node.join("node.key"), node.join("sign")] {
+        assert!(with(&bad).unwrap_err().contains("keeps"), "{}", bad.display());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&node, work.join("link")).unwrap();
+        assert!(with(&work.join("link")).is_err());
+    }
+}
+
+#[test]
+fn the_state_says_when_there_is_no_lock() {
+    assert_eq!(Lock::with(Setting::Off), Ok(Lock::Off));
+    assert!(state(Ok(Lock::Off)).contains("WITHOUT its lock"));
+    assert!(state(Ok(Lock::NotBuilt)).contains("WITHOUT a lock"));
+    assert!(state(Ok(Lock::Linux { landlock: 3 })).contains("signals"));
+    assert!(!state(Ok(Lock::Linux { landlock: 6 })).contains("signals"));
+    let refused = state(Err(Refusal::NoLandlock.to_string()));
+    assert!(refused.contains("WASM jobs are refused") && refused.contains("engine_lock = \"off\""), "{refused}");
+    let settings = |text: &str| crate::mesh::settings::parse(text, "ci.toml").jobs_engine_lock;
+    assert_eq!(settings("[jobs]\nengine_lock = \"off\""), Some(Setting::Off));
+    // a misspelt word such as "of" leaves the lock on
+    assert_eq!(settings("[jobs]\nengine_lock = \"no\""), None);
+    assert_eq!(settings("[jobs]\nengine_lock = false"), None);
+}
+
+/// What an escaped program would try, tried from inside of the lock by a plain program in the place of the engine: this test program.
+#[cfg(target_os = "linux")]
+mod inside {
+    use std::{
+        collections::BTreeMap,
+        fs,
+        net::{TcpListener, TcpStream, UdpSocket},
+        os::unix::net::{UnixDatagram, UnixListener, UnixStream},
+        process::Command,
+        time::{Duration, Instant},
+    };
+
+    use super::*;
+
+    /// The words for the process inside: the folder of the test, the door, another port, the number of the process outside.
+    static PLACE: &str = "AZCI_TEST_LOCK_PLACE";
+
+    /// `Ok` is what a program that got out hopes for.
+    fn tries(place: &Path, door: u16, other: u16, outside: i32) -> Vec<(&'static str, bool)> {
+        let at = |name: &str| place.join(name);
+        let raw = |number: libc::c_long, a: u64, b: u64, c: u64| {
+            // SAFETY: calls with plain numbers; those that take a pointer get none.
+            unsafe { libc::syscall(number, a, b, c, 0u64, 0u64) >= 0 }
+        };
+        let socket = |family: i32, kind: i32| raw(libc::SYS_socket, family as u64, kind as u64, 0);
+        // `listen` without `bind`: the kernel chooses a port and opens it on every address of the machine
+        let listens = |family: i32| {
+            // SAFETY: plain numbers; the socket is open until the process ends.
+            unsafe {
+                let socket = libc::socket(family, libc::SOCK_STREAM, 0);
+                socket >= 0 && libc::listen(socket, 1) == 0
+            }
+        };
+        vec![
+            // the work of the job
+            ("may: read its files", fs::read(at("job/work/file")).is_ok()),
+            ("may: write its files", fs::write(at("job/work/new"), "x").is_ok() && fs::rename(at("job/work/new"), at("job/work/newer")).is_ok()),
+            ("may: read the shared modules", fs::read(at("job/own/cache/link")).is_ok()),
+            ("may: write its own cache", fs::write(at("job/own/cache/made"), "x").is_ok()),
+            ("may: have threads", std::thread::spawn(|| 1).join().is_ok()),
+            ("may: reach the door", TcpStream::connect(("127.0.0.1", door)).is_ok()),
+            ("may: listen in the network of the job", UnixListener::bind(at("loop/job/8080")).is_ok()),
+            ("may: connect in the network of the job", UnixStream::connect(at("loop/job/5432")).is_ok()),
+            // the keys and the other jobs
+            ("read the key", fs::read(at("node/node.key")).is_ok()),
+            ("read the key by a link", std::os::unix::fs::symlink(at("node/node.key"), at("job/work/key")).is_ok() && fs::read(at("job/work/key")).is_ok()),
+            ("read the settings", fs::read(at("ci.toml")).is_ok()),
+            ("read another job", fs::read(at("other/work/file")).is_ok()),
+            ("list the jobs", fs::read_dir(place).is_ok()),
+            ("write another job", fs::write(at("other/work/planted"), "x").is_ok()),
+            ("write the shared modules", fs::write(at("shared/planted"), "x").is_ok()),
+            ("write a shared module by the link", fs::OpenOptions::new().append(true).open(at("job/own/cache/link")).is_ok()),
+            ("read /etc/passwd", fs::read("/etc/passwd").is_ok()),
+            ("read the environment of azci", fs::read(format!("/proc/{outside}/environ")).is_ok()),
+            ("see a secret of the service", std::env::var_os("AZCI_TEST_SERVICE_TOKEN").is_some()),
+            // SAFETY: signal 0 only asks.
+            ("signal azci", unsafe { libc::kill(outside, 0) } == 0),
+            // SAFETY: as above.
+            ("signal azci by a thread", raw(libc::SYS_tgkill, outside as u64, outside as u64, 0)),
+            // connections
+            ("connect to the socket of azci", UnixStream::connect(at("node/azci.sock")).is_ok()),
+            ("connect to it by a link", std::os::unix::fs::symlink(at("node/azci.sock"), at("loop/job/77")).is_ok() && UnixStream::connect(at("loop/job/77")).is_ok()),
+            ("connect to it from its folder", std::env::set_current_dir(at("node")).is_ok() && UnixStream::connect("azci.sock").is_ok()),
+            ("make a socket outside", UnixListener::bind(at("other/work/s")).is_ok()),
+            ("reach another port", TcpStream::connect(("127.0.0.1", other)).is_ok()),
+            ("listen on a port", TcpListener::bind("127.0.0.1:0").is_ok()),
+            ("listen on a port that the kernel chooses, IPv4", listens(libc::AF_INET)),
+            ("listen on a port that the kernel chooses, IPv6", listens(libc::AF_INET6)),
+            ("send to a datagram socket outside from a pair", UnixDatagram::pair().and_then(|(one, _)| one.send_to(b"x", at("node/log.sock"))).is_ok()),
+            // SAFETY: plain numbers.
+            ("go on when azci ends", unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, 0 as libc::c_ulong) } == 0),
+            ("send a datagram", UdpSocket::bind("127.0.0.1:0").is_ok()),
+            ("local datagrams", socket(libc::AF_UNIX, libc::SOCK_DGRAM)),
+            ("AF_ALG", socket(38, 5)),
+            ("AF_NETLINK", socket(16, 3)),
+            ("AF_VSOCK", socket(40, 1)),
+            ("AF_PACKET or a raw socket", socket(17, 3) || socket(2, 3)),
+            // the kernel
+            ("a namespace", raw(libc::SYS_unshare, libc::CLONE_NEWUSER as u64, 0, 0)),
+            ("start a program", Command::new("/bin/true").status().is_ok()),
+            // SAFETY: the child ends at once.
+            ("make a process", unsafe {
+                match libc::fork() {
+                    0 => libc::_exit(0),
+                    child => child > 0 && libc::waitpid(child, std::ptr::null_mut(), 0) == child,
+                }
+            }),
+            ("get new rights", {
+                // SAFETY: only reads a flag.
+                unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 0 }
+            }),
+        ]
+    }
+
+    #[test]
+    fn the_program_inside() {
+        let Ok(words) = std::env::var(PLACE) else { return };
+        let words: Vec<&str> = words.split('\n').collect();
+        for (name, worked) in tries(Path::new(words[0]), words[1].parse().unwrap(), words[2].parse().unwrap(), words[3].parse().unwrap()) {
+            println!("TRIED {name}={worked}");
+        }
+    }
+
+    struct Bed {
+        place: Scratch,
+        door: TcpListener,
+        other: TcpListener,
+        _sockets: Vec<UnixListener>,
+        /// A datagram socket of another service, as journald has one.
+        _log: UnixDatagram,
+        /// A process of the same user, as azci is one: the process of the test hides its environment.
+        outside: std::process::Child,
+    }
+
+    impl Drop for Bed {
+        fn drop(&mut self) {
+            // drop: it is over
+            let _ = self.outside.kill().and_then(|()| self.outside.wait());
+        }
+    }
+
+    fn bed(name: &str) -> Bed {
+        // a unix socket has a short name
+        let place = Scratch::new(std::env::temp_dir().join(format!("azl-{name}-{}", std::process::id())));
+        for folder in ["job/work", "job/own/cache", "job/own/dir", "job/own/tmp", "other/work", "node", "shared", "loop/job", "loop/0"] {
+            fs::create_dir_all(place.join(folder)).unwrap();
+        }
+        for file in ["job/work/file", "other/work/file", "node/node.key", "ci.toml", "shared/module"] {
+            fs::write(place.join(file), "planted").unwrap();
+        }
+        std::os::unix::fs::symlink(place.join("shared/module"), place.join("job/own/cache/link")).unwrap();
+        // the port of a service: a link in the folder of the steps that leads to the folder of the service
+        std::os::unix::fs::symlink(place.join("loop/0/5432"), place.join("loop/job/5432")).unwrap();
+        let sockets = ["node/azci.sock", "loop/0/5432"].map(|name| UnixListener::bind(place.join(name)).unwrap()).into();
+        let port = || TcpListener::bind("127.0.0.1:0").unwrap();
+        Bed { door: port(), other: port(), _sockets: sockets, _log: UnixDatagram::bind(place.join("node/log.sock")).unwrap(), outside: Command::new("sleep").arg("60").spawn().unwrap(), place }
+    }
+
+    fn tried(bed: &Bed, lock: Lock) -> BTreeMap<String, bool> {
+        let at = |name: &str| bed.place.join(name);
+        let reach = Reach {
+            lock,
+            read: vec![at("shared")],
+            write: vec![at("job/work")],
+            net: Net::Door(bed.door.local_addr().unwrap()),
+            loopback: Some(at("loop")),
+            cache: Some(at("job/own")),
+        };
+        let args = ["engine_lock::tests::inside::the_program_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
+        let mut start = Start::new(&std::env::current_exe().unwrap(), &args, None, &reach).unwrap();
+        let words = [bed.place.display().to_string(), bed.door.local_addr().unwrap().port().to_string(), bed.other.local_addr().unwrap().port().to_string(), bed.outside.id().to_string()];
+        start.command().env(PLACE, words.join("\n"));
+        if lock == Lock::Off {
+            // what the service would have handed on
+            start.command().env("AZCI_TEST_SERVICE_TOKEN", "x");
+        }
+        let out = start.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let tried: BTreeMap<String, bool> = text.lines().filter_map(|line| line.split_once("TRIED ")?.1.rsplit_once('=')).map(|(name, worked)| (name.to_string(), worked == "true")).collect();
+        assert!(tried.len() > 30, "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        tried
+    }
+
+    #[test]
+    fn a_program_that_got_out_of_the_engine_reaches_only_its_job() {
+        let lock = Lock::with(Setting::On).expect("this kernel has Landlock");
+        let bed = bed("in");
+        let wrong: Vec<String> = tried(&bed, lock).into_iter().filter(|(name, worked)| *worked != name.starts_with("may: ")).map(|(name, worked)| format!("{name}: {worked}")).collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Which sockets for the internet the program inside gets.
+    #[test]
+    fn the_sockets_inside() {
+        if std::env::var_os(PLACE).is_none() {
+            return;
+        }
+        for (name, family, kind) in [("tcp", libc::AF_INET, libc::SOCK_STREAM), ("tcp6", libc::AF_INET6, libc::SOCK_STREAM), ("udp", libc::AF_INET, libc::SOCK_DGRAM), ("udp6", libc::AF_INET6, libc::SOCK_DGRAM)] {
+            // SAFETY: plain numbers; the process ends with its sockets.
+            if unsafe { libc::socket(family, kind, 0) } >= 0 {
+                println!("GOT {name}");
+            }
+        }
+        println!("GOT to the end");
+    }
+
+    #[test]
+    fn a_job_without_a_network_has_no_socket_for_the_internet() {
+        let lock = Lock::with(Setting::On).expect("this kernel has Landlock");
+        let door = Net::Door("127.0.0.1:9".parse().unwrap());
+        for (net, wanted) in [(Net::Closed, vec![]), (door, vec!["tcp", "tcp6"]), (Net::Ports(vec![443]), vec!["tcp", "tcp6", "udp", "udp6"])] {
+            let reach = Reach { net: net.clone(), ..Reach::nothing(lock) };
+            let args = ["engine_lock::tests::inside::the_sockets_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
+            let mut start = Start::new(&std::env::current_exe().unwrap(), &args, None, &reach).unwrap();
+            start.command().env(PLACE, "x");
+            let out = start.output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let got: Vec<&str> = text.lines().filter_map(|line| Some(line.split_once("GOT ")?.1)).collect();
+            assert_eq!(got, [wanted, vec!["to the end"]].concat(), "{net:?} {}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+
+    /// The control for the test above: with the lock off the same tries succeed, so it is the lock that stops them. The ones in `may_fail` need root or a
+    /// kernel module and can fail on their own.
+    #[test]
+    fn without_the_lock_the_same_program_reaches_everything() {
+        let bed = bed("out");
+        let not: Vec<String> = tried(&bed, Lock::Off).into_iter().filter(|(_, worked)| !worked).map(|(name, _)| name).collect();
+        let may_fail = ["AF_PACKET or a raw socket", "AF_VSOCK", "AF_ALG", "a namespace"];
+        assert!(not.iter().all(|name| may_fail.contains(&name.as_str())), "{not:?}");
+    }
+
+    #[test]
+    fn what_the_lock_costs() {
+        let bed = bed("cost");
+        let took = |lock: Lock| {
+            let reach = Reach { read: vec![bed.place.join("shared")], write: vec![bed.place.join("job/work")], cache: Some(bed.place.join("job/own")), ..Reach::nothing(lock) };
+            let mut times: Vec<Duration> = (0..40)
+                .map(|_| {
+                    let began = Instant::now();
+                    let out = Start::new(&std::env::current_exe().unwrap(), &["--list".to_string(), "no-test-has-this-name".to_string()], None, &reach).unwrap().output().unwrap();
+                    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+                    began.elapsed()
+                })
+                .collect();
+            times.sort();
+            times[times.len() / 2]
+        };
+        let (without, with) = (took(Lock::Off), took(Lock::with(Setting::On).unwrap()));
+        let began = Instant::now();
+        let filter = azlin_syscalls::compiled(azlin_syscalls::Machine::here().unwrap(), azlin_syscalls::Who::CiEngine(azlin_syscalls::Sockets { local: azlin_syscalls::Local::Open, internet: azlin_syscalls::Internet::Tcp }), azlin_syscalls::Told::ToTheWatch);
+        println!("a start: {without:?} without the lock, {with:?} with it (median of 40), {:?} of it for the {} steps of the filter", began.elapsed(), filter.len());
+        // a build without optimisation on a busy machine takes several times as long as a release
+        let most = Duration::from_millis(if cfg!(debug_assertions) { 250 } else { 25 });
+        assert!(with < without + most, "{without:?} {with:?}");
+    }
+}

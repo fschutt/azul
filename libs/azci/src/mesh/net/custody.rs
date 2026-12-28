@@ -75,10 +75,33 @@ pub fn has_reference(dir: &Path) -> bool {
     crate::landlock::machine_keys_beside(&dir.join("node.key")).iter().any(|path| matches!(key_file::peek(path), Ok(Some(Peek::Reference(_)))))
 }
 
+/// Whether the key of an owner may be made in the session `get` is the environment of. It says who is a member, so it belongs on the computer of a
+/// person: a server that somebody breaks into would let anybody in.
+pub fn owner_key_belongs_here(get: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    if get("SSH_CONNECTION").is_some_and(|value| !value.is_empty()) {
+        return Err(format!(
+            "the owner key of a network decides which machines are members, and this is a session over ssh, so probably on a server. Make the network on your own computer, and let this machine join it (azci install --ssh there, or azci join NAME here). {OWNER_KEY_HERE} makes it here all the same"
+        ));
+    }
+    Ok(())
+}
+
+/// The word of a person who wants it on a machine that is reached over ssh.
+pub const OWNER_KEY_HERE: &str = "--owner-key-here";
+
 /// Where the key of this machine is, for `azci status`: the word (`keyring` or `file`) and the sentence. The
 /// keyring is not asked. `None` when there is no key yet.
 pub fn state(home: &Home) -> Option<(&'static str, String)> {
-    match key_file::peek(&home.key_file()) {
+    state_at(&home.key_file())
+}
+
+/// [`state`] of the owner key; `None` on a machine without one.
+pub fn owner_state(home: &Home) -> Option<(&'static str, String)> {
+    state_at(&home.owner_key_file())
+}
+
+fn state_at(path: &Path) -> Option<(&'static str, String)> {
+    match key_file::peek(path) {
         Ok(None) => None,
         Ok(Some(Peek::Reference(_))) => Some(("keyring", "in the keyring of this computer".to_string())),
         Ok(Some(Peek::Key)) => {
@@ -87,7 +110,7 @@ pub fn state(home: &Home) -> Option<(&'static str, String)> {
                 None if crate::keychain::HAS_KEYRING => "the commands that need it move it into the keyring",
                 None => "this build of azci reaches no keyring",
             };
-            Some(("file", format!("in a file that every program of this user can read ({}): {why}", home.key_file().display())))
+            Some(("file", format!("in a file that every program of this user can read ({}): {why}", path.display())))
         }
         Err(why) => Some(("unreadable", why.to_string())),
     }
