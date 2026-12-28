@@ -1108,6 +1108,7 @@ dependencies = [
  "azlin-mesh",
  "azlin-metrics",
  "azlin-optimize",
+ "azlin-run-program",
  "azlin-sdt",
  "azlin-service-parent",
  "azlin-start-mode",
