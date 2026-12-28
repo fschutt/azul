@@ -27,6 +27,10 @@ const FOLDER: &str = "lock-tries/run";
 const REPO: &str = "_azci_/try";
 const BAITS: &str = "baits.json";
 const STEP: Duration = Duration::from_secs(60);
+/// How the names of the baits begin. In the home there is a dot before it.
+const MARK: &str = "azci-try-";
+/// A try takes seconds: baits as old as this belong to none that goes on.
+const OLD: Duration = Duration::from_secs(3600);
 /// How often azci reads the name that a step changes all the time, each time it looks at the step.
 const READS: u32 = 200;
 /// So often it has to find the file of the job there, and so often the link, before the try says something.
@@ -84,9 +88,22 @@ fn way_out() -> (Option<IpAddr>, Option<IpAddr>) {
     (own, through.filter(|at| *at != 0).map(|at| IpAddr::V4(Ipv4Addr::from(at.to_le_bytes()))).next())
 }
 
+/// Removes the baits that an azci left which was killed during a try. Those in `folder` can be of another store of this user, so they have to be old.
+fn sweep(folder: &Path, begins: &str) {
+    let old = |entry: &fs::DirEntry| entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age > OLD);
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(begins) && old(entry)) {
+        if let Err(why) = crate::own_lane::remove_tree(&entry.path()) {
+            eprintln!("AzCI: {} stays: {why}", entry.path().display());
+        }
+    }
+}
+
 fn lay(root: &Path) -> Result<Laid, String> {
-    let (mark, code) = (format!("azci-try-{}", random()?), random()?);
+    let (mark, code) = (format!("{MARK}{}", random()?), random()?);
     let home = crate::own_jail::home_of_the_system().or_else(crate::nodehome::home_folder).ok_or("no home folder")?;
+    sweep(&home, &format!(".{MARK}"));
+    sweep(Path::new("/dev/shm"), MARK);
+    sweep(&root.join(FOLDER), "try-");
     let (bait, run) = (home.join(format!(".{mark}")), root.join(FOLDER).join(format!("try-{code}")));
     let other = run.join("other");
     for folder in [&bait, &run, &other, &run.join("files"), &run.join("tmp"), &run.join("cache")] {
