@@ -2041,7 +2041,7 @@ fn an_artifact_and_a_cache_with_a_secret_of_the_job_are_not_kept() {
     fs::write(work.join("clean.txt"), "nothing").unwrap();
     fs::create_dir_all(work.join("loot")).unwrap();
     fs::write(work.join("loot/x"), crate::cache_goprog::base64_encode(HELD.as_bytes())).unwrap();
-    let options = Options { collect: Some(into.to_path_buf()), dircache: Some(caches.to_path_buf()), ..Options::default() };
+    let options = Options { collect: Some(into.to_path_buf()), dircache: Some(dircache::Shelf::of(&caches, None, "r", &KeptFor::Main)), ..Options::default() };
     let report = run(&plan, &workflow.jobs[0], &[], &mut door, &options, &[]);
     assert_eq!((state_of(&report, "clean"), state_of(&report, "loot")), (StepEnd::Collected, StepEnd::NoResult), "{}", text(&report));
     assert!(into.join("clean/clean.txt").exists() && !into.join("loot").exists());
