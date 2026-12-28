@@ -344,9 +344,13 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
             out.extend([answer(word), answer(OPEN)]);
         }
         "setsockopt" => {
+            let word = match who {
+                Who::Job { .. } => NO_SUCH_OPTION,
+                Who::Engine | Who::Host | Who::CiEngine(_) => refused(NO_SUCH_OPTION),
+            };
             for (level, names) in SETTINGS {
                 let mut then = vec![argument(2)];
-                names.iter().for_each(|name| then.extend(when(*name, &[answer(NO_SUCH_OPTION)])));
+                names.iter().for_each(|name| then.extend(when(*name, &[answer(word)])));
                 then.push(answer(OPEN));
                 out.push(argument(1));
                 out.extend(when(level, &then));
@@ -460,6 +464,8 @@ pub enum Refused {
     Sending,
     /// An operation of `prctl`.
     Setting(u32),
+    /// A setting of a socket, by its name (`setsockopt`): a program for it, or another protocol inside of it.
+    Option(u32),
 }
 
 impl Refused {
@@ -475,6 +481,7 @@ impl Refused {
             Some("connect" | "bind") => Refused::Address,
             Some("sendto" | "sendmsg" | "sendmmsg") => Refused::Sending,
             Some("prctl") => Refused::Setting(word(0)),
+            Some("setsockopt") => Refused::Option(word(2)),
             Some(_) | None => Refused::Call(number),
         }
     }
@@ -489,6 +496,7 @@ impl Refused {
             Refused::Address => NOT_ALLOWED,
             Refused::Request(_) => NO_SUCH_REQUEST,
             Refused::Setting(_) => NO_SUCH_SETTING,
+            Refused::Option(_) => NO_SUCH_OPTION,
         };
         i32::try_from(word & 0xFFFF).unwrap_or(1)
     }
@@ -505,6 +513,7 @@ impl Refused {
             Refused::Address => "address",
             Refused::Sending => "sending",
             Refused::Setting(_) => "setting",
+            Refused::Option(_) => "option",
         }
     }
 
@@ -512,7 +521,7 @@ impl Refused {
     #[must_use]
     pub fn number(self) -> Option<u32> {
         match self {
-            Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) | Refused::Setting(number) => Some(number),
+            Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) | Refused::Setting(number) | Refused::Option(number) => Some(number),
             Refused::Namespace | Refused::LimitsOfAnother | Refused::Address | Refused::Sending => None,
         }
     }
@@ -532,6 +541,7 @@ impl std::fmt::Display for Refused {
             Refused::Sending => f.write_str("a way of sending that is closed"),
             Refused::Request(request) => write!(f, "the request {request:#x} to a driver"),
             Refused::Setting(setting) => write!(f, "the operation {setting} of prctl"),
+            Refused::Option(option) => write!(f, "the setting {option} of a socket"),
         }
     }
 }

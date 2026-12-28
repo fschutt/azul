@@ -182,6 +182,9 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
                 assert_eq!(engine(machine, who, name, arguments), (OPEN, OPEN), "{name}");
             }
             assert_eq!([15, 4, 22, 35, 82].map(|setting| engine(machine, who, "prctl", [setting, 0, 0]).0), [OPEN, TELL, TELL, TELL, TELL]);
+            // TCP_ULP and SO_ATTACH_FILTER; SO_REUSEPORT and TCP_NODELAY are what the engine sets
+            assert_eq!((engine(machine, who, "setsockopt", [3, 6, 31]), engine(machine, who, "setsockopt", [3, 1, 26])), ((TELL, NO_SUCH_OPTION), (TELL, NO_SUCH_OPTION)));
+            assert_eq!((engine(machine, who, "setsockopt", [3, 1, 15]), engine(machine, who, "setsockopt", [3, 6, 1])), ((OPEN, OPEN), (OPEN, OPEN)));
             assert_eq!(engine(machine, who, "clone3", [0; 3]), (NOT_THERE, NOT_THERE), "asked for by every C library, and not counted");
         }
         // Each of the two has the sockets that it needs, and not those of the other.
@@ -213,7 +216,7 @@ fn a_refused_call_is_read_as_what_it_was() {
     assert_eq!(of("ptrace", [0; 3]), Refused::Call(117));
     assert_eq!((of("ioctl", [0, 0x5412, 0]), of("prlimit64", [9, 0, 0])), (Refused::Request(0x5412), Refused::LimitsOfAnother));
     // the same errors with and without the watch
-    for (refused, word) in [(Refused::Call(1), NOT_THERE), (Refused::Socket(38), NO_SUCH_SOCKET), (Refused::Namespace, REFUSED), (Refused::Request(1), NO_SUCH_REQUEST), (Refused::Setting(35), NO_SUCH_SETTING)] {
+    for (refused, word) in [(Refused::Call(1), NOT_THERE), (Refused::Socket(38), NO_SUCH_SOCKET), (Refused::Namespace, REFUSED), (Refused::Request(1), NO_SUCH_REQUEST), (Refused::Setting(35), NO_SUCH_SETTING), (Refused::Option(31), NO_SUCH_OPTION)] {
         assert_eq!(refused.error(), (word & 0xFFFF) as i32);
     }
 }
