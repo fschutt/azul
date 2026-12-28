@@ -195,6 +195,10 @@ impl Server {
         write(&at.join("path/sleep"), "#!/bin/sh\nexit 0\n");
         // the clock goes ten seconds on with every look, because `sleep` takes no time
         write(&at.join("path/date"), &format!("#!/bin/sh\nN=$(($(cat {d}/clock 2>/dev/null || echo 0) + 10)); echo $N > {d}/clock; echo $N\n", d = at.display()));
+        // a Mac has no flock
+        if !cfg!(target_os = "linux") {
+            write(&at.join("path/flock"), "#!/bin/sh\nexit 0\n");
+        }
         let socket = std::os::unix::net::UnixListener::bind(at.join("azrun.sock")).unwrap();
         let server = Server { _socket: socket, dir };
         server.answers("azproxy 0.2.0", "200");
@@ -495,6 +499,67 @@ fn a_server_refuses_a_release_that_is_older_than_the_one_it_had() {
     assert_eq!(server.run_release(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")], long).unwrap_err().code, "release-older");
 }
 
+/// Read as "never had one", a file that says no number would let an older release in.
+#[test]
+fn a_serial_that_cannot_be_read_stops_the_update() {
+    for text in ["", "ten\n", "10\n11\n", "-1\n"] {
+        let server = Server::new();
+        server.answers("azproxy 0.3.0", "200");
+        fs::write(server.at("bin/azproxy.serial"), text).unwrap();
+        let before = server.files();
+        assert_eq!(server.run_release(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")], 10).unwrap_err().code, "serial-unreadable", "{text:?}");
+        assert_eq!(server.files(), before);
+    }
+    // a link to nothing, and a folder
+    let server = Server::new();
+    std::os::unix::fs::symlink("nowhere", server.at("bin/azproxy.serial")).unwrap();
+    assert_eq!(server.run_release(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")], 10).unwrap_err().code, "serial-unreadable");
+}
+
+/// The number is written beside the old one before the first program changes places, and read after it took its place.
+#[test]
+fn an_update_whose_serial_cannot_be_kept_changes_nothing() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    fs::write(server.at("bin/azproxy.serial"), "9\n").unwrap();
+    let before = server.files();
+    let install = server.at("path/install");
+    let real = ["/usr/bin/install", "/bin/install"].into_iter().find(|path| Path::new(path).is_file()).unwrap();
+    write(&install, &format!("#!/bin/sh\ncase \"$*\" in *serial*) exit 1 ;; esac\nexec {real} \"$@\"\n"));
+    assert_eq!(server.run_release(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")], 10).unwrap_err().code, "disk");
+    assert_eq!(server.files(), before);
+    fs::remove_file(&install).unwrap();
+    // it does not get to its place
+    let mv = server.at("path/mv");
+    write(&mv, "#!/bin/sh\ncase \"$*\" in *serial.new*) exit 1 ;; esac\nexec /bin/mv \"$@\"\n");
+    assert_eq!(server.run_release(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")], 10).unwrap_err().code, "disk");
+    assert_eq!(server.files(), before);
+}
+
+/// A release that went back leaves the number of the one that runs, and the programs of a release get their number when they are there already.
+#[test]
+fn the_serial_is_the_one_of_the_release_that_runs() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "500");
+    fs::write(server.at("bin/azproxy.serial"), "9\n").unwrap();
+    assert!(matches!(server.run_release(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")], 10).unwrap(), Outcome::RolledBack { .. }));
+    assert_eq!(fs::read_to_string(server.at("bin/azproxy.serial")).unwrap(), "9\n");
+    assert_eq!(server.run_release(Task::Upgrade, &[server.send(Part::Proxy, "0.2.0")], 11).unwrap(), Outcome::Unchanged);
+    assert_eq!(fs::read_to_string(server.at("bin/azproxy.serial")).unwrap(), "11\n");
+}
+
+#[test]
+fn a_server_that_cannot_hold_a_second_update_back_is_not_updated() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    let before = server.files();
+    for (code, expected) in [(1, "server-busy"), (69, "no-lock")] {
+        write(&server.at("path/flock"), &format!("#!/bin/sh\nexit {code}\n"));
+        assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap_err().code, expected);
+        assert_eq!(server.files(), before);
+    }
+}
+
 /// Finding 9: a site that asked for a password and is unknown now passed, and nobody looked at HTTPS.
 #[test]
 fn a_site_that_is_gone_or_has_lost_its_certificate_brings_the_old_program_back() {
@@ -568,7 +633,9 @@ fn an_update_that_has_no_room_on_the_server_is_refused_before_the_copy() {
     let refused = room(&free("FREE=90000000\nFREE=230000\n"), 12 * 1024 * 1024).unwrap_err();
     assert_eq!((refused.code.as_str(), refused.message.as_str()), ("disk", "the server has 224 MB free and the update needs 236 MB: nothing was changed"));
     room(&free("FREE=90000000\nFREE=242000\n"), 12 * 1024 * 1024).unwrap();
-    room(&free("FREE=?\n"), 12 * 1024 * 1024).unwrap();
+    for unknown in ["FREE=?\nFREE=90000000\n", "FREE=90000000\nFREE=?\n", "FREE=90000000\n", ""] {
+        assert_eq!(room(&free(unknown), 12 * 1024 * 1024).unwrap_err().code, "disk-unknown", "{unknown:?}");
+    }
     let folder = format!("/tmp/azlin-stage.room-{}", std::process::id());
     let ran = crate::shells::run(&format!("{}rmdir {folder}\n", stage_script(&folder, &Instance::default())));
     assert_eq!((ran.status, values(&ran.stdout, "FREE", 30).iter().filter(|text| text.parse::<u64>().is_ok()).count()), (0, 2), "{} {}", ran.stdout, ran.stderr);
@@ -577,6 +644,11 @@ fn an_update_that_has_no_room_on_the_server_is_refused_before_the_copy() {
 // ---- the client: what is said when the connection is lost ----
 
 const NOW: u64 = 1_800_000_000;
+
+/// The answer to the script that makes the folder.
+fn room_for_all() -> azworkspace_core::words::Outcome<Output> {
+    output(0, "FREE=90000000\nFREE=90000000\n", "")
+}
 
 fn elf() -> Vec<u8> {
     let mut bytes = vec![0u8; 64];
@@ -639,20 +711,20 @@ fn a_lost_connection_reads_the_answer_that_the_script_left() {
         ("AZ-WHY=service azproxy.service\nAZ-RESULT=broken\nAZ-EXIT=0\n", Outcome::Broken { why: Why::Service("azproxy.service".to_string()) }),
         ("\nAZ-EXIT=137\n", Outcome::Unknown { why: "the server did not say how it ended".to_string() }),
     ] {
-        let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), lost(), output(0, "RUNS=1\n", ""), lost(), ended(answer), output(0, "", ""), look_of(OLD_SHA)]);
+        let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), room_for_all(), lost(), output(0, "RUNS=1\n", ""), lost(), ended(answer), output(0, "", ""), look_of(OLD_SHA)]);
         let world = World::new(&ssh);
         assert_eq!(world.upgrade(&ssh).unwrap(), expected, "{answer}");
     }
-    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), lost(), ended("AZ-ERROR=disk\nAZ-EXIT=49\n"), output(0, "", "")]);
+    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), room_for_all(), lost(), ended("AZ-ERROR=disk\nAZ-EXIT=49\n"), output(0, "", "")]);
     assert_eq!(World::new(&ssh).upgrade(&ssh).unwrap_err().code, "disk");
 }
 
 #[test]
 fn a_machine_that_started_again_in_the_middle_is_not_known_and_a_script_that_never_began_changed_nothing() {
-    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), lost(), output(0, "RUNS=gone\n", ""), look_of(OLD_SHA)]);
+    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), room_for_all(), lost(), output(0, "RUNS=gone\n", ""), look_of(OLD_SHA)]);
     assert!(matches!(World::new(&ssh).upgrade(&ssh).unwrap(), Outcome::Unknown { .. }));
     let waits = || output(0, "RUNS=0\n", "");
-    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), lost(), waits(), waits(), waits(), output(0, "", "")]);
+    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), room_for_all(), lost(), waits(), waits(), waits(), output(0, "", "")]);
     assert_eq!(World::new(&ssh).upgrade(&ssh).unwrap_err().code, "ssh-unreachable");
     assert!(ssh.scripts().last().unwrap().starts_with("rm -rf -- '/tmp/azlin-stage.upgrade-"), "the folder is gone before anybody says that nothing was changed");
 }
@@ -661,7 +733,7 @@ fn a_machine_that_started_again_in_the_middle_is_not_known_and_a_script_that_nev
 #[test]
 fn a_look_that_fails_after_the_update_does_not_change_its_outcome() {
     let done = || output(0, "AZ-RESULT=done\nAZ-SITE=x 200 200\n", "");
-    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), done(), output(0, "", ""), lost()]);
+    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), room_for_all(), done(), output(0, "", ""), lost()]);
     let world = World::new(&ssh);
     assert!(matches!(world.upgrade(&ssh).unwrap(), Outcome::Done(..)));
     assert_eq!(ssh.copies().len(), 1);

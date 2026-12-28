@@ -356,14 +356,36 @@ healthy() {{
 said() {{ for S in $SITES; do echo "AZ-SITE=$S $(code "$STAGE/before" "$S") $(code "$STAGE/after" "$S")"; done; }}
 # HAVE OFFERED: whether the serial of the server is the higher one (the numbers may be longer than the shell counts)
 ahead() {{
-  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  [ -n "$1" ] || return 1
   if [ "${{#1}}" != "${{#2}}" ]; then [ "${{#1}}" -gt "${{#2}}" ]; else expr "x$1" '>' "x$2" > /dev/null; fi
+}}
+# the serial of the release that the server had: HAD, empty when it never had one. A file that is there and says no number is an error: taken for "never
+# had one" it would let an older release in
+had_serial() {{
+  HAD=''
+  if ! $SUDO test -e "$BIN.serial" && ! $SUDO test -L "$BIN.serial"; then return 0; fi
+  HAD=$($SUDO cat "$BIN.serial") || return 1
+  case "$HAD" in ''|*[!0-9]*) return 1 ;; esac
+}}
+# NUMBER: beside the serial of now, whole and on the disk
+prepare_serial() {{
+  printf '%s\n' "$1" > "$STAGE/serial" && $SUDO install -m 0644 "$STAGE/serial" "$BIN.serial.new" && $SUDO cmp -s "$STAGE/serial" "$BIN.serial.new" || return 1
+  $SUDO sync -- "$BIN.serial.new" 2>/dev/null || true
+}}
+# NUMBER: the prepared one takes its place, and is read there
+commit_serial() {{ $SUDO mv -f -- "$BIN.serial.new" "$BIN.serial" && [ "$($SUDO cat "$BIN.serial")" = "$1" ]; }}
+# where it fails the higher number stays: the server refuses older releases then, and takes this one again
+old_serial() {{
+  if [ -z "$HAD" ]; then $SUDO rm -f -- "$BIN.serial"; else prepare_serial "$HAD" && commit_serial "$HAD"; fi
 }}
 main() {{
   if ! $SUDO test -x "$BIN" || ! $SUDO test -f "$CONF"; then echo 'AZ-ERROR=not-installed'; return 40; fi
   # one change of the program at a time, whatever proxy it is for: the lock is on the folder it lies in
   DIR=$(dirname "$BIN")
-  if command -v flock >/dev/null 2>&1 && [ -r "$DIR" ]; then exec 8< "$DIR"; if ! flock -n 8; then echo 'AZ-ERROR=busy'; return 47; fi; fi
+  if ! command -v flock >/dev/null 2>&1 || ! [ -r "$DIR" ]; then echo 'AZ-ERROR=no-lock'; return 54; fi
+  exec 8< "$DIR"
+  flock -n 8
+  case $? in 0) ;; 1) echo 'AZ-ERROR=busy'; return 47 ;; *) echo 'AZ-ERROR=no-lock'; return 54 ;; esac
   if [ "$($SUDO ls -1 "$(dirname "$UNIT")" 2>/dev/null | grep -cE '^azproxy(-[a-z0-9-]+)?\.service$')" -gt 1 ]; then echo 'AZ-ERROR=shared'; return 50; fi
   if [ -n "$RUNIT" ] && $SUDO test -f "$RUNIT" && $SUDO test -x "$RBIN"; then RUNNER=1; fi
   for F in azproxy azrun wasmer php; do
@@ -382,12 +404,17 @@ main() {{
     if ! "$STAGE/$F" $ASK >/dev/null 2>&1; then echo 'AZ-ERROR=binary-does-not-run'; return 42; fi
   done
   if [ "$TASK" = upgrade ]; then
-    if ahead "$($SUDO cat "$BIN.serial" 2>/dev/null | head -n 1)" "$SERIAL"; then echo 'AZ-ERROR=older'; return 51; fi
+    if ! had_serial; then echo 'AZ-ERROR=serial'; return 55; fi
+    if ahead "$HAD" "$SERIAL"; then echo 'AZ-ERROR=older'; return 51; fi
     if [ -z "$WANT_PROXY" ] || [ "$(runs "$SERVICE" "$BIN")" = "$WANT_PROXY" ]; then WANT_PROXY=''; fi
     if [ "$RUNNER" = 0 ] || [ -z "$WANT_RUNNER" ] || [ "$(runs "$RSERVICE" "$RBIN")" = "$WANT_RUNNER" ]; then WANT_RUNNER=''; fi
     if [ "$RUNNER" = 0 ] || [ -z "$WANT_ENGINE" ] || [ "$(sha "$ENGINE")" = "$WANT_ENGINE" ]; then WANT_ENGINE=''; fi
     if [ "$RUNNER" = 0 ] || [ -z "$WANT_PHP" ] || $SUDO test -f "$TOOLS/$WANT_PHP"; then WANT_PHP=''; fi
-    if [ -z "$WANT_PROXY$WANT_RUNNER$WANT_ENGINE$WANT_PHP" ]; then echo 'AZ-RESULT=unchanged'; return 0; fi
+    if [ -z "$WANT_PROXY$WANT_RUNNER$WANT_ENGINE$WANT_PHP" ]; then
+      # the programs are there already. The number may be missing: without it an older release would be taken later
+      if [ "$HAD" != "$SERIAL" ] && ! {{ prepare_serial "$SERIAL" && commit_serial "$SERIAL"; }}; then $SUDO rm -f -- "$BIN.serial.new"; echo 'AZ-ERROR=disk'; return 49; fi
+      echo 'AZ-RESULT=unchanged'; return 0
+    fi
   elif [ -n "$ONLY" ] && ! printf '%s\n' $ONLY | grep -qx "$(sha "$BIN")"; then echo 'AZ-ERROR=not-this'; return 53
   elif ! $SUDO test -x "$BIN.prev" && ! {{ [ "$RUNNER" = 1 ] && {{ $SUDO test -x "$RBIN.prev" || $SUDO test -x "$ENGINE.prev"; }}; }}; then echo 'AZ-ERROR=nothing-kept'; return 48
   fi
@@ -427,11 +454,12 @@ main() {{
       prepare "$RUNIT" "$STAGE/runit" 0644 || READY=0
     fi
     if [ -n "$WANT_ENGINE" ]; then prepare "$ENGINE" "$STAGE/wasmer" 0755 || READY=0; fi
+    prepare_serial "$SERIAL" || READY=0
     if [ "$READY" = 1 ] && [ -n "$WANT_PHP" ]; then package || READY=0; fi
-    if [ "$READY" = 0 ]; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
+    if [ "$READY" = 0 ]; then each clean; $SUDO rm -f -- "$BIN.serial.new"; echo 'AZ-ERROR=disk'; return 49; fi
     # what this update leaves alone keeps no older one: it would be of another release
     each forget
-    if ! each commit; then each swap; each forget; each clean; echo 'AZ-ERROR=disk'; return 49; fi
+    if ! each commit || ! commit_serial "$SERIAL"; then each swap; each forget; each clean; old_serial; $SUDO rm -f -- "$BIN.serial.new"; echo 'AZ-ERROR=disk'; return 49; fi
   else
     if [ "$RUNNER" = 1 ] && {{ $SUDO test -f "$RBIN.prev" || $SUDO test -f "$RUNIT.prev" || $SUDO test -f "$ENGINE.prev"; }}; then WANT_RUNNER=back; fi
     each swap
@@ -442,16 +470,14 @@ main() {{
     # every site was asked since then, and that waits for it
     sed -n '/^AZ-GAP=/p' "$STAGE/gap" 2>/dev/null
     # what was taken back is not kept: a second rollback never starts it, an update brings it again
-    if [ "$TASK" = back ]; then each forget
-    elif printf '%s\n' "$SERIAL" > "$STAGE/serial"; then $SUDO install -m 0644 "$STAGE/serial" "$BIN.serial"
-    fi
+    if [ "$TASK" = back ]; then each forget; fi
     said
   else
     echo "AZ-WHY=$WHY"
     said
     each swap
     # a program that failed is not kept: a rollback never starts it
-    if [ "$TASK" = upgrade ]; then each forget; fi
+    if [ "$TASK" = upgrade ]; then each forget; old_serial; $SUDO rm -f -- "$BIN.serial.new"; fi
     start
     if healthy; then echo 'AZ-RESULT=back'; else echo 'AZ-RESULT=broken'; fi
   fi
@@ -507,6 +533,8 @@ fn refusal(word: &str) -> Option<Failure> {
         "late" => failed("late", "the update came too late and did nothing"),
         "nothing-kept" => refused("nothing-kept", "the server keeps no older program to go back to"),
         "shared" => refused("shared-program", "several proxies on this server share the program: install each of them again with azproxy install USER@HOST --instance NAME"),
+        "no-lock" => refused("no-lock", "the server cannot hold a second update back (it needs the program flock, and a folder of the program that can be read): nothing was changed"),
+        "serial" => refused("serial-unreadable", "the server keeps the number of its release beside the program (azproxy.serial), and it cannot be read. Without it an older release could come in: nothing was changed"),
         "older" => refused("release-older", "the server had a newer release than this one"),
         "stopped" => refused("stopped", "the proxy is stopped on the server: start it first"),
         "not-installed" => failed("not-installed", "azproxy is not installed on the server, or the user who signs in may not read it"),
@@ -588,8 +616,13 @@ fn stage_script(stage: &str, instance: &Instance) -> String {
 /// and the new ones beside the old ones.
 fn room(output: &Output, programs: u64) -> Result<(), Failure> {
     let needed = (programs * 3).div_ceil(1024) + DISK_RESERVE_KIB;
-    match values(&output.stdout, "FREE", 30).into_iter().filter_map(|text| text.trim().parse::<u64>().ok()).min() {
-        Some(free) if free < needed => Err(Failure::new(exit::FAILED, "disk", format!("the server has {} MB free and the update needs {} MB: nothing was changed", free / 1024, needed.div_ceil(1024)))),
+    let said: Result<Vec<u64>, _> = values(&output.stdout, "FREE", 30).iter().map(|text| text.trim().parse::<u64>()).collect();
+    // one line for each of the two folders of `stage_script`
+    let [stage, program] = said.unwrap_or_default()[..] else {
+        return Err(Failure::new(exit::FAILED, "disk-unknown", "the server did not say how much room its disk has: nothing was changed"));
+    };
+    match stage.min(program) {
+        free if free < needed => Err(Failure::new(exit::FAILED, "disk", format!("the server has {} MB free and the update needs {} MB: nothing was changed", free / 1024, needed.div_ceil(1024)))),
         _ => Ok(()),
     }
 }
