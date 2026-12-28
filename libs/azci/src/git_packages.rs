@@ -307,11 +307,43 @@ impl Way {
             packages.lay(&to, &format!("{}/{FOLDER}", crate::cache_seed::GUEST_SEED))?;
             Ok(vec![(VARIABLE.to_string(), to.display().to_string())])
         });
+        let left_out = other_locks(work).into_iter().map(|name| format!("{name} names git packages too: azci brings only those of the Cargo.lock at the top"));
         match laid {
-            Ok(variables) => (variables, Vec::new()),
-            Err(why) => (Vec::new(), vec![format!("the git packages of Cargo.lock are not here: {why}")]),
+            Ok(variables) => (variables, left_out.collect()),
+            Err(why) => (Vec::new(), std::iter::once(format!("the git packages of Cargo.lock are not here: {why}")).chain(left_out).collect()),
         }
     }
+}
+
+/// How far the search for other `Cargo.lock` files goes: entries of folders, and folders in each other.
+const MOST_SEEN: usize = 200_000;
+const DEEPEST_LOCK: usize = 8;
+
+/// The `Cargo.lock` files below the top of `work` that name a git repository, for a sentence about them. No link is followed.
+fn other_locks(work: &Path) -> Vec<String> {
+    let (mut found, mut seen) = (Vec::new(), 0);
+    let mut open = vec![(String::new(), 0)];
+    while let Some((folder, depth)) = open.pop() {
+        // a folder that cannot be read has no lock file that a step could use
+        for entry in fs::read_dir(work.join(&folder)).into_iter().flatten().flatten() {
+            seen += 1;
+            if seen > MOST_SEEN {
+                return found;
+            }
+            let (Ok(kind), Ok(name)) = (entry.file_type(), entry.file_name().into_string()) else { continue };
+            let path = if folder.is_empty() { name.clone() } else { format!("{folder}/{name}") };
+            if kind.is_dir() && depth < DEEPEST_LOCK && !name.starts_with('.') && !["target", "node_modules"].contains(&name.as_str()) {
+                open.push((path, depth + 1));
+            } else if kind.is_file() && name == "Cargo.lock" && depth > 0 {
+                let text = crate::fsio::read_inside(work, &path, LARGEST_LOCK).ok().flatten().unwrap_or_default();
+                if text.lines().any(|line| line.trim().starts_with("source = \"git+")) {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 #[cfg(test)]

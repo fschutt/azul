@@ -110,6 +110,18 @@ fn a_refused_commit_gets_no_branch() {
     assert_eq!(held(&shelf.place(&Address::read(ONE).unwrap())).unwrap(), []);
 }
 
+#[test]
+fn a_lock_file_below_the_top_that_is_left_out_is_named() {
+    let bed = Bed::new("packages-below");
+    let work = bed.folder("work");
+    let git = "source = \"git+https://github.com/a/b?rev=x#09723a514ca0a1908283d5c160e6d0596942d8c2\"\n";
+    for (name, text) in [("Cargo.lock", git), ("tools/x/Cargo.lock", git), ("plain/Cargo.lock", "version = 4\n"), ("target/package/Cargo.lock", git)] {
+        fs::create_dir_all(work.join(name).parent().unwrap()).unwrap();
+        fs::write(work.join(name), text).unwrap();
+    }
+    assert_eq!(other_locks(&work), ["tools/x/Cargo.lock"]);
+}
+
 /// The real packages of this repository, from GitHub: `cargo test --features real-network-tests`.
 #[test]
 #[cfg_attr(not(feature = "real-network-tests"), ignore = "reaches github.com")]
