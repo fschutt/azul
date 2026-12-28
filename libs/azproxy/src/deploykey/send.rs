@@ -575,7 +575,7 @@ impl Job<'_> {
         let folder = home.dir().join("uploads");
         perm::make_private_dir(&folder)?;
         let path = folder.join(format!("{}-{}.sdt", self.site(), hex(&nonce(rng)?)));
-        let request = FolderRequest { folder: self.folder, out: &path, version: Some(look.next), allow: self.allow, now, valid_days: None, php: PhpRequest { runtime: None, public: self.secret_ok, agreed: None } };
+        let request = FolderRequest { folder: self.folder, out: &path, version: Some(look.next), allow: self.allow, now, valid_days: None, php: PhpRequest { runtime: packager::Runtime::Nowhere, public: self.secret_ok, agreed: None } };
         let keys = self.secret.keys().map_err(refused)?;
         // The number is the one that the servers said, whatever a computer that is thrown away after the job remembers.
         let built = packager::package_with(home, &request, &self.limits.sdt, &keys, &mut FixedLedger { site_id: look.site_id, highest: None }, rng);
