@@ -2209,7 +2209,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let origin = crate::github::origin(&repository);
     let subject = own_lane::subject_of(root);
     let more = json!({
-        "subject": subject,
+        "subject": subject, "kept_for": opened.kept_for,
         "number": next_number(store, run, origin.as_deref()), "origin": origin, "sha": crate::github::Facts::of(root).field("sha"), "event_name": event.as_ref().map_or("push", |event| event.name.as_str()),
         "files": files.iter().map(named).collect::<Vec<_>>(), "name": files.first().filter(|_| files.len() == 1).map(|file| job_run::workflow_name(&root.join(file).display().to_string())),
     });
