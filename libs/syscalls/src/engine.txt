@@ -78,6 +78,7 @@ nanosleep
 newfstatat
 open
 openat
+openat2
 pipe
 pipe2
 poll
@@ -151,7 +152,6 @@ io_uring_setup
 mbind
 mlock
 mlock2
-openat2
 pidfd_open
 pkey_alloc
 pkey_free
