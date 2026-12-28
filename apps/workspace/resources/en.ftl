@@ -3986,6 +3986,7 @@ azworkspace-team-since = Since { $since }
 azworkspace-team-since-by = Since { $since }, added by { $by }
 azworkspace-team-waiting = You joined. The workspace opens as soon as an administrator has it open too. Your code is { $code }.
 azworkspace-team-ended = You are not in this workspace any more.
+azworkspace-team-out = This computer was taken out of the workspace, and its copy was deleted.
 azworkspace-team-code = Invitation
 azworkspace-team-code-own = Open this invitation on your other computer. It works once and expires after seven days. Keep it secret, it is as good as your key.
 azworkspace-team-shared = The workspace is shared. Invite people on the page People.

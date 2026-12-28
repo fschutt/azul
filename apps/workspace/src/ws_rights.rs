@@ -246,7 +246,8 @@ impl Ws {
             }
             return match file.standing {
                 Standing::In if file.state.read == 0 => Words::new("azworkspace-team-waiting").arg("code", azworkspace_core::account::short_id(&file.member)),
-                Standing::In | Standing::Closed | Standing::Out => Words::new("azworkspace-team-ended"),
+                Standing::In | Standing::Closed => Words::new("azworkspace-team-ended"),
+                Standing::Out => Words::new("azworkspace-team-out"),
             };
         }
         Words::new("azworkspace-who-unknown").arg("code", self.login.account_label().unwrap_or_default())

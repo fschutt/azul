@@ -3986,6 +3986,7 @@ azworkspace-team-since = Seit { $since }
 azworkspace-team-since-by = Seit { $since }, hinzugefügt von { $by }
 azworkspace-team-waiting = Sie sind beigetreten. Der Arbeitsbereich öffnet sich, sobald ein Administrator ihn auch geöffnet hat. Ihr Code ist { $code }.
 azworkspace-team-ended = Sie gehören nicht mehr zu diesem Arbeitsbereich.
+azworkspace-team-out = Dieser Computer wurde aus dem Arbeitsbereich entfernt, und seine Kopie wurde gelöscht.
 azworkspace-team-code = Einladung
 azworkspace-team-code-own = Öffnen Sie diese Einladung auf Ihrem anderen Computer. Sie gilt einmal und läuft nach sieben Tagen ab. Halten Sie sie geheim, sie ist so viel wert wie Ihr Schlüssel.
 azworkspace-team-shared = Der Arbeitsbereich ist freigegeben. Laden Sie Personen auf der Seite Personen ein.

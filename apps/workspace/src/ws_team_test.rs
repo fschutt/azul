@@ -239,7 +239,7 @@ fn whoever_is_taken_out_is_out() {
     assert_eq!(space_keys(&at_ben), 1, "premise: he has a key");
     act(&mut ben, TeamAct::Look);
     assert!(ben.is_stranger() && ben.actor_role().is_none(), "{:?}", ben.team.problem);
-    assert_eq!(ben.stranger_words().key, "azworkspace-team-ended");
+    assert_eq!(ben.stranger_words().key, "azworkspace-team-out");
     has_forgotten(&at_ben, &ben);
     anna.workspace.name = "After him".to_string();
     look(&mut anna);
