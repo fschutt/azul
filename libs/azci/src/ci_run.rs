@@ -46,7 +46,7 @@ use crate::{
     refusal::Refusal,
     runner, system,
     plan,
-    process_id::{self, Alive, Note, Process},
+    process_id::{self, Alive, Note},
     terminal::plain,
     tool_version::{self, Ours, Program},
     verdict::{self, JobVerdict, Lane},
@@ -1456,7 +1456,7 @@ impl Launcher for Spawner {
             // drop: `azci job` reads it before anything else and refuses a part of it; one that ended at once says why in its log
             let _ = std::io::Write::write_all(&mut stdin, &handed);
         }
-        let _ = crate::private::write(&self.dir.join(format!("{name}.pid")), Process::line_of(child.id()));
+        process_id::note_down(&self.dir.join(format!("{name}.pid")), child.id());
         Ok(Box::new(Child1 { child, began: Instant::now(), report: self.dir.join(format!("{name}.json")), log: self.dir.join(format!("{name}.log")), code, art, store: self.store.clone(), dir: self.dir.clone(), id: entry.id.clone() }))
     }
 }
@@ -1833,7 +1833,7 @@ pub fn run_command(store: &Store, args: &[String], given: &crate::secrets::Given
     let _going = if options.dry {
         None
     } else {
-        let _ = crate::private::write(&dir.join("run.pid"), Process::line_of(std::process::id()));
+        process_id::note_down(&dir.join("run.pid"), std::process::id());
         Some(crate::fsio::lock_file_for(&dir.join(LOCK), Duration::from_secs(5))?.ok_or("another process drives this run already")?)
     };
     if let Some(inputs) = given_inputs(&dir)? {
