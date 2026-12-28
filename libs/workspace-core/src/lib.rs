@@ -141,6 +141,8 @@ pub mod databases_backend_fake;
 pub mod limits;
 pub mod mail_check;
 pub mod mail_check_fake;
+#[cfg(feature = "mail-names")]
+pub mod mail_names;
 pub mod local_account;
 pub mod local_account_terminal;
 pub mod move_dns;

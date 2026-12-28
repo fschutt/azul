@@ -26,6 +26,7 @@ use crate::{
     ws_domains,
     ws_lines::{Line, Place},
     ws_look::{self, button, card, code, controls, dot, grey_dot, heading, line_row, muted, plain},
+    ws_notify::{is_wanted, About, Outgoing},
 };
 
 /// The command that updates the system by hand (the app copies it and runs nothing).
@@ -110,6 +111,33 @@ pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
     ws.workspace.servers.iter().filter_map(line).collect()
 }
 
+/// Tells the system of the person when a mail server has a serious hole that an update closes, once for each version in one run of the app.
+pub(crate) fn tell(ws: &mut Ws) {
+    let news: Vec<(String, Outgoing)> = ws
+        .workspace
+        .servers
+        .iter()
+        .filter_map(|server| {
+            let line = security_of(ws, server).filter(|line| line.level == Level::Fail)?;
+            let key = format!("{}:{}:{}", server.id, line.words.get("installed")?, line.words.get("newest")?);
+            let notice = Outgoing {
+                about: About::Trouble,
+                id: format!("mail-update-{}", server.id),
+                title: Words::new("azworkspace-mail-needs-update"),
+                body: Words::new("azworkspace-mail-needs-update-body").arg("server", &server.name),
+            };
+            (!ws.told_holes.contains(&key)).then_some((key, notice))
+        })
+        .collect();
+    let wanted = is_wanted(&ws.workspace, About::Trouble);
+    for (key, notice) in news {
+        ws.told_holes.insert(key);
+        if wanted {
+            ws.outbox.push(notice);
+        }
+    }
+}
+
 /// What the app holds of the newest version, as the core crate's card wants it. A try that was not
 /// made yet reads as offline (and says nothing: the page only names a reason after a real try).
 pub(crate) fn refresh_of(releases: &Releases) -> Refresh {
@@ -144,6 +172,7 @@ pub(crate) fn parts(ws: &Ws, app: &RefAny, server: &Server) -> Vec<Dom> {
                 if server.roles.contains(&ServerRole::Mail) {
                     parts.push(mail_card(app, id, &full, ws.releases.last.as_ref()));
                     parts.push(crate::ws_upgrade_sheets::card(ws, app, id, &full));
+                    parts.push(crate::ws_upgrade_sheets::test_card(ws, app, id));
                 }
                 if !full.programs.is_empty() {
                     parts.push(lines_card(id, "sync", "azworkspace-versions-sync", &full.programs, None));

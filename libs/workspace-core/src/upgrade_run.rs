@@ -312,7 +312,7 @@ pub enum Finish {
     Upgraded { from: String, to: String, health: Health, backup: String, differences: Vec<Words>, mail: Box<AroundUpdate> },
     /// Something failed, and the old version runs again with its old data. `kept` is the folder
     /// with the data of the failed try (empty when the data was not touched).
-    RolledBack { why: Words, back_at: String, kept: String, differences: Vec<Words>, mail: Box<AroundUpdate> },
+    RolledBack { why: Words, back_at: String, backup: String, kept: String, differences: Vec<Words>, mail: Box<AroundUpdate> },
     /// Something failed, and the rollback did not work either. Port 25 stays closed. The marker is
     /// on the server, and the backup is where `backup` says (empty when there was none yet). Not `touched`: the way back was refused
     /// before it changed anything (no room, no copy, no old program), and works when that is put right. `paused`: a firewall holds
@@ -335,8 +335,11 @@ impl Finish {
                     out.push(Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup));
                 }
             }
-            Finish::RolledBack { back_at, kept, .. } => {
+            Finish::RolledBack { back_at, backup, kept, .. } => {
                 out.push(Words::new("azworkspace-upgrade-rolled-back").arg("version", back_at));
+                if !backup.is_empty() {
+                    out.push(Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup));
+                }
                 if !kept.is_empty() {
                     out.push(Words::new("azworkspace-upgrade-kept-data").arg("kept", kept));
                 }
@@ -1194,7 +1197,7 @@ impl<'a> Upgrade<'a> {
             }
         }
         on_event(UpStep::Rollback, &Event::Done(StepState::Changed));
-        Ok(Finish::RolledBack { why, back_at: report.version, kept, differences, mail: self.mail_ends(around) })
+        Ok(Finish::RolledBack { why, back_at: report.version, backup, kept, differences, mail: self.mail_ends(around) })
     }
 }
 

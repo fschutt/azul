@@ -1108,6 +1108,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             if let Some(list) = list {
                 ws.services.approved = Arc::new(Approved::default().with_list(Some(*list)));
             }
+            crate::ws_versions::tell(ws);
             Next::nothing()
         }
         WsResult::Facts { server, result, at } => {
@@ -1126,6 +1127,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 Some(entry) => *entry = look,
                 None => ws.versions.push(look),
             }
+            crate::ws_versions::tell(ws);
             Next { save, ..Next::nothing() }
         }
         WsResult::Sync(answer) => crate::ws_sync::apply(ws, *answer),

@@ -23,8 +23,11 @@ use azworkspace_core::{
     admin_model::Went,
     checks::Level,
     limits::Limits,
+    mail_check::{Account, Checked, MailCheck, Names},
+    mail_check_fake::GoodNames,
+    mail_names::SystemNames,
     ssh::Target,
-    stalwart_plan::{Release, Spec},
+    stalwart_plan::{Release, Secret, Spec},
     stalwart_ssh::Event,
     upgrade::{self, UpgradeCard},
     upgrade_run::{dir_of, release_of_dir, Finish, Marker, Preflight, UpStep, Upgrade, BACKUP_ROOT},
@@ -123,12 +126,31 @@ pub(crate) struct UpUi {
     pub(crate) finish: Option<Finish>,
     /// The servers where an upgrade was begun and may not be ended.
     pub(crate) pending: Vec<String>,
+    /// "Test mail": the last one of each server.
+    pub(crate) checks: Vec<(String, Tested)>,
+}
+
+/// How the test of the mail of a server is going.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Tested {
+    Running,
+    Done { at: u64, result: Result<Checked, Words> },
 }
 
 impl UpUi {
     /// The upgrade of `server` is running.
     pub(crate) fn runs_on(&self, server: &str) -> bool {
         self.server == server && matches!(self.step, Step::Running(_))
+    }
+
+    /// The test of the mail of `server`.
+    pub(crate) fn check_of(&self, server: &str) -> Option<&Tested> {
+        self.checks.iter().find(|(id, _)| id == server).map(|(_, tested)| tested)
+    }
+
+    fn put_check(&mut self, server: &str, tested: Tested) {
+        self.checks.retain(|(id, _)| id != server);
+        self.checks.push((server.to_string(), tested));
     }
 
     /// The marker the look found on the server of the sheet.
@@ -156,6 +178,8 @@ pub(crate) enum UpAct {
     BackToList,
     /// The sheet shuts.
     Close,
+    /// "Test mail" of a server.
+    Test(String),
 }
 
 /// The act of a button.
@@ -238,7 +262,21 @@ pub(crate) enum Job {
     /// Look at the server: the marker, the version that runs, the room, the firewall. Changes nothing.
     Look { server: String, target: Target, services: Services },
     /// Do `plan`. The one call that changes the server; it is never repeated by the app.
-    Run { plan: Plan, server: String, target: Target, domain: String, release: Release, services: Services },
+    Run { plan: Plan, server: String, target: Target, domain: String, release: Release, addresses: Vec<String>, services: Services },
+    /// Try the mail. Two test mailboxes are on the server while it runs.
+    Test { server: String, target: Target, domain: String, addresses: Vec<String>, services: Services },
+}
+
+/// The addresses of the mailboxes whose mail is on `server`.
+fn addresses_at(ws: &Ws, server: &str) -> Vec<String> {
+    let mails = ws.workspace.people.iter().filter(|person| person.has_mailbox()).filter_map(|person| person.mail.as_ref());
+    mails.filter(|mail| mail.domain.name().and_then(|domain| ws_jobs::mail_server_of(ws, domain)).as_deref() == Some(server)).filter_map(|mail| mail.address()).map(|address| address.to_ascii_lowercase()).collect()
+}
+
+/// The mailboxes whose password AzMail keeps on this computer. One that cannot be read is one that is not here.
+fn accounts_here(services: &Services, addresses: &[String]) -> Vec<Account> {
+    let password = |address: &String| services.keyring.get(&azmail_core::account::keyring_key(address)).ok().flatten().filter(|text| !text.is_empty());
+    addresses.iter().filter_map(|address| Some(Account { address: address.clone(), password: Secret::from_string(password(address)?) })).collect()
 }
 
 impl Job {
@@ -246,7 +284,7 @@ impl Job {
     pub(crate) const fn kind(&self) -> Kind {
         match self {
             Job::Look { .. } => Kind::Looks,
-            Job::Run { .. } => Kind::Changes,
+            Job::Run { .. } | Job::Test { .. } => Kind::Changes,
         }
     }
 }
@@ -259,6 +297,7 @@ pub(crate) enum Answer {
     Step { server: String, step: UpStep, mark: Mark },
     /// The work ended, with the steps as they went.
     Ended { server: String, plan: Plan, steps: Vec<(UpStep, Mark)>, result: Result<Box<Finish>, Words> },
+    Tested { server: String, result: Result<Box<Checked>, Words> },
 }
 
 /// Keeps how `step` went: the mark of a step that is in the list is replaced.
@@ -277,11 +316,23 @@ pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(Answer)) -> An
             let result = up.preflight().map(Box::new);
             Answer::Looked { server, result }
         }
-        Job::Run { plan, server, target, domain, release, services } => {
-            let up = Upgrade::new(services.ssh.as_ref(), &target, services.reach.as_ref(), limits);
+        Job::Test { server, target, domain, addresses, services } => {
+            let accounts = accounts_here(&services, &addresses);
+            let result = Spec::approved(&domain, &services.approved, limits).and_then(|spec| {
+                let names = names(&services);
+                let check = MailCheck { ssh: services.ssh.as_ref(), target: &target, reach: services.reach.as_ref(), names: names.as_ref(), domain: &spec.domain, mail_host: &spec.mail_host, accounts: &accounts, mailboxes: addresses.len(), limits };
+                check.run().map(Box::new)
+            });
+            Answer::Tested { server, result }
+        }
+        Job::Run { plan, server, target, domain, release, addresses, services } => {
+            let accounts = accounts_here(&services, &addresses);
+            let names = names(&services);
             let mut steps: Vec<(UpStep, Mark)> = Vec::new();
             let result = Spec::of(&domain, release, &services.approved, limits)
                 .and_then(|spec| {
+                    let check = MailCheck { ssh: services.ssh.as_ref(), target: &target, reach: services.reach.as_ref(), names: names.as_ref(), domain: &spec.domain, mail_host: &spec.mail_host, accounts: &accounts, mailboxes: addresses.len(), limits };
+                    let up = Upgrade::new(services.ssh.as_ref(), &target, services.reach.as_ref(), limits).with_mail(check);
                     let mut on_step = |step: UpStep, event: &Event| {
                         let mark = match event {
                             Event::Started => Mark::Running,
@@ -301,6 +352,11 @@ pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(Answer)) -> An
             Answer::Ended { server, plan, steps, result }
         }
     }
+}
+
+/// DNS as the check asks it: the one of this computer, or the one of a sample run, which has every record.
+fn names(services: &Services) -> Box<dyn Names> {
+    if services.sample_dns.is_some() { Box::new(GoodNames) } else { Box::new(SystemNames) }
 }
 
 /// Puts an answer into the state.
@@ -333,11 +389,22 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             }
             Next::default()
         }
+        Answer::Tested { server, result } => {
+            let words = match &result {
+                Ok(checked) if checked.works() => Words::new("azworkspace-mailcheck-works"),
+                Ok(_) => Words::new("azworkspace-mailcheck-broken"),
+                Err(why) => why.clone(),
+            };
+            let at = azul_appkit::update::unix_now();
+            ws.log(at, words);
+            ws.upgrade.put_check(&server, Tested::Done { at, result: result.map(|checked| *checked) });
+            Next::default()
+        }
         Answer::Ended { server, plan, steps, result } => {
             if ws.upgrade.server != server || ws.upgrade.step != Step::Running(plan) {
                 return Next::default();
             }
-            let began = steps.iter().any(|(step, _)| *step != UpStep::Preflight);
+            let began = steps.iter().any(|(step, _)| !matches!(step, UpStep::Preflight | UpStep::MailBefore));
             ws.upgrade.steps = steps;
             let mut next = Next::default();
             match result {
@@ -397,6 +464,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: UpAct, out: &mut Vec<Effect>) {
             }
         }
         UpAct::Go => go(ws, out),
+        UpAct::Test(server) => test(ws, &server, out),
         UpAct::BackToList => {
             if matches!(ws.upgrade.step, Step::Confirm(_)) {
                 ws.upgrade.step = Step::Listed;
@@ -424,8 +492,8 @@ fn open(ws: &mut Ws, server: &str, out: &mut Vec<Effect>) {
         return;
     };
     let notes_first = card_of(ws, server).is_some_and(|card| card.needs_tick);
-    let pending = std::mem::take(&mut ws.upgrade.pending);
-    ws.upgrade = UpUi { server: server.to_string(), step: Step::Looking, notes_first, pending, ..UpUi::default() };
+    let (pending, checks) = (std::mem::take(&mut ws.upgrade.pending), std::mem::take(&mut ws.upgrade.checks));
+    ws.upgrade = UpUi { server: server.to_string(), step: Step::Looking, notes_first, pending, checks, ..UpUi::default() };
     ws.sheet = Sheet::Upgrade(UpSheet::Run);
     let job = WsJob::Upgrade(Box::new(Job::Look { server: server.to_string(), target, services: ws.services_for(server) }));
     work(ws, "azworkspace-upgrade-busy-look", job, out);
@@ -466,8 +534,23 @@ fn go(ws: &mut Ws, out: &mut Vec<Effect>) {
     ws.upgrade.step = Step::Running(plan);
     ws.upgrade.steps.clear();
     ws.upgrade.finish = None;
-    let job = WsJob::Upgrade(Box::new(Job::Run { plan, server: server.clone(), target, domain, release, services: ws.services_for(&server) }));
+    let job = WsJob::Upgrade(Box::new(Job::Run { plan, server: server.clone(), target, domain, release, addresses: addresses_at(ws, &server), services: ws.services_for(&server) }));
     work(ws, "azworkspace-upgrade-busy-run", job, out);
+}
+
+/// "Test mail": once at a time for a server, and not while its mail server is exchanged.
+fn test(ws: &mut Ws, server: &str, out: &mut Vec<Effect>) {
+    if ws.upgrade.runs_on(server) || matches!(ws.upgrade.check_of(server), Some(Tested::Running)) {
+        return;
+    }
+    let ready = ws.workspace.server(server).is_some_and(|entry| entry.host_key.is_some());
+    let (Some(target), Some(domain)) = (ws_jobs::target_of(ws, server).filter(|_| ready), ws_jobs::mail_domain_of(ws, server)) else {
+        ws.notice = Some(Words::new("azworkspace-upgrade-no-key"));
+        return;
+    };
+    let job = Job::Test { server: server.to_string(), target, domain, addresses: addresses_at(ws, server), services: ws.services_for(server) };
+    ws.upgrade.put_check(server, Tested::Running);
+    work(ws, "azworkspace-mailcheck-busy", WsJob::Upgrade(Box::new(job)), out);
 }
 
 #[cfg(test)]

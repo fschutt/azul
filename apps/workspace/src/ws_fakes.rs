@@ -479,6 +479,9 @@ impl SshTransport for SampleSsh {
         if let Some(answer) = self.upgrade.answer(&target.host, script) {
             return answer;
         }
+        if let Some(answer) = azworkspace_core::mail_check_fake::answer(script, self.upgrade.sick()) {
+            return said(answer);
+        }
         if script.contains("AZ-JMAP=") {
             // the questions and changes of the accounts
             return self.keys.answer(script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
