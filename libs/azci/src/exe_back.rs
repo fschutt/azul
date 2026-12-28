@@ -11,6 +11,7 @@ use std::{
     fs,
     io::Read,
     path::Path,
+    time::{Duration, Instant},
 };
 
 use azul_crypto::hash::{HashAlg, Hasher};
@@ -24,6 +25,7 @@ const BACK: &str = "back";
 const SPENT: &str = "spent";
 /// The most names of files in one message.
 const NAMED: usize = 3;
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The size and the hash of each file, before the program ran.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -124,16 +126,27 @@ pub fn take(job: &Path, work: &Path, came: &Came, megabytes: u64, most: usize) -
     Ok(Back { files, left_out })
 }
 
+/// Windows moves no folder while somebody has a file in it open, and a scanner of the system often has for a moment.
+fn rename(from: &Path, to: &Path) -> Result<(), String> {
+    let began = Instant::now();
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && began.elapsed() < PATIENCE => std::thread::sleep(Duration::from_millis(100)),
+            done => return done.map_err(|e| io_error(from, &e)),
+        }
+    }
+}
+
 /// Puts `back` in the place of `work`, an empty folder when there is none. After an error `work` is still the folder of the program, and nobody may read it.
 pub fn exchange(job: &Path) -> Result<(), String> {
     let (work, back, spent) = (job.join("work"), job.join(BACK), job.join(SPENT));
     if fs::symlink_metadata(&spent).is_err() && fs::symlink_metadata(&work).is_ok() {
-        fs::rename(&work, &spent).map_err(|e| io_error(&work, &e))?;
+        rename(&work, &spent)?;
     }
     if fs::symlink_metadata(&back).is_err() {
         crate::private::make_folder(&back).map_err(|e| io_error(&back, &e))?;
     }
-    fs::rename(&back, &work).map_err(|e| io_error(&back, &e))
+    rename(&back, &work)
 }
 
 /// Removes what the program had. `remove` takes the folder of the job and a name in it.
