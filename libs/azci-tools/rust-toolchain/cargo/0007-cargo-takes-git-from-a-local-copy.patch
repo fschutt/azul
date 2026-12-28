@@ -1,3 +1,24 @@
+diff --git a/src/tools/cargo/src/bin/cargo/main.rs b/src/tools/cargo/src/bin/cargo/main.rs
+--- a/src/tools/cargo/src/bin/cargo/main.rs
++++ b/src/tools/cargo/src/bin/cargo/main.rs
+@@ -398,4 +398,17 @@ fn init_git() {
+         git2::opts::set_verify_owner_validation(false)
+             .expect("set_verify_owner_validation should never fail");
+     }
++
++    // WASI has no network for git: the host puts repositories on the disk, and a folder with a
++    // `gitconfig` that names them (`url.<file:///...>.insteadOf`). It is read here and not from the
++    // home folder, where the program `git` would find it too: `git clone` of the same address is to
++    // get the repository itself.
++    #[cfg(target_os = "wasi")]
++    if let Some(folder) = env::var_os("CARGO_GIT_COPIES") {
++        // SAFETY: nothing has used libgit2 yet, and there is one thread.
++        unsafe {
++            git2::opts::set_search_path(git2::ConfigLevel::System, folder)
++                .expect("the folder of CARGO_GIT_COPIES has a name");
++        }
++    }
+ }
 diff --git a/src/tools/cargo/src/sources/git/utils.rs b/src/tools/cargo/src/sources/git/utils.rs
 --- a/src/tools/cargo/src/sources/git/utils.rs
 +++ b/src/tools/cargo/src/sources/git/utils.rs
@@ -27,11 +48,12 @@ diff --git a/src/tools/cargo/src/sources/git/utils.rs b/src/tools/cargo/src/sour
          fetch_with_cli(repo, remote_url, &refspecs, tags, shallow, gctx)
      } else if gctx.cli_unstable().gitoxide.map_or(false, |git| git.fetch) {
          fetch_with_gitoxide(repo, remote_url, refspecs, tags, shallow, gctx)
-@@ -1386,6 +1384,34 @@ https://doc.rust-lang.org/cargo/reference/config.html#netgit-fetch-with-cli",
+@@ -1386,6 +1384,35 @@ https://doc.rust-lang.org/cargo/reference/config.html#netgit-fetch-with-cli",
      Ok(())
  }
  
-+/// WASI has no network for git. The host puts a repository on the disk, and names it in git's config:
++/// WASI has no network for git. The host puts a repository on the disk, and names it in the `gitconfig` of the folder
++/// `CARGO_GIT_COPIES`:
 +///
 +/// ```text
 +/// [url "file:///copies/a.git"]
@@ -52,8 +74,8 @@ diff --git a/src/tools/cargo/src/sources/git/utils.rs b/src/tools/cargo/src/sour
 +    let remote = repo.remote_anonymous(remote_url)?;
 +    if !remote.url().is_ok_and(|url| url.starts_with("file:///")) {
 +        anyhow::bail!(
-+            "cannot fetch git repository `{remote_url}`: WASI has no network for git, and the config of git \
-+             names no copy on the disk for this address (url.<file:///...>.insteadOf)"
++            "cannot fetch git repository `{remote_url}`: WASI has no network for git, and the gitconfig \
++             of CARGO_GIT_COPIES names no copy on the disk for this address"
 +        );
 +    }
 +    Ok(())
