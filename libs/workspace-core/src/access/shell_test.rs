@@ -600,6 +600,10 @@ fn a_look_names_what_stops_with_an_account() {
     assert!(jobs.len() == 1 && jobs[0].ends_with("spool/cron/crontabs/deploy"), "{jobs:?}");
     let Names::Of(jobs) = &stops.root_jobs else { panic!("{stops:?}") };
     assert!(jobs.len() == 1 && jobs[0].ends_with("cron.d/site"), "{jobs:?}");
+    // azproxy still runs, and its folder is somewhere else
+    std::fs::rename(bed.dir.path().join("deploy/.local/share/azproxy"), bed.dir.path().join("deploy/elsewhere")).unwrap();
+    let seen = bed.access().look().unwrap();
+    assert_eq!(seen.accounts.iter().find(|a| a.name == "deploy").unwrap().stops.sites, Names::NotKnown);
 }
 
 #[test]
