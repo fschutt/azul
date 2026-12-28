@@ -1,9 +1,9 @@
 //! Taking azproxy away from a server: [`look`] says what is there, [`remove`] takes it away.
 //!
-//! Nothing goes that was not named first. What nobody can make again (websites, uploads, databases in a file, the apps' own keys, visitors) is put into
+//! The person sees a list of everything that goes and agrees to it first. What nobody can make again (websites, uploads, databases in a file, the apps' own keys, visitors) is put into
 //! one folder on the server that only root reads ([`crate::takeaway`]); everything else that an install and its updates put there goes: the services,
-//! the programs, the settings, the users, the folders with the keys of the server. When the saving fails, the services start again and nothing is
-//! deleted. The state folders are renamed before they are deleted, so a removal that was cut off is told from a server that runs, and the same command
+//! the programs, the settings, the users, the folders with the keys of the server. When the saving fails (the disk is full, for example), the
+//! services start again and every file stays. The state folders are renamed before they are deleted, so a removal that was cut off is told from a server that runs, and the same command
 //! goes on with it.
 
 use std::path::PathBuf;
@@ -168,7 +168,7 @@ if data && ! "$BIN" version >/dev/null 2>&1; then echo 'AZ-ERROR=no-program' >&2
 if data && ! keep >/dev/null 2>&1; then keep >/dev/null; echo 'AZ-ERROR=keep' >&2; exit 43; fi
 "#;
 
-/// The script that lists what the server has. It changes nothing.
+/// The script that lists what the server has. It only reads.
 ///
 /// # Errors
 ///
@@ -275,13 +275,13 @@ pub struct Found {
 }
 
 impl Found {
-    /// Whether nothing of azproxy is there.
+    /// Whether the server has no part of azproxy: no service, no program, no folder.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.goes.is_empty()
     }
 
-    /// Whether `now` has nothing that this list does not name. The sizes are not compared: a website that runs writes files.
+    /// Whether this list names everything that is in `now`. A website that somebody deployed after the person agreed makes it false. The sizes are not compared: a website that runs writes files.
     fn covers(&self, now: &Found) -> bool {
         self.login == now.login && self.goes == now.goes && self.shared == now.shared && self.sites.sites.iter().map(SiteHas::names).eq(now.sites.sites.iter().map(SiteHas::names))
     }
@@ -350,7 +350,7 @@ pub struct Removed {
     pub how: How,
     /// What went from the server.
     pub gone: Vec<String>,
-    /// The folder on the server with what was kept; `None` when there was nothing to keep.
+    /// The folder on the server with what was kept; `None` for a server without websites, whose list of things to keep is empty.
     pub kept: Option<String>,
     /// The programs that another azproxy of the server uses.
     pub shared: Vec<String>,
@@ -436,7 +436,7 @@ fn failed(output: &Output, step: &str, record: &ProxyRecord) -> Failure {
     }
 }
 
-/// What the server of `name` has of azproxy, and what a removal keeps. Changes nothing.
+/// What the server of `name` has of azproxy, and what a removal keeps. Only reads.
 ///
 /// # Errors
 ///
@@ -461,7 +461,7 @@ pub fn look(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<Found, Fa
     Ok(Found { kept_before: pick(&output, "KEPT_BEFORE").is_some(), login: record.login, goes: parts(&output.stdout, "HAS", &instance), shared: parts(&output.stdout, "SHARED", &instance), sites, to: kept_folder(&instance).replace("$HOME", "~"), mode: instance.mode() })
 }
 
-/// What the server `name` has of the one website `host`: `None` when it has nothing of it. Changes nothing.
+/// What the server `name` has of the one website `host`: `None` when the server has no file of that website. Only reads.
 ///
 /// # Errors
 ///
@@ -493,7 +493,7 @@ pub fn look_at_site(ssh: &dyn SshTransport, home: &Home, name: &str, host: &str)
 /// # Errors
 ///
 /// As [`find`]; (2, `changed-meanwhile`) for a server that has more than was agreed to; (2, `in-network`) for a member of a network; a service that cannot be stopped and data that cannot be saved: then the services run
-/// again and nothing was deleted; `uninstall-left` (1) when a part is still on the server at the end: the record stays in the list, so that the command
+/// again and every file is still there; `uninstall-left` (1) when a part is still on the server at the end: the record stays in the list, so that the command
 /// can be said again.
 pub fn remove(ssh: &dyn SshTransport, home: &Home, name: &str, how: How, agreed: Option<&Found>, now: u64) -> Result<Removed, Failure> {
     let record = match how {

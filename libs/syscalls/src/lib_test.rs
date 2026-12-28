@@ -40,11 +40,11 @@ fn what_the_list_names_is_open_and_everything_else_is_not_there() {
         let filter = job(machine, false);
         assert!(filter.len() < 4096, "{}", filter.len());
         let open: Vec<u32> = calls("open", machine).iter().map(|(_, number)| *number).collect();
-        let nothing: Vec<u32> = calls("nothing", machine).iter().map(|(_, number)| *number).collect();
+        let pretended: Vec<u32> = calls("pretend", machine).iter().map(|(_, number)| *number).collect();
         let asked: Vec<u32> = calls("asked", machine).iter().map(|(_, number)| *number).collect();
         assert!(open.len() > 200, "{}", open.len());
         for number in (0..700).filter(|number| !asked.contains(number)) {
-            let right = if open.contains(&number) { OPEN } else if nothing.contains(&number) { NOTHING } else { NOT_THERE };
+            let right = if open.contains(&number) { OPEN } else if pretended.contains(&number) { PRETEND } else { NOT_THERE };
             assert_eq!(run(&filter, machine.way(), number, [0; 6]), right, "{machine:?} {number}");
             assert_eq!(run(&filter, machine.way(), number, [u64::MAX; 6]), right, "{machine:?} {number}");
         }

@@ -1582,7 +1582,7 @@ impl Server {
         }
         let slot = Slot(Arc::clone(&self.draining));
         let _ = thread::Builder::new().name("azproxy-refused".to_string()).spawn(move || {
-            // Reads and counts, and nothing else: there is nothing in it that a wall would hold.
+            // Only reads bytes and counts them, which cannot panic: so it runs without the guard against faults that other threads have.
             let _slot = slot;
             let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
             let (deadline, mut sink, mut total) = (Instant::now() + Duration::from_secs(1), [0u8; 4096], 0usize);
@@ -1668,7 +1668,7 @@ impl Server {
         let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         let slot = Slot(Arc::clone(&self.active));
         if count > self.limits.connections {
-            // A TLS client cannot read a plain answer, so over HTTPS the connection is closed and nothing else.
+            // A TLS client cannot read a plain answer, so over HTTPS the connection is closed without a sentence.
             if !self.mode.is_tls() {
                 self.refuse(stream, &self.limits.connections_sentence());
             }

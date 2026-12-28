@@ -83,7 +83,7 @@ union Room {
 }
 
 impl Ready {
-    /// Puts the filter on this thread, for good, after `PR_SET_NO_NEW_PRIVS`. Runs between fork and exec: it calls the system and nothing else, and
+    /// Puts the filter on this thread, for good, after `PR_SET_NO_NEW_PRIVS`. Runs between fork and exec: it only calls the system, and
     /// what it calls after the filter stands is open in every list.
     ///
     /// # Errors
@@ -180,7 +180,7 @@ struct Answered {
 
 const RECEIVE: libc::c_ulong = 0xC050_2100;
 const ANSWER: libc::c_ulong = 0xC018_2101;
-/// After so many calls of one process nobody listens any longer, and the kernel refuses by itself: a guest that asks in a loop costs the server nothing.
+/// After so many calls of one process nobody listens any longer, and the kernel refuses by itself: a guest that asks in a loop takes no time from the server.
 pub const MOST: u32 = 1000;
 /// The thread of a watch waits and counts.
 const STACK: usize = 128 * 1024;
