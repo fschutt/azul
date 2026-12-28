@@ -462,15 +462,34 @@ pub(super) fn measure_atomic_inline<T: ParsedFontTrait>(
                 layout_result.output.overflow_size.width,
                 content_box_size.width,
             );
-            atomic_inline_auto_height(
-                tree.get(LayoutNodeId::new(child_index))
-                    .map(|n| n.formatting_context),
+            let formatting_context =
+                tree.get(LayoutNodeId::new(child_index)).map(|n| n.formatting_context);
+            let content_based = atomic_inline_auto_height(
+                formatting_context,
                 tree.get(LayoutNodeId::new(child_index))
                     .and_then(|n| n.used_size)
                     .map(|s| s.height),
                 layout_result.output.overflow_size.height + bar,
                 box_props.padding.main_sum(writing_mode) + box_props.border.main_sum(writing_mode),
-            )
+            );
+            // `max-height` and `min-height` limit the height of the content (CSS 2.2 10.7): with
+            // `max-height: 40px`, an inline-block with 120 px of text is 40 px tall. Tables ignore
+            // both properties, as in `cache::calculate_layout_for_subtree`.
+            if matches!(formatting_context, Some(FormattingContext::Table)) {
+                content_based
+            } else {
+                let containing_height = atomic_inline_containing_block(constraints).height;
+                crate::solver3::sizing::clamp_auto_block_size(
+                    ctx.styled_dom,
+                    dom_id,
+                    &styled_node_state,
+                    content_based,
+                    if containing_height.is_finite() { containing_height } else { f32::NAN },
+                    &box_props,
+                    true,
+                    ctx.viewport_size,
+                )
+            }
         } else {
             tentative_size.height
         };
