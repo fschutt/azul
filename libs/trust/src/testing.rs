@@ -1,7 +1,9 @@
 //! For the tests of the clients: does this client read the section at all? The file is named by the environment, which
 //! belongs to the whole process, so such a test runs in a process of its own.
 
-use std::process::Command;
+use std::time::Duration;
+
+use azlin_run_program::{Program, Run, Time};
 
 use crate::CONFIG_VAR;
 
@@ -29,16 +31,14 @@ pub fn follows_the_shared_config(module: &str, test: &str, reaches: impl FnOnce(
     let broken = folder.join("config.json");
     std::fs::write(&broken, "{\"trust\": {\"distrusted_roots\": [\"nowhere.pem\"]}}").expect("the config");
     for (config, expected) in [("off".as_ref(), "reached"), (broken.as_os_str(), "refused")] {
-        let run = Command::new(std::env::current_exe().expect("this program"))
-            .args(["--exact", &test, "--nocapture"])
-            .env(CHILD, expected)
-            .env(CONFIG_VAR, config)
-            .output()
+        let program = Program::file(std::env::current_exe().expect("this program"));
+        let ran = Run::new(program, ["--exact", &test, "--nocapture"], Time::AtMost(Duration::from_secs(120)))
+            .variable(CHILD, expected)
+            .variable(CONFIG_VAR, config)
+            .run()
             .expect("a second process of the tests");
-        let said = String::from_utf8_lossy(&run.stderr);
-        let listed = String::from_utf8_lossy(&run.stdout);
-        assert!(!listed.contains("running 0 tests"), "{test} is no test of this program");
-        assert!(run.status.success(), "with {config:?} the server was not {expected}: {said}");
+        assert!(!ran.out.text().contains("running 0 tests"), "{test} is no test of this program");
+        assert!(ran.went_well(), "with {config:?} the server was not {expected}: it {}, {}", ran.end, ran.err.text());
     }
     let _ = std::fs::remove_dir_all(&folder);
 }
