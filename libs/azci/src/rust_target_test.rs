@@ -46,14 +46,17 @@ fn a_check_reads_the_code_of_the_runner_and_a_test_runs_as_webassembly() {
         assert_eq!(checked(Work::Checks, asked), Checked::AsAsked(linux.clone()));
     }
     assert_eq!(checked(Work::Builds, Asked::Runner(linux.clone())), Checked::Instead { asked: linux.clone(), got: "wasm32-wasip1" });
+    // the documents of a plain `cargo doc` are those of the code for WebAssembly, and the result says so
+    assert_eq!(checked(Work::Documents, Asked::Runner(linux.clone())), Checked::Instead { asked: linux.clone(), got: "wasm32-wasip1" });
+    assert_eq!(checked(Work::Documents, Asked::Named(linux.clone())), Checked::AsAsked(linux.clone()));
     // a program for Linux has to be linked, and the guest has no linker for one
     assert_eq!(checked(Work::Builds, Asked::Named(linux.clone())), Checked::NotHere { asked: linux });
-    for work in [Work::Checks, Work::Builds] {
+    for work in [Work::Checks, Work::Builds, Work::Documents] {
         assert_eq!(checked(work, name("aarch64-unknown-none")), Checked::NotHere { asked: "aarch64-unknown-none".to_string() });
         assert_eq!(checked(work, name("wasm32-unknown-unknown")), Checked::AsAsked("wasm32-unknown-unknown".to_string()));
         assert_eq!(checked(work, Asked::InTheRun), Checked::InTheRun);
     }
-    assert_eq!((Work::of("clippy"), Work::of("test"), Work::of("fmt")), (Some(Work::Checks), Some(Work::Builds), None));
+    assert_eq!((Work::of("clippy"), Work::of("test"), Work::of("doc"), Work::of("fmt")), (Some(Work::Checks), Some(Work::Builds), Some(Work::Documents), None));
 }
 
 #[test]

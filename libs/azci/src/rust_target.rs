@@ -41,6 +41,8 @@ pub enum Work {
     Checks,
     /// It makes programs, and may start them.
     Builds,
+    /// It writes documents from the code. They stay where the job looks for them (`target/doc`), so no target is named for it.
+    Documents,
 }
 
 impl Work {
@@ -49,6 +51,7 @@ impl Work {
         match sub {
             "check" | "c" | "clippy" => Some(Work::Checks),
             "build" | "b" | "test" | "t" | "run" | "r" | "bench" | "rustc" => Some(Work::Builds),
+            "doc" | "d" | "rustdoc" => Some(Work::Documents),
             _ => None,
         }
     }
@@ -154,11 +157,15 @@ pub fn asked(command: &Command, env: Option<&str>, config: Option<&str>, platfor
 
 /// What the WASM lane makes of it.
 pub fn checked(work: Work, asked: Asked) -> Checked {
-    let has = |target: &str| BUILDS.contains(&target) || (work == Work::Checks && READS.contains(&target));
+    let reads = match work {
+        Work::Checks | Work::Documents => true,
+        Work::Builds => false,
+    };
+    let has = |target: &str| BUILDS.contains(&target) || (reads && READS.contains(&target));
     match (asked, work) {
         (Asked::InTheRun, _) => Checked::InTheRun,
+        (Asked::Runner(asked), Work::Builds | Work::Documents) => Checked::Instead { asked, got: BUILDS[0] },
         (Asked::Named(target) | Asked::Runner(target), _) if has(&target) => Checked::AsAsked(target),
-        (Asked::Runner(asked), Work::Builds) => Checked::Instead { asked, got: BUILDS[0] },
         (Asked::Named(asked) | Asked::Runner(asked), _) => Checked::NotHere { asked },
     }
 }

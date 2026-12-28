@@ -844,7 +844,7 @@ impl Checker<'_> {
             if let Checked::NotHere { asked } = &checked {
                 let (builds, reads) = (rust_target::BUILDS.join(", "), rust_target::READS.join(", "));
                 let note = match work {
-                    Work::Checks => format!("it reads the code for {asked}, and the Rust of the store has the standard library of {builds}, {reads} only"),
+                    Work::Checks | Work::Documents => format!("it reads the code for {asked}, and the Rust of the store has the standard library of {builds}, {reads} only"),
                     Work::Builds => format!("it builds programs for {asked}, and the Rust of the store builds programs for {builds} only"),
                 };
                 self.add_apart(site, "cargo", note, Apart::Target(crate::textfmt::cut(asked, LONGEST_WHAT)));
