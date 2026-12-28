@@ -51,10 +51,17 @@ fn spec() -> Spec {
 }
 
 /// A job folder of the question, as the listener makes it. The process that `start` starts is this test program, which finds no test of
-/// that name and ends; the test calls the watch itself.
+/// that name and ends; the test calls the watch itself. On a busy machine it can end before `start` has written the secrets to it, and
+/// `start` says so: that is right for a real job, so the test begins again.
 fn made(store: &Store) -> Job {
     let spec = spec();
-    start(store, &spec, &[], "sender-id", &mut |work| fill(work)).unwrap()
+    for _ in 0..20 {
+        match start(store, &spec, &[], "sender-id", &mut |work| fill(work)) {
+            Err(why) if why.contains("Broken pipe") => {}
+            other => return other.unwrap(),
+        }
+    }
+    panic!("the process of the job ended 20 times before it was given its secrets");
 }
 
 /// `azci job` for the tests: a script that knows its artifact folder as `$ART`.
