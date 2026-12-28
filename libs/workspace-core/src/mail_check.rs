@@ -308,9 +308,9 @@ impl MailCheck<'_> {
         // as another server hands it in: no sign-in, on the port for other servers
         if let Some(first) = all.first() {
             let to = sh_quote(&first.address);
-            let _ = writeln!(s, "letter probe@example.net {to} {nonce}xin\ncode ask \"smtp://127.0.0.1:25\" --mail-from probe@example.net --mail-rcpt {to} -T \"$T/mail\"\necho \"AZ-IN=$C\""); // drop: a String takes every line
+            let _ = writeln!(s, "letter probe@example.net {to} {nonce}xin\ncode ask \"smtp://127.0.0.1:25/probe.example.net\" --mail-from probe@example.net --mail-rcpt {to} -T \"$T/mail\"\necho \"AZ-IN=$C\""); // drop: a String takes every line
         }
-        s.push_str("letter probe@example.net stranger@azlin.invalid stranger\necho \"AZ-STRANGER=$(ask -o /dev/null -w '%{response_code}' 'smtp://127.0.0.1:25' --mail-from probe@example.net --mail-rcpt stranger@azlin.invalid -T \"$T/mail\" 2>/dev/null || true)\"\n");
+        s.push_str("letter probe@example.net stranger@azlin.invalid stranger\necho \"AZ-STRANGER=$(ask -o /dev/null -w '%{response_code}' 'smtp://127.0.0.1:25/probe.example.net' --mail-from probe@example.net --mail-rcpt stranger@azlin.invalid -T \"$T/mail\" 2>/dev/null || true)\"\n");
         if !all.is_empty() {
             s.push_str("for w in cal card; do echo \"AZ-DAV=$w $(ask -K \"$T/a0\" -X PROPFIND -H 'Depth: 0' -o /dev/null -w '%{http_code}' \"https://$HOST/dav/$w/\" 2>/dev/null || true)\"; done\n");
             let waits: Vec<String> = ring.iter().map(|(from, to)| format!("{from}:{to}:{nonce}x{from}x")).chain([format!("in:0:{nonce}xin")]).collect();

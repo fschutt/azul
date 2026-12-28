@@ -53,7 +53,7 @@ PASS={pass_q}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 printf 'From: probe@example.net\r\nTo: %s\r\nSubject: Azlin test mail %s\r\nMessage-ID: <%s@azlin.invalid>\r\n\r\nThis mail was sent by Azlin Workspace to try the mailbox. It is deleted again.\r\n' "$ADDRESS" "$NONCE" "$NONCE" > "$TMP/mail.eml"
-if curl -s --max-time 30 --url smtp://127.0.0.1:25 --mail-from probe@example.net --mail-rcpt "$ADDRESS" -T "$TMP/mail.eml" >/dev/null 2>&1; then
+if curl -s --max-time 30 --url smtp://127.0.0.1:25/probe.example.net --mail-from probe@example.net --mail-rcpt "$ADDRESS" -T "$TMP/mail.eml" >/dev/null 2>&1; then
   echo 'AZ-TEST-SENT=1'
 else
   echo 'AZ-TEST-SENT=0'

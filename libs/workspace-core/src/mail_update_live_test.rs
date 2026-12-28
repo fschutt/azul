@@ -146,7 +146,7 @@ fn mail_update_live() {
     bed.ok("T=$(mktemp)\nprintf '%s\\n' '{\"@type\":\"upsert\",\"object\":\"Domain\",\"matchOn\":[\"name\"],\"value\":{\"second\":{\"name\":\"second.example\"}}}' > $T\ncli apply --file $T\n");
     let anna = create_mailbox(&bed, &target, "example.org", "anna", None, &limits).unwrap().unwrap();
     let marked = "Azlin drill 1";
-    bed.ok(&format!("printf 'From: ben@elsewhere.example\\r\\nTo: anna@example.org\\r\\nSubject: {marked}\\r\\n\\r\\nkeep me\\r\\n' > /run/mail\ncurl -s smtp://127.0.0.1:25 --mail-from ben@elsewhere.example --mail-rcpt anna@example.org -T /run/mail\n"));
+    bed.ok(&format!("printf 'From: ben@elsewhere.example\\r\\nTo: anna@example.org\\r\\nSubject: {marked}\\r\\n\\r\\nkeep me\\r\\n' > /run/mail\ncurl -s smtp://127.0.0.1:25/elsewhere.example --mail-from ben@elsewhere.example --mail-rcpt anna@example.org -T /run/mail\n"));
     for _ in 0..30 {
         if mails(&bed, &anna, marked) == 1 {
             break;

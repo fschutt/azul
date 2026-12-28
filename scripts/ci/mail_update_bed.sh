@@ -7,9 +7,9 @@
 # FILES: a folder with the published archives, named `<version>-<name>`: v1.3.2-stalwart-aarch64-unknown-linux-musl.tar.gz,
 # v1.4.0-stalwart-..., v2.0.1-stalwart-cli-...tar.xz. The app checks their hashes.
 #
-# Everything happens in a network and in mounts of its own (`unshare -rmn`): /etc, /opt, /var and /run are layers over the real ones that go when the
-# script ends, the ports are the real ones and nobody outside sees them. What a user without root cannot have is a stand-in in NEW-FOLDER/bin: systemctl
-# (starts and stops the real server), systemd-run, useradd, chown, and curl for the addresses of the archives alone.
+# Everything happens in a network and in mounts of its own (`unshare -rmn`): /etc is a copy, and /opt, /var and /run begin empty; they are
+# folders of NEW-FOLDER. The ports are the real ones and nobody outside sees them. What a user without root cannot have is a stand-in in NEW-FOLDER/bin: systemctl
+# (starts and stops the real server), systemd-run, useradd, chown, install, tar, openssl for that certificate, and curl for the addresses of the archives alone.
 set -euo pipefail
 if [ "${1:-}" != --inside ]; then
   [ $# = 3 ] || { sed -n '3,5p' "$0"; exit 2; }
@@ -19,13 +19,12 @@ if [ "${1:-}" != --inside ]; then
 fi
 TESTS=$2; FILES=$3; W=$4; HOST=mail.example.org
 mount -t proc proc /proc
-mkdir "$W/bin" "$W/up" "$W/ca"
-mount -t tmpfs tmpfs "$W/up"
-for d in etc var; do
-  mkdir "$W/up/$d" "$W/up/$d.work"
-  mount -t overlay overlay -o "lowerdir=/$d,upperdir=$W/up/$d,workdir=$W/up/$d.work" "/$d"
-done
-mount -t tmpfs tmpfs /opt; mount -t tmpfs tmpfs /run; mkdir -p /run/systemd/system /var/log/stalwart
+mkdir "$W/bin" "$W/ca" "$W/etc" "$W/var" "$W/opt"
+# /etc is a copy (what only root may read stays out of it), the others begin empty
+cp -r /etc/. "$W/etc/" 2>/dev/null || true
+mount --bind "$W/etc" /etc
+mount --bind "$W/var" /var; mkdir -p /var/backups /var/lib /var/log /var/tmp
+mount --bind "$W/opt" /opt; mount -t tmpfs tmpfs /run; mkdir -p /run/systemd/system /var/log/stalwart
 ip link set lo up; ip addr add 192.0.2.1/24 dev lo
 echo "192.0.2.1 $HOST" >> /etc/hosts
 
@@ -36,7 +35,6 @@ for name in "$HOST" other.example; do
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$W/ca/$name.key" -out "$W/ca/$name.csr" -subj "/CN=$name" 2>/dev/null
   openssl x509 -req -in "$W/ca/$name.csr" -CA "$W/ca/ca.pem" -CAkey "$W/ca/ca.key" -days 9 -extfile <(echo "subjectAltName=DNS:$name") -out "$W/ca/$name.pem" 2>/dev/null
 done
-mkdir -p /etc/stalwart/tls; cp "$W/ca/$HOST.pem" /etc/stalwart/tls/cert.pem; cp "$W/ca/$HOST.key" /etc/stalwart/tls/key.pem
 
 stand_in() { cat > "$W/bin/$1"; chmod 0755 "$W/bin/$1"; }
 stand_in systemctl <<'STUB'
@@ -52,7 +50,7 @@ stops() {
 }
 starts() {
   runs && return 0
-  ( set -a; . /etc/stalwart/stalwart.env; set +a; cd /; exec setsid /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json >> /var/log/stalwart/log 2>&1 < /dev/null ) &
+  ( set -a; [ -f /etc/stalwart/stalwart.env ] && . /etc/stalwart/stalwart.env; set +a; cd /; exec setsid /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json >> /var/log/stalwart/log 2>&1 < /dev/null ) &
   echo $! > $P
 }
 [ "$1" = --quiet ] && shift
@@ -67,7 +65,7 @@ exit 0
 STUB
 stand_in systemd-run <<'STUB'
 #!/bin/bash
-( set -a; . /etc/stalwart/stalwart.env; STALWART_RECOVERY_MODE=1; STALWART_RECOVERY_MODE_PORT=8080; set +a; exec setsid /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json >> /var/log/stalwart/log 2>&1 < /dev/null ) &
+( set -a; [ -f /etc/stalwart/stalwart.env ] && . /etc/stalwart/stalwart.env; STALWART_RECOVERY_MODE=1; STALWART_RECOVERY_MODE_PORT=8080; set +a; exec setsid /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json >> /var/log/stalwart/log 2>&1 < /dev/null ) &
 echo $! > /run/recovery.pid
 STUB
 for name in useradd chown journalctl; do stand_in $name <<< '#!/bin/sh'; done
@@ -82,6 +80,19 @@ stand_in install <<'STUB'
 args=()
 while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac; done
 exec /usr/bin/install "${args[@]}"
+STUB
+stand_in tar <<'STUB'
+#!/bin/sh
+# there is one user here: what an archive holds is his
+exec /usr/bin/tar --no-same-owner "$@"
+STUB
+stand_in openssl <<STUB
+#!/bin/bash
+# the certificate the set-up makes for itself is the one everybody here trusts
+key=; out=; own=0; all=("\$@")
+while [ \$# -gt 0 ]; do case "\$1" in -x509) own=1 ;; -keyout) key=\$2 ;; -out) out=\$2 ;; esac; shift; done
+[ \$own = 1 ] || exec /usr/bin/openssl "\${all[@]}"
+cp "$W/ca/$HOST.pem" "\$out" && cp "$W/ca/$HOST.key" "\$key"
 STUB
 stand_in curl <<STUB
 #!/bin/bash
