@@ -286,6 +286,9 @@ pub fn hostname() -> String {
 // ---------------------------------------------------------------------------------------------------------------
 // joining
 
+/// How long a question to the person may take before the machine is dialed anew; well under `STRANGER_IDLE_S`.
+const AGAIN_AFTER: Duration = Duration::from_secs(5);
+
 /// Where to find a member without the local network's search.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Direct {
@@ -526,10 +529,24 @@ async fn join_candidates(
             *last = why;
             continue;
         }
+        let asked = std::time::Instant::now();
         if let Err(why) = confirm(&about) {
             conn.close(0u32.into(), b"not confirmed");
             return Err(why);
         }
+        // a person takes a while to type the id, and the other side hangs up on a stranger who says nothing
+        let conn = if asked.elapsed() < AGAIN_AFTER {
+            conn
+        } else {
+            conn.close(0u32.into(), b"again");
+            match endpoint::connect(&bound.endpoint, id, &addrs, stranger::ALPN).await {
+                Ok(conn) => conn,
+                Err(why) => {
+                    *last = why;
+                    continue;
+                }
+            }
+        };
         let mut shown = false;
         let mut show = |member: &str, code: &str, fp: &str| {
             shown = true;

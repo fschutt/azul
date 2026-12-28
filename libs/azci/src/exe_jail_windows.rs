@@ -7,7 +7,8 @@
 //! - after it, everything that still runs under that account is ended: a program can ask a service of Windows to start another one, which stands in no job
 //!   object. So there is one program at a time.
 //!
-//! STATE: this file is compiled, and no Windows machine has run it yet.
+//! The service has a window station of its own, and a program that loads `user32.dll`, as most do, ends at once when its account may not use it. So the
+//! account gets the rights to use the station and its desktop, and none to change who else may. No window of azci is there.
 
 use std::{
     ffi::OsStr,
@@ -20,7 +21,11 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{CloseHandle, LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Security::{
+        Authorization::{GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_WINDOW_OBJECT, TRUSTEE_IS_NAME},
+        ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    },
     System::{
         Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
         JobObjects::{
@@ -29,11 +34,13 @@ use windows_sys::Win32::{
             JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
             JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
         },
+        StationsAndDesktops::{GetProcessWindowStation, GetThreadDesktop},
         SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
         Threading::{
-            CreateProcessWithLogonW, GetExitCodeProcess, OpenProcess, ResumeThread, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
+            CreateProcessWithLogonW, GetCurrentThreadId, GetExitCodeProcess, OpenProcess, ResumeThread, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
             PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTF_USESTDHANDLES, STARTUPINFOW,
         },
+        WindowsProgramming::GetUserNameW,
     },
 };
 
@@ -51,6 +58,10 @@ pub const HOW: &str = "under the account azci-job, in the folder of the job, wit
 pub const SWEEP: &str = "__exe-sweep";
 /// The name and the password of the account, one on each line, beside the folder of azci. Only azci and the administrators read it.
 const ACCOUNT_FILE: &str = "exe-account";
+/// What a program needs of the window station and the desktop it starts in, found by trying on Windows Server 2025: with fewer rights `user32.dll` does not
+/// start. Not among them: to change the list of rights, to take the object over, to read the screen.
+const ON_THE_STATION: u32 = 0x0002_036f;
+const ON_THE_DESKTOP: u32 = 0x0002_01ff;
 /// What the program is told with when azci ends it.
 const ENDED: u32 = 0x4000_0001;
 
@@ -151,10 +162,51 @@ fn object(most: Most) -> Result<Held, String> {
     if set { Ok(object) } else { Err(failed("the limits of the job object")) }
 }
 
+/// Memory of Windows that is given back when it goes.
+struct Local(*mut core::ffi::c_void);
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        // SAFETY: a call of Windows gave it out, and null is taken too.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// Lets the account use a window station or a desktop, beside those that may already.
+fn let_use(object: HANDLE, account: &Account, rights: u32, what: &str) -> Result<(), String> {
+    let told = |code: u32, step: &str| if code == 0 { Ok(()) } else { Err(format!("{what}, {step}: {}", std::io::Error::from_raw_os_error(code.cast_signed()))) };
+    if object.is_null() {
+        return Err(failed(what));
+    }
+    let mut name = wide(&account.name);
+    let (mut before, mut about, mut after): (*mut ACL, PSECURITY_DESCRIPTOR, *mut ACL) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+    // SAFETY: the handle belongs to this process, and the pointers are to local values. `before` points into `about`.
+    let code = unsafe { GetSecurityInfo(object, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, ptr::null_mut(), ptr::null_mut(), &raw mut before, ptr::null_mut(), &raw mut about) };
+    let _about = Local(about);
+    told(code, "its rights")?;
+    let mut entry = EXPLICIT_ACCESS_W { grfAccessPermissions: rights, grfAccessMode: GRANT_ACCESS, ..Default::default() };
+    entry.Trustee.TrusteeForm = TRUSTEE_IS_NAME;
+    entry.Trustee.ptstrName = name.as_mut_ptr();
+    // SAFETY: one entry, whose name ends with a zero and lives until the call returns.
+    let code = unsafe { SetEntriesInAclW(1, &raw const entry, before, &raw mut after) };
+    let _after = Local(after.cast());
+    told(code, "the new rights")?;
+    // SAFETY: the list was made by the call above.
+    told(unsafe { SetSecurityInfo(object, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, ptr::null_mut(), ptr::null_mut(), after, ptr::null()) }, "setting them")
+}
+
+fn let_on_the_station(account: &Account) -> Result<(), String> {
+    // SAFETY: neither handle is closed by the caller.
+    let (station, desktop) = unsafe { (GetProcessWindowStation(), GetThreadDesktop(GetCurrentThreadId())) };
+    let_use(station.cast(), account, ON_THE_STATION, "the window station")?;
+    let_use(desktop.cast(), account, ON_THE_DESKTOP, "the desktop")
+}
+
 /// Starts a program under the account, still, and puts it into `object` before it runs.
 fn start(account: &Account, object: &Held, program: &Path, line: &str, variables: &[(String, String)], folder: &Path, log: &fs::File) -> Result<Held, String> {
     let (name, password) = (wide(&account.name), Zeroizing::new(wide(account.password.as_str())));
     let (here, program, folder, mut line, block) = (wide("."), wide(program), wide(folder), wide(line), exe_words::block(variables));
+    let_on_the_station(account)?;
     let nothing = fs::File::open("NUL").map_err(|e| format!("NUL: {e}"))?;
     for file in [log, &nothing] {
         // SAFETY: the handle is open while `file` lives.
@@ -270,9 +322,9 @@ pub fn end_of(_: &Path) -> Left {
 fn sweep(account: &Account) -> Left {
     let swept = (|| -> Result<u32, String> {
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
-        let line = exe_words::line(&me.display().to_string(), &[SWEEP.to_string()])?;
+        let line = exe_words::line(&me.display().to_string(), &[SWEEP.to_string(), account.name.clone()])?;
         let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-        let object = object(Most { cpus: 1, memory: 256, processes: 1, open: 0, disk: 0, files: 0, log: 0 })?;
+        let object = object(Most { cpus: 1, memory: 256, processes: 4, open: 0, disk: 0, files: 0, log: 0 })?;
         let nothing = fs::OpenOptions::new().write(true).open("NUL").map_err(|e| format!("NUL: {e}"))?;
         let process = start(account, &object, &me, &line, &[("SystemRoot".to_string(), system.clone())], Path::new(&system), &nothing)?;
         // SAFETY: the handle is open.
@@ -283,7 +335,11 @@ fn sweep(account: &Account) -> Left {
     })();
     match swept {
         Ok(0) => Left::Nothing,
-        Ok(_) => Left::Programs,
+        Ok(1) => Left::Programs,
+        Ok(code) => {
+            eprintln!("AzCI: whether the program left something running is not known: the look for it ended with {code:#x}");
+            Left::Programs
+        }
         Err(why) => {
             eprintln!("AzCI: whether the program left something running is not known: {why}");
             Left::Programs
@@ -316,8 +372,25 @@ impl Raised {
     }
 }
 
-/// `azci __exe-sweep`: ends every other process that this account may end, until a look finds none. The account has no rights, so those are its own.
-pub fn sweep_here() -> Result<u8, String> {
+/// The account that this process runs under.
+fn my_account() -> Result<String, String> {
+    let mut name = [0u16; 257];
+    let mut length = name.len() as u32;
+    // SAFETY: the length is the one of the array, and both live until the call returns.
+    if unsafe { GetUserNameW(name.as_mut_ptr(), &raw mut length) } == 0 {
+        return Err(failed("the name of this account"));
+    }
+    let end = name.iter().position(|letter| *letter == 0).unwrap_or(name.len());
+    Ok(String::from_utf16_lossy(&name[..end]))
+}
+
+/// `azci __exe-sweep ACCOUNT`: ends every other process that this account may end, until a look finds none. The account has no rights, so those are its
+/// own. Under another account than the one that is named it ends nothing: an administrator may end nearly everything.
+pub fn sweep_here(args: &[String]) -> Result<u8, String> {
+    let me = my_account()?;
+    if args != [me.clone()] {
+        return Err(format!("azci starts this by itself, under the account of the programs; this is {me}"));
+    }
     let until = Instant::now() + Duration::from_secs(30);
     loop {
         if others()? == 0 {

@@ -325,7 +325,7 @@ pub fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     if json_out {
         let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
         json_line(&json!({
-            "v": 1, "ok": installed.is_ok(), "name": have.this_name, "network": have.name, "id": have.id, "epoch": have.epoch,
+            "v": 1, "ok": did_its_work(&installed), "name": have.this_name, "network": have.name, "id": have.id, "epoch": have.epoch,
             "owner_fingerprint": have.fingerprint, "listener": listener_json, "listener_error": installed.as_ref().err(),
             "error": installed.as_ref().err().map(|why| not_installed(why)),
         }));
@@ -350,9 +350,13 @@ fn not_installed(why: &str) -> String {
     format!("the listener service was not installed: {why}")
 }
 
-/// A machine whose listener is not installed takes no jobs, so the command did not do all of its work.
+/// A machine whose listener is not installed takes no jobs, so the command did not do all of its work, unless the person makes the service.
+fn did_its_work(installed: &Installed) -> bool {
+    installed.is_ok() || listener::left_to_the_person()
+}
+
 fn code_of(installed: &Installed) -> u8 {
-    u8::from(installed.is_err())
+    u8::from(!did_its_work(installed))
 }
 
 fn say_installed(installed: &Installed) {
@@ -362,6 +366,11 @@ fn say_installed(installed: &Installed) {
             for line in &done.next {
                 crate::say(line);
             }
+        }
+        Err(_) if listener::left_to_the_person() => {
+            // the keys that were just made belong to this person, and the service of a Windows server has an account of its own
+            let next = if cfg!(windows) { ". Next: azci native server starts it with the new keys" } else { "" };
+            crate::say(&format!("the service of this machine is as it was (AZCI_SERVICE=off){next}"));
         }
         Err(why) => eprintln!("AzCI: {}\nNext: azci mesh serve runs the listener in this terminal", not_installed(why)),
     }
@@ -892,7 +901,7 @@ fn already_in(store: &Store, mode: firewall::Mode, have: &Summary, json_out: boo
     if json_out {
         let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
         json_line(&json!({
-            "v": 1, "ok": installed.is_ok(), "already": true, "name": have.this_name, "network": have.name, "id": have.id, "epoch": have.epoch,
+            "v": 1, "ok": did_its_work(&installed), "already": true, "name": have.this_name, "network": have.name, "id": have.id, "epoch": have.epoch,
             "owner_fingerprint": have.fingerprint, "listener": listener_json, "listener_error": installed.as_ref().err(),
             "error": installed.as_ref().err().map(|why| not_installed(why)),
         }));
@@ -1091,7 +1100,7 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         let members: Vec<Value> = view.members.iter().map(member_json).collect();
         let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
         json_line(&json!({
-            "v": 1, "ok": installed.is_ok(), "name": me, "network": view.name, "id": view.short_id(), "epoch": view.serial,
+            "v": 1, "ok": did_its_work(&installed), "name": me, "network": view.name, "id": view.short_id(), "epoch": view.serial,
             "owner_fingerprint": pair::owner_fingerprint(&view.owner), "members": members, "left": current.as_ref().map(|have| have.name().to_string()),
             "left_lines": left_lines, "listener": listener_json, "listener_error": installed.as_ref().err(),
             "error": installed.as_ref().err().map(|why| not_installed(why)),

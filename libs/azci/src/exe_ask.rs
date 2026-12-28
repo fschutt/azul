@@ -374,6 +374,40 @@ impl Ask {
     }
 }
 
+/// Whether a Windows machine is the one that a job names with `runs-on`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Fits {
+    Yes,
+    /// It is another Windows Server: the job does not run here by itself.
+    Other { is: String },
+    /// The machine did not tell its version, or the label names none that azci knows.
+    NotKnown,
+}
+
+/// The label of a Windows Server, by its build.
+fn windows_label(build: u32) -> Option<&'static str> {
+    match build {
+        17763 => Some("windows-2019"),
+        20348 => Some("windows-2022"),
+        26100 => Some("windows-2025"),
+        _ => None,
+    }
+}
+
+/// Compares the label of a job (`windows-2022`) with the build that a machine told. `windows-latest` is what GitHub means by it at the end of 2026.
+pub fn fits_windows(label: &str, build: Option<u32>) -> Fits {
+    let asked = if label.eq_ignore_ascii_case("windows-latest") { "windows-2025" } else { label };
+    if !["windows-2019", "windows-2022", "windows-2025"].iter().any(|known| known.eq_ignore_ascii_case(asked)) {
+        return Fits::NotKnown;
+    }
+    match build.map(|build| (build, windows_label(build))) {
+        None => Fits::NotKnown,
+        Some((_, Some(is))) if is.eq_ignore_ascii_case(asked) => Fits::Yes,
+        Some((build, is)) => Fits::Other { is: is.map_or_else(|| format!("Windows build {build}"), str::to_string) },
+    }
+}
+
 #[cfg(test)]
 #[path = "exe_ask_test.rs"]
 mod tests;

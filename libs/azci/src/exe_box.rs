@@ -115,7 +115,7 @@ pub fn walls() -> Result<(), String> {
 /// What a pong says about programs, for the machine that asks (`sender`).
 pub fn pong_part(store: Option<&Store>, sender: &str) -> serde_json::Value {
     let refuses = store.map_or(Err(No::Off), |store| admit(&store.root, sender)).err();
-    serde_json::json!({"os": std::env::consts::OS, "arch": std::env::consts::ARCH, "refuses": refuses.map(|no| no.to_json())})
+    serde_json::json!({"os": std::env::consts::OS, "arch": std::env::consts::ARCH, "build": crate::system::windows_build(), "refuses": refuses.map(|no| no.to_json())})
 }
 
 /// Whether the programs of this sender run here. The list comes first: a machine that is not on it learns nothing else.

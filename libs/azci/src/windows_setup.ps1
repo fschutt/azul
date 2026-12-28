@@ -1,18 +1,21 @@
 # Makes this Windows machine a server of an azci network. `azci native server` starts it, in a PowerShell that was started as administrator.
-# STATE: read and parsed, and no Windows machine has run it yet.
 #
 # What it changes, each step said before it is made:
 #   1. two local accounts without rights: `azci` runs the service, `azci-job` runs the programs of other machines
 #   2. the folder %ProgramData%\Azlin with the program and the folders of the service, open to administrators, SYSTEM and `azci` only (the program: readable)
-#   3. the variables AZCI_HOME, AZCI_NODE_HOME and AZ_KEYRING of the machine, so that azci typed by an administrator speaks of this service
+#   3. the variables AZCI_HOME, AZCI_NODE_HOME, AZ_KEYRING and AZCI_SERVICE of the machine, so that azci typed by an administrator speaks of this service
+#      and makes no second one
 #   4. two rules of the firewall: UDP on the port of azci in, from the local network and the addresses in -From; nothing out for `azci-job`
-#   5. the task `azci-listener`, which starts with the machine, without a login, and again after a crash
+#   5. the task `azci-listener`, which starts with the machine, without a login, and again after a crash. What it says is in azci\service.log
+# -Later leaves the task standing still, for a machine that joins first; -Start then starts it and waits until it listens.
 # The passwords are made here, and nobody sees them: that of `azci` goes to the task, that of `azci-job` into a file for the service.
 # A second run makes new passwords and leaves the network, the keys, the jobs and the addresses of the firewall as they are. -Undo takes 1, 3, 4 and 5 back, and the folder stays.
 param(
   [Parameter(Mandatory = $true)][string]$Exe,
   [int]$Port = 0,
   [string[]]$From = @(),
+  [switch]$Later,
+  [switch]$Start,
   [switch]$Undo
 )
 $ErrorActionPreference = 'Stop'
@@ -27,13 +30,15 @@ $Root = Join-Path $env:ProgramData 'Azlin'
 $Bin = Join-Path $Root 'bin'
 $Store = Join-Path $Root 'azci'
 $Node = Join-Path $Root 'node'
-$Variables = @{ AZCI_HOME = $Store; AZCI_NODE_HOME = $Node; AZ_KEYRING = 'file' }
+$Variables = @{ AZCI_HOME = $Store; AZCI_NODE_HOME = $Node; AZ_KEYRING = 'file'; AZCI_SERVICE = 'off' }
 
 $me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   Write-Host 'AzCI: start PowerShell as administrator, and then this line again.'
   exit 5
 }
+
+$Log = Join-Path $Store 'service.log'
 
 function Remove-AzciRules { Get-NetFirewallRule -DisplayName $RuleIn, $RuleOut -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
 
@@ -44,6 +49,26 @@ if ($Undo) {
   foreach ($name in @($Service, $Runner)) { if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { Remove-LocalUser -Name $name } }
   Write-Host "AzCI: the service, its accounts and its rules are gone. $Root stays: it holds the keys and the jobs."
   exit 0
+}
+
+# A key that an administrator made here belongs to that administrator alone, and the service could not read it. Everything below the two closed folders gets
+# the rights of the folder. Then the service starts, and it says with the file `listening` that it takes calls.
+function Start-Listener {
+  Get-ScheduledTask -TaskName $Task | Stop-ScheduledTask
+  foreach ($folder in @($Store, $Node)) {
+    if (Get-ChildItem -LiteralPath $folder -Force | Select-Object -First 1) { Invoke-Checked "icacls $folder" { icacls.exe "$folder\*" /reset /T /C /Q } }
+  }
+  $sign = Join-Path $Node 'listening'
+  if (Test-Path -LiteralPath $sign) { Remove-Item -LiteralPath $sign -Force }
+  Start-ScheduledTask -TaskName $Task
+  if (-not (Test-Path -LiteralPath (Join-Path $Node 'network.json'))) { return }
+  for ($i = 0; $i -lt 60; $i++) {
+    if (Test-Path -LiteralPath $sign) { return }
+    Start-Sleep -Milliseconds 500
+  }
+  Write-Host 'AzCI: the service does not listen after 30 seconds. It said:'
+  Get-Content -LiteralPath $Log -Tail 10 -ErrorAction SilentlyContinue | Write-Host
+  exit 6
 }
 
 function Invoke-Checked([string]$What, [scriptblock]$Do) {
@@ -102,6 +127,8 @@ function Set-Closed([string]$Folder, [string[]]$More) {
   Invoke-Checked "icacls $Folder" { icacls.exe $Folder /inheritance:r /grant:r $grants /Q }
 }
 
+if ($Start) { Start-Listener; exit 0 }
+
 Write-Host "AzCI: the accounts $Service and $Runner"
 $servicePassword = New-Password
 $runnerPassword = New-Password
@@ -134,12 +161,12 @@ New-NetFirewallRule -DisplayName $RuleOut -Direction Outbound -Action Block -Loc
 
 Write-Host "AzCI: the service $Task, which starts with the machine"
 $sets = ($Variables.Keys | ForEach-Object { 'set "{0}={1}"' -f $_, $Variables[$_] }) -join '&& '
-$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument ('/d /c {0}&& "{1}" __serve' -f $sets, $program) -WorkingDirectory $Store
+$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument ('/d /c {0}&& "{1}" __serve > "{2}" 2>&1' -f $sets, $program, $Log) -WorkingDirectory $Store
 $trigger = New-ScheduledTaskTrigger -AtStartup
 # no end after three days, which is what a task has otherwise, and again a minute after a crash
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval ([TimeSpan]::FromMinutes(1)) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $Task -Action $action -Trigger $trigger -Settings $settings -User $Service -Password $servicePassword -RunLevel Limited -Force | Out-Null
 $servicePassword = $null
 $runnerPassword = $null
-Start-ScheduledTask -TaskName $Task
+if (-not $Later) { Start-Listener }
 exit 0

@@ -128,3 +128,14 @@ fn the_program_of_this_test_is_for_this_machine() {
     let me = std::env::current_exe().unwrap();
     assert_eq!(Kind::of_file(&me).unwrap(), FileSays::Program(Kind::here().unwrap()));
 }
+
+#[test]
+fn a_job_for_one_windows_server_does_not_fit_another() {
+    assert_eq!(fits_windows("windows-2022", Some(20348)), Fits::Yes);
+    assert_eq!(fits_windows("windows-2022", Some(26100)), Fits::Other { is: "windows-2025".to_string() });
+    assert_eq!(fits_windows("windows-latest", Some(26100)), Fits::Yes);
+    assert_eq!(fits_windows("windows-2025", Some(26200)), Fits::Other { is: "Windows build 26200".to_string() });
+    for (label, build) in [("windows-2022", None), ("windows-3000", Some(26100)), ("ubuntu-24.04", Some(26100))] {
+        assert_eq!(fits_windows(label, build), Fits::NotKnown, "{label}");
+    }
+}

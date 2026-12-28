@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use azlin_secrets::Zeroizing;
 use iroh::EndpointId;
 use rustls::{
     client::{
@@ -20,8 +21,6 @@ use rustls::{
     sign::CertifiedKey,
     CertificateError, DigitallySignedStruct, Error, PeerIncompatible, SignatureScheme,
 };
-
-use zeroize::Zeroizing;
 
 use super::{keys::Identity, limits::CONNECT_TIMEOUT, stranger};
 

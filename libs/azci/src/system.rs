@@ -293,6 +293,20 @@ pub fn kill_own_group(pid: u32) -> bool {
     kill_group(pid)
 }
 
+/// The build of this Windows, which tells one Windows Server from another (20348 is 2022, 26100 is 2025). `None` on every other system.
+#[cfg(windows)]
+pub fn windows_build() -> Option<u32> {
+    let mut about = windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW>() as u32, ..Default::default() };
+    // SAFETY: the struct says its own size and lives until the call returns. This call tells the truth to a program without a manifest too.
+    let status = unsafe { windows_sys::Wdk::System::SystemServices::RtlGetVersion(&raw mut about) };
+    (status == 0).then_some(about.dwBuildNumber)
+}
+
+#[cfg(not(windows))]
+pub fn windows_build() -> Option<u32> {
+    None
+}
+
 /// Ends the process tree of `pid` with the `taskkill` that Windows brings. Whether it did.
 #[cfg(windows)]
 pub fn kill_group(pid: u32) -> bool {

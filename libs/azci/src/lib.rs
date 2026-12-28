@@ -409,7 +409,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         #[cfg(target_os = "linux")]
         Some(exe_jail_linux::FIRST) => return exe_jail_linux::first(&args[1..]),
         #[cfg(windows)]
-        Some(exe_jail_windows::SWEEP) => return exe_jail_windows::sweep_here(),
+        Some(exe_jail_windows::SWEEP) => return exe_jail_windows::sweep_here(&args[1..]),
         _ => {}
     }
     if let Some((way, program)) = own_box_setup::asked(args) {

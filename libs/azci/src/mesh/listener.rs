@@ -278,10 +278,15 @@ fn user_name() -> Option<String> {
     std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).ok().filter(|u| !u.is_empty())
 }
 
+/// Whether the person makes the service (`AZCI_SERVICE=off`).
+pub fn left_to_the_person() -> bool {
+    std::env::var("AZCI_SERVICE").is_ok_and(|v| v == "off")
+}
+
 /// The service manager of this machine; `None` on a system without one, and when `AZCI_SERVICE=off` says the person wants no service
 /// made (a test bed, a machine where units are written by hand).
 fn manager_here() -> Option<Manager> {
-    if std::env::var("AZCI_SERVICE").is_ok_and(|v| v == "off") {
+    if left_to_the_person() {
         return None;
     }
     service::manager_here()
