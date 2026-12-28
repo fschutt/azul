@@ -91,9 +91,9 @@ fn a_shop_finds_updates_in_its_sidebar_when_there_are_some() {
 fn a_link_leads_into_an_area_that_is_not_listed_and_lists_it() {
     let mut ws = new_one(&[Want::Office]);
     ws.open_section(Section::Runners);
-    ws.tab = ws.views().iter().position(|view| *view == View::Stores).unwrap_or(0);
+    ws.tab = ws.views().iter().position(|view| *view == View::Secrets).unwrap_or(0);
     let rows = rows(&ws);
-    assert!(rows.iter().any(|row| row == "runners") && rows.iter().any(|row| row == "runners.stores"), "{rows:?}");
+    assert!(rows.iter().any(|row| row == "runners") && rows.iter().any(|row| row == "runners.secrets"), "{rows:?}");
 }
 
 #[test]

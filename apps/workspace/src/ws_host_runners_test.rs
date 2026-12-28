@@ -245,20 +245,6 @@ fn a_computer_in_no_network_says_so() {
 // ---- the names of the secrets ----
 
 #[test]
-fn the_secrets_page_has_a_row_for_each_name_and_who_gets_it() {
-    let _words = crate::l10n::in_english();
-    let mesh = mesh_with(|list| list.list.iter_mut().filter(|r| r.id == BUILD).for_each(|r| r.rules.names = Some(["PAGES_DEPLOY_KEY".to_string()].into())));
-    let mut m = manager(View::Secrets, mesh);
-    let dom = page(&m, &app());
-    assert_ids(&dom, &["workspace-secret-row-3", "workspace-secret-rename-0", "workspace-secret-remove-0"], &["workspace-secret-row-4"]);
-    assert_eq!(said_on(&dom).matches("Seen by: build-server").count(), 1);
-    m.ws.groups_ui.actor = Some("clara@example.org".to_string());
-    assert_ids(&page(&m, &app()), &["workspace-secret-row-0"], &["workspace-secret-rename-0", "workspace-secret-remove-0"]);
-    m.ws.workspace.runners.secrets.clear();
-    assert_ids(&page(&m, &app()), &["workspace-secrets-empty"], &["workspace-secret-row-0"]);
-}
-
-#[test]
 fn every_sheet_has_a_title_that_is_a_key_and_what_the_model_said() {
     let _words = crate::l10n::in_english();
     let mut m = manager(View::Secrets, FakeMesh::sample(NOW));

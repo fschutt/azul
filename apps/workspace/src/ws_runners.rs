@@ -55,7 +55,6 @@ pub(crate) enum RunnersAct {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RunnersPage {
     Runners,
-    Secrets,
     Agents,
 }
 

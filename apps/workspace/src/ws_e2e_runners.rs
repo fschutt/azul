@@ -267,7 +267,10 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             press(ws, Act::Ci(CiAct::Open(repository.join(".github/workflows/nightly.yml"))));
             press(ws, Act::Ci(CiAct::Close));
         }
-        "secrets" => start(ws, View::Secrets),
+        "secrets" => {
+            start(ws, View::Secrets);
+            press(ws, Act::Secrets(crate::ws_secrets::SecretsAct::Reload));
+        }
         "agents" => {
             start_with(ws, FakeMesh::sample(NOW));
             ws.open_view(Section::Runners, View::Agents);

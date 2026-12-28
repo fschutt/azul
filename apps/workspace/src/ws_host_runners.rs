@@ -53,7 +53,6 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let view = ws.view();
     let f = facts!(ws, pre, view == View::Runners);
     let which = match view {
-        View::Secrets => RunnersPage::Secrets,
         View::Agents => RunnersPage::Agents,
         _ => RunnersPage::Runners,
     };

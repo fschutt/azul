@@ -70,7 +70,7 @@ fn holds_view(ws: &Ws, view: View) -> bool {
         View::Overview | View::Graphs | View::Alerts | View::Servers => false,
         View::Domains | View::Names | View::Mail | View::Mailboxes | View::Health | View::Sync | View::Sending | View::Reputation => false,
         View::Updates | View::Apps | View::Fleet | View::General | View::Account | View::Notices | View::Channel | View::Advanced | View::Keys | View::People | View::Permissions => false,
-        View::Runners | View::Runs | View::Agents | View::Times | View::CiJobs | View::Stores | View::Networks | View::Databases => false,
+        View::Runners | View::Runs | View::Agents | View::Times | View::CiJobs | View::Networks | View::Databases => false,
         View::Pages | View::Links | View::SiteVisitors | View::SiteLoad | View::SiteMonitor => false,
         View::SiteVersions | View::SiteHealth | View::SiteChanges | View::SiteKeys => false,
     }
