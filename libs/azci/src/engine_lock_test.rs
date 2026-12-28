@@ -219,7 +219,9 @@ mod inside {
             times[times.len() / 2]
         };
         let (without, with) = (took(Lock::Off), took(Lock::with(Setting::On).unwrap()));
-        println!("a start: {without:?} without the lock, {with:?} with it (median of 40)");
+        let began = Instant::now();
+        let filter = azlin_syscalls::compiled(azlin_syscalls::Machine::here().unwrap(), azlin_syscalls::Who::CiEngine(azlin_syscalls::Sockets { local: azlin_syscalls::Local::Open, datagrams: azlin_syscalls::Datagrams::Closed }), azlin_syscalls::Told::ToTheWatch);
+        println!("a start: {without:?} without the lock, {with:?} with it (median of 40), {:?} of it for the {} steps of the filter", began.elapsed(), filter.len());
         assert!(with < without + Duration::from_millis(50), "{without:?} {with:?}");
     }
 }
