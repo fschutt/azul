@@ -32,8 +32,6 @@ use crate::packager::failure_of;
 
 /// The most pages that are compared: the ones that the app names, and the first ones that its front page links to.
 const MOST_PAGES: usize = 12;
-/// The most that is read of a page.
-const PAGE_MOST: u64 = 16 << 20;
 /// How often a page that starts slowly or fails is asked, and the time between.
 const ASKS: usize = 5;
 

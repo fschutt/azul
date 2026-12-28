@@ -708,7 +708,7 @@ fn named_run(run: &str, mut answer: serde_json::Value) -> serde_json::Value {
 fn put_sent(turn: &Turn, files: &Files, sha384: &str, machine: &mut dyn Machine) -> Result<Report, String> {
     // before anything is written: the files of an update that was broken off are still needed
     if let Some(open) = unfinished(files)? {
-        return Err(NoUpdate::NotBegun(NotBegun::Unfinished(open)).to_string());
+        return Err(NoUpdate::NotBegun(NotBegun::Unfinished(Box::new(open))).to_string());
     }
     let mut sent = files.program.as_os_str().to_os_string();
     sent.push(".new");
