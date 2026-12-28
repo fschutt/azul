@@ -279,7 +279,8 @@ fn the_text_of_an_inline_host_leaves_the_rest_of_its_paragraph() {
     assert_eq!(lw.scope_text(dnid(3)).text(), "Eve", "the value of the host");
 }
 
-/// The same edit from the keyboard: the caret counts the text of the paragraph.
+/// Typing `by` after `Bob` in `<p>Name: <span contenteditable>Bob</span></p>` gives `Name: Bobby`. The caret is a position
+/// in the text of the whole paragraph.
 #[test]
 fn a_letter_typed_into_an_inline_host_lands_in_it() {
     let text = |s: &str| Dom::create_text_do_not_use_without_block_level_wrapper(s);

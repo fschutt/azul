@@ -2391,9 +2391,9 @@ mod theme_pairs {
                 continue;
             }
             let ty = twin.property.get_type();
-            // A dark twin's light half is the same property under the same
-            // conditions but the colour scheme: a flora dark value paired
-            // with a flat light one is no pair.
+            // The light counterpart has the same property and the same other
+            // conditions: a dark `:hover` background of the flora theme
+            // needs a light `:hover` background of the flora theme.
             let when = twin.beside_the_mode();
             let counterpart_at = props.iter().position(|p| {
                 p.property.get_type() == ty && !p.is_dark_twin() && p.beside_the_mode() == when

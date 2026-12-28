@@ -15,9 +15,8 @@
 //! its wrapper: 750 x 560 px at (50, 40). The tests of `audit_a3_solver_tests`
 //! size the graph box by a stylesheet, which is why none of them saw it
 //! collapse. The window has no fonts, so no size that depends on one is
-//! asserted (a node box is 250 x 82 px here, and taller with text). No wire is
-//! asserted either: `draw_connection` draws nothing yet (the widget's
-//! documented limitation), so a wire has no pixels to show.
+//! asserted (a node box is 250 x 82 px here, and taller with text). The wires
+//! are tested in `a_wire_is_seen_and_a_drag_paints_it_where_the_next_build_does`.
 
 use azul_core::{
     dom::{DomId, DomNodeId, NodeId},

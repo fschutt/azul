@@ -28,8 +28,8 @@ const OPEN_PX: isize = 106;
 
 // ---- the window ----
 
-/// A ribbon command: its icon over its label. The label's line is 14 px in every font: two commands (100 px) stand in a column
-/// of the open band and one in the closed band's.
+/// A ribbon command: its icon over its label. It is 50 px tall with any font (32 px icon, 14 px line, 4 px padding), so a
+/// column has room for two commands in the open band, and for one in the closed band.
 fn button(group: usize, b: usize) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; align-items: center; padding: 2px 4px;")

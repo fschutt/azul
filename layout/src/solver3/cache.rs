@@ -6014,9 +6014,8 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
     // A scroll container keeps the height it was given only where its
     // height is someone else's answer: a flex or grid item (the container's
     // algorithm sized it, and a scroll container's automatic minimum size is
-    // 0) and an out-of-flow box between a `top` and a `bottom` (CSS 2.2
-    // 10.6.4; with one of them alone it is as tall as its content, and judged
-    // by a height of 0 it had a bar at the side). In block flow - a page's
+    // 0) and an out-of-flow box with both `top` and `bottom` (CSS 2.2 10.6.4).
+    // With only one of them, the box is as tall as its content. In block flow - a page's
     // box, the root of a popover - an auto height is the content's height,
     // clamped by max-height below, and only what exceeds THAT scrolls (CSS
     // 2.2 10.6.3, 10.7). Taking the containing block's leftover instead

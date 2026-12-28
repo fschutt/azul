@@ -2,7 +2,7 @@
 //!
 //! `testdata/gh_lines.json` has the most frequent ones of 7,624 public workflow files, as people wrote them, with the requests that gh 2.106.1 makes for
 //! each: they are asked again here. `run_the_lines` starts a gh for a list of lines and writes such a file; it needs both, so nobody runs it by accident:
-//! `AZCI_TEST_GH=/path/gh AZCI_TEST_GH_LINES=lines.json AZCI_TEST_GH_SAID=said.json cargo test ... -- --ignored run_the_lines`
+//! `AZCI_TEST_GH=/path/gh AZCI_TEST_GH_LINES=lines.json AZCI_TEST_GH_SAID=said.json cargo test --features real-gh-tests run_the_lines`
 
 use std::{
     fs,

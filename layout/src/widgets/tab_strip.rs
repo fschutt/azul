@@ -440,17 +440,18 @@ fn pills_in(room: f32, width: f32, gap: f32) -> usize {
     }
 }
 
-/// How the pills of a strip are shared out over its lanes.
+/// How the pills of a strip are distributed over its lanes. Example: 6 pills in a lane for 2 and a lane for 5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LaneSplit {
-    /// Evenly: the first lanes get the odd one out.
+    /// The same number in each lane, and one more in the first lanes if there is a remainder. 3 and 3 do not fit in the
+    /// example, so the pills have to be narrower.
     Even,
-    /// Evenly, but what a lane cannot take goes to the lanes that can, the nearest first.
+    /// The same number in each lane, but pills that do not fit move to the nearest lane with room: 2 and 4.
     AsTheyFit,
 }
 
-/// The pills of each lane when `count` stand in lanes whose rooms take at most `caps` of them. `None` when the lanes
-/// cannot take `count` together, or not in this `split`.
+/// The number of pills in each lane, for `count` pills and lanes that have room for at most `caps` pills. Returns `None`
+/// if they do not fit with this `split`.
 fn lane_shares(caps: &[usize], count: usize, split: LaneSplit) -> Option<Vec<usize>> {
     if caps.is_empty() || caps.iter().sum::<usize>() < count {
         return None;
@@ -531,8 +532,9 @@ pub fn icon_pill_layout(lanes: &[(f32, f32)], count: usize, gap: f32) -> IconPil
     let Some(first) = lanes.first() else {
         return row(LANE_INSET);
     };
-    // The largest whole number of px first, down to the smallest: evenly, or else as they fit; then the same with the
-    // tight room. (Two pills beside a camera and four behind it are no better for being 1 px wider than three and three.)
+    // Try each width from the largest to the smallest, first with an even split, then with an uneven one, then both
+    // again with less space between the pills. The first that fits is used, so three pills on both sides of a camera
+    // are preferred to two and four pills that are 1 px wider.
     let steps = (ICON_PILL_MAX - ICON_PILL_MIN) as u32;
     let tight = gap.min(TIGHT_GAP);
     let rounds = [

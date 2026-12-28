@@ -2729,8 +2729,8 @@ fn render_node(
             }),
         )),
     ];
-    // ...and what it declares after it: its width with its padding and its border, which is where its wires begin
-    // (`NODE_WIDTH`).
+    // ...and what it declares after it: a width of 250 px including padding and border. The wires start and end at the
+    // sides of this box (see `NODE_WIDTH`).
     const NODE_BOX_WIDTH: [CssPropertyWithConditions; 2] = [
         CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
         CssPropertyWithConditions::simple(CssProperty::Width(LayoutWidthValue::Exact(

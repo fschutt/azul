@@ -23681,9 +23681,10 @@ impl LayoutWindow {
             // A `transform` tween stepped by publishing its matrix alone (the
             // GPU property path below): a repaint, like a patched colour.
             let mut gpu_values_moved = false;
-            // The GPU keys the list is right for. A colour key that comes with its rect bound in the list, or goes
-            // when the list shows its last colour, leaves the list right for the keys there are then, so this
-            // follows. (It did not, and the first and the last frame of a fade built the list they had just patched.)
+            // The fingerprint of the GPU keys that the current display list was made for. If it differs from the
+            // fingerprint of the keys in the cache, the list is rebuilt. A colour fade adds a key in its first frame
+            // and removes it in its last one. Both changes are patched into the list, so the fingerprint is updated
+            // along with them, and the list is kept.
             let keys_at_first = self.root_display_list_gpu_fingerprint;
             let mut keys_of_the_list = keys_at_first;
             let mut all_new_keys_are_bound = true;

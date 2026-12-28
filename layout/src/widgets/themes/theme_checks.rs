@@ -339,8 +339,8 @@ pub(crate) fn a11y_outline(dom: &Dom) -> Vec<String> {
 }
 
 /// The theme-pair invariant (`widgets::theme_pairs`) over one tree: every
-/// dark twin has a light declaration of the same property BEFORE it, under
-/// the same conditions but the colour scheme (`beside_the_mode`). Returns one message per
+/// dark twin has a light declaration of the same property BEFORE it, with the
+/// same other conditions (`beside_the_mode`). Returns one message per
 /// violation.
 pub(crate) fn half_pairs(dom: &Dom) -> Vec<String> {
     let mut out = Vec::new();
@@ -553,7 +553,8 @@ pub(crate) fn foreign_colours(dom: &Dom, theme: UiTheme) -> Vec<String> {
             let Some(live) = live_conditions(conds, probe_theme()) else {
                 continue;
             };
-            // The bar of a selected row for a person who tells no colours apart is black or white in every theme.
+            // With "differentiate without color" turned on in the system, a selected row gets a bar. It is black or
+            // white in every theme, so it is allowed here.
             if super::decl::selected_mark().iter().any(|mark| mark.property == *p && mark.apply_if == live) {
                 continue;
             }

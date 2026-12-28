@@ -1667,9 +1667,10 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                 })
             },
         );
-        // Not declared is `normal`, which in a grid stretches the tracks without a size (CSS Align 3 §5.1.1). The
-        // compact cache says `flex-start` for it, which is right in a flex container alone: the column of a grid without
-        // a template was as wide as its content, and an empty item in it 0 px. So a grid asks the cascade.
+        // The default of `justify-content` is `normal`. In a grid it stretches the `auto` tracks (CSS Align 3
+        // §5.1.1): the only column of a 300 px wide grid is 300 px wide. The compact cache returns `flex-start` as
+        // the default, which is only correct for a flex container. So for a grid, check in the cascade whether the
+        // property is declared, and otherwise pass `None` to taffy, which means `normal`.
         if taffy_style.display == Display::Grid
             && matches!(taffy_style.justify_content, Some(JustifyContent::Start | JustifyContent::FlexStart))
             && cache.get_property(node_data, &id, node_state, &CssPropertyType::JustifyContent).is_none()

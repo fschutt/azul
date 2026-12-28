@@ -634,8 +634,9 @@ fn extend_piece(places: &mut BTreeMap<usize, core::ops::Range<usize>>, index: us
     follows
 }
 
-/// Whether the walk emits nothing for the box at `index` but the runs of the box itself: no clip, no frame, no view and
-/// no stroke around or behind them. Such a run is painted alone where it lies.
+/// Whether the display list contains only text runs for the box at `index`, like for `<span>`. If the
+/// box also has a clip (`overflow: hidden`), a transform, an SVG stroke or an embedded view, its text
+/// cannot be replaced on its own, and the function returns `false`.
 fn is_its_runs_alone<T: ParsedFontTrait + Sync + 'static>(
     generator: &DisplayListGenerator<'_, '_, T>,
     index: usize,
@@ -755,8 +756,9 @@ pub(crate) fn plan_texts<T: ParsedFontTrait + Sync + 'static>(
             return None;
         }
     }
-    // The text of a box on an edited line (a badge, a mention) is a run of its own, behind the run of the line. It is
-    // painted again with the line, where nothing but runs lies between the two.
+    // A box inside an edited line, for example a mention, has its own text run after the run of the
+    // line. If the user types in front of it, it moves. So its run is replaced together with the line,
+    // provided that it and the boxes around it consist of text runs only (`is_its_runs_alone`).
     let mut on_the_lines: BTreeSet<usize> = BTreeSet::new();
     for index in edited {
         let mut open: Vec<(usize, bool)> = tree.children(*index).iter().map(|at| (*at, true)).collect();

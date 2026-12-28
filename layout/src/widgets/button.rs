@@ -1726,8 +1726,9 @@ mod autotest_generated {
             // The conditionals are no longer HERE: hover, pressed and focus moved
             // to the theme modules, which is where the dark half of each pair can
             // be written. What this half of the guard still checks is that the
-            // base style did not quietly acquire some other conditional rule. (What the
-            // person asked of the system is no state: the line under a link for button shapes.)
+            // base style did not quietly acquire some other conditional rule. The
+            // one exception is the underline of a link, which appears if the user has turned on
+            // "button shapes" in the accessibility settings of the system.
             assert!(
                 v.as_ref()
                     .iter()

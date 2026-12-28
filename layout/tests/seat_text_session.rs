@@ -583,7 +583,7 @@ fn a_seat_that_goes_takes_its_composition_with_it() {
     let seat_b = seat_block(&lw, TEXT_B);
     lw.put_seat(SEAT, seat_b, Selection::Cursor(at(3)));
 
-    // (The text is shaped, and asked for, in the element whose text it is: the field, not the text node in it.)
+    // The shaped text is stored for the element, here the field, and not for the text node inside it.
     let field_b = seat_b.element().expect("the text of a field is an element's");
     let shaped = |lw: &LayoutWindow| {
         lw.spliced_text_with_preedits(DomId::ROOT_ID, field_b)

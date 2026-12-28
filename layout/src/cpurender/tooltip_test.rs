@@ -47,7 +47,7 @@ fn inked_columns(picture: &AzulPixmap) -> usize {
 
 #[test]
 fn the_edge_is_a_rule_with_round_corners_and_the_middle_stays() {
-    // (With a text: without a line the chip is its padding, and its round corners meet in the middle of each side.)
+    // The tooltip has a text, so that its sides are longer than the round corners.
     for (dpi, inside) in [(1.0_f32, 5), (2.0, 10)] {
         let picture = picture("Save", dpi, SCREEN);
         let (width, height) = (picture.width(), picture.height());

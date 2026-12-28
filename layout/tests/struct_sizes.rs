@@ -99,8 +99,8 @@ fn shaped_text_struct_sizes_are_pinned() {
         80,
         "Per-IFC header; cheap, not a target. GREW 64 -> 72 (2026-10-15): `line_clamped`, \
          whether line-clamp cut the text (its ellipsis), padded to 8. GREW 72 -> 80 (2026-12-23, \
-         740e791e4b): `blank_lines`, two f32 for where the caret of a line without a character \
-         stands, which no item says; the padding behind `line_clamped` holds 7 of its 8 bytes."
+         740e791e4b): `blank_lines`, two f32 with the position of the caret on empty lines, \
+         which have no glyph to take it from; the padding after `line_clamped` holds 7 of its 8 bytes."
     );
 }
 

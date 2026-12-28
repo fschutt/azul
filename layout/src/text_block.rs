@@ -531,9 +531,9 @@ impl LayoutWindow {
     /// The caret's text block, when it lies inside `scope`: its ELEMENT owns
     /// the runs the caret's cluster ids index, so typing, Backspace/Delete,
     /// paste and the undo snapshots all splice that element's content.
-    /// So does the block an inline `scope` stands in (`<p>Name: <span
-    /// contenteditable>`): the caret counts the paragraph's runs, and in the
-    /// span's text alone there was none at its number, so nothing was written.
+    /// An inline `scope` belongs to the text of the block around it: in
+    /// `<p>Name: <span contenteditable>Bob</span></p>`, the caret after `Bob`
+    /// is a position in the text of the `<p>`, so the `<p>` is returned.
     /// Otherwise `scope` itself (a flat editable is its own block).
     ///
     /// `None` - no edit - for a caret in an ANONYMOUS block inside `scope`:
@@ -561,8 +561,9 @@ impl LayoutWindow {
         }
     }
 
-    /// Whether `scope` is an inline element in `block`, beside whatever else stands there. A text leaf is asked for the
-    /// host it is in: the text of a flat field is all of its block.
+    /// Whether `scope` is an inline element inside `block`, like the `<span contenteditable>` in
+    /// `<p>Name: <span contenteditable>Bob</span></p>`. If `scope` is a text node, the editable element
+    /// around it is checked instead.
     fn is_part_of_a_line_of(&self, scope: DomNodeId, block: TextBlock) -> bool {
         let is_a_text = scope.node.into_crate_internal().is_some_and(|node| {
             self.layout_results

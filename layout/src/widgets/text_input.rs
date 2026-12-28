@@ -1395,9 +1395,9 @@ const TEXT_INPUT_FONT_SIZE_PX: isize = crate::widgets::themes::control_size::NOR
 pub(crate) const TEXT_INPUT_FONT_SIZE_PX_FLORA: isize = 14;
 
 /// The sheet every field carries: `.<container class> { font-size: 13px; white-space: pre }` at
-/// `rule_priority::UA`. `white-space: pre` says of the editing host what its value line does: one line
-/// (`form::is_multiline`: a soft keyboard shows its action key, not a line break). The font size is the field's DEFAULT size - declared the way a
-/// browser's UA sheet declares an `<input>`'s font, below every style the app
+/// `rule_priority::UA`. `white-space: pre` marks the field as a single line, so that a soft keyboard shows
+/// "Done" or "Next" instead of a line break key (see `form::is_multiline`). The font size is the field's
+/// DEFAULT size - declared the way a browser's UA sheet declares an `<input>`'s font, below every style the app
 /// gives the field.
 ///
 /// It cannot be an inline declaration of the container: a node's inline
