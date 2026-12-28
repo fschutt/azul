@@ -3831,6 +3831,7 @@ azworkspace-notices-trouble = Wenn es eine neue Warnung gibt
 azworkspace-notices-joining = Wenn ein Runner beitreten will
 
 ## Anmeldung
+azworkspace-login-welcome = Willkommen bei
 azworkspace-login-account = Konto { $id }
 azworkspace-login-create = Neues Konto anlegen
 azworkspace-login-log-in = Anmelden
@@ -3910,6 +3911,7 @@ azworkspace-person-placeholder = Passwort
 azworkspace-person-confirm = Bestätigen
 azworkspace-person-wrong = Das Passwort stimmt nicht.
 azworkspace-forget-reason = { $name } von diesem Computer zu entfernen
+azworkspace-forget-reason-with = Konto { $id } von diesem Computer zu entfernen
 azworkspace-lock-told = AzWorkspace meldet Sie ab, wenn Sie es schließen oder wenn es länger als 5 Sekunden im Hintergrund ist.
 azworkspace-lock-work = Was Sie gestartet haben, läuft weiter.
 azworkspace-account-title = Konto

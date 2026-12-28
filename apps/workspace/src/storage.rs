@@ -50,10 +50,7 @@ fn field(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str
         .with_on_focus_lost(target, on_blur as TextInputOnFocusLostCallbackType)
         .dom()
         .with_id(s(id));
-    pieces::column(
-        css,
-        vec![pieces::block("font-size: 12px;", pieces::text(t(label))), input],
-    )
+    crate::ws_look::labelled(label, input, css)
 }
 
 /// The question: its title and sentence, the two fields, and the line under them (what is

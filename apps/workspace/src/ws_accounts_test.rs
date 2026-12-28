@@ -131,15 +131,47 @@ fn the_window_says_what_comes_and_the_system_asks_once() {
 }
 
 #[test]
-fn the_list_chooses_an_account_and_its_last_line_removes_the_chosen_one() {
+fn the_list_has_the_accounts_and_the_one_that_was_used_last_first() {
     let _english = crate::l10n::in_english();
     let two = two("accounts-list");
     let (dom, _) = page(&two.ws);
-    assert!(has_id(&dom, "workspace-login-accounts") && has_id(&dom, "workspace-login-log-in") && has_id(&dom, "workspace-login-create"));
+    for id in ["workspace-login-accounts", "workspace-login-log-in", "workspace-login-create", "workspace-login-forget"] {
+        assert!(has_id(&dom, id), "{id}");
+    }
     let ids: Vec<String> = two.ws.login.accounts.all().map(|known| known.id().to_string()).collect();
-    assert_eq!(ids, [two.berta.clone(), two.anna.clone()], "the one that was used last first");
-    let list = ChoiceRef { app: RefAny::new(()), ids, chosen: two.berta.clone() };
-    assert_eq!([list.act(1), list.act(2)], [LoginAct::Choose(two.anna.clone()), LoginAct::Forget(two.berta.clone())]);
+    assert_eq!(ids, [two.berta.clone(), two.anna.clone()]);
+}
+
+/// Each account goes from the page that signs in, the last one too, and then the page begins from nothing.
+#[test]
+fn the_last_account_can_be_removed_on_the_page_that_signs_in() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-all");
+    for id in [two.berta.clone(), two.anna.clone()] {
+        assert!(has_id(&page(&two.ws).0, "workspace-login-forget"), "{id}");
+        login(&mut two.ws, LoginAct::Forget(id));
+        assert!(matches!(stage(&two.ws), Stage::Sure(_)));
+        login(&mut two.ws, LoginAct::ForgetNow);
+    }
+    let (dom, said) = page(&two.ws);
+    assert!(two.ws.login.file.is_none() && AccountsHere::load(two.home.path()).all().next().is_none());
+    assert!(has_id(&dom, "workspace-login-create") && !has_id(&dom, "workspace-login-forget") && !has_id(&dom, "workspace-login-account"), "{said:?}");
+}
+
+/// The window is English, the system German: what is ours in the dialog of the system is German, and the window stays English.
+#[test]
+fn what_the_dialog_of_the_system_says_is_in_the_language_of_the_system() {
+    let _english = crate::l10n::in_english();
+    let two = two("accounts-language");
+    let accounts = &two.ws.login.accounts;
+    let (named, bare) = (reason_to_remove(accounts, &two.berta), reason_to_remove(accounts, "2f55aa"));
+    {
+        let _system = azul_appkit::l10n::for_system_dialog("de-DE");
+        assert_eq!(say(&named), "Berta von diesem Computer zu entfernen");
+        assert_eq!(say(&bare), "Konto 2f55 von diesem Computer zu entfernen");
+        assert_eq!(say(&reason_to_log_in(accounts, Some("2f55aa"))), "Sie mit Konto 2f55 anzumelden");
+    }
+    assert_eq!(say(&bare), "remove account 2f55 from this computer");
 }
 
 /// The whole way: the login, the one question with the name, then the account is gone, and nothing of anybody else.
