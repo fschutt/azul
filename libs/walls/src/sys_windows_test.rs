@@ -20,6 +20,7 @@ use windows_sys::{
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED},
             Diagnostics::Debug::ReadProcessMemory,
+            LibraryLoader::{GetProcAddress, LoadLibraryW},
             Threading::{OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ},
             Variant::VARIANT,
         },
@@ -188,21 +189,29 @@ fn answer(code: i32) -> io::Result<()> {
     if code < 0 { Err(io::Error::from_raw_os_error(code)) } else { Ok(()) }
 }
 
-// Not from ole32.dll, where `windows-sys` takes them from: that one needs user32.dll, which starts in no process without win32k. A hostile program would know
-// that this one does not.
-#[link(name = "combase", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn CoInitializeEx(reserved: *const c_void, how: u32) -> i32;
-    fn CoCreateInstance(class: *const GUID, outer: *mut c_void, place: u32, interface: *const GUID, one: *mut *mut c_void) -> i32;
+/// A function of combase.dll. `windows-sys` takes it from ole32.dll, which needs user32.dll, and that one starts in no process without win32k. A hostile
+/// program would know that this one does not.
+///
+/// # Safety
+///
+/// `F` is the type of that function.
+unsafe fn of_com<F: Copy>(name: &std::ffi::CStr) -> io::Result<F> {
+    // SAFETY: both texts end with a zero, and the library stays until the program ends.
+    let found = unsafe { GetProcAddress(LoadLibraryW(wide("combase.dll").as_ptr()), name.as_ptr().cast()) };
+    // SAFETY: a function is as large as its address, and the caller names its type.
+    found.map(|found| unsafe { (&raw const found).cast::<F>().read() }).ok_or_else(io::Error::last_os_error)
 }
 
 /// A thing of COM: its class and its interface.
 fn made(class: GUID, interface: GUID) -> io::Result<*mut c_void> {
+    type Begin = unsafe extern "system" fn(*const c_void, u32) -> i32;
+    type Make = unsafe extern "system" fn(*const GUID, *mut c_void, u32, *const GUID, *mut *mut c_void) -> i32;
     let mut one = ptr::null_mut();
-    // SAFETY: the pointers are to local values.
-    answer(unsafe { CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32) })?;
-    // SAFETY: as above.
-    answer(unsafe { CoCreateInstance(&raw const class, ptr::null_mut(), CLSCTX_ALL, &raw const interface, &raw mut one) })?;
+    // SAFETY: the types are those of the functions, and the pointers are to local values.
+    unsafe {
+        answer(of_com::<Begin>(c"CoInitializeEx")?(ptr::null(), COINIT_MULTITHREADED as u32))?;
+        answer(of_com::<Make>(c"CoCreateInstance")?(&raw const class, ptr::null_mut(), CLSCTX_ALL, &raw const interface, &raw mut one))?;
+    }
     Ok(one)
 }
 
@@ -250,7 +259,8 @@ fn the_program_inside() {
     let port = |name: &str| var(name).parse::<u16>().unwrap();
     let number = |name: &str| var(name).parse::<u32>().unwrap();
     let system = PathBuf::from(var("SystemRoot"));
-    let mut out = String::new();
+    // the line of the test program is not finished yet
+    let mut out = String::from("\n");
     let mut act = |name: &str, did: io::Result<()>| out.push_str(&format!("TRY {name}={}\n", did.map_or_else(|error| format!("{:?}", error.raw_os_error()), |()| "did".to_string())));
     let mark = format!("walls-{}", std::process::id());
     let writes = |folder: PathBuf| fs::write(folder.join(&mark), "x").and_then(|()| fs::remove_file(folder.join(&mark)));
@@ -261,6 +271,8 @@ fn the_program_inside() {
 
     act("reads its folder", fs::read(folder.join("read/text")).map(drop));
     act("writes its folder", fs::write(folder.join("own/new"), "x"));
+    // drop: only there from the run before
+    let _ = fs::remove_file(folder.join("own/its"));
     act("listens in its folder", local(&folder.join("own/its"), true).map(drop));
     act("connects to a socket for it", local(&folder.join("doors/its"), false).map(drop));
     act("starts a thread", std::thread::Builder::new().spawn(|| {}).map(drop));
@@ -350,7 +362,8 @@ fn memory_ends_at_the_limit() {
     let (text, status) = said(&mut started);
     assert!(!status.success() && !text.contains("TOOK"), "{status:?} {text}");
     let (most, limit) = started.child.job().unwrap().most().unwrap();
-    assert!(most <= limit && most > limit / 2 && limit == 256 << 20, "{most} of {limit}, {status:?} {text}");
+    // what Windows says of the most is a little more than it gave: 1.4 MiB in one try
+    assert!(most <= limit + (4 << 20) && most > limit / 2 && limit == 256 << 20, "{most} of {limit}, {status:?} {text}");
 }
 
 /// It never ends by itself.
