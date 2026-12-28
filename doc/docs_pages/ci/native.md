@@ -78,6 +78,7 @@ A job that needs more than a small box gets it from the line `native`. A larger 
 - `azci config approve` starts the native jobs of a repository, and `azci config forget` ends them.
 - `AZCI_NATIVE_MOST`: the most that this machine gives one box, for example `cpus=6 memory=7168`.
 - `AZCI_NATIVE_NICE`: how far native jobs give way, 0 to 19.
+- `AZCI_NATIVE_WITHOUT=landlock`: native jobs also run on a kernel without Landlock.
 - `AZCI_DISK_MAX_MB`: what the places of the jobs and the compile cache may hold. The place that was used longest ago goes first.
 
 ## Limits

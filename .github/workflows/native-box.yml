@@ -39,7 +39,7 @@ jobs:
         run: |
           sudo useradd --create-home --shell /bin/bash boxes
           sudo install -d -o boxes /srv/boxes
-          sudo install -o boxes target/debug/azci target/debug/examples/approve_test_repository libs/azci/native-box-check.sh libs/azci/native-box-smoke.sh libs/azci/native-box-tries.sh /srv/boxes/
+          sudo install -o boxes target/debug/azci target/debug/examples/approve_test_repository libs/azci/native-box-check.sh libs/azci/native-box-smoke.sh libs/azci/native-box-tries.sh libs/azci/native-box-landlock.sh libs/azci/native-box-layers.py /srv/boxes/
           sudo /srv/boxes/azci native box
           sudo loginctl enable-linger boxes
       - name: The hostile job
