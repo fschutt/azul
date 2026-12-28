@@ -226,6 +226,7 @@ smtp() { sleep 0.3; ask "$@"; }
 code() { C=0; "$@" >/dev/null 2>&1 || C=$?; }
 one() {
   code ask -K "$T/a$1" "imaps://$HOST/" -X NOOP; echo "AZ-IMAP=$1 $C"
+  if [ "$C" = 0 ]; then : > "$T/reads$1"; fi
   code smtp -K "$T/a$1" "smtps://$HOST:465" -X NOOP; echo "AZ-SMTP=$1 $C"
 }
 # the path of an smtp address is the name curl greets with; without one it is the name of the file, and a server refuses a name without a dot
@@ -237,7 +238,10 @@ hand_in() {
   # hand_in <number> <from> <to> <subject>: as a mail program, signed in
   letter "$2" "$3" "$4"
   code smtp -K "$T/a$1" "smtps://$HOST:465/probe.example.net" --mail-from "$2" --mail-rcpt "$3" -T "$T/mail"
+  if [ "$C" = 0 ]; then : > "$T/sent$1"; fi
 }
+# nobody waits for a mail that was not taken, or that cannot be read
+awaited() { if [ -e "$T/sent$1" ] && [ -e "$T/reads$2" ]; then LEFT="$LEFT $1:$2:$3"; fi; }
 take() {
   # take <number> <subject>: the mail is there; it is read into $T/got and deleted
   for box in INBOX 'Junk%20Mail'; do
@@ -311,16 +315,16 @@ impl MailCheck<'_> {
         // as another server hands it in: no sign-in, on the port for other servers
         if let Some(first) = all.first() {
             let to = sh_quote(&first.address);
-            let _ = writeln!(s, "letter probe@example.net {to} {nonce}xin\ncode smtp \"smtp://127.0.0.1:25/probe.example.net\" --mail-from probe@example.net --mail-rcpt {to} -T \"$T/mail\"\necho \"AZ-IN=$C\""); // drop: a String takes every line
+            let _ = writeln!(s, "letter probe@example.net {to} {nonce}xin\ncode smtp \"smtp://127.0.0.1:25/probe.example.net\" --mail-from probe@example.net --mail-rcpt {to} -T \"$T/mail\"\necho \"AZ-IN=$C\"\nif [ \"$C\" = 0 ]; then : > \"$T/sentin\"; fi"); // drop: a String takes every line
         }
         s.push_str("letter probe@example.net stranger@azlin.invalid stranger\necho \"AZ-STRANGER=$(smtp -o /dev/null -w '%{response_code}' 'smtp://127.0.0.1:25/probe.example.net' --mail-from probe@example.net --mail-rcpt stranger@azlin.invalid -T \"$T/mail\" 2>/dev/null || true)\"\n");
         if !all.is_empty() {
             s.push_str("for w in cal card; do echo \"AZ-DAV=$w $(ask -K \"$T/a0\" -X PROPFIND -H 'Depth: 0' -o /dev/null -w '%{http_code}' \"https://$HOST/dav/$w/\" 2>/dev/null || true)\"; done\n");
-            let waits: Vec<String> = ring.iter().map(|(from, to)| format!("{from}:{to}:{nonce}x{from}x")).chain([format!("in:0:{nonce}xin")]).collect();
+            let waits: Vec<String> = ring.iter().map(|(from, to)| format!("awaited {from} {to} {nonce}x{from}x")).chain([format!("awaited in 0 {nonce}xin")]).collect();
             let _ = write!(
                 s,
-                "LEFT='{}'\nBEGAN=$(date +%s)\nwhile [ -n \"$LEFT\" ]; do\n  NEXT=''\n  for w in $LEFT; do\n    F=${{w%%:*}}; R=${{w#*:}}; N=${{R#*:}}; R=${{R%%:*}}\n    if take \"$R\" \"$N\"; then\n      echo \"AZ-GOT=$F $N $(($(date +%s) - BEGAN))\"\n      if [ \"$F\" = 0 ]; then echo \"AZ-RAW=$(base64 < \"$T/got\" | tr -d '\\n')\"; fi\n    else NEXT=\"$NEXT $w\"; fi\n  done\n  LEFT=$NEXT\n  if [ $(($(date +%s) - BEGAN)) -ge {WAIT_SECONDS} ]; then break; fi\n  if [ -n \"$LEFT\" ]; then sleep 1; fi\ndone\n",
-                waits.join(" ")
+                "LEFT=''\n{}\nBEGAN=$(date +%s)\nwhile [ -n \"$LEFT\" ]; do\n  NEXT=''\n  for w in $LEFT; do\n    F=${{w%%:*}}; R=${{w#*:}}; N=${{R#*:}}; R=${{R%%:*}}\n    if take \"$R\" \"$N\"; then\n      echo \"AZ-GOT=$F $N $(($(date +%s) - BEGAN))\"\n      if [ \"$F\" = 0 ]; then echo \"AZ-RAW=$(base64 < \"$T/got\" | tr -d '\\n')\"; fi\n    else NEXT=\"$NEXT $w\"; fi\n  done\n  LEFT=$NEXT\n  if [ $(($(date +%s) - BEGAN)) -ge {WAIT_SECONDS} ]; then break; fi\n  if [ -n \"$LEFT\" ]; then sleep 1; fi\ndone\n",
+                waits.join("\n")
             ); // drop: a String takes every line
         }
         s.push_str("echo AZ-ASKED=1\n");
@@ -369,7 +373,7 @@ impl MailCheck<'_> {
             let line = match got(&from.to_string(), &format!("{nonce}x{from}x")) {
                 Some(seconds) if sent => Line::new(proof, Found::Good, Words::new("azworkspace-mailcheck-mail-ok").arg("from", a).arg("to", b).arg("seconds", seconds)),
                 Some(_) | None if !sent => Line::new(proof, Found::Bad, Words::new("azworkspace-mailcheck-mail-not-sent").arg("from", a)),
-                Some(_) | None => Line::new(proof, Found::Bad, Words::new("azworkspace-mailcheck-mail-late").arg("from", a).arg("to", b).arg("seconds", WAIT_SECONDS)),
+                Some(_) | None => Line::new(proof, Found::Bad, Words::new("azworkspace-mailcheck-mail-late").arg("from", a).arg("to", b)),
             };
             lines.push(line);
         }

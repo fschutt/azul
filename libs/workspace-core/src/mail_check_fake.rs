@@ -32,7 +32,7 @@ pub fn answer(script: &str, sick: Sick) -> Option<String> {
 
 fn ask(script: &str, sick: Sick) -> String {
     let count = script.lines().filter(|line| line.starts_with("one ")).count();
-    let nonce = script.lines().find_map(|line| line.strip_prefix("LEFT='")).and_then(|waits| waits.split(' ').next_back()).and_then(|last| last.rsplit(':').next()).and_then(|last| last.strip_suffix("xin'")).unwrap_or("");
+    let nonce = script.lines().find_map(|line| line.strip_prefix("awaited in 0 ")).and_then(|name| name.strip_suffix("xin")).unwrap_or("");
     let mut text = String::new();
     for n in 0..count {
         let code = match sick {
