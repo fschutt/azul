@@ -34,7 +34,7 @@ for engine in ${ENGINES:-binary embedded}; do
   job "a shell" "$engine" -- 'cat input.txt; echo made > out.txt; cat out.txt; (echo a; sleep 0.1) | cat; for n in 1 2 3; do echo $n & done; wait'
   job "the same again, from the cache" "$engine" -- 'cat input.txt'
   job "python and threads" "$engine" --tool python -- 'python3 -c "import threading, os; t = threading.Thread(target=print, args=(1,)); t.start(); t.join(); print(os.listdir())"'
-  job "git and tar" "$engine" --tool git -- 'head -c 5000000 /dev/urandom > big; tar cf big.tar big; tar xf big.tar -O big | cmp - big && git log --oneline && git status --short'
+  job "git and tar" "$engine" --tool git --tool tar --tool diffutils -- 'set -eo pipefail; head -c 5000000 /dev/urandom > big; tar cf big.tar big; tar xf big.tar -O big | cmp - big && git log --oneline && git status --short'
   job "clang" "$engine" --tool clang -- 'clang -O2 -c small.c -o small.o && ls -l small.o'
   job "cargo" "$engine" --tool cargo -- 'cd crate && cargo build'
   job "the internet by the door" "$engine" --tool curl -- 'curl -fsS -m 60 -o /dev/null https://static.crates.io/crates/libc/libc-0.2.0.crate'
