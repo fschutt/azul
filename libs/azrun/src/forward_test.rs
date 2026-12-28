@@ -11,15 +11,20 @@ use crate::{
 fn live(rig: &Rig, limits_toml: &str) -> Arc<Runner> {
     let runner = runner(rig);
     runner.add(plan(rig, 1, limits_toml, "")).unwrap();
-    let instance = runner.lookup("blog.test", Some(1)).unwrap();
-    instance.wait_ready(Duration::from_secs(30)).unwrap();
+    wait_live(&runner, "blog.test");
+    runner
+}
+
+/// Version 1 of `site` answers its visitors.
+fn wait_live(runner: &Runner, site: &str) {
+    runner.lookup(site, Some(1)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
     for _ in 0..200 {
-        if runner.lookup("blog.test", None).is_ok() {
-            return runner;
+        if runner.lookup(site, None).is_ok() {
+            return;
         }
         thread::sleep(Duration::from_millis(25));
     }
-    panic!("the version did not become live");
+    panic!("version 1 of {site} did not become live");
 }
 
 fn request(method: &str, target: &str, headers: &[(&str, &str)]) -> Request {
@@ -50,14 +55,8 @@ fn live_with_files(rig: &Rig) -> Arc<Runner> {
 fn live_with_plan(rig: &Rig, plan: crate::plan::Plan) -> Arc<Runner> {
     let runner = runner(rig);
     runner.add(plan).unwrap();
-    runner.lookup("blog.test", Some(1)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
-    for _ in 0..200 {
-        if runner.lookup("blog.test", None).is_ok() {
-            return runner;
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    panic!("the version did not become live");
+    wait_live(&runner, "blog.test");
+    runner
 }
 
 fn files_folder(rig: &Rig) -> PathBuf {
@@ -491,7 +490,7 @@ fn pages_without_an_end_stop_their_own_site_for_a_while_and_no_other_one() {
     std::fs::write(dir.join("sdt.toml"), &text).unwrap();
     let meta = azlin_sdt::sitemeta::parse(&text, &azlin_sdt::sitemeta::Options { mode: azlin_sdt::sitemeta::Mode::Author, program_version: "0.2.0".to_string() }, &azlin_sdt::limits::Limits::default()).unwrap();
     runner.add(crate::plan::Plan::from_meta(&crate::plan::Announce { site: "shop.test".to_string(), version: 1, dir, mode: crate::plan::Mode::Live, secrets: vec![("APP_SECRET".to_string(), "x".to_string())], relay: None, outside: None, apart: false }, &meta).unwrap()).unwrap();
-    runner.lookup("shop.test", Some(1)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+    wait_live(&runner, "shop.test");
     let to_shop = Request { headers: vec![("X-Azrun-Site".to_string(), "shop.test".to_string()), (crate::bridge::PATIENT.to_string(), "1".to_string())], ..request("GET", "/ok", &[]) };
     assert_eq!(status_of(&visit(&runner, &to_shop, b"").0), 200);
     thread::scope(|scope| {
