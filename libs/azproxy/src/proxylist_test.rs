@@ -455,7 +455,7 @@ fn a_computer_whose_clock_is_behind_signs_nothing_over_the_list_of_the_servers()
 /// What [`catch_up`] says when every server was asked and none knew anything new.
 #[cfg(feature = "install")]
 fn asked() -> CaughtUp {
-    CaughtUp { found: Found::NothingNewer, silent: Vec::new(), newest: Newest::One, disputed: Vec::new(), leaves: Vec::new(), bare: Vec::new(), fresh: Vec::new() }
+    CaughtUp { found: Found::NothingNewer, silent: Vec::new(), newest: Newest::One, disputed: Vec::new(), leaves: Vec::new(), bare: Vec::new(), fresh: Vec::new(), turn: Turn::default() }
 }
 
 #[cfg(feature = "install")]

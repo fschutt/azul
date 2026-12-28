@@ -3,7 +3,7 @@
 //! lines, or as JSON with `--json`.
 //!
 //! `list` reads the records in `<home>/proxies/`. `look` says what a server has and `remove` takes azproxy away from it ([`crate::farewell`]). A
-//! proxy that is in a network is not removed: it is taken out of the network first, so that the next deploy to the network does not go to it.
+//! proxy that is in a network with others is not removed: it is taken out of the network first, so that the next deploy to the network does not go to it.
 
 use azdrive_cli::tools::exit::{self, Failure};
 
@@ -52,13 +52,30 @@ pub fn networks_of(home: &Home, name: &str) -> Vec<String> {
     home.network_names().into_iter().filter(|network| home.network(network).is_ok_and(|one| one.members.iter().any(|member| member == name))).collect()
 }
 
-/// Refuses a proxy that is a member of a network.
+/// Whether nobody else is in `network`, also no server that another computer put in: its signed list names those.
+fn is_alone_in(home: &Home, network: &str, name: &str) -> bool {
+    home.network(network).is_ok_and(|one| one.members == [name]) && crate::proxylist::saved(home, network).is_ok_and(|kept| kept.list().is_none_or(|list| list.members.iter().all(|member| member.name == name)))
+}
+
+/// Empties the networks that had only `name`: nobody is left who would have to be told.
+///
+/// # Errors
+///
+/// A failure for a network file that cannot be written.
+pub(crate) fn leave_own_networks(home: &Home, name: &str) -> Result<(), Failure> {
+    for network in networks_of(home, name).iter().filter(|network| is_alone_in(home, network, name)) {
+        home.change_network(network, |one| one.remove(name).map_err(|error| crate::home::proxy_failure(&error)))?;
+    }
+    Ok(())
+}
+
+/// Refuses a proxy that is in a network with others.
 ///
 /// # Errors
 ///
 /// A refusal (2, `in-network`) whose sentence names the command that takes the proxy out of each network.
 pub fn check_not_in_network(home: &Home, name: &str) -> Result<(), Failure> {
-    let networks = networks_of(home, name);
+    let networks: Vec<String> = networks_of(home, name).into_iter().filter(|network| !is_alone_in(home, network, name)).collect();
     if networks.is_empty() {
         return Ok(());
     }

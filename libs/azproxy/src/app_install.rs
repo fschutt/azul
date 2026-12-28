@@ -375,6 +375,7 @@ pub fn run(remote: &Remote, instance: &Instance, prepared: &Prepared, rng: &mut 
     let stage = format!("/tmp/azlin-stage.azrun-{}", hex_token(rng, 8)?);
     // The runner is a service of the system, whatever the proxy is.
     parse_probe(&remote.run_ok(&probe_script(&stage, &Instance::default()), SCRIPT_SECONDS, "asking the server for a private folder")?, Mode::System)?;
+    let mut staged = crate::remote::Stage::new(remote, &stage);
     on(&Event::Note(format!("the app runner: copying azrun, the engine and {} package{} to the server", tools.len(), if tools.len() == 1 { "" } else { "s" })));
     remote.copy(&files.azrun, &format!("{stage}/azrun"))?;
     remote.copy(&files.engine, &format!("{stage}/wasmer"))?;
@@ -382,6 +383,7 @@ pub fn run(remote: &Remote, instance: &Instance, prepared: &Prepared, rng: &mut 
         remote.copy(file, &format!("{stage}/tool-{}", at + 1))?;
     }
     on(&Event::Note(format!("the app runner: installing the service {}, its user and the group of the proxy", names.service())));
+    staged.is_taken();
     let done = remote.run_ok(&runner_script(&stage, azrun_sha, engine_sha, tools, *memory, instance, &names), SCRIPT_SECONDS, "installing the app runner")?;
     let value = |name: &str| pick(&done, name).unwrap_or_default();
     if value("RUNNER") != "active" || value("SOCKET") != "present" || value("PROXY") != "active" {
