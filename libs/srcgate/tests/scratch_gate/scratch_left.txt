@@ -1,0 +1,1 @@
+# rule count file: folders and ports that tests still share (see every_file.rs). The counts only go down.
