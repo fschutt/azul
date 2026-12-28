@@ -10,6 +10,7 @@ use azworkspace_core::{
     admin_model::{Domain, Mailbox, Server, ServerRole, StepStatus, Workspace},
     checks::{Fix, Level},
     dns_records::{Need, State},
+    mail_move::MailMove,
     words::Words,
 };
 
@@ -377,7 +378,7 @@ pub(crate) fn mail_state(workspace: &Workspace) -> MailState {
         .domains
         .iter()
         .filter(|d| d.mail_server.as_deref() == Some(server.id.as_str()))
-        .all(|d| !d.records.is_empty() && azworkspace_core::dns_records::required_ready(&d.records));
+        .all(|d| d.lines_ready() && d.mail_move == MailMove::Moved);
     if !names_ready || workspace.domains.is_empty() {
         return MailState::SettingUp;
     }
@@ -405,7 +406,7 @@ pub(crate) struct SetupStep {
     pub(crate) state: StepState,
 }
 
-/// The steps of the mail setup: install, name lines, certificate, first address. The
+/// The steps of the mail setup: install, name lines, certificate, first address, the move of the mail. The
 /// certificate comes after the name lines, because the authority checks the names.
 pub(crate) fn setup_steps(workspace: &Workspace) -> Vec<SetupStep> {
     let server = mail_server(workspace);
@@ -415,18 +416,20 @@ pub(crate) fn setup_steps(workspace: &Workspace) -> Vec<SetupStep> {
         && workspace
             .domains
             .iter()
-            .any(|d| !d.records.is_empty() && azworkspace_core::dns_records::required_ready(&d.records));
+            .any(Domain::lines_ready);
     // looked at, and no complaint about the certificate
     let certificate = names
         && server.is_some_and(|s| s.checked_at > 0 && !s.checks.iter().any(|c| c.id == "certificate" && c.level != Level::Ok));
     let address = workspace.people.iter().any(azworkspace_core::admin_model::Person::has_mailbox);
-    let flags = [installed, names, certificate, address];
+    let moved = address && workspace.domains.iter().any(|d| d.lines_ready() && d.mail_move == MailMove::Moved);
+    let flags = [installed, names, certificate, address, moved];
     let mut next_found = false;
     let keys = [
         "azworkspace-setup-install",
         "azworkspace-setup-names",
         "azworkspace-setup-certificate",
         "azworkspace-setup-address",
+        "azworkspace-setup-move",
     ];
     keys.iter()
         .zip(flags)

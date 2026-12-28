@@ -2,7 +2,7 @@
 //! mailboxes, and the health lines of the mail server and of the names.
 //!
 //! The steps and the state are `ws_lines`'s, read from the saved workspace: nothing here asks a
-//! server. A step that is not done has a button that goes to the page where it is done.
+//! server. A step that is not done has a button that goes on with the one set-up of the mail.
 
 use azul::prelude::*;
 use azul_appkit::{
@@ -153,15 +153,6 @@ fn add_address(ws: &Ws, app: &RefAny) -> Dom {
     card("workspace-add-person", add)
 }
 
-/// Where a step is done.
-fn step_act(name: &str) -> Act {
-    match name {
-        "azworkspace-setup-install" => Act::Open(Section::Servers),
-        "azworkspace-setup-names" | "azworkspace-setup-certificate" => Act::Open(Section::Domains),
-        _ => Act::OpenView(Section::Mail, 1),
-    }
-}
-
 /// The steps to mail that works, in the order they are done.
 fn steps(m: &Manager, app: &RefAny) -> Dom {
     let mut rows = Vec::new();
@@ -183,7 +174,7 @@ fn steps(m: &Manager, app: &RefAny) -> Dom {
             })),
         ];
         if matches!(step.state, StepState::Next | StepState::Failed) {
-            row.push(primary(app, "azworkspace-step-go", &format!("workspace-setup-go-{i}"), step_act(step.name)));
+            row.push(primary(app, "azworkspace-step-go", &format!("workspace-setup-go-{i}"), Act::Start(crate::ws_guide::Step::Email)));
         }
         rows.push(
             pieces::flex_row("gap: 10px; padding: 8px 10px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 6px;", row)
