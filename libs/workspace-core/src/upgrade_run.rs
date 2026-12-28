@@ -17,7 +17,9 @@
 //!    set to it. The old program stays in its folder.
 //! 6. **Start**: the server starts and migrates its data itself. The marker says so before it starts.
 //! 7. **Health**: the server is asked again and compared with the baseline.
-//! 8. **Open**: port 25 is opened and the marker is removed.
+//! 8. **Mail**: with a [`MailCheck`], mail is tried as a mail program does ([`crate::mail_check`]). It is tried before the first change
+//!    as well: only what worked then, and does not now, is a failure.
+//! 9. **Open**: port 25 is opened and the marker is removed.
 //!
 //! Any failure from step 2 on makes the app roll back by itself: the old program is linked again,
 //! the data of the failed try is moved to `failed-<new release>-<start>` (kept, never deleted) when
@@ -47,6 +49,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     limits::{cap_text, Limits},
+    mail_check::{records_changed, AroundUpdate, Checked, Door, MailCheck, Proof, Silence, Testers},
     ssh::{Output, SshTransport, Target},
     stalwart_plan::{health_script, parse_health, parse_state, replace_script, sh_quote, triple_for, valid_version, values, HealthReport, Release, Spec, StepState, PRELUDE},
     stalwart_ssh::{health, Event, Health, Reach},
@@ -99,12 +102,16 @@ impl Stage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UpStep {
     Preflight,
+    /// Mail is tried before anything is changed.
+    MailBefore,
     Hold,
     Stop,
     Backup,
     Replace,
     Start,
     Health,
+    /// The same is tried with the new version.
+    MailAfter,
     Open,
     Rollback,
 }
@@ -115,12 +122,14 @@ impl UpStep {
     pub const fn name(self) -> &'static str {
         match self {
             UpStep::Preflight => "preflight",
+            UpStep::MailBefore => "mail-before",
             UpStep::Hold => "hold",
             UpStep::Stop => "stop",
             UpStep::Backup => "backup",
             UpStep::Replace => "replace",
             UpStep::Start => "start",
             UpStep::Health => "health",
+            UpStep::MailAfter => "mail-after",
             UpStep::Open => "open",
             UpStep::Rollback => "rollback",
         }
@@ -131,12 +140,14 @@ impl UpStep {
     pub fn words(self) -> Words {
         Words::new(match self {
             UpStep::Preflight => "azworkspace-upgrade-step-preflight",
+            UpStep::MailBefore => "azworkspace-upgrade-step-mail-before",
             UpStep::Hold => "azworkspace-upgrade-step-hold",
             UpStep::Stop => "azworkspace-upgrade-step-stop",
             UpStep::Backup => "azworkspace-upgrade-step-backup",
             UpStep::Replace => "azworkspace-upgrade-step-replace",
             UpStep::Start => "azworkspace-upgrade-step-start",
             UpStep::Health => "azworkspace-upgrade-step-health",
+            UpStep::MailAfter => "azworkspace-upgrade-step-mail-after",
             UpStep::Open => "azworkspace-upgrade-step-open",
             UpStep::Rollback => "azworkspace-upgrade-step-rollback",
         })
@@ -153,6 +164,9 @@ pub struct Baseline {
     pub domains: Vec<String>,
     /// `(selector, public key)` of every DKIM key.
     pub keys: Vec<(String, String)>,
+    /// What worked when mail was tried before the first change.
+    #[serde(default)]
+    pub mail: Vec<Proof>,
 }
 
 impl Baseline {
@@ -165,6 +179,7 @@ impl Baseline {
             ports: ports.into_iter().collect(),
             domains: report.domains.iter().map(|(_, name)| name.clone()).collect(),
             keys: report.keys.iter().map(|(_, key)| (key.selector.clone(), key.public_key.clone())).collect(),
+            mail: Vec::new(),
         }
     }
 
@@ -294,10 +309,10 @@ impl Preflight {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Finish {
     /// The new version runs, the server is as good as before, port 25 is open.
-    Upgraded { from: String, to: String, health: Health, backup: String, differences: Vec<Words> },
+    Upgraded { from: String, to: String, health: Health, backup: String, differences: Vec<Words>, mail: Box<AroundUpdate> },
     /// Something failed, and the old version runs again with its old data. `kept` is the folder
     /// with the data of the failed try (empty when the data was not touched).
-    RolledBack { why: Words, back_at: String, kept: String, differences: Vec<Words> },
+    RolledBack { why: Words, back_at: String, kept: String, differences: Vec<Words>, mail: Box<AroundUpdate> },
     /// Something failed, and the rollback did not work either. Port 25 stays closed. The marker is
     /// on the server, and the backup is where `backup` says (empty when there was none yet). Not `touched`: the way back was refused
     /// before it changed anything (no room, no copy, no old program), and works when that is put right. `paused`: a firewall holds
@@ -354,6 +369,15 @@ impl Finish {
         }
     }
 
+    /// What the checks of the mail found; `None` when the server does not run.
+    #[must_use]
+    pub fn mail(&self) -> Option<&AroundUpdate> {
+        match self {
+            Finish::Upgraded { mail, .. } | Finish::RolledBack { mail, .. } => Some(mail),
+            Finish::RollbackFailed { .. } | Finish::Undecided { .. } => None,
+        }
+    }
+
     /// The upgrade is over and the server runs: the new version, or the old one again.
     #[must_use]
     pub const fn server_runs(&self) -> bool {
@@ -367,6 +391,19 @@ pub struct Upgrade<'a> {
     pub target: &'a Target,
     pub reach: &'a dyn Reach,
     pub limits: &'a Limits,
+    /// Tries mail before the first change and with the new version; without it only the health decides.
+    pub mail: Option<MailCheck<'a>>,
+}
+
+/// What this press knows of the mail: the check before, the test mailboxes, and since when no mail is taken.
+#[derive(Default)]
+struct Around {
+    before: Option<Checked>,
+    after: Option<Checked>,
+    testers: Option<Testers>,
+    /// Why there are no test mailboxes.
+    none: Option<Words>,
+    silence: Silence,
 }
 
 /// A failure inside the steps: the server said no, or it could not be reached.
@@ -732,7 +769,33 @@ impl<'a> Upgrade<'a> {
     /// The upgrade of the server `target`.
     #[must_use]
     pub fn new(ssh: &'a dyn SshTransport, target: &'a Target, reach: &'a dyn Reach, limits: &'a Limits) -> Upgrade<'a> {
-        Upgrade { ssh, target, reach, limits }
+        Upgrade { ssh, target, reach, limits, mail: None }
+    }
+
+    /// The same, and mail is tried before and after.
+    #[must_use]
+    pub fn with_mail(self, mail: MailCheck<'a>) -> Upgrade<'a> {
+        Upgrade { mail: Some(mail), ..self }
+    }
+
+    /// Mail is tried on the server that runs now. A question that cannot be asked is an error; mail that does not work is an answer.
+    /// A server that makes no test mailboxes is asked with the mailboxes whose password is here: a hole is not left open for that.
+    fn try_mail(&self, check: &MailCheck, around: &mut Around, door: Door) -> Outcome<Checked> {
+        if around.testers.is_none() {
+            match check.begin() {
+                Ok(testers) => around.testers = Some(testers),
+                Err(why) => around.none = Some(why),
+            }
+        }
+        check.look(around.testers.as_ref(), door)
+    }
+
+    /// The end of the check: the test mailboxes go, and what was found is handed to the result.
+    fn mail_ends(&self, around: Around) -> Box<AroundUpdate> {
+        // the clock is read first: taking the test mailboxes away holds no mail
+        let silent = around.silence.lasted();
+        let left = self.mail.as_ref().and_then(|check| check.end().err()).or(around.none);
+        Box::new(AroundUpdate { before: around.before, after: around.after, silent, left })
     }
 
     fn script(template: &str, values: &[(&str, &str)]) -> String {
@@ -876,6 +939,23 @@ impl<'a> Upgrade<'a> {
             }
         };
         on_event(UpStep::Preflight, &Event::Done(StepState::Unchanged));
+        let (mut baseline, mut around) = (baseline, Around::default());
+        if let Some(check) = &self.mail {
+            on_event(UpStep::MailBefore, &Event::Started);
+            match self.try_mail(check, &mut around, Door::Open) {
+                Ok(checked) => {
+                    baseline.mail = checked.good();
+                    around.before = Some(checked);
+                    on_event(UpStep::MailBefore, &Event::Done(StepState::Unchanged));
+                }
+                Err(why) => {
+                    // nothing was changed but for the test mailboxes; the reason to stop is the first one
+                    let _again = check.end(); // drop: the next check takes them away
+                    on_event(UpStep::MailBefore, &Event::Failed(why.clone()));
+                    return Err(why);
+                }
+            }
+        }
         let marker = Marker {
             stage: Stage::Held,
             from: pre.current.clone(),
@@ -886,7 +966,7 @@ impl<'a> Upgrade<'a> {
             rolling_back: false,
             baseline,
         };
-        self.drive(to, &marker, None, false, &pre, on_event)
+        self.drive(to, &marker, None, false, &pre, around, on_event)
     }
 
     fn prepare(&self, to: &Spec) -> Outcome<(Preflight, Baseline)> {
@@ -921,7 +1001,7 @@ impl<'a> Upgrade<'a> {
         let Some(release) = release_of_dir(&marker.to) else { return Err(Words::new("azworkspace-upgrade-marker-unreadable")) };
         let to = Spec { release, ..domain.clone() };
         if marker.rolling_back {
-            return self.rollback(&to, &marker, Words::new("azworkspace-upgrade-interrupted"), on_event);
+            return self.rollback(&to, &marker, Words::new("azworkspace-upgrade-interrupted"), Around::default(), on_event);
         }
         let pre = self.preflight()?;
         let done = stage_to_go_on_from(&marker, &pre);
@@ -933,7 +1013,7 @@ impl<'a> Upgrade<'a> {
                 let now = Baseline::of(&report);
                 // a list that came back empty is a question that was not answered
                 if report.service == "active" && report.ready == 200 && (!now.domains.is_empty() || marker.baseline.domains.is_empty()) {
-                    marker.baseline = now;
+                    marker.baseline = Baseline { mail: std::mem::take(&mut marker.baseline.mail), ..now };
                 }
             }
         }
@@ -943,7 +1023,7 @@ impl<'a> Upgrade<'a> {
                 return Err(words);
             }
         }
-        self.drive(&to, &marker, Some(done), new_server_ran(&marker, &pre), &pre, on_event)
+        self.drive(&to, &marker, Some(done), new_server_ran(&marker, &pre), &pre, Around::default(), on_event)
     }
 
     /// Takes an upgrade that was begun back: the old program, the old data, port 25 open.
@@ -955,11 +1035,11 @@ impl<'a> Upgrade<'a> {
         let Some(marker) = self.marker()? else { return Err(Words::new("azworkspace-upgrade-nothing-to-continue")) };
         let Some(release) = release_of_dir(&marker.to) else { return Err(Words::new("azworkspace-upgrade-marker-unreadable")) };
         let to = Spec { release, ..domain.clone() };
-        self.rollback(&to, &marker, Words::new("azworkspace-upgrade-by-user"), on_event)
+        self.rollback(&to, &marker, Words::new("azworkspace-upgrade-by-user"), Around::default(), on_event)
     }
 
     /// The steps after `done`. Any step that says no starts the rollback, unless the new server `ran_before` this press.
-    fn drive(&self, to: &Spec, marker: &Marker, done: Option<Stage>, ran_before: bool, pre: &Preflight, on_event: &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish> {
+    fn drive(&self, to: &Spec, marker: &Marker, done: Option<Stage>, ran_before: bool, pre: &Preflight, mut around: Around, on_event: &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish> {
         let triple = triple_for(&pre.arch)?;
         let past = |stage: Stage| done.is_some_and(|d| d >= stage);
         let mut backup_at = marker.backup.clone().unwrap_or_default();
@@ -968,7 +1048,7 @@ impl<'a> Upgrade<'a> {
         let mut after_start: Option<(HealthReport, Vec<Words>)> = None;
         let baseline_again = baseline_again(&baseline_json);
         let mut failure: Option<(UpStep, Words)> = None;
-        for step in [UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health] {
+        for step in [UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health, UpStep::MailAfter] {
             // a step that was done is not done again; the start and the health are always run:
             // the marker says "started" before the server did, and the server is asked again
             let skip = match step {
@@ -976,12 +1056,16 @@ impl<'a> Upgrade<'a> {
                 UpStep::Stop => past(Stage::Stopped),
                 UpStep::Backup => past(Stage::BackedUp),
                 UpStep::Replace => past(Stage::Replaced),
+                UpStep::MailAfter => self.mail.is_none(),
                 _ => false,
             };
             if skip {
                 continue;
             }
             on_event(step, &Event::Started);
+            if step == UpStep::Hold {
+                around.silence.begins();
+            }
             let result: Result<StepState, Fail> = match step {
                 UpStep::Hold => self
                     .exec_ok(step, &Upgrade::script(HOLD, &[("FROM", &sh_quote(&marker.from)), ("TO", &sh_quote(&marker.to)), ("BASELINE", &sh_quote(&baseline_json))]), 120)
@@ -1000,6 +1084,7 @@ impl<'a> Upgrade<'a> {
                     Err(why) => Err(Fail::No(why)),
                 },
                 UpStep::Start => self.exec_ok(step, &Upgrade::script(START, &[]), 120).map(|o| parse_state(&o.stdout)),
+                UpStep::MailAfter => self.mail_after(marker, ran_before, &mut around),
                 _ => self.health_after_start(to, &marker.baseline, &to.release.stalwart, !ran_before).map(|report| {
                     after_start = Some(report);
                     StepState::Unchanged
@@ -1028,7 +1113,7 @@ impl<'a> Upgrade<'a> {
                 // this press did not get that far: another computer did. Its new server may be in use, so nothing is taken back
                 return Err(Words::new("azworkspace-upgrade-meanwhile"));
             }
-            return self.rollback(to, &now, why, on_event);
+            return self.rollback(to, &now, why, around, on_event);
         }
         // the last step: open the port, remove the marker, and look at the server once more
         on_event(UpStep::Open, &Event::Started);
@@ -1040,14 +1125,37 @@ impl<'a> Upgrade<'a> {
                 return Err(why);
             }
         }
-        let (report, differences) = after_start.unwrap_or_default();
+        let mail = self.mail_ends(around);
+        let (report, mut differences) = after_start.unwrap_or_default();
+        if let (Some(before), Some(after)) = (&mail.before, &mail.after) {
+            differences.extend(records_changed(before, after));
+        }
+        if let Some(after) = &mail.after {
+            // the new server was in use before this press: what does not work is told, nothing was taken back for it
+            differences.extend(after.worse_than(&marker.baseline.mail));
+        }
         let looked = health(self.ssh, self.target, to, self.reach, self.limits).unwrap_or(Health { report, checks: Vec::new() });
-        Ok(Finish::Upgraded { from: marker.from.clone(), to: marker.to.clone(), health: looked, backup: backup_at, differences })
+        Ok(Finish::Upgraded { from: marker.from.clone(), to: marker.to.clone(), health: looked, backup: backup_at, differences, mail })
+    }
+
+    /// Mail is tried with the new server. What worked before and does not now is a failure, unless people used the new server already.
+    fn mail_after(&self, marker: &Marker, ran_before: bool, around: &mut Around) -> Result<StepState, Fail> {
+        let Some(check) = &self.mail else { return Ok(StepState::Unchanged) };
+        // asked twice before it counts: a connection that broke for a moment is no reason to go back
+        let checked = match self.try_mail(check, around, Door::Held).or_else(|_| self.try_mail(check, around, Door::Held)) {
+            Ok(checked) => checked,
+            // people use the new server already, and its health is good: a check that cannot be made does not keep mail out
+            Err(_) if ran_before => return Ok(StepState::Unchanged),
+            Err(why) => return Err(Fail::No(why)),
+        };
+        let worse = checked.worse_than(&marker.baseline.mail).into_iter().next().filter(|_| !ran_before);
+        around.after = Some(checked);
+        worse.map_or(Ok(StepState::Unchanged), |why| Err(Fail::No(why)))
     }
 
     /// Puts the old program (and, when the new server had started, the old data) back, starts the
     /// server, compares it with the baseline, and opens port 25.
-    fn rollback(&self, to: &Spec, marker: &Marker, why: Words, on_event: &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish> {
+    fn rollback(&self, to: &Spec, marker: &Marker, why: Words, around: Around, on_event: &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish> {
         on_event(UpStep::Rollback, &Event::Started);
         let from_release = release_of_dir(&marker.from).ok_or_else(|| Words::new("azworkspace-upgrade-marker-unreadable"))?;
         let from_spec = Spec { release: from_release, ..to.clone() };
@@ -1086,7 +1194,7 @@ impl<'a> Upgrade<'a> {
             }
         }
         on_event(UpStep::Rollback, &Event::Done(StepState::Changed));
-        Ok(Finish::RolledBack { why, back_at: report.version, kept, differences })
+        Ok(Finish::RolledBack { why, back_at: report.version, kept, differences, mail: self.mail_ends(around) })
     }
 }
 

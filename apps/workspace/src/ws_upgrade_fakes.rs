@@ -264,6 +264,7 @@ impl UpgradeServer {
                 ports: vec![25, 80, 143, 443, 465, 587, 993, 4190, 8080],
                 domains: vec!["example.org".to_string()],
                 keys: Vec::new(),
+                mail: Vec::new(),
             };
             state.marker = Some(File {
                 stage: "backed-up".to_string(),

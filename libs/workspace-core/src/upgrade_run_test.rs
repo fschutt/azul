@@ -2,7 +2,10 @@ use super::*;
 
 use std::{collections::HashSet, path::PathBuf, sync::Mutex};
 
-use crate::ssh::HostKey;
+use crate::{
+    mail_check_fake::{answer as mail_answer, GoodNames, Sick},
+    ssh::HostKey,
+};
 
 const RSA_LINE: &str = r#"{"selector":"v1-rsa-20261209","stage":"active","publicKey":"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxoifQE8pJ9KLIVa","domainId":"b","id":"k1"}"#;
 const ED_LINE: &str = r#"{"selector":"v1-ed25519-20261209","stage":"active","publicKey":"e4EJRGw57q5WFRZ9L9ruOYs3qfbptpUx3HC8KIYjUxA=","domainId":"b","id":"k2"}"#;
@@ -63,6 +66,11 @@ struct State {
     disk: u8,
     /// The next this many health looks find the server not ready.
     not_ready: u32,
+    /// What does not work for mail programs with the old release and with the new one.
+    old_sick: Sick,
+    new_sick: Sick,
+    /// The test mailboxes are on the server.
+    testers: bool,
 }
 
 struct Server {
@@ -76,6 +84,16 @@ fn quoted(script: &str, name: &str) -> String {
 fn tag_of(script: &str) -> &str {
     if let Some(name) = script.lines().next().and_then(|l| l.strip_prefix("# azlin-upgrade:")) {
         return name.trim();
+    }
+    if let Some(name) = script.lines().next().and_then(|l| l.strip_prefix("# azlin-mail-check:")) {
+        return match name {
+            "begin" => "mail-begin",
+            "end" => "mail-end",
+            _ => "mail-ask",
+        };
+    }
+    if script.contains("cli query Domain") && !script.contains("healthz/ready") {
+        return "domains";
     }
     if script.contains("healthz/ready") {
         "health"
@@ -249,6 +267,16 @@ impl State {
                 ok("AZ-STATE=changed\n")
             }
             "health" => ok(&self.health_text()),
+            "domains" => ok("DOMAIN={\"name\":\"example.org\",\"id\":\"b\"}\n"),
+            "mail-begin" | "mail-end" | "mail-ask" => {
+                if !self.running {
+                    return failed(7, "no server\n");
+                }
+                if tag != "mail-ask" {
+                    self.testers = tag == "mail-begin";
+                }
+                ok(&mail_answer(script, if self.link == OLD { self.old_sick } else { self.new_sick }).unwrap())
+            }
             _ => failed(99, "a script this stand-in does not know\n"),
         }
     }
@@ -1031,4 +1059,77 @@ fn every_step_has_a_name_and_its_own_words() {
         assert!(step.words().key.starts_with("azworkspace-upgrade-step-"));
         assert!(!step.name().is_empty());
     }
+}
+
+// ---- mail is tried before and after ----
+
+fn with_mail(server: &Server, act: impl FnOnce(&Upgrade, &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish>) -> (Outcome<Finish>, Events) {
+    let (target, reach, limits) = (target(), answers(), Limits::default());
+    let check = MailCheck { ssh: server, target: &target, reach: &reach, names: &GoodNames, domain: "example.org", mail_host: "mail.example.org", accounts: &[], mailboxes: 3, limits: &limits };
+    let upgrade = Upgrade::new(server, &target, &reach, &limits).with_mail(check);
+    let mut events = Vec::new();
+    let result = act(&upgrade, &mut |step, event| events.push((step, event.clone())));
+    (result, events)
+}
+
+#[test]
+fn mail_is_tried_before_the_first_change_and_before_port_25_opens() {
+    let server = Server::healthy();
+    let (result, events) = with_mail(&server, |up, on| up.run(&to_spec(), on));
+    let finish = result.unwrap();
+    assert!(matches!(finish, Finish::Upgraded { .. }), "{finish:?}");
+    assert_eq!(
+        started_steps(&events),
+        [UpStep::Preflight, UpStep::MailBefore, UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health, UpStep::MailAfter, UpStep::Open]
+    );
+    let mail = finish.mail().unwrap();
+    assert!(mail.before.as_ref().unwrap().works() && mail.after.as_ref().unwrap().works() && mail.silent.is_some() && mail.left.is_none());
+    assert!(server.read(|s| !s.testers && s.port25_open), "no test mailbox stays");
+    assert_eq!(server.count("mail-begin"), 1, "the mailboxes of before sign in after it");
+}
+
+#[test]
+fn mail_that_worked_and_does_not_any_more_brings_the_old_version_back() {
+    for (sick, key) in [
+        (Sick::Certificate, "azworkspace-mailcheck-sign-certificate"),
+        (Sick::SignIn, "azworkspace-mailcheck-sign-refused"),
+        (Sick::Closed, "azworkspace-mailcheck-sign-closed"),
+        (Sick::Stranger, "azworkspace-mailcheck-stranger-bad"),
+    ] {
+        let server = Server::healthy().with(|s| s.new_sick = sick);
+        let (result, events) = with_mail(&server, |up, on| up.run(&to_spec(), on));
+        let finish = result.unwrap();
+        let Finish::RolledBack { why, kept, .. } = &finish else { panic!("{sick:?} {finish:?}") };
+        assert_eq!((why.key.as_str(), kept.is_empty()), (key, false));
+        assert!(events.iter().any(|(s, e)| *s == UpStep::MailAfter && matches!(e, Event::Failed(_))));
+        assert!(server.read(|s| s.link == OLD && s.running && s.port25_open && s.mails == 42 && !s.testers && s.marker.is_none()), "{sick:?}");
+    }
+}
+
+#[test]
+fn mail_that_was_broken_before_is_not_blamed_on_the_update() {
+    let server = Server::healthy().with(|s| (s.old_sick, s.new_sick) = (Sick::Certificate, Sick::Certificate));
+    let finish = with_mail(&server, |up, on| up.run(&to_spec(), on)).0.unwrap();
+    let Finish::Upgraded { mail, .. } = &finish else { panic!("{finish:?}") };
+    assert!(!mail.before.as_ref().unwrap().works() && !mail.after.as_ref().unwrap().works());
+}
+
+#[test]
+fn what_worked_is_kept_on_the_server_for_a_press_that_goes_on_later() {
+    let server = Server::healthy().with(|s| (s.lose_at, s.new_sick) = (Some("start"), Sick::Certificate));
+    assert!(with_mail(&server, |up, on| up.run(&to_spec(), on)).0.is_err());
+    assert!(!marker_of(&server).unwrap().baseline.mail.is_empty());
+    let finish = with_mail(&server, |up, on| up.resume(&to_spec(), on)).0.unwrap();
+    let Finish::RolledBack { mail, .. } = &finish else { panic!("{finish:?}") };
+    assert!(mail.before.is_none(), "this press did not ask before");
+    assert!(server.read(|s| s.link == OLD && !s.testers));
+}
+
+#[test]
+fn a_new_server_that_people_used_already_is_not_taken_back_for_its_mail() {
+    let server = Server::healthy().with(|s| (s.lose_after, s.new_sick) = (Some("start"), Sick::Certificate));
+    assert!(with_mail(&server, |up, on| up.run(&to_spec(), on)).0.is_err());
+    let finish = with_mail(&server, |up, on| up.resume(&to_spec(), on)).0.unwrap();
+    let Finish::Upgraded { differences, .. } = &finish else { panic!("{finish:?}") };
+    assert!(differences.iter().any(|w| w.key == "azworkspace-mailcheck-sign-certificate"), "{differences:?}");
 }
