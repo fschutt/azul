@@ -234,6 +234,8 @@ pub(crate) enum SecretsAct {
     Reload,
     /// Opens a form or a question, with its texts empty.
     Sheet(SecretSheet),
+    /// "Enter value" of a name that has none: the form of a new secret with this name.
+    Fill(String),
     /// Opens the question before a secret is deleted.
     AskDelete(SecretKey),
     /// The kind of the store the form connects.
@@ -329,7 +331,7 @@ pub(crate) fn due(ws: &Ws, _now: u64) -> Option<SecretsAct> {
     if !ws.services.keys_ready() {
         return None;
     }
-    let on_tab = ws.section == Section::Runners && ws.view() == View::Stores;
+    let on_tab = ws.section == Section::Runners && ws.view() == View::Secrets;
     (on_tab && !ws.secrets_ui.loaded).then_some(SecretsAct::Reload)
 }
 
@@ -586,6 +588,12 @@ pub(crate) fn reduce(ws: &mut Ws, act: SecretsAct, out: &mut Vec<Effect>) {
         SecretsAct::Sheet(sheet) => {
             if allowed(ws) {
                 open_sheet(ws, sheet);
+            }
+        }
+        SecretsAct::Fill(name) => {
+            if allowed(ws) {
+                open_sheet(ws, SecretSheet::New);
+                ws.drafts.secrets.set(SecretField::Name, &name);
             }
         }
         SecretsAct::AskDelete(key) => {
