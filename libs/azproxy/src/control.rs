@@ -417,6 +417,34 @@ fn may_go_live(site: &Store, version: &std::path::Path) -> Result<(), Failure> {
     }
 }
 
+/// Ends the wait of the version that the adopter kept back for its database ([`Store::note_waits`]): the site is in the mode auto again and the
+/// version is live. The number of it; `None` when none waits, when it still has to, or when a rollout says what everybody gets.
+fn end_wait(site: &Store, plan: &mut Plan) -> Result<Option<u64>, Failure> {
+    let Some(name) = site.waits()? else { return Ok(None) };
+    let number = name.split_once('-').and_then(|(number, _)| number.parse::<u64>().ok());
+    let (Some(number), None, true) = (number, &plan.rollout, site.versions().contains(&name)) else { return Ok(None) };
+    match crate::app_database::holds_version(site, &site.versions_dir().join(&name)) {
+        Ok(Holds::Nothing) => {}
+        // The status of the site says what it waits for, or why it does not load.
+        Ok(Holds::NoAddress { .. }) | Err(_) => return Ok(None),
+    }
+    site.set_current(&name)?;
+    site.note_floor(number, false)?;
+    plan.mode = Mode::Auto;
+    site.note_waits(None)?;
+    Ok(Some(number))
+}
+
+/// Lets the version go live that waited for the database that the site has now ([`end_wait`]).
+///
+/// # Errors
+///
+/// The failures of the lock and the files.
+pub(crate) fn database_came(site: &Store) -> Result<Option<u64>, Failure> {
+    let _lock = crate::adopt::lock_adoption(site)?;
+    Plan::update(site, |plan| end_wait(site, plan))
+}
+
 /// Sets the mode of a site. The mode auto is refused while a share of the visitors gets a new version: finish that first.
 fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
     let site = site_of(store, host)?;
@@ -430,7 +458,12 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
             }
             // Without the rollout `state/current` alone says what is live. The server may still make the pages of the version that everybody
             // was to get, and has not written it there yet.
-            let named = plan.rollout.take().and_then(|rollout| if rollout.percent == 100 { Some(rollout.new) } else { rollout.old });
+            let rollout = plan.rollout.take();
+            // A rollout that ended says what everybody gets, also when that is nothing. Without one, what waited goes live now.
+            if rollout.is_none() {
+                let _ = end_wait(&site, plan)?;
+            }
+            let named = rollout.and_then(|rollout| if rollout.percent == 100 { Some(rollout.new) } else { rollout.old });
             let dir = named.and_then(|root| site.version_dir(&root));
             if let Some(dir) = &dir {
                 may_go_live(&site, dir)?;
@@ -438,6 +471,10 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
             if let Some(name) = dir.as_ref().and_then(|dir| dir.file_name()).and_then(|name| name.to_str()) {
                 site.set_current(name)?;
             }
+        }
+        if mode == Mode::Staged {
+            // The owner says himself what goes live.
+            site.note_waits(None)?;
         }
         plan.mode = mode;
         Ok(())

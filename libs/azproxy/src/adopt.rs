@@ -450,6 +450,9 @@ impl Adopter<'_> {
         // A version that waits for a database goes live by a rollout, which only a site in the mode staged takes.
         if self.stage || (holds != Holds::Nothing && self.key.is_none()) {
             Plan::update(self.store, |plan| {
+                // It was the database that made the site staged, not the owner: the version goes live by itself when that comes.
+                let by_itself = !self.stage && (plan.mode == Mode::Auto || self.store.waits()?.is_some());
+                self.store.note_waits(by_itself.then_some(name.as_str()))?;
                 plan.mode = Mode::Staged;
                 Ok(())
             })?;
