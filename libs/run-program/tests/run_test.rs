@@ -69,6 +69,12 @@ fn what_is_over_the_cap_is_counted_and_the_program_ends_by_itself() {
 }
 
 #[test]
+fn a_program_can_end_as_soon_as_it_is_over_the_cap() {
+    let ran = child(&["say-and-wait"], LONG).out(Output::Kept(Cap::first(2))).ends_over_cap().run().unwrap();
+    assert_eq!((ran.end, ran.out.text().as_ref()), (End::TooMuch, "he"));
+}
+
+#[test]
 fn input_and_output_go_at_the_same_time() {
     let bytes: Vec<u8> = (0..10_000_000u32).map(|n| n as u8).collect();
     let run = child(&["echo"], LONG).input(Input::Bytes(Zeroizing::new(bytes.clone()))).out(Output::Kept(Cap::first(20 << 20)));

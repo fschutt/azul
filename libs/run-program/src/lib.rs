@@ -157,6 +157,15 @@ pub enum Stop {
     Now,
 }
 
+/// What becomes of a program that prints more than its cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverCap {
+    /// It goes on, and the rest is dropped.
+    GoesOn,
+    /// It is ended. For an answer that is of no use when it is cut, for example JSON.
+    Ends,
+}
+
 /// The limits of a run besides the caps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -167,6 +176,7 @@ pub struct Limits {
     pub grace: Duration,
     /// How long its outputs are read after it has ended.
     pub drain: Duration,
+    pub over_cap: OverCap,
 }
 
 /// 4 MiB of each output is kept unless the caller says otherwise.
@@ -200,7 +210,7 @@ impl Run {
             out: Output::Kept(Cap::first(KEPT_BYTES)),
             err: Output::Kept(Cap::first(KEPT_BYTES)),
             heard: None,
-            limits: Limits { time, quiet: None, grace: Duration::from_secs(3), drain: Duration::from_secs(2) },
+            limits: Limits { time, quiet: None, grace: Duration::from_secs(3), drain: Duration::from_secs(2), over_cap: OverCap::GoesOn },
         }
     }
 
@@ -270,6 +280,13 @@ impl Run {
     #[must_use]
     pub fn quiet(mut self, limit: Duration) -> Run {
         self.limits.quiet = Some(limit);
+        self
+    }
+
+    /// It is ended as soon as an output is over its cap.
+    #[must_use]
+    pub fn ends_over_cap(mut self) -> Run {
+        self.limits.over_cap = OverCap::Ends;
         self
     }
 
@@ -390,6 +407,8 @@ pub enum End {
     OverTime(Duration),
     /// We ended it: it printed nothing for this long.
     Quiet(Duration),
+    /// We ended it: an output was over its cap ([`OverCap::Ends`]).
+    TooMuch,
     /// We ended it, because the caller said so.
     Stopped,
     /// The system does not say.
@@ -413,13 +432,14 @@ impl fmt::Display for End {
             End::Signal(signal) => write!(f, "was ended by the signal {signal}"),
             End::OverTime(limit) => write!(f, "did not end within {limit:?} and was stopped"),
             End::Quiet(limit) => write!(f, "printed nothing for {limit:?} and was stopped"),
+            End::TooMuch => f.write_str("printed more than is read and was stopped"),
             End::Stopped => f.write_str("was stopped"),
             End::NotKnown(error) => write!(f, "ended, and the system does not say how ({error})"),
         }
     }
 }
 
-/// What it printed.
+/// What it printed. The first 64 KiB of an output are collected in one place that does not move, so a caller who asked for a secret can wipe `bytes`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Printed {
     pub bytes: Vec<u8>,
