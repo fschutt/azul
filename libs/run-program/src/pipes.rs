@@ -69,8 +69,8 @@ const ROOM: usize = 64 * 1024;
 /// One output that is being read.
 pub struct Reader {
     kept: Arc<Mutex<Kept>>,
-    /// How the reading ended.
-    ended: mpsc::Receiver<Option<io::ErrorKind>>,
+    /// How the reading ended. The lock makes a [`Running`](crate::Running) that a program keeps in a shared place possible; nobody waits for it.
+    ended: Mutex<mpsc::Receiver<Option<io::ErrorKind>>>,
 }
 
 impl Reader {
@@ -98,10 +98,10 @@ impl Reader {
                 }
             };
             zeroize::Zeroize::zeroize(&mut piece[..]);
-            // whoever waited may have given up
+            // drop: whoever waited may have given up
             let _ = say.send(end);
         })?;
-        Ok(Reader { kept, ended })
+        Ok(Reader { kept, ended: Mutex::new(ended) })
     }
 
     /// Whether the program has to end, because it printed more than its cap.
@@ -112,7 +112,8 @@ impl Reader {
 
     /// What was printed. Waits until `until` for the end of the output.
     pub fn take(self, until: Instant) -> Printed {
-        let end = self.ended.recv_timeout(until.saturating_duration_since(Instant::now()));
+        let ended = self.ended.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let end = ended.recv_timeout(until.saturating_duration_since(Instant::now()));
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let rest = match end {
             Ok(None) if kept.dropped == 0 => Rest::Complete,
@@ -252,7 +253,7 @@ pub fn hand_on(mut from: impl Read + Send + 'static, give: Give, last_word: Last
 /// The system gives no more threads.
 pub fn feed(mut into: impl Write + Send + 'static, bytes: Zeroizing<Vec<u8>>) -> io::Result<()> {
     thread("program input").spawn(move || {
-        // a program that ends before it has read everything closes the pipe: how it ended says whether that was right
+        // drop: a program that ends before it has read everything closes the pipe, and how it ended says whether that was right
         let _ = into.write_all(&bytes);
     })?;
     Ok(())

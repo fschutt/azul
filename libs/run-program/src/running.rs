@@ -195,7 +195,7 @@ impl Running {
     fn finish(mut self, end: Option<End>) -> Ran {
         let status = self.end_tree();
         let until = Instant::now() + self.limits.drain;
-        let mut take = |reader: Option<Reader>| reader.map_or_else(Printed::default, |reader| reader.take(until));
+        let take = |reader: Option<Reader>| reader.map_or_else(Printed::default, |reader| reader.take(until));
         let (out, err) = (take(self.out.take()), take(self.err.take()));
         Ran { end: end.unwrap_or(status), out, err }
     }

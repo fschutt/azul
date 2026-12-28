@@ -425,6 +425,7 @@ impl Run {
         std::thread::scope(|scope| {
             let waits = pipes::thread("program end").spawn_scoped(scope, move || {
                 let ran = running.wait_until(&|| if left.load(Ordering::Relaxed) { Stop::Now } else { Stop::GoOn });
+                // drop: this is the only thread that sets it
                 let _ = gone.set(std::time::Instant::now());
                 ran
             });

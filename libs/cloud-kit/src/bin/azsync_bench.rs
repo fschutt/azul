@@ -342,7 +342,9 @@ impl Computer {
         let because = "how long it takes is what is measured";
         // the answer is the last line
         let ran = self.command(what, more, Time::NoLimit { because })?.out(Output::Kept(Cap::last(KEPT_BYTES))).run().map_err(text)?;
-        serde_json::from_str(ran.out.text().lines().last().unwrap_or_default()).map_err(|_| format!("{} {} and gave no answer: {}", self.name, ran.end, ran.err.text()))
+        let said = ran.out.text();
+        let answer = said.lines().last().and_then(|line| serde_json::from_str(line).ok());
+        answer.ok_or_else(|| format!("{} {} and gave no answer: {}", self.name, ran.end, ran.err.text()))
     }
 
     /// A pass to its end; an error when it did not do all of it.

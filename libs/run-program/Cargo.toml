@@ -9,6 +9,8 @@ description = """
     of everything that it started. Finds programs, and says which process is which.
 """
 publish = false
+# the folder tests/child is a program and no test
+autotests = false
 
 [lib]
 name = "azlin_run_program"
@@ -20,6 +22,10 @@ name = "run-program-child"
 path = "tests/child/main.rs"
 test = false
 doc = false
+
+[[test]]
+name = "run_test"
+path = "tests/run_test.rs"
 
 [dependencies]
 zeroize = "1"

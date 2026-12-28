@@ -498,6 +498,7 @@ fn finish(target: &Target, work: &Path, site: &Path, azproxy: Option<PathBuf>) -
     let sentence = match Run::new(Program::file(&azproxy), words, env, Time::AtMost(PACKING)).run() {
         Ok(ran) if ran.went_well() => {
             // What azproxy says about the page and about the key is for the person.
+            // drop: the file is made, also when nobody reads our error output
             let _ = std::io::stderr().write_all(&ran.err.bytes);
             let _ = std::fs::remove_dir_all(work);
             // The folder of an earlier run without azproxy is not this version.

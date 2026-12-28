@@ -1401,6 +1401,7 @@ impl Drop for ScreenRecorder {
     fn drop(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
             if let Some(inner) = unsafe { (self.ptr as *mut RecorderInner).as_mut() } {
+                // drop: whoever wants to know how the recording ended calls `finish`
                 let _ = inner.finish();
             }
         }

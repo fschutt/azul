@@ -1,7 +1,6 @@
 //! Real programs that behave badly. Each test ends long before the program would.
 
 use std::{
-    io::Read,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -10,7 +9,7 @@ use std::{
 use azlin_run_program::{
     process::{Process, Runs},
     variables::NotSet,
-    window_thread, Cap, End, Env, Input, NotStarted, Output, Program, Ran, Rest, Run, Stop, Stream, Time, Why, Zeroizing,
+    window_thread, Cap, End, Env, Input, NotStarted, Output, Program, Ran, Rest, Run, Running, Stop, Stream, Time, Why, Zeroizing,
 };
 
 const LONG: Time = Time::AtMost(Duration::from_secs(60));
@@ -47,6 +46,13 @@ fn goes(number: u32) -> bool {
         }
     }
     false
+}
+
+/// An app keeps a program that runs beside it in a place that several threads look at.
+#[test]
+fn a_running_program_can_be_kept_in_a_shared_place() {
+    fn is_shared<T: Send + Sync>() {}
+    is_shared::<Running>();
 }
 
 #[test]
