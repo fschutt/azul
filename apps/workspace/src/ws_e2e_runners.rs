@@ -151,7 +151,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Look at the prices
-        run: grep -c EUR prices.txt
+        run: sort prices.txt
       - name: Sort the orders
         run: sort orders.txt
   lint:
@@ -160,7 +160,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Look for open ends
-        run: grep -r TODO texts
+        run: wc -l texts/*
   app:
     name: Mac app
     needs: lint

@@ -32,7 +32,7 @@ fn a_role_that_gains_or_loses_says_what_in_one_line_each() {
     assert_eq!(role_change(Role::Admin, Role::Member), vec!["They may no longer: Add and remove people, Change servers and domains.".to_string()]);
     assert_eq!(
         role_change(Role::Owner, Role::Guest),
-        vec!["They may no longer: Write shared files, Add and remove people, Change servers and domains, Name owners.".to_string()]
+        vec!["They may no longer: Write shared files, Add and remove people, Change servers and domains, Choose owners.".to_string()]
     );
     assert_eq!(role_change(Role::Guest, Role::Member), vec!["They may then: Write shared files.".to_string()]);
 }

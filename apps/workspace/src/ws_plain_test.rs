@@ -91,7 +91,7 @@ fn a_fault_is_on_its_card_and_the_technical_part_is_behind_a_button() {
 fn a_setup_that_was_stopped_goes_on_from_its_card() {
     let mut workspace = Workspace::default();
     workspace.onboarding.page = azworkspace_core::admin_model::Page::WebAddress;
-    workspace.onboarding.furthest = azworkspace_core::admin_model::Page::WebAddress;
+    workspace.onboarding.furthest = azworkspace_core::admin_model::Page::Server;
     let m = manager(workspace, SHOP);
     let mail = shown(&m.ws, &m.ws.lines()).into_iter().find(|card| card.topic == Topic::Mail);
     assert!(mail.is_some_and(|card| card.stands == Stands::Begun && card.next.act == Act::Resume));

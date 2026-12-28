@@ -35,7 +35,8 @@ fn the_scenes_of_the_pages_are_on_the_pages_section_with_the_company_site_open()
     for name in ["net-pages", "net-page-detail", "net-sheet-deploy", "net-sheet-folder-pages", "net-sheet-folder-new", "net-sheet-folder-wordpress", "net-sheet-rollout", "net-sheet-rollback", "net-sheet-preview", "net-sheet-preview-links", "net-networks", "net-sheet-network-new", "net-sheet-network-add"] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");
-        assert_eq!(state(&ws)["section"], "pages", "{name}");
+        let section = if ["net-networks", "net-sheet-network-new", "net-sheet-network-add"].contains(&name) { "servers" } else { "pages" };
+        assert_eq!(state(&ws)["section"], section, "{name}");
         assert_eq!(state(&ws)["networks"], 3, "{name}: two networks of pages and the mesh");
     }
     let mut ws = window();
