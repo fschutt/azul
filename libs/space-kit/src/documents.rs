@@ -49,10 +49,7 @@ use std::{
 
 use azlin_seams::{hash32, DeviceId, Domain, Hash32, MemberId, SpaceId};
 use azlin_spaces::SpaceRole;
-use azul_crypto::{
-    hash::blake3_256,
-    kdf::{blake3_derive_key, blake3_keyed},
-};
+use azul_crypto::{hash::blake3_256, kdf::blake3_derive_key};
 use azul_storage::{crypto::DriveKey, meta::Certainty, ops::list_all, Drive, DriveError, Limit};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -60,6 +57,7 @@ use zeroize::Zeroizing;
 use crate::{
     chain::{shares, Chain, ChainOp, LOOKS, LOOK_AGAIN},
     keys::{id16, SecretKeys},
+    names::Named,
     people::{People, PeopleOp},
     places::{Kept, LOOKED_AT_MAX},
     service::Inner,
@@ -99,7 +97,7 @@ const PROOF_DOMAIN: Domain = Domain::new("azlin-space-kit-document-proof-v1");
 const FILE_HASH: &str = "azlin-space-kit document file v1";
 const STATE_HASH: &str = "azlin-space-kit document state v1";
 const COMMITMENT: &str = "azlin-space-kit document key: commitment v1";
-const FOLDER_KEY: &str = "azlin-space-kit space key: documents v1";
+pub(crate) const FOLDER_KEY: &str = "azlin-space-kit space key: documents v1";
 const SPACE_BOX: &str = "azlin-space-kit space key: document keys v1";
 const LINES_KEY: &str = "azlin-space-kit document key: lines v1";
 const SNAPSHOTS_KEY: &str = "azlin-space-kit document key: snapshots v1";
@@ -525,9 +523,7 @@ impl Space {
             return Err(invalid(format!("a document has a name of 1 to {DOCUMENT_NAME_MAX} bytes")));
         }
         let ready = self.ready()?;
-        let tag = blake3_keyed(&blake3_derive_key(FOLDER_KEY, ready.first_key()?.as_bytes()), name.as_bytes());
-        let mut folder = [0u8; 16];
-        folder.copy_from_slice(tag.get(..16).unwrap_or(&[0; 16]));
+        let folder = ready.names.folder(Named::Document, name)?;
         let me = Me::Member(Arc::clone(&self.svc), keys_of(&ready));
         let mut doc = Document::over(Arc::clone(&self.svc.host.drive), self.id, folder, me)?;
         doc.refresh()?;

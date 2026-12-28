@@ -23,7 +23,8 @@
 //!
 //! 1. the new key sealed to those who stay, and the older keys sealed under the new one: new files,
 //!    which nothing names yet;
-//! 2. the signed entry that makes the new key the space's (`rekey`), with the revision the index has;
+//! 2. the signed entry that makes the new key the space's (`rekey`), with the revision the index has, and the name key
+//!    sealed under the new one (`names`);
 //! 3. the index sealed under the new key, and the keys of the files in it;
 //! 4. the signed entry that says so (`sealed`), and the boxes of older epochs go.
 //!
@@ -65,6 +66,7 @@ use crate::{
     held::Looked,
     keys::{id16, PublicKeys, SecretKeys},
     log::Reached,
+    names::{Carried, NameKey, NameRule, Names},
     older::{not_arrived, Older},
     people::{People, PeopleOp},
     places::Kept,
@@ -346,6 +348,7 @@ struct Open {
     epoch: u32,
     key: DriveKey,
     older: Older,
+    names: Names,
     files: Arc<Files>,
     /// Whether the index is still under the key before, because a manager has not finished the change.
     behind: bool,
@@ -416,6 +419,7 @@ pub(crate) struct Ready {
     pub(crate) epoch: u32,
     pub(crate) key: DriveKey,
     pub(crate) older: Older,
+    pub(crate) names: Names,
     pub(crate) files: Arc<Files>,
     /// The key the index is sealed under: the one before while a key change is not finished.
     pub(crate) index_key: DriveKey,
@@ -429,14 +433,6 @@ impl Ready {
         match self.epoch.checked_sub(epoch)? {
             0 => Some(&self.key),
             back => self.older.known().get(back as usize - 1),
-        }
-    }
-
-    /// The first key of the space: the folders of its logs and documents are named by it.
-    pub(crate) fn first_key(&self) -> Result<&DriveKey> {
-        match &self.older {
-            Older::All(older) => Ok(older.last().unwrap_or(&self.key)),
-            Older::NotArrived { file } => Err(not_arrived(file)),
         }
     }
 }
@@ -537,6 +533,7 @@ impl Space {
                 manager: hex(inner.me.member.as_bytes()),
                 key: hex(&commitment(&key)),
                 uploads: uploads_keys(&key)?.public.kem,
+                names: NameRule::NameKey(NameKey::of(&key).commitment()),
             };
             Chain::create(drive, &mut people, id, &inner.me.keys, what)?
         };
@@ -909,7 +906,7 @@ impl Space {
         let outside = live.chain.known_outside(&people).map(Waits::Outside);
         let waits = missing.map(Waits::OlderKeys).or(outside).or(open.behind.then_some(Waits::Unfinished));
         let index_key = if open.behind { open.older.known().first().unwrap_or(&open.key) } else { &open.key }.clone();
-        Ok(Ready { role, epoch: open.epoch, key: open.key, older: open.older, files: open.files, index_key, waits })
+        Ok(Ready { role, epoch: open.epoch, key: open.key, older: open.older, names: open.names, files: open.files, index_key, waits })
     }
 
     /// What a removal leaves to do in the chain, as far as this member may do it: the roles of those
@@ -1237,13 +1234,14 @@ impl Space {
         let drive = self.id_text();
         let epoch = live.chain.epoch();
         let older = self.older_keys(&live.chain, &key)?;
+        let names = Names::find((&self.id, epoch), &key, &older, &live.chain.name_rule, &live.chain.carried);
         // The index only grows, through a key change too. This device may have seen more than the
         // entry of the change says.
         let floor = older.known().first().map_or(0, |previous| self.seen_revision(previous)).max(live.chain.index_floor());
         if epoch > 1 {
             if let Err(e) = self.index_revision(&key, floor) {
                 if !self.finish_change(live, (&key, older.known()), floor, role, e)? {
-                    return self.open_behind(epoch, key, older);
+                    return self.open_behind(epoch, key, older, names);
                 }
             }
         }
@@ -1269,16 +1267,16 @@ impl Space {
                 .with_older_keys(older.known().to_vec())
                 .with_reclaim(self.provider.reclaim_mode(&drive)),
         );
-        Ok(Open { epoch, key, older, files, behind: false })
+        Ok(Open { epoch, key, older, names, files, behind: false })
     }
 
     /// Opens the space for a member that waits for a manager to finish a key change: the index as it was
     /// left, under the key before.
-    fn open_behind(&self, epoch: u32, key: DriveKey, older: Older) -> Result<Open> {
+    fn open_behind(&self, epoch: u32, key: DriveKey, older: Older, names: Names) -> Result<Open> {
         let Some((previous, before)) = older.known().split_first() else { return Err(waiting(&self.name, &Waits::Unfinished)) };
         let index = self.provider.open_index(&self.id_text(), Arc::clone(&self.bucket), previous)?;
         let files = EncryptedDrive::new(Arc::clone(&self.bucket), previous.clone(), index).with_older_keys(before.to_vec());
-        Ok(Open { epoch, key, files: Arc::new(files), older, behind: true })
+        Ok(Open { epoch, key, files: Arc::new(files), older, names, behind: true })
     }
 
     /// Seals the index under the new key, where a key change stopped before that. `why` is what the
@@ -1343,12 +1341,18 @@ impl Space {
         let under = blake3_derive_key(OLDER_KEY, key.as_bytes());
         let sealed = seal("the older keys of a space", &under, &older_context(&self.id, next), &plain)?;
         self.bucket.put(&older_at(next, &commitment(&key)), &sealed)?;
+        let names = match &old.names {
+            Names::NameKey(names) => names.carried(&self.id, next, &key)?,
+            Names::FirstKey(_) => Carried::Unsaid,
+            Names::NotArrived { file } => return Err(not_arrived(file)),
+        };
         let what = ChainOp::Rekey {
             epoch: next,
             key: hex(&commitment(&key)),
             uploads: uploads_keys(&key)?.public.kem,
             why: RekeyReason::Removal.as_str().to_string(),
             index,
+            names,
         };
         self.sign_in(live, |chain, people| {
             // Who the key was sealed to is right only for the state it was worked out from.

@@ -43,7 +43,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::{hash32, DeviceId, Domain, Hash32, MemberId};
-use azul_crypto::kdf::{blake3_derive_key, blake3_keyed};
+use azul_crypto::kdf::blake3_derive_key;
 use azul_storage::{DriveError, Limit};
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +51,7 @@ use crate::{
     chain::{Accepted, Chain, ChainOp, HOLES_MAX, LOOKS, LOOK_AGAIN},
     keys::id16,
     links::history_of,
+    names::Named,
     people::{People, PeopleOp, Rank},
     places::{self, behind_a_gap, choose, damaged, file_hash, numbers, place, Choice, Heavy, Settles, Side, There, Unmended, Weighed, LOOKED_AT_MAX},
     service::Work,
@@ -128,7 +129,7 @@ pub const AUDIT: &str = "audit";
 const LINE_LIMIT: Limit = Limit::new("a line of a log", 256 * 1024);
 const LINE_DOMAIN: Domain = Domain::new("azlin-space-kit-log-v1");
 const LINE_HASH: &str = "azlin-space-kit log line v1";
-const LINE_KEY: &str = "azlin-space-kit space key: logs v1";
+pub(crate) const LINE_KEY: &str = "azlin-space-kit space key: logs v1";
 const PLACE_HASH: &str = "azlin-space-kit place of a log v2";
 const GONE: &str = "azlin-space-kit place of a log that is gone v2";
 /// The version of the form of a line.
@@ -206,8 +207,7 @@ struct Entry {
 pub struct Log<'a> {
     space: &'a Space,
     name: String,
-    /// The folder: a keyed hash of the name under the first key of the space, so the drive learns
-    /// no name and the folder stays the same when the key changes.
+    /// The folder: a keyed hash of the name, so the drive learns no name. It stays the same when the key of the space changes ([`crate::names`]).
     folder: String,
 }
 
@@ -392,8 +392,7 @@ impl Space {
             return Err(invalid(format!("a log has a name of 1 to {LOG_NAME_MAX} bytes")));
         }
         let ready = self.ready()?;
-        let folder = blake3_keyed(&*blake3_derive_key(LINE_KEY, ready.first_key()?.as_bytes()), name.as_bytes());
-        Ok(Log { space: self, name: name.to_string(), folder: hex(folder.get(..16).unwrap_or(&folder)) })
+        Ok(Log { space: self, name: name.to_string(), folder: hex(&ready.names.folder(Named::Log, name)?) })
     }
 
     /// The log in the folder `folder`, whatever its name is.

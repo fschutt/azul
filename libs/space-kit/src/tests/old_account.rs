@@ -7,6 +7,8 @@
 //!
 //! With `NEW_OUT` the first two tests leave what they did in that folder, for the older version to look at.
 
+use azul_storage::ops::list_all;
+
 use super::*;
 use crate::log::{log_test::put_old_line, Line};
 
@@ -175,4 +177,26 @@ fn the_recovery_code_of_version_1_still_opens_everything() {
     assert!(old.pc("anna").connect().unwrap().members().is_err());
     owner.lockdown_cancel(&old.code).unwrap();
     reads_everything(&old.pc("anna").connect().unwrap(), "after a lockdown");
+}
+
+/// Version 1 named the folders by the first key itself, and its key changes do not carry it. While the file with the older keys is missing, the log "web" and
+/// a document "plan" answer that the older keys have not arrived yet, and no new folder begins. The file arrives, and the lines are there.
+#[test]
+fn a_space_of_version_1_waits_for_the_older_keys() {
+    let old = Old::unpack();
+    let space = old.pc("laptop").connect().unwrap().space("books", false).unwrap();
+    let at = list_all(space.bucket.as_ref(), "o/").unwrap()[0].key.clone();
+    let late = space.bucket.get(&at).unwrap();
+    space.bucket.delete(&at).unwrap();
+    let phone = old.pc("phone").connect().unwrap();
+    let space = phone.space("books", false).unwrap();
+    let names = || -> Vec<String> { list_all(space.bucket.as_ref(), "").unwrap().into_iter().map(|object| object.key).collect() };
+    let before = names();
+    for why in [space.log("web").map(|_| ()).unwrap_err(), space.document("plan").map(|_| ()).unwrap_err()] {
+        assert!(matches!(&why, DriveError::Corrupt { key, .. } if *key == at) && why.to_string().contains("have not arrived yet"), "{why}");
+    }
+    assert_eq!(names(), before);
+    space.bucket.put(&at, &late).unwrap();
+    reads_everything(&phone, "after the file has arrived");
+    assert_eq!(space.document("plan").unwrap().add(0, b"one").unwrap(), 1);
 }

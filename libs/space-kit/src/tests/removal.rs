@@ -373,8 +373,10 @@ fn older_keys_that_arrive_late_are_taken_when_they_come() {
     let late = space.bucket.get(&at).unwrap();
     space.bucket.delete(&at).unwrap();
     let again = pc.connect().unwrap().space("books", false).unwrap();
-    let why = again.log("web").map(|_| ()).unwrap_err();
-    assert!(matches!(&why, DriveError::Corrupt { key, .. } if *key == at) && why.to_string().contains("have not arrived yet"), "{why}");
+    // The log is found, and its second line is read. The first line waits for its key.
+    let log = again.log("web").unwrap();
+    assert_eq!(log.read(2, 10).unwrap()[0].text, "line of key 2");
+    assert!(matches!(log.read(1, 10), Err(DriveError::Corrupt { .. })));
     space.bucket.put(&at, &late).unwrap();
     assert_eq!(again.log("web").unwrap().read(1, 10).unwrap().len(), 2);
 }
