@@ -106,6 +106,9 @@ mod on_unix {
         // a process that got the number later than anybody in the group began: the group is not its own
         let later = Process { number: process.number, moment: format!("9{}", process.moment) };
         assert_eq!((later.end(What::ItsGroup), left.runs()), (Ended::NotItsGroup, Runs::Yes));
+        // the words of a damaged file: the start of the machine is right, the moment is no number
+        let damaged = Process { number: process.number, moment: format!("x{}", process.moment) };
+        assert_eq!((damaged.end(What::ItsGroup), left.runs()), (Ended::Failed(io::ErrorKind::InvalidData), Runs::Yes));
         assert_eq!(process.end(What::ItsGroup), Ended::Told);
         for _ in 0..200 {
             // whoever took it over waits for it
@@ -115,6 +118,24 @@ mod on_unix {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("{left} goes on");
+    }
+
+    #[test]
+    fn a_group_ends_also_while_nobody_has_waited_for_the_one_that_led_it() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 120 & echo $!"]).process_group(0).stdout(std::process::Stdio::piped());
+        let (mut child, process) = begun(command);
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
+        let left = Process::of(line.trim().parse().unwrap()).unwrap();
+        has_ended(&child);
+        assert_eq!((process.runs(), left.runs()), (Runs::Yes, Runs::Yes));
+        assert_eq!(process.end(What::ItsGroup), Ended::Told);
+        child.wait().unwrap();
+        assert!((0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            left.runs() == Runs::No
+        }), "{left} goes on");
     }
 
     #[test]

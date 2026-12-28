@@ -98,8 +98,29 @@ fn real(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
+/// What the program must never see, by where it really is.
+struct Hidden(Vec<PathBuf>);
+
+impl Hidden {
+    fn of(may: &May) -> Result<Hidden, Fault> {
+        match may.hidden.iter().find(|path| !path.is_absolute()) {
+            Some(path) => Err(Fault::Path { path: path.clone(), error: io::ErrorKind::InvalidInput }),
+            None => Ok(Hidden(may.hidden.iter().map(|path| real(path)).collect())),
+        }
+    }
+}
+
+/// Whether a file is one of `/proc`, wherever that is mounted.
+fn is_of_processes(place: &File) -> io::Result<bool> {
+    // SAFETY: the struct holds numbers only, all zero is a value of it, and it lives until the call returns.
+    let mut disk: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    done(libc::c_long::from(unsafe { libc::fstatfs(place.as_raw_fd(), &raw mut disk) }))?;
+    Ok(i64::from(disk.f_type) == i64::from(libc::PROC_SUPER_MAGIC))
+}
+
 /// Opens the place of a rule. It is judged by where it really leads, after it was opened: a link that somebody changes meanwhile changes nothing.
-fn opened(path: &Path, hidden: &[PathBuf]) -> Result<File, Fault> {
+fn opened(path: &Path, hidden: &Hidden) -> Result<File, Fault> {
     let fault = |error: &io::Error| Fault::Path { path: path.to_path_buf(), error: error.kind() };
     if !path.is_absolute() {
         return Err(Fault::Path { path: path.to_path_buf(), error: io::ErrorKind::InvalidInput });
@@ -111,23 +132,25 @@ fn opened(path: &Path, hidden: &[PathBuf]) -> Result<File, Fault> {
     if leads == Path::new("/") {
         return Err(Fault::OpensEverything(path.to_path_buf()));
     }
-    match hidden.iter().find(|hidden| hidden.starts_with(&leads) || leads.starts_with(hidden)) {
+    if is_of_processes(&place).map_err(|error| fault(&error))? && !path.starts_with("/proc") {
+        return Err(Fault::LeadsToProcesses(path.to_path_buf()));
+    }
+    match hidden.0.iter().find(|hidden| hidden.starts_with(&leads) || leads.starts_with(hidden)) {
         Some(hidden) => Err(Fault::OpensHidden { open: path.to_path_buf(), hidden: hidden.clone() }),
         None => Ok(place),
     }
 }
 
 /// Gives the list to the kernel.
-fn made(plan: &Plan, version: u32, hidden: &[PathBuf]) -> Result<OwnedFd, Fault> {
+fn made(plan: &Plan, version: u32, hidden: &Hidden) -> Result<OwnedFd, Fault> {
     let step = |error: io::Error| Fault::Step { step: Step::Landlock, error: error.raw_os_error().unwrap_or(0) };
     let handled = Handled { files: plan.files, ports: plan.ports, outside: plan.outside };
     // SAFETY: the call reads `length` bytes of `handled`, which is never more than it has, and its layout is the one of linux/landlock.h.
     let rules = new_handle(unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, &raw const handled, length(version), 0u32) }).map_err(step)?;
-    let hidden: Vec<PathBuf> = hidden.iter().map(|path| real(path)).collect();
     for rule in &plan.rules {
         let done = match rule {
             Rule::Below { path, rights, missing } => {
-                let place = match (opened(path, &hidden), missing) {
+                let place = match (opened(path, hidden), missing) {
                     (Ok(place), _) => place,
                     (Err(Fault::Path { error: io::ErrorKind::NotFound, .. }), Missing::IsPassedOver) => continue,
                     (Err(fault), _) => return Err(fault),
@@ -173,6 +196,10 @@ impl Started {
     }
 }
 
+/// The most bytes that the memory of a crashed program may have on the disk. 0 is for files alone: a machine that hands it to a program does so with 0
+/// too, and with 1 it does neither.
+const NO_CORE: u64 = 1;
+
 /// How often a program that somebody still writes to is started again, and the time between. A program that was made a moment ago is in the hands of
 /// every process that another thread has just begun, until that one has started its own program.
 const BUSY: u32 = 40;
@@ -197,7 +224,17 @@ pub fn start(words: Words, may: &May, offers: Offers, policy: Policy) -> Result<
     }
     // no version is a fault of the locks above
     let Landlock::Version(version) = offers.landlock else { return Err(files(Fault::NoLandlock(offers.landlock))) };
-    let rules = made(&Plan::of(&words.program, may, version), version, &may.hidden).map_err(files)?;
+    let hidden = Hidden::of(may).map_err(files)?;
+    let rules = made(&Plan::of(&words.program, may, version), version, &hidden).map_err(files)?;
+    if let Net::ByTheWatch { local: Some(folder), .. } = &may.net {
+        // the watch connects to every socket in it
+        opened(folder, &hidden).map_err(|fault| NotStarted::Refused(vec![(Which::Services, fault)]))?;
+    }
+    if words.group.as_ref().is_some_and(|group| group.as_raw_fd() < 3) {
+        // a stream of the program would stand in its place
+        return Err(NotStarted::Refused(vec![(Which::Limits, Fault::Step { step: Step::Group, error: libc::EBADF })]));
+    }
+    let above = filters(std::process::id()).map_err(NotStarted::System)?;
     let ready = || azlin_syscalls::linux::ready(may.calls).map_err(NotStarted::System);
     let (calls, mut ear) = ready()?;
     let calls = Arc::new(RwLock::new(calls));
@@ -236,7 +273,7 @@ pub fn start(words: Words, may: &May, offers: Offers, policy: Policy) -> Result<
             None => NotStarted::Program(error),
         }
     })?;
-    let checked = look(child.id()).and_then(|()| {
+    let checked = look(child.id(), above).and_then(|()| {
         let process = Process::of(child.id()).map_err(|error| (Which::Processes, Seen::Status(error.kind())))?;
         Ok((process, watched(ear, child.id(), &may.net, heard)?))
     });
@@ -254,7 +291,12 @@ pub fn start(words: Words, may: &May, offers: Offers, policy: Policy) -> Result<
 fn watched(ear: Ear, child: u32, net: &Net, heard: Option<Heard>) -> Result<Option<Watching>, (Which, Seen)> {
     let failed = |error: io::Error| (Which::Calls, Seen::Status(error.kind()));
     let Net::ByTheWatch { to, local } = net else {
-        let Some(heard) = heard else { return Ok(None) };
+        let heard = match (heard, net) {
+            (Some(heard), _) => heard,
+            // the watch looks at each `listen`: without it the program listens nowhere
+            (None, Net::Only { listen, .. }) if !listen.is_empty() => Box::new(|_| {}),
+            (None, _) => return Ok(None),
+        };
         // without one the calls are refused all the same, and nobody counts
         return ear.listener().map_err(failed)?.map(|listener| watch(listener, heard)).transpose().map_err(failed);
     };
@@ -272,7 +314,12 @@ fn files(fault: Fault) -> NotStarted {
     NotStarted::Refused(vec![(Which::Files, fault)])
 }
 
+/// Ends it with what it has started. A program that made a session of its own by then is only reached by the control group.
 fn end(mut child: Child) {
+    if let Ok(group) = i32::try_from(child.id()) {
+        // SAFETY: the child made this group before its program began, and nobody has waited for it: the number is its own.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
     // drop: one that has ended already cannot be ended again, and how it ended does not matter
     let _ = child.kill();
     let _ = child.wait();
@@ -289,7 +336,7 @@ fn pipe() -> io::Result<(File, OwnedFd)> {
 }
 
 /// What the kernel says of the new process. The program runs already, and nothing that it does can change these two lines back.
-fn look(child: u32) -> Result<(), (Which, Seen)> {
+fn look(child: u32, above: Option<u32>) -> Result<(), (Which, Seen)> {
     let status = fs::read_to_string(format!("/proc/{child}/status")).map_err(|error| (Which::Rights, Seen::Status(error.kind())))?;
     let says = |name: &str, value: &str| status.lines().filter_map(|line| line.split_once(':')).any(|(there, said)| there == name && said.trim() == value);
     if !says("NoNewPrivs", "1") {
@@ -298,13 +345,23 @@ fn look(child: u32) -> Result<(), (Which, Seen)> {
     if !says("Seccomp", "2") {
         return Err((Which::Calls, Seen::Filter));
     }
-    Ok(())
+    // both lines are passed on: when this process has a filter itself, only their number says that there is one more
+    match (above, filters(child).map_err(|error| (Which::Calls, Seen::Status(error.kind())))?) {
+        (Some(above), Some(has)) if has <= above => Err((Which::Calls, Seen::Filter)),
+        _ => Ok(()),
+    }
+}
+
+/// How many filters stand over a process; `None` for a kernel that does not say (before 5.9).
+fn filters(process: u32) -> io::Result<Option<u32>> {
+    let status = fs::read_to_string(format!("/proc/{process}/status"))?;
+    Ok(status.lines().find_map(|line| line.strip_prefix("Seccomp_filters:")?.trim().parse().ok()))
 }
 
 fn lock_of(step: Step) -> Which {
     match step {
         Step::Session | Step::Parent => Which::Processes,
-        Step::Group | Step::Limits => Which::Limits,
+        Step::Group | Step::Limits | Step::OpenFiles => Which::Limits,
         Step::Handles => Which::Handles,
         Step::NoNewRights => Which::Rights,
         Step::OwnProcess | Step::Landlock | Step::TryLandlock => Which::Files,
@@ -373,7 +430,7 @@ impl Inside {
                 }
                 done(libc::c_long::from(libc::fcntl(handle.as_raw_fd(), libc::F_SETFD, 0))).map_err(at(Step::Handles))?;
             }
-            for (which, most) in [(libc::RLIMIT_CORE, 0), (libc::RLIMIT_NOFILE, self.limits.open), (libc::RLIMIT_FSIZE, self.limits.file)] {
+            for (which, most) in [(libc::RLIMIT_CORE, NO_CORE), (libc::RLIMIT_FSIZE, self.limits.file)] {
                 let limit = libc::rlimit { rlim_cur: most, rlim_max: most };
                 done(libc::c_long::from(libc::setrlimit(which, &raw const limit))).map_err(at(Step::Limits))?;
             }
@@ -390,11 +447,19 @@ impl Inside {
             if root >= 0 {
                 return Err((Step::TryLandlock, io::Error::from_raw_os_error(libc::ENOTRECOVERABLE)));
             }
+            // any other error says nothing of Landlock
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EACCES) {
+                return Err((Step::TryLandlock, error));
+            }
         }
         match self.calls.try_read() {
-            Ok(calls) => calls.enter().map_err(at(Step::Calls)),
-            Err(_) => Err((Step::Calls, io::Error::from_raw_os_error(libc::EBUSY))),
+            Ok(calls) => calls.enter().map_err(at(Step::Calls))?,
+            Err(_) => return Err((Step::Calls, io::Error::from_raw_os_error(libc::EBUSY))),
         }
+        let limit = libc::rlimit64 { rlim_cur: self.limits.open, rlim_max: self.limits.open };
+        // SAFETY: the kernel reads one struct, which lives until the call returns. Every list lets a process set its own limits.
+        done(unsafe { libc::syscall(libc::SYS_prlimit64, 0, libc::RLIMIT_NOFILE, &raw const limit, std::ptr::null_mut::<libc::rlimit64>()) }).map_err(at(Step::OpenFiles))
     }
 
     fn open_own_process(&self) -> io::Result<()> {

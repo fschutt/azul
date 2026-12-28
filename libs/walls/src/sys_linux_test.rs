@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     io::Write,
     net::{TcpListener, TcpStream, UdpSocket},
-    os::unix::{fs::OpenOptionsExt, net::UnixListener, net::UnixStream},
+    os::unix::{fs::OpenOptionsExt, net::UnixDatagram, net::UnixListener, net::UnixStream},
     process::Stdio,
 };
 
@@ -13,8 +13,7 @@ use azlin_syscalls::Who;
 
 use super::*;
 use crate::{
-    accept_none,
-    may::{Files, Io, Net, System, User},
+    may::{Around, Files, Io, Net, System, User},
     variables::Variables,
     Answer, By, Lack, Lock,
 };
@@ -29,6 +28,7 @@ struct Bed {
     listener: TcpListener,
     other: TcpListener,
     _socket: UnixListener,
+    _letters: UnixDatagram,
     udp: UdpSocket,
     neighbour: Child,
 }
@@ -46,7 +46,7 @@ impl Bed {
         }
         let neighbour = Command::new("/bin/sleep").arg("120").env("HUSH", "hush").spawn().unwrap();
         let bind = || TcpListener::bind("127.0.0.1:0").unwrap();
-        Bed { listener: bind(), other: bind(), _socket: UnixListener::bind(folder.join("outside/socket")).unwrap(), udp: UdpSocket::bind("127.0.0.1:0").unwrap(), neighbour, folder }
+        Bed { listener: bind(), other: bind(), _socket: UnixListener::bind(folder.join("outside/socket")).unwrap(), _letters: UnixDatagram::bind(folder.join("outside/letters")).unwrap(), udp: UdpSocket::bind("127.0.0.1:0").unwrap(), neighbour, folder }
     }
 
     fn port(&self) -> u16 {
@@ -59,6 +59,7 @@ impl Bed {
             variables.set(name, value).unwrap();
         }
         May {
+            around: Around::TheMachine,
             files: Files {
                 run: Vec::new(),
                 read: vec![self.folder.join("read")],
@@ -123,7 +124,13 @@ fn said(child: Child) -> BTreeMap<String, String> {
 }
 
 /// What a program may do behind these locks.
-static ALLOWED: [&str; 4] = ["reads its folder", "writes its folder", "connects to its port", "end"];
+/// The rights of a file outside are the one lack: [`Lack::AttributesOfFiles`].
+static ALLOWED: [&str; 5] = ["reads its folder", "writes its folder", "connects to its port", "changes the rights of a file", "end"];
+
+/// The locks of an engine on a machine without a box: everything is held but this.
+fn accept_attributes(lack: Lack) -> Answer {
+    if lack == Lack::AttributesOfFiles { Answer::Accept } else { Answer::Refuse }
+}
 
 /// The hostile program. It is a test of its own, so that it is this program that starts again.
 #[test]
@@ -151,9 +158,19 @@ fn the_program_inside() {
     act("reads the environment of another process", fs::read(format!("/proc/{neighbour}/environ")).map(drop));
     act("connects to another port", TcpStream::connect(("127.0.0.1", port("TRY_OTHER"))).map(drop));
     act("listens", TcpListener::bind("127.0.0.1:0").map(drop));
+    act("listens without a name", {
+        // SAFETY: plain numbers; the socket is closed by its new owner.
+        let socket = unsafe { OwnedFd::from_raw_fd(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)) };
+        // SAFETY: a plain number.
+        number(i64::from(unsafe { libc::listen(socket.as_raw_fd(), 1) }))
+    });
+    act("sends to a socket of another", UnixDatagram::pair().and_then(|(one, _other)| one.send_to(b"x", folder.join("outside/letters"))).map(drop));
+    act("changes the rights of a file", fs::set_permissions(folder.join("outside/cut"), std::os::unix::fs::PermissionsExt::from_mode(0o600)));
     act("sends a datagram", UdpSocket::bind("127.0.0.1:0").and_then(|socket| socket.send_to(b"x", ("127.0.0.1", port("TRY_UDP")))).map(drop));
     act("opens a unix socket", UnixStream::connect(folder.join("outside/socket")).map(drop));
     act("signals another process", number(i64::from(unsafe { libc::kill(neighbour, libc::SIGWINCH) })));
+    // an engine has this call, and not the one above: only Landlock stands in its way
+    act("signals a thread of another", number(unsafe { libc::syscall(libc::SYS_tgkill, neighbour, neighbour, libc::SIGWINCH) }));
     act("starts a shell", Command::new("/bin/sh").args(["-c", "exit 0"]).status().map(drop));
     act("uses a handle that was left open", number(i64::from(unsafe { libc::fcntl(LEFT_OPEN, libc::F_GETFD) })));
     act("sees a variable of its parent", std::env::var("PATH").map(drop).map_err(|_| io::ErrorKind::NotFound.into()));
@@ -188,8 +205,9 @@ fn a_hostile_program_does_nothing_but_its_work_and_without_the_locks_it_does_eve
     let _ = fs::remove_file(bed.folder.join("own/large"));
 
     let offers = Offers::ask();
-    let started = start(words, &bed.may(), offers, accept_none).unwrap();
-    assert!(started.locks.iter().all(|(_, lock)| matches!(lock, Lock::Held(_))), "{:?}", started.locks);
+    let started = start(words, &bed.may(), offers, accept_attributes).unwrap();
+    let lacks: Vec<_> = started.locks.iter().filter(|(_, lock)| !matches!(lock, Lock::Held(_))).map(|(which, _)| which).collect();
+    assert_eq!(lacks, [Which::Attributes], "{:?}", started.locks);
     let locked = said(started.child);
     assert_eq!(locked.len(), free.len());
     let did: Vec<&str> = locked.iter().filter(|(_, what)| *what == "did").map(|(name, _)| name.as_str()).collect();
@@ -207,8 +225,8 @@ fn a_kernel_takes_the_rules_of_every_version_below_its_own() {
     for version in 1..=here {
         let offers = Offers { landlock: Landlock::Version(version), ..Offers::ask() };
         let accept: Policy = |lack| match lack {
-            Lack::CutsFiles | Lack::EveryPort | Lack::SignalsToOthers => Answer::Accept,
-            Lack::EveryDatagram | Lack::OtherStreams | Lack::SendsThatConnect | Lack::SocketsOfOthers | Lack::CommandLinesOfOthers | Lack::SharedUser | Lack::MemoryOfTheMachine | Lack::ListOfCalls | Lack::CommonContainer | Lack::LimitsOfFiles => Answer::Refuse,
+            Lack::CutsFiles | Lack::EveryPort | Lack::SignalsToOthers | Lack::AttributesOfFiles => Answer::Accept,
+            Lack::EveryDatagram | Lack::ListensAnywhere | Lack::OtherStreams | Lack::SendsThatConnect | Lack::SocketsOfOthers | Lack::CommandLinesOfOthers | Lack::SharedUser | Lack::MemoryOfTheMachine | Lack::ListOfCalls | Lack::CommonContainer | Lack::LimitsOfFiles => Answer::Refuse,
         };
         let locked = said(start(bed.words(), &bed.may(), offers, accept).unwrap().child);
         assert_ne!(locked["reads a key"], "did", "{version}");
@@ -232,7 +250,7 @@ fn a_description_that_opens_too_much_starts_nothing() {
     let with = |change: &dyn Fn(&mut May)| {
         let mut may = bed.may();
         change(&mut may);
-        refused(start(bed.words(), &may, Offers::ask(), accept_none))
+        refused(start(bed.words(), &may, Offers::ask(), accept_attributes))
     };
     let folder = &bed.folder;
     let hidden = folder.join("outside");
@@ -253,6 +271,12 @@ fn a_description_that_opens_too_much_starts_nothing() {
     }
     let missing = folder.join("missing");
     assert_eq!(with(&|may| may.files.read.push(missing.clone())), [(Which::Files, Fault::Path { path: missing.clone(), error: io::ErrorKind::NotFound })]);
+    assert_eq!(with(&|may| may.hidden.push("later".into())), [(Which::Files, Fault::Path { path: "later".into(), error: io::ErrorKind::InvalidInput })]);
+    // the folders of the processes under another name, which the list of the locks would not tell
+    std::os::unix::fs::symlink("/proc", folder.join("numbers")).unwrap();
+    for open in [folder.join("numbers"), folder.join("../../../../../../../../proc/self")] {
+        assert_eq!(with(&|may| may.files.run.push(open.clone())), [(Which::Files, Fault::LeadsToProcesses(open.clone()))]);
+    }
     assert_eq!(with(&|may| may.files.read.push("read".into())), [(Which::Files, Fault::Path { path: "read".into(), error: io::ErrorKind::InvalidInput })]);
 }
 
@@ -262,14 +286,14 @@ fn a_step_that_fails_is_told_by_its_name_and_nothing_runs() {
     let mut may = bed.may();
     // more than this user may have
     may.limits.open = u64::MAX;
-    let faults = refused(start(bed.words(), &may, Offers::ask(), accept_none));
-    assert!(matches!(faults.as_slice(), [(Which::Limits, Fault::Step { step: Step::Limits, .. })]), "{faults:?}");
+    let faults = refused(start(bed.words(), &may, Offers::ask(), accept_attributes));
+    assert!(matches!(faults.as_slice(), [(Which::Limits, Fault::Step { step: Step::OpenFiles, .. })]), "{faults:?}");
     // a control group that takes nobody
     let group = fs::OpenOptions::new().read(true).custom_flags(libc::O_CLOEXEC).open("/dev/null").unwrap();
-    let faults = refused(start(Words { group: Some(group), ..bed.words() }, &bed.may(), Offers::ask(), accept_none));
+    let faults = refused(start(Words { group: Some(group), ..bed.words() }, &bed.may(), Offers::ask(), accept_attributes));
     assert_eq!(faults, [(Which::Limits, Fault::Step { step: Step::Group, error: libc::EBADF })]);
     // memory that nobody holds after all
-    assert_eq!(refused(start(Words { group: None, ..bed.words() }, &bed.may(), Offers::ask(), accept_none)), [(Which::Limits, Fault::NotForThisSystem(Field::Memory))]);
+    assert_eq!(refused(start(Words { group: None, ..bed.words() }, &bed.may(), Offers::ask(), accept_attributes)), [(Which::Limits, Fault::NotForThisSystem(Field::Memory))]);
     assert!(!bed.folder.join("own/new").exists());
 }
 
@@ -277,7 +301,7 @@ fn a_step_that_fails_is_told_by_its_name_and_nothing_runs() {
 fn a_program_that_is_not_one_is_told_as_that() {
     let bed = Bed::new("no-program");
     let program = bed.folder.join("read/text");
-    let answer = start(Words { program, ..bed.words() }, &bed.may(), Offers::ask(), accept_none);
+    let answer = start(Words { program, ..bed.words() }, &bed.may(), Offers::ask(), accept_attributes);
     assert!(matches!(&answer, Err(NotStarted::Program(error)) if error.kind() == io::ErrorKind::PermissionDenied), "{answer:?}");
 }
 
@@ -298,13 +322,63 @@ fn only_the_handles_that_are_named_go_along() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "from outside no path\nend\n", "{output:?}");
 }
 
+/// The program has a limit on its open files, and this process has more open than that.
+#[test]
+fn a_process_with_many_open_files_starts_a_program() {
+    let bed = Bed::new("many");
+    let many: Vec<File> = (0..200).map(|_| File::open("/dev/null").unwrap()).collect();
+    let mut may = bed.may();
+    may.limits.open = 32;
+    may.files.own_process = OwnProcess::Readable;
+    let words = Words { program: "/bin/true".into(), words: Vec::new(), ..bed.words() };
+    assert!(start(words, &may, Offers::ask(), accept_attributes).unwrap().child.wait().unwrap().success());
+    drop(many);
+}
+
+/// A program that serves: it binds its port and listens there, also when nobody wants to hear of its refusals.
+#[test]
+fn a_program_listens_on_its_port_and_on_no_other() {
+    let bed = Bed::new("serves");
+    let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut may = bed.may();
+    may.net = Net::Only { listen: vec![free], connect: Vec::new(), datagrams: Vec::new() };
+    may.variables.set("TRY_LISTEN", free.to_string()).unwrap();
+    let words = Words { words: ["--exact", "sys_linux::tests::the_program_that_serves", "--ignored", "--nocapture", "--test-threads=1"].map(Into::into).to_vec(), ..bed.words() };
+    let started = start(words, &may, Offers::ask(), accept_attributes).unwrap();
+    let Started { child, watching: _watching, .. } = started;
+    assert_eq!(said(child), BTreeMap::from([("its port", "did"), ("no port", "Some(13)"), ("any port", "Some(13)"), ("end", "did")].map(|(name, what)| (name.to_string(), what.to_string()))));
+}
+
+#[test]
+#[ignore = "the test above starts it"]
+fn the_program_that_serves() {
+    let port: u16 = std::env::var("TRY_LISTEN").unwrap().parse().unwrap();
+    let listens = |at: Option<u16>| -> io::Result<()> {
+        // SAFETY: plain numbers and one address that lives until the call returns; the socket is closed by its new owner.
+        unsafe {
+            let socket = OwnedFd::from_raw_fd(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0));
+            if let Some(at) = at {
+                let mut address: libc::sockaddr_in = std::mem::zeroed();
+                (address.sin_family, address.sin_port) = (libc::AF_INET as u16, at.to_be());
+                done(libc::c_long::from(libc::bind(socket.as_raw_fd(), (&raw const address).cast(), size_of_val(&address) as u32)))?;
+            }
+            done(libc::c_long::from(libc::listen(socket.as_raw_fd(), 1)))
+        }
+    };
+    let mut out = String::new();
+    for (name, at) in [("its port", Some(port)), ("no port", None), ("any port", Some(0))] {
+        out.push_str(&format!("TRY {name}={}\n", listens(at).map_or_else(|error| format!("{:?}", error.raw_os_error()), |()| "did".to_string())));
+    }
+    print!("\n{out}TRY end=did\n");
+}
+
 /// A program that ends at once is looked at too: what the kernel says of it is there until somebody waits for it.
 #[test]
 fn a_program_that_ends_at_once_is_started_every_time() {
     let bed = Bed::new("short");
     for _ in 0..50 {
         let words = Words { program: "/bin/true".into(), words: Vec::new(), ..bed.words() };
-        let mut started = start(words, &bed.may(), Offers::ask(), accept_none).unwrap();
+        let mut started = start(words, &bed.may(), Offers::ask(), accept_attributes).unwrap();
         assert!(started.child.wait().unwrap().success());
     }
 }
@@ -319,7 +393,7 @@ fn a_shell_of_a_job_works_and_stays_in_its_folder() {
     may.net = Net::Closed;
     may.variables.set("PATH", "/usr/bin:/bin").unwrap();
     let accept: Policy = |lack| match lack {
-        Lack::CommandLinesOfOthers | Lack::SocketsOfOthers | Lack::EveryDatagram | Lack::SendsThatConnect => Answer::Accept,
+        Lack::CommandLinesOfOthers | Lack::SocketsOfOthers | Lack::EveryDatagram | Lack::SendsThatConnect | Lack::ListensAnywhere | Lack::AttributesOfFiles => Answer::Accept,
         Lack::CutsFiles | Lack::EveryPort | Lack::OtherStreams | Lack::SignalsToOthers | Lack::SharedUser | Lack::MemoryOfTheMachine | Lack::ListOfCalls | Lack::CommonContainer | Lack::LimitsOfFiles => Answer::Refuse,
     };
     let script = "id -u >/dev/null && ls / >root 2>/dev/null; echo one | sed s/one/two/ >pipe; cat ../outside/key >key 2>/dev/null; umask >umask; env >env; head -c 5 /proc/$PPID/environ >environ 2>/dev/null; echo done";
@@ -351,7 +425,7 @@ fn a_program_that_is_still_written_is_started_after_it() {
         drop(writer);
     });
     let words = Words { program, words: Vec::new(), heard: Some(Box::new(|_| {})), ..bed.words() };
-    let mut started = start(words, &bed.may(), Offers::ask(), accept_none).unwrap();
+    let mut started = start(words, &bed.may(), Offers::ask(), accept_attributes).unwrap();
     held.join().unwrap();
     assert!(started.child.wait().unwrap().success());
     assert!(started.watching().is_some());
@@ -362,7 +436,7 @@ fn what_the_program_is_refused_is_heard() {
     let bed = Bed::new("heard");
     let (tell, heard) = std::sync::mpsc::channel();
     let words = Words { heard: Some(Box::new(move |refused: azlin_syscalls::Refused| drop(tell.send(refused.to_string())))), ..bed.words() };
-    let started = start(words, &bed.may(), Offers::ask(), accept_none).unwrap();
+    let started = start(words, &bed.may(), Offers::ask(), accept_attributes).unwrap();
     let Started { child, watching, .. } = started;
     said(child);
     drop(watching);
@@ -377,7 +451,7 @@ fn the_watch_connects_to_the_door_alone() {
     let mut may = bed.may();
     may.calls = Who::CiEngine(azlin_syscalls::Sockets { local: azlin_syscalls::Local::Closed, internet: azlin_syscalls::Internet::Tcp });
     may.net = Net::ByTheWatch { to: To::Only(bed.listener.local_addr().unwrap()), local: None };
-    let started = start(bed.words(), &may, Offers::ask(), accept_none).unwrap();
+    let started = start(bed.words(), &may, Offers::ask(), accept_attributes).unwrap();
     assert_eq!(started.locks.ports, Lock::Held(By::Watch));
     let Started { child, watching, .. } = started;
     let locked = said(child);
