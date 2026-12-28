@@ -480,3 +480,28 @@ fn the_package_has_the_files_and_the_server_puts_the_page_script_into_its_pages(
     assert_eq!(names.iter().filter(|name| name.starts_with("files/_azl/rt/")).count(), 4);
     assert!(names.iter().any(|name| name.starts_with("variants/br/_azl/app/") && name.ends_with(".pak")), "{names:?}");
 }
+
+/// The runtime of [`kit`] in one file, as `pack.mjs` writes it.
+fn packed(parts: &[(&str, &str)]) -> Vec<u8> {
+    let list: String = parts.iter().map(|(name, text)| format!("file {name} {}\n", text.len())).collect();
+    let bytes: String = parts.iter().map(|(_, text)| *text).collect();
+    format!("azlin-php-browser 1\n{list}\n{bytes}").into_bytes()
+}
+
+#[test]
+fn the_one_file_of_a_release_is_the_runtime_or_nothing() {
+    let parts = [("LICENSES.txt", "words"), ("php.js", "js\n\nmore"), ("php.wasm", "wasm"), ("php.wasm.br", "br")];
+    let good = packed(&parts);
+    let kit = Kit::unpack(&good).unwrap();
+    let files: BTreeMap<&str, &[u8]> = kit.files.iter().map(|(name, bytes)| (*name, bytes.as_slice())).collect();
+    assert_eq!(files, BTreeMap::from([("LICENSES.txt", &b"words"[..]), ("php.js", b"js\n\nmore"), ("php.wasm", b"wasm")]));
+    assert_eq!(kit.wasm_br.as_deref(), Some(&b"br"[..]));
+    let more = [good.clone(), b"x".to_vec()].concat();
+    let twice = packed(&[parts[0], parts[1], parts[2], parts[2]]);
+    let later = String::from_utf8(good.clone()).unwrap().replace("browser 1", "browser 2").into_bytes();
+    let huge = b"azlin-php-browser 1\nfile php.wasm 18446744073709551615\n\n".to_vec();
+    for (bytes, why) in [(&good[..good.len() - 1], "not whole"), (&more, "more in it"), (&twice, "twice"), (&packed(&parts[..2]), "php.wasm is missing"), (&later, "another version"), (&huge, "not whole"), (b"", "no end"), (&[b'a'; 4096], "no end")] {
+        let failure = Kit::unpack(bytes).unwrap_err();
+        assert!(failure.message.contains(why), "{why}: {}", failure.message);
+    }
+}

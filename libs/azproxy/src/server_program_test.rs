@@ -179,3 +179,29 @@ fn an_install_takes_no_release_that_an_update_refuses() {
     assert_eq!(fetch(&ahead, "x86_64-unknown-linux-musl").unwrap_err().code, "needs-newer");
     assert!(!ahead.cache.join("azproxy-x86_64-unknown-linux-musl").exists());
 }
+
+#[test]
+fn php_for_browsers_comes_from_the_signed_release_and_from_nowhere_else() {
+    let dir = TempDir::new("azproxy-php-browser");
+    let keys = release();
+    let php = b"azlin-php-browser 1 and more".to_vec();
+    let text = format!("{}file package-php-browser azproxy-package-php-browser {} {}\n", manifest(b"p", NOW), sha(&php), php.len());
+    let from = source(&dir, &keys, &text, b"p");
+    let there = dir.path().join("source/azproxy/azproxy-package-php-browser");
+    std::fs::write(&there, b"azlin-php-browser 1 and evil").unwrap();
+    assert!(php_for_browsers(&from).unwrap_err().message.contains("the manifest says"));
+    assert!(!from.cache.join("php-browser").exists());
+    std::fs::write(&there, &php).unwrap();
+    assert_eq!(php_for_browsers(&from).unwrap(), Some(php.clone()));
+    // the kept file is taken without the source, and a kept one that was changed is fetched again
+    std::fs::write(&there, b"other").unwrap();
+    assert_eq!(php_for_browsers(&from).unwrap(), Some(php.clone()));
+    std::fs::write(&there, &php).unwrap();
+    std::fs::write(from.cache.join("php-browser"), b"changed").unwrap();
+    assert_eq!(php_for_browsers(&from).unwrap(), Some(php));
+    let other = ServerSource { release: Some(release_hex(&release())), ..from };
+    assert!(php_for_browsers(&other).unwrap_err().message.contains("not signed by the release key"));
+
+    let dir = TempDir::new("azproxy-php-browser-none");
+    assert_eq!(php_for_browsers(&source(&dir, &keys, &manifest(b"p", NOW), b"p")).unwrap(), None);
+}
