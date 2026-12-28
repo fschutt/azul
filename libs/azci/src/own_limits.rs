@@ -94,6 +94,18 @@ impl Limits {
     }
 }
 
+/// The line that a job begins with when this machine gives it less than the approved line asks for, and `None` when it gives all of it. The job starts with
+/// what there is: it does not wait for a larger machine.
+pub fn less_text(mut asked: Limits, mut given: Limits) -> Option<String> {
+    let less: Vec<String> = NAMES
+        .iter()
+        .zip(asked.fields().into_iter().zip(given.fields()))
+        .filter(|(_, (asked, given))| given < asked)
+        .map(|(name, (asked, given))| format!("{name} {given} instead of {asked}{}", if matches!(*name, "memory" | "disk" | "log") { " MB" } else { "" }))
+        .collect();
+    (!less.is_empty()).then(|| format!("this machine is smaller than azci.json asks for: the job gets {}", less.join(", ")))
+}
+
 /// The memory of this machine in MB.
 pub fn memory_mb() -> Option<u64> {
     let text = fs::read_to_string("/proc/meminfo").ok()?;
