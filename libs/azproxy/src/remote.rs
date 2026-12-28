@@ -67,6 +67,12 @@ pub fn failure_of(words: &Words) -> Failure {
     Failure::new(status, code, describe(words))
 }
 
+/// What a script said last.
+fn last_words(output: &Output) -> String {
+    let lines: Vec<&str> = output.stderr.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().map(|line| line.strip_prefix("azproxy: ").unwrap_or(line)).collect();
+    if lines.is_empty() { "the server could not do it now".to_string() } else { lines.join(" / ") }
+}
+
 /// The sentence for a script that ended with an error.
 #[must_use]
 pub fn script_failure(output: &Output, step: &str) -> Failure {
@@ -90,6 +96,8 @@ pub fn script_failure(output: &Output, step: &str) -> Failure {
         }
         "sites-full" => ("sites-full", format!("the proxy serves {} sites already, the most it takes (setting sites): take one away first", crate::limits::Limits::default().sites)),
         other if !other.is_empty() => ("script", format!("the script said {other}")),
+        // The azproxy of the server says that it can be tried again: nobody knows more than that.
+        _ if output.code == exit::TRY_LATER => return Failure::new(exit::TRY_LATER, "no-answer", format!("{step}: {}", last_words(output))),
         _ => {
             let tail: Vec<&str> = output.stderr.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect();
             ("script", format!("the script ended with status {}{}", output.code, if tail.is_empty() { String::new() } else { format!(": {}", tail.join(" / ")) }))
