@@ -18,7 +18,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    checks::Check,
+    checks::{Check, Fix, Level},
     dns::normalize_name,
     groups::Groups,
     pages::Pages,
@@ -28,7 +28,7 @@ use crate::{
     mail_move::{lines_now, Holder, MailMove},
     policy::PeerRule,
     record::{Header, Kind, SUITE_PLAIN},
-    ssh::{valid_host, HostKey, HostKeyRecord},
+    ssh::{valid_host, HostKey, HostKeyRecord, TakesPasswords},
     ssh_keys::KeyRef,
     stalwart_plan::{Release, StepId, StepState},
     wants::Wants,
@@ -256,9 +256,26 @@ pub struct Server {
     /// belong to another server later, this number cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u64>,
+    /// Whether it takes passwords, when a look or the app said so last.
+    #[serde(default)]
+    pub passwords: TakesPasswords,
+    /// The password of the login, which also opens the console of the provider.
+    #[serde(default)]
+    pub login_password: LoginPassword,
     /// What was done on it from this app, the newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<Done>,
+}
+
+/// Who knows the password of the login of a server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoginPassword {
+    #[default]
+    NotSaid,
+    /// Somebody typed it, so it stands in an e-mail or on a page of the provider.
+    Typed,
+    /// The app made it. It is in the key store of this computer ([`crate::ssh_password::password_name`]).
+    Kept,
 }
 
 /// How work on a server went.
@@ -289,7 +306,32 @@ pub struct NewServer {
     pub roles: Vec<ServerRole>,
 }
 
+/// The ids of the lines of [`Server::door_checks`].
+const DOOR: [&str; 2] = ["passwords", "login-password"];
+
 impl Server {
+    /// Puts the lines about the way in to what a look found: whether passwords are on, and whether the mailed one still opens the console.
+    pub fn note_door(&mut self) {
+        self.checks.retain(|check| !DOOR.contains(&check.id.as_str()));
+        let checks = self.door_checks();
+        self.checks.extend(checks);
+    }
+
+    fn door_checks(&self) -> Vec<Check> {
+        let [passwords, login] = DOOR;
+        let of_passwords = match self.passwords {
+            TakesPasswords::Yes => Some(Check::new(passwords, Level::Warn, Words::new("azworkspace-check-passwords-on")).fixed_by(Fix::PasswordsOff)),
+            TakesPasswords::No => Some(Check::new(passwords, Level::Ok, Words::new("azworkspace-check-passwords-off"))),
+            TakesPasswords::NotSaid => None,
+        };
+        let of_login = match self.login_password {
+            LoginPassword::Typed => Some(Check::new(login, Level::Warn, Words::new("azworkspace-check-login-password-typed").arg("user", self.user.as_str())).fixed_by(Fix::NewPassword)),
+            LoginPassword::Kept => Some(Check::new(login, Level::Ok, Words::new("azworkspace-check-login-password-kept").arg("user", self.user.as_str()))),
+            LoginPassword::NotSaid => None,
+        };
+        of_passwords.into_iter().chain(of_login).collect()
+    }
+
     /// A server of which nothing is known but its place.
     pub(crate) fn named(id: &str, name: &str, host: &str, port: u16, user: &str) -> Server {
         Server {
@@ -312,6 +354,8 @@ impl Server {
             classical_key: None,
             openssh: String::new(),
             order: None,
+            passwords: TakesPasswords::NotSaid,
+            login_password: LoginPassword::NotSaid,
             history: Vec::new(),
         }
     }

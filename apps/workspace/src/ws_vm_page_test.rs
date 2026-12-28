@@ -104,9 +104,10 @@ fn next_waits_until_a_vendor_was_opened_and_the_page_has_its_steps_and_the_key()
         }
         assert!(steps.iter().any(|step| step.contains(vendor.button(PageLanguage::English)) || vendor.first == FirstWay::NotSaid), "{}: the button that orders is named", vendor.id);
         push(&mut m.ws, act(VmAct::Next));
-        assert!(has_id(&drawn(&m), "workspace-server-host"));
-        assert_eq!(has_id(&drawn(&m), "workspace-vendor-password"), vendor.first == FirstWay::Password, "{}", vendor.id);
-        assert_eq!(has_id(&drawn(&m), "workspace-first-login-password"), vendor.first == FirstWay::Password, "{}", vendor.id);
+        let mails = matches!(vendor.first, FirstWay::Password { .. });
+        assert_eq!(has_id(&drawn(&m), "workspace-server-host"), vendor.first != FirstWay::Windows);
+        assert_eq!(has_id(&drawn(&m), "workspace-vendor-password"), mails, "{}", vendor.id);
+        assert_eq!(has_id(&drawn(&m), "workspace-first-login-password"), mails, "{}", vendor.id);
     }
 }
 

@@ -158,6 +158,10 @@ pub(crate) fn run_step(
 pub fn check_host(ssh: &dyn SshTransport, target: &Target, limits: &Limits) -> Outcome<HostCheck> {
     let probe = probe_script();
     let output = ssh.run(target, &probe, timeout(limits, 120))?;
+    // its shell knows no `sh`
+    if output.code != 0 && output.stderr.contains("is not recognized as") {
+        return Err(Words::new("azworkspace-check-not-linux").arg("system", "Windows"));
+    }
     if output.code != 0 {
         return Err(Words::new("azworkspace-install-failed").arg("step", StepId::HostCheck.name()).arg("code", output.code).arg("detail", last_line(&output.stderr, &[])));
     }

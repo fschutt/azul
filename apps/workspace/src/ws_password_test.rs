@@ -25,7 +25,7 @@ fn asked() -> Ws {
 
 fn ended_of(ws: &Ws) -> Ended {
     match &ws.sheet {
-        Sheet::Password { address, password, ended: Some(ended) } => {
+        Sheet::Password { address, password, shown: crate::ws::PasswordShown::Once(Some(ended)) } => {
             assert_eq!((address.as_str(), password.as_str()), ("ben@example.org", crate::ws_fakes::SAMPLE_PASSWORD));
             Ended::clone(ended)
         }
@@ -64,7 +64,7 @@ fn a_mailbox_that_is_not_on_the_server_can_be_made_again() {
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some(GONE));
     assert!(ws.workspace.person("bella@example.org").is_some_and(|p| !p.may_have_mailbox()));
     crate::ws_e2e::press(&mut ws, Act::MakeMailbox("bella@example.org".to_string()));
-    assert!(matches!(&ws.sheet, Sheet::Password { ended: None, .. }), "a new mailbox had nothing to end");
+    assert!(matches!(&ws.sheet, Sheet::Password { shown: crate::ws::PasswordShown::Once(None), .. }), "a new mailbox had nothing to end");
 }
 
 #[test]

@@ -561,6 +561,16 @@ fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
         ask_password_once(ws, server);
         return;
     }
+    // these two ask first
+    let asks = match fix {
+        Fix::PasswordsOff => Some(crate::ws_key_work::KeyAct::PasswordOffAsk(server.to_string())),
+        Fix::NewPassword => Some(crate::ws_key_work::KeyAct::NewPasswordAsk(server.to_string())),
+        _ => None,
+    };
+    if let Some(ask) = asks {
+        crate::ws_sshkeys::reduce(ws, crate::ws_sshkeys::SshAct::Key(ask), out);
+        return;
+    }
     let (job, busy) = match fix {
         Fix::InstallAgain => (ws_jobs::install_job(ws, server), "azworkspace-busy-install"),
         _ => (ws_jobs::fix_job(ws, server, fix), "azworkspace-busy-fix"),
@@ -832,7 +842,7 @@ fn lines_of(ws: &Ws, domain: &str) -> Vec<azworkspace_core::dns_records::Expecte
 
 /// Whether the app makes this repair on the server itself.
 const fn repairs_server(fix: Fix) -> bool {
-    matches!(fix, Fix::RestartService | Fix::OpenPorts | Fix::GetCertificate | Fix::InstallAgain | Fix::AddKey)
+    matches!(fix, Fix::RestartService | Fix::OpenPorts | Fix::GetCertificate | Fix::InstallAgain | Fix::AddKey | Fix::PasswordsOff | Fix::NewPassword)
 }
 
 /// Whether pressing the line `id` changes something on servers. The others open the page of the line.
