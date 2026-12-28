@@ -681,8 +681,9 @@ impl Instance {
     ///
     /// # Errors
     ///
-    /// Those of [`engine::line`].
+    /// Those of [`engine::line`], and what the server lacks to keep an app to its files.
     pub(crate) fn line(&self, listens: Option<&Listens>, command: &[String]) -> Result<Line, NoLine> {
+        engine::may_start(engine::kept(&self.ctx.engine))?;
         self.linked.call_once(|| {
             if let Some((line, store)) = engine::compile_line(&self.ctx.engine, &self.plan) {
                 self.ctx.compiled.give(&self.ctx, &line, &store, &engine::code_folder(&self.run_dir), &self.site.logs);
