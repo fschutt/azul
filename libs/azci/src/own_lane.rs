@@ -40,7 +40,9 @@ use crate::{
     job_run::{self, StepReport},
     native_linux, nodejs, own_box,
     own_end::{BoxEnd, Has, Left, Limit, NotStarted, Refused},
-    own_limits, private, processor, runner, system,
+    own_limits,
+    own_size::Size,
+    private, processor, runner, system,
     tool_version::{self, Ours, Program},
     verdict::{JobVerdict, Lane},
     workflow::{self, Workflow},
@@ -1134,11 +1136,19 @@ impl Record {
     }
 }
 
+/// Says at the start of a job when this machine gives it less than it asks for, and keeps that for its result.
+fn note_size(job: &Job, size: Size) -> Result<(), String> {
+    size.at_the_start().iter().for_each(|text| crate::ci_log::line(job, text));
+    job.write_state(&State { size, ..job.state() }).map_err(|e| e.to_string())
+}
+
 fn end(job: &Job, status: Status, exit: Option<i32>, signal: Option<i32>) {
     let status = if job.cancel_requested() { Status::Cancelled } else { status };
     let mut state = State::new(status);
     (state.exit, state.signal) = (exit, signal);
-    state.started_ms = match job.state().started_ms {
+    let before = job.state();
+    state.size = before.size;
+    state.started_ms = match before.started_ms {
         0 => crate::clock::now_ms(),
         began => began,
     };
@@ -1407,7 +1417,7 @@ impl Own {
                 place.on_branch(branch, sha)?;
             }
             let limits = own_limits::Limits::here(line)?;
-            own_limits::less_text(line, limits).iter().for_each(|text| crate::ci_log::line(&job, text));
+            note_size(&job, line.beside(limits))?;
             let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
             let file = box_file(&place.dir);
             private::write(&file, own_box::name_of(&job.dir)).map_err(|e| crate::fsio::io_error(&file, &e))?;
@@ -1496,7 +1506,7 @@ fn supervise_by(store: &Store, job: &Job, find: Find) -> native_linux::Done {
         let keeper = crate::door_guest::Keeper::for_a_command(store, &let_in, job, COMMAND_LIMIT.as_secs(), find)?;
         let line = in_its_box(repo, &crate::azci_approve::load_of(&store.root, top, common, None, find)?.rules)?;
         let limits = own_limits::Limits::here(line)?;
-        own_limits::less_text(line, limits).iter().for_each(|text| crate::ci_log::line(job, text));
+        note_size(job, line.beside(limits))?;
         let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
         keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None, emulation };
