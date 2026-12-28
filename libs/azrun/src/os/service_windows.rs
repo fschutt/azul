@@ -5,6 +5,10 @@
 #![allow(unsafe_code)]
 
 use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    os::windows::io::{AsRawHandle, IntoRawHandle, OwnedHandle},
+    path::{Path, PathBuf},
     ptr,
     sync::{Condvar, Mutex, OnceLock, PoisonError},
     thread,
@@ -13,7 +17,7 @@ use std::{
 use windows_sys::{
     core::{BOOL, PWSTR},
     Win32::System::{
-        Console::SetConsoleCtrlHandler,
+        Console::{GetStdHandle, SetConsoleCtrlHandler, SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE},
         Services::{
             RegisterServiceCtrlHandlerExW, SetServiceStatus, StartServiceCtrlDispatcherW, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING,
             SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STOPPED, SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
@@ -122,3 +126,68 @@ pub fn wait_until_asked() {
 pub fn ended() {
     go_to(Step::Ended);
 }
+
+/// The most bytes of a log file. There are two: a full one takes the place of the one before.
+const MOST_LOG: u64 = 8 * 1024 * 1024;
+
+/// A service of Windows has nowhere to write to. Its lines go into `NAME.log` beside the path that follows `flag` in the arguments, from the first one on. A
+/// program that has somewhere to write to is left alone.
+pub fn log_beside(args: &[String], flag: &str, name: &str) {
+    // SAFETY: the call takes a number.
+    let has = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    if !has.is_null() && has as isize != -1 {
+        return;
+    }
+    let beside = args.iter().position(|word| word == flag).and_then(|at| args.get(at + 1)).map(Path::new).and_then(Path::parent);
+    let Some(path) = beside.map(|folder| folder.join(format!("{name}.log"))) else { return };
+    // drop: a service without a log runs all the same, and there is nobody to tell
+    let _ = log_into(path);
+}
+
+fn log_into(path: PathBuf) -> io::Result<()> {
+    let mut log = Log::open(path)?;
+    let (mut reader, writer) = io::pipe()?;
+    thread::Builder::new().name("log".to_string()).spawn(move || {
+        let mut piece = [0u8; 16 * 1024];
+        while let Ok(count @ 1..) = reader.read(&mut piece) {
+            // drop: a full disk costs lines of the log and not the service, which waits when nobody reads
+            let _ = log.write(&piece[..count]);
+        }
+    })?;
+    let writer = OwnedHandle::from(writer);
+    for (which, handle) in [(STD_OUTPUT_HANDLE, writer.try_clone()?), (STD_ERROR_HANDLE, writer)] {
+        // SAFETY: the handle is open, and nobody closes it: it belongs to the process from here on.
+        if unsafe { SetStdHandle(which, handle.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let _ = handle.into_raw_handle();
+    }
+    Ok(())
+}
+
+struct Log {
+    path: PathBuf,
+    file: File,
+    length: u64,
+}
+
+impl Log {
+    fn open(path: PathBuf) -> io::Result<Log> {
+        let file = File::options().create(true).append(true).open(&path)?;
+        let length = file.metadata()?.len();
+        Ok(Log { path, file, length })
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.length >= MOST_LOG {
+            fs::rename(&self.path, self.path.with_extension("log.1"))?;
+            *self = Log::open(self.path.clone())?;
+        }
+        self.length += bytes.len() as u64;
+        self.file.write_all(bytes)
+    }
+}
+
+#[cfg(test)]
+#[path = "service_windows_test.rs"]
+mod tests;

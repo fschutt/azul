@@ -11,7 +11,7 @@
 //! program ends the process. A child that was only forked has the same addresses after every crash, so somebody who may crash it often can find
 //! them out one by one. A new start has new ones.
 //!
-//! **Under a manager there is no such process.** systemd and launchd start a service again themselves, and the units of these programs ask for
+//! **Under a manager there is no such process.** systemd, launchd and the service manager of Windows start a service again themselves, and the units of these programs ask for
 //! it. A second process between them and the service would hide its crashes from `NRestarts` (an update counts them to find out that a new
 //! version is bad), and the watchdog of systemd takes the word of the main process alone. Whether a manager started this process is read from
 //! what it says about this very process ([`above`]) and from no setting.
@@ -21,6 +21,8 @@
 #![deny(unsafe_code)]
 
 mod above;
+#[cfg(windows)]
+mod above_windows;
 mod keep;
 mod signals;
 

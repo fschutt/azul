@@ -37,6 +37,8 @@ pub fn first(args: &[String]) -> Option<i32> {
     match azlin_service_parent::begin("azproxy", &[exit::TRY_LATER]) {
         azlin_service_parent::Part::Over(code) => Some(code),
         azlin_service_parent::Part::Service => {
+            #[cfg(windows)]
+            azrun::os::service::log_beside(args, "--config", "azproxy");
             azrun::fault::others_end("azproxy");
             None
         }

@@ -37,3 +37,12 @@ fn a_service_of_launchd_has_a_manager() {
 fn a_shell_starts_nothing_again() {
     assert_eq!(above(&shell()), Above::Nobody);
 }
+
+#[cfg(windows)]
+#[test]
+fn a_service_of_windows_has_a_manager() {
+    assert_eq!(above(&Facts { parent_is_service_manager: true, ..shell() }), Above::Manager);
+    // the test was started by a program, and not by the service manager
+    let here = Facts::here();
+    assert!(here.parent.is_some() && !here.parent_is_service_manager, "{here:?}");
+}

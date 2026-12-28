@@ -4,7 +4,7 @@
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Above {
-    /// systemd or launchd runs this process as a service and starts it again.
+    /// systemd, launchd or the service manager of Windows runs this process as a service and starts it again, when its settings say so.
     Manager,
     /// A shell, a script, the task scheduler of Windows, a container: nobody starts it again.
     Nobody,
@@ -24,6 +24,8 @@ pub struct Facts {
     pub invocation: bool,
     /// Whether the process above this one is called `systemd`.
     pub parent_is_systemd: bool,
+    /// Windows: whether the process above this one is `services.exe`.
+    pub parent_is_service_manager: bool,
     /// `XPC_SERVICE_NAME`: the label of a service of launchd; `0` in a terminal.
     pub launchd_label: Option<String>,
 }
@@ -35,7 +37,13 @@ impl Facts {
         let text = |name: &str| std::env::var(name).ok();
         #[cfg(unix)]
         let parent = Some(std::os::unix::process::parent_id());
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        let (parent, named) = crate::above_windows::parent(std::process::id()).unzip();
+        #[cfg(windows)]
+        let parent_is_service_manager = named.is_some_and(|name| name.eq_ignore_ascii_case("services.exe"));
+        #[cfg(not(windows))]
+        let parent_is_service_manager = false;
+        #[cfg(not(any(unix, windows)))]
         let parent = None;
         let name = parent.filter(|_| cfg!(target_os = "linux")).and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok());
         Facts {
@@ -45,6 +53,7 @@ impl Facts {
             watchdog_pid: text("WATCHDOG_PID"),
             invocation: std::env::var_os("INVOCATION_ID").is_some(),
             parent_is_systemd: name.is_some_and(|name| name.trim() == "systemd"),
+            parent_is_service_manager,
             launchd_label: text("XPC_SERVICE_NAME"),
         }
     }
@@ -56,6 +65,9 @@ pub fn above(facts: &Facts) -> Above {
     if cfg!(target_os = "macos") {
         let labelled = facts.launchd_label.as_deref().is_some_and(|label| !label.is_empty() && label != "0");
         return if facts.parent == Some(1) && labelled { Above::Manager } else { Above::Nobody };
+    }
+    if cfg!(windows) && facts.parent_is_service_manager {
+        return Above::Manager;
     }
     if cfg!(target_os = "linux") {
         if is_own(&facts.systemd_pid) || is_own(&facts.watchdog_pid) {
