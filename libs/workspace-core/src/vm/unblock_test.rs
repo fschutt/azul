@@ -27,12 +27,12 @@ fn all_cites(row: &Unblock) -> Vec<Cite> {
 }
 
 #[test]
-fn there_is_one_row_for_each_of_the_fourteen_providers_and_the_lookup_finds_it() {
-    assert_eq!(TABLE.len(), 14);
+fn there_is_one_row_for_each_provider_and_the_lookup_finds_it() {
+    assert_eq!(TABLE.len(), 15);
     let mut ids: Vec<&str> = TABLE.iter().map(|r| r.id).collect();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 14);
+    assert_eq!(ids.len(), TABLE.len());
     for row in &TABLE {
         assert!(!row.name.is_empty());
         assert!(row.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()), "{}", row.id);

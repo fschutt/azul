@@ -165,6 +165,8 @@ pub(crate) fn fix_label(fix: Fix) -> Option<&'static str> {
         Fix::GetCertificate => Some("azworkspace-fix-certificate"),
         Fix::InstallAgain => Some("azworkspace-fix-install-again"),
         Fix::AddKey => Some("azworkspace-first-login-button"),
+        Fix::PasswordsOff => Some("azworkspace-password-off-button"),
+        Fix::NewPassword => Some("azworkspace-login-password-button"),
         Fix::SendAgain => Some("azworkspace-try-again"),
         Fix::SaveBackup => Some("azworkspace-copy-save"),
         Fix::AtTheHost => None,

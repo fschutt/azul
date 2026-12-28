@@ -26,6 +26,7 @@ use crate::{
     dns::normalize_name,
     dns_records::{mail_host, DkimAlgorithm, DkimKey},
     limits::Limits,
+    ssh::TakesPasswords,
     stalwart_approved::Approved,
     stalwart_files::{self, Program, ReleaseFile},
     words::{redact_hex_runs, Outcome, Words},
@@ -391,6 +392,8 @@ for p in apt-get dnf; do command -v "$p" >/dev/null 2>&1 && { echo "PACKAGES=$p"
 $SUDO ss -ltnpH 2>/dev/null | awk '{ print "LISTEN=" $4 " " $NF }'
 echo "INSTALLED=$(/opt/stalwart/bin/stalwart --version 2>/dev/null | head -1)"
 echo "SERVICE=$(systemctl is-active stalwart.service 2>/dev/null || true)"
+echo "CORES=$(nproc 2>/dev/null)"
+$SUDO "$(command -v sshd || echo /usr/sbin/sshd)" -T 2>/dev/null | awk '$1 == "passwordauthentication" || $1 == "kbdinteractiveauthentication" { print "PASSWORDS=" $2 }'
 echo "OPENSSH=$( { /usr/sbin/sshd -V 2>&1; sshd -V 2>&1; ssh -V 2>&1; } | grep -m1 -o 'OpenSSH_[0-9][0-9.p]*' || true)"
 "#;
 
@@ -1278,6 +1281,12 @@ pub struct HostReport {
     /// The OpenSSH version of the server (`OpenSSH_9.6p1`); empty when it could not be told.
     #[serde(default)]
     pub openssh: String,
+    /// The processors; 0: not known.
+    #[serde(default)]
+    pub cores: u64,
+    /// Whether sshd takes passwords, by its own config. Only root can read it.
+    #[serde(default)]
+    pub passwords: TakesPasswords,
 }
 
 fn number(text: &str) -> u64 {
@@ -1320,6 +1329,13 @@ pub fn parse_probe(stdout: &str, limits: &Limits) -> HostReport {
         installed: Some(installed).filter(|v| !v.is_empty()),
         service: one("SERVICE"),
         openssh: one("OPENSSH"),
+        cores: number(&one("CORES")),
+        passwords: match values(stdout, "PASSWORDS", 10).as_slice() {
+            // both ways are told, or nothing is known
+            [first, second] if *first == "no" && *second == "no" => TakesPasswords::No,
+            ways if ways.iter().any(|way| *way == "yes") => TakesPasswords::Yes,
+            _ => TakesPasswords::NotSaid,
+        },
     }
 }
 
@@ -1359,6 +1375,8 @@ pub fn host_checks(report: &HostReport) -> Vec<Check> {
     }
     if report.ram_mb > 0 && report.ram_mb < 1024 {
         checks.push(Check::new("memory", Level::Warn, Words::new("azworkspace-check-memory-small").arg("ram", report.ram_mb)));
+    } else if report.ram_mb > 0 && report.cores > 0 {
+        checks.push(Check::new("memory", Level::Ok, Words::new("azworkspace-check-memory").arg("ram", report.ram_mb.div_ceil(1024)).arg("cores", report.cores)));
     }
     if !report.missing.is_empty() && report.packages.is_none() {
         checks.push(Check::new("tools", Level::Fail, Words::new("azworkspace-check-tools-missing").arg("tools", report.missing.join(", "))));

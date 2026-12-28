@@ -8,6 +8,7 @@
 //! | [`list`] | the list of the page: the vendors with their two lights, in the order the person chose |
 //! | [`lights`] | the inbound and outbound light of a vendor for the role of the server, from the facts and from what was measured |
 //! | [`unblock`] | per provider: what a new server can reach, how a closed port is opened, the support page, what they ask for, and the ready ticket text |
+//! | [`windows`] | the line that makes a Windows server a runner |
 //! | [`paste_places`] | where a person puts the public key at a hosting company |
 //! | [`address`] | the address typed or pasted back |
 //! | [`facts`] | where the reverse DNS of a server is set |
@@ -38,6 +39,7 @@ pub mod remove;
 pub mod token;
 pub mod unblock;
 pub mod vendors;
+pub mod windows;
 
 #[cfg(test)]
 #[path = "stub_net_test.rs"]

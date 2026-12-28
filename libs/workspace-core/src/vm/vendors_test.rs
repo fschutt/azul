@@ -17,6 +17,8 @@ fn every_page_is_https_at_the_vendor_and_carries_nothing_that_pays_or_counts() {
         ("linode", "cloud.linode.com"),
         ("netcup", "www.netcup.com"),
         ("vultr", "my.vultr.com"),
+        ("worldstream", "www.worldstream.com"),
+        ("worldstream-windows", "www.worldstream.com"),
     ];
     assert_eq!(VENDORS.len(), own.len());
     for (id, at) in own {
@@ -57,9 +59,24 @@ fn every_plan_runs_a_mail_server_and_has_a_price() {
 #[test]
 fn prices_are_compared_without_tax_and_in_one_currency() {
     let plan = vendor("netcup").unwrap().plan;
-    assert_eq!((plan.cents, plan.net_euro_cents()), (826, 694), "19 per cent are in the price");
+    assert_eq!((plan.cents, plan.net_euro_cents()), (950, 798), "19 per cent are in the price");
     assert_eq!(vendor("vultr").unwrap().plan.net_euro_cents(), 900);
     assert_eq!(vendor("hetzner").unwrap().plan.net_euro_cents(), 599);
+}
+
+/// The ARM server of a row is the same server with another processor.
+#[test]
+fn an_arm_plan_is_a_plan_like_the_other() {
+    let netcup = vendor("netcup").unwrap();
+    let arm = netcup.arm.unwrap();
+    assert!(arm.name.contains("ARM"));
+    assert_eq!(Plan { name: netcup.plan.name, ..arm }, netcup.plan);
+}
+
+#[test]
+fn a_server_is_signed_in_to_as_the_user_that_its_company_names() {
+    assert_eq!(FirstWay::Password { user: "ubuntu" }.user(), "ubuntu");
+    assert_eq!(FirstWay::NotSaid.user(), "root");
 }
 
 #[test]

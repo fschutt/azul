@@ -386,7 +386,24 @@ const SUPPORT_OVH: &str = "https://raw.githubusercontent.com/ovh/ovhcloud-docs/d
 const SMTP_SCALEWAY: &str = "https://raw.githubusercontent.com/scaleway/docs-content/main/pages/instances/how-to/send-emails-from-your-instance.mdx";
 
 /// The providers read on 2026-12-09.
-pub static TABLE: [Unblock; 14] = [
+pub static TABLE: [Unblock; 15] = [
+    // Read on 2026-12-28: the pages say nothing about closed ports.
+    Unblock {
+        id: "worldstream",
+        name: "Worldstream",
+        in_ssh: src(Reach::Unknown, NOT_FOUND),
+        in_web: src(Reach::Unknown, NOT_FOUND),
+        in_smtp: src(Reach::Unknown, NOT_FOUND),
+        out_https: src(Reach::Unknown, NOT_FOUND),
+        out_smtp: src(Reach::Unknown, NOT_FOUND),
+        out_587: src(Reach::Unknown, NOT_FOUND),
+        out_465: src(Reach::Unknown, NOT_FOUND),
+        way: src(UnblockWay::Unknown, NOT_FOUND),
+        support_url: src("https://www.worldstream.com/en/contact/", NOT_FOUND),
+        wait: src(Wait::Unstated, NOT_FOUND),
+        asks: src(&NO_ASKS, NOT_FOUND),
+        ticket_api: src(None, NOT_FOUND),
+    },
     Unblock {
         id: "hetzner",
         name: "Hetzner",

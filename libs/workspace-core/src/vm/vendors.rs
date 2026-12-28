@@ -100,12 +100,28 @@ pub enum System {
 /// How a person comes into the new server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirstWay {
-    /// The order takes the public key: the app can sign in at once.
-    Key,
-    /// The vendor sends a password of `root`: the app signs in with it once and puts the key in.
-    Password,
-    /// The pages do not say which of the two.
+    /// The order takes the public key: the app can sign in as `user` at once.
+    Key { user: &'static str },
+    /// The vendor sends a password of `user`: the app signs in with it once and puts the key in.
+    Password { user: &'static str },
+    /// A Windows server. The person pastes one line into PowerShell there, and the machine asks to join.
+    Windows,
+    /// The pages do not say which of them.
     NotSaid,
+}
+
+/// The user of a server whose company names no other one.
+pub const ROOT: &str = "root";
+
+impl FirstWay {
+    /// The user that the app signs in as when the person typed none. An ordinary one gets its rights from `sudo`.
+    #[must_use]
+    pub const fn user(self) -> &'static str {
+        match self {
+            FirstWay::Key { user } | FirstWay::Password { user } => user,
+            FirstWay::Windows | FirstWay::NotSaid => ROOT,
+        }
+    }
 }
 
 /// The language a page of a vendor opens in.
@@ -139,11 +155,14 @@ impl Both {
 /// One vendor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vendor {
-    /// The id of its row in [`super::unblock::TABLE`].
     pub id: &'static str,
+    /// The id of its row in [`super::unblock::TABLE`].
+    network: &'static str,
     pub name: &'static str,
     page: Both,
     pub plan: Plan,
+    /// The same size with another processor, when there is one.
+    pub arm: Option<Plan>,
     /// The countries this plan can stand in (two capital letters), in the order of the alphabet.
     pub countries: &'static [&'static str],
     pub system: System,
@@ -172,19 +191,24 @@ impl Vendor {
     /// What is known of its network.
     #[must_use]
     pub fn network(&self) -> Option<&'static Unblock> {
-        unblock::of(self.id)
+        unblock::of(self.network)
     }
 }
 
 const UBUNTU: System = System::Choose("Ubuntu 24.04");
 
+/// The smallest server of netcup, with either processor.
+const NETCUP: Plan = Plan { name: "", cpus: 2, memory_gb: 4, disk_gb: 64, cents: 950, currency: Currency::Eur, tax: Tax::Included { percent: 19 }, term: Term::Month };
+
 /// The vendors, by name. The page of the app sorts them ([`super::list::lines`]).
-pub static VENDORS: [Vendor; 6] = [
+pub static VENDORS: [Vendor; 8] = [
     Vendor {
         id: "buyvm",
+        network: "buyvm",
         name: "BuyVM",
         page: Both::same("https://my.frantech.ca/cart.php?gid=37"),
         plan: Plan { name: "RYZEN KVM 2GB", cpus: 1, memory_gb: 2, disk_gb: 40, cents: 1000, currency: Currency::Usd, tax: Tax::NotSaid, term: Term::Month },
+        arm: None,
         countries: &["CH", "US"],
         system: UBUNTU,
         first: FirstWay::NotSaid,
@@ -194,63 +218,103 @@ pub static VENDORS: [Vendor; 6] = [
     },
     Vendor {
         id: "digitalocean",
+        network: "digitalocean",
         name: "DigitalOcean",
         page: Both::same("https://cloud.digitalocean.com/droplets/new"),
         plan: Plan { name: "Basic, 2 GB", cpus: 1, memory_gb: 2, disk_gb: 50, cents: 1200, currency: Currency::Usd, tax: Tax::Added, term: Term::Month },
+        arm: None,
         countries: &["AU", "CA", "DE", "GB", "IN", "NL", "SG", "US"],
         system: UBUNTU,
-        first: FirstWay::Key,
+        first: FirstWay::Key { user: ROOT },
         steps: &["azworkspace-vendor-digitalocean-1", "azworkspace-vendor-plan", "azworkspace-vendor-digitalocean-3", "azworkspace-vendor-order"],
         button: Both::same("Create Droplet"),
         sources: &["https://www.digitalocean.com/pricing/droplets", "https://docs.digitalocean.com/products/droplets/how-to/create/"],
     },
     Vendor {
         id: "hetzner",
+        network: "hetzner",
         name: "Hetzner",
         page: Both::same("https://console.hetzner.com/projects"),
         plan: Plan { name: "CX23", cpus: 2, memory_gb: 4, disk_gb: 40, cents: 599, currency: Currency::Eur, tax: Tax::Added, term: Term::Month },
+        arm: None,
         countries: &["DE", "FI"],
         system: UBUNTU,
-        first: FirstWay::Key,
+        first: FirstWay::Key { user: ROOT },
         steps: &["azworkspace-vendor-hetzner-1", "azworkspace-vendor-both", "azworkspace-paste-hetzner-2", "azworkspace-vendor-order"],
         button: Both::same("CREATE & BUY NOW"),
         sources: &["https://www.hetzner.com/cloud/", "https://docs.hetzner.com/cloud/servers/getting-started/creating-a-server/"],
     },
     Vendor {
         id: "linode",
+        network: "linode",
         name: "Linode (Akamai)",
         page: Both::same("https://cloud.linode.com/linodes/create"),
         plan: Plan { name: "Linode 2 GB", cpus: 1, memory_gb: 2, disk_gb: 50, cents: 1200, currency: Currency::Usd, tax: Tax::Added, term: Term::Month },
+        arm: None,
         countries: &["AU", "BR", "CA", "DE", "ES", "FR", "GB", "ID", "IN", "IT", "JP", "NL", "SE", "SG", "US"],
         system: UBUNTU,
-        first: FirstWay::Key,
+        first: FirstWay::Key { user: ROOT },
         steps: &["azworkspace-vendor-both", "azworkspace-vendor-linode-2", "azworkspace-vendor-order"],
         button: Both::same("Create Linode"),
         sources: &["https://www.linode.com/pricing/", "https://techdocs.akamai.com/cloud-computing/docs/create-a-compute-instance"],
     },
     Vendor {
         id: "netcup",
+        network: "netcup",
         name: "netcup",
         page: Both { en: "https://www.netcup.com/en/server/vps", de: "https://www.netcup.com/de/server/vps" },
-        plan: Plan { name: "VPS 500 G12.5", cpus: 2, memory_gb: 4, disk_gb: 64, cents: 826, currency: Currency::Eur, tax: Tax::Included { percent: 19 }, term: Term::Months(12) },
+        // The page names both prices: 9.50 is the one of a month, and 8.26 (12 per cent less) binds for 12 months.
+        plan: Plan { name: "VPS 500 G12.5", ..NETCUP },
+        arm: Some(Plan { name: "VPS 500 ARM G12.5", ..NETCUP }),
         countries: &["AT", "DE", "NL", "SG", "US"],
         system: System::Comes("Debian"),
-        first: FirstWay::Password,
+        first: FirstWay::Password { user: ROOT },
         steps: &["azworkspace-vendor-netcup-1", "azworkspace-vendor-netcup-2"],
         button: Both { en: "Order now", de: "Jetzt bestellen" },
-        sources: &["https://www.netcup.com/en/server/vps", "https://www.netcup.com/de/server/vps"],
+        sources: &["https://www.netcup.com/en/server/vps", "https://www.netcup.com/de/server/vps", "https://www.netcup.com/en/server/arm-server", "https://www.netcup.com/en/blog/webhosting/new-netcup-firewall"],
     },
     Vendor {
         id: "vultr",
+        network: "vultr",
         name: "Vultr",
         page: Both::same("https://my.vultr.com/deploy/"),
         plan: Plan { name: "vc2-1c-2gb", cpus: 1, memory_gb: 2, disk_gb: 55, cents: 1000, currency: Currency::Usd, tax: Tax::Added, term: Term::Month },
+        arm: None,
         countries: &["AU", "BR", "CA", "CL", "DE", "ES", "FR", "GB", "IL", "IN", "IT", "JP", "KR", "MX", "NL", "PL", "SE", "SG", "US", "ZA"],
         system: UBUNTU,
-        first: FirstWay::Key,
+        first: FirstWay::Key { user: ROOT },
         steps: &["azworkspace-vendor-vultr-1", "azworkspace-vendor-vultr-2", "azworkspace-vendor-vultr-3", "azworkspace-vendor-order"],
         button: Both::same("Deploy"),
         sources: &["https://api.vultr.com/v2/plans?type=vc2&per_page=20", "https://docs.vultr.com/products/compute/instances/provisioning"],
+    },
+    Vendor {
+        id: "worldstream",
+        network: "worldstream",
+        name: "Worldstream",
+        page: Both::same("https://www.worldstream.com/en/flexible-vps/standard/"),
+        plan: Plan { name: "x-Small", cpus: 1, memory_gb: 2, disk_gb: 40, cents: 519, currency: Currency::Eur, tax: Tax::Added, term: Term::Month },
+        arm: None,
+        countries: &["DE", "NL"],
+        system: UBUNTU,
+        first: FirstWay::Key { user: ROOT },
+        steps: &["azworkspace-vendor-both", "azworkspace-vendor-worldstream-2", "azworkspace-vendor-order"],
+        button: Both::same("Order now"),
+        sources: &["https://www.worldstream.com/en/flexible-vps/", "https://www.worldstream.com/en/flexible-vps/standard/"],
+    },
+    Vendor {
+        id: "worldstream-windows",
+        network: "worldstream",
+        name: "Worldstream (Windows Server)",
+        page: Both::same("https://www.worldstream.com/en/flexible-vps/standard/"),
+        // the server at 20.77 and the licence at 25.00
+        plan: Plan { name: "Medium", cpus: 4, memory_gb: 8, disk_gb: 160, cents: 4577, currency: Currency::Eur, tax: Tax::Added, term: Term::Month },
+        arm: None,
+        countries: &["DE", "NL"],
+        system: System::Choose("Windows Server 2025 Standard"),
+        first: FirstWay::Windows,
+        steps: &["azworkspace-vendor-both", "azworkspace-vendor-order", "azworkspace-vendor-windows-console"],
+        button: Both::same("Order now"),
+        sources: &["https://www.worldstream.com/en/flexible-vps/", "https://www.worldstream.com/en/flexible-vps/standard/"],
     },
 ];
 

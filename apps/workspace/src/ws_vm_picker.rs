@@ -34,6 +34,7 @@ use azworkspace_core::{
         ordered::{Deletion, ShownDelete, VmIntent, VmJournalFile},
         token::Swept,
         vendors::{self, FirstWay, PageLanguage, Vendor},
+        windows::Join,
     },
     wants::Want,
     words::Words,
@@ -139,6 +140,8 @@ pub(crate) enum SignIn {
     Password,
     /// The key is on the server.
     Key,
+    /// Not at all: a Windows server gets one line, and it asks to join.
+    Windows,
 }
 
 /// What the server that was added says to the app.
@@ -374,8 +377,9 @@ pub(crate) fn sign_in_of(ws: &Ws, place: Place) -> SignIn {
     ws.vm.sign_in.unwrap_or(match place {
         Place::Own => SignIn::Password,
         Place::At(vendor) => match vendor.first {
-            FirstWay::Password => SignIn::Password,
-            FirstWay::Key | FirstWay::NotSaid => SignIn::Key,
+            FirstWay::Password { .. } => SignIn::Password,
+            FirstWay::Key { .. } | FirstWay::NotSaid => SignIn::Key,
+            FirstWay::Windows => SignIn::Windows,
         },
     })
 }
@@ -390,6 +394,7 @@ pub(crate) fn key_of(ws: &Ws, place: Place) -> Option<&KeyRef> {
     match (place, sign_in_of(ws, place)) {
         (Place::At(_), _) | (Place::Own, SignIn::Password) => made,
         (Place::Own, SignIn::Key) => ws.vm.pasted.as_ref().or(made),
+        (Place::Own, SignIn::Windows) => None,
     }
 }
 
@@ -655,6 +660,42 @@ fn free_name(ws: &Ws, vendor: &Vendor) -> String {
     (2..=ws.limits.servers + 2).map(|n| format!("{} {n}", vendor.name)).find(|name| !taken(name)).unwrap_or_else(|| vendor.name.to_string())
 }
 
+/// The user of a server at `place`, when the person types none.
+pub(crate) fn user_at(place: Place) -> &'static str {
+    match place {
+        Place::At(vendor) => vendor.first.user(),
+        Place::Own => vendors::ROOT,
+    }
+}
+
+/// Whether the page with the line for a Windows server is shown: it needs what the network says about its machines.
+pub(crate) fn shows_windows(ws: &Ws) -> bool {
+    match ws.vm.step {
+        Step::Address(place) => ws.flows.shown() == Some(Flow::Server) && sign_in_of(ws, place) == SignIn::Windows,
+        Step::List(_) | Step::Make(_) | Step::Look(_) | Step::Tasks(_) => false,
+    }
+}
+
+/// The line for a Windows server.
+///
+/// # Errors
+///
+/// No server of the workspace is in a network that it could join, or its name does not fit.
+pub(crate) fn windows_line(ws: &Ws) -> Result<String, Words> {
+    let none = || Words::new("azworkspace-windows-no-network");
+    let list = ws.mesh_ui.rules.as_ref().ok_or_else(none)?;
+    // a server with an address on the internet: a computer at home cannot be dialed
+    let door = ws.workspace.servers.iter().find_map(|server| {
+        let azci = server.programs.iter().find(|record| record.program == Program::Azci)?;
+        let runner = list.list.iter().find(|runner| runner.name == azci.name)?;
+        let address = server.ipv4.as_deref().unwrap_or(&server.host).parse().ok()?;
+        Some((runner.dial.as_deref()?, address))
+    });
+    let (dial, address) = door.ok_or_else(none)?;
+    let name = ws.vm.typed.name.trim();
+    Join { network: &list.network, dial, address, name: if name.is_empty() { "windows" } else { name } }.line()
+}
+
 /// The server as it was typed, with its key.
 ///
 /// # Errors
@@ -668,6 +709,8 @@ fn typed_server(ws: &Ws, place: Place) -> Result<(NewServer, KeyRef), Words> {
     match sign_in_of(ws, place) {
         SignIn::Password if ws.ssh_ui.drafts.password.is_empty() => return Err(Words::new("azworkspace-vmp-password-empty")),
         SignIn::Password | SignIn::Key => {}
+        // its page has no button that adds it
+        SignIn::Windows => return Err(Words::new("azworkspace-vmp-no-key")),
     }
     let key = match (key_of(ws, place), &ws.vm.key) {
         (Some(key), _) => key.clone(),
@@ -683,7 +726,7 @@ fn typed_server(ws: &Ws, place: Place) -> Result<(NewServer, KeyRef), Words> {
     };
     let port = or(&typed.port, &SSH_PORT.to_string()).parse::<u16>().map_err(|_| Words::new("azworkspace-ssh-port-invalid"))?;
     let role = server_role(ws.vm.role);
-    Ok((NewServer { name, host, port, user: or(&typed.user, "root"), roles: vec![role] }, key))
+    Ok((NewServer { name, host, port, user: or(&typed.user, user_at(place)), roles: vec![role] }, key))
 }
 
 /// The server goes into the list, and the code it shows is read. The person compares it on the next page.
@@ -832,6 +875,13 @@ fn keep_tasks(ws: &mut Ws, id: &str) {
 fn done(ws: &mut Ws, out: &mut Vec<Effect>) {
     let id = added(ws).map(|server| server.id.clone());
     match (ws.vm.step, &id) {
+        // it asks to join by itself, and the request is on the page of the runners
+        (Step::Address(_), None) if shows_windows(ws) => {
+            ended(ws);
+            out.push(Effect::Save);
+            ws.open_view(crate::ws_nav::Section::Runners, crate::ws_nav::View::Runners);
+            return;
+        }
         // the server left the list meanwhile
         (Step::Look(_) | Step::Tasks(_), None) => {}
         (Step::Look(_), Some(_)) if !asks_tasks(ws) => {}
