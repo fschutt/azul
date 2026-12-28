@@ -102,10 +102,43 @@ fn a_process_opens_no_unix_socket_and_may_have_a_pair() {
     assert!(said.contains("pair True refused 97 tcp ring -1 38 end"), "{said}");
 }
 
+/// The variable that makes this test program the engine of [`what_an_engine_never_needs_is_refused_counted_and_said`].
+static TRIES: &str = "AZRUN_TRIES_CALLS";
+
+#[test]
+fn the_engine_that_tries_calls() {
+    if std::env::var(TRIES).is_err() {
+        return;
+    }
+    // SAFETY: two calls that are refused before they do anything.
+    let errors = unsafe { [libc::syscall(libc::SYS_ptrace, 0, 0, 0, 0), libc::syscall(libc::SYS_socket, libc::AF_ALG, 5, 0), libc::syscall(libc::SYS_socket, libc::AF_ALG, 5, 0)] }.map(|done| if done < 0 { "refused" } else { "OPEN" });
+    println!("tried {}", errors.join(" "));
+}
+
+#[test]
+fn what_an_engine_never_needs_is_refused_counted_and_said() {
+    let dir = Scratch::new("walls-calls");
+    let dir = dir.path();
+    fs::create_dir(dir.join("run")).unwrap();
+    let own = std::env::current_exe().unwrap();
+    let walls = Walls { run: vec![own.clone()], read: vec![], write: vec![dir.join("run")], bind: vec![], connect: vec![] };
+    let logs = Logs::open(None, &Limits::default());
+    let argv = vec![own.display().to_string(), "the_engine_that_tries_calls".to_string(), "--nocapture".to_string()];
+    let line = Line { argv, env: vec![(TRIES.to_string(), "1".to_string())], cwd: Some(dir.join("run")), panic_tag: None, walls: Some(walls) };
+    let mut child = spawn(&line, &logs, &[], 4096, Place::NoCaps, &Caps::default()).unwrap();
+    let _ = child.wait_for(Duration::from_secs(20), Duration::from_secs(1));
+    let said = logs.tail(100).join("\n");
+    assert!(said.contains("tried refused refused refused"), "{said}");
+    assert_eq!(said.matches("a socket of the family 38").count(), 1, "each kind is said once: {said}");
+    let view = logs.refusals.view();
+    assert_eq!(view["all"], 3, "{view}");
+    assert!(view["kinds"].as_array().unwrap().iter().any(|kind| kind["name"] == "ptrace" && kind["times"] == 1), "{view}");
+}
+
 #[test]
 fn an_app_folder_that_is_not_there_is_an_error_and_starts_nothing() {
     if sys::landlock_version() == 0 {
-        assert!(sys::rules(&Walls::default()).unwrap().is_some(), "the filter of the calls stands without Landlock too");
+        assert!(sys::rules(&Walls::default()).is_ok(), "the filter of the calls stands without Landlock too");
         return;
     }
     let why = sys::rules(&Walls { read: vec!["/nonexistent/tree".into()], ..Walls::default() }).unwrap_err().to_string();

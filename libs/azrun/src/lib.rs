@@ -81,6 +81,8 @@ pub mod ports;
 #[cfg(feature = "runner")]
 pub mod quota;
 #[cfg(feature = "runner")]
+pub mod refusals;
+#[cfg(feature = "runner")]
 pub mod room;
 #[cfg(feature = "runner")]
 pub mod runner;

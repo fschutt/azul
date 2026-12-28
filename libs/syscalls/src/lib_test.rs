@@ -27,13 +27,17 @@ fn run(filter: &[Step], way: u32, number: u32, arguments: [u64; 6]) -> u32 {
 }
 
 fn number(machine: Machine, name: &str) -> u32 {
-    ["open", "nothing", "asked"].iter().flat_map(|part| calls(part, machine)).find(|(there, _)| *there == name).unwrap_or_else(|| panic!("{name} is not in the list")).1
+    number_of(name, machine).unwrap_or_else(|| panic!("{name} is not in the list"))
+}
+
+fn job(machine: Machine, bound: bool) -> Vec<Step> {
+    compiled(machine, Who::Job { bound }, Told::Nobody)
 }
 
 #[test]
 fn what_the_list_names_is_open_and_everything_else_is_not_there() {
     for machine in [Machine::X86_64, Machine::Arm64] {
-        let filter = compiled(machine, false);
+        let filter = job(machine, false);
         assert!(filter.len() < 4096, "{}", filter.len());
         let open: Vec<u32> = calls("open", machine).iter().map(|(_, number)| *number).collect();
         let nothing: Vec<u32> = calls("nothing", machine).iter().map(|(_, number)| *number).collect();
@@ -49,7 +53,7 @@ fn what_the_list_names_is_open_and_everything_else_is_not_there() {
 
 #[test]
 fn programs_of_32_bit_end_and_x32_finds_nothing() {
-    let filter = compiled(Machine::X86_64, false);
+    let filter = job(Machine::X86_64, false);
     // AUDIT_ARCH_I386, AUDIT_ARCH_ARM and the other machine
     for way in [0x4000_0003, 0x4000_0028, Machine::Arm64.way(), 0] {
         assert_eq!(run(&filter, way, 0, [0; 6]), END, "{way:x}");
@@ -62,7 +66,7 @@ fn programs_of_32_bit_end_and_x32_finds_nothing() {
 #[test]
 fn a_process_a_socket_and_a_terminal_are_looked_at() {
     for machine in [Machine::X86_64, Machine::Arm64] {
-        let filter = compiled(machine, false);
+        let filter = job(machine, false);
         let ask = |name: &str, arguments: [u64; 3]| run(&filter, machine.way(), number(machine, name), [arguments[0], arguments[1], arguments[2], 7, 7, 7]);
         // a fork and a thread; then each namespace, alone and among the flags of a thread
         for plain in [17, 0x3D_0F00, 0x0120_0011] {
@@ -101,7 +105,7 @@ fn what_docker_and_podman_close_is_closed_here_too() {
         ("fanotify_init", 300), ("quotactl", 179), ("quotactl_fd", 443), ("iopl", 172), ("ioperm", 173), ("nfsservctl", 180), ("lookup_dcookie", 212), ("uselib", 134), ("ustat", 136), ("sysfs", 139), ("vhangup", 153),
         ("move_pages", 279), ("migrate_pages", 256), ("process_vm_writev_of_a_newer_kernel", 600),
     ];
-    let filter = compiled(Machine::X86_64, false);
+    let filter = job(Machine::X86_64, false);
     for (name, number) in closed {
         assert_ne!(run(&filter, Machine::X86_64.way(), number, [0; 6]), OPEN, "{name}");
     }
@@ -111,15 +115,15 @@ fn what_docker_and_podman_close_is_closed_here_too() {
 fn a_box_that_is_held_to_its_processors_chooses_no_others() {
     for machine in [Machine::X86_64, Machine::Arm64] {
         let affinity = number(machine, "sched_setaffinity");
-        assert_eq!(run(&compiled(machine, true), machine.way(), affinity, [0; 6]), NOT_THERE);
-        assert_eq!(run(&compiled(machine, false), machine.way(), affinity, [0; 6]), OPEN);
+        assert_eq!(run(&job(machine, true), machine.way(), affinity, [0; 6]), NOT_THERE);
+        assert_eq!(run(&job(machine, false), machine.way(), affinity, [0; 6]), OPEN);
     }
 }
 
 #[test]
 fn each_call_stands_once_in_the_list() {
     for machine in [Machine::X86_64, Machine::Arm64] {
-        let mut all: Vec<u32> = ["open", "nothing", "asked"].iter().flat_map(|part| calls(part, machine)).map(|(_, number)| number).collect();
+        let mut all: Vec<u32> = PARTS.iter().flat_map(|part| calls(part, machine)).map(|(_, number)| number).collect();
         let count = all.len();
         all.sort_unstable();
         all.dedup();
@@ -128,5 +132,79 @@ fn each_call_stands_once_in_the_list() {
         for name in ["execve", "openat", "read", "write", "mmap", "exit_group", "futex", "wait4", "statx"] {
             assert!(calls("open", machine).iter().any(|(there, _)| *there == name), "{name}");
         }
+    }
+}
+
+/// What an engine meets for one call: with a watch, and without.
+fn engine(machine: Machine, who: Who, name: &str, arguments: [u64; 3]) -> (u32, u32) {
+    let ask = |told| run(&compiled(machine, who, told), machine.way(), number(machine, name), [arguments[0], arguments[1], arguments[2], 7, 7, 7]);
+    (ask(Told::ToTheWatch), ask(Told::Nobody))
+}
+
+#[test]
+fn the_list_of_the_engine_is_a_part_of_the_other_one_and_every_name_of_it_is_known() {
+    for part in ["open", "asked", "quiet", "host", "last"] {
+        for name in part_of(ENGINE, part) {
+            assert!(PARTS.iter().any(|part| part_of(CALLS, part).any(|line| line.split(' ').next() == Some(name))), "{name}");
+        }
+    }
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        let (open, wide) = (list("open", Who::Engine, machine), calls("open", machine));
+        assert!(open.len() > 60 && open.len() * 3 < wide.len() * 2, "{} of {}", open.len(), wide.len());
+        assert!(open.iter().all(|one| wide.contains(one)));
+        for who in [Who::Engine, Who::Host] {
+            assert!(compiled(machine, who, Told::ToTheWatch).len() < 4096);
+        }
+    }
+}
+
+#[test]
+fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        for who in [Who::Engine, Who::Host] {
+            for name in ["ptrace", "process_vm_readv", "process_vm_writev", "unshare", "setns", "mount", "chroot", "keyctl", "add_key", "bpf", "userfaultfd", "perf_event_open", "vmsplice", "tee", "memfd_create", "execveat", "pidfd_getfd", "shmget", "msgget", "mq_open", "inotify_init1", "io_setup"] {
+                assert_eq!(engine(machine, who, name, [0; 3]), (TELL, NOT_THERE), "{name}");
+            }
+            for family in (0..60).filter(|family| ![1, 2, 10].contains(family)) {
+                assert_eq!(engine(machine, who, "socket", [family, 1, 0]), (TELL, NO_SUCH_SOCKET), "{family}");
+            }
+            assert_eq!(engine(machine, who, "clone", [1 << 28, 0, 0]), (TELL, REFUSED));
+            assert_eq!(engine(machine, who, "prlimit64", [77, 0, 0]), (TELL, REFUSED));
+            assert_eq!(engine(machine, who, "ioctl", [0, 0x5412, 0]), (TELL, NO_SUCH_REQUEST));
+            for (name, arguments) in [("clone", [0x3D_0F00, 0, 0]), ("prlimit64", [0; 3]), ("ioctl", [0, 0x5421, 0]), ("mmap", [0; 3]), ("futex", [0; 3]), ("socketpair", [1, 1, 0])] {
+                assert_eq!(engine(machine, who, name, arguments), (OPEN, OPEN), "{name}");
+            }
+            assert_eq!(engine(machine, who, "clone3", [0; 3]), (NOT_THERE, NOT_THERE), "asked for by every C library, and not counted");
+        }
+        // Each of the two has the sockets that it needs, and not those of the other.
+        let socket = |who, family| engine(machine, who, "socket", [family, 1, 0]).0;
+        assert_eq!([1, 2, 10].map(|family| socket(Who::Engine, family)), [NO_SUCH_SOCKET, OPEN, OPEN]);
+        assert_eq!([1, 2, 10].map(|family| socket(Who::Host, family)), [OPEN, TELL, TELL]);
+        assert_eq!((engine(machine, Who::Engine, "landlock_restrict_self", [0; 3]).0, engine(machine, Who::Host, "landlock_restrict_self", [0; 3]).0), (TELL, OPEN));
+    }
+}
+
+#[test]
+fn a_sandbox_loses_what_only_its_host_needed() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        let filter = last(machine);
+        for name in ["execve", "landlock_create_ruleset", "seccomp", "kill"] {
+            assert_eq!(run(&filter, machine.way(), number(machine, name), [0; 6]), NOT_THERE, "{name}");
+        }
+        assert_eq!(run(&filter, machine.way(), number(machine, "read"), [0; 6]), OPEN);
+        assert_eq!(run(&filter, 0, 0, [0; 6]), END);
+    }
+}
+
+#[test]
+fn a_refused_call_is_read_as_what_it_was() {
+    let of = |name: &str, arguments: [u64; 3]| Refused::of(number(Machine::Arm64, name), &[arguments[0], arguments[1], arguments[2], 0, 0, 0], Machine::Arm64);
+    assert_eq!(of("socket", [38, 5, 0]), Refused::Socket(38));
+    assert_eq!(of("clone", [1 << 28, 0, 0]), Refused::Namespace);
+    assert_eq!(of("ptrace", [0; 3]), Refused::Call(117));
+    assert_eq!((of("ioctl", [0, 0x5412, 0]), of("prlimit64", [9, 0, 0])), (Refused::Request(0x5412), Refused::LimitsOfAnother));
+    // the same errors with and without the watch
+    for (refused, word) in [(Refused::Call(1), NOT_THERE), (Refused::Socket(38), NO_SUCH_SOCKET), (Refused::Namespace, REFUSED), (Refused::Request(1), NO_SUCH_REQUEST)] {
+        assert_eq!(refused.error(), (word & 0xFFFF) as i32);
     }
 }
