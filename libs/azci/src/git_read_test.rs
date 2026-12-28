@@ -244,7 +244,7 @@ fn messy(bed: &Bed) -> PathBuf {
         fs::write(at.join(name), text).unwrap();
     }
     fs::create_dir_all(at.join("empty/folder")).unwrap();
-    commit(&at.join("nested"), &[("inner", "x")]);
+    commit(&bed.folder("messy/nested"), &[("inner", "x")]);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
