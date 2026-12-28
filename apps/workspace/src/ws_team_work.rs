@@ -495,7 +495,8 @@ fn work(job: &Job) -> Result<Found, Stop> {
         })?,
     };
     let info = service.info()?;
-    let members = service.members()?;
+    // Whoever was taken out may not ask for the members any more: for this computer the workspace has ended.
+    let members = if info.active { service.members()? } else { Vec::new() };
     let mut file = match &job.file {
         Some(file) => file.clone(),
         None => {
