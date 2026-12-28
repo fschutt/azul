@@ -1,6 +1,7 @@
 //! The directory cache of `actions/cache`: the folders a job names are kept under a key and put back by the next job that asks for
-//! the same key, or for a key that starts like one of its restore keys. It is kept on this machine, in one folder, for every job and
-//! every run: the jobs of one run find what an earlier job of the run saved, and the next run finds what this one saved.
+//! the same key, or for a key that starts like one of its restore keys. It is kept on this machine: the jobs of one run find what an earlier
+//! job of the run saved, and the next run finds what this one saved. Each repository has folders of its own, one for the main branch and one for
+//! each other ref ([`Shelf`]): a run reads its own and the one of the main branch, and writes its own only.
 //!
 //! An entry is a folder named by the SHA-256 of the key, with the key, the list of paths and a copy of each path. Only a key that has
 //! no entry yet is saved, as on GitHub, and an entry is made whole before it gets its name.
@@ -15,11 +16,11 @@ use std::{
 
 use azul_crypto::hash::{HashAlg, Hasher};
 
-use crate::job_run::glob_match;
+use crate::{job_run::glob_match, standing::KeptFor};
 
-/// The most bytes of one entry, and of the whole folder: the oldest entries go when the folder is larger.
+/// The most bytes of one entry, and of all caches of this machine together: the oldest entries go when they are larger.
 pub const MOST_ENTRY_BYTES: u64 = 4 << 30;
-pub const MOST_TOTAL_BYTES: u64 = 20 << 30;
+const MOST_TOTAL_BYTES: u64 = 20 << 30;
 /// The most letters of a cache key on a job line.
 const SHOWN_KEY: usize = 24;
 /// The most files read to work out a `hashFiles`, and the most in one entry.
@@ -286,17 +287,79 @@ fn copy_into(from: &Path, to: &Path, room: &mut u64) -> Result<(), String> {
 }
 
 /// The folder below the folder of a node that holds the caches of the jobs from other machines, one for each sender and repository.
-pub const FROM: &str = "dircache-from";
+const FROM: &str = "dircache-from";
 /// The most bytes such a cache keeps.
-pub const MOST_FROM_BYTES: u64 = 4 << 30;
+const MOST_FROM_BYTES: u64 = 4 << 30;
 
-/// Where the directory cache of a job is: the one of this machine for its own jobs. A job that another machine sent has a cache of its own,
-/// so that it neither reads what the jobs here kept nor leaves something under a key they will ask for. `sender` is what
-/// `ci_box` says of it.
-pub fn place(node: &Path, sender: Option<&str>) -> PathBuf {
-    match sender {
-        None => node.join("dircache"),
-        Some(sender) => node.join(FROM).join(&hex_of(sender.as_bytes())[..32]),
+/// The caches that a run reaches: its own, which it writes, and the one of the main branch of its repository, which it reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shelf {
+    /// The folder of every cache that shares the room.
+    all: PathBuf,
+    most: u64,
+    own: PathBuf,
+    /// `None` for a run of the main branch.
+    main: Option<PathBuf>,
+}
+
+impl Shelf {
+    /// The caches of a run of `repository` below the folder of a node. A job that another machine sent has caches of its own, so that it neither reads
+    /// what the jobs here kept nor leaves something under a key they will ask for: `sender` is what `ci_box` says of it.
+    pub fn of(node: &Path, sender: Option<&str>, repository: &str, kept_for: &KeptFor) -> Shelf {
+        let (all, most) = match sender {
+            None => (node.join("dircache"), MOST_TOTAL_BYTES),
+            Some(sender) => (node.join(FROM).join(&hex_of(sender.as_bytes())[..32]), MOST_FROM_BYTES),
+        };
+        let folder = all.join(&hex_of(repository.as_bytes())[..32]);
+        let main = (!kept_for.is_main()).then(|| folder.join(KeptFor::Main.folder()));
+        Shelf { most, own: folder.join(kept_for.folder()), main, all }
+    }
+
+    /// What a restore finds, and in which cache: its own one is asked first for the key and for each restore key, then the one of the main branch, as on
+    /// GitHub.
+    pub fn lookup(&self, key: &str, restore_keys: &[String], paths: &[String]) -> (Hit, DirCache) {
+        let own = DirCache { root: self.own.clone() };
+        match (own.lookup(key, restore_keys, paths), &self.main) {
+            (Hit::Miss, Some(main)) => {
+                let main = DirCache { root: main.clone() };
+                (main.lookup(key, restore_keys, paths), main)
+            }
+            (hit, _) => (hit, own),
+        }
+    }
+
+    /// Keeps the paths under `key` in the own cache ([`DirCache::save`]), and makes room for them.
+    pub fn save(&self, key: &str, paths: &[String], work: &Path, most: u64) -> Result<Saved, String> {
+        let saved = (DirCache { root: self.own.clone() }).save(key, paths, work, most);
+        if matches!(saved, Ok(Saved::Stored(_))) {
+            self.trim(self.most);
+        }
+        saved
+    }
+
+    /// Removes entries until all caches together are not larger than `most`: the ones that were used longest ago, those of the main branches last, so
+    /// that nobody drives them out by filling a cache of his own. How many went.
+    fn trim(&self, most: u64) -> usize {
+        let folders = |of: &Path| fs::read_dir(of).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir())).map(|e| e.path()).collect::<Vec<_>>();
+        let mut entries: Vec<(bool, SystemTime, u64, PathBuf)> = Vec::new();
+        for cache in folders(&self.all).iter().flat_map(|repository| folders(repository)) {
+            let is_main = cache.ends_with(KeptFor::Main.folder());
+            let kept = folders(&cache).into_iter().filter(|entry| !entry.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')));
+            entries.extend(kept.map(|entry| (is_main, mtime(&DirCache::key_file(&entry)), size_of(&entry), entry)));
+        }
+        let mut total: u64 = entries.iter().map(|(_, _, size, _)| size).sum();
+        entries.sort();
+        let mut gone = 0;
+        for (_, _, size, path) in entries {
+            if total <= most {
+                break;
+            }
+            if fs::remove_dir_all(&path).is_ok() {
+                total = total.saturating_sub(size);
+                gone += 1;
+            }
+        }
+        gone
     }
 }
 
@@ -320,10 +383,6 @@ fn copy_back(from: &Path, work: &Path, rel: &str, room: &mut u64) -> Result<(), 
 }
 
 impl DirCache {
-    fn most_total(&self) -> u64 {
-        if self.root.parent().is_some_and(|parent| parent.ends_with(FROM)) { MOST_FROM_BYTES } else { MOST_TOTAL_BYTES }
-    }
-
     fn entry(&self, key: &str) -> PathBuf {
         self.root.join(hex_of(key.as_bytes()))
     }
@@ -415,32 +474,7 @@ impl DirCache {
             let _ = fs::remove_dir_all(&tmp);
             return Ok(Saved::Exists);
         }
-        self.trim(self.most_total());
         Ok(Saved::Stored(total))
-    }
-
-    /// Removes the entries that were used longest ago until the folder is not larger than `most`. How many went.
-    pub fn trim(&self, most: u64) -> usize {
-        let mut entries: Vec<(SystemTime, u64, PathBuf)> = fs::read_dir(&self.root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
-            .map(|e| (mtime(&Self::key_file(&e.path())), size_of(&e.path()), e.path()))
-            .collect();
-        let mut total: u64 = entries.iter().map(|(_, size, _)| size).sum();
-        entries.sort();
-        let mut gone = 0;
-        for (_, size, path) in entries {
-            if total <= most {
-                break;
-            }
-            if fs::remove_dir_all(&path).is_ok() {
-                total = total.saturating_sub(size);
-                gone += 1;
-            }
-        }
-        gone
     }
 }
 

@@ -22,6 +22,7 @@ use crate::{
     ci_ref::RunRef,
     git::{Repository, Trouble},
     job::Store,
+    standing::KeptFor,
 };
 
 #[cfg(feature = "mesh")]
@@ -359,7 +360,7 @@ fn look(store: &Path, root: &Path, clone: &Path, pull: Option<Option<&RunRef>>, 
         let main = was_approved.map_or("the main branch", |approval| approval.main.as_str());
         notes.push(format!("every host is closed: {main} has an azci.json, and these files lack it"));
     }
-    let loaded = Loaded { file: has(file.is_some()), rules, repository, known, shut: counted.shut, hosts: Hosts::NotRead, withheld: Vec::new(), notes, commit_status };
+    let loaded = Loaded { file: has(file.is_some()), rules, repository, known, shut: counted.shut, hosts: Hosts::NotRead, withheld: Vec::new(), notes, kept_for: KeptFor::Unsaid, commit_status };
     Ok((loaded, Seen { main: approval.map(|approval| approval.main), branches, fetched }))
 }
 
@@ -481,13 +482,17 @@ fn for_sent_with(store: &Path, root: &Path, sent: &Sent, secrets: &[String], fin
     if !secrets.is_empty() {
         let is_named = |name: &String| sent.by_person.contains(name);
         // every file is read for it, so only when a secret hangs on it
-        let files = match (&seen.branches, secrets.iter().all(is_named), &seen.fetched) {
+        let (files, were_read) = match (&seen.branches, secrets.iter().all(is_named), &seen.fetched) {
             (Some(branches), false, Some(Ok(()))) if matches!(branches.stands(&sent.commit, seen.main.as_deref().unwrap_or(""), &loaded.rules.branches())?, Stands::Main | Stands::Named(_)) => {
-                if branches.has_files_of(address.as_deref(), root, &sent.commit)? { Files::Of(sent.commit.clone()) } else { Files::Other }
+                if branches.has_files_of(address.as_deref(), root, &sent.commit)? { (Files::Of(sent.commit.clone()), true) } else { (Files::Other, false) }
             }
-            _ => Files::Of(sent.commit.clone()),
+            _ => (Files::Of(sent.commit.clone()), false),
         };
         let stands = seen.stands(root, false, &files, &loaded)?;
+        // what the main branch keeps is written by files that were looked at here
+        if were_read && stands == Stands::Main {
+            loaded.kept_for = KeptFor::Main;
+        }
         let named: Vec<String> = sent.by_person.iter().filter(|name| secrets.contains(name)).cloned().collect();
         give(&mut loaded, &stands, &named, true, secrets);
         loaded.withheld.retain(|one| secrets.contains(&one.secret));

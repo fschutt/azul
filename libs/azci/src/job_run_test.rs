@@ -983,7 +983,7 @@ fn run_with_cache(workflow: &Workflow, plan: &Plan, job: &str, work: &Path, opti
 #[test]
 fn a_cache_is_restored_by_its_key_then_by_a_restore_key_and_saved_after_the_job() {
     let root = cache_scratch("cache-flow");
-    let cache = root.join("dircache");
+    let cache = dircache::Shelf::of(&root, None, "r", &KeptFor::Main);
     fs::write(root.join("lock.txt"), "one").unwrap();
     let (workflow, first_plan) = plan_for_cache(&root);
     let options = Options { dircache: Some(cache.clone()), ..Options::default() };
@@ -1031,7 +1031,7 @@ fn a_job_that_failed_saves_no_cache_and_a_job_without_a_cache_folder_says_so() {
     let root = cache_scratch("cache-failed");
     fs::write(root.join("lock.txt"), "one").unwrap();
     let (workflow, plan) = plan_for_cache(&root);
-    let cache = root.join("dircache");
+    let cache = dircache::Shelf::of(&root, None, "r", &KeptFor::Main);
     let work = root.join("w");
     fs::create_dir_all(work.join("deps")).unwrap();
     fs::write(work.join("deps/a.txt"), "hello").unwrap();
@@ -1040,7 +1040,7 @@ fn a_job_that_failed_saves_no_cache_and_a_job_without_a_cache_folder_says_so() {
     let report = run(&plan, job_of(&workflow, "j"), &ready::uploads(&workflow), &mut exec, &options, &[]);
     assert_eq!(report.steps[1].end, StepEnd::Failed);
     assert_eq!(report.caches[0].what, "miss", "no cache is saved after a failure");
-    assert!(!cache.exists() || fs::read_dir(&cache).unwrap().next().is_none());
+    assert!(!root.join("dircache").exists(), "no folder of a cache either");
     let report = run_with_cache(&workflow, &plan, "j", &work, &Options::default());
     assert_eq!(report.steps[0].end, StepEnd::Provided);
     assert!(report.steps[0].reason.contains("no folder for the directory cache"), "{}", report.steps[0].reason);

@@ -43,6 +43,7 @@ use crate::{
     own_lane, runner, secrets,
     shell::{self, Shell},
     step_class::{self, Class, Context as ClassContext, PathState},
+    standing::KeptFor,
     step_place, step_plan,
     stepwise::{tail_in, tail_of, Workspace},
     swallow,
@@ -1645,7 +1646,7 @@ pub struct Options {
     /// The most seconds of one step; without it the `timeout-minutes` of the job.
     pub step_limit_s: Option<u64>,
     /// The folder of the directory cache; without it the steps of `actions/cache` restore no entry and save none.
-    pub dircache: Option<PathBuf>,
+    pub dircache: Option<dircache::Shelf>,
     /// Every restore of the directory cache is a miss.
     pub no_cache: bool,
     /// The folder below which each run makes a folder of its own for the files of the seed cache, written before the first program
@@ -2118,13 +2119,13 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
     let mut report = Report { job: job.id.clone(), place, steps, blockers: Vec::new(), needs: job.needs.iter().filter(|need| !options.ran.contains(need)).cloned().collect(), unresolved: Vec::new(), wall_ms, caches: Vec::new(), outputs, outputs_open, summary: String::new(), asked };
     // what `actions/cache` saves after the last step, when the files of the job are whole
     if report.verdict().keeps_files() {
-        if let Some(root) = &options.dircache {
+        if let Some(shelf) = &options.dircache {
             for (key, paths, at) in saves {
                 if let Some(why) = secret_in_cache(exec, &work, &paths) {
                     caches[at].what = format!("{}; {why}", caches[at].what);
                     continue;
                 }
-                let said = match (dircache::DirCache { root: root.clone() }).save(&key, &paths, &work, dircache::MOST_ENTRY_BYTES) {
+                let said = match shelf.save(&key, &paths, &work, dircache::MOST_ENTRY_BYTES) {
                     Ok(dircache::Saved::Stored(bytes)) => format!("saved {bytes} bytes"),
                     Ok(dircache::Saved::Exists) => "an entry with this key is kept already".to_string(),
                     Ok(dircache::Saved::TooBig(bytes)) => format!("not saved: {bytes} bytes are more than an entry may have"),
@@ -2216,22 +2217,21 @@ fn cache_step(
     caches: &mut Vec<CacheNote>,
     saves: &mut Vec<(String, Vec<String>, usize)>,
 ) -> (String, Vec<(String, String)>) {
-    let Some(root) = &options.dircache else {
+    let Some(shelf) = &options.dircache else {
         return ("there is no folder for the directory cache".to_string(), dircache::outputs(key, None));
     };
-    let cache = dircache::DirCache { root: root.clone() };
     let outside = if left_out > 0 { format!(" (not kept: {left_out} outside the job's folder)") } else { String::new() };
     let mut said = String::new();
     let mut outputs = dircache::outputs(key, None);
     if restore {
-        let hit = if options.no_cache { dircache::Hit::Miss } else { cache.lookup(key, restore_keys, paths) };
-        let (found, exact) = match &hit {
-            dircache::Hit::Exact => (Some(key.to_string()), true),
-            dircache::Hit::Prefix(matched) => (Some(matched.clone()), false),
-            dircache::Hit::Miss => (None, false),
+        let found = (!options.no_cache).then(|| shelf.lookup(key, restore_keys, paths));
+        let (found, exact) = match found {
+            Some((dircache::Hit::Exact, cache)) => (Some((key.to_string(), cache)), true),
+            Some((dircache::Hit::Prefix(matched), cache)) => (Some((matched, cache)), false),
+            Some((dircache::Hit::Miss, _)) | None => (None, false),
         };
         match found {
-            Some(entry) => match cache.restore(&entry, paths, work) {
+            Some((entry, cache)) => match cache.restore(&entry, paths, work) {
                 Ok(bytes) => {
                     // a path that is not kept here is not there: the step that makes it has to run
                     outputs = dircache::outputs(key, Some((&entry, left_out == 0)));
@@ -2247,7 +2247,7 @@ fn cache_step(
         }
         caches.push(CacheNote { key: key.to_string(), what: said.clone() });
     } else if save && !stopped {
-        let result = match cache.save(key, paths, work, dircache::MOST_ENTRY_BYTES) {
+        let result = match shelf.save(key, paths, work, dircache::MOST_ENTRY_BYTES) {
             Ok(dircache::Saved::Stored(bytes)) => format!("saved {bytes} bytes"),
             Ok(dircache::Saved::Exists) => "an entry with this key is kept already".to_string(),
             Ok(dircache::Saved::TooBig(bytes)) => format!("not saved: {bytes} bytes are more than an entry may have"),
@@ -2620,6 +2620,8 @@ struct ReadAsk<'a> {
     secrets: &'a [String],
     /// The word that a native job has as its token for GitHub.
     token: Option<&'a str>,
+    /// Which kept things the job may write.
+    kept_for: &'a KeptFor,
 }
 
 /// Reads the file and plans the job. `facts` are what is known about the run besides the file: the outputs of the restore steps
@@ -2687,7 +2689,7 @@ fn run_with_step_cache(
     if exec.has_own_place() || (step_plan::restores_of(plan0).is_empty() && !plan0.steps.iter().any(|s| matches!(s.act, Act::SaveStep { .. }))) {
         return Ok(run_with(plan0, job0, uploads, exec, options, found, actions));
     }
-    let mut run_info = step_plan::Run::of(ask.root, busted);
+    let mut run_info = step_plan::Run::of(ask.root, busted).kept_for(ask.kept_for);
     // the files of the deps are read in the work copy of the job, and the outputs come to it and are kept from it
     run_info.root = exec.work();
     // the step cache is one for the whole machine: a job that another machine sent neither reads what the jobs here kept nor leaves something
@@ -2844,7 +2846,6 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     options.facts.set("workflow", workflow_name(&file));
     // a job that another machine sent has caches of its own (`ci_box.rs`)
     let sender = std::env::var(crate::ci_box::SENDER).ok().filter(|sender| !sender.is_empty());
-    options.dircache = crate::nodehome::node_dir().ok().map(|dir| dircache::place(&dir, sender.as_deref()));
     // the settings of this machine: the job as a whole, so its steps are not asked about one by one
     if let Some(applied) = crate::rights::here()? {
         let id = sender.as_deref().map(|sender| sender.split(' ').next().unwrap_or(""));
@@ -2866,6 +2867,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             crate::azci_approve::load(&store.root, &root, pull.then_some(at.as_ref()))?
         }
     };
+    let kept_for = loaded.kept_for.clone().or_side(options.facts.field("ref"));
+    options.dircache = crate::nodehome::node_dir().ok().map(|dir| dircache::Shelf::of(&dir, sender.as_deref(), &loaded.repository, &kept_for));
     // the door of the job is there before the workflow is read: the job has a token for GitHub by it
     let mut keeper = None;
     let native_door = own_at.is_some() && crate::door_guest::native_has_one();
@@ -2891,12 +2894,12 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     options.secret_names.clone_from(&secret_names);
     let own_token = options.own_token.clone();
-    let asked = ReadAsk { file: &file, job_name: &job_name, cell: cell.as_deref(), unknown, root: &root, secrets: &secret_names, token: own_token.as_deref() };
+    let asked = ReadAsk { file: &file, job_name: &job_name, cell: cell.as_deref(), unknown, root: &root, secrets: &secret_names, token: own_token.as_deref(), kept_for: &kept_for };
     let (mut workflow, mut at, mut plan) = read_plan(&asked, &[], true)?;
     // a job with restore steps is planned as if every restore missed: the packages and the tools of the steps that a hit leaves out
     // are made ready too
     if !step_plan::restores_of(&plan).is_empty() {
-        let miss = step_plan::miss_facts(&plan, step_plan::Run::of(&root, Vec::new()).scope);
+        let miss = step_plan::miss_facts(&plan, step_plan::Run::of(&root, Vec::new()).kept_for(&kept_for).scope);
         (workflow, at, plan) = read_plan(&asked, &miss, false)?;
     }
     let job = &workflow.jobs[at];
@@ -2949,7 +2952,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
         let exec = match &own_at {
-            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref(), &loaded.rules)?),
+            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref(), &loaded.rules, &kept_for)?),
             None => NativeExec::new(checkout),
         };
         let mut exec = exec.with_owner(owner).with_jobserver(jobserver).with_logs(store.clone());
