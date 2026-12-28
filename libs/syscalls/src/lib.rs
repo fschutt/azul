@@ -290,6 +290,10 @@ pub fn last(machine: Machine) -> Vec<Step> {
     for (_, number) in list("last", Who::Host, machine) {
         out.extend(when(number, &[answer(NOT_THERE)]));
     }
+    // A host has sockets of this machine and no others, and a sandbox none at all: the runner gives it its connections.
+    if let Some(number) = number_of("socket", machine) {
+        out.extend(when(number, &[argument(0), Step { code: EQUAL, yes: 0, no: 1, k: LOCAL }, answer(NO_SUCH_SOCKET)]));
+    }
     out.push(answer(OPEN));
     out
 }
