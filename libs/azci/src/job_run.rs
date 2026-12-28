@@ -2903,6 +2903,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         (workflow, at, plan) = read_plan(&asked, &miss, false)?;
     }
     let job = &workflow.jobs[at];
+    loaded.rules.may_enter(&job.environment).map_err(|why| format!("the job {}: {why}", job.id))?;
     if let Some(node) = &forge {
         if native || !like.packages.is_empty() || !tool_names.is_empty() || options.step_limit_s.is_some() || metrics_to.is_some() {
             return Err("--forge runs the job natively on the runner of the forge: --native, --use, --tool, --step-limit and --metrics-to are not for it".to_string());

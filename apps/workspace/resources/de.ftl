@@ -5465,6 +5465,7 @@ azworkspace-ci-ask-pages-ask = Entwürfe auf { $site } veröffentlichen, signier
 azworkspace-ci-ask-pages-live = Direkt auf { $site } veröffentlichen, signiert mit { $name }
 azworkspace-ci-ask-branch = Geheimnisse auch dem Branch { $name } geben
 azworkspace-ci-ask-native = Jobs direkt auf dem Computer ausführen, je mit { $cpus } Prozessoren, { $memory } GB Arbeitsspeicher, { $disk } GB Speicherplatz, { $minutes } Minuten
+azworkspace-ci-ask-environment = Jobs der Umgebung { $name } ohne deren Prüfer ausführen
 azworkspace-ci-ask-results = Ergebnisse neben den Commits auf dem Server zeigen
 azworkspace-ci-ask-without = Ohne den Schritt { $step } bestehen
 azworkspace-ci-ask-freed = Das Geheimnis { $name } nicht länger zurückhalten
