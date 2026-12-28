@@ -5,7 +5,8 @@
 //! somebody writes it down. `calls.txt` has the numbers, and the list for the box of a native job in azci ([`Who::Job`]). `engine.txt` has the
 //! smaller one for the engine of an app in azrun ([`Who::Engine`], [`Who::Host`]): only what that program calls itself.
 //!
-//! Some calls look at their arguments: `clone` makes no namespace, `socket` opens a few families, `socketpair` one, `personality` turns nothing off,
+//! Some calls look at their arguments: `clone` makes no namespace, `socket` opens a few families, `socketpair` one (an engine streams only: a pair of
+//! datagrams sends to any socket by its path), `personality` turns nothing off,
 //! `prlimit64` is for the process itself, `prctl` has the operations that kernel.txt names, and `ioctl` types nothing into a terminal and gives it no other driver; for an engine it does five things.
 //! `fallocate` says that the disk cannot do it, as some disks do: it would take the whole disk between two looks of azci, and programs write their
 //! files without it. Programs of 32 bit, which count their calls in another way, end.
@@ -346,11 +347,22 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
         }
         "socketpair" => {
             out.push(argument(0));
-            out.extend(when(LOCAL, &[answer(OPEN)]));
+            match who {
+                Who::Job { .. } | Who::Host => out.extend(when(LOCAL, &[answer(OPEN)])),
+                Who::Engine | Who::CiEngine(_) => {
+                    let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
+                    then.extend(when(STREAM, &[answer(OPEN)]));
+                    then.push(answer(refused(NO_SUCH_SOCKET)));
+                    out.extend(when(LOCAL, &then));
+                }
+            }
             out.push(answer(refused(NO_SUCH_SOCKET)));
         }
         // azci looks at the address and does it: always the watch, whoever hears of the refusals
         "connect" | "bind" => out.push(answer(TELL)),
+        // Without a `bind` before it, it takes a port of the system's choice on every address, and no rule for ports sees that. So the watch looks whether
+        // the socket has a port. The host has sockets of this machine only.
+        "listen" => out.push(answer(if who == Who::Host { OPEN } else { TELL })),
         // The flags of the call: those in a message behind its pointer are not seen here, and the kernel puts the ones of the call in their place.
         "sendto" | "sendmmsg" | "sendmsg" => {
             out.push(argument(if name == "sendmsg" { 2 } else { 3 }));
@@ -477,7 +489,7 @@ pub enum Refused {
     LimitsOfAnother,
     /// A request to a driver (`ioctl`).
     Request(u32),
-    /// An address that is not one of the job, for `connect` or `bind`.
+    /// An address that is not one of the job, for `connect` or `bind`, and a `listen` without one.
     Address,
     /// Urgent data (`MSG_OOB`), or a send that connects (`MSG_FASTOPEN`).
     Sending,
@@ -497,7 +509,7 @@ impl Refused {
             Some("clone") => Refused::Namespace,
             Some("prlimit64") => Refused::LimitsOfAnother,
             Some("ioctl") => Refused::Request(word(1)),
-            Some("connect" | "bind") => Refused::Address,
+            Some("connect" | "bind" | "listen") => Refused::Address,
             Some("sendto" | "sendmsg" | "sendmmsg") => Refused::Sending,
             Some("prctl") => Refused::Setting(word(0)),
             Some("setsockopt") => Refused::Option(word(2)),
