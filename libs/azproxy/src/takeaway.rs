@@ -90,13 +90,18 @@ pub struct SiteHas {
     pub visitors: bool,
     /// Whether it has settings for the sign-in, with the key that makes the ids of its visitors.
     pub access: bool,
+    /// The folders of earlier times on this server that hold such visitors or settings: the website was taken away and came again.
+    pub earlier: Vec<String>,
 }
+
+/// What [`SiteHas::names`] gives: two servers with the same are the same for a person who agreed to one of them.
+type Names<'a> = (&'a str, Standing, Vec<&'a str>, &'a [String], &'a [String], &'a [String], [bool; 4]);
 
 impl SiteHas {
     /// What it has, without how much.
-    pub(crate) fn names(&self) -> (&str, Standing, Vec<&str>, &[String], &[String], [bool; 4]) {
+    pub(crate) fn names(&self) -> Names<'_> {
         let data = self.data.iter().map(|(name, _)| name.as_str()).collect();
-        (&self.host, self.standing, data, &self.keys, &self.passwords, [self.version.is_some(), self.certificate, self.visitors, self.access])
+        (&self.host, self.standing, data, &self.keys, &self.passwords, &self.earlier, [self.version.is_some(), self.certificate, self.visitors, self.access])
     }
 
     /// What is kept, in one line.
@@ -119,6 +124,9 @@ impl SiteHas {
         if self.visitors {
             parts.push("visitors with their passkeys".to_string());
         }
+        if !self.earlier.is_empty() {
+            parts.push(format!("visitors and sign-in of earlier times: {}", names(&self.earlier)));
+        }
         if parts.is_empty() { "nothing to keep".to_string() } else { parts.join("; ") }
     }
 
@@ -140,7 +148,7 @@ impl SiteHas {
     }
 
     fn has_nothing(&self) -> bool {
-        self.version.is_none() && self.data.is_empty() && self.replaced.files == 0 && self.keys.is_empty() && !self.visitors && !self.access
+        self.version.is_none() && self.data.is_empty() && self.replaced.files == 0 && self.keys.is_empty() && !self.visitors && !self.access && self.earlier.is_empty()
     }
 
     fn to_json(&self) -> Value {
@@ -155,6 +163,7 @@ impl SiteHas {
             "certificate": self.certificate,
             "visitors": self.visitors,
             "access": self.access,
+            "earlier": self.earlier,
         })
     }
 
@@ -172,6 +181,7 @@ impl SiteHas {
             certificate: value["certificate"].as_bool()?,
             visitors: value["visitors"].as_bool()?,
             access: value["access"].as_bool()?,
+            earlier: words(&value["earlier"])?,
         })
     }
 }
@@ -393,6 +403,31 @@ fn removed_of(root: &Path, host: &str) -> Result<Vec<PathBuf>, Failure> {
     Ok(names.into_iter().map(|(_, _, folder)| folder).collect())
 }
 
+/// The files with people in a folder of a website, and the names under which they are kept.
+pub(crate) fn people(folder: &Path) -> Result<Vec<(PathBuf, &'static str)>, Failure> {
+    let store = Store::new(folder);
+    let mut found = Vec::new();
+    for (path, name) in [(crate::visitor::journal::file(&store), "visitors.txt"), (crate::visitor::access::file(&store), "access.txt")] {
+        if is_file(&path)? {
+            found.push((path, name));
+        }
+    }
+    Ok(found)
+}
+
+/// The removed folders of `host` that hold people, without `place`, which is the one that the list tells of anyway. The folder of its name.
+pub(crate) fn earlier_of(root: &Path, host: &str, place: Option<&Path>) -> Result<Vec<(String, PathBuf)>, Failure> {
+    let mut found = Vec::new();
+    for folder in removed_of(root, host)? {
+        if Some(folder.as_path()) == place || people(&folder)?.is_empty() {
+            continue;
+        }
+        let name = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        found.push((name, folder));
+    }
+    Ok(found)
+}
+
 /// The files that go when the website `host` is taken away: the folder of the certificate in each of its removed folders, and the passwords of other
 /// services.
 ///
@@ -469,7 +504,8 @@ pub fn look(root: &Path, runner: Option<&Path>, only: Option<&str>) -> Result<Li
             Some(folder) => is_file(&crate::visitor::access::file(&Store::new(folder)))?,
             None => false,
         };
-        sites.push(SiteHas { host, standing: place.standing, version, data, replaced, keys, passwords, certificate, visitors, access });
+        let earlier = earlier_of(root, &host, folder)?.into_iter().map(|(name, _)| name).collect();
+        sites.push(SiteHas { host, standing: place.standing, version, data, replaced, keys, passwords, certificate, visitors, access, earlier });
     }
     Ok(Listing { sites })
 }
