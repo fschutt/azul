@@ -33,7 +33,7 @@ use crate::{
     clock::now_s,
     fsio::{lock_file_for, read_capped, write_private},
     refusal::{Fault, Refusal},
-    rights::{compute_hardware, Applied, HeavyRuns, Rule, Size, Standing},
+    rights::{compute_hardware, Applied, HeavyRuns, NativeJobs, OfMembers, Rule, Size, Standing},
 };
 
 use azlin_mesh::Id;

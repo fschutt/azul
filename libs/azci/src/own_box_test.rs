@@ -135,3 +135,13 @@ fn the_door_stands_below_a_folder_of_any_length() {
     assert!(pass_on(&base.join("link").join(SOCKET), &address).is_err());
     fs::remove_dir_all(&base).unwrap();
 }
+
+#[test]
+fn the_layers_of_packages_that_nobody_took_for_the_longest_time_go_first() {
+    let at = |seconds: u64| std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+    let layers = || vec![(at(3), PathBuf::from("new"), 40), (at(1), PathBuf::from("old"), 30), (at(2), PathBuf::from("middle"), 50)];
+    assert!(over_share(layers(), 120).is_empty());
+    assert_eq!(over_share(layers(), 119), [PathBuf::from("old")]);
+    assert_eq!(over_share(layers(), 60), ["old", "middle"].map(PathBuf::from));
+    assert_eq!(over_share(layers(), 0).len(), 3);
+}

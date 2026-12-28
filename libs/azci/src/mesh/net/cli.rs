@@ -29,6 +29,7 @@ use crate::{
     job::Store,
     log_keep,
     mesh::{firewall, listener, settings},
+    rights::OfMembers,
     textfmt::id12,
 };
 

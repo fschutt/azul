@@ -19,7 +19,7 @@ use crate::{
     ci_run::Fault,
     clock::{now_ms, now_s},
     end::{self, Agreed, Cause, HadBegun, Left, Silent},
-    job::{Job, State, Status, Store},
+    job::{Job, Printed, State, Status, Store},
     refusal::{self, Refusal},
     remote::{self, Late, Record},
 };

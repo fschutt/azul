@@ -4,7 +4,8 @@
 use super::*;
 use crate::{
     mesh::net::{keys::Owner, rights, seal},
-    rights::Rule,
+    refusal::{Brings, Refusal},
+    rights::{OfMembers, Rule},
 };
 
 /// The machine with the owner key, the machine that runs the jobs, and one that sends them. The last one is an agent.
@@ -241,15 +242,23 @@ async fn a_native_job_of_another_machine_needs_the_switch_and_the_approval_and_n
         record.repositories = vec![crate::approval::Approval { repository: "github.com/acme/app".to_string(), main: "main".to_string(), commit: "a".repeat(40), at: 1, file: None, asks, once: Default::default() }];
         Ok(())
     }).unwrap();
+    let says = |settings: u64| Refusal::NativeOff { settings }.to_string();
     // nobody decided: off
-    assert!(net.send(&question, None).await.unwrap_err().contains("native"));
+    assert!(net.send(&question, None).await.unwrap_err().contains(&says(0)));
     // approved, and still off
     approve(std::collections::BTreeSet::from([Line::Native(Limits::small())]));
     net.hand_over().await;
-    assert!(net.send(&question, None).await.unwrap_err().contains("native"));
-    // the switch that the sender sets on its own machine is no switch
-    // on, but the approval has no such line
+    let version = || rights::load(&net.box_.home).unwrap().map_or(0, |signed| signed.record.epoch);
+    assert!(net.send(&question, None).await.unwrap_err().contains(&says(version())));
+    // a yes that the sender writes down on its own machine is none on this one
+    rights::set_native_of_members(&net.home, OfMembers::Taken).unwrap();
+    assert!(net.send(&question, None).await.unwrap_err().contains(&says(version())));
+    // on in the network, and the person at the machine has the last word
     switch(true);
+    net.hand_over().await;
+    assert!(net.send(&question, None).await.unwrap_err().contains(&Refusal::NativeNotHere.to_string()));
+    rights::set_native_of_members(&net.box_.home, OfMembers::Taken).unwrap();
+    // on, but the approval has no such line
     approve(std::collections::BTreeSet::new());
     net.hand_over().await;
     let why = net.send(&question, None).await.unwrap_err();
@@ -258,21 +267,32 @@ async fn a_native_job_of_another_machine_needs_the_switch_and_the_approval_and_n
     net.hand_over().await;
     // all is well but for what it brings, its processor, its repository
     let why = net.send(&question, Some(PACK)).await.unwrap_err();
-    assert!(why.contains("secret"), "{why}");
+    assert!(why.contains(&Refusal::NativeBrings { what: Brings::Secrets }.to_string()), "{why}");
     let other = if crate::plan::this_arch() == Arch::X64 { Arch::Arm64 } else { Arch::X64 };
     let why = net.send(&native_question(|ask| ask.arch = other), None).await.unwrap_err();
-    assert!(why.contains(crate::plan::arch_name(other)), "{why}");
+    assert!(why.contains(&Refusal::Processor { wanted: other, here: crate::plan::this_arch() }.to_string()), "{why}");
     let why = net.send(&native_question(|ask| ask.sent.repository = "github.com/acme/else".to_string()), None).await.unwrap_err();
     assert!(why.contains("acme/else"), "{why}");
     assert_eq!((net.started(), net.fetched()), (0, Vec::<String>::new()), "nothing of a refused job came here");
     // and then it is taken: the runner of this test only shows that the job reached it
-    assert!(net.send(&question, None).await.is_ok());
+    let code = net.send(&native_question(|ask| ask.command = "sleep 300".to_string()), None).await.unwrap();
     assert_eq!(net.started(), 1);
+    // one place stays for the other jobs
+    assert!(net.send(&question, None).await.unwrap_err().contains("1 native jobs of other machines already"));
+    assert!(net.send("echo plain", None).await.is_ok());
+    let _ = net.exec.shell.open(&code).unwrap().cancel();
+    until("the place to be free", || net.exec.shell.open(&code)?.finished()).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     // saved again in the window without the switch, it stays; switched off, it is off
     net.save(Rule { heavy: Some(true), ..Rule::default() });
     net.hand_over().await;
     assert!(net.send(&native_question(|ask| ask.command = "make again".to_string()), None).await.is_ok());
     switch(false);
     net.hand_over().await;
-    assert!(net.send(&native_question(|ask| ask.command = "make it".to_string()), None).await.unwrap_err().contains("native"));
+    assert!(net.send(&native_question(|ask| ask.command = "make it".to_string()), None).await.unwrap_err().contains(&says(version())));
+    // and the person can take the yes back at any time
+    switch(true);
+    net.hand_over().await;
+    rights::set_native_of_members(&net.box_.home, OfMembers::NotTaken).unwrap();
+    assert!(net.send(&native_question(|ask| ask.command = "make this".to_string()), None).await.unwrap_err().contains(&Refusal::NativeNotHere.to_string()));
 }

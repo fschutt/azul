@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::{
     job::Store,
     refusal::Fault,
-    rights::{Compute, HeavyRuns, Rule},
+    rights::{Compute, HeavyRuns, NativeJobs, Rule},
 };
 
 use super::{

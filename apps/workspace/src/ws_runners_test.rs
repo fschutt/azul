@@ -75,10 +75,10 @@ fn a_change_is_held_until_it_is_saved_and_shown_only_for_its_runner() {
 
 #[test]
 fn a_change_goes_when_it_is_held_and_when_somebody_else_was_first() {
-    use azworkspace_core::runner_rules::{Follows, Hardware, Heavy, Runner};
+    use azworkspace_core::runner_rules::{Follows, Hardware, Heavy, Native, Runner};
     let (mut model, stage) = world();
     let list = |rules: Rules| {
-        let runner = |id: &str, rules: Rules| Runner { id: id.to_string(), name: "build".to_string(), this: false, keeper: false, agent: false, rules, follows: Follows::Silent, heavy: Heavy::NotSaid, compute: Hardware::NotSaid };
+        let runner = |id: &str, rules: Rules| Runner { id: id.to_string(), name: "build".to_string(), this: false, keeper: false, agent: false, rules, follows: Follows::Silent, heavy: Heavy::NotSaid, compute: Hardware::NotSaid, native: Native::NotSaid };
         RunnerList { version: 1, may_sign: true, list: vec![runner("a", rules)] }
     };
     let mut st = RunnersUi::default();

@@ -332,7 +332,58 @@ fn places_over_the_limit_go_the_oldest_first_and_never_from_a_job_that_runs() {
     let files = |free: u64| Short::of(None, Some((1005, free))).files;
     assert_eq!((files(101), files(100), files(0)), (0, 1, 101));
     let room = Room::of(1000);
-    assert_eq!((room.cache, room.places), (200, 700));
+    assert_eq!((room.cache, room.places, room.layers), (200, 700, 100));
+}
+
+/// The place of the member `sender`, taken at once or not at all.
+fn of_member(base: &Path, sender: &str) -> Result<Place, String> {
+    Place::of_member(base, sender, REPO, Duration::ZERO, &|| false, &mut |_| {})
+}
+
+#[test]
+fn the_place_of_a_member_is_held_by_the_lock_that_the_others_ask_for() {
+    let base = folder("member-lock");
+    let place = of_member(&base, "sender").unwrap();
+    fs::create_dir_all(place.dir.join("src")).unwrap();
+    fs::write(place.dir.join("src/big"), vec![1u8; 1 << 20]).unwrap();
+    let name = place.dir.file_name().unwrap().to_str().unwrap().to_string();
+    assert!(!is_name(&name) && !name.contains('.'), "no job can name {name}, and its notes end with a word of their own");
+    // somebody else needs the room: the place of a job that runs stays
+    let own_dir = base.join(PLACES).join("other--repo/build");
+    let said = make_room(&base.join(PLACES), &own_dir, 0, Short::OF_NOTHING);
+    assert!(place.dir.join("src/big").is_file() && said.is_empty(), "{said:?}");
+    let dir = place.dir.clone();
+    drop(place);
+    let _ = make_room(&base.join(PLACES), &own_dir, 0, Short::OF_NOTHING);
+    assert!(!dir.exists(), "and it goes when nobody has it");
+}
+
+#[test]
+fn each_member_has_a_place_of_its_own_for_each_repository() {
+    let base = folder("member-places");
+    let one = of_member(&base, "one").unwrap();
+    let other = of_member(&base, "other").unwrap();
+    let elsewhere = Place::of_member(&base, "one", "acme/else", Duration::ZERO, &|| false, &mut |_| {}).unwrap();
+    assert!(one.dir != other.dir && one.dir != elsewhere.dir);
+    assert!(of_member(&base, "one").is_err(), "two commands of one member take turns");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_place_that_a_command_closed_is_made_anew_for_the_next_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = folder("member-closed");
+    for (number, mode) in [0o000, 0o555].into_iter().enumerate() {
+        let from = base.join(format!("from-{number}"));
+        fs::create_dir_all(from.join("src")).unwrap();
+        fs::write(from.join("src/lib.rs"), format!("new {number}")).unwrap();
+        let place = of_member(&base, "sender").unwrap();
+        fs::create_dir_all(place.dir.join("src")).unwrap();
+        fs::write(place.dir.join("src/lib.rs"), "old").unwrap();
+        fs::set_permissions(place.dir.join("src"), fs::Permissions::from_mode(mode)).unwrap();
+        place.fill(&base, &from, REPO, &mut |_| {}).unwrap();
+        assert_eq!(fs::read_to_string(place.dir.join("src/lib.rs")).unwrap(), format!("new {number}"));
+    }
 }
 
 #[test]

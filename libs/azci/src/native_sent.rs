@@ -379,7 +379,7 @@ pub fn settle(from: &Path, to: &Path, keeps: &dyn Fn(&Path) -> bool) -> Result<V
                 continue;
             }
             if keeps(&entry.path()) {
-                kept.push(at.join(entry.file_name()).display().to_string());
+                kept.push(at.join(entry.file_name()));
             } else {
                 own_lane::remove_tree(&entry.path())?;
             }
@@ -400,10 +400,10 @@ pub fn settle(from: &Path, to: &Path, keeps: &dyn Fn(&Path) -> bool) -> Result<V
         }
     }
     if links {
-        kept.drain(..).try_for_each(|folder: String| own_lane::remove_tree(&to.join(folder)))?;
+        kept.drain(..).try_for_each(|folder: PathBuf| own_lane::remove_tree(&to.join(folder)))?;
     }
     kept.sort();
-    Ok(kept)
+    Ok(kept.iter().map(|folder| folder.display().to_string()).collect())
 }
 
 /// The name of a file as git has it. A backslash parts folders on Windows, and elsewhere it is a letter like others.

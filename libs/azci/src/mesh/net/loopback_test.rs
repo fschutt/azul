@@ -122,7 +122,9 @@ impl Executor for ShellExecutor {
         let file = fs::File::create(&log).map_err(|e| e.to_string())?;
         let err = file.try_clone().map_err(|e| e.to_string())?;
         let mut command = Command::new("sh");
-        command.arg("-c").arg(&spec.command).current_dir(&work).stdout(Stdio::from(file)).stderr(Stdio::from(err));
+        // a native job is a question, and this runner has no box for its command
+        let script = crate::native_sent::Ask::parse(&spec.command).map_or_else(|_| spec.command.clone(), |ask| ask.command);
+        command.arg("-c").arg(script).current_dir(&work).stdout(Stdio::from(file)).stderr(Stdio::from(err));
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let child = Guest(command.spawn().map_err(|e| e.to_string())?);
