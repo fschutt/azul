@@ -127,8 +127,10 @@ impl Rig {
 
     fn until_ready(&self, count: u64) {
         let until = Instant::now() + Duration::from_secs(400);
-        while self.pools.view(None)["sites"]["shop.test"]["versions"][0]["ready"].as_u64().unwrap() < count {
-            assert!(Instant::now() < until, "{} {}", self.pools.view(None), self.log());
+        let told = |key: &str| self.pools.view(None)["sites"]["shop.test"]["versions"][0][key].as_u64().unwrap();
+        while told("ready") < count {
+            // One that does not start three times will not start in the next minutes either: its reason is in the log now.
+            assert!(Instant::now() < until && told("start_failed") < 3, "{} {}", self.pools.view(None), self.log());
             thread::sleep(Duration::from_millis(5));
         }
     }
