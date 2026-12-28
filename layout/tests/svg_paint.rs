@@ -320,6 +320,82 @@ fn stroke_comes_through_css_as_well_as_the_attribute() {
     assert!(red > 32, "a stylesheet stroke must paint, got {red}");
 }
 
+/// `fill="currentColor"` is the text colour of the shape: the one it inherits, or its own. The
+/// attribute was read as a colour it cannot name, so the shape had no fill and painted nothing
+/// (issue #485), while `style="fill: currentColor"` did.
+#[test]
+fn fill_current_color_paints_in_the_text_colour() {
+    const RED: [u8; 4] = [176, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+
+    let rect = |attributes: &str| {
+        render(
+            &format!(
+                r##"<html><head><style>body {{ margin: 0; padding: 0; color: #b00000; }}</style></head>
+                   <body><svg viewBox="0 0 8 8" width="8" height="8">
+                     <rect {attributes} x="0" y="0" width="8" height="8"/>
+                   </svg></body></html>"##
+            ),
+            24.0,
+        )
+    };
+
+    for inherited in [
+        r#"fill="currentColor""#,
+        r#"fill=" CURRENTCOLOR ""#,
+        r#"style="fill: currentColor""#,
+    ] {
+        assert_eq!(count_of(&rect(inherited), RED), 64, "{inherited}: the colour of the body");
+    }
+
+    let own = rect(r##"fill="currentColor" style="color: #00ff00""##);
+    assert_eq!(count_of(&own, GREEN), 64, "the shape's own `color` wins");
+
+    let ruled = rect(r##"fill="currentColor" style="fill: #00ff00""##);
+    assert_eq!(count_of(&ruled, GREEN), 64, "a declared `fill` beats the attribute");
+}
+
+/// `fill`, `stroke` and `stroke-width` as attributes are read by the CSS parser: each value paints
+/// as it does in `style`, and one that is not valid sets nothing, also not what follows a `;`.
+#[test]
+fn a_presentation_attribute_paints_like_the_same_declaration() {
+    let picture = |attributes: &str| {
+        let drawn = render(
+            &format!(
+                r##"<html><head><style>body {{ margin: 0; padding: 0; color: #b00000; }}</style></head>
+                   <body><svg viewBox="0 0 8 8" width="8" height="8">
+                     <rect {attributes} x="2" y="2" width="4" height="4"/>
+                   </svg></body></html>"##
+            ),
+            24.0,
+        );
+        [[176, 0, 0, 255], [0, 255, 0, 255]].map(|colour| count_of(&drawn, colour))
+    };
+    let nothing = picture("");
+    for (name, value) in [
+        ("fill", "currentColor"),
+        ("fill", "#00ff00"),
+        ("fill", "rgb(0, 255, 0)"),
+        ("stroke", "currentColor"),
+        ("stroke", "#00ff00"),
+    ] {
+        let width = if name == "stroke" { r#"stroke-width="2""# } else { "" };
+        let attribute = picture(&format!(r#"{name}="{value}" {width}"#));
+        assert_ne!(attribute, nothing, "{name}={value} paints");
+        assert_eq!(attribute, picture(&format!(r#"style="{name}: {value}" {width}"#)), "{name}={value}");
+    }
+    for width in ["2", "2px", " 2 "] {
+        assert_eq!(
+            picture(&format!(r##"stroke="#00ff00" stroke-width="{width}""##)),
+            picture(r##"stroke="#00ff00" style="stroke-width: 2px""##),
+            "stroke-width={width}"
+        );
+    }
+    for wrong in ["none", "", "nocolour", "#00ff00; stroke: #00ff00; stroke-width: 2px"] {
+        assert_eq!(picture(&format!(r#"fill="{wrong}""#)), nothing, "fill={wrong}");
+    }
+}
+
 /// A shape with no fill paints NOTHING - `fill="none"` is a real value, and
 /// defaulting it to black would put a black box behind every stroked outline.
 #[test]
