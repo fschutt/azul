@@ -115,7 +115,7 @@ impl Book {
             !drop
         });
         let id = self.next_job_id();
-        let steps = works.into_iter().take(MAX_STEPS).zip(1u32..).map(|(work, id)| Step { id, work, state: StepState::Waiting, tries: 0, more: false }).collect();
+        let steps = works.into_iter().take(MAX_STEPS).zip(1u32..).map(|(work, id)| Step { id, work, state: StepState::Waiting, tries: 0, more: false, kept: Vec::new() }).collect();
         self.note(now, by, &who.id, Act::Started, None, Vec::new(), Some(plan::cause_words(&cause)));
         self.jobs.push(Job { id: id.clone(), cause, person: who.id.clone(), address: who.address.clone(), name: name.to_string(), successor, admin, by: by.to_string(), made_at: now, steps });
         Ok(Some(id))
@@ -263,7 +263,7 @@ impl Book {
             (Came::Take(Ok(taken)), Work::Take { place, items, .. }) if !taken.back.is_empty() => {
                 let keys = items.iter().filter(|i| i.kind != RefKind::ServerAccount).cloned();
                 let everything = taken.back.iter().filter_map(Account::everything);
-                Some(Hand::WroteBack { place: place.clone(), items: keys.chain(everything).collect(), accounts: taken.back.iter().map(|a| a.name.clone()).collect() })
+                Some(Hand::WroteBack { place: place.clone(), items: keys.chain(everything).collect(), accounts: taken.back.clone() })
             }
             _ => None,
         };
@@ -271,6 +271,9 @@ impl Book {
             Came::Take(Ok(taken)) => {
                 gone = taken.gone;
                 marks = taken.marks;
+                if !taken.kept.is_empty() {
+                    entry.kept = taken.kept;
+                }
                 if !taken.missed.is_empty() {
                     Some((missed_words(&taken.missed), retry, false))
                 } else if !taken.left.is_empty() {
@@ -299,7 +302,8 @@ impl Book {
             None if more => entry.state = StepState::Waiting,
             None => {
                 entry.state = StepState::Done { at: now, proven: true };
-                self.note(now, &by, &person.id, Act::TakenAway, place.clone(), gone.clone(), None);
+                let kept = entry.kept_words();
+                self.note(now, &by, &person.id, Act::TakenAway, place.clone(), gone.clone(), kept);
             }
             Some((why, next_at, hand)) => {
                 let new = !matches!(&entry.state, StepState::Open { why: old, .. } if *old == why);
@@ -487,7 +491,7 @@ fn add_items(job: &mut Job, place: &Place, new: Vec<Ref>) {
         }
     }
     let id = job.steps.iter().map(|s| s.id).max().unwrap_or(0) + 1;
-    job.steps.push(Step { id, work: Work::Take { place: place.clone(), items: new, whole: true }, state: StepState::Waiting, tries: 0, more: false });
+    job.steps.push(Step { id, work: Work::Take { place: place.clone(), items: new, whole: true }, state: StepState::Waiting, tries: 0, more: false, kept: Vec::new() });
 }
 
 /// What the sheet of a removal says.
@@ -716,7 +720,7 @@ impl Workspace {
         let mut next = found.steps.iter().map(|s| s.id).max().unwrap_or(0) + 1;
         let take = works.iter().position(|w| matches!(w, Work::Take { .. })).map(|at| works.remove(at));
         for work in works {
-            found.steps.push(Step { id: next, work, state: StepState::Waiting, tries: 0, more: false });
+            found.steps.push(Step { id: next, work, state: StepState::Waiting, tries: 0, more: false, kept: Vec::new() });
             next += 1;
         }
         let nothing = take.is_none();

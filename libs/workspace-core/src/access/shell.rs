@@ -10,7 +10,9 @@
 //!
 //! The caller says what is ended together with a key ([`Ends`]). The ssh sessions of the key are always ended. All programs and services of
 //! the account are ended only when the caller asks for it. Example: when Clara leaves, everything of the account `clara` ends, while the
-//! website that runs as `deploy` keeps running. Root and the login of AzWorkspace are exempt, because this connection uses them.
+//! website that runs as `deploy` keeps running. What is ended this way stays stopped after a restart of the server, until somebody runs the
+//! `back.sh` that the answer names ([`Taken::kept`]). Ending everything of root or of the login of AzWorkspace is refused, because this
+//! connection uses them.
 //!
 //! Taking a key away writes a new file beside the old one with the same mode and swaps
 //! it in, so a cut connection never leaves half a file. The key this computer signs in with is
@@ -35,7 +37,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 
 use crate::{
     access::{
-        model::{outside_name, Account, AccountUse, Ends, Entry, Ref, RefKind, Seen, Sessions, MAX_OUTSIDE, MAX_REFS},
+        model::{outside_name, Account, AccountUse, Ends, Entry, Names, Ref, RefKind, Seen, Sessions, Stops, MAX_OUTSIDE, MAX_REFS},
         seam::{Off, Taken},
     },
     as_user::AS_USER,
@@ -83,6 +85,8 @@ printf '%s\n' "$CONF" | awk '($1 == "authorizedkeyscommand" || $1 == "trusteduse
 $SUDO grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null | sed 's/^/AZ-WAY=Match: /' || true
 keyfiles > "$TMP/files"
 ME=$(id -u)
+people > "$TMP/people"
+: > "$TMP/stops"
 while IFS="$T" read -r U N F; do
   user_reads "$U" "$N" "$F" "$TMP/copy"
   case "$ANSWER" in
@@ -91,8 +95,14 @@ while IFS="$T" read -r U N F; do
       sed 's/^/AZ-LINE=/' "$TMP/copy"
       echo
       if [ "$N" = 0 ] || [ "$N" = "$ME" ]; then echo 'AZ-USE=ours'
-      elif ! grep -q '[^[:space:]]' "$TMP/copy" || apart "$U" "$N"; then echo 'AZ-USE=shared'
-      else echo 'AZ-USE=quiet'; fi ;;
+      elif ! grep -q '[^[:space:]]' "$TMP/copy"; then echo 'AZ-USE=shared'
+      else
+        if apart "$U" "$N"; then echo 'AZ-USE=shared'; else echo 'AZ-USE=quiet'; fi
+        if ! grep -qxF -e "$U" "$TMP/stops"; then
+          echo "$U" >> "$TMP/stops"
+          stops "$U" "$N" "$(awk -F "$T" -v u="$U" '$1 == u {{ print $3; exit }}' "$TMP/people")"
+        fi
+      fi ;;
     not-there) ;;
     *) echo "AZ-NOT-READ=$U: $F" ;;
   esac
@@ -108,42 +118,173 @@ echo 'AZ-END=1'
     )
 }
 
-/// Shell functions that find and stop the services and background programs of an account. They need [`KEY_FILES`].
+/// Shell functions that find and stop what an account runs. They need [`KEY_FILES`].
+///
+/// `end_everything` also keeps it stopped after a restart of the server: it disables the services, turns lingering off and moves the cron and at
+/// files of the account into `/var/lib/azlin-ended`. Example: after the removal of `clara`, `/var/lib/azlin-ended/clara` holds her crontab and `back.sh`.
+/// `sh /var/lib/azlin-ended/clara/back.sh` puts the crontab back and starts the services again.
 const ACCOUNTS: &str = r#"
-# services USER UID: prints the systemd services with User= set to this user, for example site.service. Leaves out user@UID.service,
-# which systemd starts for each login. Fails when systemctl fails
+# services USER UID: prints the systemd services with User= set to this user, and the timers and sockets that start them, for example
+# site.service and site.timer. Leaves out user@UID.service, which systemd starts for each login. Fails when systemctl fails
 services() {
-  UNITS=$($SUDO systemctl show --all '*.service' -p Id -p User </dev/null 2>/dev/null) || return 1
+  if ! command -v systemctl >/dev/null 2>&1; then return 0; fi
+  # an enabled service can be missing in the list of loaded units, so the enabled ones are asked for by name
+  LISTED=$($SUDO systemctl list-unit-files '*.service' --state=enabled,enabled-runtime --no-legend </dev/null 2>/dev/null) || return 1
+  LISTED=$(printf '%s\n' "$LISTED" | awk '$1 != "" && $1 !~ /@\./ { print $1 }')
+  UNITS=$($SUDO systemctl show --all '*.service' $LISTED -p Id -p User -p TriggeredBy </dev/null 2>/dev/null) || return 1
   printf '%s\n\n' "$UNITS" | awk -v u="$1" -v n="$2" '
     /^Id=/ { id = substr($0, 4) }
     /^User=/ { user = substr($0, 6) }
-    /^$/ { if ((user == u || user == n) && id !~ /^user@/) print id; id = ""; user = "" }'
+    /^TriggeredBy=/ { by = substr($0, 13) }
+    /^$/ {
+      if ((user == u || user == n) && id !~ /^user@/) {
+        count = split(id " " by, unit, " ")
+        for (i = 1; i <= count; i++) if (!(unit[i] in said)) { said[unit[i]] = 1; print unit[i] }
+      }
+      id = ""; user = ""; by = ""
+    }'
 }
-# apart USER UID: true when the account has a service, lingering, a crontab, an entry in /etc/cron.d, or a running program that was started
-# outside of an ssh session. Also true when one of these questions fails
-apart() {
-  RUNS=$(services "$1" "$2") || return 0
-  if [ -n "$RUNS" ]; then return 0; fi
-  if $SUDO sh -c '[ -e "/var/lib/systemd/linger/$1" ] || [ -e "/var/spool/cron/crontabs/$1" ] || [ -e "/var/spool/cron/$1" ]' sh "$1" </dev/null; then return 0; fi
-  if $SUDO grep -rhsE '^[^#]' /etc/crontab /etc/cron.d </dev/null | awk -v u="$1" '{ for (i = 1; i <= NF && i <= 8; i++) if ($i == u) found = 1 } END { exit !found }'; then return 0; fi
-  $SUDO ps -eo pid=,ppid=,uid=,ruid=,stat=,comm= </dev/null | awk -v who="$2" -v me="$$" '
+# own_services UID: prints the running services that the user started without root (systemctl --user), and "azproxy" when the user runs azproxy.
+# The names come from the control groups of the processes. Fails when ps fails
+own_services() {
+  $SUDO ps -eo pid=,uid=,comm=,cgroup= </dev/null | awk -v who="$1" -v me="$$" '
+    $1 == me { seen = 1 }
+    $2 == who && $3 == "azproxy" && !("azproxy" in said) { said["azproxy"] = 1; print "azproxy" }
+    $2 == who && match($0, "/user@" who "[.]service/.*") {
+      count = split(substr($0, RSTART, RLENGTH), part, "/")
+      for (i = 3; i <= count; i++) {
+        sub(/;.*/, "", part[i])
+        if (part[i] ~ /[.]service$/ && !(part[i] in said)) { said[part[i]] = 1; print part[i] }
+      }
+    }
+    END { exit !seen }'
+}
+# jobs USER UID: prints the crontab and the at files of the user. Fails when a folder cannot be read
+jobs() {
+  $SUDO sh -c 'for F in "/var/spool/cron/crontabs/$1" "/var/spool/cron/tabs/$1" "/var/spool/cron/$1"; do if [ -f "$F" ]; then echo "$F"; fi; done
+for D in /var/spool/cron/atjobs /var/spool/at /var/spool/atjobs; do if [ -d "$D" ]; then find "$D" -maxdepth 1 -type f -user "$2" || exit 1; fi; done' sh "$1" "$2" </dev/null 2>/dev/null
+}
+# root_jobs USER: prints the cron files of root that start programs as the user, for example /etc/cron.d/site
+root_jobs() {
+  $SUDO grep -rHsE '^[^#]' /etc/crontab /etc/cron.d </dev/null | awk -v u="$1" '
+    { file = $0; sub(/:.*/, "", file); sub(/^[^:]*:[ \t]*/, ""); who = ($1 ~ /^@/) ? $2 : $6 }
+    who == u && !(file in said) { said[file] = 1; print file }'
+}
+lingers() { $SUDO sh -c '[ -e "/var/lib/systemd/linger/$1" ]' sh "$1" </dev/null; }
+# loose UID: prints the programs of the user that were started outside of an ssh session, for example "node (4711)". Fails when ps fails
+loose() {
+  $SUDO ps -eo pid=,ppid=,uid=,ruid=,stat=,comm= </dev/null | awk -v who="$1" -v me="$$" '
     { up[$1] = $2; name[$1] = $6; if (($3 == who || $4 == who) && $5 !~ /^Z/) its[$1] = 1 }
     END {
-      if (!(me in up)) exit 0
+      if (!(me in up)) exit 1
       for (p in its) {
         if (name[p] == "systemd" || name[p] == "(sd-pam)") continue
         held = 0
         for (q = p; q + 0 > 1 && (q in up); q = up[q]) if (name[q] ~ /^sshd/) { held = 1; break }
-        if (!held) exit 0
+        if (!held) print name[p] " (" p ")"
       }
-      exit 1
     }'
 }
-# end_everything USER UID: stops the services of the user, then ends all remaining programs. The services stay stopped
+# apart USER UID: true when the account has a service, lingering, a cron or at job, or a program that was started outside of an ssh session.
+# Also true when one of these questions fails
+apart() {
+  RUNS=$(services "$1" "$2") || return 0
+  JOBS=$(jobs "$1" "$2") || return 0
+  LOOSE=$(loose "$2") || return 0
+  if [ -n "$RUNS$JOBS$LOOSE$(root_jobs "$1")" ]; then return 0; fi
+  lingers "$1"
+}
+# stops USER UID HOME: prints what end_everything stops. Each list is followed by a line such as AZ-STOPS=services. That line is missing when the
+# list could not be read
+stops() {
+  OWN=$(own_services "$2") || OWN=failed
+  if RUNS=$(services "$1" "$2") && [ "$OWN" != failed ]; then
+    printf '%s\n' "$RUNS" "$OWN" | awk '$0 != "" && $0 != "azproxy" { print "AZ-SERVICE=" $0 }'
+    echo 'AZ-STOPS=services'
+  fi
+  if JOBS=$(jobs "$1" "$2"); then
+    printf '%s\n' "$JOBS" | sed -n 's/^./AZ-JOB=&/p'
+    root_jobs "$1" | sed 's/^/AZ-ROOT-JOB=/'
+    echo 'AZ-STOPS=jobs'
+  fi
+  # azproxy keeps one folder per website, for example /var/lib/azproxy/sites/example.org. The folders belong to the account it runs as
+  case "$OWN" in
+    failed) ;;
+    *azproxy*)
+      if SITES=$(as_user "$1" sh -c 'cd / || exit 1
+for D in "$1"/.local/share/azproxy* /var/lib/azproxy*; do
+  if [ -O "$D" ] && [ -d "$D/sites" ]; then ls -1 "$D/sites" || exit 1; fi
+done' sh "$3" </dev/null 2>/dev/null); then
+        printf '%s\n' "$SITES" | sed -n 's/^./AZ-SITE=&/p'
+        echo 'AZ-STOPS=sites'
+      fi ;;
+    *) echo 'AZ-STOPS=sites' ;;
+  esac
+}
+ENDED=/var/lib/azlin-ended
+# note USER COMMAND: adds a command to back.sh in the folder of the account. back.sh first renames itself, so it runs once
+note() {
+  only_root "$ENDED/$1" files || return 1
+  printf '%s\n' "$2" | $SUDO sh -c 'set -eu
+umask 077
+mkdir -p -- "$1"
+if [ ! -e "$1/back.sh" ]; then printf "mv -- \047%s\047 \047%s\047\n" "$1/back.sh" "$1/back.sh.done" > "$1/back.sh"; fi
+cat >> "$1/back.sh"' sh "$ENDED/$1" 2>/dev/null
+}
+# plain TEXT: true when the text can be put into back.sh between single quotes
+plain() { case "$1" in *[!A-Za-z0-9/._:=@+\\\$-]*) return 1 ;; esac; }
+# jobs_aside USER UID: moves the crontab and the at files of the user into the folder of the account
+jobs_aside() {
+  JOBS=$(jobs "$1" "$2") || return 1
+  for JOB in $JOBS; do
+    plain "$JOB" || continue
+    TO="$ENDED/$1/job-$(basename -- "$JOB").$$"
+    note "$1" "mv -n -- '$TO' '$JOB'" || return 1
+    $SUDO mv -- "$JOB" "$TO" </dev/null 2>/dev/null || return 1
+  done
+}
+# end_everything USER UID: stops and disables the services of the user, turns lingering off, moves its cron and at files away and then ends all
+# remaining programs. Fails when one of these steps fails
 end_everything() {
-  UNITS=$(services "$1" "$2") || UNITS=''
-  $SUDO systemctl stop $UNITS "user@$2.service" </dev/null >/dev/null 2>&1 || true
-  end_programs "$1" "$2"
+  RUNS=$(services "$1" "$2") || return 1
+  for UNIT in $RUNS; do
+    plain "$UNIT" || continue
+    STARTS=$($SUDO systemctl is-enabled "$UNIT" </dev/null 2>/dev/null || true)
+    ACTIVE=$($SUDO systemctl is-active "$UNIT" </dev/null 2>/dev/null || true)
+    case "$STARTS $ACTIVE" in
+      "transient "*) note "$1" " # $UNIT was started by hand and has no file" || return 1 ;;
+      "enabled active" | "enabled activating") note "$1" "systemctl enable --now '$UNIT'" || return 1 ;;
+      "enabled "*) note "$1" "systemctl enable '$UNIT'" || return 1 ;;
+      *" active" | *" activating") note "$1" "systemctl start '$UNIT'" || return 1 ;;
+      *) ;;
+    esac
+    case "$STARTS" in enabled*) $SUDO systemctl disable "$UNIT" </dev/null >/dev/null 2>&1 || true ;; esac
+  done
+  if lingers "$1"; then
+    note "$1" "loginctl enable-linger '$1'" || return 1
+    $SUDO loginctl disable-linger "$1" </dev/null >/dev/null 2>&1 || true
+  fi
+  jobs_aside "$1" "$2" || return 1
+  $SUDO systemctl stop $RUNS "user@$2.service" </dev/null >/dev/null 2>&1 || true
+  end_programs "$1" "$2" || return 1
+  # once more, because a program could write a crontab until it ended
+  jobs_aside "$1" "$2"
+}
+# remains USER UID: prints what still runs or can still start, for example AZ-REMAINS=clara: /etc/cron.d/site. Prints AZ-REMAINS-UNREAD=clara when
+# one of the questions fails
+remains() {
+  if RUNS=$(services "$1" "$2") && JOBS=$(jobs "$1" "$2") && LOOSE=$(loose "$2"); then
+    for UNIT in $RUNS; do
+      case "$($SUDO systemctl is-enabled "$UNIT" </dev/null 2>/dev/null || true) $($SUDO systemctl is-active "$UNIT" </dev/null 2>/dev/null || true)" in
+        enabled* | *" active" | *" activating" | *" reloading") printf 'AZ-REMAINS=%s: %s\n' "$1" "$UNIT" ;;
+        *) ;;
+      esac
+    done
+    if lingers "$1"; then echo "AZ-REMAINS=$1: linger"; fi
+    printf '%s\n' "$JOBS" "$(root_jobs "$1")" "$LOOSE" | awk -v u="$1" '$0 != "" { print "AZ-REMAINS=" u ": " $0 }'
+  else
+    echo "AZ-REMAINS-UNREAD=$1"
+  fi
 }
 "#;
 
@@ -216,7 +357,9 @@ fi
 /// of this computer, is in a key file of the login it runs as, and stops with `AZ-KEY=keep-missing` if it is not.
 ///
 /// For the accounts in `everything`, all services and programs are ended before the file is changed. If some of them keep running, the script
-/// prints `AZ-PROGRAMS=user` and leaves that file as it is, so that the next try starts from the same state. Each changed file is read again
+/// prints `AZ-PROGRAMS=user` and leaves that file as it is, so that the next try starts from the same state. At the end it looks at each ended
+/// account again: `AZ-REMAINS=user: site.service` names what still runs or can still start, `AZ-ASIDE=folder` names the folder with the cron
+/// and at files and the commands that bring everything back. Each changed file is read again
 /// right after the change and about five seconds after the sessions ended. If a removed key is back, the script prints `AZ-BACK=user`.
 fn take_script(blobs: &[String], prints: &[String], everything: &[String], keep: &str) -> String {
     format!(
@@ -240,8 +383,13 @@ without() {{
 }}
 # true when one line holds both the key of this computer and a removed key, so that removing the line would lock us out
 both() {{ holds "$TMP/old" && ! holds "$TMP/new"; }}
-keyfiles > "$TMP/files"
 ME=$(id -u)
+people > "$TMP/people"
+# this connection uses root and our own login: refuse before anything is changed
+while IFS="$T" read -r U N H; do
+  if grep -qxF -e "$U" "$TMP/all" && {{ [ "$N" = 0 ] || [ "$N" = "$ME" ]; }}; then echo 'AZ-KEY=ours'; exit 4; fi
+done < "$TMP/people"
+keyfiles > "$TMP/files"
 FOUND=0
 : > "$TMP/change"
 while IFS="$T" read -r U N F; do
@@ -254,11 +402,12 @@ while IFS="$T" read -r U N F; do
 done < "$TMP/files"
 if [ "$FOUND" = 0 ]; then echo 'AZ-KEY=keep-missing'; exit 3; fi
 : > "$TMP/stuck"
-people > "$TMP/people"
+: > "$TMP/ended"
+# without root the script can only end its own programs, so every account stays as it is
+if [ "$ALL" = 0 ]; then sed -n 's/^./AZ-PROGRAMS=&/p' "$TMP/all"; fi
 while IFS="$T" read -r U N H; do
-  # skip root and our own login, because this connection uses them
-  if [ "$N" = 0 ] || [ "$N" = "$ME" ] || ! grep -qxF -e "$U" "$TMP/all"; then continue; fi
-  if ! end_everything "$U" "$N"; then echo "AZ-PROGRAMS=$U"; echo "$U" >> "$TMP/stuck"; fi
+  if ! grep -qxF -e "$U" "$TMP/all"; then continue; fi
+  if end_everything "$U" "$N"; then printf '%s\t%s\n' "$U" "$N" >> "$TMP/ended"; else echo "AZ-PROGRAMS=$U"; echo "$U" >> "$TMP/stuck"; fi
 done < "$TMP/people"
 : > "$TMP/written"
 : > "$TMP/back"
@@ -279,6 +428,10 @@ back
 echo 'AZ-KEY=removed'
 {END_SESSIONS}if [ -s "$TMP/written" ]; then sleep 5; back; fi
 sed 's/^/AZ-BACK=/' "$TMP/back"
+while IFS="$T" read -r U N; do
+  remains "$U" "$N"
+  if $SUDO test -e "$ENDED/$U/back.sh" </dev/null; then echo "AZ-ASIDE=$ENDED/$U"; fi
+done < "$TMP/ended"
 "#,
         keys = blobs.join("\n"),
         prints = prints.join("\n"),
@@ -329,6 +482,8 @@ struct Read {
     unread: Vec<String>,
     /// Each account with a key file, and its use judged by its programs. [`Self::accounts`] adds the number of keys.
     uses: Vec<(String, AccountUse)>,
+    /// What stops with each account when all its programs are ended.
+    stops: Vec<(String, Stops)>,
     sessions: Sessions,
     cut: bool,
 }
@@ -350,7 +505,8 @@ impl Read {
             let unread = self.unread.iter().any(|file| file.starts_with(&format!("{name}: ")));
             let by_keys = if keys.len() == 1 && !unread { AccountUse::OnePerson } else { AccountUse::Shared };
             let usage = self.uses.iter().filter(|(other, _)| other == name).map(|(_, usage)| *usage).fold(least(*usage, by_keys), least);
-            out.push(Account { name: name.clone(), usage, keys });
+            let stops = self.stops.iter().find(|(other, _)| other == name).map(|(_, stops)| stops.clone()).unwrap_or_default();
+            out.push(Account { name: name.clone(), usage, keys, stops });
         }
         out
     }
@@ -367,6 +523,15 @@ pub struct ShellAccess<'a> {
 
 fn no_answer(detail: &str) -> Off {
     Off::unreachable(Words::new("azworkspace-access-shell-answer").arg("detail", detail))
+}
+
+/// Adds a name to a list for the page. A long list ends with "…".
+fn add_name(names: &mut Vec<String>, name: &str) {
+    match names.len() {
+        n if n < MAX_OUTSIDE => names.push(outside_name(name)),
+        MAX_OUTSIDE => names.push("…".to_string()),
+        _ => {}
+    }
 }
 
 /// Refuses a server that has neither `setpriv` nor `runuser`, because the key files could then only be changed as root.
@@ -389,11 +554,35 @@ impl ShellAccess<'_> {
         if output.code != 0 || output.truncated || !output.stdout.lines().any(|l| l == "AZ-END=1") {
             return Err(no_answer(&last_line(&output.stderr, &[])));
         }
-        let mut read = Read { lines: Vec::new(), passwords: false, partial: false, ways: Vec::new(), unread: Vec::new(), uses: Vec::new(), sessions: Sessions::NotKnown, cut: false };
+        let mut read = Read { lines: Vec::new(), passwords: false, partial: false, ways: Vec::new(), unread: Vec::new(), uses: Vec::new(), stops: Vec::new(), sessions: Sessions::NotKnown, cut: false };
         let mut user = "";
+        // the names of a list come before the line that says that the list is complete
+        let (mut services, mut jobs, mut root_jobs, mut sites) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for line in output.stdout.lines() {
             if let Some(name) = line.strip_prefix("AZ-USER=") {
                 user = name;
+                for names in [&mut services, &mut jobs, &mut root_jobs, &mut sites] {
+                    names.clear();
+                }
+            } else if let Some(name) = line.strip_prefix("AZ-SERVICE=") {
+                add_name(&mut services, name);
+            } else if let Some(name) = line.strip_prefix("AZ-JOB=") {
+                add_name(&mut jobs, name);
+            } else if let Some(name) = line.strip_prefix("AZ-ROOT-JOB=") {
+                add_name(&mut root_jobs, name);
+            } else if let Some(name) = line.strip_prefix("AZ-SITE=") {
+                add_name(&mut sites, name);
+            } else if let Some(list) = line.strip_prefix("AZ-STOPS=") {
+                if !read.stops.iter().any(|(name, _)| name == user) {
+                    read.stops.push((user.to_string(), Stops::default()));
+                }
+                let Some((_, stops)) = read.stops.iter_mut().find(|(name, _)| name == user) else { continue };
+                match list {
+                    "services" => stops.services = Names::Of(std::mem::take(&mut services)),
+                    "jobs" => (stops.jobs, stops.root_jobs) = (Names::Of(std::mem::take(&mut jobs)), Names::Of(std::mem::take(&mut root_jobs))),
+                    "sites" => stops.sites = Names::Of(std::mem::take(&mut sites)),
+                    _ => {}
+                }
             } else if line == "AZ-SCOPE=own" {
                 read.partial = true;
             } else if line == "AZ-PASSWORDS=yes" {
@@ -495,8 +684,16 @@ impl ShellAccess<'_> {
         if everything.iter().any(|name| name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'$' | b'@' | b'+'))) {
             return Err(Off::refused(Words::new("azworkspace-model-unknown").arg("what", outside_name(&everything.join(", ")))));
         }
+        let ours = |name: &String| before.uses.iter().any(|(other, usage)| other == name && *usage == AccountUse::Ours);
+        let refused = || Off::refused(Words::new("azworkspace-access-shell-ours"));
+        if everything.iter().any(ours) {
+            return Err(refused());
+        }
         let output = self.run(&take_script(&blobs, &prints, &everything, &keep_blob))?;
         can_switch(&output)?;
+        if output.stdout.lines().any(|l| l == "AZ-KEY=ours") {
+            return Err(refused());
+        }
         if output.stdout.lines().any(|l| l == "AZ-KEY=keep-missing") {
             return Err(Off::refused(Words::new("azworkspace-access-shell-keep")));
         }
@@ -523,10 +720,22 @@ impl ShellAccess<'_> {
         if !back.is_empty() {
             let known: Vec<Account> = before.accounts();
             // an account that appeared after the first look is reported by name, without the offer to end its programs
-            let nameless = |name: &str| Account { name: name.to_string(), usage: AccountUse::Ours, keys: Vec::new() };
+            let nameless = |name: &str| Account { name: name.to_string(), usage: AccountUse::Ours, keys: Vec::new(), stops: Stops::default() };
             taken.back = back.iter().map(|name| known.iter().find(|a| a.name == *name).cloned().unwrap_or_else(|| nameless(name))).collect();
         }
+        taken.kept = named("AZ-ASIDE=").into_iter().map(outside_name).collect();
+        let (remains, unread) = (named("AZ-REMAINS="), named("AZ-REMAINS-UNREAD="));
+        if !remains.is_empty() {
+            taken.open = Some(Words::new("azworkspace-access-open-remains").arg("names", outside_name(&remains.join(", "))));
+        } else if !unread.is_empty() {
+            taken.open = Some(Words::new("azworkspace-access-open-remains-unread").arg("names", outside_name(&unread.join(", "))));
+        }
         for item in items {
+            let still = |name: &&str| name.split(": ").next() == Some(item.id.as_str());
+            if item.kind == RefKind::ServerAccount && remains.iter().chain(&unread).any(still) {
+                // not in `gone`: `open` says why
+                continue;
+            }
             let there = item.kind == RefKind::SshKey && after.lines.iter().any(|l| l.print == item.id);
             (if there || after.cut || sessions != Some(0) { &mut taken.left } else { &mut taken.gone }).push(item.clone());
         }

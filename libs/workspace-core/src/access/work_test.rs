@@ -777,7 +777,7 @@ fn a_key_that_is_written_back_waits_for_a_person_who_may_end_the_whole_account()
         round = world.ws.next_access(TODAY, world.now);
     };
     let StartWhat::Take(take) = &start.what else { unreachable!() };
-    let deploy = Account { name: "deploy".into(), usage: crate::access::model::AccountUse::Shared, keys: vec!["SHA256:clara".into()] };
+    let deploy = Account { name: "deploy".into(), usage: crate::access::model::AccountUse::Shared, keys: vec!["SHA256:clara".into()], stops: crate::access::model::Stops::default() };
     let taken = crate::access::seam::Taken { gone: take.items.clone(), back: vec![deploy], ..Default::default() };
     world.ws.finish_access(&start.job, start.step, Came::Take(Ok(taken)), world.now);
     let step = |world: &World| world.ws.access.job(&start.job).unwrap().steps.iter().find(|s| s.id == start.step).unwrap().clone();
