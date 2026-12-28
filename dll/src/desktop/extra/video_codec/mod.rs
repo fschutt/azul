@@ -12,6 +12,7 @@
 
 use core::ffi::c_void;
 
+use azlin_run_program::{Input, Output, Program, Run, Running, Stop, Time};
 use azul_core::video::{OptionVideoFrame, VideoFrame};
 use azul_css::{AzString, U8Vec};
 
@@ -1146,11 +1147,24 @@ impl Drop for VideoEncoder {
 
 /// Engine-side recorder state: the gstreamer subprocess + its stdin (raw RGBA in).
 struct RecorderInner {
-    child: Option<std::process::Child>,
-    stdin: Option<std::process::ChildStdin>,
+    /// `None` after the end.
+    encoder: Option<Running>,
     width: u32,
     height: u32,
     frames: u64,
+}
+
+/// How long the encoder may take after the last frame: it encodes what is in its buffers and writes the index of the file.
+const LAST_FRAMES: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl RecorderInner {
+    /// Closes the input, which is the end of the video for the encoder, and waits until the file is whole. `false`: it is not.
+    fn finish(&mut self) -> bool {
+        let Some(mut encoder) = self.encoder.take() else { return false };
+        *encoder.input() = None;
+        let until = std::time::Instant::now() + LAST_FRAMES;
+        encoder.wait_until(&|| if std::time::Instant::now() < until { Stop::GoOn } else { Stop::Now }).went_well()
+    }
 }
 
 /// Software RGBA-to-MP4 screen/frame recorder backed by a `GStreamer` `x264enc` subprocess (`fdsrc ! rawvideoparse ! videoconvert ! video/x-raw,format=I420 ! x264enc ! mp4mux ! filesink`), serving as a C-ABI fallback when hardware encoding is unavailable (see `provision::VideoEncodeCheck`).
@@ -1193,10 +1207,8 @@ impl ScreenRecorder {
     ///
     /// A new `ScreenRecorder` instance initialized via `start` (for example `ScreenRecorder::start(...)`).
     pub fn start(path: AzString, width: u32, height: u32, fps: u32) -> ScreenRecorder {
-        use std::process::{Command, Stdio};
         let fps = fps.max(1);
-        let child = Command::new("gst-launch-1.0")
-            .args([
+        let words = [
                 "-q",
                 "fdsrc",
                 "fd=0",
@@ -1217,13 +1229,11 @@ impl ScreenRecorder {
                 "!",
                 "filesink",
                 &format!("location={}", path.as_str()),
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        let mut child = match child {
-            Ok(c) => c,
+            ];
+        let because = "it runs as long as the recording; the end of the frames has a limit of its own";
+        let run = Run::new(Program::on_path("gst-launch-1.0"), words, Time::NoLimit { because });
+        let encoder = match run.input(Input::Written).out(Output::Dropped).err(Output::Dropped).start() {
+            Ok(encoder) => encoder,
             Err(e) => {
                 eprintln!(
                     "[azul][video] ScreenRecorder::start: failed to spawn gst-launch-1.0 ({e}) — \
@@ -1233,10 +1243,8 @@ impl ScreenRecorder {
                 return ScreenRecorder::default();
             }
         };
-        let stdin = child.stdin.take();
         let inner = Box::new(RecorderInner {
-            child: Some(child),
-            stdin,
+            encoder: Some(encoder),
             width,
             height,
             frames: 0,
@@ -1273,7 +1281,7 @@ impl ScreenRecorder {
             if bytes.len() < need {
                 return false;
             }
-            if let Some(si) = inner.stdin.as_mut() {
+            if let Some(si) = inner.encoder.as_mut().and_then(|encoder| encoder.input().as_mut()) {
                 if si.write_all(&bytes[..need]).is_ok() {
                     inner.frames = inner.frames.wrapping_add(1);
                     return true;
@@ -1334,11 +1342,7 @@ impl ScreenRecorder {
     /// releases the handle (`Drop` also performs a best-effort finalize).
     pub fn finish_blocking(&mut self) -> bool {
         let ok = if let Some(inner) = unsafe { (self.ptr as *mut RecorderInner).as_mut() } {
-            drop(inner.stdin.take()); // EOF → gst writes the moov atom + exits
-            match inner.child.take() {
-                Some(mut c) => c.wait().map(|s| s.success()).unwrap_or(false),
-                None => false,
-            }
+            inner.finish()
         } else {
             false
         };
@@ -1394,10 +1398,7 @@ impl Drop for ScreenRecorder {
     fn drop(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
             if let Some(inner) = unsafe { (self.ptr as *mut RecorderInner).as_mut() } {
-                drop(inner.stdin.take());
-                if let Some(mut c) = inner.child.take() {
-                    let _ = c.wait();
-                }
+                let _ = inner.finish();
             }
         }
         self.drop_inner();

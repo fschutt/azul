@@ -22,11 +22,13 @@ pub mod target;
 
 use std::{
     collections::BTreeSet,
+    ffi::OsStr,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    time::Duration,
 };
 
+use azlin_run_program::{Program, Run, Time};
 use azlin_sdt::{
     appdesc::{hash_token, AppDescription, AppPage, IdleControl, RouteDesc},
     appdesc_write::write_app_folder,
@@ -478,6 +480,9 @@ fn html(head: &Head<'_>, body: &str) -> String {
     text
 }
 
+/// How long `azproxy package` may take: it compresses every file of the site.
+const PACKING: Duration = Duration::from_secs(30 * 60);
+
 /// Makes the signed file with `azproxy`, when this computer has it. Without it the folder of the site stays, and `false` comes back.
 ///
 /// The key that signs is the owner's, and this process never sees it: any program could be the one that is packed.
@@ -486,16 +491,16 @@ fn finish(target: &Target, work: &Path, site: &Path, azproxy: Option<PathBuf>, r
         put_in_place(work, site)?;
         return Ok(false);
     };
-    let mut command = Command::new(&azproxy);
+    let words = [OsStr::new("package"), work.as_os_str(), target.file.as_os_str()];
+    let mut run = Run::new(Program::file(&azproxy), words, Time::AtMost(PACKING));
     if restarted {
         // The library with the lifter is for this program and not for the one that signs.
-        command.env_remove(package_settings::PRELOAD).env_remove(package_settings::LIBRARIES);
+        run = run.without(package_settings::PRELOAD).without(package_settings::LIBRARIES);
     }
-    let made = command.arg("package").arg(work).arg(&target.file).stdin(Stdio::null()).output();
-    let sentence = match made {
-        Ok(made) if made.status.success() => {
+    let sentence = match run.run() {
+        Ok(ran) if ran.went_well() => {
             // What azproxy says about the page and about the key is for the person.
-            let _ = std::io::stderr().write_all(&made.stderr);
+            let _ = std::io::stderr().write_all(&ran.err.bytes);
             let _ = std::fs::remove_dir_all(work);
             // The folder of an earlier run without azproxy is not this version.
             if is_a_site_of_ours(site) {
@@ -503,7 +508,7 @@ fn finish(target: &Target, work: &Path, site: &Path, azproxy: Option<PathBuf>, r
             }
             return Ok(true);
         }
-        Ok(made) => String::from_utf8_lossy(&made.stderr).trim().to_string(),
+        Ok(ran) => format!("it {}: {}", ran.end, ran.err.text().trim()),
         Err(e) => e.to_string(),
     };
     put_in_place(work, site)?;

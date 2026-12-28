@@ -2989,6 +2989,7 @@ dependencies = [
  "android-activity",
  "android_logger",
  "azlin-contain",
+ "azlin-run-program",
  "azlin-sdt",
  "azlin-storage-sdk",
  "azlin-tls-server",
