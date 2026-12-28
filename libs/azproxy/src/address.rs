@@ -2,21 +2,7 @@
 
 use std::net::IpAddr;
 
-/// The address a connection is counted under.
-#[must_use]
-pub fn address_key(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V4(_) => ip,
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => IpAddr::V4(v4),
-            None => {
-                let mut octets = v6.octets();
-                octets[8..].fill(0);
-                IpAddr::V6(octets.into())
-            }
-        },
-    }
-}
+pub use azrun::address::address_key;
 
 /// An address as `azproxy status` writes it: an IPv4 address as it is, an IPv6 address as the /64 block it is counted under.
 #[must_use]
