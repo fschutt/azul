@@ -67,7 +67,8 @@ class CheckToolsListSignedTest(unittest.TestCase):
     def test_a_manifest_and_the_programs_it_names_are_off_the_list(self) -> None:
         for name, target, off in (
             ("azci-install", "manifest", True), ("azproxy-install", "manifest.sig", True), ("azproxy-install", "x86_64-unknown-linux-musl", False),
-            ("azproxy", "server-x86_64-unknown-linux-musl", True), ("azlin-tools-list", "list.sig", True), ("azlin-tools-list", "wasm32-wasix", False),
+            ("azproxy", "server-x86_64-unknown-linux-musl", True), ("stalwart-install", "manifest", True), ("stalwart", "source", True),
+            ("azlin-tools-list", "list.sig", True), ("azlin-tools-list", "wasm32-wasix", False),
             ("awk", "manifest", False), ("azci", "x86_64-unknown-linux-musl", False),
         ):
             self.assertEqual(mod.off_the_list(name, target), off, (name, target))

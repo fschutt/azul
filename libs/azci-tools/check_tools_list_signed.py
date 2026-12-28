@@ -36,7 +36,7 @@ import release_check  # noqa: E402  (next to this file, from any working folder)
 
 # Programs whose files are named by a signed manifest of their own (`<name>-install`), and which no azci takes by the list (MANIFEST_PROGRAMS in
 # libs/azci/src/tools_list.rs). This check says how many it saw and does not compare them with that manifest.
-MANIFEST_PROGRAMS = frozenset({"azproxy"})
+MANIFEST_PROGRAMS = frozenset({"azproxy", "stalwart"})
 # Native release binaries uploaded by server-tools.yml rather than tools-store.yml
 # (present in live /v1/index.json, absent from repo store-held.json).
 RELEASE_BINARIES = frozenset({"azci", "azlin-verify"})

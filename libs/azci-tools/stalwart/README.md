@@ -38,8 +38,8 @@ make-list.sh OUT SERIAL                    the list, not signed; it prints what 
 
 The key, the signature, the upload and the Worker are the release manager's.
 
-Before the first list is signed (an app without these stays on the version it was built with):
+The app asks for the list before it installs a mail server, again and again while it has one, and on the Versions page. The build of AzWorkspace
+needs `AZPROXY_RELEASE_PUBLIC_KEY`, as `libs/azproxy/build-release.sh` sets it: without it the app asks for no list and stays on the version it
+was built with.
 
-- The build of AzWorkspace needs `AZPROXY_RELEASE_PUBLIC_KEY`, as `libs/azproxy/build-release.sh` sets it. Without it the app asks for no list.
-- The install of a first mail server should ask for the list first. Today the app asks once a day when it has a server, and on the Versions page.
-- `check_tools_list_signed.py` needs the name `stalwart` in `MANIFEST_PROGRAMS`.
+A list may name the project's addresses only. The source archive is needed as soon as it names a file of our store.

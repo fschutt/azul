@@ -322,9 +322,12 @@ async function checkInstallFiles() {
       // in our store is the one the list names, and the source of our build is beside it
       assert.equal(lines[0], "azlin-mail-server 1", "stalwart/manifest: first line");
       const ours = lines.filter((l) => l.startsWith("file ")).flatMap((l) => l.split(" ").slice(5).filter((a) => a.startsWith("https://tools.azlin.io/")).map((address) => [new URL(address).pathname, l.split(" ")[3]]));
-      assert.ok(ours.length > 0, "stalwart/manifest names no file of our store");
       for (const [path, sha256] of ours) assert.equal(digest(await whole(await get(path)), "sha256"), sha256, `${path}: sha256`);
-      assert.equal(await status("/install/stalwart/stalwart-source"), 200, "the source of our build is not there");
+      if (ours.length > 0) assert.equal(await status("/install/stalwart/stalwart-source"), 200, "the source of our build is not there");
+      assert.ok(lines.includes(`serial ${highest}`), `stalwart/manifest: the serial line is not the highest serial ${highest} of the rows`);
+      const itsSignature = await get("/install/stalwart/manifest.sig");
+      assert.equal(itsSignature.status, 200, "stalwart/manifest.sig: status");
+      assert.ok((await whole(itsSignature)).length > 0, "stalwart/manifest.sig: empty");
       continue;
     }
     assert.ok(["azlin-install-manifest 1", "azlin-install-manifest 2"].includes(lines[0]), `${program}/manifest: first line`);
