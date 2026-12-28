@@ -60,7 +60,14 @@ fn press_all(ws: &mut Workspace) -> Vec<What> {
                 ws.domains[0].records.iter_mut().for_each(|record| record.state = State::Missing);
             }
             What::Do(Press::AddRecords(_)) => ws.domains[0].records.iter_mut().for_each(|record| record.state = State::Found),
-            What::Do(Press::MakeMailbox(_)) => mail(ws).mailbox = Mailbox::Yes,
+            What::Do(Press::MakeMailbox(_)) => {
+                mail(ws).mailbox = Mailbox::Yes;
+                assert!(!ws.note_holder(AT, crate::mail_move::Holder::Nobody), "the lines stay as they are");
+            }
+            What::Do(Press::MoveMail(domain)) => {
+                ws.move_mail(&domain).unwrap();
+                ws.domains[0].records.iter_mut().for_each(|record| record.state = State::Missing);
+            }
             other => panic!("nobody has to do this: {other:?}"),
         }
     }
@@ -247,6 +254,7 @@ fn every_thing_to_do_has_its_own_place() {
         What::Do(Press::PutProgram(id(), Program::Azci)),
         What::Do(Press::AddRecords(id())),
         What::Do(Press::MakeMailbox(id())),
+        What::Do(Press::MoveMail(id())),
         What::Do(Press::SetAddress(id())),
         What::Do(Press::PickServer(id())),
         What::Do(Press::Publish(id())),
