@@ -47,6 +47,38 @@ fn the_list_of_processes_is_read_whole_or_not_at_all() {
 }
 
 #[test]
+fn an_app_of_the_person_is_never_a_program_of_the_job() {
+    use May::{No, NotKnown, Yes};
+    assert!(is_of_job(Yes, Yes, No));
+    // a wide sandbox writes both files, a narrow one none; without a sandbox everything is open
+    for (sandboxed, inside, beside) in [(Yes, Yes, Yes), (Yes, No, No), (No, Yes, Yes), (No, Yes, No), (Yes, Yes, NotKnown), (Yes, NotKnown, No), (NotKnown, Yes, No)] {
+        assert!(!is_of_job(sandboxed, inside, beside), "{sandboxed:?} {inside:?} {beside:?}");
+    }
+    let marks = Marks::of(Path::new("/s/mac-box/job-1-2")).unwrap();
+    assert_eq!((marks.inside, marks.beside), ("/s/mac-box/job-1-2/mark".into(), "/s/mac-box/planted".into()));
+}
+
+#[test]
+fn a_number_that_another_process_has_by_now_gets_no_signal() {
+    assert!(is_same(Some(Start(5, 1)), Some(Start(5, 1))));
+    for (before, now) in [(Some(Start(5, 1)), Some(Start(5, 2))), (Some(Start(5, 1)), None), (None, Some(Start(5, 1))), (None, None)] {
+        assert!(!is_same(before, now));
+    }
+}
+
+#[test]
+fn only_the_folder_of_a_job_is_ever_removed() {
+    let (person, separate) = (User::Person { uid: 501 }, User::Separate(account()));
+    assert!(is_job_folder(Path::new("/s/mac-box/job-17-3"), &person) && is_job_folder(Path::new("/private/var/azci-job/job-17-3"), &separate));
+    assert!(is_job_folder(Path::new("/s/mac-box").join(name()).as_path(), &person));
+    for path in ["/", "", "/s/mac-box", "/s/mac-box/", "/s/mac-box/job-", "/s/mac-box/job-1/..", "/s/mac-box/other", "/s/else/job-1-2", "mac-box/job-1-2", "/s/mac-box/job-1 2"] {
+        assert!(!is_job_folder(Path::new(path), &person), "{path}");
+        assert!(cleared(Path::new(path), &person).is_err(), "{path}");
+    }
+    assert!(!is_job_folder(Path::new("/s/mac-box/job-17-3"), &separate));
+}
+
+#[test]
 fn the_count_of_du_is_never_smaller_than_it_is() {
     let said = |text: &str| summed(text.as_bytes());
     assert_eq!(said("4\t/j/a\n2048\t/j/b\n2052\t/j\n"), Ok((2, 3)));

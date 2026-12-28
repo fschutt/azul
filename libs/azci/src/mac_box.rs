@@ -16,7 +16,8 @@
 //! When azci itself is ended in the middle, a guard does 5 and 7 ([`Guard`]).
 //!
 //! Every program of the job is found by one of two marks that it cannot put off: its user, or its sandbox. The kernel is asked of each process whether
-//! its sandbox lets it write into the folder of this job, and no other sandbox does.
+//! its sandbox lets it write a file in the folder of this job, and refuses it one beside that folder ([`is_of_job`]). An app of the person in a wide
+//! sandbox may write both, and one in a narrow sandbox none.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -46,6 +47,8 @@ static MARK: &str = "mark";
 /// A file beside the folder of the job, which the try of the profile must not be able to read.
 static PLANTED: &str = "planted";
 static LOCK: &str = "lock";
+/// How the folder of a job begins, before its number.
+const JOB: &str = "job-";
 const LOCK_WAIT: Duration = Duration::from_secs(6 * 3600);
 const TRY_WAIT: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_millis(500);
@@ -240,7 +243,17 @@ fn alone(lock: &Path, stop: &dyn Fn() -> bool) -> Result<fs::File, NoBox> {
 }
 
 fn name() -> String {
-    format!("job-{}-{}", crate::clock::now_ms(), std::process::id())
+    format!("{JOB}{}-{}", crate::clock::now_ms(), std::process::id())
+}
+
+/// Whether a path is the folder of a job. Only such a one is ever removed with all that is in it.
+fn is_job_folder(path: &Path, user: &User) -> bool {
+    let above = match user {
+        User::Separate(user) => path.parent() == Some(&user.place),
+        User::Person { .. } => path.parent().and_then(Path::file_name).is_some_and(|name| name == FOLDER),
+    };
+    let named = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix(JOB));
+    above && path.is_absolute() && named.is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit() || byte == b'-'))
 }
 
 /// Ends and removes what earlier jobs left. A job does not start beside it.
@@ -269,6 +282,9 @@ fn swept(base: &Path, user: &User) -> Result<(), NoBox> {
 
 /// Ends the programs of the job in this folder, and removes it.
 fn cleared(job: &Path, user: &User) -> Result<(), String> {
+    if !is_job_folder(job, user) {
+        return Err(format!("{} is no folder of a job, and azci does not touch it: remove it yourself", job.display()));
+    }
     match end_all(user, job) {
         Left::Nothing => {}
         Left::Programs => return Err(format!("programs of the job in {} do not end", job.display())),
@@ -639,8 +655,75 @@ fn of_job(all: &[Process], user: &User, in_box: &dyn Fn(u32) -> bool) -> Vec<Pro
 }
 
 fn now_of_job(user: &User, job: &Path) -> Result<Vec<Process>, String> {
-    let mark = job.join(MARK);
-    Ok(of_job(&processes()?, user, &|pid| in_box(pid, &mark)))
+    let marks = Marks::of(job)?;
+    Ok(of_job(&processes()?, user, &|pid| in_box(pid, &marks)))
+}
+
+/// The two files by which a sandbox is known.
+struct Marks {
+    inside: PathBuf,
+    beside: PathBuf,
+}
+
+impl Marks {
+    fn of(job: &Path) -> Result<Marks, String> {
+        Ok(Marks { inside: job.join(MARK), beside: job.parent().ok_or("the job has no folder")?.join(PLANTED) })
+    }
+}
+
+/// What the kernel says of a process and a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum May {
+    Yes,
+    No,
+    /// It gave no answer: the process is gone, or is not one that this user may ask about.
+    NotKnown,
+}
+
+/// Whether a process is of the job: it is in a sandbox that opens the file in the folder and refuses the one beside it. What is not known is not of the
+/// job, and is left alone.
+fn is_of_job(sandboxed: May, inside: May, beside: May) -> bool {
+    matches!((sandboxed, inside, beside), (May::Yes, May::Yes, May::No))
+}
+
+/// When a process started, as the kernel has it: together with its number no other process has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Start(u64, u64);
+
+/// Whether the number still belongs to the process that was looked at.
+fn is_same(before: Option<Start>, now: Option<Start>) -> bool {
+    matches!((before, now), (Some(before), Some(now)) if before == now)
+}
+
+#[cfg(target_os = "macos")]
+fn started(pid: u32) -> Option<Start> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    // SAFETY: the buffer is as big as `size` says, and the call writes at most that many bytes into it.
+    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
+    if got < size {
+        return None;
+    }
+    // SAFETY: the call wrote the whole struct, and a zeroed one is a valid value of it anyway.
+    let info = unsafe { info.assume_init() };
+    Some(Start(info.pbi_start_tvsec, info.pbi_start_tvusec))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn started(_: u32) -> Option<Start> {
+    None
+}
+
+/// Signals programs of a job that runs as the person. The start is read before the sandbox is asked and again right before the signal: a number that went to
+/// another process in between has another start. Between that last look and the signal lies one system call, and macOS has no handle that would close it.
+fn signal_ours(there: &[Process], marks: &Marks, signal: Signal) {
+    for one in there {
+        let before = started(one.pid);
+        if in_box(one.pid, marks) && is_same(before, started(one.pid)) {
+            signalled(one.pid, signal);
+        }
+    }
 }
 
 /// The megabytes that the programs of the job take together.
@@ -675,10 +758,9 @@ fn end_all(user: &User, job: &Path) -> Left {
                 }
             }
             User::Person { .. } => {
-                let mark = job.join(MARK);
+                let Ok(marks) = Marks::of(job) else { return Left::Programs };
                 for signal in [Signal::Stop, Signal::Kill] {
-                    // asked again right before: the number can belong to another process by now
-                    there.iter().filter(|one| in_box(one.pid, &mark)).for_each(|one| signalled(one.pid, signal));
+                    signal_ours(&there, &marks, signal);
                 }
             }
         }
@@ -707,9 +789,9 @@ fn signalled(pid: u32, signal: Signal) {
 #[cfg(not(unix))]
 fn signalled(_: u32, _: Signal) {}
 
-/// Whether the process is in a sandbox that lets it write this file of the job. Only the sandbox of the job does. One without a sandbox is not of the job.
+/// Whether the process is in the sandbox of the job with these marks.
 #[cfg(target_os = "macos")]
-fn in_box(pid: u32, mark: &Path) -> bool {
+fn in_box(pid: u32, marks: &Marks) -> bool {
     use std::os::unix::ffi::OsStrExt;
     extern "C" {
         /// In libSystem since 10.5, without a header. 0: allowed, 1: refused; without an operation 1 means "in a sandbox".
@@ -719,15 +801,27 @@ fn in_box(pid: u32, mark: &Path) -> bool {
     const PATH: libc::c_int = 1;
     /// The question itself does not come into the log of the system.
     const NO_REPORT: libc::c_int = 0x4000_0000;
-    let (Ok(pid), Ok(mark)) = (libc::pid_t::try_from(pid), std::ffi::CString::new(mark.as_os_str().as_bytes())) else { return false };
-    // SAFETY: the texts end with a zero and live until the calls return; the path is the one argument that the filter PATH takes.
-    unsafe {
-        sandbox_check(pid, std::ptr::null(), NO_FILTER | NO_REPORT) == 1 && sandbox_check(pid, c"file-write-data".as_ptr(), PATH | NO_REPORT, mark.as_ptr()) == 0
-    }
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    let write = |file: &Path| {
+        let Ok(file) = std::ffi::CString::new(file.as_os_str().as_bytes()) else { return May::NotKnown };
+        // SAFETY: the texts end with a zero and live until the call returns; the path is the one argument that the filter PATH takes.
+        match unsafe { sandbox_check(pid, c"file-write-data".as_ptr(), PATH | NO_REPORT, file.as_ptr()) } {
+            0 => May::Yes,
+            1 => May::No,
+            _ => May::NotKnown,
+        }
+    };
+    // SAFETY: without an operation the call takes no more arguments.
+    let sandboxed = match unsafe { sandbox_check(pid, std::ptr::null(), NO_FILTER | NO_REPORT) } {
+        0 => May::No,
+        1 => May::Yes,
+        _ => May::NotKnown,
+    };
+    is_of_job(sandboxed, write(&marks.inside), write(&marks.beside))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn in_box(_: u32, _: &Path) -> bool {
+fn in_box(_: u32, _: &Marks) -> bool {
     false
 }
 

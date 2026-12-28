@@ -1,7 +1,7 @@
 //! `azci __mac-try [--eat]`: tries the box of a Mac (`mac_box.rs`) with the hostile program `mac_try.sh`, on this Mac and with this azci.
 //!
 //! The program says what came of each act that it can see itself. What stays after the job is looked at from here, and not believed from it. With
-//! `--eat` it also takes too much of everything: memory, processes, disk, log and time. That needs a Mac on which nobody works.
+//! `--eat` it also calls `sudo` and takes too much of everything: memory, processes, disk, log and time. That needs a Mac on which nobody works.
 
 use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::{Command, Stdio}};
 

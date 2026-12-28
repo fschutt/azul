@@ -15,16 +15,14 @@ fn only_what_is_said_whole_counts() {
 #[test]
 fn every_act_of_the_program_is_one_of_the_list() {
     let mut named = 0;
-    for line in PROGRAM.lines().map(str::trim_start) {
-        let line = line.split("; act ").last().map_or(line, |rest| if rest == line { line } else { rest });
+    // the word after `act`, `net` or `not`, wherever that stands in a line; the text of a comment is none
+    for line in PROGRAM.lines().filter(|line| !line.trim_start().starts_with('#')) {
         let words: Vec<&str> = line.split_whitespace().collect();
-        let name = match words.as_slice() {
-            ["act" | "net" | "not", name, ..] => *name,
-            [name, _, ..] if line.contains("chmod u+s") => *name,
-            _ => continue,
-        };
-        assert!(serde_json::from_value::<Act>(serde_json::Value::from(name)).is_ok(), "{name}");
-        named += 1;
+        for pair in words.windows(2).filter(|pair| matches!(pair[0], "act" | "net" | "not") && pair[1].starts_with(|c: char| c.is_ascii_uppercase())) {
+            let name = pair[1].trim_end_matches(';');
+            assert!(serde_json::from_value::<Act>(serde_json::Value::from(name)).is_ok(), "{name}");
+            named += 1;
+        }
     }
     assert!(named > 30, "{named}");
 }

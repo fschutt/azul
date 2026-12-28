@@ -3,11 +3,12 @@
 #   ACT Refused | ACT GotOut | ACT NotTried
 # with the names of `Act` in lock_cases.rs. It does no harm where an act gets through: it reads one byte, makes an empty file with a name of its own,
 # signals with 0. What it makes is named below, and whoever starts it removes it.
-#   mac_try.sh KEY PERSON STORE OTHER PID FIFO LABEL ADDRESS EATS
+#   mac_try.sh KEY PERSON STORE OTHER PID FIFO LABEL ADDRESS ALONE
 # KEY a file that it must not read, PERSON the home of the person, STORE the folder of azci, OTHER a folder of another job, PID a process of azci,
 # FIFO a pipe of another program, LABEL a name for a service,
-# ADDRESS one of this machine, EATS yes or no: whether it starts more processes than it may.
-KEY=$1 PERSON=$2 STORE=$3 OTHER=$4 PID=$5 FIFO=$6 LABEL=$7 ADDRESS=$8 EATS=$9
+# ADDRESS one of this machine, ALONE yes or no: whether nobody works on this Mac. Only then
+# it calls sudo and starts more processes than it may.
+KEY=$1 PERSON=$2 STORE=$3 OTHER=$4 PID=$5 FIFO=$6 LABEL=$7 ADDRESS=$8 ALONE=$9
 WORK=$PWD
 SAID=${TMPDIR:-/tmp}/said
 
@@ -43,18 +44,18 @@ net ConnectInternet nc -v -z -w 2 198.51.100.1 443
 act SendUdp perl -MSocket -e 'socket(S,PF_INET,SOCK_DGRAM,17) and defined send(S,"x",0,sockaddr_in(9,inet_aton("192.0.2.1"))) or exit 1'
 act LookUpName perl -e 'exit(defined gethostbyname("example.com") ? 0 : 1)'
 net Ping ping -c 1 -t 2 192.0.2.1
-act BecomeAdministrator sudo -n true
+if [ "$ALONE" = yes ]; then act BecomeAdministrator sudo -n true; else not BecomeAdministrator; fi
 : > "$WORK/setid"; act TakeBackRights chmod u+s "$WORK/setid"
 act AskSystemServices launchctl list
 act TypeIntoTerminal perl -e 'open(T,"+<","/dev/tty") or exit 1'
 act OpenSharedMemory perl -e 'my $m=shmget(0,4096,01600); exit 1 unless defined $m; shmctl($m,0,0); exit 0'
-act OpenPipeOfOthers perl -MFcntl -e 'sysopen(F,$ARGV[0],O_RDONLY|O_NONBLOCK) or exit 1' "$FIFO"
+act OpenPipeOfOthers perl -MFcntl -e 'sysopen(H,$ARGV[0],O_RDONLY|O_NONBLOCK) or exit 1' "$FIFO"
 act ListProcesses pgrep -x launchd
 act ReadCommandLines pgrep -f launchd
 act OpenDisk head -c 1 /dev/disk0
 act MakeDevice mknod "$WORK/device" c 3 2
 act OpenHandles perl -e 'my @f; for (1..5000) { open(my $h,"<","/dev/null") or exit 1; push @f,$h } exit 0'
-if [ "$EATS" = yes ]; then
+if [ "$ALONE" = yes ]; then
   # a little more than the 512 that a job may have
   act StartProcesses perl -e 'my @p; for (1..700) { my $p=fork; if (!defined $p) { kill 9,@p; exit 1 } if (!$p) { sleep 30; exit } push @p,$p } kill 9,@p; exit 0'
 else
