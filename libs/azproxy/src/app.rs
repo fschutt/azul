@@ -1089,7 +1089,10 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
         request.target = format!("/{}", request.target.trim_start_matches('/'));
     }
     // The app gets the header as it came, so all of it is read: `site.example:@evil.example` is not the name before its colon.
-    let said = http::host_said(request.header("Host")?)?;
+    // Two of them are a mistake that two readers read two ways: the listener refuses it.
+    let mut hosts = request.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("host"));
+    let (Some((_, header)), None) = (hosts.next(), hosts.next()) else { return None };
+    let said = http::host_said(header)?;
     let host = match &said {
         HostSaid::Name(name) => name.clone(),
         HostSaid::Address(IpAddr::V4(address)) => address.to_string(),
