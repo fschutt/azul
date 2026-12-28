@@ -66,7 +66,7 @@ fn every_server_is_watched_before_the_next_one_follows() {
     let done = rollout(&mut hands, &names(&["a", "b", "c"]), &mut |name, step| heard.push(format!("{name} {step:?}")));
     assert!(done.complete());
     assert_eq!(hands.asked, ["upgrade a", "watch a", "upgrade b", "watch b", "upgrade c", "watch c"]);
-    assert_eq!(heard, ["a Updating", "a Watching(None)", "a Updated", "b Updating", "b Watching(None)", "b Updated", "c Updating", "c Watching(None)", "c Updated"]);
+    assert_eq!(heard, ["a Updating", "a Watching(None, [])", "a Updated", "b Updating", "b Watching(None, [])", "b Updated", "c Updating", "c Watching(None, [])", "c Updated"]);
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn write(path: &Path, text: &str) {
 /// `NOUNIT` prints no unit, `MUTE` cannot ask.
 fn fake(dir: &Path, name: &str, version: &str) -> String {
     format!(
-        "#!/bin/sh\ncase \"$1\" in\n  version | --version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; case \" $* \" in *' --gap '*) cat \"{dir}/gap\" 2>/dev/null; exit 0 ;; esac; V=$(\"{bin}\" version); D=$(cat \"{dir}/deaf/$V\" 2>/dev/null || echo 0); if [ \"$D\" -gt 0 ]; then echo $((D - 1)) > \"{dir}/deaf/$V\"; exit 1; fi; case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n  version | --version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; case \" $* \" in *' --gap '*) if [ -e \"{dir}/gap-hangs\" ]; then echo $$ > \"{dir}/gap-hangs\"; exec /bin/sleep 600; fi; cat \"{dir}/gap\" 2>/dev/null; exit 0 ;; esac; V=$(\"{bin}\" version); D=$(cat \"{dir}/deaf/$V\" 2>/dev/null || echo 0); if [ \"$D\" -gt 0 ]; then echo $((D - 1)) > \"{dir}/deaf/$V\"; exit 1; fi; case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; elif [ -e \"{dir}/first\" ] && [ \"$V\" = 'azproxy 0.2.0' ]; then case \" $* \" in *' --site '*) cat \"{dir}/first\"; rm \"{dir}/first\" ;; *) cat \"{dir}/codes/$V\" ;; esac; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
         bin = dir.join("bin/azproxy").display(),
         dir = dir.display()
     )
@@ -195,9 +195,10 @@ impl Server {
         write(&at.join("path/sleep"), "#!/bin/sh\nexit 0\n");
         // the clock goes ten seconds on with every look, because `sleep` takes no time
         write(&at.join("path/date"), &format!("#!/bin/sh\nN=$(($(cat {d}/clock 2>/dev/null || echo 0) + 10)); echo $N > {d}/clock; echo $N\n", d = at.display()));
-        // a Mac has no flock
+        // a Mac has neither flock nor timeout
         if !cfg!(target_os = "linux") {
             write(&at.join("path/flock"), "#!/bin/sh\nexit 0\n");
+            write(&at.join("path/timeout"), "#!/bin/sh\nshift 3\nexec \"$@\"\n");
         }
         let socket = std::os::unix::net::UnixListener::bind(at.join("azrun.sock")).unwrap();
         let server = Server { _socket: socket, dir };
@@ -284,7 +285,7 @@ impl Server {
         assert!(text.contains(&line));
         let of_the_runner = runner_as("azrun");
         assert!(text.contains(&of_the_runner));
-        let mut text = text.replacen(&line, &format!("SUDO=''\nAS=''\nPATH={}:$PATH\n", self.at("path").display()), 1).replacen(&of_the_runner, "RAS=''\n", 1);
+        let mut text = text.replacen(&line, &format!("SUDO=''\nif [ -e '{path}/sudo' ]; then SUDO=sudo; fi\nAS=''\nPATH={path}:$PATH\n", path = self.at("path").display()), 1).replacen(&of_the_runner, "RAS=''\n", 1);
         for (name, file) in [("BIN", "bin/azproxy"), ("RBIN", "bin/azrun"), ("UNIT", "unit"), ("RUNIT", "runit"), ("CONF", "conf"), ("ROOT", "root"), ("SOCKET", "azrun.sock"), ("ENGINE", "bin/wasmer"), ("TOOLS", "tools")] {
             let lines: Vec<String> = text.lines().map(|line| if line.starts_with(&format!("{name}=")) { format!("{name}={}", self.at(file).display()) } else { line.to_string() }).collect();
             text = lines.join("\n") + "\n";
@@ -303,7 +304,7 @@ impl Server {
 }
 
 fn site(before: u16, after: u16) -> Vec<SiteCheck> {
-    vec![SiteCheck { site: "pages.test".to_string(), before, after }]
+    vec![SiteCheck { site: "pages.test".to_string(), before, after, length: Length::Compared }]
 }
 
 #[test]
@@ -336,6 +337,56 @@ fn a_page_that_became_much_shorter_brings_the_old_program_back() {
     }
 }
 
+/// The page has one length for the first question and another one for the second. More than a quarter apart: the length is left out, and a
+/// page of any length keeps the new program. Closer together: the smaller one is the measure.
+#[test]
+fn a_page_that_changes_by_itself_is_judged_by_its_status_alone() {
+    let page = |bytes: u32| format!("AZ-HTTP=200\nAZ-BYTES={bytes}\n");
+    for (first, second, after, stays, length) in [
+        (9000, 4000, 1000, true, Length::ChangesByItself),
+        (4000, 9000, 1000, true, Length::ChangesByItself),
+        (4000, 3000, 2250, true, Length::Compared),
+        (3000, 4000, 2250, true, Length::Compared),
+        (4000, 3000, 2249, false, Length::Compared),
+    ] {
+        let server = Server::new();
+        fs::write(server.at("codes/azproxy 0.2.0"), page(second)).unwrap();
+        fs::write(server.at("first"), page(first)).unwrap();
+        fs::write(server.at("codes/azproxy 0.3.0"), page(after)).unwrap();
+        let outcome = server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
+        if stays {
+            assert_eq!(outcome, Outcome::Done(vec![SiteCheck { site: "pages.test".to_string(), before: 200, after: 200, length }], None), "{first} {second} {after}");
+        } else {
+            assert_eq!(outcome, Outcome::RolledBack { why: Why::Shorter { site: "pages.test".to_string(), before: 3000, after: after.into() }, sites: site(200, 200) });
+        }
+    }
+    let said = Step::Watching(None, vec!["pages.test".to_string()]).text();
+    assert_eq!(said, "updated; length not compared: pages.test changes by itself; its sites are asked once more");
+}
+
+/// A probe that hangs during the restart is stopped, and the update ends with its result.
+#[test]
+fn a_gap_probe_that_hangs_is_stopped_with_the_update() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    fs::write(server.at("gap-hangs"), "").unwrap();
+    let began = std::time::Instant::now();
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(200, 200), None));
+    assert!(began.elapsed() < Duration::from_secs(60));
+    // the probe wrote its process number before it slept
+    let pid = fs::read_to_string(server.at("gap-hangs")).unwrap().trim().to_string();
+    assert!(!pid.is_empty());
+    assert!(!std::process::Command::new("kill").args(["-0", &pid]).output().unwrap().status.success(), "the probe {pid} still runs");
+}
+
+/// While a hanging probe runs, a second process can take the lock of the folder: the probe has given its copy away.
+#[test]
+fn the_gap_probe_does_not_hold_the_lock_of_the_update() {
+    let text = script(Task::Upgrade, "/tmp/stage", &[], 7, &[], &Instance::default()).unwrap();
+    let line = text.lines().find(|line| line.contains(" --gap ")).unwrap();
+    assert!(line.trim_start().starts_with("timeout ") && line.ends_with("8<&- &"), "{line}");
+}
+
 #[test]
 fn what_visitors_saw_of_the_restart_is_told() {
     let server = Server::new();
@@ -344,7 +395,7 @@ fn what_visitors_saw_of_the_restart_is_told() {
     let outcome = server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
     let gap = Gap { asked: 41, failed: 2, longest_ms: 430 };
     assert_eq!(outcome, Outcome::Done(site(200, 200), Some(gap)));
-    assert_eq!(Step::Watching(Some(gap)).text(), "updated, 2 of 41 test requests failed during the restart, 0.4 s at most; its sites are asked once more");
+    assert_eq!(Step::Watching(Some(gap), Vec::new()).text(), "updated, 2 of 41 test requests failed during the restart, 0.4 s at most; its sites are asked once more");
 }
 
 #[test]
@@ -510,10 +561,39 @@ fn a_serial_that_cannot_be_read_stops_the_update() {
         assert_eq!(server.run_release(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")], 10).unwrap_err().code, "serial-unreadable", "{text:?}");
         assert_eq!(server.files(), before);
     }
-    // a link to nothing, and a folder
+    // a link whose target is missing
     let server = Server::new();
     std::os::unix::fs::symlink("nowhere", server.at("bin/azproxy.serial")).unwrap();
     assert_eq!(server.run_release(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")], 10).unwrap_err().code, "serial-unreadable");
+}
+
+/// The refusal names the file and the command that puts a chosen release on the server.
+#[test]
+fn the_text_about_an_unreadable_serial_says_what_to_do() {
+    let server = Server::new();
+    fs::write(server.at("bin/azproxy.serial"), "ten\n").unwrap();
+    let said = server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap_err().message;
+    assert!(said.contains(&server.at("bin/azproxy.serial").display().to_string()) && said.contains("azproxy install USER@HOST --binary FILE"), "{said}");
+}
+
+/// A sudo that works for the first questions and then fails, as with a right that was withdrawn in between: "it did not answer" is told apart
+/// from "there is no such file", also on a server where the file is missing.
+#[test]
+fn a_sudo_that_fails_before_the_serial_is_read_stops_the_update() {
+    for kept in [None, Some("9\n")] {
+        let server = Server::new();
+        server.answers("azproxy 0.3.0", "200");
+        if let Some(text) = kept {
+            fs::write(server.at("bin/azproxy.serial"), text).unwrap();
+        }
+        let before = server.files();
+        // it ends with the look at the units of the server, the last question before the serial
+        let ended = server.at("codes/sudo-ended");
+        write(&server.at("path/sudo"), &format!("#!/bin/sh\nif [ -e '{0}' ]; then exit 1; fi\nif [ \"$1 $2\" = 'ls -1' ]; then : > '{0}'; fi\nexec \"$@\"\n", ended.display()));
+        assert_eq!(server.run_release(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")], 10).unwrap_err().code, "serial-unreadable");
+        assert!(ended.exists());
+        assert_eq!(server.files(), before);
+    }
 }
 
 /// The number is written beside the old one before the first program changes places, and read after it took its place.
@@ -707,7 +787,7 @@ fn lost() -> azworkspace_core::words::Outcome<Output> {
 fn a_lost_connection_reads_the_answer_that_the_script_left() {
     let ended = |text: &str| output(0, text, "");
     for (answer, expected) in [
-        ("AZ-RESULT=done\nAZ-SITE=x 200 200\nAZ-EXIT=0\n", Outcome::Done(vec![SiteCheck { site: "x".to_string(), before: 200, after: 200 }], None)),
+        ("AZ-RESULT=done\nAZ-SITE=x 200 200\nAZ-EXIT=0\n", Outcome::Done(vec![SiteCheck { site: "x".to_string(), before: 200, after: 200, length: Length::Compared }], None)),
         ("AZ-WHY=service azproxy.service\nAZ-RESULT=broken\nAZ-EXIT=0\n", Outcome::Broken { why: Why::Service("azproxy.service".to_string()) }),
         ("\nAZ-EXIT=137\n", Outcome::Unknown { why: "the server did not say how it ended".to_string() }),
     ] {
@@ -808,7 +888,7 @@ fn the_second_look_names_the_site_that_is_silent() {
 fn the_second_look_sees_a_service_that_started_again_and_knows_what_a_site_answered() {
     let instance = Instance::default();
     let said = |text: &str| Output { stdout: text.to_string(), ..Output::default() };
-    let sites = [SiteCheck { site: "a.test".to_string(), before: 200, after: 200 }, SiteCheck { site: "b.test".to_string(), before: 0, after: 0 }];
+    let sites = [SiteCheck { site: "a.test".to_string(), before: 200, after: 200, length: Length::Compared }, SiteCheck { site: "b.test".to_string(), before: 0, after: 0, length: Length::Compared }];
     let good = "SITE=a.test 200\nSITE=b.test 0\nRESTARTS=0\nSERVICE=active\n";
     assert_eq!(wrong_in(&said(good), &instance, &sites), None);
     let service = Some(Why::Service("azproxy.service".to_string()));
@@ -820,7 +900,7 @@ fn the_second_look_sees_a_service_that_started_again_and_knows_what_a_site_answe
     // an error where there was a page is no page: the look is made again, and a site that shows only errors takes the server back
     assert_eq!(wrong_in(&said(&good.replace("a.test 200", "a.test 503")), &instance, &sites), Some(Why::Site("a.test".to_string())));
     for (after, now) in [(503, "500"), (421, "503"), (200, "404"), (0, "502")] {
-        let was = [SiteCheck { site: "a.test".to_string(), before: 200, after }];
+        let was = [SiteCheck { site: "a.test".to_string(), before: 200, after, length: Length::Compared }];
         assert_eq!(wrong_in(&said(&good.replace("a.test 200", &format!("a.test {now}"))), &instance, &was), None, "{after} {now}");
     }
 }

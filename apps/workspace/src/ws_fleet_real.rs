@@ -84,7 +84,7 @@ fn short(why: &str) -> String {
 fn step_of(step: &Went) -> Step {
     match step {
         Went::Updating => Step::Updating,
-        Went::Watching(_) => Step::Watching,
+        Went::Watching(..) => Step::Watching,
         Went::Updated => Step::Updated,
         Went::Current => Step::Current,
         Went::RolledBack(why) => Step::RolledBack(why_words(why)),
