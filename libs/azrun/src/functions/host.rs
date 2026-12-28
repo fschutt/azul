@@ -38,20 +38,22 @@ use std::{
 };
 
 use azlin_sdt::rng::{OsRng, Rng};
-use azlin_syscalls::Refused;
+use azlin_syscalls::{Refused, Who};
 use serde_json::{json, Value};
 
 use super::{
     php_words,
     pool::{Cell, Start},
     set::{Function, FunctionSet, DATABASE_PORT},
+    doors::{Open, DATABASE_HOST},
 };
 use crate::{
     cap::{Caps, Group, Place},
-    engine,
+    engine::{self, Landlock},
     logs::{redact, Logs},
     refusals::{Heard, Refusals},
     room, sys,
+    walls::Walls,
 };
 
 /// The first word of the command line that starts a host.
@@ -132,7 +134,12 @@ impl Host {
             if value.get("ready").is_some() {
                 self.set(Ok(()));
             } else if let Some(process) = process("started") {
-                locked(&process).pid = value.get("pid").and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok());
+                let pid = value.get("pid").and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok());
+                locked(&process).pid = pid;
+                // When the memory of the machine ends, the kernel takes this process, and not the runner or an app of a site.
+                if let Some(Err(error)) = pid.map(|pid| room::ends_first(pid, room::Mark::OneOfSeveral)).filter(|_| cfg!(target_os = "linux")) {
+                    eprintln!("azrun: a sandbox is not marked as the first that ends when the memory of the server runs out: {error}");
+                }
                 self.place.is_there();
             } else if value.get("ended").is_some() {
                 // The system ends with signal 9. Each of its ends is taken off the count, also when nobody waits for that sandbox any more.
@@ -156,6 +163,7 @@ pub struct Sandboxes {
     hosts: Mutex<BTreeMap<String, Arc<Host>>>,
     caps: Arc<Caps>,
     refusals: Arc<Refusals>,
+    landlock: Landlock,
 }
 
 impl Sandboxes {
@@ -165,7 +173,7 @@ impl Sandboxes {
     /// # Errors
     ///
     /// A sentence for a folder, a file or a socket that cannot be made.
-    pub fn new(home: &Path, program: PathBuf, tools: PathBuf, cache: PathBuf, caps: Arc<Caps>, refusals: Arc<Refusals>) -> Result<Sandboxes, String> {
+    pub fn new(home: &Path, program: PathBuf, tools: PathBuf, cache: PathBuf, caps: Arc<Caps>, refusals: Arc<Refusals>, landlock: Landlock) -> Result<Sandboxes, String> {
         let dir = home.join("sandbox");
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let socket = dir.join("s.sock");
@@ -177,11 +185,12 @@ impl Sandboxes {
         let arrivals = Arc::new(Arrivals::default());
         let table = Arc::clone(&arrivals);
         thread::Builder::new().name("azrun-sandbox-door".to_string()).spawn(move || crate::fault::again("azrun", "the door for new sandboxes", &|| false, &mut || arrive(&listener, &table))).map_err(|error| format!("cannot start a thread: {error}"))?;
-        Ok(Sandboxes { program, tools, cache: cache.join("sandbox"), socket, arrivals, hosts: Mutex::new(BTreeMap::new()), caps, refusals })
+        Ok(Sandboxes { program, tools, cache: cache.join("sandbox"), socket, arrivals, hosts: Mutex::new(BTreeMap::new()), caps, refusals, landlock })
     }
 
     fn host_of(&self, set: &FunctionSet) -> Result<Arc<Host>, String> {
-        let key = format!("{} {}", set.runtime, set.program);
+        let trees = trees_of(&set.tree);
+        let key = format!("{} {} {}", set.runtime, set.program, trees.display());
         let mut hosts = locked(&self.hosts);
         if let Some(host) = hosts.get(&key).filter(|host| !host.gone()) {
             return Ok(Arc::clone(host));
@@ -192,14 +201,23 @@ impl Sandboxes {
         }
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.cache).map_err(|error| format!("{}: {error}", self.cache.display()))?;
         let (azrun, program, cache, socket) = (self.program.clone(), set.program.clone(), self.cache.clone(), self.socket.clone());
+        // Behind walls of its own: it reads what its sandboxes read (each of them only one tree of it), and the package; it writes the compiled code.
+        let walls = Walls { run: vec![azrun.clone()], read: vec![package.clone(), trees.to_path_buf(), "/proc".into()], write: vec![cache.clone()], bind: Vec::new(), connect: Vec::new() };
+        let without = self.landlock;
         let start = move |group: Option<&Group>| -> io::Result<(Child, sys::Ear)> {
             let mut command = Command::new(&azrun);
             command.arg(HOST_COMMAND_WORD).arg("--package").arg(&package).arg("--program").arg(&program).arg("--cache").arg(&cache).arg("--socket").arg(&socket);
+            match without {
+                Landlock::Needed => {}
+                Landlock::GoWithout => {
+                    command.arg("--landlock").arg("without");
+                }
+            }
             command.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &cache).env("LANG", "C.UTF-8").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
             if let Some(group) = group {
                 group.enter(&mut command)?;
             }
-            let (rules, ear) = sys::calls_of_the_host()?;
+            let (rules, ear) = sys::rules(&walls, Who::Host)?;
             sys::own_group(&mut command, Some(rules));
             Ok((command.spawn()?, ear))
         };
@@ -207,6 +225,12 @@ impl Sandboxes {
         hosts.insert(key, Arc::clone(&host));
         Ok(host)
     }
+}
+
+/// The folder with the versions of all sites, which one host serves: the nearest one with the name `sites`. A tree that lies elsewhere has a host for
+/// itself.
+fn trees_of(tree: &Path) -> &Path {
+    tree.ancestors().find(|folder| folder.file_name().is_some_and(|name| name == "sites")).unwrap_or(tree)
 }
 
 /// Starts the process of a host. The thread that starts it stays: it reads what the host says, and the system would end the host with it.
@@ -288,9 +312,9 @@ impl Drop for Awaited<'_> {
     }
 }
 
-fn collect(arrivals: &Receiver<(u8, UnixStream)>, process: &Mutex<Process>) -> Result<[UnixStream; 3], String> {
+fn collect(arrivals: &Receiver<(u8, UnixStream)>, process: &Mutex<Process>) -> Result<[UnixStream; 4], String> {
     let until = Instant::now() + ARRIVE_WAIT;
-    let mut found: [Option<UnixStream>; 3] = [None, None, None];
+    let mut found: [Option<UnixStream>; 4] = [None, None, None, None];
     while found.iter().any(Option::is_none) {
         if let Some(how) = &locked(process).ended {
             return Err(format!("the sandbox ended before it began: {how}"));
@@ -299,13 +323,13 @@ fn collect(arrivals: &Receiver<(u8, UnixStream)>, process: &Mutex<Process>) -> R
             return Err("the sandbox did not begin in time".to_string());
         }
         if let Ok((kind, stream)) = arrivals.recv_timeout(Duration::from_millis(50)) {
-            if let Some(at) = b"iec".iter().position(|letter| *letter == kind) {
+            if let Some(at) = b"iecd".iter().position(|letter| *letter == kind) {
                 found[at] = Some(stream);
             }
         }
     }
     match found {
-        [Some(io), Some(err), Some(control)] => Ok([io, err, control]),
+        [Some(io), Some(err), Some(control), Some(doors)] => Ok([io, err, control, doors]),
         _ => Err("the sandbox did not begin".to_string()),
     }
 }
@@ -323,20 +347,23 @@ impl Start for Sandboxes {
         let process = Arc::new(Mutex::new(Process::default()));
         locked(&host.processes).insert(id.clone(), Arc::clone(&process));
         let mut doors = Vec::new();
-        if let Some(relay) = &set.relay {
-            doors.push(json!({ "host": "127.0.0.1", "port": DATABASE_PORT, "socket": relay.socket.display().to_string() }));
+        if set.relay.is_some() {
+            doors.push(json!([DATABASE_HOST, DATABASE_PORT]));
         }
         let words = if set.command.is_empty() { php_words() } else { set.command.clone() };
         host.send(&json!({
             "start": id, "tree": set.tree.display().to_string(), "guest": set.guest, "words": words, "doors": doors, "memory_bytes": set.most_memory(),
-            "reach_socket": set.reach_socket.as_ref().map(|path| path.display().to_string()), "site": set.site, "version": set.version,
         }))?;
         // From here on the process is ended when this value goes, whatever fails.
         let owned = Owned { id: id.clone(), host: Arc::clone(&host), process: Arc::clone(&process), over: false };
-        let [io, err, control] = collect(&arrivals, &process)?;
+        let [io, err, control, asks] = collect(&arrivals, &process)?;
+        let said_to = Arc::clone(logs);
         let (logs, secrets) = (Arc::clone(logs), set.secret_values());
         thread::Builder::new().name("azrun-sandbox-err".to_string()).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the log of one sandbox", || pump(err, &logs, &secrets))).map_err(|error| format!("cannot start a thread: {error}"))?;
-        Ok(Box::new(Sandbox { owned, io, control, settled_kib: 0 }))
+        let open = Open::of(set);
+        let (served, book) = (Arc::clone(&open), said_to);
+        thread::Builder::new().name("azrun-sandbox-doors".to_string()).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the connections of one sandbox", || served.serve(&asks, &|why| book.line("function-err", why)))).map_err(|error| format!("cannot start a thread: {error}"))?;
+        Ok(Box::new(Sandbox { owned, io, control, open, settled_kib: 0 }))
     }
 }
 
@@ -394,6 +421,7 @@ struct Sandbox {
     owned: Owned,
     io: UnixStream,
     control: UnixStream,
+    open: Arc<Open>,
     settled_kib: u64,
 }
 
@@ -403,6 +431,7 @@ impl Cell for Sandbox {
     }
 
     fn grant(&mut self, function: &Function) -> Result<(), String> {
+        self.open.for_function(function);
         let reach: Vec<Value> = function.reach.iter().map(|(host, port)| json!([host, port])).collect();
         let line = format!("{}\n", json!({ "function": function.name, "reach": reach, "memory_bytes": function.memory_bytes }));
         let mut way = &self.control;
