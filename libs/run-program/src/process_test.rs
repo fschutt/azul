@@ -14,7 +14,10 @@ fn this_process_runs_and_an_earlier_one_with_its_number_does_not() {
     let here = Process::of(std::process::id()).unwrap();
     assert_eq!(here.runs(), Runs::Yes);
     assert_eq!(here.to_string().parse(), Ok(here.clone()));
-    assert_eq!(Process { moment: format!("1{}", here.moment), ..here }.runs(), Runs::No);
+    let (name, file) = (here.name().unwrap(), std::env::current_exe().unwrap());
+    assert!(name.len() >= 10 && file.file_name().unwrap().to_string_lossy().starts_with(&name), "{name}");
+    let earlier = Process { moment: format!("1{}", here.moment), ..here };
+    assert_eq!((earlier.runs(), earlier.name().map_err(|e| e.kind())), (Runs::No, Err(io::ErrorKind::NotFound)));
 }
 
 #[test]

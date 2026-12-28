@@ -3,7 +3,7 @@
 
 use std::{fmt, io, str::FromStr};
 
-use crate::sys_process::{ended, moment};
+use crate::sys_process::{ended, moment, name};
 
 /// One process of this machine, for as long as the machine runs.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -74,6 +74,17 @@ impl Process {
     #[must_use]
     pub fn runs(&self) -> Runs {
         self.against(moment(self.number))
+    }
+
+    /// The name of the file that runs in it, for a message to the person: `vim`. Linux gives the first 15 characters, macOS the first 31.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when it has ended.
+    pub fn name(&self) -> io::Result<String> {
+        let name = name(self.number)?;
+        // the number may have gone to another process before the question
+        if self.runs() == Runs::No { Err(io::ErrorKind::NotFound.into()) } else { Ok(name) }
     }
 
     /// Whether `other` counts from the same start of the machine. On Windows the moment is one of the clock, which goes on over a restart.
