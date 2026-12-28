@@ -18,13 +18,15 @@
 //! sandboxes is in a control group with a memory cap ([`Caps::functions`], one cap for all hosts) from before its program begins, so the compiler has it
 //! too.
 
+#[cfg(unix)]
+use std::process::Child;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         mpsc::{channel, Receiver, Sender},
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
@@ -43,6 +45,8 @@ use super::{
     pool::{Cell, Start},
     set::{Function, FunctionSet, DATABASE_PORT},
 };
+#[cfg(windows)]
+use crate::walls_windows::Child;
 use crate::{
     cap::{Caps, Group, Place},
     engine::{self, Walled},
@@ -83,9 +87,14 @@ struct Process {
 type Processes = Mutex<HashMap<String, Arc<Mutex<Process>>>>;
 type Arrivals = Mutex<HashMap<String, Sender<(u8, UnixStream)>>>;
 
+#[cfg(unix)]
+type Commands = std::process::ChildStdin;
+#[cfg(windows)]
+type Commands = std::fs::File;
+
 /// A host that runs.
 struct Host {
-    commands: Mutex<ChildStdin>,
+    commands: Mutex<Commands>,
     processes: Processes,
     /// The control group of the host and all its sandboxes, or why there is none.
     place: Place,
@@ -219,7 +228,11 @@ impl Sandboxes {
             }
             let (rules, ear) = sys::rules(&walls, Who::Host)?;
             sys::own_group(&mut command, Some(rules));
-            Ok((command.spawn()?, ear))
+            #[cfg(unix)]
+            let child = command.spawn()?;
+            #[cfg(windows)]
+            let child = Child::plain(&mut command)?;
+            Ok((child, ear))
         };
         let host = start_host(start, Arc::clone(&self.caps), Arc::clone(&self.refusals))?;
         hosts.insert(key, Arc::clone(&host));

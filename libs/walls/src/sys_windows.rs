@@ -38,7 +38,7 @@ use windows_sys::Win32::{
 use crate::{
     container_windows::{own, wide, Container, Place, Right},
     lock::{Fault, Field, Locks, NotStarted, Policy, Seen, Step, Which},
-    lock_windows::locks,
+    lock_windows,
     may::{Files, Io, May, Memory, Parent, User, Words},
     offers::{Filter, Landlock, Offers},
     process::Process,
@@ -401,6 +401,12 @@ impl Drop for Lent {
     }
 }
 
+/// How the locks for `may` stand on this machine, without a start.
+#[must_use]
+pub fn locks(may: &May, _offers: Offers) -> Locks {
+    lock_windows::locks(may)
+}
+
 /// Starts a program behind the locks of `may`. When this comes back with an error, no program runs.
 ///
 /// Its variables are only those of `may`, also without `SystemRoot`, which a program needs that opens sockets.
@@ -409,7 +415,7 @@ impl Drop for Lent {
 ///
 /// [`NotStarted`], with the lock that is the reason.
 pub fn start(words: Words, may: &May, _offers: Offers, policy: Policy) -> Result<Started, NotStarted> {
-    let locks = locks(may);
+    let locks = lock_windows::locks(may);
     locks.judged(policy)?;
     let refused = |which: Which, fault: Fault| NotStarted::Refused(vec![(which, fault)]);
     // nobody can hear of refused calls here, because there is no list of calls, and the lock says so

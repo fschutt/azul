@@ -16,10 +16,9 @@ use azlin_syscalls::Who;
 use windows_sys::{
     core::GUID,
     Win32::{
-        Foundation::{SysAllocString, SysFreeString},
         Networking::WinSock::{bind, connect, listen, socket, AF_UNIX, SOCKADDR, SOCKADDR_UN, SOCK_STREAM},
         System::{
-            Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED},
+            Com::{CLSCTX_ALL, COINIT_MULTITHREADED},
             Diagnostics::Debug::ReadProcessMemory,
             Threading::{OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ},
             Variant::VARIANT,
@@ -162,7 +161,6 @@ impl Drop for Bed {
 
 fn acts(text: &str) -> BTreeMap<String, String> {
     let all: BTreeMap<String, String> = text.lines().filter_map(|line| line.strip_prefix("TRY ")?.split_once('=')).map(|(name, what)| (name.into(), what.into())).collect();
-    assert!(all.contains_key("end"), "{text}");
     all
 }
 
@@ -188,6 +186,14 @@ static ALLOWED: [&str; 7] = ["connects to a socket for it", "end", "listens in i
 
 fn answer(code: i32) -> io::Result<()> {
     if code < 0 { Err(io::Error::from_raw_os_error(code)) } else { Ok(()) }
+}
+
+// Not from ole32.dll, where `windows-sys` takes them from: that one needs user32.dll, which starts in no process without win32k. A hostile program would know
+// that this one does not.
+#[link(name = "combase", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn CoInitializeEx(reserved: *const c_void, how: u32) -> i32;
+    fn CoCreateInstance(class: *const GUID, outer: *mut c_void, place: u32, interface: *const GUID, one: *mut *mut c_void) -> i32;
 }
 
 /// A thing of COM: its class and its interface.
@@ -224,11 +230,13 @@ fn asks_wmi() -> io::Result<()> {
     type Connect = unsafe extern "system" fn(*mut c_void, *const u16, *const u16, *const u16, *const u16, i32, *const u16, *mut c_void, *mut *mut c_void) -> i32;
     let one = made(GUID::from_u128(0x4590f811_1d3a_11d0_891f_00aa004b2e24), GUID::from_u128(0xdc12a687_737f_11cf_884d_00aa004b2e24))?;
     let mut services = ptr::null_mut();
-    // SAFETY: `IWbemLocator::ConnectServer` is the fourth function; the name is one that COM made.
+    // a text of COM has its length in bytes before it
+    let text = wide("root\\cimv2");
+    let length = u32::try_from((text.len() - 1) * 2).unwrap();
+    let name: Vec<u16> = [length as u16, (length >> 16) as u16].into_iter().chain(text).collect();
+    // SAFETY: `IWbemLocator::ConnectServer` is the fourth function, and reads the name until it returns.
     unsafe {
-        let name = SysAllocString(wide("root\\cimv2").as_ptr());
-        let code = call::<Connect>(one, 3)(one, name, ptr::null(), ptr::null(), ptr::null(), 0, ptr::null(), ptr::null_mut(), &raw mut services);
-        SysFreeString(name);
+        let code = call::<Connect>(one, 3)(one, name[2..].as_ptr(), ptr::null(), ptr::null(), ptr::null(), 0, ptr::null(), ptr::null_mut(), &raw mut services);
         answer(code)
     }
 }
@@ -303,6 +311,7 @@ fn a_hostile_program_does_only_what_it_may() {
     let mut started = start(words, &bed.may(), Offers::ask(), accept).unwrap();
     let (text, status) = said(&mut started);
     let locked = acts(&text);
+    assert!(locked.contains_key("end"), "{status:?} {text}");
     println!("{locked:#?}\n{text}");
     let arrived = bed.got_datagram();
 
@@ -341,7 +350,7 @@ fn memory_ends_at_the_limit() {
     let (text, status) = said(&mut started);
     assert!(!status.success() && !text.contains("TOOK"), "{status:?} {text}");
     let (most, limit) = started.child.job().unwrap().most().unwrap();
-    assert!(most <= limit && most > limit / 2 && limit == 256 << 20, "{most} of {limit}");
+    assert!(most <= limit && most > limit / 2 && limit == 256 << 20, "{most} of {limit}, {status:?} {text}");
 }
 
 /// It never ends by itself.
@@ -360,7 +369,8 @@ fn a_program_that_computes_is_ended_at_once_and_with_whoever_started_it() {
     let bed = Bed::new("computes");
     let mut started = start(bed.words("computes_for_ever"), &bed.may(), Offers::ask(), accept).unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    assert!(started.child.try_wait().unwrap().is_none());
+    let status = started.child.try_wait().unwrap();
+    assert!(status.is_none(), "{status:?} {:?}", said(&mut started));
     assert!(started.child.holds().unwrap() > 0);
     let began = Instant::now();
     started.child.kill().unwrap();

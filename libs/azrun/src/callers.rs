@@ -13,7 +13,7 @@ use std::{
     path::Path,
     net::TcpStream,
     ops::RangeInclusive,
-    sync::atomic::{AtomicU16, Ordering},
+    sync::atomic::AtomicU16,
     time::Duration,
 };
 
@@ -90,7 +90,7 @@ impl Callers {
     #[cfg(unix)]
     pub fn call(&self, port: u16, wait: Duration) -> io::Result<TcpStream> {
         for _ in 0..WIDTH {
-            let from = self.first + self.next.fetch_add(1, Ordering::Relaxed) % WIDTH;
+            let from = self.first + self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % WIDTH;
             match call_from(from, port, wait) {
                 // Another connection to this app has the port, or had it a moment ago.
                 Err(error) if matches!(error.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::AddrNotAvailable) => {}
