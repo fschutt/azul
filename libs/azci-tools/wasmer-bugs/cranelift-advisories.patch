@@ -5,7 +5,7 @@ the end of its range could go elsewhere: a made-up program could leave its sandb
 compiler is moved to the interface of this cranelift, serde_json 1.0.157 goes with it, and
 modules that the compiler of before wrote are compiled again.
 
-Fork branch ci-wip/azci-engine-25 at 185735f00e39, commits 13d2850, 87bcd17, 7db6f81, dac55b9, 185735f.
+Fork branch ci-wip/azci-engine-25 at 09723a514ca0, commits 13d2850, 87bcd17, 7db6f81, dac55b9, 185735f.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after bulk-length.patch.
 
 diff --git a/Cargo.lock b/Cargo.lock

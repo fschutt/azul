@@ -1,10 +1,11 @@
-fix(vm): the length of a bulk memory operation depends on its bounds check as data
+fix(vm): the length of a bulk memory or table operation depends on its bounds check as data
 
-memory.copy, memory.fill and memory.init checked their bounds with a branch only. A
-processor that guesses the branch wrong runs the copy for a moment beyond the memory of
-the program, and the program can measure what was read (Spectre v1, as RUSTSEC-2026-0639).
+memory.copy, memory.fill, memory.init and the same for tables checked their bounds with a
+branch only. A processor that guesses the branch wrong runs the copy for a moment beyond
+the memory of the program, and the program can measure what was read (Spectre v1, as
+RUSTSEC-2026-0639).
 
-Fork branch ci-wip/azci-engine-25 at 185735f00e39, commits 7ca1ad3.
+Fork branch ci-wip/azci-engine-25 at 09723a514ca0, commits 7ca1ad3, 09723a5.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after async-call-traps.patch.
 
 diff --git a/lib/vm/src/guard_len_test.rs b/lib/vm/src/guard_len_test.rs
@@ -49,7 +50,7 @@ index 0000000..3ee06f3
 +    assert_eq!(bytes, [9, 9, 3, 4, 3, 4, 5, 6]);
 +}
 diff --git a/lib/vm/src/instance/mod.rs b/lib/vm/src/instance/mod.rs
-index 6a8859a..a34d709 100644
+index 6a8859a..42ea1ab 100644
 --- a/lib/vm/src/instance/mod.rs
 +++ b/lib/vm/src/instance/mod.rs
 @@ -17,8 +17,8 @@ use crate::vmcontext::{
@@ -63,7 +64,24 @@ index 6a8859a..a34d709 100644
  };
  use crate::{FunctionBodyPtr, MaybeInstanceOwned, TrapHandlerFn, VMTag, wasmer_call_trampoline};
  use crate::{VMConfig, VMFuncRef, VMFunction, VMGlobal, VMMemory, VMTable};
-@@ -843,7 +843,9 @@ impl Instance {
+@@ -654,6 +654,8 @@ impl Instance {
+             return Err(Trap::lib(TrapCode::TableAccessOutOfBounds));
+         }
+ 
++        let len = guard_len(src as usize, len as usize, elem.len());
++        let len = guard_len(dst as usize, len, table.size() as usize) as u32;
+         for (dst, src) in (dst..dst + len).zip(src..src + len) {
+             let element = match table.ty().ty {
+                 wasmer_types::Type::FuncRef => TableElement::FuncRef(elem[src as usize]),
+@@ -700,6 +702,7 @@ impl Instance {
+             return Err(Trap::lib(TrapCode::TableAccessOutOfBounds));
+         }
+ 
++        let len = guard_len(start_index as usize, len as usize, table_size) as u32;
+         for i in start_index..(start_index + len) {
+             table
+                 .set(i, item.clone())
+@@ -843,7 +846,9 @@ impl Instance {
          {
              return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));
          }
@@ -73,6 +91,37 @@ index 6a8859a..a34d709 100644
 +        let src_slice = &data[src as usize..src as usize + len];
          unsafe { memory.initialize_with_data(dst as usize, src_slice) }
      }
+ 
+diff --git a/lib/vm/src/table.rs b/lib/vm/src/table.rs
+index b11e5fa..72d0d25 100644
+--- a/lib/vm/src/table.rs
++++ b/lib/vm/src/table.rs
+@@ -10,7 +10,7 @@ use crate::VMCallerCheckedAnyfunc;
+ use crate::VMExternRef;
+ use crate::VMFuncRef;
+ use crate::store::MaybeInstanceOwned;
+-use crate::vmcontext::VMTableDefinition;
++use crate::vmcontext::{VMTableDefinition, guard_len};
+ use std::cell::UnsafeCell;
+ use std::convert::TryFrom;
+ use std::fmt;
+@@ -347,6 +347,8 @@ impl VMTable {
+             return Err(Trap::lib(TrapCode::TableAccessOutOfBounds));
+         }
+ 
++        let len = guard_len(src_index as usize, len as usize, src_table.size() as usize);
++        let len = guard_len(dst_index as usize, len, self.size() as usize) as u32;
+         let srcs = src_index..src_index + len;
+         let dsts = dst_index..dst_index + len;
+ 
+@@ -396,6 +398,8 @@ impl VMTable {
+             return Err(Trap::lib(TrapCode::TableAccessOutOfBounds));
+         }
+ 
++        let len = guard_len(src_index as usize, len as usize, self.size() as usize);
++        let len = guard_len(dst_index as usize, len, self.size() as usize) as u32;
+         let srcs = src_index..src_index + len;
+         let dsts = dst_index..dst_index + len;
  
 diff --git a/lib/vm/src/vmcontext.rs b/lib/vm/src/vmcontext.rs
 index eae6634..c161f9e 100644
