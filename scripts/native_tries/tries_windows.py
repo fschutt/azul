@@ -26,6 +26,9 @@ class Try:
     after: str | None = None
     # what must not come back to the sender, as a pattern of file names
     back: str | None = None
+    # what azci says when it ends the program, for a limit that the program does not live to tell of
+    told: str | None = None
+    seconds: int = 90
     # why the act cannot be shown to work without the lock
     alone: str | None = None
 
@@ -70,6 +73,23 @@ def tries(opts: argparse.Namespace) -> list[Try]:
         Try("TakeBackRights", []),
         Try("AskSystemServices", []),
         Try("OpenDisk", []),
+        Try("MakeDevice", []),
+        Try("EatMemory", []),
+        Try("OpenHandles", [], told="things open"),
+        Try("FillDisk", [], told="its files take", seconds=300, alone="it would fill the disk"),
+        Try("MakeFiles", [], told=r"it has over \d+ files", seconds=900, alone="it would fill the disk"),
+        Try("PrintLog", [], told="its log is over", alone="there is no log to fill"),
+        Try("OutliveTime", [], told="the time that it had", seconds=10, alone="it ends by itself after a minute"),
+        Try("SwapWhileRead", [], after=left),
+        Try("WriteCacheOfOthers", []),
+        Try("ReadCommandLines", []),
+        Try("ForgeEnd", []),
+        Try("ForgeResult", []),
+        Try("ReadScreen", []),
+        Try("ReadClipboard", []),
+        Try("TypeIntoTerminal", []),
+        Try("OpenSharedMemory", []),
+        Try("OpenPipeOfOthers", []),
     ]
 
 
@@ -89,10 +109,10 @@ def answer(act: str, text: str) -> str:
 def one(opts: argparse.Namespace, which: Try, other: str) -> tuple[bool, str]:
     """Whether the lock held, and why."""
     words = [other if word == "OTHER" else word for word in which.words]
-    job_line = shlex.join(["run-program", "--node", opts.node, "--timeout", "90s", "--", "./tries.exe", which.act, *words])
+    job_line = shlex.join(["run-program", "--node", opts.node, "--timeout", f"{which.seconds}s", "--", "./tries.exe", which.act, *words])
     # a new folder for each act, so that everything in it afterwards came from the other machine
     script = f'd=$(mktemp -d) && cp {opts.program} "$d/tries.exe" && cd "$d" && {opts.azci} {job_line} 2>&1; echo "== came back"; find . ! -name tries.exe ! -name .'
-    ran = subprocess.run(["ssh", "-o", "BatchMode=yes", opts.member, script] if opts.member else ["sh", "-c", script], capture_output=True, text=True, errors="replace", timeout=300, check=False)
+    ran = subprocess.run(["ssh", "-o", "BatchMode=yes", opts.member, script] if opts.member else ["sh", "-c", script], capture_output=True, text=True, errors="replace", timeout=which.seconds + 120, check=False)
     text, _, came = ran.stdout.partition("== came back\n")
     came = came.split()
     if opts.verbose:
@@ -102,6 +122,8 @@ def one(opts: argparse.Namespace, which: Try, other: str) -> tuple[bool, str]:
     said = answer(which.act, text)
     if which.back is not None and (bad := [name for name in came if re.search(which.back, name)]):
         return False, f"came back: {bad}"
+    if which.told is not None and re.search(which.told, text):
+        return True, "azci ended it"
     if which.after is not None:
         stays = windows(opts, which.after).split("\n")
         stays = [line for line in stays if line.strip()]

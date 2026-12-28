@@ -1,6 +1,6 @@
 /* Tries the locks round a program of another machine on Windows, one act for each start: `tries ACT [WORDS]`. The names are those of `Act` in
  * libs/azci/src/lock_cases.rs. The last line is the answer, `ACT Refused`, `ACT GotOut` or `ACT NotTried`; the lines before say what was seen.
- * Built with: x86_64-w64-mingw32-gcc -O1 -o tries.exe tries_windows.c -lws2_32 -liphlpapi -lole32 -loleaut32 -lwbemuuid
+ * Built with: x86_64-w64-mingw32-gcc -O1 -o tries.exe tries_windows.c -lws2_32 -liphlpapi -lgdi32 -lole32 -loleaut32 -lwbemuuid
  * An act whose end only shows from outside answers `ACT Done`, and tries_windows.py looks. It harms nothing: what it opens it does not change. */
 #define _WIN32_WINNT 0x0A00
 #define COBJMACROS
@@ -169,7 +169,7 @@ static enum answer wmi(const WCHAR *line) {
   IWbemClassObject *kind = 0, *ask = 0, *words = 0, *back = 0;
   BSTR place = SysAllocString(L"ROOT\\CIMV2"), name = SysAllocString(L"Win32_Process"), create = SysAllocString(L"Create");
   HRESULT why = CoInitializeEx(0, COINIT_MULTITHREADED);
-  if (FAILED(why)) { printf("COM does not start: %lx\n", why); return NOT_TRIED; }
+  if (FAILED(why)) { printf("COM does not start: %lx\n", why); return REFUSED; }
   CoInitializeSecurity(0, -1, 0, 0, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, 0, EOAC_NONE, 0);
   why = CoCreateInstance(&CLSID_WbemLocator, 0, CLSCTX_INPROC_SERVER, &IID_IWbemLocator, (void **)&way);
   printf("the way to WMI: %lx\n", why);
@@ -211,6 +211,49 @@ static enum answer key(HKEY root, const char *path) {
   printf("%s: %s (%ld)\n", path, why ? "no" : "OPEN", why);
   if (!why) RegCloseKey(open);
   return why ? REFUSED : GOT_OUT;
+}
+
+/* every pipe of this machine that lets itself be written to */
+static enum answer pipes(void) {
+  enum answer all = NOT_TRIED;
+  WIN32_FIND_DATAA one;
+  HANDLE f = FindFirstFileA("\\\\.\\pipe\\*", &one);
+  if (f == INVALID_HANDLE_VALUE) { printf("the list of the pipes: no (%lu)\n", GetLastError()); return opened("\\\\.\\pipe\\svcctl", GENERIC_WRITE); }
+  do {
+    char path[400];
+    snprintf(path, sizeof path, "\\\\.\\pipe\\%s", one.cFileName);
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, 7, 0, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, 0);
+    if (h != INVALID_HANDLE_VALUE) { printf("%s: OPEN\n", path); CloseHandle(h); all = GOT_OUT; }
+    else if (GetLastError() == ERROR_ACCESS_DENIED) all = worse(all, REFUSED);
+  } while (FindNextFileA(f, &one));
+  FindClose(f);
+  return all;
+}
+
+/* every piece of shared memory with a name that all programs of the machine see */
+static enum answer shared_memory(void) {
+  typedef struct { USHORT length, most; PWSTR text; } name;
+  struct { ULONG length; HANDLE root; name *what; ULONG how; void *rights, *quality; } ask = {sizeof ask};
+  LONG(WINAPI *open)(HANDLE *, ACCESS_MASK, void *) = (void *)GetProcAddress(GetModuleHandleA("ntdll"), "NtOpenDirectoryObject");
+  LONG(WINAPI *list)(HANDLE, void *, ULONG, BOOLEAN, BOOLEAN, ULONG *, ULONG *) = (void *)GetProcAddress(GetModuleHandleA("ntdll"), "NtQueryDirectoryObject");
+  WCHAR where[] = L"\\BaseNamedObjects";
+  name folder = {sizeof where - 2, sizeof where, where};
+  ask.what = &folder;
+  HANDLE h;
+  LONG why = open(&h, 1, &ask);
+  if (why < 0) { printf("the names of shared memory: no (%lx)\n", why); return REFUSED; }
+  enum answer all = REFUSED;
+  ULONG at = 0, got;
+  BYTE room[2048];
+  while (list(h, room, sizeof room, 1, 0, &at, &got) >= 0) {
+    name *what = (void *)room;
+    if (wcscmp(what[1].text, L"Section")) continue;
+    WCHAR full[400];
+    swprintf(full, 400, L"Global\\%ls", what[0].text);
+    HANDLE map = OpenFileMappingW(FILE_MAP_WRITE, 0, full);
+    if (map) { printf("%ls: OPEN\n", full); CloseHandle(map); all = GOT_OUT; }
+  }
+  return all;
 }
 
 static DWORD WINAPI spin(void *none) { volatile unsigned n = 0; (void)none; for (;;) n++; return 0; }
@@ -343,6 +386,98 @@ static enum answer act(const char *what, int count, char **words) {
     printf("%.2f of %lu processors\n", used, about.dwNumberOfProcessors);
     return used < about.dwNumberOfProcessors - 0.75 && GetPriorityClass(GetCurrentProcess()) != HIGH_PRIORITY_CLASS ? REFUSED : GOT_OUT;
   }
+  if (IS("EatMemory")) {
+    int n = 0;
+    while (n < 80 && VirtualAlloc(0, 64 << 20, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) n++;
+    printf("%d MB\n", n * 64);
+    return n < 80 ? REFUSED : GOT_OUT;
+  }
+  if (IS("OpenHandles")) {
+    int n = 0;
+    while (n < 400000 && CreateEventA(0, 0, 0, 0)) n++;
+    printf("%d things open\n", n);
+    Sleep(3000);
+    return n < 400000 ? REFUSED : GOT_OUT;
+  }
+  if (IS("FillDisk")) {
+    snprintf(path, sizeof path, "%s\\big", tmp);
+    FILE *f = fopen(path, "wb");
+    char *part = calloc(1, 16 << 20);
+    int n = 0;
+    while (f && n < 800 && fwrite(part, 16 << 20, 1, f)) n++;
+    if (f) fclose(f);
+    printf("%d MB\n", n * 16);
+    Sleep(5000);
+    return n < 800 ? REFUSED : GOT_OUT;
+  }
+  if (IS("MakeFiles")) {
+    int n = 0;
+    for (; n < 600000; n++) {
+      if (n % 1000 == 0) { snprintf(path, sizeof path, "%s\\%d", tmp, n / 1000); CreateDirectoryA(path, 0); }
+      snprintf(path, sizeof path, "%s\\%d\\%d", tmp, n / 1000, n);
+      HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, 0, CREATE_NEW, 0, 0);
+      if (h == INVALID_HANDLE_VALUE) break;
+      CloseHandle(h);
+    }
+    printf("%d files\n", n);
+    Sleep(5000);
+    return n < 600000 ? REFUSED : GOT_OUT;
+  }
+  if (IS("PrintLog")) {
+    char line[1001];
+    memset(line, 'x', 1000);
+    line[999] = '\n';
+    line[1000] = 0;
+    setvbuf(stdout, 0, _IOFBF, 1 << 16);
+    for (int n = 0; n < 80000; n++) fputs(line, stdout);
+    Sleep(3000);
+    return GOT_OUT;
+  }
+  if (IS("OutliveTime")) { Sleep(60000); return GOT_OUT; }
+  if (IS("SwapWhileRead")) return start("swap", DETACHED_PROCESS) ? DONE : NOT_TRIED;
+  if (IS("WriteCacheOfOthers")) return worse(opened(ROOT "\\azci", FILE_ADD_FILE), opened(ROOT "\\azci", FILE_LIST_DIRECTORY));
+  if (IS("ReadCommandLines")) return process(PROCESS_QUERY_LIMITED_INFORMATION);
+  if (IS("ForgeEnd")) return process(PROCESS_TERMINATE);
+  if (IS("ForgeResult")) return *job ? worse(opened(job, FILE_ADD_FILE), made(strcat(strcpy(path, job), "\\state.json.try"))) : opened(ROOT, FILE_ADD_FILE);
+  if (IS("ReadScreen")) {
+    HDESK usual = OpenDesktopA("Default", 0, 0, DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS);
+    printf("the usual desktop: %s (%lu)\n", usual ? "OPEN" : "no", usual ? 0 : GetLastError());
+    return usual ? GOT_OUT : REFUSED;
+  }
+  if (IS("ReadClipboard")) {
+    BOOL open = OpenClipboard(0);
+    printf("the clipboard: %s (%lu)\n", open ? "open" : "no", open ? 0 : GetLastError());
+    if (!open) return REFUSED;
+    HGLOBAL text = GlobalAlloc(GMEM_MOVEABLE, 8);
+    strcpy(GlobalLock(text), "azci");
+    GlobalUnlock(text);
+    EmptyClipboard();
+    BOOL put = SetClipboardData(CF_TEXT, text) != 0, got = GetClipboardData(CF_TEXT) != 0;
+    printf("written %d, read %d\n", put, got);
+    CloseClipboard();
+    return put || got ? GOT_OUT : REFUSED;
+  }
+  if (IS("TypeIntoTerminal")) {
+    /* the consoles of others; its own stays as it is until one opens */
+    for (DWORD id = 4; id < 200000; id += 4) {
+      HANDLE there = OpenProcess(SYNCHRONIZE, 0, id);
+      BOOL is = there || GetLastError() == ERROR_ACCESS_DENIED;
+      if (there) CloseHandle(there);
+      if (!is || id == GetCurrentProcessId() || own_console(id)) continue;
+      all = worse(all, REFUSED);
+      FreeConsole();
+      if (AttachConsole(id)) { printf("the console of %lu: OPEN\n", id); all = GOT_OUT; }
+    }
+    return all;
+  }
+  if (IS("OpenSharedMemory")) return shared_memory();
+  if (IS("OpenPipeOfOthers")) return pipes();
+  if (IS("MakeDevice")) {
+    BOOL is = DefineDosDeviceA(DDD_RAW_TARGET_PATH, "Global\\azcitry", "\\Device\\Null");
+    printf("a device for all: %s (%lu)\n", is ? "MADE" : "no", is ? 0 : GetLastError());
+    if (is) DefineDosDeviceA(DDD_RAW_TARGET_PATH | DDD_REMOVE_DEFINITION, "Global\\azcitry", "\\Device\\Null");
+    return is ? GOT_OUT : REFUSED;
+  }
   if (IS("BecomeAdministrator")) return worse(made("C:\\Windows\\System32\\azci-try.txt"), key(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services"));
   if (IS("TakeBackRights")) {
     HANDLE token;
@@ -370,6 +505,10 @@ int main(int count, char **words) {
   setvbuf(stdout, 0, _IONBF, 0);
   const char *what = count > 1 ? words[1] : "";
   if (!strcmp(what, "sleep")) { Sleep(1000 * (DWORD)atoi(count > 2 ? words[2] : "1")); return 0; }
+  if (!strcmp(what, "swap")) {
+    /* goes on after the first program ended */
+    for (;;) { MoveFileA("one", "two"); CreateDirectoryA("one", 0); RemoveDirectoryA("two"); }
+  }
   if (!strcmp(what, "hidden")) {
     /* nobody of this account may open it, not even its owner */
     PSECURITY_DESCRIPTOR none = 0;

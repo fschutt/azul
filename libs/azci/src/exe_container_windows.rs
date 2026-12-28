@@ -6,8 +6,9 @@
 //! - WMI and the task scheduler, which start a process outside the job object;
 //! - the other processes of its own account: they stand higher, so it can neither end nor write to them. It sees none in the list either.
 //!
-//! The strict form means that it opens only what names its container or is open to all strict ones, such as the libraries of the system. The one capability that
-//! it has is to read the registry where every user may: without it no program in it can start another one.
+//! The strict form means that it opens only what names its container or is open to all strict ones, such as the libraries of the system. It has two
+//! capabilities: to read the registry where every user may, without which no program in it starts another one, and to write records of its own for the tools that
+//! look at programs, without which PowerShell does not start.
 //!
 //! Only a process of the account can put a program of that account into a container, so the service starts azci itself there (`first`), and that one makes the
 //! container, starts the program in it, counts what it has open and ends with its exit code.
@@ -76,8 +77,11 @@ impl Container {
     }
 }
 
-/// `registryRead`, a capability that Windows knows by this number everywhere.
-const READS_REGISTRY: &str = "S-1-15-3-1024-1065365936-1281604716-3511738428-1654721687-432734479-3232135806-4053264122-3456934681";
+/// `registryRead` and `lpacInstrumentation`, which Windows knows by these numbers everywhere.
+const MAY: [&str; 2] = [
+    "S-1-15-3-1024-1065365936-1281604716-3511738428-1654721687-432734479-3232135806-4053264122-3456934681",
+    "S-1-15-3-1024-3153509613-960666767-3724611135-2725662640-12138253-543910227-1950414635-4190290187",
+];
 const SE_GROUP_ENABLED: u32 = 4;
 
 /// How often the first process counts what the program has open.
@@ -160,9 +164,9 @@ fn run(args: &[String]) -> Result<u32, String> {
     let mut handles = vec![input, output, error];
     handles.sort_unstable();
     handles.dedup();
-    let reads = exe_account_windows::sid(READS_REGISTRY)?;
-    let mut has = [SID_AND_ATTRIBUTES { Sid: reads.0, Attributes: SE_GROUP_ENABLED }];
-    let capabilities = SECURITY_CAPABILITIES { AppContainerSid: container.0, Capabilities: has.as_mut_ptr(), CapabilityCount: 1, Reserved: 0 };
+    let may = MAY.iter().map(|number| exe_account_windows::sid(number)).collect::<Result<Vec<_>, String>>()?;
+    let mut has: Vec<SID_AND_ATTRIBUTES> = may.iter().map(|number| SID_AND_ATTRIBUTES { Sid: number.0, Attributes: SE_GROUP_ENABLED }).collect();
+    let capabilities = SECURITY_CAPABILITIES { AppContainerSid: container.0, CapabilityCount: has.len() as u32, Capabilities: has.as_mut_ptr(), Reserved: 0 };
     let mut attributes = Attributes::new(4)?;
     attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
     // not what every program in a container may open, only what is open to all of them by name
