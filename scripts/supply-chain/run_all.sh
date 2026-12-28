@@ -67,6 +67,9 @@ step "1/4  Lockfile integrity (vendor checksums, yanked versions, index checksum
 python3 scripts/supply-chain/lockfile_guard.py \
   --check vendor --check yanked --check cksum --vendor "$VENDOR" || rc=1
 
+step "1b   Advisories that RustSec does not have (OSV; every tracked Cargo.lock)"
+python3 scripts/supply-chain/osv_guard.py || rc=1
+
 step "2/4  Environment access from build-time code"
 python3 scripts/supply-chain/env_guard.py \
   --vendor "$VENDOR" "${meta_args[@]}" --exceptions scripts/supply-chain/env-exceptions.txt || rc=1

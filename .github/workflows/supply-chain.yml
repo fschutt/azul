@@ -128,7 +128,7 @@ jobs:
 
       - name: Tests of the cooldown approvals and the environment exceptions
         shell: bash
-        run: python3 -m unittest scripts/supply-chain/lockfile_guard_test.py scripts/supply-chain/env_guard_test.py
+        run: python3 -m unittest scripts/supply-chain/lockfile_guard_test.py scripts/supply-chain/env_guard_test.py scripts/supply-chain/osv_guard_test.py
 
       # Only changed versions are age-checked to avoid rate limiting crates.io's API.
       - name: Publish-age cooldown (changed dependencies only)
