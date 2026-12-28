@@ -108,6 +108,7 @@ fn a_lockdown_refuses_every_other_device_until_the_recovery_code_cancels_it() {
         assert!(refused.contains("locked down"), "{refused}");
     }
     assert!(!phone.info().unwrap().active);
+    denied(phone.forget_device());
     denied(Computer::new(dir.path(), "late").join(&open_code));
 
     // The wrong code, then no code, then the right one, on the device that is locked out.
@@ -121,6 +122,22 @@ fn a_lockdown_refuses_every_other_device_until_the_recovery_code_cancels_it() {
     // The account goes on with both devices.
     theirs.drive().unwrap().put("after.txt", b"3").unwrap();
     assert_eq!(mine.drive().unwrap().get("after.txt").unwrap(), b"3");
+}
+
+/// Whoever was taken out gives the keys up and comes back only with a new code; whoever is in keeps them.
+#[test]
+fn a_device_that_was_taken_out_forgets_its_keys() {
+    let dir = folder();
+    let owner = Computer::new(dir.path(), "owner").connect().unwrap();
+    let annas = Computer::new(dir.path(), "anna");
+    let anna = annas.join(&owner.invite_member("anna").unwrap()).unwrap();
+    denied(anna.forget_device());
+    owner.remove_member("anna", true).unwrap();
+    anna.forget_device().unwrap();
+    anna.forget_device().unwrap();
+    assert!(matches!(Service::open(annas.host()), Err(DriveError::Locked { .. })), "no key is left");
+    let again = annas.join(&owner.invite_member("anna").unwrap()).unwrap();
+    assert!(again.info().unwrap().active);
 }
 
 fn people_entries(root: &Path) -> usize {

@@ -533,6 +533,33 @@ impl Service {
         Service::known(host, &stored, people)
     }
 
+    /// Forgets the keys of a device that was taken out of the account, and what it kept of the account and its spaces: it comes back with a new
+    /// code, and with new keys. Again and again until it says yes: what is gone already is no error.
+    ///
+    /// # Errors
+    ///
+    /// `Denied` for a device that is still in the account, a lockdown included, and what the drive, the keyring or this computer's disk says.
+    pub fn forget_device(&self) -> Result<()> {
+        let inner = &self.inner;
+        let mut people = inner.lock();
+        people.refresh(inner.host.drive.as_ref())?;
+        if !people.is_removed(&inner.me.keys.id) {
+            return Err(denied("this device is still in the account"));
+        }
+        let host = &inner.host;
+        let entry = entry_of(&host.service);
+        let kept = host.state.join(format!("kept-{}", entry.rsplit('/').next().unwrap_or(&entry)));
+        let cache = host.cache.as_ref().map(|dir| dir.join(hex(inner.me.account.as_bytes())));
+        for folder in std::iter::once(kept).chain(cache) {
+            match std::fs::remove_dir_all(&folder) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(DriveError::Io(format!("{}: {e}", folder.display()))),
+                Ok(()) | Err(_) => {}
+            }
+        }
+        // The keys are last: as long as they are there, this can be asked again.
+        host.keyring.delete(&entry).map_err(keyring)
+    }
+
     /// The connection of a device that has the keys `stored`.
     fn known(host: Host, stored: &Stored, people: People) -> Result<Service> {
         if stored.account != hex(people.account.as_bytes()) {
