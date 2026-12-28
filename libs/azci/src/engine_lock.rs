@@ -1,48 +1,61 @@
-//! The lock around every process of the engine in the WASM lane: a step, the warm-up, a compile, the packing of a tool, and `node`, whose JavaScript
-//! runs in V8 beside the WebAssembly sandbox. The sandbox is the first wall. This one stands behind it, for the day the engine has a fault: without it
-//! whoever gets out is the user of azci, with its keys, its settings and the folders of all jobs.
+//! The lock around the WebAssembly engine (Wasmer) that runs the steps of a job.
 //!
-//! [`crate::engine::Runtime::command`] gives no process without a [`Reach`], so a new place that starts the engine has to say what that one needs.
+//! WebAssembly is a sandbox of its own: a step sees only the folders that the engine gives it. If the engine itself has a bug and a step breaks out of
+//! it, the step would run as the user of azci and could read `node.key`, `ci.toml` and the folders of all other jobs. The lock closes that second way:
+//! the operating system holds the engine process to the files and connections of its own job.
+//!
+//! Every start of the engine has the lock: a step, the warm-up, a compile, the packing of a tool, and `node`, whose JavaScript runs in V8 beside the
+//! WebAssembly sandbox. [`crate::engine::Runtime::command`] takes a [`Reach`], the list of what this start needs, for example:
+//!
+//! ```text
+//! read:  the packages of the tools, the compiled modules that all jobs share
+//! write: the work folder of the job, its own cache folder
+//! net:   127.0.0.1:41873, the proxy ("door") that lets the job reach the hosts of its azci.json
+//! ```
 //!
 //! # Linux
 //!
-//! No right of the machine is needed for it, and no namespace is made.
+//! azci needs no root for it and makes no namespace. The engine process gets:
 //!
-//! - **No new rights** (`PR_SET_NO_NEW_PRIVS`), and no file that azci has open.
-//! - **The environment** begins empty. Each variable is named in this module or by the caller; the tokens and settings of the service stay outside.
-//! - **Files** (Landlock): it reads the libraries of the system, the packages of its job and the shared compiled modules, and writes the folders of its
-//!   job and nothing else. It starts the engine and no other program.
-//! - **Calls of the system** (`azlin-syscalls`, `Who::CiEngine`, the list that azrun shares): no other process, no namespace, no unix socket but
-//!   those of the network inside of a job.
-//! - **Connections**: azci makes them for the engine after a look at the address (`azlin_syscalls::ways`): the door of the job, the sockets of the job,
-//!   and for a job without a door the ports of the hosts that it names.
+//! - **An empty environment.** Each variable is set here or by the caller. A token in the environment of the azci service stays there.
+//! - **`PR_SET_NO_NEW_PRIVS`**, so a setuid program such as `sudo` gives it no rights, and only the open files 0, 1 and 2.
+//! - **File rules (Landlock).** It reads the system libraries and what `read` lists, writes what `write` lists, and can execute one file: the engine.
+//!   Opening `node.key` ends with `EACCES`.
+//! - **A system call filter (seccomp)**, `azlin_syscalls::Who::CiEngine`. `fork`, `ptrace`, `unshare` or an `AF_PACKET` socket end with an error, and
+//!   the log of the job has a line such as "the engine was refused the system call ptrace".
+//! - **Connections through azci.** The kernel hands each `connect` and `bind` to azci, which compares the address with `net` and makes the
+//!   connection itself (`azlin_syscalls::ways`). A connection to another port of the machine ends with `EACCES`.
 //!
-//! The compiled modules of all jobs lie in one folder, and the engine runs what it finds there without a check. So no engine that runs the code of a job
-//! writes there: it has a folder of its own with links into the shared one ([`crate::engine_cache`]).
+//! All jobs share one folder of compiled modules, and the engine runs a module from there without checking it. So the engine of a job only reads that
+//! folder and writes its own modules into a folder of the job ([`crate::engine_cache`]).
 //!
-//! A kernel without Landlock runs no WASM job. The owner of a machine can write `engine_lock = "off"` under `[jobs]` in its `ci.toml`; then the engine
-//! has the empty environment only, `azci native setup --print` shows it, and so does the log of each job.
+//! A kernel without Landlock refuses WASM jobs. The owner of a machine can write `engine_lock = "off"` under `[jobs]` in its `ci.toml`; the engine then
+//! runs with the empty environment only, and `azci native setup --print` and the log of each job say so.
 //!
-//! What stays open: before Linux 6.12 (Landlock 6) the engine can send signals to its own threads by a call that also takes those of other processes of
-//! this user (`tgkill`). It reads the files below `/usr/lib` and the numbers of the machine in `/proc`. A step that has hosts and no door (a
-//! JavaScript action without one, a package of the registry of Wasmer) has UDP to ask the DNS, and nobody looks where that goes: the filter does not see
-//! an address, and Landlock has no rule for UDP. A job without a network has no socket for the internet at all.
+//! Known gaps:
+//!
+//! - Before Linux 6.12 (Landlock 6) the engine can send a signal to another process of the same user with `tgkill`.
+//! - It can read the files below `/usr/lib` and the machine-wide files of `/proc`, such as `/proc/meminfo`.
+//! - A step that has hosts and no door (a JavaScript action without one, a package from the registry of Wasmer) may send UDP to any address, because it
+//!   asks the DNS itself: a seccomp filter sees no addresses, and Landlock has no UDP rules. A step with a door has TCP only, and one without a network
+//!   has no internet sockets.
 //!
 //! # macOS
 //!
-//! `sandbox-exec` puts a profile of the system over the engine (`engine_lock_mac.rs`): the same folders, the same addresses, no other program, no
-//! service of the system by its name (the look-up of names is `mDNSResponder`, by its socket and for a job without a door only). There is no list of
-//! system calls. The network inside of a job is held to its folder by its path. Apple calls the program deprecated and ships it; where it is gone, no
-//! WASM job runs without the switch.
+//! `sandbox-exec` starts the engine with a profile (`engine_lock_mac.rs`) that has the same file and address rules, one program to execute, and no system
+//! services by name (Mach look-ups). There is no filter for single system calls. Apple calls `sandbox-exec` deprecated and still ships it; on a Mac
+//! without it WASM jobs are refused, as on Linux without Landlock.
 //!
-//! What stays open: by the number of a process everybody reads the command line and the environment of the other programs of the same user, and no
-//! profile closes that. So a program that got out of the engine can read a token that the person has in the environment of a program. The engine also
-//! reads the libraries, the settings of the system below `/System` and `/usr/share`, and the names, sizes and dates of all files.
+//! Known gaps:
+//!
+//! - macOS tells every process the command line and the environment of the other processes of the same user, also through the profile. An engine that was
+//!   broken out of could read a token that the person has set in a terminal, so a Mac that runs jobs of strangers needs a user for azci alone.
+//! - The engine can read the system settings below `/System` and `/usr/share`, and the name, size and date of every file.
 //!
 //! # Windows
 //!
-//! There is no engine of the tool store for Windows, and none is inside azci. One that `AZCI_WASMER` names gets the empty environment and NO lock:
-//! what Windows has for it without an administrator (an AppContainer) is not built. The state and the log of each job say so.
+//! The tool store has no engine for Windows. One that `AZCI_WASMER` names runs with the empty environment and WITHOUT a lock; the state and the log of
+//! each job say so.
 
 use std::{
     io,
@@ -186,7 +199,7 @@ pub struct Reach {
 pub static OWN_FOLDERS: [(&str, &str); 3] = [("WASMER_CACHE_DIR", "cache"), ("WASMER_DIR", "dir"), ("TMPDIR", "tmp")];
 
 impl Reach {
-    /// Nothing of the machine: enough for a question to the engine itself.
+    /// No folders and no network: enough to ask the engine for its version.
     pub fn nothing(lock: Lock) -> Reach {
         Reach { lock, read: Vec::new(), write: Vec::new(), net: Net::Closed, loopback: None, cache: None }
     }
@@ -229,7 +242,7 @@ pub struct Running {
 }
 
 impl Start {
-    /// The process of `program` with nothing in its environment but what `reach` brings, behind the lock of `reach`.
+    /// The process of `program` behind the lock of `reach`. Its environment holds only the variables that `reach` brings, for example `WASMER_DIR`.
     pub fn new(program: &Path, args: &[String], arg0: Option<&'static str>, reach: &Reach) -> Result<Start, String> {
         #[cfg(target_os = "macos")]
         let mut command = match reach.lock {
@@ -280,7 +293,7 @@ impl Start {
         let ways = match self.watch.map(|watch| watch.over(child.id())).transpose() {
             Ok(ways) => ways,
             Err(why) => {
-                // drop: it is ended because nobody answers its calls, and the reason is the one that is told
+                // drop: the engine waits for the watch that failed to start, so it is ended; the caller gets the reason of that failure
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(why);

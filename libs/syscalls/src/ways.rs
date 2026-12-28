@@ -1,12 +1,16 @@
-//! `connect` and `bind` of the engine of a step ([`crate::Who::CiEngine`]): the process may not make them, it asks here.
+//! Makes the `connect` and `bind` calls of the engine of a step ([`crate::Who::CiEngine`]) for it, after a look at the address.
 //!
-//! The filter sees the numbers of a call and not the address behind its pointer, and Landlock does not look at a unix socket that is reached by a
-//! path (Linux 6.12). So the kernel gives both calls to this watch. It copies the address once out of the process, looks at it, and makes the call by
-//! itself on a copy of the socket. Nothing is read twice, so a process that changes the address behind the back of the watch changes nothing.
+//! A seccomp filter sees the numbers of a call and not the address behind its pointer, and Landlock (Linux 6.12) has no rule for a unix socket that is
+//! reached by its path. So the kernel hands both calls to this watch, which runs in azci:
 //!
-//! A path is opened first and judged by where it really leads: a link out of the folder of the job is refused.
+//! 1. The engine calls `connect(5, 127.0.0.1:5432)`. The kernel stops the thread and tells the watch.
+//! 2. The watch copies the address out of the engine, once. The engine can change its memory afterwards; the watch uses the copy.
+//! 3. It compares the address with [`Ways`]. The door of the job is open; port 5432 is another address, and the engine gets `EACCES`.
+//! 4. For an open address the watch takes a copy of the socket (`pidfd_getfd`) and connects that one, which connects the socket of the engine too.
 //!
-//! The call is made in this thread. Sockets of an engine do not wait, and one that does holds up the calls of its own process only.
+//! The path of a unix socket is opened first and judged by where it really leads, so a link out of the folder of the job is refused.
+//!
+//! The watch has one thread. A `connect` that waits holds up the other connections of the same engine; the engines use sockets that do not wait.
 
 use std::{
     ffi::CString,

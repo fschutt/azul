@@ -42,7 +42,7 @@ static VARIABLES: [&str; 3] = ["SSH_AUTH_SOCK", "AWS_ACCESS_KEY_ID", "KUBECONFIG
 /// The user of the signer.
 static SIGNER: &str = "azci-sign";
 
-/// What the two units have in common: root has made the service, and nothing of root is left in it.
+/// What the two units have in common. Root installs the service; the process itself runs as its own user, without capabilities.
 static OF_BOTH: &str = "NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict

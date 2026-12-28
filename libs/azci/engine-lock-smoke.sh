@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The lock of the engine on a real Linux machine: ordinary jobs in WebAssembly run behind it, and a hostile program in the place of the engine, started by
-# a real job of azci, reaches nothing but its job. The hostile program is a plain one: it only looks whether a door is shut.
+# a real job of azci, is held to its job. The hostile program is a plain one: it only tries, for example, to open node.key, and prints what happened.
 #
 #   libs/azci/engine-lock-smoke.sh AZCI ENGINE SHA256 NEWFOLDER
 #
@@ -158,7 +158,7 @@ grep -E '^(shut|WRONG) ' "$W/hostile.txt" || { tail -20 "$W/hostile.txt"; bad=1;
 tries=$(sed -nE '/^(shut|WRONG) /p' "$W/hostile.txt" | wc -l)
 [ "$tries" = 20 ] || { echo "WRONG  $tries tries were seen, not 20"; bad=1; }
 if grep -q '^WRONG ' "$W/hostile.txt"; then bad=1; fi
-# without the lock the same program gets out, or the lines above would prove nothing
+# the control: with the lock off the same tries succeed, so it was the lock that stopped them
 printf '[jobs]\nengine_lock = "off"\n' >> "$W/home/ci.toml"; hostile
 for name in node.key "the signing key" "another job" "a socket of azci" "a server on the machine" "the environment of azci" "another process" "another program"; do
   if grep -qx "WRONG  $name" "$W/hostile.txt"; then echo "ok     without the lock open: $name"; else echo "WRONG  shut without the lock too: $name"; bad=1; fi

@@ -58,7 +58,8 @@ pub enum Local {
     Closed,
 }
 
-/// The sockets for the internet. Where they lead is looked at when they connect ([`ways`]); UDP needs no connection, so nobody looks at that.
+/// The sockets for the internet. Where they lead is looked at when they connect ([`ways`]); UDP is
+/// sent without a connection, so its addresses are not checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Internet {
     /// None at all.
@@ -276,7 +277,8 @@ fn internet(open: Internet, refused: &impl Fn(u32) -> u32) -> Vec<Step> {
     [2, 10].iter().flat_map(|family| when(*family, &then)).collect()
 }
 
-/// The rest of the filter for one of the calls that look at their arguments. `refused` is what a call meets that nobody makes by accident.
+/// The rest of the filter for one of the calls that look at their arguments, for example `socket`: TCP is open, `AF_PACKET` ends with `EAFNOSUPPORT`.
+/// `refused` turns the error of a suspicious call into "tell the watch" where there is one.
 fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
     let mut out = Vec::new();
     match name {
@@ -353,7 +355,7 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
         "sendto" | "sendmmsg" | "sendmsg" => {
             out.push(argument(if name == "sendmsg" { 2 } else { 3 }));
             let (odd, word) = match who {
-                // the C library of a program knows this answer, and nothing but old terminals sends so
+                // programs know this answer; only old ones such as `telnet` send urgent data
                 Who::Job { .. } => (OUT_OF_BAND, NOT_ON_THIS_DISK),
                 Who::Engine | Who::Host | Who::CiEngine(_) => (ODD_SENDS, refused(REFUSED)),
             };
@@ -477,7 +479,7 @@ pub enum Refused {
     Request(u32),
     /// An address that is not one of the job, for `connect` or `bind`.
     Address,
-    /// A way of sending that nobody needs (`MSG_OOB`, `MSG_FASTOPEN`).
+    /// Urgent data (`MSG_OOB`), or a send that connects (`MSG_FASTOPEN`).
     Sending,
     /// An operation of `prctl`.
     Setting(u32),

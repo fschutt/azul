@@ -2,7 +2,7 @@
 //!
 //! The engine runs what it finds in its cache without a check, so whoever writes there decides what later jobs run. One folder of the machine is
 //! shared by all jobs, and the engine of a job only reads it. The job has a folder of its own beside its files, with links to the shared modules: a
-//! module that is not there is compiled into the folder of the job, where the next steps of the same job find it, and nobody else.
+//! module that is not there is compiled into the folder of the job, where only the next steps of the same job find it.
 //!
 //! What the shared folder gets comes from azci itself: a module of the signed list ([`crate::compiled`]), and what an engine compiled that had only
 //! signed files in front of it: the warm-up of the base, and [`fill`], which compiles the programs of the tool store that a job before had to compile for
@@ -66,7 +66,7 @@ pub fn open(own: &Path, shared: Option<&Path>) -> Result<(), String> {
         let folder = own.join(folder);
         crate::private::make_folder(&folder).map_err(|e| io_error(&folder, &e))?;
     }
-    // a step before may have put a link where a folder belongs: azci makes nothing through one
+    // an earlier step may have put a link here, for example `cache -> ~/.ssh`: azci refuses it instead of writing through it
     let modules = own.join(OWN_FOLDERS[0].1).join(MODULES);
     let mut folders: Vec<PathBuf> = OWN_FOLDERS.iter().map(|(_, folder)| own.join(folder)).chain([modules.clone()]).collect();
     match fs::read_dir(&modules) {
@@ -113,7 +113,8 @@ fn make_link(module: &Path, at: &Path) -> io::Result<()> {
     fs::copy(module, at).map(|_| ())
 }
 
-/// Moves the modules that an engine compiled into `own` to the shared folder. Only for an engine that had nothing but signed files in front of it.
+/// Moves the modules that an engine compiled into `own` to the shared folder. Only for an engine that compiled signed tools: the
+/// output of an engine that ran the code of a job stays in the folder of that job.
 pub fn adopt(own: &Path, shared: &Path) -> Result<(), String> {
     let cache = own.join(OWN_FOLDERS[0].1);
     for (compiler, file, module) in modules_in(&cache).map_err(|e| io_error(&cache, &e))? {
@@ -254,7 +255,7 @@ impl Prepared {
 
 impl Drop for Prepared {
     fn drop(&mut self) {
-        // drop: a folder that is left takes room and nothing else
+        // drop: a folder that is left only takes disk space
         let _ = crate::own_lane::remove_tree(&self.folder);
     }
 }

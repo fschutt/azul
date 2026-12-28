@@ -82,7 +82,8 @@ fn rights(version: u32) -> u64 {
     }) - 1
 }
 
-/// Rules that allow nothing yet: no file, from version 4 no TCP by the engine itself, from version 6 no signal to a process outside.
+/// An empty rule set, which refuses all files, from version 4 on also TCP, and from version 6 on signals to processes outside. `allow` opens single
+/// folders in it.
 fn begun(version: u32) -> io::Result<OwnedFd> {
     let handled = Handled { files: rights(version), net: TCP, scoped: 0b11 };
     let size = match version {

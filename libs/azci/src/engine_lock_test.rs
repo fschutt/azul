@@ -41,7 +41,7 @@ fn the_state_says_when_there_is_no_lock() {
     assert!(refused.contains("WASM jobs are refused") && refused.contains("engine_lock = \"off\""), "{refused}");
     let settings = |text: &str| crate::mesh::settings::parse(text, "ci.toml").jobs_engine_lock;
     assert_eq!(settings("[jobs]\nengine_lock = \"off\""), Some(Setting::Off));
-    // a word that nobody knows does not switch it off
+    // a misspelt word such as "of" leaves the lock on
     assert_eq!(settings("[jobs]\nengine_lock = \"no\""), None);
     assert_eq!(settings("[jobs]\nengine_lock = false"), None);
 }
@@ -233,7 +233,8 @@ mod inside {
         }
     }
 
-    /// Without the lock each try works, or this test would prove nothing. Three need a right or a module that a machine may lack.
+    /// The control for the test above: with the lock off the same tries succeed, so it is the lock that stops them. The ones in `may_fail` need root or a
+    /// kernel module and can fail on their own.
     #[test]
     fn without_the_lock_the_same_program_reaches_everything() {
         let bed = bed("out");
