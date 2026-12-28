@@ -376,7 +376,7 @@ fn start_or_say(ws: &mut Ws, words: &str, server: &str, job: Option<WsJob>, out:
 
 /// Opens `url` in the browser. When none opens, the address is told, to open it by hand.
 pub(crate) fn open_url(app: &RefAny, url: &str) {
-    if !azul::url::Url::parse(url).into_result().is_ok_and(|url| url.open()) {
+    if azul_appkit::files::open_link(url).is_err() {
         let mut app = app.clone();
         if let Some(mut m) = app.downcast_mut::<Manager>() {
             m.ws.notice = Some(Words::new("azworkspace-browser-not-open").arg("url", url));

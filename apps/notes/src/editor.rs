@@ -168,11 +168,8 @@ extern "C" fn on_editor_change(mut data: RefAny, mut info: CallbackInfo, state: 
 }
 
 /// Ctrl/Cmd + click on a link in the text: open it.
-extern "C" fn on_editor_link(_data: RefAny, _info: CallbackInfo, url: AzString) -> Update {
-    if open_url(url.as_str()) {
-        println!("AZNOTES_OPENED_LINK {}", url.as_str());
-    }
-    Update::DoNothing
+extern "C" fn on_editor_link(mut data: RefAny, _info: CallbackInfo, url: AzString) -> Update {
+    data.downcast_mut::<AppState>().map_or(Update::DoNothing, |mut s| open_url(&mut s, url.as_str()))
 }
 
 /// The editor's document becomes the open note's.
@@ -271,11 +268,17 @@ pub fn link_address(typed: &str, was: &str) -> String {
     }
 }
 
-/// Opens `url` with the system's handler (the browser, for a web address).
-pub fn open_url(url: &str) -> bool {
-    match azul::url::Url::parse(url).into_result() {
-        Ok(url) => url.open(),
-        Err(_) => false,
+/// Opens the link `url`; the status line says why when it did not open.
+pub fn open_url(s: &mut AppState, url: &str) -> Update {
+    match azul_appkit::files::open_link(url) {
+        Ok(()) => {
+            println!("AZNOTES_OPENED_LINK {url}");
+            Update::DoNothing
+        }
+        Err(why) => {
+            s.notice = why;
+            Update::RefreshDom
+        }
     }
 }
 

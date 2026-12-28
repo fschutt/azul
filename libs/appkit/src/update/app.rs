@@ -384,7 +384,7 @@ extern "C" fn on_update_now(mut data: RefAny, mut info: CallbackInfo) -> Update 
         return Update::DoNothing;
     };
     if !u.managed {
-        return match crate::files::open_external(&page_of(&offer.release)) {
+        return match crate::files::open_link(&page_of(&offer.release)) {
             Ok(()) => Update::DoNothing,
             Err(e) => {
                 u.note = t_args("kit-update-failed", &[("reason", Arg::from(e))]);

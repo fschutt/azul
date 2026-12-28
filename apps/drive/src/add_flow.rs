@@ -48,7 +48,7 @@ use azul::{
     str::String as AzString,
     url::{
         AuthCodeStatus, AuthPkce, AuthRequest, AuthSession, AuthSessionResult,
-        AuthSessionStatus, Url,
+        AuthSessionStatus,
     },
 };
 use azul_appkit::l10n::{self, t, t_args, Arg, Phrase, Text};
@@ -1604,10 +1604,7 @@ fn start_pay_checkout(
 fn open_browser(s: &mut DriveState, url: &SecretUrl) {
     println!("AZDRIVE_OPEN_BROWSER {}", url.host());
     let page = url.reveal();
-    let opened = Url::parse(page.as_str())
-        .into_result()
-        .map(|parsed| parsed.open())
-        .unwrap_or(false);
+    let opened = azul_appkit::files::open_link(page.as_str()).is_ok();
     if !opened {
         if let Some(d) = dialog(s) {
             d.notice = t_args(
@@ -1846,10 +1843,7 @@ fn checkout_made(
         Some(id) => d.operator.as_ref().filter(|row| row.id == id).map(|row| row.address.clone()).unwrap_or_default(),
     };
     let page = azcloud_kit::pay_page(&address, &checkout.checkout_id).unwrap_or_default();
-    let opened = Url::parse(page.as_str())
-        .into_result()
-        .map(|url| url.open())
-        .unwrap_or(false);
+    let opened = azul_appkit::files::open_link(page.as_str()).is_ok();
     let cancel = Arc::new(AtomicBool::new(false));
     d.step = BuyStep::Paying {
         checkout_id: checkout.checkout_id.clone(),

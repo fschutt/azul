@@ -1302,7 +1302,7 @@ fn open_meeting(s: &mut ChatApp, link: &str, camera: Option<bool>) {
         return;
     }
     let link = crate::net::entry_link(link, &s.me, s.mic_on, s.sound_on, camera);
-    let opened = azul::url::Url::parse(link.as_str()).into_result().is_ok_and(|url| url.open());
+    let opened = azul_appkit::files::open_link(&link).is_ok();
     if !opened {
         s.notice = t("azchat-call-not-opened");
     }

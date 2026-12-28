@@ -478,6 +478,8 @@ pub mod documents;
 pub mod ua_css;
 /// Default font/text constants and small geometry helpers for layout.
 pub mod ui_solver;
+/// Hands a link or a file to the browser, the mail program, the phone or the program of the file.
+pub mod opener;
 /// URL POD type (`Url`/`UrlParseError`); parsing gated behind the `url` feature.
 pub mod url;
 /// Video-playback POD types (`VideoConfig`) for hardware-decoded shared textures.

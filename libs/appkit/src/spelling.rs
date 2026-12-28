@@ -754,8 +754,8 @@ fn act(spelling: &RefAny, info: &mut CallbackInfo, act: Act) -> Update {
             });
             // before the download the text is at the publisher
             if installed == Some(false) {
-                if let Some(Ok(url)) = catalog::find(id).map(|spec| azul::url::Url::parse(spec.licence_url).into_result()) {
-                    let _ = url.open();
+                if let Some(Err(why)) = catalog::find(id).map(|spec| crate::files::open_link(spec.licence_url)) {
+                    with(spelling, |s| s.notice = Some(Text::from(why)));
                 }
             }
         }

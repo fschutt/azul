@@ -151,32 +151,47 @@ impl Url {
         self.scheme.as_str() == "http"
     }
 
-    /// Opens this URL in the system's default browser, returning `true` if the opener launched (`false` when unavailable).
+    /// Opens this address in the person's browser, mail program or phone, returning `true` if that program was started.
     ///
-    /// - In `test-hooks` builds running headless or scripted (`AZ_BACKEND=headless`, `AZ_E2E_TEST`), skips launching a browser and returns `true`; release builds always invoke the system opener regardless of environment.
+    /// Only `https:`, `http:`, `mailto:`, `tel:` and `azlin:` addresses are opened. Any other returns `false` and is named on stderr: a
+    /// `file:` link in a text from somebody else could start a program. A run of tests starts no program and returns `true`.
     ///
     /// # Returns
     ///
-    /// `true` if `open` succeeded or matched, or `false` otherwise.
+    /// `true` when a program was started.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn open(&self) -> bool {
-        spawn_opener(self.href.as_str(), false)
+        match crate::opener::open_link(self.href.as_str()) {
+            Ok(_kind) => true,
+            Err(why) => {
+                eprintln!("[azul][opener] {why}");
+                false
+            }
+        }
     }
 
-    /// Opens a file in its default application or reveals a folder in the system file manager, returning `true` if launched.
+    /// Opens a file in its default application, or a folder in the file manager, returning `true` if that program was started.
+    ///
+    /// The path has to be absolute, on this computer and there; a Windows share (`\\server\share`) is not opened.
     ///
     /// # Arguments
     ///
-    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    /// * `path` - Filesystem or resource path string (for example `"/home/me/report.pdf"`).
     ///
     /// # Returns
     ///
-    /// `true` if `open_path` succeeded or matched, or `false` otherwise.
+    /// `true` when a program was started.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn open_path(path: &str) -> bool {
-        spawn_opener(path, true)
+        match crate::opener::open_file(path) {
+            Ok(()) => true,
+            Err(why) => {
+                eprintln!("[azul][opener] {why}");
+                false
+            }
+        }
     }
 
     /// Get the effective port (using default ports for http/https)
@@ -255,240 +270,6 @@ impl fmt::Display for Url {
     }
 }
 
-/// Return the platform program and arguments to open `target` (`is_path` selects file/folder opener).
-///
-/// Passes `target` as a single direct argument without shell interpolation: `rundll32` for URLs
-/// and `explorer` for paths on Windows, `open` on macOS, and `xdg-open` on Linux/BSD.
-#[cfg(feature = "std")]
-fn opener_command<'a>(
-    target: &'a str,
-    is_path: bool,
-    os: &str,
-) -> Option<(&'static str, Vec<&'a str>)> {
-    match os {
-        "windows" if is_path => Some(("explorer", alloc::vec![target])),
-        "windows" => Some((
-            "rundll32",
-            alloc::vec!["url.dll,FileProtocolHandler", target],
-        )),
-        "macos" => Some(("open", alloc::vec![target])),
-        // iOS starts no process: the platform opens a URL (`UIApplication`), through the hook the shell provides. A
-        // path has no file manager to be shown in.
-        "ios" if !is_path => Some((IOS_OPEN_PROGRAM, alloc::vec![target])),
-        // Android starts no process either: the platform opens a link by starting an activity through the shell hook.
-        // A path has no file manager to be shown in.
-        "android" if !is_path => Some((ANDROID_OPEN_PROGRAM, alloc::vec![target])),
-        "linux" | "freebsd" | "openbsd" | "netbsd" | "dragonfly" => {
-            Some(("xdg-open", alloc::vec![target]))
-        }
-        _ => None,
-    }
-}
-
-/// Launch [`opener_command`] for `os` via `spawn`, or return `true` immediately when `hooks.open_nothing` is set.
-///
-/// Prevents headless or scripted test runs from launching external browsers while shipped builds always spawn.
-#[cfg(feature = "std")]
-fn open_with(
-    hooks: &crate::run_mode::TestHooks,
-    target: &str,
-    is_path: bool,
-    os: &str,
-    spawn: &mut dyn FnMut(&str, &[&str]) -> bool,
-) -> bool {
-    if hooks.open_nothing {
-        return true;
-    }
-    opener_command(target, is_path, os).is_some_and(|(program, args)| spawn(program, &args))
-}
-
-/// The "program" [`opener_command`] names for iOS: not a process but the platform's own opener.
-#[cfg(feature = "std")]
-const IOS_OPEN_PROGRAM: &str = "ios:open-url";
-
-/// iOS shell URL opener (`UIApplication openURL:options:completionHandler:` on the main thread, defined in `dll/src/desktop/shell2/ios/open_url.rs`).
-///
-/// Returns `true` when the system accepts the open request; `app-settings:` (`UIApplicationOpenSettingsURLString`) opens the app's settings page.
-#[cfg(all(feature = "std", target_os = "ios"))]
-extern "Rust" {
-    fn azul_ios_open_url(url: &str) -> bool;
-}
-
-/// The "program" [`opener_command`] names for Android: not a process but the activity the platform starts for a link.
-#[cfg(feature = "std")]
-const ANDROID_OPEN_PROGRAM: &str = "android:open-url";
-
-/// Android shell URL opener (`AzulUrl.open` via an `ACTION_VIEW` intent, defined in `dll/src/desktop/extra/url_opener.rs`).
-///
-/// Returns `true` when an activity starts; `azul-settings:app` and `android-settings:app-details` open the app's settings page.
-#[cfg(all(feature = "std", target_os = "android"))]
-extern "Rust" {
-    fn azul_android_open_url(url: &str) -> bool;
-}
-
-/// Spawns [`opener_command`] for the current platform via [`open_with`], returning `true` on launch.
-#[cfg(feature = "std")]
-fn spawn_opener(target: &str, is_path: bool) -> bool {
-    open_with(
-        crate::run_mode::test_hooks(),
-        target,
-        is_path,
-        std::env::consts::OS,
-        &mut |program, args| {
-            #[cfg(target_os = "ios")]
-            if program == IOS_OPEN_PROGRAM {
-                // SAFETY: the shell defines the symbol (a safe `fn(&str) -> bool` of the same build).
-                return args.first().is_some_and(|url| unsafe { azul_ios_open_url(url) });
-            }
-            #[cfg(target_os = "android")]
-            if program == ANDROID_OPEN_PROGRAM {
-                // SAFETY: the shell defines the symbol (a safe `fn(&str) -> bool` of the same build).
-                return args.first().is_some_and(|url| unsafe { azul_android_open_url(url) });
-            }
-            std::process::Command::new(program)
-                .args(args)
-                .spawn()
-                .is_ok()
-        },
-    )
-}
-
 #[cfg(test)]
 #[path = "url_test.rs"]
 mod url_test;
-
-#[cfg(all(test, feature = "std"))]
-mod opener_tests {
-    use std::ffi::OsString;
-
-    use super::{open_with, opener_command};
-    use crate::run_mode::TestHooks;
-
-    /// Builds [`TestHooks`] from key-value environment pairs.
-    fn hooks(pairs: &'static [(&'static str, &'static str)]) -> TestHooks {
-        TestHooks::from_env(&|name| {
-            pairs
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| OsString::from(*value))
-        })
-    }
-
-    /// Runs `open_with` with a recording spawner and returns `(opened, spawned_commands)`.
-    fn opened(
-        hooks: &TestHooks,
-        target: &str,
-        is_path: bool,
-        os: &str,
-        spawn_answers: bool,
-    ) -> (bool, Vec<(String, Vec<String>)>) {
-        let mut asked = Vec::new();
-        let answer = open_with(hooks, target, is_path, os, &mut |program, args| {
-            asked.push((
-                program.to_string(),
-                args.iter().map(ToString::to_string).collect(),
-            ));
-            spawn_answers
-        });
-        (answer, asked)
-    }
-
-    /// Verifies that headless and scripted E2E runs skip spawning an external opener.
-    #[test]
-    fn a_headless_or_scripted_run_starts_no_opener() {
-        for pairs in [
-            &[("AZ_BACKEND", "headless")][..],
-            &[("AZ_E2E_TEST", "/tmp/scenario.json")][..],
-        ] {
-            let run = hooks(pairs);
-            let (answer, asked) =
-                opened(&run, "https://pay.example/checkout", false, "macos", false);
-            assert!(answer, "the test plays the browser: opened");
-            assert!(asked.is_empty(), "an opener was started: {asked:?}");
-            let (answer, asked) = opened(&run, "/tmp/report.pdf", true, "linux", false);
-            assert!(
-                answer && asked.is_empty(),
-                "a file opens nothing either: {asked:?}"
-            );
-        }
-    }
-
-    /// Verifies that non-test runs (and builds without test hooks) spawn the platform opener and return its result.
-    #[test]
-    fn a_run_without_the_hooks_starts_the_opener_and_reports_what_it_did() {
-        for run in [
-            TestHooks::NONE,
-            hooks(&[("AZ_BACKEND", "metal")]),
-            hooks(&[]),
-        ] {
-            let url = "https://pay.example/checkout?a=1&b=2";
-            let (answer, asked) = opened(&run, url, false, "macos", true);
-            assert!(answer);
-            assert_eq!(asked, vec![("open".to_string(), vec![url.to_string()])]);
-
-            let (answer, asked) = opened(&run, url, false, "linux", false);
-            assert!(!answer, "an opener that failed to start is no success");
-            assert_eq!(asked.len(), 1);
-
-            let (answer, asked) = opened(&run, "/tmp/report.pdf", true, "windows", true);
-            assert!(answer);
-            assert_eq!(asked[0].0, "explorer");
-        }
-    }
-
-    /// Verifies that an unsupported platform returns `false` unless test hooks suppress spawning.
-    #[test]
-    fn a_platform_without_an_opener_answers_false_unless_the_run_is_a_test_run() {
-        let (answer, asked) = opened(
-            &TestHooks::NONE,
-            "https://example.com",
-            false,
-            "plan9",
-            true,
-        );
-        assert!(!answer && asked.is_empty());
-        let (answer, asked) = opened(
-            &TestHooks::HEADLESS,
-            "https://example.com",
-            false,
-            "plan9",
-            true,
-        );
-        assert!(answer && asked.is_empty());
-    }
-
-    /// Verifies Windows passes URLs containing `&` as a single unparsed argument without shell splitting.
-    #[test]
-    fn the_windows_open_command_keeps_an_ampersand_url_whole() {
-        let url = "https://example.com/search?q=a&lang=en";
-        let (program, args) = opener_command(url, false, "windows").expect("an opener");
-        assert_ne!(program, "cmd", "cmd splits the URL at its `&`: {args:?}");
-        assert_eq!(args.last(), Some(&url));
-        assert_eq!(args.iter().filter(|a| a.contains("example.com")).count(), 1);
-    }
-
-    /// A file or folder opens in its default app on every desktop, the path
-    /// whole as one argument (a space in it included).
-    #[test]
-    fn a_file_path_opens_in_its_default_app_on_every_desktop() {
-        let path = r"C:\Users\me\My Documents\report & summary.pdf";
-        assert_eq!(
-            opener_command(path, true, "windows"),
-            Some(("explorer", alloc::vec![path]))
-        );
-        let path = "/home/me/My Documents/report.pdf";
-        assert_eq!(
-            opener_command(path, true, "linux"),
-            Some(("xdg-open", alloc::vec![path]))
-        );
-        assert_eq!(
-            opener_command(path, true, "freebsd"),
-            Some(("xdg-open", alloc::vec![path]))
-        );
-        assert_eq!(
-            opener_command(path, true, "macos"),
-            Some(("open", alloc::vec![path]))
-        );
-        assert_eq!(opener_command(path, true, "android"), None);
-    }
-}
