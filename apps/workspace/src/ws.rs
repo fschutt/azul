@@ -983,6 +983,8 @@ pub(crate) struct Ws {
     pub(crate) requests_ui: crate::ws_requests::RequestsUi,
     /// The notifications of the system that an answer asked for; the window posts them and empties the list.
     pub(crate) outbox: Vec<crate::ws_notify::Outgoing>,
+    /// The holes of a mail server the person was told of in this run: the server and the two versions.
+    pub(crate) told_holes: std::collections::BTreeSet<String>,
     /// The login screen: before the workspace in a real run, signed in from the start in a sample run.
     pub(crate) login: crate::ws_login::LoginUi,
     /// What is known of the workspace when several people have it.
@@ -1328,6 +1330,7 @@ impl Ws {
             saved_tokens: crate::ws_cloudflare::SavedTokens::default(),
             requests_ui: crate::ws_requests::RequestsUi::default(),
             outbox: Vec::new(),
+            told_holes: std::collections::BTreeSet::new(),
             login: crate::ws_login::LoginUi::default(),
             login_art: None,
             login_art_tried: false,

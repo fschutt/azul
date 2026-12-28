@@ -143,6 +143,7 @@ mod ws_login_ui;
 mod ws_look;
 mod ws_mail;
 mod ws_mail_back;
+mod ws_mail_cli;
 mod ws_team_mail;
 mod ws_mail_fakes;
 mod ws_mail_relay;
@@ -571,6 +572,35 @@ impl Manager {
 pub(crate) fn has_id(dom: &Dom, id: &str) -> bool {
     let offer = format!("{}{id}", azul_appkit::commands::OFFERS);
     dom.root.has_id(AzString::from(id)) || dom.root.has_class(offer.as_str()) || dom.children.as_slice().iter().any(|c| has_id(c, id))
+}
+
+/// The file of the settings all apps of Azlin share.
+fn shared_config() -> PathBuf {
+    let home = FilePath::get_home_dir().into_option().map(|p| PathBuf::from(p.inner.as_str()));
+    azlin_config::config_path(std::env::var(azlin_config::CONFIG_VAR).ok().as_deref(), home.as_deref()).unwrap_or_else(|| PathBuf::from(azlin_config::CONFIG_DIR).join(azlin_config::CONFIG_FILE))
+}
+
+/// `AzWorkspace mail-check` and `mail-update`: the words are put together, the work is done, and each line goes to stdout.
+fn mail_command(argv: &[String]) -> ws_mail_cli::End {
+    let asked = match ws_mail_cli::parse(argv) {
+        Ok(asked) => asked,
+        Err(why) => {
+            eprintln!("{why}\n{}", usage::usage(&SPEC));
+            return ws_mail_cli::End::Usage;
+        }
+    };
+    let mut config = AppConfig::create();
+    let _words = l10n::register(&mut config);
+    let places = places_for(shared_config(), &UpdatesSection::default());
+    let (ssh, reach) = (azworkspace_core::ssh::OpenSsh::default(), azworkspace_core::stalwart_ssh::TcpReach::default());
+    let azlin = azul_storage_azul::azul_transport::AzulTransport::azlin("AzWorkspace");
+    let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX);
+    let dir = &places.azlin_dir;
+    let kept = azworkspace_core::stalwart_approved::Approved::default().with_list(ws_mail_release::load(dir, now));
+    let list = ws_mail_release::fetch(&azlin, dir, kept.serial, now);
+    let approved = kept.with_list(list);
+    let with = ws_mail_cli::With { ssh: &ssh, reach: &reach, names: &azworkspace_core::mail_names::SystemNames, approved: &approved, home: &places.home };
+    ws_mail_cli::run(&asked, &with, &mut |line| println!("{line}"))
 }
 
 /// The places of the config `config`: its folder is the Azlin folder; the shortcuts' folders
@@ -1055,9 +1085,13 @@ pub fn start() {
         std::process::exit(ws_secrets::answer_azci());
     }
     // `-h` and `--help` print the usage on stdout and end with the code 0, wherever they stand.
+    let mail = argv.first().is_some_and(|word| ws_mail_cli::is_ours(word));
     if azlin_start_mode::asks_for_help(&argv) {
         azlin_start_mode::print_help(&usage::usage(&SPEC));
         std::process::exit(azlin_start_mode::EXIT_HELP);
+    }
+    if mail {
+        std::process::exit(mail_command(&argv).code());
     }
     let (wish, rest) = match model::split_switches(argv) {
         Ok(split) => split,
@@ -1086,14 +1120,7 @@ pub fn start() {
 
     // The manager works on the shared config even where the kit reads none (a --shot run):
     // it is where the apps and their policy are.
-    let home = FilePath::get_home_dir()
-        .into_option()
-        .map(|p| PathBuf::from(p.inner.as_str()));
-    let config_path = azlin_config::config_path(
-        std::env::var(azlin_config::CONFIG_VAR).ok().as_deref(),
-        home.as_deref(),
-    )
-    .unwrap_or_else(|| PathBuf::from(azlin_config::CONFIG_DIR).join(azlin_config::CONFIG_FILE));
+    let config_path = shared_config();
     let (shared, problem) = AzlinConfig::load(&config_path);
     if let Some(problem) = problem {
         eprintln!("[workspace] {}: {problem}", config_path.display());

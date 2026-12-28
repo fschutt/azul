@@ -77,7 +77,7 @@ fn the_scenes_show_what_the_look_found_and_how_the_work_ended() {
     let (_, ticked) = shown_of("sheet-upgrade-ticked");
     assert_eq!(ticked["upgrade_ticked"], true);
     let (_, running) = shown_of("sheet-upgrade-running");
-    assert_eq!(running["upgrade_steps"], "preflight:done,hold:done,stop:done,backup:running");
+    assert_eq!(running["upgrade_steps"], "preflight:done,mail-before:done,hold:done,stop:done,backup:running");
     let (_, done) = shown_of("sheet-upgrade-done");
     assert_eq!(done["upgrade_finish"], "upgraded");
     assert_eq!(done["upgrade_card"], "current");

@@ -1798,11 +1798,12 @@ pub(crate) fn versions_due(ws: &Ws, now: u64) -> bool {
     azworkspace_core::upgrade::due(ws.releases.cache.as_ref(), at, opened) && (opened || now.saturating_sub(ws.versions_at) >= HEALTH_EVERY_SECS)
 }
 
-/// How often the app asks for the newest version of the mail server by itself, whatever page is open.
-const RELEASES_EVERY_SECS: u64 = 24 * 60 * 60;
+/// How often the app asks for the newest version of the mail server by itself, whatever page is open. A hole that is known is
+/// attacked within hours: once a day is too late.
+const RELEASES_EVERY_SECS: u64 = 4 * 60 * 60;
 
 /// Whether the app asks for the newest version of the mail server by itself now: there is a server with a mail program, the last
-/// answer is a day old, and nothing runs. It asks two public addresses and no server, and after a try that failed it waits an hour.
+/// answer is four hours old, and nothing runs. It asks two public addresses and no server, and after a try that failed it waits an hour.
 pub(crate) fn releases_due(ws: &Ws, now: u64) -> bool {
     if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open {
         return false;

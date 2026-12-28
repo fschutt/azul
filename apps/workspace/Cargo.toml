@@ -37,7 +37,7 @@ serde_json = "1"
 # `russh`: the pure-Rust SSH client. A private key lives in the key store and in memory, never in a
 # file; the phones have no `ssh` program, and a computer with no `ssh-agent` (Windows) cannot hand the
 # key to OpenSSH without a file. Both reach their servers through it (`ws_keystore::StoreSsh`).
-azlin-workspace-core = { path = "../../libs/workspace-core", features = ["russh"] }
+azlin-workspace-core = { path = "../../libs/workspace-core", features = ["russh", "mail-names"] }
 # The library part of the copy program on the server: the types of its status and its log, which the
 # Sync tab of Mail reads (no libazul, nothing of it runs in the window).
 azlin-deliver = { path = "../../libs/deliver" }

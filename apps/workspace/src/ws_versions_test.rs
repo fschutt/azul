@@ -220,6 +220,23 @@ fn a_server_with_known_holes_is_a_line_of_the_overview_that_opens_its_programs()
 }
 
 #[test]
+fn a_serious_hole_is_told_once_for_each_version() {
+    let mut ws = window();
+    let id = ws.workspace.servers[0].id.clone();
+    let count = |ws: &Ws| ws.outbox.iter().filter(|notice| notice.id == format!("mail-update-{id}")).count();
+    ws.workspace.servers[0].install.version = Some("stalwart 1.4.0".to_string());
+    tell(&mut ws);
+    assert_eq!(count(&ws), 0, "this version has no known hole");
+    ws.workspace.servers[0].install.version = Some("stalwart 1.1.1".to_string());
+    tell(&mut ws);
+    tell(&mut ws);
+    assert_eq!(count(&ws), 1);
+    ws.workspace.servers[0].install.version = Some("stalwart 1.2.0".to_string());
+    tell(&mut ws);
+    assert_eq!(count(&ws), 2, "another version with holes is news");
+}
+
+#[test]
 fn a_look_saves_the_version_that_runs() {
     let mut ws = window();
     ws.workspace.servers[0].install.version = Some("stalwart 1.1.1".to_string());
@@ -228,7 +245,7 @@ fn a_look_saves_the_version_that_runs() {
 }
 
 #[test]
-fn the_app_asks_by_itself_once_a_day_when_there_is_a_mail_server() {
+fn the_app_asks_by_itself_every_few_hours_when_there_is_a_mail_server() {
     use crate::ws_actions::releases_due;
     let mut ws = window();
     ws.services.sample_dns = None;
@@ -241,6 +258,6 @@ fn the_app_asks_by_itself_once_a_day_when_there_is_a_mail_server() {
     ws.releases.asked_at = 0;
     ws.releases.cache = Some(azworkspace_core::upgrade::ReleaseCache { etag: None, checked_at: 2_000_000_000 - 3600, newest: None });
     assert!(!releases_due(&ws, 2_000_000_000), "an answer an hour ago");
-    ws.releases.cache = Some(azworkspace_core::upgrade::ReleaseCache { etag: None, checked_at: 2_000_000_000 - 25 * 3600, newest: None });
+    ws.releases.cache = Some(azworkspace_core::upgrade::ReleaseCache { etag: None, checked_at: 2_000_000_000 - 5 * 3600, newest: None });
     assert!(releases_due(&ws, 2_000_000_000));
 }
