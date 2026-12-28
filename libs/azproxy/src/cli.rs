@@ -2376,9 +2376,9 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                 Ok(format!("{host}: not brought to {new}: {}", why.words(host, network)))
             }
             (Step::Wait { host, version, from, acme, address }, Ok(()), Ok(())) => {
-                // Not there yet, and it comes without a certificate that a browser takes.
+                // Not there yet, and neither is its certificate, which comes the same way.
                 whole = whole.and(End::NotKnown);
-                let certificate = if *acme { format!(". Once it is there, its certificate: azproxy cert {}", bring_words(home, network, host)?.join(" ")) } else { String::new() };
+                let certificate = if *acme { " with its certificate" } else { "" };
                 let database = match address {
                     crate::bring::Address::There => format!(". Its app waits there for the address of its database: {}", crate::app_database::advice(host, &format!(" --proxy {new}"))),
                     crate::bring::Address::NotSaid | crate::bring::Address::Nowhere => String::new(),
@@ -2387,7 +2387,7 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                 bring_settings(home, ssh, env, network, from, new, host, err)
                     .map(|end| {
                         whole = whole.and(end);
-                        format!("{host}: {new} takes version {version} from {from} by itself, within minutes{database}{certificate}")
+                        format!("{host}: {new} takes version {version} from {from} by itself{certificate}, within minutes{database}")
                     })
                     .map_err(|failure| Failure { message: format!("it takes the site from {from} by itself and shows nothing of it before the settings that say who may see it are there: {}", failure.message), ..failure })
             }
