@@ -112,6 +112,10 @@ pub const END: u32 = 0x8000_0000;
 /// `SECCOMP_RET_USER_NOTIF`: another process answers.
 pub const TELL: u32 = 0x7FC0_0000;
 const ERROR: u32 = 0x0005_0000;
+/// `EINVAL`: not with these two files. A program copies the bytes by itself after it.
+pub const NOT_THESE: u32 = ERROR | 22;
+/// `ENOPROTOOPT`: this socket has no such setting.
+pub const NO_SUCH_SETTING: u32 = ERROR | 92;
 pub const NOTHING: u32 = ERROR;
 pub const NOT_THERE: u32 = ERROR | 38;
 pub const REFUSED: u32 = ERROR | 1;
@@ -137,11 +141,20 @@ const DATAGRAM: u32 = 2;
 /// The flag of `clone` for a thread: without it a process is made.
 const THREAD: u32 = 0x1_0000;
 /// `MSG_OOB`, and `MSG_FASTOPEN`: a send that connects.
+const RAW: u32 = 3;
+/// The protocols of a stream (any, TCP) and of a datagram (any, UDP, the ping of IPv4 and of IPv6). SCTP, MPTCP and UDP-Lite are not among them.
+static OF_STREAMS: [u32; 2] = [0, 6];
+static OF_DATAGRAMS: [u32; 4] = [0, 17, 1, 58];
+/// Settings of a socket that put a program or another protocol of the kernel into it: the level, and the names. `SO_ATTACH_FILTER`, `SO_ATTACH_BPF`,
+/// `SO_ATTACH_REUSEPORT_CBPF`, `SO_ATTACH_REUSEPORT_EBPF`; `TCP_ULP` (TLS in the kernel, and others).
+static SETTINGS: [(u32, &[u32]); 2] = [(1, &[26, 50, 51, 52]), (6, &[31])];
+const OUT_OF_BAND: u32 = 1;
 const ODD_SENDS: u32 = 0x2000_0001;
 /// The families that a socket may have: of this machine, IPv4 and IPv6. The others reach parts of the kernel that nobody here needs.
 fn families(who: Who) -> &'static [u32] {
     match who {
-        Who::Job { .. } => &[LOCAL, 2, 10],
+        // the internet by type and protocol, in `asked`
+        Who::Job { .. } => &[LOCAL],
         // the socket of the runner, with the files of every site behind it, belongs to the user that the apps run as
         Who::Engine => &[2, 10],
         Who::Host => &[LOCAL],
@@ -190,7 +203,7 @@ fn read(line: &'static str, machine: Machine) -> Option<(&'static str, u32)> {
     Some((name, number?.parse().ok()?))
 }
 
-static PARTS: [&str; 4] = ["open", "asked", "nothing", "closed"];
+static PARTS: [&str; 5] = ["open", "asked", "lends", "nothing", "closed"];
 
 /// The number of a call; `None` for one that this machine does not have.
 #[must_use]
@@ -206,10 +219,13 @@ pub fn name_of(number: u32, machine: Machine) -> Option<&'static str> {
 
 /// The numbers of the calls of one part of the list for `who`.
 pub fn list(part: &str, who: Who, machine: Machine) -> Vec<(&'static str, u32)> {
+    // read once: a look at the whole file for each name costs more than the start of the process
+    let all: Vec<(&'static str, u32)> = PARTS.iter().flat_map(|part| calls(part, machine)).collect();
+    let numbered = |name: &'static str| all.iter().find(|(there, _)| *there == name).copied();
     match who {
         Who::Job { bound } => calls(part, machine).into_iter().filter(|(name, _)| !(bound && *name == "sched_setaffinity")).collect(),
         Who::CiEngine(_) => {
-            let named = |part: &'static str| part_of(ENGINE, part).filter_map(|name| Some((name, number_of(name, machine)?)));
+            let named = |part: &'static str| part_of(ENGINE, part).filter_map(numbered);
             let theirs = |(name, _): &(&str, u32)| !part_of(ENGINE, "ci-asked").any(|asked| asked == *name);
             match part {
                 "open" => named("open").filter(theirs).chain(named("ci")).collect(),
@@ -218,7 +234,7 @@ pub fn list(part: &str, who: Who, machine: Machine) -> Vec<(&'static str, u32)> 
                 _ => Vec::new(),
             }
         }
-        Who::Engine | Who::Host => part_of(ENGINE, part).filter_map(|name| Some((name, number_of(name, machine)?))).collect(),
+        Who::Engine | Who::Host => part_of(ENGINE, part).filter_map(numbered).collect(),
     }
 }
 
@@ -254,7 +270,20 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
             out.push(argument(0));
             families(who).iter().for_each(|family| out.extend(when(*family, &[answer(OPEN)])));
             match who {
-                Who::Job { .. } => out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(OPEN)])),
+                Who::Job { .. } => {
+                    let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
+                    for (kind, protocols) in [(STREAM, OF_STREAMS.as_slice()), (DATAGRAM, OF_DATAGRAMS.as_slice())] {
+                        let mut by_protocol = vec![argument(2)];
+                        protocols.iter().for_each(|protocol| by_protocol.extend(when(*protocol, &[answer(OPEN)])));
+                        by_protocol.push(answer(NO_SUCH_SOCKET));
+                        then.extend(when(kind, &by_protocol));
+                    }
+                    // `ping` tries this one first, and goes on without it after a refusal
+                    then.extend(when(RAW, &[answer(REFUSED)]));
+                    then.push(answer(NO_SUCH_SOCKET));
+                    [2, 10].iter().for_each(|family| out.extend(when(*family, &then)));
+                    out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(OPEN)]));
+                }
                 // The C library looks for a name service on this machine and for the addresses that the machine has, and asks the DNS after it.
                 // That is refused like the others and not told: each app that looks up a name does it.
                 Who::Engine => {
@@ -292,8 +321,23 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
         "connect" | "bind" => out.push(answer(TELL)),
         "sendto" | "sendmmsg" | "sendmsg" => {
             out.push(argument(if name == "sendmsg" { 2 } else { 3 }));
-            out.push(Step { code: ANY_BIT, yes: 0, no: 1, k: ODD_SENDS });
-            out.extend([answer(refused(REFUSED)), answer(OPEN)]);
+            let (odd, word) = match who {
+                // the C library of a program knows this answer, and nothing but old terminals sends so
+                Who::Job { .. } => (OUT_OF_BAND, NOT_ON_THIS_DISK),
+                Who::Engine | Who::Host | Who::CiEngine(_) => (ODD_SENDS, refused(REFUSED)),
+            };
+            out.push(Step { code: ANY_BIT, yes: 0, no: 1, k: odd });
+            out.extend([answer(word), answer(OPEN)]);
+        }
+        "setsockopt" => {
+            for (level, names) in SETTINGS {
+                let mut then = vec![argument(2)];
+                names.iter().for_each(|name| then.extend(when(*name, &[answer(NO_SUCH_SETTING)])));
+                then.push(answer(OPEN));
+                out.push(argument(1));
+                out.extend(when(level, &then));
+            }
+            out.push(answer(OPEN));
         }
         "fallocate" => out.push(answer(NOT_ON_THIS_DISK)),
         "personality" => {
@@ -350,6 +394,9 @@ pub fn compiled(machine: Machine, who: Who, told: Told) -> Vec<Step> {
     let open_too = if who == Who::Host { list("host", who, machine) } else { Vec::new() };
     for (_, number) in list("open", who, machine).into_iter().chain(open_too.iter().copied()) {
         out.extend(when(number, &[answer(OPEN)]));
+    }
+    for (_, number) in list("lends", who, machine) {
+        out.extend(when(number, &[answer(NOT_THESE)]));
     }
     for (_, number) in list("nothing", who, machine) {
         out.extend(when(number, &[answer(NOTHING)]));

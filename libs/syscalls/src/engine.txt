@@ -192,6 +192,7 @@ signalfd4
 [ci-asked]
 connect
 bind
+setsockopt
 sendto
 sendmsg
 sendmmsg
