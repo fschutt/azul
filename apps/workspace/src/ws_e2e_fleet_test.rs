@@ -125,11 +125,7 @@ fn the_first_setup_goes_from_its_first_page_to_the_look_at_the_server() {
     let (_dir, mut ws) = empty();
     press(&mut ws, Act::Resume);
     let page = |ws: &Ws| ws.workspace.onboarding.page;
-    use azworkspace_core::admin_model::{Goal, Page};
-    press(&mut ws, Act::Next);
-    press(&mut ws, Act::Choose(Goal::Mail));
-    press(&mut ws, Act::Next);
-    press(&mut ws, Act::SkipStorage);
+    use azworkspace_core::admin_model::Page;
     // the web address has scenes of its own; the person may come from the rail
     ws.workspace.onboarding.page = Page::Server;
     type_in(&mut ws, Field::ServerHost, "203.0.113.7");

@@ -168,7 +168,7 @@ fn a_wrong_address_is_wrong_and_the_same_address_written_another_way_is_right() 
 
 #[test]
 fn an_spf_record_that_lets_the_mail_server_send_is_right_in_every_usual_form() {
-    for good in ["v=spf1 mx ~all", "v=spf1 mx -all", "v=spf1 a mx include:_spf.example.net ~all", "v=spf1 +mx ?all", "v=spf1 ip4:203.0.113.7 -all", "V=SPF1 include:spf.example.net ~all"] {
+    for good in ["v=spf1 mx ~all", "v=spf1 mx -all", "v=spf1 a mx include:_spf.example.net ~all", "v=spf1 +mx ?all", "v=spf1 ip4:203.0.113.7 -all", "V=SPF1 MX include:spf.example.net ~all"] {
         let mut records = mail_records(&spec());
         let mut dns = dns_with_everything(&records);
         dns.set("example.org", Kind::Txt, &["google-site-verification=abc", good]);
@@ -182,7 +182,7 @@ fn the_part_of_a_relay_has_to_be_in_the_spf_record_too() {
     let mut records = mail_records(&spec());
     crate::mail_relay::with_relay_spf(&mut records, &["mailgun.org"]);
     let mut dns = dns_with_everything(&records);
-    for (found, right) in [("v=spf1 mx ~all", false), ("v=spf1 mx include:notmailgun.org ~all", false), ("v=spf1 a +include:Mailgun.org -all", true)] {
+    for (found, right) in [("v=spf1 include:mailgun.org ~all", false), ("v=spf1 mx ~all", false), ("v=spf1 mx include:notmailgun.org ~all", false), ("v=spf1 a +include:Mailgun.org -all", true)] {
         dns.set("example.org", Kind::Txt, &[found]);
         verify(&dns, &mut records);
         assert_eq!(state_of(&records, Role::Spf), if right { State::Found } else { State::Wrong(found.to_string()) }, "{found}");
