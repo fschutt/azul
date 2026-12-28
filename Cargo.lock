@@ -2620,6 +2620,7 @@ dependencies = [
  "azlin-contract",
  "azlin-crypto",
  "azlin-drop",
+ "azlin-run-program",
  "azlin-srcgate",
  "base64 0.22.1",
  "crc32fast",
