@@ -18,7 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
-use azlin_run_program::{Program, Run, Time as RunTime};
+use azlin_run_program::{Env, Program, Run, Time as RunTime};
 use azul::{
     callbacks::{TimerCallbackInfo, TimerCallbackReturn, UpdateMode},
     prelude::*,
@@ -406,8 +406,8 @@ extern "C" fn on_update_now(mut data: RefAny, mut info: CallbackInfo) -> Update 
     println!("AZLIN_UPDATE_REQUESTED {} {}", u.key, request.version);
     // it lives on after this app and starts it again
     let started = manager_program(u).map(|program| {
-        let because = "it waits until this app has ended";
-        Run::new(Program::File(program), ["--apply", u.key], RunTime::NoLimit { because }).leave(|_| {})
+        let env = Env::WholeOfThePerson { because: "it starts this app again, as the person had started it" };
+        Run::new(Program::File(program), ["--apply", u.key], env, RunTime::NoLimit { because: "it waits until this app has ended" }).leave(|_| {})
     });
     match started {
         Some(Ok(())) => {

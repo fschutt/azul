@@ -2,19 +2,22 @@
 //!
 //! ```no_run
 //! use std::time::Duration;
-//! use azlin_run_program::{End, Program, Run, Time};
+//! use azlin_run_program::{End, Env, Program, Run, Time, SYSTEM};
 //!
-//! let ran = Run::new(Program::on_path("git"), ["status", "--porcelain"], Time::AtMost(Duration::from_secs(10))).folder("/home/ada/letters").run();
-//! match ran {
+//! let ten_seconds = Time::AtMost(Duration::from_secs(10));
+//! let git = Run::new(Program::on_path("git"), ["status", "--porcelain"], Env::ours(&[SYSTEM]), ten_seconds);
+//! match git.folder("/home/ada/letters").run() {
 //!     Ok(ran) if ran.end == End::Code(0) => println!("{}", ran.out.text()),
 //!     Ok(ran) => println!("git: {}, {}", ran.end, ran.err.text()),
 //!     Err(why) => println!("{why}"), // "git is not on this machine"
 //! }
 //! ```
 //!
-//! What each run has, without being asked for it:
+//! Each run says which variables the program gets ([`Env`]) and how long it may take ([`Time`]). Whoever passes on the whole environment, or wants no
+//! limit, writes down why.
 //!
-//! - A time limit. Whoever wants none writes down why ([`Time::NoLimit`]).
+//! What each run has besides, without being asked for it:
+//!
 //! - Both outputs are read while the program runs, and each is capped. A program that prints more keeps running, and [`Printed::rest`] says how many
 //!   bytes were dropped. Its input is written at the same time, so neither side waits for the other.
 //! - The input is closed. Bytes, a file, or our own input are given with [`Run::input`].
@@ -28,6 +31,7 @@
 //! A program that runs beside this one is started with [`Run::start`]. One that belongs to the person and lives on, for example the browser, is
 //! started with [`Run::leave`].
 
+mod env;
 mod find;
 #[cfg(windows)]
 pub mod job;
@@ -44,6 +48,7 @@ mod sys;
 #[path = "sys_windows.rs"]
 mod sys;
 mod sys_process;
+pub mod variables;
 pub mod window_thread;
 
 use std::{
@@ -58,8 +63,10 @@ use std::{
     time::Duration,
 };
 
+pub use env::{Env, DESKTOP, GIT, NETWORK, SSH, SYSTEM};
 pub use find::{find, find_in, NotFound, Places};
 pub use running::Running;
+use variables::{NotSet, Variables};
 pub use zeroize::Zeroizing;
 
 /// Which program.
@@ -217,8 +224,11 @@ pub struct Run {
     program: Program,
     words: Vec<OsString>,
     folder: Option<PathBuf>,
-    clear: bool,
-    variables: Vec<(OsString, Option<OsString>)>,
+    around: Around,
+    /// On top of those in `around`.
+    variables: Variables,
+    /// The first variable that could not be set.
+    not_set: Option<NotSet>,
     input: Input,
     out: Output,
     err: Output,
@@ -229,6 +239,14 @@ pub struct Run {
     limits: Limits,
 }
 
+/// What is in the environment besides [`Run::variables`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Around {
+    Bare,
+    /// Our own environment without these.
+    Ours { without: Vec<OsString> },
+}
+
 /// Whose session it runs in (Unix). Only a process of our own session can read from the terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Session {
@@ -237,13 +255,20 @@ enum Session {
 }
 
 impl Run {
-    pub fn new(program: Program, words: impl IntoIterator<Item = impl AsRef<OsStr>>, time: Time) -> Run {
+    /// Which program, the words after its name, which variables it gets, and how long it may run.
+    pub fn new(program: Program, words: impl IntoIterator<Item = impl AsRef<OsStr>>, env: Env, time: Time) -> Run {
+        let (around, variables) = match env {
+            Env::Empty => (Around::Bare, Variables::none()),
+            Env::Named(variables) => (Around::Bare, variables),
+            Env::WholeOfThePerson { because: _ } => (Around::Ours { without: Vec::new() }, Variables::none()),
+        };
         Run {
             program,
             words: words.into_iter().map(|word| word.as_ref().to_os_string()).collect(),
             folder: None,
-            clear: false,
-            variables: Vec::new(),
+            around,
+            variables,
+            not_set: None,
             input: Input::Closed,
             out: Output::Kept(Cap::first(KEPT_BYTES)),
             err: Output::Kept(Cap::first(KEPT_BYTES)),
@@ -261,33 +286,24 @@ impl Run {
         self
     }
 
+    /// One variable more, or another value for one that it has. A name that the system cannot hold, for example one with `=`, is told at the start
+    /// ([`Why::Variable`]).
     #[must_use]
     pub fn variable(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Run {
-        self.variables.push((name.as_ref().to_os_string(), Some(value.as_ref().to_os_string())));
+        if let Err(why) = self.variables.set(name, value) {
+            self.not_set.get_or_insert(why);
+        }
         self
     }
 
-    /// It does not get this variable of ours.
+    /// It does not get this variable, also when [`Run::new`] was told to pass it on.
     #[must_use]
     pub fn without(mut self, name: impl AsRef<OsStr>) -> Run {
-        self.variables.push((name.as_ref().to_os_string(), None));
-        self
-    }
-
-    /// It gets none of our variables whose names begin like this. `GIT_` for example, where `GIT_DIR` would name another repository than the folder.
-    /// Call it before [`Run::variable`].
-    #[must_use]
-    pub fn without_those(mut self, start: &str) -> Run {
-        let is_one = |name: &OsString| name.to_string_lossy().get(..start.len()).is_some_and(|its| if cfg!(windows) { its.eq_ignore_ascii_case(start) } else { its == start });
-        self.variables.extend(std::env::vars_os().map(|(name, _)| name).filter(is_one).map(|name| (name, None)));
-        self
-    }
-
-    /// It gets no variable of ours, only those that [`Run::variable`] names after this. For a program that shall not see a token in our environment.
-    #[must_use]
-    pub fn only_named_variables(mut self) -> Run {
-        self.clear = true;
-        self.variables.clear();
+        let name = name.as_ref();
+        self.variables.remove(name);
+        if let Around::Ours { without } = &mut self.around {
+            without.push(name.to_os_string());
+        }
         self
     }
 
@@ -388,8 +404,9 @@ impl Run {
     ///
     /// ```no_run
     /// # use std::{io::BufRead, time::Duration};
-    /// # use azlin_run_program::{Program, Run, Time};
-    /// let (count, ran) = Run::new(Program::on_path("git"), ["ls-files"], Time::AtMost(Duration::from_secs(60))).read_by(|out| out.lines().count())?;
+    /// # use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
+    /// let git = Run::new(Program::on_path("git"), ["ls-files"], Env::ours(&[SYSTEM]), Time::AtMost(Duration::from_secs(60)));
+    /// let (count, ran) = git.read_by(|out| out.lines().count())?;
     /// # Ok::<(), azlin_run_program::NotStarted>(())
     /// ```
     ///
@@ -443,7 +460,11 @@ impl Run {
     fn command(&self) -> Result<(Command, String), NotStarted> {
         let name = self.program.name();
         let not = |why| NotStarted { program: name.clone(), why };
-        let path = || self.variables.iter().rev().find(|(variable, _)| variable == "PATH").map_or_else(|| if self.clear { None } else { std::env::var_os("PATH") }, |(_, value)| value.clone());
+        if let Some(why) = self.not_set {
+            return Err(not(Why::Variable(why)));
+        }
+        // the one that it is given, otherwise ours
+        let path = || self.variables.get("PATH").map_or_else(|| std::env::var_os("PATH"), |path| Some(path.to_os_string()));
         let missing = |found: Result<PathBuf, NotFound>| {
             found.map_err(|e| not(match e {
                 NotFound::Nowhere => Why::NoSuchProgram,
@@ -458,15 +479,20 @@ impl Run {
         };
         let mut command = Command::new(file);
         command.args(&self.words);
-        if self.clear {
-            command.env_clear();
+        match &self.around {
+            Around::Bare => {
+                command.env_clear();
+                // without it Windows does not find the libraries for random numbers and for the network
+                #[cfg(windows)]
+                if let Some(folder) = std::env::var_os("SystemRoot") {
+                    command.env("SystemRoot", folder);
+                }
+            }
+            Around::Ours { without } => without.iter().for_each(|name| {
+                command.env_remove(name);
+            }),
         }
-        for (variable, value) in &self.variables {
-            match value {
-                Some(value) => command.env(variable, value),
-                None => command.env_remove(variable),
-            };
-        }
+        command.envs(self.variables.iter());
         if let Some(folder) = &self.folder {
             command.current_dir(folder);
         }
@@ -599,6 +625,8 @@ pub enum Why {
     /// This thread draws the window, which would stand still until the program ends. Only a run of at most half a second is allowed there
     /// ([`window_thread::MOST`]).
     OnTheWindowThread,
+    /// A variable for it has a name or a value that the system cannot hold.
+    Variable(NotSet),
     /// The system could not put it into a group or job of its own, so its children could not be ended.
     NoGroup(io::ErrorKind),
     Other(io::ErrorKind),
@@ -617,6 +645,9 @@ impl fmt::Display for NotStarted {
             Why::Busy => write!(f, "{program} did not start: its file is still being written"),
             Why::NotAbsolute => write!(f, "{program} is not a full path"),
             Why::OnTheWindowThread => write!(f, "{program} was not started: the window would stand still"),
+            Why::Variable(NotSet::BadName) => write!(f, "{program} was not started: a variable for it has a name that is not allowed"),
+            Why::Variable(NotSet::BadValue) => write!(f, "{program} was not started: a variable for it holds a zero byte"),
+            Why::Variable(NotSet::OthersCouldRead) => write!(f, "{program} was not started: other programs could read the secret in a variable for it"),
             Why::NoGroup(error) => write!(f, "{program} did not start: the system gives it no group of its own ({error})"),
             Why::Other(error) => write!(f, "{program} did not start: {error}"),
         }

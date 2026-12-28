@@ -20,7 +20,7 @@ use std::{
     time::Duration,
 };
 
-use azlin_run_program::{End, Program, Run, Time};
+use azlin_run_program::{End, Env, Program, Run, Time};
 use azul_crypto::{
     aead::{aead_open, aead_seal, AeadAlg},
     ids::AlgId,
@@ -437,7 +437,7 @@ impl TestLogin for SshProgram {
             .map(OsStr::new)
             .chain([public_file.as_os_str()])
             .chain(["--", &host, "true"].map(OsStr::new));
-        let ran = Run::new(Program::on_path("ssh"), words, Time::AtMost(TEST_LOGIN_LIMIT)).run().map_err(|e| e.to_string())?;
+        let ran = Run::new(Program::on_path("ssh"), words, Env::ours(crate::ssh::SSH_OURS), Time::AtMost(TEST_LOGIN_LIMIT)).run().map_err(|e| e.to_string())?;
         match ran.end {
             End::Code(0) => Ok(()),
             End::Code(_) => Err(ran.err.text().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ssh failed").chars().take(200).collect()),

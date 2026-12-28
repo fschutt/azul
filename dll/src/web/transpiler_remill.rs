@@ -9341,8 +9341,10 @@ fn run_tool(
 
 /// Runs one tool. An hour is far more than the largest function has taken.
 fn run_to_its_end(prog: &Path, args: &[&str], fn_name: &str) -> Result<azlin_run_program::Ran, TranspileError> {
-    use azlin_run_program::{Program, Run, Time};
-    Run::new(Program::named(&prog.to_string_lossy()), args, Time::AtMost(std::time::Duration::from_secs(3600)))
+    use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
+    // these say where LLVM's own libraries are when it is not installed for the whole system
+    let libraries: &[&str] = &["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"];
+    Run::new(Program::named(&prog.to_string_lossy()), args, Env::ours(&[SYSTEM, libraries]), Time::AtMost(std::time::Duration::from_secs(3600)))
         .run()
         .map_err(|e| TranspileError { fn_name: fn_name.to_string(), reason: e.to_string() })
 }

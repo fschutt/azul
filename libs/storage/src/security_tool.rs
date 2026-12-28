@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-use azlin_run_program::{Cap, End, Input, Output, Program, Rest, Run, Time};
+use azlin_run_program::{Cap, End, Env, Input, Output, Program, Rest, Run, Time};
 use zeroize::Zeroizing;
 
 use crate::keyring::{hold_entry_of, KeyringError, KeyringStore, Protection, ENTRY_LOCK_WAIT};
@@ -150,8 +150,8 @@ impl SecurityTool {
     fn run(&self, args: &[&str], input: &[u8]) -> Result<Said, KeyringError> {
         let failed = |what: &str| KeyringError::Failed(format!("{PROGRAM} {what}"));
         let (program, before) = self.command.split_first().ok_or_else(|| failed("is not there"))?;
-        let mut run = Run::new(Program::file(program), before.iter().map(OsString::as_os_str).chain(args.iter().map(AsRef::as_ref)), Time::AtMost(self.deadline))
-            .only_named_variables()
+        let words = before.iter().map(OsString::as_os_str).chain(args.iter().map(AsRef::as_ref));
+        let mut run = Run::new(Program::file(program), words, Env::Empty, Time::AtMost(self.deadline))
             .input(Input::Bytes(Zeroizing::new(input.to_vec())))
             .out(Output::Kept(Cap::first(MAX_ANSWER)))
             .err(Output::Dropped);

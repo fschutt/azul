@@ -5,7 +5,7 @@
 //! node/bun/deno (`AZ_E2E_RUNTIME` overrides), and exits with its status code.
 //! Dependency-free (TLV + FNV) so it builds into every flavor.
 
-use azlin_run_program::{End, Input, Output, Program, Run, Time};
+use azlin_run_program::{End, Env, Input, Output, Program, Run, Time, SYSTEM};
 
 /// FNV-1a 64-bit hash of the bundle for the extraction directory name so unchanged bundles reuse cached files.
 fn fnv1a64(bytes: &[u8]) -> u64 {
@@ -79,7 +79,7 @@ fn pick_runtime(
         ("bun", vec![]),
         ("deno", vec!["run".to_string(), "-A".to_string()]),
     ] {
-        let version = Run::new(Program::on_path(cand), ["--version"], Time::AtMost(std::time::Duration::from_secs(10)));
+        let version = Run::new(Program::on_path(cand), ["--version"], Env::ours(&[SYSTEM]), Time::AtMost(std::time::Duration::from_secs(10)));
         if version.run().is_ok_and(|ran| ran.went_well()) {
             return Some((cand.to_string(), extra));
         }
@@ -116,12 +116,11 @@ pub fn maybe_run_and_exit(shell: &crate::desktop::shell_settings::ShellSettings)
     eprintln!(
         "[azul-e2e] executing embedded web harness via {rt}: AZ_BACKEND={backend} AZ_E2E={e2e}"
     );
-    // AZ_BACKEND / AZ_E2E pass through the inherited environment; run.mjs
-    // reads them (desktop-parity invocation). Node self-re-execs with
-    // --experimental-websocket where needed.
+    // Node starts itself again with --experimental-websocket where that is needed.
+    let env = Env::WholeOfThePerson { because: "run.mjs reads AZ_BACKEND, AZ_E2E and its other settings there, as this program does" };
     let words = extra.iter().map(std::ffi::OsStr::new).chain([run_mjs.as_os_str()]);
     let because = "each test in it has a limit of its own";
-    let run = Run::new(Program::named(&rt), words, Time::NoLimit { because }).input(Input::Ours).out(Output::Ours).err(Output::Ours);
+    let run = Run::new(Program::named(&rt), words, env, Time::NoLimit { because }).input(Input::Ours).out(Output::Ours).err(Output::Ours);
     match run.run() {
         Ok(ran) => std::process::exit(match ran.end {
             End::Code(code) => code,

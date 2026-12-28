@@ -14,7 +14,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::cli::{CliJob, CliOutput, End, SpawnError, Spawner};
+use crate::cli::{CliJob, CliOutput, End, SpawnError, Spawner, GIT_OURS};
 use crate::error::ForgeError;
 use crate::limits::{MAX_CLI_STDERR, MAX_MESSAGE_LEN};
 use crate::model::ForgeKind;
@@ -74,6 +74,7 @@ impl Local<'_> {
         CliJob {
             program: self.program.to_string(),
             args: all,
+            ours: GIT_OURS,
             env: vec![
                 (String::from("GIT_TERMINAL_PROMPT"), String::from("0")),
                 (String::from("GCM_INTERACTIVE"), String::from("never")),

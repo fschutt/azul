@@ -28,7 +28,7 @@ use std::{
     time::Duration,
 };
 
-use azlin_run_program::{Program, Run, Time};
+use azlin_run_program::{Env, Program, Run, Time, DESKTOP, SYSTEM};
 use azlin_sdt::{
     appdesc::{hash_token, AppDescription, AppPage, IdleControl, RouteDesc},
     appdesc_write::write_app_folder,
@@ -132,7 +132,7 @@ fn start(target: &Target, settings: &PackageSettings, stage: impl FnOnce() -> St
         std::fs::write(&beside, &site_file).map_err(failed)?;
         std::fs::write(note_of(&beside), hash_token(site_file.as_bytes())).map_err(failed)?;
     }
-    let signed = finish(target, &work, &site, find_azproxy(&settings.path), settings.restarted)?;
+    let signed = finish(target, &work, &site, find_azproxy(&settings.path))?;
     // The file is written, also when nobody reads the lines any more.
     let _ = std::io::stdout().write_all(lines(target, &report, signed, (!is_the_persons).then_some(beside.as_path())).as_bytes());
     Ok(())
@@ -486,18 +486,16 @@ const PACKING: Duration = Duration::from_secs(30 * 60);
 /// Makes the signed file with `azproxy`, when this computer has it. Without it the folder of the site stays, and `false` comes back.
 ///
 /// The key that signs is the owner's, and this process never sees it: any program could be the one that is packed.
-fn finish(target: &Target, work: &Path, site: &Path, azproxy: Option<PathBuf>, restarted: bool) -> Result<bool, String> {
+fn finish(target: &Target, work: &Path, site: &Path, azproxy: Option<PathBuf>) -> Result<bool, String> {
     let Some(azproxy) = azproxy else {
         put_in_place(work, site)?;
         return Ok(false);
     };
     let words = [OsStr::new("package"), work.as_os_str(), target.file.as_os_str()];
-    let mut run = Run::new(Program::file(&azproxy), words, Time::AtMost(PACKING));
-    if restarted {
-        // The library with the lifter is for this program and not for the one that signs.
-        run = run.without(package_settings::PRELOAD).without(package_settings::LIBRARIES);
-    }
-    let sentence = match run.run() {
+    // its settings and its keys are in the home of the person or in AZPROXY_HOME; the keyring of a Linux desktop is asked through DESKTOP. The library
+    // with the lifter, which LD_PRELOAD names after a restart, is for this program and not for the one that signs
+    let env = Env::ours(&[SYSTEM, DESKTOP, &["AZPROXY_HOME"]]);
+    let sentence = match Run::new(Program::file(&azproxy), words, env, Time::AtMost(PACKING)).run() {
         Ok(ran) if ran.went_well() => {
             // What azproxy says about the page and about the key is for the person.
             let _ = std::io::stderr().write_all(&ran.err.bytes);

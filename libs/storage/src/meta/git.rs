@@ -28,7 +28,7 @@ use std::{
     time::Duration,
 };
 
-use azlin_run_program::{Input, Output, Program, Run, Time, Zeroizing};
+use azlin_run_program::{Env, Input, Output, Program, Run, Time, Zeroizing};
 use azul_crypto::compat::sha256;
 
 use super::{
@@ -190,7 +190,8 @@ const INDEX_PACK_LIMIT: Duration = Duration::from_secs(60 * 60);
 /// --stdin`, its own output kept off the protocol.
 pub fn index_pack(pack: &[u8]) -> io::Result<()> {
     // a large pack on a slow disk takes its time, and git says how far it is only at a terminal
-    let ran = Run::new(Program::on_path("git"), ["index-pack", "--stdin"], Time::AtMost(INDEX_PACK_LIMIT))
+    let env = Env::WholeOfThePerson { because: "git started this program with the variables that name its repository, and this is git again" };
+    let ran = Run::new(Program::on_path("git"), ["index-pack", "--stdin"], env, Time::AtMost(INDEX_PACK_LIMIT))
         .input(Input::Bytes(Zeroizing::new(pack.to_vec())))
         .out(Output::Dropped)
         .err(Output::Ours)

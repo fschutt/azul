@@ -12,9 +12,12 @@
 
 use core::ffi::c_void;
 
-use azlin_run_program::{Input, Output, Program, Run, Running, Stop, Time};
+use azlin_run_program::{Env, Input, Output, Program, Run, Running, Stop, Time, DESKTOP, SYSTEM};
 use azul_core::video::{OptionVideoFrame, VideoFrame};
 use azul_css::{AzString, U8Vec};
+
+/// Where the person has more plugins of gstreamer than those of the system.
+static GSTREAMER: &[&str] = &["GST_PLUGIN_PATH", "GST_PLUGIN_SCANNER", "GST_PLUGIN_SYSTEM_PATH", "GST_REGISTRY"];
 
 // MP4 -> H.264 Annex-B demux (the elementary stream gpu-video needs). Behind
 // `video-native`; pure Rust + unit-tested, no GPU required.
@@ -1231,7 +1234,7 @@ impl ScreenRecorder {
                 &format!("location={}", path.as_str()),
             ];
         let because = "it runs as long as the recording; the end of the frames has a limit of its own";
-        let run = Run::new(Program::on_path("gst-launch-1.0"), words, Time::NoLimit { because });
+        let run = Run::new(Program::on_path("gst-launch-1.0"), words, Env::ours(&[SYSTEM, DESKTOP, GSTREAMER]), Time::NoLimit { because });
         let encoder = match run.input(Input::Written).out(Output::Dropped).err(Output::Dropped).start() {
             Ok(encoder) => encoder,
             Err(e) => {

@@ -9,7 +9,8 @@ use std::{
 
 use azlin_run_program::{
     process::{Process, Runs},
-    window_thread, Cap, End, Input, NotStarted, Output, Program, Ran, Rest, Run, Stop, Stream, Time, Why, Zeroizing,
+    variables::NotSet,
+    window_thread, Cap, End, Env, Input, NotStarted, Output, Program, Ran, Rest, Run, Stop, Stream, Time, Why, Zeroizing,
 };
 
 const LONG: Time = Time::AtMost(Duration::from_secs(60));
@@ -20,7 +21,7 @@ fn program() -> Program {
 }
 
 fn child(words: &[&str], time: Time) -> Run {
-    Run::new(program(), words, time)
+    Run::new(program(), words, Env::Empty, time)
 }
 
 /// Runs it, and says how long that took.
@@ -142,11 +143,11 @@ fn the_caller_can_stop_it() {
 fn each_reason_for_no_start_has_its_own_word() {
     let why = |run: Run| run.run().unwrap_err().why;
     let there = std::env::temp_dir();
-    assert_eq!(why(Run::new(Program::on_path("no-such-program-4711"), ["x"], LONG)), Why::NoSuchProgram);
-    assert_eq!(why(Run::new(Program::File(there.join("no-such-program-4711")), ["x"], LONG)), Why::NoSuchProgram);
-    assert_eq!(why(Run::new(Program::File("bin/tool".into()), ["x"], LONG)), Why::NotAbsolute);
+    assert_eq!(why(Run::new(Program::on_path("no-such-program-4711"), ["x"], Env::Empty, LONG)), Why::NoSuchProgram);
+    assert_eq!(why(Run::new(Program::File(there.join("no-such-program-4711")), ["x"], Env::Empty, LONG)), Why::NoSuchProgram);
+    assert_eq!(why(Run::new(Program::File("bin/tool".into()), ["x"], Env::Empty, LONG)), Why::NotAbsolute);
     assert_eq!(why(child(&["code", "0"], LONG).folder(there.join("no-such-folder-4711"))), Why::NoFolder);
-    let missing = Run::new(Program::on_path("no-such-program-4711"), ["x"], LONG).run().unwrap_err();
+    let missing = Run::new(Program::on_path("no-such-program-4711"), ["x"], Env::Empty, LONG).run().unwrap_err();
     assert_eq!(missing.to_string(), "no-such-program-4711 is not on this machine");
 }
 
@@ -163,7 +164,7 @@ fn a_file_that_is_no_program_of_this_machine_says_so() {
     std::fs::write(&file, b"\x7fELF, and then something else").unwrap();
     #[cfg(unix)]
     std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let not = Run::new(Program::File(file.clone()), ["x"], LONG).run().unwrap_err();
+    let not = Run::new(Program::File(file.clone()), ["x"], Env::Empty, LONG).run().unwrap_err();
     std::fs::remove_file(&file).unwrap();
     assert_eq!(not, NotStarted { program: file.display().to_string(), why: Why::OtherMachine });
 }
@@ -171,11 +172,19 @@ fn a_file_that_is_no_program_of_this_machine_says_so() {
 #[test]
 fn variables_and_the_folder_arrive() {
     let variable = |run: Run| run.run().unwrap().out.text().trim().to_string();
-    assert_eq!(variable(child(&["variable", "CARGO_PKG_NAME"], LONG).variable("CARGO_PKG_NAME", "x y")), "x y");
-    assert_eq!(variable(child(&["variable", "CARGO_MANIFEST_DIR"], LONG).without("CARGO_MANIFEST_DIR")), "not set");
-    assert_eq!(variable(child(&["variable", "CARGO_MANIFEST_DIR"], LONG).only_named_variables()), "not set");
-    assert_eq!(variable(child(&["variable", "CARGO_MANIFEST_DIR"], LONG).without_those("CARGO_")), "not set");
-    assert_eq!(variable(child(&["variable", "LC_ALL"], LONG).plain_words()), "C");
+    // cargo sets both of these for this test, as a CI job sets its token
+    let asks = |name: &'static str, env: Env| Run::new(program(), ["variable", name], env, LONG);
+    let named = || Env::ours(&[&["CARGO_PKG_NAME"]]);
+    let whole = || Env::WholeOfThePerson { because: "a test" };
+    assert_eq!(variable(asks("CARGO_PKG_NAME", Env::Empty)), "not set");
+    assert_eq!(variable(asks("CARGO_PKG_NAME", Env::Empty).variable("CARGO_PKG_NAME", "x y")), "x y");
+    assert_eq!(variable(asks("CARGO_PKG_NAME", named())), "azlin-run-program");
+    assert_eq!(variable(asks("CARGO_PKG_NAME", named()).without("CARGO_PKG_NAME")), "not set");
+    assert_eq!(variable(asks("CARGO_MANIFEST_DIR", named())), "not set");
+    assert_eq!(variable(asks("CARGO_MANIFEST_DIR", whole())), env!("CARGO_MANIFEST_DIR"));
+    assert_eq!(variable(asks("CARGO_MANIFEST_DIR", whole()).without("CARGO_MANIFEST_DIR")), "not set");
+    assert_eq!(variable(asks("LC_ALL", whole()).plain_words()), "C");
+    assert_eq!(asks("A", Env::Empty).variable("A=B", "x").run().unwrap_err().why, Why::Variable(NotSet::BadName));
     let folder = std::env::temp_dir().canonicalize().unwrap();
     let there = PathBuf::from(variable(child(&["folder"], LONG).folder(&folder)));
     assert_eq!(there.canonicalize().unwrap(), folder);
@@ -282,12 +291,12 @@ mod on_unix {
 
     #[test]
     fn a_signal_and_a_missing_interpreter_have_their_own_words() {
-        let ran = Run::new(Program::on_path("sh"), ["-c", "kill -9 $$"], LONG).run().unwrap();
+        let ran = Run::new(Program::on_path("sh"), ["-c", "kill -9 $$"], Env::Empty, LONG).run().unwrap();
         assert_eq!(ran.end, End::Signal(9));
         let file = std::env::temp_dir().join(format!("run-program-script-{}", std::process::id()));
         std::fs::write(&file, "#!/no/such/shell\n").unwrap();
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let why = Run::new(Program::File(file.clone()), ["x"], LONG).run().unwrap_err().why;
+        let why = Run::new(Program::File(file.clone()), ["x"], Env::Empty, LONG).run().unwrap_err().why;
         std::fs::remove_file(&file).unwrap();
         assert_eq!(why, Why::NoInterpreter);
     }

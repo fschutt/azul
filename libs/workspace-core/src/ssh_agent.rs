@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_run_program::{self as run, Program, Run, Running, Time};
+use azlin_run_program::{self as run, Env, Program, Run, Running, Time, SYSTEM};
 
 use crate::{
     policy::{choose_kex, KexList, PeerRule},
@@ -71,7 +71,8 @@ impl PrivateAgent {
         make_private_dir(&dir).map_err(|_| unavailable())?;
         let socket = dir.join("agent");
         let words = [OsStr::new("-D"), OsStr::new("-a"), socket.as_os_str()];
-        let started = Run::new(Program::named(agent_program), words, Time::NoLimit { because: "it holds the key as long as the transport is there" });
+        let because = "it holds the key as long as the transport is there";
+        let started = Run::new(Program::named(agent_program), words, Env::ours(&[SYSTEM]), Time::NoLimit { because });
         let running = match started.out(run::Output::Dropped).err(run::Output::Dropped).start() {
             Ok(running) => running,
             Err(_) => {

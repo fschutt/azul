@@ -21,7 +21,7 @@ use std::{
     time::Duration,
 };
 
-use azlin_run_program::{self as run, Cap, Input, Program, Run, Time};
+use azlin_run_program::{self as run, Cap, Env, Input, Program, Run, Time};
 use azul_crypto::ids::SuiteId;
 use zeroize::Zeroizing;
 
@@ -94,7 +94,7 @@ pub fn own_ssh(host: &str, identity: &Path, script: &str) -> Result<Output, Stri
         .map(OsStr::new)
         .chain([identity.as_os_str()])
         .chain(["--", host, "sh", "-s"].map(OsStr::new));
-    let ran = Run::new(Program::on_path("ssh"), options, Time::AtMost(OWN_SSH_LIMIT))
+    let ran = Run::new(Program::on_path("ssh"), options, Env::ours(crate::ssh::SSH_OURS), Time::AtMost(OWN_SSH_LIMIT))
         .input(Input::Bytes(Zeroizing::new(script.as_bytes().to_vec())))
         .out(run::Output::Kept(Cap::first(64 * 1024)))
         // the log names the key that was let in among many other lines

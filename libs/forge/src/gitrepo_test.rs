@@ -686,6 +686,7 @@ fn git(dir: &std::path::Path, args: &[&str]) -> Option<CliOutput> {
     let job = CliJob {
         program: String::from("git"),
         args: all,
+        ours: GIT_OURS,
         env: Vec::new(),
         stdin: Vec::new(),
         timeout: Duration::from_secs(30),

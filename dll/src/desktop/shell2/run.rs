@@ -83,7 +83,7 @@ fn run_e2e_dispatcher(dir: &str) {
         }
     };
 
-    use azlin_run_program::{Cap, End, Output, Program, Run, Time};
+    use azlin_run_program::{Cap, End, Env, Output, Program, Run, Time};
     /// How long the tests of one file may take.
     const ONE_FILE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
     /// The end of each log is kept: the summary is there.
@@ -105,7 +105,8 @@ fn run_e2e_dispatcher(dir: &str) {
                 };
                 
                 let log = || Output::Kept(Cap::last(MOST_LOG));
-                let run = Run::new(Program::file(current_exe.clone()), [""; 0], Time::AtMost(ONE_FILE)).variable("AZ_E2E", &file).out(log()).err(log());
+                let env = Env::WholeOfThePerson { because: "it is this program again, with one test file" };
+                let run = Run::new(Program::file(current_exe.clone()), [""; 0], env, Time::AtMost(ONE_FILE)).variable("AZ_E2E", &file).out(log()).err(log());
                 let res = match run.run() {
                     Ok(mut ran) => {
                         if !matches!(ran.end, End::Code(_)) {

@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use azlin_run_program::{Cap, Output, Program, Run, Time};
+use azlin_run_program::{Cap, Env, Output, Program, Run, Time, DESKTOP, SYSTEM};
 
 const ONE: Duration = Duration::from_millis(500);
 const ALL: Duration = Duration::from_secs(1);
@@ -29,7 +29,7 @@ impl Questions {
             return None;
         }
         let short = Duration::from_millis(100);
-        let run = Run::new(Program::on_path(program), words, Time::AtMost(left)).plain_words().grace(short).drain(short);
+        let run = Run::new(Program::on_path(program), words, Env::ours(&[SYSTEM, DESKTOP]), Time::AtMost(left)).plain_words().grace(short).drain(short);
         let ran = run.out(Output::Kept(Cap::first(MOST))).err(Output::Dropped).run().ok()?;
         ran.went_well().then(|| ran.out.text().trim().to_string())
     }

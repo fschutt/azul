@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use azlin_run_program::{self as run, Cap, End, Input, NotStarted, Program, Rest, Run, Time, Zeroizing};
+use azlin_run_program::{self as run, Cap, End, Env, Input, NotStarted, Program, Rest, Run, Time, Zeroizing, NETWORK, SSH, SYSTEM};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -306,9 +306,12 @@ fn run_program(program: &str, args: &[String], input: &[u8], timeout: Duration, 
     run_program_env(program, args, &[], input, timeout, max)
 }
 
-/// [`run_program`] with environment variables for the child (a path, never a secret).
+/// Which of our own variables `ssh` and its tools get: the home with its config, the agent with the keys, and the proxy for a `ProxyCommand`.
+pub(crate) static SSH_OURS: &[&[&str]] = &[SYSTEM, NETWORK, SSH];
+
+/// [`run_program`] with environment variables for the child besides [`SSH_OURS`] (a path, never a secret).
 pub(crate) fn run_program_env(program: &str, args: &[String], env: &[(&str, &Path)], input: &[u8], timeout: Duration, max: usize) -> Result<Option<Raw>, NotStarted> {
-    let mut run = Run::new(Program::named(program), args, Time::AtMost(timeout))
+    let mut run = Run::new(Program::named(program), args, Env::ours(SSH_OURS), Time::AtMost(timeout))
         // the input may hold a secret (a key for `ssh-add`, a password in a script): the copy is wiped
         .input(Input::Bytes(Zeroizing::new(input.to_vec())))
         .out(run::Output::Kept(Cap::first(max)))

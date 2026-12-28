@@ -20,7 +20,7 @@ use std::{
 };
 
 pub use azlin_run_program::End;
-use azlin_run_program::{Cap, Input, Output, Program, Rest, Run, Stop, Time, Why, Zeroizing};
+use azlin_run_program::{Cap, Env, Input, Output, Program, Rest, Run, Stop, Time, Why, Zeroizing, DESKTOP, GIT, NETWORK, SSH, SYSTEM};
 
 use crate::{
     error::{DoorProblem, ForgeError},
@@ -53,7 +53,25 @@ static GLAB_ENV: [(&str, &str); 3] = [
     ("GLAB_CHECK_UPDATE", "false"),
 ];
 
+/// Which of our own variables git gets: those of the person's git, of the agent with the keys, of the proxy, and of the keyring that a credential
+/// helper asks. `AZLIN_CONFIG` is for our own helper, `git-credential-azlin`.
+pub static GIT_OURS: &[&[&str]] = &[SYSTEM, DESKTOP, NETWORK, SSH, GIT, &["AZLIN_CONFIG"]];
+/// Which of our own variables `gh` gets. A token in one of them is for `gh`: the person set it for that.
+static GH_OURS: &[&[&str]] =
+    &[SYSTEM, DESKTOP, NETWORK, &["GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]];
+/// The same for `glab`.
+static GLAB_OURS: &[&[&str]] = &[SYSTEM, DESKTOP, NETWORK, &["GLAB_CONFIG_DIR", "GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"]];
+
 impl CliTool {
+    /// The names of our own variables that this tool gets, as far as they are set.
+    #[must_use]
+    pub fn ours(self) -> &'static [&'static [&'static str]] {
+        match self {
+            CliTool::Gh => GH_OURS,
+            CliTool::Glab => GLAB_OURS,
+        }
+    }
+
     /// The program name searched on the path.
     #[must_use]
     pub const fn program(self) -> &'static str {
@@ -92,6 +110,9 @@ impl CliTool {
 pub struct CliJob {
     pub program: String,
     pub args: Vec<String>,
+    /// The names of our own variables that it gets, for example [`GIT_OURS`]. It gets no others.
+    pub ours: &'static [&'static [&'static str]],
+    /// Variables with a value that we choose.
     pub env: Vec<(String, String)>,
     /// What goes to its stdin before it is closed.
     pub stdin: Vec<u8>,
@@ -153,7 +174,7 @@ impl ProcessSpawner {
 
 impl Spawner for ProcessSpawner {
     fn run(&self, job: &CliJob) -> Result<CliOutput, SpawnError> {
-        let mut run = Run::new(Program::named(&job.program), &job.args, Time::AtMost(job.timeout))
+        let mut run = Run::new(Program::named(&job.program), &job.args, Env::ours(job.ours), Time::AtMost(job.timeout))
             .input(Input::Bytes(Zeroizing::new(job.stdin.clone())))
             .out(Output::Kept(Cap::first(job.max_stdout).ends_over()))
             .err(Output::Kept(Cap::first(job.max_stderr)));
@@ -251,6 +272,7 @@ impl CliTransport {
         CliJob {
             program: self.program.clone(),
             args,
+            ours: self.tool.ours(),
             env: self.tool.env(),
             stdin: body,
             // A block of a file on a slow line takes longer than a document.
@@ -532,6 +554,7 @@ pub fn probe(
             .run(&CliJob {
                 program: program.to_string(),
                 args: args.iter().map(|a| (*a).to_string()).collect(),
+                ours: tool.ours(),
                 env: tool.env(),
                 stdin: Vec::new(),
                 timeout: Duration::from_secs(CLI_TIMEOUT_SECS),

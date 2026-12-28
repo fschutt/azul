@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::cli::{CliJob, CliOutput, End, SpawnError, Spawner};
+use crate::cli::{CliJob, CliOutput, End, SpawnError, Spawner, GIT_OURS};
 use crate::limits::{cap_text, MAX_MESSAGE_LEN};
 use crate::store::{CommitId, FileEntry, ShardRepo, StoreError, FILES_PREFIX};
 
@@ -157,6 +157,7 @@ impl GitRepo {
         CliJob {
             program: self.program.clone(),
             args: all,
+            ours: GIT_OURS,
             env: GIT_ENV
                 .iter()
                 .map(|(k, v)| ((*k).to_string(), (*v).to_string()))

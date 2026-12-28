@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use azlin_run_program::{Program, Run, Time};
+use azlin_run_program::{Env, Program, Run, Time};
 
 use crate::CONFIG_VAR;
 
@@ -32,7 +32,8 @@ pub fn follows_the_shared_config(module: &str, test: &str, reaches: impl FnOnce(
     std::fs::write(&broken, "{\"trust\": {\"distrusted_roots\": [\"nowhere.pem\"]}}").expect("the config");
     for (config, expected) in [("off".as_ref(), "reached"), (broken.as_os_str(), "refused")] {
         let program = Program::file(std::env::current_exe().expect("this program"));
-        let ran = Run::new(program, ["--exact", &test, "--nocapture"], Time::AtMost(Duration::from_secs(120)))
+        let env = Env::WholeOfThePerson { because: "it is this test program again" };
+        let ran = Run::new(program, ["--exact", &test, "--nocapture"], env, Time::AtMost(Duration::from_secs(120)))
             .variable(CHILD, expected)
             .variable(CONFIG_VAR, config)
             .run()

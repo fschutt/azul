@@ -306,6 +306,7 @@ mod real_children {
         CliJob {
             program: program.to_string(),
             args: args.iter().map(|a| (*a).to_string()).collect(),
+            ours: &[SYSTEM],
             env: Vec::new(),
             stdin: Vec::new(),
             timeout: Duration::from_secs(10),

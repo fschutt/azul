@@ -18,7 +18,7 @@
 
 use std::io;
 
-use azlin_run_program::{Input, Output, Program, Run, Time};
+use azlin_run_program::{Env, Input, Output, Program, Run, Time};
 
 use azul_storage::{
     crypto::DriveKey,
@@ -73,7 +73,8 @@ fn hand_to_azdrive(remote: &str, url: &str, drive: &str) -> Result<(), String> {
         words.extend(["--drive", drive]);
     }
     words.extend(["git-remote", remote, url]);
-    let ran = Run::new(Program::on_path("azdrive"), words, Time::NoLimit { because: "git talks with it, and closes the pipe at the end" })
+    let env = Env::WholeOfThePerson { because: "it takes the place of this program, which git started for the person" };
+    let ran = Run::new(Program::on_path("azdrive"), words, env, Time::NoLimit { because: "git talks with it, and closes the pipe at the end" })
         .input(Input::Ours)
         .out(Output::Ours)
         .err(Output::Ours)

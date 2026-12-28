@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use azlin_run_program::{Cap, Output, Program, Run, Time};
+use azlin_run_program::{Cap, Env, Output, Program, Run, Time, DESKTOP, NETWORK, SYSTEM};
 use azul_css::AzString;
 
 use crate::desktop::platform_settings::PlatformEnv;
@@ -490,7 +490,8 @@ impl ProvisionPlan {
                 (Program::named(&c.program), Vec::new())
             };
             let because = "a package manager that is ended in the middle leaves the system half installed";
-            let mut command = Run::new(program, before.iter().chain(&c.args), Time::NoLimit { because }).out(Output::Dropped).err(Output::Kept(Cap::last(4096)));
+            let env = Env::ours(&[SYSTEM, DESKTOP, NETWORK]);
+            let mut command = Run::new(program, before.iter().chain(&c.args), env, Time::NoLimit { because }).out(Output::Dropped).err(Output::Kept(Cap::last(4096)));
             if c.elevated && elevator == Some("sudo") {
                 command = command.may_ask_at_the_terminal();
             }
@@ -589,7 +590,7 @@ fn quiet_package_manager(program: &str) -> Vec<String> {
 
 /// Asks for the restart of the machine. `true`: the system took the order. The person may have to type a password first.
 fn try_spawn(program: &str, args: &[&str]) -> bool {
-    Run::new(Program::named(program), args, Time::AtMost(Duration::from_secs(120))).run().is_ok_and(|ran| ran.went_well())
+    Run::new(Program::named(program), args, Env::ours(&[SYSTEM, DESKTOP]), Time::AtMost(Duration::from_secs(120))).run().is_ok_and(|ran| ran.went_well())
 }
 
 // Reboot-safety gate
@@ -680,7 +681,7 @@ fn reboot_safety_of(
 #[cfg(target_os = "linux")]
 fn capture(program: &str, args: &[&str]) -> Option<String> {
     // `ubuntu-drivers list` looks through all packages, which takes some seconds on a slow disk
-    let ran = Run::new(Program::named(program), args, Time::AtMost(Duration::from_secs(60))).plain_words().run().ok()?;
+    let ran = Run::new(Program::named(program), args, Env::ours(&[SYSTEM, DESKTOP]), Time::AtMost(Duration::from_secs(60))).plain_words().run().ok()?;
     if !ran.went_well() {
         return None;
     }
@@ -1151,7 +1152,8 @@ fn software_x264_available() -> bool {
     {
         // `gst-inspect-1.0 x264enc` exits 0 iff the element is registered.
         // its first start on a machine makes a list of all plugins
-        let ask = Run::new(Program::on_path("gst-inspect-1.0"), ["x264enc"], Time::AtMost(Duration::from_secs(30)));
+        let env = Env::ours(&[SYSTEM, super::GSTREAMER]);
+        let ask = Run::new(Program::on_path("gst-inspect-1.0"), ["x264enc"], env, Time::AtMost(Duration::from_secs(30)));
         return ask.out(Output::Dropped).err(Output::Dropped).run().is_ok_and(|ran| ran.went_well());
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]

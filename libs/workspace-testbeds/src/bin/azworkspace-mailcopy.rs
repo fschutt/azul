@@ -24,7 +24,7 @@ use std::{
 
 use azdrive_cli::transport::UreqTransport;
 use azlin_deliver::jmap::{HttpConnect, Jmap, JmapConnect, NewEmail, When};
-use azlin_run_program::{End, Input, Program, Run, Time, Zeroizing};
+use azlin_run_program::{End, Env, Input, Program, Run, Time, Zeroizing, NETWORK, SYSTEM};
 use azmail_core::{mail_drive, mail_restore};
 use azul_storage::{
     crypto::{device, hybrid_drop, keys::RecoveryKdf},
@@ -63,7 +63,8 @@ impl SshTransport for Here {
 
     fn run(&self, _target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         let script = Zeroizing::new(script.replace(STORE, &self.endpoint).into_bytes());
-        let ran = Run::new(Program::on_path("sh"), ["-s"], Time::AtMost(timeout)).input(Input::Bytes(script)).run().map_err(|_| Words::new("azworkspace-ssh-unreachable"))?;
+        let run = Run::new(Program::on_path("sh"), ["-s"], Env::ours(&[SYSTEM, NETWORK]), Time::AtMost(timeout)).input(Input::Bytes(script));
+        let ran = run.run().map_err(|_| Words::new("azworkspace-ssh-unreachable"))?;
         let code = match ran.end {
             End::Code(code) => code,
             _ => -1,

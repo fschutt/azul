@@ -44,7 +44,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_run_program::{Cap, End, Output, Program, Run, Time, KEPT_BYTES};
+use azlin_run_program::{Cap, End, Env, Output, Program, Run, Time, KEPT_BYTES};
 use azcloud_kit::sync::{
     retry::RetryingDrive,
     session::{AutoDownload, SyncSession, SyncSetup},
@@ -334,7 +334,8 @@ impl Computer {
     fn command(&self, what: &str, more: &[&str], time: Time) -> Done<Run> {
         let words = [what, "--device", &self.name].into_iter().chain(more.iter().copied()).map(OsStr::new);
         let folders = [OsStr::new("--home"), self.home.as_os_str(), OsStr::new("--folder"), self.folder.as_os_str()];
-        Ok(Run::new(Program::file(std::env::current_exe().map_err(text)?), words.chain(folders), time))
+        let env = Env::WholeOfThePerson { because: "it is this program again, and the bench is started by hand" };
+        Ok(Run::new(Program::file(std::env::current_exe().map_err(text)?), words.chain(folders), env, time))
     }
 
     fn told(&self, what: &str, more: &[&str]) -> Done<Told> {
