@@ -150,10 +150,10 @@ fn fake_runner(socket: &Path) -> Fake {
     fake
 }
 
-fn talk(addr: SocketAddr, raw_request: &str) -> String {
+fn talk(addr: SocketAddr, raw_request: impl AsRef<[u8]>) -> String {
     let mut stream = TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    stream.write_all(raw_request.as_bytes()).unwrap();
+    stream.write_all(raw_request.as_ref()).unwrap();
     let mut out = Vec::new();
     let _ = stream.read_to_end(&mut out);
     String::from_utf8_lossy(&out).to_string()
@@ -1289,14 +1289,19 @@ fn slow_uploads_of_one_address_end_and_leave_the_app_to_everybody_else() {
     let server = Server::bind("127.0.0.1", 0, sites, limits, clock).unwrap().with_trusted(crate::proxy_protocol::Trusted::parse("127.0.0.1").unwrap());
     let (addr, stop) = (server.addr(), server.stop_handle());
     let handle = thread::spawn(move || server.run());
-    let from = |ip: &str, text: &str| format!("PROXY TCP4 {ip} 127.0.0.1 1000 80\r\n{text}");
+    let from = |last: u8, text: &str| {
+        let mut out = crate::proxy_protocol::SIGNATURE.to_vec();
+        out.extend_from_slice(&[0x21, 0x11, 0, 12, 203, 0, 113, last, 127, 0, 0, 1, 3, 232, 0, 80]);
+        out.extend_from_slice(text.as_bytes());
+        out
+    };
     let head = |length: usize| format!("POST /form HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: {length}\r\n\r\n");
     let slow: Vec<_> = (0..40)
         .map(|_| {
-            let begin = from("203.0.113.7", &head(1_000_000));
+            let begin = from(7, &head(1_000_000));
             thread::spawn(move || {
                 let mut stream = TcpStream::connect(addr).unwrap();
-                stream.write_all(begin.as_bytes()).unwrap();
+                stream.write_all(&begin).unwrap();
                 stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
                 let (began, mut out, mut buf) = (std::time::Instant::now(), Vec::new(), [0u8; 4096]);
                 while began.elapsed() < Duration::from_secs(8) {
@@ -1315,12 +1320,12 @@ fn slow_uploads_of_one_address_end_and_leave_the_app_to_everybody_else() {
     // While they are at it, somebody else is answered, with a form of his own.
     thread::sleep(Duration::from_millis(500));
     for _ in 0..10 {
-        let answer = talk(addr, &from("203.0.113.8", &format!("{}hello", head(5))));
+        let answer = talk(addr, from(8, &format!("{}hello", head(5))));
         assert!(answer.ends_with("app says hi"), "{answer}");
     }
     // His upload is slow too, and longer on its way than any pause may be; it comes to its end.
     let (mut honest, part) = (TcpStream::connect(addr).unwrap(), vec![b'a'; 6 * 1024]);
-    honest.write_all(from("203.0.113.8", &head(part.len() * 6)).as_bytes()).unwrap();
+    honest.write_all(&from(8, &head(part.len() * 6))).unwrap();
     for _ in 0..6 {
         thread::sleep(Duration::from_millis(400));
         honest.write_all(&part).unwrap();

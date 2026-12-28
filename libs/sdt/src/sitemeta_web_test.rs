@@ -295,8 +295,8 @@ fn a_site_says_which_kinds_of_database_it_can_use() {
     let of = |text: &str| sitefile::parse(text, crate::pack::AZPROXY_VERSION).unwrap().meta.databases();
     assert_eq!(of(&site(r#", "databases": ["libsql", "mysql"]"#, "")), [DatabaseKind::LibSql, DatabaseKind::MySql]);
     assert!(of(&site("", "")).is_empty(), "no part of it uses a database");
-    assert_eq!(of(&site("", r#", "relay": {}"#)), DatabaseKind::ALL, "its pages take either");
-    assert_eq!(of(&site(r#", "databases": ["libsql"]"#, r#", "relay": {}"#)), [DatabaseKind::LibSql]);
+    assert_eq!(of(&app(r#""relay": {}"#)), DatabaseKind::ALL, "its pages take either");
+    assert_eq!(of(&app(r#""relay": {}"#).replace(r#""kind""#, r#""databases": ["libsql"], "kind""#)), [DatabaseKind::LibSql]);
     refused(&site(r#", "databases": []"#, ""), "sdt-toml-value", "site.databases", "at least one");
     refused(&site(r#", "databases": ["postgres"]"#, ""), "sdt-toml-value", "site.databases", "libsql (Turso)");
     refused(&site(r#", "databases": ["mysql", "mysql"]"#, ""), "sdt-toml-value", "site.databases", "twice");
