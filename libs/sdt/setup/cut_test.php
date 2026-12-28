@@ -36,12 +36,15 @@ final class Stand implements AzlApp
     public function mark_table(): string { return 'options'; }
     public function is_marked(array $own): bool { return in_array('options', $own, true) && $this->db->rows("SELECT 1 FROM options WHERE name = 'azl_setup'") !== []; }
     public function unmark(): void { $this->db->run("DELETE FROM options WHERE name = 'azl_setup'"); }
-    public function make(array $values, array $secrets, bool $fresh, callable $seen): string
+    public function make(array $values, array $secrets, bool $fresh, AzlTables $tables): string
     {
-        $this->db->watch = new AzlTables($seen(...));
+        $this->db->watch = $tables;
         foreach (['CREATE TABLE options (name TEXT)', 'CREATE TABLE users (name TEXT)', "INSERT INTO options VALUES ('azl_setup')", "INSERT INTO options VALUES ('title')",
-            "INSERT INTO users VALUES ('ada')", 'CREATE TABLE IF NOT EXISTS shop (n INT)', 'INSERT INTO shop VALUES (1)', 'INSERT INTO shop VALUES (2)', 'create table tax (n INT)', 'SELECT 1 FROM tax', 'REPLACE INTO tax VALUES (7)'] as $sql) {
+            "INSERT INTO users VALUES ('ada')", 'CREATE TABLE IF NOT EXISTS shop (n INT)', 'INSERT INTO shop VALUES (1)', 'INSERT INTO shop VALUES (2)', 'create table tax (n INT)', 'SELECT 1 FROM tax', 'ALTER TABLE tax RENAME TO taxes', 'REPLACE INTO taxes VALUES (7)'] as $sql) {
             $this->db->run($sql);
+            if ((string) getenv('MEANWHILE') !== '' && str_contains($sql, 'azl_setup')) {
+                (new PDO('sqlite:' . getenv('DB')))->exec(getenv('MEANWHILE'));
+            }
         }
         return 'made';
     }
@@ -54,9 +57,9 @@ $folder = sys_get_temp_dir() . '/azl-cut-' . bin2hex(random_bytes(6));
 mkdir($folder);
 file_put_contents("$folder/setup.php", file_get_contents(__DIR__ . '/shared.php') . "<?php\n" . APP);
 
-function setup(string $folder, string $db, int $die_at): array
+function setup(string $folder, string $db, int $die_at, string $meanwhile = ''): array
 {
-    $process = proc_open([PHP_BINARY, "$folder/setup.php"], [['pipe', 'r'], ['pipe', 'w'], ['file', "$folder/errors", 'a']], $pipes, null, ['DB' => $db, 'DIE_AT' => (string) $die_at]);
+    $process = proc_open([PHP_BINARY, "$folder/setup.php"], [['pipe', 'r'], ['pipe', 'w'], ['file', "$folder/errors", 'a']], $pipes, null, ['DB' => $db, 'DIE_AT' => (string) $die_at, 'MEANWHILE' => $meanwhile]);
     fwrite($pipes[0], json_encode(['do' => 'setup', 'id' => 'i', 'holder' => 'h', 'issued' => 1, 'lease_seconds' => 900, 'site' => 'app.test', 'values' => [], 'secrets' => ['password' => 'word']]));
     fclose($pipes[0]);
     $said = stream_get_contents($pipes[1]);
@@ -95,11 +98,22 @@ for ($at = 1; ; $at++) {
     $db->exec('INSERT INTO orders VALUES (7)');
     setup($folder, $other, 0);
     one($db, 'SELECT n FROM orders') === '7' || stop("a table of somebody else is gone after a death at statement $at");
+    // One without anything in it, and one that came while the setup ran.
+    $empty = "$folder/$at-empty.sqlite";
+    copy($file, $empty);
+    (new PDO("sqlite:$empty"))->exec('CREATE TABLE orders (n INT)');
+    setup($folder, $empty, 0);
+    one(new PDO("sqlite:$empty"), "SELECT COUNT(*) FROM sqlite_master WHERE name = 'orders'") === '1' || stop("an empty table of somebody else is gone after a death at statement $at");
+    $during = "$folder/$at-during.sqlite";
+    setup($folder, $during, $at, 'CREATE TABLE orders (n INT); INSERT INTO orders VALUES (7)');
+    $has = one(new PDO("sqlite:$during"), "SELECT COUNT(*) FROM sqlite_master WHERE name = 'orders'");
+    setup($folder, $during, 0, 'CREATE TABLE IF NOT EXISTS nothing (n INT)');
+    one(new PDO("sqlite:$during"), "SELECT COUNT(*) FROM sqlite_master WHERE name = 'orders'") === $has || stop("a table that came meanwhile is gone after a death at statement $at");
     [$code, $said] = setup($folder, $file, 0);
     $db = new PDO("sqlite:$file");
     // Dead after the setup was done: the site is there, and is left as it is.
     in_array($code, [0, 5], true) || stop("after a death at statement $at: $code $said");
-    one($db, "SELECT (SELECT COUNT(*) FROM users) || ' ' || (SELECT COUNT(*) FROM shop) || ' ' || (SELECT COUNT(*) FROM tax) || ' ' || (SELECT COUNT(*) FROM options)") === '1 2 1 1' || stop("the site is not whole after a death at statement $at: $said");
+    one($db, "SELECT (SELECT COUNT(*) FROM users) || ' ' || (SELECT COUNT(*) FROM shop) || ' ' || (SELECT COUNT(*) FROM taxes) || ' ' || (SELECT COUNT(*) FROM options)") === '1 2 1 1' || stop("the site is not whole after a death at statement $at: $said");
 }
 $deaths > 20 || stop("only $deaths deaths");
 echo "green: $deaths deaths, each setup after them finished the site\n";
