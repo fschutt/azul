@@ -346,7 +346,7 @@ impl Home {
     ///
     /// # Errors
     ///
-    /// As [`Home::network`] and [`Home::save_network`], and what `change` says; then nothing is written.
+    /// As [`Home::network`] and [`Home::save_network`], and what `change` says; then the file stays as it was.
     pub fn change_network<T>(&self, name: &str, change: impl FnOnce(&mut Network) -> Result<T, Failure>) -> Result<(Network, T), Failure> {
         let lock = self.lock()?;
         let before = self.network(name)?;

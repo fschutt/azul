@@ -156,7 +156,7 @@ fn a_removal_leaves_the_kept_folder_and_nothing_else() {
     }
     let asked = machine.asked();
     assert!(asked.contains("userdel azproxy\n") && asked.contains("userdel azrun\n") && !asked.contains("start"), "{asked}");
-    // A second one finds nothing and is no error.
+    // A second one finds an empty server and is no error.
     let (code, said, err) = machine.run(&remove_script(&Instance::default()).unwrap());
     assert_eq!((code, said.as_str()), (0, "KEPT=\nGONE=yes\n"), "{err}");
 }
@@ -173,7 +173,7 @@ fn data_that_cannot_be_saved_and_a_service_that_does_not_stop_delete_nothing_and
         }
         let asked = machine.asked();
         let started = asked.contains("systemctl start azproxy.service") && asked.contains("systemctl start azrun.service") && asked.contains("systemctl enable azproxy.service");
-        // With `fails` nothing had been stopped yet.
+        // With `fails` the services were still running.
         assert_eq!(started, mark != "fails", "{mark}: {asked}");
         assert!(!asked.contains("userdel"), "{asked}");
     }

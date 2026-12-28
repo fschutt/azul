@@ -222,7 +222,7 @@ impl<'a> Stage<'a> {
         Stage { remote, folder: Some(folder.to_string()) }
     }
 
-    /// From here on a script has the folder: it may be at work still when its answer is lost, so nothing here takes it away.
+    /// From here on a script has the folder: it may be at work still when its answer is lost, so this side does not delete it any more.
     pub fn is_taken(&mut self) {
         self.folder = None;
     }

@@ -87,6 +87,8 @@ type Arrivals = Mutex<HashMap<String, Sender<(u8, UnixStream)>>>;
 struct Host {
     commands: Mutex<ChildStdin>,
     processes: Processes,
+    /// The number of the process, which is the parent of all its sandboxes.
+    pid: u32,
     /// The control group of the host and all its sandboxes, or why there is none.
     place: Place,
     /// `None` until it is ready or has ended.
@@ -137,7 +139,7 @@ impl Host {
                 let pid = value.get("pid").and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok());
                 locked(&process).pid = pid;
                 // When the memory of the machine ends, the kernel takes this process, and not the runner or an app of a site.
-                if let Some(Err(error)) = pid.map(|pid| room::ends_first(pid, room::Mark::OneOfSeveral)).filter(|_| cfg!(target_os = "linux")) {
+                if let Some(Err(error)) = pid.map(|pid| room::child_ends_first(pid, self.pid, room::Mark::OneOfSeveral)).filter(|_| cfg!(target_os = "linux")) {
                     eprintln!("azrun: a sandbox is not marked as the first that ends when the memory of the server runs out: {error}");
                 }
                 self.place.is_there();
@@ -265,7 +267,7 @@ fn start_host(start: impl Fn(Option<&Group>) -> io::Result<(Child, sys::Ear)> + 
                 say(&format!("process {} is not marked as one that ends when the memory of the server runs out: {error}", child.id()));
             }
             let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return };
-            let host = Arc::new(Host { commands: Mutex::new(stdin), processes: Mutex::new(HashMap::new()), place, state: Mutex::new(None), changed: Condvar::new() });
+            let host = Arc::new(Host { commands: Mutex::new(stdin), pid: child.id(), processes: Mutex::new(HashMap::new()), place, state: Mutex::new(None), changed: Condvar::new() });
             let _ = tell.send(Ok(Arc::clone(&host)));
             crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the engine of the sandboxes", || host.listen(stdout));
             sys::signal_group(child.id(), true);
@@ -432,7 +434,7 @@ impl Cell for Sandbox {
     }
 
     fn grant(&mut self, function: &Function) -> Result<(), String> {
-        self.open.for_function(function);
+        self.open.for_function(function)?;
         let reach: Vec<Value> = function.reach.iter().map(|(host, port)| json!([host, port])).collect();
         let line = format!("{}\n", json!({ "function": function.name, "reach": reach, "memory_bytes": function.memory_bytes }));
         let mut way = &self.control;

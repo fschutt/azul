@@ -477,7 +477,8 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
             // Without the rollout `state/current` alone says what is live. The server may still make the pages of the version that everybody
             // was to get, and has not written it there yet.
             let rollout = plan.rollout.take();
-            // A rollout that ended says what everybody gets, also when that is nothing. Without one, what waited goes live now.
+            // A rollout decides what everybody gets, even when that is no version at all, so a version that waits does not go live after it.
+            // Without a rollout the version that waited goes live now.
             if rollout.is_none() {
                 // drop: the answer of the command names what is live after it
                 let _ = end_wait(&site, plan)?;

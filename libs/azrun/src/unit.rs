@@ -177,7 +177,8 @@ ProtectHome=yes
 PrivateTmp=yes
 ReadOnlyPaths={proxy}
 ReadWritePaths={home}
-# Nothing here has a right of root, and the settings of the kernel are not its own. The control groups below stay writable.
+# The service runs without the rights of root (no capabilities) and cannot change the settings of the kernel. It can write the control groups below:
+# it gives each app a limit for its memory there.
 CapabilityBoundingSet=
 AmbientCapabilities=
 ProtectKernelTunables=yes

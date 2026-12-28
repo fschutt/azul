@@ -12,7 +12,7 @@ use std::{
         unix::net::UnixStream,
     },
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -90,26 +90,31 @@ pub fn ask(way: &UnixStream, host: &str, port: u16) -> io::Result<Result<UnixStr
     }
 }
 
-/// Where the sandbox of a version may go now.
+/// Where one sandbox may go. A sandbox serves one call and is ended ([`super::pool`]), so it has the places of one function in its whole life: a
+/// connection that function A opened is never there for function B.
 pub struct Open {
     database: Option<PathBuf>,
     reach_socket: Option<PathBuf>,
     /// What the other side is told of who asks, without the place.
     site: String,
     version: u64,
-    /// The function of the call, and its places.
-    function: Mutex<(String, Vec<(String, u16)>)>,
+    /// The function of the one call, and its places. Empty until the call comes: a sandbox that stands by reaches the database only.
+    function: OnceLock<(String, Vec<(String, u16)>)>,
 }
 
 impl Open {
     #[must_use]
     pub fn of(set: &FunctionSet) -> Arc<Open> {
-        Arc::new(Open { database: set.relay.as_ref().map(|relay| relay.socket.clone()), reach_socket: set.reach_socket.clone(), site: set.site.clone(), version: set.version, function: Mutex::default() })
+        Arc::new(Open { database: set.relay.as_ref().map(|relay| relay.socket.clone()), reach_socket: set.reach_socket.clone(), site: set.site.clone(), version: set.version, function: OnceLock::new() })
     }
 
-    /// From here on the calls are of `function`: the places of the one before are closed.
-    pub fn for_function(&self, function: &Function) {
-        *self.function.lock().unwrap_or_else(PoisonError::into_inner) = (function.name.clone(), function.reach.clone());
+    /// The call of this sandbox is one of `function`: from here on it may go to the places of that function.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when the sandbox had its call already: its connections may still be open, so it gets no second function.
+    pub fn for_function(&self, function: &Function) -> Result<(), String> {
+        self.function.set((function.name.clone(), function.reach.clone())).map_err(|_| "this sandbox had its one call already".to_string())
     }
 
     /// Makes the connection, or says why there is none.
@@ -118,7 +123,7 @@ impl Open {
             return to(socket);
         }
         let hello = {
-            let function = self.function.lock().unwrap_or_else(PoisonError::into_inner);
+            let function = self.function.get().ok_or(Word::Refused)?;
             if !function.1.iter().any(|(name, at)| name.eq_ignore_ascii_case(host) && *at == port) {
                 return Err(Word::Refused);
             }

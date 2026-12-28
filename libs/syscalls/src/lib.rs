@@ -5,8 +5,9 @@
 //! somebody writes it down. `calls.txt` has the numbers, and the list for the box of a native job in azci ([`Who::Job`]). `engine.txt` has the
 //! smaller one for the engine of an app in azrun ([`Who::Engine`], [`Who::Host`]): only what that program calls itself.
 //!
-//! Some calls look at their arguments: `clone` makes no namespace, `socket` opens a few families, `socketpair` one, `personality` turns nothing off,
-//! `prlimit64` is for the process itself, `prctl` has the operations that kernel.txt names, and `ioctl` types nothing into a terminal and gives it no other driver; for an engine it does five things.
+//! Some calls look at their arguments: `clone` makes no namespace, `socket` opens a few families, `socketpair` one, `personality` cannot switch the random addresses of a program off,
+//! `prlimit64` is for the process itself, `prctl` has the operations that kernel.txt names, and `ioctl` cannot type words into a
+//! terminal or change its driver; an engine may ask it five things (how large is the terminal, for example).
 //! `fallocate` says that the disk cannot do it, as some disks do: it would take the whole disk between two looks of azci, and programs write their
 //! files without it. Programs of 32 bit, which count their calls in another way, end.
 //!
@@ -86,7 +87,7 @@ pub const END: u32 = 0x8000_0000;
 /// `SECCOMP_RET_USER_NOTIF`: another process answers.
 pub const TELL: u32 = 0x7FC0_0000;
 const ERROR: u32 = 0x0005_0000;
-pub const NOTHING: u32 = ERROR;
+pub const PRETEND: u32 = ERROR;
 pub const NOT_THERE: u32 = ERROR | 38;
 pub const REFUSED: u32 = ERROR | 1;
 /// `EAFNOSUPPORT`: this kernel has no such sockets. Programs that can do without one go on after it, and end after a refusal: `groupadd` asks for the
@@ -154,7 +155,7 @@ fn read(line: &'static str, machine: Machine) -> Option<(&'static str, u32)> {
     Some((name, number?.parse().ok()?))
 }
 
-static PARTS: [&str; 4] = ["open", "asked", "nothing", "closed"];
+static PARTS: [&str; 4] = ["open", "asked", "pretend", "closed"];
 
 /// The number of a call; `None` for one that this machine does not have.
 #[must_use]
@@ -285,8 +286,8 @@ pub fn compiled(machine: Machine, who: Who, told: Told) -> Vec<Step> {
     for (_, number) in list("open", who, machine).into_iter().chain(open_too.iter().copied()) {
         out.extend(when(number, &[answer(OPEN)]));
     }
-    for (_, number) in list("nothing", who, machine) {
-        out.extend(when(number, &[answer(NOTHING)]));
+    for (_, number) in list("pretend", who, machine) {
+        out.extend(when(number, &[answer(PRETEND)]));
     }
     // open for the host and quiet for an engine: the first answer counts
     for (_, number) in list("quiet", who, machine) {

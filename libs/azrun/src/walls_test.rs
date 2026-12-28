@@ -116,7 +116,7 @@ fn the_app_that_asks_the_runner() {
     println!("the runner said {} bytes", said.len());
 }
 
-/// The second wall: the filter of this process lets the connection through (it is the one of a host), and the runner gives it nothing.
+/// The second wall: the filter of this process lets the connection through (it is the one of a host), and the runner hangs up without an answer.
 #[test]
 fn a_process_of_an_app_gets_no_answer_from_the_runner() {
     let running = crate::testkit::running(Limits::default());

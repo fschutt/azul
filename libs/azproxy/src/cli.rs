@@ -1887,7 +1887,7 @@ fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, e
     } else {
         say(out, &listed)?;
     }
-    // On a server with nothing of azproxy there is nothing to agree to but the networks.
+    // A server without azproxy (its disk was made new, for example) has no files to agree to, so only the networks that it leaves are asked about.
     let empty = found.as_ref().is_some_and(farewell::Found::is_empty);
     if !parsed.has("yes") && !(empty && networks.is_empty()) {
         let leaves = if networks.is_empty() { String::new() } else { format!(" It leaves the network {} and its proxy list.", networks.join(", ")) };
