@@ -3807,6 +3807,136 @@
    ]
   },
   {
+   "id": "cargo-git-local-copy",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc",
+    "git"
+   ],
+   "script": "export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.org GIT_AUTHOR_DATE='1767225600 +0000' GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.org GIT_COMMITTER_DATE='1767225600 +0000'\ngit init -q --bare -b copy copies/dep.git && (cd dep && export GIT_DIR=../copies/dep.git GIT_WORK_TREE=. && git -c core.fileMode=false add . && git commit -q -m one) || exit 9\nprintf '[url \"file://%s/copies/dep.git\"]\\n\\tinsteadOf = https://example.org/dep\\n' \"$PWD\" > copies/gitconfig\nCARGO_GIT_COPIES=$PWD/copies cargo run --locked",
+   "want": 0,
+   "files": {
+    "dep/Cargo.toml": "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "dep/src/lib.rs": "pub fn seven() -> u8 {\n    7\n}\n",
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ndep = { git = \"https://example.org/dep\" }\n\n[workspace]\nexclude = [\"dep\"]\n",
+    "src/main.rs": "fn main() {\n    println!(\"the copy says {}\", dep::seven());\n}\n",
+    "Cargo.lock": "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\nsource = \"git+https://example.org/dep#4130a08a9d95c64f8a9f478100886003392ae37e\"\n\n[[package]]\nname = \"x\"\nversion = \"0.1.0\"\ndependencies = [\n \"dep\",\n]\n"
+   },
+   "says": "the copy says 7",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc",
+    "git"
+   ]
+  },
+  {
+   "id": "cargo-git-no-copy",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc",
+    "git"
+   ],
+   "script": "export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.org GIT_AUTHOR_DATE='1767225600 +0000' GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.org GIT_COMMITTER_DATE='1767225600 +0000'\ngit init -q --bare -b copy copies/dep.git && (cd dep && export GIT_DIR=../copies/dep.git GIT_WORK_TREE=. && git -c core.fileMode=false add . && git commit -q -m one) || exit 9\n: > copies/gitconfig\nCARGO_GIT_COPIES=$PWD/copies cargo check --locked",
+   "want": 101,
+   "files": {
+    "dep/Cargo.toml": "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "dep/src/lib.rs": "pub fn seven() -> u8 {\n    7\n}\n",
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ndep = { git = \"https://example.org/dep\" }\n\n[workspace]\nexclude = [\"dep\"]\n",
+    "src/main.rs": "fn main() {\n    println!(\"the copy says {}\", dep::seven());\n}\n",
+    "Cargo.lock": "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\nsource = \"git+https://example.org/dep#4130a08a9d95c64f8a9f478100886003392ae37e\"\n\n[[package]]\nname = \"x\"\nversion = \"0.1.0\"\ndependencies = [\n \"dep\",\n]\n"
+   },
+   "says": "names no copy on the disk for this address",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc",
+    "git"
+   ]
+  },
+  {
+   "id": "cargo-git-no-variable",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo check --locked",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ndep = { git = \"https://example.org/dep\" }\n\n[workspace]\nexclude = [\"dep\"]\n",
+    "src/main.rs": "fn main() {\n    println!(\"the copy says {}\", dep::seven());\n}\n",
+    "Cargo.lock": "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\nsource = \"git+https://example.org/dep#4130a08a9d95c64f8a9f478100886003392ae37e\"\n\n[[package]]\nname = \"x\"\nversion = \"0.1.0\"\ndependencies = [\n \"dep\",\n]\n"
+   },
+   "says": "names no copy on the disk for this address",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-git-branch-without-lock",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc",
+    "git"
+   ],
+   "script": "export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.org GIT_AUTHOR_DATE='1767225600 +0000' GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.org GIT_COMMITTER_DATE='1767225600 +0000'\ngit init -q --bare -b copy copies/dep.git && (cd dep && export GIT_DIR=../copies/dep.git GIT_WORK_TREE=. && git -c core.fileMode=false add . && git commit -q -m one) || exit 9\nprintf '[url \"file://%s/copies/dep.git\"]\\n\\tinsteadOf = https://example.org/dep\\n' \"$PWD\" > copies/gitconfig\nCARGO_GIT_COPIES=$PWD/copies cargo check",
+   "want": 101,
+   "files": {
+    "dep/Cargo.toml": "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "dep/src/lib.rs": "pub fn seven() -> u8 {\n    7\n}\n",
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ndep = { git = \"https://example.org/dep\", branch = \"copy\" }\n\n[workspace]\nexclude = [\"dep\"]\n",
+    "src/main.rs": "fn main() {\n    println!(\"the copy says {}\", dep::seven());\n}\n"
+   },
+   "says": "only a commit that Cargo.lock names is",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc",
+    "git"
+   ]
+  },
+  {
+   "id": "cargo-git-another-commit",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc",
+    "git"
+   ],
+   "script": "export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.org GIT_AUTHOR_DATE='1767225600 +0000' GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.org GIT_COMMITTER_DATE='1767225600 +0000'\ngit init -q --bare -b copy copies/dep.git && (cd dep && export GIT_DIR=../copies/dep.git GIT_WORK_TREE=. && git -c core.fileMode=false add . && git commit -q -m one) || exit 9\nprintf '[url \"file://%s/copies/dep.git\"]\\n\\tinsteadOf = https://example.org/dep\\n' \"$PWD\" > copies/gitconfig\nCARGO_GIT_COPIES=$PWD/copies cargo check --locked",
+   "want": 101,
+   "files": {
+    "dep/Cargo.toml": "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "dep/src/lib.rs": "pub fn seven() -> u8 {\n    7\n}\n",
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ndep = { git = \"https://example.org/dep\" }\n\n[workspace]\nexclude = [\"dep\"]\n",
+    "src/main.rs": "fn main() {\n    println!(\"the copy says {}\", dep::seven());\n}\n",
+    "Cargo.lock": "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\nsource = \"git+https://example.org/dep#0000000000000000000000000000000000000001\"\n\n[[package]]\nname = \"x\"\nversion = \"0.1.0\"\ndependencies = [\n \"dep\",\n]\n"
+   },
+   "says": "0000000000000000000000000000000000000001",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc",
+    "git"
+   ]
+  },
+  {
    "id": "cargo-control",
    "judged": [
     "cargo"
