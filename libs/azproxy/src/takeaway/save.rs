@@ -256,7 +256,7 @@ fn how_to(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, wh
             text.push_str(&format!("  # how visitors sign in, before the deploy: without it the website would be open, and its visitors would be strangers to the app\n  install -d -m 0700{own} {root}/sites {root}/sites/{host} {root}/sites/{host}/visitor\n  install -m 0600{own} {host}/access.txt {root}/sites/{host}/visitor/access.txt\n", own = owner(root), root = root.display()));
         }
         if site.version.is_some() {
-            text.push_str(&how_to_deploy(site, whole, part.join(host).join("site.sdt").is_file()));
+            text.push_str(&how_to_deploy(site, whole, part.join(host).join("site.sdt").is_file(), of_the_system));
         }
         if site.visitors {
             text.push_str(&format!("  # the visitors with their passkeys, after the deploy\n  install -d -m 0700{own} {root}/sites/{host}/visitor\n  install -m 0600{own} {host}/visitors.txt {root}/sites/{host}/visitor/visitors.txt\n", own = owner(root), root = root.display()));
@@ -277,12 +277,12 @@ fn how_to(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, wh
     text
 }
 
-fn how_to_deploy(site: &SiteHas, whole: &Path, signed: bool) -> String {
+fn how_to_deploy(site: &SiteHas, whole: &Path, signed: bool, of_the_system: bool) -> String {
     let host = &site.host;
     if !signed {
         return format!("  # the server had no signed file of the website: {host}/version holds its pages as they were served. Deploy the folder that it was made from\n");
     }
-    format!("  # the website, on your own computer\n  scp root@SERVER:{}/{host}/site.sdt {host}.sdt\n  azproxy deploy {host}.sdt --site {host}\n", whole.display())
+    format!("  # the website, on your own computer\n  scp {}@SERVER:{}/{host}/site.sdt {host}.sdt\n  azproxy deploy {host}.sdt --site {host}\n", if of_the_system { "root" } else { "USER" }, whole.display())
 }
 
 #[cfg(test)]
