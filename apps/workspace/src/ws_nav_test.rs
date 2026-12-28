@@ -137,7 +137,7 @@ fn the_areas_stand_in_the_order_in_which_one_sets_things_up() {
     assert_eq!(names, ["overview", "domains", "mail", "pages", "people", "databases", "servers", "runners", "updates", "settings"]);
     assert_eq!(Section::Databases.views(), &[View::Databases]);
     assert_eq!(Section::People.views(), &[View::People, View::Groups, View::Permissions]);
-    assert_eq!(Section::Runners.views(), &[View::CiJobs, View::Runs, View::Secrets, View::Runners, View::Agents, View::Stores, View::Times]);
+    assert_eq!(Section::Runners.views(), &[View::CiJobs, View::Runs, View::Secrets, View::Runners, View::Agents, View::Times]);
     assert_eq!(Section::Pages.views(), &[View::Pages, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth, View::SiteChanges, View::SiteKeys]);
 }
 

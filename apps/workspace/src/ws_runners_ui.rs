@@ -41,7 +41,6 @@ pub(crate) fn act(a: RunnersAct) -> Act {
 /// The page of the open view of the Runners section.
 pub(crate) fn page(st: &RunnersUi, mesh: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, page: RunnersPage) -> Dom {
     match page {
-        RunnersPage::Secrets => secrets(mesh, model, f, app),
         RunnersPage::Agents => agents(mesh, model, f, app),
         RunnersPage::Runners => runners(st, mesh, model, f, app),
     }
@@ -241,32 +240,6 @@ fn advanced(list: &RunnerList, runner: &Runner, rules: &Rules, model: &Workspace
 pub(crate) fn seen_by(mesh: &MeshUi, secret: &str) -> Option<String> {
     let names = mesh.rules.as_ref().map(|rules| rules.naming(secret)).filter(|names| !names.is_empty())?;
     Some(t_args("azworkspace-secrets-seen-by", &[("runners", Arg::from(names.join(", ")))]))
-}
-
-fn secrets(mesh: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
-    let may = f.may_manage_servers(model);
-    let add = if may {
-        primary(app, "azworkspace-secrets-add", "workspace-secret-add", act(RunnersAct::Sheet(RunnerSheet::Secret { rename: None })))
-    } else {
-        idle_button(app, "azworkspace-secrets-add", "workspace-secret-add", act(RunnersAct::Sheet(RunnerSheet::Secret { rename: None })), "azworkspace-runners-not-allowed")
-    };
-    let mut children = vec![controls(vec![add])];
-    if model.runners.secrets.is_empty() {
-        children.push(muted(&t("azworkspace-secrets-empty")).with_id("workspace-secrets-empty"));
-    }
-    for (i, secret) in model.runners.secrets.iter().enumerate() {
-        let mut lines = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(secret.name.as_str()))];
-        lines.extend(seen_by(mesh, &secret.name).map(|line| muted(&line)));
-        let mut cells = vec![icon_in("password", "#8a8a8a"), pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines)];
-        if may {
-            cells.push(controls(vec![
-                button(app, "azworkspace-secrets-rename", &format!("workspace-secret-rename-{i}"), act(RunnersAct::Sheet(RunnerSheet::Secret { rename: Some(secret.id.clone()) }))),
-                button(app, "azworkspace-secrets-remove", &format!("workspace-secret-remove-{i}"), act(RunnersAct::Sheet(RunnerSheet::RemoveSecret { id: secret.id.clone() }))),
-            ]));
-        }
-        children.push(pieces::flex_row(ROW, cells).with_id(format!("workspace-secret-row-{i}").as_str()));
-    }
-    frame_page("workspace-page-secrets", children)
 }
 
 // ---- the agents ----

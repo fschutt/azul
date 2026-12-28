@@ -182,7 +182,7 @@ pub(crate) enum Act {
     Move(crate::ws_move_dns::MoveAct),
     /// A button of "Get a domain".
     Buy(crate::ws_buy::BuyAct),
-    /// A button of the Stores tab of the Runners section: the stores and the secrets kept in them.
+    /// A button of the page Secrets: the stores and the secrets kept in them.
     Secrets(crate::ws_secrets::SecretsAct),
     /// A button of the Runs tab of the Runners section.
     Runs(crate::ws_runs::RunsAct),
