@@ -163,7 +163,7 @@ impl Runner {
 
     /// What the kernel keeps the apps of this runner to.
     pub fn walls(&self) -> Kept {
-        engine::kept(&self.ctx.engine)
+        crate::engine::kept(&self.ctx.engine)
     }
 
     /// Why this runner runs no server functions; `None` when it does. The engine for them is in the program with the feature `sandbox`; without
