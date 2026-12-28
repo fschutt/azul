@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs native-box-smoke.sh and says red or green. Red is: a try that got out of the box, a script that did not come to its end, and fewer tries than
+# Runs native-box-smoke.sh and native-box-landlock.sh and says red or green. Red is: a try that got out of the box, a script that did not come to its end, and fewer tries than
 # there are, because a try that never ran proves nothing.
 #
 #   libs/azci/native-box-check.sh AZCI NEWFOLDER [BOX]     as native-box-smoke.sh; EATERS=yes also for the jobs that eat the machine
@@ -23,4 +23,7 @@ judge() { # FILE CODE
 if [ "${1:-}" = --read ]; then judge "${2:?}" "${3:?}"; exit; fi
 said=$(mktemp)
 bash "$HERE/native-box-smoke.sh" "$@" 2>&1 | tee "$said"
-judge "$said" "${PIPESTATUS[0]}"
+judge "$said" "${PIPESTATUS[0]}"; red=$?
+AZCI=${1:?}; NEW=${2:?}; shift 2
+bash "$HERE/native-box-landlock.sh" "$AZCI" "$NEW-landlock" "$@" || { echo "RED: native-box-landlock.sh ended with exit $?"; red=1; }
+exit "$red"

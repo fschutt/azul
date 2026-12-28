@@ -26,7 +26,8 @@
 //!     (CVE-2019-5736). It looks at the walls from inside before it says that the box stands ([`crate::own_box`]).
 //!
 //! No program enters a box later. A step is started by the first process, which was born inside: it is asked over a socket that lies outside, and gets
-//! two pipes and nothing else ([`step`], [`serve`]). Each step is under Landlock on top, so it cannot look into the first process.
+//! two pipes and nothing else ([`step`], [`serve`]). Each step is under Landlock on top, so it cannot look into the first process. Where the rules cannot
+//! be laid no box stands; where the kernel has none, one stands only when the owner of the machine said so ([`Without`]).
 
 use std::path::PathBuf;
 
@@ -55,6 +56,68 @@ pub struct Plan {
     pub socket: PathBuf,
     /// The first program inside with its words.
     pub first: Vec<String>,
+}
+
+/// Why a kernel has no Landlock for the steps of a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lack {
+    /// It was built without it.
+    NotBuilt,
+    /// It has it, and the machine was started without it.
+    SwitchedOff,
+    /// Under this version no program may move a file into another folder.
+    TooOld { version: u32 },
+}
+
+impl std::fmt::Display for Lack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Lack::NotBuilt => f.write_str("this kernel was built without Landlock"),
+            Lack::SwitchedOff => f.write_str("Landlock is switched off on this machine"),
+            Lack::TooOld { version } => write!(f, "Landlock has version {version} here, and a box needs 2"),
+        }
+    }
+}
+
+/// How Landlock stands round the steps of a box that takes steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[must_use]
+pub enum Under {
+    /// The first process laid the rules on a thread of its own before it said this.
+    Landlock { version: u32 },
+    /// The kernel has none, and the owner of the machine said that jobs run all the same.
+    Nothing(Lack),
+}
+
+/// What the owner of a machine lets a box go without: the variable [`Without::VARIABLE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Without {
+    /// Every wall has to stand.
+    Nothing,
+    /// The kernel may have no Landlock. One that has it and does not lay the rules stops the job all the same.
+    Landlock,
+}
+
+impl Without {
+    pub const VARIABLE: &str = "AZCI_NATIVE_WITHOUT";
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Without::Nothing => "",
+            Without::Landlock => "landlock",
+        }
+    }
+
+    /// # Errors
+    ///
+    /// The word names no wall that a box can go without.
+    pub fn of(word: &str) -> Result<Without, String> {
+        [Without::Nothing, Without::Landlock].into_iter().find(|one| one.word() == word.trim()).ok_or_else(|| format!("{}: a box can go without landlock, and not without {word}", Without::VARIABLE))
+    }
+
+    pub fn here() -> Result<Without, String> {
+        Without::of(&std::env::var(Without::VARIABLE).unwrap_or_default())
+    }
 }
 
 /// What the first process of a box is asked.
@@ -95,7 +158,7 @@ mod nowhere {
     pub fn try_it() -> Result<u8, String> {
         Err(NO.to_string())
     }
-    pub fn serve() -> Result<(), String> {
+    pub fn serve(_: super::Without) -> Result<super::Under, String> {
         Err(NO.to_string())
     }
     pub fn end_all(_: &std::path::Path) -> Result<Left, String> {
@@ -125,3 +188,7 @@ mod nowhere {
 }
 #[cfg(not(target_os = "linux"))]
 pub use nowhere::{end_all, enter, folder_below, has_no_namespaces, home_of_the_system, is_bound, opened, second_name, serve, step, try_it};
+
+#[cfg(test)]
+#[path = "own_jail_test.rs"]
+mod tests;

@@ -1200,8 +1200,8 @@ fn noted<T>(job: &Job, run: impl FnOnce(&mut dyn FnMut(u32)) -> T) -> T {
 // the variables of the steps
 
 /// The settings of a machine for its native jobs. A service has none of the variables of the person who installs it: it keeps these.
-static OF_THE_MACHINE: [&str; 11] = [
-    "AZCI_NATIVE_NICE", "AZCI_NATIVE_LIMITS", "AZCI_NATIVE_MOST", "AZCI_DISK_MAX_MB", "AZCI_CACHE_MAX_MB", "AZCI_CACHE_REMOTE", "AZCI_RUSTC_CACHE", "AZCI_RUSTC_THROUGH", "AZCI_STEP_KEEP", "CARGO_HOME", "RUSTUP_HOME",
+static OF_THE_MACHINE: [&str; 12] = [
+    "AZCI_NATIVE_NICE", "AZCI_NATIVE_LIMITS", "AZCI_NATIVE_MOST", crate::own_jail::Without::VARIABLE, "AZCI_DISK_MAX_MB", "AZCI_CACHE_MAX_MB", "AZCI_CACHE_REMOTE", "AZCI_RUSTC_CACHE", "AZCI_RUSTC_THROUGH", "AZCI_STEP_KEEP", "CARGO_HOME", "RUSTUP_HOME",
 ];
 
 /// The variables that a service of native jobs is installed with: the settings of the machine that are set now, and the variables that
