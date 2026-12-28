@@ -71,6 +71,8 @@ impl Setting {
 }
 
 /// How an engine of this machine is held.
+// no system makes all of them
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lock {
     /// Landlock of this version, the list of system calls, and azci that makes the connections.
@@ -84,6 +86,8 @@ pub enum Lock {
 }
 
 /// Why no engine starts.
+// no system makes all of them
+#[allow(dead_code)]
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {

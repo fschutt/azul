@@ -413,8 +413,8 @@ fn a_program_is_told_as_compiled_when_the_engine_compiled_it_and_one_that_the_jo
     assert!(!said.iter().any(|line| line.contains(COMPILED)), "nothing is compiled before the job: {said:?}");
     assert!(modules.after(&own(&fixture.store)).is_empty(), "the job started no program of the package");
     // the job starts the second one, and the engine writes its file
-    let own = module_file(&own(&fixture.store).join("cache"), SECOND_KEY);
-    for file in [own, fixture.file_of(SECOND_KEY)] {
+    let of_the_job = module_file(&own(&fixture.store).join("cache"), SECOND_KEY);
+    for file in [of_the_job, fixture.file_of(SECOND_KEY)] {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, b"the engine's own compile").unwrap();
     }
