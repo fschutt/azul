@@ -785,7 +785,19 @@ fn own_programs(folder: &Path, rustup: Option<&fs::File>) -> Result<(), NoBox> {
 
 impl Sealed {
     /// Makes the box of a job and waits until it stands. `door`: the address of the door of azci, the only way out of the box.
+    ///
+    /// # Errors
+    ///
+    /// The box cannot be made, or the last try of it on this machine found a way out.
     pub fn start(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
+        match crate::lock_told::faults(outside.store).as_slice() {
+            [] => Sealed::start_to_try(outside, needs, door, say),
+            faults => Err(NoBox::LetThrough(faults.to_vec())),
+        }
+    }
+
+    /// The same whatever the last try said: for the next try, and for nothing else.
+    pub fn start_to_try(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
         possible(outside.store)?;
         // what the job may not see is said before anything is made for it
         let guarded = Private::of(outside.store);

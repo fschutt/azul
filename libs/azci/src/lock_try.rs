@@ -69,8 +69,10 @@ pub fn command(root: &Path) -> Result<u8, String> {
     }
     let wrong = acts.values().any(|tried| *tried == Tried::GotOut);
     let trial = crate::lock_tries::Trial::new(key.clone(), crate::clock::now_ms(), acts);
-    println!("{:?} after {} s", trial.up(&key, &wanted(Lane::LinuxBox)), began.elapsed().as_secs());
     crate::lock_tries::write(root, crate::lock_cases::Wall::Box, &trial)?;
+    let locks = crate::lock_told::native(root);
+    let up = |wall| locks.iter().find(|(one, _)| *one == wall).map_or(crate::lock_cases::Up::Untried, |(_, up)| *up);
+    println!("{} ({} s)", crate::lock_told::line(crate::lock_cases::Kind::Native, &up), began.elapsed().as_secs());
     Ok(u8::from(wrong))
 }
 
