@@ -90,10 +90,17 @@ fn what_was_read_on_a_page_today_is_what_the_brief_says() {
     assert_eq!((digitalocean.out_smtp.value, digitalocean.out_587.value, digitalocean.out_465.value), (Reach::Blocked, Reach::Blocked, Reach::Blocked));
     let scaleway = of("scaleway").unwrap();
     assert_eq!((scaleway.way.value, scaleway.wait.value), (UnblockWay::CheckboxAfterIdentity, Wait::Instant));
-    assert_eq!(of("netcup").unwrap().way.value, UnblockWay::PanelRule);
+    assert_eq!(of("netcup").unwrap().way.value, UnblockWay::PanelRule { rule: "netcup Mail block", button: "Delete" });
     assert_eq!(of("ionos").unwrap().way.value, UnblockWay::Phone);
     assert_eq!(of("hostinger").unwrap().out_smtp.value, Reach::Capped);
     assert_eq!(of("vultr").unwrap().out_587.value, Reach::RelayOnly);
+}
+
+#[test]
+fn a_rule_in_the_panel_is_named_with_its_button() {
+    let words = of("netcup").unwrap().card().way;
+    assert_eq!((words.get("rule"), words.get("button"), words.get("provider")), (Some("netcup Mail block"), Some("Delete"), Some("netcup")));
+    assert!(of("netcup").unwrap().way.value.by_customer() && !of("hetzner").unwrap().way.value.by_customer());
 }
 
 #[test]
@@ -156,7 +163,7 @@ fn the_words_keys_of_the_vocabulary_are_unique_and_in_the_vm_namespace() {
     for channel in [Channel::InSsh, Channel::InWeb, Channel::InSmtp, Channel::OutHttps, Channel::OutSmtp, Channel::Out587, Channel::Out465] {
         keys.push(channel.key());
     }
-    for way in [UnblockWay::Ticket, UnblockWay::WaitThenRequest, UnblockWay::CheckboxAfterIdentity, UnblockWay::PanelRule, UnblockWay::Phone, UnblockWay::NotAtAll, UnblockWay::NotNeeded, UnblockWay::Unknown] {
+    for way in [UnblockWay::Ticket, UnblockWay::WaitThenRequest, UnblockWay::CheckboxAfterIdentity, UnblockWay::PanelRule { rule: "", button: "" }, UnblockWay::Phone, UnblockWay::NotAtAll, UnblockWay::NotNeeded, UnblockWay::Unknown] {
         keys.push(way.key());
     }
     for ask in [Ask::UseCase, Ask::DomainNames, Ask::SpfDkimDmarc, Ask::Spf, Ask::ReverseDns, Ask::Volume, Ask::ContactName, Ask::IdentityProof, Ask::PaymentProof, Ask::PaidInvoice, Ask::AccountAge] {
