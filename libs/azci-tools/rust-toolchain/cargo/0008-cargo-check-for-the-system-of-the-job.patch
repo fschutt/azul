@@ -1,0 +1,37 @@
+diff --git a/src/tools/cargo/src/bin/cargo/commands/check.rs b/src/tools/cargo/src/bin/cargo/commands/check.rs
+index c4a7f17..17b9681 100644
+--- a/src/tools/cargo/src/bin/cargo/commands/check.rs
++++ b/src/tools/cargo/src/bin/cargo/commands/check.rs
+@@ -53,7 +53,32 @@ pub fn exec(gctx: &mut GlobalContext, args: &ArgMatches) -> CliResult {
+     let intent = UserIntent::Check { test };
+     let compile_opts =
+         args.compile_options(gctx, intent, Some(&ws), ProfileChecking::LegacyTestOnly)?;
++    #[cfg(target_os = "wasi")]
++    let compile_opts = for_the_system_that_the_host_names(gctx, compile_opts)?;
+ 
+     ops::compile(&ws, &compile_opts)?;
+     Ok(())
+ }
++
++/// A program that is checked on WASI is most often made for another system, for the Linux of a CI job for example. The host
++/// names its target in `CARGO_CHECK_TARGET`, and it counts when the command and the config name none. Without it
++/// `cargo check` would read the code for WASI, and an error in `#[cfg(target_os = "linux")]` would stay unseen.
++///
++/// Only `cargo check` and `cargo clippy`, which calls it, read this variable: `cargo build` and `cargo test` make programs that
++/// run here.
++#[cfg(target_os = "wasi")]
++fn for_the_system_that_the_host_names(
++    gctx: &GlobalContext,
++    mut options: ops::CompileOptions,
++) -> cargo::CargoResult<ops::CompileOptions> {
++    use cargo::compiler::CompileKind;
++
++    let named = gctx.get_env_os("CARGO_CHECK_TARGET").is_some();
++    if named && options.build_config.requested_kinds.iter().all(CompileKind::is_host) {
++        let target = gctx.get_env("CARGO_CHECK_TARGET")?;
++        options.build_config.requested_kinds =
++            CompileKind::from_requested_targets(gctx, &[target.to_string()])?;
++        gctx.shell().note(format!("the code is checked for {target}"))?;
++    }
++    Ok(options)
++}

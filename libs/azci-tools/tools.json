@@ -1857,6 +1857,12 @@
           "sha384": "949678c373bd7d6e2a6418e91fd5678599f7eb229a8fa2e08aa1ce52726d849beb3be6ffae0742d4542ad1f204e335f9",
           "upstream": null,
           "why": "cargo takes a git package from a repository on the disk that the gitconfig of the folder CARGO_GIT_COPIES names, and only by the full commit of Cargo.lock"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/cargo/0008-cargo-check-for-the-system-of-the-job.patch",
+          "sha384": "17106dbab4bdd9d08e7fe727431423a7c4340b50ad7d2569714b876e4f9b566a691924a1f6e1b705d3ac4976acb3660d",
+          "upstream": null,
+          "why": "cargo check and cargo clippy read the code for the system that CARGO_CHECK_TARGET names, when the command and the config name none: without it they check the code for WASI"
         }
       ],
       "build": [

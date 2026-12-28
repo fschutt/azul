@@ -3383,6 +3383,49 @@
    ]
   },
   {
+   "id": "cargo-check-target-of-the-job",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "CARGO_CHECK_TARGET=wasm32-unknown-unknown cargo check --offline",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "#[cfg(target_os = \"unknown\")]\ncompile_error!(\"only for the browser\");\n"
+   },
+   "says": "the code is checked for wasm32-unknown-unknown\nonly for the browser",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-check-target-of-the-job-gives-way",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "export CARGO_CHECK_TARGET=wasm32-unknown-unknown\ncargo check --offline --target wasm32-wasip1 && cargo build --offline",
+   "want": 0,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "#[cfg(target_os = \"unknown\")]\ncompile_error!(\"only for the browser\");\n"
+   },
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
    "id": "cargo-test-fails",
    "judged": [
     "cargo"
