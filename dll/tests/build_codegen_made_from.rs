@@ -41,7 +41,7 @@ fn bindings_that_do_not_say_it_stop_too() {
     }
 }
 
-/// The build script asks: without this call the rest of the file says nothing about a build.
+/// build.rs calls the check. The other tests here call `made_from` themselves and would stay green without that call.
 #[test]
 fn the_build_script_looks_before_it_builds() {
     let script = include_str!("../build.rs");

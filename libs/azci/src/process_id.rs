@@ -29,9 +29,9 @@ pub enum Runs {
 #[must_use]
 pub enum Note {
     Named(Process),
-    /// There is no such file, or nothing is in it yet.
+    /// The file is missing, or still empty because it is being written.
     NotThere,
-    /// It cannot be read, or it names a number without a start, and that names nobody.
+    /// It cannot be read, or it holds a number without a start, for example `4711`: any later process can have that number.
     NotKnown(String),
 }
 
@@ -83,8 +83,8 @@ impl FromStr for Process {
     }
 }
 
-/// The line for a file about the process with this number. A start that the system does not say stays out: such a line names nobody, and its
-/// reader hears that.
+/// The line for a file about the process with this number: `4711 98234-BOOT`. When the system does not say the start, it is the number alone, and
+/// [`note_in`] answers [`Note::NotKnown`] for such a file.
 pub fn line_of(number: u32) -> String {
     Process::of(number).map_or_else(|_| number.to_string(), |process| process.to_string())
 }
@@ -123,7 +123,7 @@ pub fn moment(number: u32) -> io::Result<String> {
     let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH);
     let stat = match std::fs::read(format!("/proc/{number}/stat")) {
         Ok(stat) => String::from_utf8_lossy(&stat).into_owned(),
-        // without /proc no number is there, and that says nothing of the process
+        // a container without /proc has no such file for a process that runs either: the answer is "not known"
         Err(e) if gone(&e) && Path::new("/proc/self/stat").exists() => return Err(io::ErrorKind::NotFound.into()),
         Err(e) if gone(&e) => return Err(io::ErrorKind::Unsupported.into()),
         Err(e) => return Err(e),

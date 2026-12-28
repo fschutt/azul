@@ -116,7 +116,8 @@ pub struct State {
     pub again: BTreeMap<String, String>,
     /// The commit of each ref that was last said to wait. It is not kept over a restart.
     pub told: BTreeMap<String, String>,
-    /// The runs of which it was said that nobody knows whether they go. It is not kept over a restart.
+    /// The runs whose state could not be read, for example because `run.pid` is damaged, and that were reported once. A restart of the watcher
+    /// reports them again.
     pub doubted: BTreeSet<Code>,
     /// What the server is still to be told of the commits.
     pub book: Book,
@@ -337,7 +338,7 @@ impl State {
     pub fn load(file: &Path) -> Loaded {
         let bytes = match fs::read(file) {
             Ok(bytes) => bytes,
-            // a link that leads nowhere is no missing file
+            // a link whose target is missing counts as an unreadable file: somebody put it there
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && fs::symlink_metadata(file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => return Loaded::First,
             Err(e) => return Loaded::Damaged { state: State::default().proved(), why: Damage::NotRead(e.to_string()), kept: keep(file) },
         };

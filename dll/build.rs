@@ -697,7 +697,7 @@ fn check_generated_files() {
     }
 }
 
-/// Stops the build when the bindings were made from another api.json. A package without an api.json beside it has nothing to compare with.
+/// Stops the build when the bindings were made from another api.json. A package from crates.io has no api.json beside it and is built without this check.
 fn check_the_api_of_the_bindings(manifest_dir: &str, codegen_dir: &Path) {
     use sha2::{Digest, Sha256};
     let api = Path::new(manifest_dir).join("../api.json");

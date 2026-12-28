@@ -141,7 +141,7 @@ impl Drop for Hold {
     }
 }
 
-/// Whether a process that is alive holds the files of the job. They stay as well when nobody can say whether it is alive.
+/// Whether a process that is alive holds the files of the job. They also stay when the system does not say whether it is alive.
 pub fn held(job: &Job) -> bool {
     match note_in(&job.dir.join("held")) {
         Note::Named(process) => match process.runs() {
