@@ -1,0 +1,199 @@
+ARM Linux has an unsigned char in C, and Wasmer's N-API took every C string for a pointer to i8: it did not compile for aarch64-unknown-linux-gnu, so
+node ran on no ARM server. The strings are c_char now; on x86-64 and on macOS that is i8 as before.
+Applies to wasmer v7.6.0 after the other napi patches. Drop it when lib/napi builds for ARM Linux.
+
+--- a/lib/napi/src/guest/napi.rs
++++ b/lib/napi/src/guest/napi.rs
+@@ -4,7 +4,7 @@
+ 
+ // --- Init ---
+ 
+-use std::ffi::CString;
++use std::ffi::{CString, c_char};
+ 
+ use wasmer::{AsStoreMut, Function, FunctionEnv, FunctionEnvMut, Imports, namespace};
+ use wasmer_wasix::WasiError;
+@@ -1790,7 +1790,7 @@ fn guest_napi_create_string_utf8(
+     let s = unsafe {
+         snapi_bridge_create_string_utf8(
+             snapi_env(&env, e),
+-            sb.as_ptr() as *const i8,
++            sb.as_ptr() as *const c_char,
+             sb.len() as u32,
+             &mut out,
+         )
+@@ -1824,7 +1824,7 @@ fn guest_napi_create_string_latin1(
+     let s = unsafe {
+         snapi_bridge_create_string_latin1(
+             snapi_env(&env, e),
+-            sb.as_ptr() as *const i8,
++            sb.as_ptr() as *const c_char,
+             sb.len() as u32,
+             &mut out,
+         )
+@@ -2035,7 +2035,7 @@ fn guest_napi_get_value_string_utf8(
+     if hbs as u64 > guest_data_size(&mut env) {
+         return 1;
+     }
+-    let mut hb = vec![0i8; hbs];
++    let mut hb = vec![0 as c_char; hbs];
+     let mut rl: usize = 0;
+     let s = unsafe {
+         snapi_bridge_get_value_string_utf8(
+@@ -2076,7 +2076,7 @@ fn guest_napi_get_value_string_latin1(
+     if hbs as u64 > guest_data_size(&mut env) {
+         return 1;
+     }
+-    let mut hb = vec![0i8; hbs];
++    let mut hb = vec![0 as c_char; hbs];
+     let mut rl: usize = 0;
+     let s = unsafe {
+         snapi_bridge_get_value_string_latin1(
+@@ -3563,7 +3563,7 @@ fn guest_napi_define_class(
+     };
+ 
+     let mut prop_names_c: Vec<CString> = Vec::with_capacity(pc as usize);
+-    let mut prop_names_ptrs: Vec<*const i8> = Vec::with_capacity(pc as usize);
++    let mut prop_names_ptrs: Vec<*const c_char> = Vec::with_capacity(pc as usize);
+     let mut prop_name_ids: Vec<u32> = Vec::with_capacity(pc as usize);
+     let mut prop_types: Vec<u32> = Vec::with_capacity(pc as usize);
+     let mut prop_value_ids: Vec<u32> = Vec::with_capacity(pc as usize);
+@@ -3749,7 +3749,7 @@ fn guest_napi_define_properties(
+     };
+ 
+     let mut prop_names_c: Vec<CString> = Vec::with_capacity(pc as usize);
+-    let mut prop_names_ptrs: Vec<*const i8> = Vec::with_capacity(pc as usize);
++    let mut prop_names_ptrs: Vec<*const c_char> = Vec::with_capacity(pc as usize);
+     let mut prop_name_ids: Vec<u32> = Vec::with_capacity(pc as usize);
+     let mut prop_types: Vec<u32> = Vec::with_capacity(pc as usize);
+     let mut prop_value_ids: Vec<u32> = Vec::with_capacity(pc as usize);
+--- a/lib/napi/src/snapi.rs
++++ b/lib/napi/src/snapi.rs
+@@ -2,7 +2,7 @@
+ // C++ bridge FFI declarations (from napi_bridge_init.cc)
+ // ============================================================
+ 
+-use core::ffi::c_void;
++use core::ffi::{c_char, c_void};
+ 
+ #[repr(C)]
+ pub struct SnapiEnvState {
+@@ -54,7 +54,7 @@ unsafe extern "C" {
+     pub fn snapi_bridge_init() -> i32;
+     pub fn snapi_bridge_set_v8_worker_thread_count(count: u32) -> i32;
+     pub fn snapi_bridge_unofficial_configure_runtime(
+-        engine_flags: *const i8,
++        engine_flags: *const c_char,
+         engine_flags_length: u32,
+     ) -> i32;
+     pub fn snapi_bridge_unofficial_create_env(
+@@ -162,7 +162,7 @@ unsafe extern "C" {
+     ) -> i32;
+     pub fn snapi_bridge_unofficial_create_private_symbol(
+         env: SnapiEnv,
+-        str_ptr: *const i8,
++        str_ptr: *const c_char,
+         wasm_length: u32,
+         out_id: *mut u32,
+     ) -> i32;
+@@ -431,13 +431,13 @@ unsafe extern "C" {
+     pub fn snapi_bridge_get_global(env: SnapiEnv, out_id: *mut u32) -> i32;
+     pub fn snapi_bridge_create_string_utf8(
+         env: SnapiEnv,
+-        str_ptr: *const i8,
++        str_ptr: *const c_char,
+         wasm_length: u32,
+         out_id: *mut u32,
+     ) -> i32;
+     pub fn snapi_bridge_create_string_latin1(
+         env: SnapiEnv,
+-        str_ptr: *const i8,
++        str_ptr: *const c_char,
+         wasm_length: u32,
+         out_id: *mut u32,
+     ) -> i32;
+@@ -456,14 +456,14 @@ unsafe extern "C" {
+     pub fn snapi_bridge_get_value_string_utf8(
+         env: SnapiEnv,
+         id: u32,
+-        buf: *mut i8,
++        buf: *mut c_char,
+         bufsize: usize,
+         result: *mut usize,
+     ) -> i32;
+     pub fn snapi_bridge_get_value_string_latin1(
+         env: SnapiEnv,
+         id: u32,
+-        buf: *mut i8,
++        buf: *mut c_char,
+         bufsize: usize,
+         result: *mut usize,
+     ) -> i32;
+@@ -521,19 +521,19 @@ unsafe extern "C" {
+     pub fn snapi_bridge_set_named_property(
+         env: SnapiEnv,
+         obj_id: u32,
+-        name: *const i8,
++        name: *const c_char,
+         val_id: u32,
+     ) -> i32;
+     pub fn snapi_bridge_get_named_property(
+         env: SnapiEnv,
+         obj_id: u32,
+-        name: *const i8,
++        name: *const c_char,
+         out_id: *mut u32,
+     ) -> i32;
+     pub fn snapi_bridge_has_named_property(
+         env: SnapiEnv,
+         obj_id: u32,
+-        name: *const i8,
++        name: *const c_char,
+         result: *mut i32,
+     ) -> i32;
+     pub fn snapi_bridge_set_element(env: SnapiEnv, obj_id: u32, index: u32, val_id: u32) -> i32;
+@@ -591,9 +591,9 @@ unsafe extern "C" {
+         out_id: *mut u32,
+     ) -> i32;
+     pub fn snapi_bridge_throw(env: SnapiEnv, error_id: u32) -> i32;
+-    pub fn snapi_bridge_throw_error(env: SnapiEnv, code: *const i8, msg: *const i8) -> i32;
+-    pub fn snapi_bridge_throw_type_error(env: SnapiEnv, code: *const i8, msg: *const i8) -> i32;
+-    pub fn snapi_bridge_throw_range_error(env: SnapiEnv, code: *const i8, msg: *const i8) -> i32;
++    pub fn snapi_bridge_throw_error(env: SnapiEnv, code: *const c_char, msg: *const c_char) -> i32;
++    pub fn snapi_bridge_throw_type_error(env: SnapiEnv, code: *const c_char, msg: *const c_char) -> i32;
++    pub fn snapi_bridge_throw_range_error(env: SnapiEnv, code: *const c_char, msg: *const c_char) -> i32;
+     pub fn snapi_bridge_is_exception_pending(env: SnapiEnv, result: *mut i32) -> i32;
+     pub fn snapi_bridge_get_and_clear_last_exception(env: SnapiEnv, out_id: *mut u32) -> i32;
+     // Symbol
+@@ -941,7 +941,7 @@ unsafe extern "C" {
+     // Callback system
+     pub fn snapi_bridge_create_function(
+         env: SnapiEnv,
+-        utf8name: *const i8,
++        utf8name: *const c_char,
+         name_len: u32,
+         reg_id: u32,
+         out_id: *mut u32,
+@@ -979,11 +979,11 @@ unsafe extern "C" {
+     // napi_define_class
+     pub fn snapi_bridge_define_class(
+         env: SnapiEnv,
+-        utf8name: *const i8,
++        utf8name: *const c_char,
+         name_len: u32,
+         ctor_reg_id: u32,
+         prop_count: u32,
+-        prop_names: *const *const i8,
++        prop_names: *const *const c_char,
+         prop_name_ids: *const u32,
+         prop_types: *const u32,
+         prop_value_ids: *const u32,
+@@ -997,7 +997,7 @@ unsafe extern "C" {
+         env: SnapiEnv,
+         obj_id: u32,
+         prop_count: u32,
+-        prop_names: *const *const i8,
++        prop_names: *const *const c_char,
+         prop_name_ids: *const u32,
+         prop_types: *const u32,
+         prop_value_ids: *const u32,
