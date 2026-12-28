@@ -298,6 +298,8 @@ fn run_inner(store: &Store, job: &Job, program: &Path, handed: &[u8], lease: Dur
     let mut inner = Command::new(program);
     inner
         .args(line.arguments())
+        .env_clear()
+        .envs(crate::given::to_azci_here().iter())
         .env(crate::github::OF_A_RUN, "1")
         .envs(ask.variables.iter().map(|(name, value)| (name, value)))
         .env("AZCI_HOME", &store.root)

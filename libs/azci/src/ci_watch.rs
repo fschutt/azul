@@ -1189,7 +1189,7 @@ impl Runs for RealRuns {
         let spawned = (|| -> Result<Child, String> {
             let log = fs::File::create(dir.join("watch.log")).map_err(|e| format!("{}: {e}", dir.display()))?;
             let mut command = Command::new(&self.exe);
-            command.env_remove(crate::github::EVENT_FILE);
+            command.env_clear().envs(crate::given::to_azci_here().iter()).env_remove(crate::github::EVENT_FILE);
             if let Some(event) = self.event.borrow_mut().take() {
                 let file = dir.join("event.json");
                 crate::private::write(&file, event.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;

@@ -873,7 +873,7 @@ pub fn start_detached(cache_dir: &Path) {
         return;
     }
     let mut command = Command::new(exe);
-    command.args(["cache", "helper", "--dir"]).arg(cache_dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.args(["cache", "helper", "--dir"]).arg(cache_dir).env_clear().envs(crate::given::to_azci_here().iter()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

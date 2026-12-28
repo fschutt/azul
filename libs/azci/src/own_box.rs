@@ -24,6 +24,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_walls::Variables;
+
 use crate::{
     apt_index, fsio,
     own_end::{Answer, BoxEnd, Has, Left, Limit, Lost, NoAnswer, NoBox, NotStarted},
@@ -951,7 +953,7 @@ impl Sealed {
     }
 
     /// The step that runs `script` in bash in the folder where the steps begin.
-    pub fn step(&self, script: &str, variables: &[(String, String)]) -> Step {
+    pub fn step(&self, script: &str, variables: &Variables) -> Step {
         let memory = (crate::compile_room::VARIABLE.to_string(), self.limits.memory.to_string());
         let variables = translated(variables, &self.names, self.node).into_iter().chain([memory]).collect();
         self.raised.step(own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables, folder: self.begin.clone(), most: most_printed(self.limits) })
@@ -960,7 +962,7 @@ impl Sealed {
     /// Whether the box has the program.
     pub fn has(&self, program: &str) -> Has {
         // bash is a file of the job by now, and what it does counts as what a step does
-        let mut step = self.step(&format!("command -v {} > /dev/null", crate::shell::quote(program)), &[]);
+        let mut step = self.step(&format!("command -v {} > /dev/null", crate::shell::quote(program)), &Variables::none());
         step.command.stdout(Stdio::null()).stderr(Stdio::null());
         match self.run(step, HAS_WAIT, &mut |_| {}, &|| false) {
             BoxEnd::Passed => Has::Yes,
@@ -1016,14 +1018,15 @@ static OF_THE_MACHINE: [&str; 22] = [
 ];
 
 /// The variables of a step with the names of the box. One of the machine stays when it names a folder that both have.
-fn translated(variables: &[(String, String)], names: &[(String, String)], node: bool) -> Vec<(String, String)> {
+fn translated(variables: &Variables, names: &[(String, String)], node: bool) -> Vec<(String, String)> {
     let shared = |value: &str| names.iter().any(|(from, _)| value.starts_with(from.as_str()));
     let mut out: Vec<(String, String)> = variables
         .iter()
+        .map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
         .filter(|(name, value)| !name.starts_with("XDG_") && (!OF_THE_MACHINE.contains(&name.as_str()) || (shared(value) && name != "TMPDIR")))
-        .map(|(name, value)| (name.clone(), names.iter().fold(value.clone(), |text, (from, to)| text.replace(from.as_str(), to))))
+        .map(|(name, value)| (name, names.iter().fold(value, |text, (from, to)| text.replace(from.as_str(), to))))
         .collect();
-    let wrapped = out.iter().any(|(name, _)| name == crate::job_run::WRAPPER_VARIABLE);
+    let wrapped = out.iter().any(|(name, _)| name == crate::given::WRAPPER_VARIABLE);
     let node = if node { format!("{NODE}/bin:") } else { String::new() };
     let own = [
         ("HOME", HOME.to_string()),
@@ -1039,7 +1042,7 @@ fn translated(variables: &[(String, String)], names: &[(String, String)], node: 
         ("AZCI_HOME", format!("{SEEN}/home")),
         ("AZCI_CACHE_DIR", CACHE.to_string()),
     ];
-    let own = own.into_iter().chain(wrapped.then(|| (crate::job_run::WRAPPER_VARIABLE, format!("{PROGRAMS}/rustc"))));
+    let own = own.into_iter().chain(wrapped.then(|| (crate::given::WRAPPER_VARIABLE, format!("{PROGRAMS}/rustc"))));
     for (name, value) in own {
         out.retain(|(there, _)| there != name);
         out.push((name.to_string(), value));

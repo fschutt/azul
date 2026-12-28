@@ -117,7 +117,7 @@ impl Site {
         let mut again = true;
         loop {
             // no key is among the words or the variables of a process
-            let mut child = Command::new(&program).args(self.arguments(folder)).env("AZPROXY_HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
+            let mut child = Command::new(&program).args(self.arguments(folder)).env_clear().envs(crate::given::to_a_program_here().iter()).env("AZPROXY_HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
             let sent = child.stdin.take().map(|mut to| to.write_all(format!("{}\n", key.trim()).as_bytes()));
             let out = child.wait_with_output().map_err(failed)?;
             if out.status.code() == Some(NO_SERVER) && std::mem::take(&mut again) {
@@ -206,7 +206,7 @@ fn reason(errors: &str) -> String {
 /// Starts azproxy with these arguments. The error is what it said.
 pub fn azproxy(arguments: &[String]) -> Result<String, String> {
     let program = program();
-    let out = Command::new(&program).args(arguments).stdin(Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
+    let out = Command::new(&program).args(arguments).env_clear().envs(crate::given::to_a_program_here().iter()).stdin(Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
     let errors = String::from_utf8_lossy(&out.stderr);
     if out.status.success() { Ok(with_notes(crate::textfmt::one_line(&String::from_utf8_lossy(&out.stdout), MOST_SAID), &errors)) } else { Err(format!("{program} deploy: {}", reason(&errors))) }
 }

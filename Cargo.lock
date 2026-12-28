@@ -1065,6 +1065,7 @@ dependencies = [
  "azlin-syscalls",
  "azlin-tls",
  "azlin-trust",
+ "azlin-walls",
  "azlin-workspace-core",
  "azul-dll",
  "flate2",

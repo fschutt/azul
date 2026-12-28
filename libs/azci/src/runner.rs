@@ -660,6 +660,8 @@ fn spawn_program(program: &Path, store: &Store, job: &Job, verb: &str, secrets: 
     command
         .arg(verb)
         .arg(job.code.to_string())
+        .env_clear()
+        .envs(crate::given::to_azci_here().iter())
         .env("AZCI_HOME", &store.root)
         .envs(crate::nodehome::pairs())
         .stdin(Stdio::piped())

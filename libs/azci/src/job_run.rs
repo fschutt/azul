@@ -40,7 +40,7 @@ use crate::{
     lanes::{LaneModel, Reason},
     native_linux,
     own_end::{BoxEnd, Limit, NoAnswer},
-    own_lane, runner, secrets,
+    given, own_lane, runner, secrets,
     shell::{self, Shell},
     step_class::{self, Class, Context as ClassContext, PathState},
     standing::KeptFor,
@@ -1083,70 +1083,6 @@ pub(crate) fn jobserver_env(auth: &str) -> [(String, String); 2] {
     [("CARGO_MAKEFLAGS".to_string(), flags.clone()), ("MAKEFLAGS".to_string(), flags)]
 }
 
-/// A variable that may hold a secret is not given to a step.
-pub(crate) fn withheld(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY"].iter().any(|w| upper.contains(w))
-}
-
-/// The names of the variables that reach a step of the native lane, and the beginnings of names that do ([`STEP_PREFIXES`]). The
-/// job sets the rest in the wrapper script of the step (`env:` of the workflow), and this machine names more in [`KEEP_VARIABLE`].
-static STEP_NAMES: [&str; 21] = [
-    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TEMP", "TMP", "CI", "PWD", "CARGO_HOME",
-    "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "SDKROOT", "DEVELOPER_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
-];
-static STEP_PREFIXES: [&str; 5] = ["LC_", "GITHUB_", "RUNNER_", "AZCI_", "XDG_"];
-/// The variable of this machine that lists more names (separated by commas) that reach the steps, also a name that looks like a secret.
-pub static KEEP_VARIABLE: &str = "AZCI_STEP_KEEP";
-
-/// Whether this machine says by its name that a variable reaches the steps ([`KEEP_VARIABLE`], in `keep`).
-fn is_kept(name: &str, keep: Option<&str>) -> bool {
-    keep.is_some_and(|list| list.split(',').map(str::trim).any(|kept| !kept.is_empty() && kept.eq_ignore_ascii_case(name)))
-}
-
-/// Whether a variable reaches a step of the native lane: a name of the list or one that this machine keeps ([`KEEP_VARIABLE`], in `keep`),
-/// and a name of the list only when it looks like no secret ([`withheld`]).
-pub(crate) fn step_gets(name: &str, keep: Option<&str>) -> bool {
-    if is_kept(name, keep) {
-        return true;
-    }
-    let upper = name.to_ascii_uppercase();
-    !withheld(name) && (STEP_NAMES.contains(&upper.as_str()) || STEP_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)))
-}
-
-/// The variable that names the wrapper of rustc. The compile cache of azci is such a wrapper (`RUSTC_WRAPPER=azci`), so the steps of a job that
-/// builds with the cache need it.
-pub(crate) static WRAPPER_VARIABLE: &str = "RUSTC_WRAPPER";
-
-/// Whether the value of RUSTC_WRAPPER leads to the program that runs this job, `own`: that program is the compile cache of azci, a program that
-/// this machine already runs.
-fn names_this_program(value: &str, own: Option<&Path>) -> bool {
-    let Some(own) = own else { return false };
-    match (fs::canonicalize(value), fs::canonicalize(own)) {
-        (Ok(given), Ok(mine)) => given == mine,
-        _ => false,
-    }
-}
-
-/// The environment of a native step out of the variables of this process: the ones that reach the step (those of the list, those that this
-/// machine keeps, and RUSTC_WRAPPER when it names `own`), and the names that were left out.
-pub(crate) fn step_environment(vars: Vec<(String, String)>, keep: Option<&str>, own: Option<&Path>) -> (Vec<(String, String)>, Vec<String>) {
-    let (kept, left): (Vec<_>, Vec<_>) =
-        // an address can have a login in it, whatever the name of its variable
-        vars.into_iter().partition(|(name, value)| (step_gets(name, keep) && (is_kept(name, keep) || !crate::own_sources::names_a_login(value))) || (name == WRAPPER_VARIABLE && names_this_program(value, own)));
-    let mut left: Vec<String> = left.into_iter().map(|(name, _)| name).collect();
-    left.sort();
-    (kept, left)
-}
-
-/// The line that tells which variables are left out of the steps, at most eight names.
-pub(crate) fn left_out_text(left: &[String]) -> String {
-    let shown = left.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
-    let more = if left.len() > 8 { format!(" and {} more", left.len() - 8) } else { String::new() };
-    let list = "the steps of this job get the variables of the list (PATH, HOME, GITHUB_*, RUNNER_* and a few more)";
-    format!("AzCI: {list}; left out: {shown}{more}. A step reads one of them when the workflow sets it in env:, or when {KEEP_VARIABLE} names it on this machine")
-}
-
 impl Exec for NativeExec {
     fn place(&self) -> Place {
         Place::Native
@@ -1177,15 +1113,14 @@ impl Exec for NativeExec {
             Some(own) => own.record.job.dir.join(format!("step.{}.log", self.count)),
             None => self.work.join(WORK).join(format!("log.{}", self.count)),
         };
-        let vars = crate::environment::variables();
-        let own = std::env::current_exe().ok();
-        let (mut kept, left) = step_environment(vars, std::env::var(KEEP_VARIABLE).ok().as_deref(), own.as_deref());
+        let (mut kept, left) = given::to_a_step_here();
         if let Some(auth) = &self.jobserver {
-            kept.retain(|(name, _)| name != "CARGO_MAKEFLAGS" && name != "MAKEFLAGS");
-            kept.extend(jobserver_env(auth));
+            for (name, value) in jobserver_env(auth) {
+                given::put(&mut kept, name, value)?;
+            }
         }
         if !self.told && !left.is_empty() {
-            eprintln!("{}", left_out_text(&left));
+            eprintln!("{}", given::left_out_text(&left, &std::env::var(given::KEEP_VARIABLE).unwrap_or_default()));
         }
         self.told = true;
         let mut pass = None;
@@ -1197,9 +1132,9 @@ impl Exec for NativeExec {
                     pass = Some(let_in);
                 }
             }
-            kept = own_lane::merged(kept, &variables, &own.programs);
+            kept = own_lane::merged(kept, &variables, &own.programs)?;
         }
-        kept.push((step_plan::IN_A_STEP.to_string(), "1".to_string()));
+        given::put(&mut kept, step_plan::IN_A_STEP, "1")?;
         let began = Instant::now();
         let started_ms = crate::clock::now_ms();
         let (exit, stopped) = match &self.own {
@@ -1224,7 +1159,7 @@ impl Exec for NativeExec {
                 let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
                 let errors = file.try_clone().map_err(|e| crate::fsio::io_error(&log, &e))?;
                 let mut process = Command::new("bash");
-                process.arg("-c").arg(command).env_clear().envs(kept).current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
+                process.arg("-c").arg(command).env_clear().envs(kept.iter()).current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
                 crate::private::like_the_user(&mut process);
                 match crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}"))? {
                     Ended::Code(code) => (Some(code), None),

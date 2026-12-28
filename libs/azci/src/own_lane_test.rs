@@ -252,10 +252,14 @@ fn a_service_finds_cargo_and_a_step_gets_the_paths_of_its_place() {
     assert_eq!(with_cargo("/usr/bin", Some(bin.clone())), format!("{}:/usr/bin", bin.display()));
     assert_eq!(with_cargo(&format!("/usr/bin:{}", bin.display()), Some(bin.clone())), format!("/usr/bin:{}", bin.display()));
     // the folders of the programs that an action asked for come first
-    let merged = merged(vec![("PATH".to_string(), "/usr/bin".to_string()), ("A".to_string(), "1".to_string())], &[("A".to_string(), "2".to_string())], &[PathBuf::from("/node/bin")]);
-    let path = &merged.iter().find(|(name, _)| name == "PATH").unwrap().1;
+    let mut given = Variables::none();
+    for (name, value) in [("PATH", "/usr/bin"), ("A", "1")] {
+        given.set(name, value).unwrap();
+    }
+    let merged = merged(given, &[("A".to_string(), "2".to_string())], &[PathBuf::from("/node/bin")]).unwrap();
+    let path = merged.get("PATH").unwrap().to_str().unwrap();
     assert!(path.starts_with("/node/bin:") && path.ends_with("/usr/bin"), "{path}");
-    assert_eq!(merged.iter().filter(|(name, _)| name == "A").map(|(_, value)| value.as_str()).collect::<Vec<_>>(), ["2"]);
+    assert_eq!(merged.get("A").unwrap(), "2");
     let repo = repository(&base);
     let variables = job_variables(&repo, &base.join("tmp"));
     let value = |name: &str| variables.iter().find(|(there, _)| there == name).map(|(_, value)| value.clone()).unwrap_or_default();

@@ -26,6 +26,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_walls::{
+    variables::{looks, Looks},
+    Variables,
+};
+
 use crate::{
     approval::Shut,
     azci_approve::{native_lane, recorded, Find, NotNative},
@@ -35,7 +40,7 @@ use crate::{
     end::{Cause, Full},
     export::Unknown,
     follow::{self, StepLine},
-    git,
+    git, given,
     job::{Job, Printed, Spec, State, Status, Store},
     job_run::{self, StepReport},
     native_linux, nodejs, own_box,
@@ -1208,7 +1213,7 @@ static OF_THE_MACHINE: [&str; 12] = [
 /// `AZCI_STEP_KEEP` hands to the steps. Never one that looks like a secret: the file of a service is no place for it. Those names are the second
 /// answer: the jobs of the service run without them.
 pub fn for_a_service(get: &dyn Fn(&str) -> Option<String>) -> (Vec<(String, String)>, Vec<String>) {
-    let kept = get(job_run::KEEP_VARIABLE).unwrap_or_default();
+    let kept = get(given::KEEP_VARIABLE).unwrap_or_default();
     let names = OF_THE_MACHINE.iter().copied().chain(kept.split(',').map(str::trim).filter(|name| !name.is_empty()));
     let (mut out, mut without): (Vec<(String, String)>, Vec<String>) = (Vec::new(), Vec::new());
     for name in names {
@@ -1216,7 +1221,7 @@ pub fn for_a_service(get: &dyn Fn(&str) -> Option<String>) -> (Vec<(String, Stri
         if out.iter().any(|(there, _)| there == name) || without.iter().any(|there| there == name) {
             continue;
         }
-        if job_run::withheld(name) || ["_KEY", "PASSPHRASE", "_PASS"].iter().any(|word| name.to_ascii_uppercase().ends_with(word)) || value.contains(char::is_control) {
+        if looks(name) == Looks::LikeASecret || value.contains(char::is_control) {
             without.push(name.to_string());
         } else {
             out.push((name.to_string(), value));
@@ -1294,16 +1299,14 @@ fn node(store: &Path) -> Result<PathBuf, String> {
 }
 
 /// Puts `more` over `variables`, and the folders `programs` and cargo's into PATH.
-pub fn merged(mut variables: Vec<(String, String)>, more: &[(String, String)], programs: &[PathBuf]) -> Vec<(String, String)> {
+pub fn merged(mut variables: Variables, more: &[(String, String)], programs: &[PathBuf]) -> Result<Variables, String> {
     for (name, value) in more {
-        variables.retain(|(there, _)| there != name);
-        variables.push((name.clone(), value.clone()));
+        given::put(&mut variables, name, value)?;
     }
-    let path = variables.iter().find(|(name, _)| name == "PATH").map_or("/usr/local/bin:/usr/bin:/bin".to_string(), |(_, value)| value.clone());
-    variables.retain(|(name, _)| name != "PATH");
+    let path = variables.get("PATH").map_or("/usr/local/bin:/usr/bin:/bin".to_string(), |path| path.to_string_lossy().into_owned());
     let first: String = programs.iter().map(|folder| format!("{}:", folder.display())).collect();
-    variables.push(("PATH".to_string(), format!("{first}{}", with_cargo(&path, cargo_folder()))));
-    variables
+    given::put(&mut variables, "PATH", format!("{first}{}", with_cargo(&path, cargo_folder())))?;
+    Ok(variables)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1449,17 +1452,15 @@ fn supervise_by(store: &Store, job: &Job, find: Find) -> native_linux::Done {
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
         let sealed = own_box::Sealed::start(&outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
         let open = || private::append(&job.log_path()).map_err(|e| format!("{}: {e}", job.log_path().display()));
-        let vars = crate::environment::variables();
-        let own = std::env::current_exe().ok();
-        let (kept, left) = job_run::step_environment(vars, std::env::var(job_run::KEEP_VARIABLE).ok().as_deref(), own.as_deref());
+        let (kept, left) = given::to_a_step_here();
         if !left.is_empty() {
-            crate::ci_log::line(job, &job_run::left_out_text(&left));
+            crate::ci_log::line(job, &given::left_out_text(&left, &std::env::var(given::KEEP_VARIABLE).unwrap_or_default()));
         }
         let log = sealed.seen().join(CACHE_LOG);
         let mut more = cache_variables(&store.root, &log);
         let pass = keeper.let_native_in(sealed.seen(), 1, "the command")?;
         more.extend(pass.iter().flat_map(|(variables, _)| variables.clone()));
-        let mut step = sealed.step(&job.spec().command, &merged(kept, &more, &[]));
+        let mut step = sealed.step(&job.spec().command, &merged(kept, &more, &[])?);
         step.command.stdout(open()?).stderr(open()?);
         private::like_the_user(&mut step.command);
         let end = run_noted(job, &sealed, step, COMMAND_LIMIT);

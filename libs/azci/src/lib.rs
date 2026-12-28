@@ -79,6 +79,7 @@ mod forge_status;
 /// The one file that starts git, and the reader of its settings.
 mod git;
 mod git_config;
+mod given;
 mod github;
 mod ghwatch;
 mod hook;
@@ -402,7 +403,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let given = &secrets::Given::take(args);
     let store = open_folders()?;
     // a job that ended while no azci was there to deliver its hook is delivered now, once
-    if !args.first().is_some_and(|a| a.starts_with("__") || matches!(a.as_str(), "hook-run" | "help" | "-h" | "--help" | "-V" | "--version")) {
+    let helps = std::env::var_os(given::HELPER).is_some();
+    if !helps && !args.first().is_some_and(|a| a.starts_with("__") || matches!(a.as_str(), "hook-run" | "help" | "-h" | "--help" | "-V" | "--version")) {
         jobhook::sweep_at_start(&store);
         retention::sweep_at_start(&store);
     }

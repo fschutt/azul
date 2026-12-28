@@ -1762,11 +1762,9 @@ fn launch(exe: &Path, root: &Path, file: &str, (run, dir): (Code, &Path), branch
     // the file first: by it `azci run` knows a run of workflows from a job of one command
     command.args(["run", file, "--run", &run.to_string()]).args(args);
     // what this process knows of its own run is not about the new one
-    for (name, _) in crate::environment::variables() {
-        if name.starts_with("GITHUB_") || name.starts_with("AZCI_CI_") || name == crate::github::EVENT_FILE || name == crate::sched::JOBSERVER_VARIABLE || name == crate::stats::READY_VARIABLE {
-            command.env_remove(&name);
-        }
-    }
+    let of_this_run = |name: &str| name.starts_with("GITHUB_") || name.starts_with("AZCI_CI_") || [crate::github::EVENT_FILE, crate::sched::JOBSERVER_VARIABLE, crate::stats::READY_VARIABLE].contains(&name);
+    let known = crate::given::to_azci_here();
+    command.env_clear().envs(known.iter().filter(|(name, _)| !of_this_run(&name.to_string_lossy())));
     command.envs(env.iter().map(|(name, value)| (name, value))).current_dir(root).stdin(Stdio::null()).stdout(log.try_clone().map_err(failed)?).stderr(log);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);

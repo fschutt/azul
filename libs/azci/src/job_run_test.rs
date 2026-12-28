@@ -533,8 +533,6 @@ fn patterns_with_a_star_and_the_reasons_of_failures() {
     assert!(reason_of_failure(&lines("fatal: not a git repository"), Place::Guest).contains("no git repository"));
     assert!(reason_of_failure(&lines("cat: x: No such file or directory"), Place::Guest).starts_with("a file is missing"));
     assert!(reason_of_failure(&[], Place::Guest).contains("printed nothing"));
-    // a variable that may hold a secret is not given to a native step
-    assert!(withheld("GITHUB_TOKEN") && withheld("my_secret") && !withheld("PATH"));
 }
 
 #[test]
@@ -1250,75 +1248,6 @@ fn every_limit_of_a_box_is_an_end_of_its_own_and_none_reads_like_a_code_of_the_p
     assert_eq!(lost.end_of_failure(false), StepEnd::NoResult);
 }
 
-#[test]
-fn a_native_step_gets_the_variables_of_the_list_and_not_the_rest() {
-    let var = |name: &str| (name.to_string(), "x".to_string());
-    let vars: Vec<_> = [
-        "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CI", "GITHUB_REPOSITORY", "RUNNER_OS", "AZCI_STEP_RUNNING", "Path", "RUSTUP_TOOLCHAIN", "ANTHROPIC_API_KEY",
-        "SSH_AUTH_SOCK", "AWS_ACCESS_KEY_ID", "DATABASE_URL", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "NPM_AUTH", "AZCI_TURSO_TOKEN",
-    ]
-    .iter()
-    .map(|name| var(name))
-    .collect();
-    let (kept, left) = step_environment(vars.clone(), None, None);
-    let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CI", "GITHUB_REPOSITORY", "RUNNER_OS", "AZCI_STEP_RUNNING", "Path", "RUSTUP_TOOLCHAIN"]);
-    assert_eq!(
-        left,
-        ["ACTIONS_RUNTIME_TOKEN", "ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AZCI_TURSO_TOKEN", "DATABASE_URL", "GITHUB_TOKEN", "NPM_AUTH", "SSH_AUTH_SOCK"]
-    );
-    // this machine names more variables: the case of a name is free, and a name that looks like a secret may be named too
-    let (kept, left) = step_environment(vars, Some("ssh_auth_sock, AZCI_TURSO_TOKEN,,"), None);
-    let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
-    assert!(names.contains(&"SSH_AUTH_SOCK") && names.contains(&"AZCI_TURSO_TOKEN"), "{names:?}");
-    assert_eq!(left.len(), 6);
-    assert!(!left.contains(&"SSH_AUTH_SOCK".to_string()) && left.contains(&"GITHUB_TOKEN".to_string()));
-    let text = left_out_text(&vec!["A".to_string(); 3]);
-    assert!(text.contains("left out: A, A, A.") && text.contains(KEEP_VARIABLE), "{text}");
-    assert!(left_out_text(&vec!["B".to_string(); 10]).contains("left out: B, B, B, B, B, B, B, B and 2 more."));
-}
-
-#[test]
-fn an_address_with_a_login_reaches_no_step_unless_the_machine_names_its_variable() {
-    let vars = [("AZCI_CACHE_REMOTE", "https://me:word@cache.example/a"), ("AZCI_TURSO_URL", "libsql://db.example"), ("GITHUB_SERVER_URL", "https://github.com")];
-    let vars = || vars.map(|(name, value)| (name.to_string(), value.to_string())).to_vec();
-    assert_eq!(step_environment(vars(), None, None), (vars()[1..].to_vec(), vec!["AZCI_CACHE_REMOTE".to_string()]));
-    assert_eq!(step_environment(vars(), Some("azci_cache_remote"), None), (vars(), Vec::new()));
-}
-
-#[test]
-fn a_native_step_gets_the_rustc_wrapper_that_names_this_program() {
-    let own = std::env::current_exe().unwrap();
-    let wrapper = |value: &str| vec![("RUSTC_WRAPPER".to_string(), value.to_string())];
-    let (kept, left) = step_environment(wrapper(own.to_str().unwrap()), None, Some(own.as_path()));
-    assert_eq!(kept.len(), 1, "{left:?}");
-    assert!(left.is_empty(), "{left:?}");
-    // another wrapper, a name that leads to a missing file, and an empty value stay out of the step
-    for value in ["/usr/bin/sccache", "azci-missing-wrapper", ""] {
-        let (kept, left) = step_environment(wrapper(value), None, Some(own.as_path()));
-        assert!(kept.is_empty(), "{value}");
-        assert_eq!(left, ["RUSTC_WRAPPER"], "{value}");
-    }
-    // the running program is unknown: the wrapper stays out
-    let (kept, left) = step_environment(wrapper(own.to_str().unwrap()), None, None);
-    assert!(kept.is_empty());
-    assert_eq!(left, ["RUSTC_WRAPPER"]);
-    // a secret that holds the path of this program is judged by the list as before
-    let (kept, _) = step_environment(vec![("GITHUB_TOKEN".to_string(), own.to_str().unwrap().to_string())], None, Some(own.as_path()));
-    assert!(kept.is_empty());
-}
-
-#[cfg(unix)]
-#[test]
-fn a_native_step_gets_the_rustc_wrapper_through_a_link_to_this_program() {
-    let own = std::env::current_exe().unwrap();
-    let work = scratch("native-wrapper-link");
-    let link = work.join("wrapper");
-    std::os::unix::fs::symlink(&own, &link).unwrap();
-    let (kept, left) = step_environment(vec![("RUSTC_WRAPPER".to_string(), link.to_str().unwrap().to_string())], None, Some(own.as_path()));
-    assert_eq!(kept.len(), 1, "{left:?}");
-}
-
 #[cfg(unix)]
 #[test]
 fn a_native_step_reads_only_the_list_in_its_environment() {
@@ -1331,12 +1260,12 @@ fn a_native_step_reads_only_the_list_in_its_environment() {
     let seen_names: Vec<&str> = seen.lines().filter_map(|line| line.split_once('=')).map(|(name, _)| name).collect();
     assert!(seen_names.contains(&"PATH") && seen_names.contains(&"AZCI_STEP_RUNNING"), "{seen}");
     // every variable of this test process that is off the list is absent from the step: the variables of cargo (CARGO_MANIFEST_DIR) and the secrets
-    let keep = std::env::var(KEEP_VARIABLE).ok();
+    let (given, _) = given::to_a_step_here();
     for (name, _) in std::env::vars_os() {
         // a name of invalid UTF-8 is skipped: the lists hold names of text
         let Some(name) = name.to_str().map(str::to_string) else { continue };
         // bash sets these three itself
-        if !step_gets(&name, keep.as_deref()) && !["_", "SHLVL", "OLDPWD"].contains(&name.as_str()) {
+        if given.get(&name).is_none() && !["_", "SHLVL", "OLDPWD"].contains(&name.as_str()) {
             assert!(!seen_names.contains(&name.as_str()), "{name} reached the step");
         }
     }
@@ -1754,8 +1683,9 @@ fn a_machine_that_lacks_a_rustup_default_runs_cargo_in_a_native_step() {
     .unwrap();
     let var = |name: &str, value: &str| (name.to_string(), value.to_string());
     let vars = vec![var("PATH", "/usr/bin:/bin"), var("RUSTUP_TOOLCHAIN", "1.100.1-x86_64-unknown-linux-gnu"), var("RUSTUP_HOME", "/h/.rustup"), var("CARGO_HOME", "/h/.cargo")];
-    let (kept, left) = step_environment(vars, None, None);
-    let output = Command::new(&proxy).env_clear().envs(kept).output().unwrap();
+    let get = |name: &str| vars.iter().find(|(there, _)| there == name).map(|(_, value)| value.clone());
+    let (kept, left) = given::to_a_step(&get, &[], None);
+    let output = Command::new(&proxy).env_clear().envs(kept.iter()).output().unwrap();
     let said = String::from_utf8_lossy(&output.stderr).to_string();
     assert!(output.status.success(), "the step env left out {left:?}; cargo said: {said}");
 }

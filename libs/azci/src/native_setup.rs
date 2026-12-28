@@ -13,7 +13,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{cgroup, job::Store, job_run, kvm, native_linux, private};
+use azlin_walls::variables::{looks, Looks};
+
+use crate::{cgroup, job::Store, kvm, native_linux, private};
 
 /// Files below a home that hold a credential.
 static FILES: [&str; 11] = [
@@ -159,7 +161,7 @@ pub fn credentials(home: Option<&Path>, variables: &[String]) -> Vec<String> {
 
 /// The variables among `names` that point to a credential, as `$NAME`, in order.
 fn variables_found(names: &[String]) -> Vec<String> {
-    let mut found: Vec<&String> = names.iter().filter(|name| job_run::withheld(name) || VARIABLES.contains(&name.as_str())).collect();
+    let mut found: Vec<&String> = names.iter().filter(|name| looks(name) == Looks::LikeASecret || VARIABLES.contains(&name.as_str())).collect();
     found.sort();
     found.dedup();
     found.into_iter().map(|name| format!("${name}")).collect()

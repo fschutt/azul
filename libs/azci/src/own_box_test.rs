@@ -41,8 +41,11 @@ fn a_step_gets_the_names_of_the_box_and_nothing_of_the_machine() {
         ("AZCI_RUSTC_THROUGH", "/home/me/bin/gate"),
         ("CARGO_BUILD_JOBS", "4"),
     ];
-    let given: Vec<(String, String)> = given.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
-    let out = translated(&given, &names, true);
+    let mut variables = Variables::none();
+    for (name, value) in given {
+        variables.set(name, value).unwrap();
+    }
+    let out = translated(&variables, &names, true);
     let value = |name: &str| out.iter().find(|(there, _)| there == name).map(|(_, value)| value.as_str());
     assert_eq!(value("GITHUB_WORKSPACE"), Some("/home/runner/work/shop/shop"));
     assert_eq!((value("HOME"), value("CARGO_BUILD_JOBS")), (Some("/root"), Some("4")));
