@@ -799,7 +799,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
             return Err(Failure::new(exit::REFUSED, "name-taken", format!("the name {name:?} is {what} of {login}; give this one another name with --name")));
         }
         if args.mode.is_some_and(|mode| mode != known.mode) {
-            return Err(Failure::new(exit::REFUSED, "mode-taken", format!("the proxy {name:?} on {login} is a service of the {}: give --mode {} or leave --mode out. To move it, remove it first (azproxy remove {name} --uninstall) and install it again", if known.mode == Mode::User { "user" } else { "system" }, known.mode.word())));
+            return Err(Failure::new(exit::REFUSED, "mode-taken", format!("the proxy {name:?} on {login} is a service of the {}: give --mode {} or leave --mode out. To move it, remove it first (azproxy remove {name}) and install it again", if known.mode == Mode::User { "user" } else { "system" }, known.mode.word())));
         }
     }
     // The mode is what was given, else what the record says: a proxy that is brought to a new version stays where it is.

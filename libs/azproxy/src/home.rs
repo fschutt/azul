@@ -434,6 +434,16 @@ impl Home {
         Ok(to)
     }
 
+    /// The last record of `name` that was taken out ([`Home::retire_record`]).
+    #[must_use]
+    pub fn removed_record(&self, name: &str) -> Option<ProxyRecord> {
+        let files = fs::read_dir(self.dir.join("removed-proxies")).into_iter().flatten().flatten();
+        let time = |file: &fs::DirEntry| file.file_name().to_str()?.strip_prefix(name)?.strip_prefix('-').filter(|time| time.bytes().all(|b| b.is_ascii_digit()))?.parse::<u64>().ok();
+        let (_, path) = files.filter_map(|file| Some((time(&file)?, file.path()))).max()?;
+        let text = String::from_utf8(perm::read_capped(&path, crate::strict::MAX_BYTES as u64).ok()?).ok()?;
+        ProxyRecord::parse(name, &text).ok()
+    }
+
     /// The records of the proxies that were taken out ([`Home::retire_record`]). One that cannot be read is not among them.
     #[must_use]
     pub fn removed_records(&self) -> Vec<ProxyRecord> {

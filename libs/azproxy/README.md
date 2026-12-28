@@ -208,7 +208,7 @@ the state folder `~/.local/share/azproxy` and the unit `~/.config/systemd/user/a
 * A user takes ports from 1024 up on most servers (`net.ipv4.ip_unprivileged_port_start`). The install reads the limit of
   the server and refuses a lower port with the two ways out: higher ports, or the `sysctl` line for root.
 * The record of the proxy gets the line `mode user`. A proxy that is installed again keeps its mode, and `--mode` with the
-  other mode is refused (`remove NAME --uninstall` first).
+  other mode is refused (`remove NAME` first).
 * The app runner (`--runner`) is a service of the system, so `--mode user --runner` is refused.
 
 ## The folder, shared with AzWorkspace
@@ -493,9 +493,9 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
 * **Status.** `azproxy status` shows the days left, the next try and the words of the authority on the line `cert note`, and
   `status --network NAME` and `site list` have a few words in each row: `renews by itself`, `WARNING: renewal failed 2 times`, `URGENT: ...` (a sixth of
   the lifetime or less is left, or there is no certificate).
-* **A server that leaves.** A server that is taken out of a network, or removed without `--uninstall`, still holds the account key;
+* **A server that leaves.** A server that is taken out of a network, or taken out of the list with `remove --forget`, still holds the account key;
   `azproxy remove` and `azproxy network remove` print the line that makes a new account (`azproxy cert HOST --acme --network NAME
-  --new-account`), and the servers that stay get the new key. `remove --uninstall` deletes the key on the server. A token of a zone (`acme-dns.txt`) is on that server too:
+  --new-account`), and the servers that stay get the new key. `remove` deletes the key on the server. A token of a zone (`acme-dns.txt`) is on that server too:
   run `azproxy acme off HOST --proxy NAME` before it leaves, or make a new token at the DNS host and delete the old one.
 * **When it orders.** When there is no certificate, with `--renew`, and when the one in place is not what is asked for: another name, proof,
   authority or token than before, a file that no authority gave (one made by hand that is its own issuer), or a last try that failed. New
@@ -646,7 +646,8 @@ The owner makes the records on the computer that installed the proxy.
   printed. `azproxy install` makes the key if there is none and gives the public half to the proxy, which takes it as the
   only key it takes records from. A proxy that has another owner key keeps it, and `install` says so; to change the owner
   on purpose, run `azproxy trust KEYFILE --replace` on the server.
-* `azproxy site remove HOST (--proxy NAME | --root DIR) [--out FILE] [--yes]` signs a removal and sends it. It asks once
+* `azproxy site remove HOST (--proxy NAME | --root DIR) [--out FILE] [--yes]` lists what each server has of the site, signs a removal and sends it. The
+  versions, the files of the app and its own keys stay on the server; the certificate and the passwords of other services are deleted. It asks once
   before it does anything, and not at all with `--yes`. Without a terminal and without `--yes` it does nothing.
 * `azproxy set NAME=VALUE... (--proxy NAME | --root DIR) [--out FILE] [--no-restart]` signs the settings and sends them.
   Each value is checked here as the proxy checks it, and again on the server. The record holds the settings whole: a
@@ -695,7 +696,7 @@ the restart.
 
 ## What is not here yet
 
-* The rest of the control plane (the pull of a control link, and uninstall).
+* The rest of the control plane (the pull of a control link).
 * The proof over TLS (`tls-alpn-01`). The handshake of that challenge names the host and not the token, so the server that ordered is the
   only one that could answer, and the authority may ask any server of a network; the header of `acme.rs` says where it would go.
 * A DNS host other than Cloudflare that the servers write to by themselves (`--dns-hook` with `--root` covers a proxy of this computer).

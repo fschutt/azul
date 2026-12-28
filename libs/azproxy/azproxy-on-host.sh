@@ -2,7 +2,7 @@
 # azproxy-on-host.sh USER@HOST[:PORT] [KEY-FILE]
 #
 # Tries azproxy on a Linux computer you own: installs it, makes a network, deploys a page twice, looks at it through the
-# proxy, rolls the second version out to 5 percent and back, and takes azproxy off again (remove --uninstall).
+# proxy, rolls the second version out to 5 percent and back, and takes azproxy off again (remove).
 # The computer is changed for real, for a few minutes: use a new virtual machine, and one you can sign in to as root (or as
 # a user with sudo without a password). This computer's own folder of azproxy is not used: the files of the try are in
 # target/azproxy-on-host-HOST, and stay there for you to read.
@@ -88,6 +88,6 @@ test "$(body)" = '<h1>one</h1>' || { echo "the way back did not give the first v
 
 step "take azproxy off the server again"
 "$azproxy" network remove main "$name"
-"$azproxy" remove "$name" --uninstall --yes
+"$azproxy" remove "$name" --yes
 echo
 echo "done: azproxy was installed, used and taken off. The files of this try are in $base"
