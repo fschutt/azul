@@ -938,7 +938,7 @@ fn a_program_that_fails_to_start_ends_the_step_with_its_name() {
 #[test]
 fn a_program_of_another_processor_is_refused_although_the_node_would_emulate_it() {
     use crate::{plan::this_arch, processor::Machine, workflow::{Arch, Os}};
-    let base = folder("foreign");
+    let base = folder("other-processor");
     let (bin, handlers) = (sub(&base, "bin"), sub(&base, "handlers"));
     // this very program, by the header one of the other processor, and a handler that says it takes it
     let mut bytes = fs::read("/bin/true").unwrap();
