@@ -46,3 +46,13 @@ fn a_missing_virtual_machine_is_named_and_a_lock_that_does_not_hold_refuses() {
         }
     }
 }
+
+#[test]
+fn a_network_that_asks_for_three_locks_hears_which_one_is_missing() {
+    for kind in [Kind::Wasm, Kind::Native] {
+        assert!(missing(kind, &|_| Up::Stands).is_empty());
+        let without = |wall: Wall| if wall == Wall::VirtualMachine { Up::NotOffered } else { Up::Stands };
+        assert_eq!(missing(kind, &without), [(Wall::VirtualMachine, Up::NotOffered)]);
+        assert_eq!(missing(kind, &|_| Up::Untried).len(), 3, "a lock that nobody tried is none for such a network");
+    }
+}

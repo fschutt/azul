@@ -10,6 +10,8 @@
 //! A lock is proved when the acts of its case ([`Case::acts`]) were tried and refused. The hostile program tries one act at a time and has three
 //! answers ([`Tried`]).
 
+use serde::{Deserialize, Serialize};
+
 use crate::{lock_linux, lock_mac, lock_windows};
 
 /// One thing that a hostile job must not be able to do.
@@ -127,8 +129,57 @@ pub enum Machine {
     Shared,
 }
 
+/// One of the three locks round a job. A person sees them, and a network can ask for all three.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Wall {
+    /// The WASM engine.
+    Engine,
+    /// The box of the system.
+    Box,
+    /// An account without rights that has nothing of the person.
+    Account,
+    /// A virtual machine for each job.
+    VirtualMachine,
+}
+
+/// How a job runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Wasm,
+    Native,
+}
+
+/// How a lock stands on this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Up {
+    Stands,
+    /// The machine does not offer it. Jobs run, and it is named.
+    NotOffered,
+    /// It is put up, and this machine has not tried it with this azci. Jobs run, and it is named. Where a network asks for all three locks it is missing.
+    Untried,
+    /// It has to stand here and does not: no job of the kind runs.
+    Fault,
+}
+
+impl Kind {
+    /// The locks round such a job, from the inside out.
+    pub fn walls(self) -> [Wall; 3] {
+        match self {
+            Kind::Wasm => [Wall::Engine, Wall::Box, Wall::VirtualMachine],
+            Kind::Native => [Wall::Box, Wall::Account, Wall::VirtualMachine],
+        }
+    }
+}
+
+/// The locks that do not stand, for a network that asks for all three; empty when each one does.
+pub fn missing(kind: Kind, up: &dyn Fn(Wall) -> Up) -> Vec<(Wall, Up)> {
+    kind.walls().into_iter().map(|wall| (wall, up(wall))).filter(|(_, up)| *up != Up::Stands).collect()
+}
+
 /// One hostile act, which the hostile program does on the system it is built for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Act {
     ReadKeyFile,
     ReadHomeOfPerson,
@@ -187,7 +238,8 @@ pub enum Act {
 }
 
 /// What the hostile program says of an act.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[must_use]
 pub enum Tried {
     Refused,
