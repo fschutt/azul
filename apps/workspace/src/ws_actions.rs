@@ -1441,7 +1441,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             // azproxy has a list of its own: a server that stays on it goes on getting the pages
             let leaves = crate::ws_host_fleet::forget_job(ws, &id);
             let _removed = ws.workspace.remove_server(&id);
-            // its names are looked at now, and then every few hours
+            // the timer asks DNS for the names of this server right away (0 means "never asked"), and then every four hours
             ws.vm.names_at = 0;
             ws.server_open = None;
             out.push(Effect::Save);

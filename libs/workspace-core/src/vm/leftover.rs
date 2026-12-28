@@ -1,6 +1,8 @@
-//! The DNS names of a server that left the list. Its address goes back to the provider, who gives it to somebody else: a name that still
-//! points there is his from then on. So the names are written down when the server goes, DNS is asked again and again, and a name leaves the
-//! list as soon as it points somewhere else or nowhere.
+//! Finds DNS names that still point to a deleted server.
+//!
+//! Example: `mail.example.org` points to 192.0.2.7, and the server with that address is deleted. The provider rents 192.0.2.7 to its next
+//! customer, who then receives everything that is sent to `mail.example.org`. So the app remembers the names when a server is deleted and asks
+//! DNS for them every few hours. A name leaves the list when its record is gone or points to another address.
 
 use std::net::IpAddr;
 
@@ -12,43 +14,45 @@ use crate::{
     words::Words,
 };
 
-/// The most names that are remembered: the oldest go first.
+/// The most names that are remembered. When there are more, the oldest ones are dropped.
 const MOST: usize = 200;
 
-/// One name that pointed to a server which is gone.
+/// One DNS name that pointed to a server which was deleted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leftover {
-    /// `mail.example.org`.
+    /// For example `mail.example.org`.
     pub name: String,
-    /// The domain of the workspace the name is in; `None`: it is in none.
+    /// The domain of the workspace that the name belongs to, for example `example.org`. `None` when the domain is managed somewhere else.
     pub zone: Option<String>,
-    /// The address of the server that is gone.
+    /// The address of the deleted server.
     pub address: IpAddr,
-    /// What the last look found.
+    /// What DNS answered last.
     pub seen: Seen,
 }
 
-/// What a look at a name found.
+/// What is known about a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Seen {
-    /// Nobody looked yet.
+    /// DNS has yet to be asked.
     NotYet,
     /// The name still points to the address.
     StillThere,
 }
 
-/// What one look came to.
+/// The result of one DNS lookup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Points {
+    /// The name points to the address of the deleted server.
     ToIt,
+    /// The name points to another address, or its record is gone.
     Elsewhere,
-    /// DNS did not answer.
+    /// DNS gave no answer, so the name stays on the list.
     NoAnswer,
 }
 
 impl Leftover {
-    /// Whether the name still points to the address of the server that is gone.
+    /// Asks DNS whether the name still points to the address of the deleted server.
     pub fn look(&self, dns: &dyn DnsLookup) -> Points {
         let kind = if self.address.is_ipv4() { Kind::A } else { Kind::Aaaa };
         match dns.lookup(&self.name, kind) {
@@ -58,20 +62,20 @@ impl Leftover {
         }
     }
 
-    /// The line that says it.
+    /// The warning for the window: which name still points to which address.
     #[must_use]
     pub fn words(&self) -> Words {
         Words::new("azworkspace-vm-leftover").arg("name", &self.name).arg("address", self.address)
     }
 }
 
-/// The addresses the list knows of a server.
+/// The IP addresses that the workspace has for a server.
 fn addresses_of(server: &Server) -> Vec<IpAddr> {
     [Some(server.host.as_str()), server.ipv4.as_deref()].into_iter().flatten().filter_map(|text| text.trim_matches(['[', ']']).parse().ok()).collect()
 }
 
 impl Workspace {
-    /// Writes down the names of the server `id`, which is about to leave the list.
+    /// Remembers the DNS names of the server `id`. Called just before the server is removed from the workspace.
     pub(crate) fn remember_names_of(&mut self, id: &str) {
         let Some(server) = self.server(id) else { return };
         let addresses = addresses_of(server);
@@ -87,7 +91,8 @@ impl Workspace {
         self.leftovers.drain(..over);
     }
 
-    /// Notes what a look found: a name that points somewhere else is settled, and one whose address belongs to a server of the list again.
+    /// Takes over the answers of DNS. A name is dropped when it points somewhere else, and also when its address belongs to a server of this
+    /// workspace again, for example because the provider gave the same address to a new one.
     pub fn note_leftovers(&mut self, looked: &[(Leftover, Points)]) {
         let ours: Vec<IpAddr> = self.servers.iter().flat_map(addresses_of).collect();
         self.leftovers.retain_mut(|left| {
