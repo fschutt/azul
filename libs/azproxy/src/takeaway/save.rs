@@ -103,13 +103,29 @@ fn file(from: &Path, to: &Path) -> Result<(), Failure> {
 }
 
 /// Whether there is room at `to` for what does not lie on the same disk.
-fn room(listing: &Listing, sources: &[&Path], to: &Path) -> Result<(), Failure> {
+fn room(listing: &Listing, root: &Path, runner: Option<&Path>, to: &Path) -> Result<(), Failure> {
     let disk = |path: &Path| fs::metadata(path).map(|meta| meta.dev());
     let target = disk(to).map_err(|error| trouble(to, &error))?;
-    if sources.iter().all(|source| disk(source).is_ok_and(|disk| disk == target)) {
+    // One that cannot be looked at counts as another disk: the check is then too strict, never too loose.
+    let is_elsewhere = |path: PathBuf| !disk(&path).is_ok_and(|disk| disk == target);
+    let mut needed = 0u64;
+    for site in &listing.sites {
+        if let Some((_, amount)) = site.version.filter(|_| is_elsewhere(root.join("sites"))) {
+            needed = needed.saturating_add(amount.bytes);
+        }
+        let Some(runner) = runner else { continue };
+        for (name, amount) in &site.data {
+            if is_elsewhere(runner.join("mounts").join(&site.host).join(name)) {
+                needed = needed.saturating_add(amount.bytes);
+            }
+        }
+        if site.replaced.files > 0 && is_elsewhere(runner.join("old").join(&site.host)) {
+            needed = needed.saturating_add(site.replaced.bytes);
+        }
+    }
+    if needed == 0 {
         return Ok(());
     }
-    let needed: u64 = listing.sites.iter().map(|site| site.version.map_or(0, |(_, amount)| amount.bytes) + site.replaced.bytes + site.data.iter().map(|(_, amount)| amount.bytes).sum::<u64>()).sum();
     let free = azrun::files::free(to).ok_or_else(|| Failure::new(exit::FAILED, "disk", format!("the system does not say how much is free at {}", to.display())))?;
     if needed.saturating_add(LEAVE_FREE) > free {
         return Err(Failure::new(exit::FAILED, "disk", format!("{} lies on another disk with {} free, and {} have to go there", to.display(), size(free), size(needed))));
@@ -138,10 +154,7 @@ pub fn save(root: &Path, runner: Option<&Path>, to: &Path, now: u64) -> Result<O
     if meta.mode() & 0o077 != 0 {
         return Err(Failure::config("dir-too-open", format!("{} is open to other users: chmod 700 it", to.display())));
     }
-    let mut sources = vec![root];
-    sources.extend(runner);
-    let there: Vec<&Path> = sources.into_iter().filter(|path| path.is_dir()).collect();
-    room(&listing, &there, to)?;
+    room(&listing, root, runner, to)?;
     let stamp: String = utc(now).chars().map(|c| match c { ' ' => '-', ':' => '.', c => c }).collect();
     let taken = |name: &str| fs::symlink_metadata(to.join(name)).is_ok() || fs::symlink_metadata(to.join(format!("{name}.part"))).is_ok();
     let name = std::iter::once(stamp.clone()).chain((2..1000).map(|number| format!("{stamp}-{number}"))).find(|name| !taken(name)).ok_or_else(|| Failure::new(exit::FAILED, "exists", format!("{} is full of folders of this second", to.display())))?;
@@ -194,6 +207,11 @@ fn fill(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, whol
                 file(&visitors, &to.join("visitors.txt"))?;
             }
         }
+        if let Some(access) = place.map(|from| crate::visitor::access::file(&Store::new(from))) {
+            if is_file(&access)? {
+                file(&access, &to.join("access.txt"))?;
+            }
+        }
         sync(&to)?;
     }
     if !run.others.is_empty() {
@@ -225,6 +243,9 @@ fn how_to(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, wh
         if let Some(runner) = runner.filter(|_| !site.data.is_empty()) {
             let (own, at, user) = (owner(runner), runner.display(), user_of(runner));
             text.push_str(&format!("  # the files of the app\n  install -d -m 0750{own} {at}/mounts {at}/mounts/{host}\n  cp -R {host}/data/. {at}/mounts/{host}/\n  chown -R {user}:{user} {at}/mounts/{host}\n  find {at}/mounts/{host} -type d -exec chmod 0750 {{}} +\n  find {at}/mounts/{host} -type f -exec chmod 0640 {{}} +\n"));
+        }
+        if site.access {
+            text.push_str(&format!("  # how visitors sign in, before the deploy: without it the website would be open, and its visitors would be strangers to the app\n  install -d -m 0700{own} {root}/sites {root}/sites/{host} {root}/sites/{host}/visitor\n  install -m 0600{own} {host}/access.txt {root}/sites/{host}/visitor/access.txt\n", own = owner(root), root = root.display()));
         }
         if site.version.is_some() {
             text.push_str(&how_to_deploy(site, whole, part.join(host).join("site.sdt").is_file()));

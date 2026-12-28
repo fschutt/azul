@@ -58,7 +58,7 @@ fn a_new_server_answers_the_authority_as_the_others_do_and_orders_nothing() {
     let dir = TempDir::new("azproxy-certshare");
     let limits = Limits::default();
     let (a, b) = (server(&dir, "a", &[HOST, WWW]), server(&dir, "b", &[HOST, WWW]));
-    put(&a, HOST, &pki::make(&[HOST, WWW], pki::LONG, 1));
+    put(&a, HOST, &pki::make(&[HOST, WWW], (pki::LONG.0, NOW + 10 * 86_400), 1));
     let thumbprint = on_authority(&a, &[WWW]);
     let shown = look(&a, HOST);
     look(&b, HOST);
@@ -80,11 +80,11 @@ fn a_new_server_answers_the_authority_as_the_others_do_and_orders_nothing() {
     for file in [site.acme_file(), site.acme_orderer_file()] {
         std::fs::remove_file(file).unwrap();
     }
-    let longer = pki::make(&[HOST, WWW], (pki::LONG.0, pki::LONG.1 + 86_400), 1);
+    let longer = pki::make(&[HOST, WWW], pki::LONG, 1);
     put(&a, HOST, &longer);
     look(&a, HOST);
     let given = export(&a, HOST, "main", Some(&member("eu1")), &limits, NOW).unwrap();
-    let _ = take(&b, HOST, "main", &given, &limits, NOW);
+    assert!(matches!(take(&b, HOST, "main", &given, &limits, NOW).unwrap(), Shared::Taken(_)));
     assert!(!site.acme_file().exists());
 }
 
@@ -138,4 +138,45 @@ fn a_server_with_another_account_takes_the_certificate_alone() {
     let site = b.site(HOST).unwrap();
     assert!(site.bundle_file().exists() && !site.acme_file().exists() && !site.acme_hold_file().exists());
     assert_eq!(Store::read_text(&b.acme_thumbprint_file()).unwrap().trim(), own);
+}
+
+/// The seal of an answer is made with a public key that everybody can have: only the server that the list names can make one that is taken.
+#[test]
+fn an_answer_that_another_made_is_refused() {
+    let dir = TempDir::new("azproxy-certshare");
+    let (a, b, asker) = (server(&dir, "a", &[HOST]), server(&dir, "b", &[HOST]), [7u8; 40]);
+    let by = azlin_mesh::Id::of(&a.link_key().unwrap().verify_keys());
+    let rng = &mut azul_crypto::rng::OsRng;
+    let made = signed(&a, "main", HOST, &asker, b"answer\nmore", rng, NOW).unwrap();
+    assert_eq!(opened(&made, &by, "main", HOST, &asker, NOW + 60).unwrap(), b"answer\nmore");
+    let mut changed = made.to_vec();
+    *changed.last_mut().unwrap() ^= 1;
+    let forged = signed(&b, "main", HOST, &asker, b"answer", rng, NOW).unwrap();
+    for (what, bytes, network, host, asker, now) in [
+        ("another server", forged.as_slice(), "main", HOST, asker, NOW),
+        ("another answer", changed.as_slice(), "main", HOST, asker, NOW),
+        ("another network", made.as_slice(), "other", HOST, asker, NOW),
+        ("another site", made.as_slice(), "main", WWW, asker, NOW),
+        ("another question", made.as_slice(), "main", HOST, [8u8; 40], NOW),
+        ("an old one", made.as_slice(), "main", HOST, asker, NOW + 2 * 86_400),
+        ("no proof", b"{}".as_slice(), "main", HOST, asker, NOW),
+    ] {
+        assert!(opened(bytes, &by, network, host, &asker, now).is_err(), "{what}");
+    }
+}
+
+/// A file that cannot be read is no missing one: what is there is not replaced by a guess.
+#[test]
+fn a_certificate_that_cannot_be_read_is_not_replaced() {
+    let dir = TempDir::new("azproxy-certshare");
+    let limits = Limits::default();
+    let (a, b) = (server(&dir, "a", &[HOST]), server(&dir, "b", &[HOST]));
+    put(&a, HOST, &pki::make(&[HOST], pki::LONG, 1));
+    look(&a, HOST);
+    let given = export(&a, HOST, "main", None, &limits, NOW).unwrap();
+    let site = b.site(HOST).unwrap();
+    perm::make_private_dir(&site.tls_dir()).unwrap();
+    perm::write_file(&site.bundle_file(), b"damaged", 0o600, true).unwrap();
+    assert!(take(&b, HOST, "main", &given, &limits, NOW).is_err());
+    assert_eq!(std::fs::read(site.bundle_file()).unwrap(), b"damaged");
 }
