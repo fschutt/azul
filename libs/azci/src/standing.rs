@@ -36,7 +36,7 @@ impl KeptFor {
             Stands::Pull => KeptFor::Pull(name),
             // a branch that gets secrets too is not the main one: what it keeps is its own
             Stands::Named(branch) => KeptFor::Side(format!("refs/heads/{branch}")),
-            Stands::Side(_) | Stands::Files | Stands::Shut(_) | Stands::NotKnown(_) => KeptFor::Side(name),
+            Stands::Side(_) | Stands::Files | Stands::StartedBelow | Stands::Shut(_) | Stands::NotKnown(_) => KeptFor::Side(name),
         }
     }
 
@@ -48,6 +48,13 @@ impl KeptFor {
                 Ok(true) | Err(_) => KeptFor::Pull(full.to_string()),
             },
             (standing, _) => standing,
+        }
+    }
+
+    pub fn is_pull(&self) -> bool {
+        match self {
+            KeptFor::Pull(_) => true,
+            KeptFor::Main | KeptFor::Side(_) | KeptFor::Unsaid => false,
         }
     }
 
