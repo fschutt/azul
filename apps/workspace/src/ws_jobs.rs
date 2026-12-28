@@ -84,9 +84,10 @@ pub(crate) enum WsJob {
     /// Read the lines of `domain` back from DNS: `source` says whom to ask (the zone's own name
     /// servers, each one by itself, a public resolver, or a server the user named), `ptr` the
     /// reverse name of the mail server to look at too.
-    Look { domain: String, records: Vec<Expected>, source: CheckSource, ptr: Option<PtrSpec>, services: Services },
+    /// `holder`: the lines that say who has the mail today.
+    Look { domain: String, records: Vec<Expected>, holder: Vec<Expected>, source: CheckSource, ptr: Option<PtrSpec>, services: Services },
     /// Make the link that has the provider add the lines of `domain` (signed by the signing service).
-    ApplyLink { domain: String, discovery: Box<Discovery>, spec: MailSpec, services: Services },
+    ApplyLink { domain: String, discovery: Box<Discovery>, spec: MailSpec, groups: Option<&'static str>, services: Services },
     /// Take the key the user pasted into the key store of the device. The text is in this job and
     /// nowhere else; it is no file and never in the workspace file. `keyring`: the keyring of the
     /// services that made the job; `None` in a sample run, which keeps it in memory and touches no keyring.
@@ -285,7 +286,7 @@ pub(crate) enum WsResult {
     CfChecked { domain: String, company: crate::ws_cloudflare::Company, key: crate::ws_cloudflare::KeyFrom, result: Result<crate::ws_cloudflare::Works, Words> },
     /// What was written at Cloudflare.
     CfWritten { domain: String, company: crate::ws_cloudflare::Company, result: Result<WriteReport, Words> },
-    Looked { domain: String, records: Vec<Expected>, view: Box<AdvancedView>, at: u64 },
+    Looked { domain: String, records: Vec<Expected>, holder: azworkspace_core::mail_move::Holder, view: Box<AdvancedView>, at: u64 },
     ApplyLink { domain: String, result: Result<String, Words> },
     KeyReady(Result<KeyRef, Words>),
     HostScanned { server: String, result: Result<HostTrust, Words> },
@@ -426,7 +427,7 @@ fn states_from(records: &[Expected], view: &AdvancedView) -> Vec<Expected> {
 /// The link that has the provider add the lines, signed. When that way is not there (no signing
 /// service, one that does not answer or refuses, a provider without our template, name servers of
 /// the user's own) the answer is the calm sentence of the lines to copy, never a failure.
-fn apply_link(found: &Discovery, spec: &MailSpec, services: &Services) -> Result<String, Words> {
+fn apply_link(found: &Discovery, spec: &MailSpec, groups: Option<&str>, services: &Services) -> Result<String, Words> {
     let variables = domain_connect::mail_variables(spec)?;
     let settings = found.settings.as_ref().ok_or_else(|| Words::new("azworkspace-dc-no-sync"))?;
     let request = ApplyRequest {
@@ -435,7 +436,7 @@ fn apply_link(found: &Discovery, spec: &MailSpec, services: &Services) -> Result
         zone: &found.zone,
         host: found.host.as_deref(),
         variables: &variables,
-        groups: None,
+        groups,
         state: None,
         order: SignatureOrder::default(),
     };
@@ -447,7 +448,7 @@ fn apply_link(found: &Discovery, spec: &MailSpec, services: &Services) -> Result
         // the page offers the link only where the app cannot write the lines itself
         cloudflare_token: false,
         own_servers: dns_path::own_servers(dns.as_ref(), &found.zone, &found.name_servers, &server_ips),
-        lines: dns_records::mail_records(spec).len(),
+        lines: if groups.is_some() { 1 + spec.dkim.len() } else { dns_records::mail_records(spec).len() },
     };
     match dns_path::apply_or_rows(&input, &request, services.signer.as_deref()) {
         Applied::Link { url, .. } => Ok(url),
@@ -677,16 +678,17 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = crate::ws_cloudflare::write_from(services.http.as_ref(), services.keyring.as_ref(), limits, &wanted, company, token, replace);
             WsResult::CfWritten { domain, company, result }
         }
-        WsJob::Look { domain, records, source, ptr, services } => {
+        WsJob::Look { domain, records, holder, source, ptr, services } => {
             let at = now();
             let net = services.zone_net_for(&records);
+            let holder = azworkspace_core::mail_move::holder_of(&azworkspace_core::zone_net::check_zone(net.as_ref(), &domain, &holder, &source).records);
             let request = AdvancedRequest { zone: domain.clone(), records: records.clone(), source, ptr };
             let view = advanced::advanced(net.as_ref(), &request, i64::try_from(at).unwrap_or(i64::MAX));
             let records = states_from(&records, &view);
-            WsResult::Looked { domain, records, view: Box::new(view), at }
+            WsResult::Looked { domain, records, holder, view: Box::new(view), at }
         }
-        WsJob::ApplyLink { domain, discovery, spec, services } => {
-            let result = apply_link(&discovery, &spec, &services);
+        WsJob::ApplyLink { domain, discovery, spec, groups, services } => {
+            let result = apply_link(&discovery, &spec, groups, &services);
             WsResult::ApplyLink { domain, result }
         }
         WsJob::KeepShare { name, part, keyring } => {
@@ -912,12 +914,12 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 }
             }
         }
-        WsResult::Looked { domain, records, view: found, at } => {
+        WsResult::Looked { domain, records, holder, view: found, at } => {
             let view = ws.domain_view(&domain);
             view.adv = Some(found);
             view.looked_at = at;
             ws.workspace.note_lines(&domain, records, at);
-            Next::save()
+            crate::ws_mail_move::looked(ws, &domain, holder)
         }
         WsResult::ApplyLink { domain, result } => match result {
             Ok(url) => {

@@ -193,6 +193,11 @@ fn add_card(ws: &Ws, app: &RefAny) -> Dom {
 
 // ---- the names of one domain ----
 
+/// Whether the provider's page may add the lines of `domain` now.
+fn page_may_write(ws: &Ws, domain: &str) -> bool {
+    ws.workspace.domain(domain).is_none_or(|entry| azworkspace_core::mail_move::template_groups(entry).is_ok())
+}
+
 /// How long ago a look was, in words.
 pub(crate) fn ago(at: u64) -> String {
     ws_look::ago_seconds(azul_appkit::update::unix_now().saturating_sub(at))
@@ -203,6 +208,7 @@ fn names(m: &Manager, app: &RefAny) -> Dom {
     match current_domain(&m.ws) {
         Some(domain) => {
             let mut parts = names_of(m, app, &domain);
+            parts.extend(crate::ws_mail_move::card_of(&m.ws, app, &domain));
             parts.extend(crate::ws_certificate::card_of(&m.ws, app, &domain));
             parts.extend(crate::ws_move_dns_sheets::card_of(&m.ws, app, &domain));
             parts.extend(crate::ws_zone_ui::card_of(&m.ws, app, &domain));
@@ -230,7 +236,10 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
     let records = ws.workspace.lines_to_have(domain);
     let mut children = vec![header(ws, app, view, &records)];
     if records.is_empty() {
-        let (words, add) = if ws.workspace.first_mail_server().is_some() {
+        let is_planned = ws.workspace.domain(domain).is_some_and(|entry| entry.mail_server.is_some());
+        let (words, add) = if is_planned {
+            ("azworkspace-names-lines-later", button(app, "azworkspace-half-do-mail", "workspace-names-set-up-mail", Act::Resume))
+        } else if ws.workspace.first_mail_server().is_some() {
             ("azworkspace-half-no-mail-there", button(app, "azworkspace-half-use-for-mail", "workspace-names-use-for-mail", Act::Half(ws_half::HalfAct::MailAt(domain.to_string()))))
         } else {
             let get = ws_half::HalfAct::Get { need: Need::MailServer, whom: vec![Thing::Domain(domain.to_string())] };
@@ -292,7 +301,7 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core:
             ));
         }
         children.push(page_bar(app, &page_commands(ws, view, Way::Own, has_records)));
-    } else if view.connect_offered() {
+    } else if view.connect_offered() && page_may_write(ws, domain) {
         let name = provider.unwrap_or_default();
         children.push(heading(&t_args("azworkspace-who-title", &[("provider", Arg::from(name.as_str()))])));
         children.push(muted(&t_args("azworkspace-who-found", &[("provider", Arg::from(name.as_str()))])));
@@ -309,6 +318,8 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core:
         if let Some(words) = &view.failed {
             children.push(muted(&ws_look::say(words)));
         } else if let (Some(_), azworkspace_core::domain_connect::Route::Checklist { why }) = (&view.discovery, view.route()) {
+            children.push(muted(&ws_look::say(&why)));
+        } else if let Some(Err(why)) = ws.workspace.domain(domain).map(azworkspace_core::mail_move::template_groups) {
             children.push(muted(&ws_look::say(&why)));
         }
         children.push(page_bar(app, &page_commands(ws, view, Way::Own, has_records)));
