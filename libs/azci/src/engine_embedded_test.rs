@@ -18,7 +18,7 @@ fn the_patch_set_of_the_manifest_is_the_one_of_the_commit_that_is_pinned() {
         set, ENGINE_PATCH_SET,
         "tools.json has other patches than the commit of the fork that Cargo.toml pins: pin a commit that has them and name its set here"
     );
-    assert!(set.starts_with("sha384:248eb0e85969"));
+    assert!(set.starts_with("sha384:3d4710e0dcf0"));
 }
 
 #[test]
