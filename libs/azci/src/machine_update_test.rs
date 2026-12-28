@@ -152,8 +152,6 @@ fn jobs_that_do_not_end_leave_everything_as_it_was() {
 
 #[test]
 fn after_a_cut_at_any_call_a_good_program_runs() {
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
     let mut cuts = 0;
     for (name, new) in [("cut-good", says("0.2.0", "new")), ("cut-broken", says("0.2.0", "broken"))] {
         for at in 0..12 {
@@ -161,10 +159,11 @@ fn after_a_cut_at_any_call_a_good_program_runs() {
             let files = put(&dir, &new);
             let mut machine = Made { cut_at: Some(at), ..Made::default() };
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| go(&files, &mut machine)));
-            if done.is_ok() {
-                continue;
+            match done {
+                Ok(_) => continue,
+                Err(what) if what.downcast_ref::<&str>() == Some(&"cut") => cuts += 1,
+                Err(what) => std::panic::resume_unwind(what),
             }
-            cuts += 1;
             assert!(files.program.is_file());
             let mut machine = Made::default();
             let report = go_on(files.clone(), &mut machine, &mut |_| {}).unwrap().unwrap();
@@ -174,7 +173,6 @@ fn after_a_cut_at_any_call_a_good_program_runs() {
             assert_eq!(unfinished(&files).unwrap(), None);
         }
     }
-    std::panic::set_hook(hook);
     assert!(cuts >= 8, "only {cuts} cuts");
 }
 
