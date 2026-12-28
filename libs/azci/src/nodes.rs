@@ -10,6 +10,9 @@ use crate::{
     system,
 };
 
+/// `--node any`: the scheduler picks this machine or a member of the network. No node has this name.
+pub const ANY: &str = "any";
+
 /// How a node was added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -81,6 +84,9 @@ fn unknown(store: &Store, name: &str, members: &[String]) -> String {
 pub fn resolve_in(store: &Store, name: &str, this: Option<&str>, members: &[String]) -> Result<Resolved, String> {
     if name == "here" || this.is_some_and(|this| this == name) {
         return Ok(Resolved::Here);
+    }
+    if name == ANY {
+        return Err("--node any is for azci run: it picks the machine that a new job goes to\nNext: azci list shows where a job runs".to_string());
     }
     let ssh = match Node::load(store, name) {
         Ok(node) => Some(node),

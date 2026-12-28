@@ -287,27 +287,18 @@ pub trait Memory {
     fn dir_hits(&self, node: &str, entry: &Entry) -> Vec<(String, Hit)>;
 }
 
-/// The node where a job goes: the one that has a directory cache for it (an exact key before a restore key), else the one that ran
-/// it last, else the first free one.
-pub fn affinity(memory: &dyn Memory, entry: &Entry, free: &[&str]) -> usize {
-    let last = memory.last_node(entry);
-    let mut best = (0u8, 0usize);
-    for (at, node) in free.iter().enumerate() {
-        let hits = memory.dir_hits(node, entry);
-        let mut score = 0u8;
-        if hits.iter().any(|(_, hit)| *hit == Hit::Exact) {
-            score += 4;
-        } else if hits.iter().any(|(_, hit)| *hit != Hit::Miss) {
-            score += 2;
-        }
-        if last.as_deref() == Some(*node) {
-            score += 1;
-        }
-        if score > best.0 {
-            best = (score, at);
-        }
-    }
-    best.1
+/// How well a node knows a job, for the scheduler (`plan::NodeReport::knows`): a directory cache of an exact key counts more than one of a restore key,
+/// and that more than the last run of the job.
+pub fn knows(memory: &dyn Memory, entry: &Entry, node: &str) -> u8 {
+    let hits = memory.dir_hits(node, entry);
+    let cached = if hits.iter().any(|(_, hit)| *hit == Hit::Exact) {
+        4
+    } else if hits.iter().any(|(_, hit)| *hit != Hit::Miss) {
+        2
+    } else {
+        0
+    };
+    cached + u8::from(memory.last_node(entry).as_deref() == Some(node))
 }
 
 /// The words for what the directory caches of a job would find: `dir cache hit`, `dir cache: restore key`, `dir cache miss`.

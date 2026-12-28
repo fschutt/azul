@@ -247,3 +247,29 @@ fn the_sha256_of_a_file_is_made_without_a_program() {
     assert_eq!(sha256(&file).unwrap(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     assert!(sha256(&file.with_extension("missing")).is_err());
 }
+
+/// The first jobs of a new machine start together: one fetches the Wasmer, the others wait and find it.
+#[test]
+fn two_first_jobs_fetch_the_wasmer_once() {
+    let root = Scratch::new(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-fetch-once-{}", std::process::id())));
+    let store = Store { root: root.to_path_buf() };
+    let there = store.root.join("there");
+    let fetched = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                once(&store, Duration::from_secs(20), &|| there.is_file(), &|| {
+                    fetched.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(100));
+                    std::fs::write(&there, "x").map_err(|e| e.to_string())
+                })
+                .unwrap();
+            });
+        }
+    });
+    assert_eq!(fetched.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // a fetch that failed leaves the turn to the next one
+    std::fs::remove_file(&there).unwrap();
+    assert_eq!(once(&store, Duration::from_secs(1), &|| there.is_file(), &|| Err("no network".to_string())), Err("no network".to_string()));
+    assert_eq!(once(&store, Duration::from_secs(1), &|| there.is_file(), &|| Ok(())), Ok(()));
+}

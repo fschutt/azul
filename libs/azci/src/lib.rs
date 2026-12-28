@@ -963,6 +963,12 @@ fn on_nodes(store: &Store, names: &[String], via: Option<nodes::Via>, args: &[St
     let [name] = names else {
         return Err("only split takes several --node".to_string());
     };
+    if name == nodes::ANY && args.first().is_some_and(|a| a == "run") {
+        return match via {
+            Some(_) => Err("--node any asks the members of the network: --via is for one node with a name".to_string()),
+            None => run_anywhere(store, &args[1..], given).map(Some),
+        };
+    }
     let picked = nodes::pick(name, nodes::resolve(store, name)?, via)?;
     if args.first().is_some_and(|a| a == "run") && args.get(1).is_some_and(|a| is_ci_form(a)) {
         // the jobs of a run go to that machine only; without --node they go to every member of the network
@@ -980,6 +986,49 @@ fn on_nodes(store: &Store, names: &[String], via: Option<nodes::Via>, args: &[St
         nodes::Resolved::Ssh(node) => on_node(store, &node, args, given).map(Some),
         other => nodes::on_other(store, &other, args, given),
     }
+}
+
+/// `azci run --node any`: the scheduler picks this machine or a member of the network, and the job starts there.
+fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Result<u8, String> {
+    // the jobs of a workflow run go to every machine of the network without --node too
+    if args.first().is_some_and(|a| is_ci_form(a)) {
+        return run_form(store, args, given);
+    }
+    let mut run = parse_run(args)?;
+    if run.native {
+        return Err("--native runs the command on this machine, in this folder: --node and --out are for another one".to_string());
+    }
+    run.wanted.given = given.clone();
+    // the tools add the secrets that they read
+    tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?;
+    let command = &run.spec.command;
+    let mut here = plan::local_report();
+    if run.out.is_some() {
+        here.state = plan::State::Refuses("--out copies the files of a job on another machine".to_string());
+    } else if let Err(why) = rights::admit(rights::Asked::By(rights::Origin::Here), command) {
+        here.state = plan::State::Refuses(why.to_string());
+    }
+    let mut nodes = vec![here];
+    for (name, report) in plan::members_of(store) {
+        let Some(mut report) = report else {
+            eprintln!("AzCI: {} does not answer", terminal::plain(&name));
+            continue;
+        };
+        if let (plan::State::Open, Err(why)) = (&report.state, member_takes(&name, &report, &run)) {
+            report.state = plan::State::Refuses(why.to_string());
+        }
+        nodes.push(report);
+    }
+    let (at, why) = plan::best(&plan::PlanJob::in_wasm(command, plan::this_arch()), &nodes).map_err(|why| format!("no machine takes the job:\n  {}", terminal::plain(&why.join("\n  "))))?;
+    eprintln!("AzCI: on {}: {}", terminal::plain(&nodes[at].name), terminal::plain(&why));
+    crate::run(store, args, (at > 0).then_some(nodes[at].name.as_str()), given)
+}
+
+/// Whether a member takes the command with its secrets, as far as this machine knows: the member decides again.
+fn member_takes(name: &str, report: &plan::NodeReport, run: &Run) -> Result<(), refusal::Refusal> {
+    report.takes.takes(&rights::kinds_of(&run.spec.command))?;
+    let denied = rights::of_machine(name)?.denied(run.wanted.names.iter().map(String::as_str));
+    denied.into_iter().next().map_or(Ok(()), |(_, why)| Err(why))
 }
 
 fn on_node(store: &Store, node: &node::Node, args: &[String], given: &secrets::Given) -> Result<u8, String> {

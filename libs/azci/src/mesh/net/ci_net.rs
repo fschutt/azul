@@ -18,6 +18,8 @@ use crate::{
     ci_remote::{Facts, Member, Parts},
     fsio,
     job::Store,
+    plan::{self, NodeReport},
+    workflow::{Arch, Os},
 };
 
 use super::{
@@ -74,7 +76,22 @@ pub fn facts_of(pong: &Value) -> Facts {
         closed: ci["closed"].as_str().unwrap_or("").chars().take(200).collect(),
         takes: crate::rights::Takes::of(&pong["rights"]),
         load: ci["load"].as_f64().filter(|load| load.is_finite() && *load >= 0.0).unwrap_or(0.0),
+        busy: [&ci["busy"], &pong["jobs"]].iter().filter_map(|n| usize::try_from(n.as_u64()?).ok()).fold(0, usize::saturating_add),
+        report: Some(report_of(pong)),
     }
+}
+
+/// What the machine is. The tools that it holds are not in a pong.
+fn report_of(pong: &Value) -> NodeReport {
+    let word = |value: &Value| value.as_str().unwrap_or("").to_string();
+    let os = plan::os_of(&word(&pong["os"])).unwrap_or(Os::Unknown);
+    let cores = pong["cores"].as_u64().unwrap_or(1).clamp(1, 4096) as u32;
+    let mut report = NodeReport::new("", os, plan::arch_of(&word(&pong["arch"])).unwrap_or(Arch::Unknown), cores);
+    report.memory_mb = pong["ci"]["memory_mb"].as_u64().unwrap_or(0);
+    report.kvm = pong["kvm"].as_bool().unwrap_or(false);
+    report.kvm_why = word(&pong["kvm_why"]).chars().take(200).collect();
+    report.native_linux = crate::native_linux::names_of_facts(&word(&pong["ci"]["native_linux"]));
+    report
 }
 
 /// The part of a pong that [`facts_of`] reads. `busy` is the number of workflow jobs that run for others.
@@ -87,7 +104,8 @@ pub fn pong_part(store: Option<&Store>, slots: usize, busy: usize) -> Value {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     serde_json::json!({
         "v": ci_ask::PROTOCOL, "engine": crate::ci_cache::engine_mark(), "slots": slots, "busy": busy, "closed": closed,
-        "load": crate::system::load_average().unwrap_or(0.0) / cores as f64,
+        "load": crate::system::load_average().unwrap_or(0.0) / cores as f64, "memory_mb": plan::memory_mb(),
+        "native_linux": crate::native_linux::names_here().into_iter().collect::<Vec<_>>().join(","),
     })
 }
 
@@ -101,9 +119,17 @@ pub struct Fleet {
 impl Fleet {
     /// Asks every other member, and returns when each has answered or a few seconds are over. A machine in no network has no members.
     pub fn start(store: &Store) -> Result<Fleet, String> {
-        let stop = Arc::new(AtomicBool::new(false));
         // the watcher starts runs without a person: no keyring asks then
-        let home = if std::io::IsTerminal::is_terminal(&std::io::stdin()) { Home::open()? } else { Home::open_quietly()? };
+        Fleet::ask(store, if std::io::IsTerminal::is_terminal(&std::io::stdin()) { Home::open()? } else { Home::open_quietly()? })
+    }
+
+    /// [`Fleet::start`] for a command that only shows something: the keyring never asks.
+    pub fn look(store: &Store) -> Result<Fleet, String> {
+        Fleet::ask(store, Home::open_quietly()?)
+    }
+
+    fn ask(store: &Store, home: Home) -> Result<Fleet, String> {
+        let stop = Arc::new(AtomicBool::new(false));
         if members::load(&home)?.is_none() {
             return Ok(Fleet { members: Vec::new(), stop, thread: None });
         }

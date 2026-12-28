@@ -33,11 +33,13 @@ use crate::{
     end::{Basis, HadBegun, Judged, Silent},
     fsio::io_error,
     job::{Job, Spec, State, Status, Store},
+    plan::{self, NodeReport},
     remote::{self, Record},
     retention,
     rights::{Judge, Takes},
     runner,
     tool_use::{self, Used},
+    workflow::{Arch, Os},
 };
 
 /// A machine that has not answered for this long takes no new job.
@@ -69,6 +71,10 @@ pub struct Facts {
     pub takes: Takes,
     /// The load of its processor, 1.0 for one busy program on each core.
     pub load: f64,
+    /// The jobs that run there for others, those of workflows and commands together.
+    pub busy: usize,
+    /// What it is, for the scheduler. `None` until it has answered.
+    pub report: Option<NodeReport>,
 }
 
 /// A machine of the network. The thread that asks it (`mesh/net/ci_net.rs`) writes the facts, the run reads them.
@@ -98,7 +104,7 @@ impl Member {
 
     /// Whether the machine can take jobs of this azci at all. A machine that never answered may.
     pub fn fits(&self) -> Result<(), NotHere> {
-        if matches!(self.name.as_str(), "here" | "local") {
+        if matches!(self.name.as_str(), "here" | "local" | crate::nodes::ANY) {
             return Err(NotHere::Name);
         }
         let facts = self.now();
@@ -114,6 +120,21 @@ impl Member {
             return Err(NotHere::OtherEngine { theirs: facts.engine, mine });
         }
         Ok(())
+    }
+
+    /// The machine as the scheduler sees it: what it is, what it has to do, and why it takes no job when it takes none. `None` for one that has not
+    /// answered.
+    pub fn report(&self) -> Option<NodeReport> {
+        let facts = self.now();
+        let mut report = facts.report.clone()?;
+        report.name.clone_from(&self.name);
+        report.jobs_at_once = u32::try_from(facts.slots.max(1)).ok();
+        report.press(facts.load, facts.busy, facts.slots);
+        report.takes = facts.takes;
+        if let Err(why) = self.fits().map_err(|why| why.to_string()).and_then(|()| self.open()) {
+            report.state = plan::State::Refuses(why);
+        }
+        Some(report)
     }
 
     /// Whether it takes a job now.
@@ -376,8 +397,11 @@ impl Launcher for Away {
         self.member.open()
     }
 
-    fn load(&self) -> f64 {
-        self.member.now().load
+    fn report(&self) -> NodeReport {
+        let facts = self.member.now();
+        let mut report = facts.report.unwrap_or_else(|| NodeReport::new(&self.member.name, Os::Unknown, Arch::Unknown, 1));
+        report.press(facts.load, 0, 1);
+        report
     }
 
     fn start(&mut self, entry: &Entry, needed: &[String]) -> Result<Box<dyn Running>, String> {
