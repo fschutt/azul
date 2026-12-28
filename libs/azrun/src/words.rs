@@ -320,7 +320,7 @@ impl Kept {
             Kept::Files => "files only, so no app starts: the Linux of this server has no rules for ports, and a website that gets out of its engine could connect to the ports of the others. It needs Linux 6.7 or newer; the full protection is there from Linux 6.12 on",
             Kept::FilesAgreed => "files only: the Linux of this server has no rules for ports, and azrun was told to go without them (--without-port-rules). A website that gets out of its engine can connect to the ports of the others",
             Kept::FilesAndPorts => "the engine keeps each app to its own connections, the kernel to its own files and ports",
-            Kept::Profile => "the engine keeps each app to its own connections, the sandbox of macOS to its own files, ports and program. A Mac has no list of system calls and no memory cap for it, and shows the environments of the programs of one user to each other: no app gets a secret there",
+            Kept::Profile => "the engine keeps each app to its own connections, the sandbox of macOS to its own files, ports and program. A Mac has no list of system calls and no memory cap for it, and shows the command lines of the programs of one user to each other: no app gets a secret there",
         }
     }
 }
