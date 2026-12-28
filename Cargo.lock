@@ -1008,6 +1008,7 @@ dependencies = [
  "azlin-localai",
  "azlin-office-core",
  "azlin-pim",
+ "azlin-run-program",
  "azlin-spell",
  "azlin-storage",
  "azlin-storage-azul",

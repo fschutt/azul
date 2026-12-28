@@ -18,6 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
+use azlin_run_program::{Program, Run, Time as RunTime};
 use azul::{
     callbacks::{TimerCallbackInfo, TimerCallbackReturn, UpdateMode},
     prelude::*,
@@ -403,15 +404,13 @@ extern "C" fn on_update_now(mut data: RefAny, mut info: CallbackInfo) -> Update 
         return Update::RefreshDom;
     }
     println!("AZLIN_UPDATE_REQUESTED {} {}", u.key, request.version);
+    // it lives on after this app and starts it again
     let started = manager_program(u).map(|program| {
-        std::process::Command::new(program)
-            .arg("--apply")
-            .arg(u.key)
-            .stdin(std::process::Stdio::null())
-            .spawn()
+        let because = "it waits until this app has ended";
+        Run::new(Program::File(program), ["--apply", u.key], RunTime::NoLimit { because }).leave(|_| {})
     });
     match started {
-        Some(Ok(_child)) => {
+        Some(Ok(())) => {
             drop(k);
             // The app's own close guard still asks to save; the manager waits for the process.
             info.close_window();
