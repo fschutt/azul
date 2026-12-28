@@ -346,7 +346,8 @@ pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Sectio
         Some("settings") => (Section::Settings, 0),
         Some("requests") => (Section::Pages, Section::Pages.views().iter().position(|view| *view == ws_nav::View::Requests).unwrap_or(0)),
         _ if applying => updates(View::Apps),
-        _ => (Section::Overview, 0),
+        Some(name) => (Section::all().find(|section| section.name() == name).unwrap_or(Section::Overview), 0),
+        None => (Section::Overview, 0),
     }
 }
 
