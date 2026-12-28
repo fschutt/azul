@@ -757,7 +757,7 @@ fn a_provider_key_is_pasted_saved_and_kept_in_the_keychain() {
     assert!(ws.connect_ui.drafts.provider_key.is_empty(), "the pasted text is wiped");
     assert_eq!(counting.names(), [ProviderId::Hetzner.entry_name()]);
     let kept = SavedKey::load(ProviderId::Hetzner, counting.as_ref()).expect("readable").expect("kept");
-    assert_eq!(kept.get("token"), Some("hetzner-dns-token-0000"));
+    assert!(kept.holds("token", "hetzner-dns-token-0000"));
     let (_, dom) = show(&ws, &open_sheet(&ws));
     assert!(!has_id(&dom, "workspace-connect-provider-key-field") && has_id(&dom, "workspace-connect-provider-key"));
 }

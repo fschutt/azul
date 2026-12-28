@@ -123,7 +123,7 @@ fn every_provider_has_a_name_a_help_a_hint_and_fields_and_a_slug_that_reads_back
 #[test]
 fn a_saved_key_needs_every_field_and_cleans_and_caps_what_was_pasted() {
     let key = SavedKey::new(ProviderId::Porkbun, &[("api_key", "  pk1_abc  "), ("secret_key", "sk1_def")]).unwrap();
-    assert_eq!((key.get("api_key"), key.get("secret_key")), (Some("pk1_abc"), Some("sk1_def")));
+    assert!(key.holds("api_key", "pk1_abc") && key.holds("secret_key", "sk1_def"));
     assert_eq!(SavedKey::new(ProviderId::Porkbun, &[("api_key", "pk1")]).unwrap_err().get("field"), Some("secret_key"));
     assert_eq!(SavedKey::new(ProviderId::Gandi, &[("token", "   ")]).unwrap_err().key, "azworkspace-prov-key-missing");
     assert_eq!(SavedKey::new(ProviderId::Gandi, &[("token", "a\nb")]).unwrap_err().key, "azworkspace-prov-key-invalid");
@@ -143,8 +143,7 @@ fn a_saved_key_goes_into_the_key_store_under_a_versioned_header_and_comes_back()
     let key = SavedKey::new(ProviderId::Gandi, &[("token", "t0k3n-value")]).unwrap();
     key.save(&keyring).unwrap();
     assert_eq!(keyring.names(), ["azworkspace.provider.gandi"]);
-    assert_eq!(SavedKey::load(ProviderId::Gandi, &keyring).unwrap(), Some(key.clone()));
-    assert_eq!((key.header.magic.as_str(), key.header.fmt_ver), ("AZX6", SAVED_KEY_VERSION));
+    assert_eq!(SavedKey::load(ProviderId::Gandi, &keyring).unwrap(), Some(key));
     SavedKey::forget(ProviderId::Gandi, &keyring).unwrap();
     assert_eq!(SavedKey::load(ProviderId::Gandi, &keyring).unwrap(), None);
     SavedKey::forget(ProviderId::Gandi, &keyring).unwrap();
@@ -154,11 +153,13 @@ fn a_saved_key_goes_into_the_key_store_under_a_versioned_header_and_comes_back()
 fn a_saved_key_of_a_newer_layout_or_of_another_provider_is_not_read() {
     let keyring = MemoryKeyring::new();
     let key = SavedKey::new(ProviderId::Gandi, &[("token", "t0k3n-value")]).unwrap();
-    let mut newer = key.clone();
-    newer.header.fmt_ver = SAVED_KEY_VERSION + 1;
-    keyring.set(&ProviderId::Gandi.entry_name(), &serde_json::to_string(&newer).unwrap()).unwrap();
+    let record = key.to_record().unwrap().with(str::to_string);
+    let mut newer: Value = serde_json::from_str(&record).unwrap();
+    assert_eq!(newer["header"]["magic"], "AZX6");
+    newer["header"]["fmt_ver"] = (SAVED_KEY_VERSION + 1).into();
+    keyring.set(&ProviderId::Gandi.entry_name(), &newer.to_string()).unwrap();
     assert_eq!(SavedKey::load(ProviderId::Gandi, &keyring).unwrap_err().key, "azworkspace-prov-key-unreadable");
-    keyring.set(&ProviderId::Gandi.entry_name(), &serde_json::to_string(&key).unwrap().replace("\"gandi\"", "\"hetzner\"")).unwrap();
+    keyring.set(&ProviderId::Gandi.entry_name(), &record.replace("\"gandi\"", "\"hetzner\"")).unwrap();
     assert_eq!(SavedKey::load(ProviderId::Gandi, &keyring).unwrap_err().key, "azworkspace-prov-key-unreadable");
     keyring.set(&ProviderId::Gandi.entry_name(), "not json").unwrap();
     assert_eq!(SavedKey::load(ProviderId::Gandi, &keyring).unwrap_err().key, "azworkspace-prov-key-unreadable");
@@ -459,7 +460,16 @@ fn what_the_provider_said_besides_done_goes_with_the_report() {
 fn a_saved_key_without_the_field_the_provider_needs_is_refused_when_the_client_is_made() {
     let stub = Scripted::new(Vec::new());
     let pace = CountingPace::at(0);
-    let key = SavedKey { header: crate::record::Header::plain(RecordKind::Token, SAVED_KEY_VERSION), provider: "nobody".to_string(), fields: Vec::new() };
-    let words = connect(ProviderId::Gandi, &key, &Site::Production, &stub, &pace, Limits::default()).err().unwrap();
+    let whole = SavedKey::new(ProviderId::Gandi, &[("token", "t0k3n-value")]).unwrap();
+    let less = whole.to_record().unwrap().with(|text| text.replace("\"token\"", "\"another\""));
+    let key = SavedKey::of_record(ProviderId::Gandi, &less).unwrap();
+    let words = connect(&key, &Site::Production, &stub, &pace, Limits::default()).err().unwrap();
     assert_eq!(words.key, "azworkspace-prov-key-missing");
+}
+
+#[test]
+fn a_saved_key_prints_no_value() {
+    let key = SavedKey::new(ProviderId::Gandi, &[("token", "t0k3n-value")]).unwrap();
+    let shown = format!("{key:?}");
+    assert!(shown.contains("Gandi") && !shown.contains("t0k3n"), "{shown}");
 }

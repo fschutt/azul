@@ -662,7 +662,7 @@ fn token_step(world: &World, plan: &Plan, way: Way, zone: &str, token: Option<Se
         Way::Provider(id) => {
             let key = saved_key(world, id)?;
             let pace = SystemPace;
-            let api = providers::connect(id, &key, &Site::Production, world.http.as_ref(), &pace, world.limits.clone()).map_err(token_stop)?;
+            let api = providers::connect(&key, &Site::Production, world.http.as_ref(), &pace, world.limits.clone()).map_err(token_stop)?;
             Ok((provider_token(api.as_ref(), zone)?, Kept::AsBefore))
         }
         Way::DomainConnect | Way::Manual => Ok((ZoneFound { id: String::new(), name: zone.to_string() }, Kept::AsBefore)),
@@ -687,7 +687,7 @@ fn records_step(world: &World, plan: &Plan, way: Way, zone: &ZoneFound, token: O
         Way::Provider(id) => {
             let key = saved_key(world, id)?;
             let pace = SystemPace;
-            let api = providers::connect(id, &key, &Site::Production, world.http.as_ref(), &pace, world.limits.clone()).map_err(token_stop)?;
+            let api = providers::connect(&key, &Site::Production, world.http.as_ref(), &pace, world.limits.clone()).map_err(token_stop)?;
             provider_records(api.as_ref(), plan, &zone.name)
         }
         Way::DomainConnect | Way::Manual => Ok(RecordsDone::default()),

@@ -227,7 +227,7 @@ fn a_bought_name_can_be_written_to_at_once() {
     let store = MemoryJournal::new();
     let confirmed = confirm(&registrar, NAME);
     assert!(matches!(registrar.buy(&confirmed, &Journal::new(&store), NOW), Buy::Registered(_)));
-    let api = connect(ProviderId::Epik, &w.key, &w.sim.site(), &w.net, &w.pace, Limits::default()).unwrap();
+    let api = connect(&w.key, &w.sim.site(), &w.net, &w.pace, Limits::default()).unwrap();
     let wanted = Wanted::page(NAME, "docs", &["203.0.113.9".to_string()]);
     let report = ProviderWriter { api: &*api, replace_conflicts: false }.write(&wanted).unwrap();
     assert_eq!(report.written.created.len(), wanted.records.len());

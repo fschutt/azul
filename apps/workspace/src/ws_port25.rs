@@ -15,6 +15,7 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -279,7 +280,7 @@ pub(crate) enum Job {
     /// Ask the key store which key there is for tickets of this provider.
     KeyLook { provider: String, services: Services },
     /// Keep a key in the key store.
-    KeySave { provider: String, key: Box<TicketKey>, services: Services },
+    KeySave { provider: String, key: Arc<TicketKey>, services: Services },
     /// Take the key made for tickets out of the key store.
     KeyForget { provider: String, services: Services },
     /// Send the ticket. ONE call, never repeated.
@@ -600,7 +601,7 @@ fn save_key(ws: &mut Ws, out: &mut Vec<Effect>) {
             clear_key_drafts(ws);
             let services = ws.services.clone();
             ws.mail_ui.port25.step = Step::Looking;
-            work(ws, "azworkspace-busy-port25-key", job(Job::KeySave { provider: id, key: Box::new(key), services }), out);
+            work(ws, "azworkspace-busy-port25-key", job(Job::KeySave { provider: id, key: Arc::new(key), services }), out);
         }
         Err(words) => ws.notice = Some(words),
     }

@@ -58,9 +58,8 @@ impl<'a> Ovh<'a> {
     ///
     /// The saved key lacks `app_key`, `app_secret` or `consumer_key`.
     pub fn new(link: Link<'a>, saved: &SavedKey) -> Outcome<Ovh<'a>> {
-        let region = saved.get("region").unwrap_or("eu").to_string();
-        let application = saved.get("app_key").ok_or_else(|| Words::new("azworkspace-prov-key-missing").arg("field", "app_key"))?.to_string();
-        Ok(Ovh { link: link.in_region(&region), application, application_secret: saved.secret("app_secret")?, consumer: saved.secret("consumer_key")?, delta: Mutex::new(None) })
+        let application = saved.secret("app_key")?.expose().to_string();
+        Ok(Ovh { link: link.in_region(saved.region()), application, application_secret: saved.secret("app_secret")?, consumer: saved.secret("consumer_key")?, delta: Mutex::new(None) })
     }
 
     /// The time the server will check the signature against.

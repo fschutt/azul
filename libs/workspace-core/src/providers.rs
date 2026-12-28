@@ -22,6 +22,7 @@
 
 use std::time::Duration;
 
+use azul_crypto::SecretText;
 use azul_storage::{
     keyring::KeyringStore,
     transport::{CallLimits, ExpectedBody, HttpCall, HttpReply, Method, RequestTimeout, Transport},
@@ -651,14 +652,45 @@ pub fn retry_after(reply: &HttpReply) -> u64 {
     reply.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(MAX_RATE_WAIT_SECS).min(3600)
 }
 
-/// The key a user pasted for one provider, as the key store keeps it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The key a user pasted for one provider. It holds which one, and [`connect`] asks that one: nobody can name another company beside it.
+///
+/// ```compile_fail,E0061
+/// use azworkspace_core::{limits::Limits, providers::{connect, ProviderId, SavedKey, Site}, timing::SystemPace};
+/// fn asks(key: &SavedKey, http: &dyn azul_storage::transport::Transport) {
+///     let _ = connect(ProviderId::Gandi, key, &Site::Production, http, &SystemPace, Limits::default());
+/// }
+/// ```
+///
+/// Its values are not printed, and there is no silent copy of it.
+#[derive(Debug, PartialEq, Eq)]
 pub struct SavedKey {
-    pub header: Header,
-    /// The short name of the provider.
-    pub provider: String,
-    /// `(field name, value)` of every field the provider asks for.
-    pub fields: Vec<(String, String)>,
+    provider: ProviderId,
+    /// The value of every field the provider asks for.
+    fields: Vec<(&'static str, SecretText)>,
+}
+
+/// [`SavedKey`] in the key store.
+#[derive(Serialize)]
+struct KeyOut<'a> {
+    header: Header,
+    provider: &'static str,
+    fields: Vec<(&'static str, &'a str)>,
+}
+
+#[derive(Deserialize)]
+struct KeyIn {
+    header: Header,
+    provider: String,
+    fields: Vec<(String, SecretIn)>,
+}
+
+/// A text of the key store on its way into its secret: it is wiped also when the rest cannot be read.
+struct SecretIn(SecretText);
+
+impl<'de> Deserialize<'de> for SecretIn {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<SecretIn, D::Error> {
+        String::deserialize(from).map(|text| SecretIn(SecretText::new(text)))
+    }
 }
 
 /// The layout of [`SavedKey`].
@@ -687,15 +719,27 @@ impl SavedKey {
             if value.chars().count() > MAX_KEY_CHARS || value.chars().any(char::is_control) {
                 return Err(Words::new("azworkspace-prov-key-invalid").arg("field", field.name));
             }
-            out.push((field.name.to_string(), if field.name == "region" { value.to_ascii_lowercase() } else { value.to_string() }));
+            out.push((field.name, SecretText::new(if field.name == "region" { value.to_ascii_lowercase() } else { value.to_string() })));
         }
-        Ok(SavedKey { header: Header::plain(RecordKind::Token, SAVED_KEY_VERSION), provider: provider.slug().to_string(), fields: out })
+        Ok(SavedKey { provider, fields: out })
     }
 
-    /// The value of a field.
+    /// The company it is for.
     #[must_use]
-    pub fn get(&self, name: &str) -> Option<&str> {
-        self.fields.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+    pub fn provider(&self) -> ProviderId {
+        self.provider
+    }
+
+    /// Whether the field `name` holds `text`.
+    #[must_use]
+    pub fn holds(&self, name: &str, text: &str) -> bool {
+        self.fields.iter().any(|(field, value)| *field == name && value.with(|value| value == text))
+    }
+
+    /// The region of OVHcloud: no secret, and one of the three that [`SavedKey::new`] takes.
+    #[must_use]
+    pub fn region(&self) -> &'static str {
+        ["ca", "us"].into_iter().find(|region| self.holds("region", region)).unwrap_or("eu")
     }
 
     /// The value of a field as a secret.
@@ -704,18 +748,55 @@ impl SavedKey {
     ///
     /// `azworkspace-prov-key-missing` when the saved key has no such field.
     pub fn secret(&self, name: &str) -> Outcome<Secret> {
-        self.get(name).map(Secret::new).ok_or_else(|| Words::new("azworkspace-prov-key-missing").arg("field", name))
+        let value = self.fields.iter().find(|(field, _)| *field == name).map(|(_, value)| value.with(Secret::new));
+        value.ok_or_else(|| Words::new("azworkspace-prov-key-missing").arg("field", name))
     }
 
-    /// Keeps the key in the key store. The store protects it; this record only carries the version.
+    /// Every value of it that must stand in no text: all but the region.
+    #[must_use]
+    pub fn secrets(&self) -> Vec<Secret> {
+        self.fields.iter().filter(|(name, _)| *name != "region").map(|(_, value)| value.with(Secret::new)).collect()
+    }
+
+    /// What the key store keeps. The store protects it; the record only carries the version.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-prov-keyring`.
+    pub fn to_record(&self) -> Outcome<SecretText> {
+        fn lend<'a>(rest: &'a [(&'static str, SecretText)], lent: &[(&'static str, &str)], provider: ProviderId) -> serde_json::Result<String> {
+            match rest.split_first() {
+                None => serde_json::to_string(&KeyOut { header: Header::plain(RecordKind::Token, SAVED_KEY_VERSION), provider: provider.slug(), fields: lent.to_vec() }),
+                Some(((name, value), rest)) => value.with(|value| lend(rest, &[lent, &[(*name, value)]].concat(), provider)),
+            }
+        }
+        lend(&self.fields, &[], self.provider).map(SecretText::new).map_err(|_| Words::new("azworkspace-prov-keyring"))
+    }
+
+    /// Reads [`SavedKey::to_record`] of a key for `provider`.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-prov-key-unreadable` for a text that is no key of this version, or one for another provider.
+    pub fn of_record(provider: ProviderId, text: &str) -> Outcome<SavedKey> {
+        let unreadable = || Words::new("azworkspace-prov-key-unreadable").arg("provider", provider.name());
+        let read: KeyIn = serde_json::from_str(text).map_err(|_| unreadable())?;
+        read.header.accepted(RecordKind::Token, SAVED_KEY_VERSION, &[SUITE_PLAIN]).map_err(|_| unreadable())?;
+        if read.provider != provider.slug() {
+            return Err(unreadable());
+        }
+        let known = |name: &str| provider.key_fields().iter().map(|field| field.name).find(|field| *field == name);
+        let fields = read.fields.into_iter().filter_map(|(name, value)| known(&name).map(|name| (name, value.0))).collect();
+        Ok(SavedKey { provider, fields })
+    }
+
+    /// Keeps the key in the key store.
     ///
     /// # Errors
     ///
     /// `azworkspace-prov-keyring` when the store does not take it.
     pub fn save(&self, keyring: &dyn KeyringStore) -> Outcome<()> {
-        let provider = ProviderId::from_slug(&self.provider).ok_or_else(|| Words::new("azworkspace-prov-key-invalid").arg("field", "provider"))?;
-        let text = serde_json::to_string(self).map_err(|_| Words::new("azworkspace-prov-keyring"))?;
-        keyring.set(&provider.entry_name(), &text).map_err(|_| Words::new("azworkspace-prov-keyring"))
+        self.to_record()?.with(|text| keyring.set(&self.provider.entry_name(), text)).map_err(|_| Words::new("azworkspace-prov-keyring"))
     }
 
     /// The key kept for `provider`, or `None`.
@@ -725,14 +806,8 @@ impl SavedKey {
     /// `azworkspace-prov-keyring` when the store cannot be read, `azworkspace-prov-key-unreadable`
     /// when what it holds is not a key of this version.
     pub fn load(provider: ProviderId, keyring: &dyn KeyringStore) -> Outcome<Option<SavedKey>> {
-        let Some(text) = keyring.get(&provider.entry_name()).map_err(|_| Words::new("azworkspace-prov-keyring"))? else { return Ok(None) };
-        let unreadable = || Words::new("azworkspace-prov-key-unreadable").arg("provider", provider.name());
-        let key: SavedKey = serde_json::from_str(&text).map_err(|_| unreadable())?;
-        key.header.accepted(RecordKind::Token, SAVED_KEY_VERSION, &[SUITE_PLAIN]).map_err(|_| unreadable())?;
-        if key.provider != provider.slug() {
-            return Err(unreadable());
-        }
-        Ok(Some(key))
+        let Some(text) = keyring.get(&provider.entry_name()).map_err(|_| Words::new("azworkspace-prov-keyring"))?.map(SecretText::new) else { return Ok(None) };
+        text.with(|text| SavedKey::of_record(provider, text)).map(Some)
     }
 
     /// Takes the key out of the key store.
@@ -851,14 +926,15 @@ pub(crate) fn swap<'r>(api: &dyn ProviderApi, zone: &str, mut removals: Vec<&Pro
     Ok(())
 }
 
-/// The client of `id` with the key `key`, calling `site`. Every value of the key (except the region
+/// The client of the company that `key` is for, calling `site`. Every value of the key (except the region
 /// of OVHcloud) is blanked in every text that comes from outside.
 ///
 /// # Errors
 ///
 /// The saved key lacks a field the provider needs.
-pub fn connect<'a>(id: ProviderId, key: &SavedKey, site: &Site, transport: &'a dyn Transport, pace: &'a dyn Pace, limits: Limits) -> Outcome<Box<dyn ProviderApi + 'a>> {
-    let secrets: Vec<Secret> = key.fields.iter().filter(|(name, _)| name != "region").map(|(_, value)| Secret::new(value)).collect();
+pub fn connect<'a>(key: &SavedKey, site: &Site, transport: &'a dyn Transport, pace: &'a dyn Pace, limits: Limits) -> Outcome<Box<dyn ProviderApi + 'a>> {
+    let id = key.provider;
+    let secrets = key.secrets();
     let refs: Vec<&Secret> = secrets.iter().collect();
     let link = Link::new(id, site, transport, pace, limits, &refs);
     Ok(match id {

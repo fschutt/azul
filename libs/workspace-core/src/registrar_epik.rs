@@ -405,6 +405,9 @@ pub fn registrar<'a>(
     limits: crate::limits::Limits,
     premium: Premium,
 ) -> Outcome<EpikRegistrar<'a>> {
+    if saved.provider() != ProviderId::Epik {
+        return Err(Words::new("azworkspace-prov-key-invalid").arg("field", "provider"));
+    }
     let secret = saved.secret("api_key")?;
     let link = Link::new(ProviderId::Epik, site, transport, pace, limits, &[&secret]);
     EpikRegistrar::new(link, saved, premium)

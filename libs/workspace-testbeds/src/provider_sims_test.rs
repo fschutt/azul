@@ -58,7 +58,7 @@ fn bed(id: ProviderId) -> Bed {
 
 impl Bed {
     fn api(&self) -> Box<dyn ProviderApi + '_> {
-        connect(self.id, &self.key, &self.sim.site(), &self.net, &self.pace, Limits::default()).unwrap()
+        connect(&self.key, &self.sim.site(), &self.net, &self.pace, Limits::default()).unwrap()
     }
 
     fn write_with(&self, wanted: &Wanted, replace: bool) -> Outcome<WriteReport> {
@@ -119,7 +119,7 @@ fn a_key_that_is_not_the_users_is_refused() {
         let bed = bed(id);
         let wrong: Vec<(&str, &str)> = fields(id).iter().map(|(name, _)| (*name, if *name == "region" { "eu" } else { "zz_not_the_key_000000" })).collect();
         let key = SavedKey::new(id, &wrong).unwrap();
-        let api = connect(id, &key, &bed.sim.site(), &bed.net, &bed.pace, Limits::default()).unwrap();
+        let api = connect(&key, &bed.sim.site(), &bed.net, &bed.pace, Limits::default()).unwrap();
         assert_eq!(api.check(ZONE).unwrap_err().key, "azworkspace-prov-key-denied", "{id:?}");
     }
 }
@@ -440,7 +440,7 @@ fn the_key_goes_through_the_key_store_and_works_from_there() {
         bed.key.save(&keyring).unwrap();
         let loaded = SavedKey::load(id, &keyring).unwrap().unwrap();
         assert_eq!(loaded, bed.key, "{id:?}");
-        let api = connect(id, &loaded, &bed.sim.site(), &bed.net, &bed.pace, Limits::default()).unwrap();
+        let api = connect(&loaded, &bed.sim.site(), &bed.net, &bed.pace, Limits::default()).unwrap();
         assert!(api.check(ZONE).is_ok(), "{id:?}");
         SavedKey::forget(id, &keyring).unwrap();
         assert!(SavedKey::load(id, &keyring).unwrap().is_none(), "{id:?}");
@@ -451,7 +451,7 @@ fn the_key_goes_through_the_key_store_and_works_from_there() {
 fn the_real_address_is_never_called_by_a_test() {
     for id in ALL {
         let bed = bed(id);
-        let api = connect(id, &bed.key, &ProviderSite::Production, &bed.net, &bed.pace, Limits::default()).unwrap();
+        let api = connect(&bed.key, &ProviderSite::Production, &bed.net, &bed.pace, Limits::default()).unwrap();
         let error: Words = api.check(ZONE).unwrap_err();
         assert_eq!(error.key, "azworkspace-prov-unreachable", "{id:?}: the net knows no such host");
         assert!(bed.net.seen().is_empty(), "{id:?}");
@@ -562,7 +562,7 @@ fn ovh_refreshes_what_was_changed_even_when_a_later_change_failed() {
 fn ovh_refuses_a_wrong_secret_by_its_signature_and_a_region_that_is_no_region() {
     let bed = bed(ProviderId::Ovh);
     let wrong = SavedKey::new(ProviderId::Ovh, &[("app_key", "ak_3f9a1c07d2b8"), ("app_secret", "as_not_the_secret_00"), ("consumer_key", "ck_a8d5f2e093b7c614"), ("region", "eu")]).unwrap();
-    let api = connect(ProviderId::Ovh, &wrong, &bed.sim.site(), &bed.net, &bed.pace, Limits::default()).unwrap();
+    let api = connect(&wrong, &bed.sim.site(), &bed.net, &bed.pace, Limits::default()).unwrap();
     assert_eq!(api.check(ZONE).unwrap_err().key, "azworkspace-prov-key-denied");
     let odd = SavedKey::new(ProviderId::Ovh, &[("app_key", "a"), ("app_secret", "b"), ("consumer_key", "c"), ("region", "evil.example")]);
     assert_eq!(odd.unwrap_err().key, "azworkspace-prov-key-invalid");

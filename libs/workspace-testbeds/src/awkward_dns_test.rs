@@ -400,7 +400,7 @@ fn bed(id: ProviderId) -> Bed {
 
 impl Bed {
     fn api(&self) -> Box<dyn ProviderApi + '_> {
-        connect(self.id, &self.key, &self.sim.site(), &self.net, &self.pace, Limits::default()).unwrap()
+        connect(&self.key, &self.sim.site(), &self.net, &self.pace, Limits::default()).unwrap()
     }
 
     fn write_with(&self, wanted: &Wanted, replace: bool) -> Outcome<WriteReport> {

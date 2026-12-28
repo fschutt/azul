@@ -304,7 +304,7 @@ fn an_ovhcloud_key_is_kept_whole_and_never_shared_with_the_dns_key() {
     let (found, source) = load_key(entry, &keyring).expect("reads").expect("a key");
     assert_eq!(source, Source::Ticket);
     match found {
-        TicketKey::Ovh(saved) => assert_eq!((saved.get("app_key"), saved.get("region")), (Some("app-key-1234"), Some("ca"))),
+        TicketKey::Ovh(saved) => assert!(saved.holds("app_key", "app-key-1234") && saved.region() == "ca"),
         TicketKey::Token(_) => panic!("an OVHcloud key was expected"),
     }
     assert_eq!(keyring.names(), vec!["azworkspace/ticket-key/ovhcloud".to_string()]);

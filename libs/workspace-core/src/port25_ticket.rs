@@ -105,7 +105,6 @@ pub enum KeyKind {
 }
 
 /// A key as the call needs it. `Debug` prints no value.
-#[derive(Clone)]
 pub enum TicketKey {
     Token(Secret),
     Ovh(SavedKey),
@@ -125,7 +124,7 @@ impl TicketKey {
     fn secrets(&self) -> Vec<String> {
         match self {
             TicketKey::Token(token) => vec![token.expose().to_string()],
-            TicketKey::Ovh(saved) => ["app_key", "app_secret", "consumer_key"].iter().filter_map(|name| saved.get(name)).map(str::to_string).collect(),
+            TicketKey::Ovh(saved) => saved.secrets().iter().map(|secret| secret.expose().to_string()).collect(),
         }
     }
 }
@@ -238,10 +237,7 @@ pub fn load_key(entry: &Unblock, keyring: &dyn KeyringStore) -> Outcome<Option<(
         return match way.key_kind() {
             KeyKind::Token => Ok(Some((TicketKey::Token(Secret::new(&text)), Source::Ticket))),
             KeyKind::OvhKey => {
-                let saved: SavedKey = serde_json::from_str(&text).map_err(|_| unreadable())?;
-                if saved.provider != DnsProviderId::Ovh.slug() {
-                    return Err(unreadable());
-                }
+                let saved = SavedKey::of_record(DnsProviderId::Ovh, &text).map_err(|_| unreadable())?;
                 Ok(Some((TicketKey::Ovh(saved), Source::Ticket)))
             }
         };
@@ -290,7 +286,7 @@ pub fn save_key(entry: &Unblock, key: &TicketKey, keyring: &dyn KeyringStore) ->
     let (way, _) = way_of(entry)?;
     let text = match (way.key_kind(), key) {
         (KeyKind::Token, TicketKey::Token(token)) => token.expose().to_string(),
-        (KeyKind::OvhKey, TicketKey::Ovh(saved)) => serde_json::to_string(saved).map_err(|_| Words::new("azworkspace-port25-key-keyring").arg("provider", entry.name))?,
+        (KeyKind::OvhKey, TicketKey::Ovh(saved)) => saved.to_record()?.with(str::to_string),
         _ => return Err(Words::new("azworkspace-port25-key-wrong").arg("provider", entry.name)),
     };
     keyring.set(&entry_name(entry), &text).map_err(|_| Words::new("azworkspace-port25-key-keyring").arg("provider", entry.name))
@@ -391,7 +387,7 @@ fn ovh_base(region: &str) -> &'static str {
 pub fn url_for(entry: &Unblock, key: &TicketKey) -> Option<String> {
     let (way, api) = way_of(entry).ok()?;
     Some(match (way, key) {
-        (Way::Ovh, TicketKey::Ovh(saved)) => format!("{}/support/tickets/create", ovh_base(saved.get("region").unwrap_or("eu"))),
+        (Way::Ovh, TicketKey::Ovh(saved)) => format!("{}/support/tickets/create", ovh_base(saved.region())),
         _ => api.url.to_string(),
     })
 }
@@ -421,15 +417,15 @@ pub fn send(entry: &Unblock, ticket: &Ticket, key: &TicketKey, transport: &dyn T
             headers.push(("Authorization".to_string(), format!("Bearer {}", token.expose())));
         }
         (TicketAuth::SignedRequest, TicketKey::Ovh(saved)) => {
-            let application = saved.get("app_key").ok_or_else(|| Words::new("azworkspace-prov-key-missing").arg("field", "app_key"))?;
+            let application = saved.secret("app_key")?;
             let secret = saved.secret("app_secret")?;
             let consumer = saved.secret("consumer_key")?;
-            let base = ovh_base(saved.get("region").unwrap_or("eu"));
+            let base = ovh_base(saved.region());
             // the signature holds the time of the server: its clock, not ours
             let asked = transport.send(&call(Method::Get, &format!("{base}/auth/time"), plain_headers(), None, limits)).map_err(|_| Words::new("azworkspace-port25-send-not-sent").arg("provider", entry.name))?;
             let timestamp = serde_json::from_slice::<Value>(&asked.body).ok().and_then(|v| v.as_i64()).filter(|_| asked.is_success()).ok_or_else(|| Words::new("azworkspace-port25-send-not-sent").arg("provider", entry.name))?;
             let signature = ovh_request_signature(secret.expose(), consumer.expose(), "POST", &url, &body.to_string(), timestamp);
-            headers.push(("X-Ovh-Application".to_string(), application.to_string()));
+            headers.push(("X-Ovh-Application".to_string(), application.expose().to_string()));
             headers.push(("X-Ovh-Consumer".to_string(), consumer.expose().to_string()));
             headers.push(("X-Ovh-Timestamp".to_string(), timestamp.to_string()));
             headers.push(("X-Ovh-Signature".to_string(), signature));

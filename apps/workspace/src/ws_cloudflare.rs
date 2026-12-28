@@ -331,7 +331,7 @@ pub(crate) fn check(http: &dyn Transport, limits: &Limits, domain: &str, company
     };
     let key = SavedKey::new(id, &pasted_fields(id, key.expose())?)?;
     let pace = SystemPace;
-    providers::connect(id, &key, &Site::Production, http, &pace, limits.clone())?.check(domain)?;
+    providers::connect(&key, &Site::Production, http, &pace, limits.clone())?.check(domain)?;
     Ok(Works::At(id))
 }
 
@@ -343,7 +343,7 @@ fn write(http: &dyn Transport, limits: &Limits, wanted: &Wanted, company: Compan
     };
     let key = SavedKey::new(id, &pasted_fields(id, key.expose())?)?;
     let pace = SystemPace;
-    let api = providers::connect(id, &key, &Site::Production, http, &pace, limits.clone())?;
+    let api = providers::connect(&key, &Site::Production, http, &pace, limits.clone())?;
     ProviderWriter { api: api.as_ref(), replace_conflicts: replace }.write(wanted)
 }
 
