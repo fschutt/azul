@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{own_end::{Answer, Emptied, Left}, own_filter, own_sources::{How, Mount}};
+use crate::{own_end::{Answer, Emptied, Left}, own_sources::{How, Mount}};
 
 use super::{Handlers, Plan, Request, Step, STEP};
 
@@ -379,7 +379,7 @@ fn inside(plan: &Plan, bound: bool, handlers: &Listed) -> Done<Never> {
     }
     names_and_network()?;
     no_rights()?;
-    own_filter::install(bound).map_err(|e| format!("the filter of system calls: {e}"))?;
+    azlin_syscalls::linux::install(azlin_syscalls::Who::Job { bound }).map_err(|e| format!("the filter of system calls: {e}"))?;
     // step 12
     let first: Vec<CString> = plan.first.iter().map(words).collect::<Result<_, _>>()?;
     let mut pointers: Vec<*const libc::c_char> = first.iter().map(|word| word.as_ptr()).collect();
