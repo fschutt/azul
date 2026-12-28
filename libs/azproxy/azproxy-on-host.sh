@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # azproxy-on-host.sh USER@HOST[:PORT] [KEY-FILE]
 #
-# Proves azproxy on a real Linux server, x86-64 or ARM: installs it and the app runner, deploys a page and a PHP app, rolls a second
-# version out to 5 percent and back, starts the services again, asks for an update, and takes everything off again. It checks that every
-# program on the server is one for its processor, and that nothing is left at the end but the kept data.
+# Proves azproxy on a real Linux server, x86-64 or ARM: installs it and the app runner, deploys a page, a PHP app and a server function, rolls a
+# second version out to 5 percent and back, starts the services again, asks for an update, and takes everything off again. It checks that every
+# program on the server is one for its processor, that the services run behind the walls of their units, and that only the kept data is left at the end.
 # The server is changed for real, for a few minutes: use a new one, where you sign in as root (or with sudo without a password). It
 # stops when azproxy is there already.
 # This computer's own folder of azproxy is not used: the files of the try are in a new folder that is named at the end.
@@ -11,11 +11,12 @@
 #   AZPROXY_SERVER  the program for the server (default: the newest signed release, for the processor of the server)
 #   RUNNER_FILES    a folder with azrun-TRIPLE, wasmer-TRIPLE and tools (default: the same release)
 #   PHP_WEBC        the PHP package that the app is built on (default: the one that the release names)
-#   MODE=user       a service of the login without root. The app runner needs root, so the app is left out
+#   MODE=user       a service of the login without root. The app runner needs root, so the app and the function are left out
+#   INSTANCE=NAME   an instance with names of its own: azproxy-NAME.service, the users azproxy-NAME and azrun-NAME, /var/lib/azproxy-NAME
 set -euo pipefail
 
 if [ $# -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 
@@ -27,7 +28,10 @@ mode="${MODE:-system}"
 case "$mode" in system | user) ;; *) echo "MODE is system or user"; exit 2 ;; esac
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-name=try page=page.azproxy.test app=app.azproxy.test port=18080
+name=try page=page.azproxy.test app=app.azproxy.test calls=calls.azproxy.test port="${PORT:-18080}"
+instance="${INSTANCE:-}"
+case "$instance" in *[!a-z0-9]*) echo "INSTANCE is lower case letters and digits"; exit 2 ;; esac
+tail="${instance:+-$instance}"
 
 base="$(mktemp -d "${TMPDIR:-/tmp}/azproxy-on-host.XXXXXX")"
 export AZPROXY_HOME="$base/home"
@@ -54,13 +58,14 @@ if [ $# -ge 2 ]; then
   ssh_words+=(-i "$2")
   install_words+=(--key "$2")
 fi
+[ -z "$instance" ] || install_words+=(--instance "$instance")
 [ -z "${AZPROXY_SERVER:-}" ] || install_words+=(--binary "$AZPROXY_SERVER")
 if [ "$mode" = system ]; then
   install_words+=(--runner)
   [ -z "${RUNNER_FILES:-}" ] || install_words+=(--runner-files "$RUNNER_FILES")
 fi
 
-# In the mode of a user nothing is asked as root, also where sudo would need no password.
+# In the mode of a user no command runs as root, also where sudo would need no password.
 if [ "$mode" = user ]; then as_root='S=""'; else as_root='if [ "$(id -u)" = 0 ]; then S=""; else S="sudo -n"; fi'; fi
 on_server() { ssh "${ssh_words[@]}" "$login" "set -eu; $as_root; $1"; }
 # asks for a page on the server until it is the one that is wanted: SITE PATH WORDS SECONDS
@@ -77,11 +82,11 @@ wait_for() {
 }
 
 if [ "$mode" = system ]; then
-  systemctl='$S systemctl' units='azproxy.service azrun.service'
-  places='/usr/local/bin/azproxy /usr/local/bin/azrun /usr/local/lib/azrun /etc/azproxy /var/lib/azproxy /var/lib/azrun /etc/systemd/system/azproxy.service /etc/systemd/system/azrun.service'
+  systemctl='$S systemctl' units="azproxy$tail.service azrun$tail.service"
+  places="/usr/local/bin/azproxy /usr/local/bin/azrun /usr/local/lib/azrun /etc/azproxy /var/lib/azproxy$tail /var/lib/azrun$tail /etc/systemd/system/azproxy$tail.service /etc/systemd/system/azrun$tail.service"
 else
-  systemctl='XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user' units='azproxy.service'
-  places='$HOME/.local/bin/azproxy $HOME/.local/share/azproxy $HOME/.config/azproxy $HOME/.config/systemd/user/azproxy.service'
+  systemctl='XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user' units="azproxy$tail.service"
+  places="\$HOME/.local/bin/azproxy \$HOME/.local/share/azproxy$tail \$HOME/.config/azproxy \$HOME/.config/systemd/user/azproxy$tail.service"
 fi
 there() { on_server "for P in $places; do if [ -e \"\$P\" ]; then echo \"\$P\"; fi; done"; }
 
@@ -113,6 +118,18 @@ printf '%s\n' "$wrong"
 case "$wrong" in *WRONG* | '') fail "a program is for another processor, or none was found" ;; esac
 ok "every program is one for $arch"
 
+if [ "$mode" = system ]; then
+  step "the walls of the services"
+  for unit in $units; do
+    on_server "systemd-analyze verify /etc/systemd/system/$unit 2>&1 | sed 's/^/note  /' | head -n 20"
+    walls="$(on_server "P=\$($systemctl show -P MainPID $unit); \$S grep -E '^(Uid|NoNewPrivs|Seccomp|CapEff|CapBnd):' /proc/\$P/status | tr -s '\t ' ' ' | tr '\n' ' '; $systemctl show -P MemoryMax -P TasksMax -P NRestarts $unit | tr '\n' ' '")"
+    echo "      $unit: $walls"
+    case "$walls" in *'Uid: 0 '*) fail "$unit runs as root" ;; *'NoNewPrivs: 1 '*'Seccomp: 2 '*) ;; *) fail "$unit runs without its walls" ;; esac
+    case "$unit $walls" in azrun*'CapEff: 0000000000000000 CapBnd: 0000000000000000 '* | azproxy*'CapBnd: 0000000000000'*) ;; *) fail "$unit has rights of root" ;; esac
+  done
+  ok "both run as users of their own, with a filter for system calls and without the rights of root"
+fi
+
 step "a page, its second version for 5 percent, for everybody, and back"
 mkdir "$base/page"
 printf '<h1>one</h1>' > "$base/page/index.html"
@@ -143,9 +160,36 @@ print(n)')"
   before="$SECONDS"
   wait_for "$app" / "app $sum php " 300 || fail "the app does not answer"
   ok "the app answers after $((SECONDS - before)) s: $(on_server "curl -s -H 'Host: $app' http://127.0.0.1:$port/")"
-  caches="$(on_server '$S sh -c "ls /var/lib/azrun/engine-cache"')"
+  caches="$(on_server "\$S sh -c 'ls /var/lib/azrun$tail/engine-cache'")"
   [ "$caches" = "$arch" ] || fail "the compiled code is not in a folder of $arch alone: $caches"
   ok "compiled code: only for $caches"
+
+  step "a server function: PHP in a sandbox of its own"
+  webc="${PHP_WEBC:-}"
+  [ -n "$webc" ] || webc="$(find "${RUNNER_FILES:-$AZPROXY_HOME}" -type f -name '*php*' -size +20M | head -n 1)"
+  [ -s "$webc" ] || fail "no PHP package is here for the function: give PHP_WEBC"
+  mkdir -p "$base/calls/app/src"
+  printf '%s' '<?php echo "the page of the function";' > "$base/calls/app/index.php"
+  printf '%s' '<?php namespace Demo; final class Sum { public static function add(int $a, int $b): array { return ["sum" => $a + $b, "php" => PHP_MAJOR_VERSION]; } }' > "$base/calls/app/src/Sum.php"
+  cat > "$base/calls/azproxy.json" <<JSON
+{ "format": 3,
+  "site": { "name": "Calls", "hosts": ["$calls"], "kind": "php" },
+  "package": { "root": "app" },
+  "server_functions": [{ "name": "demo.add", "code": "Demo\\\\Sum::add", "who": ["anon"], "input": { "a": "int", "b": "int" }, "output": { "sum": "int", "php": "int" }, "limits": { "rate": "600/min", "time": "10s", "memory": "128MB" } }],
+  "run": { "runtime": { "tool": "php", "version": "8.3.38", "sha256": "sha256-$(openssl dgst -sha256 -r "$webc" | cut -d' ' -f1)" },
+    "command": ["php", "-S", "127.0.0.1:\${PORT}", "-t", "/app"], "mounts": [{ "guest": "/app", "from": "tree" }] } }
+JSON
+  "$azproxy" deploy "$base/calls" ${php[@]+"${php[@]}"}
+  before="$SECONDS" got=""
+  while [ $((SECONDS - before)) -lt 300 ]; do
+    # drop: no answer yet is a wrong answer, which is asked for again until the time is over
+    got="$(on_server "curl -s --max-time 30 -H 'Host: $calls' -H 'Origin: http://$calls' -H 'Content-Type: application/json' --data '{\"a\":40,\"b\":2}' http://127.0.0.1:$port/_azl/fn/demo.add" || true)"
+    case "$got" in *'"sum":42'*) break ;; esac
+    sleep 2
+  done
+  case "$got" in *'"sum":42'*) ok "the function answers after $((SECONDS - before)) s: $got" ;; *) fail "the function does not answer: $got" ;; esac
+  refused="$(on_server "\$S curl -s --unix-socket /run/azrun$tail/azrun.sock http://localhost/v1/state" | grep -o '"[a-z_]*refused":[^,}]*' | sort -u | tr '\n' ' ')"
+  echo "note  system calls that the kernel refused to apps and functions: ${refused:-none}"
 fi
 
 step "the services start again"
@@ -163,6 +207,13 @@ case "$r $said" in
   *) fail "the look for an update" ;;
 esac
 
+step "what a removal would take"
+r=0; said="$("$azproxy" remove "$name" < /dev/null 2>&1)" || r=$?
+printf '%s\n' "$said"
+[ "$r" != 0 ] || fail "remove went on without a yes"
+wait_for "$page" / '<h1>one</h1>' 10 || fail "the list of a removal took something away"
+ok "the list, and all is still there"
+
 step "take one site away, then azproxy"
 "$azproxy" site remove "$page" --yes
 "$azproxy" remove "$name" --yes
@@ -171,6 +222,10 @@ left="$(there)"
 [ -z "$left" ] || fail "still there: $left"
 active="$(on_server "for U in $units; do if $systemctl is-active --quiet \"\$U\"; then echo \"\$U\"; fi; done")"
 [ -z "$active" ] || fail "still runs: $active"
+if [ "$mode" = system ]; then
+  users="$(on_server "for U in azproxy$tail azrun$tail; do getent passwd \$U || getent group \$U || true; done")"
+  [ -z "$users" ] || fail "the users of the services are still there: $users"
+fi
 kept='/var/backups/azproxy'
 [ "$mode" = system ] || kept='$HOME/azproxy-kept'
 on_server "echo \"kept  \$(\$S ls -d $kept/* 2>/dev/null | tr '\n' ' ')\""
