@@ -862,7 +862,7 @@ impl Server {
         for job in crate::ci_box::going(store) {
             let (Ok(permit), Some(running)) = (self.ci_jobs.clone().try_acquire_owned(), self.exec.open(&job.code.text())) else { continue };
             let me = self.clone();
-            tokio::spawn(async move { me.watch_alone(running, permit).await });
+            tokio::spawn(async move { me.watch_alone(running, Places { _job: permit, _native: None }).await });
         }
     }
 

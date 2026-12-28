@@ -66,8 +66,8 @@ fn a_box_waits_for_room_and_an_azci_that_is_gone_holds_none() {
 fn a_job_of_another_member_leaves_the_last_place_and_does_not_wait_for_ever() {
     let base = folder("member-room");
     let small = Limits::small().memory;
-    let member = For::Member { wait: Duration::ZERO };
-    let ask = |name: &str, all: u64, whom: For| room_in(all, &base, name, small, whom, Duration::from_millis(1), &|| false, &mut |_| {});
+    let member = For::Member { wait: std::time::Duration::ZERO };
+    let ask = |name: &str, all: u64, whom: For| room_in(all, &base, name, small, whom, std::time::Duration::from_millis(1), &|| false, &mut |_| {});
     // one place: it is the person's, also while nobody has it
     assert_eq!(ask("sent", small, member).err(), Some(NoBox::LastIsThePersons { all: small, needs: 2 * small }));
     drop(ask("own", small, For::Person).unwrap());
