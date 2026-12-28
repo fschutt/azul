@@ -14,13 +14,11 @@
 
 use std::{
     fs,
-    io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+use azlin_run_program::{self as run, Cap, End, Input, NotStarted, Program, Rest, Run, Time, Zeroizing};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -302,71 +300,30 @@ pub(crate) struct Raw {
     pub(crate) truncated: bool,
 }
 
-/// Reads a pipe to its end, keeps the first `max` bytes and drops the rest (the child must never
-/// block on a full pipe).
-fn drain(source: Option<impl Read + Send + 'static>, max: usize) -> thread::JoinHandle<(Vec<u8>, bool)> {
-    thread::spawn(move || {
-        let mut kept = Vec::new();
-        let mut cut = false;
-        let Some(mut source) = source else { return (kept, cut) };
-        let mut chunk = [0u8; 16 * 1024];
-        loop {
-            match source.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let room = max.saturating_sub(kept.len());
-                    if n > room {
-                        cut = true;
-                    }
-                    kept.extend_from_slice(&chunk[..n.min(room)]);
-                }
-            }
-        }
-        (kept, cut)
-    })
-}
-
-/// Runs `program`, feeds it `input` and waits at most `timeout`. `None`: it ran past the time (and
-/// was killed). `Err`: it could not be started.
-fn run_program(program: &str, args: &[String], input: &[u8], timeout: Duration, max: usize) -> Result<Option<Raw>, std::io::Error> {
+/// Runs `program`, feeds it `input` and waits at most `timeout`. `None`: it ran past the time (and was ended, together with what it
+/// started, for example the program that `ProxyCommand` of the ssh config names). `Err`: it could not be started.
+fn run_program(program: &str, args: &[String], input: &[u8], timeout: Duration, max: usize) -> Result<Option<Raw>, NotStarted> {
     run_program_env(program, args, &[], input, timeout, max)
 }
 
 /// [`run_program`] with environment variables for the child (a path, never a secret).
-pub(crate) fn run_program_env(program: &str, args: &[String], env: &[(&str, &Path)], input: &[u8], timeout: Duration, max: usize) -> Result<Option<Raw>, std::io::Error> {
-    let mut command = Command::new(program);
-    command.args(args);
+pub(crate) fn run_program_env(program: &str, args: &[String], env: &[(&str, &Path)], input: &[u8], timeout: Duration, max: usize) -> Result<Option<Raw>, NotStarted> {
+    let mut run = Run::new(Program::named(program), args, Time::AtMost(timeout))
+        // the input may hold a secret (a key for `ssh-add`, a password in a script): the copy is wiped
+        .input(Input::Bytes(Zeroizing::new(input.to_vec())))
+        .out(run::Output::Kept(Cap::first(max)))
+        .err(run::Output::Kept(Cap::first(max)));
     for (name, value) in env {
-        command.env(name, value);
+        run = run.variable(name, value);
     }
-    let mut child = azlin_start_mode::no_console_window(&mut command).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let stdin = child.stdin.take();
-    // the input may hold a secret (a key for `ssh-add`, a password in a script): the copy is zeroed
-    let bytes = zeroize::Zeroizing::new(input.to_vec());
-    let writer = thread::spawn(move || {
-        if let Some(mut stdin) = stdin {
-            // a program that ends early closes the pipe: the error is not interesting
-            let _ = stdin.write_all(&bytes);
-        }
-    });
-    let out = drain(child.stdout.take(), max);
-    let err = drain(child.stderr.take(), max);
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait()? {
-            Some(status) => break Some(status),
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            None => thread::sleep(Duration::from_millis(15)),
-        }
+    let ran = run.run()?;
+    let truncated = [&ran.out, &ran.err].into_iter().any(|printed| matches!(printed.rest, Rest::Dropped(1..) | Rest::StillOpen { dropped: 1.. }));
+    let code = match ran.end {
+        End::OverTime(_) => return Ok(None),
+        End::Code(code) => code,
+        End::Signal(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => -1,
     };
-    let _ = writer.join();
-    let (stdout, cut_out) = out.join().unwrap_or_default();
-    let (stderr, cut_err) = err.join().unwrap_or_default();
-    Ok(status.map(|status| Raw { code: status.code().unwrap_or(-1), stdout, stderr, truncated: cut_out || cut_err }))
+    Ok(Some(Raw { code, stdout: ran.out.bytes, stderr: ran.err.bytes, truncated }))
 }
 
 /// The real transport: the computer's own OpenSSH client.

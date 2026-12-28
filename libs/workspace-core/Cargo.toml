@@ -17,8 +17,8 @@ description = """
 publish = false
 
 [dependencies]
-# No console window opens for the programs it starts (`no_console_window`; Windows).
-azlin-start-mode = { path = "../start-mode" }
+# Runs `ssh`, `scp`, `ssh-agent`: a time limit, caps, and the end of what they started.
+azlin-run-program = { path = "../run-program" }
 # The transport the app sends its HTTPS calls through (the trait only: no libazul).
 azlin-storage = { path = "../storage" }
 # The company directory the other apps read: the workspace's people and groups implement it.
