@@ -171,7 +171,7 @@ pub fn of_job(table: &Table, image: &str, options: &[String]) -> Result<(Vec<Str
 pub fn take_lines(work: &Path, file: &str) -> Vec<String> {
     let text = match step_read::file_if_there(work, file) {
         Ok(None) => return Vec::new(),
-        Ok(Some(open)) => open.text(64 << 10).unwrap_or_default(),
+        Ok(Some(open)) => open.text(64 << 10).unwrap_or_else(|why| why),
         Err(why) => return vec![why],
     };
     // drop: the next step has a file of its own
