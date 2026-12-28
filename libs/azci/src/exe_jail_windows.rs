@@ -209,6 +209,7 @@ fn let_on_the_station(account: &Account) -> Result<(), String> {
 fn start(account: &Account, object: &Held, program: &Path, line: &str, variables: &[(String, String)], folder: &Path, log: &fs::File) -> Result<Held, String> {
     let (name, password) = (wide(&account.name), Zeroizing::new(wide(account.password.as_str())));
     let (here, program, folder, mut line, block) = (wide("."), wide(program), wide(folder), wide(line), exe_words::block(variables));
+    crate::own_process_windows::close_sign_in()?;
     let_on_the_station(account)?;
     let nothing = fs::File::open("NUL").map_err(|e| format!("NUL: {e}"))?;
     for file in [log, &nothing] {
@@ -304,7 +305,6 @@ fn plain(path: &Path) -> PathBuf {
 }
 
 pub fn raise(plan: &Plan<'_>) -> Result<Raised, String> {
-    crate::own_process_windows::close()?;
     let account = account()?;
     let lock = account_file()?.with_extension("lock");
     let alone = fsio::lock_file(&lock)?.ok_or("another program of another machine runs here, and there is one at a time")?;
