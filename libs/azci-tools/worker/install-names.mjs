@@ -24,6 +24,8 @@ const TARGETS = {
   "engine-x86_64-linux": "engine-x86_64-unknown-linux-gnu",
   "engine-aarch64-linux": "engine-aarch64-unknown-linux-gnu",
   "package-php": "package-php",
+  // PHP for the browsers of visitors, for `azproxy package` and `deploy`
+  "package-php-browser": "package-php-browser",
   "licences": "licences",
   "source": "source",
 };

@@ -91,7 +91,7 @@ fn the_look_reads_the_server_and_changes_nothing() {
     open(&mut ws, &id);
     assert_eq!(ws.upgrade.step, Step::Listed);
     assert_eq!(ws.sheet, Sheet::Upgrade(UpSheet::Run));
-    assert_eq!(ws.upgrade.target.as_ref().map(|target| target.stalwart.as_str()), Some("v1.3.2"));
+    assert_eq!(ws.upgrade.target.as_ref().map(|target| target.stalwart.as_str()), Some("v1.4.0"));
     assert!(can_start(&ws.upgrade));
     assert_eq!(server.count("preflight"), 1);
     for tag in ["hold", "stop", "backup", "start", "rollback", "open"] {
@@ -120,7 +120,7 @@ fn an_upgrade_goes_to_the_approved_version_and_never_back() {
     // a signed list names a newer one
     let newer = Release { stalwart: "v1.9.0".to_string(), cli: "v2.1.0".to_string() };
     ws.services.approved = Arc::new(azworkspace_core::stalwart_approved::Approved { release: newer.clone(), ..(*ws.services.approved).clone() });
-    assert_eq!(target_of(&ws, &found("v1.3.2-v2.0.1")), Some(newer));
+    assert_eq!(target_of(&ws, &found("v1.4.0-v2.0.1")), Some(newer));
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn the_upgrade_runs_every_step_once_and_the_new_version_runs() {
     upgrade_through(&mut ws, &id);
     assert_eq!(ws.upgrade.step, Step::Ended(Plan::Upgrade));
     assert!(matches!(&ws.upgrade.finish, Some(Finish::Upgraded { to, .. }) if to == NEW), "{:?}", ws.upgrade.finish);
-    assert_eq!(server.version(), "1.3.2");
+    assert_eq!(server.version(), "1.4.0");
     assert!(server.running());
     assert!(server.port25_open());
     assert!(!server.has_marker());
@@ -354,7 +354,7 @@ fn continue_does_the_steps_that_are_left_and_not_the_ones_that_are_done() {
     press(&mut ws, act(UpAct::Go));
     assert_eq!(ws.upgrade.step, Step::Ended(Plan::Resume));
     assert!(matches!(&ws.upgrade.finish, Some(Finish::Upgraded { .. })), "{:?}", ws.upgrade.finish);
-    assert_eq!(server.version(), "1.3.2");
+    assert_eq!(server.version(), "1.4.0");
     assert!(server.port25_open());
     assert!(!server.has_marker());
     assert_eq!(server.count("hold") + server.count("stop") + server.count("backup"), 0, "what was done is not done again");

@@ -5,9 +5,10 @@
 //! builds of a host, and the time.
 
 use std::{
+    cell::RefCell,
     fs,
     io::{BufWriter, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use azdrive_cli::tools::exit::{self, Failure};
@@ -37,7 +38,7 @@ use crate::{
     home::Home,
     limits::Limits,
     package::{
-        browser::{BrowserPhp, Kit, KIT_DIR},
+        browser::{Answer, BrowserPhp, Kit, Parts, PartsSource},
         project::{self, Look, Wanted},
     },
 };
@@ -188,15 +189,59 @@ pub struct FolderRequest<'a> {
     pub now: u64,
     /// `--valid-days N`: the file names an end `N` days after `now` in its signed text (from 1 to [`MAX_VALID_DAYS`]); `None` names none.
     pub valid_days: Option<u64>,
-    /// For a site whose PHP runs in the browser: the folder of the PHP runtime (`None`: the folder `php-browser` of azproxy, when it is there), and
-    /// what looks like a secret in its code and is public by design.
+    /// For a site whose PHP runs in the browser: where its runtime comes from, and what looks like a secret in its code and is public by design.
     pub php: PhpRequest<'a>,
 }
 
+/// Where the PHP runtime for browsers comes from.
+#[derive(Clone, Debug, Default)]
+pub enum Runtime {
+    /// This build can check no release: the PHP of the site runs on the server.
+    #[default]
+    Nowhere,
+    /// A job deploys with a deploy key. Nobody is there who can say yes to the list of the code that every visitor can read, so the PHP of the
+    /// site runs on the server.
+    NobodyToAsk,
+    /// The folder that the person named (`--php-runtime DIR`).
+    Folder(PathBuf),
+    /// The signed release; the file is kept beside the programs for servers.
+    #[cfg(feature = "install")]
+    Release(crate::server_program::ServerSource),
+}
+
+impl Runtime {
+    /// The folder of `--php-runtime`, else the signed release, when this build can check one.
+    pub(crate) fn of(named: Option<&str>, home: &Home, env: &Env) -> Runtime {
+        if let Some(dir) = named {
+            return Runtime::Folder(PathBuf::from(dir));
+        }
+        #[cfg(feature = "install")]
+        {
+            Runtime::of_source(crate::cli::server_source(home, env))
+        }
+        #[cfg(not(feature = "install"))]
+        {
+            // drop: a build without install knows no release, so it needs neither of the two
+            let _ = (home, env);
+            Runtime::Nowhere
+        }
+    }
+
+    /// The release of `source`, when this build has the key that checks it.
+    #[cfg(feature = "install")]
+    fn of_source(source: crate::server_program::ServerSource) -> Runtime {
+        if source.release.is_some() {
+            Runtime::Release(source)
+        } else {
+            Runtime::Nowhere
+        }
+    }
+}
+
 /// What the PHP of a browser needs from the person.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct PhpRequest<'a> {
-    pub runtime: Option<&'a Path>,
+    pub runtime: Runtime,
     pub public: &'a [String],
     /// `--public-code`: the answer to the list of what every visitor can read.
     pub agreed: Option<&'a str>,
@@ -220,13 +265,42 @@ fn statements_shown(folder: &Path) -> Result<Vec<String>, Failure> {
     Ok(entries.iter().map(|entry| format!("{} ({}): {}", entry.name, entry.kind.word(), crate::sqlgate::settings::shown(&entry.template))).collect())
 }
 
-/// The PHP runtime for the browser: the folder that was named, or the one of azproxy when there is one.
-fn php_kit(home: &Home, named: Option<&Path>) -> Result<Option<Kit>, Failure> {
-    let usual = home.dir().join(KIT_DIR);
-    match named {
-        Some(dir) => Kit::read(dir).map(Some),
-        None if usual.is_dir() => Kit::read(&usual).map(Some),
-        None => Ok(None),
+/// The runtime and the statements of a folder, looked for when the packager asks. A failure of it is kept whole, because the packager hands on
+/// errors that have no exit status of their own.
+#[derive(Debug)]
+struct Asked<'a> {
+    folder: &'a Path,
+    runtime: &'a Runtime,
+    failed: RefCell<Option<Failure>>,
+}
+
+impl PartsSource for Asked<'_> {
+    fn parts(&self) -> azlin_sdt::Result<Answer> {
+        let found = match self.runtime {
+            Runtime::NobodyToAsk => return Ok(Answer::Stays("a deploy key cannot say yes to the code that every visitor could read. Deploy from your computer when it is to run in the browser")),
+            runtime => php_kit(runtime).and_then(|kit| match kit {
+                Some(kit) => Ok(Answer::Parts(Box::new(Parts { kit, statements: statements_shown(self.folder)? }))),
+                None => Ok(Answer::Stays("there is no PHP runtime for the browser: this program can check no release, or the release has none")),
+            }),
+        };
+        found.map_err(|failure| {
+            let error = SdtError::input("php-browser", failure.message.clone());
+            self.failed.replace(Some(failure));
+            error
+        })
+    }
+}
+
+/// The PHP runtime for the browser. `None`: this build can check no release, or the release has none.
+fn php_kit(runtime: &Runtime) -> Result<Option<Kit>, Failure> {
+    match runtime {
+        Runtime::Nowhere | Runtime::NobodyToAsk => Ok(None),
+        Runtime::Folder(dir) => Kit::read(dir).map(Some),
+        #[cfg(feature = "install")]
+        Runtime::Release(source) => crate::server_program::php_for_browsers(source)
+            .map_err(|failure| if failure.code == "source-unreachable" { Failure { message: format!("{}. The PHP of this site runs in the browser, and its runtime comes from there: try again later, or give a folder with it (--php-runtime DIR)", failure.message), ..failure } } else { failure })?
+            .map(|bytes| Kit::unpack(&bytes))
+            .transpose(),
     }
 }
 
@@ -286,9 +360,8 @@ fn package_as(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, keys
     let site = sitefile::read(request.folder, PROGRAM_VERSION, limits).map_err(|error| failure(&error))?;
     crate::package::closed::look(request.folder, &site.meta, limits)?;
     let halves = crate::package::functions::prepare(request.folder, &site.meta)?;
-    let kit = if site.meta.web.php_in_browser() { php_kit(home, request.php.runtime)? } else { None };
-    let statements = if kit.is_some() { statements_shown(request.folder)? } else { Vec::new() };
-    let browser = kit.as_ref().map(|kit| BrowserPhp { kit, public: request.php.public, settings_table_ok: false, statements: &statements, agreed: request.php.agreed });
+    let asked_for = Asked { folder: request.folder, runtime: &request.php.runtime, failed: RefCell::new(None) };
+    let browser = BrowserPhp { source: &asked_for, public: request.php.public, settings_table_ok: false, agreed: request.php.agreed };
     let until = match request.valid_days {
         Some(days) if (1..=MAX_VALID_DAYS).contains(&days) => Some(request.now.saturating_add(days * 86_400)),
         Some(_) => return Err(Failure::usage(format!("--valid-days is a number of days from 1 to {MAX_VALID_DAYS}"))),
@@ -305,14 +378,14 @@ fn package_as(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, keys
             &held.keys
         }
     };
-    let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, until, generator: &generator, program_version: PROGRAM_VERSION, browser: browser.as_ref().map(|browser| browser as &dyn pack::ForBrowser) };
+    let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, until, generator: &generator, program_version: PROGRAM_VERSION, browser: Some(&browser) };
     #[cfg(feature = "smaller")]
     let smaller = azlin_optimize::site::Smaller::new(Some(home.dir())).telling(pictures_so_far);
     #[cfg(feature = "smaller")]
     let optimizer: Option<&dyn pack::Optimizer> = Some(&smaller);
     #[cfg(not(feature = "smaller"))]
     let optimizer: Option<&dyn pack::Optimizer> = None;
-    let made = pack::pack_smaller(&asked, &halves.own, optimizer, ledger, keys, limits, rng).map_err(|error| failure(&error))?;
+    let made = pack::pack_smaller(&asked, &halves.own, optimizer, ledger, keys, limits, rng).map_err(|error| asked_for.failed.take().unwrap_or_else(|| failure(&error)))?;
     notes.extend(halves.notes);
     notes.extend(made.made.as_deref().map(sitefile::made_text));
     Ok(Built { made, notes })
@@ -400,7 +473,7 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     if let Some(words) = parsed.value("optimize") {
         optimize(Path::new(from), words, &limits.sdt, err)?;
     }
-    let built = package_folder(&home, &FolderRequest { folder: Path::new(from), out: Path::new(to), version, allow: &allow, now: env.now, valid_days, php: PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &secret_ok, agreed: parsed.value("public-code") } }, &limits.sdt, &mut OsRng)?;
+    let built = package_folder(&home, &FolderRequest { folder: Path::new(from), out: Path::new(to), version, allow: &allow, now: env.now, valid_days, php: PhpRequest { runtime: Runtime::of(parsed.value("php-runtime"), &home, env), public: &secret_ok, agreed: parsed.value("public-code") } }, &limits.sdt, &mut OsRng)?;
     for note in &built.notes {
         let _ = writeln!(err, "azproxy: {note}");
     }

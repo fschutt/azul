@@ -1136,7 +1136,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             reset(ws, admin_model::sample());
             let id = ws.workspace.servers[0].id.clone();
             ws.show_server(&id, ServerTab::History);
-            ws.workspace.note_done(&id, 1_800_000_000, Went::Well, Words::new("azworkspace-history-mail").arg("version", "1.3.2"));
+            ws.workspace.note_done(&id, 1_800_000_000, Went::Well, Words::new("azworkspace-history-mail").arg("version", "1.4.0"));
             ws.workspace.note_done(&id, 1_800_000_090, Went::Well, Words::new("azworkspace-fix-done-restart"));
         }
         "domains" => {

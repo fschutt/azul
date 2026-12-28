@@ -1,4 +1,6 @@
 // node pack.mjs FOLDER WORK: checks php.wasm in FOLDER and writes what is served beside it: php.wasm.br, php.js, LICENSES.txt, SHA256SUMS.
+// php-browser is the same four in one file, for the release: `azlin-php-browser 1`, a line `file NAME SIZE` for each, an empty line, their bytes in that order
+// (read by Kit::unpack in libs/azproxy/src/package/browser.rs).
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -65,7 +67,11 @@ fs.writeFileSync(
     .map(([name, file]) => `==== ${name} ====\n\n${fs.readFileSync(at(work, file), "utf8").trim()}\n`)
     .join("\n\n"),
 );
-const names = ["LICENSES.txt", "php.js", "php.wasm", "php.wasm.br"];
+const parts = ["LICENSES.txt", "php.js", "php.wasm", "php.wasm.br"];
+const bytes = parts.map((name) => fs.readFileSync(at(out, name)));
+const head = `azlin-php-browser 1\n${parts.map((name, index) => `file ${name} ${bytes[index].length}\n`).join("")}\n`;
+fs.writeFileSync(at(out, "php-browser"), Buffer.concat([Buffer.from(head), ...bytes]));
+const names = [...parts, "php-browser"];
 fs.writeFileSync(at(out, "SHA256SUMS"), names.map((name) => `${createHash("sha256").update(fs.readFileSync(at(out, name))).digest("hex")}  ${name}\n`).join(""));
 for (const name of names) console.log(name, fs.statSync(at(out, name)).size);
 console.log("php.js.br", pack(js).length);

@@ -37,8 +37,8 @@
 //!    away, a report is refused with 550, the look of the Configure step says `account:postmaster`,
 //!    its apply makes the group, the look says done, a report is taken again, and a second apply
 //!    changes nothing.
-//! 8. A server that was set up before programs could no longer register themselves for the sign-in: the
-//!    rule is taken away, a program registers, the look says `register:open`, the apply closes the address,
+//! 8. A server that was set up before its administration was closed to the outside: the
+//!    rule is taken away, a program registers, the look says `doors:open`, the apply closes the address,
 //!    a second apply changes nothing, and a rule of the owner stays.
 //!
 //! What this program does on purpose that the app does not:
@@ -875,7 +875,7 @@ fn run(options: &Options) -> Result<bool, String> {
     let before = server.register();
     v.say(before == "201", format!("without the rule anybody registers a program ({before})"));
     match look("look at an open server") {
-        Ok(report) => v.say(report.drift.iter().any(|d| d == "register:open"), format!("the look says it ({:?})", report.drift)),
+        Ok(report) => v.say(report.drift.iter().any(|d| d == "doors:open"), format!("the look says it ({:?})", report.drift)),
         Err(e) => v.say(false, e),
     }
     for wanted in [StepState::Changed, StepState::Unchanged] {

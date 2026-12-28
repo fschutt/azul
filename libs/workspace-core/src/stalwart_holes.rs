@@ -1,6 +1,6 @@
 //! The known holes of the mail server: which versions have one, and which version closed it.
 //!
-//! The list is the one the project publishes (github.com/stalwartlabs/stalwart/security/advisories), as of 2026-12-21, for the 1.x
+//! The list is the one the project publishes (github.com/stalwartlabs/stalwart/security/advisories), as of 2026-12-28, for the 1.x
 //! versions the app installs or updates. The signed list ([`crate::stalwart_approved`]) adds newer ones without a new app.
 
 use crate::upgrade::Version;
@@ -40,7 +40,9 @@ const fn v(major: u32, minor: u32, patch: u32) -> Version {
 use Severity::{Lower, Serious};
 
 /// `(advisory, severity, first version with it, first version without it)`.
-static KNOWN: [(&str, Severity, Option<Version>, Version); 28] = [
+static KNOWN: [(&str, Severity, Option<Version>, Version); 30] = [
+    ("GHSA-v5rf-93jj-pxw5", Serious, None, v(1, 4, 0)),
+    ("GHSA-8qwj-m463-m5wj", Lower, Some(v(1, 2, 0)), v(1, 4, 0)),
     ("GHSA-qx64-f4gw-9jmj", Serious, None, v(1, 3, 2)),
     ("GHSA-6p4q-wf5r-75hf", Lower, Some(v(1, 0, 0)), v(1, 3, 2)),
     ("GHSA-jw6g-wvrf-4x5r", Lower, None, v(1, 3, 2)),
