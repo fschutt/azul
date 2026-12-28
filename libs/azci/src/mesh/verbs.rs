@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use crate::{
     args::take_flag,
     job::Store,
+    machine_check::{self, Level},
     node::{self, Node},
 };
 
@@ -51,16 +52,30 @@ fn install_machine(store: &Store, args: &mut Vec<String>, json_out: bool) -> Res
     // stays an ssh machine
     let joined = join_network(&node);
     let next = format!("azci run --node {} -- 'ls'", node.name);
+    // a look at the machine: it changes nothing, and an install that worked stays one that worked
+    let checked = machine_check::over_ssh(&node).map(|facts| {
+        let findings = machine_check::judge(&facts, &[]);
+        (facts, findings)
+    });
     if json_out {
         let (line, why) = match &joined {
             Ok(brought) => (Some(brought.to_string()), None),
             Err(why) => (None, Some(why.to_string())),
         };
-        crate::say_json(&json!({"v": 1, "ok": true, "kind": "ssh", "name": node.name, "login": node.login, "port": node.port, "next": next, "joined": line, "join_error": why}));
+        crate::say_json(&json!({"v": 1, "ok": true, "kind": "ssh", "name": node.name, "login": node.login, "port": node.port, "next": next, "joined": line, "join_error": why,
+            "check": checked.as_ref().ok().map(|(facts, findings)| machine_check::to_json(facts, findings)), "check_error": checked.as_ref().err()}));
     } else {
         match &joined {
             Ok(brought) => crate::say(&format!("{}: {brought}", node.name)),
             Err(why) => eprintln!("AzCI: {}: it did not join the network: {why}", node.name),
+        }
+        match &checked {
+            Ok((_, findings)) => {
+                for finding in findings.iter().filter(|finding| finding.level != Level::Fine) {
+                    crate::say(&finding.to_string());
+                }
+            }
+            Err(why) => eprintln!("AzCI: {}: the check of the machine: {why}", node.name),
         }
     }
     Ok(0)
