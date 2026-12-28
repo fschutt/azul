@@ -226,6 +226,7 @@ one() {
   code ask -K "$T/a$1" "imaps://$HOST/" -X NOOP; echo "AZ-IMAP=$1 $C"
   code ask -K "$T/a$1" "smtps://$HOST:465" -X NOOP; echo "AZ-SMTP=$1 $C"
 }
+# the path of an smtp address is the name curl greets with; without one it is the name of the file, and a server refuses a name without a dot
 letter() {
   # letter <from> <to> <subject>
   printf 'From: %s\r\nTo: %s\r\nSubject: Azlin test mail %s\r\nMessage-ID: <%s@azlin.invalid>\r\nDate: %s\r\n\r\nThis mail was sent by Azlin Workspace to try the mail server. It is deleted again.\r\n' "$1" "$2" "$3" "$3" "$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')" > "$T/mail"
@@ -233,7 +234,7 @@ letter() {
 hand_in() {
   # hand_in <number> <from> <to> <subject>: as a mail program, signed in
   letter "$2" "$3" "$4"
-  code ask -K "$T/a$1" "smtps://$HOST:465" --mail-from "$2" --mail-rcpt "$3" -T "$T/mail"
+  code ask -K "$T/a$1" "smtps://$HOST:465/probe.example.net" --mail-from "$2" --mail-rcpt "$3" -T "$T/mail"
 }
 take() {
   # take <number> <subject>: the mail is there; it is read into $T/got and deleted
