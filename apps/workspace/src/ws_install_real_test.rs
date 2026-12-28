@@ -146,6 +146,7 @@ fn azci_installs_in_an_account_of_its_own_and_a_server_that_did_not_join_is_not_
     std::fs::create_dir_all(&exe_dir).unwrap();
     let release_hex = write_signed_azci(&exe_dir);
     let ssh = Arc::new(ScriptedSsh::new(vec![
+        ok("x86_64\n"),
         ok(""), // the account of azci, made by root
         ok("Linux x86_64\n"),
         ok(""),
@@ -170,6 +171,22 @@ fn azci_installs_in_an_account_of_its_own_and_a_server_that_did_not_join_is_not_
     assert_eq!(install(&backend, &keyless).1, Err(InstallError::Refused(Words::new("azworkspace-program-no-key"))));
     keyless.program = Program::Azci;
     assert_eq!(install(&backend, &keyless).1, Err(InstallError::Refused(Words::new("azworkspace-program-no-key"))));
+}
+
+/// The one answer of the script is the processor: any other word to the server is a panic of the test transport.
+#[test]
+fn a_missing_azci_for_the_processor_is_said_by_name_and_changes_nothing() {
+    let dir = TempDir::new("install-real-no-file");
+    let exe_dir = dir.path().join("exe");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    let release_hex = write_signed_azci(&exe_dir);
+    let ssh = Arc::new(ScriptedSsh::new(vec![ok("riscv64\n")]));
+    let backend = AzproxyInstall::at(home(&dir), ssh.clone()).with_exe_dir(exe_dir).with_azci_release_key(release_hex);
+    let (stages, result) = install(&backend, &plan(Program::Azci, SEEN));
+    assert!(matches!(&result, Err(InstallError::Refused(words)) if words.key == "azworkspace-program-no-file" && words.to_string().contains("riscv64")), "{result:?}");
+    assert!(stages.is_empty() && ssh.copies.lock().unwrap().is_empty());
+    let missing = "the release 0.3.2 has no file engine-aarch64-linux";
+    assert!(matches!(error_of("no-server-build", 2, missing, Some(1)), InstallError::Refused(words) if words.to_string().contains("engine-aarch64-linux")));
 }
 
 #[test]

@@ -300,6 +300,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::ChangeServer
         | Act::RemoveDomain(_)
         | Act::MailMove(_)
+        | Act::UseServer(_)
         | Act::PickPersonDomain(_)
         | Act::PickWhose(_)
         | Act::AddMyself

@@ -103,7 +103,7 @@
       {
         "op": "assert_response",
         "path": "result.page",
-        "equals": 4
+        "equals": 1
       },
       {
         "op": "azworkspace_state"

@@ -56,6 +56,13 @@ pub(crate) fn question(ws: &Ws, domain: &str) -> Words {
     Words::new(key).arg("domain", domain).arg("server", server).arg("without", without)
 }
 
+/// The server cannot send yet: its provider keeps outgoing port 25 shut. It stands here because the mail that people write leaves from here
+/// after the move.
+fn sending(ws: &Ws) -> Vec<Dom> {
+    let row = |line: crate::ws_lines::Line| pieces::flex_row("gap: 8px; align-items: center;", vec![dot(line.level), plain(&ws_look::say(&line.words))]).with_id("workspace-mail-move-sending");
+    crate::ws_port25::lines(ws).into_iter().map(row).collect()
+}
+
 /// The card, or nothing where the domain has no mail server or its mail is here.
 pub(crate) fn card_of(ws: &Ws, app: &RefAny, domain: &str) -> Option<Dom> {
     let entry = ws.workspace.domain(domain)?;
@@ -75,6 +82,7 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny, domain: &str) -> Option<Dom> {
     };
     let mut rows = vec![pieces::flex_row("gap: 8px; align-items: center;", vec![mark, heading(&t("azworkspace-mailmove-title"))])];
     rows.push(plain(&ws_look::say(&holder_words(domain, &entry.holder))).with_id("workspace-mail-move-holder"));
+    rows.extend(sending(ws));
     match stand {
         MoveStand::Moved if !is_here => rows.push(muted(&t("azworkspace-mailmove-lines-left"))),
         MoveStand::Waits(wait) => rows.push(muted(&t(wait.key())).with_id("workspace-mail-move-waits")),

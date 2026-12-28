@@ -203,6 +203,7 @@ fn every_need_and_press_has_its_words() {
         Press::PutProgram(id(), Program::Azci),
         Press::AddRecords(id()),
         Press::MakeMailbox(id()),
+        Press::MoveMail(id()),
         Press::SetAddress(id()),
         Press::PickServer(id()),
         Press::Publish(id()),

@@ -8,7 +8,7 @@ use azul_storage::testing::TempDir;
 
 use crate::{
     admin_model::{
-        load, path_in, sample, save, Action, ConnectPath, Goal, Install, Mailbox, NewServer, Onboarding, Page, Role, ServerRole, StepStatus,
+        load, path_in, sample, save, Action, ConnectPath, Install, Mailbox, NewServer, Onboarding, Page, Role, ServerRole, StepStatus,
         Workspace, FILE, FORMAT, PERMISSIONS,
     },
     dns_records::{DkimAlgorithm, DkimKey, State},
@@ -32,7 +32,7 @@ fn a_new_workspace_is_empty_and_has_the_current_format() {
     let workspace = Workspace::default();
     assert!(workspace.is_empty());
     assert_eq!(workspace.format, FORMAT);
-    assert_eq!(workspace.onboarding.page, Page::Welcome);
+    assert_eq!(workspace.onboarding.page, Page::WebAddress);
 }
 
 #[test]
@@ -381,13 +381,13 @@ fn the_install_goes_on_at_the_first_step_that_is_not_done() {
 }
 
 #[test]
-fn the_pages_are_thirteen_numbered_from_one_and_the_chapters_cover_them_in_order() {
-    assert_eq!(Page::ALL.len(), 13);
+fn the_pages_are_ten_numbered_from_one_and_the_chapters_cover_them_in_order() {
+    assert_eq!(Page::ALL.len(), 10);
     for (i, page) in Page::ALL.iter().enumerate() {
         assert_eq!(page.number(), i + 1);
         assert_eq!(Page::from_number(i + 1), *page);
     }
-    assert_eq!(Page::from_number(0), Page::Welcome);
+    assert_eq!(Page::from_number(0), Page::WebAddress);
     assert_eq!(Page::from_number(99), Page::Done);
     let chapters: Vec<_> = Page::ALL.iter().map(|p| p.chapter()).collect();
     for pair in chapters.windows(2) {
@@ -399,34 +399,27 @@ fn the_pages_are_thirteen_numbered_from_one_and_the_chapters_cover_them_in_order
 }
 
 #[test]
-fn only_the_storage_the_address_and_the_key_page_ask_a_quick_question() {
-    let asking: Vec<Page> = Page::ALL.iter().copied().filter(|p| p.has_quick_check()).collect();
-    assert_eq!(asking, vec![Page::Storage, Page::WebAddress, Page::Key]);
-}
-
-#[test]
 fn next_and_back_walk_the_pages_and_the_furthest_page_is_kept() {
     let mut setup = Onboarding::default();
     assert_eq!(setup.resume_page(), None, "nothing begun: no welcome back");
     setup.next();
     setup.next();
-    assert_eq!(setup.page, Page::Storage);
+    assert_eq!(setup.page, Page::Key);
     setup.back();
     setup.back();
     setup.back();
-    assert_eq!(setup.page, Page::Welcome, "back stays on the first page");
-    assert_eq!(setup.furthest, Page::Storage);
-    setup.go_to(Page::Storage);
-    assert_eq!(setup.page, Page::Storage);
+    assert_eq!(setup.page, Page::WebAddress, "back stays on the first page");
+    assert_eq!(setup.furthest, Page::Key);
+    setup.go_to(Page::Key);
+    assert_eq!(setup.page, Page::Key);
     setup.go_to(Page::Install);
-    assert_eq!(setup.page, Page::Storage, "a page not reached yet cannot be jumped to");
+    assert_eq!(setup.page, Page::Key, "a page not reached yet cannot be jumped to");
 }
 
 #[test]
 fn stop_for_now_keeps_every_answer_and_welcome_back_offers_the_page() {
-    let mut setup = Onboarding { goal: Some(Goal::Mail), domain: "example.org".to_string(), ..Onboarding::default() };
-    setup.storage.skipped = true;
-    for _ in 0..6 {
+    let mut setup = Onboarding { domain: "example.org".to_string(), ..Onboarding::default() };
+    for _ in 0..3 {
         setup.next();
     }
     setup.stop();
@@ -460,7 +453,7 @@ fn start_again_clears_the_answers_and_not_the_servers() {
 #[test]
 fn the_last_page_finishes_the_setup_and_there_is_no_welcome_back_after() {
     let mut setup = Onboarding::default();
-    for _ in 0..12 {
+    for _ in 0..9 {
         setup.next();
     }
     assert_eq!(setup.page, Page::Done);

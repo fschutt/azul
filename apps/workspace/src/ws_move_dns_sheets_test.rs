@@ -257,7 +257,7 @@ fn the_names_page_names_the_public_dns_servers_only_when_the_last_look_asked_the
     let after = |source: CheckSource| {
         let mut ws = window();
         scene(&mut ws, "names-move").expect("the scene is made");
-        let look = crate::ws_jobs::WsJob::Look { domain: CASE_NO_TEMPLATE.to_string(), records: Vec::new(), source, ptr: None, services: ws.services.clone() };
+        let look = crate::ws_jobs::WsJob::Look { domain: CASE_NO_TEMPLATE.to_string(), records: Vec::new(), source, ptr: None, holder: Vec::new(), services: ws.services.clone() };
         let answer = crate::ws_jobs::run(look, &ws.limits);
         crate::ws_jobs::apply(&mut ws, answer);
         crate::ws_domains::page(&manager(ws), &RefAny::new(()), &[])

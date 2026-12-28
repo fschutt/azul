@@ -21,6 +21,7 @@ use azci::mesh::net::{network, over_ssh, util::Home as MeshHome};
 use azul_crypto::rng::OsRng;
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
+    admin_model::Cpu,
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, INSTALL_STAGES},
     key_store::load,
     ssh::{SshTransport, Target},
@@ -207,9 +208,11 @@ fn as_root(ssh: &dyn SshTransport, root: &Target, script: &str) -> Result<(), St
 
 /// The arguments of `azproxy install --ssh` for the plan: the login, the key, the name of the program, the host key the person
 /// confirmed. The server is there for visitors, so it answers on 443 and 80 (`--public`); for the rest the defaults of the command line hold.
+/// A new server gets the app runner in the same install: its files are here before the first change on the server, and a release without one for
+/// the processor of the server changes nothing.
 pub(crate) fn install_args(plan: &InstallPlan, key: PathBuf, source: Option<ServerSource>) -> InstallArgs {
     let ssh = if plan.ssh_port == 22 { plan.login.clone() } else { format!("{}:{}", plan.login, plan.ssh_port) };
-    InstallArgs { ssh, key, name: Some(plan.name.clone()), host_key: Some(plan.host_key.clone()), https_bind: Some(EVERY_ADDRESS.to_string()), server_source: source, ..InstallArgs::default() }
+    InstallArgs { ssh, key, name: Some(plan.name.clone()), host_key: Some(plan.host_key.clone()), https_bind: Some(EVERY_ADDRESS.to_string()), runner: source.is_some() && !plan.update, server_source: source, ..InstallArgs::default() }
 }
 
 /// The arguments of `azci install --ssh` for the plan.
@@ -226,10 +229,32 @@ pub(crate) fn azci_install_args(plan: &InstallPlan, key: PathBuf, release_key: O
     }
 }
 
+/// Nothing was put on the server: which file is missing, as the program says it.
+fn no_file(why: &str) -> Words {
+    Words::new("azworkspace-program-no-file").arg("why", why.chars().take(MAX_TEXT_CHARS).collect::<String>())
+}
+
+/// Finds the azci for the server of `root` on this computer or in the signed release, before the account of azci is made there.
+fn azci_is_there(ssh: &dyn SshTransport, root: &Target, store_root: &Path, beside: Option<&Path>, release_key: Option<&str>) -> Result<(), InstallError> {
+    let said = ssh.run(root, "uname -m\n", azci::install::SCRIPT_TIMEOUT).map_err(|_| InstallError::Unreachable)?;
+    let cpu = match Cpu::of(&said.stdout) {
+        Some(Cpu::X86_64) => "x86_64",
+        Some(Cpu::Arm64) => "aarch64",
+        Some(Cpu::Other(name)) => return Err(InstallError::Refused(no_file(&format!("azci, {name}")))),
+        None => return Err(InstallError::Failed { step: Some(1), text: over_ssh::first_line(&said.stderr) }),
+    };
+    let source = azci::program_source::Source::new(store_root, release_key, &variable);
+    azci::program_source::found(&source, beside, "linux", cpu).map(|_| ()).map_err(|why| InstallError::Refused(no_file(&why)))
+}
+
 /// What a failure of azproxy or azci (its `code`, its exit status, its sentence) is for the window. `step` is the last step that began.
 pub(crate) fn error_of(code: &str, exit: i32, message: &str, step: Option<u8>) -> InstallError {
     if code.starts_with("host-key") {
         return InstallError::HostKeyChanged;
+    }
+    // no file for the processor of the server: found before the first change
+    if ["no-server-build", "no-runner-files", "no-binary", "unsupported-machine", "cpu"].contains(&code) {
+        return InstallError::Refused(no_file(message));
     }
     if code == azproxy::outcome::SSH_UNREACHABLE || code == azproxy::outcome::SSH_LOST || (exit == TRY_LATER && step.is_none()) {
         return InstallError::Unreachable;
@@ -248,10 +273,15 @@ impl InstallBackend for AzproxyInstall {
             let (ssh, key) = self.transport(plan)?;
             let mesh = self.mesh_home()?;
             let root = plan.login.strip_prefix("root@").map(|host| root_target(plan, host, &key, &store_root));
+            #[cfg(test)]
+            let release_key = self.azci_release_key.clone();
+            #[cfg(not(test))]
+            let release_key: Option<String> = None;
             let plan = match &root {
                 Some(root) => {
                     azci::install::trust_host(ssh.as_ref(), &store_root, &root.host, root.port, Some(&plan.host_key), &mut |seen| seen.fingerprint == plan.host_key)
                         .map_err(|failure| error_of(&failure.code, failure.exit, &failure.message, None))?;
+                    azci_is_there(ssh.as_ref(), root, &store_root, self.exe_dir.as_deref(), release_key.as_deref())?;
                     let script = self.public_line(plan).and_then(|line| account_script(&line)).map_err(InstallError::Refused)?;
                     as_root(ssh.as_ref(), root, &script).map_err(|text| InstallError::Failed { step: Some(1), text })?;
                     InstallPlan { login: format!("{AZCI_USER}@{}", root.host), ..plan.clone() }
@@ -259,10 +289,6 @@ impl InstallBackend for AzproxyInstall {
                 None => plan.clone(),
             };
             let plan = &plan;
-            #[cfg(test)]
-            let release_key = self.azci_release_key.clone();
-            #[cfg(not(test))]
-            let release_key = None;
             let args = azci_install_args(plan, key, release_key);
             let confirmed = plan.host_key.clone();
             let mut step: Option<u8> = None;
@@ -317,7 +343,7 @@ impl InstallBackend for AzproxyInstall {
         let done = install::run_in_process(ssh.as_ref(), &home, &args, self.exe_dir.as_deref(), &mut |seen| seen.fingerprint == confirmed, &mut on);
         match done {
             Ok(installed) => {
-                // a website that is a program (one with a database) runs only where the app runner is
+                // a website that is a program (one with a database) runs only where the app runner is; an older install may lack it
                 let runner = server_program::newest(&source)
                     .and_then(|release| app_install::add(ssh.as_ref(), &home, &source, &release, &installed.name, &mut OsRng, &mut |_| {}))
                     .err()
