@@ -18,6 +18,7 @@ use serde_json::Value;
 use crate::mesh::{join_notice, settings};
 
 use crate::clock::seconds;
+use crate::gui_updates::{self, Updates};
 use crate::job::{Code, Job, Status, Store};
 
 const TICK_MS: u64 = 700;
@@ -77,6 +78,7 @@ struct Ui {
     asked: Vec<String>,
     /// Whether the system shows notifications (asked once) and whether `ci.toml` leaves them on.
     notify: bool,
+    updates: Updates,
 }
 
 impl Ui {
@@ -201,7 +203,7 @@ fn row(css: &str) -> Dom {
     Dom::create_div().with_css(format!("display: flex; flex-direction: row; {css}").as_str())
 }
 
-extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let handle = data.clone();
     let Some(ui) = data.downcast_ref::<Ui>() else {
         return Dom::create_body();
@@ -278,17 +280,42 @@ extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     }
 
     let mut content = column("flex-grow: 1; height: 100%; min-height: 0px;");
+    let mut turn = Button::create(if ui.updates.open { "Jobs".to_string() } else { gui_updates::button_words(&ui.updates) }.as_str());
+    turn.set_on_click(handle.clone(), on_turn);
+    content.add_child(row("flex-shrink: 0; padding: 8px 8px 0px 8px;").with_child(turn.dom().with_id("azci-turn")));
     if !ui.joins.is_empty() {
         content.add_child(join_panel(&ui, &handle));
     }
-    content.add_child(
-        row("flex-grow: 1; min-height: 0px;")
-            .with_child(jobs)
-            .with_child(detail),
-    );
+    if ui.updates.open {
+        content.add_child(gui_updates::page(&ui.updates, &handle, updates_of, info.get_window_width() < NARROW));
+    } else {
+        content.add_child(row("flex-grow: 1; min-height: 0px;").with_child(jobs).with_child(detail));
+    }
     ShellThemeScope::create(content)
         .with_accent(ShellThemeAccent::Blue)
         .body()
+}
+
+/// Narrower than this the buttons of a card stand under its words.
+const NARROW: f32 = 600.0;
+
+/// The updates in the data of the window.
+fn updates_of(window: &mut RefAny, with: &mut dyn FnMut(&mut Updates)) {
+    if let Some(mut ui) = window.downcast_mut::<Ui>() {
+        with(&mut ui.updates);
+    }
+}
+
+/// From the jobs to the updates and back.
+extern "C" fn on_turn(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some(mut ui) = data.downcast_mut::<Ui>() else {
+        return Update::DoNothing;
+    };
+    ui.updates.open = !ui.updates.open;
+    if ui.updates.open {
+        ui.updates.look();
+    }
+    Update::RefreshDom
 }
 
 /// The panel of the requests to join, above the jobs: who asks, the code and the fingerprint to compare with the screen of that machine,
@@ -464,6 +491,7 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
     let with_files = ui.ticks % FILES_EVERY == 0;
     let mut changed = ui.refresh(with_files);
     changed |= ui.tell_joins(&mut info.callback_info);
+    changed |= ui.updates.hear();
     if changed {
         TimerCallbackReturn::continue_and_refresh_dom()
     } else {
@@ -503,6 +531,7 @@ pub fn open(store: Store) {
         told: HashSet::new(),
         asked: Vec::new(),
         notify,
+        updates: Updates::default(),
     };
     ui.refresh(true);
     let mut config = AppConfig::create().with_theme("flora");

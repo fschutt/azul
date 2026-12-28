@@ -3,6 +3,8 @@
 
 #[cfg(feature = "gui")]
 mod gui;
+#[cfg(feature = "gui")]
+mod gui_updates;
 // The keychain tests (window build) are the only users of this dev-dependency. The test build without the window names it here.
 #[cfg(all(test, not(feature = "gui")))]
 use azul_storage as _;
