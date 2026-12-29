@@ -1135,7 +1135,7 @@ impl Server {
         applied.takes_from(origin)?;
         if native_sent::is_ask(command) {
             let ask = native_sent::Ask::parse(command).map_err(Refusal::Unjudged)?;
-            return ask.admit(&applied, rights::native_of_members(&self.home)?, sender, &|repository| super::approved::find_at(&self.home, &|| Ok(self.home.clone()), repository));
+            return ask.may_run(&applied, rights::native_of_members(&self.home)?, sender, &|repository| super::approved::find_at(&self.home, &|| Ok(self.home.clone()), repository));
         }
         if crate::ci_ask::is_ask(command) {
             applied.takes(&Kinds::default(), origin, Size::here())?;
