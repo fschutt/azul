@@ -21,4 +21,3 @@ scripts/e2e_language_matrix.sh | npm-uncompared | [ -d node_modules/koffi ] | on
 scripts/native_optionals_smoke.sh | npm-uncompared | [ -d "$out/node_modules/koffi" ] | one package with its exact version and none below it; its own script unpacks the library that the test loads
 libs/localai/bench/run.sh | pip-uncompared | python3 | a measurement that a person starts on a machine that is thrown away; torch takes the index of its own project
 libs/azci-tools/experiments/*.sh | cargo-uncompared | * | tries that a person starts; the compiler is the pinned one of get_wasix_rust, and cargo-wasix itself has a version and its lock file
-libs/azci-tools/experiments/unkernel-run.sh | npm-uncompared | npm | a try that a person starts; the version is exact and no script of a package runs
