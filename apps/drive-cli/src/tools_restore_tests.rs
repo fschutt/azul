@@ -3,15 +3,24 @@
 
 use std::{
     fs,
-    io::Write,
     path::Path,
     sync::{Arc, Mutex},
 };
 
-use crate::tools_harness::{mode_of, Effect, Program, StdoutWhen, World};
+use azlin_drop::{stream::StreamMeta, Seeded};
+use azul_storage::{
+    verbs::{
+        retention::object_key,
+        stream::{put_stream, StreamOptions},
+        Control,
+    },
+    LocalDrive,
+};
 
-#[path = "../../../scripts/ci/leave_out.rs"]
-mod leave_out;
+use crate::{
+    tools::keys,
+    tools_harness::{damaged_sqlite_file, in_sqlite_file, mode_of, sqlite_file, Effect, Program, StdoutWhen, World, NOW},
+};
 
 fn dump() -> Vec<u8> {
     let mut data = Vec::new();
@@ -353,34 +362,35 @@ fn the_password_file_of_mysql_is_the_first_argument() {
     }
 }
 
-fn sqlite_backup(w: &mut World, content: &'static [u8]) -> String {
-    let effect: Effect = Arc::new(move |spec| {
-        // The second start asks whether the copy is whole.
-        if let Some(command) = spec.args.iter().find(|a| a.starts_with(".backup '")) {
-            let path = command.trim_start_matches(".backup '").trim_end_matches('\'');
-            fs::write(path, content).unwrap();
-        }
-    });
-    w.program("sqlite3", Program { effect: Some(effect), ..tool(b"ok\n", "3.45.1") });
-    let db = w.write("app.db", b"the live file");
+/// A backup of a database with one row, in the set `app`.
+fn sqlite_backup(w: &mut World) -> String {
+    let db = w.path("app.db");
+    sqlite_file(&db, "CREATE TABLE t(a); INSERT INTO t VALUES('a row');");
     backup(w, &["sqlite", &db.display().to_string(), "--set", "app"]);
-    w.program("sqlite3", tool(b"ok\n", "3.45.1"));
     "app".to_string()
+}
+
+/// Seals SQL text the way `backup db sqlite --method dump` does. Everyone who has the public key can.
+fn sealed_sql(w: &World, set: &str, sql: &[u8]) {
+    let public = keys::load_recipient(&w.path("keys/backups.pub")).unwrap();
+    let options = StreamOptions::new(StreamMeta::new(set, NOW, "sqlite", "sql", "sqlite3 3.43.2", "another-host"));
+    let key = object_key(&format!("backups/{set}"), NOW, "sql");
+    put_stream(&LocalDrive::new(w.bucket.clone()), &mut &sql[..], &key, Some(&public), &options, &mut Seeded::new(b"a sealed dump"), &Control::none()).unwrap();
 }
 
 #[test]
 fn a_sqlite_file_is_written_whole_checked_and_never_replaced_by_accident() {
     let mut w = world("restore-sqlite");
-    let set = sqlite_backup(&mut w, b"SQLite format 3\0 pretend pages pretend pages");
+    let set = sqlite_backup(&mut w);
     let target = w.path("restored/app.db");
     fs::create_dir_all(target.parent().unwrap()).unwrap();
     let to = target.display().to_string();
     let out = restore(&mut w, &["sqlite", &set, "--to", &to]);
     assert_eq!(out.code, 0, "{}", out.stderr);
-    assert_eq!(fs::read(&target).unwrap(), b"SQLite format 3\0 pretend pages pretend pages");
+    assert_eq!(in_sqlite_file(&target, "SELECT a FROM t"), ["a row"]);
     assert_eq!(mode_of(&target), 0o600);
     assert!(out.stderr.contains("PRAGMA integrity_check says ok"), "{}", out.stderr);
-    assert!(started(&w).iter().any(|s| s == &format!("sqlite3 -safe -list -noheader {to} PRAGMA integrity_check")), "{:?}", started(&w));
+    assert!(started(&w).is_empty(), "{:?}", started(&w));
 
     fs::write(&target, b"the file that was there").unwrap();
     let refused = restore(&mut w, &["sqlite", &set, "--to", &to]);
@@ -392,7 +402,7 @@ fn a_sqlite_file_is_written_whole_checked_and_never_replaced_by_accident() {
 
     let confirmed = restore(&mut w, &["sqlite", &set, "--to", &to, "--overwrite-confirm", &to]);
     assert_eq!(confirmed.code, 0, "{}", confirmed.stderr);
-    assert_eq!(fs::read(&target).unwrap(), b"SQLite format 3\0 pretend pages pretend pages");
+    assert_eq!(in_sqlite_file(&target, "SELECT a FROM t"), ["a row"]);
     assert!(json_of(&mut w, &set, &to).get("overwritten").is_some());
 }
 
@@ -403,10 +413,12 @@ fn json_of(w: &mut World, set: &str, to: &str) -> serde_json::Value {
 #[test]
 fn a_restored_sqlite_file_that_is_not_whole_is_said_and_left_in_place() {
     let mut w = world("restore-sqlite-bad");
-    let set = sqlite_backup(&mut w, b"SQLite format 3\0 pretend pages");
-    w.program("sqlite3", tool(b"*** in database main ***\nPage 2: never used\n", "3.45.1"));
+    let db = w.path("app.db");
+    damaged_sqlite_file(&db);
+    let made = w.run(&["backup", "db", "sqlite", &db.display().to_string(), "--set", "app"], b"");
+    assert_eq!(made.code, 1, "{}", made.stderr);
     let to = w.path("copy.db").display().to_string();
-    let out = restore(&mut w, &["sqlite", &set, "--to", &to]);
+    let out = restore(&mut w, &["sqlite", &object_key("backups/app", NOW, "sqlite"), "--to", &to]);
     assert_eq!(out.code, 65, "{}", out.stderr);
     assert!(out.stderr.contains("fails PRAGMA integrity_check"), "{}", out.stderr);
     assert!(Path::new(&to).is_file(), "the file is left for the owner to look at");
@@ -415,17 +427,16 @@ fn a_restored_sqlite_file_that_is_not_whole_is_said_and_left_in_place() {
 #[test]
 fn sql_text_goes_into_a_new_sqlite_file_only() {
     let mut w = world("restore-sqlite-sql");
-    w.program("sqlite3", tool(b"BEGIN TRANSACTION;\nCREATE TABLE t(a);\nCOMMIT;\n", "3.45.1"));
-    let db = w.write("app.db", b"x");
+    let db = w.path("app.db");
+    sqlite_file(&db, "CREATE TABLE t(a); INSERT INTO t VALUES('a row');");
     backup(&mut w, &["sqlite", &db.display().to_string(), "--method", "dump", "--set", "sqlite-app"]);
-    w.program("sqlite3", tool(b"ok\n", "3.45.1"));
-    let to = w.path("new.db").display().to_string();
+    let target = w.path("new.db");
+    let to = target.display().to_string();
     let out = restore(&mut w, &["sqlite", "sqlite-app", "--to", &to]);
     assert_eq!(out.code, 0, "{}", out.stderr);
-    let fed = w.fed();
-    assert_eq!(fed.len(), 1);
-    assert_eq!(fed[0].0.args, ["-safe".to_string(), "-bail".to_string(), to.clone()]);
-    assert_eq!(fed[0].1, b"BEGIN TRANSACTION;\nCREATE TABLE t(a);\nCOMMIT;\n");
+    assert!(out.stderr.contains("PRAGMA integrity_check says ok"), "{}", out.stderr);
+    assert_eq!(in_sqlite_file(&target, "SELECT a FROM t"), ["a row"]);
+    assert_eq!(mode_of(&target), 0o600);
 
     fs::write(&to, b"exists").unwrap();
     let there = restore(&mut w, &["sqlite", "sqlite-app", "--to", &to]);
@@ -433,7 +444,21 @@ fn sql_text_goes_into_a_new_sqlite_file_only() {
     let confirmed = restore(&mut w, &["sqlite", "sqlite-app", "--to", &to, "--overwrite-confirm", &to]);
     assert_eq!(confirmed.code, 64, "SQL is not poured into a file that is there: {}", confirmed.stderr);
     assert!(confirmed.stderr.contains("new file only"), "{}", confirmed.stderr);
-    assert_eq!(w.fed().len(), 1);
+    assert_eq!(fs::read(&to).unwrap(), b"exists");
+    assert!(started(&w).is_empty(), "{:?}", started(&w));
+}
+
+/// A backup that the sqlite3 program made before SQLite was a part of azdrive goes back, with its full-text tables.
+#[test]
+fn a_dump_of_the_sqlite3_program_still_goes_back() {
+    let mut w = world("restore-sqlite-old");
+    sealed_sql(&w, "old", include_bytes!("../testdata/sqlite3-3.43-full-text.sql"));
+    let target = w.path("new.db");
+    let out = restore(&mut w, &["sqlite", "old", "--to", &target.display().to_string()]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(in_sqlite_file(&target, "SELECT body FROM ft WHERE ft MATCH 'dog'"), ["a dog's bone"]);
+    let tested = w.run(&["backup", "verify", "old", "--restore-test"], b"");
+    assert_eq!(tested.code, 0, "{}", tested.stderr);
 }
 
 #[test]
@@ -596,7 +621,7 @@ fn the_other_engines_have_nothing_to_ask() {
     let only: Vec<String> = w.fed()[0].0.args.iter().filter(|a| a.starts_with("--ns")).cloned().collect();
     assert_eq!(only, ["--nsInclude=shop.*", "--nsFrom=shop.*", "--nsTo=copy.*"]);
     let db = w.path("new.db").display().to_string();
-    let set = sqlite_backup(&mut w, b"SQLite format 3\0 pretend pages");
+    let set = sqlite_backup(&mut w);
     assert_eq!(restore(&mut w, &["sqlite", &set, "--to", &db]).code, 0);
 }
 
@@ -608,18 +633,11 @@ mod forged {
         sync::atomic::{AtomicBool, Ordering},
     };
 
-    use azul_storage::{ByteRange, Credentials, Drive, DriveError, ListPage, ListRequest, LocalDrive, ObjectInfo};
+    use azul_storage::{ByteRange, Credentials, Drive, DriveError, ListPage, ListRequest, ObjectInfo};
 
-    use super::{
-        leave_out::{leave_out, Needs},
-        *,
-    };
+    use super::*;
     use crate::{
         link::DriveLink,
-        tools::{
-            proc::{Runner, SystemRunner},
-            restore_plan::{plan, RestoreOptions, Sink},
-        },
         upload::{Handle, Opener},
     };
 
@@ -728,32 +746,45 @@ mod forged {
         assert!(w.starts().iter().filter(|s| s.program == "mongosh").all(|s| s.args.contains(&"--norc".to_string())));
     }
 
+    /// The five lines that made the sqlite3 program write another file, and what else reaches out of the one database. Each stands
+    /// in a sealed dump. A restore and a restore test end with an error, no other file is made or changed, and none is left.
     #[test]
-    fn every_start_of_sqlite3_for_a_restore_is_safe_and_an_old_one_is_not_asked() {
+    fn a_forged_dump_of_sqlite_reaches_no_other_file() {
         let mut w = world("forged-sqlite");
-        let set = sqlite_backup(&mut w, b"SQLite format 3\0 pretend pages");
-        let before = w.starts().len();
-        let to = w.path("copy.db").display().to_string();
-        assert_eq!(restore(&mut w, &["sqlite", &set, "--to", &to]).code, 0);
-        let counted: StdoutWhen = Arc::new(|spec| {
-            let sql = spec.args.last()?;
-            Some(if sql.contains("COUNT(*)") { b"1\n".to_vec() } else if sql.contains(" LIMIT ") { b"\"t\"\n".to_vec() } else { b"ok\n".to_vec() })
-        });
-        w.program("sqlite3", Program { stdout_when: Some(counted), ..tool(b"ok\n", "3.45.1") });
-        let tested = w.run(&["backup", "verify", &set, "--restore-test"], b"");
-        assert_eq!(tested.code, 0, "{}", tested.stderr);
-        let starts: Vec<_> = w.starts().split_off(before).into_iter().filter(|s| s.args != ["--version"]).collect();
-        assert!(starts.len() >= 4, "{starts:?}");
-        assert!(starts.iter().all(|s| s.program == "sqlite3" && s.args.contains(&"-safe".to_string())), "{starts:?}");
-
-        w.program("sqlite3", tool(b"ok\n", "3.34.1 2021-01-20 14:10:07"));
-        let before = w.starts().len();
-        let to = w.path("copy2.db").display().to_string();
-        let out = restore(&mut w, &["sqlite", &set, "--to", &to]);
-        assert_eq!(out.code, 0, "{}", out.stderr);
-        assert!(out.stderr.contains("older than 3.37"), "{}", out.stderr);
-        assert_eq!(w.run(&["backup", "verify", &set, "--restore-test"], b"").code, 2);
-        assert!(w.starts().split_off(before).iter().all(|s| s.args == ["--version"]), "nothing but its version was asked");
+        let (mark, other) = (w.path("mark"), w.path("other.db"));
+        sqlite_file(&other, "CREATE TABLE orders(a); INSERT INTO orders VALUES('mine');");
+        let (at, db) = (mark.display().to_string().replace('\'', "''"), other.display().to_string().replace('\'', "''"));
+        let before = fs::read(&other).unwrap();
+        // 10: SQLite does not know the word. 2: azdrive refuses it.
+        let lines = [
+            (2, format!(".shell touch {at}")),
+            (2, format!(".system touch {at}")),
+            (2, format!(".output {at}\nSELECT 1;\n.output")),
+            (10, format!("SELECT writefile('{at}', 'x');")),
+            (2, format!("ATTACH '{at}' AS a; CREATE TABLE a.t(x);")),
+            (2, format!("ATTACH '{db}' AS a; DELETE FROM a.orders;")),
+            (2, format!(".open {db}\nDELETE FROM orders;")),
+            (2, format!("VACUUM INTO '{at}';")),
+            (2, format!("SELECT load_extension('{at}');")),
+            (2, "PRAGMA journal_mode=WAL;".to_string()),
+            (2, format!("PRAGMA temp_store_directory='{at}';")),
+            (2, "PRAGMA writable_schema=1;".to_string()),
+        ];
+        for (n, (code, line)) in lines.iter().enumerate() {
+            let set = format!("forged-{n}");
+            sealed_sql(&w, &set, format!("CREATE TABLE t(a);\n{line}\n").as_bytes());
+            let target = w.path(&format!("new/{n}.db"));
+            let out = restore(&mut w, &["sqlite", &set, "--to", &target.display().to_string()]);
+            assert_eq!(out.code, *code, "{line}: {}", out.stderr);
+            assert_eq!(out.stderr.contains("the dump asks for"), *code == 2, "{line}: {}", out.stderr);
+            let left: Vec<_> = fs::read_dir(w.path("new")).unwrap().flatten().collect();
+            assert!(left.is_empty(), "{line}: {left:?}");
+            let tested = w.run(&["backup", "verify", &set, "--restore-test"], b"");
+            assert_eq!(tested.code, *code, "{line}: {}", tested.stderr);
+            assert!(!mark.exists(), "{line}");
+            assert_eq!(fs::read(&other).unwrap(), before, "{line}");
+        }
+        assert!(w.starts().is_empty(), "{:?}", w.starts());
     }
 
     /// A storage that shows the true object until it was read to its end, and its own one from then on.
@@ -842,19 +873,16 @@ mod forged {
                 let mut w = world(&format!("two-faced-{engine}-{unsealed}"));
                 pg_tools(&w, false);
                 w.program("mysql", tool(b"", "a client"));
-                let database = w.write("shop.db", b"SQLite format 3\0 pretend pages");
+                let database = w.path("shop.db");
                 let source = if engine == "sqlite" { database.display().to_string() } else { "shop".to_string() };
                 let mut made = Vec::new();
                 for content in [&old, &new] {
                     w.program("pg_dump", tool(content, "pg_dump 16"));
                     w.program("mysqldump", tool(content, "a dump tool"));
-                    let pages = [b"SQLite format 3\0", content.as_slice()].concat();
-                    let copy: Effect = Arc::new(move |spec| {
-                        if let Some(command) = spec.args.iter().find(|a| a.starts_with(".backup '")) {
-                            fs::write(command.trim_start_matches(".backup '").trim_end_matches('\''), &pages).unwrap();
-                        }
-                    });
-                    w.program("sqlite3", Program { effect: Some(copy), ..tool(b"ok\n", "3.45.1") });
+                    // drop: the first time there is no file to take away
+                    let _ = fs::remove_file(&database);
+                    let rows = "CREATE TABLE users(name, password);".to_string() + std::str::from_utf8(content).unwrap();
+                    sqlite_file(&database, &rows);
                     backup(&mut w, &[engine, &source, "--set", "s"]);
                     let all = objects(&w.bucket);
                     made.push(all.into_iter().find(|name| name.ends_with(".azb") && !made.contains(name)).expect("a new backup"));
@@ -895,56 +923,5 @@ mod forged {
         assert!(!target.exists());
         let raw = w.run(&["get", "dumps/shop.dump", "-", "--raw"], b"");
         assert_eq!((raw.code, raw.stdout.as_slice()), (0, &b"DROP TABLE users;"[..]), "{}", raw.stderr);
-    }
-
-    /// The real `sqlite3` with the arguments of a restore. The control without `-safe` shows that the lines do what they say.
-    #[cfg(unix)]
-    #[test]
-    fn the_real_sqlite3_runs_no_command_of_a_dump() {
-        let real = SystemRunner { path: std::env::var("PATH").ok(), path_of_children: None };
-        if real.find("sqlite3").is_none() {
-            leave_out(Needs::Sqlite, "there is no sqlite3 on the PATH");
-            return;
-        }
-        let w = World::bare("forged-sqlite-real");
-        let options = |file: PathBuf| RestoreOptions {
-            engine: "sqlite".to_string(),
-            kind: "sql".to_string(),
-            target: file.display().to_string(),
-            overwrite: false,
-            host: None,
-            port: None,
-            user: None,
-            password: None,
-            renames: Vec::new(),
-            work_dir: w.path("work"),
-        };
-        let mark = w.path("mark");
-        let lines = [
-            format!(".shell touch {}", mark.display()),
-            format!(".system touch {}", mark.display()),
-            format!(".output {}\nSELECT 1;\n.output", mark.display()),
-            format!("SELECT writefile('{}', 'x');", mark.display()),
-            format!("ATTACH '{}' AS a; CREATE TABLE a.t(x);", mark.display()),
-        ];
-        for (n, line) in lines.iter().enumerate() {
-            let Sink::Tool(safe) = plan(&options(w.path(&format!("safe{n}.db"))), &real).unwrap().sink else {
-                panic!("SQL text goes to a tool");
-            };
-            let mut plain = safe.clone();
-            plain.args.retain(|a| a != "-safe");
-            *plain.args.last_mut().unwrap() = w.path(&format!("plain{n}.db")).display().to_string();
-            for (spec, obeys) in [(plain, true), (safe, false)] {
-                let mut child = real.start_feeding(&spec).unwrap();
-                // drop: a shell that ends at the line reads no further, and then the rest of the text has nowhere to go
-                let _ = child.take_stdin().write_all(format!("CREATE TABLE t(a);\n{line}\n").as_bytes());
-                let end = child.wait().unwrap();
-                assert_eq!(mark.exists(), obeys, "{line}: {spec:?} {end:?}");
-                assert_eq!(end.success(), obeys, "{line}: {spec:?} {end:?}");
-                if obeys {
-                    fs::remove_file(&mark).unwrap();
-                }
-            }
-        }
     }
 }

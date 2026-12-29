@@ -1,0 +1,974 @@
+//! SQLite, built into this program: a copy of a database, a database as SQL text, SQL text as a new
+//! database, and the question whether a file is whole. No `sqlite3` is started, so none has to be
+//! installed, and a dump meets no shell that has commands of its own (`.shell`, `.output`).
+//!
+//! * A database that is backed up is opened read-only.
+//! * SQL text can come from anybody who has the public key of the backups. Each statement of it runs
+//!   with an [`allowed`] list: what is not on the list ends the restore. `ATTACH`, `VACUUM INTO` and
+//!   `load_extension` would reach another file, and they are not on it.
+//! * A database file can come from anybody, too. It is opened with `trusted_schema` off and in
+//!   SQLite's defensive mode, where no statement writes to the schema itself.
+
+use std::{
+    borrow::Cow,
+    fmt,
+    fs::File,
+    io::{self, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        mpsc::{sync_channel, Receiver, SyncSender},
+        Arc, Mutex, PoisonError,
+    },
+    thread,
+    time::Duration,
+};
+
+use rusqlite::{
+    backup::{Backup, StepResult},
+    config::DbConfig,
+    hooks::{AuthAction, AuthContext, Authorization, TransactionOperation},
+    limits::Limit,
+    types::ValueRef,
+    Connection, ErrorCode, OpenFlags,
+};
+
+/// The longest statement SQLite takes, and so the longest one that is kept in memory.
+const STATEMENT_BYTES_MAX: usize = 1_000_000_000;
+/// A dump makes a row of values no longer than this: its end and a line break still fit.
+const ROW_BYTES_MAX: usize = STATEMENT_BYTES_MAX - 16;
+/// How long a database that another program writes to is waited for.
+const LOCKED_FOR: Duration = Duration::from_secs(30);
+/// How many pages a copy takes before the programs of the database get a turn.
+const PAGES_AT_ONCE: i32 = 100;
+/// The dump goes to the upload in pieces of this size, and this many wait there at most.
+const PIECE_BYTES: usize = 64 * 1024;
+const PIECES_WAITING: usize = 4;
+
+/// The name and the version, as a backup records them: `SQLite 3.54.1`.
+#[must_use]
+pub fn name() -> String {
+    format!("SQLite {}", rusqlite::version())
+}
+
+/// Why SQLite did not do what it was asked for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// Another program held the database for [`LOCKED_FOR`].
+    Locked,
+    CannotOpen(String),
+    /// The file is no database, or a page of it is damaged.
+    Damaged(String),
+    /// A row of the table is longer as text than a statement can be.
+    RowTooLong(String),
+    /// A statement of the dump that a restore does not run.
+    Refused(Refusal),
+    /// The dump ends before its last statement.
+    NotWhole,
+    /// SQLite's own words about anything else.
+    Said(String),
+    /// Whoever took the dump stopped reading it, and says why.
+    Stopped,
+}
+
+/// What a dump asked for that is refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// `.shell`: a command for the sqlite3 program.
+    Command(String),
+    /// `ATTACH`, `VACUUM INTO`, `DETACH`.
+    OtherFile,
+    Function(String),
+    Setting(String),
+    /// `ROLLBACK`: the program that wrote the dump broke it off.
+    Rollback,
+    /// A row for the schema in another form than the one of a virtual table.
+    SchemaRow,
+    StatementTooLong,
+    /// Any other action that a dump has no use for.
+    Action(String),
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::Command(word) => write!(f, "the command {word} of the sqlite3 program"),
+            Refusal::OtherFile => f.write_str("another database file (ATTACH, DETACH or VACUUM)"),
+            Refusal::Function(name) => write!(f, "the function {name}, which reaches other files"),
+            Refusal::Setting(name) => write!(f, "the setting PRAGMA {name}"),
+            Refusal::Rollback => f.write_str("a ROLLBACK: the database was locked or damaged when the dump was made, and the dump is not whole"),
+            Refusal::SchemaRow => f.write_str("a change of the schema that is no virtual table"),
+            Refusal::StatementTooLong => write!(f, "a statement longer than {STATEMENT_BYTES_MAX} bytes"),
+            Refusal::Action(what) => write!(f, "something that no dump needs ({what})"),
+        }
+    }
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Problem::Locked => write!(f, "another program has locked the database for {} seconds", LOCKED_FOR.as_secs()),
+            Problem::CannotOpen(why) => write!(f, "the database cannot be opened ({why})"),
+            Problem::Damaged(why) => write!(f, "the database is damaged ({why})"),
+            Problem::RowTooLong(table) => write!(f, "a row of the table {table} is too long for SQL text. Use --method backup"),
+            Problem::Refused(what) => write!(f, "the dump asks for {what}"),
+            Problem::NotWhole => f.write_str("the dump ends before its last statement"),
+            Problem::Said(why) => write!(f, "SQLite says: {why}"),
+            Problem::Stopped => f.write_str("the dump was not read to its end"),
+        }
+    }
+}
+
+/// The words of SQLite alone: rusqlite adds the whole statement to some errors, and a statement holds
+/// the rows of the user.
+fn words(error: &rusqlite::Error) -> (Option<ErrorCode>, String) {
+    let text = match error {
+        rusqlite::Error::SqliteFailure(_, Some(said)) => said.clone(),
+        rusqlite::Error::SqlInputError { error, msg, .. } => return (Some(error.code), msg.clone()),
+        other => other.to_string(),
+    };
+    (error.sqlite_error_code(), text)
+}
+
+impl From<rusqlite::Error> for Problem {
+    fn from(error: rusqlite::Error) -> Problem {
+        let (code, said) = words(&error);
+        match code {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Problem::Locked,
+            Some(ErrorCode::CannotOpen) => Problem::CannotOpen(said),
+            Some(ErrorCode::DatabaseCorrupt) if schema_is_newer(&said) => Problem::Said(said),
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => Problem::Damaged(said),
+            _ => Problem::Said(said),
+        }
+    }
+}
+
+/// Whether SQLite's `error` about a "malformed database schema" is that it does not know the words of the
+/// schema: the program of the database has a newer SQLite. The file is whole, and this one cannot say
+/// so. A wrong root page or an index without its table is damage.
+fn schema_is_newer(error: &str) -> bool {
+    error.contains("malformed database schema") && ["syntax error", "unknown table option"].iter().any(|why| error.contains(why))
+}
+
+/// Whether all that the check of a file `said` is about rows that break a rule of their table (a NULL
+/// where the table says NOT NULL by now): the file itself is whole.
+fn only_rows_break_rules(said: &str) -> bool {
+    !said.is_empty()
+        && said
+            .lines()
+            .all(|line| line.contains(" value in ") || line.starts_with("CHECK constraint failed in "))
+}
+
+/// What a check found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Health {
+    Whole,
+    /// The file is whole, and some rows break a rule of their table.
+    RowsBreakRules(String),
+    Damaged(String),
+    /// The database needs something this program has not: a collation of its own program, a newer SQLite.
+    CannotTell(String),
+}
+
+/// How much a check reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Depth {
+    /// Each page.
+    Quick,
+    /// Each page, and each index against its table.
+    Full,
+}
+
+/// The path as SQLite takes it: a name that starts with `file:` would be a URI with settings in it.
+fn spelled(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        Path::new(".").join(path)
+    }
+}
+
+/// Opens a file with everything off that a database can bring along itself.
+fn open(path: &Path, how: OpenFlags) -> Result<Connection, Problem> {
+    let db = Connection::open_with_flags(spelled(path), how | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    db.busy_timeout(LOCKED_FOR)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
+    Ok(db)
+}
+
+/// Asks a file of our own whether it is whole. It is opened for writing: SQLite opens no database in WAL
+/// mode read-only when nobody else has it open and its folder is closed.
+#[must_use]
+pub fn check(path: &Path, depth: Depth) -> Health {
+    match answer(path, depth) {
+        Ok(said) if said == "ok" => Health::Whole,
+        Ok(said) if only_rows_break_rules(&said) => Health::RowsBreakRules(said),
+        Ok(said) => Health::Damaged(said),
+        Err(Problem::Damaged(why)) => Health::Damaged(why),
+        Err(why) => Health::CannotTell(why.to_string()),
+    }
+}
+
+fn answer(path: &Path, depth: Depth) -> Result<String, Problem> {
+    let db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let mut ask = db.prepare(match depth {
+        Depth::Quick => "PRAGMA quick_check",
+        Depth::Full => "PRAGMA integrity_check",
+    })?;
+    let lines: Vec<String> = ask.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    Ok(lines.join("\n").trim().to_string())
+}
+
+/// The number of tables of a file and the number of their rows.
+///
+/// # Errors
+///
+/// What SQLite says about a table it cannot read.
+pub fn count(path: &Path) -> Result<(u64, u64), Problem> {
+    let db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let mut names = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' ORDER BY name")?;
+    let names: Vec<String> = names.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    let mut rows = 0;
+    for name in &names {
+        match db.query_row(&format!("SELECT COUNT(*) FROM main.{}", quoted_name(name)), [], |row| row.get::<_, i64>(0)) {
+            Ok(n) => rows += u64::try_from(n).unwrap_or(0),
+            // A virtual table of an extension that this program lacks. Its rows stand in tables of their own.
+            Err(error) if words(&error).1.contains("no such module") => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok((names.len() as u64, rows))
+}
+
+/// Copies the database `from` into the new file `to`, as it is at one moment.
+///
+/// # Errors
+///
+/// What SQLite says. Damaged pages are copied as they are: [`check`] finds them.
+pub fn copy(from: &Path, to: &Path) -> Result<(), Problem> {
+    // Before SQLite opens the file: on Unix the end of this look would take away its locks.
+    let keeps_a_log = has_a_wal(from)?;
+    let source = open(from, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut target = open(to, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)?;
+    if keeps_a_log {
+        // A copy starts again with each write of another program. In this mode a reader stands in
+        // nobody's way, so the copy keeps the moment it began at. In the others it would lock the writers out.
+        hold_this_moment(&source)?;
+    }
+    let work = Backup::new(&source, &mut target)?;
+    loop {
+        match work.step(PAGES_AT_ONCE)? {
+            StepResult::More => {}
+            StepResult::Done => return Ok(()),
+            _ => return Err(Problem::Locked),
+        }
+    }
+}
+
+/// Everything that is read from now on is as it is now. This question reads no schema: a schema that
+/// SQLite does not understand can still be copied.
+fn hold_this_moment(db: &Connection) -> Result<(), Problem> {
+    db.execute_batch("BEGIN; PRAGMA schema_version;")?;
+    Ok(())
+}
+
+/// Whether the database is in WAL mode: byte 18 of its file says so. `PRAGMA journal_mode` would read the schema.
+fn has_a_wal(file: &Path) -> Result<bool, Problem> {
+    let mut head = [0; 19];
+    let read = File::open(file).and_then(|mut open| open.read_exact(&mut head));
+    match read {
+        Ok(()) => Ok(head[18] == 2),
+        // An empty file is an empty database.
+        Err(why) if why.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(why) => Err(Problem::CannotOpen(why.to_string())),
+    }
+}
+
+/// A piece of the dump on its way to the reader.
+enum Piece {
+    Bytes(Vec<u8>),
+    /// The dump ended with its last statement.
+    End,
+}
+
+struct Pipe(SyncSender<Piece>);
+
+impl Write for Pipe {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let sent = self.0.send(Piece::Bytes(bytes.to_vec()));
+        sent.map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The dump as a reader. A dump that was broken off ends with an error, so nobody takes it for a whole one.
+struct Pieces {
+    from: Receiver<Piece>,
+    now: Vec<u8>,
+    at: usize,
+    ended: bool,
+}
+
+impl Read for Pieces {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        while self.at == self.now.len() && !self.ended {
+            match self.from.recv() {
+                Ok(Piece::Bytes(bytes)) => (self.now, self.at) = (bytes, 0),
+                Ok(Piece::End) => self.ended = true,
+                Err(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "the dump was broken off")),
+            }
+        }
+        let rest = self.now.get(self.at..).unwrap_or(&[]);
+        let n = rest.len().min(into.len());
+        into[..n].copy_from_slice(&rest[..n]);
+        self.at += n;
+        Ok(n)
+    }
+}
+
+/// Gives the database `from` as SQL text to `take`, in the form of sqlite3's `.dump`. What `take` returns
+/// comes back when the dump was whole, or when `take` stopped reading.
+///
+/// # Errors
+///
+/// What SQLite says. `take` has met an error in its reader then.
+pub fn dump<T>(from: &Path, take: impl FnOnce(&mut dyn Read) -> T) -> Result<T, Problem> {
+    let source = open(from, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let (send, receive) = sync_channel(PIECES_WAITING);
+    thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            let mut out = BufWriter::with_capacity(PIECE_BYTES, Pipe(send));
+            write_dump(&source, &mut out)?;
+            let pipe = out.into_inner().map_err(|_| Problem::Stopped)?;
+            pipe.0.send(Piece::End).map_err(|_| Problem::Stopped)
+        });
+        let mut pieces = Pieces { from: receive, now: Vec::new(), at: 0, ended: false };
+        let taken = take(&mut pieces);
+        // The writer waits for room in the channel, and ends when nobody will make any.
+        drop(pieces);
+        match writer.join() {
+            Ok(Ok(()) | Err(Problem::Stopped)) => Ok(taken),
+            Ok(Err(why)) => Err(why),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
+fn put(out: &mut dyn Write, bytes: &[u8]) -> Result<(), Problem> {
+    out.write_all(bytes).map_err(|_| Problem::Stopped)
+}
+
+fn quoted_name(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn quoted_text(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// The two forms of the row that sqlite3 writes for a virtual table (the older name came first).
+static SCHEMA_ROWS: [&str; 2] = [
+    "INSERT INTO sqlite_schema(type,name,tbl_name,rootpage,sql)VALUES(",
+    "INSERT INTO sqlite_master(type,name,tbl_name,rootpage,sql)VALUES(",
+];
+static SCHEMA_OPENS: &str = "PRAGMA writable_schema=ON;";
+static SCHEMA_CLOSES: &str = "PRAGMA writable_schema=OFF;";
+
+fn is_virtual(sql: &str) -> bool {
+    let start = b"CREATE VIRTUAL TABLE";
+    sql.as_bytes().get(..start.len()).is_some_and(|head| head.eq_ignore_ascii_case(start))
+}
+
+fn write_dump(db: &Connection, out: &mut dyn Write) -> Result<(), Problem> {
+    hold_this_moment(db)?;
+    put(out, b"PRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\n")?;
+    // The numbers by which many programs know their own files, and how far to upgrade them.
+    for setting in ["user_version", "application_id"] {
+        let value: i64 = db.query_row(&format!("PRAGMA {setting}"), [], |row| row.get(0))?;
+        if value != 0 {
+            put(out, format!("PRAGMA {setting}={value};\n").as_bytes())?;
+        }
+    }
+    let mut ask = db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'table' AND sql NOT NULL ORDER BY rowid")?;
+    let tables: Vec<(String, String)> = ask.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
+    let mut schema_is_open = false;
+    let mut statistics = Vec::new();
+    let mut counters = false;
+    for (name, sql) in &tables {
+        if name == "sqlite_sequence" {
+            counters = true;
+        } else if name == "sqlite_stat1" || name == "sqlite_stat4" {
+            statistics.push(name);
+        } else if name.starts_with("sqlite_") {
+            // SQLite makes these itself.
+        } else if is_virtual(sql) {
+            if !schema_is_open {
+                put(out, format!("{SCHEMA_OPENS}\n").as_bytes())?;
+                schema_is_open = true;
+            }
+            let (row, name, sql) = (SCHEMA_ROWS[0], quoted_text(name), quoted_text(sql));
+            put(out, format!("{row}'table',{name},{name},0,{sql});\n").as_bytes())?;
+        } else {
+            put(out, ended(sql).as_bytes())?;
+            write_rows(db, name, "", "", out)?;
+        }
+    }
+    if !statistics.is_empty() {
+        put(out, b"ANALYZE sqlite_schema;\n")?;
+        for name in statistics {
+            write_rows(db, name, "", "", out)?;
+        }
+    }
+    if counters {
+        // The rows above have counted already. A file without a table that counts has no sqlite_sequence,
+        // so the line that clears it comes only before a row.
+        let of_a_table = " WHERE name IN (SELECT name FROM sqlite_schema WHERE type = 'table')";
+        write_rows(db, "sqlite_sequence", of_a_table, "DELETE FROM sqlite_sequence;\n", out)?;
+    }
+    let mut ask = db.prepare(
+        "SELECT sql FROM sqlite_schema WHERE sql NOT NULL AND type IN ('index', 'trigger', 'view') ORDER BY type DESC, rowid",
+    )?;
+    let mut rest = ask.query([])?;
+    while let Some(row) = rest.next()? {
+        put(out, ended(&row.get::<_, String>(0)?).as_bytes())?;
+    }
+    if schema_is_open {
+        put(out, format!("{SCHEMA_CLOSES}\n").as_bytes())?;
+    }
+    put(out, b"COMMIT;\n")
+}
+
+/// The statement with the end that closes it: a `;` after a comment would belong to the comment.
+fn ended(sql: &str) -> String {
+    for end in [";\n", "\n;\n", "*/;\n"] {
+        let whole = format!("{sql}{end}");
+        let mut splitter = Splitter::default();
+        for byte in whole.bytes() {
+            splitter.step(byte);
+        }
+        if splitter.between_statements() {
+            return whole;
+        }
+    }
+    format!("{sql};\n")
+}
+
+/// A line of `INSERT` for each row of the table that `only` leaves, and `first` before the first of them.
+fn write_rows(db: &Connection, table: &str, only: &str, first: &str, out: &mut dyn Write) -> Result<(), Problem> {
+    // Without the columns that SQLite computes: an INSERT takes no value for them.
+    let mut ask = db.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
+    let columns: Vec<String> = ask.query_map([table], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    let list = columns.iter().map(|name| quoted_name(name)).collect::<Vec<_>>().join(",");
+    let table_name = quoted_name(table);
+    // The table itself and no index of it, which has another order and can be damaged.
+    let mut ask = db.prepare(&format!("SELECT {list} FROM main.{table_name} NOT INDEXED{only}"))?;
+    let mut rows = ask.query([])?;
+    let mut line = first.as_bytes().to_vec();
+    while let Some(row) = rows.next()? {
+        line.extend_from_slice(format!("INSERT INTO {table_name} VALUES(").as_bytes());
+        for n in 0..columns.len() {
+            if n > 0 {
+                line.push(b',');
+            }
+            write_value(row.get_ref(n)?, &mut line);
+            if line.len() > ROW_BYTES_MAX {
+                return Err(Problem::RowTooLong(table.to_string()));
+            }
+        }
+        line.extend_from_slice(b");\n");
+        put(out, &line)?;
+        line.clear();
+    }
+    Ok(())
+}
+
+fn write_hex(bytes: &[u8], line: &mut Vec<u8>) {
+    static DIGITS: &[u8; 16] = b"0123456789abcdef";
+    line.extend_from_slice(b"X'");
+    for byte in bytes {
+        line.push(DIGITS[usize::from(byte >> 4)]);
+        line.push(DIGITS[usize::from(byte & 15)]);
+    }
+    line.push(b'\'');
+}
+
+/// A number with a point as SQL: 15 digits mean the same everywhere, and a number that needs more gets 20.
+fn number(value: f64) -> String {
+    if value.is_infinite() {
+        return if value > 0.0 { "9.0e+999" } else { "-9.0e+999" }.to_string();
+    }
+    let short = format!("{value:?}");
+    let digits = short.split('e').next().unwrap_or("").bytes().filter(u8::is_ascii_digit).count();
+    if digits <= 15 {
+        short
+    } else {
+        format!("{value:.19e}")
+    }
+}
+
+fn write_value(value: ValueRef<'_>, line: &mut Vec<u8>) {
+    match value {
+        ValueRef::Null => line.extend_from_slice(b"NULL"),
+        ValueRef::Integer(n) => line.extend_from_slice(n.to_string().as_bytes()),
+        ValueRef::Real(n) => line.extend_from_slice(number(n).as_bytes()),
+        ValueRef::Blob(bytes) => write_hex(bytes, line),
+        ValueRef::Text(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) if !text.contains('\0') => line.extend_from_slice(quoted_text(text).as_bytes()),
+            _ => write_text_as_bytes(bytes, line),
+        },
+    }
+}
+
+/// Text with a zero in it, or that is not UTF-8: as a literal it would end early or be refused.
+fn write_text_as_bytes(bytes: &[u8], line: &mut Vec<u8>) {
+    line.extend_from_slice(b"CAST(");
+    write_hex(bytes, line);
+    line.extend_from_slice(b" AS TEXT)");
+}
+
+/// Where the reader of SQL text is, inside a word, a quote or a comment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Place {
+    #[default]
+    Between,
+    /// Its first bytes, in small letters: no word that counts here is longer.
+    Word([u8; 10], usize),
+    /// Up to this byte.
+    Quoted(u8),
+    /// After one `-`.
+    Dash,
+    /// `-- up to the end of the line`
+    LineComment,
+    /// After one `/`.
+    Slash,
+    BlockComment,
+    /// After a `*` in a comment.
+    Star,
+}
+
+/// Where the reader is in a statement: the states of SQLite's own `sqlite3_complete`. The body of a
+/// trigger has a `;` after each of its statements, and the trigger ends with `END;`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Part {
+    #[default]
+    Start,
+    Statement,
+    Explain,
+    Create,
+    Trigger,
+    TriggerSemicolon,
+    TriggerEnd,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Token {
+    Semicolon,
+    Explain,
+    Create,
+    Temp,
+    Trigger,
+    End,
+    Other,
+}
+
+/// Finds the ends of the statements in SQL text, byte after byte.
+#[derive(Default)]
+struct Splitter {
+    place: Place,
+    part: Part,
+}
+
+impl Splitter {
+    fn between_statements(&self) -> bool {
+        self.part == Part::Start && matches!(self.place, Place::Between | Place::LineComment)
+    }
+
+    fn token(&mut self, token: Token) {
+        self.part = match (self.part, token) {
+            (Part::Trigger | Part::TriggerSemicolon, Token::Semicolon) => Part::TriggerSemicolon,
+            (_, Token::Semicolon) => Part::Start,
+            (Part::Start, Token::Explain) => Part::Explain,
+            (Part::Start | Part::Explain, Token::Create) => Part::Create,
+            (Part::Explain, Token::Other) => Part::Explain,
+            (Part::Create, Token::Temp) => Part::Create,
+            (Part::Create, Token::Trigger) => Part::Trigger,
+            (Part::TriggerSemicolon, Token::End) => Part::TriggerEnd,
+            (Part::Trigger | Part::TriggerSemicolon | Part::TriggerEnd, _) => Part::Trigger,
+            (Part::Start | Part::Statement | Part::Explain | Part::Create, _) => Part::Statement,
+        };
+    }
+
+    fn word(&mut self, word: &[u8]) {
+        let known = [
+            (&b"explain"[..], Token::Explain),
+            (b"create", Token::Create),
+            (b"temp", Token::Temp),
+            (b"temporary", Token::Temp),
+            (b"trigger", Token::Trigger),
+            (b"end", Token::End),
+        ];
+        let token = known.iter().find(|(name, _)| word == *name).map_or(Token::Other, |(_, token)| *token);
+        self.token(token);
+    }
+
+    /// Reads one byte. Whether it ends a statement.
+    fn step(&mut self, byte: u8) -> bool {
+        match std::mem::take(&mut self.place) {
+            Place::Between => return self.fresh(byte),
+            Place::Word(mut word, long) => {
+                if is_of_a_word(byte) {
+                    if let Some(free) = word.get_mut(long) {
+                        *free = byte.to_ascii_lowercase();
+                    }
+                    self.place = Place::Word(word, (long + 1).min(word.len()));
+                } else {
+                    self.word(word.get(..long).unwrap_or(&[]));
+                    return self.fresh(byte);
+                }
+            }
+            Place::Quoted(end) => {
+                if byte != end {
+                    self.place = Place::Quoted(end);
+                }
+            }
+            Place::Dash => {
+                if byte == b'-' {
+                    self.place = Place::LineComment;
+                } else {
+                    self.token(Token::Other);
+                    return self.fresh(byte);
+                }
+            }
+            Place::LineComment => {
+                if byte != b'\n' {
+                    self.place = Place::LineComment;
+                }
+            }
+            Place::Slash => {
+                if byte == b'*' {
+                    self.place = Place::BlockComment;
+                } else {
+                    self.token(Token::Other);
+                    return self.fresh(byte);
+                }
+            }
+            Place::BlockComment => self.place = if byte == b'*' { Place::Star } else { Place::BlockComment },
+            Place::Star => match byte {
+                b'/' => {}
+                b'*' => self.place = Place::Star,
+                _ => self.place = Place::BlockComment,
+            },
+        }
+        false
+    }
+
+    /// A byte outside of words, quotes and comments.
+    fn fresh(&mut self, byte: u8) -> bool {
+        match byte {
+            b';' => {
+                self.token(Token::Semicolon);
+                return self.part == Part::Start;
+            }
+            b' ' | b'\t' | b'\n' | b'\r' | 0x0c => {}
+            b'-' => self.place = Place::Dash,
+            b'/' => self.place = Place::Slash,
+            b'\'' | b'"' | b'`' => {
+                self.token(Token::Other);
+                self.place = Place::Quoted(byte);
+            }
+            b'[' => {
+                self.token(Token::Other);
+                self.place = Place::Quoted(b']');
+            }
+            _ if is_of_a_word(byte) => {
+                let mut word = [0; 10];
+                word[0] = byte.to_ascii_lowercase();
+                self.place = Place::Word(word, 1);
+            }
+            _ => self.token(Token::Other),
+        }
+        false
+    }
+}
+
+fn is_of_a_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 0x80
+}
+
+/// What a statement of a dump may do. Whatever is not here is refused: a dump makes tables and fills them.
+fn allowed(action: &AuthAction<'_>) -> Result<(), Refusal> {
+    match action {
+        AuthAction::Select
+        | AuthAction::Recursive
+        | AuthAction::Read { .. }
+        | AuthAction::Insert { .. }
+        | AuthAction::Update { .. }
+        | AuthAction::Delete { .. }
+        | AuthAction::CreateTable { .. }
+        | AuthAction::CreateIndex { .. }
+        | AuthAction::CreateTrigger { .. }
+        | AuthAction::CreateView { .. }
+        // CREATE INDEX asks for this one, too.
+        | AuthAction::Reindex { .. }
+        | AuthAction::Analyze { .. } => Ok(()),
+        // rusqlite has no word for COMMIT.
+        AuthAction::Transaction { operation: TransactionOperation::Begin | TransactionOperation::Unknown } => Ok(()),
+        AuthAction::Transaction { .. } => Err(Refusal::Rollback),
+        // The library has one function that opens a file; the others are of the sqlite3 program.
+        AuthAction::Function { function_name } => {
+            let reaches_out = ["load_extension", "readfile", "writefile", "edit", "fts3_tokenizer"];
+            if reaches_out.iter().any(|name| function_name.eq_ignore_ascii_case(name)) {
+                Err(Refusal::Function((*function_name).to_string()))
+            } else {
+                Ok(())
+            }
+        }
+        AuthAction::Pragma { pragma_name, pragma_value: Some(value) }
+            if ["foreign_keys", "user_version", "application_id"].iter().any(|name| pragma_name.eq_ignore_ascii_case(name))
+                && value.len() <= 20 =>
+        {
+            Ok(())
+        }
+        AuthAction::Pragma { pragma_name, .. } => Err(Refusal::Setting((*pragma_name).to_string())),
+        AuthAction::Attach { .. } | AuthAction::Detach { .. } => Err(Refusal::OtherFile),
+        other => {
+            // `DropTable { table_name: "t" }`: the first word says what it was.
+            let text = format!("{other:?}");
+            Err(Refusal::Action(text.split([' ', '{', '(']).next().unwrap_or("").to_string()))
+        }
+    }
+}
+
+/// The first refusal of a restore. SQLite calls the list from the inside and says only "not authorized".
+type FirstRefusal = Arc<Mutex<Option<Refusal>>>;
+
+/// Runs SQL text into an empty database file. The text is written to it, statement after statement runs,
+/// and [`Restore::finish`] says whether it was a whole dump.
+pub struct Restore {
+    db: Connection,
+    splitter: Splitter,
+    statement: Vec<u8>,
+    refusal: FirstRefusal,
+    /// Between `PRAGMA writable_schema=ON;` and `OFF;`: the only place for the row of a virtual table.
+    schema_is_open: bool,
+    ran: u64,
+    /// Why nothing more runs.
+    problem: Option<Problem>,
+}
+
+impl Restore {
+    /// # Errors
+    ///
+    /// What SQLite says about the file.
+    pub fn into_empty(file: &Path) -> Result<Restore, Problem> {
+        let mut db = open(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        // The file has no name yet and goes away when the restore fails, so it needs no journal beside it.
+        db.execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF; PRAGMA foreign_keys=OFF;")?;
+        let refusal = FirstRefusal::default();
+        let list = Arc::clone(&refusal);
+        db.authorizer(Some(move |asked: AuthContext<'_>| match allowed(&asked.action) {
+            Ok(()) => Authorization::Allow,
+            Err(why) => {
+                list.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(why);
+                Authorization::Deny
+            }
+        }))?;
+        Ok(Restore {
+            db,
+            splitter: Splitter::default(),
+            statement: Vec::new(),
+            refusal,
+            schema_is_open: false,
+            ran: 0,
+            problem: None,
+        })
+    }
+
+    /// Why the restore stopped, when a write to it ended with an error.
+    pub fn problem(&mut self) -> Option<Problem> {
+        self.problem.take()
+    }
+
+    /// The end of the text.
+    ///
+    /// # Errors
+    ///
+    /// [`Problem::NotWhole`] when the text stops inside a statement or before its COMMIT, and what
+    /// stopped the restore before.
+    pub fn finish(mut self) -> Result<(), Problem> {
+        if let Some(why) = self.problem.take() {
+            return Err(why);
+        }
+        // A last line without its line break can still be a comment.
+        self.splitter.step(b'\n');
+        if !self.splitter.between_statements() {
+            command_of_the_shell(&String::from_utf8_lossy(&self.statement))?;
+            return Err(Problem::NotWhole);
+        }
+        if self.ran == 0 || !self.db.is_autocommit() {
+            return Err(Problem::NotWhole);
+        }
+        self.db.close().map_err(|(_, why)| Problem::from(why))
+    }
+
+    fn take(&mut self, bytes: &[u8]) -> Result<(), Problem> {
+        for byte in bytes {
+            self.statement.push(*byte);
+            if self.splitter.step(*byte) {
+                let statement = std::mem::take(&mut self.statement);
+                self.run(&statement)?;
+                self.statement = statement;
+                self.statement.clear();
+            } else if self.statement.len() >= STATEMENT_BYTES_MAX {
+                return Err(Problem::Refused(Refusal::StatementTooLong));
+            }
+        }
+        Ok(())
+    }
+
+    fn run(&mut self, statement: &[u8]) -> Result<(), Problem> {
+        let text = as_text(statement)?;
+        let text = text.trim();
+        command_of_the_shell(text)?;
+        if text == SCHEMA_OPENS || text == SCHEMA_CLOSES {
+            self.schema_is_open = text == SCHEMA_OPENS;
+            return Ok(());
+        }
+        if let Some(values) = SCHEMA_ROWS.iter().find_map(|row| text.strip_prefix(row)) {
+            let row = virtual_table(values).filter(|_| self.schema_is_open);
+            let (name, sql) = row.ok_or(Problem::Refused(Refusal::SchemaRow))?;
+            return self.add_virtual_table(&name, &sql);
+        }
+        self.db.execute_batch(text).map_err(|error| self.reason(error))?;
+        self.ran += 1;
+        Ok(())
+    }
+
+    /// The refusal behind an error, or the error.
+    fn reason(&self, error: rusqlite::Error) -> Problem {
+        let refused = self.refusal.lock().unwrap_or_else(PoisonError::into_inner).take();
+        refused.map_or_else(|| Problem::from(error), Problem::Refused)
+    }
+
+    /// The tables behind a virtual table come out of the dump, so it is not made again with
+    /// `CREATE VIRTUAL TABLE`, which makes them, too. Only its row goes into the schema. The schema is
+    /// open for this one statement, whose text is ours.
+    fn add_virtual_table(&mut self, name: &str, sql: &str) -> Result<(), Problem> {
+        self.db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)?;
+        self.db.set_db_config(DbConfig::SQLITE_DBCONFIG_WRITABLE_SCHEMA, true)?;
+        let added = self.db.execute(
+            "INSERT INTO sqlite_schema(type, name, tbl_name, rootpage, sql) VALUES('table', ?1, ?1, 0, ?2)",
+            [name, sql],
+        );
+        self.db.set_db_config(DbConfig::SQLITE_DBCONFIG_WRITABLE_SCHEMA, false)?;
+        self.db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+        added.map_err(|error| self.reason(error))?;
+        self.ran += 1;
+        Ok(())
+    }
+}
+
+impl Write for Restore {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.problem.is_none() {
+            self.problem = self.take(bytes).err();
+        }
+        match &self.problem {
+            None => Ok(bytes.len()),
+            Some(why) => Err(io::Error::other(why.to_string())),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A line that starts with a point is for the sqlite3 program and no SQL.
+fn command_of_the_shell(statement: &str) -> Result<(), Problem> {
+    let statement = statement.trim_start();
+    if statement.starts_with('.') {
+        let word = statement.split_whitespace().next().unwrap_or("").chars().take(20).collect();
+        return Err(Problem::Refused(Refusal::Command(word)));
+    }
+    Ok(())
+}
+
+/// The name and the statement in the rest of a [`SCHEMA_ROWS`] line: `'table','t','t',0,'CREATE VIRTUAL
+/// TABLE t ...');` and nothing else.
+fn virtual_table(values: &str) -> Option<(String, String)> {
+    let values = values.strip_prefix("'table',")?;
+    let (name, values) = literal(values)?;
+    let (table, values) = literal(values.strip_prefix(',')?)?;
+    let (sql, values) = literal(values.strip_prefix(",0,")?)?;
+    (values == ");" && name == table && is_virtual(&sql)).then_some((name, sql))
+}
+
+/// The text of the literal that `sql` starts with, and what follows it.
+fn literal(sql: &str) -> Option<(String, &str)> {
+    let mut rest = sql.strip_prefix('\'')?;
+    let mut text = String::new();
+    loop {
+        let (part, after) = rest.split_once('\'')?;
+        text.push_str(part);
+        match after.strip_prefix('\'') {
+            Some(after) => {
+                text.push('\'');
+                rest = after;
+            }
+            None => return Some((text, after)),
+        }
+    }
+}
+
+/// The statement as text. A database can hold text that is not UTF-8, and sqlite3 wrote its bytes into
+/// the dump as they were: such a literal goes in as bytes.
+fn as_text(statement: &[u8]) -> Result<Cow<'_, str>, Problem> {
+    let not_text = || Problem::Said("a statement of the dump is no text".to_string());
+    if statement.contains(&0) {
+        return Err(not_text());
+    }
+    if let Ok(text) = std::str::from_utf8(statement) {
+        return Ok(Cow::Borrowed(text));
+    }
+    let mut out = Vec::with_capacity(statement.len());
+    let mut rest = statement;
+    while let Some(start) = rest.iter().position(|b| *b == b'\'') {
+        let (before, from) = rest.split_at(start);
+        out.extend_from_slice(before);
+        let mut bytes = Vec::new();
+        let mut at = 1;
+        loop {
+            match (from.get(at), from.get(at + 1)) {
+                (Some(b'\''), Some(b'\'')) => {
+                    bytes.push(b'\'');
+                    at += 2;
+                }
+                (Some(b'\''), _) => break,
+                (Some(byte), _) => {
+                    bytes.push(*byte);
+                    at += 1;
+                }
+                (None, _) => return Err(not_text()),
+            }
+        }
+        let (whole, after) = from.split_at(at + 1);
+        if std::str::from_utf8(whole).is_ok() {
+            out.extend_from_slice(whole);
+        } else {
+            write_text_as_bytes(&bytes, &mut out);
+        }
+        rest = after;
+    }
+    out.extend_from_slice(rest);
+    String::from_utf8(out).map(Cow::Owned).map_err(|_| not_text())
+}
+
+#[cfg(test)]
+#[path = "sqlite_test.rs"]
+mod sqlite_test;

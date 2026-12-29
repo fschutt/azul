@@ -329,15 +329,7 @@ bed_sqlite() {
     check "sqlite ($how): restore db" az restore db sqlite "app-$how" --to "$WORK/back-$how.db" --secret-file "$SECRET"
     equal "sqlite ($how): the restored file is equal" "$before" "$(sqlite3 "$WORK/back-$how.db" .dump | sha256sum)"
   done
-  printf '.shell touch %s\nCREATE TABLE a(b);\n.open %s\nDELETE FROM orders;\nCOMMIT;\n' "$WORK/pwned" "$f" >"$WORK/evil.sql"
-  printf '.shell touch %s\n' "$WORK/pwned" | sqlite3 "$WORK/control.db"
-  if [ -e "$WORK/pwned" ]; then pass "sqlite: control, the plain shell is fooled by such a line"; rm "${WORK:?}/pwned"; else fail "sqlite: control, the plain shell is fooled by such a line"; fi
-  touch "$WORK/evil.db"; forged sqlite evil-lite "$WORK/evil.sql" sqlite3 "$WORK/evil.db" dump
-  check "sqlite: the forged dump is on the drive" az backup verify evil-lite --secret-file "$SECRET"
-  status "sqlite: a forged dump fails the restore test" 10 az backup verify evil-lite --restore-test --secret-file "$SECRET"
-  status "sqlite: and the restore" 10 az restore db sqlite evil-lite --to "$WORK/evil-back.db" --secret-file "$SECRET"
-  if [ -e "$WORK/pwned" ]; then fail "sqlite: a forged dump starts no program"; else pass "sqlite: a forged dump starts no program"; fi
-  equal "sqlite: and opens no other file" "$before" "$(sqlite3 "$f" .dump | sha256sum)"
+  # Forged dumps: a_forged_dump_of_sqlite_reaches_no_other_file (src/tools_restore_tests.rs). No program makes the dump, so none can be forged here.
   equal "sqlite: no scratch file is left" "0" "$(find "$WORK/state/tmp" -type f 2>/dev/null | wc -l)"
 }
 

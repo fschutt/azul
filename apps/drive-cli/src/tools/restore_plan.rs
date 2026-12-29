@@ -57,6 +57,8 @@ pub enum Sink {
     Tool(ProcSpec),
     /// The bytes are the file.
     File,
+    /// The SQLite of this program runs the bytes as SQL into a new file.
+    Sqlite,
 }
 
 /// How to ask what else a user can reach on the server: a line for each database and each power that
@@ -129,6 +131,8 @@ pub enum Count {
     /// A client that takes a query as its last argument, and the query for the names of the tables,
     /// quoted for the next query.
     Sql { ask: ProcSpec, flag: &'static str, tables: &'static str },
+    /// The SQLite of this program counts in this file.
+    Sqlite(PathBuf),
     /// A program that prints the number of tables and the number of rows.
     Print(ProcSpec),
     /// There is no way to ask.
@@ -180,8 +184,6 @@ WHERE PRIVILEGE_TYPE <> 'USAGE' \
 /*M!100005 UNION ALL SELECT CONCAT('the role ', ROLE_NAME) FROM information_schema.APPLICABLE_ROLES */";
 static MYSQL_TABLES: &str = "SELECT CONCAT('`', REPLACE(TABLE_NAME, '`', '``'), '`') FROM information_schema.TABLES \
 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED') ORDER BY TABLE_NAME";
-static SQLITE_TABLES: &str = "SELECT '\"' || replace(name, '\"', '\"\"') || '\"' FROM sqlite_master \
-WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name";
 
 /// A name of a database on a server: letters, digits, `_` and `$`, so that it can stand in a quoted
 /// SQL name and in an argument without any escaping.
@@ -380,45 +382,25 @@ fn file_target(what: &str, target: &str) -> Result<PathBuf, Failure> {
 
 fn sqlite(o: &RestoreOptions) -> Result<RestorePlan, Failure> {
     let path = file_target("--to (a sqlite file)", &o.target)?;
-    let count = Count::Sql {
-        // -safe here too: the file comes out of the backup, so its tables and views are the work of whoever made that.
-        ask: ProcSpec::new("sqlite3", &["-readonly", "-safe", "-bail", &path_text(&path)]),
-        flag: "",
-        tables: SQLITE_TABLES,
-    };
-    match o.kind.as_str() {
-        "sqlite" => Ok(RestorePlan {
-            engine: "sqlite".to_string(),
-            target: Target::Path(path),
-            sink: Sink::File,
-            secret_files: Vec::new(),
-            probe: None,
-            count,
-        }),
-        "sql" => {
-            if o.overwrite {
-                return Err(refuse(
-                    "--overwrite-confirm",
-                    "SQL text is restored into a new file only. Take the old file away first, or restore to another path",
-                ));
-            }
-            Ok(RestorePlan {
-                engine: "sqlite".to_string(),
-                target: Target::Path(path.clone()),
-                sink: Sink::Tool(ProcSpec {
-                    program: "sqlite3".to_string(),
-                    // -safe: a line of the dump that is a command of the shell (`.shell`, `.open`) or
-                    // attaches another file ends the restore. It needs sqlite3 3.37.
-                    args: vec!["-safe".to_string(), "-bail".to_string(), path_text(&path)],
-                    env: Vec::new(),
-                }),
-                secret_files: Vec::new(),
-                probe: Some(ProcSpec::new("sqlite3", &["--version"])),
-                count,
-            })
+    let sink = match o.kind.as_str() {
+        "sqlite" => Sink::File,
+        "sql" if o.overwrite => {
+            return Err(refuse(
+                "--overwrite-confirm",
+                "SQL text is restored into a new file only. Take the old file away first, or restore to another path",
+            ));
         }
-        other => Err(not_a_dump("sqlite", other, &["a sqlite backup", "an sql backup (backup db sqlite FILE --method dump)"])),
-    }
+        "sql" => Sink::Sqlite,
+        other => return Err(not_a_dump("sqlite", other, &["a sqlite backup", "an sql backup (backup db sqlite FILE --method dump)"])),
+    };
+    Ok(RestorePlan {
+        engine: "sqlite".to_string(),
+        count: Count::Sqlite(path.clone()),
+        target: Target::Path(path),
+        sink,
+        secret_files: Vec::new(),
+        probe: None,
+    })
 }
 
 fn redis(o: &RestoreOptions) -> Result<RestorePlan, Failure> {
