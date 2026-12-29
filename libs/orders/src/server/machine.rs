@@ -85,14 +85,17 @@ pub trait Machine {
 /// The machine that the program runs on.
 pub struct Real;
 
-/// The words of systemd for "once a minute, and one minute after a start of the machine". When it is time, the program decides itself, with its own clock.
+/// The words of systemd for "once a minute". When it is time, the program decides itself, with its own clock.
+///
+/// `OnActiveSec` counts from the start of the timer, and systemd starts it at each start of the machine too. `OnBootSec` would be wrong here: on a machine
+/// that runs for longer, that time is over already, and the undo would start at once, in the middle of the order that makes the change.
 fn units(name: &str) -> [(String, String); 2] {
     let about = "Settings that nobody confirmed go back";
     [
         (format!("{name}-undo.service"), format!("[Unit]\nDescription={about}\n\n[Service]\nType=oneshot\nExecStart={} undo\n", program_path(name))),
         (
             format!("{name}-undo.timer"),
-            format!("[Unit]\nDescription={about}\n\n[Timer]\nOnActiveSec=1min\nOnBootSec=1min\nOnUnitActiveSec=1min\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n"),
+            format!("[Unit]\nDescription={about}\n\n[Timer]\nOnActiveSec=1min\nOnUnitActiveSec=1min\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n"),
         ),
     ]
 }

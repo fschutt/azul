@@ -35,11 +35,16 @@ pub struct Command {
     door: Door,
 }
 
+/// What a [`Command`] is for. A connection that is no shell, for example one between two programs of ours, looks here and needs no words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Door {
+pub enum Door {
+    /// Say which system and which processor the machine has.
     Machine,
+    /// Take the file of the program.
     Place,
+    /// Start that file, so that the machine gets its owner.
     Claim,
+    /// Carry out one order.
     Order,
 }
 
@@ -69,6 +74,12 @@ impl Command {
     #[must_use]
     pub fn order<S: OrderSet>(login: Login) -> Command {
         Command { name: S::NAME, login, door: Door::Order }
+    }
+
+    /// What it is for.
+    #[must_use]
+    pub fn door(&self) -> Door {
+        self.door
     }
 
     /// The words for the shell of the machine.

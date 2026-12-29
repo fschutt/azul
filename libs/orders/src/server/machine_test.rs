@@ -5,9 +5,10 @@ fn the_timer_starts_the_door_undo_once_a_minute_and_after_a_restart() {
     let [(service, service_text), (timer, timer_text)] = units("azlin-root");
     assert_eq!((service.as_str(), timer.as_str()), ("azlin-root-undo.service", "azlin-root-undo.timer"));
     assert!(service_text.contains("\nExecStart=/usr/local/bin/azlin-root undo\n"));
-    for line in ["OnBootSec=1min", "OnUnitActiveSec=1min", "OnActiveSec=1min", "WantedBy=timers.target"] {
+    for line in ["OnUnitActiveSec=1min", "OnActiveSec=1min", "WantedBy=timers.target"] {
         assert!(timer_text.lines().any(|found| found == line), "{line}");
     }
+    assert!(!timer_text.contains("OnBootSec"), "this one is over on a machine that runs, and the undo would start at once");
 }
 
 #[test]

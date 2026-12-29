@@ -4,7 +4,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Attached, Digest, OrderSet, SecretText};
 #[cfg(unix)]
-pub use work::{owned, ToyWork, LIMIT, RULE};
+pub use {
+    wire::{wire, Line, Wire},
+    work::{owned, ToyWork, LIMIT, RULE},
+};
+
+/// The app and the machine of a test.
+#[cfg(unix)]
+mod wire;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]

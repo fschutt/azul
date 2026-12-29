@@ -17,7 +17,7 @@
 //! The crate knows no order of an app. A program brings its own list ([`OrderSet`]); the orders of [`frame`] (look, keep the new settings, another
 //! version of the program, another owner) come on top and are the same for all programs.
 //!
-//! [`send`] is the half of the app, and `server` the half on the machine.
+//! [`send`] is the half of the app, and `server` the half on the machine. [`ready`] is the way until a machine takes orders at all.
 
 #![deny(unsafe_code)]
 
@@ -26,6 +26,7 @@ mod claim;
 pub mod frame;
 mod ids;
 mod order;
+pub mod ready;
 mod sealed;
 pub mod secret;
 pub mod send;
