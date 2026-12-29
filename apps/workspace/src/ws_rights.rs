@@ -139,7 +139,7 @@ pub(crate) fn needs(act: &Act) -> Need {
 /// Who gets in where. "Go on" confirms a change that checked its right before it asked ([`crate::ws_access::guarded`]).
 fn access(act: &AccessAct) -> Need {
     match act {
-        AccessAct::Look | AccessAct::Successor(_) | AccessAct::Choose { .. } | AccessAct::GoOn | AccessAct::ShowLog | AccessAct::Tick | AccessAct::PickOwner(_) | AccessAct::PickDevice(_) => Need::Person,
+        AccessAct::Look | AccessAct::Successor(_) | AccessAct::Choose { .. } | AccessAct::EndsAt { .. } | AccessAct::GoOn | AccessAct::ShowLog | AccessAct::Tick | AccessAct::PickOwner(_) | AccessAct::PickDevice(_) => Need::Person,
         AccessAct::TakeStranger { .. } | AccessAct::Allow(_) | AccessAct::TakeForeign { .. } | AccessAct::Remove(_) | AccessAct::Again(_) | AccessAct::Confirm { .. } | AccessAct::DayIsRight => people(),
         AccessAct::AskOwner { .. } | AccessAct::SaveOwner | AccessAct::Lost { .. } | AccessAct::NewPassword(_) | AccessAct::AskRelease(_) | AccessAct::Release(_) => people(),
     }
