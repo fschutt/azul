@@ -477,6 +477,27 @@ fn a_link_in_the_place_of_a_file_or_of_its_folder_is_not_followed() {
     }
 }
 
+/// Hostile act: somebody with the public key makes a backup with two links that look harmless one by one. `up` is the folder above
+/// `conf`, and one step back from there is outside.
+#[test]
+fn links_that_lead_out_of_a_restored_folder_are_named() {
+    let (mut w, www) = world("dir-links-out");
+    symlink("..", www.join("conf/up")).unwrap();
+    symlink("conf/up/../elsewhere/key", www.join("note")).unwrap();
+    symlink("../index.html", www.join("conf/start")).unwrap();
+    w.write("elsewhere/key", b"a key of this person");
+    good_backup(&mut w, &www, &[]);
+    let copy = w.path("copy");
+    let out = restore(&mut w, &copy, &["--json"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(fs::read(copy.join("note")).unwrap(), b"a key of this person", "the two links together do lead out");
+    let named = out.json()["links_out"].clone();
+    assert_eq!(named, serde_json::json!(["broken -> /nowhere/at all", "note -> conf/up/../elsewhere/key"]));
+    let shown = restore_to(&mut w, "copy2", &[]);
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    assert!(shown.stderr.contains("2 link(s) lead out of the folder") && shown.stderr.contains("note -> conf/up/../elsewhere/key"), "{}", shown.stderr);
+}
+
 #[test]
 fn two_runs_of_one_set_do_not_run_at_once_and_two_folders_share_no_set() {
     let (mut w, www) = world("dir-lock");

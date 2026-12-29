@@ -3311,7 +3311,8 @@ struct Made<'a> {
 
 /// Makes the link `key` here holding `target`, in place of what the scan found there (`expect`;
 /// `None`: nothing): never through another link, never over a folder, never over a file that
-/// changed since the scan, and only when its target stays inside the folder and is the content
+/// changed since the scan, and only when its target stays inside the folder by its text
+/// ([`local::link_stays_inside`]) and on this disk ([`local::way_leads_out`]) and is the content
 /// (`hash`) the entry names.
 #[allow(clippy::too_many_arguments)]
 fn write_link(
@@ -3341,6 +3342,16 @@ fn write_link(
         }
     };
     let name = name.as_str();
+    // The links of the drive cannot lead out together. One that the user made to another place is no link of the
+    // drive, and a member who guesses its name would lead the user's own programs through it.
+    if local::way_leads_out(&made.root.path, here, target) {
+        report.tell(
+            problems::Code::LinkRefused,
+            key,
+            format!("a link to {target:?} would lead out of the folder through a link that is here; it is not made"),
+        );
+        return;
+    }
     if !still_there(&dir, name, expect) {
         report
             .changed_during_sync

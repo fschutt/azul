@@ -19,6 +19,7 @@ use std::{
 
 use azlin_drop::DropSecret;
 use azul_storage::{
+    beneath::{InnerLink, Rel},
     key::last_segment,
     verbs::{
         retention::{self, parse_name},
@@ -310,6 +311,14 @@ pub(super) struct Lacks {
     pub owners: u64,
     /// Files, folders and links whose mode or time could not be set, or that could not be made.
     pub others: Vec<String>,
+    /// Links that are there as in the backup and lead out of the folder, or can when others are followed first: `name -> place`.
+    /// A backup of `/etc` has many of them. In one that a stranger made, such a link can show a program a file of this computer.
+    pub links_out: Vec<String>,
+}
+
+/// Whether a link stays in the folder, whatever the other links in it are.
+fn stays_inside(entry: &Entry, to: &Name) -> bool {
+    Rel::parse(os_path(&entry.path)).is_ok_and(|at| InnerLink::read(&at, os_path(to)).is_ok())
 }
 
 fn time_of(entry: &Entry) -> Option<SystemTime> {
@@ -397,10 +406,12 @@ pub(super) fn build(drive: &dyn Drive, opened: &Opened, secret: &DropSecret, roo
     }
     for entry in of(Kind::Link) {
         let path = path_of(root, &entry.path);
-        let made = entry.link.as_ref().is_some_and(|to| make_link(&os_path(to), &path).is_ok());
-        if !made {
+        let Some(to) = entry.link.as_ref().filter(|to| make_link(&os_path(to), &path).is_ok()) else {
             lacks.others.push(entry.path.shown());
             continue;
+        };
+        if !stays_inside(entry, to) {
+            lacks.links_out.push(format!("{} -> {}", entry.path.shown(), to.shown()));
         }
         #[cfg(unix)]
         if !give_back(&path, entry, how) {
@@ -618,6 +629,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             "without_setuid": lacks.setuid,
             "unknown_accounts": strangers,
             "not_set": lacks.others,
+            "links_out": lacks.links_out,
         }))?;
         return whole(cx, &left_out);
     }
@@ -662,6 +674,14 @@ fn say_lacks(cx: &mut Ctx<'_, '_>, lacks: &Lacks) {
             "azdrive: warning: the mode or the time of {} thing(s) could not be set, or a link could not be made: {}",
             lacks.others.len(),
             first(&lacks.others)
+        );
+    }
+    if !lacks.links_out.is_empty() {
+        let _ = writeln!(
+            cx.io.stderr,
+            "azdrive: warning: {} link(s) lead out of the folder, and what is behind them is not from the backup: {}",
+            lacks.links_out.len(),
+            first(&lacks.links_out)
         );
     }
 }
