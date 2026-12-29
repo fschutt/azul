@@ -72,7 +72,7 @@ fn two_accounts_of_one_computer_are_two_members() {
 }
 
 /// Anna has a second computer and made a link on it, over which customers send files. She has a new computer instead: the customers go on. It was
-/// stolen: whoever has it gets no file over a link of it any more.
+/// stolen: whoever has it gets no file over a link of it any more, and a file that a customer sent before waits for an owner.
 #[test]
 fn the_links_of_a_computer_go_on_when_it_is_replaced_and_end_when_it_is_lost() {
     for leaves in [Leaves::Replaced, Leaves::Lost] {
@@ -104,7 +104,21 @@ fn the_links_of_a_computer_go_on_when_it_is_replaced_and_end_when_it_is_lost() {
             Leaves::Lost => false,
         };
         assert_eq!((goes_on, has), (expected, expected), "{leaves:?}");
-        assert_eq!(after.service.space("orders", false).unwrap().drive().unwrap().get("in/before.txt").unwrap(), b"an order", "{leaves:?}: what came before stays");
+
+        // What came before stays. Whoever has a stolen computer can send files over its links and date them back, so there an owner decides about the
+        // file: it waits, with the link it came through, and is whole when it is taken in.
+        let orders = after.service.space("orders", false).unwrap();
+        let waiting = orders.held_files().unwrap();
+        let named: Vec<_> = waiting.iter().map(|file| (file.path.as_str(), file.link.as_deref())).collect();
+        match leaves {
+            Leaves::Replaced => assert!(named.is_empty(), "{named:?}"),
+            Leaves::Lost => {
+                assert_eq!(named, [("in/before.txt", Some(link.id.as_str()))]);
+                assert!(orders.drive().unwrap().get("in/before.txt").is_err(), "nobody has decided yet");
+                assert_eq!(orders.take_held(&waiting[0].id).unwrap(), "in/before.txt");
+            }
+        }
+        assert_eq!(orders.drive().unwrap().get("in/before.txt").unwrap(), b"an order", "{leaves:?}");
     }
 }
 
