@@ -7,7 +7,10 @@ use azlin_proto::master::{GenerationRow, MasterKey};
 use azlin_proto::pins::gate::kit::{Debt, Gate};
 use azlin_proto::pins::gate::{Allow, Needle, Root};
 
+use super::super::backup::{restore_recorded_held, OldMaster, Restorable};
 use super::super::faulty_db_tests::sign_rows;
+use super::super::keychain::tests::{run_with, Counting};
+use super::super::keychain::KeyStore;
 use super::super::schema::tests::with_db_vars;
 use super::super::strangers::{self, Step};
 use super::*;
@@ -321,20 +324,124 @@ fn a_backup_is_of_our_server_only_by_our_signature() {
     });
 }
 
-/// The computer is lost. On the new one `azctl init` made a token master, because the keychain had
-/// none. It signed no server of the backup: the restore went through, and afterwards azctl left out
-/// every server and cluster. A memory of this computer that does not read is found out before the
-/// first write as well.
-#[test]
-fn a_backup_is_refused_where_the_keychain_has_another_token_master() {
-    let old = tempfile::tempdir().expect("a folder");
+/// A backup of a database with the cluster b1 and its servers n1 and n2, which [`master`] signed.
+fn backup_of_two_servers() -> Export {
+    let dir = tempfile::tempdir().expect("a folder");
     let made = std::cell::RefCell::new(None);
     let keep = &made;
-    with_two_servers(old.path(), |mut ctl| async move {
+    with_two_servers(dir.path(), |ctl| async move {
         let backup = azlin_proto::backup::read_export(&ctl.client, "trial", 1)
             .await
             .expect("the backup");
-        ctl.can_take(&backup).expect("our servers");
+        keep.replace(Some(backup));
+    });
+    made.take().expect("the backup")
+}
+
+/// `backup` as this computer made it: its restore asks nothing about the maker.
+fn made_here(backup: &Export) -> Restorable {
+    let packed = super::super::backup::encode(backup).expect("packed");
+    let file = super::super::backup::signed("trial", &packed).expect("signed here");
+    super::super::backup::open(&file)
+        .expect("a good signature")
+        .for_restore(None)
+        .expect("made by this computer")
+}
+
+/// The computer is lost. On the new one `azctl init` made a token master, because the keychain had
+/// none. It signed no server of the backup: the restore went through, and afterwards azctl left out
+/// every server and cluster. Now it stops before the first write and says which key is the right one.
+/// When that key is lost too, the person says so: the data comes back, the servers are left out.
+#[test]
+fn a_backup_of_another_token_master_is_restored_only_when_that_one_is_lost() {
+    let mut backup = backup_of_two_servers();
+    let new = tempfile::tempdir().expect("a folder");
+    let another = MasterKey::new(0, [9; 32]).entry();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", another)];
+    with_db_vars(new.path(), "trial", &vars, |ctl| async move {
+        let ours = made_here(&backup);
+        let (ctl, ours) = (&ctl, &ours);
+        let restore = |old| restore_recorded_held(ctl, ours, false, old, "x", None);
+        let e = restore(OldMaster::Needed)
+            .await
+            .expect_err("no server is ours");
+        assert_eq!(out::kind_of(&e), out::REFUSED);
+        let said = format!("{e:#}");
+        for part in [
+            "none of the servers (2) and clusters (1)",
+            "`trial/token-master`",
+            "--token-master-lost",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        let tables = ctl
+            .client
+            .query(
+                "select count(*) as n from sqlite_master where type = 'table'",
+                vec![],
+            )
+            .await
+            .expect("a count");
+        assert_eq!(tables.first().map(|r| r.i64("n")), Some(0), "it wrote");
+
+        restore(OldMaster::Lost).await.expect("the restore");
+        let rows = ctl
+            .client
+            .query("select count(*) as n from nodes", vec![])
+            .await
+            .expect("the table is back");
+        assert_eq!(rows.first().map(|r| r.i64("n")), Some(2));
+        assert!(names(ctl).await.is_empty(), "their signature is not ours");
+        assert_eq!(kind(ctl.node_by_name("n1").await), out::REFUSED);
+        // the servers of another environment never count here: their data is wanted
+        backup.env = "live".into();
+        assert_eq!(
+            ctl.can_take(&backup)
+                .expect("a backup of another environment"),
+            SignedBy::ThisMaster
+        );
+    });
+}
+
+/// The person did what the refusal said and copied the right token master over the wrong one by hand.
+/// The public half of the wrong one was still beside it, and the check looked only there: it refused
+/// again and again.
+#[test]
+fn a_token_master_that_was_copied_over_a_wrong_one_is_the_one_that_counts() {
+    let backup = backup_of_two_servers();
+    let dir = tempfile::tempdir().expect("a folder");
+    let store = std::sync::Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+    let (name, public) = ("trial/token-master", "trial/token-master.pub");
+    keychain::set(name, &MasterKey::new(0, [9; 32]).entry()).expect("kept");
+    let ctl = Ctl::with_token("libsql://127.0.0.1:1?tls=0", None, "trial");
+    let found = ctl.can_take(&backup).expect("the keychain is read");
+    assert!(matches!(found, SignedBy::AnotherMaster(_)), "{found:?}");
+    let wrong = store.held(public).expect("a public half");
+    // the same program goes on, and has the wrong key in its memory
+    store.set(name, &master().entry()).expect("kept");
+    assert_eq!(store.held(public).as_ref(), Some(&wrong), "not copied");
+    let found = ctl.can_take(&backup).expect("the keychain is read");
+    assert_eq!(found, SignedBy::ThisMaster);
+    assert_ne!(store.held(public), Some(wrong), "the half is renewed");
+    // an owner who does not unlock the key gets no answer, neither yes nor no
+    keychain::set(name, &MasterKey::new(0, [9; 32]).entry()).expect("kept");
+    store.lock_up_item(Some(name));
+    assert_eq!(kind(ctl.can_take(&backup)), out::FAILED);
+}
+
+/// The memory of this computer is damaged. The restore finds that out before its first write.
+#[test]
+fn a_memory_that_does_not_read_stops_a_restore_before_it_writes() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |mut ctl| async move {
+        let backup = azlin_proto::backup::read_export(&ctl.client, "trial", 1)
+            .await
+            .expect("the backup");
+        assert_eq!(
+            ctl.can_take(&backup).expect("our servers"),
+            SignedBy::ThisMaster
+        );
         // the memory in its file, as a run outside of the tests has it
         ctl.seen = super::super::seen::Memory::of("trial");
         ctl.can_take(&backup).expect("no file yet");
@@ -342,22 +449,6 @@ fn a_backup_is_refused_where_the_keychain_has_another_token_master() {
         std::fs::create_dir_all(&memory).expect("the folder of the memory");
         std::fs::write(memory.join("trial.json"), "{").expect("a damaged file");
         assert_eq!(kind(ctl.can_take(&backup)), out::FAILED);
-        keep.replace(Some(backup));
-    });
-    let mut backup = made.take().expect("the backup");
-    let new = tempfile::tempdir().expect("a folder");
-    let another = MasterKey::new(0, [9; 32]).entry();
-    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", another)];
-    with_db_vars(new.path(), "trial", &vars, |ctl| async move {
-        let e = ctl.can_take(&backup).expect_err("no server is ours");
-        assert_eq!(out::kind_of(&e), out::REFUSED);
-        let said = format!("{e:#}");
-        assert!(said.contains("none of the 2 rows of `nodes`"), "{said}");
-        assert!(said.contains("copy `trial/token-master`"), "{said}");
-        // the servers of another environment never count here: their data is wanted
-        backup.env = "live".into();
-        ctl.can_take(&backup)
-            .expect("a backup of another environment");
     });
 }
 

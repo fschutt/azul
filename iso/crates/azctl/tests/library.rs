@@ -546,6 +546,7 @@ fn restore_refuses_a_file_changed_since_its_plan() {
         Some(&file),
         Some(&planned),
         None,
+        azctl::api::OldMaster::Needed,
         false,
     )
     .expect_err("refused");
@@ -563,6 +564,7 @@ fn restore_refuses_a_file_changed_since_its_plan() {
         Some(&file),
         Some(&planned),
         None,
+        azctl::api::OldMaster::Needed,
         false,
     )
     .expect_err("not an export");

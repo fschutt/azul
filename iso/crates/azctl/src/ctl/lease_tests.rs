@@ -1171,13 +1171,21 @@ fn c5b_a_restore_into_a_new_database_holds_no_lease_and_works() {
 /// another holds it is refused naming the holder and the end. Its plan holds none.
 #[test]
 fn c5b_the_typed_restore_takes_the_rows_lease_by_the_calls_admission() {
-    use super::api::{golive_backup_restore, kinds};
+    use super::api::{golive_backup_restore, kinds, OldMaster};
     let w = World::new(&[]);
     let file = std::path::PathBuf::from(export_in(&w));
     let typed = |dry_run: bool| {
         let (io, _out, _err) = w.io();
         w.seen.lock().unwrap().clear();
-        let answer = golive_backup_restore(io, Some("trial"), Some(&file), None, None, dry_run);
+        let answer = golive_backup_restore(
+            io,
+            Some("trial"),
+            Some(&file),
+            None,
+            None,
+            OldMaster::Needed,
+            dry_run,
+        );
         let glimpses = std::mem::take(&mut *w.seen.lock().unwrap());
         (answer, glimpses)
     };

@@ -536,8 +536,16 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
     std::fs::write(&file, sealed).unwrap();
 
     // the plan opens the export and names the new database as empty enough
-    let plan = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, None, true)
-        .expect("X-DELTA-OPS-CMD-7: the plan of a restore into a database without tables");
+    let plan = golive_backup_restore(
+        io_here(),
+        Some("trial"),
+        Some(&file),
+        None,
+        None,
+        OldMaster::Needed,
+        true,
+    )
+    .expect("X-DELTA-OPS-CMD-7: the plan of a restore into a database without tables");
     assert!(plan.dry_run && !plan.done);
     let sha = plan.details["sha256"]
         .as_str()
@@ -550,6 +558,7 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
         Some(&file),
         Some(&sha),
         None,
+        OldMaster::Needed,
         false,
     )
     .expect("the restore");
@@ -574,6 +583,7 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
         Some(&file),
         Some(&sha),
         None,
+        OldMaster::Needed,
         true,
     )
     .expect_err("a database in use");
@@ -663,8 +673,16 @@ fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_c
         assert_eq!(n, 1, "setup: schema apply wrote its version row");
     });
     // the plan names the file and its digest, and changes nothing
-    let plan = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), None, None, true)
-        .expect("the plan of the restore into a database `schema apply` made");
+    let plan = golive_backup_restore(
+        io_at(&fresh),
+        Some("trial"),
+        Some(&file),
+        None,
+        None,
+        OldMaster::Needed,
+        true,
+    )
+    .expect("the plan of the restore into a database `schema apply` made");
     assert!(plan.dry_run && !plan.done, "{plan:?}");
     let sha = plan.details["sha256"]
         .as_str()
@@ -688,6 +706,7 @@ fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_c
         Some(&file),
         Some(&sha),
         None,
+        OldMaster::Needed,
         false,
     )
     .expect("the restore");
@@ -717,6 +736,7 @@ fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_c
         Some(&file),
         Some(&sha),
         None,
+        OldMaster::Needed,
         true,
     )
     .expect_err("a database in use");
@@ -759,8 +779,16 @@ fn a_backup_that_a_server_made_is_restored_when_its_maker_is_named() {
     let file = dir.path().join("turso-trial-2026-11-06.azlb");
     std::fs::write(&file, sealed).unwrap();
 
-    let plan = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, None, true)
-        .expect("the plan asks who made it, it does not refuse");
+    let plan = golive_backup_restore(
+        io_here(),
+        Some("trial"),
+        Some(&file),
+        None,
+        None,
+        OldMaster::Needed,
+        true,
+    )
+    .expect("the plan asks who made it, it does not refuse");
     let detail = |name: &str| plan.details[name].as_str().expect(name).to_string();
     let (sha, maker) = (detail("sha256"), detail("maker"));
     assert!(
@@ -776,6 +804,7 @@ fn a_backup_that_a_server_made_is_restored_when_its_maker_is_named() {
             Some(&file),
             Some(&sha),
             maker,
+            OldMaster::Needed,
             false,
         )
     };
@@ -800,6 +829,107 @@ fn a_backup_that_a_server_made_is_restored_when_its_maker_is_named() {
     let done = run(Some(&maker)).expect("the restore");
     assert!(done.done, "{done:?}");
     assert_eq!(done.result["rows"], 3);
+}
+
+/// The cluster b1 and its server n1, with no signature that this computer knows.
+fn a_strange_cluster() -> [azlin_proto::backup::TableDump; 2] {
+    use azlin_proto::backup::TableDump;
+    use azlin_proto::hrana::Value;
+    let table = |name: &str, fields: &[(&str, Value)]| {
+        let cols = fields.iter().map(|(col, _)| (*col).to_string()).collect();
+        let row = fields.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>();
+        TableDump::new(name, cols, &[row])
+    };
+    let text = |s: &str| Value::Text(s.to_string());
+    [
+        table(
+            "blocks",
+            &[
+                ("id", Value::Integer(1)),
+                ("name", text("b1")),
+                ("endpoint", text("http://b1.test")),
+                ("box_pubkey", text("box")),
+                ("k", Value::Integer(2)),
+                ("m", Value::Integer(1)),
+                ("backend", text("local")),
+                ("created_at", Value::Integer(1)),
+            ],
+        ),
+        table(
+            "nodes",
+            &[
+                ("id", Value::Integer(1)),
+                ("block_id", Value::Integer(1)),
+                ("slot", Value::Integer(1)),
+                ("name", text("n1")),
+                ("sign_pubkey", text("sign1")),
+                ("box_pubkey", text("box1")),
+                ("cluster_addr", text("10.0.0.1:7000")),
+                ("public_url", text("https://n1.test")),
+                ("created_at", Value::Integer(1)),
+            ],
+        ),
+    ]
+}
+
+/// The only computer with the right token master is lost. The window's plan says that the one here
+/// signed none of the servers, and what follows. The run writes the backup only when the person
+/// confirmed that.
+#[test]
+fn a_backup_of_a_lost_token_master_is_restored_after_a_yes_to_what_follows() {
+    use azlin_proto::backup::{Export, FORMAT};
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = standin_in(&rt);
+    let new_master = azlin_proto::master::MasterKey::new(0, [9; 32]).entry();
+    let io_here = || {
+        let (io, _, _) = io_in(dir.path());
+        io.with_var("AZLIN_TURSO_URL", url.clone())
+            .with_var("AZLIN_SECRET_TRIAL_TOKEN_MASTER", new_master.clone())
+    };
+    secrets_init(io_here(), Some("trial"), true).expect("secrets init");
+    let [blocks, nodes] = a_strange_cluster();
+    let export = Export {
+        format: FORMAT.into(),
+        env: "trial".into(),
+        made_at: 1_760_000_000,
+        tables: vec![blocks, nodes, two_drives(), this_schema()],
+    };
+    let repo = dir.path().join("config").join("secrets");
+    let sealed = sealed_here(io_here(), &repo, &export).expect("encrypted to the store");
+    let file = dir.path().join("turso-trial-2026-11-06.azlb");
+    std::fs::write(&file, sealed).unwrap();
+
+    let restore = |sha: Option<&str>, old_master: OldMaster, dry_run: bool| {
+        golive_backup_restore(
+            io_here(),
+            Some("trial"),
+            Some(&file),
+            sha,
+            None,
+            old_master,
+            dry_run,
+        )
+    };
+    let plan = restore(None, OldMaster::Needed, true).expect("the plan warns, it does not refuse");
+    assert_eq!(plan.details["old_master"], "lost", "{plan:?}");
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("none of the servers (1) and clusters (1)")),
+        "{plan:?}"
+    );
+    let sha = plan.details["sha256"].as_str().expect("the digest");
+    let f = restore(Some(sha), OldMaster::Needed, false).expect_err("nobody said it is lost");
+    assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
+    assert!(f.message.contains("nothing was written"), "{f:?}");
+    let done = restore(Some(sha), OldMaster::Lost, false).expect("the restore");
+    assert!(done.done, "{done:?}");
+    assert_eq!(done.result["rows"], 5);
 }
 
 /// X-DELTA-OPS-CMD-7: the typed plan of a restore of an export made by a build whose schema this one
@@ -847,8 +977,16 @@ fn x_delta_ops_cmd_7_the_typed_restore_refuses_an_export_of_a_newer_schema_and_w
     let file = dir.path().join("turso-trial-2026-11-06.azlb");
     std::fs::write(&file, sealed).unwrap();
     for dry_run in [true, false] {
-        let f = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, None, dry_run)
-            .expect_err("an export of a newer schema");
+        let f = golive_backup_restore(
+            io_here(),
+            Some("trial"),
+            Some(&file),
+            None,
+            None,
+            OldMaster::Needed,
+            dry_run,
+        )
+        .expect_err("an export of a newer schema");
         assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
         assert!(
             f.message.contains("update AzCtl/azctl first")

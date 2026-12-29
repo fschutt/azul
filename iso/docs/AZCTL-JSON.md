@@ -1291,7 +1291,7 @@ the exports older than `envs.<env>.backup_keep_days` deleted from `--dir`, `prun
 copy; the newest always stays; `checked`: what was read back before the export counted as made - an
 export any of those failed for is an error, nothing is pruned, and the off-site copy's older exports
 stay); `backup schedule [--dry-run]` is a plan (`details.files`, `details.load`, `details.at`,
-`details.keep_days`); `backup restore --from F --into-env E [--maker KEY] [--force]` answers
+`details.keep_days`); `backup restore --from F --into-env E [--maker KEY] [--token-master-lost] [--force]` answers
 `{"into_env":"drill","rows":5120,"tables":61}`.
 
 ### `node-config` (no arguments)

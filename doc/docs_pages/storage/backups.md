@@ -192,7 +192,7 @@ pg_dump mydb | azdrive put - backups/mydb/$(date +%F).dump
 
 ## Reference
 
-- `backup export [--offsite] [--to <url>] [--dir <folder>] [--out <file>]`, `backup schedule`, `backup drill --from <file>`, `backup restore --from <file> --into-env <env> [--maker <key>] [--force]`.
+- `backup export [--offsite] [--to <url>] [--dir <folder>] [--out <file>]`, `backup schedule`, `backup drill --from <file>`, `backup restore --from <file> --into-env <env> [--maker <key>] [--token-master-lost] [--force]`.
 - `offsite status --node <n>`, `offsite repair --node <n> --bucket <b> --key <k>`, `offsite restore --node <n> [--wait]`, `offsite announce [--bucket <b> | --node <n>] [--as-of <time>]`.
 - `azdrive`: `keygen`, `login`, `whoami`, `backup db|dir|command|status|list|verify|prune|detect`, `restore db|dir`, `hook install|status|uninstall|print`, `put`, `get`, `ls`, `rm`.
 - Databases: PostgreSQL, MySQL, MariaDB, MongoDB, Redis and SQLite. `restore db` and `backup verify --restore-test` work for all of them. A Redis backup is restored as its `dump.rdb` file. Any other database goes through `azdrive backup command`.

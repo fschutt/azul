@@ -54,23 +54,46 @@ fn every_call_reads_back_from_its_words() {
         Call::BackupNow,
         Call::BackupDrill,
         Call::BackupSchedule { at: "03:30".into(), keep_days: 30, dry_run: true },
-        Call::BackupRestore { file: None, sha256: None, maker: None, dry_run: true },
+        Call::BackupRestore {
+            file: None,
+            sha256: None,
+            maker: None,
+            old_master: OldMaster::Needed,
+            dry_run: true,
+        },
         Call::BackupRestore {
             file: Some("/Users/x/Azlin backups/turso-trial-2026-10-29.azlb".into()),
             sha256: None,
             maker: None,
+            old_master: OldMaster::Needed,
             dry_run: false,
         },
         Call::BackupRestore {
             file: Some("/Users/x/Azlin backups/turso-trial-2026-10-29.azlb".into()),
             sha256: Some("ab".repeat(32)),
             maker: None,
+            old_master: OldMaster::Needed,
             dry_run: false,
         },
         Call::BackupRestore {
             file: Some("/Users/x/Azlin backups/turso-trial-2026-10-29.azlb".into()),
             sha256: Some("ab".repeat(32)),
             maker: Some("0123456789abcdef".into()),
+            old_master: OldMaster::Needed,
+            dry_run: false,
+        },
+        Call::BackupRestore {
+            file: Some("/Users/x/Azlin backups/turso-trial-2026-10-29.azlb".into()),
+            sha256: Some("ab".repeat(32)),
+            maker: Some("0123456789abcdef".into()),
+            old_master: OldMaster::Lost,
+            dry_run: false,
+        },
+        Call::BackupRestore {
+            file: Some("/Users/x/Azlin backups/turso-trial-2026-10-29.azlb".into()),
+            sha256: Some("ab".repeat(32)),
+            maker: None,
+            old_master: OldMaster::Lost,
             dry_run: false,
         },
         Call::Drill,
@@ -224,6 +247,18 @@ fn a_fields_text_is_kept_and_a_secret_field_empties() {
     assert_eq!(st.get(GField::PaySecret("stripe", "webhook_secret")), "");
 }
 
+/// What the button for a restore asks for: the newest backup.
+fn the_newest_backup() -> ActionRequest {
+    let call = Call::BackupRestore {
+        file: None,
+        sha256: None,
+        maker: None,
+        old_master: OldMaster::Needed,
+        dry_run: true,
+    };
+    request(Plan::BackupRestore, &call)
+}
+
 /// TESTREVIEW27 (golive_tests.rs:56): the confirmed restore runs the export file its plan opened,
 /// never the newest one again (an export that arrived between the plan and the confirm is not
 /// what was confirmed). The plan names its file and the file's SHA-256 (prices_tests.rs:457: the
@@ -231,8 +266,7 @@ fn a_fields_text_is_kept_and_a_secret_field_empties() {
 /// its words read back as the call with that file and digest.
 #[test]
 fn restore_runs_the_file_its_plan_named() {
-    let request =
-        request(Plan::BackupRestore, &Call::BackupRestore { file: None, sha256: None, maker: None, dry_run: true });
+    let request = the_newest_backup();
     assert_eq!(request.plan_args(), ["golive", "backup-restore", "--dry-run"]);
     let file = "/Users/x/Azlin backups/turso-trial-2026-10-29.azlb";
     let sha = "5e".repeat(32);
@@ -246,7 +280,13 @@ fn restore_runs_the_file_its_plan_named() {
     let words: Vec<&str> = run[1..].iter().map(String::as_str).collect();
     assert_eq!(
         Call::of_words(&words),
-        Some(Call::BackupRestore { file: Some(file.into()), sha256: Some(sha.clone()), maker: None, dry_run: false })
+        Some(Call::BackupRestore {
+            file: Some(file.into()),
+            sha256: Some(sha.clone()),
+            maker: None,
+            old_master: OldMaster::Needed,
+            dry_run: false,
+        })
     );
     // a plan that names no file runs as it was planned
     let none = request.planned(&crate::model::ActionDoc::default()).run_args();
@@ -258,8 +298,7 @@ fn restore_runs_the_file_its_plan_named() {
 #[test]
 fn the_restore_of_a_servers_backup_carries_the_maker_the_confirm_named() {
     let _words = crate::l10n::in_english();
-    let request =
-        request(Plan::BackupRestore, &Call::BackupRestore { file: None, sha256: None, maker: None, dry_run: true });
+    let request = the_newest_backup();
     let file = "/Users/x/Azlin backups/turso-trial-2026-10-29.azlb";
     let sha = "5e".repeat(32);
     let maker = "0123456789abcdef";
@@ -280,7 +319,40 @@ fn the_restore_of_a_servers_backup_carries_the_maker_the_confirm_named() {
             file: Some(file.into()),
             sha256: Some(sha.clone()),
             maker: Some(maker.into()),
+            old_master: OldMaster::Needed,
             dry_run: false,
         })
     );
+}
+
+/// Another token master signed the servers of the export: the confirm says what follows, and the
+/// confirmed run tells azctl that the right one is lost. Without that word azctl refuses it.
+#[test]
+fn a_restore_with_another_token_master_carries_that_the_right_one_is_lost() {
+    let _words = crate::l10n::in_english();
+    let file = "/Users/x/Azlin backups/turso-trial-2026-10-29.azlb";
+    let sha = "5e".repeat(32);
+    let warning = "the token master in this computer's keychain signed none of the servers (2) in the backup.";
+    let plan = |old_master: &str| crate::model::ActionDoc {
+        dry_run: true,
+        warnings: vec![warning.to_string()],
+        details: serde_json::json!({ "file": file, "sha256": sha, "maker": null, "old_master": old_master }),
+        ..crate::model::ActionDoc::default()
+    };
+    assert!(crate::ui::confirm_text(&plan("lost"), false).contains(warning));
+    let run = the_newest_backup().planned(&plan("lost")).run_args();
+    assert_eq!(run, ["golive", "backup-restore", file, sha.as_str(), "-", "token-master-lost", "--yes"]);
+    let words: Vec<&str> = run[1..].iter().map(String::as_str).collect();
+    assert_eq!(
+        Call::of_words(&words),
+        Some(Call::BackupRestore {
+            file: Some(file.into()),
+            sha256: Some(sha.clone()),
+            maker: None,
+            old_master: OldMaster::Lost,
+            dry_run: false,
+        })
+    );
+    let run = the_newest_backup().planned(&plan("needed")).run_args();
+    assert_eq!(run, ["golive", "backup-restore", file, sha.as_str(), "--yes"]);
 }

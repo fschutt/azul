@@ -26,7 +26,7 @@ use super::command_spec;
 use super::control::Ctl;
 use super::daily::{self, ScheduleFiles};
 use super::operation::Operation;
-use super::signed::Signed;
+use super::signed::{Signed, SignedBy};
 
 // the format and the reading of the tables are shared with the server's own daily export
 pub use azlin_proto::backup::{
@@ -544,7 +544,10 @@ pub async fn restore_recorded(
         "backup restore",
         RESTORE_LEASE_TARGET,
         false,
-        |admitted| async move { restore_recorded_held(ctl, e, force, detail, admitted.op()).await },
+        |admitted| async move {
+            let old_master = OldMaster::Needed;
+            restore_recorded_held(ctl, e, force, old_master, detail, admitted.op()).await
+        },
     )
     .await
 }
@@ -553,16 +556,40 @@ pub async fn restore_recorded(
 /// admission and [`restore_recorded`] both take the lease on.
 pub const RESTORE_LEASE_TARGET: &str = "database";
 
+/// What a person said about the token master that signed the servers and clusters of a backup, when it
+/// is not the one in this computer's keychain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OldMaster {
+    /// Nothing: the restore stops, and he copies the right one first.
+    Needed,
+    /// It is lost, for example with the only computer that had it. The restore goes on. azctl leaves
+    /// those servers and clusters out afterwards; the drives, accounts and orders are there again.
+    Lost,
+}
+
 /// [`restore_recorded`] under the lease of the run that calls it (`op`: none for a database that
 /// has no schema yet, which has no `leases` table to hold one in).
 pub async fn restore_recorded_held(
     ctl: &Ctl,
     e: &Restorable,
     force: bool,
+    old_master: OldMaster,
     detail: &str,
     op: Option<&Operation>,
 ) -> anyhow::Result<(u64, Option<String>)> {
-    ctl.can_take(e)?;
+    match (ctl.can_take(e)?, old_master) {
+        (SignedBy::ThisMaster, OldMaster::Needed | OldMaster::Lost)
+        | (SignedBy::AnotherMaster(_), OldMaster::Lost) => {}
+        (SignedBy::AnotherMaster(none), OldMaster::Needed) => {
+            return Err(super::out::err(
+                super::out::REFUSED,
+                format!(
+                    "nothing was written: {none}: `azctl backup restore --token-master-lost`"
+                ),
+            ))
+        }
+    }
     let written =
         restore_into_with(&ctl.client, e, force, &|| super::operation::checkpoint(op)).await?;
     ctl.take_restored().await?;

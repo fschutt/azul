@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use azctl::api::{DrillStep, Failure as ApiFailure, Worker};
+use azctl::api::{DrillStep, Failure as ApiFailure, OldMaster, Worker};
 use azul::{
     callbacks::{DropDownOnChoiceChangeCallbackType, TextInputOnTextInputCallbackType},
     dialog::{FileDialog, SaveTargetResult},
@@ -595,11 +595,22 @@ pub enum Call {
     /// only while it still holds them.
     /// `maker`: the key that signed it, when this computer did not (the plan's `details.maker`,
     /// which its warning named); azctl refuses the confirmed run of such an export without it.
-    BackupRestore { file: Option<String>, sha256: Option<String>, maker: Option<String>, dry_run: bool },
+    /// `old_master`: `lost` once the person read in the plan's warning that this computer's token
+    /// master signed none of the export's servers, and confirmed (the plan's `details.old_master`).
+    BackupRestore {
+        file: Option<String>,
+        sha256: Option<String>,
+        maker: Option<String>,
+        old_master: OldMaster,
+        dry_run: bool,
+    },
     Drill,
     DrillStep { step: DrillStep, node: Option<String>, dry_run: bool },
     Vouchers { request: azctl::api::VoucherRequest, pdf: String, dry_run: bool },
 }
+
+/// The word of a restore whose servers another token master signed, which is lost.
+const TOKEN_MASTER_LOST: &str = "token-master-lost";
 
 /// A plan's or a run's last word: `--dry-run` or `--yes`.
 fn flag(dry_run: bool) -> &'static str {
@@ -705,10 +716,15 @@ impl Call {
                 keep_days: days.parse().ok()?,
                 dry_run: d,
             },
-            (["backup-restore", rest @ ..], Some(d)) if rest.len() <= 3 => Call::BackupRestore {
+            (["backup-restore", rest @ ..], Some(d)) if rest.len() <= 4 => Call::BackupRestore {
                 file: opt(rest.first()),
                 sha256: opt(rest.get(1)),
                 maker: opt(rest.get(2)),
+                old_master: match rest.get(3) {
+                    None => OldMaster::Needed,
+                    Some(&TOKEN_MASTER_LOST) => OldMaster::Lost,
+                    Some(_) => return None,
+                },
                 dry_run: d,
             },
             (["drill"], None) => Call::Drill,
@@ -773,16 +789,21 @@ impl Call {
             Call::BackupSchedule { at, keep_days, dry_run } => {
                 push(&["backup-schedule", at, &keep_days.to_string(), flag(*dry_run)]);
             }
-            Call::BackupRestore { file, sha256, maker, dry_run } => {
+            Call::BackupRestore { file, sha256, maker, old_master, dry_run } => {
                 push(&["backup-restore"]);
-                if let Some(f) = file {
-                    push(&[f]);
-                    if let Some(h) = sha256 {
-                        push(&[h]);
-                        if let Some(m) = maker {
-                            push(&[m]);
+                let word = |w: &Option<String>| w.clone().unwrap_or_else(|| "-".to_string());
+                let mut words = vec![word(file), word(sha256), word(maker)];
+                match old_master {
+                    OldMaster::Lost => words.push(TOKEN_MASTER_LOST.to_string()),
+                    // the words that name nothing at the end are left out
+                    OldMaster::Needed => {
+                        while words.last().is_some_and(|w| w == "-") {
+                            words.pop();
                         }
                     }
+                }
+                for w in &words {
+                    push(&[w]);
                 }
                 push(&[flag(*dry_run)]);
             }
@@ -885,12 +906,13 @@ impl Call {
             Call::BackupSchedule { at, keep_days, dry_run } => {
                 Reply::Action(api::golive_backup_schedule(io, env, at, *keep_days, *dry_run)?)
             }
-            Call::BackupRestore { file, sha256, maker, dry_run } => Reply::Action(api::golive_backup_restore(
+            Call::BackupRestore { file, sha256, maker, old_master, dry_run } => Reply::Action(api::golive_backup_restore(
                 io,
                 env,
                 file.as_deref().map(Path::new),
                 sha256.as_deref(),
                 maker.as_deref(),
+                *old_master,
                 *dry_run,
             )?),
             Call::Drill => Reply::Drill(api::golive_drill(io, env)?),

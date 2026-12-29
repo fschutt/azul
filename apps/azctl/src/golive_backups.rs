@@ -4,7 +4,7 @@
 //! backup (when it runs, how many days are kept) and starts it on this computer, and opens the
 //! newest backup to prove it restores, table by table.
 
-use azctl::api::{BackupsDoc, DrillReport, ExportDoc};
+use azctl::api::{BackupsDoc, DrillReport, ExportDoc, OldMaster};
 use azul::prelude::*;
 
 use crate::golive::{self, field, Call, GAct, GField, Plan, Reply, StepStatus};
@@ -128,6 +128,7 @@ pub(crate) fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: &GAct
                 file: None,
                 sha256: None,
                 maker: None,
+                old_master: OldMaster::Needed,
                 dry_run: true,
             },
         ),

@@ -122,9 +122,13 @@ The server(s) node_config `turso_export_nodes` names export the control database
      try refuses and names the key and its server, or says that nothing proves whose key it is; the
      second adds `--maker <key>`. AzCtl says the same in its question before the restore. On a new
      computer, copy `<env>/token-master` from the keychain of the old one before `azctl init`, which
-     makes a new one when there is none (the secrets repository has it too, as `token_master` in
-     `<env>/token-server.yaml`): the servers and clusters of the export carry the signature of the
-     old one, and with another one nothing is written. It needs no `schema apply` first: the export
+     makes a new one when there is none: the servers and clusters of the export carry the signature of
+     the old one, and with another one nothing is written. The secrets repository has the same key as
+     `token_master` in `<env>/token-server.yaml` once `azctl secrets rotate token-master` has run or
+     somebody has put it there; until then the field is empty. When the old key is lost, add
+     `--token-master-lost`; AzCtl asks in its question. Then the drives, accounts and orders come
+     back, and azctl leaves the servers and clusters of the export out. The same holds for an export
+     that is older than the last two rotations. It needs no `schema apply` first: the export
      carries every table, index and trigger. A database that only `schema apply` set up counts as new
      (its version row, the operator's audit rows and the restore's own lease row are no data:
      `SETUP_TABLES`); one that holds rows of the control plane needs `--force`. In live the restore's

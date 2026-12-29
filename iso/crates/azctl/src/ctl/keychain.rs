@@ -210,6 +210,14 @@ impl Keyring {
         }
     }
 
+    /// [`Keyring::read`] from the store itself, also while the key is unlocked in memory: somebody
+    /// may have put another key in its place by hand. The public half beside it is renewed.
+    pub fn read_anew(&self, name: &str) -> Read<String> {
+        let key = self.cache_key(name);
+        self.unlocked().keys.remove(&key);
+        self.read(name)
+    }
+
     /// Stores `value` as `name`; a signing key's public half goes beside it.
     pub fn set(&self, name: &str, value: &str) -> Result<(), String> {
         self.store.set(name, value)?;
@@ -495,6 +503,15 @@ pub fn read(name: &str) -> Read<String> {
         return Read::Found(v);
     }
     keyring().read(name)
+}
+
+/// [`read`] of a signing key from the key store itself, never from memory, so that the public half
+/// beside it is the one of the key that is there now.
+pub fn read_anew(name: &str) -> Read<String> {
+    if let Some(v) = stand_in(name) {
+        return Read::Found(v);
+    }
+    keyring().read_anew(name)
 }
 
 /// [`public_checked`] as a three-way answer: the public half of the signing key `name`, never

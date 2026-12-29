@@ -248,7 +248,8 @@ impl ActionRequest {
     /// The request its plan `plan` named, for the confirmed run: what the operator confirmed is
     /// what runs (TESTREVIEW27 53-55). A map or price draft's fingerprint (`--draft-hash`: azctl
     /// refuses a draft changed since), the export file a restore's plan opened (not the newest
-    /// one again) and who made it. Anything else runs as it was planned.
+    /// one again), who made it, and that its token master is lost when the plan's warning said so.
+    /// Anything else runs as it was planned.
     #[must_use]
     pub fn planned(&self, plan: &crate::model::ActionDoc) -> ActionRequest {
         let mut r = self.clone();
@@ -263,11 +264,18 @@ impl ActionRequest {
                 }
             }
             ActionKind::GoLive(crate::golive::Plan::BackupRestore) => {
+                use azctl::api::OldMaster;
                 if let Some(f) = plan.details["file"].as_str().filter(|f| !f.is_empty()) {
+                    let old_master = match plan.details["old_master"].as_str() {
+                        Some("lost") => OldMaster::Lost,
+                        // azctl refuses the run when it is another token master after all
+                        Some(_) | None => OldMaster::Needed,
+                    };
                     let call = crate::golive::Call::BackupRestore {
                         file: Some(f.to_string()),
                         sha256: plan.details["sha256"].as_str().map(str::to_string),
                         maker: plan.details["maker"].as_str().map(str::to_string),
+                        old_master,
                         dry_run: true,
                     };
                     r = crate::golive::request(crate::golive::Plan::BackupRestore, &call);
