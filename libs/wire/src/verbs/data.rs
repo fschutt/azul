@@ -276,7 +276,8 @@ header! {
     /// Example: the storage burnt down on Friday, and the newest copy is of Thursday. A device has seen the entry 10 of a log that ends with 6 now. It
     /// takes the 6 only with this document. A guest of the space gets the rows of this space and does not learn which others there are.
     ///
-    /// Nothing in it is checked here but its form. `azlin_chain::verify_record` checks the signatures, the order of the rows and their proofs.
+    /// Nothing in it is checked here but its form. `azlin_chain::verify_record` checks the signatures, the order of the rows and their proofs;
+    /// [`crate::restore`] has the way there.
     SignedRestore {
         1 must number: RestoreEpoch,
         2 must time: LeaderTime,
