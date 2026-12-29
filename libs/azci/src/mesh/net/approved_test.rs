@@ -193,5 +193,12 @@ fn a_record_with_a_line_that_is_not_known_is_not_read_at_all() {
     more[0]["until"] = json!(1);
     assert!(matches!(rights::approvals_in(&more), Err(Fault::Later(_))));
     assert!(matches!(rights::approvals_in(&json!([known[0], known[0]])), Err(Fault::Damaged(_))), "one repository twice");
+    // a host that was open for every job is open for none, and nobody is told to update azci for it
+    for line in [json!({"ask": "allow", "of": {"host": "a.example", "classical": false}}), json!({"ask": "open"})] {
+        let mut older = known.clone();
+        older[0]["asks"][0] = line;
+        let Err(Fault::Damaged(why)) = rights::approvals_in(&older) else { panic!("it was read") };
+        assert!(why.contains(SITE) && why.contains("all jobs together"), "{why}");
+    }
     assert!(matches!(rights::approvals_in(&Value::Null), Err(Fault::Damaged(_))));
 }

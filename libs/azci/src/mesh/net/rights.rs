@@ -34,6 +34,7 @@ use crate::{
     fsio::{lock_file_for, read_capped, write_private},
     refusal::{Fault, Refusal},
     rights::{compute_hardware, Applied, HeavyRuns, NativeJobs, OfMembers, Rule, Size, Standing},
+    textfmt::one_line,
 };
 
 use azlin_mesh::Id;
@@ -237,9 +238,17 @@ impl Record {
     }
 }
 
+/// Whether a line of an approval opens a host and names no job. It says nothing any more, and an update of azci does not help: it is approved anew.
+fn opens_for_all_jobs(approval: &Value) -> bool {
+    approval["asks"].as_array().into_iter().flatten().any(|line| matches!(line["ask"].as_str(), Some("allow" | "open")) && line["of"].get("who").is_none())
+}
+
 /// The approvals of a record. One that says something unknown here could close something, so the whole record is not read.
 pub(super) fn approvals_in(value: &Value) -> Result<Vec<Approval>, Fault> {
     let list = value.as_array().filter(|list| list.len() <= MAX_REPOSITORIES).ok_or_else(|| damaged(format!("they have no list of at most {MAX_REPOSITORIES} repositories")))?;
+    if let Some(old) = list.iter().find(|one| opens_for_all_jobs(one)) {
+        return Err(damaged(format!("an older azci wrote the approval of {}, whose hosts were open for all jobs together", one_line(old["repository"].as_str().unwrap_or("a repository"), 200))));
+    }
     let list = list.iter().map(|one| Approval::deserialize(one).map_err(|e| Fault::Later(e.to_string()))).collect::<Result<Vec<_>, _>>()?;
     list.iter().try_for_each(Approval::check).map_err(damaged)?;
     if list.iter().map(|one| &one.repository).collect::<BTreeSet<_>>().len() != list.len() {
