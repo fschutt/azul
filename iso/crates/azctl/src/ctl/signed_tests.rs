@@ -417,6 +417,38 @@ fn a_backup_of_another_token_master_is_restored_only_when_that_one_is_lost() {
     });
 }
 
+/// The new computer has no token master at all. The refusal names the entry to copy from the old
+/// computer. That is no help to a person who has just said that the old one is lost: he is told to
+/// make a new one.
+#[test]
+fn a_restore_without_a_token_master_asks_for_a_new_one_when_the_old_one_is_lost() {
+    let backup = backup_of_two_servers();
+    let new = tempfile::tempdir().expect("a folder");
+    with_db_vars(new.path(), "trial", &[], |ctl| async move {
+        let ours = made_here(&backup);
+        for (old, way) in [
+            (OldMaster::Needed, "copy `trial/token-master`"),
+            (OldMaster::Lost, "Make a new one first: `azctl init`"),
+        ] {
+            let e = restore_recorded_held(&ctl, &ours, false, old, "x", None)
+                .await
+                .expect_err("no token master here");
+            assert_eq!(out::kind_of(&e), out::NOT_CONFIGURED);
+            let said = format!("{e:#}");
+            assert!(said.contains(way), "{way}: {said}");
+        }
+        let tables = ctl
+            .client
+            .query(
+                "select count(*) as n from sqlite_master where type = 'table'",
+                vec![],
+            )
+            .await
+            .expect("a count");
+        assert_eq!(tables.first().map(|r| r.i64("n")), Some(0), "it wrote");
+    });
+}
+
 /// The person did what the refusal said and copied the right token master over the wrong one by hand.
 /// The public half of the wrong one was still beside it, and the check looked only there: it refused
 /// again and again.

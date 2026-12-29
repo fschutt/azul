@@ -613,6 +613,17 @@ pub async fn restore_recorded_held(
     detail: &str,
     op: Option<&Operation>,
 ) -> anyhow::Result<(u64, Option<String>)> {
+    // Without any token master the check below says to copy it from the computer that has it. Here the
+    // person has just said that there is none any more.
+    if old_master == OldMaster::Lost && ctl.pins()?.is_empty() {
+        return Err(super::out::err(
+            super::out::NOT_CONFIGURED,
+            format!(
+                "nothing was written: this computer's keychain holds no token master for {}, and azctl needs one after the restore, also when the old one is lost. Make a new one first: `azctl init`",
+                ctl.env
+            ),
+        ));
+    }
     match (ctl.can_take(e)?, old_master) {
         (SignedBy::ThisMaster, OldMaster::Needed | OldMaster::Lost)
         | (SignedBy::AnotherMaster(_), OldMaster::Lost) => {}
