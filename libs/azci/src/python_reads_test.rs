@@ -4,7 +4,7 @@ use super::*;
 
 fn programs_of(root: &Path, path: &str) -> BTreeSet<String> {
     match Python::default().programs(&Scripts::of(root), path) {
-        Programs::Known(found) => found.as_ref().clone(),
+        Programs::Known(found) => (*found).clone(),
         Programs::TooMany => panic!("{path}: too many"),
     }
 }

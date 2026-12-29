@@ -127,10 +127,11 @@ impl Locks {
             None => folder.clone(),
         };
         let Folder::At(folder) = folder else { return Ok(Vec::new()) };
-        self.above(root, &folder).as_ref().clone()
+        (*self.above(root, &folder)).clone()
     }
 
-    /// As [`lock_above`], with what is known of the folders on the way.
+    /// What the `Cargo.lock` says that counts for a package in `folder` of the checkout `root`: the one in this folder, else the next one above it. One that
+    /// cannot be read is an error with its name, and the next one above does not take its place.
     fn above(&mut self, root: &Path, folder: &Path) -> Found {
         let named = |file: &Path, why: &NoLock| format!("{}: {why}", file.display());
         let mut passed = Vec::new();
@@ -157,19 +158,13 @@ impl Locks {
     }
 }
 
-/// The `Cargo.lock` of this one folder.
+/// The `Cargo.lock` of this one folder, and its text; `None`: there is none.
 fn lock_in(root: &Path, folder: &Path) -> Result<Option<(PathBuf, String)>, (PathBuf, NoLock)> {
     let file = folder.join("Cargo.lock");
     match crate::fsio::read_inside(root, &file.to_string_lossy(), MOST_LOCK) {
         Ok(text) => Ok(text.map(|text| (file, text))),
         Err(why) => Err((file, NoLock::NotRead(why))),
     }
-}
-
-/// The `Cargo.lock` that counts for a package in `folder` of the checkout `root`, and its text: the one in this folder, else the next one above it.
-/// `None`: there is none. One that cannot be read is an error with its name, and the next one above does not take its place.
-pub fn lock_above(root: &Path, folder: &Path) -> Result<Option<(PathBuf, String)>, (PathBuf, NoLock)> {
-    folder.ancestors().map(|at| lock_in(root, at)).find(|found| !matches!(found, Ok(None))).unwrap_or(Ok(None))
 }
 
 fn manifest_path(command: &Command) -> Option<&str> {
