@@ -288,9 +288,24 @@ impl ServerFunction {
     pub fn uses_database(&self) -> bool {
         match self.code.program() {
             CodeProgram::Php => true,
-            CodeProgram::Module(_) => self.env.iter().any(|(name, _)| DATABASE_NAMES.contains(&name.as_str())),
+            CodeProgram::Module(_) => names_a_database(&self.env),
         }
     }
+
+    /// Whether a call of this function gets a connection to any place. One that gets none cannot talk to a database, whatever its program tries; one that
+    /// may reach a host may find a database there.
+    #[must_use]
+    pub fn has_a_way_out(&self) -> bool {
+        self.uses_database() || !self.reach.is_empty()
+    }
+}
+
+/// Whether the variables of a function of the site's own program open the way to the database of the site: one of them has a name of
+/// [`DATABASE_NAMES`]. The runner asks this of the variables it was told when it answers a sandbox (`doors.rs` of azrun), and the packager, the approval
+/// and the proxy ask the same.
+#[must_use]
+pub fn names_a_database(env: &[(String, String)]) -> bool {
+    env.iter().any(|(name, _)| DATABASE_NAMES.contains(&name.as_str()))
 }
 
 /// A row of `line.tcp` or `line.udp`: the page asks for the name, and the server connects to this host and port.

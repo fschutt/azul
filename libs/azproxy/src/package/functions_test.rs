@@ -122,8 +122,7 @@ fn with_a_program(dir: &TempDir, env: &serde_json::Value, program: &[u8]) {
     fs::write(dir.path().join("public/server/pay.wasm"), program).unwrap();
     let file = serde_json::json!({
         "format": 3,
-        "kind": "static",
-        "site": { "name": "Pay", "hosts": ["pay.example.test"] },
+        "site": { "name": "Pay", "hosts": ["pay.example.test"], "kind": "static" },
         "package": { "root": "public" },
         "server_functions": [{ "name": "checkout.begin", "code": "files/server/pay.wasm::checkout_begin", "who": ["anon"], "env": env }],
     });

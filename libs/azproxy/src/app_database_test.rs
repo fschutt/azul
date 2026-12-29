@@ -292,6 +292,22 @@ fn what_a_site_does_with_its_database_is_said_by_its_file() {
 }
 
 #[test]
+fn a_function_of_the_site_s_own_program_counts_when_it_gets_a_way_to_a_database() {
+    let of = |relay: &str, functions: &[(&str, &str)]| {
+        let row = |(name, more): &(&str, &str)| format!(r#"{{ "name": "{name}", "code": "files/server/shop.wasm::run", "who": ["anon"]{more} }}"#);
+        let rows: Vec<String> = functions.iter().map(row).collect();
+        let text = format!(r#"{{ "format": 3, "site": {{ "name": "Shop", "hosts": ["shop.example.test"], "kind": "static" }}, "server_functions": [{}]{relay} }}"#, rows.join(", "));
+        Need::of(&azlin_sdt::sitefile::parse(&text, PROGRAM).unwrap().meta)
+    };
+    let (without, with) = (("price", r#", "env": { "TAX": "19" }"#), ("order", r#", "env": { "DATABASE_URL": "" }"#));
+    let reads = r#", "relay": { "allow_write": false }"#;
+    assert_eq!((of("", &[without]), of(reads, &[without])), (Need::Nothing, Need::Reads));
+    assert_eq!((of("", &[with]), of(reads, &[with]), of("", &[without, with])), (Need::NotSaid, Need::NotSaid, Need::NotSaid));
+    // Nobody knows what answers at a host that a function may connect to.
+    assert_eq!(of("", &[("pay", r#", "reach": ["https://api.pay.test"]"#)]), Need::NotSaid);
+}
+
+#[test]
 fn a_new_site_says_it_while_it_is_a_preview_and_the_version_that_writes_counts() {
     let bench = bench();
     assert_eq!(Need::of_site(&bench.site, NOW), Need::NotSaid, "there is no version yet");

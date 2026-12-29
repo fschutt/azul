@@ -104,28 +104,30 @@ fn runtime_of(meta: &SiteMeta, tree: &Path) -> Result<(Runtime, String, Vec<(Str
     }
 }
 
+/// A function as the runner is told of it.
+fn announced(function: &ServerFunction) -> set::Function {
+    set::Function {
+        name: function.name.clone(),
+        code: match &function.code {
+            Code::Method { class, method } => set::Code::Method { class: class.clone(), method: method.clone() },
+            Code::Function(name) => set::Code::Function(name.clone()),
+            Code::Module { function, .. } => set::Code::Module(function.clone()),
+        },
+        hook: function.hook.is_some(),
+        reach: function.reach.iter().map(|reach| (reach.host.clone(), reach.port)).collect(),
+        time_ms: function.limits.time_ms,
+        memory_bytes: function.limits.memory_bytes,
+        output_bytes: usize::try_from(function.limits.output_bytes).unwrap_or(usize::MAX),
+        env: function.env.clone(),
+    }
+}
+
 /// The announcement of a version.
 fn set_of(site: &Site, host: &str, live: bool, secrets: Vec<(String, String)>, relay: Option<azrun::plan::RelayLink>, reach_socket: Option<&Path>) -> Result<FunctionSet, String> {
     let meta = site.meta.as_ref().ok_or("this version has no azproxy.json")?;
     let tree = site.dir().join("tree");
     let (runtime, guest, env) = runtime_of(meta, &tree)?;
-    let functions = functions_of(site)
-        .iter()
-        .map(|function| set::Function {
-            name: function.name.clone(),
-            code: match &function.code {
-                Code::Method { class, method } => set::Code::Method { class: class.clone(), method: method.clone() },
-                Code::Function(name) => set::Code::Function(name.clone()),
-                Code::Module { function, .. } => set::Code::Module(function.clone()),
-            },
-            hook: function.hook.is_some(),
-            reach: function.reach.iter().map(|reach| (reach.host.clone(), reach.port)).collect(),
-            time_ms: function.limits.time_ms,
-            memory_bytes: function.limits.memory_bytes,
-            output_bytes: usize::try_from(function.limits.output_bytes).unwrap_or(usize::MAX),
-            env: function.env.clone(),
-        })
-        .collect();
+    let functions = functions_of(site).iter().map(announced).collect();
     Ok(FunctionSet {
         site: host.to_string(),
         version: site.version,

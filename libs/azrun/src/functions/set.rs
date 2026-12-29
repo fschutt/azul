@@ -4,7 +4,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use azlin_sdt::sitemeta_web::DATABASE_NAMES;
+use azlin_sdt::sitemeta_web::names_a_database;
 use serde_json::{json, Map, Value};
 
 use crate::plan::{expand, host_ok, plain_absolute, RelayLink};
@@ -217,7 +217,7 @@ impl Function {
     pub fn uses_database(&self) -> bool {
         match &self.code {
             Code::Method { .. } | Code::Function(_) => true,
-            Code::Module(_) => self.env.iter().any(|(name, _)| DATABASE_NAMES.contains(&name.as_str())),
+            Code::Module(_) => names_a_database(&self.env),
         }
     }
 }

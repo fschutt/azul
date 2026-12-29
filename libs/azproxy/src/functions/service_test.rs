@@ -5,10 +5,12 @@ use std::{
     thread,
 };
 
+use azrun::functions::doors;
 use azul_storage::testing::TempDir;
 use serde_json::{json, Value};
 
 use super::*;
+use crate::app_database::Need;
 use crate::fixtures::{container_with, keyset, open, HOST, PROGRAM, SITE};
 
 fn text(functions: bool) -> String {
@@ -172,16 +174,24 @@ fn a_server_without_a_runner_says_so_once_and_calls_get_an_answer() {
     assert_eq!(ServiceState::load(&store.functions_state_file()).unwrap().word, Word::Failed);
 }
 
+/// Two functions of a program: one with nothing, and one with a secret and a host.
+const ROWS: &str = r#"
+[[site.web.server_functions]]
+name = "cart.count"
+code = "files/server/pay.wasm::cart_count"
+who = ["anon"]
+[[site.web.server_functions]]
+name = "pay.begin"
+code = "files/server/pay.wasm::pay_begin"
+reach = ["https://api.pay.test"]
+env = { PAY_KEY = "${secret:PAY_SECRET}" }
+"#;
+
 /// A site of files without `[run]` whose functions are in a program that it brings. `at` is where the package has it.
-fn with_a_program(dir: &TempDir, number: u64, at: &str) -> Site {
-    let text = format!(
-        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"Pay\"\nhosts = [\"{HOST}\"]\nkind = \"static\"\n\
-         [[site.web.server_functions]]\nname = \"cart.count\"\ncode = \"files/server/pay.wasm::cart_count\"\nwho = [\"anon\"]\n\
-         [[site.web.server_functions]]\nname = \"pay.begin\"\ncode = \"files/server/pay.wasm::pay_begin\"\nreach = [\"https://api.pay.test\"]\nenv = {{ PAY_KEY = \"${{secret:PAY_SECRET}}\" }}\n"
-    );
+fn with_a_program(dir: &TempDir, number: u64, at: &str, rows: &str) -> Site {
     let keys = keyset();
     let files: [(&str, &[u8]); 2] = [("index.html", b"<p>hello"), (at, b"\0asm\x01\0\0\0")];
-    let (bytes, _) = container_with(&keys, &text, SITE, number, &files);
+    let (bytes, _) = container_with(&keys, &crate::fixtures::authored(rows), SITE, number, &files);
     let folder = store(dir).versions_dir().join(format!("{number}-test"));
     crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
     Site::load(&folder).unwrap()
@@ -190,7 +200,7 @@ fn with_a_program(dir: &TempDir, number: u64, at: &str) -> Site {
 #[test]
 fn a_site_of_files_announces_the_functions_of_its_program_each_with_its_own_variables() {
     let dir = TempDir::new("fn-service");
-    let (runner, store, shared) = (runner(&dir), store(&dir), Shared::new(Some(with_a_program(&dir, 1, "_azl/server/functions.wasm"))));
+    let (runner, store, shared) = (runner(&dir), store(&dir), Shared::new(Some(with_a_program(&dir, 1, "_azl/server/functions.wasm", ROWS))));
     let mut service = Service::default();
     assert_eq!(look(&mut service, &store, &shared, 1000), (false, Vec::new()));
     let told = runner.take();
@@ -207,9 +217,45 @@ fn a_site_of_files_announces_the_functions_of_its_program_each_with_its_own_vari
 #[test]
 fn a_module_that_everybody_could_download_is_refused() {
     let dir = TempDir::new("fn-service");
-    let (runner, store, shared) = (runner(&dir), store(&dir), Shared::new(Some(with_a_program(&dir, 1, "server/pay.wasm"))));
+    let (runner, store, shared) = (runner(&dir), store(&dir), Shared::new(Some(with_a_program(&dir, 1, "server/pay.wasm", ROWS))));
     let mut service = Service::default();
     let (_, lines) = look(&mut service, &store, &shared, 1000);
     assert!(lines.len() == 1 && lines[0].contains("server/pay.wasm") && lines[0].contains("everybody can download"), "{lines:?}");
     assert!(runner.take().iter().all(|(path, _)| path != "/v1/functions"), "nothing of it is started");
+}
+
+/// What the runner does with a call of the first function of the site when it asks for the database.
+fn asks_for_the_database(dir: &TempDir, site: &Site) -> Result<(), doors::Word> {
+    let socket = dir.path().join(format!("db-{}.sock", site.version));
+    let _database = UnixListener::bind(&socket).unwrap();
+    let relay = azrun::plan::RelayLink { socket, user: "app".to_string(), password: "pw".to_string(), database: "shop".to_string(), port: None, client: None };
+    let set = set_of(site, HOST, true, Vec::new(), Some(relay), None).unwrap();
+    let doors = doors::Open::of(&set);
+    doors.for_function(&set.functions[0]).unwrap();
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let serving = thread::spawn(move || doors.serve(&ours, &|_| {}));
+    let came = doors::ask(&theirs, doors::DATABASE_HOST, set::DATABASE_PORT).unwrap().map(drop);
+    drop(theirs);
+    serving.join().unwrap();
+    came
+}
+
+#[test]
+fn a_function_counts_as_one_that_uses_a_database_unless_the_runner_refuses_it_one() {
+    let dir = TempDir::new("fn-need");
+    let row = |more: &str| format!("\n[[site.web.server_functions]]\nname = \"cart.count\"\ncode = \"files/server/pay.wasm::cart_count\"\nwho = [\"anon\"]\n{more}");
+    let module = "_azl/server/functions.wasm";
+    let cases = [
+        // The file says nothing about a database.
+        (row(""), Need::Nothing, Err(doors::Word::Refused)),
+        (row("env = { DB_HOST = \"\" }\n"), Need::NotSaid, Ok(())),
+        // It gets no way to the database of the site, and nobody knows what is at the other host.
+        (row("reach = [\"tcp://db.example.net:3306\"]\n"), Need::NotSaid, Err(doors::Word::Refused)),
+    ];
+    for (number, (text, need, at_run_time)) in (1..).zip(cases) {
+        let site = with_a_program(&dir, number, module, &text);
+        assert_eq!((Need::of(site.meta.as_ref().unwrap()), asks_for_the_database(&dir, &site)), (need, at_run_time), "{text}");
+    }
+    // The functions of PHP count as before.
+    assert_eq!(Need::of(version(&dir, 9, true).meta.as_ref().unwrap()), Need::NotSaid);
 }
