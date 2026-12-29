@@ -58,8 +58,7 @@ fn names_that_look_like_a_secret() {
 #[test]
 fn a_secret_lies_in_a_file_of_its_own_as_long_as_somebody_holds_it() {
     use std::os::unix::fs::PermissionsExt;
-    let folder = std::env::temp_dir().join(format!("walls-secret-{}", std::process::id()));
-    fs::create_dir_all(&folder).unwrap();
+    let folder = azul_testroom::Room::new("secret");
     let secret = Secret::new("hush".into());
     let file = secret.file(&folder, "one").unwrap();
     assert_eq!(fs::read_to_string(file.path()).unwrap(), "hush");
@@ -71,6 +70,4 @@ fn a_secret_lies_in_a_file_of_its_own_as_long_as_somebody_holds_it() {
     let path = file.path().to_path_buf();
     drop(file);
     assert!(!path.exists());
-    fs::remove_file(folder.join("link")).unwrap();
-    fs::remove_dir(folder).unwrap();
 }

@@ -21,10 +21,13 @@
 //! - Both outputs are read while the program runs, and each is capped. A program that prints more keeps running, and [`Printed::rest`] says how many
 //!   bytes were dropped. Its input is written at the same time, so neither side waits for the other.
 //! - The input is closed. Bytes, a file, or our own input are given with [`Run::input`].
-//! - It ends with everything that it started. `sh -c "server & exit 0"` ends the server too, unless [`Run::what_it_leaves_may_stay`] is called. On Unix the program gets a session of its own: SIGTERM goes
-//!   to its group, and SIGKILL after [`Limits::grace`]. A child that makes a new session for itself leaves this group and lives on; its open pipe holds
-//!   nobody up for longer than [`Limits::drain`] ([`Rest::StillOpen`]). On Windows it is a job object, which no child can leave, and there is no soft end.
-//! - With a session of its own it has no terminal, so `ssh` and `git` cannot stop to ask for a password there: they fail with a sentence.
+//! - It ends with everything that it started. `sh -c "server & exit 0"` ends the server too, unless [`Run::what_it_leaves_may_stay`] is called.
+//!   On Unix the program gets a session of its own: SIGTERM goes to its group, and SIGKILL after [`Limits::grace`]. A child that makes a new session
+//!   for itself leaves this group and lives on; the caller waits for its open pipe no longer than [`Limits::drain`] ([`Rest::StillOpen`]). On Windows
+//!   the program is in a job object, which ends all of them by force at once.
+//! - With a session of its own it has no terminal: `ssh` and `git` fail with a sentence where they would ask for a password. Ctrl+C at our terminal
+//!   then ends only us: on Linux the kernel ends a program that we wait for in [`Run::run`], on macOS it runs on. A tool for the terminal calls
+//!   [`Run::may_ask_at_the_terminal`], which keeps the program in our session, where it can ask and Ctrl+C ends it too.
 //! - On Windows no console window opens.
 //! - A program that cannot be started is an answer of its own ([`Why`]).
 //!
