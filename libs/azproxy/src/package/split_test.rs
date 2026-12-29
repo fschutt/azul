@@ -34,6 +34,7 @@ fn function(name: &str, code: &str, input: &[(&str, &str)]) -> ServerFunction {
         reach: Vec::new(),
         hook: None,
         proposed: None,
+        env: Vec::new(),
         limits: FunctionLimits::default(),
     }
 }

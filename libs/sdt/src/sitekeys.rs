@@ -125,15 +125,21 @@ static FUNCTION_LIMITS: [Key; 5] = [
     key("output", "The most bytes of the answer. Default: 64KB.", Shape::Size("64KB")),
 ];
 
-static FUNCTION: [Key; 10] = [
+static FUNCTION: [Key; 11] = [
     key("name", "The name a page calls.", Shape::Text("checkout.begin")).needed(),
-    key("code", "The PHP that runs: a method (Shop\\Checkout::begin) or a function (begin_checkout).", Shape::Text("Shop\\Checkout::begin")).needed(),
+    key(
+        "code",
+        "What runs: a method (Shop\\Checkout::begin) or a function (begin_checkout) of the site's PHP, or a function of a WebAssembly program among the files of the site (files/server/pay.wasm::checkout_begin). All functions of a site are in one program.",
+        Shape::Text("Shop\\Checkout::begin"),
+    )
+    .needed(),
     WHO,
     key("input", "The arguments and their types: int, float, bool, str(32), enum(a,b), url(https://host/*), with ? at the end for one that may be missing.", Shape::Map("cart_id", "int")),
     key("bind", "Arguments that the server sets from the token of the visitor.", Shape::Map("user_id", "token.sub")),
     key("output", "The fields of the answer and their types.", Shape::Map("redirect", "url(https://checkout.stripe.com/*)")),
     key("reach", "The hosts the function may reach: https://HOST or tcp://HOST:PORT. Default: none.", Shape::Texts("https://api.stripe.com")),
     key("hook", "A webhook: the names of the request headers the function gets besides the raw body. It has no input, bind and output.", Shape::Texts("Stripe-Signature")),
+    key("env", "The variables of this function, for a WebAssembly program only: PHP functions have the ones of run.env. A secret is written ${secret:NAME}. Default: none.", Shape::Map("STRIPE_KEY", "${secret:STRIPE_KEY}")),
     key("proposed", "Why azproxy package proposes this entry. The site is packaged when you have read the entry and removed this line.", Shape::Text("it calls curl_exec")),
     key("limits", "The limits of one call.", Shape::Table(&FUNCTION_LIMITS)),
 ];
@@ -371,7 +377,7 @@ pub static ROOT: [Key; 26] = [
     key("prerender", "The pages a deploy renders before it goes live: auto (the ones of this file and the ones the renderer finds), listed (only the ones of this file) or off. Default: auto.", Shape::Word(&["auto", "listed", "off"])).web(),
     key("prerender_max", "The most pages a deploy renders. Default: 200.", Shape::Int(1, 2000, 200)).web(),
     key("pages", "How long a rendered page is good, and where its PHP runs. The first entry that covers a page says how long it is kept. Without an entry a page of a PHP site is good for 1h and is made again on a write.", Shape::Rows(&PAGE)).web(),
-    key("server_functions", "PHP functions that a page in the browser calls and that run on the server.", Shape::Rows(&FUNCTION)).web(),
+    key("server_functions", "Functions that a page in the browser calls and that run on the server, in PHP or in a WebAssembly program of the site.", Shape::Rows(&FUNCTION)).web(),
     key("line", "What a page in the browser may open through the server. Everything else is closed.", Shape::Table(&LINE)).web(),
     key("idle_controls", "Written when a desktop app is packed: how many controls do nothing in the browser yet.", Shape::Int(0, 1_000_000, 12)).web(),
     key("run", "How the app runner starts the app.", Shape::Table(&RUN)),

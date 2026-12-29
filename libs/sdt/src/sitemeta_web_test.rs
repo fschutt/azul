@@ -7,6 +7,8 @@ use crate::{
 
 /// The example of the contract (PAGES-NEXT.md), with the tables that a PHP site has to have.
 const EXAMPLE: &str = include_str!("../testdata/contract.json");
+/// A site of files only whose functions are in a program that it brings.
+const MODULE: &str = include_str!("../testdata/contract-module.json");
 
 const PHP_RUN: &str = r#""run": { "runtime": { "tool": "php", "version": "8.3.38", "sha256": "sha256-c34e6e4a190fed982fdc202b6e7324b657e12f6a05414e01abb5f4d3cf3b878c" }, "command": ["php"] }"#;
 
@@ -18,6 +20,11 @@ fn php(more: &str) -> String {
 fn app(more: &str) -> String {
     let more = if more.is_empty() { String::new() } else { format!(",\n{more}") };
     format!("{{ \"format\": 3, \"site\": {{ \"name\": \"T\", \"hosts\": [\"t.test\"], \"kind\": \"app\" }},\n\"client\": {{ \"app\": {{ \"shell\": \"/index.html\", \"state\": {{ \"persist\": \"none\" }} }} }}{more} }}")
+}
+
+/// A site of files only.
+fn files(more: &str) -> String {
+    format!("{{ \"format\": 3, \"site\": {{ \"name\": \"T\", \"hosts\": [\"t.test\"], \"kind\": \"static\" }},\n{more} }}")
 }
 
 fn web(text: &str) -> Web {
@@ -188,6 +195,113 @@ fn a_server_function_never_takes_what_the_server_has_to_know() {
     refused(&function(r#""input": { "who": "int" }, "bind": { "who": "token.sub" }"#), "sdt-toml-value", place, "in input and in bind");
     refused(&function(r#""bind": { "user_id": "7" }"#), "sdt-toml-value", "server_functions[0].bind", "a claim of the token");
     assert_eq!(web(&function(r#""bind": { "mail": "token.user.email" }"#)).functions[0].bind, [("mail".to_string(), "user.email".to_string())]);
+}
+
+#[test]
+fn code_is_php_or_a_module_and_nothing_else() {
+    let code = |text: &str| format!("\"server_functions\": [{{ \"name\": \"a\", \"code\": \"{text}\" }}]");
+    let module = |file: &str, function: &str| Code::Module { file: file.to_string(), function: function.to_string() };
+    for (text, wanted) in [
+        ("files/server/pay.wasm::checkout_begin", module("files/server/pay.wasm", "checkout_begin")),
+        ("files/a b.v2.wasm::_x9", module("files/a b.v2.wasm", "_x9")),
+    ] {
+        let read = web(&php(&code(text))).functions.remove(0);
+        assert_eq!(read.code, wanted);
+        assert_eq!(read.code.program(), CodeProgram::Module(if text.starts_with("files/s") { "files/server/pay.wasm" } else { "files/a b.v2.wasm" }));
+    }
+    for text in ["Shop\\\\Checkout::begin", "begin_checkout"] {
+        assert_eq!(web(&php(&code(text))).functions[0].code.program(), CodeProgram::Php, "{text}");
+    }
+    for text in [
+        "files/server/pay.wasm",
+        "files/server/pay.wasm::",
+        "files/server/pay.wasm::a::b",
+        "files/server/pay.wasm::a-b",
+        "files/server/pay.wasm::1a",
+        "files/server/pay.wasm::a b",
+        "files/server/pay.php::a",
+        "files/server/pay.WASM::a",
+        "files/../pay.wasm::a",
+        "files/./pay.wasm::a",
+        "files//pay.wasm::a",
+        "/files/pay.wasm::a",
+        "server/pay.wasm::a",
+        "https://pay.example/pay.wasm::a",
+        "files/a\\\\b.wasm::a",
+        "files/a\\nb.wasm::a",
+    ] {
+        refused(&php(&code(text)), "sdt-toml-value", "server_functions[0].code", "a function of a program that the site brings");
+    }
+    let long = format!("files/pay.wasm::{}", "a".repeat(65));
+    refused(&php(&code(&long)), "sdt-toml-value", "server_functions[0].code", "a function of a program that the site brings");
+    assert!(sitefile::parse(&php(&code(&long[..long.len() - 1])), "0.3.0").is_ok(), "64 letters are the most");
+}
+
+#[test]
+fn php_and_a_module_in_one_version_are_refused() {
+    let two = |first: &str, second: &str| php(&format!("\"server_functions\": [{{ \"name\": \"a\", \"code\": \"{first}\" }}, {{ \"name\": \"b\", \"code\": \"{second}\" }}]"));
+    let place = "server_functions[1].code";
+    let sentence = "the functions of a site have one program";
+    refused(&two("pay", "files/pay.wasm::pay"), "sdt-toml-value", place, sentence);
+    refused(&two("files/pay.wasm::pay", "pay"), "sdt-toml-value", place, "b is in PHP while a is in files/pay.wasm");
+    refused(&two("files/pay.wasm::pay", "files/mail.wasm::send"), "sdt-toml-value", place, sentence);
+    assert_eq!(web(&two("files/pay.wasm::pay", "files/pay.wasm::pay")).functions.len(), 2, "one function of the program may have two names");
+}
+
+#[test]
+fn a_site_of_files_only_has_functions_of_a_module() {
+    let web = web(MODULE);
+    assert_eq!(web.program(), Some(CodeProgram::Module("files/server/pay.wasm")));
+    let [begin, paid] = web.functions.as_slice() else { panic!("{:?}", web.functions) };
+    assert_eq!(begin.code, Code::Module { file: "files/server/pay.wasm".to_string(), function: "checkout_begin".to_string() });
+    assert_eq!(begin.limits.memory_bytes, 64 * MB);
+    assert_eq!(paid.hook, ["Stripe-Signature"]);
+    // An app and an app of its own have them as well, and no other kind of site is needed to run them.
+    let one = r#""server_functions": [{ "name": "a", "code": "files/pay.wasm::pay" }]"#;
+    for text in [app(one), files(one), php(one), format!("{{ \"format\": 3, \"site\": {{ \"name\": \"T\", \"hosts\": [\"t.test\"], \"kind\": \"wasix\" }}, \"run\": {{ \"module\": \"files/app.wasm\", \"command\": [\"app\"] }}, {one} }}")] {
+        assert_eq!(self::web(&text).program(), Some(CodeProgram::Module("files/pay.wasm")), "{text}");
+    }
+    let meta = sitefile::parse(&files(one), "0.3.0").unwrap().meta;
+    assert!(meta.run.is_none(), "a site of files needs no [run] for them");
+    refused(&files(r#""server_functions": [{ "name": "a", "code": "pay" }]"#), "sdt-toml-kind", "server_functions", "bring a program for the functions");
+}
+
+#[test]
+fn the_variables_of_a_function_are_its_own() {
+    let functions = web(MODULE).functions;
+    assert_eq!(functions[0].secrets(), ["STRIPE_KEY"]);
+    assert_eq!(functions[1].secrets(), ["STRIPE_HOOK"], "the function of the webhook does not get the key that pays");
+    assert_eq!(web(MODULE).secrets(), ["STRIPE_HOOK", "STRIPE_KEY"]);
+    let mut names: Vec<&str> = functions[0].env.iter().map(|(name, _)| name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["CURRENCY", "STRIPE_KEY"]);
+
+    let with = |code: &str, env: &str| php(&format!("\"server_functions\": [{{ \"name\": \"a\", \"code\": \"{code}\", \"env\": {env} }}]"));
+    let module = |env: &str| with("files/pay.wasm::pay", env);
+    let place = "server_functions[0].env";
+    refused(&with("pay", r#"{ "TZ": "UTC" }"#), "sdt-toml-value", place, "the functions of PHP have the variables of");
+    refused(&module(r#"{ "HOME_URL": "http://127.0.0.1:${PORT}/" }"#), "sdt-toml-value", place, "a function has no port");
+    let refuses = |env: &str, code: &str, part: &str| {
+        let error = sitefile::parse(&module(env), "0.3.0").expect_err(env);
+        assert!(error.code == code && error.detail.contains(part), "{error}");
+    };
+    refuses(r#"{ "STRIPE_KEY": "sk_live_1" }"#, "sdt-toml-secret", "${secret:STRIPE_KEY}");
+    refuses(r#"{ "stripe": "x" }"#, "sdt-toml-value", "is written with A-Z");
+    refuses(r#"{ "A": "${env:HOME}" }"#, "sdt-toml-value", "the placeholders are");
+}
+
+#[test]
+fn a_function_of_a_module_has_the_database_when_its_variables_name_one() {
+    let function = |more: &str| web(&files(&format!("\"server_functions\": [{{ \"name\": \"a\", \"code\": \"files/pay.wasm::pay\"{more} }}]"))).functions.remove(0);
+    let plain = function("");
+    assert!(!plain.uses_database() && !plain.has_a_way_out());
+    let reaches = function(r#", "reach": ["tcp://db.example.net:3306"]"#);
+    assert!(!reaches.uses_database() && reaches.has_a_way_out(), "a host of the list may be a database");
+    for name in DATABASE_NAMES {
+        assert!(function(&format!(r#", "env": {{ "{name}": "x" }}"#)).uses_database(), "{name}");
+    }
+    assert!(!function(r#", "env": { "DB_HOSTS": "x" }"#).uses_database());
+    assert!(web(&php(r#""server_functions": [{ "name": "a", "code": "pay" }]"#)).functions[0].uses_database(), "PHP finds it by itself");
 }
 
 #[test]
