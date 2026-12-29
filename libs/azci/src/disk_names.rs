@@ -1,6 +1,6 @@
 //! Fills a folder with the entries of a list whose names somebody else wrote: the files of a checkout, the files that another machine sent, an archive.
 //!
-//! A disk can take two names of such a list for one. A Mac does so with `AB` and `Ab`, with `ſt` and `st`, and with the two ways to write `é`; Windows does so
+//! A disk can take two names of such a list for one. A Mac does so with `AB` and `Ab`, with a long s (U+017F) and `s`, and with the two ways to write an accent; Windows does so
 //! with upper and lower case. A repository from Linux holds both names. The second entry then stands in the place of the first, and where the first
 //! one is a link, it goes where the link leads: `Ab/x` behind the link `AB -> ~/.ssh` is a file in the home of the person. No list of such pairs is
 //! complete, so nothing here compares names. The disk is asked which thing stands at a name, and when that is another entry of the same list, both
@@ -149,7 +149,7 @@ impl DiskNames {
     }
 }
 
-/// The names are shown with what cannot be seen in them: the two ways to write `é` look the same.
+/// The names are shown with what cannot be seen in them: the two ways to write an accent look the same.
 fn both(first: &str, second: &str) -> String {
     format!("{first:?} and {second:?} cannot both be here: this disk takes two different names in them for one.\nNext: rename one of the two in its repository, or use a disk that tells such names apart")
 }

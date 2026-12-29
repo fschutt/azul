@@ -485,15 +485,23 @@ fn a_branch_with_two_names_for_one_place_neither_reads_nor_writes_outside_of_the
         });
         // git left the link where the commit also has a folder
         let is_behind = files.clone().any(|(name, _)| crate::step_place::link_on_the_way(&top, name).is_some());
-        if is_behind {
-            let why = copied.unwrap_err();
-            assert!(why.contains("is a link here") && why.contains("\nNext: "), "{why}");
-            assert!(files.all(|(name, _)| !matches!(step_read::below(&work, name), Ok(Stands::File(_)))), "tree {number}: a file of the person came to the job");
-        } else {
-            copied.unwrap();
-            for (name, text) in files {
-                assert_eq!(step_read::file(&work, name).unwrap().text(100).unwrap(), text, "tree {number}: {name}");
+        match (copied, is_behind) {
+            (Err(why), true) => {
+                assert!(why.contains("is a link here") && why.contains("\nNext: "), "{why}");
+                assert!(files.all(|(name, _)| !matches!(step_read::below(&work, name), Ok(Stands::File(_)))), "tree {number}: a file of the person came to the job");
             }
+            // git left the folder, and the link of the commit has no place on this disk
+            (Err(why), false) => {
+                let link = tree.iter().any(|(name, entry)| matches!(entry, Entry::Link(_)) && why.contains(&format!("{name:?}")));
+                assert!(link && why.contains("cannot both be here") && why.contains("\nNext: "), "tree {number}: {why}");
+                assert!(files.all(|(name, text)| step_read::file(&work, name).map_or(true, |open| open.text(100).as_deref() == Ok(text))), "tree {number}: another file came to the job");
+            }
+            (Ok(_), false) => {
+                for (name, text) in files {
+                    assert_eq!(step_read::file(&work, name).unwrap().text(100).unwrap(), text, "tree {number}: {name}");
+                }
+            }
+            (Ok(_), true) => panic!("tree {number}: a file behind a link was copied"),
         }
     }
 }
