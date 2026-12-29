@@ -27,7 +27,8 @@ pub fn dialog() -> ForeignDialog {
     if azul_layout::desktop::file_picker::is_open() { ForeignDialog::Open } else { ForeignDialog::None }
 }
 
-/// A phone has no file dialog of ours (`azul_layout::desktop::file_picker` is left out there).
+/// The desktop's picker module (`azul_layout::desktop::file_picker`) is left out here. The phone's own picker is
+/// `extra/file_picker`, and this does not ask it.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[must_use]
 pub const fn dialog() -> ForeignDialog {
