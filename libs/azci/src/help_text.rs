@@ -1433,7 +1433,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--dir", "FOLDER", "the folder that holds cases/. Its scripts run as you. When you leave --dir out, azci lists the scripts of ./regress instead"),
             ("--work", "FOLDER", "the work folder"),
         ],
-        notes: &["run prints one matrix: ok, REGRESSION, DROPPABLE, STILL-NEEDED or SKIP for each case, and exits with 1 on a REGRESSION and when no case was checked. baseline --update is the way to change baseline.toml."],
+        notes: &["run prints one matrix: ok, REGRESSION, DROPPABLE, STILL-NEEDED or SKIP for each case. It exits with 0 when at least one case was checked and none is a REGRESSION, else with 1. baseline --update is the way to change baseline.toml."],
     },
     Cmd {
         name: "workaround",
@@ -1460,7 +1460,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("azci native forbid linux PROGRAM", "take a program off that list"),
             ("sudo azci native box", "once on a machine: what the boxes of native jobs need of its administrator"),
             ("sudo azci native box --for NAME", "the same for the jobs of another account"),
-            ("sudo azci native box --from PATH", "the same with the azci at PATH, for example a newer one"),
+            ("sudo azci native box --from PATH", "the same with the program at PATH, for example a newer version"),
             ("azci native box", "show who can start native jobs here"),
             ("sudo azci native box --undo", "take back what that line changed"),
             ("azci native setup --print", "the lines that make a user for native steps, and what this node holds now"),
