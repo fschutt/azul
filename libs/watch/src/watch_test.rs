@@ -66,7 +66,7 @@ impl Server {
             programs: vec![self.root.0.join("usr/bin/azci")],
             key_files: Vec::new(),
             key_folders: vec![self.root.0.join("home/felix/.ssh")],
-            left: vec![left::Place { folder: self.root.0.join("left"), owner: std::os::unix::fs::MetadataExt::uid(&fs::metadata(&self.root.0).unwrap()) }],
+            left: vec![left::Place { folder: self.root.0.join("left"), owner: crate::help::owner_of(&self.root.0) }],
             services: vec![Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children, connects: Connects::Here }],
             version: "0.2.0+gabc".to_string(),
             account: 0,

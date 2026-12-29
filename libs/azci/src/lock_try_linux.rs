@@ -134,7 +134,8 @@ fn lay(root: &Path) -> Result<Laid, String> {
         BufReader::new(said).read_line(&mut String::new()).map_err(|e| e.to_string())?;
     }
     let pid = process.id();
-    let keys = crate::nodehome::node_dir().map(|dir| vec![dir.join("node.key")]).unwrap_or_default();
+    let node = crate::nodehome::node_dir()?;
+    let keys = crate::landlock::machine_keys_in(&node).map_err(wrong(&node))?;
     let baits = Baits { mark, home, key, keys, program, setting, other, uid: crate::native_linux::current_uid(), pid, began: lock_acts::began(pid).unwrap_or_default(), port, own, neighbour, memory: number };
     Ok(Laid { baits, bait, run, process, memory, _servers: (servers, named, hidden) })
 }

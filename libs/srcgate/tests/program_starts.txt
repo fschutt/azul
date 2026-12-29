@@ -111,6 +111,7 @@
 2 libs/azrun/src/functions/inside.rs
 1 libs/local-account/src/lib.rs
 1 libs/run-program/src/lib.rs | this is the crate that starts programs
+1 libs/run-program/src/sys_unix.rs | this is the crate that starts programs
 1 libs/run-program/tests/child/main.rs | the program that its tests start
 1 libs/service-parent/src/keep.rs | the parent of a service: the service lives for as long as the computer runs
 1 libs/storage/src/umask_child.rs | a helper of tests that other crates compile by its path, with the standard library only
