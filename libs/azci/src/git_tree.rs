@@ -8,6 +8,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     fmt,
     path::Path,
+    time::{Duration, Instant},
 };
 
 use gix::{
@@ -35,11 +36,13 @@ pub struct Limits {
     pub files: u64,
     /// The bytes that are read of the targets of links, when each link is followed to its end.
     pub links: usize,
+    /// How long the list of the files may take. A small object can be the difference to one of 500 MB, and a commit can name it a million times.
+    pub time: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { entries: 1_000_000, depth: 128, path: 2_048, file: 512 << 20, files: 32 << 30, links: 4 << 20 }
+        Limits { entries: 1_000_000, depth: 128, path: 2_048, file: 512 << 20, files: 32 << 30, links: 4 << 20, time: Duration::from_secs(300) }
     }
 }
 
@@ -80,6 +83,7 @@ pub enum Refused {
     LinkOut { path: String, target: String },
     /// Following the links of the commit takes too long.
     LinksTooLong(usize),
+    TooLate(Duration),
     /// `.gitmodules`, `.gitattributes` or `.gitignore` as a link: git reads through none of them.
     LinkedSettings(String),
     TooMany(usize),
@@ -112,6 +116,7 @@ impl fmt::Display for Refused {
             Refused::Mode { path, mode } => write!(to, "{:?} is no file, no folder and no link (mode {mode:o})", shown(path)),
             Refused::LinkOut { path, target } => write!(to, "the link {:?} can lead out of the repository, to {:?}", shown(path), shown(target)),
             Refused::LinksTooLong(most) => write!(to, "the links of the commit lead over each other for more than {most} bytes"),
+            Refused::TooLate(time) => write!(to, "the list of the files of the commit was not read in {} s", time.as_secs()),
             Refused::LinkedSettings(path) => write!(to, "{:?} is a link, and git reads it only as a file", shown(path)),
             Refused::TooMany(most) => write!(to, "the commit has more than {most} files and folders"),
             Refused::TooDeep { path, most } => write!(to, "{:?} lies more than {most} folders deep", shown(path)),
@@ -253,10 +258,13 @@ impl Tree {
     }
 
     fn below(objects: &Objects, top: Id, limits: &Limits, is_windows: bool) -> Result<Tree, Refused> {
+        let until = Instant::now() + limits.time;
+        let in_time = || if Instant::now() < until { Ok(()) } else { Err(Refused::TooLate(limits.time)) };
         let mut found = BTreeMap::new();
         let (mut count, mut bytes) = (0usize, 0u64);
         let mut folders = vec![(String::new(), top, 0usize)];
         while let Some((folder, id, depth)) = folders.pop() {
+            in_time()?;
             let data = objects.read(id, ObjectKind::Tree, LARGEST_FOLDER, if folder.is_empty() { "the first folder" } else { &folder })?;
             let mut names = HashSet::new();
             for entry in gix::objs::TreeRefIter::from_bytes(&data, KIND) {
@@ -267,6 +275,7 @@ impl Tree {
                 if !names.insert(name.to_vec()) {
                     return Err(Refused::Twice(path));
                 }
+                in_time()?;
                 count += 1;
                 if count > limits.entries {
                     return Err(Refused::TooMany(limits.entries));
@@ -312,14 +321,15 @@ impl Tree {
             }
         }
         let tree = Tree(found);
-        tree.links_stay_inside(limits.links, is_windows)?;
+        tree.links_stay_inside(limits.links, &in_time, is_windows)?;
         Ok(tree)
     }
 
-    fn links_stay_inside(&self, most: usize, is_windows: bool) -> Result<(), Refused> {
+    fn links_stay_inside(&self, most: usize, in_time: &dyn Fn() -> Result<(), Refused>, is_windows: bool) -> Result<(), Refused> {
         let mut left = most;
         for (path, what) in &self.0 {
             if let What::Link(target) = what {
+                in_time()?;
                 match self.leads(path, target, &mut left, is_windows) {
                     Leads::Inside => {}
                     Leads::Out => return Err(Refused::LinkOut { path: path.clone(), target: target.clone() }),

@@ -163,7 +163,7 @@ fn a_commit_over_a_limit_is_refused() {
     let bed = Bed::new("tree-limits");
     let objects = empty(&bed);
     let (small, large) = (blob(&objects, b"x"), blob(&objects, &[b'x'; 1000]));
-    let limits = Limits { entries: 50, depth: 3, path: 20, file: 900, files: 5, links: 100 };
+    let limits = Limits { entries: 50, depth: 3, path: 20, file: 900, files: 5, links: 100, time: Duration::from_secs(60) };
     let judge = |top| Tree::below(&objects, top, &limits, false);
     let one = folder(&objects, &[("100644", b"a", small)]);
     let mut deep = one;
@@ -179,6 +179,22 @@ fn a_commit_over_a_limit_is_refused() {
     assert_eq!(judge(ten(small, "100644")), Err(Refused::AllTooLarge(5)));
     let nothing = folder(&objects, &[]);
     assert_eq!(judge(ten(ten(nothing, "40000"), "40000")), Err(Refused::TooMany(50)));
+}
+
+#[test]
+fn the_time_counts_at_each_folder_each_file_and_each_link() {
+    let late = |time: Duration| Err(Refused::TooLate(time));
+    let bed = Bed::new("tree-time");
+    let objects = empty(&bed);
+    let below = |top: Id, time: Duration| Tree::below(&objects, top, &Limits { time, ..Limits::default() }, false).map(|_| ());
+    assert_eq!(below(folder(&objects, &[]), Duration::ZERO), late(Duration::ZERO));
+    // one folder, and no disk looks up 5000 files in a millisecond
+    let file = blob(&objects, b"x");
+    let names: Vec<String> = (0..5_000).map(|n| format!("f{n}")).collect();
+    let files: Vec<(&str, &[u8], Id)> = names.iter().map(|name| ("100644", name.as_bytes(), file)).collect();
+    assert_eq!(below(folder(&objects, &files), Duration::from_millis(1)), late(Duration::from_millis(1)));
+    let tree = Tree(BTreeMap::from([("a".to_string(), What::Link("b".to_string()))]));
+    assert_eq!(tree.links_stay_inside(100, &|| late(Duration::ZERO), false), late(Duration::ZERO));
 }
 
 #[test]
