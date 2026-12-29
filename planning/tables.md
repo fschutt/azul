@@ -14,6 +14,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 - [2.4 table: the session plane and the account plane](#24-table-the-session-plane-and-the-account-plane)
 - [2.4 table: signup policy](#24-table-signup-policy)
 - [2.5 table: the verbs, by range](#25-table-the-verbs-by-range-also-in-bullets-in-humanmd)
+- [2.5 table: the right of every message](#25-table-the-right-of-every-message-the-rights-are-explained-in-architecturemd)
 - [2.5 table: the status codes, their class and what the client does](#25-table-the-status-codes-their-class-and-what-the-client-does-also-in-bullets-in-humanmd)
 - [2.5 table: the limits, their defaults and what happens at the limit](#25-table-the-limits-their-defaults-and-what-happens-at-the-limit-also-in-bullets-in-humanmd)
 - [2.6 table: the three write modes compared](#26-table-the-three-write-modes-compared-also-in-bullets-in-humanmd)
@@ -66,7 +67,9 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 - [5.7 table: pointer v2 fields](#57-table-pointer-v2-fields-also-in-bullets-in-humanmd)
 - [5.9 table: team log entry fields](#59-table-team-log-entry-fields-also-in-bullets-in-humanmd)
 - [5.9 table: team log ops and who may sign](#59-table-team-log-ops-and-who-may-sign-also-in-bullets-in-humanmd)
+- [5.9 table: the orders of a space's member list and who may sign](#59-table-the-orders-of-a-spaces-member-list-and-who-may-sign)
 - [5.10 table: account policy fields and defaults](#510-table-account-policy-fields-and-defaults-also-in-bullets-in-humanmd)
+- [5.10 table: the smallest and the largest value of each rule](#510-table-the-smallest-and-the-largest-value-of-each-rule)
 - [5.11 table: credential v2 fields](#511-table-credential-v2-fields)
 - [5.12 table: link options (group, option, values, strength)](#512-table-link-options-group-option-values-strength)
 - [5.13 table: events and their payloads](#513-table-events-and-their-payloads)
@@ -107,7 +110,8 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 - [7.2 table: resource roles and their mechanisms](#72-table-resource-roles-and-their-mechanisms-also-in-bullets-in-humanmd)
 - [7.3 table: identity providers, sign-in and people and groups](#73-table-identity-providers-sign-in-and-people-and-groups-also-in-bullets-in-humanmd)
 - [7.3 table: provisioning, what happens per identity provider event](#73-table-provisioning-what-happens-per-identity-provider-event-also-in-bullets-in-humanmd)
-- [7.5 table: a new device for an existing person, the two paths and their requirements](#75-table-a-new-device-for-an-existing-person-the-two-paths-and-their-requirements-also-in-bullets-in-humanmd)
+- [7.5 table: a new device for an existing person, the ways and their requirements](#75-table-a-new-device-for-an-existing-person-the-ways-and-their-requirements-also-in-bullets-in-humanmd)
+- [7.5 table: a new set of ways back, always made by a device of the person](#75-table-a-new-set-of-ways-back-always-made-by-a-device-of-the-person)
 - [7.8 table: secrets, who holds them, when they rotate](#78-table-secrets-who-holds-them-when-they-rotate-also-in-bullets-in-humanmd)
 - [7.10 table: who must know and the channel](#710-table-who-must-know-and-the-channel-also-in-bullets-in-humanmd)
 - [8.1 table: AzWorkspace, AzCtl and the apps compared (for, sets up, manages, lives in)](#81-table-azworkspace-azctl-and-the-apps-compared-for-sets-up-manages-lives-in-also-in-bullets-in-humanmd)
@@ -213,11 +217,11 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 
 | Range | Verbs |
 |---|---|
-| 0x00 session | `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `account_lockdown`, `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `member_assert`, `push_register` |
-| 0x01 data | `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get` (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel` (D30), `object_list` |
+| 0x00 session | `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `member_assert`, `push_register` |
+| 0x01 data | `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get` (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel` (D30), `object_list`, `object_restore` |
 | 0x02 space | `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`, `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set` |
 | 0x03 sharing | `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`, `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list` |
-| 0x04 team | `team_log_append`, `team_log_get`, `entitlement_put`, `audit_get`, `member_get` |
+| 0x04 team | `team_log_append`, `team_log_get`, `entitlement_put`, `member_get` |
 | 0x05 durability | `object_verify`, `lock_set`, `lock_get`, `hold_set` |
 | 0x06 | reserved |
 | 0x07 region | `replicate_stream`, `replica_status`, `space_promote` |
@@ -227,40 +231,40 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | Message | Right | Besides |
 |---|---|---|
 | `hello` | `Anybody` | - |
-| `ping` | `Anybody` | the state of the server only for the operator's key |
-| `map_get` | `Anybody` | the full map for devices and apps of an account and for the operator, everybody else gets the seeds (2.3) |
+| `ping` | `Anybody` | the signed time only for a known caller; the state of the server only for the operator |
+| `map_get` | `Anybody` | the full map for devices and apps of an account and for the operator; strangers and links get the seeds (2.3) |
 | `price_list` | `Anybody` | - |
-| `session_refresh` | `Anybody` | the proof is in the body |
-| `watch` | `OwnDevice` | and `Read` for each space that it names |
-| `account_lockdown` | `Signed` | - |
-| `device_enroll_begin` | `Anybody` | only with something that the account gave out |
+| `session_refresh` | `Anybody` | the proof is in the body; a way back signs in here too (7.5) |
+| `watch` | `Own` | and `Read` for each space that it names, asked again before each piece of news |
+| `device_enroll_begin` | `Anybody` | only with the word of the company's sign-in or of a device of the account |
 | `device_enroll_finish` | `Anybody` | the proof is in the body |
 | `device_remove` | `Signed` | - |
-| `member_assert` | `OwnDevice` | - |
-| `push_register` | `OwnDevice` | - |
+| `member_assert` | `Own` | - |
+| `push_register` | `Own` | - |
 | `pack_put` | `Change` | - |
 | `shard_put` | `OwnUpload` | - |
 | `shard_forward` | `OwnUpload` | - |
 | `pack_commit` | `Change` | and `OwnUpload` for the upload that it names |
 | `object_get` | `Open` | - |
 | `object_locate` | `Read` | never a link |
-| `object_delete` | `Change` | - |
+| `object_delete` | `Change` | with a signed record (5.8) |
 | `pack_cancel` | `OwnUpload` | - |
 | `object_list` | `Read` | never a link |
+| `object_restore` | `Change` | with a signed record (5.8) |
 | `head_get` | `Read` | never a link |
 | `head_set` | `Change` | - |
 | `head_list` | `Read` | - |
-| `restore_as_of` | `Signed` | by the operator |
-| `space_key_get` | `OwnDevice` | only what is sealed to this person, their groups and this device; an app gets the keys of its spaces |
+| `restore_as_of` | `Service` | the operator |
+| `space_key_get` | `Own` | only what is sealed to this person, their groups and this device; an app gets the keys of its spaces |
 | `space_create` | `Signed` | - |
 | `space_key_rotate` | `Signed` | - |
-| `log_append` | `Append` | - |
-| `log_get` | `Read` | a link reads its own comment log with `Append` |
+| `log_append` | `Append` | tidying up a log: `Change` |
+| `log_get` | `Read` | a link reads its own comment log with `Append`; the log of orders: `Manage`, and the admins of the account |
 | `retention_set` | `Signed` | - |
-| `space_chain_get` | `Read` | - |
+| `space_chain_get` | `Read` | and owners and admins of the account |
 | `space_history_set` | `Signed` | - |
 | `link_create` | `Read` | and the account's rule about who may make links (5.10); never a guest of another account |
-| `link_update` | `Manage` | or whoever made the link |
+| `link_update` | `Manage` | or whoever made the link; a newer version of the same file also with `Change` |
 | `link_revoke` | `Manage` | or whoever made the link |
 | `link_list` | `Read` | a manager sees all, everybody else their own |
 | `link_resolve` | `Anybody` | - |
@@ -268,13 +272,12 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `grant_set` | `Signed` | - |
 | `grant_revoke` | `Signed` | - |
 | `request_create` | `Signed` | - |
-| `request_upload` | `Drop` | it names the file request or, for an uploader, the space |
+| `request_upload` | `Drop` | - |
 | `request_revoke` | `Signed` | - |
 | `inbox_list` | `Change` | - |
-| `team_log_append` | `Signed` | - |
-| `team_log_get` | `Member` | - |
-| `entitlement_put` | `Signed` | by the payments service |
-| `audit_get` | `Member` | - |
+| `team_log_append` | `Signed` | `Joining` for the first entry of an account and for whoever accepts an invitation, `Recovering` for a way back |
+| `team_log_get` | `Member` | or `Recovering` |
+| `entitlement_put` | `Service` | the payments service |
 | `member_get` | `Member` | and guests of a space that this account owns, about people of that space |
 | `object_verify` | `Read` | - |
 | `lock_set` | `Signed` | - |
@@ -282,7 +285,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `hold_set` | `Signed` | - |
 | `replicate_stream` | `OtherNode` | - |
 | `replica_status` | `Read` | - |
-| `space_promote` | `Signed` | by an admin of the account or the operator |
+| `space_promote` | `Signed` | by an admin of the account with a passkey, or by the operator |
 
 ### 2.5 table: the status codes, their class and what the client does (also in bullets in architecture.md)
 
@@ -1096,14 +1099,14 @@ original layout). The bullet versions are in architecture.md.
 | `device_id`, `account_id`, `member_id` | ids |
 | `key_suite`, `kem_pub`, `sig_pub` | the device's public keys of suite 3, classical and post-quantum together (software keys wrapped by a hardware P-256 key, 7.4) |
 | `hardware_key` | the public half of a second signing key in a security chip, with its kind and its chip; empty without one |
-| `state` | pending (in its hold), active, revoked |
-| `enrolled_by` | own device, quorum, recovery code |
-| `hold_until` | exact time: the enrollment hold (7.5) |
+| `state` | pending (it waits), active, revoked |
+| `enrolled_by` | own device, admins, the paper code, contacts, escrow |
+| `hold_until` | exact time at which the device counts (7.5) |
 | `evidence` | device evidence kind: MDM certificate tied to the inventory |
 | `label_sealed` | the device name, sealed to the member |
 | `push_sealed` | push token sealed to the push relay's key |
 | `p2p_id` | iroh id for LAN sync and calls |
-| `wipe_requested_at` | a wipe the client honours |
+| `wipe_requested_at` | when the signed entry that erases it came in (5.9) |
 | `last_seen` | day start |
 
 ### 5.4 table: `reg_space` columns (also in bullets in architecture.md)
@@ -1151,27 +1154,52 @@ original layout). The bullet versions are in architecture.md.
 | Field | Meaning |
 |---|---|
 | `v`, `account`, `seq`, `prev`, `at` | the chain |
-| `signer` | a device id |
+| `signer` | a device, a key named by `delegate`, the payments service's key, or a way back of a member (7.5) |
 | `op`, `args` | the change; `args` is server-readable |
 | `sealed` | display data (names, emails), encrypted under the account's seal key, which only members hold (`reg_wrap` kind `seal`; deleting it shreds them, 5.17) |
-| `cosigs` | further admin signatures for a quorum |
-| `webauthn` | a passkey assertion with user verification over the entry hash |
-| `sig` | Ed25519 |
-| `pq_sig` | ML-DSA |
+| `cosigners` | further signatures, for a quorum or for a new set of ways back |
+| `passkeys` | passkey assertions with user verification over the entry hash |
+| `signatures` | Ed25519 and ML-DSA-87 together (suite 3) |
 
 ### 5.9 table: team log ops and who may sign (also in bullets in architecture.md)
 
-| Op | Who may sign |
-|---|---|
-| `genesis` | the first owner device |
-| `device_add`, `device_remove` | the member's own device; or a quorum (7.5) |
-| `member_invite`, `member_join`, `member_role`, `member_suspend`, `member_remove`, `member_managed` | admin, in its scope (join: the invitee) |
-| `group_create`, `group_member`, `group_move` | admin or group admin in scope |
-| `policy_set`, `escrow_set`, `audit_key_set`, `admin_quorum_set` | admin, with the policy's quorum |
-| `escrow_open` | quorum (7.6) |
-| `delegate` | admin: names a key and the exact ops it may sign (e.g. the identity service: `member_suspend`, pending members; the key agent: its approvals) |
-| `entitlement` | replayed from the payments service's submission |
-| `app:<name>/...` | as the app's own rules say; **stored and served, never interpreted** by storage |
+| Op | Who may sign | A person at the keyboard |
+|---|---|---|
+| `genesis` | the first owner device | if there is a passkey |
+| `device_add` | the member's own device; others by the order of 7.5 | if there is one; others by that order |
+| `device_remove` (one, all but one, all of a person) | the member's own device; whoever stands higher (7.5) | never; erasing the device: a person or a day |
+| `device_refuse` | the member's own device, an admin | never |
+| `member_join` | the invitee | if there is a passkey |
+| `member_invite`, `member_managed` | admin, in its scope | never; an invitation as admin: a person or a day |
+| `member_role`, `member_suspend`, `member_remove` | admin, in its scope; for an owner only another owner | taking away: never. Giving, and taking out an admin: a person or a day. Another owner: a person and 48 hours, and he can stop it |
+| `member_rekey` | the member's own device | never |
+| `group_rekey` | admin or group admin in scope | never |
+| `group_create`, `group_member`, `group_move` | admin or group admin in scope | never |
+| `passkeys_set` | the member's own device | taking one out: never; a new one: a person or a day |
+| `recovery_set` | the member's own device; who signs beside it decides the wait (7.5) | by that order |
+| `policy_set` | admin, with the policy's quorum | stricter: never; looser: a person or a day |
+| `escrow_set`, `admin_quorum_set` | admin, with the policy's quorum | a person or a day |
+| `audit_key_set` | admin, with the policy's quorum | never |
+| `escrow_open` | quorum (7.6) | a person and the wait of the policy |
+| `delegate` | admin: names a key and the exact ops it may sign (e.g. the identity service: `member_suspend`, pending members; the key agent: its approvals) | a person or a day |
+| `account_delete` | the quorum of the admins | a person each, and 14 days |
+| `stop` | for a device or a set of ways: whoever stands higher (7.5). For `account_delete`: one owner, one admin or the paper code. For the removal of an owner: he himself. Otherwise: a device of the signer, an admin | never |
+| `entitlement` | replayed from the payments service's submission | never |
+| `app:<name>/...` | as the app's own rules say; **stored and served, never interpreted** by storage | never |
+
+### 5.9 table: the orders of a space's member list and who may sign
+
+| Order | Who may sign | A person at the keyboard |
+|---|---|---|
+| `space_create` | by the creation rules (5.4) | never |
+| `space_grant` | manager; an admin only for a space without a manager | never; as manager, to another account, or an app that may clear a folder: a person or a day |
+| `space_revoke` | manager; the grantee; an owner or admin | never |
+| `space_rekey` | manager, or an app with that permission | never |
+| `space_history` | manager | never |
+| `keep_set` | manager | longer: never; shorter, and every compliance rule: a person and 48 hours |
+| `request_set`, `request_end` | manager | never |
+| `log_end_add` | manager | never |
+| `stop` | any manager, any device of the signer | never |
 
 ### 5.10 table: account policy fields and defaults (also in bullets in architecture.md)
 
@@ -1182,17 +1210,31 @@ original layout). The bullet versions are in architecture.md.
 | `max_devices_per_member` | 10 |
 | `managed_default` | no / no (private spaces never) / no / yes |
 | `sso_required`, `sso_max_age_s` | no / no / optional / optional; a max age keeps sessions through identity-service outages |
-| `enroll_hold_s` | 48 h for any enrollment without the person's own device (D42) |
-| `passkey_recovery` | on / on / off / off; a business admin may switch it on (5.5) |
 | `escrow_open_wait_s` | 72 h for an active member |
 | `audit_level` | none / none / admin / access summary (none, admin, access_summary, access_full) |
 | `admin_quorum` | 1 for personal and family; business: 2 for admin changes, policy, escrow, escrow_open, quorum enrollments |
-| `link_policy` | the audiences allowed, the maximum expiry, a password required for `anyone`, forced `preview_only`, forced watermark, `app_only` forced, whether uploads, edit, comments, open logs and slugs are allowed (5.12) |
+| `link_policy` | the audiences allowed, the maximum expiry, a password required for `anyone`, forced `preview_only`, forced watermark, `app_only` forced, whether uploads, edit, comments, open logs and slugs are allowed (5.12); `makers`: readers / readers / editors / editors |
 | `request_policy` | allowed, maximum expiry, maximum files and bytes |
 | `browser_devices` | allowed / allowed / allowed / allowed; a business may forbid AzDrive in the browser (6.11) |
 | `external_sharing` | allowed / allowed / allowed / same workspace only |
 | `allowed_networks` | later: an allow-list checked in RAM, never stored |
 | `updates` | auto / ... / `managed_by_mdm` |
+| `min_client` | the smallest version that may write; empty unless an admin sets it |
+
+### 5.10 table: the smallest and the largest value of each rule
+
+| Rule | Smallest | Largest |
+|---|---|---|
+| `credential_ttl_s` | 15 minutes | 12 hours |
+| `escrow_open_wait_s` | 24 hours | 14 days |
+| `sso_max_age_s` | 1 hour | 90 days, or none |
+| `sso_required` | does not apply to owners | - |
+| `max_devices_per_member` | 2 | 50; it counts only when a device comes in |
+| `admin_quorum` | 1 | 8; what counts is at most the number of admins besides the one it is about |
+| `min_client` | - | the version of the device that signs the rule |
+| `link_policy` maximum expiry, `request_policy` maximum expiry | 1 day | none |
+| `request_policy` maximum files, maximum bytes | 1 file, 1 MB | none |
+| the other fields | they close a door for something new, and nobody loses a device or a grant by them | - |
 
 # R08 tables: sections 5.11 to 5.17 (verbatim from the snapshot, lines 2996-3415)
 
@@ -1207,6 +1249,7 @@ original layout). The bullet versions are in architecture.md.
   | `policy_epoch` | a policy change invalidates older credentials |
   | `scopes` | **only narrows**: for links, requests, app principals, CI. A device credential has none; nodes check grants in the registry |
   | `issued_at`, `expires_at`, `key_epoch`, `nonce` | as today |
+  | `place` | how far the team log had come when it was given out |
   | `sso` | identity provider and auth time |
 
 ### 5.12 table: link options (group, option, values, strength)
@@ -1250,7 +1293,6 @@ original layout). The bullet versions are in architecture.md.
 | `objects_written` | object keys before the commit (others prefetch) |
 | `peer_online` | device, iroh id (LAN sync) |
 | `link_used` | link, downloads |
-| `wipe_requested` | device |
 
 ### 5.13 table: `watch` levels (level, when, delivery)
 (also in bullets in architecture.md)
@@ -1787,12 +1829,25 @@ original layout). The bullet versions are in architecture.md.
   | mover | a proposal for the group changes; IdP group mirroring **never grants keys on its own** |
   | leaver | attestations stop at once; the identity service signs `member_suspend` by delegation; the key agent (if any) or the next admin device starts the offboarding (7.11) |
 
-### 7.5 table: a new device for an existing person, the two paths and their requirements (also in bullets in architecture.md)
+### 7.5 table: a new device for an existing person, the ways and their requirements (also in bullets in architecture.md)
 
-| Path | Requirements |
+| Path | Requirements | Wait |
+|---|---|---|
+| **the person's own device** (the usual way) | six words compared; that device wraps the member key | none |
+| **a second owner**, or for somebody who is no owner as many admins as the quorum asks | their signatures; the new device makes a new member key | none with a passkey, else 24 hours |
+| **the paper code** | the code; it signs in with a key of its own | 48 hours |
+| **two contacts** | their two cards together | 14 days |
+| **escrow** (managed members) | a fresh SSO attestation for the person (necessary, never sufficient), **plus** escrow opened by the threshold (7.6) | `escrow_open_wait_s` |
+
+### 7.5 table: a new set of ways back, always made by a device of the person
+
+| Who signs beside the device | Wait |
 |---|---|
-| **the person's own existing device** approves (default) | fingerprint phrase; that device wraps the member key; no hold needed |
-| **recovery** (no own device, e.g. a lost laptop) | a fresh SSO attestation for the person (necessary, never sufficient), **plus** escrow opened by the threshold (7.6), **plus** the hold |
+| a second owner, or an admin for somebody who is no owner | none |
+| the paper code | 48 hours |
+| two contacts | 14 days |
+| nobody | 30 days |
+| the first set, with `genesis` or `member_join` | none |
 
 ### 7.8 table: secrets, who holds them, when they rotate (also in bullets in architecture.md)
 
@@ -2001,7 +2056,7 @@ original layout). The bullet versions are in architecture.md.
 | # | Where the server decides | What must hold | How it is tested |
 |---|---|---|---|
 | E1 | the team log's permission check: roles, scopes, group inheritance, delegations, quorum (5.9, 7.2) | no entry is accepted unless its signer may sign it; a quorum counts distinct people, never one person's devices | one pure function, checked against a separate reference model on random sequences of ops, group moves and delegations; devices run their own check, and the test runs both |
-| E2 | recovery and enrollment: recovery code, passkey wrap, QR enrollment, escrow opening, the key agent's approvals, quorum enrollment (7.4, 7.5) | no key is released before its hold ends on any path; an existing device sees every request and can veto it | every path tried with the hold not elapsed, a clock that jumps (refused by the Roughtime check), a veto, a lost notice |
+| E2 | recovery and enrollment: the paper code, two contacts, QR enrollment, escrow opening, the key agent's approvals, enrollment by admins (7.4, 7.5) | no key is released before its wait ends on any path; every device sees every request, and whoever stands higher can stop it | every path tried with the hold not elapsed, a clock that jumps (refused by the Roughtime check), a veto, a lost notice |
 | E3 | the key agent's check of the identity provider's token (7.3, 7.6) | only a valid token for the right user opens a share | negative cases on top of A5's conformance matrix: wrong issuer or audience, expired, a reused nonce, `alg: none`, key rollover, a confused `kid` |
 | E4 | restore announcements (2.17, 5.13) | devices accept going back only through a restore signed by the map key | an announcement signed by the group alone, a replayed old one, one older than a device's newest head |
 | E5 | commands before sign-in: `hello`, `ping`, `link_resolve`, `link_login`, `request_upload`, enrollment, `session_refresh` (2.5) | nothing beyond the command's own effect; limits hold | a fuzz target per command and state-machine tests: guesses counted at the first message, upload caps, enrollment steps out of order, an old refresh token revoking its family |
@@ -2032,7 +2087,7 @@ original layout). The bullet versions are in architecture.md.
 | D38 | Deleted and overwritten data stay recoverable for 14 days |
 | D39 | Keychain hardening on the client: an Azlin-only service, device-only items ("after first unlock, this device only" on phones), no plaintext fallback; a synced passkey never enrolls a device (6.11) |
 | D40 | One signing chain for everything shipped; the release key stays on the owner's computer; a manifest is signed and expires |
-| D42 | Guards against a hacked user: ransomware-like bursts pause the client, nodes throttle deletes per account, any enrollment without the person's own device (a recovery) waits 48 hours (5.10, 7.5) |
+| D42 | Guards against a hacked user: ransomware-like bursts pause the client, nodes throttle deletes per account, many deletions at once need a yes (5.9). How long a way back waits is fixed and no rule of the account (7.5) |
 | D43 | Bad updates are survivable: staged rollouts halt on error signals, formats are versioned, fixes go forward, never a downgrade; automatic rollback only before a finalize raises the cluster version (2.20) |
 | D44 | Chaos testing is part of every release: faults against fixed invariants, random schedules, deterministic simulation |
 | D46 | Environments `trial` and `live` (and the local `dev`), each with its own databases and keys, chosen by `azctl --env` |
