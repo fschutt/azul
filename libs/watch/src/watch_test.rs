@@ -114,6 +114,29 @@ fn a_key_a_program_and_a_port_are_each_told_with_the_next_look() {
 }
 
 #[test]
+fn a_second_change_with_the_same_size_and_the_same_time_is_seen_with_the_next_look() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    let at = watch.places.iter().position(|place| place.holds == Holds::Files(Kind::Program)).unwrap();
+    // the stamp that the watch holds becomes the one of the new file, as with a kernel that gives both writes the same time
+    let write_in_the_same_step = |watch: &mut Watch, text: &str| {
+        server.root.write("usr/bin/azci", text);
+        watch.stamps[at] = files::stamp(&watch.places[at].path);
+    };
+    let is_read = |watch: &Watch, text: &str| watch.found[at].0.values().next().and_then(Mark::digest) == Some(crate::digest(text.as_bytes()).as_str());
+    write_in_the_same_step(&mut watch, "program two");
+    assert_eq!(sentences(&watch.look(NOW + 500)), ["critical changed"], "right after the start");
+    // what follows within a few minutes is told later, so the content that was read is compared here
+    server.root.write("usr/bin/azci", "program of evil");
+    watch.look(NOW + 1_000);
+    assert!(is_read(&watch, "program of evil"));
+    write_in_the_same_step(&mut watch, "program of good");
+    watch.look(NOW + 1_500);
+    assert!(is_read(&watch, "program of good"), "right after a look that saw a change");
+    assert!(watch.once_more.is_empty(), "once more, and then the stamp is enough");
+}
+
+#[test]
 fn the_kernel_saying_so_is_enough() {
     let server = Server::new();
     let (mut watch, _) = server.begin(NOW);
