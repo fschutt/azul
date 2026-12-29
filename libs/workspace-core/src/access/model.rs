@@ -160,7 +160,7 @@ impl Ends {
 }
 
 /// How an account on a server is used.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum AccountUse {
     /// Exactly one key can sign in, and all its programs belong to ssh sessions. Example: `clara`, used only by Clara.
     OnePerson,
@@ -172,7 +172,7 @@ pub enum AccountUse {
 }
 
 /// Names that a server listed.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Names {
     /// The list could not be read. The page says so.
     #[default]
@@ -181,7 +181,7 @@ pub enum Names {
 }
 
 /// What stops when all programs of an account are ended ([`Ends::EverythingOf`]), by name. The page shows it before the click.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Stops {
     /// Services, and the timers and sockets that start them: `site.service`, `site.timer`.
     pub services: Names,
@@ -194,7 +194,7 @@ pub struct Stops {
 }
 
 /// An account on a server that has at least one key in its `authorized_keys` file.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Account {
     pub name: String,
     pub usage: AccountUse,
