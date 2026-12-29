@@ -2,11 +2,10 @@
 //! program can take it off.
 //!
 //! - **Starts:** the engine, once. It cannot split itself in two, so no program of an app is there when the app has gone.
-//! - **Files:** those of [`Walls`], the libraries of the system, the certificates of the system.
-//! - **Ports:** it listens on its own one and connects to its doors on this machine. A profile knows no other addresses than "this machine" and "all", so an
-//!   app that listens on all addresses is seen on the network; the engine then takes connections of the runner only ([`crate::ways`]).
-//! - **The system:** it asks no service of macOS, and sends signals to itself only. It can still ask about other processes, for example which program file
-//!   the process 500 runs: `(version 1)`, the first line of the profile, opens such questions by itself, and `(deny default)` does not take them back.
+//! - **Files:** those of [`Walls`], and the libraries of the system.
+//! - **Ports:** it listens on its own one, on 127.0.0.1 only, and connects to its doors on this machine. An app that asks for all addresses (`0.0.0.0`) is
+//!   refused by the system and does not start: its command has to say 127.0.0.1, for example `php -S 127.0.0.1:${PORT}`.
+//! - **The system:** it asks no service of macOS, and sends signals to itself only. What it can still learn about other processes stands below.
 //!
 //! What Linux has and a Mac has not: a list of single system calls, and a cap of the kernel for the memory of an app.
 //!
@@ -28,46 +27,41 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::{fs, io, path::Path, process::Command};
 
+use azlin_walls::profile_mac::{SOCKETS, START};
+
 use crate::walls::Walls;
 
 #[cfg(target_os = "macos")]
 static PROGRAM: &str = "/usr/bin/sandbox-exec";
 
-/// The last rule that fits counts: what the base of Apple opens and an app must not have is closed below it.
-static START: &str = r#"(version 1)
-(deny default)
-(import "system.sb")
-(deny mach-lookup)
-(deny mach-register)
-(deny network-outbound (literal "/private/var/run/syslog"))
-(deny file-write* (prefix "/cores/"))
-(deny file-read* (literal "/private/etc/master.passwd") (literal "/private/etc/passwd"))
-(deny sysctl-read (sysctl-name-prefix "kern.proc"))
-(allow process-info* (target self))
-(allow signal (target self))
-(allow file-read-metadata)
-(allow file-read* (literal "/private/etc/hosts") (literal "/private/etc/localtime") (subpath "/private/etc/ssl"))
-; the engine compiles, and shares the memory of a program that splits in two
+/// What an engine gets after [`START`], the beginning that all profiles share: it compiles, and it shares the memory of a program that splits in two.
+static ENGINE: &str = r#"
 (allow dynamic-code-generation)
 (allow ipc-posix-shm* (ipc-posix-name-prefix "/wsm") (ipc-posix-name-prefix "wsm"))
 "#;
 
 /// The text of the profile, and the paths that its parameters stand for.
 fn profile(walls: &Walls) -> (String, Vec<(String, PathBuf)>) {
-    let mut text = START.to_string();
+    let mut text = format!("{START}{ENGINE}");
+    if !(walls.bind.is_empty() && walls.connect.is_empty()) {
+        text.push_str(SOCKETS);
+    }
     let mut named: Vec<(String, PathBuf)> = Vec::new();
     let mut allow = |list: &[PathBuf], rights: &str, kind: &str| {
         for path in list {
             let name = format!("P{}", named.len());
             text.push_str(&format!("(allow {rights} ({kind} (param \"{name}\")))\n"));
+            // That the folders above it are there, and not what else lies in them: a program that opens a path asks for each of them.
+            text.push_str(&format!("(allow file-read-metadata file-test-existence (path-ancestors (param \"{name}\")))\n"));
             named.push((name, path.clone()));
         }
     };
-    allow(&walls.run, "process-exec* file-read* file-map-executable", "literal");
-    allow(&walls.read, "file-read*", "subpath");
-    allow(&walls.write, "file-read* file-write*", "subpath");
+    allow(&walls.run, "process-exec* file-read* file-test-existence file-map-executable", "literal");
+    allow(&walls.read, "file-read* file-test-existence", "subpath");
+    // A database locks its file, for example, and Rust copies a file on a Mac as a clone.
+    allow(&walls.write, "file-read* file-write* file-test-existence file-lock file-link file-clone", "subpath");
     for port in &walls.bind {
-        text.push_str(&format!("(allow network-bind network-inbound (local tcp \"*:{port}\"))\n"));
+        text.push_str(&format!("(allow network-bind network-inbound (local tcp \"localhost:{port}\"))\n"));
     }
     for port in &walls.connect {
         text.push_str(&format!("(allow network-outbound (remote tcp \"localhost:{port}\"))\n"));
