@@ -14,7 +14,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use azul_storage::{Drive, DriveError};
-use chrono::NaiveDateTime;
+use chrono::{DateTime, Local, NaiveDateTime, Utc};
 
 use crate::{
     shared_files::{is_copy_name, scan, Against, Change, Checked, Found, Kind, Known, Saved, Scan, Stamp},
@@ -58,8 +58,13 @@ enum Content {
     Unreadable(String),
 }
 
+/// What the clock on this device's wall shows at `now`: when a task of the old format was made, whose file does not say it.
+fn on_the_wall(now: DateTime<Utc>) -> NaiveDateTime {
+    now.with_timezone(&Local).naive_local()
+}
+
 /// What the file `key` holds. `now` dates a task of the old format.
-fn content(key: &str, bytes: &[u8], now: NaiveDateTime) -> Content {
+fn content(key: &str, bytes: &[u8], now: DateTime<Utc>) -> Content {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Content::Unreadable(String::from("not text"));
     };
@@ -73,7 +78,7 @@ fn content(key: &str, bytes: &[u8], now: NaiveDateTime) -> Content {
     let (Some(name), Some(folder)) = (parts.next(), parts.next()) else {
         return Content::Unreadable(FileError::WrongFormat.to_string());
     };
-    let why = match read_task(bytes, folder, now) {
+    let why = match read_task(bytes, folder, on_the_wall(now)) {
         Ok(task) if name.strip_suffix(".json") == Some(task.id.as_str()) => {
             let old = text.contains(CALENDAR_TASK_FORMAT) && task_from_json(text).is_err();
             return if old { Content::OldTask(task) } else { Content::Task(task) };
@@ -93,7 +98,7 @@ fn content(key: &str, bytes: &[u8], now: NaiveDateTime) -> Content {
 /// What the file `key` of the store is to an app that shows its tasks.
 #[must_use]
 pub fn kind(key: &str, bytes: &[u8]) -> Kind {
-    kind_of(&content(key, bytes, NaiveDateTime::default()))
+    kind_of(&content(key, bytes, DateTime::default()))
 }
 
 fn kind_of(content: &Content) -> Kind {
@@ -130,13 +135,13 @@ impl TaskScan {
 /// # Errors
 ///
 /// As [`scan`].
-pub fn read(drive: &dyn Drive, seen: &HashMap<String, Stamp>, now: NaiveDateTime) -> Result<TaskScan, String> {
+pub fn read(drive: &dyn Drive, seen: &HashMap<String, Stamp>, now: DateTime<Utc>) -> Result<TaskScan, String> {
     scan(drive, &[PREFIX], reads, seen).map(|scan| read_scan(scan, now))
 }
 
 /// A scan of [`PREFIX`] with its files read.
 #[must_use]
-pub fn read_scan(scan: Scan, now: NaiveDateTime) -> TaskScan {
+pub fn read_scan(scan: Scan, now: DateTime<Utc>) -> TaskScan {
     let mut out = TaskScan::default();
     for Found { key, bytes, .. } in &scan.files {
         let content = content(key, bytes, now);
@@ -218,9 +223,9 @@ pub fn key_now(drive: &dyn Drive, key: &str) -> String {
 }
 
 /// The task of a past version of a file: in the list it says it is in (`list` when it does not say).
-fn read_task_where_it_says(bytes: &[u8], list: &str, now: NaiveDateTime) -> Option<Task> {
+fn read_task_where_it_says(bytes: &[u8], list: &str, now: DateTime<Utc>) -> Option<Task> {
     let text = std::str::from_utf8(bytes).ok()?;
-    task_from_json(text).ok().or_else(|| read_task(bytes, list, now).ok())
+    task_from_json(text).ok().or_else(|| read_task(bytes, list, on_the_wall(now)).ok())
 }
 
 /// Whether two tasks are one in their files.
@@ -324,7 +329,7 @@ impl TaskFiles {
 
     /// Takes in what a batch did: what was merged in on the way is shown, a task that was kept from its
     /// delete is there again.
-    pub fn take_saved(&mut self, book: &mut Book<'_>, saved: &Saved, now: NaiveDateTime) -> News {
+    pub fn take_saved(&mut self, book: &mut Book<'_>, saved: &Saved, now: DateTime<Utc>) -> News {
         let changes = self.known.landed(saved, kind);
         let contents = changes
             .iter()
@@ -336,7 +341,7 @@ impl TaskFiles {
     /// Takes in changes of `known`, the app's own record of the store's files, which it got from
     /// [`Known::take`] or [`Known::landed`] with [`kind`]. For an app that shows the tasks beside
     /// its own files (a To-Do bar).
-    pub fn take_changes(&mut self, known: &mut Known, book: &mut Book<'_>, changes: Vec<Change>, now: NaiveDateTime) -> News {
+    pub fn take_changes(&mut self, known: &mut Known, book: &mut Book<'_>, changes: Vec<Change>, now: DateTime<Utc>) -> News {
         std::mem::swap(&mut self.known, known);
         let contents = changes
             .iter()
@@ -348,7 +353,7 @@ impl TaskFiles {
     }
 
     /// Takes in a scan.
-    pub fn take_scan(&mut self, book: &mut Book<'_>, scan: TaskScan, now: NaiveDateTime) -> News {
+    pub fn take_scan(&mut self, book: &mut Book<'_>, scan: TaskScan, now: DateTime<Utc>) -> News {
         let TaskScan { scan, contents, .. } = scan;
         let others = scan.others.clone();
         let changes = self
@@ -364,7 +369,7 @@ impl TaskFiles {
         book: &mut Book<'_>,
         changes: Vec<Change>,
         mut contents: HashMap<String, Content>,
-        now: NaiveDateTime,
+        now: DateTime<Utc>,
     ) -> News {
         let mut news = News::default();
         if changes.is_empty() {
@@ -424,7 +429,7 @@ impl TaskFiles {
 
     /// The copies of a file whose task has another file now, in the list it was moved to: what that one does not
     /// hold is merged into it.
-    fn take_lone_copies(&mut self, book: &mut Book<'_>, news: &mut News, now: NaiveDateTime) {
+    fn take_lone_copies(&mut self, book: &mut Book<'_>, news: &mut News, now: DateTime<Utc>) {
         let lone = self.known.lone_copies();
         if lone.is_empty() {
             return;
@@ -541,7 +546,7 @@ impl TaskFiles {
         at: &mut Places,
         change: &Change,
         theirs: Task,
-        now: NaiveDateTime,
+        now: DateTime<Utc>,
     ) {
         let id = theirs.id.clone();
         let is_copy = change.copy_of.is_some();
@@ -679,7 +684,7 @@ impl TaskFiles {
         at: &Places,
         key: &str,
         base: Option<&[u8]>,
-        now: NaiveDateTime,
+        now: DateTime<Utc>,
     ) {
         let KeyKind::Task { list, task: id } = parse_key(key) else {
             return;
@@ -713,7 +718,7 @@ impl TaskFiles {
             }
         }
         let as_it_was = base
-            .and_then(|b| read_task(b, &list, now).ok())
+            .and_then(|b| read_task(b, &list, on_the_wall(now)).ok())
             .is_some_and(|b| same(&b, &book.tasks[i]));
         // A sync tool may have put it aside, under another name, for a version that did not come.
         if as_it_was && book.typing != Some(id.as_str()) && !self.known.has_copy(key) {

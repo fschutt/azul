@@ -492,7 +492,7 @@ mod tests {
     fn a_started_task_is_in_process_and_reads_back_started() {
         let mut started = ferns();
         started.repeat = None;
-        started.set_started(true, at(2026, 10, 2, 8, 0));
+        started.set_started(true, at(2026, 10, 2, 8, 0), at(2026, 10, 2, 6, 0).and_utc());
         let text = write(&[&started], "Home", at(2026, 10, 3, 8, 0), &same);
         assert!(text.contains("STATUS:IN-PROCESS\r\n"), "{text}");
         assert!(!text.contains("STATUS:NEEDS-ACTION"), "{text}");

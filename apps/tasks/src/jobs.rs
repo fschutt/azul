@@ -100,7 +100,7 @@ fn run(drive: &dyn Drive, job: Job) -> Outcome {
         Job::Scan { seen, watch } => {
             // The watcher first: what changes while the files are read is heard.
             let watcher = watch.and_then(|folder| lookout::watch(&folder));
-            let result = task_sync::read(drive, &seen, state::now());
+            let result = task_sync::read(drive, &seen, chrono::Utc::now());
             // The first look of a window empties the trash of what is old in it.
             if let Some(scan) = result.as_ref().ok().filter(|_| seen.is_empty()) {
                 let now = azul_storage::time::now_unix();
@@ -310,7 +310,7 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                 eprintln!("[aztasks] could not write {}: {why}", write.key());
             }
             s.queue.finish(result.failed.clone());
-            let news = s.take_saved(&result, state::now());
+            let news = s.take_saved(&result);
             if news.changed && s.refresh_drafts() {
                 show_drafts(&mut info);
             }

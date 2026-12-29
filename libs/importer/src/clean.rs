@@ -128,6 +128,12 @@ pub fn local(unix: u64) -> Option<NaiveDateTime> {
     Local.timestamp_opt(at, 0).single().map(|t| t.naive_local())
 }
 
+/// Seconds since 1970 as a moment, when it is a plausible one.
+#[must_use]
+pub fn moment(unix: u64) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp(i64::try_from(plausible(unix)?).ok()?, 0)
+}
+
 /// A UTC moment as the local wall clock.
 #[must_use]
 pub fn utc_to_local(at: NaiveDateTime) -> NaiveDateTime {

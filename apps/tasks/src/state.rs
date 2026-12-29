@@ -22,7 +22,7 @@ use azul_pim::{
     task_sync::{Book, News, TaskFiles, TaskScan},
 };
 use azul_storage::Drive;
-use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
+use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 
 use crate::{
     model::{self, Settings, Task, TaskList},
@@ -582,12 +582,12 @@ impl Tasks {
 
     // ==== Saving ====
 
-    /// Queues task `i`'s file (stamping it modified), and its list's when another device deleted that.
+    /// Queues task `i`'s file (with the date of its change), and its list's when another device deleted that.
     pub fn save_task(&mut self, i: usize) {
         let Some(t) = self.tasks.get_mut(i) else {
             return;
         };
-        t.touch(now());
+        t.touch(Utc::now());
         let key = t.key();
         let json = model::task_to_json(t);
         let list = t.list.clone();
@@ -1145,7 +1145,7 @@ impl Tasks {
         let next_id = self.tasks[i].next_id();
         // The next occurrence may be there already: ticked off on another device too, which gives it the
         // same id. It stays as it is.
-        let next = self.tasks[i].complete(next_id, now).filter(|t| self.index_of(&t.id).is_none());
+        let next = self.tasks[i].complete(next_id, now, Utc::now()).filter(|t| self.index_of(&t.id).is_none());
         println!("AZTASKS_COMPLETED {}", self.tasks[i].id);
         let spawned = next.map(|t| {
             println!(
@@ -1178,7 +1178,7 @@ impl Tasks {
         if self.tasks[i].is_done() {
             self.toggle_done(i, now);
         }
-        self.tasks[i].set_started(column == views::Column::Doing, now);
+        self.tasks[i].set_started(column == views::Column::Doing, now, Utc::now());
         self.save_task(i);
         None
     }
@@ -1562,9 +1562,9 @@ impl Tasks {
     }
 
     /// Takes in what a batch did: a task another device changed meanwhile was merged on the way.
-    pub fn take_saved(&mut self, saved: &Saved, now: NaiveDateTime) -> News {
+    pub fn take_saved(&mut self, saved: &Saved) -> News {
         self.keep_typed_notes();
-        let news = self.with_book(|files, book| files.take_saved(book, saved, now));
+        let news = self.with_book(|files, book| files.take_saved(book, saved, Utc::now()));
         self.show_news(&news);
         news
     }
@@ -1630,7 +1630,7 @@ impl Tasks {
     pub fn take_scan(&mut self, scan: TaskScan, now: NaiveDateTime, first_list: &str) -> News {
         self.skipped.clone_from(&scan.skipped);
         self.keep_typed_notes();
-        let news = self.with_book(|files, book| files.take_scan(book, scan, now));
+        let news = self.with_book(|files, book| files.take_scan(book, scan, Utc::now()));
         let first = !std::mem::replace(&mut self.reading, Reading::Read).was_read();
         if first {
             self.start_with(now, first_list);
@@ -1709,7 +1709,7 @@ mod tests {
              \"title\": \"Book the room\", \"done\": false}}"
         );
         drive.put(&key, old.as_bytes()).unwrap();
-        let scan = azul_pim::task_sync::read(&drive, &std::collections::HashMap::new(), now()).unwrap();
+        let scan = azul_pim::task_sync::read(&drive, &std::collections::HashMap::new(), Utc::now()).unwrap();
         let mut s = Tasks::new(
             Arc::new(LocalDrive::new(&dir.0)),
             dir.0.clone(),
@@ -1863,7 +1863,7 @@ mod tests {
         s.toggle_started_selected(at);
         assert_eq!(columns(&s)[0], views::Column::ToDo, "all selected were started: back to To do");
         // one started and one not: the Start row starts both (it puts back only when every one is started)
-        s.tasks[0].set_started(true, at);
+        s.tasks[0].set_started(true, at, Utc::now());
         s.select("a", false, false);
         s.select("b", false, true);
         s.toggle_started_selected(at);
