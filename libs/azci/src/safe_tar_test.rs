@@ -349,3 +349,17 @@ fn an_entry_that_comes_twice_and_a_second_name_of_a_file_come_through() {
         assert_eq!(fs::read_to_string(to.join(name)).unwrap(), text, "{name}");
     }
 }
+
+#[cfg(not(unix))]
+#[test]
+fn a_link_of_a_stream_is_not_made_on_a_system_where_a_job_has_no_links() {
+    let bytes = stream(|b| {
+        for (name, target) in [("up", "..\\..\\x"), ("drive", "C:\\Windows"), ("beside", "file")] {
+            entry(b, name, EntryType::Symlink, Some(target), 0o777, b"");
+        }
+        entry(b, "file", EntryType::Regular, None, 0o644, b"a file");
+    });
+    let to = scratch("no-links");
+    unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap();
+    assert_eq!(fs::read_dir(&to).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>(), ["file"]);
+}

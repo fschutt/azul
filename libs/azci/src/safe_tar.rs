@@ -188,6 +188,11 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
             done.of_git += usize::from(kind != EntryType::Directory);
             continue;
         }
+        // a link of Windows names a place with `\` and with a drive, which nothing here judges: azci makes no links there
+        if kind == EntryType::Symlink && cfg!(not(unix)) {
+            crate::say(&format!("{name} is a link and was left out: on this system the files of a job have no links"));
+            continue;
+        }
         entry.set_mask(mask);
         entry.set_unpack_xattrs(false);
         names.check(&name, if kind == EntryType::Directory { Kind::Folder } else { Kind::Single })?;
