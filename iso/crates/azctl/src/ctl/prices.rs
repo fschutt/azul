@@ -215,15 +215,17 @@ async fn capacity(ctl: &Ctl, env: &str) -> MapCapacity {
 }
 
 /// The tiers whose issuer key for `year` the token server has served (`issuer_keys`).
-async fn served_keys(ctl: &Ctl, year: i64) -> BTreeSet<String> {
-    price_rows(
+///
+/// # Errors
+/// The table could not be read: that is not "no key is served", which every tier would look like.
+async fn served_keys(ctl: &Ctl, year: i64) -> anyhow::Result<BTreeSet<String>> {
+    let rows = price_rows(
         ctl,
         "select tier from issuer_keys where year = ?",
         args![year],
     )
-    .await
-    .map(|r| r.iter().map(|r| r.str("tier")).collect())
-    .unwrap_or_default()
+    .await?;
+    Ok(rows.iter().map(|r| r.str("tier")).collect())
 }
 
 fn this_year() -> i64 {
@@ -1319,7 +1321,7 @@ async fn plan_of(
     // a capacity gate from sales that did not read would show every tier open (K5)
     let sold = sold(ctl).await?;
     let year = this_year();
-    let keys = served_keys(ctl, year).await;
+    let keys = served_keys(ctl, year).await?;
     let p = plan_doc(name, d, &b, &cap, &sold, &keys, year, from, t);
     Ok(frozen_plan(p, &conv, &currencies))
 }
@@ -2053,7 +2055,7 @@ pub async fn show(ctl: &Ctl, env: &str) -> anyhow::Result<ShowDoc> {
         .and_then(|r| serde_json::from_str::<Value>(&r.str("body")).ok());
     let capacity_at = status.first().map(|r| r.i64("at"));
     let year = this_year();
-    let keys = served_keys(ctl, year).await;
+    let keys = served_keys(ctl, year).await?;
     let missing_issuer_keys = active
         .as_ref()
         .map(|a| {

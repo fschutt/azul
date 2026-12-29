@@ -1083,6 +1083,29 @@ fn a_plan_names_why_the_cluster_map_gives_no_capacity() {
     });
 }
 
+/// The plan and `prices show` name the tiers whose issuer key is not served yet. When the table of
+/// the keys cannot be read they end: every tier looked like one without a key, and `prices apply`
+/// planned to make them all.
+#[test]
+fn issuer_keys_that_cannot_be_read_are_an_error_and_never_missing_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        seeded(&ctl).await;
+        let p = plan(&ctl, "trial", "decided", None, None).await;
+        assert!(!p.expect("a plan").missing_issuer_keys.is_empty());
+        ctl.client
+            .execute("drop table issuer_keys", vec![])
+            .await
+            .expect("dropped");
+        let planned = plan(&ctl, "trial", "decided", None, None).await;
+        let shown = show(&ctl, "trial").await;
+        for e in [planned.map(|_| ()), shown.map(|_| ())] {
+            let said = format!("{:#}", e.expect_err("the table is gone"));
+            assert!(said.contains("azctl schema apply"), "{said}");
+        }
+    });
+}
+
 /// The local environment asks nobody to make a key first.
 #[test]
 fn the_first_prices_apply_in_dev_makes_the_map_key() {
