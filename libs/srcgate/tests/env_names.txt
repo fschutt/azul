@@ -94,7 +94,7 @@
 1 apps/show/src/lib.rs
 1 apps/tasks/src/jobs.rs
 3 apps/tasks/src/lib.rs
-5 apps/term/src/lib.rs
+6 apps/term/src/lib.rs | no variables: lines that the program prints for its tests
 1 apps/workspace/src/lib.rs
 1 apps/workspace/src/ws_ci_ask.rs
 1 apps/workspace/src/ws_connect_real.rs
@@ -110,10 +110,10 @@
 1 iso/crates/azctl/src/ctl/api.rs
 14 iso/crates/azctl/src/ctl/build.rs
 6 iso/crates/azctl/src/ctl/config.rs
-4 iso/crates/azctl/src/ctl/control.rs
+3 iso/crates/azctl/src/ctl/control.rs
 15 iso/crates/azctl/src/ctl/dev.rs
 6 iso/crates/azctl/src/ctl/devenv.rs
-65 iso/crates/azctl/src/ctl/env.rs
+64 iso/crates/azctl/src/ctl/env.rs
 1 iso/crates/azctl/src/ctl/eric.rs
 4 iso/crates/azctl/src/ctl/keychain.rs
 3 iso/crates/azctl/src/ctl/localrun.rs
@@ -154,7 +154,7 @@
 1 libs/azci/src/agent.rs
 1 libs/azci/src/apt_library.rs
 1 libs/azci/src/cache.rs
-1 libs/azci/src/cache_cmd.rs
+3 libs/azci/src/cache_cmd.rs | two are lines that `azci cache env` prints for a shell; before, the name stood inside a longer text and was not counted
 1 libs/azci/src/cache_goprog.rs
 3 libs/azci/src/cache_helper.rs
 3 libs/azci/src/cache_http.rs
@@ -187,13 +187,14 @@
 2 libs/azci/src/lock_try.rs
 1 libs/azci/src/lock_try_linux.rs
 2 libs/azci/src/mcp.rs
+2 libs/azci/src/mesh/firewall.rs | given to a PowerShell with a fixed text, so that it reads the program and its words as values and not as code
 1 libs/azci/src/mesh/listener.rs
 1 libs/azci/src/mesh/net/util.rs
 1 libs/azci/src/mesh/settings.rs
 1 libs/azci/src/metrics_cmd.rs
 2 libs/azci/src/metrics_flow.rs
 3 libs/azci/src/nodehome.rs
-6 libs/azci/src/own_box.rs
+7 libs/azci/src/own_box.rs | the names of the machine that a box does not get, and what its steps get in their place; one is the word that `command -v` looks for
 1 libs/azci/src/own_jail.rs
 17 libs/azci/src/own_lane.rs
 2 libs/azci/src/own_limits.rs
@@ -213,6 +214,7 @@
 1 libs/azci/src/sched.rs
 1 libs/azci/src/sched_jobserver.rs
 2 libs/azci/src/service.rs
+7 libs/azci/src/services.rs | given to the two fixed scripts that start a service, so that bash reads what a workflow says as values and not as code
 1 libs/azci/src/speculate.rs
 1 libs/azci/src/stats.rs
 66 libs/azci/src/step_names.rs | the list of our variables that a step of a native job gets; it reads none

@@ -30,8 +30,7 @@
 1 apps/drive/src/presence.rs
 1 apps/drive/src/sync_jobs.rs
 2 apps/drive/src/ui_bridge.rs
-2 apps/drive/src/ui_command_bar.rs
-1 apps/drive/src/website_folder.rs
+1 apps/drive/src/ui_command_bar.rs
 1 apps/erp/src/lib.rs
 1 apps/mail/src/bin/azmail_send.rs
 4 apps/mail/src/lib.rs
@@ -71,7 +70,7 @@
 1 iso/crates/azctl/src/ctl/alerts.rs
 2 iso/crates/azctl/src/ctl/api.rs
 3 iso/crates/azctl/src/ctl/config.rs
-3 iso/crates/azctl/src/ctl/control.rs
+2 iso/crates/azctl/src/ctl/control.rs
 1 iso/crates/azctl/src/ctl/env.rs
 2 iso/crates/azctl/src/ctl/offsite.rs
 2 iso/crates/azctl/src/ctl/providers.rs
