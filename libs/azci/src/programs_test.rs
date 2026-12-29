@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 /// Every program of the host that the source starts by its name or by its whole path, and what it does there. A program that is started by a variable
 /// (the compiler, the engine, the program of a step) is read from its own configuration. A new name is a decision, so it is added here
 /// with its reason.
-static PROGRAMS: [(&str, &str); 32] = [
+static PROGRAMS: &[(&str, &str)] = &[
     ("/usr/bin/osascript", "shows a desktop notice on macOS"),
     ("/usr/sbin/sysctl", "tells whether azci is emulated on a Mac node (sysctl.proc_translated)"),
     ("bash", "runs the script of a step and of a regress case"),
