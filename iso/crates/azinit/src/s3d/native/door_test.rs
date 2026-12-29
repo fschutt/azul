@@ -11,9 +11,10 @@ use azlin_proto::units::{ByteSize, Secs};
 use azlin_regbase::{ClientVersion, Features, SpaceId};
 use azlin_wire::bad::Bad;
 use azlin_wire::ids::{MapEpoch, UploadId};
+use azlin_wire::limits::OBJECT_MOST;
 use azlin_wire::question::Question;
 use azlin_wire::refuse::{Refusal, UnsupportedVerb};
-use azlin_wire::values::{ObjectLength, ReadBytes};
+use azlin_wire::values::{ObjectLength, ReadBytes, ReadLength};
 use azlin_wire::verbs::*;
 use bytes::Bytes;
 use tokio::sync::{mpsc, Notify, Semaphore};
@@ -49,14 +50,14 @@ fn put(body: &[u8]) -> PackPut {
     }
 }
 
-fn get() -> ObjectGet {
+fn get(much: HowMuch) -> ObjectGet {
     ObjectGet {
         space: SPACE,
         object: Wanted::Pack {
             id: pack_id(&pack_name(b"an object")),
         },
         from: ReadBytes::new(0).unwrap(),
-        much: HowMuch::ToTheEnd,
+        much,
     }
 }
 
@@ -149,10 +150,14 @@ impl Behind for Behindhand {
                 let _ = out.end();
                 After::Same
             }
-            // more than any client takes without reading
-            Question::ObjectGet(_) => {
+            Question::ObjectGet(ask) => {
+                let pieces = match ask.much {
+                    // more than any client takes without reading
+                    HowMuch::ToTheEnd => 1024,
+                    HowMuch::Bytes { count } => count.get().div_ceil(64 << 10),
+                };
                 let mut taken = out.begin(start(Status::Ok)).await;
-                for _ in 0..1024 {
+                for _ in 0..pieces {
                     if taken.is_ok() {
                         taken = out.piece(Bytes::from(vec![7; 64 << 10])).await;
                     }
@@ -561,7 +566,7 @@ async fn a_slow_reader_does_not_hold_the_node() {
     };
     let mut bed = Bed::new(limits);
     let slow = bed.client().await;
-    let question = written(get(), b"");
+    let question = written(get(HowMuch::ToTheEnd), b"");
     let mut unread = Vec::new();
     for _ in 0..3 {
         let (mut send, receive) = slow.begin(&question).await;
@@ -580,19 +585,34 @@ async fn a_slow_reader_does_not_hold_the_node() {
     }
 }
 
-/// Large bodies and answers go through while the window grows and shrinks.
+/// The longest packs go through whole, three at the same time in each direction, while the window of the
+/// connection grows and shrinks. All three together are more than the large window holds.
 #[tokio::test]
 async fn large_things_arrive_whole() {
     let mut bed = Bed::new(limits());
     let client = bed.client().await;
-    let body = vec![3; 20 << 20];
-    let put = client.ask(put(&body), &body).await;
-    assert_eq!(put, ok(&body.len().to_be_bytes()));
-    bed.sees().await;
-    assert_eq!(bed.sees().await, Seen::Body(body.len(), Ok(())));
-    let got = client.ask(get(), b"").await;
-    assert_eq!(got.body.len(), 64 << 20);
-    assert!(got.body.iter().all(|byte| *byte == 7));
+    let body = vec![3; OBJECT_MOST as usize];
+    let send = || client.ask(put(&body), &body);
+    let (one, two, three) = tokio::join!(send(), send(), send());
+    for told in [one, two, three] {
+        assert_eq!(told, ok(&body.len().to_be_bytes()));
+    }
+    let mut whole = 0;
+    // each was asked, and each body ended
+    for _ in 0..6 {
+        if bed.sees().await == Seen::Body(body.len(), Ok(())) {
+            whole += 1;
+        }
+    }
+    assert_eq!(whole, 3);
+
+    let count = ReadLength::new(OBJECT_MOST.into()).unwrap();
+    let fetch = || client.ask(get(HowMuch::Bytes { count }), b"");
+    let (one, two, three) = tokio::join!(fetch(), fetch(), fetch());
+    for got in [one, two, three] {
+        let whole = got == ok(&vec![7; body.len()]);
+        assert!(whole, "{:?}, {} bytes", got.status, got.body.len());
+    }
 }
 
 /// A node that is stopped brings the answers it has begun to their end, and the clients hear that they
