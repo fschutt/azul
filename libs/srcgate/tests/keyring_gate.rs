@@ -7,7 +7,7 @@
 //! predicate `AZ_BACKEND == "headless" || AZ_E2E_TEST is set` was written in seven places, each
 //! deciding for itself what a test run is. It is now written ONCE: `azul_core::run_mode`
 //! (`core/src/run_mode.rs`) reads the switches, and only in a build with the cargo feature
-//! `test-hooks`; the dll's keyring, sign-in, biometric prompt, sensors and speech, `Url::open` and
+//! `test-hooks`; the dll's keyring, sign-in, biometric prompt, sensors and speech, `azul_core::opener` and
 //! the request mocks ask `test_hooks()` (the second test below pins that they do). What is left
 //! on the list is that one place, three apps that cannot ask it (they link libazul as a library
 //! and hold no azul-core) and read a switch of their own behind a `test-hooks` cargo feature of
@@ -199,7 +199,7 @@ const SMALL: &[Root] = &[Root {
 }];
 
 const LISTED: &[Allow] = &[Allow::exactly(
-    "core/src/url.rs",
+    "core/src/opener.rs",
     "test-switch-name",
     2,
     "the planted copy",
@@ -215,26 +215,26 @@ fn a_planted_read_of_a_switch_in_an_unlisted_file_is_caught_and_a_listed_one_is_
     let base = base_with(
         "planted",
         &[
-            ("core/src/lib.rs", "mod url;\n"),
-            ("core/src/url.rs", planted),
+            ("core/src/lib.rs", "mod opener;\n"),
+            ("core/src/opener.rs", planted),
         ],
     );
     // nobody may read a switch: both reads are findings, with their lines.
     let wrong = check(&base, &[]).expect_err("an unlisted read is a finding");
     assert_eq!(wrong.len(), 2, "{wrong:?}");
     assert!(
-        wrong.iter().any(|w| w.starts_with("core/src/url.rs:2")),
+        wrong.iter().any(|w| w.starts_with("core/src/opener.rs:2")),
         "{wrong:?}"
     );
     assert!(
-        wrong.iter().any(|w| w.starts_with("core/src/url.rs:3")),
+        wrong.iter().any(|w| w.starts_with("core/src/opener.rs:3")),
         "{wrong:?}"
     );
     // the list takes them, by count.
     assert_eq!(check(&base, LISTED), Ok(2));
     // a third read in the listed file is a new site: the count says so.
     std::fs::write(
-        base.join("core/src/url.rs"),
+        base.join("core/src/opener.rs"),
         format!("{planted}pub fn more() -> bool {{\n    std::env::var_os(\"AZ_KEYRING\").is_some()\n}}\n"),
     )
     .unwrap();
@@ -246,7 +246,7 @@ fn a_planted_read_of_a_switch_in_an_unlisted_file_is_caught_and_a_listed_one_is_
         "{wrong:?}"
     );
     // a read that went away leaves a stale count: the list shrinks with the code.
-    std::fs::write(base.join("core/src/url.rs"), "pub fn clean() {}\n").unwrap();
+    std::fs::write(base.join("core/src/opener.rs"), "pub fn clean() {}\n").unwrap();
     let wrong = check(&base, LISTED).expect_err("fewer reads than the list says");
     assert!(
         wrong
@@ -272,10 +272,10 @@ fn a_switch_named_in_a_comment_a_test_or_a_message_is_no_read() {
 
 /// Every consumer of a stand-in ASKS the hooks: a consumer that dropped the question (and kept
 /// the stand-in always on, or always off) is found here, not only a file that reads a variable
-/// itself. These are the places the seven copies of the predicate were (RF38): `Url::open`, the
+/// itself. These are the places the seven copies of the predicate were (RF38): the opener of links and files, the
 /// request mocks, the dll's sign-in, biometric prompt, sensors, speech and keyring facts.
 const CONSUMERS: [&str; 7] = [
-    "core/src/url.rs",
+    "core/src/opener.rs",
     "layout/src/request.rs",
     "dll/src/desktop/extra/auth_session/mod.rs",
     "dll/src/desktop/extra/biometric/mod.rs",

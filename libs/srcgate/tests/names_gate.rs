@@ -780,13 +780,6 @@ const ALLOWED: &[Allow] = &[
          drive in any spelling",
     ),
     Allow::exactly(
-        "apps/drive/src/git_repo.rs",
-        VCS_NAME,
-        1,
-        "the branch chip looks for a repository's own `.git` folder: it reads a repository on \
-         this computer, it does not make a path from a drive's name",
-    ),
-    Allow::exactly(
         "apps/drive/src/ui_git.rs",
         VCS_NAME,
         2,

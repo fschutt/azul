@@ -28,7 +28,10 @@ use std::{
 use crate::root::sys;
 #[cfg(windows)]
 use crate::sys_windows as sys;
-use crate::{name::windows_name_problem, Kind, Stat};
+use crate::{
+    name::{windows_name_problem, System},
+    Kind, Stat,
+};
 
 /// The handle of an open folder or file.
 #[cfg(unix)]
@@ -147,7 +150,7 @@ fn one<N: AsRef<OsStr> + ?Sized>(name: &N) -> Result<One<'_>, Refused> {
     let name = name.as_ref();
     let bytes = name.as_encoded_bytes();
     // on Windows a backslash leads further down, and a colon to another content of the file
-    let ends = |byte: &u8| matches!(byte, b'/' | 0) || (cfg!(windows) && matches!(byte, b'\\' | b':'));
+    let ends = |byte: &u8| matches!(byte, b'/' | 0) || (System::here() == System::Windows && matches!(byte, b'\\' | b':'));
     if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.iter().any(ends) {
         return Err(Refused::NoName);
     }
@@ -156,7 +159,7 @@ fn one<N: AsRef<OsStr> + ?Sized>(name: &N) -> Result<One<'_>, Refused> {
 
 fn new<N: AsRef<OsStr> + ?Sized>(name: &N) -> Result<New<'_>, Refused> {
     let one = one(name)?;
-    if cfg!(windows) && windows_name_problem(&one.to_string_lossy()).is_some() {
+    if System::here() == System::Windows && windows_name_problem(&one.to_string_lossy()).is_some() {
         return Err(Refused::NoName);
     }
     Ok(New(one))
