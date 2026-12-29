@@ -2,6 +2,7 @@
 //! list, written through azlin-appkit's file jobs.
 
 use azul_pim::write_queue::MainClose;
+use azul_storage::scratch::{refused_dir, Scratch};
 
 use super::*;
 
@@ -27,13 +28,13 @@ pub(crate) fn saved_settings() -> &'static azul_appkit::AppSettings {
 
 /// A participant's azlin-appkit kit: the settings page and `meet/settings.json` (the kit reads it
 /// now and writes it on every change). A headless run without a data root of its own
-/// (`files_root` is `None`) gives the kit an empty folder of this process in the temp folder, so
-/// a test never reads or writes the user's settings.
+/// (`files_root` is `None`) gives the kit an empty folder of this process that only this user can
+/// open, so a test never reads or writes the user's settings.
 pub(crate) fn make_kit() -> RefAny {
     let mut kit_args = launch_args().kit.clone();
     if files_root().is_none() {
-        let scratch = std::env::temp_dir().join(format!("azmeet-{}", std::process::id()));
-        kit_args.data_dir = Some(scratch);
+        let scratch = Scratch::new("meet").keep(&std::process::id().to_string());
+        kit_args.data_dir = Some(scratch.unwrap_or_else(|_| refused_dir()));
     }
     kit::create_kit(
         args::SPEC,
