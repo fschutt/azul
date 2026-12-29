@@ -14,6 +14,8 @@ const VALUE: &str = "the-value-nobody-reads";
 fn a_key_of_the_person_does_not_reach_a_step_of_a_native_job() {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("step-environment-{}", std::process::id()));
     fs::create_dir_all(home.join("src")).unwrap();
+    // azci runs the jobs of a git checkout
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(home.join("src")).status().unwrap().success());
     fs::write(home.join("src/a.yml"), WORKFLOW).unwrap();
     let keys = ["GITHUB_PAT", "RUNNER_LOGIN", "AZCI_SOMETHING_KEY", "XDG_PAT", "LC_PAT"];
     let ran = Command::new(env!("CARGO_BIN_EXE_azci"))
