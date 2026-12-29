@@ -62,8 +62,9 @@ impl Caller {
         Caller::told_from(process(rustix::process::getuid(), std::process::id()), process(peer.uid, number(peer.pid)), began)
     }
 
-    /// A Mac has no filters that could be counted. A process of an app was started by the runner, and one that was not is a person's. An app that starts a
-    /// program which outlives it would not be found: only an app without walls can do that, and the owner has to say so first ([`crate::engine::may_start`]).
+    /// A Mac has no filters that could be counted, so the processes above the caller are asked: when this runner is one of them, the caller is an app, else
+    /// it belongs to a person. Example: a shell that a person opened has the terminal above it. A program that an app starts and that lives on after the
+    /// app would count as a person's; only an app without walls can start one, and the owner has to allow that first ([`crate::engine::may_start`]).
     #[cfg(target_os = "macos")]
     pub fn of(stream: &UnixStream, began: Began) -> Caller {
         let Some(peer) = crate::sys_mac::peer(stream) else { return Caller::NotKnown };
@@ -83,7 +84,7 @@ impl Caller {
 #[cfg(any(test, target_os = "macos"))]
 const MOST_STEPS: usize = 64;
 
-/// Whether `own` started the process `number`, or one above it. `None` when a process on the way has ended, or the way does not end.
+/// Whether `own` started the process `number`, or one above it. `None` when a process on the way has ended, or after [`MOST_STEPS`] steps.
 #[cfg(any(test, target_os = "macos"))]
 fn below(own: u32, number: u32, parent: &dyn Fn(u32) -> Option<u32>) -> Option<bool> {
     let mut at = number;

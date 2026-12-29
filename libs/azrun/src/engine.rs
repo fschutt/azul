@@ -155,8 +155,8 @@ impl System {
         }
     }
 
-    /// Whether a variable without a secret may stand on the line of an engine, where a person who looks at the server finds it. On a Mac the apps of the other
-    /// websites could read it there ([`crate::walls_mac`]); Linux closes the lines of the others to an app with its files.
+    /// Whether a variable without a secret may stand on the line of an engine (`--env PORT=20007`), where a person who looks at the server finds it. On a Mac
+    /// the apps of the other websites could read it there ([`crate::walls_mac`]). On Linux the line of a process is a file in `/proc`, which an app cannot open.
     const fn on_the_line(self) -> bool {
         match self {
             System::Linux => true,

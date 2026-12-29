@@ -287,7 +287,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
             program,
             tools: flags.one("--tools").map_or_else(|| home.join("tools"), PathBuf::from),
             compiler,
-            // Until it is tried below.
+            // The walls are tried further down, and until then no app could start.
             kept: Kept::EngineOnly,
             cache: flags.one("--cache").map_or_else(|| home.join("engine-cache"), PathBuf::from).join(std::env::consts::ARCH),
         }

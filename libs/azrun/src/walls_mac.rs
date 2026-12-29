@@ -1,11 +1,12 @@
-//! The walls of an app on a Mac: a profile for `sandbox-exec`, which every Mac has. The kernel holds the engine to it from its first line on, and nothing
-//! puts it off again.
+//! The walls of an app on a Mac: a profile for `sandbox-exec`, which every Mac has. The kernel holds the engine to it from its first line on, and no
+//! program can take it off.
 //!
 //! - **Starts:** the engine, once. It cannot split itself in two, so no program of an app is there when the app has gone.
 //! - **Files:** those of [`Walls`], the libraries of the system, the certificates of the system.
 //! - **Ports:** it listens on its own one and connects to its doors on this machine. A profile knows no other addresses than "this machine" and "all", so an
 //!   app that listens on all addresses is seen on the network; the engine then takes connections of the runner only ([`crate::ways`]).
-//! - **The system:** no service of macOS is asked, no other process looked at, and only the own one gets signals.
+//! - **The system:** it asks no service of macOS, and sends signals to itself only. It can still ask about other processes, for example which program file
+//!   the process 500 runs: `(version 1)`, the first line of the profile, opens such questions by itself, and `(deny default)` does not take them back.
 //!
 //! What Linux has and a Mac has not: a list of single system calls, and a cap of the kernel for the memory of an app.
 //!
@@ -17,8 +18,6 @@
 //!   ([`crate::sys_mac::restricted`]), and has a program behind the walls look at a second azrun ([`peek`]). The line of the program is shown all the same.
 //! - The kernel keeps both from another user. As a service azrun has a user for itself; by hand the other programs of the person stay open to an app
 //!   that got out of its engine.
-//!
-//! Which program file a process of the same user runs can be asked by its number too, and stays open.
 //!
 //! Apple calls `sandbox-exec` deprecated and promises nothing for the language of the profiles. So the runner believes no profile: it tries one when it
 //! starts ([`prove`]), with a program that wants what an app must not have, and without that proof no app starts.
@@ -156,7 +155,7 @@ pub fn prove(home: &Path) -> Result<(), String> {
         let file = folder.join(name);
         fs::create_dir_all(file.parent().unwrap_or(&folder)).and_then(|()| fs::write(&file, text)).map_err(say)?;
     }
-    // Somebody listens there, so that a connection fails by the walls and by nothing else.
+    // A listener waits at this port, so a connection to it that fails was refused by the walls.
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(say)?;
     let port = listener.local_addr().map_err(say)?.port();
     let shell = PathBuf::from("/bin/bash");
@@ -187,7 +186,7 @@ static NOT_SEEN: &str = "it was not seen";
 pub enum Peek {
     Open,
     Closed,
-    /// Nobody knows, so it counts as open.
+    /// It could not be tried, for example because the program did not start. It counts as open.
     NotTried(String),
 }
 
@@ -225,9 +224,9 @@ pub fn peek(program: &Path, args: &[String]) -> Peek {
     let try_it = || -> io::Result<Peek> {
         let mut other = Command::new(program).args(args).env_clear().env(TRY_ENV, WAITS).env(PLANTED.0, PLANTED.1).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn()?;
         let looked = (|| {
-            // It is there with its environment when it says its first line.
+            // The other program has its environment by the time that it writes its first line.
             io::BufRead::read_line(&mut io::BufReader::new(other.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?), &mut String::new())?;
-            // Without the walls it has to be seen, or the look proves nothing.
+            // First without the walls: when the word is not seen there either, a look from behind them would say nothing about the walls.
             let look = |mut command: Command| command.env_clear().env(TRY_ENV, other.id().to_string()).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().map(|done| Peek::heard(&String::from_utf8_lossy(&done.stdout)));
             let mut free = Command::new(program);
             free.args(args);
@@ -237,7 +236,7 @@ pub fn peek(program: &Path, args: &[String]) -> Peek {
                 not => Ok(not),
             }
         })();
-        // Its standard input ends, and it with it.
+        // The other program waits for the end of its standard input, and ends then.
         drop(other.stdin.take());
         other.wait()?;
         looked
