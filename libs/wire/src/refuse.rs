@@ -3,7 +3,7 @@
 use azlin_content::pack::NotSealed as PackNotSealed;
 use azlin_contract::native::{Status, REQUEST_HEADER_MAX_BYTES};
 use azlin_regbase::ClientVersion;
-use azlin_seams::Epoch;
+use azlin_seams::{ChainSeq, Epoch, Hash48};
 
 use crate::{
     bad::{Bad, NotWritten},
@@ -28,6 +28,9 @@ choice! {
         3 NoObject,
         /// The space has another key by now, because a member was removed. This one counts. The device seals its entry with it and tries again.
         4 KeyEpoch { epoch: Epoch },
+        /// The signed log has this entry as its newest, so the one that was sent does not follow it. Whoever lost the answer to his own entry finds
+        /// it again by this hash.
+        5 Entry { seq: ChainSeq, hash: Hash48 },
     }
 }
 
@@ -104,6 +107,17 @@ words! {
         2 Object,
         /// The upload: it never was, it was cancelled, or it waited too long for its `pack_commit`.
         3 Upload,
+        /// The link. It is the same answer for an id that was never given out and for one that a new id replaced.
+        4 Link,
+        /// The file request.
+        5 Request,
+        /// The account, the person or the device that a new device names.
+        6 Person,
+        7 Group,
+        /// The log inside the space.
+        8 Log,
+        /// The restore: the cluster never announced one with this number.
+        9 Restore,
     }
 }
 
@@ -133,6 +147,14 @@ words! {
         8 ReadOnly,
         /// The device had a right in this space, and it has ended. It tries nothing again, and the files stay on the device.
         9 Ended,
+        /// The entry of a signed log needs the signatures of more people.
+        10 Quorum,
+        /// A signature of the entry does not verify, or its signer is no active device.
+        11 EntrySignature,
+        /// The policy of the account or of a group does not allow it.
+        12 Policy,
+        /// The plan of the account does not have it.
+        13 Plan,
     }
 }
 
@@ -143,6 +165,7 @@ header! {
 }
 
 header! {
+    /// The verb is one of the protocol, and this node does not do it.
     UnsupportedVerb {}
 }
 
@@ -346,7 +369,6 @@ impl Refusal {
 impl From<Bad> for Refusal {
     fn from(bad: Bad) -> Refusal {
         let why = match bad {
-            Bad::NoFields(_) => return UnsupportedVerb {}.into(),
             Bad::TooLong { .. } => WhyBad::TooLong,
             Bad::CutOff => WhyBad::CutOff,
             Bad::MoreBytes => WhyBad::MoreBytes,

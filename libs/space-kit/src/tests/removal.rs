@@ -368,7 +368,7 @@ fn an_index_from_before_a_key_change_is_not_taken_back() {
 /// before a key change comes to lie there, her computer leaves it to the one of Ben to put the newest index back.
 #[test]
 fn an_index_that_lacks_what_its_computer_has_read_is_not_put_back() {
-    use super::apart::files;
+    use super::apart::{files, files_in};
     let dir = folder();
     let (annas, bens) = (Computer::with_cache(dir.path(), "Anna"), Computer::with_cache(dir.path(), "Ben"));
     let anna = annas.connect().unwrap();
@@ -385,7 +385,8 @@ fn an_index_that_lacks_what_its_computer_has_read_is_not_put_back() {
     space.revoke("Cleo").unwrap();
     space.drive().unwrap().put("two.txt", b"2").unwrap();
     ben.space("team", false).unwrap().drive().unwrap().put("three.txt", b"3").unwrap();
-    let all = files(&anna);
+    // Her program has the space open all the time. One that opens it now takes the index of Ben for its own copy.
+    let all = files_in(space.drive().unwrap().as_ref());
     assert_eq!(all.keys().collect::<Vec<_>>(), ["one.txt", "three.txt", "two.txt"]);
 
     copy_tree(before.path(), &index);
@@ -403,7 +404,7 @@ fn an_index_that_lacks_what_its_computer_has_read_is_not_put_back() {
 /// of Ben has brought the newest index in.
 #[test]
 fn an_index_that_lacks_what_its_computer_has_read_is_not_brought_in() {
-    use super::apart::files;
+    use super::apart::{files, files_in};
     let dir = folder();
     let (annas, bens) = (Computer::with_cache(dir.path(), "Anna"), Computer::with_cache(dir.path(), "Ben"));
     let anna = annas.connect().unwrap();
@@ -417,7 +418,8 @@ fn an_index_that_lacks_what_its_computer_has_read_is_not_brought_in() {
 
     space.drive().unwrap().put("two.txt", b"2").unwrap();
     ben.space("team", false).unwrap().drive().unwrap().put("three.txt", b"3").unwrap();
-    let all = files(&anna);
+    // Her program has the space open all the time. One that opens it now takes the index of Ben for its own copy.
+    let all = files_in(space.drive().unwrap().as_ref());
     assert_eq!(all.keys().collect::<Vec<_>>(), ["one.txt", "three.txt", "two.txt"]);
 
     copy_tree(before.path(), &index);

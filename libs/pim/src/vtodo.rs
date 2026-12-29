@@ -236,6 +236,7 @@ fn to_task(
         .map(|l| l.text().trim().to_string())
         .unwrap_or_default();
     if title.is_empty() {
+        // drop: a to-do without a UID is named without one
         let uid = get("UID").map(|l| format!(" ({})", limits.said(&l.text()))).unwrap_or_default();
         problems.push(format!("A to-do with no title{uid} was left out."));
         return None;

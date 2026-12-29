@@ -48,8 +48,12 @@ pub(crate) fn files_of_both(is_ben_first: bool) -> BTreeMap<String, String> {
 
 /// The files of the space "team" with their texts.
 pub(crate) fn files(service: &Service) -> BTreeMap<String, String> {
-    let drive = service.space("team", false).unwrap().drive().unwrap();
-    let there = names(drive.as_ref()).into_iter();
+    files_in(service.space("team", false).unwrap().drive().unwrap().as_ref())
+}
+
+/// The files of `drive` with their texts.
+pub(crate) fn files_in(drive: &dyn Drive) -> BTreeMap<String, String> {
+    let there = names(drive).into_iter();
     there.map(|name| (name.clone(), String::from_utf8(drive.get(&name).unwrap()).unwrap())).collect()
 }
 

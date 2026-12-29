@@ -35,3 +35,4 @@ together-ui | 33 | libazul | -p azlin-together-ui --lib
 tasks-core  | 70 | -       | -p azlin-tasks-core --features test-space
 cluster-map | 52 | -       | -p azlin-cluster-map
 storage-client | 10 | -    | -p azlin-client --lib
+fn          | 8 | -       | -p azlin-fn
