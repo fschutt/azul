@@ -242,8 +242,8 @@ impl Drop for Watching {
                     let _ = thread.join();
                 }
             }
-            // The thread holds the last copy of a socket that sends for as long as its process said (`SO_LINGER`), for example an hour. It ends by itself
-            // after that, and the caller goes on now.
+            // The thread holds the last copy of a socket that waits at its end until the other side has read everything (`SO_LINGER`). It ends when the other
+            // side reads or goes away, and the caller goes on now.
             Err(RecvTimeoutError::Timeout) => {}
         }
     }

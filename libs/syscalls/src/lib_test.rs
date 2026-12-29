@@ -279,11 +279,14 @@ fn an_engine_opens_a_file_to_read_or_to_write_it() {
             // O_RDONLY, O_WRONLY and O_RDWR with O_CREAT, O_TRUNC and O_CLOEXEC
             let at = |flags: u64| engine(machine, who, "openat", [3, 0, flags]);
             assert_eq!([0, 1, 2, 0o2001101, 3, 0o2000003].map(at), [(OPEN, OPEN), (OPEN, OPEN), (OPEN, OPEN), (OPEN, OPEN), (TELL, NOT_ALLOWED), (TELL, NOT_ALLOWED)]);
+            // O_TRUNC with a handle that only reads, alone and with O_CREAT and O_CLOEXEC: Linux before 6.2 empties the file for a program that may only read it
+            assert_eq!([0o1000, 0o1100, 0o2001000, 0o1003].map(at), [(TELL, NOT_ALLOWED); 4]);
+            assert_eq!([0o1001, 0o1002, 0o1102].map(at), [(OPEN, OPEN); 3]);
             assert_eq!(engine(machine, who, "openat2", [3, 0, 0]), (NOT_THERE, NOT_THERE), "its flags stand behind a pointer");
         }
     }
     let old = |flags: u64| engine(Machine::X86_64, Who::Engine, "open", [0, flags, 0]).0;
-    assert_eq!([0, 2, 3].map(old), [OPEN, OPEN, TELL]);
+    assert_eq!([0, 2, 3, 0o1000].map(old), [OPEN, OPEN, TELL, TELL]);
 }
 
 /// Before Linux 6.12 Landlock lets a signal go to every process of the same user, such as azrun and the apps of other sites.
@@ -309,6 +312,11 @@ fn a_sandbox_loses_what_only_its_host_needed() {
         let filter = last(machine);
         for name in ["execve", "landlock_create_ruleset", "seccomp", "kill"] {
             assert_eq!(run(&filter, machine.way(), number(machine, name), [0; 6]), NOT_THERE, "{name}");
+        }
+        // `setpriority(PRIO_USER, 0, 19)` slows every process of the user down, azrun and the apps of all sites. The limits of `setrlimit` are its own.
+        for (name, number) in list("host", Who::Host, machine) {
+            let right = if name == "setrlimit" { OPEN } else { NOT_THERE };
+            assert_eq!(run(&filter, machine.way(), number, [0; 6]), right, "{name}");
         }
         assert_eq!(run(&filter, machine.way(), number(machine, "read"), [0; 6]), OPEN);
         assert_eq!(run(&filter, machine.way(), number(machine, "socket"), [1, 1, 0, 0, 0, 0]), NO_SUCH_SOCKET);

@@ -186,6 +186,9 @@ static COMMANDS: [u32; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 36, 37, 38, 1030, 1031, 10
 /// The bits of the flags of `open` that say how: 0 reads, 1 writes, 2 does both. 3 does neither: the handle is good for `fchmod` and for leases, and Landlock
 /// asks for no right on the file.
 const ACCESS: u32 = 3;
+/// `O_TRUNC`: the file is emptied when it is opened, also by a handle that only reads. Landlock before Linux 6.2 asks for the right to read alone then, and
+/// an app may read the engine's compiled code, which it shares with the other sites.
+const EMPTIED: u32 = 0o1000;
 
 /// The lines of the part `part` of a list.
 fn part_of<'a, 'b>(list: &'a str, part: &'b str) -> impl Iterator<Item = &'a str> + use<'a, 'b> {
@@ -413,8 +416,8 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
             out.push(answer(refused(NO_SUCH_SETTING)));
         }
         "open" | "openat" => {
-            out.extend([argument(if name == "open" { 1 } else { 2 }), Step { code: AND, yes: 0, no: 0, k: ACCESS }]);
-            out.extend(when(ACCESS, &[answer(refused(NOT_ALLOWED))]));
+            out.extend([argument(if name == "open" { 1 } else { 2 }), Step { code: AND, yes: 0, no: 0, k: ACCESS | EMPTIED }]);
+            [ACCESS, ACCESS | EMPTIED, EMPTIED].into_iter().for_each(|closed| out.extend(when(closed, &[answer(refused(NOT_ALLOWED))])));
             out.push(answer(OPEN));
         }
         "fallocate" => out.push(answer(NOT_ON_THIS_DISK)),
@@ -576,7 +579,7 @@ pub enum Refused {
     Option(u32),
     /// A command of `fcntl`, for example 1024 (`F_SETLEASE`).
     Command(u32),
-    /// A file with the access mode 3 (`open`, `openat`).
+    /// A file with the access mode 3, or one that is emptied and not written (`open`, `openat`).
     Opening,
 }
 
@@ -659,7 +662,7 @@ impl std::fmt::Display for Refused {
             Refused::Setting(setting) => write!(f, "the operation {setting} of prctl"),
             Refused::Option(option) => write!(f, "the setting {option} of a socket"),
             Refused::Command(command) => write!(f, "the command {command} for an open file"),
-            Refused::Opening => f.write_str("a file that is opened without reading or writing"),
+            Refused::Opening => f.write_str("a way to open a file that is closed"),
         }
     }
 }

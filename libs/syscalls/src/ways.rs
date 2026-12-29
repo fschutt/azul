@@ -57,11 +57,6 @@ pub struct Ways {
     pub local: Option<PathBuf>,
 }
 
-impl Ways {
-    /// Every `connect`, `bind` and `listen` is refused.
-    pub const CLOSED: Ways = Ways { internet: Internet::Closed, listen: Vec::new(), local: None };
-}
-
 /// So many refusals are answered at once, and each one after them only when [`PAUSE`] is over. A program that got out of its engine and asks in a loop
 /// takes little time from the machine then. The watch goes on for the others: an app needs it for each connection to its database.
 pub const MOST: u32 = 1000;
@@ -97,9 +92,7 @@ fn done(result: libc::c_int) -> io::Result<()> {
 pub fn serve(listener: OwnedFd, child: u32, ways: Ways, mut heard: impl FnMut(Refused) + Send + 'static) -> io::Result<Watching> {
     let ways = Ways { local: ways.local.map(|folder| folder.canonicalize()).transpose()?, ..ways };
     let process = handle(child)?;
-    if ways != Ways::CLOSED {
-        tried(&process)?;
-    }
+    tried(&process)?;
     let mut watch = Watch { machine: here()?, listener, child, process, ways, own: VecDeque::new() };
     let mut refusals = 0u32;
     Watching::begin("ways-of-an-engine", move |stopped| {
