@@ -40,7 +40,12 @@ fn repository(name: &str) -> (Scratch, PathBuf, PathBuf) {
 }
 
 fn hosts(derived: &Derived) -> Vec<&str> {
-    derived.hosts.iter().map(String::as_str).collect()
+    derived.hosts.iter().map(|(_, host)| host.as_str()).collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+/// The job `a` of a workflow file.
+fn job(file: &str) -> Who {
+    Who::Job { file: file.to_string(), job: "a".to_string() }
 }
 
 #[test]
@@ -53,7 +58,21 @@ fn a_run_opens_what_its_files_and_the_lock_files_name() {
     // one file of the run, and not the other
     git(&work, &["checkout", "-q", "change"]);
     let one = of_run(&store, &work, &[work.join(".github/workflows/new.yml")], None);
-    assert!(one.hosts.contains("new.example.net") && !one.hosts.contains("evil.example.net"));
+    assert_eq!(one.hosts, BTreeSet::from([(job("new.yml"), "new.example.net".to_string())]));
+}
+
+#[test]
+fn a_host_that_one_job_names_stays_closed_for_the_others() {
+    let (_root, store, work) = repository("jobs");
+    let derived = of_run(&store, &work, &[], None);
+    let mut rules = crate::azci_json::Rules { derived: derived.hosts.clone(), ..crate::azci_json::Rules::default() }.of_job(&job("new.yml"));
+    assert!(rules.opens("new.example.net") && !rules.opens("evil.example.net"));
+    // the hosts of all jobs, given to the rules of one: only its own come in
+    rules.add_derived(derived.hosts.clone());
+    assert!(!rules.opens("evil.example.net"));
+    let mut other = crate::azci_json::Rules::default().of_job(&job("ci.yml"));
+    other.add_derived(derived.hosts);
+    assert!(other.opens("evil.example.net") && !other.opens("new.example.net"));
 }
 
 #[test]
