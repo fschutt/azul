@@ -194,11 +194,23 @@ async fn sold(ctl: &Ctl) -> anyhow::Result<Sold> {
     Ok(azlin_token::tiers::sold_from(&drives, &pool).0)
 }
 
+/// What the newest signed map of the cluster says about its room.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MapCapacity {
+    /// The usable capacity by that map.
+    Known(Capacity),
+    /// No map is published.
+    NoMap,
+    /// There may be a map: it could not be read, or this computer cannot check it. The reason.
+    NotChecked(String),
+}
+
 /// The usable capacity of the newest signed map of the cluster.
-async fn capacity(ctl: &Ctl, env: &str) -> Option<Capacity> {
+async fn capacity(ctl: &Ctl, env: &str) -> MapCapacity {
     match map::published(ctl, env, map::DEFAULT_CLUSTER).await {
-        Ok(Some((_, m))) => Some(prices::capacity_of(&m)),
-        _ => None,
+        Ok(Some((_, m))) => MapCapacity::Known(prices::capacity_of(&m)),
+        Ok(None) => MapCapacity::NoMap,
+        Err(why) => MapCapacity::NotChecked(format!("{why:#}")),
     }
 }
 
@@ -854,13 +866,17 @@ pub fn plan_doc(
     name: &str,
     d: &Draft,
     book: &Book,
-    cap: Option<&Capacity>,
+    room: &MapCapacity,
     sold: &Sold,
     keys: &BTreeSet<String>,
     year: i64,
     from: i64,
     now: i64,
 ) -> PlanDoc {
+    let cap = match room {
+        MapCapacity::Known(cap) => Some(cap),
+        MapCapacity::NoMap | MapCapacity::NotChecked(_) => None,
+    };
     let mut l = d.ladder.clone();
     let version = book.newest().map_or(1, |n| n.version.saturating_add(1));
     l.version = version;
@@ -930,11 +946,15 @@ pub fn plan_doc(
                 .collect()
         })
         .unwrap_or_default();
-    if cap.is_none() {
-        warnings.push(
+    match room {
+        MapCapacity::Known(_) => {}
+        MapCapacity::NoMap => warnings.push(
             "no signed cluster map: the token server would sell nothing until one is published"
                 .to_string(),
-        );
+        ),
+        MapCapacity::NotChecked(why) => warnings.push(format!(
+            "the cluster map could not be read or checked, so this plan does not say which tiers would be closed: {why}"
+        )),
     }
     if !closed.is_empty() {
         warnings.push(format!(
@@ -1300,7 +1320,7 @@ async fn plan_of(
     let sold = sold(ctl).await?;
     let year = this_year();
     let keys = served_keys(ctl, year).await;
-    let p = plan_doc(name, d, &b, cap.as_ref(), &sold, &keys, year, from, t);
+    let p = plan_doc(name, d, &b, &cap, &sold, &keys, year, from, t);
     Ok(frozen_plan(p, &conv, &currencies))
 }
 

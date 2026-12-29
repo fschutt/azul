@@ -70,7 +70,7 @@ fn the_plan_of_a_draft_names_its_version_its_changes_and_the_keys_new_tiers_need
         "default",
         &draft("default"),
         &b,
-        None,
+        &MapCapacity::NoMap,
         &Sold::default(),
         &keys,
         2026,
@@ -149,7 +149,7 @@ fn a_plan_warns_about_tiers_that_lose_money_at_full_fill_and_tiers_that_do_not_f
         "default",
         &draft("default"),
         &b,
-        Some(&cap),
+        &MapCapacity::Known(cap),
         &sold,
         &keys,
         2026,
@@ -251,7 +251,7 @@ fn plan_of_decided() -> PlanDoc {
         "decided",
         &draft("decided"),
         &b,
-        None,
+        &MapCapacity::NoMap,
         &Sold::default(),
         &keys_all(),
         2026,
@@ -1057,6 +1057,29 @@ fn prices_are_computed_from_the_seed_only_when_no_competitor_table_is_there() {
             let said = format!("{said:#}");
             assert!(said.contains("azctl schema apply"), "{said}");
         }
+    });
+}
+
+/// A plan says which tiers the room of the cluster map would close. A map that this computer cannot
+/// check is not "no map", and it stops no price: the plan names the reason and goes on.
+#[test]
+fn a_plan_names_why_the_cluster_map_gives_no_capacity() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        seeded(&ctl).await;
+        let warnings = || async {
+            let p = plan(&ctl, "trial", "decided", None, None).await;
+            p.expect("a plan").warnings.join("\n")
+        };
+        let said = warnings().await;
+        assert!(said.contains("no signed cluster map"), "{said}");
+
+        let insert = "insert into cluster_maps(cluster, epoch, body, hash, key_gen, sig, created_at) values(?, 1, '{}', '', 0, '', 0)";
+        let row = azlin_proto::args![super::map::DEFAULT_CLUSTER];
+        ctl.client.execute(insert, row).await.expect("the row");
+        let said = warnings().await;
+        assert!(said.contains("no map key of trial"), "{said}");
+        assert!(!said.contains("no signed cluster map"), "{said}");
     });
 }
 
