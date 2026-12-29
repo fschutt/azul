@@ -44,7 +44,7 @@ final class AzlWpDb implements AzlDb
 
 final class AzlWordPress implements AzlApp
 {
-    public function open(string $do, array $values): AzlDb
+    public function open(string $do, array $values, callable $first): AzlDb
     {
         if (!is_file(__DIR__ . '/wp-load.php')) {
             throw new AzlEnd('the files of WordPress are not in the package');
@@ -58,6 +58,16 @@ final class AzlWordPress implements AzlApp
             if ($language !== 'en_US') {
                 $GLOBALS['locale'] = $language;
             }
+            // While it loads, WordPress looks for its tables and ends the process when it finds only half of them. The filter is there before
+            // WordPress is, which takes over what stands in this variable, and it runs ahead of the first question to the database.
+            $asked = false;
+            $GLOBALS['wp_filter']['query'][0]['azl_first'] = ['accepted_args' => 1, 'function' => static function ($sql) use ($first, &$asked) {
+                if (!$asked) {
+                    $asked = true;
+                    $first(new AzlWpDb());
+                }
+                return $sql;
+            }];
         }
         // WordPress expects to be loaded at the top level: what its files set belongs to everybody.
         (static function (): void {
