@@ -85,6 +85,11 @@ ignore = [
     { id = "RUSTSEC-2024-0388", reason = "until 2027-03-29: derivative 2.2.0 unmaintained (no vulnerability; alternatives derive_more, derive-where, educe). A build-time derive macro, pulled by office-crypto 0.4.0 and gpu-video-azul. No safe upgrade exists; the macro has no runtime or security effect." },
     { id = "RUSTSEC-2026-0194", reason = "until 2027-03-29: quick-xml 0.38.4: the duplicate-attribute check of one start tag is quadratic in its attribute count. Reached only through office-crypto, whose one XML input is the EncryptionInfo stream of a file the person chose; azlin-office-core refuses a stream over 32 KiB before it is read, so a tag stays small. Fix: quick-xml >= the patched release, which needs a new office-crypto." },
     { id = "RUSTSEC-2026-0195", reason = "until 2027-03-29: quick-xml 0.38.4: NsReader keeps a binding for every namespace declaration of a start tag without a bound. Same path and same cap as RUSTSEC-2026-0194 (office-crypto's EncryptionInfo stream, at most 32 KiB). Fix: quick-xml >= the patched release, which needs a new office-crypto." },
+    # ── Three crates that nobody maintains any more; none has a known hole, none has a newer release. All come through our fork
+    # of Wasmer. Approved by the owner on 2026-12-29, until the day in each line. ──
+    { id = "RUSTSEC-2021-0127", reason = "until 2027-03-29: serde_cbor 0.11.2 unmaintained, no vulnerability. Only a format of Wasmer's virtual-net that no caller chooses (tun.rs uses Bincode). Goes with the feature `cbor` of virtual-net in our fork." },
+    { id = "RUSTSEC-2026-0542", reason = "until 2027-03-29: humantime 2.4.0 unmaintained, no vulnerability. Reads time arguments of Wasmer's own command line." },
+    { id = "RUSTSEC-2026-0173", reason = "until 2027-03-29: proc-macro-error2 2.0.1 unmaintained, no vulnerability. Compile-time only, in wasmer-derive." },
 ]
 
 [licenses]
