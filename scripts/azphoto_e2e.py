@@ -36,6 +36,8 @@ import time
 import urllib.error
 import urllib.request
 
+import debug_key
+
 # The user's shared Azlin config (~/.azlin/config.json) stays out of the test: the app
 # reads and writes one of its own (scripts/azlin_e2e.py does the same for the others).
 if not os.environ.get("AZLIN_CONFIG"):
@@ -132,7 +134,7 @@ class App:
             "http://127.0.0.1:%d/" % self.port,
             data=json.dumps(body).encode("utf-8"), method="POST",
         )
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with debug_key.urlopen(request, timeout=30) as response:
             return json.loads(response.read().decode("utf-8") or "{}")
 
     def must(self, op, **params):
@@ -260,7 +262,7 @@ def run(args, logs, out):
     env = dict(os.environ)
     env.update({
         "AZ_BACKEND": "headless",
-        "AZ_DEBUG": str(args.debug_port),
+        **debug_key.env(args.debug_port),
     })
     app = App(binary, ["--sample", "--theme", "flat", "--mode", "light", "--data-dir", data, "--language", "en"],
               args.debug_port, env, logs, deadline)

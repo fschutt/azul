@@ -10,6 +10,7 @@
 #
 
 set -e
+. "$(dirname "$0")/../../scripts/debug_key.sh"
 
 PORT=8765
 BASE_URL="http://localhost:$PORT"
@@ -26,26 +27,26 @@ TESTS_FAILED=0
 # Helper functions
 send_key() {
     local key=$1
-    curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_down\", \"key\": \"$key\"}" > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_down\", \"key\": \"$key\"}" > /dev/null
     sleep 0.1
-    curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_up\", \"key\": \"$key\"}" > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_up\", \"key\": \"$key\"}" > /dev/null
     sleep 0.1
 }
 
 send_key_with_shift() {
     local key=$1
-    curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_down\", \"key\": \"LShift\"}" > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_down\", \"key\": \"LShift\"}" > /dev/null
     sleep 0.05
-    curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_down\", \"key\": \"$key\"}" > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_down\", \"key\": \"$key\"}" > /dev/null
     sleep 0.1
-    curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_up\", \"key\": \"$key\"}" > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_up\", \"key\": \"$key\"}" > /dev/null
     sleep 0.05
-    curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_up\", \"key\": \"LShift\"}" > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d "{\"op\": \"key_up\", \"key\": \"LShift\"}" > /dev/null
     sleep 0.1
 }
 
 get_app_state() {
-    curl -s -X POST "$BASE_URL/" -d '{"op": "get_app_state"}' 2>/dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d '{"op": "get_app_state"}' 2>/dev/null
 }
 
 get_focus_order() {
@@ -59,14 +60,14 @@ get_last_focused() {
 }
 
 reset_focus() {
-    curl -s -X POST "$BASE_URL/" -d '{"op": "key_down", "key": "Escape"}' > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d '{"op": "key_down", "key": "Escape"}' > /dev/null
     sleep 0.1
-    curl -s -X POST "$BASE_URL/" -d '{"op": "key_up", "key": "Escape"}' > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d '{"op": "key_up", "key": "Escape"}' > /dev/null
     sleep 0.1
 }
 
 reset_app_state() {
-    curl -s -X POST "$BASE_URL/" -d '{"op": "set_app_state", "state": {"focus_count": 0, "focus_order": [], "last_focused_box": 0}}' > /dev/null
+    debug_curl -s -X POST "$BASE_URL/" -d '{"op": "set_app_state", "state": {"focus_count": 0, "focus_order": [], "last_focused_box": 0}}' > /dev/null
     sleep 0.1
 }
 
@@ -86,14 +87,14 @@ check_test() {
 
 # Check if server is running, if not start it
 echo "Testing connection to debug server..."
-if ! curl -s --connect-timeout 2 "$BASE_URL/" > /dev/null 2>&1; then
+if ! debug_curl -s --connect-timeout 2 "$BASE_URL/" > /dev/null 2>&1; then
     echo "Starting focus_nested..."
     pkill -f focus_nested 2>/dev/null || true
     sleep 0.5
     AZ_DEBUG=$PORT ./focus_nested > /tmp/focus_nested.log 2>&1 &
     PID=$!
     sleep 3
-    if ! curl -s --connect-timeout 2 "$BASE_URL/" > /dev/null 2>&1; then
+    if ! debug_curl -s --connect-timeout 2 "$BASE_URL/" > /dev/null 2>&1; then
         echo -e "${RED}Error: Debug server not responding on port $PORT${NC}"
         echo "Check /tmp/focus_nested.log for errors"
         exit 1

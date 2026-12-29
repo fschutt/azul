@@ -47,6 +47,7 @@ from week_interactions import (  # noqa: E402  (the same debug-server client, no
     Debug,
     Failure,
     Week,
+    debug_key,
     detect_naming,
     event_files,
     find_binary,
@@ -124,7 +125,7 @@ def run(opts, logs, children):
     env.update(
         {
             "AZ_BACKEND": "headless",
-            "AZ_DEBUG": str(opts.port),
+            **debug_key.env(opts.port),
             "AZCAL_DATA": data,
             "AZMEET_WORKER": server,
             "AZCAL_SYNC_SECONDS": "1",

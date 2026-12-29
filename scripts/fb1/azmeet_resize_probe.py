@@ -40,6 +40,9 @@ import sys
 import time
 import urllib.request
 
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import debug_key  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 
@@ -68,7 +71,7 @@ def post(port, **body):
         data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with debug_key.urlopen(req, timeout=60) as r:
         return json.loads(r.read())
 
 
@@ -139,7 +142,7 @@ def run(args, sequence):
         "DYLD_LIBRARY_PATH": args.lib,
         "LD_LIBRARY_PATH": args.lib,
         "AZ_BACKEND": "headless",
-        "AZ_DEBUG": str(args.port),
+        **debug_key.env(args.port),
     })
     # AzMeet's settings are switches (its --help); the AZMEET_* variables of this shell are
     # blanked (AzMeet reads a blank one as unset), so none changes the probe behind its back.

@@ -25,6 +25,7 @@ NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+. "${PROJECT_ROOT}/scripts/debug_key.sh"
 
 cd "${PROJECT_ROOT}"
 
@@ -132,7 +133,7 @@ echo "  PID: $APP_PID"
 cleanup() {
     echo ""
     echo -e "${YELLOW}Cleaning up...${NC}"
-    curl -s "http://localhost:$DEBUG_PORT/" -X POST -d '{"op":"close"}' --max-time 2 > /dev/null 2>&1 || true
+    debug_curl -s "http://localhost:$DEBUG_PORT/" -X POST -d '{"op":"close"}' --max-time 2 > /dev/null 2>&1 || true
     sleep 0.5
     kill $APP_PID 2>/dev/null || true
     wait $APP_PID 2>/dev/null || true
@@ -144,7 +145,7 @@ echo "  Waiting for debug server..."
 MAX_WAIT=30
 WAITED=0
 while [ $WAITED -lt $MAX_WAIT ]; do
-    if curl -s --max-time 2 -X POST -H "Content-Type: application/json" -d '{"op":"get_state"}' "http://localhost:$DEBUG_PORT/" > /dev/null 2>&1; then
+    if debug_curl -s --max-time 2 -X POST -H "Content-Type: application/json" -d '{"op":"get_state"}' "http://localhost:$DEBUG_PORT/" > /dev/null 2>&1; then
         echo -e "  ${GREEN}✓${NC} Debug server ready after ${WAITED}s"
         break
     fi
@@ -163,7 +164,7 @@ sleep 2
 # Helper function to send a command
 send_command() {
     local cmd="$1"
-    curl -s "http://localhost:$DEBUG_PORT/" -X POST -H "Content-Type: application/json" -d "$cmd" --max-time 15
+    debug_curl -s "http://localhost:$DEBUG_PORT/" -X POST -H "Content-Type: application/json" -d "$cmd" --max-time 15
 }
 
 # Wait for first frame to render

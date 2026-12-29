@@ -22,6 +22,8 @@ import time
 import urllib.error
 import urllib.request
 
+import debug_key
+
 # The shared Azlin config (~/.azlin/config.json: the theme every app opens in) is the
 # user's. Every app a test starts - through `App` or a script's own launcher, which all
 # copy os.environ - reads and writes one of its own instead, the same file for the whole
@@ -360,7 +362,7 @@ class App:
         self.out_path = os.path.join(logs, "%s.stdout" % tag)
         self.err_path = os.path.join(logs, "%s.stderr" % tag)
         env = dict(os.environ)
-        env.update({"AZ_BACKEND": BACKEND, "AZ_DEBUG": str(port)})
+        env.update({"AZ_BACKEND": BACKEND, **debug_key.env(port)})
         if BACKEND == "default":
             # No AZ_BACKEND at all: the window's own request (what the app asks for in its options) decides.
             env.pop("AZ_BACKEND", None)
@@ -421,7 +423,7 @@ class App:
             data=json.dumps(body).encode("utf-8"), method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=15) as response:
+            with debug_key.urlopen(request, timeout=15) as response:
                 return json.loads(response.read().decode("utf-8") or "{}")
         except TimeoutError:
             # The caller decides whether to ask again; the stacks say where it hung.

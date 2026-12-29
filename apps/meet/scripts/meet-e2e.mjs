@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as debugKey from '../../../scripts/debug_key.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -187,7 +188,7 @@ export async function signedPeers(worker, room, count, names = []) {
  *  variable of this shell blanked (AzMeet reads a blank one as unset): each setting is a switch
  *  now (`appArgs`), and one left over in the shell would change the run behind its back. */
 export function appEnv(debugPort) {
-  const env = { AZ_BACKEND: 'headless', AZ_DEBUG: String(debugPort) };
+  const env = { AZ_BACKEND: 'headless', ...debugKey.env(debugPort) };
   for (const name of Object.keys(process.env)) {
     if (name.startsWith('AZMEET_')) env[name] = '';
   }
@@ -224,7 +225,7 @@ export async function meetingOf(run, entry) {
 
 /** One op on an app's debug server (AZ_DEBUG); it answers once the app has processed it. */
 export async function debugOp(debugPort, op) {
-  const res = await fetch(`http://127.0.0.1:${debugPort}/`, {
+  const res = await debugKey.ask(debugPort, '/', {
     method: 'POST',
     body: JSON.stringify(typeof op === 'string' ? { op } : op),
     signal: AbortSignal.timeout(10000),

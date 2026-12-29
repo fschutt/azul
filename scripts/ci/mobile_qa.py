@@ -38,6 +38,9 @@ import urllib.request
 import zlib
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+import debug_key  # noqa: E402
+
 COLS, ROWS = 40, 80
 FLAT_FRACTION = 0.999
 SAME_BELOW = 0.015          # mean |difference| / 255 under which two screens count as the same picture
@@ -985,8 +988,12 @@ class Android:
         self.ime_dumps = 0
 
     # -- plumbing
+    def adb_command(self):
+        """`adb` for this phone, before its subcommand."""
+        return ["adb"] + (["-s", self.serial] if self.serial else [])
+
     def adb(self, *args, timeout=90, binary=False):
-        cmd = ["adb"] + (["-s", self.serial] if self.serial else []) + list(args)
+        cmd = self.adb_command() + list(args)
         try:
             p = subprocess.run(cmd, capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -995,6 +1002,11 @@ class Android:
 
     def sh(self, command, timeout=90):
         return self.adb("shell", command, timeout=timeout)
+
+    def open_debug_port(self, port):
+        """The debug server of the next start answers this computer on `port`, and asks for the key of this run."""
+        self.adb("forward", f"tcp:{port}", f"tcp:{port}")
+        debug_key.give_to_phone(self.adb_command())
 
     # -- state
     def pid(self):
@@ -2077,7 +2089,7 @@ class IOS:
         """One request to the debug server. -> the decoded answer; raises OSError / URLError when nothing answers."""
         body = json.dumps(dict(params, op=op)).encode("utf-8")
         req = urllib.request.Request(f"http://127.0.0.1:{port}/", data=body, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as response:
+        with debug_key.urlopen(req, timeout=timeout) as response:
             text = response.read().decode("utf-8") or "{}"
         try:
             return json.loads(text)
@@ -2440,7 +2452,7 @@ def ios_scenarios(args):
         for mode in ("cpu", "gpu", "auto"):
             extra = {"AZ_BACKEND": mode}
             if args.debug_port:
-                extra["AZ_DEBUG"] = str(args.debug_port)
+                extra.update(debug_key.env(args.debug_port))
             dev.launch(extra_env=extra, cold=True)
             # (a `gpu` start is waited for until the engine says its GPU path presented a frame, or fell back: IOS.wait_for_front)
             t = dev.wait_for_front(timeout=first_frame_timeout_for(mode, args.first_frame_timeout))

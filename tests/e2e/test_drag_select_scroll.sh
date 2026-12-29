@@ -12,6 +12,7 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR/../../scripts/debug_key.sh"
 cd "$SCRIPT_DIR"
 
 DEBUG_PORT=8765
@@ -58,7 +59,7 @@ trap cleanup EXIT
 # Wait for server
 echo "Waiting for debug server..."
 for i in {1..15}; do
-    if curl -s --connect-timeout 1 -X POST "$DEBUG_URL" -d '{"op": "get_state"}' > /dev/null 2>&1; then
+    if debug_curl -s --connect-timeout 1 -X POST "$DEBUG_URL" -d '{"op": "get_state"}' > /dev/null 2>&1; then
         echo -e "${GREEN}Debug server ready${NC}"
         break
     fi
@@ -71,7 +72,7 @@ done
 
 # Helper functions
 send_cmd() {
-    curl -s --connect-timeout 3 -X POST "$DEBUG_URL" -d "$1" 2>/dev/null
+    debug_curl -s --connect-timeout 3 -X POST "$DEBUG_URL" -d "$1" 2>/dev/null
 }
 
 test_pass() {

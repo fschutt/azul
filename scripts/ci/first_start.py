@@ -13,6 +13,7 @@ import time
 import urllib.request
 
 import editing_scenes
+from editing_scenes import debug_key
 
 # What a window without a page still paints are the three buttons of its title bar.
 LEAST = 20
@@ -65,14 +66,14 @@ def painted(items, width, height):
 def look(command, env, here, log, form):
     """(letters, the picture's error or "") of the first window of `command`."""
     port = editing_scenes.RUNNING.port()
-    env = {name: value for name, value in env.items() if name != "AZ_E2E"} | {"AZ_DEBUG": str(port)}
+    env = {name: value for name, value in env.items() if name != "AZ_E2E"} | debug_key.env(port)
     size = FORMS[form][0]
     end = time.monotonic() + SECONDS
 
     def ask(op, **more):
         left = max(1, end - time.monotonic())
         body = json.dumps({"op": op, "timeout_secs": int(left), **more}).encode()
-        with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/", data=body, method="POST"), timeout=left) as answer:
+        with debug_key.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/", data=body, method="POST"), timeout=left) as answer:
             return json.loads(answer.read().decode("utf-8") or "{}")
 
     with open(log, "wb") as said:

@@ -49,6 +49,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mobile_qa as q  # noqa: E402
 import layout_audit as la  # noqa: E402
+from mobile_qa import debug_key  # noqa: E402
 
 
 class Server:
@@ -59,7 +60,7 @@ class Server:
         body = {"op": op}
         body.update(params)
         req = urllib.request.Request(self.url, data=json.dumps(body).encode("utf-8"), method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as response:
+        with debug_key.urlopen(req, timeout=timeout) as response:
             text = response.read().decode("utf-8") or "{}"
         try:
             return json.loads(text)
@@ -313,10 +314,10 @@ def e2e_session(args):
     def launch_app():
         """(Re)start the app with the debug server on and the knobs of AZ_QA_EXTRA_ENV: Android forwards the port and sets the property `debug.az.env`, iOS passes the environment. -> the launch answer"""
         if args.platform == "android":
-            dev.adb("forward", f"tcp:{args.port}", f"tcp:{args.port}")
+            dev.open_debug_port(args.port)
             dev.sh(f"setprop debug.az.env '{android_env_property(args.port, qa_extra_env())}'")
             return dev.launch(cold=True)
-        out = dev.launch(extra_env=dict({"AZ_DEBUG": str(args.port), "AZ_DUMP_PRESENT": "1"}, **qa_extra_env()), cold=True)
+        out = dev.launch(extra_env=dict(debug_key.env(args.port), AZ_DUMP_PRESENT="1", **qa_extra_env()), cold=True)
         return json.dumps({k: v for k, v in out.items() if k != "console"})
 
     def s_start(s):
@@ -461,7 +462,7 @@ def e2e_session(args):
             s.note(f"get_all_nodes_layout: {e}")
         try:
             # the startup timeline (GET /startup, when the engine has one): marks in ms since process start, for the startup work
-            with urllib.request.urlopen(f"http://127.0.0.1:{args.port}/startup", timeout=15) as response:
+            with debug_key.urlopen(f"http://127.0.0.1:{args.port}/startup", timeout=15) as response:
                 text = response.read().decode("utf-8", "replace")
             (run.logs_dir / "startup.json").write_text(text, encoding="utf-8")
             s.note(f"GET /startup: {len(text)} bytes kept in logs/startup.json")
