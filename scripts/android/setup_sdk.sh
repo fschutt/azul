@@ -73,10 +73,10 @@ package platforms/android-36 "$GOOGLE/platform-36_r02.zip" \
 package "ndk/$NDK" "$GOOGLE/android-ndk-r27-linux.zip" \
   2f17eb8bcbfdc40201c0b36e9a70826fcd2524ab7a2a235e2c71186c302da1dc android-ndk-r27
 
-cat > "$ROOT/env.sh" <<EOF
-export ANDROID_HOME="$ROOT" ANDROID_SDK_ROOT="$ROOT" ANDROID_NDK_HOME="$ROOT/ndk/$NDK" JAVA_HOME="$ROOT/jdk"
-export PATH="$ROOT/jdk/bin:$ROOT/resvg/bin:$ROOT/build-tools/34.0.0:$ROOT/platform-tools:$ROOT/cmdline-tools/latest/bin:\$PATH"
-EOF
+{
+  printf 'export %s=%q\n' ANDROID_HOME "$ROOT" ANDROID_SDK_ROOT "$ROOT" ANDROID_NDK_HOME "$ROOT/ndk/$NDK" JAVA_HOME "$ROOT/jdk"
+  printf 'export PATH=%q:"$PATH"\n' "$ROOT/jdk/bin:$ROOT/resvg/bin:$ROOT/build-tools/34.0.0:$ROOT/platform-tools:$ROOT/cmdline-tools/latest/bin"
+} > "$ROOT/env.sh"
 # shellcheck disable=SC1091
 . "$ROOT/env.sh"
 

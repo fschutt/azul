@@ -153,12 +153,15 @@ second="$(served_after "$host" "$first" 100)" || fail "the certificate was not r
 step "one certificate for a host and a wildcard: refused over HTTP, issued over DNS by the proxy itself, and on every site that it names"
 if "$azproxy" cert "$host" --acme --root "$root" --accept-terms --acme-directory "$directory" --name "*.$apex" > "$base/wild-http.log" 2>&1; then fail "a wildcard was taken for the proof over HTTP"; fi
 has '--dns-01' "$base/wild-http.log"
-cat > "$base/hook.sh" << EOF
+echo "$dns_admin" > "$base/dns-admin"
+cat > "$base/hook.sh" << 'EOF'
 #!/bin/sh
-echo "\$1 \$2 \$TOKEN" >> "$base/hook.log"
-case "\$1" in
-  present) curl -fsS -X POST -d "{\"host\":\"_acme-challenge.\$2.\",\"value\":\"\$3\"}" "http://127.0.0.1:$dns_admin/set-txt" ;;
-  cleanup) curl -fsS -X POST -d "{\"host\":\"_acme-challenge.\$2.\"}" "http://127.0.0.1:$dns_admin/clear-txt" ;;
+here="$(dirname "$0")"
+echo "$1 $2 $TOKEN" >> "$here/hook.log"
+dns="http://127.0.0.1:$(cat "$here/dns-admin")"
+case "$1" in
+  present) curl -fsS -X POST -d "{\"host\":\"_acme-challenge.$2.\",\"value\":\"$3\"}" "$dns/set-txt" ;;
+  cleanup) curl -fsS -X POST -d "{\"host\":\"_acme-challenge.$2.\"}" "$dns/clear-txt" ;;
 esac
 EOF
 chmod 700 "$base/hook.sh"
