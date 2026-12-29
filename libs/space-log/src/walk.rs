@@ -2,8 +2,8 @@
 //!
 //! Every entry names the one before it by its hash, so the history of an entry can be read backwards and nobody can put anything into it. A
 //! device walks back from the new entry until it meets its own. Each entry on the way is checked like the first one. A checkpoint lists up
-//! to [`crate::body::MOST_LISTED`] entries, so a device that was away for a month reads the checkpoints and only the entries after the
-//! last.
+//! to [`crate::body::MOST_LISTED`] entries, so a device that was away for a month reads the checkpoints, the entry before each of them, and
+//! only the entries after the last.
 //!
 //! [`Walk`] asks for one entry after the other and does no work of its own in between, so a program can fetch them in its own way.
 //! [`goes_on`] does the same for a program that has them at hand.
@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use azlin_known::Read;
-use azlin_seams::{AccountId, ChainSeq, Epoch, Hash48, RestoreEpoch};
+use azlin_seams::{AccountId, ChainSeq, Hash48, RestoreEpoch};
 
 use crate::body::{Author, Body, Home, Kind, Position};
 use crate::check::{
@@ -33,7 +33,6 @@ pub struct Remembered {
     pub(crate) entry: EntryRef,
     pub(crate) author: Author,
     pub(crate) position: Position,
-    pub(crate) key_epoch: Epoch,
     pub(crate) restore_epoch: RestoreEpoch,
     /// For each account of a guest, the newest place of its own team log that an entry has named.
     pub(crate) guests: BTreeMap<AccountId, ChainSeq>,
@@ -49,7 +48,6 @@ impl Checked {
             entry: *self.entry(),
             author: body.author,
             position: body.position,
-            key_epoch: body.key_epoch,
             restore_epoch: body.restore_epoch,
             guests: body.author.guest_place().into_iter().collect(),
         }
@@ -147,6 +145,23 @@ pub fn goes_on(space: Space<'_>, from: &Remembered, to: &Checked, entries: &dyn 
     }
 }
 
+/// An entry that a later one names.
+pub(crate) struct Earlier {
+    pub(crate) entry: EntryRef,
+    pub(crate) link: Link,
+    pub(crate) then: Then,
+}
+
+/// Where the way back goes on from an entry.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Then {
+    /// It ends there. The entry stands directly before a checkpoint, and is read only to compare the numbers of the two. The list of the
+    /// checkpoint has everything before it.
+    End,
+    /// To the entries that this one names.
+    Further,
+}
+
 /// What a later entry says about one before it.
 #[derive(Clone, Copy)]
 pub(crate) struct Link {
@@ -159,7 +174,7 @@ pub(crate) struct Link {
 enum Named {
     /// As the entry before it.
     Before { with_a_gap: bool },
-    /// In the list of a checkpoint. What lies in between was checked by the one who made the checkpoint.
+    /// As the start of a checkpoint's list. What lies in between was checked by the one who made the checkpoint.
     InAList,
 }
 
@@ -168,7 +183,6 @@ enum Named {
 pub(crate) struct Facts {
     number: EntryNumber,
     position: Position,
-    key_epoch: Epoch,
     restore_epoch: RestoreEpoch,
 }
 
@@ -177,7 +191,6 @@ impl Facts {
         Facts {
             number: body.number,
             position: body.position,
-            key_epoch: body.key_epoch,
             restore_epoch: body.restore_epoch,
         }
     }
@@ -192,13 +205,6 @@ impl Link {
                 number: later.number,
                 named: later.position,
                 before: earlier.position,
-            });
-        }
-        if later.key_epoch < earlier.key_epoch {
-            return Err(Refusal::KeyEpochFell {
-                number: later.number,
-                used: later.key_epoch,
-                before: earlier.key_epoch,
             });
         }
         if later.restore_epoch < earlier.restore_epoch {
@@ -218,21 +224,28 @@ impl Link {
     }
 }
 
-/// The entries that a body names, each with what the body says about it: the ones before it, or the start of a checkpoint's list.
-pub(crate) fn named_by(body: &Body) -> Vec<(EntryRef, Link)> {
-    let link = |named| Link {
-        later: Facts::of(body),
-        named,
+/// The entries that a body names, each with what the body says about it: the ones before it, and the start of a checkpoint's list.
+pub(crate) fn named_by(body: &Body) -> Vec<Earlier> {
+    let earlier = |entry: &EntryRef, named, then| Earlier {
+        entry: *entry,
+        link: Link {
+            later: Facts::of(body),
+            named,
+        },
+        then,
     };
+    let named = Named::Before {
+        with_a_gap: body.leaves_a_gap(),
+    };
+    let before = body.before.entries();
     match &body.kind {
-        Kind::Checkpoint { start, .. } => vec![(*start, link(Named::InAList))],
-        Kind::Change(_) | Kind::Compaction { .. } => {
-            let with_a_gap = body.leaves_a_gap();
-            let before = body.before.entries();
-            before
-                .map(|entry| (*entry, link(Named::Before { with_a_gap })))
-                .collect()
-        }
+        Kind::Checkpoint { start, .. } => before
+            .map(|entry| earlier(entry, named, Then::End))
+            .chain([earlier(start, Named::InAList, Then::Further)])
+            .collect(),
+        Kind::Change(_) | Kind::Compaction { .. } => before
+            .map(|entry| earlier(entry, named, Then::Further))
+            .collect(),
     }
 }
 
@@ -240,14 +253,17 @@ pub(crate) fn named_by(body: &Body) -> Vec<(EntryRef, Link)> {
 struct Wanted {
     entry: EntryRef,
     links: Vec<Link>,
+    then: Then,
 }
 
 /// The way back from an entry to the last one that this device took.
 pub struct Walk<'a> {
     space: Space<'a>,
     from: Remembered,
-    /// Every entry that was read, the newest first.
+    /// The entries that were read, the newest first, without those that stand in the list of a checkpoint.
     way: Vec<Checked>,
+    /// How many were asked for.
+    opened: usize,
     /// What is still to be read. The one with the highest number comes first, so an entry that two later ones name is read once.
     open: BTreeMap<LogPoint, Wanted>,
     /// The one that was asked for last.
@@ -266,6 +282,7 @@ impl<'a> Walk<'a> {
             space,
             from: from.clone(),
             way: Vec::new(),
+            opened: 0,
             open: BTreeMap::new(),
             asked: None,
             guests: BTreeMap::new(),
@@ -303,9 +320,10 @@ impl<'a> Walk<'a> {
             if wanted.entry.number() <= self.from.entry.number() {
                 continue;
             }
-            if self.way.len() > MOST_OPENED {
+            if self.opened >= MOST_OPENED {
                 return self.end(GoesOn::NotKnown(Unknown::TooFar));
             }
+            self.opened = self.opened.saturating_add(1);
             let entry = wanted.entry;
             self.asked = Some(wanted);
             return Step::Open(entry);
@@ -330,7 +348,8 @@ impl<'a> Walk<'a> {
         };
     }
 
-    /// The entries that were read, the newest first. The first one is the entry from which the walk began.
+    /// The entries that were read, the newest first. The first one is the entry from which the walk began. One that was read only to
+    /// compare a checkpoint with it is not among them; it stands in the list of that checkpoint.
     #[must_use]
     pub fn way(&self) -> &[Checked] {
         &self.way
@@ -392,7 +411,10 @@ impl<'a> Walk<'a> {
         for link in &wanted.links {
             link.fits(&facts)?;
         }
-        self.enter(entry)?;
+        match wanted.then {
+            Then::Further => self.enter(entry)?,
+            Then::End => self.guest(entry.body())?,
+        }
         Ok(())
     }
 
@@ -404,11 +426,10 @@ impl<'a> Walk<'a> {
             self.met = true;
         } else {
             let listed = entry.lists(&ours);
-            for (earlier, link) in named_by(entry.body()) {
-                if listed {
-                    self.meet(&[link])?;
-                } else {
-                    self.want(earlier, link);
+            for earlier in named_by(entry.body()) {
+                match earlier.then {
+                    Then::Further if listed => self.meet(&[earlier.link])?,
+                    Then::Further | Then::End => self.want(earlier),
                 }
             }
         }
@@ -446,15 +467,15 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    fn want(&mut self, entry: EntryRef, link: Link) {
-        self.open
-            .entry(entry.point)
-            .or_insert_with(|| Wanted {
-                entry,
-                links: Vec::new(),
-            })
-            .links
-            .push(link);
+    fn want(&mut self, earlier: Earlier) {
+        let Earlier { entry, link, then } = earlier;
+        let wanted = self.open.entry(entry.point).or_insert_with(|| Wanted {
+            entry,
+            links: Vec::new(),
+            then,
+        });
+        wanted.links.push(link);
+        wanted.then = wanted.then.max(then);
     }
 
     /// The last entry of this device was met.
@@ -462,7 +483,6 @@ impl<'a> Walk<'a> {
         let ours = Facts {
             number: self.from.entry.number(),
             position: self.from.position,
-            key_epoch: self.from.key_epoch,
             restore_epoch: self.from.restore_epoch,
         };
         self.met = true;

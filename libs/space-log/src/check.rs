@@ -16,7 +16,7 @@
 //! | its number leaves a gap and nothing was restored | [`Refusal::Numbers`] |
 //! | the signed member list names a newer entry, or another one with this number | [`Refusal::Behind`], [`Refusal::OtherHistory`] |
 //! | its author may not write, or could not any more when the space got its new key | [`Refusal::NoRight`], [`Refusal::NoRightAtTheNewKey`] |
-//! | it names a place at which the new key was there, and is sealed with the old one | [`Refusal::OldKey`] |
+//! | it is sealed with an older key than the one that the space had at the place that it names, or with a newer one | [`Refusal::OldKey`], [`Refusal::KeyNotThereYet`] |
 //! | one of its two signatures is missing or wrong | [`Refusal::Signatures`], [`Refusal::BadSignature`] |
 //! | its author's device is still in its waiting time | [`Unknown::Waiting`] |
 //! | who wrote it cannot be found out now | [`Unknown`] |
@@ -251,6 +251,15 @@ pub enum Refusal {
         /// The key epoch at its position.
         needed: Epoch,
     },
+    /// At the position that the entry names the space did not have this key yet. Whoever writes on top of an entry cannot use an older key
+    /// than it, so an entry with a made-up key number would keep everybody else from writing.
+    #[error("the entry is sealed with key {used}, and at the place that it names the space had key {newest}")]
+    KeyNotThereYet {
+        /// The key epoch of the entry.
+        used: Epoch,
+        /// The key epoch at its position.
+        newest: Epoch,
+    },
     /// The signatures are not complete: one of two is missing, or they are none that an entry may have.
     #[error("the signatures of the entry are not complete: {0}")]
     Signatures(SetError),
@@ -266,16 +275,6 @@ pub enum Refusal {
         named: Position,
         /// The position of the entry before it.
         before: Position,
-    },
-    /// An entry is sealed with an older key than the one before it.
-    #[error("entry {number} is sealed with key {used}, and the entry before it with key {before}")]
-    KeyEpochFell {
-        /// The number of the entry.
-        number: EntryNumber,
-        /// Its key epoch.
-        used: Epoch,
-        /// The key epoch of the entry before it.
-        before: Epoch,
     },
     /// A guest names an earlier place in the team log of his own account than an entry of the same account before it.
     #[error("entry {number} was looked up at place {named} of the log of its guest's account, and an entry before it at place {before}")]
@@ -569,22 +568,37 @@ fn judge(
         position: body.position,
     };
     let key = may_write(space, changes, &claim, shown)?;
-    for change in changes {
-        let had_read_it = body.position.space_chain >= change.at.space_chain;
-        if had_read_it && body.key_epoch < change.epoch {
-            return Err(Refusal::OldKey {
-                used: body.key_epoch,
-                needed: change.epoch,
-            }
-            .into());
-        }
-    }
+    its_key(&body, changes)?;
     key.check(&document_verifier(), &signed_input(&text), &signatures)
         .map_err(Refusal::BadSignature)?;
     Ok(Checked {
         entry: *entry,
         body,
     })
+}
+
+/// An entry is sealed with the key that the space had at the place that it names. So along a log the key falls no more than the place does.
+fn its_key(body: &Body, changes: &[KeyChange]) -> Result<(), Refusal> {
+    let place = body.position.space_chain;
+    let known = changes
+        .iter()
+        .filter(|change| change.at.space_chain <= place);
+    let at_its_place = known
+        .map(|change| change.epoch)
+        .max()
+        .unwrap_or(Epoch::FIRST);
+    let used = body.key_epoch;
+    match used.cmp(&at_its_place) {
+        Ordering::Equal => Ok(()),
+        Ordering::Less => Err(Refusal::OldKey {
+            used,
+            needed: at_its_place,
+        }),
+        Ordering::Greater => Err(Refusal::KeyNotThereYet {
+            used,
+            newest: at_its_place,
+        }),
+    }
 }
 
 /// What an entry says about the ones before it, as far as it can be seen from the entry alone.

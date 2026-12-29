@@ -1,7 +1,7 @@
 //! From the last entry of a device to the newest one, and the place where two histories part.
 
 use azlin_known::Why;
-use azlin_seams::{Epoch, RestoreEpoch};
+use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_space_log::testkit::{at, Person};
 use azlin_space_log::walk::to_list;
 use azlin_space_log::{
@@ -33,17 +33,19 @@ impl World {
     }
 
     /// Anna writes a checkpoint that lists everything after `start`.
-    fn anna_writes_a_checkpoint(&mut self, start: &EntryRef) -> EntryRef {
+    pub fn anna_writes_a_checkpoint(&mut self, start: &EntryRef) -> EntryRef {
         let newest = self.taken(self.log.newest().unwrap());
         let from = self.taken(start).remember();
         let listed = self.walk(&from, &newest, |walk| to_list(walk.way(), &start.point));
-        self.anna_writes_with(|body| {
-            body.kind = Kind::Checkpoint {
-                start: *start,
-                listed,
-                origins: Sealed::of(b"which entry brought which version"),
-            };
-        })
+        self.anna_writes_with(|body| body.kind = checkpoint(start, listed))
+    }
+}
+
+fn checkpoint(start: &EntryRef, listed: Vec<Hash48>) -> Kind {
+    Kind::Checkpoint {
+        start: *start,
+        listed,
+        origins: Sealed::of(b"which entry brought which version"),
     }
 }
 
@@ -108,7 +110,7 @@ fn an_entry_on_the_way_that_cannot_be_read_leaves_it_open() {
 }
 
 #[test]
-fn a_position_and_a_key_never_fall_along_the_log() {
+fn a_position_never_falls_along_the_log() {
     let mut world = World::new();
     let first = world.anna_writes_with(|body| body.position = at(4, 6));
     let from = world.taken(&first).remember();
@@ -134,18 +136,55 @@ fn a_position_and_a_key_never_fall_along_the_log() {
             assert_eq!(answer, GoesOn::Yes);
         }
     }
-    // The key falls between two entries that a device has both not seen yet.
+}
+
+/// A device that was away reads a checkpoint in place of the entries in its list. The one directly before it is read all the same, because
+/// a checkpoint can be wrong like any other entry.
+#[test]
+fn a_checkpoint_is_compared_with_the_entry_before_it() {
     let mut world = World::new();
     let first = world.anna_writes(1);
-    world.anna_writes_with(|body| body.key_epoch = Epoch::new(2).unwrap());
-    let last = world.anna_writes(1);
+    let second = world.anna_writes_with(|body| body.position = at(5, 6));
+    let lower = world.anna_writes_with(|body| {
+        body.kind = checkpoint(&first, vec![second.hash()]);
+        body.position = at(4, 6);
+    });
     let from = world.taken(&first).remember();
     assert_eq!(
-        world.goes_on(&from, &world.taken(&last)),
-        GoesOn::Refused(Refusal::KeyEpochFell {
+        world.goes_on(&from, &world.taken(&lower)),
+        GoesOn::Refused(Refusal::PositionFell {
             number: number(3),
-            used: Epoch::FIRST,
-            before: Epoch::new(2).unwrap(),
+            named: at(4, 6),
+            before: at(5, 6),
+        })
+    );
+}
+
+/// After a restore the numbers may leave a gap, once. Somebody writes a checkpoint with nearly the highest number there is, and says that
+/// his gap is the one of the restore. Taken, it would be the last entry but one that the space ever gets.
+#[test]
+fn a_checkpoint_cannot_use_up_the_numbers() {
+    let mut world = World::new();
+    world.restores.push(restored_to_the_beginning(SPACE, 1));
+    let mut write = |at: u64, kind: Option<Kind>| {
+        let entry = world.bob_writes_with(|body| {
+            body.number = number(at);
+            body.restore_epoch = RestoreEpoch::new(1);
+            body.kind = kind.unwrap_or(body.kind.clone());
+        });
+        let head = world.head(at, 1, &entry);
+        world.look_at(&head).unwrap().entry().clone()
+    };
+    let nearly_the_last = u64::MAX - 1;
+    let first = write(5, None);
+    let second = write(6, None);
+    let list = checkpoint(first.entry(), vec![second.entry().hash()]);
+    let last = write(nearly_the_last, Some(list));
+    assert_eq!(
+        world.goes_on(&first.remember(), &last),
+        GoesOn::Refused(Refusal::Numbers {
+            before: 6,
+            number: number(nearly_the_last),
         })
     );
 }
@@ -224,8 +263,8 @@ fn a_guest_cannot_go_back_in_the_log_of_his_own_account() {
     assert_eq!(world.goes_on(&note, &world.taken(&by_the_old)), fell);
 }
 
-/// 120 entries with a checkpoint after every 20. A device that was away since entry 7 opens the six checkpoints and the few entries after
-/// the last one.
+/// 120 entries with a checkpoint after every 20. A device that was away since entry 7 opens the six checkpoints, the entry before each of
+/// them, and the few entries after the last one.
 #[test]
 fn a_device_that_was_away_reads_checkpoints_and_not_every_entry() {
     let mut world = World::new();
@@ -246,8 +285,8 @@ fn a_device_that_was_away_reads_checkpoints_and_not_every_entry() {
     let to = world.taken(&last);
     let before = world.log.opened_so_far();
     assert_eq!(world.goes_on(&from, &to), GoesOn::Yes);
-    // `to` is there already. The two entries before it and six checkpoints are read, out of 124.
-    assert_eq!(world.log.opened_so_far() - before, 2 + 6);
+    // `to` is there already. The two entries before it, six checkpoints and the entry before each of these are read, out of 124.
+    assert_eq!(world.log.opened_so_far() - before, 2 + 6 + 6);
     // One that is in no list is not found, and that takes no more.
     let before_seventh = world.taken(&seventh.unwrap());
     let (number, before) = (before_seventh.body().number, before_seventh.body().before);
@@ -258,7 +297,7 @@ fn a_device_that_was_away_reads_checkpoints_and_not_every_entry() {
     let beside = world.taken(&beside).remember();
     let before = world.log.opened_so_far();
     assert_eq!(world.goes_on(&beside, &to), GoesOn::No);
-    assert_eq!(world.log.opened_so_far() - before, 2 + 6);
+    assert_eq!(world.log.opened_so_far() - before, 2 + 6 + 6);
     // A device finds its own entry behind a checkpoint too, when the answer to it got lost.
     let inside = inside.unwrap().point;
     assert!(world.walk(&from, &to, |walk| walk.has(&inside)));

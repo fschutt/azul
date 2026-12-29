@@ -19,7 +19,7 @@
 //! | [`mod@part`] | the newest entry that two histories have in common |
 //! | [`versions`] | the versions of files that an entry brought: the list that it names |
 //! | [`origins`] | who wrote a version, and the table that says so for the ones from long ago |
-//! | [`new_key`] | what a node asks before it takes a new key of the space |
+//! | [`new_key`] | what a new key of the space names, and what a node asks before it takes the key |
 //! | `testkit` | people with keys and a log in memory, for tests; only with the feature of that name |
 //!
 //! # What a device does with a head
@@ -41,6 +41,10 @@
 //! number: the entry is real, and only a newer one would prove that it is old. The device knows of a newer one as far as the signed head of
 //! the space's member list says so, which is at most ten minutes old (planning/architecture.md 5.9). A device that has taken an entry
 //! before refuses every older one.
+//!
+//! Between the moment when somebody is taken out and the new key of the space nobody can say whether an entry of his came before the removal.
+//! With a hacked server Bob can add changes until the new key is made, and they count. They carry his name, the managers get to see them
+//! ([`to_name`]), and the old versions of the files stay. After the new key he can add nothing.
 //!
 //! A guest writes with a device of his own account, and that account says in its own log which devices it has. When it takes a device out,
 //! entries that this device signs under an old place of that log still count in the space, until another entry of the same account names a
@@ -85,7 +89,9 @@ pub use body::{
 pub use check::{check, Checked, Contradiction, Next, NotTaken, Refusal, Taken, Unknown};
 pub use entry::{MakeError, Written, ENTRY_V1};
 pub use names::{EntryName, EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
-pub use new_key::{may_name, HeadMove, MayWrite, NameAnother};
+pub use new_key::{
+    may_name, to_name, Dated, HeadMove, LookedBack, MayWrite, Moves, NameAnother, SeenLate, ToName,
+};
 pub use origins::{Doubt, NewTable, NoAuthor, NoTable, NotReadOn, Origins};
 pub use part::{part, Part, Parting};
 pub use space::{KeyChange, Members, Place, Space, Writer};

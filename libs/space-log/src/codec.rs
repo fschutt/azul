@@ -213,7 +213,6 @@ pub(crate) fn write_remembered(last: &Remembered) -> Vec<u8> {
         last.entry.to_value(),
         author_to(&last.author),
         position_to(&last.position),
-        Value::Uint(u64::from(last.key_epoch.get())),
         Value::Uint(last.restore_epoch.get()),
         Value::Array(last.guests.iter().map(guest).collect()),
     ]);
@@ -473,8 +472,7 @@ pub(crate) fn read_head_value(bytes: &[u8]) -> Result<EntryRef, Unknown> {
 pub(crate) fn read_remembered(bytes: &[u8]) -> Result<Remembered, Unknown> {
     let read = |bytes: &[u8]| -> Part<Remembered> {
         let value = decode(bytes, &NOTE).map_err(|_| Unreadable)?;
-        let [Value::Uint(FORM), entry, by, at, key_epoch, restore_epoch, guests] = list(&value)?
-        else {
+        let [Value::Uint(FORM), entry, by, at, restore_epoch, guests] = list(&value)? else {
             return Err(Unreadable);
         };
         let guest = |value: &Value| {
@@ -488,7 +486,6 @@ pub(crate) fn read_remembered(bytes: &[u8]) -> Result<Remembered, Unknown> {
             entry: entry_ref(entry)?,
             author: author(by)?,
             position: position(at)?,
-            key_epoch: epoch(number(key_epoch)?)?,
             restore_epoch: RestoreEpoch::new(number(restore_epoch)?),
             guests: list(guests)?
                 .iter()

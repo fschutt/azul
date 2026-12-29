@@ -58,7 +58,9 @@ pub trait Members: Sync {
     ///
     /// - [`Writer::May`], [`Writer::NotYet`] and [`Writer::MayNot`] are for an author that the lists know.
     /// - [`Read::NotThere`]: the lists do not know this member, device or key.
-    /// - [`Read::NotKnown`]: this device cannot say it now, for example because it has not read the lists as far as `at`.
+    /// - [`Read::NotKnown`]: this device cannot say it now, for example because it has not read the lists as far as `at`. That goes for a
+    ///   guest too, whose device is looked up in the log of his own account: along the log no place falls, so a guest with a made-up
+    ///   number for the team log would keep everybody else from writing.
     fn writer(&self, author: &Author, at: &Position) -> Read<Writer>;
 
     /// Every new key of the space so far (`space_rekey`), in the order of the member list. An empty list says that there was none.
