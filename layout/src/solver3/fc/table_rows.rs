@@ -558,6 +558,11 @@ pub(super) fn calculate_row_heights<T: ParsedFontTrait>(
         if table_ctx.collapsed_rows.contains(&cell_info.row) {
             continue;
         }
+        // A cell over more rows says nothing about one of them; the second pass lays it out. (Laid
+        // out in both, tables inside each other in such cells doubled the work at every level.)
+        if cell_info.rowspan > 1 {
+            continue;
+        }
 
         // The cell's width: its columns and the spacing between them.
         let cell_width = table_ctx.cell_span_width(cell_info);
@@ -589,10 +594,8 @@ pub(super) fn calculate_row_heights<T: ParsedFontTrait>(
         );
 
         //   row height = max of all single-span cell heights in the row
-        if cell_info.rowspan == 1 {
-            let current_height = table_ctx.row_heights[cell_info.row];
-            table_ctx.row_heights[cell_info.row] = current_height.max(cell_height);
-        }
+        let current_height = table_ctx.row_heights[cell_info.row];
+        table_ctx.row_heights[cell_info.row] = current_height.max(cell_height);
 
         // +spec:box-model:073652 - Table height: baseline-aligned cells establish row baseline,
         // then top/bottom/middle cells positioned The baseline of a cell is the baseline of
@@ -603,8 +606,7 @@ pub(super) fn calculate_row_heights<T: ParsedFontTrait>(
         let cell_dom = tree
             .get(LayoutNodeId::new(cell_info.node_index))
             .and_then(|n| n.dom_node_id);
-        if cell_info.rowspan == 1 && is_baseline_aligned(cell_vertical_align(ctx.styled_dom, cell_dom))
-        {
+        if is_baseline_aligned(cell_vertical_align(ctx.styled_dom, cell_dom)) {
             let cell_baseline = compute_cell_baseline(cell_info.node_index, tree);
             let current_baseline = table_ctx.row_baselines[cell_info.row];
             table_ctx.row_baselines[cell_info.row] = current_baseline.max(cell_baseline);
@@ -711,18 +713,17 @@ pub(super) fn calculate_row_heights<T: ParsedFontTrait>(
     // borders/backgrounds; all-hidden rows get zero height +spec:table-layout:dc8bc3 -
     // separated borders model: border-spacing, empty-cells, row zero-height
     if table_ctx.border_collapse == StyleBorderCollapse::Separate {
+        // The cells lie in the order of their rows: each row takes its own from the front.
+        let mut cells = table_ctx.cells.iter().peekable();
         for row_idx in 0..table_ctx.num_rows {
-            if table_ctx.collapsed_rows.contains(&row_idx) {
-                continue;
-            }
             // Collect cells in this row
-            let row_cells: Vec<usize> = table_ctx
-                .cells
-                .iter()
-                .filter(|c| c.row == row_idx && c.rowspan == 1)
-                .map(|c| c.node_index)
-                .collect();
-            if row_cells.is_empty() {
+            let mut row_cells: Vec<usize> = Vec::new();
+            while let Some(cell) = cells.next_if(|c| c.row <= row_idx) {
+                if cell.row == row_idx && cell.rowspan == 1 {
+                    row_cells.push(cell.node_index);
+                }
+            }
+            if table_ctx.collapsed_rows.contains(&row_idx) || row_cells.is_empty() {
                 continue;
             }
             // +spec:box-model:0ab9b0 - empty-cells:hide suppresses borders/backgrounds, row gets

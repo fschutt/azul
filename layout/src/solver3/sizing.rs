@@ -1,6 +1,9 @@
 //! Intrinsic and used size calculations for layout nodes
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use azul_core::{
     dom::{FormattingContext, NodeId, NodeType},
@@ -183,6 +186,8 @@ pub fn calculate_intrinsic_sizes<T: ParsedFontTrait>(
     // anything below or in the layout measures them. Idempotent; a pass over
     // a reused tree finds them already in place.
     super::fc::apply_table_border_model(&*ctx, tree);
+    // A turn of the layout loop: scrollbars have taken room, the cells are measured again.
+    ctx.pass_memo.measured_cells.clear();
     if dirty_nodes.is_empty() {
         return Ok(());
     }
@@ -1783,11 +1788,11 @@ impl<'a, 'b, 'c, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, 'c, T> {
         // image - where measuring every cell as an inline formatting context
         // (as this did) saw nothing of a table in a cell, so an outer table
         // came out narrower than the table it holds.
+        let passed: BTreeMap<usize, IntrinsicSizes> = child_intrinsics.iter().copied().collect();
         let stored = |idx: usize| -> Option<IntrinsicSizes> {
-            child_intrinsics
-                .iter()
-                .find(|(k, _)| *k == idx)
-                .map(|(_, v)| *v)
+            passed
+                .get(&idx)
+                .copied()
                 .or_else(|| tree.warm(LayoutNodeId::new(idx)).and_then(|w| w.intrinsic_sizes))
         };
 
