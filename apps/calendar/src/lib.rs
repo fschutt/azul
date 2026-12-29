@@ -1499,9 +1499,9 @@ pub(crate) struct EventRef {
     pub(crate) id: String,
 }
 
-/// Starts AzMeet to join `meeting`, and gives its number. The debug-server port is this app's own, so AzMeet does not
-/// inherit it.
-fn launch_azmeet(program: PathBuf, meet: &Meeting) -> std::io::Result<u32> {
+/// Starts AzMeet to join the meeting of `link` `at` its server, and gives its number. The debug-server port is this
+/// app's own, so AzMeet does not inherit it.
+fn launch_azmeet(program: PathBuf, link: &str, at: &meeting::JoinAt) -> std::io::Result<u32> {
     if !program.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -1515,8 +1515,8 @@ fn launch_azmeet(program: PathBuf, meet: &Meeting) -> std::io::Result<u32> {
         ));
     }
     let env = Env::WholeOfThePerson { because: "it is another app that the person opens" };
-    let run = Run::new(Program::File(program), meeting::join_args(meet), env, Time::NoLimit { because: "the person closes it" });
-    let run = meeting::join_env(meet).into_iter().fold(run, |run, (name, value)| run.variable(name, value));
+    let run = Run::new(Program::File(program), meeting::join_args(at), env, Time::NoLimit { because: "the person closes it" });
+    let run = meeting::join_env(link, at).into_iter().fold(run, |run, (name, value)| run.variable(name, value));
     let number = run.without("AZ_DEBUG").leave(|end| eprintln!("[azcalendar] AzMeet {end}"))?;
     Ok(number)
 }
@@ -1559,9 +1559,10 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
         return Update::DoNothing;
     };
     // A phone starts no program: the system opens the room's link, and AzMeet (which the manifest names the owner of
-    // azlin://meet links) opens the room.
+    // azlin://meet links) opens the room on the person's own server. The event can name a web page as its link
+    // (`https://<any host>/rooms/<id>`): that one is never opened, only the room it names.
     if ui_frame::phone_now(s) {
-        let opened = azul_appkit::files::open_link(&meet.link).is_ok();
+        let opened = meet_rooms::app_link(&meet.link).is_some_and(|link| azul_appkit::files::open_link(&link).is_ok());
         if opened {
             eprintln!("[azcalendar] the system opens {}", said::link(&meet.link));
             s.notice = l10n::say(
@@ -1581,8 +1582,8 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
         }
         return Update::RefreshDom;
     }
-    match join_server::check(&meet.server, &s.server, &s.settings_text) {
-        join_server::Named::Known => {}
+    let at = match join_server::check(&meet.server, &s.server, &s.settings_text) {
+        join_server::Named::Known(at) => at,
         join_server::Named::Unknown(server) => {
             s.join_asked = Some(join_server::Asked { event: id.to_string(), server });
             return Update::RefreshDom;
@@ -1591,13 +1592,17 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
             s.notice = join_server::refusal(&server);
             return Update::RefreshDom;
         }
-    }
+        join_server::Named::Unusable => {
+            s.notice = l10n::say("azcalendar-join-unusable-server", &[]);
+            return Update::RefreshDom;
+        }
+    };
     let program = meeting::azmeet_program(
         std::env::var(meeting::AZMEET_BIN_VAR).ok().as_deref(),
         std::env::current_exe().ok().as_deref(),
     );
     let launched = match program {
-        Some(program) => launch_azmeet(program, &meet),
+        Some(program) => launch_azmeet(program, &meet.link, &at),
         None => Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             azul_appkit::l10n::t("azcalendar-program-folder-unknown"),

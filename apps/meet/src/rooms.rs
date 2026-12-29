@@ -526,6 +526,13 @@ pub fn link_with_secret(link: &str, secret: Option<&str>) -> String {
     }
 }
 
+/// The app link of the room that `input` names, with its invite secret and without anything else: it has no
+/// host, so it leads to AzMeet and never to a web page. `None` when `input` names no room.
+pub fn app_link(input: &str) -> Option<String> {
+    let link = read_room_link(input)?;
+    Some(link_with_secret(&format!("{APP_LINK_PREFIX}{}", link.key.as_str()), link.secret.as_deref()))
+}
+
 /// The polls of `poll_ms` between two announcements when the meeting server keeps a ticket
 /// `ttl_secs` (its `peer_ttl_seconds`): a sixth of it, so two lost announcements in a row still
 /// keep the ticket listed - 10 polls of 2 s for the Worker's 120 s; at least 1.
