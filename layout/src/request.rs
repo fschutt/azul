@@ -10,13 +10,13 @@
 //!   chain of awaits becomes a chain of resumes and the app's callbacks form a state machine over
 //!   its own `RefAny`.
 //!
-//! This module is the one place where requests are parked. A dialog answers
-//! later (a system panel on a desktop, a picker's delegate on a phone): it
-//! uses [`defer`] with a poll closure that the pump asks once per frame. A
-//! request that has its answer at once calls [`complete`]; the completion is
-//! queued rather than invoked, so every target keeps the same order:
-//! *the result callback never runs re-entrantly inside the requesting
-//! activation.*
+//! This module is the one place where requests are parked. On desktop the
+//! request function usually performs the (modal, blocking) OS call itself and
+//! calls [`complete`] straight away; the completion is still queued rather
+//! than invoked, which is what gives every target the same ordering
+//! guarantee: *the result callback never runs re-entrantly inside the
+//! requesting activation.* Mobile pickers, whose OS delegates answer later,
+//! use [`defer`] with a poll closure the pump asks once per frame.
 //!
 //! The pump - [`take_completed`] - is driven by the shells after every
 //! activation and from the per-frame timer/thread tick, and by the E2E runner
