@@ -145,6 +145,16 @@ fn the_process_inside() {
     std::fs::File::options().write(true).open(&file).unwrap().set_permissions(std::fs::Permissions::from_mode(0o4640)).unwrap();
     assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o7777, 0o640);
     std::fs::remove_file(&file).unwrap();
+    // memory for several processes, as PostgreSQL asks for: the engine makes it this way
+    // SAFETY: the name is a C string; the new file belongs to nobody else.
+    let shared = unsafe { libc::memfd_create(c"shared".as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(shared >= 0, "{}", io::Error::last_os_error());
+    // SAFETY: as above.
+    let shared = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(shared) });
+    shared.set_len(1 << 16).unwrap();
+    // SAFETY: a new mapping at an address that the kernel chooses; the test never touches it.
+    let mapped = unsafe { libc::mmap(std::ptr::null_mut(), 1 << 16, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, shared.as_raw_fd(), 0) };
+    assert_ne!(mapped, libc::MAP_FAILED, "{}", io::Error::last_os_error());
     std::thread::spawn(|| std::thread::sleep(Duration::from_millis(1))).join().unwrap();
     assert!(std::fs::read("/proc/self/maps").is_ok());
 }
