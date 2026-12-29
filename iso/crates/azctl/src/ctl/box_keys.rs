@@ -54,7 +54,7 @@ pub enum Says {
 /// What there is to do.
 #[derive(Debug, Clone, Default)]
 pub struct Left {
-    pub nodes: Vec<(Node, String)>,
+    pub nodes: Vec<(Signed<Node>, String)>,
     pub blocks: Vec<Signed<Block>>,
     /// The operator's keys that are still X25519, by their leaf.
     pub own: Vec<&'static str>,

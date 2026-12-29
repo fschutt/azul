@@ -150,14 +150,20 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
 fn rf23_update_node_with_reads_again_when_another_writer_came_between() {
     let (svc, db) = sqlite_service();
     node_one(&db);
+    let m = master();
+    // the other writer is one of ours: its row carries our signature too
+    let rows = ready(svc.db.query("select * from nodes where id = 1", vec![])).unwrap();
+    let mut other = azlin_proto::control::rows::row_node(rows.first().unwrap());
+    other.name = "renamed".into();
+    let sig = m.sign_row(&rowsig::node_msg(&other, 6));
     db.interleave(
         "update nodes set block_id",
-        "update nodes set version = version + 1, name = 'renamed' where id = 1",
+        &format!("update nodes set version = 6, name = 'renamed', sig = '{sig}' where id = 1"),
     );
     let set = |n: &mut azlin_proto::control::Node| n.desired_release = Some("v3".into());
     let w = ready(rowsig::update_node_with(
         &svc.db,
-        unsigned(&master()),
+        signer(&m),
         1,
         1,
         &Tx::new(),
