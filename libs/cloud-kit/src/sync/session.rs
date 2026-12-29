@@ -652,18 +652,21 @@ impl SyncStates {
     }
 
     /// The files to free to get under `cap` bytes: the least recently used first; never a
-    /// pinned file, one in conflict or one whose transfer failed.
+    /// pinned file, one in conflict or one whose transfer failed, and none of a git repository
+    /// that is here: git reads its old objects too, and it is broken without one of them.
     #[must_use]
     pub fn to_free(&self, cap: u64) -> Vec<String> {
         let mut total = self.local_bytes();
         if total <= cap {
             return Vec::new();
         }
+        let here = self.files.iter().filter(|(_, r)| r.here()).map(|(key, _)| key.clone()).collect();
+        let repositories = super::repositories::Repositories::of(&here, &super::RemoteIndex::empty());
         let mut candidates: Vec<(&String, &FileRecord)> = self
             .files
             .iter()
             .filter(|(key, r)| {
-                r.here() && r.conflict.is_none() && r.error.is_none() && !self.is_pinned(key)
+                r.here() && r.conflict.is_none() && r.error.is_none() && !self.is_pinned(key) && repositories.around(key).is_none()
             })
             .collect();
         candidates.sort_by(|a, b| a.1.last_used.cmp(&b.1.last_used).then(a.0.cmp(b.0)));

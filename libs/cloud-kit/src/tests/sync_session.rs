@@ -267,6 +267,18 @@ fn the_size_cap_frees_the_least_recently_used_files_first_never_a_pinned_one() {
     assert!(states.to_free(5000).is_empty());
 }
 
+/// git was not able to read a repository in the synced folder any more when one old object of it was freed.
+#[test]
+fn the_size_cap_takes_no_file_out_of_a_git_repository() {
+    let record = |last_used: i64| FileRecord { size: 400, last_used, ..FileRecord::default() };
+    let mut states = SyncStates::default();
+    for key in ["plans.git/HEAD", "plans.git/objects/ab/old", "plans.git/refs/heads/main"] {
+        states.files.insert(key.to_string(), record(1));
+    }
+    states.files.insert(String::from("new.bin"), record(30));
+    assert_eq!(states.to_free(0), ["new.bin"]);
+}
+
 #[test]
 fn a_conflict_waits_for_a_choice_and_each_choice_does_what_it_says() {
     let store = Arc::new(S3Bucket::new());
