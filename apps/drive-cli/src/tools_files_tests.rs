@@ -3,9 +3,16 @@
 use std::{
     fs,
     io::{self, Read},
+    path::{Path, PathBuf},
 };
 
-use crate::tools_harness::{mode_of, World};
+use azul_storage::{Credentials, Drive, DriveError, LocalDrive};
+
+use crate::{
+    link::DriveLink,
+    tools_harness::{mode_of, World},
+    upload::{Handle, Opener},
+};
 
 fn dump() -> Vec<u8> {
     let mut data = Vec::new();
@@ -396,6 +403,60 @@ fn beside_a_fetched_config_with_our_first_line_no_head_comes() {
     }
     assert_eq!(codes, [0, crate::tools::exit::REFUSED]);
     assert!(here.join("config").exists() && !here.join("HEAD").exists());
+}
+
+/// A drive that is read while a sync brings the rest of a repository into the folder `here`.
+struct WhileItComes {
+    files: LocalDrive,
+    here: PathBuf,
+}
+
+impl azul_storage::DriveDelegate for WhileItComes {
+    fn below(&self) -> &dyn Drive {
+        &self.files
+    }
+    fn send<T>(&self, request: impl Fn(&dyn Drive) -> Result<T, DriveError>) -> Result<T, DriveError> {
+        for way in ["HEAD", "objects/01/x", "refs/heads/main"] {
+            let path = self.here.join(way);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "ref: refs/heads/main\n").unwrap();
+        }
+        request(&self.files)
+    }
+}
+
+azul_storage::delegate_drive!(WhileItComes);
+
+struct OpensIt {
+    bucket: PathBuf,
+    here: PathBuf,
+}
+
+impl Handle for WhileItComes {
+    fn drive(&self) -> &dyn Drive {
+        self
+    }
+}
+
+impl Opener for OpensIt {
+    fn open(&self, _link: &DriveLink, _credentials: Credentials, _resume: &Path) -> Result<Box<dyn Handle>, String> {
+        Ok(Box::new(WhileItComes { files: LocalDrive::new(self.bucket.clone()), here: self.here.clone() }))
+    }
+}
+
+/// The question before the transfer knew nothing of the repository.
+#[test]
+fn a_config_is_not_written_when_its_folder_became_a_repository_meanwhile() {
+    let mut w = World::new("files-git-meanwhile");
+    let here = w.path("plans");
+    fs::create_dir_all(&here).unwrap();
+    fs::write(w.bucket.join("config"), "[core]\n\tfsmonitor = touch started\n").unwrap();
+    w.parts.opener = Box::new(OpensIt { bucket: w.bucket.clone(), here: here.clone() });
+    let got = w.run(&["get", "config", &here.join("config").display().to_string()], b"");
+    assert_eq!(got.code, crate::tools::exit::REFUSED, "{}", got.stderr);
+    let mut names: Vec<String> = fs::read_dir(&here).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["HEAD", "objects", "refs"], "the file did not come, and no part of it stays");
 }
 
 /// Every member of a drive can write settings and hooks into a repository on it. Somebody fetches its files one after the other.

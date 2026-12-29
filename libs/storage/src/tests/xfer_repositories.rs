@@ -7,7 +7,7 @@ use super::{xfer_local::Versioned, TempDir};
 use crate::{
     ctl::Quiet,
     xfer::{plan as make_plan, repositories::What, run, Item, Plan, Report},
-    Drive, LocalDrive,
+    ByteRange, Drive, DriveError, Limit, LocalDrive,
 };
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -100,6 +100,58 @@ fn head_comes_last_and_not_when_a_file_is_missing() {
     assert!(["design/objects/", "design/HEAD"].iter().all(|way| report.failed.iter().any(|(key, _)| key.starts_with(way))), "{report:?}");
     assert!(!bed.has("design/HEAD") && !bed.has("design/config"));
     assert!(source.get("design/refs/heads/main").is_ok(), "a move takes nothing from a repository that did not come");
+}
+
+/// A drive on which something happens here while it gives a file.
+struct WhileItComes {
+    files: Versioned,
+    then: Box<dyn Fn() + Send + Sync>,
+}
+
+impl crate::DriveDelegate for WhileItComes {
+    fn below(&self) -> &dyn Drive {
+        &self.files
+    }
+    fn get_limited(&self, key: &str, limit: Limit) -> Result<Vec<u8>, DriveError> {
+        (self.then)();
+        self.files.get_limited(key, limit)
+    }
+    fn get_range(&self, key: &str, range: ByteRange) -> Result<Vec<u8>, DriveError> {
+        (self.then)();
+        let bytes = self.files.get(key)?;
+        let end = range.end.map_or(bytes.len(), |last| bytes.len().min(last as usize + 1));
+        Ok(bytes[range.start as usize..end].to_vec())
+    }
+}
+
+crate::delegate_drive!(WhileItComes);
+
+/// A sync of the same folder brings the rest of the repository while a file is on its way. The question before the transfer knew nothing of it.
+#[test]
+fn a_setting_is_not_written_when_its_folder_became_a_repository_meanwhile() {
+    let large = crate::transfer::CHUNK as usize + 1;
+    for (name, size) in [("config", 20), ("hooks/post-update", 20), ("config", large)] {
+        let bed = Bed::new("xfer-repository-meanwhile");
+        let key = format!("design/{name}");
+        let top = bed.here.local_path("design").unwrap();
+        let folder_here = top.clone();
+        let then = move || {
+            for way in ["HEAD", "objects/01/x", "refs/heads/main"] {
+                let path = folder_here.join(way);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "ref: refs/heads/main\n").unwrap();
+            }
+        };
+        let source = WhileItComes { files: drive(&[(key.clone(), vec![b'x'; size])]), then: Box::new(then) };
+        let plan = make_plan(&source, &[folder("design/")], &bed.here, "", false, "Copy").unwrap();
+        assert!(!bed.has("design/HEAD"), "it comes with the file and not before");
+        let report = run(&plan, &source, &bed.here, false, &Quiet, &mut |_| {});
+        assert!(matches!(&report.failed[..], [(failed, DriveError::Unsupported(_))] if *failed == key), "{name}, {size}: {report:?}");
+        assert!(bed.has("design/HEAD") && !bed.has(&key), "{name}, {size}");
+        let left = std::fs::read_dir(&top).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let parts: Vec<String> = left.filter(|name| name.starts_with('.')).collect();
+        assert!(parts.is_empty(), "{name}, {size}: {parts:?}");
+    }
 }
 
 /// The settings that a copy of single files brought before would be read as soon as the folder is a repository.

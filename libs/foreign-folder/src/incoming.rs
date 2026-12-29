@@ -203,6 +203,25 @@ pub fn can_come_to(path: &Path, what: New<'_>) -> Result<(), Stays> {
     can_come(&way, &missing, what)
 }
 
+/// [`can_come_to`] once more, right before the file gets the name `name` in `folder`, which is open. A large file can take an hour to come, and a sync can bring
+/// the rest of a repository into the folder in this hour. The answer is about the open folder: when its path leads to another one by now, the file does not come.
+///
+/// # Errors
+///
+/// As [`can_come`].
+pub fn can_come_into(folder: &Dir, name: &str, what: New<'_>) -> Result<(), Stays> {
+    let (way, missing) = way_to(&folder.path().join(name))?;
+    let id = folder.stat().map_err(|why| unreadable(&why))?.id();
+    let is_there = match way.last() {
+        Some(there) if missing == name => !there.stat().map_err(|why| unreadable(&why))?.id().same(&id).is_different(),
+        Some(_) | None => false,
+    };
+    if !is_there {
+        return Err(Stays::Unreadable(String::from("it was moved or replaced while the file was on its way")));
+    }
+    can_come(&way, &missing, what)
+}
+
 /// Whether git takes a folder around `path` for a repository, when a file is there too. For a copy that keeps the settings of a repository beside it, in a
 /// folder that must be none.
 ///

@@ -53,6 +53,34 @@ fn single_files_never_make_a_repository_with_foreign_settings() {
     }
 }
 
+/// A file is on its way for an hour, and a sync brings the rest of a repository in this hour.
+#[test]
+fn the_last_question_is_about_the_open_folder_as_it_is_now() {
+    let bed = Bed::new();
+    let design = Dir::open_following(&bed.folder("design")).unwrap();
+    let asks = |name: &str| can_come_into(&design, name, New::File(Content::Unread));
+    assert_eq!((asks("config"), asks("HEAD")), (Ok(()), Ok(())));
+    for way in ["HEAD", "objects/01/x", "refs/heads/main"] {
+        write(&bed.path(), &format!("design/{way}"), "ref: refs/heads/main\n");
+    }
+    assert_eq!((asks("config"), asks("packed-refs")), (Err(Stays::Settings), Ok(())));
+}
+
+/// What lies around the folder that has the path now says nothing about the one that is open.
+#[cfg(unix)]
+#[test]
+fn into_a_folder_that_was_moved_no_file_comes() {
+    let bed = Bed::new();
+    let folder = bed.folder("photos");
+    let open = Dir::open_following(&folder).unwrap();
+    let asks = || can_come_into(&open, "config", New::File(Content::Unread));
+    assert_eq!(asks(), Ok(()));
+    fs::rename(&folder, bed.folder("design.git").join("hooks")).unwrap();
+    assert!(matches!(asks(), Err(Stays::Unreadable(_))), "{:?}", asks());
+    fs::create_dir(&folder).unwrap();
+    assert!(matches!(asks(), Err(Stays::Unreadable(_))), "{:?}", asks());
+}
+
 /// A copy that was stopped has written it, right before `HEAD`.
 #[test]
 fn beside_our_own_config_the_head_comes_and_beside_a_link_to_one_it_does_not() {
