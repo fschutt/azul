@@ -92,6 +92,8 @@ pub(crate) enum ChainOp {
     Arrived { whose: String, boxes: BTreeMap<String, String>, people: u64, before: u64 },
     /// `boxes`: whose notes are used up. One that is put there again is judged as of then.
     Taken { boxes: Vec<String> },
+    /// The files in these `boxes` are in the space, or a manager refused them. A box counts once: whoever kept a copy of one and puts it back changes nothing.
+    TakenIn { boxes: Vec<String> },
     /// `link`: the id of the link. `boxes` as in `Arrived`: files that were there when it ended. The end is the
     /// first such entry of its signer, a second one adds files that landed in that very moment.
     LinkEnd { link: String, boxes: BTreeMap<String, String> },
@@ -257,6 +259,10 @@ pub(crate) struct Chain {
     arrived: BTreeMap<String, Vec<Noted>>,
     /// How many notes there are.
     notes: usize,
+    /// The uploads that were taken in or refused, by the random part of their names.
+    taken_in: BTreeSet<[u8; 16]>,
+    /// How many entries say nothing but that: who may do what is the same after them.
+    only_taken_in: u64,
     /// The ends of links, by the id of the link: the first one of each signer.
     link_ends: BTreeMap<String, Vec<LinkEnd>>,
     /// The logs that were begun, by their folders, each with the state right after the entry that says so.
@@ -414,8 +420,13 @@ fn to_op(key: &str, op: &ChainOp) -> Result<Option<SpaceOp>> {
             key_id: KeyId::from_bytes(unhex::<32>(key, commitment)?),
             reason: why.parse::<RekeyReason>().map_err(|_| corrupt(key, format!("\"{why}\" is no reason")))?,
         },
-        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. } | ChainOp::Accept { .. } | ChainOp::Never { .. } | ChainOp::Link { .. } => return Ok(None),
+        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::TakenIn { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. } | ChainOp::Accept { .. } | ChainOp::Never { .. } | ChainOp::Link { .. } => return Ok(None),
     }))
+}
+
+/// The random part of the name of the upload that lies at `at`. No two uploads have the same.
+fn number_of(at: &str) -> Option<[u8; 16]> {
+    unhex::<16>(at, name_of(BOXES, at)?.split_once('-')?.1).ok()
 }
 
 /// What an entry says of the key that it makes the one of the space, and the epoch. (An entry holds only when this is a hash.)
@@ -516,6 +527,8 @@ impl Chain {
             done: Vec::new(),
             arrived: BTreeMap::new(),
             notes: 0,
+            taken_in: BTreeSet::new(),
+            only_taken_in: 0,
             link_ends: BTreeMap::new(),
             never: BTreeMap::new(),
             doors: BTreeMap::new(),
@@ -958,6 +971,10 @@ impl Chain {
                     self.notes -= self.arrived.remove(at).map_or(0, |notes| notes.len());
                 }
             }
+            ChainOp::TakenIn { boxes } => {
+                self.taken_in.extend(boxes.iter().filter_map(|at| number_of(at)));
+                self.only_taken_in += 1;
+            }
             ChainOp::LinkEnd { link, boxes } => {
                 let as_of = AsOf { people: view.len, chain: self.next };
                 let ends = self.link_ends.entry(link.clone()).or_default();
@@ -1061,6 +1078,13 @@ impl Chain {
             ChainOp::Taken { boxes } if manages => {
                 if boxes.is_empty() || boxes.len() > NOTED_MAX {
                     return Err(corrupt(key, "it uses up notes as nobody does"));
+                }
+                Ok(())
+            }
+            // Whoever writes here takes files in, and could delete each of them as well.
+            ChainOp::TakenIn { boxes } if self.role(&who.member).is_some_and(shares) => {
+                if boxes.is_empty() || boxes.len() > NOTED_MAX || boxes.iter().any(|at| number_of(at).is_none()) {
+                    return Err(corrupt(key, "it takes files in as nobody does"));
                 }
                 Ok(())
             }
@@ -1485,6 +1509,16 @@ impl Chain {
     pub(crate) fn end_of(&self, id: &MemberId) -> Option<u64> {
         let id = hex(id.as_bytes());
         self.done.iter().rev().find(|done| matches!(&done.what, ChainOp::Revoke { member } if *member == id)).map(|done| done.seq)
+    }
+
+    /// Whether the upload that lies at `at` was taken in before, or refused.
+    pub(crate) fn is_taken_in(&self, at: &str) -> bool {
+        number_of(at).is_some_and(|number| self.taken_in.contains(&number))
+    }
+
+    /// How many entries there are that may change what becomes of an upload.
+    pub(crate) fn judging(&self) -> u64 {
+        self.next - self.only_taken_in
     }
 
     /// The notes of the file that lies at `at`.

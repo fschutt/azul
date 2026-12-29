@@ -456,10 +456,10 @@ impl Space {
                 .iter()
                 // The entries that only finish a key change or a removal are no news.
                 .filter(|done| {
-                    use ChainOp::{Arrived, LinkEnd, Logs, Never, Seen, Sealed, Taken};
+                    use ChainOp::{Arrived, LinkEnd, Logs, Never, Seen, Sealed, Taken, TakenIn};
                     match &done.what {
                         LinkEnd { link, .. } => ends.insert((link.clone(), done.by)),
-                        what => !matches!(what, Sealed { .. } | Seen | Arrived { .. } | Taken { .. } | Logs { .. } | Never { .. }),
+                        what => !matches!(what, Sealed { .. } | Seen | Arrived { .. } | Taken { .. } | TakenIn { .. } | Logs { .. } | Never { .. }),
                     }
                 })
                 .map(|done| {
@@ -475,6 +475,7 @@ impl Space {
                         | ChainOp::Seen
                         | ChainOp::Arrived { .. }
                         | ChainOp::Taken { .. }
+                        | ChainOp::TakenIn { .. }
                         | ChainOp::Logs { .. }
                         | ChainOp::Never { .. } => String::new(),
                     };
