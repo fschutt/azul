@@ -153,6 +153,43 @@ fn r3b_who_opened_a_forged_snapshot_learns_of_the_rejection() {
     assert!(!text(w.replica(2)).contains("FORGED"));
 }
 
+/// Site 1 names a snapshot that is not this document. The line has a second fault, so everybody who reads the log refuses it: it is signed with the list of
+/// members from before, or it lets go of more lines than the snapshot covers. Whoever opens the document for the first time looks for such a line and
+/// believes it. So the others have to say all the same that the snapshot is false.
+fn a_forged_snapshot_in_a_line_that_is_refused(mark: impl Fn(u64, Digest) -> Line, is_by_older_rights: bool) {
+    let mut w = World::new(39, 3);
+    w.set_pace(Pace { page: 4, snapshot_every: 1_000, ..Pace::default() });
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    let before = w.shared.borrow().members.latest();
+    set_role(&w, 2, Role::Edit);
+    w.shared.borrow_mut().log_up[2] = false;
+    for _ in 0..12 {
+        write(&mut w, 0, 0, "word ");
+        rounds(&mut w, &[1, 2], 2, 5_000);
+    }
+    assert!(w.replica(0).settled().high > before);
+    let covers = w.replica(0).line();
+    let (name, bytes, digest) = forged(&w, covers);
+    w.shared.borrow_mut().store.insert(name, bytes);
+    sign(&w, 1, if is_by_older_rights { before } else { before + 1 }, &mark(covers, digest));
+    rounds(&mut w, &[1, 2], 10, 5_000);
+    w.shared.borrow_mut().log_up[2] = true;
+    rounds(&mut w, &[1], 4, 5_000);
+    assert!(!text(w.replica(2)).contains("FORGED"), "{:?}", text(w.replica(2)));
+    assert_eq!(text(w.replica(2)), text(w.replica(0)));
+}
+
+#[test]
+fn r3c_a_forged_snapshot_that_is_named_with_older_rights_is_found_out() {
+    a_forged_snapshot_in_a_line_that_is_refused(|covers, digest| Line::Mark { covers, digest, floor: 0 }, true);
+}
+
+#[test]
+fn r3d_a_forged_snapshot_that_lets_go_of_too_much_is_found_out() {
+    a_forged_snapshot_in_a_line_that_is_refused(|covers, digest| Line::Mark { covers, digest, floor: covers + 1 }, false);
+}
+
 #[test]
 fn r4_who_may_only_comment_takes_no_text_back() {
     let mut w = World::new(35, 3);
