@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 39] = [
+pub static ALLOWED: [Allow; 40] = [
     Allow::file("libs/crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("libs/cloud-kit/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-27: a dev-dependency, final. The tests check the signatures of the device and recovery keys with the crate itself, as an oracle. No shipped code names it."),
     Allow::exactly("libs/cloud-kit/Cargo.toml", "dep:rsa", 1, "CRYPTO-62: class D, final. RFC 9474 fixes blind RSA for the period tokens, and no post-quantum blind signature is standardised."),
