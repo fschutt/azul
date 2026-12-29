@@ -27,7 +27,7 @@ use crate::{
     path::secret_name,
     sitemeta::{HeaderRule, Routes, SiteMeta, Source},
     sitemeta_run::{LimitRule, MountSource, Port, Program, Rate, Relay, Run, RunLimits, When},
-    sitemeta_web::{Code, Field, FieldKind, FunctionLimits, Line, Mail, MailTo, Reach, Runs, Scheme, ServerFunction, Target, Web, Who},
+    sitemeta_web::{Code, CodeProgram, Field, FieldKind, FunctionLimits, Line, Mail, MailTo, Reach, Runs, Scheme, ServerFunction, Target, Web, Who},
     statements::{ENTRY, MAX_BYTES},
     source::ReadAt,
     suite::Suite,
@@ -668,11 +668,21 @@ fn of_web(web: &Web, list: &mut Vec<Ask>) {
         // Each variable of the program that every visitor can read.
         list.extend(php.iter().flat_map(|php| &php.env).map(|name| Ask::new(Group::App, &["php-in-browser", name], None)));
     }
-    for ServerFunction { name, code, who, input, bind, output, reach, limits, hook, proposed: _ } in functions {
+    for function in functions {
         // Whoever left `proposed` in still has the function on the list: a proxy runs what is there.
+        let ServerFunction { name, code, who, input, bind, output, reach, limits, hook, proposed: _, env: _ } = function;
+        // The site brings this program itself, and each of its functions holds secrets of its own: another function that gets one asks again.
+        match code.program() {
+            CodeProgram::Php => {}
+            CodeProgram::Module(file) => {
+                list.push(Ask::new(Group::App, &["own-program", file, name], None));
+                list.extend(function.secrets().iter().map(|secret| Ask::new(Group::Secret, &[secret, "function", name], None)));
+            }
+        }
         let code = match code {
             Code::Method { class, method } => format!("{class}::{method}"),
             Code::Function(name) => name.clone(),
+            Code::Module { file, function } => format!("{file}::{function}"),
         };
         let bound: Vec<String> = bind.iter().map(|(field, claim)| format!("{} {}", quoted(field), quoted(claim))).collect();
         let FunctionLimits { rate, time_ms, memory_bytes, input_bytes, output_bytes } = limits;
