@@ -1145,7 +1145,9 @@ async fn a_restore_does_not_let_the_old_device_of_a_guest_back_in() {
     };
     // Its own client does not send that. A hacked one does.
     let log = old_laptop.log();
-    let sent = old_laptop.client.move_head(&base, &entry, Some(&notice), &log);
+    let sent = old_laptop
+        .client
+        .move_head(&base, &entry, Some(&notice), &log);
     let not_sent = Moved::NotSent(NotReady::Entry(fell));
     assert_eq!(sent.await, Ok(not_sent));
     storage.state().show(SPACE, 7, value(&entry), 1);

@@ -21,7 +21,7 @@ use azlin_wire::{
     verbs::{Caller, HasMap, Hello, Platform},
 };
 use bytes::Bytes;
-use noq::{ConnectError, VarInt};
+use noq::{ConnectError, Connecting, VarInt};
 
 use crate::{
     account::{Account, Speaker},
@@ -118,7 +118,7 @@ impl Pool {
             }
             _ => place.failed = None,
         }
-        match self.dial(at, map, self.speaker.now()).await {
+        match Box::pin(self.dial(at, map, self.speaker.now())).await {
             Ok(link) => {
                 let link = Arc::new(link);
                 self.tasks
@@ -141,7 +141,7 @@ impl Pool {
         map: HasMap,
         account: Option<Arc<dyn Account>>,
     ) -> Result<Link, NoLink> {
-        let proving = async { self.open(at).await?.prove(&at.id).await };
+        let proving = async { self.open(at).await?.prove(&at.id, &self.tasks).await };
         let proven = match tokio::time::timeout(self.limits.connect, proving).await {
             Ok(proven) => proven?,
             Err(_) => return Err(NoLink::Silent),
@@ -183,18 +183,25 @@ impl Pool {
     }
 
     async fn open(&self, at: &NodeAt) -> Result<Unproven, NoLink> {
-        let begin =
-            |socket: noq::Endpoint| socket.connect_with(self.config.clone(), at.address, tls::NAME);
-        let connecting = match begin(self.socket(&at.address)?) {
+        let connecting = match self.begin(at.address).await? {
             // A phone takes the sockets of an app away while it sleeps. The one that is gone is
             // replaced, once.
             Err(ConnectError::EndpointStopping) => {
                 self.forget_socket(&at.address);
-                begin(self.socket(&at.address)?)
+                self.begin(at.address).await?
             }
             begun => begun,
         }?;
         Unproven::after(connecting).await
+    }
+
+    /// Makes the keys of a new connection, and sends the first packet.
+    async fn begin(&self, to: SocketAddr) -> Result<Result<Connecting, ConnectError>, NoLink> {
+        let (socket, config) = (self.socket(&to)?, self.config.clone());
+        let begun = self
+            .tasks
+            .blocking(move || socket.connect_with(config, to, tls::NAME));
+        begun.await.map_err(|_| NoLink::Ended)
     }
 
     fn socket(&self, to: &SocketAddr) -> Result<noq::Endpoint, NoLink> {

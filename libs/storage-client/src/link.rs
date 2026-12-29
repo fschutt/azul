@@ -31,6 +31,7 @@ use noq::{
 use crate::{
     fault::{Lost, NoLink},
     node::NodeId,
+    tasks::Tasks,
     turns::held,
 };
 
@@ -57,8 +58,8 @@ impl Unproven {
     }
 
     /// Waits for the proof, and checks that this is the node `wanted`. The caller limits the time.
-    pub(crate) async fn prove(self, wanted: &NodeId) -> Result<Proven, NoLink> {
-        match self.proven(wanted).await {
+    pub(crate) async fn prove(self, wanted: &NodeId, tasks: &Tasks) -> Result<Proven, NoLink> {
+        match self.proven(*wanted, tasks).await {
             Ok(exporter) => Ok(Proven {
                 connection: self.connection,
                 exporter,
@@ -70,7 +71,7 @@ impl Unproven {
         }
     }
 
-    async fn proven(&self, wanted: &NodeId) -> Result<Exporter, NoLink> {
+    async fn proven(&self, wanted: NodeId, tasks: &Tasks) -> Result<Exporter, NoLink> {
         let mut exporter = [0u8; EXPORTER_BYTES];
         self.connection
             .export_keying_material(&mut exporter, CLIENT_EXPORTER, &[])
@@ -84,7 +85,8 @@ impl Unproven {
                 ReadError::Reset(_) | ReadError::ClosedStream | ReadError::ZeroRttRejected,
             )) => return Err(NoLink::Ended),
         };
-        check(&bytes, wanted, &exporter)?;
+        let checked = tasks.blocking(move || check(&bytes, &wanted, &exporter));
+        checked.await.map_err(|_| NoLink::Ended)??;
         Ok(exporter)
     }
 }

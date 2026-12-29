@@ -150,7 +150,8 @@ impl Client {
             length: u64::from(pack.len().get()),
         };
         let bytes = Bytes::from(pack.into_bytes());
-        self.until_stopped(self.storing(&parcel, bytes)).await
+        let storing = self.storing(&parcel, bytes);
+        self.until_stopped(Box::pin(storing)).await
     }
 
     /// Goes on with every upload of a space that is written down here, without the bytes: after a
@@ -162,7 +163,7 @@ impl Client {
     /// The folder cannot be read, or the client was stopped. What happened to a single pack stands
     /// in its [`Resumed`].
     pub async fn resume(&self, space: SpaceId) -> Result<Vec<Resumed>, NotDone> {
-        self.until_stopped(async {
+        self.until_stopped(Box::pin(async {
             let mut all = Vec::new();
             for pack in self.on_disk(move |folder| folder.uploads(space)).await?? {
                 let _turn = self.packs.take((space, pack)).await;
@@ -173,7 +174,7 @@ impl Client {
                 }
             }
             Ok(all)
-        })
+        }))
         .await
     }
 
@@ -184,13 +185,13 @@ impl Client {
     /// The folder cannot be written, or the client was stopped.
     pub async fn settle(&self, space: SpaceId, packs: &[PackId]) -> Result<(), NotDone> {
         let packs = packs.to_vec();
-        self.until_stopped(async {
+        self.until_stopped(Box::pin(async {
             for pack in packs {
                 let _turn = self.packs.take((space, pack)).await;
                 self.forget(space, pack).await?;
             }
             Ok(())
-        })
+        }))
         .await
     }
 
@@ -202,7 +203,7 @@ impl Client {
     /// The node could not be asked. The note stays then, and so does the upload, until the node
     /// itself throws it away.
     pub async fn cancel(&self, space: SpaceId, pack: PackId) -> Result<(), NotDone> {
-        self.until_stopped(async {
+        self.until_stopped(Box::pin(async {
             let _turn = self.packs.take((space, pack)).await;
             if let Read::Known(Note {
                 stage: Stage::Stored { node, upload },
@@ -219,7 +220,7 @@ impl Client {
                 }
             }
             self.forget(space, pack).await
-        })
+        }))
         .await
     }
 
