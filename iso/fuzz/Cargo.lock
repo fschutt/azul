@@ -318,7 +318,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "aws-lc-rs",
- "azlin-beneath",
  "azlin-content",
  "azlin-creds",
  "azlin-known",
@@ -365,14 +364,6 @@ dependencies = [
  "tokio-rustls",
  "toml",
  "webpki-roots",
-]
-
-[[package]]
-name = "azlin-beneath"
-version = "0.1.0"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
