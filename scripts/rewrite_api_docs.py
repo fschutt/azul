@@ -3410,7 +3410,7 @@ REWORDINGS: dict[str, list[str]] = {
         "Registers a fallback IP address (`ip:port` or `[ipv6]:port`) for `host` when DNS resolution fails (up to 16 per host), keeping TLS SNI and `Host` headers.",
     ],
     "0.2.0|dialog|ColorPickerDialog|function|open": [
-        "Opens the system color picker and invokes `on_result` with a `ColorPickResult` (`color` is `None` if cancelled).",
+        "Opens the system color picker and invokes `on_result` with a `ColorPickResult`.",
     ],
     "0.2.0|menu|StringMenuItem|class|StringMenuItem": [
         "Clickable menu item with a label and optional keyboard accelerator, callback, icon, state, and submenu children.",

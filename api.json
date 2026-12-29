@@ -20430,7 +20430,7 @@
                         "functions": {
                             "open": {
                                 "doc": [
-                                    "Opens the system color picker and invokes `on_result` with a `ColorPickResult` (`color` is `None` if cancelled)."
+                                    "Opens the system color picker and invokes `on_result` with a `ColorPickResult`."
                                 ],
                                 "fn_args": [
                                     {
@@ -20863,13 +20863,12 @@
                     },
                     "ColorPickResult": {
                         "doc": [
-                            "Result of `ColorPickerDialog::open`. `color` is `None` if cancelled."
+                            "Result of `ColorPickerDialog::open`. `color` is `None` when the person cancelled or there was no dialog; `error` says which."
                         ],
                         "external": "azul_layout::desktop::dialogs::ColorPickResult",
                         "derive": [
                             "Debug",
                             "Clone",
-                            "Copy",
                             "PartialEq",
                             "Eq"
                         ],
@@ -20879,6 +20878,12 @@
                                     "type": "OptionColorU",
                                     "doc": [
                                         "Selected RGBA color, or `None` if the user cancelled the color picker."
+                                    ]
+                                },
+                                "error": {
+                                    "type": "OptionString",
+                                    "doc": [
+                                        "Why there is no `color` although the person did not cancel; `None` after a pick and after a cancel."
                                     ]
                                 }
                             }

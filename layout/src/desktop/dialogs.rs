@@ -234,7 +234,7 @@ impl ColorPickerDialog {
         Self { _reserved: 0 }
     }
 
-    /// Opens the system color picker and invokes `on_result` with a `ColorPickResult` (`color` is `None` if cancelled).
+    /// Opens the system color picker and invokes `on_result` with a `ColorPickResult`.
     ///
     /// # Arguments
     ///
@@ -261,18 +261,14 @@ impl ColorPickerDialog {
                 return request::complete(
                     data,
                     on_result,
-                    ColorPickResult {
-                        color: color.into(),
-                    },
+                    ColorPickResult::new(color.into()),
                 );
             }
             request::mock::Answer::Unmocked => {
                 return request::complete(
                     data,
                     on_result,
-                    ColorPickResult {
-                        color: OptionColorU::None,
-                    },
+                    ColorPickResult::new(OptionColorU::None),
                 );
             }
         }
@@ -282,24 +278,20 @@ impl ColorPickerDialog {
             let dialog = native_dialog::color(ColorRequest { title: title.as_str().to_string(), start });
             request::defer(data, on_result, Box::new(move || dialog.poll().map(color_result).map(RefAny::new)))
         }
-        // A phone has no colour dialog: the request resolves as cancelled.
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             let _ = (title, default_value);
-            request::complete(data, on_result, ColorPickResult { color: OptionColorU::None })
+            request::complete(data, on_result, ColorPickResult::failed(AzString::from("A phone has no colour dialog.")))
         }
     }
 }
 
-/// The answer of a colour dialog. The result type has no place for a reason, so a missing dialog is said on stderr.
+/// The answer of a colour dialog.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn color_result(answer: DialogAnswer<[u8; 3]>) -> ColorPickResult {
-    let color = answer.into_result().unwrap_or_else(|why| {
-        eprintln!("[azul][dialog] {why}");
-        None
-    });
-    ColorPickResult {
-        color: color.map(|[r, g, b]| ColorU { r, g, b, a: ColorU::ALPHA_OPAQUE }).into(),
+    match answer.into_result() {
+        Ok(color) => ColorPickResult::new(color.map(|[r, g, b]| ColorU { r, g, b, a: ColorU::ALPHA_OPAQUE }).into()),
+        Err(why) => ColorPickResult::failed(AzString::from(why)),
     }
 }
 
@@ -513,12 +505,14 @@ pub(super) fn written_export(path: &str, bytes: &[u8]) -> ExportResult {
     }
 }
 
-/// Result of `ColorPickerDialog::open`. `color` is `None` if cancelled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Result of `ColorPickerDialog::open`. `color` is `None` when the person cancelled or there was no dialog; `error` says which.
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ColorPickResult {
     /// Selected RGBA color, or `None` if the user cancelled the color picker.
     pub color: OptionColorU,
+    /// Why there is no `color` although the person did not cancel; `None` after a pick and after a cancel.
+    pub error: OptionString,
 }
 
 impl_option!(
@@ -540,7 +534,23 @@ impl ColorPickResult {
     /// `OptionColorPickResult::Some(ColorPickResult)` when available, or `OptionColorPickResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: RefAny) -> OptionColorPickResult {
-        result.downcast_ref::<Self>().map(|r| *r).into()
+        result.downcast_ref::<Self>().map(|r| r.clone()).into()
+    }
+
+    /// A colour (`Some`) or a cancel (`None`): no error.
+    const fn new(color: OptionColorU) -> Self {
+        Self {
+            color,
+            error: OptionString::None,
+        }
+    }
+
+    /// There was no dialog, or it broke off: the reason (not a cancel).
+    const fn failed(reason: AzString) -> Self {
+        Self {
+            color: OptionColorU::None,
+            error: OptionString::Some(reason),
+        }
     }
 }
 

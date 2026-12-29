@@ -77,7 +77,9 @@ fn on_its_own_thread(ask: impl FnOnce() -> bool + Send + 'static) -> bool {
     let (sent, answer) = std::sync::mpsc::channel();
     let asks = std::thread::Builder::new()
         .name("azul-opener".to_string())
-        .spawn(move || drop(sent.send(ask())));
+        .spawn(move || {
+            let _nobody_waits = sent.send(ask());
+        });
     asks.is_ok() && answer.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(true)
 }
 
