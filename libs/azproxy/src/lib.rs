@@ -45,9 +45,8 @@ pub mod acme_serve;
 pub mod acme_site;
 pub mod address;
 pub mod adopt;
-pub mod answers;
-#[cfg(feature = "server")]
 pub mod alert;
+pub mod answers;
 #[cfg(feature = "server")]
 pub mod app;
 pub mod app_database;
