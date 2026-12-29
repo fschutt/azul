@@ -254,6 +254,22 @@ fn an_update_reads_what_changed_and_drops_what_is_gone() {
     assert_eq!(update(&reopened, &drive).indexed, 0);
 }
 
+/// The update ended with an error when the lock was held for a moment only.
+#[test]
+fn an_update_waits_for_the_lock_of_the_index() {
+    let (drive, dir) = drive();
+    let index = DriveIndex::open(dir.path()).expect("the index");
+    let other = index.writer().expect("the lock is free");
+    let summary = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(other);
+        });
+        update(&index, &drive)
+    });
+    assert_eq!(summary.indexed, 3);
+}
+
 #[test]
 fn a_cancelled_update_keeps_what_it_committed_and_says_so() {
     let (drive, dir) = drive();

@@ -434,10 +434,12 @@ fn what_each_site_state_shows() {
     assert_eq!(layouts.settings.sidebar, SidebarMode::Expanded);
     assert_eq!(layouts.selection.keys(), ["lake-house.png".to_string()]);
     assert!(matches!(layouts.preview.as_ref().and_then(|p| p.content.as_ref()), Some(PreviewContent::Image { .. })));
+    assert!(layouts.preview_shown(), "the picture is made with the pane beside the files");
     assert_eq!(layouts.entries.len(), 11);
 
     let search = site_state("search", &tmp);
     assert!(search.search_popover);
+    assert!(!search.preview_shown(), "the results have the window to themselves");
     assert_eq!(search.command_bar.bar.text(), "garden");
     assert_eq!(search.find.as_ref().map(|f| f.rows.len()), Some(8));
 

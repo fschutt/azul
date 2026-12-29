@@ -105,6 +105,7 @@ fn a_file_of_the_template_wins_over_one_of_a_download() {
 
 #[test]
 fn the_list_is_the_one_of_the_shared_table() {
+    let _words = crate::l10n::in_english();
     let ids = |dialog: &Dialog| dialog.shown().iter().map(|starter| starter.id()).collect::<Vec<_>>();
     let mut dialog = dialog();
     assert_eq!(ids(&dialog), STARTERS.iter().map(Starter::id).collect::<Vec<_>>());
@@ -116,6 +117,7 @@ fn the_list_is_the_one_of_the_shared_table() {
 /// Somebody who chose a row and then types on keeps it as long as it fits.
 #[test]
 fn the_chosen_row_stays_while_it_fits_the_search() {
+    let _words = crate::l10n::in_english();
     let mut dialog = dialog();
     dialog.search("press".to_string());
     dialog.hot = 1;

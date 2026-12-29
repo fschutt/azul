@@ -87,7 +87,7 @@
   "view": {
    "layout": "details",
    "sidebar": "expanded",
-   "preview_pane": true
+   "pane_when": "always"
   },
   "preview": {
    "key": "lake-house.png",
