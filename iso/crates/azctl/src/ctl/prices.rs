@@ -649,12 +649,16 @@ fn load_params(file: Option<&Path>) -> anyhow::Result<LadderParams> {
 
 /// The competitor table to compute with: the signed `version`, else the newest signed one, else
 /// the seed table (unsigned: the answer says so).
+///
+/// # Errors
+/// There is no signed `version`, or the tables could not be read or checked: that is not "none is
+/// signed", and prices computed from the seed would follow it.
 async fn pick_competitors(
     ctl: &Ctl,
     env: &str,
     version: Option<u64>,
 ) -> anyhow::Result<(Competitors, bool)> {
-    let (tables, _) = competitor_tables(ctl, env).await.unwrap_or_default();
+    let (tables, _) = competitor_tables(ctl, env).await?;
     match version {
         Some(v) => tables
             .into_iter()

@@ -1027,6 +1027,39 @@ fn prices_that_cannot_be_read_are_an_error_and_never_no_price() {
     });
 }
 
+/// `prices compute` and `prices draft compute` take the seed table when no competitor table is
+/// signed. A table that this computer cannot check or read is not that: they counted with the seed
+/// and said that none is signed.
+#[test]
+fn prices_are_computed_from_the_seed_only_when_no_competitor_table_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let (flags, scenario) = (ParamFlags::default(), ScenarioInput::default());
+        let computed = || compute(Some(&ctl), "trial", None, &flags, None, &scenario);
+        let drafted = || draft_compute(&ctl, "trial", "computed", None, &flags, None, true, true);
+        let doc = computed().await.expect("no table is signed");
+        assert!(!doc.competitors_signed);
+        drafted().await.expect("no table is signed");
+
+        plant(&ctl, "competitor_tables", "version", Some("a signature")).await;
+        names_the_missing_key(computed().await, "prices compute");
+        names_the_missing_key(drafted().await, "prices draft compute");
+
+        ctl.client
+            .execute("drop table competitor_tables", vec![])
+            .await
+            .expect("dropped");
+        for said in [
+            computed().await.map(|_| ()).expect_err("no table"),
+            drafted().await.map(|_| ()).expect_err("no table"),
+        ] {
+            let said = format!("{said:#}");
+            assert!(said.contains("azctl schema apply"), "{said}");
+        }
+    });
+}
+
 /// The local environment asks nobody to make a key first.
 #[test]
 fn the_first_prices_apply_in_dev_makes_the_map_key() {
