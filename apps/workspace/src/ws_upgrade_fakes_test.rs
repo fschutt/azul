@@ -16,7 +16,7 @@ fn said(server: &UpgradeServer, tag: &str) -> Output {
 #[test]
 fn only_the_scripts_of_the_upgrade_are_answered() {
     let server = UpgradeServer::default();
-    assert!(server.answer(HOST, "echo AZ-STALWART=").is_none());
+    assert!(server.answer(HOST, "ask stalwart version_of").is_none());
     assert!(server.answer(HOST, "curl http://127.0.0.1/healthz/ready").is_none(), "the health is the sample server's own");
     assert!(server.answer(HOST, &script("preflight")).is_some());
     assert!(server.answer(HOST, "VER='v1.4.0'\nREPLACE=1\nDIR=\"/opt/stalwart/releases/$VER-$CLI_VER\"\n").is_some(), "the fetch of the program is answered");
@@ -71,7 +71,7 @@ fn an_unreachable_server_answers_no_script_and_says_which_host() {
 #[test]
 fn the_versions_script_shows_the_version_that_runs() {
     let server = UpgradeServer::default();
-    let facts = "AZ-STALWART=Stalwart Mail Server 1.2.4\nAZ-DRIVE=azdrive 0.2.0\n";
+    let facts = "AZ-SAID stalwart Stalwart Mail Server 1.2.4\nAZ-CODE stalwart 0\n";
     assert_eq!(server.facts(facts), facts);
     let download = "VER='v1.4.0'\nCLI_VER='v2.0.1'\nREPLACE=1\nDIR=\"/opt/stalwart/releases/$VER-$CLI_VER\"\n";
     assert!(server.answer(HOST, download).expect("download").is_ok());

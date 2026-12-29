@@ -419,10 +419,6 @@ criteria = "safe-to-deploy"
 version = "2.0.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.bindgen]]
-version = "0.65.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.bit-vec]]
 version = "0.10.2"
 criteria = "safe-to-run"
@@ -461,6 +457,11 @@ criteria = "safe-to-deploy"
 [[exemptions.bitstream-io]]
 version = "2.6.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.bitstream-io]]
+version = "4.10.0"
+criteria = "safe-to-deploy"
+notes = "Not read. Looked at only: the crate forbids unsafe code, has no build script, and names no file, network, process or environment access outside its doc comments. 2.6.0 stays in the tree beside it. Used by the AV1 encoder rav1e."
 
 [[exemptions.bitvec]]
 version = "1.1.1"
@@ -502,6 +503,11 @@ criteria = "safe-to-deploy"
 [[exemptions.blocking]]
 version = "1.7.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.blowfish]]
+version = "0.10.0"
+criteria = "safe-to-deploy"
+notes = "Read: the whole difference 0.9.1 -> 0.10.0, not 0.9.1 itself. The macro that wrote the cipher traits is now written-out impls for the RustCrypto traits of cipher 0.5; the S-box and P-array tables are unchanged. No unsafe, build script, I/O or environment access. Used by bcrypt-pbkdf and azlin-crypto."
 
 [[exemptions.bon]]
 version = "3.10.3"
@@ -694,10 +700,6 @@ criteria = "safe-to-deploy"
 notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
 
 [[exemptions.cfg-if]]
-version = "0.1.10"
-criteria = "safe-to-deploy"
-
-[[exemptions.cfg-if]]
 version = "1.0.5"
 criteria = "safe-to-deploy"
 
@@ -794,10 +796,6 @@ notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.cmov]]
 version = "0.5.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.cocoa-foundation]]
-version = "0.2.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.codepage]]
@@ -913,14 +911,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.core-graphics]]
 version = "0.23.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.core-media-sys]]
-version = "0.1.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.core-video-sys]]
-version = "0.1.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.coreaudio-rs]]
@@ -2985,10 +2975,6 @@ version = "0.1.2"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
-[[exemptions.metal]]
-version = "0.18.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.microdns]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
@@ -3080,14 +3066,6 @@ notes = "embedded engine, 2026-12-16, owner go"
 version = "0.8.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.mozjpeg]]
-version = "0.10.13"
-criteria = "safe-to-deploy"
-
-[[exemptions.mozjpeg-sys]]
-version = "2.2.3"
-criteria = "safe-to-deploy"
-
 [[exemptions.mp4]]
 version = "0.14.0"
 criteria = "safe-to-deploy"
@@ -3148,15 +3126,7 @@ criteria = "safe-to-deploy"
 version = "1.0.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.nanorand]]
-version = "0.7.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.nanospinner]]
-version = "0.3.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.nasm-rs]]
 version = "0.3.2"
 criteria = "safe-to-deploy"
 
@@ -3214,26 +3184,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.no_std_io2]]
 version = "0.9.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.nokhwa]]
-version = "0.10.11"
-criteria = "safe-to-deploy"
-
-[[exemptions.nokhwa-bindings-linux]]
-version = "0.1.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.nokhwa-bindings-macos]]
-version = "0.2.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.nokhwa-bindings-windows]]
-version = "0.4.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.nokhwa-core]]
-version = "0.1.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.nom]]
@@ -3417,10 +3367,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.objc2-system-configuration]]
 version = "0.3.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.objc_exception]]
-version = "0.1.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.objc_id]]
@@ -4317,10 +4263,6 @@ criteria = "safe-to-deploy"
 version = "0.6.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.rgb]]
-version = "0.8.53"
-criteria = "safe-to-deploy"
-
 [[exemptions.rich-clipboard]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
@@ -5093,8 +5035,9 @@ criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.tfd]]
-version = "0.1.2"
+version = "0.1.3"
 criteria = "safe-to-deploy"
+notes = "the azul project's own crate; its source at commit 56ec781 read, its 20 tests pass, seven of its dialogs tried by the owner on macOS 15.5; Cancel in a dialog not tried."
 
 [[exemptions.thiserror]]
 version = "2.0.21"
@@ -5463,14 +5406,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.uuid]]
 version = "1.29.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.v4l]]
-version = "0.14.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.v4l2-sys-mit]]
-version = "0.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.v_frame]]

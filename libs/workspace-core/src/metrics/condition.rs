@@ -97,6 +97,8 @@ pub enum Subject {
     /// A machine that builds and tests.
     Runner,
     /// The storage account. This app cannot read one yet.
+    /// A server of a network that is watched for break-ins, by its name in the network.
+    Watched,
     Storage,
     /// How many people, servers and domains there are.
     Workspace,
@@ -116,6 +118,7 @@ impl Subject {
             "domain" => Subject::Domain,
             "pages" => Subject::Website,
             "runner" => Subject::Runner,
+            "watch" => Subject::Watched,
             "storage" => Subject::Storage,
             _ => Subject::Workspace,
         }
@@ -129,6 +132,7 @@ impl Subject {
             Subject::Domain => Some("domain"),
             Subject::Website => Some("page"),
             Subject::Runner => Some("runner"),
+            Subject::Watched => Some("member"),
             Subject::Storage | Subject::Workspace => None,
         }
     }
@@ -160,7 +164,7 @@ impl Scope {
 pub fn faults_of(name: &str) -> &'static [Fault] {
     match azlin_metrics::model::info(name) {
         Some(info) if info.kind == Kind::State => match name {
-            "mail.dns.drift" | "domain.records.drift" | "drive.storage.down" => &[Fault::Any, Fault::Broken],
+            "mail.dns.drift" | "domain.records.drift" | "drive.storage.down" | "watch.alert" => &[Fault::Any, Fault::Broken],
             // 1 is a service on its way up, or an answer that could not be read
             "server.unit.failed" | "server.reach.down" => &[Fault::Broken],
             _ => &[Fault::Any],

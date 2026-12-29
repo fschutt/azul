@@ -1,5 +1,8 @@
 //! An account that version 1 of this library wrote (testdata/account-v1.pack, made on 22 December 2026 by the library as of 2731f96a9f; the keys in it
-//! are of nobody). It opens for all its members, before and after an owner has opened it with this version.
+//! are of nobody). It opens for all its members, before and after an owner has opened it with this version, and they read and write its files.
+//!
+//! Its logs and documents lie in folders that this version does not look for. So the space says that an older version made it. What version 1 let
+//! somebody do in a log is still looked at here, in the folder that it gave the log ([`old_log`]).
 //!
 //! The laptop and the phone are the owner's. Anna writes in "books" and manages "hers", where the owner has no role any more. Ben managed "books"
 //! and was removed. The pack holds what lay on the drive, and the keyring and the state folder of each computer: names and bytes, each with its
@@ -7,8 +10,10 @@
 //!
 //! With `NEW_OUT` the first two tests leave what they did in that folder, for the older version to look at.
 
+use azul_storage::ops::list_all;
+
 use super::*;
-use crate::log::{log_test::put_old_line, Line};
+use crate::log::{log_test::{old_log, put_old_line}, Line};
 
 const PACK: &[u8] = include_bytes!("../../testdata/account-v1.pack");
 const SERVICE: &str = "folder:old";
@@ -86,10 +91,10 @@ fn reads_everything(service: &Service, case: &str) {
         assert_eq!(drive.get(name).unwrap(), bytes, "{case}: {name}");
     }
     assert_eq!(space.versions("a.txt").unwrap().len(), 2, "{case}");
-    let lines = space.log("web").unwrap().read(1, 3).unwrap();
+    let lines = old_log(&space, "web").read(1, 3).unwrap();
     assert_eq!(texts(&lines), LINES, "{case}");
     assert_eq!((lines[1].by.as_str(), lines[1].role, lines[1].rank), ("ben", None, None), "{case}");
-    assert_eq!(texts(&space.log("web").unwrap().read(3, 1).unwrap()), ["of the owner"], "{case}");
+    assert_eq!(texts(&old_log(&space, "web").read(3, 1).unwrap()), ["of the owner"], "{case}");
 }
 
 /// The owner is first. From then on the older version says that it has to be updated.
@@ -101,13 +106,13 @@ fn an_account_of_version_1_opens_for_all_its_members() {
         assert_eq!(service.members().unwrap().len(), 2, "{name}");
         reads_everything(&service, name);
         service.space("books", false).unwrap().drive().unwrap().put(&format!("new of {name}"), b"x").unwrap();
-        service.space("books", false).unwrap().log("web").unwrap().append(&format!("new of {name}")).unwrap();
+        old_log(&service.space("books", false).unwrap(), "web").append(&format!("new of {name}")).unwrap();
     }
     assert!(old.pc("ben").connect().is_ok_and(|ben| ben.members().is_err()));
     let anna = old.pc("anna").connect().unwrap();
     assert_eq!(anna.space("hers", false).unwrap().drive().unwrap().get("hers.txt").unwrap(), b"hers");
     let owner = old.pc("laptop").connect().unwrap();
-    let all = owner.space("books", false).unwrap().log("web").unwrap().read(1, 20).unwrap();
+    let all = old_log(&owner.space("books", false).unwrap(), "web").read(1, 20).unwrap();
     assert_eq!(texts(&all)[3..], ["new of laptop", "new of phone", "new of anna"]);
     // The entry that raised the version, as the older program parses it: it looks at `v` after that.
     let people = owner.inner.people().unwrap().clone();
@@ -136,14 +141,14 @@ fn an_account_of_version_1_goes_on_until_an_owner_opens_it() {
     reads_everything(&anna, "anna");
     let space = anna.space("books", false).unwrap();
     space.drive().unwrap().put("new.txt", b"new").unwrap();
-    assert!(denied(space.log("web").unwrap().append("new")).contains("older version"));
+    assert!(denied(old_log(&space, "web").append("new")).contains("older version"));
     anna.space("hers", false).unwrap().grant("laptop", Role::Viewer).unwrap();
     anna.invite_device().unwrap();
     assert_eq!(anna.inner.people().unwrap().format, 1);
     old.leave("not-raised");
     let owner = old.pc("laptop").connect().unwrap();
     assert_eq!(owner.space("hers", false).unwrap().drive().unwrap().get("hers.txt").unwrap(), b"hers");
-    space.log("web").unwrap().append("new").unwrap();
+    old_log(&space, "web").append("new").unwrap();
 }
 
 /// Ben signs lines of version 1, which do not say in which state. They end with the first line of the new version, and he begins no old log.
@@ -153,17 +158,17 @@ fn a_removed_member_goes_on_in_no_log_of_version_1() {
     let ben = old.pc("ben").connect().unwrap();
     let laptop = old.pc("laptop").connect().unwrap();
     let space = laptop.space("books", false).unwrap();
-    let web = space.log("web").unwrap();
+    let web = old_log(&space, "web");
     assert!(web.is_settled().unwrap());
     put_old_line(&web, &ben, 1);
     put_old_line(&web, &ben, 2);
-    let rules = space.log("rules").unwrap();
+    let rules = old_log(&space, "rules");
     put_old_line(&rules, &ben, 1);
     assert_eq!(texts(&web.read(1, 20).unwrap()), LINES);
     assert!(rules.read(1, 20).unwrap().is_empty());
     let phone = old.pc("phone").connect().unwrap().space("books", false).unwrap();
-    assert_eq!(texts(&phone.log("web").unwrap().read(1, 20).unwrap()), LINES);
-    assert!(phone.log("rules").unwrap().read(1, 20).unwrap().is_empty());
+    assert_eq!(texts(&old_log(&phone, "web").read(1, 20).unwrap()), LINES);
+    assert!(old_log(&phone, "rules").read(1, 20).unwrap().is_empty());
 }
 
 #[test]
@@ -175,4 +180,20 @@ fn the_recovery_code_of_version_1_still_opens_everything() {
     assert!(old.pc("anna").connect().unwrap().members().is_err());
     owner.lockdown_cancel(&old.code).unwrap();
     reads_everything(&old.pc("anna").connect().unwrap(), "after a lockdown");
+}
+
+/// Somebody opens the log "web" of a space of version 1, or writes "plan" there. Under the name of today there would be an empty log and an empty "plan", and
+/// the old lines would look lost. The space says that an older version made it, no folder begins, and the files are there.
+#[test]
+fn a_space_of_version_1_says_that_an_older_version_made_it() {
+    let old = Old::unpack();
+    let service = old.pc("laptop").connect().unwrap();
+    let space = service.space("books", false).unwrap();
+    let folders = || -> Vec<String> { list_all(space.bucket.as_ref(), "").unwrap().into_iter().map(|object| object.key).collect() };
+    let before = folders();
+    for why in [denied(space.log("web").map(|_| ())), denied(space.document("plan").map(|_| ()))] {
+        assert!(why.contains("this space was made by an older version"), "{why}");
+    }
+    assert_eq!(folders(), before);
+    reads_everything(&service, "laptop");
 }

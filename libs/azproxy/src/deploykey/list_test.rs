@@ -131,7 +131,7 @@ fn a_list_of_the_owner_of_before_opens_nothing() {
     let own = control::proxy_fingerprint(&bed.proxy).unwrap();
     let list = next(HOST, &[own], None, &Change::Servers, NOW).unwrap();
     assert!(accept(&bed.proxy, &sign(&list, &new, NOW, &mut OsRng).unwrap(), NOW).unwrap().new);
-    assert!(take::settle(&bed.site, &crate::limits::Limits::default(), NOW).is_empty());
+    assert!(take::settle(&bed.site, &crate::deploykey::bed::roomy(), NOW).is_empty());
 }
 
 #[test]

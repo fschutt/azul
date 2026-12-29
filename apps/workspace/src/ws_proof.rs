@@ -22,6 +22,8 @@ use crate::{
     ws_access::AccessAct,
     ws_actions::{work, Act, Effect},
     ws_buy::BuyAct,
+    ws_ci::CiAct,
+    ws_ci_server::CiServerAct,
     ws_connect::ConnectAct,
     ws_databases::DatabasesAct,
     ws_drive::DriveAct,
@@ -220,6 +222,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         Act::Drive(act) => of_drive(act),
         Act::Mail(act) => of_mail(act),
         Act::Access(act) => of_access(act),
+        Act::Ci(act) => of_ci(act),
         // the mailbox gets a new password
         Act::Password(PasswordAct::Go) | Act::MakeMailbox(_) => touches(),
         Act::NewSite(NewAct::NewPassword(_)) => touches(),
@@ -308,7 +311,6 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::Vm(_)
         | Act::Upgrade(_)
         | Act::Runs(_)
-        | Act::Ci(_)
         | Act::People(_)
         | Act::Runners(_)
         | Act::Pages(_)
@@ -350,6 +352,14 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
 /// The dialog says that a secret is seen or changed.
 fn touches() -> Wants {
     Wants::Proof(Words::new("azworkspace-person-reason"))
+}
+
+/// A yes to an azci.json opens hosts, secrets and native jobs: a program that presses the button is no person.
+fn of_ci(act: &CiAct) -> Wants {
+    match act {
+        CiAct::Allow | CiAct::Server(CiServerAct::Start) => Wants::Proof(Words::new("azworkspace-ci-allow-reason")),
+        CiAct::Server(CiServerAct::Find | CiServerAct::Other | CiServerAct::Runs) | CiAct::PickFolder | CiAct::PickFile | CiAct::Open(_) | CiAct::Again | CiAct::Close | CiAct::OpenFlow(_) | CiAct::CloseFlow | CiAct::Job(_) | CiAct::Run | CiAct::Results(_) => Wants::Nothing,
+    }
 }
 
 fn of_secrets(act: &SecretsAct) -> Wants {
@@ -610,6 +620,7 @@ fn of_access(act: &AccessAct) -> Wants {
         AccessAct::Look
         | AccessAct::Successor(_)
         | AccessAct::Choose { .. }
+        | AccessAct::EndsAt { .. }
         | AccessAct::TakeStranger { .. }
         | AccessAct::Allow(_)
         | AccessAct::TakeForeign { .. }

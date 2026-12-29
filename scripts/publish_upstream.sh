@@ -41,7 +41,7 @@ publish_crates_io() {
   tar xzf "$krate" -C "$w" || { echo "::error::[crates.io] $krate does not unpack"; return 1; }
   # Already there? Then this version is published and re-publishing is an error
   # crates.io would raise anyway.
-  if curl -fsSL "https://crates.io/api/v1/crates/azul/$V" -o /dev/null 2>/dev/null; then
+  if curl -fsSL -m 60 "https://crates.io/api/v1/crates/azul/$V" -o /dev/null 2>/dev/null; then
     echo "  [crates.io] azul $V is already published"; return 0
   fi
   # --no-verify: a build here would run the build scripts of all dependencies

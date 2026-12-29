@@ -5,7 +5,7 @@ use azlin_sdt::sdtfile::{self, OpenOptions};
 use super::*;
 use crate::{
     deploykey::{
-        bed::{Bed, CLOSED, NOW},
+        bed::{roomy, Bed, CLOSED, NOW},
         list::May,
         take::{take_in, tickets},
         ticket::Do,
@@ -36,7 +36,7 @@ fn a_version_of_a_key_is_not_unpacked_on_a_full_disk_and_one_of_the_owner_is() {
     // The same file again, when there is room.
     let (path, signed) = bed.package(&secret, Do::Live, 5, CLOSED);
     assert!(take_in(&bed.site, &full(), NOW, &path, &signed).is_err());
-    assert!(take_in(&bed.site, &Limits::default(), NOW, &path, &signed).is_ok());
+    assert!(take_in(&bed.site, &roomy(), NOW, &path, &signed).is_ok());
     // The owner puts a repaired version there, full or not.
     let (bytes, _) = container_with(&bed.publisher, &authored(CLOSED), SITE, 9, &[("index.html", b"<h1>repaired</h1>")]);
     let path = bed.dir.path().join("repair.sdt");
@@ -63,18 +63,20 @@ fn the_unpacked_size_counts_and_not_the_one_of_the_package() {
 #[test]
 fn two_versions_do_not_count_the_same_room() {
     let bed = Bed::new();
-    let first = take(&bed.site, 1, &Limits::default()).unwrap();
+    // With 0 nobody would look at the disk at all.
+    let little = Limits { free_disk_mb: 1, ..Limits::default() };
+    let first = take(&bed.site, 1, &little).unwrap();
     std::thread::scope(|scope| {
         let (sender, second) = mpsc::channel();
-        let site = &bed.site;
-        scope.spawn(move || sender.send(take(site, 1, &Limits::default()).is_ok()).unwrap());
+        let (site, little) = (&bed.site, &little);
+        scope.spawn(move || sender.send(take(site, 1, little).is_ok()).unwrap());
         assert!(second.recv_timeout(Duration::from_millis(300)).is_err(), "the second waits until the first is on the disk");
         drop(first);
         assert_eq!(second.recv_timeout(Duration::from_secs(20)), Ok(true));
     });
     // One that has no room holds nobody up.
     assert_eq!(take(&bed.site, 1, &full()).unwrap_err().code, NO_ROOM);
-    assert!(take(&bed.site, 1, &Limits::default()).is_ok());
+    assert!(take(&bed.site, 1, &little).is_ok());
 }
 
 #[test]

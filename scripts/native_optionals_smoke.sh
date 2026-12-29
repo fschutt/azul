@@ -131,13 +131,17 @@ smoke_java() {
   "${JDK_BIN}java" -Djna.library.path="$LIB_DIR" -cp "$out/smoke:$out/classes:$JNA_JAR" NativeOptionals
 }
 
+# The folder of the JDK that `java` belongs to; empty when java does not say it.
+java_home() {
+  [ -n "${JAVA_HOME:-}" ] && { echo "$JAVA_HOME"; return; }
+  local home; home="$("${JDK_BIN}java" -XshowSettings:properties -version 2>&1 | tr -d '\r' | sed -n 's/^ *java.home = //p')"
+  [ -n "$home" ] && (cd "$home" && pwd)
+}
 smoke_scala() {
   java_classes || return 1
   local out="$WORK_DIR/scala"; rm -rf "$out"; mkdir -p "$out"
   # The JDK the classes were compiled with, not one scala-cli would fetch.
-  local jhome="${JAVA_HOME:-}"
-  [ -z "$jhome" ] && jhome="$(cd "$("${JDK_BIN}java" -XshowSettings:properties -version 2>&1 \
-    | sed -n 's/^ *java.home = //p')" 2>/dev/null && pwd)"
+  local jhome; jhome="$(java_home)"
   # A copy, so scala-cli's .scala-build / .bsp land in the work dir.
   cp "$SRC_DIR/scala.scala" "$out/" || return 1
   scala-cli run "$out/scala.scala" --server=false ${jhome:+--java-home "$jhome"} -J -Djna.library.path="$LIB_DIR" \
@@ -147,8 +151,7 @@ smoke_scala() {
 # ---- Kotlin -------------------------------------------------------------------
 smoke_kotlin() {
   local out="$WORK_DIR/kotlin"; rm -rf "$out"; mkdir -p "$out"
-  JAVA_HOME="${JAVA_HOME:-$(cd "$("${JDK_BIN}java" -XshowSettings:properties -version 2>&1 \
-    | sed -n 's/^ *java.home = //p')" 2>/dev/null && pwd)}" \
+  JAVA_HOME="$(java_home)" \
     kotlinc -J-Xmx8g -nowarn -cp "$JNA_JAR" "$CODEGEN_DIR/kotlin/Azul.kt" "$SRC_DIR/kotlin.kt" \
       -include-runtime -d "$out/smoke.jar" || return 1
   "${JDK_BIN}java" -Djna.library.path="$LIB_DIR" -cp "$out/smoke.jar:$JNA_JAR" com.azul.KotlinKt

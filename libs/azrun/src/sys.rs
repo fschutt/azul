@@ -291,29 +291,32 @@ pub struct Rules {
 pub struct Ear {
     #[cfg(target_os = "linux")]
     ear: azlin_syscalls::linux::Ear,
+    /// Where the process may connect to and listen: the watch does it for it.
+    #[cfg(target_os = "linux")]
+    ways: azlin_syscalls::ways::Ways,
 }
 
 /// Hears of the refused calls of a process as long as it is kept.
 #[derive(Debug)]
 pub struct Watching {
     #[cfg(target_os = "linux")]
-    _watching: Option<azlin_syscalls::linux::Watching>,
+    _watching: azlin_syscalls::linux::Watching,
 }
 
 impl Ear {
-    /// Says every refused call of the process to `heard`, once it was started.
+    /// Makes the connections of the process `child` for it, once it was started, and opens its port. Every refused call of it is said to `heard`.
     ///
     /// # Errors
     ///
-    /// The error of the system. The process is refused the calls all the same.
+    /// The error of the system. The process is refused the calls all the same, and has no connections and no port.
     #[cfg(target_os = "linux")]
-    pub fn count(self, heard: impl FnMut(azlin_syscalls::Refused) + Send + 'static) -> std::io::Result<Watching> {
-        let listener = self.ear.listener()?;
-        Ok(Watching { _watching: listener.map(|listener| azlin_syscalls::linux::watch(listener, heard)).transpose()? })
+    pub fn count(self, child: u32, heard: impl FnMut(azlin_syscalls::Refused) + Send + 'static) -> std::io::Result<Watching> {
+        let listener = self.ear.listener()?.ok_or_else(|| std::io::Error::other("the kernel gave no watch over its calls: another one stands above this azrun"))?;
+        Ok(Watching { _watching: azlin_syscalls::ways::serve(listener, child, self.ways, heard)? })
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub fn count(self, _heard: impl FnMut(azlin_syscalls::Refused) + Send + 'static) -> std::io::Result<Watching> {
+    pub fn count(self, _child: u32, _heard: impl FnMut(azlin_syscalls::Refused) + Send + 'static) -> std::io::Result<Watching> {
         Ok(Watching {})
     }
 }
@@ -327,10 +330,11 @@ impl Ear {
 #[cfg(target_os = "linux")]
 pub fn rules(walls: &crate::walls::Walls, who: azlin_syscalls::Who) -> std::io::Result<(Rules, Ear)> {
     use std::io;
-    let (calls, ear) = azlin_syscalls::linux::ready(who)?;
     let version = landlock::version();
+    let (calls, ear) = azlin_syscalls::linux::ready(who, azlin_syscalls::Signals::of_landlock(version))?;
+    let ear = Ear { ear, ways: ways_of(walls) };
     if version == 0 {
-        return Ok((Rules { fd: None, calls }, Ear { ear }));
+        return Ok((Rules { fd: None, calls }, ear));
     }
     let fd = landlock::begin(version)?;
     let named = |path: &std::path::Path, error: io::Error| io::Error::new(error.kind(), format!("the walls of the app: {}: {error}", path.display()));
@@ -355,7 +359,15 @@ pub fn rules(walls: &crate::walls::Walls, who: azlin_syscalls::Who) -> std::io::
             landlock::allow_port(&fd, *port, landlock::CONNECT)?;
         }
     }
-    Ok((Rules { fd: Some(fd), calls }, Ear { ear }))
+    Ok((Rules { fd: Some(fd), calls }, ear))
+}
+
+/// The doors of the app on 127.0.0.1, and its own port there.
+#[cfg(target_os = "linux")]
+fn ways_of(walls: &crate::walls::Walls) -> azlin_syscalls::ways::Ways {
+    use azlin_syscalls::ways::{Internet, Ways};
+    let doors: Vec<_> = walls.connect.iter().map(|door| std::net::SocketAddr::from(([127, 0, 0, 1], *door))).collect();
+    Ways { internet: if doors.is_empty() { Internet::Closed } else { Internet::Only(doors) }, listen: walls.bind.clone(), local: None, sockets: Vec::new() }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -368,7 +380,7 @@ pub fn rules(_walls: &crate::walls::Walls, _who: azlin_syscalls::Who) -> std::io
 #[cfg(unix)]
 pub fn enter_group(command: &mut Command, procs: std::fs::File) {
     use std::{io::Write, os::unix::process::CommandExt};
-    // SAFETY: the closure runs between fork and exec and makes one write(2) on a file that is open already; it takes no lock and allocates nothing.
+    // SAFETY: the closure runs between fork and exec and makes one write(2) on a file that is open already; it takes no lock and no new memory.
     unsafe {
         command.pre_exec(move || (&procs).write_all(b"0"));
     }
@@ -390,7 +402,7 @@ pub fn own_group(command: &mut Command, rules: Option<Rules>) {
     #[cfg(target_os = "linux")]
     let parent = i32::try_from(std::process::id()).unwrap_or(0);
     // SAFETY: the closure runs between fork and exec and calls only pthread_sigmask, sigemptyset, prctl, getppid and the calls of
-    // `close_the_rest_at_exec`, which are async-signal-safe, as are the calls of `landlock::enter` and `Ready::enter`; it takes no lock and allocates nothing.
+    // `close_the_rest_at_exec`, which are async-signal-safe, as are the calls of `landlock::enter` and `Ready::enter`; it takes no lock and no new memory.
     unsafe {
         command.pre_exec(move || {
             #[cfg(target_os = "linux")]
@@ -611,7 +623,7 @@ pub mod split {
             super::landlock::allow(&rules, version, read, super::landlock::READ)?;
             super::landlock::enter(rules.as_raw_fd())?;
         }
-        azlin_syscalls::linux::install_last()?;
+        azlin_syscalls::linux::install_last(azlin_syscalls::Signals::of_landlock(version))?;
         Ok(version)
     }
 

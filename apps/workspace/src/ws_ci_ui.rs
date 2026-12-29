@@ -83,7 +83,9 @@ fn cause_words(cause: &Cause) -> Words {
         Cause::Native(program) => needs(program),
         Cause::NoTool(program) => Words::new("azworkspace-ci-why-no-tool").arg("name", program),
         Cause::MadeUp => Words::new("azworkspace-ci-why-made-up"),
-        Cause::LineBreak(program) => Words::new("azworkspace-ci-why-line-break").arg("name", program),
+        Cause::Target(name) => Words::new("azworkspace-ci-why-target").arg("name", name),
+        Cause::GitPackage { package, repository } => Words::new("azworkspace-ci-why-git-package").arg("name", package).arg("repository", repository),
+        Cause::FromJob { program, maker } => Words::new("azworkspace-ci-why-from-job").arg("name", program).arg("job", maker),
         Cause::Container => Words::new("azworkspace-ci-why-container"),
         Cause::Services => Words::new("azworkspace-ci-why-services"),
         Cause::NotRead(file) => Words::new("azworkspace-ci-why-not-read").arg("name", file),
@@ -338,6 +340,7 @@ fn ask_words(ask: &Ask) -> Words {
             .arg("memory", (limits.memory >> 10).to_string())
             .arg("disk", (limits.disk >> 10).to_string())
             .arg("minutes", limits.minutes.to_string()),
+        Ask::Environment(name) => Words::new("azworkspace-ci-ask-environment").arg("name", name),
         Ask::CommitStatus => Words::new("azworkspace-ci-ask-results"),
         Ask::Without { step, job, .. } => Words::new("azworkspace-ci-ask-without").arg("step", beside(&format!("{step:?}"), job)),
     }

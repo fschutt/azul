@@ -653,16 +653,16 @@ pub fn regenerate_layout(
     let packs = false;
     #[cfg(feature = "web-package")]
     let user_dom = if packs { crate::web_package::with_menu_bar(user_dom) } else { user_dom };
-    // Inject software menubar on Linux before `create_from_dom` so its `.with_css` rules are
-    // scoped in the main flatten pass (skipped when using native/global menus).
+    // Linux: the window draws its menu bar itself, on every desktop. Before `create_from_dom`, so
+    // that the `.with_css` rules of the bar are scoped in the main flatten pass.
     #[cfg(target_os = "linux")]
-    let user_dom = if packs { user_dom } else { inject_software_menubar(user_dom, settings) };
+    let user_dom = if packs { user_dom } else { inject_software_menubar(user_dom) };
     // X11 on a macOS host (`x11-macos`, `AZ_BACKEND=x11`): NSApplication never
     // starts, so there is no app menu to hand the bar to - the window carries
     // the software bar exactly as it does under an X11 session on Linux.
     #[cfg(all(az_x11, not(target_os = "linux")))]
     let user_dom = if !packs && crate::desktop::shell2::common::x11_host::active() {
-        inject_software_menubar(user_dom, settings)
+        inject_software_menubar(user_dom)
     } else {
         user_dom
     };
@@ -2443,19 +2443,11 @@ fn inject_software_titlebar(
     container
 }
 
-/// Prepends a software menu bar above `user_dom` before `create_from_dom` on Linux/X11 when the
-/// DOM declares a menu bar and no native GNOME/KDE global menu is active.
+/// The page with the menu bar it declares drawn above it; a page without menus stays as it is. No
+/// desktop shows the bar instead: GNOME took the menus of programs out of its top bar in version
+/// 3.32, so on Ubuntu a bar that the window does not draw is a File menu that nobody can find.
 #[cfg(az_x11)]
-fn inject_software_menubar(
-    user_dom: azul_core::dom::Dom,
-    settings: &crate::desktop::app_settings::AppSettings,
-) -> azul_core::dom::Dom {
-    if crate::desktop::shell2::linux::gnome_menu::should_use_gnome_menus(
-        &settings.linux,
-        &settings.platform,
-    ) {
-        return user_dom;
-    }
+fn inject_software_menubar(user_dom: azul_core::dom::Dom) -> azul_core::dom::Dom {
     let menu = match user_dom.root.get_menu_bar() {
         Some(boxed_menu) => boxed_menu.clone(),
         None => return user_dom,

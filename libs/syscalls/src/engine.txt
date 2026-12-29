@@ -1,48 +1,49 @@
 # The system calls that the engine of an app needs (Wasmer, its C library and the threads that it starts), by the names of calls.txt. A call that is not
 # here ends with ENOSYS in the app's process and is counted: a guest inside the engine cannot make one, so somebody got out.
 # `quiet` is closed too, and not counted: programs ask for these and go on without them.
+# `pretend` answers "done" and does nothing: Landlock does not look at the mode of a file, so an app could make the files of another site unreadable by
+# their path. All apps run as one user, and a program such as WordPress sets the mode of a file after an upload and stops when that fails. For `fchmod` the
+# watch looks at the open file: it sets the mode of one that the app writes, and one that it only reads keeps its mode.
 # `host` is open besides, for the process that has the engine for the server functions: it splits off a process for each sandbox and builds its walls.
 # `last` is closed for good in such a sandbox, once its walls stand.
+# A `*` says that the call has kinds (commands, options, flags) that this list does not name: all of them are open, also one that a newer kernel brings.
+# Example: every flag of `mmap`. Some calls of `asked` have one too: of `setsockopt` a few settings are refused, and every other one is open.
+# A test counts the stars, so that a new one is a decision.
+# `ci` is open besides, for the engine of a step in azci ([`Who::CiEngine`]).
 [open]
 accept
-accept4
+accept4 *
 access
-arch_prctl
-bind
+arch_prctl *
 brk
-chmod
 clock_getres
 clock_gettime
 clock_nanosleep
 close
 close_range
-connect
 dup
 dup2
 dup3
 epoll_create
 epoll_create1
-epoll_ctl
+epoll_ctl *
 epoll_pwait
 epoll_wait
 eventfd
-eventfd2
+eventfd2 *
 execve
 exit
 exit_group
 faccessat
-faccessat2
-fadvise64
-fchmod
-fchmodat
-fcntl
+faccessat2 *
+fadvise64 *
 fdatasync
 flock
 fstat
 fstatfs
 fsync
 ftruncate
-futex
+futex *
 getcpu
 getcwd
 getdents64
@@ -56,31 +57,27 @@ getrandom
 getrlimit
 getrusage
 getsockname
-getsockopt
+getsockopt *
 gettid
 gettimeofday
 getuid
 link
-linkat
-listen
-lseek
+linkat *
+lseek *
 lstat
-madvise
-membarrier
+madvise *
+membarrier *
 mkdir
 mkdirat
-mmap
-mprotect
-mremap
+mmap *
+mprotect *
+mremap *
 msync
 munmap
 nanosleep
 newfstatat
-open
-openat
-openat2
 pipe
-pipe2
+pipe2 *
 poll
 ppoll
 pread64
@@ -92,11 +89,11 @@ read
 readlink
 readlinkat
 readv
-recvfrom
-recvmsg
+recvfrom *
+recvmsg *
 rename
 renameat
-renameat2
+renameat2 *
 restart_syscall
 rmdir
 rseq
@@ -111,34 +108,36 @@ sched_getparam
 sched_getscheduler
 sched_yield
 select
-sendmmsg
-sendmsg
-sendto
 set_robust_list
 set_tid_address
-setsockopt
 shutdown
 sigaltstack
 stat
 statfs
-statx
+statx *
 symlink
 symlinkat
 sysinfo
 tgkill
 time
 times
-truncate
 umask
 uname
 unlink
-unlinkat
+unlinkat *
 utimensat
 wait4
-waitid
+waitid *
 write
 writev
 [asked]
+open *
+openat *
+fcntl
+sendmmsg *
+sendmsg *
+sendto *
+setsockopt *
 prctl
 prlimit64
 clone
@@ -146,6 +145,13 @@ ioctl
 socket
 socketpair
 fallocate
+connect
+bind
+listen
+fchmod
+[pretend]
+chmod
+fchmodat
 [quiet]
 clone3
 copy_file_range
@@ -154,6 +160,7 @@ io_uring_setup
 mbind
 mlock
 mlock2
+openat2
 pidfd_open
 pkey_alloc
 pkey_free
@@ -168,9 +175,9 @@ splice
 fork
 kill
 landlock_add_rule
-landlock_create_ruleset
-landlock_restrict_self
-seccomp
+landlock_create_ruleset *
+landlock_restrict_self *
+seccomp *
 setpgid
 setpriority
 setrlimit
@@ -185,5 +192,9 @@ landlock_create_ruleset
 landlock_restrict_self
 seccomp
 setpgid
+setpriority
 signalfd
 signalfd4
+[ci]
+chmod
+fchmodat

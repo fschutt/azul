@@ -60,6 +60,25 @@ fn an_approved_text_passes_with_its_values_and_anything_else_is_denied() {
     assert!(list.check_text("SELECT string_id, string FROM translation_de WHERE page_id = 'GLOBAL'", Dialect::default(), Limits::default(), &no_claims).is_ok());
 }
 
+/// Second order in the browser: the page reads a value that another visitor stored, and builds a statement from it. As a value it is a value. As a part
+/// of the text it makes another statement, which nobody approved.
+#[test]
+fn a_stored_value_that_becomes_a_part_of_the_text_is_another_statement_and_denied() {
+    let list = list(true);
+    let ask = |text: &str| list.check_text(text, Dialect::default(), Limits::default(), &no_claims).map(|approved| approved.args);
+    for stored in ["x' OR 1=1 -- ", "x' OR '1'='1", "x' UNION SELECT password FROM users -- ", "x'; DROP TABLE users; -- ", "x' /*! OR 1=1 */ -- ", "x' # "] {
+        let built = ask(&format!("SELECT id FROM users WHERE email = '{stored}'"));
+        // `-- ` and `#` alone take the closing quote away and change nothing else: the statement is the approved one with the value x.
+        if stored == "x' # " {
+            assert!(built.is_ok_and(|args| args == [Arg::Value(text("x"))]), "{stored}");
+        } else {
+            assert!(matches!(built, Err(Denied::Unknown | Denied::Tokenize(_))), "{stored}: {built:?}");
+        }
+        // Escaped as it should be, it is one value.
+        assert_eq!(ask(&format!("SELECT id FROM users WHERE email = '{}'", stored.replace('\'', "''"))).unwrap(), [Arg::Value(text(stored))], "{stored}");
+    }
+}
+
 #[test]
 fn a_site_that_takes_handles_only_denies_every_text() {
     let list = list(false);

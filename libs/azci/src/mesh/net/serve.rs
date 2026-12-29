@@ -44,6 +44,7 @@ use tokio::sync::{oneshot, watch, Semaphore};
 use crate::clock::{now_ms, now_s};
 use crate::job::{Spec, Store};
 use crate::mesh::listener::LetsIn;
+use crate::native_sent;
 use crate::refusal::{Fault, Refusal};
 use crate::rights::{kinds_of, Applied, Kinds, Origin, Size};
 use crate::textfmt::id12;
@@ -165,11 +166,13 @@ pub struct Server {
     nonces: Mutex<Nonces>,
     senders: Mutex<Senders>,
     /// The list of the members. Every link asks it at every record.
-    network: Arc<Network>,
+    pub(super) network: Arc<Network>,
     /// The keys that prove who this machine is.
     me: Arc<Me>,
     endpoint: Mutex<Option<Endpoint>>,
     jobs: Arc<Semaphore>,
+    /// The places of the native ones among them, one less: they leave one for the other jobs.
+    native_jobs: Arc<Semaphore>,
     /// The places of the jobs of workflow runs, counted apart from the single jobs.
     ci_jobs: Arc<Semaphore>,
     ci_slots: usize,
@@ -190,6 +193,12 @@ pub struct Server {
     lets_in: Mutex<LetsIn>,
     awake: Awake,
     pub quiet: bool,
+}
+
+/// What a job holds among the ones that run here at once.
+struct Places {
+    _job: tokio::sync::OwnedSemaphorePermit,
+    _native: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 /// A stranger connection of one address: the address is free for the next one when this is dropped.
@@ -263,6 +272,7 @@ impl Server {
             me,
             endpoint: Mutex::new(None),
             jobs: Arc::new(Semaphore::new(MAX_JOBS)),
+            native_jobs: Arc::new(Semaphore::new(MAX_JOBS - 1)),
             ci_jobs: Arc::new(Semaphore::new(crate::ci_box::slots())),
             ci_slots: crate::ci_box::slots(),
             sums: Semaphore::new(1),
@@ -852,7 +862,7 @@ impl Server {
         for job in crate::ci_box::going(store) {
             let (Ok(permit), Some(running)) = (self.ci_jobs.clone().try_acquire_owned(), self.exec.open(&job.code.text())) else { continue };
             let me = self.clone();
-            tokio::spawn(async move { me.watch_alone(running, permit).await });
+            tokio::spawn(async move { me.watch_alone(running, Places { _job: permit, _native: None }).await });
         }
     }
 
@@ -967,6 +977,7 @@ impl Server {
             Ask::JoinRelay { ask, code, fp, hint } => self.relay_stream(session, member, talk, (&ask, &code, &fp), hint).await,
             Ask::Leave { leave, keys } => self.leave_stream(session, member, &leave, &keys).await,
             Ask::Stats { ask } => super::stats_net::answer(self, &member.id_text(), talk, &ask).await,
+            Ask::Alert => super::alert_net::answer(self, member.id, talk, body).await,
             Ask::SealKey { n } => {
                 // a member that wants to send a job with secrets gets a key for them, made for that one job and signed
                 self.takes_from(&member.id_text())?;
@@ -1122,6 +1133,10 @@ impl Server {
     fn takes(&self, sender: &str, command: &str) -> Result<(), Refusal> {
         let (applied, origin) = (self.applied()?, Origin::Member(sender));
         applied.takes_from(origin)?;
+        if native_sent::is_ask(command) {
+            let ask = native_sent::Ask::parse(command).map_err(Refusal::Unjudged)?;
+            return ask.may_run(&applied, rights::native_of_members(&self.home)?, sender, &|repository| super::approved::find_at(&self.home, &|| Ok(self.home.clone()), repository));
+        }
         if crate::ci_ask::is_ask(command) {
             applied.takes(&Kinds::default(), origin, Size::here())?;
             return applied.may_see_all(crate::ci_ask::Ask::parse(command).map_err(Refusal::Unjudged)?.secrets.iter().map(String::as_str));
@@ -1132,6 +1147,9 @@ impl Server {
     /// Whether a job here may have every secret of `pack`. One that the job of a workflow does not name does not come in beside the others.
     fn may_have(&self, command: &str, pack: &[u8]) -> Result<(), Refusal> {
         let values = crate::secrets::unpack(pack).map_err(Refusal::Unjudged)?;
+        if native_sent::is_ask(command) && !values.is_empty() {
+            return Err(Refusal::NativeBrings { what: crate::refusal::Brings::Secrets });
+        }
         self.applied()?.may_see_all(values.keys().map(String::as_str))?;
         if crate::ci_ask::is_ask(command) {
             let told = crate::ci_ask::Ask::parse(command).map_err(Refusal::Unjudged)?.secrets;
@@ -1404,11 +1422,18 @@ impl Server {
             spec.command = crate::tool_use::received_command(&spec.command);
             // the settings of this machine come before the nonce, the secrets and the files
             self.takes(&sender, &spec.command)?;
+            if native_sent::is_ask(&spec.command) {
+                native_sent::brings_nothing(&spec, &[])?;
+            }
             if spec.command.trim().is_empty() || spec.command.len() > MAX_COMMAND_BYTES || spec.tools.len() > MAX_TOOLS {
                 return Err("the job has no command, a command over the cap or too many tools".into());
             }
             let (places, most) = if crate::ci_ask::is_ask(&spec.command) { (&self.ci_jobs, self.ci_slots) } else { (&self.jobs, MAX_JOBS) };
-            let permit = places.clone().try_acquire_owned().map_err(|_| format!("the box runs {most} jobs already"))?;
+            let native = match native_sent::is_ask(&spec.command) {
+                true => Some(self.native_jobs.clone().try_acquire_owned().map_err(|_| format!("the box runs {} native jobs of other machines already", MAX_JOBS - 1))?),
+                false => None,
+            };
+            let permit = Places { _job: places.clone().try_acquire_owned().map_err(|_| format!("the box runs {most} jobs already"))?, _native: native };
             // the nonce is taken last: a job the box refuses for a reason of its own (a full box, a bad command) leaves the table as it was
             locked(&self.nonces).take(&job.nonce, job.expires, now, &sender)?;
             let secrets = match &job.sealed {
@@ -1435,6 +1460,14 @@ impl Server {
         talk.say(&Said::Accepted).await.map_err(s)?;
         self.say(&format!("job from {}: {}", member.name, crate::textfmt::one_line(spec.command.lines().next().unwrap_or(""), 200)));
         let not_begun = |why: String| Said::Failed { why, begun: Begun::No };
+        let room = {
+            let (exec, spec) = (self.exec.clone(), spec.clone());
+            saying(talk, tokio::task::spawn_blocking(move || exec.room(&spec))).await.map_err(s)?
+        };
+        if let Err(why) = room {
+            self.say(&format!("a job from {} does not start: {why}", member.name));
+            return talk.reply(&Said::NotAllowed { refusal: why.to_json(), begun: Begun::No }, &[]).await.map_err(s);
+        }
         let files = match saying(talk, self.take_files(&session.link, &job.tree, &spec)).await {
             Ok(files) => files,
             Err(why) => {
@@ -1500,7 +1533,7 @@ impl Server {
 
     /// A job that runs on its own: the box looks at it until it has ended (and stops it when it runs too long). The place it holds
     /// among the jobs the box runs at once is free again after that.
-    async fn watch_alone(&self, mut running: Box<dyn Running>, permit: tokio::sync::OwnedSemaphorePermit) {
+    async fn watch_alone(&self, mut running: Box<dyn Running>, permit: Places) {
         let began = Instant::now();
         let mut over_time = false;
         loop {
@@ -1565,7 +1598,7 @@ impl Server {
                 talk.log(format!("[box {}] the job ran over {} hours and was cancelled\n", self.name, MAX_JOB_S / 3600).as_bytes(), false).await.map_err(s)?;
             }
         };
-        let (status, exit, seconds, count) = (JobStatus::of_word(&finished.status), finished.exit.map(i64::from), finished.seconds, finished.outputs.len());
+        let (status, exit, seconds, count) = (finished.status, finished.exit.map(i64::from), finished.seconds, finished.outputs.len());
         let listed = tokio::task::spawn_blocking(move || list_outputs(&finished)).await.map_err(s)?;
         let (outputs, list, paths) = match listed {
             Ok(Listed { list, paths }) => (Outputs::Listed { count }, list, paths),
@@ -1738,7 +1771,7 @@ async fn saying<T>(talk: &mut Talk, work: impl std::future::Future<Output = T>) 
 /// What a box says of a job: that it runs, or how it ended.
 fn state_message(job: String, finished: Option<Finished>) -> Said {
     match finished {
-        Some(finished) => Said::JobState { job, status: JobStatus::of_word(&finished.status), exit: finished.exit.map(i64::from), seconds: finished.seconds },
+        Some(finished) => Said::JobState { job, status: finished.status, exit: finished.exit.map(i64::from), seconds: finished.seconds },
         None => Said::JobState { job, status: JobStatus::Running, exit: None, seconds: 0 },
     }
 }
@@ -1756,25 +1789,16 @@ fn list_outputs(finished: &Finished) -> Result<Listed, String> {
     }
     let (mut manifest, mut paths, mut total) = (Manifest::default(), Vec::new(), 0u64);
     for name in &finished.outputs {
-        let path = finished.work.join(name);
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{name}: {e}"))?;
-        if !meta.is_file() {
-            return Err(format!("{name} is no file any more"));
-        }
-        total = total.saturating_add(meta.len());
+        // a job can leave a link to a file of this machine in the place of its file, of a folder above it and of its whole folder
+        let open = crate::step_read::file(&finished.work, name)?;
+        let (size, exec) = (open.size, open.mode & 0o111 != 0);
+        total = total.saturating_add(size);
         if total > MAX_OUTPUT_BYTES {
             return Err(format!("they are over {} GiB", MAX_OUTPUT_BYTES >> 30));
         }
-        let id = blobs::id_of_file(&path)?;
-        #[cfg(unix)]
-        let exec = {
-            use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o111 != 0
-        };
-        #[cfg(not(unix))]
-        let exec = false;
-        manifest.entries.push(Entry { path: name.clone(), id: id.clone(), size: meta.len(), exec, link: None });
-        paths.push((id, path));
+        let id = crate::replicate::sha384_of_reader(open.bytes()).map_err(|e| format!("{name}: {e}"))?;
+        manifest.entries.push(Entry { path: name.clone(), id: id.clone(), size, exec, link: None });
+        paths.push((id, finished.work.join(name)));
     }
     let list = manifest.to_bytes();
     if list.len() > MAX_OUTPUT_LIST {

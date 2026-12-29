@@ -31,6 +31,7 @@ use crate::{
     approval::{Hosts, Loaded, Withheld},
     apt,
     azci_approve::{Files, Sent},
+    branches::Stands,
     check, ci_files,
     ci_ref::{self, RunRef},
     ci_remote::{self, Away, Snapshot},
@@ -39,13 +40,18 @@ use crate::{
     expr::Tri,
     ci_cache::{self, Memory},
     ci_handover, ci_pages, ci_secrets, own_lane,
-    dircache::Listing,
+    dircache::{Listing, Shelf},
+    door_guest::{Feature, Has},
     end::{self, Basis, Cause, Judged, Left, Part, Silent, Standing, Verdict},
     job::{Code, Status, Store},
     job_run::{self, Act},
+    own_size::Size,
     refusal::Refusal,
     runner, system,
     plan,
+    process_id::{self, Note, Runs},
+    rust_target::Checked,
+    standing::KeptFor,
     terminal::plain,
     tool_version::{self, Ours, Program},
     verdict::{self, JobVerdict, Lane},
@@ -127,6 +133,8 @@ pub struct Entry {
     pub stays: Option<String>,
     /// It deploys the pages of the workflow (`ci_pages.rs`).
     pub pages: Option<ci_pages::Deploy>,
+    /// The targets of its cargo commands, and what the WASM lane makes of each.
+    pub targets: Vec<Checked>,
 }
 
 /// One `actions/cache` step of a job, as planned.
@@ -373,6 +381,7 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
                 print: None,
                 secrets: ci_secrets::read_by(job).into_iter().collect(),
                 pages: ci_pages::deploy_of(workflow, job),
+                targets: verdict.map(|verdict| verdict.targets.clone()).unwrap_or_default(),
             }
         })
         .collect()
@@ -863,11 +872,12 @@ pub fn summary(run: Code, event: &str, entries: &[Entry], done: &[Done], slots: 
         let node = if done.node.is_empty() { String::new() } else { format!(" on {}", done.node) };
         let cache = if done.cache.is_empty() { String::new() } else { format!("[{}]", done.cache) };
         let log = done.job.map_or(String::new(), |n| format!("(azci logs {n})"));
+        let targets = entry.targets.iter().filter_map(Checked::text).collect::<Vec<_>>().join("; ");
         let without = if done.without.is_empty() { String::new() } else { format!("passed without: {}", end::told(&done.without)) };
         let parts = match &done.end {
-            Final::Passed => vec![format!("{}{node}", done.job.map_or(String::new(), |n| format!("job {n}"))), done.basis.text(), without, done.note.clone(), cache],
-            Final::Unchanged(since) => vec![format!("unchanged since run {since}{node}"), done.basis.text()],
-            Final::Partly(_) => vec![done.end.reason(), log, done.basis.text(), done.note.clone(), cache],
+            Final::Passed => vec![format!("{}{node}", done.job.map_or(String::new(), |n| format!("job {n}"))), done.basis.text(), without, targets, done.note.clone(), cache],
+            Final::Unchanged(since) => vec![format!("unchanged since run {since}{node}"), done.basis.text(), targets],
+            Final::Partly(_) => vec![done.end.reason(), log, done.basis.text(), targets, done.note.clone(), cache],
             Final::Failed(why) | Final::TimedOut(why) | Final::Lost(why) | Final::Blocked(why) => vec![why.clone(), log, done.note.clone(), cache],
             Final::StoppedAnswering(_) => vec![done.end.reason(), log, done.note.clone(), cache],
             Final::Cancelled => vec![log],
@@ -898,6 +908,7 @@ pub fn summary_json(run: Code, event: &str, entries: &[Entry], done: &[Done], ve
             let mut row = json!({
                 "id": e.id, "key": e.key, "file": e.file.display().to_string(),
                 "seconds": d.seconds, "job": d.job.map(|c| c.to_string()), "node": d.node, "note": d.note, "cache": d.cache,
+                "rust_targets": e.targets.iter().map(Checked::json).collect::<Vec<_>>(),
             });
             d.end.put_into(&mut row, &d.without);
             d.basis.put_into(&mut row);
@@ -1100,13 +1111,26 @@ pub fn dry_json(event: &str, entries: &[Entry], slots: usize, nodes: &[&str], me
 // ---------------------------------------------------------------------------------------------------------------
 // the real launcher: one `azci job` for each job
 
-/// A name that is safe as a file name, and one name for one id: an id that is such a name keeps it, any other id (a character that
-/// a file name refuses, more than 80 characters, a dot at the start, or `run`, the name of a file of the run) becomes its
-/// first 64 safe characters, a dash and 8 hex digits of the digest of the whole id.
+/// The names in the folder of a run that belong to the run itself (`run.json`, `event.json`, `watch.log`, the inputs), so to no job of it.
+const OWN_NAMES: [&str; 4] = ["run", "event", "watch", "inputs"];
+
+/// Whether Windows takes this name for a device, whatever follows a dot in it.
+fn is_a_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let numbered = |kind: &str| stem.strip_prefix(kind).is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()));
+    matches!(stem, "con" | "prn" | "aux" | "nul") || numbered("com") || numbered("lpt")
+}
+
+/// A name that is safe as a file name, and one name for one id, also on the disks of macOS and Windows, where `Build` and `build` are one file.
+/// An id in small letters that is such a name keeps it. Any other id becomes its first 64 safe characters, a dash and 8 hex digits of the digest
+/// of the whole id: one with a capital letter or a character that a file name refuses, one of more than 80 characters, one with a dot at an
+/// end, a name of the run itself, a device of Windows, and one that looks as if it had got such digits already.
 pub fn slug(id: &str) -> String {
     let text: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();
-    let own = text == id && !text.is_empty() && text.chars().count() <= 80 && !text.starts_with('.') && text != "run";
-    if own {
+    let small = !text.chars().any(|c| c.is_ascii_uppercase());
+    let has_digits = text.rsplit_once('-').is_some_and(|(_, end)| end.len() == 8 && end.chars().all(|c| c.is_ascii_hexdigit()));
+    let own = text == id && small && !text.is_empty() && text.chars().count() <= 80 && !text.starts_with('.') && !text.ends_with('.');
+    if own && !has_digits && !OWN_NAMES.contains(&text.as_str()) && !is_a_device(&text) {
         return text;
     }
     let head: String = text.chars().take(64).enumerate().map(|(i, c)| if i == 0 && c == '.' { '_' } else { c }).collect();
@@ -1168,14 +1192,21 @@ pub fn read_log(path: &Path) -> LogRead {
 /// How a job ended, from the exit code of `azci job` and its JSON report ([`end::of_job`]). A job that ended without a report names the last line of
 /// its log: that line says why.
 pub fn outcome_of(exit: Option<i32>, report: &str, log: &str) -> Judged {
-    let judged = end::of_job(exit, &crate::ci_ask::report_in(report));
+    let doc = crate::ci_ask::report_in(report);
+    let judged = end::of_job(exit, &doc);
     let last = log.lines().rev().map(str::trim).find(|line| !line.is_empty());
     if let (Final::Failed(_), Some(line), true) = (&judged.end, last, report.trim().is_empty()) {
         let line: String = plain(line.trim_start_matches("AzCI: ")).chars().take(300).collect();
         let how = exit.map_or("a signal".to_string(), |c| format!("exit {c}"));
         return Judged::failed(format!("azci job ended with {how}: {line}"));
     }
-    judged
+    let Some(less) = Size::of_json(&doc["less"]).at_a_failure() else { return judged };
+    let end = match judged.end {
+        Final::Failed(why) => Final::Failed(format!("{why}; {less}")),
+        Final::TimedOut(why) => Final::TimedOut(format!("{why}; {less}")),
+        other @ (Final::Passed | Final::Partly(_) | Final::Cancelled | Final::Lost(_) | Final::StoppedAnswering(_) | Final::Skipped(_) | Final::LeftOut(..) | Final::Blocked(_) | Final::Unchanged(_)) => other,
+    };
+    Judged { end, ..judged }
 }
 
 /// The name that a job which `entry` waits for has in the file of the two: the one in the run can have the file in front ([`tell_apart`]).
@@ -1442,7 +1473,7 @@ impl Launcher for Spawner {
             // drop: `azci job` reads it before anything else and refuses a part of it; one that ended at once says why in its log
             let _ = std::io::Write::write_all(&mut stdin, &handed);
         }
-        let _ = crate::private::write(&self.dir.join(format!("{name}.pid")), child.id().to_string());
+        process_id::note_down(&self.dir.join(format!("{name}.pid")), child.id());
         Ok(Box::new(Child1 { child, began: Instant::now(), report: self.dir.join(format!("{name}.json")), log: self.dir.join(format!("{name}.log")), code, art, store: self.store.clone(), dir: self.dir.clone(), id: entry.id.clone() }))
     }
 }
@@ -1638,6 +1669,27 @@ fn forget_checkout(repo: &Path, tree: &Path) {
 /// In the folder of a run: the inputs of its dispatch.
 static INPUTS_FILE: &str = "inputs.json";
 
+/// The file beside it: whose job asked for the run.
+static STARTER_FILE: &str = "started-by.json";
+
+/// Whose job started the run in `dir`; `None`: a person or the watcher did.
+fn starter(dir: &Path) -> Result<Option<KeptFor>, String> {
+    let file = dir.join(STARTER_FILE);
+    if dir.as_os_str().is_empty() || !file.exists() {
+        return Ok(None);
+    }
+    serde_json::from_str(&crate::fsio::read_text_capped(&file, 1 << 16)?).map(Some).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// How a run stands that a job started: at most as high as that job. A job of a side branch that starts a release workflow on main hands it its inputs, so the
+/// run gets the rights of the side branch, and what it keeps is kept for that branch.
+fn held_down(stands: Stands, kept_for: KeptFor, starter: Option<KeptFor>) -> (Stands, KeptFor) {
+    match starter {
+        Some(by) if !by.is_main() => (if stands.gives_secrets() { Stands::StartedBelow } else { stands }, by),
+        Some(_) | None => (stands, kept_for),
+    }
+}
+
 /// The inputs that [`start_dispatch`] left for the run in `dir`.
 fn given_inputs(dir: &Path) -> Result<Option<Vec<String>>, String> {
     let file = dir.join(INPUTS_FILE);
@@ -1666,15 +1718,16 @@ pub fn main_worktree(root: &Path) -> PathBuf {
 }
 
 /// Starts the run of a workflow file as a call of a job asks for it (`gh workflow run`), and does not wait for it. `depth` says how many runs
-/// started one another before this one, `family` names the first of them. The inputs go over a file: they are on no command line.
-pub fn start_dispatch(store: &Store, root: &Path, file: &str, reference: &str, inputs: &[(String, String)], depth: usize, family: Option<&str>) -> Result<String, String> {
+/// started one another before this one, `family` names the first of them. The inputs go over a file: they are on no command line. `by`: whose job it is.
+#[allow(clippy::too_many_arguments)]
+pub fn start_dispatch(store: &Store, root: &Path, file: &str, reference: &str, inputs: &[(String, String)], by: &KeptFor, depth: usize, family: Option<&str>) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    start_with(&exe, store, root, file, reference, inputs, depth, family)
+    start_with(&exe, store, root, file, reference, inputs, by, depth, family)
 }
 
 /// [`start_dispatch`] with the program named.
 #[allow(clippy::too_many_arguments)]
-fn start_with(exe: &Path, store: &Store, root: &Path, file: &str, reference: &str, inputs: &[(String, String)], depth: usize, family: Option<&str>) -> Result<String, String> {
+fn start_with(exe: &Path, store: &Store, root: &Path, file: &str, reference: &str, inputs: &[(String, String)], by: &KeptFor, depth: usize, family: Option<&str>) -> Result<String, String> {
     if let Some(folder) = family.and_then(Code::parse).map(|code| store.root.join("ci").join(code.to_string())).filter(|folder| folder.is_dir()) {
         crate::fsio::locked(&folder.join(STARTS_FILE), || {
             let list = folder.join(STARTS_FILE);
@@ -1688,7 +1741,7 @@ fn start_with(exe: &Path, store: &Store, root: &Path, file: &str, reference: &st
     // said before anything starts
     Event::from_args(Some("workflow_dispatch"), &list)?;
     let (run, dir) = new_run(store)?;
-    crate::private::write(&dir.join(INPUTS_FILE), json!(list).to_string()).map_err(|e| format!("the run {run}: {e}"))?;
+    crate::private::write(&dir.join(INPUTS_FILE), json!(list).to_string()).and_then(|()| crate::private::write(&dir.join(STARTER_FILE), json!(by).to_string())).map_err(|e| format!("the run {run}: {e}"))?;
     // the worktree of this run goes when this run ends: the new one starts in the repository itself
     let root = &main_worktree(root);
     let branch = crate::github::ref_name(reference);
@@ -1819,7 +1872,7 @@ pub fn run_command(store: &Store, args: &[String], given: &crate::secrets::Given
     let _going = if options.dry {
         None
     } else {
-        let _ = crate::private::write(&dir.join("run.pid"), std::process::id().to_string());
+        process_id::note_down(&dir.join("run.pid"), std::process::id());
         Some(crate::fsio::lock_file_for(&dir.join(LOCK), Duration::from_secs(5))?.ok_or("another process drives this run already")?)
     };
     if let Some(inputs) = given_inputs(&dir)? {
@@ -1833,6 +1886,13 @@ pub fn run_command(store: &Store, args: &[String], given: &crate::secrets::Given
         None => (repo.clone(), None),
     };
     let result = run_in(store, &options, word.as_deref(), &root, at.as_ref(), run, &dir, (places.0.as_ref(), places.1.as_ref()));
+    // a tag that waits for a person is settled by this run, see tag_wait.rs
+    if let (Ok(_), false, Some(reference), Some(name)) = (&result, options.dry, &options.reference, options.at.as_ref().map(RunRef::full).filter(|name| name.starts_with(crate::tag_wait::TAGS))) {
+        let commit = crate::git::line_in(&repo, &["rev-parse", "--verify", &format!("{reference}^{{commit}}")]).map_err(|why| why.to_string());
+        if let Err(why) = commit.and_then(|commit| crate::tag_wait::built_by_hand(store, &repo, name, commit.trim())) {
+            eprintln!("AzCI: {name} may still be shown as waiting for a decision: {why}");
+        }
+    }
     if let Some(tree) = tree {
         forget_checkout(&repo, &tree);
     }
@@ -1882,6 +1942,16 @@ fn file_in(root: &Path, repo: &Path, file: &Path) -> PathBuf {
     }
 }
 
+/// What a run says about the network of its jobs in WASM; `None` when they have one.
+fn no_door_line(has: &Has) -> Option<String> {
+    match has {
+        Has::Here => None,
+        Has::WithTheRun => Some("the engine is not on this machine yet: a run fetches it".to_string()),
+        Has::No => Some("the engine of this machine gives a job in WASM no network, and an action the API of GitHub at most: the rule that opens the hosts of azci.json or of the workflows is not in force there yet".to_string()),
+        Has::NotKnown(why) => Some(format!("whether a job in WASM has a network is not known, so it gets none: {why}")),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, at: Option<&RunRef>, run: Option<Code>, dir: &Path, (logs_to, artifacts_to): (Option<&crate::location::Folder>, Option<&crate::location::Folder>)) -> Result<u8, String> {
     let from = check::repo_root().unwrap_or_else(|| root.to_path_buf());
@@ -1926,9 +1996,10 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     check::require_tool_list(&catalogue)?;
     let table = apt::Table::builtin();
     // the door of a job answers for GitHub and reaches what azci.json opens, when the engine of this machine has a way to it
-    let doors = native.is_none() && crate::door_guest::machine_has_one(store, !options.dry);
+    let door = native.is_none().then(|| crate::door_guest::machine_has(store, Feature::Door, !options.dry));
+    let doors = door.as_ref().is_some_and(Has::in_a_run);
     // the engine has a network inside of a job, for its services
-    let loopback = doors && crate::door_guest::machine_has(store, "net-loopback", !options.dry);
+    let loopback = doors && crate::door_guest::machine_has(store, Feature::Loopback, !options.dry).in_a_run();
     let listing = Listing::new(root);
     // a commit that this clone has from a pull request only is one of somebody else, whatever the run calls it
     let foreign = || native.is_none() && own_lane::head_of(root).is_ok_and(|sha| own_lane::own_commit(root, &sha).is_err());
@@ -1946,23 +2017,27 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         _ => Files::Other,
     };
     let (mut opened, stands) = crate::azci_approve::for_run(&store.root, root, pull.then_some(at), &files_are)?;
+    let kept_for = KeptFor::of(&stands, at, head.as_deref().ok());
+    let (stands, kept_for) = held_down(stands, kept_for, starter(dir)?);
+    opened.kept_for = kept_for;
     // a person who names a secret on the command line gives it to this run, whatever branch it is
     let by_person = !agent && std::io::IsTerminal::is_terminal(&std::io::stdin());
     let is_free = stands.gives_secrets() || by_person;
     let site_key = opened.rules.deploy().map(|to| to.secret.clone()).filter(|_| !pull && options.pages_to.is_none());
     let from_names: Vec<String> = if pull { Vec::new() } else { opened.rules.from_stores().into_iter().map(|(name, ..)| name).collect() };
     let given = crate::azci_approve::give(&mut opened, &stands, &options.wanted.names, by_person, &from_names);
-    let wanted = crate::secrets::Wanted { names: options.wanted.names.iter().filter(|name| given.contains(*name)).cloned().collect(), store: options.wanted.store.clone().filter(|_| is_free), ..options.wanted.clone() };
+    let wanted = crate::secrets::Wanted { names: options.wanted.names.iter().filter(|name| given.contains(*name)).cloned().collect(), store: options.wanted.store.clone().filter(|_| is_free), needs: if stands.gives_secrets() { crate::secrets::Needs::TheApproval } else { crate::secrets::Needs::APerson }, ..options.wanted.clone() };
     opened.notes.iter().for_each(|line| eprintln!("AzCI: {}", plain(line)));
     if native.is_some() {
         own_lane::in_its_box(&repo_of_lane, &opened.rules)?;
     }
     let own_door = native.is_some() && crate::door_guest::native_has_one();
-    if native.is_none() && !doors {
-        eprintln!("AzCI: the engine of this machine gives a job in WASM no network, and an action the API of GitHub at most: the rule that opens the hosts of azci.json or of the workflows is not in force there yet");
-    } else if native.is_some() && !own_door {
+    if let Some(line) = door.as_ref().and_then(no_door_line) {
+        eprintln!("AzCI: {}", plain(&line));
+    }
+    if native.is_some() && !own_door {
         eprintln!("AzCI: the jobs have no network: azci has no door for native jobs on this machine (a proxy is set in its variables, or the roots that it trusts are not found)");
-    } else if opened.takes_derived() {
+    } else if (doors || own_door) && opened.takes_derived() {
         let read: Vec<PathBuf> = files.iter().map(|file| read_from(root, file, options, word)).collect();
         let derived = crate::azci_derive::of_run(&store.root, root, &read, pull.then_some(at));
         derived.told().for_each(|line| eprintln!("AzCI: {}", plain(line)));
@@ -1992,7 +2067,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let mut step_lines: Vec<String> = Vec::new();
     let mut versions = tool_version::Told::default();
     let mut step_cache = options.dry.then(|| {
-        let run_info = crate::step_plan::Run::for_event(root, event.as_ref().map(|e| e.name.as_str()), at.map(RunRef::full), options.bust.clone());
+        let run_info = crate::step_plan::Run::for_event(root, event.as_ref().map(|e| e.name.as_str()), at.map(RunRef::full), options.bust.clone()).kept_for(&opened.kept_for);
         (crate::step_plan::open_cache(), run_info)
     });
     for file in &files {
@@ -2027,12 +2102,18 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                 }
                 // the programs are those of this machine
                 entry.tools.clear();
+                entry.targets.clear();
                 entry.stays = Some("a native job runs on the machine that starts the run".to_string());
                 // its place has every file of the commit, whatever its checkout step names, or without one
                 entry.reads = ci_cache::Reads::Whole;
             }
         }
-        let ours = |program: Program| if native.is_some() { own_lane::own_version(program) } else { catalogue.get(program.tool()).filter(|entry| !entry.version.is_empty()).map(|entry| Ours::of_tool(program, &entry.version)) };
+        for (entry, job) in entries[from..].iter_mut().zip(&workflow.jobs).filter(|(entry, _)| entry.fate == Fate::Run) {
+            if let Err(why) = opened.rules.may_enter(&job.environment) {
+                entry.fate = Fate::Block(why);
+            }
+        }
+        let ours = |program: Program| if native.is_some() { own_lane::own_versions(program) } else { catalogue.get(program.tool()).filter(|entry| !entry.version.is_empty()).map(|entry| Ours::of_tool(program, &entry.version)).into_iter().collect() };
         for (_, job) in entries[from..].iter().zip(&workflow.jobs).filter(|(entry, _)| entry.fate == Fate::Run) {
             // a plan that cannot be made has blocked the job already
             if let Ok(plan) = job_run::plan_with(&workflow, job, Unknown::Skip, &listing) {
@@ -2061,6 +2142,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         // what passed on one processor says nothing about another
         about.push_str(&format!(" native {}", plan::arch_name(plan::this_arch())));
     }
+    // a pass of a pull request counts for that pull request only: one whose branch is called `main` still leaves the main branch to be tested
+    about.push_str(&format!(" kept for {}", opened.kept_for.folder().display()));
     let tree = match &native {
         Some(sha) => ci_cache::Tree::of_commit(root, sha),
         None => ci_cache::Tree::read(root),
@@ -2079,7 +2162,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         dir: store.root.join("ci").join("memory"),
         run,
         run_dir: dir.to_path_buf(),
-        dircache: crate::nodehome::node_dir()?.join("dircache"),
+        dircache: Shelf::of(&crate::nodehome::node_dir()?, None, &opened.repository, &opened.kept_for),
         here: "here".to_string(),
         at_start,
     };
@@ -2188,7 +2271,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let origin = crate::github::origin(&repository);
     let subject = own_lane::subject_of(root);
     let more = json!({
-        "subject": subject,
+        "subject": subject, "kept_for": opened.kept_for,
         "number": next_number(store, run, origin.as_deref()), "origin": origin, "sha": crate::github::Facts::of(root).field("sha"), "event_name": event.as_ref().map_or("push", |event| event.name.as_str()),
         "files": files.iter().map(named).collect::<Vec<_>>(), "name": files.first().filter(|_| files.len() == 1).map(|file| job_run::workflow_name(&root.join(file).display().to_string())),
     });
@@ -2526,10 +2609,8 @@ pub fn cancel_run(store: &Store, run: Code) -> Result<usize, String> {
         })
         .collect();
     // the jobs first, so that no job starts again, then the driver
-    for (_, text) in files.iter().filter(|(n, _)| n.ends_with(".pid") && n != "run.pid") {
-        if let Ok(pid) = text.trim().parse::<u32>() {
-            system::kill_group(pid);
-        }
+    for (name, _) in files.iter().filter(|(n, _)| n.ends_with(".pid") && n != "run.pid") {
+        end_noted(&dir.join(name));
     }
     let mut stopped = 0;
     for (_, text) in files.iter().filter(|(n, _)| n.ends_with(".code")) {
@@ -2537,12 +2618,24 @@ pub fn cancel_run(store: &Store, run: Code) -> Result<usize, String> {
             stopped += 1;
         }
     }
-    if let Some((_, text)) = files.iter().find(|(n, _)| n == "run.pid") {
-        if let Ok(pid) = text.trim().parse::<u32>() {
-            system::kill_group(pid);
-        }
-    }
+    end_noted(&dir.join("run.pid"));
     Ok(stopped)
+}
+
+/// Ends the process that a pid file of a run names, with what it started. A number that another program has by now is left alone.
+fn end_noted(file: &Path) {
+    let not_known = |why: &str| eprintln!("AzCI: {}", plain(&format!("a process of the run may go on: {why}")));
+    match process_id::note_in(file) {
+        Note::Named(process) => match process.runs() {
+            Runs::Yes => {
+                system::kill_group(process.number());
+            }
+            Runs::No => {}
+            Runs::NotKnown(why) => not_known(&why.to_string()),
+        },
+        Note::NotThere => {}
+        Note::NotKnown(why) => not_known(&why),
+    }
 }
 
 /// The runs, newest first, or one run with its jobs.

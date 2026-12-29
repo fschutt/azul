@@ -68,7 +68,7 @@ impl std::fmt::Display for NotReplaced {
         match self {
             NotReplaced::IllegalInstruction => write!(f, "the new file stopped on an illegal instruction: its processor level is above this one; the program is unchanged"),
             NotReplaced::Owned { program, by } => write!(f, "{} belongs to {by}; update it with that, not with `azci update`", program.display()),
-            NotReplaced::ThisSystem => write!(f, "a program that runs cannot be replaced on Windows: `irm ci.azlin.io/install.ps1 | iex` puts the newest one there"),
+            NotReplaced::ThisSystem => write!(f, "a program that runs cannot be replaced on Windows: `irm https://ci.azlin.io/install.ps1 | iex` puts the newest one there"),
             NotReplaced::OtherBytes(copy) => write!(f, "{} does not have the bytes that the signed text names: it was not started, and the program is unchanged", copy.display()),
             NotReplaced::DoesNotFit(why) => write!(f, "{why}; nothing was changed"),
             NotReplaced::Disk(why) => write!(f, "{why}; the program is unchanged"),
@@ -290,6 +290,24 @@ pub fn keep(home: &Home, envelope: &Value, release: &Release, file: Option<&Path
     let text = serde_json::to_vec(envelope).map_err(|e| e.to_string())?;
     write_private(&record_file(home, &release.target), &text)?;
     Ok(true)
+}
+
+/// Takes a release off the record whose program did not start here, with its file, and puts back what this machine held `before`. While a release
+/// stands on the record, the watch of this machine takes its program for one of ours, and others get it from here.
+pub fn take_off(home: &Home, release: &Release, before: Option<&(Value, Release)>) -> Result<(), String> {
+    let remove = |file: &Path| match fs::remove_file(file) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{}: {e}", file.display())),
+        Ok(()) | Err(_) => Ok(()),
+    };
+    let record = record_file(home, &release.target);
+    match before {
+        Some((envelope, _)) => write_private(&record, &serde_json::to_vec(envelope).map_err(|e| e.to_string())?)?,
+        None => remove(&record)?,
+    }
+    match before {
+        Some((_, held)) if held.id == release.id => Ok(()),
+        Some(_) | None => remove(&blob_file(home, &release.id)),
+    }
 }
 
 /// The owner keys that the body of a record names (the record is checked against the pinned ones elsewhere).

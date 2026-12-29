@@ -44,10 +44,10 @@ fn a_key_is_told_by_what_the_file_holds_and_its_name_says_how_closely_to_look() 
     assert_eq!(why("/Lang/id_ID.php", &format!("\n{putty}")), Some(Why::Key(2)));
     for path in ["/id_rsa", "/id_rsa.php", "/id_work", "/id_anna.schmidt.ppk"] {
         for text in [pem("OPENSSH ").as_str(), pem("RSA ").as_str(), putty, "\u{feff}PuTTY-User-Key-File-2: ssh-rsa\n", "SSH PRIVATE KEY FILE FORMAT 1.1\n", "LS0tLS1CRUdJTiBPUEVOU1NI\n", "UHVUVFktVXNlci1LZXktRmls\n", "SSH_KEY=\"LS0tLS1CRUdJTiBPUEVOU1NI\"\n", "b3BlbnNzaC1rZXktdjEAAAAA\n", "\nMIIEpAIBAAKCAQEA\n", "MHcCAQEEIAAA\n", "MC4CAQAwBQYDK2Vw\n", "# mine\nAGE-SECRET-KEY-1\n"] {
-            assert_eq!(why(path, text), Some(Why::Name("id_*")), "{path} {text:?}");
+            assert_eq!(why(path, text), Some(Why::Name(SecretName::SshKey)), "{path} {text:?}");
         }
-        assert_eq!(why_suspect(path, Some(&[0x30, 0x82, 0x04, 0xa4, 0, 0])), Some(Why::Name("id_*")), "{path}: a key that is no text");
-        assert_eq!(why_suspect(path, None), Some(Why::Name("id_*")), "{path}: too large to be read");
+        assert_eq!(why_suspect(path, Some(&[0x30, 0x82, 0x04, 0xa4, 0, 0])), Some(Why::Name(SecretName::SshKey)), "{path}: a key that is no text");
+        assert_eq!(why_suspect(path, None), Some(Why::Name(SecretName::SshKey)), "{path}: too large to be read");
     }
     // What has only the name of one is none.
     for path in ["/id_rsa.php", "/id_rsa", "/id_rsa.pub", "/id_work", "/id_ed25519/a"] {
@@ -57,8 +57,8 @@ fn a_key_is_told_by_what_the_file_holds_and_its_name_says_how_closely_to_look() 
     }
     // A library that writes keys has the words in its code.
     assert_eq!(why("/lib/PuTTY.php", "<?php\n$key = \"PuTTY-User-Key-File-2: $type\\r\\n\";\n"), None);
-    assert_eq!(why("/.env", "A=1"), Some(Why::Name(".env")));
-    assert_eq!(why("/server.pem", &pem("")), Some(Why::Name("*.pem")));
+    assert_eq!(why("/.env", "A=1"), Some(Why::Name(SecretName::Env)));
+    assert_eq!(why("/server.pem", &pem("")), Some(Why::Name(SecretName::Pem)));
 }
 
 #[test]

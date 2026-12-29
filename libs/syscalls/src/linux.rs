@@ -1,15 +1,18 @@
-//! The filter on a process of this machine, and the watch that hears of what it refuses.
+//! The filter on a process of this machine, and the talk with the kernel about the calls that it hands to a watch ([`crate::ways`]).
 
 use std::{
+    convert::Infallible,
     io,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::net::UnixStream,
     },
+    sync::mpsc::{channel, Receiver, RecvTimeoutError},
     thread::JoinHandle,
+    time::Duration,
 };
 
-use crate::{compiled, last, Machine, Refused, Step, Told, Who};
+use crate::{compiled, last, Machine, Refused, Signals, Step, ToItself, Told, Who};
 
 const SET_FILTER: libc::c_ulong = 1;
 /// Linux before 5.16 otherwise switches off a guess of the processor (Speculative Store Bypass) for every process with a filter, and PHP gets slower.
@@ -26,7 +29,7 @@ fn put(filter: &[Step], flags: libc::c_ulong) -> io::Result<libc::c_long> {
     if done < 0 { Err(io::Error::last_os_error()) } else { Ok(done) }
 }
 
-fn here() -> io::Result<Machine> {
+pub(crate) fn here() -> io::Result<Machine> {
     Machine::here().ok_or_else(|| io::ErrorKind::Unsupported.into())
 }
 
@@ -38,18 +41,27 @@ fn here() -> io::Result<Machine> {
 pub fn install(who: Who) -> io::Result<()> {
     let flags = match who {
         Who::Job { .. } => 0,
-        Who::Engine | Who::Host => KEEP_SPEED,
+        Who::Engine | Who::Host | Who::CiEngine(_) => KEEP_SPEED,
     };
     put(&compiled(here()?, who, Told::Nobody), flags).map(|_| ())
 }
 
-/// Closes in this process, a sandbox of the server functions, what only its host needed ([`last`]).
+/// Closes in this process, a sandbox of the server functions, what only its host needed ([`last`]), and with [`Signals::ByFilter`] the signals to others.
 ///
 /// # Errors
 ///
 /// As [`install`].
-pub fn install_last() -> io::Result<()> {
-    put(&last(here()?), KEEP_SPEED).map(|_| ())
+pub fn install_last(signals: Signals) -> io::Result<()> {
+    let machine = here()?;
+    if signals == Signals::ByFilter {
+        // before the other one: that closes the call which puts a filter on
+        put(&to_itself(machine)?.of(std::process::id()), KEEP_SPEED)?;
+    }
+    put(&last(machine), KEEP_SPEED).map(|_| ())
+}
+
+fn to_itself(machine: Machine) -> io::Result<ToItself> {
+    ToItself::new(machine).ok_or_else(|| io::ErrorKind::Unsupported.into())
 }
 
 /// The filter for a process that is about to be started, made ready before the fork.
@@ -57,6 +69,7 @@ pub fn install_last() -> io::Result<()> {
 pub struct Ready {
     told: Vec<Step>,
     alone: Vec<Step>,
+    signals: Option<ToItself>,
     tell: UnixStream,
 }
 
@@ -64,16 +77,22 @@ pub struct Ready {
 #[derive(Debug)]
 pub struct Ear(UnixStream);
 
-/// Makes the filter of `who` ready for a process that this one starts, and the way on which the listener comes back.
+/// Makes the filter of `who` ready for a process that this one starts, and the way on which the listener comes back. An engine gets the second filter for
+/// [`Signals::ByFilter`]. A host does not: it ends its sandboxes with `kill`, and each of them gets that filter by [`install_last`].
 ///
 /// # Errors
 ///
 /// As [`install`].
-pub fn ready(who: Who) -> io::Result<(Ready, Ear)> {
+pub fn ready(who: Who, signals: Signals) -> io::Result<(Ready, Ear)> {
     let machine = here()?;
+    let signals = match (who, signals) {
+        (Who::Engine | Who::CiEngine(_), Signals::ByFilter) => Some(to_itself(machine)?),
+        // the box of a job has a list of processes of its own
+        (Who::Engine | Who::CiEngine(_), Signals::ByLandlock) | (Who::Host | Who::Job { .. }, _) => None,
+    };
     let (tell, ear) = UnixStream::pair()?;
     ear.set_nonblocking(true)?;
-    Ok((Ready { told: compiled(machine, who, Told::ToTheWatch), alone: compiled(machine, who, Told::Nobody), tell }, Ear(ear)))
+    Ok((Ready { told: compiled(machine, who, Told::ToTheWatch), alone: compiled(machine, who, Told::Nobody), signals, tell }, Ear(ear)))
 }
 
 #[repr(C)]
@@ -90,6 +109,9 @@ impl Ready {
     ///
     /// The error of the system.
     pub fn enter(&self) -> io::Result<()> {
+        if let Some(signals) = &self.signals {
+            put(&signals.of(std::process::id()), KEEP_SPEED)?;
+        }
         match put(&self.told, KEEP_SPEED | LISTENER) {
             Ok(listener) => {
                 let listener = RawFd::try_from(listener).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?;
@@ -159,72 +181,168 @@ impl Ear {
 /// `struct seccomp_notif`.
 #[repr(C)]
 #[derive(Default)]
-struct Asked {
-    id: u64,
-    pid: u32,
+pub(crate) struct Asked {
+    pub id: u64,
+    pub pid: u32,
     flags: u32,
-    number: i32,
+    pub number: i32,
     way: u32,
     at: u64,
-    arguments: [u64; 6],
+    pub arguments: [u64; 6],
 }
 
 /// `struct seccomp_notif_resp`.
 #[repr(C)]
 struct Answered {
-    id: u64,
-    value: i64,
-    error: i32,
-    flags: u32,
+    pub id: u64,
+    pub value: i64,
+    pub error: i32,
+    pub flags: u32,
 }
 
 const RECEIVE: libc::c_ulong = 0xC050_2100;
 const ANSWER: libc::c_ulong = 0xC018_2101;
-/// After so many calls of one process nobody listens any longer, and the kernel refuses by itself: a guest that asks in a loop takes no time from the server.
-pub const MOST: u32 = 1000;
 /// The thread of a watch waits and counts.
 const STACK: usize = 128 * 1024;
+
+/// How long the end of a watch is waited for.
+const LAST_ANSWER: Duration = Duration::from_secs(2);
 
 /// The watch over one process. It ends with this value, or with the last process that has the filter.
 #[derive(Debug)]
 pub struct Watching {
     stop: Option<UnixStream>,
     thread: Option<JoinHandle<()>>,
+    /// Closed when the thread has ended.
+    ended: Receiver<Infallible>,
+}
+
+impl Watching {
+    /// Runs `work` on a thread of its own. The stream that it gets can be read when the watch is over.
+    pub(crate) fn begin(name: &str, work: impl FnOnce(&UnixStream) + Send + 'static) -> io::Result<Watching> {
+        let (stop, stopped) = UnixStream::pair()?;
+        let (runs, ended) = channel();
+        let thread = std::thread::Builder::new().name(name.to_string()).stack_size(STACK).spawn(move || {
+            let _runs = runs;
+            work(&stopped);
+        })?;
+        Ok(Watching { stop: Some(stop), thread: Some(thread), ended })
+    }
 }
 
 impl Drop for Watching {
     fn drop(&mut self) {
         // the other end of it wakes the thread
         drop(self.stop.take());
-        if let Some(thread) = self.thread.take() {
-            // drop: a panic in what counts was said by the thread, and the watch is over all the same
-            let _ = thread.join();
+        match self.ended.recv_timeout(LAST_ANSWER) {
+            Ok(never) => match never {},
+            Err(RecvTimeoutError::Disconnected) => {
+                if let Some(thread) = self.thread.take() {
+                    // drop: a panic in what counts was said by the thread, and the watch is over all the same
+                    let _ = thread.join();
+                }
+            }
+            // The thread holds the last copy of a socket that waits at its end until the other side has read everything (`SO_LINGER`). It ends when the other
+            // side reads or goes away, and the caller goes on now.
+            Err(RecvTimeoutError::Timeout) => {}
         }
     }
 }
 
-/// Answers the refused calls of the process with this listener, and says each to `heard` before the process goes on.
-///
-/// # Errors
-///
-/// The error of the system when there is no thread for it. The process is refused all the same: nobody has its listener then.
-pub fn watch(listener: OwnedFd, mut heard: impl FnMut(Refused) + Send + 'static) -> io::Result<Watching> {
-    let machine = here()?;
-    let (stop, stopped) = UnixStream::pair()?;
-    let thread = std::thread::Builder::new().name("refused-calls".to_string()).stack_size(STACK).spawn(move || {
-        for _ in 0..MOST {
-            let Some(refused) = next(&listener, &stopped, machine, &mut heard) else { return };
-            // The process may have ended while it waited: then nobody takes the answer.
-            let answer = Answered { id: refused.0, value: 0, error: -refused.1.error(), flags: 0 };
-            // SAFETY: the kernel reads one struct of this size.
-            unsafe { libc::syscall(libc::SYS_ioctl, listener.as_raw_fd(), ANSWER, &raw const answer) };
-        }
-    })?;
-    Ok(Watching { stop: Some(stop), thread: Some(thread) })
+/// `struct seccomp_notif` is answered only while its call waits (`SECCOMP_IOCTL_NOTIF_ID_VALID`).
+const STILL_WAITS: libc::c_ulong = 0x4008_2102;
+
+/// Fails when nobody waits for the answer any more: the number of a thread can be somebody else's by then.
+fn still_waits(listener: &OwnedFd, id: u64) -> io::Result<()> {
+    // SAFETY: the kernel reads one number.
+    if unsafe { libc::syscall(libc::SYS_ioctl, listener.as_raw_fd(), STILL_WAITS, &raw const id) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-/// Waits for the next refused call. `None`: the watch is over.
-fn next(listener: &OwnedFd, stopped: &UnixStream, machine: Machine, heard: &mut impl FnMut(Refused)) -> Option<(u64, Refused)> {
+/// A copy of the socket that is the first argument of the call. What was read of the process before this counts only when this comes back well.
+pub(crate) fn socket_of(asked: &Asked, listener: &OwnedFd, process: &OwnedFd) -> io::Result<OwnedFd> {
+    let socket = i32::try_from(asked.arguments[0] & 0xFFFF_FFFF).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?;
+    // SAFETY: plain numbers.
+    let socket = new(unsafe { libc::syscall(libc::SYS_pidfd_getfd, process.as_raw_fd(), socket, 0u32) })?;
+    still_waits(listener, asked.id)?;
+    Ok(socket)
+}
+
+/// The descriptor that a call has just made.
+fn new(made: libc::c_long) -> io::Result<OwnedFd> {
+    if made < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: it is new and nobody else's.
+    Ok(unsafe { OwnedFd::from_raw_fd(RawFd::try_from(made).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?) })
+}
+
+/// A handle on the process with this number.
+pub(crate) fn handle(process: u32) -> io::Result<OwnedFd> {
+    // SAFETY: plain numbers.
+    new(unsafe { libc::syscall(libc::SYS_pidfd_open, process, 0u32) })
+}
+
+/// A number that the kernel keeps about a socket: `libc::c_int` for most of them, `u64` for `SO_COOKIE`.
+pub(crate) fn option<Number: Copy + Default>(socket: &OwnedFd, level: libc::c_int, name: libc::c_int) -> io::Result<Number> {
+    let mut value = Number::default();
+    let mut length = libc::socklen_t::try_from(size_of::<Number>()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    // SAFETY: the kernel writes at most `length` bytes into `value`, and both kinds of number take every value.
+    let done = unsafe { libc::getsockopt(socket.as_raw_fd(), level, name, (&raw mut value).cast(), &raw mut length) };
+    if done == 0 { Ok(value) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Copies one file of the process, as the watch does for each `connect`, `bind` and `listen`, so that a machine that forbids it says so when the app starts.
+pub(crate) fn tried(process: &OwnedFd) -> io::Result<()> {
+    // SAFETY: plain numbers.
+    match new(unsafe { libc::syscall(libc::SYS_pidfd_getfd, process.as_raw_fd(), 0, 0u32) }) {
+        Ok(_) => Ok(()),
+        Err(why) => match why.raw_os_error() {
+            // it has no file 0, or it has ended already
+            Some(libc::EBADF | libc::ESRCH) => Ok(()),
+            _ => Err(io::Error::new(
+                why.kind(),
+                format!("this machine does not let a program take a copy of a socket of the programs that it started (pidfd_getfd: {why}). It needs kernel.yama.ptrace_scope 0 or 1, and in a container the right CAP_SYS_PTRACE"),
+            )),
+        },
+    }
+}
+
+/// Why a call did not happen.
+pub(crate) enum Said {
+    /// It was allowed, and the system said no.
+    System(io::Error),
+    Refused(Refused),
+}
+
+impl From<io::Error> for Said {
+    fn from(why: io::Error) -> Said {
+        Said::System(why)
+    }
+}
+
+/// Gives the process its answer, after a refusal was said to `heard`.
+pub(crate) fn answer(listener: &OwnedFd, id: u64, said: Result<(), Said>, heard: &mut impl FnMut(Refused)) {
+    let error = match said {
+        Ok(()) => 0,
+        Err(Said::System(why)) => why.raw_os_error().unwrap_or(libc::EACCES),
+        Err(Said::Refused(refused)) => {
+            heard(refused);
+            refused.error()
+        }
+    };
+    let answer = Answered { id, value: 0, error: -error, flags: 0 };
+    // SAFETY: the kernel reads one struct of this size. The process may have ended while it waited: then nobody takes the answer.
+    unsafe { libc::syscall(libc::SYS_ioctl, listener.as_raw_fd(), ANSWER, &raw const answer) };
+}
+
+impl Asked {
+    pub(crate) fn refused(&self, machine: Machine) -> Refused {
+        Refused::of(u32::try_from(self.number).unwrap_or(u32::MAX), &self.arguments, machine)
+    }
+}
+
+/// Waits for the next call that the kernel gives to the watch. `None`: the watch is over.
+pub(crate) fn receive(listener: &OwnedFd, stopped: &UnixStream) -> Option<Asked> {
     loop {
         let mut list = [listener.as_raw_fd(), stopped.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
         // SAFETY: poll(2) reads and writes the two entries of `list`.
@@ -246,9 +364,7 @@ fn next(listener: &OwnedFd, stopped: &UnixStream, machine: Machine, heard: &mut 
                 _ => return None,
             }
         }
-        let refused = Refused::of(u32::try_from(asked.number).unwrap_or(u32::MAX), &asked.arguments, machine);
-        heard(refused);
-        return Some((asked.id, refused));
+        return Some(asked);
     }
 }
 

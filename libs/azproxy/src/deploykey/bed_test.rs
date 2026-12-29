@@ -29,6 +29,11 @@ pub const CLOSED: &str = "\n[[header]]\nmatch = \"/*\"\nset = { Content-Security
 /// The same page with one host more.
 pub const WIDER: &str = "\n[[header]]\nmatch = \"/*\"\nset = { Content-Security-Policy = \"default-src 'self'; form-action 'self'; connect-src 'self' https://api.example.net\" }\n";
 
+/// The limits of a proxy whose disk has room: how much the disk of the computer has that runs the tests is no matter of theirs.
+pub fn roomy() -> Limits {
+    Limits { free_disk_mb: 0, ..Limits::default() }
+}
+
 pub struct Bed {
     pub dir: TempDir,
     pub proxy: Store,
@@ -75,7 +80,7 @@ impl Bed {
         let (bytes, _) = container_with(&self.publisher, authored, SITE, version, files);
         let path = self.dir.path().join(format!("owner-{version}.sdt"));
         std::fs::write(&path, bytes).unwrap();
-        crate::push::accept(site, &Limits::default(), NOW, &path, crate::push::Put::AsSet).unwrap();
+        crate::push::accept(site, &roomy(), NOW, &path, crate::push::Put::AsSet).unwrap();
     }
 
     /// A new key on the list of the proxy.
@@ -90,7 +95,7 @@ impl Bed {
     }
 
     pub fn change(&self, change: &Change, now: u64) -> Result<super::list::Keys, azdrive_cli::tools::exit::Failure> {
-        owner::change_here(&self.proxy, HOST, change, &self.owner, &Limits::default(), now, &mut OsRng)
+        owner::change_here(&self.proxy, HOST, change, &self.owner, &roomy(), now, &mut OsRng)
     }
 
     /// The yes of the owner to a version that waits, with what it asks for.
@@ -118,7 +123,7 @@ impl Bed {
     /// Takes a package of `secret` as the door does.
     pub fn upload(&self, secret: &Secret, what: Do, version: u64, more: &str) -> Result<take::Done, String> {
         let (path, signed) = self.package(secret, what, version, more);
-        take::take_in(&self.site, &Limits::default(), NOW, &path, &signed).map_err(|failure| failure.message)
+        take::take_in(&self.site, &roomy(), NOW, &path, &signed).map_err(|failure| failure.message)
     }
 
     pub fn live(&self) -> u64 {

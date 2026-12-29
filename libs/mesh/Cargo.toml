@@ -27,5 +27,7 @@ tokio = { version = "1", default-features = false, features = ["io-util", "time"
 tokio-rustls = { version = "0.26", default-features = false, optional = true }
 
 [dev-dependencies]
+# A folder and a closed port of each test alone.
+azlin-testroom = { path = "../testroom" }
 azlin-tls = { path = "../tls" }
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }

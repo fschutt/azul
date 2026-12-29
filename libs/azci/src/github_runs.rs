@@ -14,9 +14,10 @@ use crate::{
     ci_run,
     door::{Asked, Provided, Reply},
     door_http::Answer,
-    github_api::{broken, encoded, good, missing, number_of, only_here, paged, question, unknown, wrote, Local, Said},
+    github_api::{broken, but, encoded, good, missing, number_of, only_here, paged, question, unknown, wrote, Local, Said},
     job::Code,
     runs_view::{self, JobRow, RunRow},
+    standing::KeptFor,
 };
 
 /// How many runs are looked at.
@@ -25,6 +26,8 @@ const MOST_INPUTS: usize = crate::event::MOST_INPUTS;
 
 /// What the report says when a run was asked for that this machine does not have.
 static NONE_HERE: &str = "no such run on this machine; GitHub was not asked";
+/// The same about artifacts that somebody else's branch or pull request made.
+static OF_OTHERS: &str = "artifacts of runs of other branches and pull requests are left out: name the run (gh run download NUMBER)";
 
 struct Run {
     code: Code,
@@ -74,6 +77,14 @@ impl Local {
         found.sort_by(|a, b| b.row.started_ms.cmp(&a.row.started_ms).then_with(|| a.row.code.cmp(&b.row.code)));
         found.truncate(MOST_RUNS);
         found
+    }
+
+    /// Whether the artifacts of a run are listed without its number: those of the main branch, and those of the ref of this job.
+    fn keeps_for_me(&self, run: &Run) -> bool {
+        match serde_json::from_value::<KeptFor>(run.about["kept_for"].clone()) {
+            Ok(of) => of.is_main() || of == self.kept_for,
+            Err(_) => false,
+        }
     }
 
     fn run_json(&self, run: &Run) -> Value {
@@ -255,9 +266,12 @@ pub fn answer(local: &Local, asked: &Asked<'_>, rest: &[&str], body: &mut dyn Re
             wrote(Answer::json(202, &json!({})), format!("the run {} was told to stop", run.code))
         }),
         ("GET", ["artifacts"]) => {
-            let runs = local.runs();
+            // whoever asks for a name alone may not know whose file it is: the file of a pull request is given to a job that names its run
+            let (runs, others): (Vec<Run>, Vec<Run>) = local.runs().into_iter().partition(|run| local.keeps_for_me(run));
+            let has = |run: &Run| local.artifacts(run).iter().any(|one| asked.asks("name").is_none_or(|name| one.name == name));
             let list = runs.iter().flat_map(|run| local.artifacts(run).into_iter().map(move |one| (run, one))).filter(|(_, one)| asked.asks("name").is_none_or(|name| one.name == name)).map(|(run, one)| local.artifact_json(run, &one)).collect();
-            paged(asked, list, Some("artifacts"))
+            let said = paged(asked, list, Some("artifacts"));
+            if others.iter().any(has) { but(said, OF_OTHERS) } else { said }
         }
         ("GET", ["artifacts", id]) => local.artifact(id).and_then(|(run, one)| good(&local.artifact_json(&run, &one))),
         ("GET", ["artifacts", id, "zip"]) => local.artifact(id).and_then(|(_, one)| leads_to(&format!("artifacts/{}/{}.zip", one.id, encoded(&one.name)))),

@@ -171,6 +171,11 @@ fn answer(hub: &Arc<Hub>, asker: &mut Asker, question: &str, limits: &Limits) ->
             let folder = if hub.shared_folders(app).iter().any(|shared| shared.name == *folder) { folder } else { return asker.say("none", b"", "") };
             super::files::send(hub, asker, app, folder, path)
         }
+        #[cfg(target_os = "linux")]
+        ["alert"] => {
+            let (first, body) = crate::alert::answer(&crate::store::Store::new(hub.store_root()), asker.link.network(), hub.me().id(), asker.link.peer(), rest);
+            asker.say(first, &body, "")
+        }
         ["pass", app] => pass(hub, asker, app, rest, limits),
         ["numbers", words @ ..] => {
             let (first, body) = crate::numbers::sync::answer(hub, &asker.id, words);
@@ -190,6 +195,8 @@ struct Passed {
     https: bool,
     body_cap: u64,
     wait: Duration,
+    /// The longest pause in the body, as the server says that the visitor is connected to. One that was not updated yet does not say it.
+    pause: Option<Duration>,
     add: Vec<(String, String)>,
     signed_in: bool,
     /// Nobody else is asked after this server: the request may wait here for an app that starts.
@@ -205,7 +212,7 @@ fn is_offer(text: &str) -> bool {
 fn read_pass(text: &str) -> Option<Passed> {
     let (lines, head) = text.split_once("\n\n")?;
     let request = raw::read_request(&mut Cursor::new(head), MOST_QUESTION).ok()?;
-    let mut passed = Passed { asked: Which::Live, version: None, address: IpAddr::V4(Ipv4Addr::LOCALHOST), https: false, body_cap: 0, wait: Duration::from_secs(60), add: Vec::new(), signed_in: false, patient: false, request };
+    let mut passed = Passed { asked: Which::Live, version: None, address: IpAddr::V4(Ipv4Addr::LOCALHOST), https: false, body_cap: 0, wait: Duration::from_secs(60), pause: None, add: Vec::new(), signed_in: false, patient: false, request };
     for line in lines.lines() {
         match line.split_once(' ').unwrap_or((line, "")) {
             ("version", number) => passed.asked = Which::OnSite(number.parse().ok()?),
@@ -216,6 +223,7 @@ fn read_pass(text: &str) -> Option<Passed> {
             ("https", word) => passed.https = word == "1",
             ("body", bytes) => passed.body_cap = bytes.parse().ok()?,
             ("wait", seconds) => passed.wait = Duration::from_secs(seconds.parse::<u64>().ok()?.min(MOST_WAIT)),
+            ("pause", seconds) => passed.pause = Some(Duration::from_secs(seconds.parse::<u64>().ok()?.min(MOST_WAIT))),
             ("add", header) if passed.add.len() < raw::MAX_HEADERS => {
                 let (name, value) = header.split_once(": ")?;
                 passed.add.push((name.to_string(), value.to_string()));
@@ -343,8 +351,10 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
 
 /// Runs a request that another server passed, or refuses it.
 fn pass(hub: &Arc<Hub>, asker: &mut Asker, app: &str, text: &str, limits: &Limits) -> Result<(), Fault> {
-    let wait = Duration::from_secs(limits.read_seconds.saturating_add(5));
     let mut admitted = admit(hub, app, text);
+    // The visitor is connected to the other server, so its `read-seconds` counts, not the one of this server.
+    let pause = admitted.as_ref().ok().and_then(|passed| passed.pause).unwrap_or(Duration::from_secs(limits.read_seconds));
+    let wait = pause.saturating_add(Duration::from_secs(5));
     let offer = is_offer(text);
     if offer {
         if let Err(refused) = &admitted {
@@ -364,7 +374,7 @@ fn pass(hub: &Arc<Hub>, asker: &mut Asker, app: &str, text: &str, limits: &Limit
     let mut back = Back { asker: &asker, started: false, lost: None };
     let outcome = match &mut admitted {
         Ok(passed) => {
-            let visit = Visit { site: app, version: passed.version, peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, add_headers: &passed.add, error_page: None, ahead: None, patient: passed.patient };
+            let visit = Visit { site: app, version: passed.version, peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, pause, add_headers: &passed.add, error_page: None, ahead: None, patient: passed.patient };
             hub.app(app).taken.fetch_add(1, Ordering::Relaxed);
             let missed = hub.missed(app);
             let mut outlet = crate::outage::Outlet::new(&mut back, &passed.request, &passed.add, || hub.missed(app));

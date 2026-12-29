@@ -101,6 +101,9 @@
 //! stand-in there. Secrets (private keys, passwords) are never in a log line, a problem or the
 //! saved data.
 
+/// `Read<T>`: known, not there, or not known.
+pub use azlin_known as known;
+
 pub mod access;
 pub mod account;
 /// What an account leaves on this computer when it is removed.
@@ -109,6 +112,7 @@ pub mod account_remove;
 pub mod accounts_here;
 pub mod account_passkey;
 pub mod admin_model;
+mod as_user;
 pub mod advanced;
 pub mod cf_access;
 pub mod cf_records;
@@ -139,8 +143,8 @@ pub mod databases;
 pub mod databases_backend;
 pub mod databases_backend_fake;
 pub mod limits;
-pub mod local_account;
-pub mod local_account_terminal;
+pub use azlin_local_account as local_account;
+pub use azlin_local_account::terminal as local_account_terminal;
 pub mod move_dns;
 pub mod page_link;
 pub mod cli_line;

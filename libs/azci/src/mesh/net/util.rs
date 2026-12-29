@@ -154,6 +154,11 @@ impl Home {
     }
 
     /// What each machine of the network may do as a runner, as the owner signed it (`rights.rs`).
+    /// What the person at this machine says to native jobs of other machines.
+    pub fn native_file(&self) -> PathBuf {
+        self.dir.join("native-from-members")
+    }
+
     pub fn rights_file(&self) -> PathBuf {
         self.dir.join("rights.json")
     }

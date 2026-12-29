@@ -5,8 +5,9 @@
 //! explicit command lists executed via `pkexec`/`sudo` after user review. Never panics on missing
 //! libraries or drivers.
 
-use std::process::Command;
+use std::time::Duration;
 
+use azlin_run_program::{Cap, Env, Output, Program, Run, Time, DESKTOP, NETWORK, SYSTEM};
 use azul_css::AzString;
 
 use crate::desktop::platform_settings::PlatformEnv;
@@ -470,13 +471,9 @@ impl ProvisionPlan {
         let mut run = 0usize;
         for c in &self.commands {
             on_step(offset + run, total, &c.display);
-            let mut cmd = if c.elevated {
+            let (program, before) = if c.elevated {
                 match elevator {
-                    Some(e) => {
-                        let mut x = Command::new(e);
-                        x.arg(&c.program);
-                        x
-                    }
+                    Some(e) => (Program::on_path(e), quiet_package_manager(&c.program)),
                     None => {
                         return ProvisionRunResult {
                             ok: false,
@@ -490,17 +487,24 @@ impl ProvisionPlan {
                     }
                 }
             } else {
-                Command::new(&c.program)
+                (Program::named(&c.program), Vec::new())
             };
-            cmd.args(&c.args);
-            match cmd.status() {
-                Ok(s) if s.success() => run += 1,
-                Ok(s) => {
+            let because = "a package manager that is ended in the middle leaves the system half installed";
+            let env = Env::ours(&[SYSTEM, DESKTOP, NETWORK]);
+            let mut command = Run::new(program, before.iter().chain(&c.args), env, Time::NoLimit { because }).out(Output::Dropped).err(Output::Kept(Cap::last(4096)));
+            if c.elevated && elevator == Some("sudo") {
+                command = command.may_ask_at_the_terminal();
+            }
+            match command.run() {
+                Ok(ran) if ran.went_well() => run += 1,
+                Ok(ran) => {
+                    let said = ran.err.text();
+                    let why = said.lines().map(str::trim).rfind(|line| !line.is_empty()).unwrap_or("no reason given");
                     return ProvisionRunResult {
                         ok: false,
                         commands_run: run,
                         reboot_required: false,
-                        message: format!("`{}` exited with {}", c.display, s),
+                        message: format!("`{}` {}: {why}", c.display, ran.end),
                     }
                 }
                 Err(e) => {
@@ -508,7 +512,7 @@ impl ProvisionPlan {
                         ok: false,
                         commands_run: run,
                         reboot_required: false,
-                        message: format!("`{}` failed to start: {e}", c.display),
+                        message: format!("`{}`: {e}", c.display),
                     }
                 }
             }
@@ -577,15 +581,16 @@ pub fn reboot_now() -> Result<(), String> {
     }
 }
 
-/// Run `program args...`, returning whether it exited successfully. Used for the
-/// reboot trigger (a success means the reboot was accepted / the process is
-/// about to be torn down).
+/// The words between `pkexec` and the arguments. `apt-get` asks nothing while it installs (its questions would wait for a terminal that is not there), and
+/// waits for up to ten minutes when the daily update of the system holds its lock.
+fn quiet_package_manager(program: &str) -> Vec<String> {
+    let words: &[&str] = if program == "apt-get" { &["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=600"] } else { &[program] };
+    words.iter().map(|word| (*word).to_string()).collect()
+}
+
+/// Asks for the restart of the machine. `true`: the system took the order. The person may have to type a password first.
 fn try_spawn(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    Run::new(Program::named(program), args, Env::ours(&[SYSTEM, DESKTOP]), Time::AtMost(Duration::from_secs(120))).run().is_ok_and(|ran| ran.went_well())
 }
 
 // Reboot-safety gate
@@ -675,11 +680,12 @@ fn reboot_safety_of(
 /// stdout of `program args...` (trimmed), or None on failure/empty.
 #[cfg(target_os = "linux")]
 fn capture(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program).args(args).output().ok()?;
-    if !out.status.success() {
+    // `ubuntu-drivers list` looks through all packages, which takes some seconds on a slow disk
+    let ran = Run::new(Program::named(program), args, Env::ours(&[SYSTEM, DESKTOP]), Time::AtMost(Duration::from_secs(60))).plain_words().run().ok()?;
+    if !ran.went_well() {
         return None;
     }
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let s = ran.out.text().trim().to_string();
     if s.is_empty() {
         None
     } else {
@@ -1145,11 +1151,10 @@ fn software_x264_available() -> bool {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         // `gst-inspect-1.0 x264enc` exits 0 iff the element is registered.
-        return Command::new("gst-inspect-1.0")
-            .arg("x264enc")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        // its first start on a machine makes a list of all plugins
+        let env = Env::ours(&[SYSTEM, super::GSTREAMER]);
+        let ask = Run::new(Program::on_path("gst-inspect-1.0"), ["x264enc"], env, Time::AtMost(Duration::from_secs(30)));
+        return ask.out(Output::Dropped).err(Output::Dropped).run().is_ok_and(|ran| ran.went_well());
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {

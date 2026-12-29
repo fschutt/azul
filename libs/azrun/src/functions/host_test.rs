@@ -136,7 +136,7 @@ impl Rig {
     }
 
     fn done(&self, name: &str, input: &Value) -> Result<Done, Failure> {
-        self.pools.call(&Call { site: "shop.test", version: 1, name, input, identity: &json!({ "sub": "u7" }), hook: None, until: Instant::now() + Duration::from_secs(60) })
+        self.pools.call(&Call { site: "shop.test", version: 1, name, input, identity: &json!({ "sub": "u7" }), hook: None, until: Instant::now() + PATIENCE })
     }
 
     fn call(&self, name: &str, input: &Value) -> Result<Value, Failure> {
@@ -160,8 +160,12 @@ impl Drop for Rig {
     }
 }
 
+/// How long a call of these tests may wait. 200 calls took 59 seconds on an ARM server with 2 cores that compiled other programs meanwhile, and with a limit
+/// of 60 seconds the last ones were refused there. The tests ask whether every call gets its answer, not how fast.
+const PATIENCE: Duration = Duration::from_secs(300);
+
 fn limits() -> PoolLimits {
-    PoolLimits { queue_wait: Duration::from_secs(60), start_wait: Duration::from_secs(60), ..PoolLimits::default() }
+    PoolLimits { queue_wait: PATIENCE, start_wait: PATIENCE, ..PoolLimits::default() }
 }
 
 /// A place that a function connects to: it answers each line, and counts the connections that are open.
@@ -336,7 +340,7 @@ fn engine_a_webhook_checks_its_signature_over_the_raw_body() {
     let body = b"{\"id\": \"evt_1\",\r\n \"n\":1.50}\0\xff";
     let hook = |signature: &str| {
         let headers = json!({ "x-signature": signature });
-        rig.pools.call(&Call { site: "shop.test", version: 1, name: "test.hook", input: &json!({}), identity: &json!({}), hook: Some((&headers, body)), until: Instant::now() + Duration::from_secs(60) }).unwrap()
+        rig.pools.call(&Call { site: "shop.test", version: 1, name: "test.hook", input: &json!({}), identity: &json!({}), hook: Some((&headers, body)), until: Instant::now() + PATIENCE }).unwrap()
     };
     // hash_hmac('sha256', body, 'sk-test-0123456789'), made with another program (python3 hmac).
     let good = hook(&from_env("AZRUN_TEST_SIGNATURE"));

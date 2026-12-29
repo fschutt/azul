@@ -22,6 +22,8 @@ use crate::{
     ci_ref::RunRef,
     git::{Repository, Trouble},
     job::Store,
+    person::{Answer, Ask as AskPerson, Question},
+    standing::KeptFor,
 };
 
 #[cfg(feature = "mesh")]
@@ -42,7 +44,7 @@ mod records {
 }
 
 const LARGEST: u64 = 4 << 20;
-const USAGE: &str = "usage: azci config [show [--secrets] | generate [--check | --yes] | approve | forget | check | schema]";
+const USAGE: &str = "usage: azci config [show [--secrets] | generate [--check | --yes] | approve [OWNER/NAME@TAG] | forget | check | schema]";
 
 static MISSING: &str = "azci.json is missing: run azci config generate";
 
@@ -359,7 +361,7 @@ fn look(store: &Path, root: &Path, clone: &Path, pull: Option<Option<&RunRef>>, 
         let main = was_approved.map_or("the main branch", |approval| approval.main.as_str());
         notes.push(format!("every host is closed: {main} has an azci.json, and these files lack it"));
     }
-    let loaded = Loaded { file: has(file.is_some()), rules, repository, known, shut: counted.shut, hosts: Hosts::NotRead, withheld: Vec::new(), notes, commit_status };
+    let loaded = Loaded { file: has(file.is_some()), rules, repository, known, shut: counted.shut, hosts: Hosts::NotRead, withheld: Vec::new(), notes, kept_for: KeptFor::Unsaid, commit_status };
     Ok((loaded, Seen { main: approval.map(|approval| approval.main), branches, fetched }))
 }
 
@@ -379,6 +381,10 @@ pub fn give(loaded: &mut Loaded, stands: &Stands, named: &[String], by_person: b
         }
     }
     loaded.rules.with_secrets_only(&given);
+    // an environment is opened for the commits that the approval speaks of, and for no pull request
+    if !stands.gives_secrets() {
+        loaded.rules.asks.retain(|ask| !matches!(ask, Ask::Environment(_)));
+    }
     given
 }
 
@@ -442,10 +448,11 @@ impl From<String> for NotTaken {
 /// The rules of a job that another machine sent, worked out from its files in `root`, before a step runs. `secrets` are the names of those that came with
 /// it. A job that would get less than it needs is not taken: the machine that sent it runs it elsewhere.
 pub fn for_sent(store: &Path, root: &Path, sent: &Sent, secrets: &[String]) -> Result<Loaded, NotTaken> {
-    for_sent_with(store, root, sent, secrets, &records::find)
+    for_sent_with(store, root, sent, secrets, &recorded)
 }
 
-fn for_sent_with(store: &Path, root: &Path, sent: &Sent, secrets: &[String], find: Find) -> Result<Loaded, NotTaken> {
+/// [`for_sent`] with the approvals that `find` gives.
+pub fn for_sent_with(store: &Path, root: &Path, sent: &Sent, secrets: &[String], find: Find) -> Result<Loaded, NotTaken> {
     let text = azci_json::text_of(root)?;
     let here = text.as_deref().map(azci_json::digest_of);
     if here != sent.file {
@@ -481,13 +488,17 @@ fn for_sent_with(store: &Path, root: &Path, sent: &Sent, secrets: &[String], fin
     if !secrets.is_empty() {
         let is_named = |name: &String| sent.by_person.contains(name);
         // every file is read for it, so only when a secret hangs on it
-        let files = match (&seen.branches, secrets.iter().all(is_named), &seen.fetched) {
+        let (files, were_read) = match (&seen.branches, secrets.iter().all(is_named), &seen.fetched) {
             (Some(branches), false, Some(Ok(()))) if matches!(branches.stands(&sent.commit, seen.main.as_deref().unwrap_or(""), &loaded.rules.branches())?, Stands::Main | Stands::Named(_)) => {
-                if branches.has_files_of(address.as_deref(), root, &sent.commit)? { Files::Of(sent.commit.clone()) } else { Files::Other }
+                if branches.has_files_of(address.as_deref(), root, &sent.commit)? { (Files::Of(sent.commit.clone()), true) } else { (Files::Other, false) }
             }
-            _ => Files::Of(sent.commit.clone()),
+            _ => (Files::Of(sent.commit.clone()), false),
         };
         let stands = seen.stands(root, false, &files, &loaded)?;
+        // what the main branch keeps is written by files that were looked at here
+        if were_read && stands == Stands::Main {
+            loaded.kept_for = KeptFor::Main;
+        }
         let named: Vec<String> = sent.by_person.iter().filter(|name| secrets.contains(name)).cloned().collect();
         give(&mut loaded, &stands, &named, true, secrets);
         loaded.withheld.retain(|one| secrets.contains(&one.secret));
@@ -591,6 +602,14 @@ impl Proposal {
         } else {
             Waits::More
         }
+    }
+
+    /// What the person says yes to.
+    pub fn question(&self) -> Question {
+        let freed = self.freed.iter().map(|name| format!("no longer hold back the secret {name}"));
+        let new: Vec<String> = self.main_was.iter().map(|_| format!("main branch {}", self.main)).chain(self.new.iter().map(Ask::to_string)).chain(freed).collect();
+        let what = if new.is_empty() { format!("main branch {}", self.main) } else { new.join("; ") };
+        Question::new(self.sheet(), &format!("approve {}: {what}", self.repository))
     }
 
     /// What it opens, in short: the hosts, the secrets and where they go, the branches, the size of a job.
@@ -709,28 +728,14 @@ fn accept_here(_: &Store, _: &Proposal) -> Result<(), String> {
 /// Shows a question and gives the answer; `None`: nobody is there to ask.
 pub type Confirm<'a> = &'a mut dyn FnMut(&str) -> Option<bool>;
 
-/// What a person answered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[must_use]
-pub enum Answered {
-    Yes,
-    No,
-    /// Nobody is there to ask, or an agent said it.
-    Nobody,
-}
-
 /// The one question before a repository is approved, with what it opens. There is no other way on a command line: no word on it, no variable and no pipe
-/// says yes.
-fn answered(proposal: &Proposal, agent: bool, confirm: Confirm) -> Answered {
-    // an agent can make itself a terminal and type into it: it is not asked
+/// says yes, and no program of this user can answer it (`person.rs`).
+fn answered(proposal: &Proposal, agent: bool, ask: AskPerson) -> Answer {
+    // the ones that say what they are open no dialog in front of a person
     if agent {
-        return Answered::Nobody;
+        return Answer::Nobody("an agent started this".to_string());
     }
-    match confirm(&format!("{}\nAllow this? Type yes:", proposal.sheet())) {
-        Some(true) => Answered::Yes,
-        Some(false) => Answered::No,
-        None => Answered::Nobody,
-    }
+    ask(&proposal.question())
 }
 
 /// How it stands about a repository that was added to this machine.
@@ -746,7 +751,7 @@ pub enum Added {
 }
 
 /// Whoever adds the repository of `clone` to this machine approves with it what its main branch opens.
-pub fn add(store: &Store, clone: &Path, confirm: Confirm) -> Added {
+pub fn add(store: &Store, clone: &Path, ask: AskPerson) -> Added {
     let proposal = match propose(&store.root, clone) {
         Ok(proposal) => proposal,
         Err(why) => return Added::Waits(why),
@@ -754,10 +759,10 @@ pub fn add(store: &Store, clone: &Path, confirm: Confirm) -> Added {
     if proposal.waits() == Waits::No {
         return Added::Approved;
     }
-    match answered(&proposal, crate::agent::strict_caller().is_agent(), confirm) {
-        Answered::Yes => accept_here(store, &proposal).map_or_else(Added::Waits, |()| Added::Approved),
-        Answered::No => Added::Refused,
-        Answered::Nobody => Added::Waits(format!("a person approves it (azci config approve)\n{}", proposal.sheet())),
+    match answered(&proposal, crate::agent::strict_caller().is_agent(), ask) {
+        Answer::Yes => accept_here(store, &proposal).map_or_else(Added::Waits, |()| Added::Approved),
+        Answer::No => Added::Refused,
+        Answer::Nobody(why) => Added::Waits(format!("{why}: a person approves it (azci config approve)\n{}", proposal.sheet())),
     }
 }
 
@@ -858,6 +863,12 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if let ["generate", rest @ ..] = &words[..] {
         return crate::azci_generate::command(&crate::runner::checkout_root()?, rest, &mut crate::secrets::ask_on_the_terminal);
     }
+    if let ["approve", action] = words[..] {
+        if let Some((name, version)) = action.split_once('@') {
+            let named = crate::action_fetch::Named::parse(name, version)?;
+            return crate::action_tags::approve(&crate::action_js::shelf_root(&store.root), &named, &crate::action_fetch::GitHub::public(), crate::agent::strict_caller().is_agent(), &mut crate::person::asks);
+        }
+    }
     if !matches!(words[..], [] | ["show"] | ["--secrets"] | ["show", "--secrets"] | ["check"] | ["forget"] | ["approve"]) {
         return Err(USAGE.to_string());
     }
@@ -868,10 +879,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             let proposal = propose(&store.root, &root)?;
             match proposal.waits() {
                 Waits::No => crate::say(&format!("every line is approved: {}", proposal.repository)),
-                Waits::New | Waits::More => match answered(&proposal, crate::agent::strict_caller().is_agent(), &mut crate::secrets::ask_on_the_terminal) {
-                    Answered::Yes => accept_here(store, &proposal)?,
-                    Answered::No => return Err("the approval stays as it was".to_string()),
-                    Answered::Nobody => return Err(format!("a person approves this at a terminal (azci config approve)\n{}", proposal.sheet())),
+                Waits::New | Waits::More => match answered(&proposal, crate::agent::strict_caller().is_agent(), &mut crate::person::asks) {
+                    Answer::Yes => accept_here(store, &proposal)?,
+                    Answer::No => return Err("the approval stays as it was".to_string()),
+                    Answer::Nobody(why) => return Err(format!("{why}: a person approves this at a terminal (azci config approve)\n{}", proposal.sheet())),
                 },
             }
             Ok(0)

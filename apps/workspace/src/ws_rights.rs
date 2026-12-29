@@ -139,7 +139,7 @@ pub(crate) fn needs(act: &Act) -> Need {
 /// Who gets in where. "Go on" confirms a change that checked its right before it asked ([`crate::ws_access::guarded`]).
 fn access(act: &AccessAct) -> Need {
     match act {
-        AccessAct::Look | AccessAct::Successor(_) | AccessAct::Choose { .. } | AccessAct::GoOn | AccessAct::ShowLog | AccessAct::Tick | AccessAct::PickOwner(_) | AccessAct::PickDevice(_) => Need::Person,
+        AccessAct::Look | AccessAct::Successor(_) | AccessAct::Choose { .. } | AccessAct::EndsAt { .. } | AccessAct::GoOn | AccessAct::ShowLog | AccessAct::Tick | AccessAct::PickOwner(_) | AccessAct::PickDevice(_) => Need::Person,
         AccessAct::TakeStranger { .. } | AccessAct::Allow(_) | AccessAct::TakeForeign { .. } | AccessAct::Remove(_) | AccessAct::Again(_) | AccessAct::Confirm { .. } | AccessAct::DayIsRight => people(),
         AccessAct::AskOwner { .. } | AccessAct::SaveOwner | AccessAct::Lost { .. } | AccessAct::NewPassword(_) | AccessAct::AskRelease(_) | AccessAct::Release(_) => people(),
     }
@@ -181,7 +181,7 @@ fn vm(act: &VmAct) -> Need {
         // the key of the server is made with the first two
         VmAct::Open(_) | VmAct::Own | VmAct::MakeKey | VmAct::Add | VmAct::LogIn | VmAct::Install => servers("azworkspace-vmp-not-allowed"),
         VmAct::AskEnd(_) | VmAct::End(_) | VmAct::Gone(_) => servers("azworkspace-vmp-end-not-allowed"),
-        VmAct::Load | VmAct::Start | VmAct::Role(_) | VmAct::SortBy(_) | VmAct::Next | VmAct::Back | VmAct::SignIn(_) | VmAct::Task(_) | VmAct::More | VmAct::Done | VmAct::CloseSheet | VmAct::Light { .. } => Need::Person,
+        VmAct::Load | VmAct::LookNames | VmAct::Start | VmAct::Role(_) | VmAct::SortBy(_) | VmAct::Next | VmAct::Back | VmAct::SignIn(_) | VmAct::Task(_) | VmAct::More | VmAct::Done | VmAct::CloseSheet | VmAct::Light { .. } => Need::Person,
     }
 }
 
@@ -223,7 +223,7 @@ fn pages(act: &PagesAct) -> Need {
 fn monitor(act: &MonitorAct) -> Need {
     match act {
         MonitorAct::Tick | MonitorAct::Refresh | MonitorAct::Tell(_) | MonitorAct::Range(_) | MonitorAct::Dashboard(_) | MonitorAct::RenameCancel | MonitorAct::EditorCancel | MonitorAct::Csv(_) | MonitorAct::CsvAll => Need::Person,
-        MonitorAct::Alerts(_) | MonitorAct::Fold(_) | MonitorAct::Go(_) | MonitorAct::Rule(RuleAct::Cancel) => Need::Person,
+        MonitorAct::Alerts(_) | MonitorAct::Fold(_) | MonitorAct::Watch(_) | MonitorAct::Go(_) | MonitorAct::Rule(RuleAct::Cancel) => Need::Person,
         MonitorAct::ExportDashboard | MonitorAct::ImportCancel | MonitorAct::ExportCopy | MonitorAct::ExportSave | MonitorAct::ExportClose => Need::Person,
         MonitorAct::AutoRefresh(_) | MonitorAct::NewDashboard | MonitorAct::CopyDashboard | MonitorAct::DeleteDashboard | MonitorAct::RenameOpen | MonitorAct::RenameSave | MonitorAct::PanelNew | MonitorAct::PanelEdit(_) => Need::Right(Action::Write, ANY),
         MonitorAct::PanelCopy(_) | MonitorAct::PanelDelete(_) | MonitorAct::PanelMove(..) | MonitorAct::PanelPlace(..) | MonitorAct::Arrange(_) | MonitorAct::EditorSave | MonitorAct::ImportOpen | MonitorAct::ImportApply => Need::Right(Action::Write, ANY),

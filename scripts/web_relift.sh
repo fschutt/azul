@@ -37,7 +37,7 @@ DYLD_LIBRARY_PATH=$DYLDIR REMILL_LIFT_BIN=$RL \
 # 3. Wait for the port (poll, never kill -0 the launch pid). ~50 min cap (300*10s).
 for i in $(seq 1 300); do
   sleep 10
-  if curl -s -o /dev/null 127.0.0.1:8800 2>/dev/null; then
+  if curl -s -m 5 -o /dev/null 127.0.0.1:8800 2>/dev/null; then
     echo "READY after $((i*10))s $(date)"
     # show the last transitive/listening lines for context
     grep -E 'Listening on|transitive\[' "$LOG" | tail -3

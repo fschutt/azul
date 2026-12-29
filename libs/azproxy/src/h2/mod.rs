@@ -41,6 +41,9 @@ const MOST_UNSENT: usize = 64 * 1024;
 /// The frames without use (an empty one, a ping, a change of settings) that a client may send for each request, and at the start.
 const USELESS_AT_FIRST: u32 = 200;
 const USELESS_FOR_EACH: u32 = 20;
+/// How many useless frames one header list over the size limit counts as. The list is decoded to its end, because later requests refer to its entries,
+/// and then dropped. A browser with too many cookies sends a few such lists; a client that goes on sending them loses its connection.
+const USELESS_LIST: u32 = 5;
 /// The requests that a client may give up before their answer is out, besides as many as were answered.
 const GIVEN_UP: u32 = 100;
 const MOST_WINDOW: i64 = (1 << 31) - 1;
@@ -607,6 +610,9 @@ impl Connection {
             if !ends {
                 return Err(Why::Protocol);
             }
+            if fields.is_none() {
+                self.useless(USELESS_LIST)?;
+            }
             self.body_over(stream);
             return Ok(());
         }
@@ -627,7 +633,7 @@ impl Connection {
             if !ends {
                 frame(&mut self.out.own, kind::RESET, 0, stream, &[&0u32.to_be_bytes()]);
             }
-            return Ok(());
+            return self.useless(USELESS_LIST);
         };
         let Some((head, urgency, body)) = head_of(&fields, ends) else {
             frame(&mut self.out.own, kind::RESET, 0, stream, &[&(Why::Protocol as u32).to_be_bytes()]);

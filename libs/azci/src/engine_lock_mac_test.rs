@@ -1,0 +1,61 @@
+use super::*;
+use crate::{engine_lock::Start, scratch::Scratch};
+
+fn place_of(name: &str) -> Scratch {
+    let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-engine-lock-mac-{name}-{}", std::process::id())));
+    for inner in ["work", "node", "loop"] {
+        std::fs::create_dir_all(folder.join(inner)).unwrap();
+        std::fs::write(folder.join(inner).join("file"), "planted").unwrap();
+    }
+    folder
+}
+
+#[test]
+fn no_path_stands_in_the_text_of_the_profile() {
+    let place = place_of("text");
+    let odd = place.join("a\") (allow default) (literal \"");
+    std::fs::create_dir_all(&odd).unwrap();
+    let door = Net::Door("127.0.0.1:4711".parse().unwrap());
+    let reach = Reach { write: vec![odd.clone()], loopback: Some(place.join("loop")), services: vec![place.join("node/5432")], net: door, ..Reach::nothing(Lock::Mac) };
+    let (text, named) = profile(Path::new("/bin/cat"), &reach).unwrap();
+    assert!(!text.contains("allow default") && !text.contains("azci-engine-lock"), "{text}");
+    assert!(text.contains("(remote tcp \"localhost:4711\")") && !text.contains("udp"), "{text}");
+    assert!(named.iter().any(|(_, path)| *path == odd.canonicalize().unwrap()));
+    let (service, _) = named.iter().find(|(_, path)| path.ends_with("node/5432")).unwrap();
+    assert!(text.contains(&format!("(allow network-outbound (literal (param \"{service}\")))")) && text.matches(&format!("\"{service}\"")).count() == 1, "{text}");
+}
+
+#[test]
+fn what_the_base_of_apple_opens_is_closed_after_it() {
+    let (text, _) = profile(Path::new("/bin/cat"), &Reach::nothing(Lock::Mac)).unwrap();
+    let base = text.find("(import \"system.sb\")").unwrap();
+    for rule in ["(deny mach-lookup)", "(deny mach-register)", "(deny network-outbound (literal \"/private/var/run/syslog\"))", "(deny process-fork)", "(deny sysctl-read (sysctl-name-prefix \"kern.proc\"))"] {
+        assert!(text.rfind(rule).unwrap_or(0) > base, "{rule}: {text}");
+    }
+    assert!(!text.contains("(allow mach") && !text.contains("(allow sysctl"), "{text}");
+}
+
+/// Plain programs of the system in the place of the engine.
+#[test]
+fn a_program_behind_the_profile_reads_and_writes_only_its_job() {
+    let place = place_of("inside");
+    let reach = Reach { write: vec![place.join("work")], ..Reach::nothing(Lock::Mac) };
+    let worked = |program: &str, words: &[&str], reach: &Reach| {
+        let words: Vec<String> = words.iter().map(|word| (*word).to_string()).collect();
+        Start::new(Path::new(program), &words, None, reach).unwrap().output().unwrap().status.success()
+    };
+    let at = |name: &str| place.join(name).display().to_string();
+    for (program, words, allowed) in [
+        ("/bin/cat", vec![at("work/file")], true),
+        ("/bin/cat", vec![at("node/file")], false),
+        ("/bin/ls", vec![at("node")], false),
+        ("/usr/bin/touch", vec![at("work/new")], true),
+        ("/usr/bin/touch", vec![at("node/new")], false),
+        ("/bin/cat", vec!["/private/etc/passwd".to_string()], false),
+        ("/usr/bin/env", vec!["/usr/bin/true".to_string()], false),
+    ] {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        assert_eq!(worked(program, &words, &reach), allowed, "{program} {words:?}");
+        assert!(worked(program, &words, &Reach { lock: Lock::Off, ..reach.clone() }), "without the lock: {program} {words:?}");
+    }
+}

@@ -49,10 +49,7 @@ use std::{
 
 use azlin_seams::{hash32, DeviceId, Domain, Hash32, MemberId, SpaceId};
 use azlin_spaces::SpaceRole;
-use azul_crypto::{
-    hash::blake3_256,
-    kdf::{blake3_derive_key, blake3_keyed},
-};
+use azul_crypto::{hash::blake3_256, kdf::blake3_derive_key};
 use azul_storage::{crypto::DriveKey, meta::Certainty, ops::list_all, Drive, DriveError, Limit};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -60,10 +57,12 @@ use zeroize::Zeroizing;
 use crate::{
     chain::{shares, Chain, ChainOp, LOOKS, LOOK_AGAIN},
     keys::{id16, SecretKeys},
+    names::Named,
+    older::{not_arrived, KeyOf, Older},
     people::{People, PeopleOp},
     places::{Kept, LOOKED_AT_MAX},
     service::Inner,
-    space::Space,
+    space::{Ready, Space},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, now, random, read, seal, unb64, unseal, Result},
 };
 
@@ -99,7 +98,6 @@ const PROOF_DOMAIN: Domain = Domain::new("azlin-space-kit-document-proof-v1");
 const FILE_HASH: &str = "azlin-space-kit document file v1";
 const STATE_HASH: &str = "azlin-space-kit document state v1";
 const COMMITMENT: &str = "azlin-space-kit document key: commitment v1";
-const FOLDER_KEY: &str = "azlin-space-kit space key: documents v1";
 const SPACE_BOX: &str = "azlin-space-kit space key: document keys v1";
 const LINES_KEY: &str = "azlin-space-kit document key: lines v1";
 const SNAPSHOTS_KEY: &str = "azlin-space-kit document key: snapshots v1";
@@ -398,7 +396,7 @@ impl FrameKeys {
 
 /// Who opened it.
 enum Me {
-    Member(Arc<Inner>, Vec<(u32, DriveKey)>),
+    Member(Arc<Inner>, SpaceKeys),
     Guest { keys: SecretKeys, link: [u8; 16], guest: [u8; 16] },
 }
 
@@ -524,24 +522,33 @@ impl Space {
         if name.is_empty() || name.len() > DOCUMENT_NAME_MAX {
             return Err(invalid(format!("a document has a name of 1 to {DOCUMENT_NAME_MAX} bytes")));
         }
-        let keys = self.document_keys()?;
-        let first = keys.first().ok_or_else(|| corrupt("a space", "it has no key"))?;
-        let tag = blake3_keyed(&blake3_derive_key(FOLDER_KEY, first.1.as_bytes()), name.as_bytes());
-        let mut folder = [0u8; 16];
-        folder.copy_from_slice(tag.get(..16).unwrap_or(&[0; 16]));
-        let me = Me::Member(Arc::clone(&self.svc), keys);
+        let ready = self.ready()?;
+        let folder = ready.names.folder(Named::Document, name)?;
+        let me = Me::Member(Arc::clone(&self.svc), SpaceKeys::of(&ready));
         let mut doc = Document::over(Arc::clone(&self.svc.host.drive), self.id, folder, me)?;
         doc.refresh()?;
         Ok(doc)
     }
 
-    /// The keys of the space with their epochs, the first one first.
-    fn document_keys(&self) -> Result<Vec<(u32, DriveKey)>> {
-        let ready = self.ready()?;
-        let all = std::iter::once(ready.key.clone()).chain(ready.older.iter().cloned());
-        let mut out: Vec<(u32, DriveKey)> = (1..=ready.epoch).rev().zip(all).collect();
-        out.reverse();
-        Ok(out)
+    fn document_keys(&self) -> Result<SpaceKeys> {
+        Ok(SpaceKeys::of(&self.ready()?))
+    }
+}
+
+/// The keys of the space, as a document needs them: its own keys are sealed under them.
+struct SpaceKeys {
+    epoch: u32,
+    key: DriveKey,
+    older: Older,
+}
+
+impl SpaceKeys {
+    fn of(ready: &Ready) -> SpaceKeys {
+        SpaceKeys { epoch: ready.epoch, key: ready.key.clone(), older: ready.older.clone() }
+    }
+
+    fn key_of(&self, epoch: u32) -> KeyOf<'_> {
+        self.older.key_of((self.epoch, &self.key), epoch)
     }
 }
 
@@ -980,8 +987,19 @@ impl Document {
             self.keys.clear();
             (self.key_files, self.key_state) = (0, State { people: 0, chain: 0 });
         }
+        let before = (self.key_files, self.key_state);
+        let read = self.read_new_keys();
+        if read.is_err() {
+            // What was read so far is read again the next time. Example: the first key file was read, and the connection broke at the second one. Or the
+            // box for a link comes a moment later than the link.
+            (self.key_files, self.key_state) = before;
+        }
+        read
+    }
+
+    /// Opens the keys in the files from `key_files` on. After an error the caller goes back to where it began.
+    fn read_new_keys(&mut self) -> Result<()> {
         let mut found: Vec<KeyBody> = Vec::new();
-        let files_before = self.key_files;
         let mut before = self.key_state;
         let mut settled = 0;
         while let Some(bytes) = read_or_big(self.drive.as_ref(), &self.at(&format!("k/{:08}.json", self.key_files + 1)), KEY_LIMIT)? {
@@ -1021,8 +1039,6 @@ impl Document {
             };
             let key = key.and_then(|key| key32(&what, &key).ok()).map(|bytes| DocKey { bytes });
             let Some(key) = key.filter(|key| hex(&key.commitment()) == body.key) else {
-                // It is read again the next time: the box for a link may come a moment later.
-                self.key_files = files_before;
                 return Err(denied("the document's key is not for this device"));
             };
             after = Some((key.clone(), body.older));
@@ -1105,13 +1121,16 @@ impl Document {
     fn open_box(&mut self, body: &KeyBody) -> Result<Option<Zeroizing<Vec<u8>>>> {
         let what = "a key of a document";
         let number = u64::from(body.number);
-        if matches!(&self.me, Me::Member(_, keys) if !keys.iter().any(|(epoch, _)| *epoch == body.space_epoch)) {
+        if matches!(&self.me, Me::Member(_, keys) if !matches!(keys.key_of(body.space_epoch), KeyOf::Is(_))) {
             self.space_keys()?;
         }
         match &self.me {
             Me::Member(_, keys) => {
-                let Some((_, key)) = keys.iter().find(|(epoch, _)| *epoch == body.space_epoch) else { return Ok(None) };
-                let key = blake3_derive_key(SPACE_BOX, key.as_bytes());
+                let key = match keys.key_of(body.space_epoch) {
+                    KeyOf::Is(key) => blake3_derive_key(SPACE_BOX, key.as_bytes()),
+                    KeyOf::NotArrived { file } => return Err(not_arrived(file)),
+                    KeyOf::Unknown => return Ok(None),
+                };
                 Ok(unseal(what, &key, &self.context("key", number), &unb64(what, &body.space_box)?).ok())
             }
             Me::Guest { keys, link, .. } => {
@@ -1138,7 +1157,7 @@ impl Document {
                 .ok_or_else(|| denied("the space is not there any more"))?;
             space.ready_to_write("a viewer makes no key")?;
             let mine = space.document_keys()?;
-            let (space_epoch, space_key) = mine.last().cloned().ok_or_else(|| corrupt("a space", "it has no key"))?;
+            let (space_epoch, space_key) = (mine.epoch, mine.key.clone());
             self.me = Me::Member(Arc::clone(&svc), mine);
             self.read_lists()?;
             self.read_keys()?;

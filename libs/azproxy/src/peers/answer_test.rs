@@ -6,13 +6,15 @@ fn what_one_server_asks_is_what_the_other_reads_and_a_visitor_cannot_forge_it() 
     let head = "POST /save?a=1 HTTP/1.1\r\nHost: blog.example\r\nCookie: a=b\r\nX-Azproxy-Trust: yes\r\nX-Forwarded-For: 6.6.6.6\r\nX-Azrun-Site: other\r\nExpect: 100-continue\r\noffer: 1\r\nContent-Length: 3\r\n\r\n";
     let request = raw::read_request(&mut Cursor::new(head), 65536).unwrap();
     let add = [("Set-Cookie".to_string(), "azp-bucket=1".to_string()), ("Bad".to_string(), "x\r\nInjected: 1".to_string())];
-    let visit = Visit { site: "blog.example", version: None, peer: "203.0.113.9".parse().unwrap(), https: true, body_cap: 77, wait: Duration::from_secs(9), add_headers: &add, error_page: None, ahead: None, patient: false };
+    let visit = Visit { site: "blog.example", version: None, peer: "203.0.113.9".parse().unwrap(), https: true, body_cap: 77, wait: Duration::from_secs(9), pause: Duration::from_secs(60), add_headers: &add, error_page: None, ahead: None, patient: false };
     let text = question("blog.example", Which::OnSite(4), &request, true, &visit, true);
     let (first, rest) = text.split_once('\n').unwrap();
     assert_eq!(first, "pass blog.example");
     let passed = read_pass(rest).unwrap();
     assert!(passed.signed_in && !read_pass(&rest.replace("signed-in\n", "")).unwrap().signed_in);
     assert_eq!((passed.asked, passed.address, passed.https, passed.body_cap, passed.wait, is_offer(rest)), (Which::OnSite(4), visit.peer, true, 77, visit.wait, true));
+    // The time of the server that the visitor is connected to. One of an earlier version does not say it, and then the own time counts.
+    assert_eq!((passed.pause, read_pass(&rest.replace("pause 60\n", "")).unwrap().pause), (Some(visit.pause), None));
     // For whom the version is asked goes along.
     for which in [Which::Live, Which::OnSite(4), Which::Preview(4)] {
         let text = question("blog.example", which, &request, true, &visit, true);

@@ -31,7 +31,7 @@ JOBS="${JOBS:-4}"
 LEVELS="${LEVELS:-v2 v3 arm}"
 CARGO_FILES="${CARGO_HOME:-$HOME/.cargo}"
 case "$WORK$CARGO_FILES" in *[[:space:]=]*) die "WORK and the folder of cargo must have no space and no = in their paths" ;; esac
-mkdir -p "$WORK/deb"
+mkdir -p "$WORK"
 WORK="$(cd "$WORK" && pwd)"
 # a script over ssh has no login shell: the tools of rustup are named here
 [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
@@ -41,44 +41,6 @@ FREE="$(df --output=avail -BM "$WORK" | tail -1 | tr -dc 0-9)"
 exec 9> "$WORK/lock"
 flock -n 9 || die "another build runs in $WORK"
 
-# the C headers of musl, one folder for each processor: the packages that libs/azproxy/build-servers.sh takes
-headers() { # ARCH URL SHA256
-  local file="$WORK/deb/musl-dev-$1.deb"
-  if [ ! -f "$file" ] || ! echo "$3  $file" | sha256sum -c --quiet - 2> /dev/null; then
-    curl -fsSL --retry 3 -o "$file.part" "$2"
-    echo "$3  $file.part" | sha256sum -c --quiet - || die "$2 is not the pinned package"
-    mv "$file.part" "$file"
-  fi
-  rm -rf "${WORK:?}/musl-$1"
-  dpkg-deb -x "$file" "$WORK/musl-$1"
-  # libloading asks for libdl: musl has it in its libc and brings an empty one, which is all that the linker takes from this package
-  rm -rf "${WORK:?}/libdl-$1"
-  mkdir "$WORK/libdl-$1"
-  cp "$WORK/musl-$1/usr/lib/$1-linux-musl/libdl.a" "$WORK/libdl-$1/"
-}
-headers x86_64 http://archive.ubuntu.com/ubuntu/pool/universe/m/musl/musl-dev_1.2.4-2_amd64.deb 4b451ecb6a0f8469883058cf22a807f3bd9cc16d115cc08b7efc35fe8eb44db2
-headers aarch64 http://ports.ubuntu.com/ubuntu-ports/pool/universe/m/musl/musl-dev_1.2.4-2_arm64.deb 56e4fa8e6fcd2825ca9e262e8807d2038d4a0e91274bd51fce1653b219f5ae92
-
-# The compiler of the C code: the clang inside zig, one pinned file, so that a host with another clang makes the same bytes. The clang of the host
-# is not asked.
-ZIG=0.17.1
-case "$HOST" in
-  x86_64) ZIG_SHA256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;;
-  aarch64) ZIG_SHA256=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;;
-esac
-archive="$WORK/deb/zig-$HOST-linux-$ZIG.tar.xz"
-if ! echo "$ZIG_SHA256  $archive" | sha256sum -c --quiet - 2> /dev/null; then
-  curl -fsSL --retry 3 -o "$archive.part" "https://ziglang.org/download/$ZIG/zig-$HOST-linux-$ZIG.tar.xz"
-  echo "$ZIG_SHA256  $archive.part" | sha256sum -c --quiet - || die "the zig of ziglang.org is not the pinned file"
-  mv "$archive.part" "$archive"
-fi
-rm -rf "${WORK:?}/zig"
-mkdir "$WORK/zig"
-tar -xJf "$archive" -C "$WORK/zig" --strip-components=1
-CLANG="$WORK/zig/zig"
-printf '#!/bin/sh\nexec %s ar "$@"\n' "$CLANG" > "$WORK/ar"
-chmod 0755 "$WORK/ar"
-
 SRC="$WORK/src"
 [ -d "$SRC/.git" ] || { git init -q "$SRC"; git -C "$SRC" remote add origin https://github.com/fschutt/azul; }
 git -C "$SRC" fetch -q --depth 1 origin "$SHA" < /dev/null || die "the commit $SHA is not on GitHub: push it first"
@@ -86,6 +48,15 @@ git -C "$SRC" checkout -q -f --detach "$SHA"
 git -C "$SRC" clean -q -ffdx
 [ "$(git -C "$SRC" rev-parse HEAD)" = "$SHA" ] || die "the checkout is not $SHA"
 cd "$SRC"
+# the C compiler and the headers of musl, the same files on every host
+. libs/azci-tools/install/pinned-cc.sh
+pinned_cc_fetch
+for arch in x86_64 aarch64; do
+  # libloading asks for libdl: musl has it in its libc and brings an empty one, which is all that the linker takes from this package
+  rm -rf "${WORK:?}/libdl-$arch"
+  mkdir "$WORK/libdl-$arch"
+  cp "$WORK/musl-$arch/usr/lib/$arch-linux-musl/libdl.a" "$WORK/libdl-$arch/"
+done
 pinned="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 [ -n "$pinned" ] && [ "$(rustc --version | cut -d' ' -f2)" = "$pinned" ] || die "the compiler is $(rustc --version), and rust-toolchain.toml names ${pinned:-none}"
 
@@ -110,22 +81,15 @@ trap '[ -z "$TARGETS" ] || rm -rf -- "${TARGETS:?}"' EXIT
 machine_of() { od -An -tu2 -j18 -N2 "$1" | tr -d ' '; }
 
 build() { # NAME ARCH LEVEL
-  local name="$1" arch="$2" level="$3" include more='' wrapper flags='' file="$OUT/$1" want=62 parts path upper
+  local name="$1" arch="$2" level="$3" flags='' file="$OUT/$1" want=62 parts path upper
   TARGETS="$(mktemp -d "$WORK/target.XXXXXXXX")"
-  include="$WORK/musl-$arch/usr/include/$arch-linux-musl"
-  [ -f "$include/stdio.h" ] || die "no musl headers in $include"
   if [ "$arch" = x86_64 ]; then
-    more="-march=$level"
+    pinned_cc_for "$arch" "-march=$level"
     flags="-C target-cpu=$level "
   else
-    # the atomics of the C code are made inline: the helper functions for them are in no library of a static program
-    more="-mno-outline-atomics"
+    pinned_cc_for "$arch"
     want=183
   fi
-  wrapper="$WORK/cc-$arch"
-  printf '#!/bin/sh\nexec %s clang --target=%s-linux-musl -nostdinc -isystem %s/zig/lib/include -isystem %s %s -ffile-prefix-map=%s=/cargo -ffile-prefix-map=%s=/build "$@"\n' "$CLANG" "$arch" "$WORK" "$include" "$more" "$CARGO_FILES" "$WORK" > "$wrapper"
-  chmod 0755 "$wrapper"
-  export "CC_${arch}_unknown_linux_musl=$wrapper" "AR_${arch}_unknown_linux_musl=$WORK/ar"
   # The paths of sources stand in the programs (the place of a panic). The last one that fits counts.
   flags="$flags-L native=$WORK/libdl-$arch --remap-path-prefix=$CARGO_FILES=/cargo --remap-path-prefix=$WORK=/build --remap-path-prefix=$TARGETS=/build/target"
   # the linker of rustc, not that of the host: GNU ld 2.38 and 2.42 put the texts of a program in another order
@@ -170,7 +134,7 @@ fi
   echo "commit $SHA"
   echo "version $version"
   rustc --version
-  echo "clang $("$CLANG" clang -dumpversion) of zig $ZIG"
+  echo "clang $CC_NAME"
   for file in "$OUT"/azci-*; do echo "file $(basename "$file") $(sha256sum "$file" | cut -d' ' -f1) $(stat -c %s "$file")"; done
 } > "$OUT/built.txt.part"
 mv "$OUT/built.txt.part" "$OUT/built.txt"

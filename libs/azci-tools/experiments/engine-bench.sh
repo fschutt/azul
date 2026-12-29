@@ -267,7 +267,7 @@ mkdir -p "$T/tools/rust" "$T/tools/cargo"
 get "$T/tools/node-quickjs.webc" https://cdn.wasmer.io/webcimages/812c1d8078e47291e1f024588d818aed4fedeaa3b8db03e411b5ea3a540ab124.webc || echo "no node-quickjs"
 if has compile; then
   # jq and awk are built from source with wasixcc, as ingest.sh does
-  (cd "$PWD" && AZCI_OUT="$T/ingest" WASMER="$W" PATH="$(dirname "$W"):$PATH" bash libs/azci-tools/ingest.sh jq awk >"$T/ingest.log" 2>&1; tail -n 3 "$T/ingest.log" | cut -c1-200)
+  (cd "$PWD" && AZCI_OUT="$T/ingest" WASMER="$W" AZCI_ENGINE_TRIAL=1 PATH="$(dirname "$W"):$PATH" bash libs/azci-tools/ingest.sh jq awk >"$T/ingest.log" 2>&1; tail -n 3 "$T/ingest.log" | cut -c1-200)
   ls -la "$T/ingest/files" 2>/dev/null | awk '{print "  " $NF " " $5}'
 fi
 ls -la "$T/tools/rust/package/bin" "$T/tools/cargo/package/bin" 2>/dev/null | awk '{print "  " $NF " " $5}' | grep -E 'wasm|\.js' | head

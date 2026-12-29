@@ -263,12 +263,12 @@ has 'site two.test taken away' "$base/remove.log"
 # One site is left, and the plain listener of this computer gives a request that names no site the only site (so that curl on
 # 127.0.0.1 works), so a 421 cannot show the removal. The proxy says in its journal that it stopped serving the host.
 for _ in $(seq 1 30); do
-  sudo journalctl -u azproxy.service --no-pager -n 300 2>/dev/null | grep -q 'two.test: the folder of the site is gone' && break
+  grep -q 'two.test: the folder of the site is gone' <<< "$(sudo journalctl -u azproxy.service --no-pager -n 300 2>/dev/null)" && break
   sleep 1
 done
-sudo journalctl -u azproxy.service --no-pager -n 300 2>/dev/null | grep -q 'two.test: the folder of the site is gone' || { echo "FAIL: the proxy did not say that it stopped serving two.test after its removal"; sudo journalctl -u azproxy.service --no-pager -n 20 2>/dev/null | cut -c1-200; exit 1; }
+grep -q 'two.test: the folder of the site is gone' <<< "$(sudo journalctl -u azproxy.service --no-pager -n 300 2>/dev/null)" || { echo "FAIL: the proxy did not say that it stopped serving two.test after its removal"; sudo journalctl -u azproxy.service --no-pager -n 20 2>/dev/null | cut -c1-200; exit 1; }
 [ "$(curl -s -H "Host: $site" "$url/")" = '<h1>four</h1>' ] || { echo "FAIL: $site lost its page when two.test was removed"; exit 1; }
-sudo ls /var/lib/azproxy/sites/.removed | grep -q '^two.test-' || { echo "FAIL: the folder of two.test was not kept in sites/.removed"; exit 1; }
+grep -q '^two.test-' <<< "$(sudo ls /var/lib/azproxy/sites/.removed)" || { echo "FAIL: the folder of two.test was not kept in sites/.removed"; exit 1; }
 "$azproxy" site remove two.test --proxy here --yes 2>&1 | tee "$base/remove2.log"
 has 'was not there' "$base/remove2.log"
 "$azproxy" site remove two.test --proxy here --out "$base/records.txt" 2>&1 | tee "$base/remove3.log"

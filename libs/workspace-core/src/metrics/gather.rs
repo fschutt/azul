@@ -24,7 +24,7 @@ use crate::{
         source_domains::{DomainsSource, Expiry},
         source_drive::DriveSource,
         source_mail::MailSource,
-        source_other::{PagesApi, PagesSource, RunnersApi, RunnersSource, StorageApi, StorageSource, WorkspaceSource},
+        source_other::{PagesApi, PagesSource, RunnersApi, RunnersSource, StorageApi, StorageSource, WatchApi, WatchSource, WorkspaceSource},
         source_reputation::ID_PREFIX,
         source_server::ServerSource,
     },
@@ -41,6 +41,7 @@ pub struct Env {
     pub expiry: Arc<dyn Expiry>,
     pub pages: Arc<dyn PagesApi>,
     pub runners: Arc<dyn RunnersApi>,
+    pub watch: Arc<dyn WatchApi>,
     pub storage: Arc<dyn StorageApi>,
     /// The workspace's own `known_hosts`: the keys the user confirmed.
     pub known_hosts: PathBuf,
@@ -74,7 +75,7 @@ pub fn mail_domain(workspace: &Workspace, server: &str) -> Option<String> {
 }
 
 /// Every source of the workspace: a look at each server, the mail and the mail copy of each mail
-/// server, the domains, the three parts that are read through a seam, and the counters.
+/// server, the domains, the four parts that are read through a seam, and the counters.
 #[must_use]
 pub fn sources(workspace: &Workspace, env: &Env) -> Vec<Arc<dyn Source>> {
     let mut out: Vec<Arc<dyn Source>> = Vec::new();
@@ -100,6 +101,7 @@ pub fn sources(workspace: &Workspace, env: &Env) -> Vec<Arc<dyn Source>> {
     }
     out.push(Arc::new(PagesSource(env.pages.clone())));
     out.push(Arc::new(RunnersSource(env.runners.clone())));
+    out.push(Arc::new(WatchSource(env.watch.clone())));
     out.push(Arc::new(StorageSource(env.storage.clone())));
     out.push(Arc::new(WorkspaceSource::of(workspace)));
     out

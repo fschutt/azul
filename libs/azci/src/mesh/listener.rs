@@ -280,7 +280,7 @@ fn user_name() -> Option<String> {
 
 /// The service manager of this machine; `None` on a system without one, and when `AZCI_SERVICE=off` says the person wants no service
 /// made (a test bed, a machine where units are written by hand).
-fn manager_here() -> Option<Manager> {
+pub(super) fn manager_here() -> Option<Manager> {
     if std::env::var("AZCI_SERVICE").is_ok_and(|v| v == "off") {
         return None;
     }
@@ -373,10 +373,14 @@ pub fn remove_command(store: &Store, json_out: bool, args: &[String]) -> Result<
         let sys = firewall::Sys::here(env.home, &unit.program);
         Ok((line, firewall::close(&sys, mode, &mut firewall::confirm_on_terminal)))
     })?;
+    let watch = super::net::alert_net::remove(store);
     if json_out {
-        crate::say_json(&json!({"v": 1, "ok": true, "kind": "listener", "removed": line.starts_with("removed").then_some(UNIT_NAME), "firewall": closed.json()}));
+        crate::say_json(&json!({"v": 1, "ok": true, "kind": "listener", "removed": line.starts_with("removed").then_some(UNIT_NAME), "firewall": closed.json(), "watch": watch}));
     } else {
         crate::say(&line);
+        if let Some(line) = watch {
+            crate::say(&line);
+        }
         for line in &closed.lines {
             crate::say(&if closed.level == firewall::Level::Blocked { format!("Next: {line}") } else { line.clone() });
         }

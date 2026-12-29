@@ -1,15 +1,16 @@
-//! The size of a persistent folder against its quota. The runner adds up the bytes of a folder once a minute; over the quota it
-//! writes the file `.azrun-full` into the folder, which the mu-plugin of the WordPress template reads to refuse an upload, and
-//! removes it when the folder is under the quota again. Hard enforcement needs a file system with project quotas; this is the
-//! accounting that the template relies on, and the check says when it stopped counting.
+//! The size of a persistent folder against its quota. The runner adds up the bytes of a folder once a minute. Over the quota it writes that
+//! down ([`crate::notes`]), which the mu-plugin of the WordPress template reads to refuse an upload, and takes the note away when the folder is
+//! under the quota again. Hard enforcement needs a file system with project quotas; this is the accounting that the template relies on, and the
+//! check says when it stopped counting.
 
-use std::{
-    fs,
-    path::Path,
+use std::{io, path::Path};
+
+use azul_storage::beneath::{
+    theirs::{self, Step},
+    Kind,
 };
 
-/// The marker file a folder over its quota holds.
-pub const FULL_MARKER: &str = ".azrun-full";
+use crate::notes::Notes;
 
 /// What a walk found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,48 +25,35 @@ pub struct Usage {
 #[must_use]
 pub fn usage(dir: &Path, max_entries: usize) -> Usage {
     let mut usage = Usage { bytes: 0, files: 0, complete: true };
-    let mut pending = vec![dir.to_path_buf()];
-    let mut seen = 0usize;
-    while let Some(folder) = pending.pop() {
-        let Ok(entries) = fs::read_dir(&folder) else { continue };
-        for entry in entries.flatten() {
-            seen += 1;
-            if seen > max_entries {
-                usage.complete = false;
-                return usage;
-            }
-            let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_dir() {
-                pending.push(entry.path());
-            } else if kind.is_file() {
+    let Ok(mut walk) = theirs::Folder::open(dir).and_then(|folder| folder.walk(max_entries)) else { return usage };
+    while let Some(step) = walk.step() {
+        match step {
+            Step::Entry(entry) if entry.stat.kind == Kind::File => {
                 usage.files += 1;
-                usage.bytes += entry.metadata().map_or(0, |meta| meta.len());
+                usage.bytes = usage.bytes.saturating_add(entry.stat.size);
             }
+            Step::Entry(_) => {}
+            Step::Unreadable(..) | Step::TooDeep(_) | Step::TooMany => usage.complete = false,
         }
     }
     usage
 }
 
 /// What a check found and did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Check {
     pub usage: Usage,
     pub over: bool,
+    /// Whether the app hears it.
+    pub told: io::Result<()>,
 }
 
-/// Adds up the folder and sets or removes the marker. A folder whose walk stopped early is judged by the bytes counted so far.
-pub fn check(dir: &Path, quota_mb: u64, max_entries: usize) -> Check {
+/// Adds up the folder and writes down whether it is full. A folder whose walk stopped early is judged by the bytes counted so far.
+#[must_use]
+pub fn check(dir: &Path, notes: &Notes, quota_mb: u64, max_entries: usize) -> Check {
     let usage = usage(dir, max_entries);
     let over = usage.bytes > quota_mb.saturating_mul(1024 * 1024);
-    let marker = dir.join(FULL_MARKER);
-    if over {
-        if !marker.exists() {
-            let _ = fs::write(&marker, b"the folder is over its quota\n");
-        }
-    } else if marker.exists() {
-        let _ = fs::remove_file(&marker);
-    }
-    Check { usage, over }
+    Check { usage, over, told: notes.say_full(over) }
 }
 
 #[cfg(test)]

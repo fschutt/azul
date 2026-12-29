@@ -19,7 +19,7 @@ fn the_word_of_a_step_is_beside_its_folder_until_the_engine_starts() {
     let root = scratch("file");
     let work = root.join("job/work");
     let loopback = Some(PathBuf::from("/run/user/1/azci-x/job"));
-    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string(), loopback, authority: PEM.to_string() };
+    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string(), loopback, services: vec!["/run/user/1/azci-x/0/6379".into()], authority: PEM.to_string() };
     note(&work, Some(&via)).unwrap();
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(root.join("job/door")).unwrap().permissions()) & 0o077, 0);
@@ -37,7 +37,7 @@ fn the_word_of_a_step_is_beside_its_folder_until_the_engine_starts() {
 #[test]
 fn a_guest_is_led_to_the_door_and_told_nothing_of_the_word() {
     let loopback = Some(PathBuf::from("/run/user/1/azci-x/job"));
-    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string(), loopback, authority: PEM.to_string() };
+    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string(), loopback, services: Vec::new(), authority: PEM.to_string() };
     let mut args: Vec<String> = ["run", "--net=dns:allow=api.github.com:443", "node", "--", "x"].map(str::to_string).to_vec();
     lead(&mut args, &via);
     assert_eq!(&args[..4], ["run", "--net-via=127.0.0.1:4711", "--net-loopback=/run/user/1/azci-x/job", "node"]);
@@ -173,4 +173,18 @@ fn a_job_without_a_line_about_github_has_the_door_that_it_had() {
     let plain = of(r#"{"version": 1}"#);
     assert!(plain.0 && plain.1);
     assert_eq!((of(r#"{"version": 1, "network": {"allow": []}}"#), of(r#"{"version": 1, "network": {"github": "local"}}"#), of(r#"{"version": 1, "network": {"github": {"comments": "local"}}}"#)), (plain.clone(), plain.clone(), plain));
+}
+
+#[test]
+fn a_computer_without_an_engine_is_judged_by_the_one_that_a_run_fetches() {
+    let root = scratch("no-engine");
+    let store = Store { root: root.join("no-store") };
+    let pinned = std::env::var_os("AZCI_WASMER").is_none() && crate::runtime::target(std::env::consts::OS, std::env::consts::ARCH).is_some();
+    if pinned {
+        for feature in [Feature::Door, Feature::Loopback] {
+            assert_eq!(machine_has(&store, feature, false), Has::WithTheRun, "{feature:?}");
+        }
+    }
+    assert!(!store.root.exists(), "a look makes no store");
+    assert!([Has::Here, Has::WithTheRun].iter().all(Has::in_a_run) && ![Has::No, Has::NotKnown(String::new())].iter().any(Has::in_a_run));
 }

@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use crate::cli::End;
 use crate::error::ForgeError;
 use crate::limits::MAX_MESSAGE_LEN;
 use crate::local::{Local, QUICK_TIMEOUT};
@@ -153,10 +154,10 @@ pub fn blame(local: &Local<'_>, rev: &str, path: &str) -> Result<Vec<BlameLine>,
         return Err(limit("the path"));
     }
     let out = local.raw(&["blame", "--porcelain", rev, "--", path], BLAME_TIMEOUT)?;
-    if out.timed_out || out.code != Some(0) || out.stdout_truncated {
-        if out.stdout_truncated {
-            return Err(ForgeError::Limit(String::from("the blame of this file is bigger than the cap")));
-        }
+    if out.end == End::TooMuch {
+        return Err(ForgeError::Limit(String::from("the blame of this file is bigger than the cap")));
+    }
+    if out.end != End::Code(0) {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let line = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("git blame failed");
         return Err(ForgeError::Transport(line.chars().take(MAX_MESSAGE_LEN).collect()));

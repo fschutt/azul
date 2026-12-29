@@ -753,3 +753,37 @@ fn a_day_far_ahead_is_a_question_when_somebody_would_lose_access_and_none_when_n
     ws.access.day = 0;
     assert_eq!(ws.day_step(&Looks::new(), &places, end + DAYS_UNASKED), DayStep::Follow, "the first comparison ever");
 }
+
+#[test]
+fn a_key_that_is_written_back_waits_for_a_person_who_may_end_the_whole_account() {
+    let mut world = World::new();
+    world.remove("clara").unwrap();
+    let started = world.ws.next_access(TODAY, world.now);
+    // run the earlier steps until the step of the server starts
+    let mut round = started;
+    let start = loop {
+        if let Some(found) = round.iter().find(|s| matches!(&s.what, StartWhat::Take(take) if take.place == shell(1))) {
+            break found.clone();
+        }
+        assert!(!round.is_empty(), "the server has its turn");
+        for start in &round {
+            let came = match &start.what {
+                StartWhat::Take(take) => Came::Take(world.systems.take(take)),
+                StartWhat::Look { place } => Came::Look(world.systems.look(place)),
+                StartWhat::Hours { place, hours } => Came::Hours(world.systems.limit_hours(place, *hours)),
+            };
+            world.ws.finish_access(&start.job, start.step, came, world.now);
+        }
+        round = world.ws.next_access(TODAY, world.now);
+    };
+    let StartWhat::Take(take) = &start.what else { unreachable!() };
+    let deploy = Account { name: "deploy".into(), usage: crate::access::model::AccountUse::Shared, keys: vec!["SHA256:clara".into()], stops: crate::access::model::Stops::default() };
+    let taken = crate::access::seam::Taken { gone: take.items.clone(), back: vec![deploy], ..Default::default() };
+    world.ws.finish_access(&start.job, start.step, Came::Take(Ok(taken)), world.now);
+    let step = |world: &World| world.ws.access.job(&start.job).unwrap().steps.iter().find(|s| s.id == start.step).unwrap().clone();
+    assert!(matches!(step(&world), Step { work: Work::Hand(Hand::WroteBack { .. }), state: StepState::Waiting, .. }), "no success, and no further try by itself: {:?}", step(&world));
+    world.ws.take_foreign(&start.job, start.step);
+    let Work::Take { items, .. } = step(&world).work else { panic!("{:?}", step(&world)) };
+    let ends: Vec<_> = items.iter().filter_map(crate::access::model::Ends::of).collect();
+    assert_eq!(ends, [crate::access::model::Ends::SessionsOfKey, crate::access::model::Ends::EverythingOf("deploy".into())]);
+}

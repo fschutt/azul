@@ -221,7 +221,8 @@ pub fn runner_script(stage: &str, azrun_sha: &str, engine_sha: &str, tools: &[St
         String::new()
     } else {
         format!(
-            "N=0\nfor H in {list}; do\n  N=$((N + 1))\n  GOT=$(sha256sum \"$STAGE/tool-$N\" | awk '{{ print $1 }}')\n  if [ \"$GOT\" != \"$H\" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi\n  if ! $SUDO cmp -s \"$STAGE/tool-$N\" \"$RHOME/tools/$H\" 2>/dev/null; then\n    $SUDO install -m 0640 -o {user} -g {user} \"$STAGE/tool-$N\" \"$RHOME/tools/$H.part\"\n    $SUDO mv -f \"$RHOME/tools/$H.part\" \"$RHOME/tools/$H\"\n    CHANGED=1\n  fi\ndone\n",
+            "{package}N=0\nfor H in {list}; do\n  N=$((N + 1))\n  GOT=$(sha256sum \"$STAGE/tool-$N\" | awk '{{ print $1 }}')\n  if [ \"$GOT\" != \"$H\" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi\n  if [ \"$($AS sha256sum \"$RHOME/tools/$H\" 2>/dev/null | cut -c1-64)\" != \"$H\" ]; then\n    if ! package \"$STAGE/tool-$N\" \"$RHOME/tools\" \"$H\"; then echo 'AZ-ERROR=disk' >&2; exit 49; fi\n    CHANGED=1\n  fi\ndone\n",
+            package = crate::upgrade::package_function("$AS"),
             list = tools.join(" ")
         )
     };

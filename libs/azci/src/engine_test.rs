@@ -18,14 +18,14 @@ fn fake(name: &str, script: &str) -> Held<PathBuf> {
 
 #[cfg(unix)]
 #[test]
-fn the_version_is_the_first_answer_of_the_engine_and_none_when_it_does_not_run() {
+fn the_version_is_the_first_answer_of_the_engine_and_one_that_does_not_run_says_why() {
     let version = fake("version", "echo 'wasmer 7.6.0'");
     let engine = WasmerChild::new(version.to_path_buf());
-    assert_eq!(engine.version().as_deref(), Some("wasmer 7.6.0"));
-    let failing = fake("broken", "echo 'no'; exit 3");
+    assert_eq!(engine.version().as_deref(), Ok("wasmer 7.6.0"));
+    let failing = fake("broken", "echo 'no home' >&2; exit 3");
     let broken = WasmerChild::new(failing.to_path_buf());
-    assert_eq!(broken.version(), None);
-    assert_eq!(WasmerChild::new("/there/is/no/wasmer").version(), None);
+    assert!(broken.version().unwrap_err().ends_with("3: no home"), "{:?}", broken.version());
+    assert!(WasmerChild::new("/there/is/no/wasmer").version().is_err());
 }
 
 #[cfg(unix)]
@@ -72,11 +72,13 @@ fn a_program_that_somebody_named_is_the_engine_unless_the_choice_says_another() 
 #[test]
 fn the_command_is_the_program_with_the_arguments_and_the_zone_utc() {
     let engine = WasmerChild::new("/opt/wasmer/bin/wasmer");
-    let command = engine.command(&["run".to_string(), "--cranelift".to_string(), "wasmer/bash".to_string()]);
+    let mut command = engine.command(&["run".to_string(), "--cranelift".to_string(), "wasmer/bash".to_string()], &Reach::nothing(Lock::Off)).unwrap();
+    let command = command.command();
     assert_eq!(command.get_program(), "/opt/wasmer/bin/wasmer");
     let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     assert_eq!(args, ["run", "--cranelift", "wasmer/bash"]);
-    let envs: Vec<_> = command.get_envs().collect();
-    assert_eq!(envs, [(std::ffi::OsStr::new("TZ"), Some(std::ffi::OsStr::new("UTC")))]);
+    // and the folder that it looks for first
+    let envs = command.get_envs().map(|(name, value)| (name.to_str().unwrap(), value.and_then(std::ffi::OsStr::to_str).unwrap()));
+    assert_eq!(envs.collect::<Vec<_>>(), [("TZ", "UTC"), ("WASMER_DIR", "/")]);
     assert_eq!(engine.program(), Path::new("/opt/wasmer/bin/wasmer"));
 }

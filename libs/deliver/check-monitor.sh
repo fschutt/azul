@@ -74,8 +74,8 @@ grep -q '"n":"server.uptime.seconds"' <<<"$out" || fail "dump has no server.upti
 grep -qx 'AZ-TRUNCATED=0' <<<"$out" || fail "dump says it was cut"
 
 echo "== the text of the unit and the timer, and a wrong verb"
-"$azdrive" monitor print-unit | grep -q '^ExecStart=/usr/local/bin/azdrive monitor sample' || fail "print-unit has no ExecStart line"
-"$azdrive" monitor print-timer | grep -qx 'OnUnitInactiveSec=60' || fail "print-timer is not once a minute"
+grep -q '^ExecStart=/usr/local/bin/azdrive monitor sample' <<< "$("$azdrive" monitor print-unit)" || fail "print-unit has no ExecStart line"
+grep -qx 'OnUnitInactiveSec=60' <<< "$("$azdrive" monitor print-timer)" || fail "print-timer is not once a minute"
 expect_code 64 "$azdrive" monitor frobnicate
 
 if [ "$mode" != "--systemd" ]; then

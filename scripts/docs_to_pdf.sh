@@ -65,7 +65,7 @@ cleanup() { kill "$SERVER_PID" 2>/dev/null || true; }
 trap cleanup EXIT
 # wait for the server to accept connections
 for _ in $(seq 1 50); do
-  curl -fsS "http://localhost:$PORT/" >/dev/null 2>&1 && break
+  curl -fsS -m 5 "http://localhost:$PORT/" >/dev/null 2>&1 && break
   sleep 0.2
 done
 

@@ -25,6 +25,10 @@
 # install scripts refuse a manifest older than their limit (400 days), so a fresh install takes a recent signed manifest
 # only. AZLIN_MANIFEST_ISSUED replaces the clock; the tests use it.
 #
+# holes/PROGRAM.txt beside this script (AZLIN_MANIFEST_HOLES names another file) lists the holes of the program that are mended, one line for each:
+# `ID WEIGHT FROM BELOW WORDS`. FROM is the first version with the hole (-: all before), BELOW the first one without it. Each becomes a line
+# `hole ...` of the manifest, and a machine with one of these versions tells it (libs/watch). A line goes in with the release that mends it, never before.
+#
 # The manifest is text, signed as it is (the exact bytes) under the domain "azlin-install-manifest v1".
 # Format 2 is what this script writes:
 #
@@ -110,6 +114,16 @@ sha256_of() {
   fi
 }
 
+HOLES="${AZLIN_MANIFEST_HOLES:-$(dirname "$0")/holes/$PROGRAM.txt}"
+if [ -f "$HOLES" ]; then
+  CODE=0
+  BAD="$(grep -Ev '^(#.*)?$|^[A-Z0-9-]{3,40} (low|medium|high|critical) (-|[0-9][0-9A-Za-z.]*) [0-9][0-9A-Za-z.]* [[:print:]]{1,250}$' "$HOLES")" || CODE=$?
+  # 1: every line fits
+  [ "$CODE" = 1 ] || die "$HOLES: not ID WEIGHT FROM BELOW WORDS (at most 250 characters): $BAD"
+elif [ -n "${AZLIN_MANIFEST_HOLES:-}" ]; then
+  die "no file $HOLES"
+fi
+
 DIR="$OUT_DIR/$PROGRAM"
 [ ! -e "$DIR/manifest" ] || die "$DIR/manifest exists: make-manifest.sh never overwrites"
 mkdir -p "$DIR"
@@ -126,6 +140,8 @@ MANIFEST="$DIR/manifest"
   # AzWorkspace that goes with the release; the install scripts read neither line
   if [ -n "$NEEDS_CLIENT" ]; then printf 'needs-client %s\n' "$NEEDS_CLIENT"; fi
   if [ -n "$WORKSPACE" ]; then printf 'azworkspace %s\n' "$WORKSPACE"; fi
+  # awk ends each line, also the last one of a file that stops without a line end: the line behind it stays a line of its own
+  if [ -f "$HOLES" ]; then awk '!/^(#.*)?$/ { print "hole " $0 }' "$HOLES"; fi
 } > "$MANIFEST"
 
 SEEN=" "

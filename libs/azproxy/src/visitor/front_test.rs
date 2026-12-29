@@ -892,6 +892,19 @@ fn no_request_reaches_an_app_behind_the_gate_without_a_sign_in() {
     }
 }
 
+/// The address at which an authority asks for a token is open at other proxies, and was a way past their protection.
+#[test]
+fn the_address_of_the_authority_is_no_way_past_the_gate() {
+    let mut settings = users();
+    settings["require"] = json!(["/*"]);
+    let bed = Bed::app(&settings);
+    for target in ["/.well-known/acme-challenge/x", "/.well-known/acme-challenge/", "/.well-known/acme-challenge/../../members/", "/.well-known/acme-challenge/%2e%2e/%2e%2e/members/", "/.well-known/acme-challenge/x?rest_route=/wp/v2/posts", "/.well-known/acme-challenge/x/members"] {
+        for method in ["GET", "HEAD", "POST"] {
+            never_reaches_the_app(&bed, target, format!("{method} {target} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes());
+        }
+    }
+}
+
 #[test]
 fn what_comes_after_a_request_with_a_body_that_is_not_read_is_no_request() {
     let bed = Bed::app(&users());

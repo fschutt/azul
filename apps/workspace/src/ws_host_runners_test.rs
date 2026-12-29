@@ -9,7 +9,7 @@ use azworkspace_core::{
     limits::Limits,
     mesh::MeshBackend,
     mesh_fake::FakeMesh,
-    runner_rules::{Follows, Hardware, Rules, RunnerList, Stop},
+    runner_rules::{Follows, Hardware, Native, Rules, RunnerList, Stop},
     runners_sample::sample_with_runners,
 };
 
@@ -204,6 +204,21 @@ fn compute_is_off_where_the_hardware_has_none_and_the_card_says_why() {
         }
     }));
     assert_ids(&page(&m, &app()), &["workspace-runner-compute-idle"], &["workspace-runner-compute-why"]);
+}
+
+#[test]
+fn native_runs_of_others_are_off_and_the_card_says_when_the_runner_itself_refuses() {
+    let _words = crate::l10n::in_english();
+    let mut m = advanced(FakeMesh::sample(NOW));
+    assert!(!rules_of(&m.ws, BUILD).native);
+    assert_ids(&page(&m, &app()), &["workspace-runner-native"], &["workspace-runner-native-reads", "workspace-runner-native-off-there"]);
+    let on = Rules { native: true, ..rules_of(&m.ws, BUILD) };
+    change(&mut m, on);
+    assert!(said_on(&page(&m, &app())).contains("can read what native runs"), "it is said before it is saved");
+    go(&mut m, RunnersAct::SaveRules);
+    assert!(rules_of(&m.ws, BUILD).native);
+    let m = advanced(mesh_with(|list| list.list.iter_mut().for_each(|runner| runner.native = Native::OffThere)));
+    assert!(said_on(&page(&m, &app())).contains("azci set native-from-members on"));
 }
 
 #[test]

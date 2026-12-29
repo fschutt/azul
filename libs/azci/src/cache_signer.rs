@@ -102,19 +102,50 @@ fn answer(signing: &Signing, stream: &mut dyn Read) -> Result<Vec<u8>, String> {
     }
 }
 
-/// The signer that serves at `socket` until the process ends. The folder of the socket is made with mode 0700 and the socket file
-/// gets mode 0600 before the first request is read. An older socket file of the same name is replaced.
+/// Who may ask the signer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Askers {
+    /// The user that it runs as.
+    SameUser,
+    /// The group of the folder of the socket: the azci that runs the jobs is another user then, and cannot read the key.
+    Group,
+}
+
+/// Whether a folder that the system made for the signer (`RuntimeDirectory=` of its unit) is closed to everybody but its group.
 #[cfg(unix)]
-pub fn serve(socket: &Path, signing: &Signing) -> Result<(), String> {
+fn folder_for_a_group(folder: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let there = std::fs::metadata(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    if there.uid() != crate::service::user_id() {
+        return Err(format!("{}: the folder of the socket belongs to another user", folder.display()));
+    }
+    if there.mode() & 0o027 != 0 {
+        return Err(format!("{}: mode {:o}; the folder of the socket is written by the signer alone and closed to others: 750", folder.display(), there.mode() & 0o777));
+    }
+    Ok(())
+}
+
+/// The signer that serves at `socket` until the process ends. For its own user the folder of the socket is made with mode 0700 and the socket file
+/// gets mode 0600 before the first request is read; for a group the folder is there already, and the file gets 0660. An older socket file of the
+/// same name is replaced.
+#[cfg(unix)]
+pub fn serve(socket: &Path, signing: &Signing, askers: Askers) -> Result<(), String> {
     use std::os::unix::{fs::PermissionsExt, net::UnixListener};
     if let Some(folder) = socket.parent() {
-        crate::private::make_folder(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        match askers {
+            Askers::SameUser => crate::private::make_folder(folder).map_err(|e| format!("{}: {e}", folder.display()))?,
+            Askers::Group => folder_for_a_group(folder)?,
+        }
     }
+    let mode = match askers {
+        Askers::SameUser => 0o600,
+        Askers::Group => 0o660,
+    };
     if std::fs::symlink_metadata(socket).is_ok() {
         std::fs::remove_file(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
     }
     let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", socket.display()))?;
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(mode)).map_err(|e| format!("{}: {e}", socket.display()))?;
     crate::landlock::keep_memory_private();
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue };
@@ -128,7 +159,7 @@ pub fn serve(socket: &Path, signing: &Signing) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
-pub fn serve(_socket: &Path, _signing: &Signing) -> Result<(), String> {
+pub fn serve(_socket: &Path, _signing: &Signing, _askers: Askers) -> Result<(), String> {
     Err("the signer needs unix sockets".to_string())
 }
 
