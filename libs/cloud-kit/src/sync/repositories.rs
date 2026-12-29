@@ -79,7 +79,8 @@ impl Repositories {
 pub(crate) fn appear(here: &BTreeSet<String>, moves: &[(String, String)]) -> bool {
     let before: BTreeSet<String> = repositories_by_content(here.iter().map(String::as_str)).into_iter().map(|folder| folders::moved(folder, moves)).collect();
     let after: BTreeSet<String> = here.iter().map(|key| folders::moved(key, moves)).collect();
-    repositories_by_content(after.iter().map(String::as_str)).into_iter().any(|folder| !before.contains(folder))
+    let after = repositories_by_content(after.iter().map(String::as_str));
+    after.iter().any(|folder| !before.contains(*folder))
 }
 
 #[cfg(test)]
