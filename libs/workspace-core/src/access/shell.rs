@@ -91,10 +91,13 @@ trap 'rm -rf "${TMP:?}"' EXIT
 fn look_script() -> String {
     format!(
         r#"{PRELUDE}{AS_USER}{KEY_FILES}{ACCOUNTS}{SESSIONS}if [ "$ALL" = 1 ]; then echo 'AZ-SCOPE=all'; else echo 'AZ-SCOPE=own'; fi
+# a Match block can allow passwords for some users, so the settings are only known when the files could be searched. grep ends with 1 when it finds no
+# line, and with 2 after an error
+MATCHES=$(limited sh -c 'for F in /etc/ssh/sshd_config /etc/ssh/sshd_config.d; do if [ -e "$F" ]; then grep -rils "^[[:space:]]*match[[:space:]]" "$F" || [ $? = 1 ] || exit 2; fi; done') || SETTINGS=not-known
 echo "AZ-SETTINGS=$SETTINGS"
 printf '%s\n' "$CONF" | awk '$1 == "passwordauthentication" || $1 == "kbdinteractiveauthentication" {{ if ($2 == "yes") print "AZ-PASSWORDS=yes" }}'
 printf '%s\n' "$CONF" | awk '($1 == "authorizedkeyscommand" || $1 == "trustedusercakeys" || $1 == "authorizedprincipalscommand") && $2 != "none" {{ print "AZ-WAY=" $0 }}'
-limited grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d | sed 's/^/AZ-WAY=Match: /' || true
+printf '%s\n' "$MATCHES" | sed -n 's/^./AZ-WAY=Match: &/p'
 keyfiles > "$TMP/files"
 ME=$(id -u)
 people > "$TMP/people"
@@ -268,13 +271,15 @@ jobs_aside() {
 }
 # unit_state UNIT: sets STARTS (enabled, disabled, static, transient) and ACTIVE (active, inactive, failed). Fails when systemctl gives no answer
 unit_state() {
-  STARTS=$(limited systemctl is-enabled "$1" || true)
-  ACTIVE=$(limited systemctl is-active "$1" || true)
-  [ -n "$ACTIVE" ]
+  # systemctl also ends with an error after it has printed "disabled" or "inactive". is-enabled ends with 1 and prints no word for a service
+  # without a file, for example after its package was removed. STARTS is then empty
+  STARTS=$(limited systemctl is-enabled "$1") || [ $? = 1 ] || [ -n "$STARTS" ] || return 1
+  ACTIVE=$(limited systemctl is-active "$1") || [ -n "$ACTIVE" ] || return 1
 }
 # end_everything USER UID: stops and disables the services of the user, turns lingering off, moves its cron and at files away and then ends all
-# remaining programs. Fails when one of these steps fails. When plain_name refuses the name, it fails before it changes anything. When the
-# services cannot be listed the programs are ended all the same, and remains says afterwards that the services are not known
+# remaining programs. Fails when a program keeps running, when a command cannot be written into back.sh or when a cron file cannot be moved. The
+# other steps go on after an error, because remains asks for the state again and names each service that still runs or can still start. When
+# plain_name refuses the name, it fails before it changes anything
 end_everything() {
   plain_name "$1" || return 1
   RUNS=$(services "$1" "$2") || RUNS=''
@@ -288,13 +293,16 @@ end_everything() {
       *" active" | *" activating") note "$1" "systemctl start '$UNIT'" || return 1 ;;
       *) ;;
     esac
+    # drop: remains asks systemctl again and names a service that is still enabled
     case "$STARTS" in enabled*) limited systemctl disable "$UNIT" >/dev/null || true ;; esac
   done
   if lingers "$1"; then
     note "$1" "loginctl enable-linger '$1'" || return 1
+    # drop: remains looks at the linger file again and names it
     limited loginctl disable-linger "$1" >/dev/null || true
   fi
   jobs_aside "$1" "$2" || return 1
+  # drop: end_programs ends what still runs, and remains names a service that is still active
   limited systemctl stop $RUNS "user@$2.service" >/dev/null || true
   end_programs "$1" "$2" || return 1
   # once more, because a program could write a crontab until it ended
@@ -404,7 +412,8 @@ if read_log; then
     while read -r WHAT P REST; do
       if [ "$WHAT" != end ]; then continue; fi
       BELOW=$(processes | awk -v up="$P" '$2 == up { print $1 }')
-      $SUDO sh -c "$SEND" sh "$ROUND" $BELOW "$P" </dev/null 2>/dev/null || true
+      # 1: a process has ended by itself. Any other error means that no signal was sent: the sessions stay open and are counted below
+      $SUDO sh -c "$SEND" sh "$ROUND" $BELOW "$P" </dev/null 2>/dev/null || [ $? = 1 ] || break 2
     done < "$TMP/found"
     sleep 1
   done
