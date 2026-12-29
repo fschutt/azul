@@ -134,21 +134,31 @@ fn an_account_of_version_1_opens_for_all_its_members() {
 }
 
 /// Anna is first. Nothing that she does stops the older version: what it cannot read waits for the owner.
+///
+/// The pack holds a join code for a third computer of the owner, with the keys of "books" in it. Nobody used it, and it ended on 29 December 2026, seven
+/// days after it was made. So "books", which Anna does not manage, takes no files until a manager has opened it. "hers" gets its new key from her.
 #[test]
 fn an_account_of_version_1_goes_on_until_an_owner_opens_it() {
     let old = Old::unpack();
     let anna = old.pc("anna").connect().unwrap();
     reads_everything(&anna, "anna");
     let space = anna.space("books", false).unwrap();
-    space.drive().unwrap().put("new.txt", b"new").unwrap();
+    assert!(denied(space.drive().unwrap().put("new.txt", b"new")).contains("a join code that carried its key was not used"));
     assert!(denied(old_log(&space, "web").append("new")).contains("older version"));
-    anna.space("hers", false).unwrap().grant("laptop", Role::Viewer).unwrap();
+    let hers = anna.space("hers", false).unwrap();
+    hers.drive().unwrap().put("new.txt", b"new").unwrap();
+    hers.grant("laptop", Role::Viewer).unwrap();
     anna.invite_device().unwrap();
     assert_eq!(anna.inner.people().unwrap().format, 1);
     old.leave("not-raised");
     let owner = old.pc("laptop").connect().unwrap();
-    assert_eq!(owner.space("hers", false).unwrap().drive().unwrap().get("hers.txt").unwrap(), b"hers");
+    let hers = owner.space("hers", false).unwrap().drive().unwrap();
+    assert_eq!((hers.get("hers.txt").unwrap(), hers.get("new.txt").unwrap()), (b"hers".to_vec(), b"new".to_vec()));
+    // The owner manages "books": it gets its new key, and Anna writes there again.
+    reads_everything(&owner, "laptop");
+    space.drive().unwrap().put("new.txt", b"new").unwrap();
     old_log(&space, "web").append("new").unwrap();
+    reads_everything(&anna, "anna, after the owner");
 }
 
 /// Ben signs lines of version 1, which do not say in which state. They end with the first line of the new version, and he begins no old log.
