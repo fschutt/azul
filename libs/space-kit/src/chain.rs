@@ -54,7 +54,7 @@ use crate::{
     keys::{id16, policy, PublicKeys, SecretKeys},
     names::{Carried, NameRule},
     people::{Device, People, PeopleOp, Rank},
-    places::{self, is_newer, Act, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, Unmended, HEAVIEST},
+    places::{self, is_newer, Act, Added, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, Unmended, HEAVIEST},
     uploads::{name_of, BOXES},
     util::{b64, conflict, corrupt, denied, hex, invalid, now, of_the_drive, unb64, unhex, Result, RECORD_LIMIT},
 };
@@ -1110,7 +1110,7 @@ impl Chain {
     ) -> Result<()> {
         // drop: it stays among the copies. Opening the space says it again, and tells of it (`Work::SayAgainSpace`)
         let _ = self.say_again(drive, people, keys);
-        self.add(drive, people, keys, &mut make)
+        self.add(drive, people, keys, &mut make)?.done()
     }
 
     /// Says again what this device said and was lost, because the drive had another history than it had read, and that one was right. What does not hold
@@ -1120,8 +1120,10 @@ impl Chain {
         self.refresh(drive, people)?;
         let mut waits = Ok(());
         for (key, what) in self.to_say_again(&keys.id) {
-            let said = self.add(drive, people, keys, |chain, _| Ok(chain.is_news(&what).then(|| what.clone())));
-            waits = waits.and(if places::is_settled(&said) { self.kept.forget(&key) } else { said });
+            waits = waits.and(match self.add(drive, people, keys, |chain, _| Ok(chain.is_news(&what).then(|| what.clone()))) {
+                Ok(Added::Done | Added::Refused(_)) => self.kept.forget(&key),
+                Err(why) => Err(why),
+            });
         }
         waits
     }
@@ -1132,7 +1134,7 @@ impl Chain {
         people: &mut People,
         keys: &SecretKeys,
         mut make: impl FnMut(&Chain, &People) -> Result<Option<ChainOp>>,
-    ) -> Result<()> {
+    ) -> Result<Added> {
         let mut looks = 0;
         for _ in 0..32 {
             people.refresh(drive)?;
@@ -1143,7 +1145,7 @@ impl Chain {
                 std::thread::sleep(LOOK_AGAIN);
                 continue;
             }
-            let Some(what) = make(self, people)? else { return Ok(()) };
+            let Some(what) = make(self, people)? else { return Ok(Added::Done) };
             if !ahead.is_empty() {
                 // It takes the next place of the people log: so nobody finds there what these files name.
                 people.append(drive, &PeopleOp::Never { files: ahead }, keys, None)?;
@@ -1178,7 +1180,7 @@ impl Chain {
                     // With what he adds now this history has the word of a manager, and the other one has none.
                     if let Some(left) = places::impose(self, fork.first, drive, &self.kept) {
                         (self.fork, self.unmended) = (Some(fork), Some(left));
-                        return self.is_mended();
+                        return self.is_mended().map(|()| Added::Done);
                     }
                     self.read_on(drive, people)?;
                 }
@@ -1211,8 +1213,8 @@ impl Chain {
                 return Err(invalid("the entry is too long"));
             }
             let key = Chain::key_of(&self.space, after.next);
-            if let Some(refused) = after.take(people, &bytes)? {
-                return Err(refused);
+            if let Some(refused) = Added::refused(after.take(people, &bytes))? {
+                return Ok(refused);
             }
             if places::add(drive, &key, &bytes)? {
                 // Without a copy it is not known here: then the next look reads it, and until then it is an error.
@@ -1220,7 +1222,7 @@ impl Chain {
                 behind.iter().flat_map(|behind| &behind.files).try_for_each(|(key, bytes)| self.kept.put(key, bytes))?;
                 self.kept.put(&key, &bytes)?;
                 *self = after;
-                return Ok(());
+                return Ok(Added::Done);
             }
         }
         Err(conflict("the space (it kept changing)"))

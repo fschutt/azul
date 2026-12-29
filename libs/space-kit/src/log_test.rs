@@ -26,6 +26,17 @@ pub(crate) fn old_log<'a>(space: &'a Space, name: &str) -> Log<'a> {
     space.log_in(&hex(&tag[..16]))
 }
 
+/// Puts a copy of the line `number` among the lines of this device that were lost, as a device does when another history of the log was the right one.
+pub(crate) fn lose(log: &Log<'_>, number: u64) {
+    let line = log.space.bucket.get(&log.key_of(number)).unwrap();
+    log.space.kept().lose(&log.lost_as(), number, &line).unwrap();
+}
+
+/// How many lost lines this device has to write once more.
+pub(crate) fn lost(log: &Log<'_>) -> usize {
+    log.space.kept().lost(&log.lost_as()).len()
+}
+
 /// The last place and the running hash, as anybody works them out who can read the drive.
 fn ending(log: &Log<'_>) -> Reached {
     let mut at = Reached::START;

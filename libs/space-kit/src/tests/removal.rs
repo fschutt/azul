@@ -383,7 +383,7 @@ fn older_keys_that_arrive_late_are_taken_when_they_come() {
 }
 
 /// Something that makes a new key due, and no pass over the spaces: the program stopped.
-fn end_member_entry(owner: &Service) {
+pub(super) fn end_member_entry(owner: &Service) {
     owner.invite_device().unwrap();
     let id = owner.invitations().unwrap()[0].id.clone();
     owner.inner.append(&PeopleOp::Withdraw { invite: id }, None).unwrap();
