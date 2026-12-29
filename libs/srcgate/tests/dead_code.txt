@@ -95,7 +95,6 @@
 1 libs/azci/src/cache_step.rs
 1 libs/azci/src/disk_guard.rs
 2 libs/azci/src/engine_lock.rs
-1 libs/azci/src/git.rs
 1 libs/azci/src/host_panic.rs
 1 libs/azci/src/job.rs
 1 libs/azci/src/keychain.rs
@@ -108,7 +107,6 @@
 13 libs/azci/src/mesh/settings.rs
 2 libs/azci/src/metrics_proc.rs
 3 libs/azci/src/own_sources.rs
-2 libs/azci/src/service.rs
 4 libs/azci/src/stats.rs
 1 libs/azproxy/src/lib.rs
 1 libs/cloud-kit/src/sync/folder_remote.rs
