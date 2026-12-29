@@ -1,0 +1,2 @@
+# The files that start programs by themselves: `NUMBER FILE`, or `NUMBER FILE | why it stays`. program_gate.rs reads this list.
+# The number only falls. New code starts programs with libs/run-program.

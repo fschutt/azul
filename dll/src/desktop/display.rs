@@ -1206,14 +1206,14 @@ mod linux {
     #[cfg(target_os = "linux")]
     mod wayland {
         use std::{
-            process::Command,
             sync::Mutex,
             time::{Duration, Instant},
         };
 
         use super::*;
+        use crate::desktop::system_tool::Questions;
 
-        type DisplayProvider = fn() -> Result<Vec<DisplayInfo>, ()>;
+        type DisplayProvider = fn(&Questions) -> Result<Vec<DisplayInfo>, ()>;
 
         // Chain of detection methods, ordered from most specific to most generic
         const DETECTION_CHAIN: &[DisplayProvider] =
@@ -1222,51 +1222,7 @@ mod linux {
         /// Cache TTL for external display probes; avoids spawning four processes per query.
         const DISPLAY_CACHE_TTL: Duration = Duration::from_secs(15);
 
-        /// Deadline for external display-detection commands, which run on the UI thread and can hang.
-        const DETECT_TOOL_TIMEOUT: Duration = Duration::from_secs(2);
-
         static DISPLAY_CACHE: Mutex<Option<(Instant, Vec<DisplayInfo>)>> = Mutex::new(None);
-
-        /// Runs an external detection tool with [`DETECT_TOOL_TIMEOUT`], polling `try_wait` and
-        /// killing on timeout. Reads stdout after exit (small JSON payloads fit in the pipe buffer).
-        fn run_detect_tool(mut cmd: Command) -> Result<String, ()> {
-            use std::process::Stdio;
-            let mut child = cmd
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .stdin(Stdio::null())
-                .spawn()
-                .map_err(|_| ())?;
-            let start = Instant::now();
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => {
-                        if !status.success() {
-                            return Err(());
-                        }
-                        let mut out = String::new();
-                        use std::io::Read;
-                        if let Some(mut stdout) = child.stdout.take() {
-                            let _ = stdout.read_to_string(&mut out);
-                        }
-                        return Ok(out);
-                    }
-                    Ok(None) => {
-                        if start.elapsed() > DETECT_TOOL_TIMEOUT {
-                            let _ = child.kill();
-                            let _ = child.wait(); // reap — no zombie
-                            return Err(());
-                        }
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(_) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(());
-                    }
-                }
-            }
-        }
 
         pub fn get_displays() -> Vec<DisplayInfo> {
             // Prefer compositor-published `wl_output` state before the cache so an early startup
@@ -1288,9 +1244,10 @@ mod linux {
                 }
             }
             // External CLI fallback when `wl_output` has not been published (runs on the UI thread).
+            let questions = Questions::new();
             let mut result = None;
             for provider in DETECTION_CHAIN {
-                if let Ok(displays) = provider() {
+                if let Ok(displays) = provider(&questions) {
                     if !displays.is_empty() {
                         result = Some(displays);
                         break;
@@ -1349,15 +1306,13 @@ mod linux {
         }
 
         // --- Sway/swaymsg Implementation ---
-        fn try_swaymsg() -> Result<Vec<DisplayInfo>, ()> {
+        fn try_swaymsg(questions: &Questions) -> Result<Vec<DisplayInfo>, ()> {
             // Only run if `SWAYSOCK` is set (Sway-specific).
             if std::env::var("SWAYSOCK").is_err() {
                 return Err(());
             }
 
-            let mut cmd = Command::new("swaymsg");
-            cmd.arg("-t").arg("get_outputs");
-            let stdout = run_detect_tool(cmd)?;
+            let stdout = questions.ask("swaymsg", &["-t", "get_outputs"]).ok_or(())?;
 
             #[cfg(feature = "desktop")]
             {
@@ -1431,15 +1386,13 @@ mod linux {
         }
 
         // --- Hyprland/hyprctl Implementation ---
-        fn try_hyprctl() -> Result<Vec<DisplayInfo>, ()> {
+        fn try_hyprctl(questions: &Questions) -> Result<Vec<DisplayInfo>, ()> {
             // Only run if HYPRLAND_INSTANCE_SIGNATURE is set, which is specific to Hyprland
             if std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_err() {
                 return Err(());
             }
 
-            let mut cmd = Command::new("hyprctl");
-            cmd.arg("monitors").arg("-j");
-            let stdout = run_detect_tool(cmd)?;
+            let stdout = questions.ask("hyprctl", &["monitors", "-j"]).ok_or(())?;
 
             #[cfg(feature = "desktop")]
             {
@@ -1503,15 +1456,15 @@ mod linux {
         }
 
         // --- KDE/kscreen-doctor Implementation ---
-        fn try_kscreen_doctor() -> Result<Vec<DisplayInfo>, ()> {
-            let mut cmd = Command::new("kscreen-doctor");
-            cmd.arg("-o").arg("--json");
-            let stdout = run_detect_tool(cmd)?;
+        fn try_kscreen_doctor(questions: &Questions) -> Result<Vec<DisplayInfo>, ()> {
+            // `-o` too would print the same once more as text, behind the JSON
+            let stdout = questions.ask("kscreen-doctor", &["--json"]).ok_or(())?;
 
             #[cfg(feature = "desktop")]
             {
                 use serde::Deserialize;
 
+                // the words of `ConfigSerializer::serializeOutput` in libkscreen
                 #[derive(Deserialize)]
                 struct KdeOutputList {
                     outputs: Vec<KdeMonitor>,
@@ -1520,17 +1473,27 @@ mod linux {
                 #[derive(Deserialize)]
                 struct KdeMonitor {
                     name: String,
-                    enabled: bool,
                     #[serde(default)]
-                    primary: bool,
-                    geometry: KdeGeom,
+                    connected: bool,
+                    /// Only for a monitor that can be turned off.
+                    enabled: Option<bool>,
+                    /// 1 is the first monitor.
+                    #[serde(default)]
+                    priority: u32,
+                    pos: KdePos,
+                    /// In pixels of the monitor.
+                    size: KdeSize,
                     scale: f32,
                 }
 
                 #[derive(Deserialize)]
-                struct KdeGeom {
+                struct KdePos {
                     x: f32,
                     y: f32,
+                }
+
+                #[derive(Deserialize)]
+                struct KdeSize {
                     width: f32,
                     height: f32,
                 }
@@ -1540,30 +1503,25 @@ mod linux {
                 let mut displays: Vec<DisplayInfo> = output_list
                     .outputs
                     .into_iter()
-                    .filter(|o| o.enabled)
-                    .map(|o| DisplayInfo {
-                        name: o.name.clone(),
-                        bounds: ScreenRect::new(
-                            ScreenPoint::new(o.geometry.x, o.geometry.y),
-                            ScreenSize::new(o.geometry.width, o.geometry.height),
-                        ),
-                        work_area: ScreenRect::new(
-                            ScreenPoint::new(o.geometry.x, o.geometry.y),
-                            ScreenSize::new(
-                                o.geometry.width,
-                                (o.geometry.height - FALLBACK_PANEL_HEIGHT).max(0.0),
+                    .filter(|o| o.connected && o.enabled.unwrap_or(true) && o.scale > 0.0)
+                    .map(|o| {
+                        let at = ScreenPoint::new(o.pos.x, o.pos.y);
+                        let (width, height) = (o.size.width / o.scale, o.size.height / o.scale);
+                        DisplayInfo {
+                            name: o.name,
+                            bounds: ScreenRect::new(at, ScreenSize::new(width, height)),
+                            work_area: ScreenRect::new(
+                                at,
+                                ScreenSize::new(width, (height - FALLBACK_PANEL_HEIGHT).max(0.0)),
                             ),
-                        ),
-                        scale_factor: o.scale,
-                        is_primary: o.primary,
-                        video_modes: vec![VideoMode {
-                            size: LayoutSize::new(
-                                o.geometry.width as isize,
-                                o.geometry.height as isize,
-                            ),
-                            bit_depth: 32,
-                            refresh_rate: 60,
-                        }],
+                            scale_factor: o.scale,
+                            is_primary: o.priority == 1,
+                            video_modes: vec![VideoMode {
+                                size: LayoutSize::new(o.size.width as isize, o.size.height as isize),
+                                bit_depth: 32,
+                                refresh_rate: 60,
+                            }],
+                        }
                     })
                     .collect();
 
@@ -1589,8 +1547,8 @@ mod linux {
         }
 
         // --- wlroots/wlr-randr Implementation ---
-        fn try_wlr_randr() -> Result<Vec<DisplayInfo>, ()> {
-            let stdout = run_detect_tool(Command::new("wlr-randr"))?;
+        fn try_wlr_randr(questions: &Questions) -> Result<Vec<DisplayInfo>, ()> {
+            let stdout = questions.ask("wlr-randr", &[]).ok_or(())?;
 
             #[cfg(feature = "desktop")]
             {

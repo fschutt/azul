@@ -26,6 +26,8 @@ publish = false
 # The `Transport` seam, the S3 drive the credentials open, the drives-file entry and
 # the time and URL helpers (no new crates: azlin-storage is the apps' storage layer).
 azlin-storage = { path = "../storage" }
+# azsync_bench starts itself as several computers. In the tree already, through azlin-storage.
+azlin-run-program = { path = "../run-program" }
 # The shared Azlin config's `endpoints` (profile, token server) - resolve_endpoints. The part of
 # azlin-appkit without a window and without libazul: libazul contains this crate (the Sync SDK), so
 # a dependency on azlin-appkit, which depends on libazul, would be a cycle.
