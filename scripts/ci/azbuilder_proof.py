@@ -184,9 +184,11 @@ def guard_checks(app, label):
     status, headers, _ = request(port, "GET", f"/?enter={word}", own)
     key = app.key = key_of(headers, port)
     flags = headers.get("set-cookie", "")
-    check(f"{label}: a link answers with a redirect to / and the cookie",
-          status == 302 and headers.get("location") == "/" and bool(key) and "HttpOnly" in flags and "SameSite=Strict" in flags,
-          f"{status} {headers.get('location')} {flags[:20]}")
+    folder = headers.get("location", "")
+    check(f"{label}: a link answers with a redirect to the folder of this run and the cookie",
+          status == 302 and re.fullmatch(r"/[0-9a-f]{32}/", folder) and bool(key) and "HttpOnly" in flags and "SameSite=Strict" in flags,
+          f"{status} {len(folder)} {flags[:20]}")
+    check(f"{label}: the cookie is for this folder only, so no server on another port gets it", f"; Path={folder};" in flags, flags[:20])
     status, headers, body = request(port, "GET", f"/?enter={word}", own)
     check(f"{label}: the same link lets nobody else in, and the page says what to do",
           status == 403 and "set-cookie" not in headers and b"This link does not work any more" in body, f"{status} {body[:160]!r}")
@@ -197,11 +199,11 @@ def guard_checks(app, label):
     check(f"{label}: a POST without the key is refused", status == 403, status)
 
     with_cookie = dict(own, Cookie=f"azul_key_{port}={key}")
-    status, headers, body = request(port, "GET", "/", with_cookie)
+    status, headers, body = request(port, "GET", folder, with_cookie)
     check(f"{label}: the editor's page is served with the cookie", status == 200 and "text/html" in headers.get("content-type", "")
           and len(body) > 1000, f"{status} {headers.get('content-type')} {len(body)} bytes")
     own_origin = dict(with_cookie, Origin=f"http://127.0.0.1:{port}", **{"Content-Type": "text/plain"})
-    status, _, body = request(port, "POST", "/", own_origin, b'{"op":"get_state"}')
+    status, _, body = request(port, "POST", folder, own_origin, b'{"op":"get_state"}')
     answered = False
     try:
         answered = status == 200 and isinstance(json.loads(body), dict)

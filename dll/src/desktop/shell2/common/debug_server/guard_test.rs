@@ -2,12 +2,14 @@ use std::{sync::Arc, time::Instant};
 
 use azul_layout::e2e::links::{Links, Secret, LINK_LIFE};
 
-use super::{Access, Guard, Opener, OPEN_AGAIN, REFUSED_HOST, REFUSED_KEY, REFUSED_ORIGIN, START_AGAIN};
+use super::{Access, Caller, Guard, Opener, OPEN_AGAIN, REFUSED_ACCOUNT, REFUSED_HOST, REFUSED_KEY, REFUSED_ORIGIN, START_AGAIN};
 
 const KEY: &str = "0123456789abcdef0123456789abcdef";
+/// The name of the folder of this run.
+const PLACE: &str = "fedcba9876543210fedcba9876543210";
 
 fn guard(opener: Opener) -> Guard {
-    Guard::new(41000, Secret::parse(KEY).expect("a key"), Arc::new(Links::default()), opener)
+    Guard::new(41000, Secret::parse(KEY).expect("a key"), Secret::parse(PLACE).expect("a name"), Arc::new(Links::default()), opener)
 }
 
 fn guarded() -> Guard {
@@ -16,13 +18,29 @@ fn guarded() -> Guard {
 
 /// What the server does with a request that comes now.
 fn judge(guard: &Guard, method: &str, target: &str, request: &str) -> Access {
-    guard.judge(method, target, request, Instant::now())
+    guard.judge(method, target, request, &|| Caller::OwnAccount, Instant::now())
+}
+
+/// The answer to a link that works: the cookie, and `path` in the folder of this run.
+fn enter(path: &str) -> Access {
+    Access::Enter { to: format!("/{PLACE}{path}") }
+}
+
+/// The `Cookie` line that a browser with the cookie of `guard` sends with a request for `path` on any port of 127.0.0.1. A browser compares
+/// the path and never the port (RFC 6265, 5.1.4 and 8.5).
+fn cookie_line(guard: &Guard, path: &str) -> Option<String> {
+    let line = guard.set_cookie();
+    let mut parts = line.split("; ");
+    let pair = parts.next().expect("the pair");
+    let folder = parts.find_map(|part| part.strip_prefix("Path=")).expect("a path");
+    assert!(folder.ends_with('/'), "{folder}");
+    path.starts_with(folder).then(|| format!("Cookie: {pair}"))
 }
 
 /// The target of a new link of this server: `/?enter=<word>`, the word made of `byte`.
 fn link(guard: &Guard, byte: u8) -> String {
     let address = guard.links.address(guard.port, Secret::from_random([byte; 16]), Instant::now());
-    assert!(!address.contains(KEY), "an address stands in the list of programs: {address}");
+    assert!(!address.contains(KEY) && !address.contains(PLACE), "an address stands in the list of programs: {address}");
     address.strip_prefix("http://127.0.0.1:41000").expect("this server").to_string()
 }
 
@@ -152,7 +170,7 @@ fn a_script_sends_the_key_as_a_header() {
 fn a_link_read_in_the_list_of_programs_lets_nobody_in_after_the_browser() {
     let guard = guarded();
     let target = link(&guard, 7);
-    assert_eq!(visit(&guard, &target, &[]), Access::Enter { to: "/".to_string() }, "the browser of the person");
+    assert_eq!(visit(&guard, &target, &[]), enter("/"), "the browser of the person");
     assert_eq!(visit(&guard, &target, &[]), Access::OpenAgain(OPEN_AGAIN), "the other account");
 }
 
@@ -162,7 +180,7 @@ fn a_link_that_is_a_minute_old_lets_nobody_in() {
     let guard = guarded();
     let target = link(&guard, 7);
     let text = request(&format!("GET {target} HTTP/1.1"), &["Host: 127.0.0.1:41000"], "");
-    assert_eq!(guard.judge("GET", &target, &text, Instant::now() + LINK_LIFE), Access::OpenAgain(OPEN_AGAIN));
+    assert_eq!(guard.judge("GET", &target, &text, &|| Caller::OwnAccount, Instant::now() + LINK_LIFE), Access::OpenAgain(OPEN_AGAIN));
 }
 
 /// Where a new link comes from: the next start of the app, which is AzBuilder or the program of a developer.
@@ -178,16 +196,32 @@ fn a_used_link_says_where_a_new_one_comes_from() {
 fn a_link_is_answered_with_the_same_address_without_its_word() {
     let guard = guarded();
     let word = link(&guard, 7).split_off("/?".len());
-    assert_eq!(visit(&guard, &format!("/debugger.js?a=1&{word}&b=2"), &[]), Access::Enter { to: "/debugger.js?a=1&b=2".to_string() });
-    // the person closed the tab and opens the link again: the browser still has the cookie, and gets the page
-    let cookie = guard.set_cookie();
-    let cookie = format!("Cookie: {}", cookie.split(';').next().expect("the pair"));
-    assert_eq!(visit(&guard, &format!("/?{word}"), &[&cookie]), Access::Enter { to: "/".to_string() });
+    assert_eq!(visit(&guard, &format!("/debugger.js?a=1&{word}&b=2"), &[]), enter("/debugger.js?a=1&b=2"));
     // only a GET trades the word for the cookie: a POST must already hold it, and spends nothing
     let target = link(&guard, 8);
     let text = request(&format!("POST {target} HTTP/1.1"), &["Host: 127.0.0.1:41000"], "{}");
     assert_eq!(judge(&guard, "POST", &target, &text), Access::Refuse(REFUSED_KEY));
-    assert_eq!(visit(&guard, &target, &[]), Access::Enter { to: "/".to_string() });
+    assert_eq!(visit(&guard, &target, &[]), enter("/"));
+}
+
+/// The link stands in the list of programs before the browser has asked. A program of another account that watches the list asks first.
+#[test]
+fn a_program_of_another_account_that_is_faster_than_the_browser_gets_nothing() {
+    let guard = guarded();
+    let target = link(&guard, 7);
+    let text = request(&format!("GET {target} HTTP/1.1"), &["Host: 127.0.0.1:41000"], "");
+    let ask = |who: Caller| guard.judge("GET", &target, &text, &|| who, Instant::now());
+    assert_eq!(ask(Caller::OtherAccount), Access::Refuse(REFUSED_ACCOUNT));
+    assert_eq!(ask(Caller::OwnAccount), enter("/"), "and the link still works for the browser");
+}
+
+/// A system that does not say who asks: the word alone decides.
+#[test]
+fn a_link_works_where_the_system_does_not_tell_the_account() {
+    let guard = guarded();
+    let target = link(&guard, 7);
+    let text = request(&format!("GET {target} HTTP/1.1"), &["Host: 127.0.0.1:41000"], "");
+    assert_eq!(guard.judge("GET", &target, &text, &|| Caller::NotTold, Instant::now()), enter("/"));
 }
 
 /// A page on the internet that knows a link (a name of its own that points at this computer): refused, and the link is not spent.
@@ -197,13 +231,43 @@ fn a_rebound_name_does_not_spend_a_link() {
     let target = link(&guard, 7);
     let text = request(&format!("GET {target} HTTP/1.1"), &["Host: evil.example:41000"], "");
     assert_eq!(judge(&guard, "GET", &target, &text), Access::Refuse(REFUSED_HOST));
-    assert_eq!(visit(&guard, &target, &[]), Access::Enter { to: "/".to_string() });
+    assert_eq!(visit(&guard, &target, &[]), enter("/"));
 }
 
 #[test]
 fn the_cookie_is_for_this_port_only_and_cannot_be_read_by_a_script() {
     assert_eq!(guarded().cookie_name(), "azul_key_41000");
-    assert_eq!(guarded().set_cookie(), format!("azul_key_41000={KEY}; Path=/; Max-Age=86400; HttpOnly; SameSite=Strict"));
+    assert_eq!(guarded().set_cookie(), format!("azul_key_41000={KEY}; Path=/{PLACE}/; Max-Age=86400; HttpOnly; SameSite=Strict"));
+}
+
+/// A browser sends a cookie to every port of 127.0.0.1. Another account of the computer has a page on a port of its own, and the person opens
+/// it in the browser that also has the editor open.
+#[test]
+fn a_server_on_another_port_does_not_get_the_key() {
+    let guard = guarded();
+    for asked in ["/", "/index.html", "/debugger.js", "/fedcba98/", "/00000000000000000000000000000000/"] {
+        assert_eq!(cookie_line(&guard, asked), None, "{asked}");
+    }
+    let page = guard.folder();
+    for asked in [page.clone(), format!("{page}debugger.js")] {
+        let cookie = cookie_line(&guard, &asked).expect("the page of this server gets it");
+        assert_eq!(visit(&guard, &asked, &[&cookie]), Access::Open, "{asked}");
+    }
+}
+
+#[test]
+fn the_folder_of_the_run_is_taken_off_the_address() {
+    let guard = guarded();
+    assert_eq!(guard.inside(&format!("/{PLACE}/")), "/");
+    assert_eq!(guard.inside(&format!("/{PLACE}/debug/compile?lang=c")), "/debug/compile?lang=c");
+    for other in ["/", "/health", "/fedcba98/x", ""] {
+        assert_eq!(guard.inside(other), other);
+    }
+    // (no address inside the folder, and none that leads to another server)
+    let longer = format!("/{PLACE}0/");
+    assert_eq!(guard.inside(&longer), longer);
+    let bare = format!("/{PLACE}");
+    assert_eq!(guard.inside(&bare), bare);
 }
 
 /// The person closes the whole browser and opens the editor again from its history. A cookie without a time of its own ends with the
@@ -213,8 +277,9 @@ fn a_browser_that_was_closed_is_let_in_again() {
     let guard = guarded();
     let line = guard.set_cookie();
     assert!(line.split("; ").any(|part| part.starts_with("Max-Age=")), "{line}");
-    let cookie = format!("Cookie: {}", line.split(';').next().expect("the pair"));
-    assert_eq!(visit(&guard, "/", &[&cookie]), Access::Open);
+    let page = guard.folder();
+    let cookie = cookie_line(&guard, &page).expect("the address in the history is in the folder");
+    assert_eq!(visit(&guard, &page, &[&cookie]), Access::Open);
 }
 
 #[test]
@@ -236,7 +301,12 @@ fn the_host_of_an_authority_is_what_stands_before_its_port() {
 fn the_redirect_never_leaves_this_server() {
     let guard = guarded();
     let word = link(&guard, 7).split_off("/?".len());
-    for target in [format!("//evil.example/?{word}"), format!("/\\evil.example/?{word}"), format!("http://evil.example/?{word}")] {
+    for target in [
+        format!("//evil.example/?{word}"),
+        format!("/\\evil.example/?{word}"),
+        format!("http://evil.example/?{word}"),
+        format!("/{PLACE}//evil.example/?{word}"),
+    ] {
         assert_eq!(visit(&guard, &target, &[]), Access::Refuse(REFUSED_KEY), "{target}");
     }
 }

@@ -15,14 +15,20 @@
 //! * The request carries the key of this run, as the cookie the first visit set, or as the `X-Azul-Key`
 //!   header (a script, which gave the key in `AZ_DEBUG_KEY`). The key is in no address: the address the
 //!   app opens carries the word of a link ([`Links`]), which works once and for a minute. A `GET` with
-//!   such a word is answered with the cookie and a redirect to the same address without the word.
+//!   such a word is answered with the cookie and a redirect to the same address without the word. A
+//!   program that is known to be of another account ([`Caller`]) gets no cookie for a word.
 //!
-//! A cookie does not keep ports apart (one jar for `127.0.0.1`), so its name carries the port: two
-//! editors on one machine do not overwrite each other's key.
+//! A cookie does not keep ports apart: a browser has one jar for `127.0.0.1` and sends what is in it to
+//! every port, so also to a server that another account runs there. Two things follow. The name of the
+//! cookie carries the port, so two editors on one machine do not overwrite each other's key. And the
+//! cookie is good for one folder only ([`Guard::folder`]), whose name is random and new in each run: the
+//! browser sends the key with addresses in that folder, and no other server has it.
 
 use std::{sync::Arc, time::Instant};
 
 use azul_layout::e2e::links::{Links, Secret, Trade, LINK_PARAMETER};
+
+use super::caller::Caller;
 
 /// What the server does with one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +37,7 @@ pub enum Access {
     Open,
     /// The address carried the word of a link that works: answer with a redirect to `to` that sets the cookie.
     Enter {
-        /// The address the request asked for, without the word.
+        /// The address the request asked for, in the folder of this run and without the word.
         to: String,
     },
     /// The address carried a word that was used before, or is too old: answer with this page ([`Opener::page`]).
@@ -47,6 +53,8 @@ pub struct Guard {
     pub port: u16,
     /// The key of this run.
     pub key: Secret,
+    /// The name of the folder of this run ([`Guard::folder`]).
+    pub place: Secret,
     /// The links that nobody has used yet.
     pub links: Arc<Links>,
     /// Who makes a new link when one is used up.
@@ -80,6 +88,8 @@ pub const REFUSED_ORIGIN: &str = "Refused: the request comes from another web pa
 /// The words of a refusal for a request without the key of this run.
 pub const REFUSED_KEY: &str = "Refused: this address opens only with a link of the app, which shows one when it starts. A script starts the \
                                app with a key of its own in AZ_DEBUG_KEY (32 digits 0-9 a-f) and sends it as the header X-Azul-Key.";
+/// The words of a refusal for a link that a program of another account sends.
+pub const REFUSED_ACCOUNT: &str = "Refused: this link belongs to another account of this computer.";
 /// [`Opener::App`]'s page.
 pub const OPEN_AGAIN: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>AzBuilder</title></head>\n\
                               <body style=\"font-family: sans-serif; margin: 40px;\"><h1>This link does not work any more</h1>\n\
@@ -88,14 +98,31 @@ pub const OPEN_AGAIN: &str = "<!doctype html>\n<html lang=\"en\"><head><meta cha
 /// [`Opener::Terminal`]'s page.
 pub const START_AGAIN: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Debug server</title></head>\n\
                                <body style=\"font-family: sans-serif; margin: 40px;\"><h1>Start the app again for a new link</h1>\n\
-                               <p>A link works once, and for one minute. A script starts the app with a key of its own in AZ_DEBUG_KEY and \
+                               <p>A link works once, and for one minute. The browser that used it still opens the page, from its history. \
+                               A script starts the app with a key of its own in AZ_DEBUG_KEY and \
                                sends it as the header X-Azul-Key.</p></body></html>\n";
 
 impl Guard {
-    /// A server on `port` with the key of this run. `links` are the ones that are made for it.
+    /// A server on `port` with the key of this run and the name of its folder. `links` are the ones that are made for it.
     #[must_use]
-    pub fn new(port: u16, key: Secret, links: Arc<Links>, opener: Opener) -> Self {
-        Self { port, key, links, opener }
+    pub fn new(port: u16, key: Secret, place: Secret, links: Arc<Links>, opener: Opener) -> Self {
+        Self { port, key, place, links, opener }
+    }
+
+    /// The folder of this run, `/<32 digits>/`. A browser that came in by a link finds the page there.
+    #[must_use]
+    pub fn folder(&self) -> String {
+        format!("/{}/", self.place.digits())
+    }
+
+    /// What a request asks for, without the folder of this run: `/<32 digits>/debugger.js` is `/debugger.js`, as a script asks for it.
+    #[must_use]
+    pub fn inside<'a>(&self, target: &'a str) -> &'a str {
+        target
+            .strip_prefix('/')
+            .and_then(|rest| rest.strip_prefix(self.place.digits()))
+            .filter(|rest| rest.starts_with('/'))
+            .unwrap_or(target)
     }
 
     /// The name of the cookie that holds the key of the server on this port.
@@ -109,13 +136,15 @@ impl Guard {
     /// gone, so a browser does not collect one for every run.
     #[must_use]
     pub fn set_cookie(&self) -> String {
-        format!("{}={}; Path=/; Max-Age=86400; HttpOnly; SameSite=Strict", self.cookie_name(), self.key.digits())
+        format!("{}={}; Path={}; Max-Age=86400; HttpOnly; SameSite=Strict", self.cookie_name(), self.key.digits(), self.folder())
     }
 
     /// What to do with a request: `method` and `target` from its first line, `request` the whole text
-    /// (its head is read up to the first empty line, never its body), at the time `now`.
+    /// (its head is read up to the first empty line, never its body), at the time `now`. `caller` finds out
+    /// who asks; only a request with the word of a link needs to know.
     #[must_use]
-    pub fn judge(&self, method: &str, target: &str, request: &str, now: Instant) -> Access {
+    pub fn judge(&self, method: &str, target: &str, request: &str, caller: &dyn Fn() -> Caller, now: Instant) -> Access {
+        let target = self.inside(target);
         if let Some(host) = header(request, "host") {
             if !is_local_host(host_of(host)) {
                 return Access::Refuse(REFUSED_HOST);
@@ -133,10 +162,13 @@ impl Guard {
         let is_path = target.starts_with('/') && !target[1..].starts_with(['/', '\\']);
         if method == "GET" && is_path {
             if let Some(word) = query_value(target, LINK_PARAMETER) {
+                match caller() {
+                    // (the word is not spent: the browser it was made for may still be on its way)
+                    Caller::OtherAccount => return Access::Refuse(REFUSED_ACCOUNT),
+                    Caller::OwnAccount | Caller::NotTold => {}
+                }
                 return match self.links.trade(word, now) {
-                    Trade::Entered => Access::Enter { to: without_word(target) },
-                    // (a browser that is in already: an old link brings the person back to the page after its tab was closed)
-                    Trade::Refused if held => Access::Enter { to: without_word(target) },
+                    Trade::Entered => Access::Enter { to: format!("/{}{}", self.place.digits(), without_word(target)) },
                     Trade::Refused => Access::OpenAgain(self.opener.page()),
                 };
             }

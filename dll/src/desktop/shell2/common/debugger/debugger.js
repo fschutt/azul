@@ -18,7 +18,11 @@ const app = {
      * CONFIG
      * ================================================================ */
     config: {
-        apiUrl: window.location.origin || 'http://localhost:8765',
+        // The folder that the page lies in. A browser that came in by a link has the page in a folder of the run, and its cookie goes with
+        // requests to that folder only.
+        apiUrl: window.location.origin
+            ? window.location.origin + (window.location.pathname || '/').replace(/[^/]*$/, '')
+            : 'http://localhost:8765',
         isMock: false,
     },
 
@@ -378,8 +382,7 @@ const app = {
      * INIT
      * ================================================================ */
     init: async function() {
-        console.log('[dbg] init, apiUrl =', this.config.apiUrl);
-        if (window.location.port) this.config.apiUrl = window.location.origin;
+        console.log('[dbg] init, server =', window.location.origin);
 
         // Load saved state
         var saved = localStorage.getItem('azul_debugger');
@@ -422,7 +425,7 @@ const app = {
             await this.api.post({ op: 'get_state' });
             document.getElementById('connection-status').innerText = 'Connected';
             document.getElementById('connection-status').style.color = 'var(--success)';
-            this.log('Connected to ' + this.config.apiUrl, 'info');
+            this.log('Connected to ' + window.location.origin, 'info');
             // The page's light / dark mode is the app's from here on.
             this.mode.follow();
         } catch(e) {
@@ -1730,7 +1733,7 @@ const app = {
                 tests: cleanTests,
                 cssOverrides: app.state.cssOverrides,
                 snapshots: app.state.snapshots,
-                apiUrl: app.config.apiUrl,
+                apiUrl: window.location.origin,
             };
             // Include live metadata if available
             if (app.state.hierarchy) {

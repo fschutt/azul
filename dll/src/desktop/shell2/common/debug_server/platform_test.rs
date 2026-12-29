@@ -79,7 +79,7 @@ fn answer_to(guard: &super::Guard, head: &str) -> String {
 
 #[cfg(feature = "debug-server")]
 fn guard_with_a_key() -> super::Guard {
-    super::Guard::new(41000, super::Secret::from_random([0xab; 16]), std::sync::Arc::default(), super::Opener::App)
+    super::Guard::new(41000, super::Secret::from_random([0xab; 16]), super::Secret::from_random([0xcd; 16]), std::sync::Arc::default(), super::Opener::App)
 }
 
 /// The page and the answer to somebody without the key come with the policy.
@@ -104,8 +104,15 @@ fn the_second_visit_with_a_link_gets_a_page_and_no_key() {
     let target = address.strip_prefix("http://127.0.0.1:41000").expect("this server");
     let head = format!("GET {target} HTTP/1.0\r\nHost: 127.0.0.1:41000\r\n\r\n");
     let first = answer_to(&guard, &head);
-    assert!(first.starts_with("HTTP/1.0 302 Found\r\nLocation: /\r\n"), "{first}");
-    assert!(first.contains(&format!("\r\nSet-Cookie: azul_key_41000={};", "ab".repeat(16))), "{first}");
+    let folder = format!("/{}/", "cd".repeat(16));
+    assert!(first.starts_with(&format!("HTTP/1.0 302 Found\r\nLocation: {folder}\r\n")), "{first}");
+    assert!(first.contains(&format!("\r\nSet-Cookie: azul_key_41000={}; Path={folder};", "ab".repeat(16))), "{first}");
+    // the browser goes on to the page, and the page loads its files from the same folder
+    for (file, kind) in [("", "text/html"), ("debugger.js", "application/javascript"), ("debugger.css", "text/css")] {
+        let cookie = format!("Cookie: azul_key_41000={}", "ab".repeat(16));
+        let answer = answer_to(&guard, &format!("GET {folder}{file} HTTP/1.0\r\nHost: 127.0.0.1:41000\r\n{cookie}\r\n\r\n"));
+        assert!(answer.starts_with(&format!("HTTP/1.0 200 OK\r\nContent-Type: {kind}")), "{file}: {answer:.200}");
+    }
     let second = answer_to(&guard, &head);
     assert!(second.starts_with("HTTP/1.0 403 Forbidden\r\n"), "{second}");
     assert!(second.contains("This link does not work any more"), "{second}");

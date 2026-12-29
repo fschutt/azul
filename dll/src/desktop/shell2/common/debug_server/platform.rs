@@ -14,7 +14,7 @@ use azul_layout::e2e::links::Secret;
 #[cfg(feature = "debug-server")]
 use azul_layout::{e2e::links::Links, settings::{DebugKey, DEBUG_KEY_VAR}};
 
-use super::guard::{Access, Guard};
+use super::{caller, guard::{Access, Guard}};
 #[cfg(feature = "debug-server")]
 use super::guard::Opener;
 
@@ -108,6 +108,7 @@ pub fn start_debug_server_checked(
         }
         DebugKey::Unusable => return Err(format!("Debug server not started: {DEBUG_KEY_VAR} is no key. It has 32 digits, 0-9 and a-f.")),
     };
+    let place = fresh_secret().map_err(|why| format!("Debug server not started: the system gave no random bytes for its folder: {why}"))?;
 
     // Bind first: a port of 0 is only known once the system has chosen it.
     let listener = TcpListener::bind(("127.0.0.1", port))
@@ -127,7 +128,7 @@ pub fn start_debug_server_checked(
     let request_tx_for_thread = request_tx.clone();
     let startup_for_thread = startup;
     let links = Arc::new(Links::default());
-    let guard = Guard::new(port, key, links.clone(), opener);
+    let guard = Guard::new(port, key, place, links.clone(), opener);
     // The connections being served (the server's own count, read and moved by its threads only).
     let open_connections = Arc::new(AtomicUsize::new(0));
 
@@ -437,10 +438,12 @@ fn handle_http_connection(
     }
 
     let method = parts[0];
-    let path = parts[1];
+    // A browser asks in the folder of this run, a script without it: the routes below are the same for both.
+    let path = guard.inside(parts[1]);
 
     // Who may ask: this computer's own names, the server's own page, and only whoever holds the key.
-    match guard.judge(method, path, &request, std::time::Instant::now()) {
+    let access = guard.judge(method, parts[1], &request, &|| caller::of(stream), std::time::Instant::now());
+    match access {
         Access::Open => {}
         Access::Enter { to } => {
             // The word of a link came in the address: the browser gets the key as its cookie, and an address without the word.
