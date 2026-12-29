@@ -2,7 +2,7 @@
 
 use azlin_seams::Epoch;
 use azlin_space_log::testkit::at;
-use azlin_space_log::{Place, Refusal, UpTo};
+use azlin_space_log::{may_name, EntryRef, HeadMove, MayWrite, NameAnother, Place, Refusal, UpTo};
 
 use crate::world::{number, refused, second_key, World};
 
@@ -47,6 +47,66 @@ fn an_old_position_in_the_team_log_does_not_help_either() {
     change.at = at(8, 40);
     world.people.new_key(change);
     assert_eq!(refused(world.look(&by_bob)), no_right_any_more(&world));
+}
+
+/// A move of the head, as the node remembers it.
+fn moved(entry: &EntryRef, writer: MayWrite) -> HeadMove {
+    HeadMove {
+        entry: entry.point,
+        writer,
+    }
+}
+
+/// The head of a space moves on all the time. A manager looks at it, and until his new key is with the node there are three more entries. The
+/// node takes the key, and the three entries count.
+#[test]
+fn a_new_key_is_taken_in_a_space_where_somebody_writes_all_the_time() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let by_bob = world.bob_writes_with(|body| body.position = at(5, 0));
+    // Bob is taken out here. Anna goes on under the old key, because there is no other yet.
+    let named = world.anna_writes(1);
+    let mut moves = vec![
+        moved(&first, MayWrite::Still),
+        moved(&by_bob, MayWrite::NoMore),
+        moved(&named, MayWrite::Still),
+    ];
+    let meanwhile: Vec<EntryRef> = (0..3)
+        .map(|_| world.anna_writes_with(|body| body.position = at(6, 0)))
+        .collect();
+    moves.extend(meanwhile.iter().map(|entry| moved(entry, MayWrite::Still)));
+    assert_eq!(may_name(&UpTo::Entry(named.point), &moves), Ok(()));
+    world.bob_is_out_and_the_new_key_names(&named);
+    for entry in &meanwhile {
+        assert!(world.look(entry).is_ok(), "entry {}", entry.number());
+    }
+}
+
+/// Bob wrote entry 2 while he had the right, and is taken out then. A new key that names entry 1 would throw his work away.
+#[test]
+fn a_new_key_that_would_lose_honest_work_has_to_name_a_later_entry() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let by_bob = world.bob_writes_with(|_| {});
+    let last = world.anna_writes(1);
+    let moves = [
+        moved(&last, MayWrite::Still),
+        moved(&by_bob, MayWrite::NoMore),
+        moved(&first, MayWrite::Still),
+    ];
+    let at_least = Err(NameAnother::AtLeast(by_bob.point));
+    assert_eq!(may_name(&UpTo::Nothing, &moves), at_least);
+    assert_eq!(may_name(&UpTo::Entry(first.point), &moves), at_least);
+    for enough in [by_bob, last] {
+        assert_eq!(may_name(&UpTo::Entry(enough.point), &moves), Ok(()));
+    }
+    // An entry with a number of the log and another hash is none of the log.
+    let mut false_one = last.point;
+    false_one.hash = first.hash();
+    assert_eq!(
+        may_name(&UpTo::Entry(false_one), &moves),
+        Err(NameAnother::NotInTheLog(false_one))
+    );
 }
 
 #[test]

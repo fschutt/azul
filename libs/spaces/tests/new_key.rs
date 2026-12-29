@@ -1,0 +1,113 @@
+//! The two places that a new key of a space names (planning/architecture.md section 5.6): the last entry
+//! of the space's log that its author had seen, and how far the author had read the log of the team.
+//! Whoever was taken out keeps the old key, and nothing that he writes with it after these places counts.
+
+mod common;
+
+use azlin_seams::{AccountKind, Hash48};
+use azlin_space_log::{EntryNumber, KeyChange, LogPoint, Position};
+use azlin_spaces::{HistoryMode, SpaceKind, SpaceRefusal, SpaceRole, UpTo};
+use common::*;
+
+fn created() -> World {
+    World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full)
+}
+
+/// The entry `number` of the space's log; two fills are two different entries.
+fn entry(number: u64, fill: u8) -> UpTo {
+    UpTo::Entry(LogPoint {
+        number: EntryNumber::new(number).expect("entries begin with 1"),
+        hash: Hash48::from_bytes([fill; 48]),
+    })
+}
+
+#[test]
+fn a_new_key_is_kept_with_the_two_places_that_it_names() {
+    let mut w = created();
+    assert!(
+        w.state.key_changes().is_empty(),
+        "the first key names nothing"
+    );
+    w.do_by(1, grant_op(m(5), SpaceRole::Editor));
+    w.account.leaves(5, 41);
+    w.do_by(1, rekey_after(2, 2, entry(100, 1), 41));
+    w.account.took_out(57, vec![m(9)]);
+    w.do_by(1, rekey_after(3, 3, entry(100, 1), 57));
+    let change = |n: u32, space_chain: u64, team_log: u64| KeyChange {
+        epoch: epoch(n),
+        at: Position {
+            space_chain: seq(space_chain),
+            team_log: seq(team_log),
+        },
+        after: entry(100, 1),
+    };
+    assert_eq!(w.state.key_changes(), [change(2, 2, 41), change(3, 3, 57)]);
+}
+
+/// Bob (5) leaves the team with entry 41. A manager who has read only 40 entries makes a new key. With it
+/// Bob could go on writing under the place 40, so nobody takes it.
+#[test]
+fn a_new_key_from_before_a_removal_is_refused() {
+    let mut w = created();
+    w.do_by(1, grant_op(m(5), SpaceRole::Editor));
+    w.account.leaves(5, 41);
+    let too_early = |named: u64, taken_out: u64| SpaceRefusal::TakenOutAfterThePlace {
+        named: seq(named),
+        taken_out: seq(taken_out),
+    };
+    let key = |place: u64| rekey_after(2, 2, UpTo::Nothing, place);
+    assert_eq!(w.refused_by(1, key(40)), too_early(40, 41));
+    assert_eq!(w.refused_by(1, key(0)), too_early(0, 41));
+
+    // Carol (7) had her right through a group, and leaves only the group.
+    w.account.put_in_groups(7, &[2]);
+    w.do_by(1, grant_op(g(2), SpaceRole::Viewer));
+    w.account.took_out(50, vec![g(2)]);
+    assert_eq!(w.refused_by(1, key(41)), too_early(41, 50));
+
+    // Dave (8) never had a right here, and the space has ended the right of Erin (9) itself.
+    w.do_by(1, grant_op(m(9), SpaceRole::Editor));
+    w.do_by(1, revoke_op(m(9)));
+    w.account.leaves(8, 60);
+    w.account.leaves(9, 61);
+    assert_eq!(w.refused_by(1, key(49)), too_early(49, 50));
+    w.do_by(1, key(50));
+}
+
+/// A device that has read the log of the team up to 12 is shown a key that names 13. It cannot know
+/// whether somebody was taken out there, so it says that and reads on.
+#[test]
+fn a_new_key_that_names_an_unread_place_is_not_judged() {
+    let mut w = created();
+    w.account.team_log = seq(12);
+    let key = rekey_after(2, 2, UpTo::Nothing, 13);
+    assert_eq!(
+        w.refused_by(1, key.clone()),
+        SpaceRefusal::TeamLogNotRead {
+            named: seq(13),
+            read: seq(12),
+        }
+    );
+    w.account.team_log = seq(13);
+    w.do_by(1, key);
+}
+
+#[test]
+fn a_later_key_names_no_earlier_entry() {
+    let mut w = created();
+    // The space may have had no entry yet, and the key after it names the first one.
+    w.do_by(1, rekey_after(2, 2, UpTo::Nothing, 0));
+    w.do_by(1, rekey_after(3, 3, entry(10, 1), 0));
+    for named in [entry(9, 1), entry(10, 2), UpTo::Nothing] {
+        assert_eq!(
+            w.refused_by(1, rekey_after(4, 4, named, 0)),
+            SpaceRefusal::EntryBeforeTheLastKey {
+                named,
+                last: entry(10, 1),
+            }
+        );
+    }
+    // Nobody wrote since: the same entry. Or somebody did.
+    w.do_by(1, rekey_after(4, 4, entry(10, 1), 0));
+    w.do_by(1, rekey_after(5, 5, entry(11, 3), 0));
+}

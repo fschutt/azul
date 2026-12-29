@@ -17,8 +17,8 @@ pub struct Space<'a> {
     pub place: Place,
     /// Who may write there.
     pub members: &'a dyn Members,
-    /// The announced restores that this device holds, each with the signature that counts. The check looks for those that have a row for the
-    /// log of this space ([`VerifiedRestore::log`]).
+    /// The announced restores that this device holds, each with the signature that counts. The check looks for those that have a row for
+    /// the log of this space ([`VerifiedRestore::log`]).
     pub restores: &'a [&'a VerifiedRestore],
 }
 
@@ -76,10 +76,10 @@ pub enum Writer {
 
 /// A new key of the space. Somebody who left still has the old one, so what is sealed with the old key says nothing about who may write.
 ///
-/// After a removal a manager makes the new key and names an entry of the log with it. An entry after that one counts only when its author
-/// still had the right to write at the position of the new key, or at a later one that the entry itself names. Example: Bob is taken out
-/// at place 7 of the member list, and the new key at place 8 names entry 100. An entry 101 of Bob that claims "looked up at place 5" is
-/// refused. An entry 101 of Anna, who was still writing with the old key at that moment, counts.
+/// After a removal a manager makes the new key and names an entry of the log with it ([`crate::new_key`] says which one). An entry after
+/// that one counts only when its author still had the right to write at the position of the new key, or at a later one that the entry
+/// itself names. Example: Bob is taken out at place 7 of the member list, and the new key at place 8 names entry 100. An entry 101 of Bob
+/// that claims "looked up at place 5" is refused. An entry 101 of Anna, who was still writing with the old key at that moment, counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyChange {
     /// The number of the new key.

@@ -44,7 +44,7 @@ use azlin_seams::{
 };
 use azlin_spaces::{
     admit, apply, entry_hash, role_caps, verify_entry, AccountView, Grantee, HistoryMode, Payer, RekeyReason,
-    SignerFacts, SpaceEntry, SpaceKind, SpaceOp, SpaceRole, SpaceState, SPACE_CHAIN_DOMAIN,
+    SignerFacts, SpaceEntry, SpaceKind, SpaceOp, SpaceRole, SpaceState, TakenOut, UpTo, SPACE_CHAIN_DOMAIN,
 };
 use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
@@ -383,6 +383,19 @@ impl AccountView for View<'_> {
     fn signer_facts(&self, device: DeviceId) -> Option<SignerFacts> {
         self.facts(&device)
     }
+    fn team_log(&self) -> ChainSeq {
+        last_place(self.len)
+    }
+    /// Nobody: every entry says how far its author had read the people log, and this view ends there. Who is out since then is asked in
+    /// [`Chain::known_outside`].
+    fn taken_out_after(&self, _place: ChainSeq) -> Vec<TakenOut> {
+        Vec::new()
+    }
+}
+
+/// The place of the last of so many entries of the people log.
+fn last_place(entries: u64) -> ChainSeq {
+    ChainSeq::new(entries.saturating_sub(1))
 }
 
 /// The devices' signing keys, for `verify_entry`.
@@ -414,8 +427,8 @@ pub(crate) fn member(id: MemberId) -> Grantee {
     Grantee::Member(id)
 }
 
-/// The entry in the words of azlin-spaces; `None` for one those rules know nothing of.
-fn to_op(key: &str, op: &ChainOp) -> Result<Option<SpaceOp>> {
+/// The entry in the words of azlin-spaces; `None` for one those rules know nothing of. `people`: how many entries the people log had for its author.
+fn to_op(key: &str, op: &ChainOp, people: u64) -> Result<Option<SpaceOp>> {
     let member_of = |text: &str| id16(key, text).map(|id| Grantee::Member(MemberId::from_bytes(id)));
     Ok(Some(match op {
         ChainOp::Create { manager, key: commitment, .. } => SpaceOp::Create {
@@ -435,6 +448,9 @@ fn to_op(key: &str, op: &ChainOp) -> Result<Option<SpaceOp>> {
             epoch: Epoch::new(*epoch).ok_or_else(|| corrupt(key, "epoch 0"))?,
             key_id: KeyId::from_bytes(unhex::<32>(key, commitment)?),
             reason: why.parse::<RekeyReason>().map_err(|_| corrupt(key, format!("\"{why}\" is no reason")))?,
+            // The files of such a space have no log of signed entries. How far its index had come says `index`.
+            after: UpTo::Nothing,
+            team_log: last_place(people),
         },
         ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::TakenIn { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. } | ChainOp::Accept { .. } | ChainOp::Never { .. } | ChainOp::Link { .. } => return Ok(None),
     }))
@@ -960,7 +976,7 @@ impl Chain {
             _ => None,
         };
         let role_before = changed.and_then(|id| self.role(&id));
-        match to_op(key, what)? {
+        match to_op(key, what, view.len)? {
             Some(op) => {
                 let (seq, prev) = self.rules;
                 let signed =

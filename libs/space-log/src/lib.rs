@@ -17,6 +17,7 @@
 //! | [`mod@check`] | from the opened bytes and the head to a [`Checked`], or a refusal |
 //! | [`walk`] | whether a newer entry goes on from the one that this device took last |
 //! | [`mod@part`] | the newest entry that two histories have in common |
+//! | [`new_key`] | what a node asks before it takes a new key of the space |
 //! | `testkit` | people with keys and a log in memory, for tests; only with the feature of that name |
 //!
 //! # What a device does with a head
@@ -65,6 +66,7 @@ pub mod check;
 mod codec;
 pub mod entry;
 pub mod names;
+pub mod new_key;
 pub mod part;
 pub mod space;
 #[cfg(any(test, feature = "testkit"))]
@@ -77,6 +79,7 @@ pub use body::{
 pub use check::{check, Checked, Contradiction, Next, NotTaken, Refusal, Taken, Unknown};
 pub use entry::{MakeError, Written, ENTRY_V1};
 pub use names::{EntryName, EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
+pub use new_key::{may_name, HeadMove, MayWrite, NameAnother};
 pub use part::{part, Part, Parting};
 pub use space::{KeyChange, Members, Place, Space, Writer};
 pub use walk::{goes_on, Entries, GoesOn, Remembered, Step, Walk};

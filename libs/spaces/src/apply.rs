@@ -34,6 +34,7 @@ use azlin_keys::CommitKind;
 use azlin_seams::{
     mutant, AccountId, ByteCount, ChainSeq, Epoch, Hash48, KeyId, MemberId, SpaceId, Stamp,
 };
+use azlin_space_log::{KeyChange, Position, UpTo};
 
 use crate::admit::{admit, AccountView, SignerFacts, SpaceRefusal};
 use crate::epochs::EpochRecord;
@@ -294,6 +295,8 @@ enum Plan {
         previous: Epoch,
         key_id: KeyId,
         mode: HistoryMode,
+        after: UpTo,
+        team_log: ChainSeq,
     },
     History {
         mode: HistoryMode,
@@ -354,7 +357,13 @@ fn plan(state: &SpaceState, op: &SpaceOp) -> Option<Plan> {
                 current: core.key_epoch,
             })
         }
-        SpaceOp::Rekey { epoch, key_id, .. } => {
+        SpaceOp::Rekey {
+            epoch,
+            key_id,
+            after,
+            team_log,
+            reason: _,
+        } => {
             let core = state.core.as_ref()?;
             let next = core.key_epoch.next()?;
             if next != *epoch {
@@ -365,6 +374,8 @@ fn plan(state: &SpaceState, op: &SpaceOp) -> Option<Plan> {
                 previous: core.key_epoch,
                 key_id: *key_id,
                 mode: core.history,
+                after: *after,
+                team_log: *team_log,
             })
         }
         SpaceOp::History { mode } => {
@@ -607,7 +618,17 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
             previous,
             key_id,
             mode,
+            after: named,
+            team_log,
         } => {
+            state.key_changes.push(KeyChange {
+                epoch: next,
+                at: Position {
+                    space_chain: seq,
+                    team_log,
+                },
+                after: named,
+            });
             let chained = mode == HistoryMode::Full || mutant!("spaces_rekey_chain_in_forward");
             state.epochs.insert(
                 next,
