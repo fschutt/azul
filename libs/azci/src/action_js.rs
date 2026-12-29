@@ -10,7 +10,6 @@
 
 use std::{
     collections::BTreeSet,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -26,7 +25,8 @@ use crate::{
     package::Package,
     runner::{self, Base},
     said::Heard,
-    secrets, step_place,
+    secrets,
+    step_place::{self, Whose},
 };
 
 /// The first word of the command of a guest that runs a JavaScript action; the file with its values follows.
@@ -88,10 +88,9 @@ pub fn unpack(work: &Path, home: &Home, number: usize) -> Result<String, String>
             if let Some(link) = step_place::link_on_the_way(work, &relative) {
                 return Err(format!("{} is a link", link.display()));
             }
-            let folder = work.join(&relative);
             crate::step_read::remove_below(work, &relative)?;
-            fs::create_dir_all(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
-            kept.unpack(&folder)?;
+            step_place::make_below(work, &relative, Whose::Azci)?;
+            kept.unpack(&work.join(&relative))?;
             Ok(relative)
         }
     }
@@ -114,7 +113,7 @@ pub fn make_folders(work: &Path) -> Result<(), String> {
         if let Some(link) = step_place::link_on_the_way(work, &relative) {
             return Err(format!("{} is a link", link.display()));
         }
-        fs::create_dir_all(work.join(&relative)).map_err(|e| format!("{relative}: {e}"))?;
+        step_place::make_below(work, &relative, Whose::Azci)?;
     }
     Ok(())
 }
