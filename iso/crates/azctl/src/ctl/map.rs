@@ -53,8 +53,8 @@ pub mod rotate;
 pub mod unread;
 
 pub use keys::{
-    key_doc, key_init, key_init_with, key_rotate, key_rotate_with, key_rows, key_text, map_key,
-    map_key_read, own_card, own_card_checked, own_root, own_trust, signing_key, Root,
+    key_doc, key_init, key_init_with, key_rotate_with, key_rows, key_text, map_key, map_key_read,
+    own_card, own_card_checked, own_root, own_trust, signing_key, Root,
 };
 pub use root::RootArgs;
 pub use rotate::{rotate, NotSignedHere};

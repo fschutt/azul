@@ -24,8 +24,8 @@ use super::{kept_record, same_content};
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct UnreadMap {
     pub epoch: u64,
-    /// The newest epoch that was signed here: `changes` are the ones since then. None: they are the whole map.
-    pub since: Option<u64>,
+    /// The newest epoch that was signed here: `changes` are the ones after it. None: they are the whole map.
+    pub after_epoch: Option<u64>,
     pub changes: Vec<Change>,
 }
 
@@ -33,7 +33,7 @@ impl UnreadMap {
     /// A heading, and a sentence for each change.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
-        let what = match self.since {
+        let what = match self.after_epoch {
             Some(epoch) => format!("since epoch {epoch}, the last one from here, it changes this"),
             None => "this is all that is in it".to_string(),
         };
@@ -65,7 +65,7 @@ pub fn unread(ctl: &Ctl, env: &str, map: &ClusterMap) -> anyhow::Result<Option<U
     }
     Ok(Some(UnreadMap {
         epoch: map.epoch,
-        since: last.as_ref().map(|last| last.epoch),
+        after_epoch: last.as_ref().map(|last| last.epoch),
         changes: changes(last.as_ref(), map),
     }))
 }

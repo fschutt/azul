@@ -238,6 +238,12 @@ async fn sign_again(
         signed.epochs.insert(cluster.clone(), row.epoch);
     }
     let unread: &[SignedList] = if leave_out {
+        for list in &found.unread_lists {
+            signed.warnings.push(format!(
+                "{} keeps the signature of the old key, which ends in a day. `azctl prices remove-refused` then takes it out of the database",
+                list.name()
+            ));
+        }
         &[]
     } else {
         &found.unread_lists[..]
@@ -344,17 +350,7 @@ pub async fn rotate(
     }
 
     let key = match found.step {
-        Step::Make { gen } => {
-            // remembered before the key is there: a run that ends right after it was made is known as cut off
-            ctl.seen.change(|seen| seen.rotation_begins(gen)).await?;
-            let key = key_rotate_with(ctl, env, root).await?;
-            if key.gen != gen {
-                ctl.seen
-                    .change(|seen| seen.rotation_begins(key.gen))
-                    .await?;
-            }
-            key
-        }
+        Step::Make { .. } => key_rotate_with(ctl, env, root).await?,
         Step::GoOn { .. } => signing_key(ctl, env).await?,
     };
     let signed = sign_again(ctl, env, &key, &found, leave_out)
@@ -369,6 +365,7 @@ pub async fn rotate(
     a.warnings.extend(signed.warnings);
     a.finish(json!({
         "gen": key.gen,
+        "new_key": matches!(found.step, Step::Make { .. }),
         "root": key.root(),
         "epochs": signed.epochs,
         "lists": signed.lists,
@@ -376,7 +373,8 @@ pub async fn rotate(
     Ok(a)
 }
 
-/// What the command prints when it is done: `map key g1 signs now: cluster eu1 at epoch 9, 4 price lists`.
+/// What the command prints when it is done: `map key g1 signs now: cluster eu1 at epoch 9, 4 price lists`. A run that only finished the
+/// one before says so in its last line: whoever wants to replace a stolen key must not think that it is done.
 #[must_use]
 pub fn rotate_text(a: &Action) -> String {
     let mut signed: Vec<String> = a.result["epochs"]
@@ -394,5 +392,12 @@ pub fn rotate_text(a: &Action) -> String {
     } else {
         signed.join(", ")
     };
-    format!("map key g{} signs now: {what}\n", a.result["gen"])
+    let gen = &a.result["gen"];
+    let mut said = format!("map key g{gen} signs now: {what}\n");
+    if a.result["new_key"] == false {
+        said.push_str(&format!(
+            "no new key was made: a run before this one had made g{gen} and was cut off. To replace g{gen} as well, run the command again\n"
+        ));
+    }
+    said
 }

@@ -2014,7 +2014,7 @@ fn preview_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 #[must_use]
 pub fn unread_words(unread: &UnreadMap) -> String {
     let epoch = ("epoch", Arg::from(unread.epoch));
-    match unread.since {
+    match unread.after_epoch {
         Some(since) => t_args("azctl-mapedit-unread", &[epoch, ("since", Arg::from(since))]),
         None => t_args("azctl-mapedit-unread-all", &[epoch]),
     }

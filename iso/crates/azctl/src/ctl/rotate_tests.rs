@@ -12,12 +12,15 @@ use serde_json::Value;
 
 use azinit::util::now;
 
+use super::config::secret_name;
 use super::control::Ctl;
+use super::keychain;
 use super::map::{self, Draft, NotSignedHere};
 use super::map_tests::with_a_published_epoch;
 use super::operator_card::{self, CardDoc, Words};
 use super::out::{self, Action};
 use super::prices::{insert_signed, signed_row};
+use super::seen::Seen;
 use super::signed_lists::ListKind;
 
 const DAY: i64 = 86_400;
@@ -167,7 +170,8 @@ fn a_draft_on_a_map_from_elsewhere_shows_what_that_map_changes() {
 
         let window = super::mapedit::preview_of(&ctl, "trial", 1).await.unwrap();
         let unread = window.unread.expect("the window shows it");
-        assert_eq!((unread.epoch, unread.since), (his.epoch, Some(first.epoch)));
+        let epochs = (unread.epoch, unread.after_epoch);
+        assert_eq!(epochs, (his.epoch, Some(first.epoch)));
     });
 }
 
@@ -252,6 +256,8 @@ fn a_rotation_that_was_cut_off_goes_on_with_the_key_it_has_made() {
             .unwrap();
         let done = rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
         assert_eq!(done.result["gen"], 1, "no further key");
+        let said = map::rotate::rotate_text(&done);
+        assert!(said.contains("no new key was made"), "{said}");
         assert_eq!(price_rows(&ctl).await[0].key_gen, Some(1));
         assert_eq!(
             newest(&ctl).await,
@@ -261,5 +267,37 @@ fn a_rotation_that_was_cut_off_goes_on_with_the_key_it_has_made() {
 
         let done = rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
         assert_eq!(done.result["gen"], 2);
+        let said = map::rotate::rotate_text(&done);
+        assert!(!said.contains("no new key was made"), "{said}");
+    });
+}
+
+/// Map key 1 was made on another computer. A rotation here ends without a key, because this keychain does not hold key 1. Later key 1 is
+/// copied here, and then it is stolen: the next rotation has to make key 2. It must not take the run that failed for one that was cut off
+/// after it had made key 1, and leave the stolen key in its place.
+#[test]
+fn a_rotation_that_found_no_key_is_not_taken_for_one_that_was_cut_off() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let elsewhere = fixture::map_key(1);
+        let row = fixture::vouched(&elsewhere, now());
+        ctl.client
+            .execute(
+                "insert into map_keys (gen, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, 0)",
+                args![row.gen, row.pubkey.as_str(), row.vouch.as_str(), row.activated_at],
+            )
+            .await
+            .unwrap();
+        let e = rotate(&ctl, NotSignedHere::Ask, false)
+            .await
+            .expect_err("key 1 is not here");
+        assert!(format!("{e:#}").contains("does not hold its key"), "{e:#}");
+        assert_eq!(ctl.seen.read(Seen::rotation).unwrap(), None);
+
+        let own = secret_name("trial", "map-key");
+        keychain::put(&own, "the map key", &elsewhere.entry()).unwrap();
+        let done = rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
+        assert_eq!(done.result["gen"], 2);
+        assert_eq!(newest(&ctl).await, (first.epoch + 1, 2));
     });
 }

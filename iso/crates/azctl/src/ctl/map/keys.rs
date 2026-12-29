@@ -392,14 +392,6 @@ async fn insert_key_row(ctl: &Ctl, r: &KeyRow) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// [`key_rotate_with`] for the local cluster, which has its own root key.
-///
-/// # Errors
-/// As [`key_rotate_with`].
-pub async fn key_rotate(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
-    key_rotate_with(ctl, env, Root::NotNamed).await
-}
-
 /// `map key rotate`: the next generation of the map key, which the root key vouches for, becomes the keychain's key. The one
 /// before stays as `<env>/map-key-g<N>` and signs for one more day. The caller ([`super::rotate()`]) signs everything again with the
 /// new one.
@@ -412,6 +404,10 @@ pub async fn key_rotate(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
 /// private half existed nowhere; once the old one retired (24 h) no map could be signed, and
 /// the re-run collided on the row. A run cut off after the publish is finished by the next
 /// one: the row of N+1 is there and the kept key is its key.
+///
+/// This computer remembers that a rotation has begun ([`Seen::rotation_begins`]) only when it has the key in hand, right before it
+/// takes it as its own. A run that found no key leaves nothing behind. Else the next rotation would take a key for its own that was
+/// made elsewhere and copied here later, and would make no new one, although that key may be the stolen one.
 ///
 /// # Errors
 /// The root key is needed and not named, or is the one of another cluster; the newest generation is one whose key is on another
@@ -455,6 +451,9 @@ pub async fn key_rotate_with(ctl: &Ctl, env: &str, root: Root<'_>) -> anyhow::Re
             next_key(ctl, env, &root, newest, keep).await?
         }
     };
+    ctl.seen
+        .change(|seen| seen.rotation_begins(next.gen))
+        .await?;
     keep(&key_name(env), &next)?;
     Ok(next)
 }
