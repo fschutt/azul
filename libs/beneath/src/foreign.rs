@@ -355,6 +355,8 @@ impl Foreign {
 
     /// Makes a link at `at` with this text. A file or a link of that name is replaced.
     ///
+    /// The text is not judged: it can lead out of the folder. No call here follows it, but a program that opens the path does.
+    ///
     /// # Errors
     ///
     /// [`Refused::Taken`] for a folder of that name, [`Refused::NotPossible`] where the system has no links.
@@ -413,6 +415,9 @@ impl Foreign {
 
     /// Copies one entry to the place `to` in the folder `target`: a file with its rights, a link as a link, a folder without what is in it.
     /// The folders on the way are made. For a tree, call it for each entry of a [`Walk`].
+    ///
+    /// A link keeps its text, also one that leads out of the folder. So the copy is as little trusted as the source: open it as a [`Foreign`] too,
+    /// and give its path to no program that follows links.
     ///
     /// # Errors
     ///
