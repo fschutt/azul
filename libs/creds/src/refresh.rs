@@ -6,8 +6,9 @@
 //! azlin-creds', the reason words are azlin-regbase's).
 //!
 //! - [`RefreshRequest`]: the account, WHO refreshes (a device, or an app principal), the PROOF (the
-//!   family token of a device, or a key proof over the node's challenge: `azlin_regbase::proof`), and the
-//!   client's version (the `min_client` rule).
+//!   family token of a device, or a key proof over the node's challenge: `azlin_regbase::proof`, with the
+//!   signature of the device's hardware key beside it when the device has one), and the client's version
+//!   (the `min_client` rule).
 //! - [`RefreshAnswerWire`]: either a grant (the credential's bytes, the rotated token, the day the family
 //!   runs out, notices) or a refusal (the machine word of the reason, whether the token was spent, the end
 //!   of a hold, the minimum client version).
@@ -27,39 +28,41 @@ use core::fmt;
 use azlin_cbor::{decode_secret, IntMap, Limits, Value};
 use azlin_keys::Secret;
 use azlin_regbase::{
-    AccountId, Challenge, ClientVersion, DayStart, DeviceId, FamilyId, KeyProof, LeaderTime,
-    MemberId, RefusalWord, Signature64, SmallText,
+    AccountId, Challenge, ClientVersion, DayStart, DeviceId, FamilyId, HardwareSignature, KeyProof,
+    LeaderTime, MemberId, RefusalWord, SignatureSet, SmallText,
 };
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::canon::Short;
+use crate::canon::{Short, DOCUMENT_MAX};
 use crate::error::{CanonicalError, WireError};
 
 /// The most notices an answer carries (planning/architecture.md section 1.4 rule 4). est.
 pub const MAX_NOTICES: usize = 4;
 
 /// The longest credential an answer carries: the limit of a signed structure.
-pub const CREDENTIAL_MAX: usize = 8 * 1024;
+pub const CREDENTIAL_MAX: usize = DOCUMENT_MAX as usize;
 
-/// The room a request's writer reserves: a request is about a hundred bytes, so the buffer never grows.
-const REQUEST_CAP: usize = 256;
+/// The room a request's writer reserves beside the signature set of a key proof: the other fields are
+/// about two hundred bytes, so the buffer never grows.
+const REQUEST_ROOM: usize = 256;
 
-/// The limits of a request as it arrives.
+/// The limits of a request as it arrives. A request with a token has about 100 bytes, one with a key
+/// proof about 5,000: a signature set (4,765 bytes) and, when the device has a hardware key, 64 more.
 const REQUEST_LIMITS: Limits = Limits {
-    max_input: 512,
+    max_input: 8 * 1024,
     max_depth: 3,
     max_items: 16,
     max_total_items: 64,
-    max_text: 128,
+    max_text: 7 * 1024,
 };
 
 /// The limits of an answer as it arrives: a credential and a few small fields.
 const ANSWER_LIMITS: Limits = Limits {
-    max_input: 12 * 1024,
+    max_input: DOCUMENT_MAX + 1024,
     max_depth: 3,
     max_items: 16,
     max_total_items: 64,
-    max_text: 9 * 1024,
+    max_text: DOCUMENT_MAX,
 };
 
 // The wire keys of a request.
@@ -72,6 +75,7 @@ const R_SECRET: u64 = 6;
 const R_CHALLENGE: u64 = 7;
 const R_SIGNATURE: u64 = 8;
 const R_CLIENT: u64 = 9;
+const R_HARDWARE: u64 = 10;
 
 // The numbers of the subject and proof kinds.
 const SUBJECT_DEVICE: u64 = 1;
@@ -156,8 +160,9 @@ impl fmt::Debug for FamilyToken {
 pub enum RefreshProof {
     /// The device's family token.
     Token(FamilyToken),
-    /// A key proof over the node's challenge (`azlin_regbase::proof`).
-    Key(KeyProof),
+    /// A key proof over the node's challenge (`azlin_regbase::proof`). It has about 5 KB; the token
+    /// beside it has 48 bytes, so the proof stands behind a pointer.
+    Key(Box<KeyProof>),
 }
 
 impl fmt::Debug for RefreshProof {
@@ -166,9 +171,10 @@ impl fmt::Debug for RefreshProof {
             RefreshProof::Token(token) => write!(f, "Token({token:?})"),
             RefreshProof::Key(proof) => write!(
                 f,
-                "Key(challenge {:?}, signature {:?})",
+                "Key(challenge {:?}, {:?}, hardware {:?})",
                 Short(proof.challenge.as_bytes()),
-                Short(proof.signature.as_bytes())
+                proof.signature,
+                proof.hardware
             ),
         }
     }
@@ -297,8 +303,15 @@ impl RefreshRequest {
         ) {
             return Err(CanonicalError::NotCanonical);
         }
-        let mut out = Out::with_capacity(REQUEST_CAP);
-        out.map(7);
+        let (signature_len, entries) = match &self.proof {
+            RefreshProof::Token(_) => (0, 7),
+            RefreshProof::Key(proof) => (
+                proof.signature.as_bytes().len(),
+                7 + u64::from(proof.hardware.is_some()),
+            ),
+        };
+        let mut out = Out::with_capacity(REQUEST_ROOM.saturating_add(signature_len));
+        out.map(entries);
         out.uint(R_ACCOUNT);
         out.bytes(self.account.as_bytes());
         out.uint(R_SUBJECT_KIND);
@@ -333,6 +346,12 @@ impl RefreshRequest {
         }
         out.uint(R_CLIENT);
         out.version(self.client);
+        if let RefreshProof::Key(proof) = &self.proof {
+            if let Some(hardware) = &proof.hardware {
+                out.uint(R_HARDWARE);
+                out.bytes(hardware.as_bytes());
+            }
+        }
         Ok(out.finish())
     }
 
@@ -357,7 +376,11 @@ impl RefreshRequest {
         // The wrapper wipes whatever is left of the secret on every path out of this function.
         let mut token_secret = Zeroizing::new(map.opt_bytes_n::<32>(R_SECRET)?);
         let challenge = map.opt_bytes_n::<16>(R_CHALLENGE)?;
-        let signature = map.opt_bytes_n::<64>(R_SIGNATURE)?;
+        let signature = match map.opt_bytes(R_SIGNATURE)? {
+            Some(bytes) => Some(SignatureSet::from_bytes(bytes)?),
+            None => None,
+        };
+        let hardware = map.opt_bytes_n::<{ HardwareSignature::LEN }>(R_HARDWARE)?;
         let client = read_version(map.req_array(R_CLIENT)?)?;
         map.finish()?;
         let proof = match (
@@ -367,7 +390,7 @@ impl RefreshRequest {
             challenge,
             signature,
         ) {
-            (PROOF_TOKEN, Some(family), Some(raw), None, None) => {
+            (PROOF_TOKEN, Some(family), Some(raw), None, None) if hardware.is_none() => {
                 let secret = Secret::from_bytes(*raw);
                 raw.zeroize();
                 Ok(RefreshProof::Token(FamilyToken::new(
@@ -376,10 +399,11 @@ impl RefreshRequest {
                 )))
             }
             (PROOF_KEY, None, None, Some(challenge), Some(signature)) => {
-                Ok(RefreshProof::Key(KeyProof {
+                Ok(RefreshProof::Key(Box::new(KeyProof {
                     challenge: Challenge::from_bytes(challenge),
-                    signature: Signature64::from_bytes(signature),
-                }))
+                    signature,
+                    hardware: hardware.map(HardwareSignature::from_bytes),
+                })))
             }
             _ => Err(WireError::Malformed),
         };

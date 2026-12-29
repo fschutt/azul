@@ -13,15 +13,18 @@
 //! | [`entitlement`] | [`EntitlementClaims`], [`SignedEntitlement`], `sign_entitlement`, `verify_entitlement` |
 //! | [`refresh`] | [`RefreshRequest`] and [`RefreshAnswerWire`]: the frames of a refresh (a token or a key proof; a grant or a refusal) |
 //! | [`scopes`] | [`Scopes`]: what a credential may do at most (only narrows) |
+//! | [`order`] | [`SignOrder`], [`SignFor`]: what a key is asked to sign: a typed document, never loose bytes |
 //! | [`signer`] | [`Signer`], the seam of the key holder; [`SeedSigner`] |
 //! | [`groups`] | [`AccountGroups`], [`InstalledAccount`]: which metadata group an account lives on, a required parameter of the verifiers (D-W1S9E3) |
 //! | [`verify`] | [`VerifierNow`], [`ClockTrust`], [`VerifyRules`]: who judges time (D-12) |
 //! | [`issuer`] | [`CredentialIssuer`], [`AssertionIssuer`]: made only after a probe verified (section 1.4 rule 9) |
 //! | [`error`] | the typed refusals |
 //!
-//! THE SIGNING RULE: a signature covers `domain || 0x00 || canonical CBOR`, framed once by azlin-keys'
-//! `signing_input`; a [`Signer`] takes the domain (a constant, a `&Domain`, never a string) and the
-//! message and frames inside, so no input is framed twice. The bytes are written and read with
+//! THE SIGNING RULE: every document carries a signature SET, a classical signature (Ed25519) and a
+//! post-quantum one (ML-DSA-87), and both must verify: a document with one of the two is refused when it
+//! is read (`azlin_regbase::SignatureSet`). Each signature covers `domain || 0x00 || canonical CBOR`,
+//! framed once by azlin-keys' `signing_input`. A [`Signer`] takes a typed [`SignOrder`] and never loose
+//! bytes. The bytes are written and read with
 //! `azlin-cbor`; a signed structure keeps the exact bytes its signature covers, so a field a newer
 //! issuer adds does not break an older verifier (a reader ignores a key it does not know and refuses one
 //! `crit` lists).
@@ -34,6 +37,11 @@
 //! where the account lives ([`AccountGroups`], required: a voter of another group is `GroupMismatch`,
 //! an alarm), and an entitlement is refused when its payments key is revoked from its day (the anchors'
 //! `KeyWindow::revoked_from`: `Revoked`, an alarm); decision D-W1S9E3.
+//!
+//! THE HARDWARE KEY: a device may have a second key inside its chip. Its credential then names that key,
+//! and `verify_credential` refuses the credential without a good signature of it over the connection
+//! ([`Shown`], a required parameter). The signature stands beside the device's signature set and never
+//! replaces it.
 //!
 //! It is the crate the services link: pure (no clock, no file, no network, no randomness of its own: all
 //! come in through seams), no unsafe code, and it builds for `wasm32-unknown-unknown`.
@@ -62,6 +70,7 @@ pub mod entitlement;
 pub mod error;
 pub mod groups;
 pub mod issuer;
+pub mod order;
 pub mod refresh;
 pub mod scopes;
 pub mod signer;
@@ -71,13 +80,13 @@ pub use assertion::{
     verify_assertion, verify_assertion_bytes, verify_assertion_with, Assertion, VerifiedAssertion,
 };
 pub use canon::{
-    signing_preimage, Canonical, ALL_DOMAINS, CREDENTIAL_CERT_V1, CREDENTIAL_V2, ENTITLEMENT_V2,
-    MEMBER_ASSERT_V1,
+    signing_preimage, Canonical, ALL_DOMAINS, CREDENTIAL_CERT_V1, CREDENTIAL_V2, DOCUMENT_MAX,
+    ENTITLEMENT_V2, MEMBER_ASSERT_V1,
 };
-pub use cert::{certify, verify_cert, Certificate, MAX_CERT_SPAN};
+pub use cert::{certify, verify_cert, CertBody, Certificate, MAX_CERT_SPAN};
 pub use claims::{AssertionClaims, CredentialClaims, GrantClaims, SsoClaim, MAX_GROUPS};
 pub use credential::{
-    verify_credential, verify_credential_bytes, verify_credential_with, Credential,
+    verify_credential, verify_credential_bytes, verify_credential_with, Credential, Shown,
     VerifiedCredential,
 };
 pub use entitlement::{
@@ -90,6 +99,7 @@ pub use error::{
 };
 pub use groups::{AccountGroups, InstalledAccount};
 pub use issuer::{AssertionIssuer, CredentialIssuer};
+pub use order::{SignFor, SignOrder};
 pub use refresh::{
     FamilyToken, RefreshAnswerWire, RefreshProof, RefreshRequest, RefreshSubject, CREDENTIAL_MAX,
     MAX_NOTICES,

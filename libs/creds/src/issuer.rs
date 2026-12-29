@@ -15,19 +15,18 @@
 //! rules' maximum, a credential that would outlive its certificate), and checks the signature the
 //! holder returned against the holder's own public key before the credential leaves.
 
-use azlin_keys::Span;
+use azlin_keys::{Entropy, Span};
 use azlin_regbase::{
-    AccountId, AccountRole, AnchorSet, CredentialNonce, DeviceId, KeyEpoch, LeaderTime, MemberId,
-    PolicyEpoch, UserGroupId,
+    document_verifier, AccountId, AccountRole, AnchorSet, CredentialNonce, DeviceId, KeyEpoch,
+    LeaderTime, MemberId, PolicyEpoch, UserGroupId,
 };
-use azlin_seams::Ed25519Verifier;
 
 use crate::assertion::{verify_chain_with as verify_assertion_chain, Assertion};
-use crate::canon::{domain_of, Canonical};
 use crate::cert::Certificate;
-use crate::claims::{AssertionClaims, CredentialClaims, GrantClaims, MAX_GROUPS};
+use crate::claims::{AssertionClaims, GrantClaims, MAX_GROUPS};
 use crate::credential::{verify_chain_with as verify_credential_chain, Credential};
 use crate::error::{AssertError, CredError, IssueError, IssuerError, ProbeFailure};
+use crate::order::SignOrder;
 use crate::scopes::{LogRef, Scope, Scopes};
 use crate::signer::{sign_checked, SignFailure, Signer};
 use crate::verify::{check_lifetime, crossing, VerifierNow, VerifyRules};
@@ -78,8 +77,9 @@ impl<'a> CredentialIssuer<'a> {
         cert: Certificate,
         anchors: &AnchorSet,
         now: LeaderTime,
+        ent: &mut dyn Entropy,
     ) -> Result<CredentialIssuer<'a>, IssuerError> {
-        CredentialIssuer::new_with_rules(signer, cert, anchors, now, VerifyRules::default())
+        CredentialIssuer::new_with_rules(signer, cert, anchors, now, VerifyRules::default(), ent)
     }
 
     /// As [`CredentialIssuer::new`], with the rules (the lifetime a credential may have, the skew) of
@@ -90,6 +90,7 @@ impl<'a> CredentialIssuer<'a> {
         anchors: &AnchorSet,
         now: LeaderTime,
         rules: VerifyRules,
+        ent: &mut dyn Entropy,
     ) -> Result<CredentialIssuer<'a>, IssuerError> {
         let issuer = CredentialIssuer {
             signer,
@@ -97,7 +98,7 @@ impl<'a> CredentialIssuer<'a> {
             rules,
         };
         if !azlin_seams::mutant!("creds_issuer_skips_probe") {
-            issuer.probe(anchors, now)?;
+            issuer.probe(anchors, now, ent)?;
         }
         Ok(issuer)
     }
@@ -106,7 +107,12 @@ impl<'a> CredentialIssuer<'a> {
     /// verified like any node would verify it, but for the placement of its account: the probe tests a
     /// KEY (the certificate, the windows, both signatures), and its account is a value no registry
     /// places anywhere.
-    fn probe(&self, anchors: &AnchorSet, now: LeaderTime) -> Result<(), IssuerError> {
+    fn probe(
+        &self,
+        anchors: &AnchorSet,
+        now: LeaderTime,
+        ent: &mut dyn Entropy,
+    ) -> Result<(), IssuerError> {
         let failed = IssuerError::ProbeFailed;
         let expires = now
             .checked_add(Span::secs(1))
@@ -126,10 +132,13 @@ impl<'a> CredentialIssuer<'a> {
             expires_at: expires,
             nonce: CredentialNonce::from_bytes(PROBE_ID),
             sso: None,
+            hardware: None,
         };
-        let credential = self.issue(grant).map_err(|e| failed(probe_failure(e)))?;
+        let credential = self
+            .issue(grant, ent)
+            .map_err(|e| failed(probe_failure(e)))?;
         verify_credential_chain(
-            &Ed25519Verifier,
+            &document_verifier(),
             &credential,
             anchors,
             VerifierNow::trusted(crossing(now)),
@@ -154,7 +163,11 @@ impl<'a> CredentialIssuer<'a> {
     /// inside its certificate's window, a holder that did not sign or whose signature does not verify.
     ///
     /// Caller: S9i (`finish_refresh`).
-    pub fn issue(&self, grant: GrantClaims) -> Result<Credential, IssueError> {
+    pub fn issue(
+        &self,
+        grant: GrantClaims,
+        ent: &mut dyn Entropy,
+    ) -> Result<Credential, IssueError> {
         let claims = grant.with_key_epoch(self.cert.epoch);
         claims
             .check_shape(&self.rules)
@@ -162,9 +175,15 @@ impl<'a> CredentialIssuer<'a> {
         if claims.issued_at < self.cert.not_before || claims.expires_at > self.cert.not_after {
             return Err(IssueError::OutsideCertificate);
         }
-        let payload = claims.canonical_bytes().map_err(IssueError::Encode)?;
-        let sig = sign_checked(self.signer, &domain_of::<CredentialClaims>(), &payload)?;
-        Ok(Credential::assemble(claims, self.cert, sig, payload))
+        let order = SignOrder::of(&claims).map_err(IssueError::Encode)?;
+        let sig = sign_checked(self.signer, &order, ent)?;
+        let cert = self.cert.clone();
+        Ok(Credential::assemble(
+            claims,
+            cert,
+            sig,
+            order.into_payload(),
+        ))
     }
 }
 
@@ -211,8 +230,9 @@ impl<'a> AssertionIssuer<'a> {
         cert: Certificate,
         anchors: &AnchorSet,
         now: LeaderTime,
+        ent: &mut dyn Entropy,
     ) -> Result<AssertionIssuer<'a>, IssuerError> {
-        AssertionIssuer::new_with_rules(signer, cert, anchors, now, VerifyRules::default())
+        AssertionIssuer::new_with_rules(signer, cert, anchors, now, VerifyRules::default(), ent)
     }
 
     /// As [`AssertionIssuer::new`], with the rules (the lifetime an assertion may have, the skew) of the
@@ -223,6 +243,7 @@ impl<'a> AssertionIssuer<'a> {
         anchors: &AnchorSet,
         now: LeaderTime,
         rules: VerifyRules,
+        ent: &mut dyn Entropy,
     ) -> Result<AssertionIssuer<'a>, IssuerError> {
         let issuer = AssertionIssuer {
             signer,
@@ -230,7 +251,7 @@ impl<'a> AssertionIssuer<'a> {
             rules,
         };
         if !azlin_seams::mutant!("creds_assertion_issuer_skips_probe") {
-            issuer.probe(anchors, now)?;
+            issuer.probe(anchors, now, ent)?;
         }
         Ok(issuer)
     }
@@ -238,7 +259,12 @@ impl<'a> AssertionIssuer<'a> {
     /// The probe: an assertion one second long, issued through [`AssertionIssuer::issue`] and verified
     /// like any service would verify it, but for the placement of its account (see
     /// [`CredentialIssuer`]: the probe tests a key).
-    fn probe(&self, anchors: &AnchorSet, now: LeaderTime) -> Result<(), IssuerError> {
+    fn probe(
+        &self,
+        anchors: &AnchorSet,
+        now: LeaderTime,
+        ent: &mut dyn Entropy,
+    ) -> Result<(), IssuerError> {
         let failed = IssuerError::ProbeFailed;
         let expires = now
             .checked_add(Span::secs(1))
@@ -253,10 +279,10 @@ impl<'a> AssertionIssuer<'a> {
             expires,
         };
         let assertion = self
-            .issue(claims)
+            .issue(claims, ent)
             .map_err(|e| failed(assertion_probe_failure(e)))?;
         verify_assertion_chain(
-            &Ed25519Verifier,
+            &document_verifier(),
             &assertion,
             anchors,
             VerifierNow::trusted(crossing(now)),
@@ -278,7 +304,11 @@ impl<'a> AssertionIssuer<'a> {
     /// a holder that did not sign or whose signature does not verify are refused.
     ///
     /// Caller: S9i (the `member_assert` verb).
-    pub fn issue(&self, mut claims: AssertionClaims) -> Result<Assertion, IssueError> {
+    pub fn issue(
+        &self,
+        mut claims: AssertionClaims,
+        ent: &mut dyn Entropy,
+    ) -> Result<Assertion, IssueError> {
         claims.groups = normalized_groups(claims.groups);
         if claims.groups.len() > MAX_GROUPS {
             return Err(IssueError::AssertionClaims(AssertError::Malformed));
@@ -292,8 +322,9 @@ impl<'a> AssertionIssuer<'a> {
         if claims.issued < self.cert.not_before || claims.expires > self.cert.not_after {
             return Err(IssueError::OutsideCertificate);
         }
-        let payload = claims.canonical_bytes().map_err(IssueError::Encode)?;
-        let sig = sign_checked(self.signer, &domain_of::<AssertionClaims>(), &payload)?;
-        Ok(Assertion::assemble(claims, self.cert, sig, payload))
+        let order = SignOrder::of(&claims).map_err(IssueError::Encode)?;
+        let sig = sign_checked(self.signer, &order, ent)?;
+        let cert = self.cert.clone();
+        Ok(Assertion::assemble(claims, cert, sig, order.into_payload()))
     }
 }

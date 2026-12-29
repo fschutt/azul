@@ -15,16 +15,17 @@
 //! | [`bytes`] | `SealedBlob`, `SignedBytes`, `SmallText`, `Features`, `RegionSet`, `UsedHashes`, `ClientVersion`: bounded, refusing, never truncating |
 //! | [`enums`] | `AccountKind`, `AccountRole`, `MemberKind`, `PolicyEpoch` (from azlin-seams), `EntitlementState`, `RefusalWord` |
 //! | [`anchors`] | `KeyWindow`, `AnchorSet`: the keys a verifier trusts, replicated state |
-//! | [`sign`] | `signing_input` (azlin-keys' rule, re-exported), `PublicKey32`, `Signature64`, the three proof domains |
-//! | [`strong`] | `StrongColumns`: the `kem_pub` and `sig_pub` columns of suite 3, sized by the suite |
-//! | [`proof`] | `Challenge`, `KeyProof`, `StrongKeyProof`, `ProofPurpose`, `proof_message`, `verify_key_proof`, `verify_strong_key_proof`: "device key or token" |
+//! | [`sign`] | `signing_input` (azlin-keys' rule, re-exported), the domains of the proofs |
+//! | [`document`] | `SignerPublic`, `SignerId`, `SignatureSet`, `DocumentKey`: a key with a classical and a post-quantum half, and the set of both signatures |
+//! | [`hardware`] | `HardwareKey`, `HardwareSignature`, `check_hardware`: the second signature of a device, by a key inside its chip |
+//! | [`strong`] | `StrongColumns`: the `kem_pub` and `sig_pub` columns of a member or a device, sized by the suite |
+//! | [`proof`] | `Challenge` and `KeyProof` ("device key or token"), `Exporter` and `HelloProof` (a new connection) |
 //! | [`error`] | the typed refusals |
 //!
 //! One vocabulary (COMMON-W1R R3): the ids of accounts, members, devices, spaces and user groups
-//! are azlin-keys', the four shared enums and `PolicyEpoch` are azlin-seams', `PublicKey32` and
-//! `Signature64` are aliases of azlin-keys' key and signature, times and spans are azlin-keys'
-//! `UnixTime` and `Span`, sizes are azlin-seams' `ByteCount`. The status codes of the protocol are
-//! azlin-contract's; the registry crate imports them.
+//! are azlin-keys', the four shared enums and `PolicyEpoch` are azlin-seams', times and spans are
+//! azlin-keys' `UnixTime` and `Span`, sizes are azlin-seams' `ByteCount`. The status codes of the
+//! protocol are azlin-contract's; the registry crate imports them.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -43,8 +44,10 @@
 
 pub mod anchors;
 pub mod bytes;
+pub mod document;
 pub mod enums;
 pub mod error;
+pub mod hardware;
 pub mod ids;
 pub mod proof;
 pub mod sign;
@@ -56,18 +59,23 @@ pub use bytes::{
     ClientVersion, Features, RegionId, RegionSet, SealedBlob, SignedBytes, SmallText, UsedHashes,
     FEATURES_MAX, REGIONS_MAX, SEALED_BLOB_MAX, SIGNED_BYTES_MAX, SMALL_TEXT_MAX, USED_HASHES_KEPT,
 };
+pub use document::{document_verifier, DocumentKey, SignatureSet, SignerId, SignerPublic, SuiteId};
 pub use enums::{
     AccountKind, AccountRole, EntitlementState, MemberKind, PolicyEpoch, RefusalWord, UnknownWord,
 };
-pub use error::{BoundError, IdParseError, ProofError, VersionError};
+pub use error::{
+    BoundError, HardwareRefusal, IdParseError, KeyFault, ProofError, SetError, VersionError,
+};
+pub use hardware::{check_hardware, HardwareChip, HardwareKey, HardwareKind, HardwareSignature};
 pub use ids::{
     AccountId, CredentialNonce, DeviceId, FamilyId, Generation, GroupId, KeyEpoch, LogIndex,
     MemberId, MetaGroupEpoch, MetaGroupId, SpaceId, TokenHash, UserGroupId, VoterId,
 };
 pub use proof::{
-    proof_message, sign_key_proof, sign_strong_key_proof, verify_key_proof,
-    verify_strong_key_proof, Challenge, KeyProof, ProofPurpose, StrongKeyProof,
+    hello_message, proof_message, sign_hello_proof, sign_key_proof, verify_hello_proof,
+    verify_key_proof, Challenge, Exporter, HelloFrom, HelloProof, KeyProof, ProofKeys,
+    ProofPurpose,
 };
-pub use sign::{signing_input, Domain, PublicKey32, Signature64};
+pub use sign::{signing_input, Domain};
 pub use strong::{strong_columns_len, strong_columns_len_max, StrongColumns};
 pub use time::{DayStart, LeaderClock, LeaderTime};

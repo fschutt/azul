@@ -2,9 +2,9 @@
 //! "Registry: accounts, members, devices" `kem_pub`, `sig_pub`; section 1.4 rule 4 "Everything has a
 //! limit, stated up front"; crypto audit 2026-12-09, CRYPTO-13b and CRYPTO-40).
 //!
-//! The old columns hold an Ed25519 key of 32 bytes, an X25519 key of 32 bytes and, for a hybrid
-//! account, an ML-KEM-768 key of at most 1,184 bytes. A key of suite 3 is bigger: the KEM bundle
-//! (`kem_pub`) is 1,665 bytes and the signing bundle (`sig_pub`) is 2,624 bytes. [`StrongColumns`] is
+//! What is sealed to a member or a device is sealed to its KEM bundle (`kem_pub`, 1,665 bytes: P-384
+//! and ML-KEM-1024). What it signs is checked with its signing bundle (`sig_pub`, 2,624 bytes: Ed25519
+//! and ML-DSA-87). [`StrongColumns`] is
 //! the value of both columns with the suite that says how long each must be, so a row never holds a
 //! bundle of a suite it does not name. The lengths come from azlin-crypto, never from a constant of
 //! this crate, so a suite that is added to the registry needs no change here.
@@ -28,6 +28,7 @@ use azul_crypto::registry::suites;
 use azul_crypto::sig::sig_public_len;
 use azul_crypto::SuiteId;
 
+use crate::document::SignerPublic;
 use crate::error::BoundError;
 
 /// The bytes of the suite id at the start of the stored value.
@@ -87,7 +88,7 @@ pub fn strong_columns_len_max() -> usize {
 ///
 /// Caller: `MemberRow` and `DeviceRow` of azlin-registry (INT-S15-1), `PublicKeys` of azlin-teamlog
 /// (the same two bundles), the tests.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StrongColumns {
     suite: SuiteId,
     kem_pub: Vec<u8>,
@@ -206,6 +207,19 @@ impl StrongColumns {
     /// Caller: azlin-registry, the tests.
     pub fn sig_pub(&self) -> &[u8] {
         &self.sig_pub
+    }
+
+    /// The signing key of the row, for a proof of the device ([`crate::proof::ProofKeys`]).
+    ///
+    /// # Errors
+    ///
+    /// [`BoundError::UnknownSuite`] when no document may be signed under the suite of the row: the row
+    /// was written under a suite that has been withdrawn since.
+    ///
+    /// Caller: azlin-registry (a refresh with the device key, the end of an enrollment), the connection
+    /// handler.
+    pub fn signer(&self) -> Result<SignerPublic, BoundError> {
+        SignerPublic::new(self.suite, &self.sig_pub)
     }
 }
 

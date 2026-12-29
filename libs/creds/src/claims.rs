@@ -5,7 +5,8 @@
 //!   policy change invalidates older credentials), `scopes` (only narrows), `issued_at`, `expires_at`,
 //!   `key_epoch`, `nonce`, `sso` (identity provider and auth time); plus `family` (DRIFT D-1c, X-D-06:
 //!   the family whose token the refresh spent, so a revoked family cuts exactly its credentials; `None`
-//!   for an app principal and a link).
+//!   for an app principal and a link) and `hardware` (the key inside the device's chip, when it has one:
+//!   a credential that names it is refused without a signature of it, see `verify_credential`).
 //! - **Member assertion** (`azlin-member-assert-v1`): account, member, device, role, groups, issued,
 //!   expiry (minutes). "This is how services learn membership without storage access."
 //!
@@ -22,15 +23,16 @@ use core::fmt;
 
 use azlin_cbor::{decode, IntMap, IntMapBuilder, Value};
 use azlin_regbase::{
-    AccountId, AccountRole, CredentialNonce, DeviceId, FamilyId, KeyEpoch, LeaderTime, MemberId,
-    PolicyEpoch, SmallText, UserGroupId,
+    AccountId, AccountRole, CredentialNonce, DeviceId, FamilyId, HardwareChip, HardwareKey,
+    HardwareKind, KeyEpoch, LeaderTime, MemberId, PolicyEpoch, SmallText, UserGroupId,
 };
 
 use crate::canon::{
-    build, bytes_of, id16_of, read_time, read_u32, text_of, uint_of, write, Canonical, Short,
-    CREDENTIAL_V2, MEMBER_ASSERT_V1, PAYLOAD_LIMITS,
+    build, bytes_of, finish_closed, id16_of, read_time, read_u32, text_of, uint_of, write,
+    Canonical, Short, CREDENTIAL_V2, MEMBER_ASSERT_V1, PAYLOAD_LIMITS,
 };
 use crate::error::{CanonicalError, CredError, WireError};
+use crate::order::SignFor;
 use crate::scopes::Scopes;
 use crate::verify::{check_lifetime, VerifyRules};
 
@@ -50,10 +52,16 @@ const K_EXPIRES: u64 = 8;
 const K_KEY_EPOCH: u64 = 9;
 const K_NONCE: u64 = 10;
 const K_SSO: u64 = 11;
+const K_HARDWARE: u64 = 12;
 
 // The wire keys of an SSO claim.
 const K_SSO_PROVIDER: u64 = 1;
 const K_SSO_AUTH: u64 = 2;
+
+// The wire keys of a hardware key.
+const K_HARDWARE_KIND: u64 = 1;
+const K_HARDWARE_CHIP: u64 = 2;
+const K_HARDWARE_PUBLIC: u64 = 3;
 
 // The wire keys of an assertion's claims.
 const A_ACCOUNT: u64 = 1;
@@ -105,6 +113,30 @@ impl SsoClaim {
     }
 }
 
+/// A hardware key as a map: how it signs, which chip, the public key.
+fn hardware_value(key: &HardwareKey) -> Result<Value, CanonicalError> {
+    build(
+        IntMapBuilder::new()
+            .put(K_HARDWARE_KIND, uint_of(u64::from(key.kind().number())))
+            .put(K_HARDWARE_CHIP, uint_of(u64::from(key.chip().number())))
+            .put(K_HARDWARE_PUBLIC, bytes_of(key.public())),
+    )
+}
+
+/// The hardware key of a map, a CLOSED schema: a kind or a chip this build does not know, a point that is
+/// not on the curve and any further key (such as a second public key) are refused. What cannot be read
+/// cannot be checked.
+fn hardware_from(value: &Value) -> Result<HardwareKey, WireError> {
+    let mut map = IntMap::new(value)?;
+    let kind = HardwareKind::from_number(map.req_u64(K_HARDWARE_KIND)?)
+        .ok_or(WireError::OutOfRange(K_HARDWARE_KIND))?;
+    let chip = HardwareChip::from_number(map.req_u64(K_HARDWARE_CHIP)?)
+        .ok_or(WireError::OutOfRange(K_HARDWARE_CHIP))?;
+    let public = map.req_bytes(K_HARDWARE_PUBLIC)?;
+    finish_closed(map)?;
+    HardwareKey::new(kind, chip, public).map_err(|_| WireError::Malformed)
+}
+
 /// The claims of a credential v2.
 ///
 /// A device credential names its device and its family and has no scopes; the credential of an app
@@ -139,6 +171,10 @@ pub struct CredentialClaims {
     pub nonce: CredentialNonce,
     /// The single sign-on fact, when the account requires one.
     pub sso: Option<SsoClaim>,
+    /// The key inside the device's chip, when the device has one. The credential is then refused unless
+    /// this key signed the connection too. The claim is listed in `crit`, so a verifier that does not
+    /// know it refuses the credential and never takes it for one without a hardware key.
+    pub hardware: Option<HardwareKey>,
 }
 
 impl fmt::Debug for CredentialClaims {
@@ -158,6 +194,7 @@ impl fmt::Debug for CredentialClaims {
             .field("key_epoch", &self.key_epoch)
             .field("nonce", &self.nonce)
             .field("sso", &self.sso)
+            .field("hardware", &self.hardware)
             .finish()
     }
 }
@@ -167,6 +204,14 @@ impl Canonical for CredentialClaims {
 
     fn canonical_bytes(&self) -> Result<Vec<u8>, CanonicalError> {
         write(&self.to_value()?, &PAYLOAD_LIMITS)
+    }
+
+    fn signs(&self) -> SignFor {
+        SignFor::Credential {
+            account: self.account,
+            policy_epoch: self.policy_epoch,
+            nonce: self.nonce,
+        }
     }
 }
 
@@ -194,6 +239,9 @@ impl CredentialClaims {
         }
         if let Some(sso) = &self.sso {
             b = b.put(K_SSO, sso.to_value()?);
+        }
+        if let Some(key) = &self.hardware {
+            b = b.put(K_HARDWARE, hardware_value(key)?).crit(&[K_HARDWARE]);
         }
         build(b)
     }
@@ -224,6 +272,10 @@ impl CredentialClaims {
             Some(value) => Some(SsoClaim::from_value(value)?),
             None => None,
         };
+        let hardware = match map.opt_value(K_HARDWARE)? {
+            Some(value) => Some(hardware_from(value)?),
+            None => None,
+        };
         map.finish()?;
         Ok(CredentialClaims {
             account,
@@ -237,13 +289,15 @@ impl CredentialClaims {
             key_epoch,
             nonce,
             sso,
+            hardware,
         })
     }
 
     /// The rules of the SHAPE of a credential, checked by the verifier and, before signing, by the
     /// issuer: `expires_at` after `issued_at` (`Malformed`), at most `max_credential_lifetime` long
     /// (`LifetimeTooLong`), a credential of no device carries scopes and a device credential names its
-    /// family (`Malformed`), scopes that are present are not empty (`Malformed`).
+    /// family (`Malformed`), scopes that are present are not empty (`Malformed`), only a device has a
+    /// hardware key (`Malformed`).
     ///
     /// Caller: `verify_credential`, `CredentialIssuer::issue`.
     pub(crate) fn check_shape(&self, rules: &VerifyRules) -> Result<(), CredError> {
@@ -262,6 +316,9 @@ impl CredentialClaims {
             return Err(CredError::Malformed);
         }
         if self.sso.as_ref().is_some_and(|sso| sso.provider.is_empty()) {
+            return Err(CredError::Malformed);
+        }
+        if self.hardware.is_some() && self.device.is_none() {
             return Err(CredError::Malformed);
         }
         Ok(())
@@ -297,6 +354,8 @@ pub struct GrantClaims {
     pub nonce: CredentialNonce,
     /// The single sign-on fact, when the account requires one.
     pub sso: Option<SsoClaim>,
+    /// The key inside the device's chip, from the device's row: every credential of the device names it.
+    pub hardware: Option<HardwareKey>,
 }
 
 impl GrantClaims {
@@ -314,6 +373,7 @@ impl GrantClaims {
             key_epoch,
             nonce: self.nonce,
             sso: self.sso,
+            hardware: self.hardware,
         }
     }
 }
@@ -334,6 +394,7 @@ impl fmt::Debug for GrantClaims {
             .field("expires_at", &self.expires_at)
             .field("nonce", &self.nonce)
             .field("sso", &self.sso)
+            .field("hardware", &self.hardware)
             .finish()
     }
 }
@@ -412,6 +473,14 @@ impl Canonical for AssertionClaims {
                 .put(A_EXPIRES, uint_of(self.expires.as_secs())),
         )?;
         write(&value, &PAYLOAD_LIMITS)
+    }
+
+    fn signs(&self) -> SignFor {
+        SignFor::Assertion {
+            account: self.account,
+            member: self.member,
+            issued: self.issued,
+        }
     }
 }
 

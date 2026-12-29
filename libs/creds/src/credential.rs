@@ -9,23 +9,32 @@
 //! verifier reads the claims it returns FROM those bytes, never from a copy.
 //!
 //! The wire form is a map: key 1 the payload (a byte string: the canonical claims), key 2 the
-//! certificate (a map, see `cert.rs`), key 3 the signature.
+//! certificate (a map, see `cert.rs`), key 3 the signature set. A credential of a device has about 12.5
+//! KB (at most [`crate::DOCUMENT_MAX`]), so it travels once per connection, in the body of `hello`.
 //!
 //! [`VerifiedCredential`] is a witness: the only way to get one is `verify_credential` (or its two
 //! variants), which checked, in order, the clock, the shape, the certificate's window and chain, the
-//! credential key's signature, and that the group that certified the key owns the account. It has no
-//! public constructor, no `Clone`, no `Default`, no `From<&str>`.
+//! credential key's signature set, that the group that certified the key owns the account, and the
+//! device's hardware key when the claims name one. It has no public constructor, no `Clone`, no
+//! `Default`, no `From<&str>`.
+//!
+//! WHO HOLDS IT is a second question. A credential says which device it is for, and `hello` carries a
+//! signature of that device over the connection (`azlin_regbase::HelloProof`). The device's own key is in
+//! the registry's row, so the connection handler checks it there (`verify_hello_proof`). A HARDWARE key
+//! is named in the claims themselves, so it is checked here: [`Shown`] is a required parameter, and no
+//! caller can get a [`VerifiedCredential`] and forget the question.
 
 use core::fmt;
 
 use azlin_cbor::{decode, IntMap, IntMapBuilder};
 use azlin_regbase::{
-    AccountId, AnchorSet, CredentialNonce, DeviceId, FamilyId, KeyEpoch, LeaderTime, MemberId,
-    MetaGroupId, PolicyEpoch, Signature64,
+    check_hardware, document_verifier, hello_message, AccountId, AnchorSet, CredentialNonce,
+    DeviceId, Exporter, FamilyId, HardwareKey, HardwareSignature, HelloFrom, KeyEpoch, LeaderTime,
+    MemberId, MetaGroupId, PolicyEpoch, SignatureSet,
 };
-use azlin_seams::{Ed25519Verifier, SigAlg, SignatureVerifier};
+use azlin_seams::SignatureVerifier;
 
-use crate::canon::{build, bytes_of, preimage_of, write, Canonical, OUTER_LIMITS};
+use crate::canon::{build, bytes_of, preimage_of, read_set, write, Canonical, OUTER_LIMITS};
 use crate::cert::Certificate;
 use crate::claims::{CredentialClaims, SsoClaim};
 use crate::error::{CanonicalError, CredError, WireError};
@@ -51,7 +60,7 @@ const K_SIG: u64 = 3;
 pub struct Credential {
     claims: CredentialClaims,
     cert: Certificate,
-    sig: Signature64,
+    sig: SignatureSet,
     payload: Vec<u8>,
 }
 
@@ -64,7 +73,7 @@ impl Credential {
     pub fn from_parts(
         claims: CredentialClaims,
         cert: Certificate,
-        sig: Signature64,
+        sig: SignatureSet,
     ) -> Result<Credential, CanonicalError> {
         let payload = claims.canonical_bytes()?;
         Ok(Credential {
@@ -79,7 +88,7 @@ impl Credential {
     pub(crate) fn assemble(
         claims: CredentialClaims,
         cert: Certificate,
-        sig: Signature64,
+        sig: SignatureSet,
         payload: Vec<u8>,
     ) -> Credential {
         Credential {
@@ -100,8 +109,8 @@ impl Credential {
         &self.cert
     }
 
-    /// The credential key's signature.
-    pub fn signature(&self) -> &Signature64 {
+    /// The credential key's signature set.
+    pub fn signature(&self) -> &SignatureSet {
         &self.sig
     }
 
@@ -125,7 +134,7 @@ impl Credential {
     }
 
     /// The credential of canonical bytes, STRICTLY: the codec's checks, a certificate of exactly its
-    /// keys, a signature of 64 bytes, claims that parse (an unknown scope kind is `UnknownScope`). A
+    /// keys, a complete signature set, claims that parse (an unknown scope kind is `UnknownScope`). A
     /// key of the wrapper or of the claims that nobody knows is ignored unless `crit` lists it.
     ///
     /// Caller: the nodes' connection handler (S6), S9g's tests, `verify_credential_bytes`.
@@ -134,7 +143,7 @@ impl Credential {
         let mut map = IntMap::new(&value)?;
         let payload = map.req_bytes(K_CLAIMS)?;
         let cert = Certificate::from_value(map.req_value(K_CERT)?)?;
-        let sig = Signature64::from_bytes(map.req_bytes_n::<64>(K_SIG)?);
+        let sig = read_set(&mut map, K_SIG)?;
         map.finish()?;
         let claims = CredentialClaims::decode_payload(payload)?;
         Ok(Credential {
@@ -263,6 +272,11 @@ impl VerifiedCredential {
         self.claims.sso.as_ref()
     }
 
+    /// The hardware key the credential names; its signature over the connection was checked.
+    pub fn hardware(&self) -> Option<&HardwareKey> {
+        self.claims.hardware.as_ref()
+    }
+
     /// The metadata group whose identity key certified the credential key, and, because
     /// `verify_credential` checked it against the verifier's `AccountGroups`, the group the account
     /// lives on (drift row X-DELTA-W1S9E-3: a voter of another group is `GroupMismatch`).
@@ -285,6 +299,32 @@ impl fmt::Debug for VerifiedCredential {
     }
 }
 
+/// What came with a credential on this connection: the connection's exporter, and the signature of a
+/// hardware key when the device sent one (`HelloProof::hardware`).
+///
+/// Caller: the connection handler, for `verify_credential`.
+#[derive(Clone, Copy, Debug)]
+pub struct Shown<'a> {
+    /// The exporter of the connection the credential came on.
+    pub exporter: &'a Exporter,
+    /// The signature of the device's hardware key over `azlin_regbase::hello_message`.
+    pub hardware: Option<&'a HardwareSignature>,
+}
+
+/// The rule of the hardware key: a credential that names one is refused without its good signature over
+/// THIS connection, and a signature of a key nobody named is refused too.
+fn check_shown(claims: &CredentialClaims, shown: &Shown<'_>) -> Result<(), CredError> {
+    if azlin_seams::mutant!("creds_hardware_unchecked") {
+        return Ok(());
+    }
+    let from = match claims.device {
+        Some(device) => HelloFrom::Device(device),
+        None => HelloFrom::App(claims.member),
+    };
+    let message = hello_message(&from, &claims.account, shown.exporter);
+    check_hardware(claims.hardware.as_ref(), shown.hardware, &message).map_err(CredError::Hardware)
+}
+
 /// Does NOT consult revocations: this verifies a signature chain, a lifetime and the placement of the
 /// account, nothing about the registry's revocation rows. A credential whose nonce, family, device,
 /// member or key epoch is revoked still verifies here; S9g's `check_connection` refuses it against the
@@ -298,12 +338,13 @@ impl fmt::Debug for VerifiedCredential {
 /// before `issued_at - skew` (`NotYetValid`) and before `expires_at` (`Expired`); the certificate's
 /// window covers `issued_at` and the node's now (`CertWindow`); the certificate's signer is an identity
 /// key of its group in the anchors (`UnknownIdentity`) whose window covers the certificate's
-/// `not_before` and the node's now (`IdentityWindow`); the identity key's signature over the certificate
-/// (`BadCert`) and the credential key's signature over the claims (`BadSignature`) verify (two signature
-/// verifications in all); and last, once the chain is authentic, the placement: `groups` knows the
-/// credential's account (`UnknownAccount`) and names the group whose identity key certified the
-/// credential key (`GroupMismatch`, an ALARM: a voter of another group is vouching for an account that
-/// is not its own).
+/// `not_before` and the node's now (`IdentityWindow`); the identity key's signature set over the
+/// certificate (`BadCert`) and the credential key's over the claims (`BadSignature`) verify (two sets in
+/// all); then, once the chain is authentic, the placement: `groups` knows the credential's account
+/// (`UnknownAccount`) and names the group whose identity key certified the credential key
+/// (`GroupMismatch`, an ALARM: a voter of another group is vouching for an account that is not its own);
+/// and last the hardware key: when the claims name one, `shown` has its good signature over this
+/// connection (`Hardware`).
 ///
 /// `groups` is REQUIRED (drift row X-DELTA-W1S9E-3, decision D-W1S9E3): there is no verification
 /// without a placement, and no implementation of [`AccountGroups`] answers for every account. The
@@ -318,12 +359,13 @@ impl fmt::Debug for VerifiedCredential {
 /// placement as `groups`; S9i; the tests.
 pub fn verify_credential(
     c: &Credential,
+    shown: &Shown<'_>,
     anchors: &AnchorSet,
     groups: &dyn AccountGroups,
     now: VerifierNow,
     rules: &VerifyRules,
 ) -> Result<VerifiedCredential, CredError> {
-    verify_credential_with(&Ed25519Verifier, c, anchors, groups, now, rules)
+    verify_credential_with(&document_verifier(), c, shown, anchors, groups, now, rules)
 }
 
 /// `verify_credential` over a signature verifier of the caller's: the seam of the cost test (a counting
@@ -334,6 +376,7 @@ pub fn verify_credential(
 pub fn verify_credential_with(
     verifier: &dyn SignatureVerifier,
     c: &Credential,
+    shown: &Shown<'_>,
     anchors: &AnchorSet,
     groups: &dyn AccountGroups,
     now: VerifierNow,
@@ -341,11 +384,12 @@ pub fn verify_credential_with(
 ) -> Result<VerifiedCredential, CredError> {
     let (claims, certified) = verify_chain_with(verifier, c, anchors, now, rules)?;
     check_placement(groups, &claims.account, certified)?;
+    check_shown(&claims, shown)?;
     Ok(VerifiedCredential::new(claims, certified))
 }
 
-/// Everything `verify_credential` checks but the placement of the account: the clock, the shape, the
-/// chain and both signatures. The claims it returns are read from the signed bytes, with the group whose
+/// Everything `verify_credential` checks but the placement of the account and the hardware key: the
+/// clock, the shape, the chain and both signature sets. The claims it returns are read from the signed bytes, with the group whose
 /// identity key certified the credential key. Crate-internal: a value that has not passed the placement
 /// is no [`VerifiedCredential`]; the issuers' probe tests a key, not an account, and uses this.
 pub(crate) fn verify_chain_with(
@@ -370,16 +414,10 @@ pub(crate) fn verify_chain_with(
     if !cert.window_covers(claims.issued_at, now) {
         return Err(CredError::CertWindow);
     }
-    cert.check_identity(anchors, Some(now))?;
-    cert.check_signature(verifier)?;
+    let identity = cert.identity_key(anchors, Some(now))?;
+    cert.check_signature(verifier, identity)?;
     let preimage = preimage_of::<CredentialClaims>(&c.payload);
-    let verdict = verifier.verify(
-        SigAlg::Ed25519,
-        cert.cred_pub.as_bytes(),
-        &preimage,
-        c.sig.as_bytes(),
-    );
-    if verdict.is_err() {
+    if cert.cred_pub.check(verifier, &preimage, &c.sig).is_err() {
         return Err(CredError::BadSignature);
     }
     Ok((claims, cert.group))
@@ -392,6 +430,7 @@ pub(crate) fn verify_chain_with(
 /// Caller: the nodes' connection handler (S6): the bytes of a request's credential in one call.
 pub fn verify_credential_bytes(
     bytes: &[u8],
+    shown: &Shown<'_>,
     anchors: &AnchorSet,
     groups: &dyn AccountGroups,
     now: VerifierNow,
@@ -399,5 +438,5 @@ pub fn verify_credential_bytes(
 ) -> Result<VerifiedCredential, CredError> {
     now.decide()?;
     let credential = Credential::decode(bytes)?;
-    verify_credential(&credential, anchors, groups, now, rules)
+    verify_credential(&credential, shown, anchors, groups, now, rules)
 }

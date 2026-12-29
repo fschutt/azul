@@ -25,6 +25,7 @@
 //! | [`IssueError`], [`IssuerError`] | the issuers: a claim set they refuse, a probe that failed |
 
 use azlin_cbor::{DecodeError, ShapeError};
+use azlin_regbase::{HardwareRefusal, SetError};
 
 use crate::signer::SignError;
 
@@ -80,6 +81,10 @@ pub enum WireError {
     /// A key a closed schema does not know (the certificate is closed: key 0, `crit`, is one too).
     #[error("key {0} is not part of this structure")]
     UnknownField(u64),
+    /// The bytes of a signature are not the complete signature set of a suite, for example one
+    /// signature of the two its suite requires.
+    #[error("the signature is refused: {0}")]
+    Signature(#[from] SetError),
     /// A value that is well formed CBOR and not a value of the structure (a text outside printable
     /// ASCII, a scope of the wrong arity, an id of the wrong length inside a list).
     #[error("a value that the structure does not allow")]
@@ -140,9 +145,9 @@ pub(crate) enum Placement {
 ///
 /// The checks run in this order and the first that fails is the answer: `ClockUntrusted`, `Malformed`,
 /// `LifetimeTooLong`, `CertMalformed`, `CertMismatch`, `NotYetValid`, `Expired`, `CertWindow`,
-/// `UnknownIdentity`, `IdentityWindow`, `BadCert`, `BadSignature`, `UnknownAccount`, `GroupMismatch`.
-/// (`UnknownScope` is raised by the decoder, at the step where `Malformed` is.) The last two are the
-/// placement check and run only after both signatures verified.
+/// `UnknownIdentity`, `IdentityWindow`, `BadCert`, `BadSignature`, `UnknownAccount`, `GroupMismatch`,
+/// `Hardware`. (`UnknownScope` is raised by the decoder, at the step where `Malformed` is.) The last
+/// three are the placement check and the hardware key and run only after both signatures verified.
 ///
 /// Caller: `verify_credential` (S9g maps each to a status of its own).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -196,6 +201,10 @@ pub enum CredError {
     /// (drift row X-DELTA-W1S9E-3, decision D-W1S9E3). An ALARM.
     #[error("the credential is certified by a group that does not own the account")]
     GroupMismatch,
+    /// The credential is good and names a hardware key, and the signature of that key over this
+    /// connection is missing or wrong; or it names none and one came.
+    #[error("the credential's hardware key: {0}")]
+    Hardware(HardwareRefusal),
     /// A scope kind this build does not know: refused, never read as "allow all".
     #[error("the credential holds an unknown scope")]
     UnknownScope,
@@ -259,6 +268,7 @@ impl From<WireError> for CredError {
             | WireError::NotCanonical
             | WireError::TooMany
             | WireError::UnknownField(_)
+            | WireError::Signature(_)
             | WireError::Malformed => CredError::Malformed,
         }
     }

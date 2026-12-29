@@ -2,8 +2,8 @@
 //! domain string"; section 5.1 principle 6 "deterministic CBOR (RFC 8949 section 4.2), unknown fields
 //! ignored, must-understand fields listed in `crit`"; COMMON-W1R R4 and R6).
 //!
-//! THE SIGNING RULE: a signature is made over `domain || 0x00 || bytes` (azlin-keys' `signing_input`,
-//! never framed here a second time), and the bytes are the ONE canonical encoding of the structure,
+//! THE SIGNING RULE: every signature of a set is made over `domain || 0x00 || bytes` (azlin-keys'
+//! `signing_input`, never framed here a second time), and the bytes are the ONE canonical encoding of the structure,
 //! written and read with `azlin-cbor`. Four structures, four domains:
 //!
 //! | domain | structure | signed by |
@@ -26,9 +26,10 @@
 use core::fmt;
 
 use azlin_cbor::{encode, IntMap, IntMapBuilder, Limits, Value};
-use azlin_regbase::{signing_input, Domain, LeaderTime};
+use azlin_regbase::{signing_input, Domain, LeaderTime, SignatureSet, SignerId};
 
 use crate::error::{CanonicalError, WireError};
+use crate::order::SignFor;
 
 /// The domain of a credential's claims: `azlin-credential-v2` (planning/architecture.md section 2.5).
 pub const CREDENTIAL_V2: Domain = Domain::new("azlin-credential-v2");
@@ -64,6 +65,10 @@ pub trait Canonical {
 
     /// The bytes that are signed: the one deterministic encoding of the value, or why there is none.
     fn canonical_bytes(&self) -> Result<Vec<u8>, CanonicalError>;
+
+    /// What a signature over this value is for, about whom, and which number it has: the facts a key
+    /// holder sees before it signs.
+    fn signs(&self) -> SignFor;
 }
 
 /// The domain a value of type `T` is signed and verified under. A function of `T` alone: every signing
@@ -82,29 +87,37 @@ pub(crate) fn preimage_of<T: Canonical>(payload: &[u8]) -> Vec<u8> {
 
 /// The bytes a signature over `value` covers: `domain || 0x00 || canonical bytes`.
 ///
-/// Caller: the tests that pin the signing input; S9f (a holder that signs on another machine is handed
-/// this preimage's parts through `Signer::sign`, which frames them itself).
+/// Caller: the tests that pin the signing input.
 pub fn signing_preimage<T: Canonical>(value: &T) -> Result<Vec<u8>, CanonicalError> {
     let payload = value.canonical_bytes()?;
     Ok(preimage_of::<T>(&payload))
 }
 
 /// The largest encoded credential, assertion, entitlement or certificate: the limit stated up front
-/// (planning/architecture.md section 1.4 rule 4).
-pub(crate) const WIRE_MAX: u32 = 8 * 1024;
+/// (planning/architecture.md section 1.4 rule 4). A credential of a device has about 12.5 KB: its claims
+/// (some 200 bytes), its own signature set (4,765 bytes) and the certificate, which holds the credential
+/// key (2,626 bytes) and the identity key's signature set (4,765 bytes). The rest is room for the largest
+/// claims. A test ties the number to the sizes of the suites, so a larger suite is a failing test and not
+/// a refused credential.
+///
+/// Caller: the limits below, azlin-wire (the body of `hello`).
+pub const DOCUMENT_MAX: u32 = 24 * 1024;
+
+/// The largest claims of one document.
+pub(crate) const PAYLOAD_MAX: u32 = 8 * 1024;
 
 /// The limits of a signed structure as it travels: a map of a few keys around one payload.
 pub(crate) const OUTER_LIMITS: Limits = Limits {
-    max_input: WIRE_MAX,
+    max_input: DOCUMENT_MAX,
     max_depth: 4,
     max_items: 16,
     max_total_items: 64,
-    max_text: WIRE_MAX,
+    max_text: PAYLOAD_MAX,
 };
 
 /// The limits of a payload (the claims): a map whose largest list is the 256 groups of an assertion.
 pub(crate) const PAYLOAD_LIMITS: Limits = Limits {
-    max_input: WIRE_MAX,
+    max_input: PAYLOAD_MAX,
     max_depth: 4,
     max_items: 512,
     max_total_items: 2048,
@@ -179,6 +192,18 @@ pub(crate) fn finish_closed(map: IntMap<'_>) -> Result<(), WireError> {
         Some((Value::Uint(key), _)) => Err(WireError::UnknownField(*key)),
         Some(_) => Err(WireError::Malformed),
     }
+}
+
+/// The signature set under `key`: complete, or refused with the reason.
+pub(crate) fn read_set(map: &mut IntMap<'_>, key: u64) -> Result<SignatureSet, WireError> {
+    Ok(SignatureSet::from_bytes(map.req_bytes(key)?)?)
+}
+
+/// The id of a signer under `key`.
+pub(crate) fn read_signer_id(map: &mut IntMap<'_>, key: u64) -> Result<SignerId, WireError> {
+    Ok(SignerId::from_bytes(
+        map.req_bytes_n::<{ SignerId::LEN }>(key)?,
+    ))
 }
 
 /// An id of 16 bytes from a value of a list.
