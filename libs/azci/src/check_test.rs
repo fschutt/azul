@@ -1243,64 +1243,14 @@ fn a_program_that_a_python_script_starts_is_a_tool_of_the_job_and_one_the_list_l
 
 const MULTI_LINE_STEPS: &str = include_str!("../testdata/multi-line-steps.yml");
 
-fn script_finding<'a>(report: &'a Report, program: &str) -> &'a Finding {
-    report.findings.iter().find(|f| f.what == program && f.kind == Need::Script && f.verdict == Verdict::Missing).unwrap_or_else(|| panic!("no multi-line finding for {program}: {:?}", report.findings))
-}
-
 #[test]
-fn the_multi_line_python3_and_ruby_steps_of_rust_yml_are_blockers_that_name_the_program_and_the_fix() {
+fn a_multi_line_argument_is_no_blocker_since_bash_hands_it_on_whole() {
     let workflow = workflow::read(MULTI_LINE_STEPS, "multi.yml", &Options::default()).unwrap();
     let report = check(&workflow, &sample(), None);
-    let verdicts = verdict::judge(&workflow, &report, &apt::Table::builtin(), &sample(), None);
-    for (job, program) in [("test_lib_e2e_build", "python3"), ("rubygems", "ruby")] {
-        let found = script_finding(&report, program);
-        assert_eq!(found.cell, job);
-        assert_eq!(found.step, Some(0));
-        assert_eq!(found.note, format!("a multi-line argument of {program} is cut at the first line in the WASM lane"));
-        assert_eq!(report.jobs[job], Verdict::Missing);
-        assert_eq!(report.steps_wasm[job][0].wasm, Wasm::No, "{job}");
-        let judged = verdicts.jobs.iter().find(|v| v.job == job).unwrap();
-        assert_eq!(judged.lane, verdict::Lane::Tool, "{job}");
-        let blocker = judged.blockers.iter().find(|b| b.why.contains("multi-line argument")).unwrap_or_else(|| panic!("{job}: {:?}", judged.blockers));
-        assert_eq!(blocker.step, Some(0));
-        assert!(blocker.fix.contains(program) && blocker.fix.contains("heredoc") && blocker.fix.contains("native node"), "{}", blocker.fix);
+    assert!(report.findings.iter().all(|f| f.kind != Need::Script), "{:?}", report.findings);
+    for job in ["test_lib_e2e_build", "rubygems"] {
+        assert_eq!(report.steps_wasm[job][0].wasm, Wasm::Yes, "{job}");
     }
-}
-
-#[test]
-fn a_script_in_one_line_a_heredoc_a_builtin_and_a_made_text_keep_their_lines_whole_and_pass_the_check() {
-    let report = of("      - run: python3 -c 'print(1)'
-      - run: |
-          python3 - <<'PY'
-          import sys
-          print(1)
-          PY
-      - run: |
-          echo \"one
-          two\"
-          printf 'a
-          b\\n'
-      - run: |
-          x=\"$(printf '%s' foo |
-            tr a-z A-Z)\"
-          python3 -c \"$x\"
-          python3 \\
-            -c 'print(2)'
-");
-    assert!(report.findings.iter().all(|f| !(f.kind == Need::Script && f.verdict == Verdict::Missing)), "{:?}", report.findings);
-}
-
-#[test]
-fn the_e2e_json_build_job_of_rust_yml_keeps_every_argument_of_its_programs_in_one_line() {
-    let file = checkout().join(".github/workflows/rust.yml");
-    let options = Options { root: Some(checkout()), ..Options::default() };
-    let workflow = workflow::read_file(&file, &options).unwrap();
-    let report = check(&workflow, &sample(), Some(&checkout()));
-    let job = |f: &&Finding| f.cell == "test_lib_e2e_build";
-    // the step that reads the output of cargo is in the job, and its python3 gets a file
-    assert!(report.findings.iter().filter(job).any(|f| f.what == "python3" && f.kind == Need::Program), "the python3 step of the job was not read");
-    let broken: Vec<&Finding> = report.findings.iter().filter(job).filter(|f| f.kind == Need::Script && f.verdict == Verdict::Missing).collect();
-    assert!(broken.is_empty(), "{broken:?}");
 }
 
 #[test]

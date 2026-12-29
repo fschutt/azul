@@ -50,6 +50,7 @@ fn entry(id: &str, needs: &[&str]) -> Entry {
         print: None,
         secrets: Vec::new(),
         pages: None,
+        targets: Vec::new(),
     }
 }
 
@@ -1629,10 +1630,9 @@ fn a_job_with_step_cache_lines_is_run_and_the_store_is_asked_for_the_tools_of_it
 }
 
 #[test]
-fn a_job_with_a_multi_line_argument_is_blocked_and_the_reason_names_the_step_and_the_program() {
+fn a_job_with_a_multi_line_argument_runs() {
     let entries = planned(include_str!("../testdata/multi-line-steps.yml"));
-    let Fate::Block(why) = fate(&entries, "test_lib_e2e_build") else { panic!("{:?}", fate(&entries, "test_lib_e2e_build")) };
-    assert!(why.contains("step 1") && why.contains("a multi-line argument of python3 is cut at the first line in the WASM lane"), "{why}");
+    assert_eq!(fate(&entries, "test_lib_e2e_build"), &Fate::Run);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2041,4 +2041,13 @@ fn a_job_that_deploys_its_own_pages_runs_when_the_run_has_a_place_for_them() {
     let fate = |pages: bool| fate_of(&flow, &flow.jobs[0], None, &Listing::new(&root).with_pages(pages));
     // without a place the job runs too: its pages stay here, and its verdict says so
     assert_eq!((fate(true), fate(false)), (Fate::Run, Fate::Run));
+}
+
+#[test]
+fn a_run_says_that_an_engine_is_not_here_yet_and_never_that_it_gives_no_network() {
+    assert_eq!(no_door_line(&Has::Here), None);
+    let coming = no_door_line(&Has::WithTheRun).unwrap();
+    assert!(coming.contains("not on this machine yet") && !coming.contains("no network"), "{coming}");
+    assert!(no_door_line(&Has::No).unwrap().contains("gives a job in WASM no network"));
+    assert!(no_door_line(&Has::NotKnown("it did not start".to_string())).unwrap().contains("it did not start"));
 }

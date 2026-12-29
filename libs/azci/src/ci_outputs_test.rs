@@ -34,6 +34,7 @@ fn entry(id: &str) -> Entry {
         print: None,
         secrets: Vec::new(),
         pages: None,
+        targets: Vec::new(),
     }
 }
 

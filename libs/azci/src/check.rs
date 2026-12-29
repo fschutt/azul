@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use crate::{
     docker_image, docker_run,
+    door_guest::Feature,
     door_reach::Reach,
     action_check::{self, Seen},
     action_live::Actions,
@@ -35,9 +36,11 @@ use crate::{
     ready::{self, Ask, Demand, Readiness, Scope},
     shell::{self, program_base, Command, Kind, Shell},
     step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
+    cargo_git,
+    rust_target::{self, Checked, Work},
     tool_version::{self, Fit, Ours, Program},
     verdict,
-    workflow::{self, ActionKind, Job, Os, Step, What, Workflow},
+    workflow::{self, ActionKind, Job, Os, Platform, Step, What, Workflow},
 };
 
 /// The groups of `ready_groups`, in the order they are shown.
@@ -148,6 +151,19 @@ pub struct Finding {
     pub kvm: bool,
     /// The step is `@linux PROGRAM ...`: only a node that put PROGRAM on its list can take the job.
     pub linux: Option<String>,
+    /// Why a program that is known does not do here.
+    pub apart: Option<Apart>,
+}
+
+/// Why a program that is known does not do in the WASM lane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Apart {
+    /// This job makes it, for its own system.
+    FromJob(String),
+    /// It checks the code for this target, and the store has no standard library for it.
+    Target(String),
+    /// It needs packages of this git repository, and the cargo of the store fetches none from git.
+    Git(cargo_git::Repository),
 }
 
 /// Whether a step can run in WASM, from what was found in it.
@@ -251,17 +267,6 @@ fn steps_wasm(workflow: &Workflow, findings: &[Finding]) -> BTreeMap<String, Vec
     out
 }
 
-/// What happens to a multi-line argument of `program` in the WASM lane: `step` names the step where the text stands alone.
-pub fn line_break_note(program: &str, step: Option<usize>) -> String {
-    let place = step.map(|number| format!(" in step {number}")).unwrap_or_default();
-    format!("a multi-line argument of {program}{place} is cut at the first line in the WASM lane")
-}
-
-/// What to do about it.
-pub fn line_break_fix(program: &str) -> String {
-    format!("write the argument to a file and give {program} its path, or give it as a heredoc on stdin; a native node runs the step as it stands")
-}
-
 /// What the tool list says about one program: for a command that is not in a workflow.
 pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) {
     let checker = Checker {
@@ -282,6 +287,11 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         evidence: Vec::new(),
         functions: BTreeSet::new(),
         artifacts: false,
+        made: Vec::new(),
+        before: BTreeSet::new(),
+        target: TargetOf::default(),
+        targets: BTreeMap::new(),
+        folder: cargo_git::Folder::default(),
         demands: Vec::new(),
         commands: Vec::new(),
         kept: 0,
@@ -336,6 +346,10 @@ pub struct Report {
     pub commands: Vec<Ran>,
     /// The file is too large for a check: something was not looked at, and a job that reads as fine may not be.
     pub is_cut: bool,
+    /// The jobs of this machine have a network: a door that decides about each host.
+    pub has_door: bool,
+    /// By the key of the job: the targets of its cargo commands.
+    pub targets: BTreeMap<String, BTreeSet<Checked>>,
 }
 
 /// Whether the check knows what stands in for an action, or why nothing does.
@@ -462,6 +476,19 @@ static CARGO_OWN: [&str; 40] = [
 /// The programs the subcommands of cargo need besides cargo.
 static CARGO_NEEDS: [(&str, &str); 2] = [("fmt", "rustfmt"), ("clippy", "clippy-driver")];
 
+/// The most targets of one job that are kept.
+const MOST_TARGETS: usize = 32;
+
+/// What says the target of a cargo command that does not name one.
+#[derive(Default)]
+struct TargetOf {
+    platform: Option<Platform>,
+    /// `CARGO_BUILD_TARGET` of the step or its job.
+    env: Option<String>,
+    /// `build.target` of the checkout.
+    config: Option<String>,
+}
+
 struct Site {
     job: String,
     cell: String,
@@ -501,6 +528,15 @@ struct Checker<'a> {
     functions: BTreeSet<String>,
     /// The job being read downloads artifacts of earlier jobs.
     artifacts: bool,
+    /// The artifacts of all jobs, and the keys of the jobs that the job being read waits for.
+    made: Vec<ready::Made>,
+    before: BTreeSet<String>,
+    /// What says the target of a cargo command that does not name one.
+    target: TargetOf,
+    /// By the key of the job.
+    targets: BTreeMap<String, BTreeSet<Checked>>,
+    /// The folder that the command being read runs in.
+    folder: cargo_git::Folder,
     /// What the steps need besides programs (`ready.rs`).
     demands: Vec<Demand>,
     commands: Vec<Ran>,
@@ -716,6 +752,7 @@ impl Checker<'_> {
             reason: reason_of(verdict, what, &note),
             kvm: verdict == Verdict::Native && note.contains(kvm::MARK),
             linux,
+            apart: None,
             note: line,
             via: site.via.clone(),
         });
@@ -782,12 +819,64 @@ impl Checker<'_> {
 
     fn program(&mut self, site: &Site, name: &str) {
         let (verdict, note) = self.program_verdict(name);
-        self.add(site, Need::Program, program_base(name), verdict, note);
+        let name = program_base(name);
+        let maker = if verdict == Verdict::Missing { self.maker_of(site, name) } else { None };
+        let Some(maker) = maker else { return self.add(site, Need::Program, name, verdict, note) };
+        let note = format!("the job {maker} builds it for its own system and hands it on as an artifact");
+        self.add_apart(site, name, note, Apart::FromJob(maker));
+    }
+
+    /// A program for a native node, and why.
+    fn add_apart(&mut self, site: &Site, name: &str, note: String, apart: Apart) {
+        let at = self.findings.len();
+        self.add(site, Need::Program, name, Verdict::Native, note);
+        if let Some(finding) = self.findings.get_mut(at) {
+            finding.apart = Some(apart);
+        }
+    }
+
+    /// The targets that a command of cargo is about.
+    fn rust_targets(&mut self, site: &Site, command: &Command, work: Work) {
+        // a job of another system does not run here at all
+        let Some(platform) = self.target.platform.as_ref().filter(|platform| platform.os == Os::Linux) else { return };
+        let asked = rust_target::asked(command, self.target.env.as_deref(), self.target.config.as_deref(), platform);
+        for checked in asked.into_iter().map(|asked| rust_target::checked(work, asked)) {
+            if let Checked::NotHere { asked } = &checked {
+                let note = format!("it reads the code for {asked}, and the Rust of the store has the standard library of {} only", rust_target::STANDARD.join(" and "));
+                self.add_apart(site, "cargo", note, Apart::Target(crate::textfmt::cut(asked, LONGEST_WHAT)));
+            }
+            let kept = self.targets.entry(site.job.clone()).or_default();
+            if kept.len() < MOST_TARGETS {
+                kept.insert(checked);
+            }
+        }
+    }
+
+    /// The git repositories that a command of cargo takes packages from.
+    fn git_packages(&mut self, site: &Site, command: &Command, sub: &str) {
+        // a job of another system does not run here at all
+        let here = self.target.platform.as_ref().is_some_and(|platform| platform.os == Os::Linux);
+        let Some(root) = self.root.filter(|_| here) else { return };
+        for from in cargo_git::needed(root, &self.folder, command, sub) {
+            let more = if from.packages > 1 { format!(" and {} more", from.packages - 1) } else { String::new() };
+            let note = format!("{}{more} of Cargo.lock come from {}, and the cargo of the store takes packages from a registry only", from.package, from.address);
+            self.add_apart(site, "cargo", note, Apart::Git(from));
+        }
+    }
+
+    /// The job that makes a program which this job took from an artifact before.
+    fn maker_of(&self, site: &Site, program: &str) -> Option<String> {
+        let mut taken = self.demands.iter().filter(|demand| demand.job == site.job && demand.kind == Ask::Artifact);
+        taken.find_map(|demand| self.made.iter().find(|made| self.before.contains(&made.maker) && made.maker != site.job && made.holds(&demand.what, program)).map(|made| made.maker.clone()))
     }
 
     fn cargo(&mut self, site: &Site, command: &Command) {
         self.program(site, "cargo");
         let Some(sub) = crate::inventory::cargo_subcommand(command) else { return };
+        if let Some(work) = Work::of(sub) {
+            self.rust_targets(site, command, work);
+        }
+        self.git_packages(site, command, sub);
         if sub == "install" {
             // `cargo install -p x` has no crate name; the words that are not options are
             let crates: Vec<&str> = command
@@ -868,7 +957,14 @@ impl Checker<'_> {
         keep_line(&mut self.diagnostics, text);
     }
 
+    /// Reads a script. Its `cd` holds inside of it only.
     fn script(&mut self, site: &Site, path: &str, depth: usize, seen: &mut Vec<String>) {
+        let folder = self.folder.clone();
+        self.walk_script(site, path, depth, seen);
+        self.folder = folder;
+    }
+
+    fn walk_script(&mut self, site: &Site, path: &str, depth: usize, seen: &mut Vec<String>) {
         let path = &one_spelling(path);
         if !self.keeps(site, path.len()) {
             return;
@@ -1069,13 +1165,12 @@ impl Checker<'_> {
                         self.script(site, file, depth, seen);
                     }
                 }
+                if command.program == "cd" {
+                    self.folder = self.folder.enter(command.args.first().map_or("", String::as_str));
+                }
             }
             Kind::Program => {
                 let name = command.program.as_str();
-                if shell::broken_argument(command).is_some() {
-                    let program = program_base(name);
-                    self.add(site, Need::Script, program, Verdict::Missing, line_break_note(program, None));
-                }
                 if is_script_path(name) {
                     self.script(site, name, depth, seen);
                     return;
@@ -1435,6 +1530,7 @@ impl Checker<'_> {
             Err(why) => self.add(&site, Need::Runner, "services", Verdict::Missing, why),
         }
         self.artifacts = job.steps.iter().any(|s| matches!(&s.what, What::Uses { action, .. } if action.contains("download-artifact")));
+        self.before = if self.made.is_empty() { BTreeSet::new() } else { ready::needs_closure(workflow, &job.key) };
         self.scope = Scope::of_in(workflow, job);
         for text in job.image.iter().flat_map(|image| &image.flags) {
             let text = self.scope.fill(text);
@@ -1457,6 +1553,7 @@ impl Checker<'_> {
             );
         }
         let windows = job.platform.os == Os::Windows;
+        self.target.platform = Some(job.platform.clone());
         for (index, step) in job.steps.iter().enumerate() {
             if step.condition == Tri::False {
                 continue;
@@ -1468,6 +1565,9 @@ impl Checker<'_> {
                 via: None,
             };
             self.step_needs(&site, step);
+            self.folder = step.working_directory.as_deref().map_or_else(cargo_git::Folder::default, |to| cargo_git::Folder::default().enter(to));
+            let env = |of: &BTreeMap<String, String>| of.get("CARGO_BUILD_TARGET").cloned();
+            self.target.env = env(&step.env).or_else(|| env(&step.env_open)).or_else(|| env(&job.env)).or_else(|| env(&job.env_open));
             self.what(&site, workflow, &step.what, step.condition, windows);
         }
     }
@@ -1520,6 +1620,11 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         evidence: Vec::new(),
         functions: BTreeSet::new(),
         artifacts: false,
+        made: ready::made(workflow),
+        before: BTreeSet::new(),
+        target: TargetOf { config: root.and_then(rust_target::of_config), ..TargetOf::default() },
+        targets: BTreeMap::new(),
+        folder: cargo_git::Folder::default(),
         demands: Vec::new(),
         commands: Vec::new(),
         kept: 0,
@@ -1544,6 +1649,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         checker.tell(line);
     }
     let readiness = ready::judge(workflow, &checker.demands);
+    let has_door = checker.reach.has_a_door();
     let mut jobs: BTreeMap<String, Verdict> = BTreeMap::new();
     for job in workflow.jobs.iter().filter(|job| job.condition != Tri::False) {
         jobs.entry(job.key.clone()).or_insert(Verdict::Ok);
@@ -1584,6 +1690,8 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         demands: checker.demands,
         commands: checker.commands,
         is_cut,
+        has_door,
+        targets: checker.targets,
     }
 }
 
@@ -2270,8 +2378,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         }
         None => None,
     };
-    // an engine that is not here yet is not fetched for a check
-    let doors = store.as_ref().is_some_and(|store| crate::door_guest::machine_has_one(store, false));
+    // an engine that is not here yet is not fetched for a check: the one that a run fetches is judged
+    let has = |feature: Feature| store.as_ref().is_some_and(|store| crate::door_guest::machine_has(store, feature, false).in_a_run());
+    let (doors, loopback) = (has(Feature::Door), has(Feature::Loopback));
     let (mut code, mut documents) = (0u8, Vec::new());
     let mut step_cache = crate::step_plan::open_cache();
     let mut lacking_all: BTreeMap<String, (usize, String)> = BTreeMap::new();
@@ -2294,7 +2403,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                         notes.push(line);
                     }
                 }
-                if doors { Reach::new(opened.rules).with_services(crate::door_guest::machine_has(store, "net-loopback", false)) } else { Reach::none() }
+                if doors { Reach::new(opened.rules).with_services(loopback) } else { Reach::none() }
             }
             _ => Reach::none(),
         };
