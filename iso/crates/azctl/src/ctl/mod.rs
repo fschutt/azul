@@ -87,9 +87,14 @@ pub mod paysetup;
 pub mod prices;
 pub mod prices_charts;
 pub mod profiles;
-// starts a process-mode node again as the release it ended for (`azctl node-keeper`, a role of the
-// builds with `local`)
-#[cfg_attr(not(feature = "local"), allow(dead_code))]
+// starts a process-mode node again as the release it ended for (`azctl node-keeper`)
+#[cfg_attr(
+    not(feature = "local"),
+    allow(
+        dead_code,
+        reason = "only a build with `local` has the role; dev.rs uses the names"
+    )
+)]
 pub mod keeper;
 // the local environment's processes by pid: system calls, no kill, ps or sysctl
 pub mod procs;
