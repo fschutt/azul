@@ -23,7 +23,7 @@ use crate::{
     ws_groups_ui::{chip, gbutton},
     ws_half::HalfAct,
     ws_look::{self, button, code, controls, dot, field, grey_dot, heading, idle_button, muted, plain, primary, secret_field},
-    ws_newsite::{NewAct, NewField, NewSheet, NewUi, Ordered, Pick},
+    ws_newsite::{NewAct, NewField, NewSheet, NewUi, Ordered, Password, Pick},
     ws_pages::page_name,
 };
 
