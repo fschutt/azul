@@ -350,6 +350,18 @@ else
   printf 'SKIP  install.ps1: pwsh is not on this machine\n'
 fi
 
+section "the holes that a release mends stand in its manifest, one on each line"
+HOLED="$WORK/holed"
+# the last line has no line end, as an editor may leave it: the "file" line behind it stays a line of its own
+printf '# ID WEIGHT FROM BELOW WORDS\n\nAZ-1 high - 0.3.3 A page could read a file.\nAZ-2 low 0.3.0 0.3.3 A log named a visitor.' > "$WORK/files/holes.txt"
+AZLIN_MANIFEST_HOLES="$WORK/files/holes.txt" AZLIN_SIGN="$WORK/files/azlin_sign" bash "$HERE/make-manifest.sh" "$HOLED" azci 0.3.3 3 "azci --help" "$WORK/files/secret" "aarch64-linux=$WORK/files/old-illegal" > "$WORK/make.log" 2>&1 \
+  || { bad "make-manifest.sh with holes"; show "$WORK/make.log"; }
+check "both holes are there, the comment and the empty line are not" bash -c "[ \"\$(grep -c '^hole ' '$HOLED/azci/manifest')\" = 2 ] && ! grep -q '^hole #\|^hole \$' '$HOLED/azci/manifest'"
+check "the last hole ends with its words" grep -qxF "hole AZ-2 low 0.3.0 0.3.3 A log named a visitor." "$HOLED/azci/manifest"
+check "the file line stands on its own" grep -qE '^file aarch64-linux azci-aarch64-linux [0-9a-f]{64} [0-9]+$' "$HOLED/azci/manifest"
+printf 'AZ-3 terrible - 0.3.3 A weight that is no weight.\n' > "$WORK/files/holes-bad.txt"
+run_case "a hole of another form is refused" 2 "not ID WEIGHT FROM BELOW WORDS" env AZLIN_MANIFEST_HOLES="$WORK/files/holes-bad.txt" AZLIN_SIGN="$WORK/files/azlin_sign" bash "$HERE/make-manifest.sh" "$WORK/holed-bad" azci 0.3.3 3 "x" "$WORK/files/secret" "aarch64-linux=$WORK/files/old-illegal"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 printf 'the folder of this run: %s\n' "$WORK"
 if [ "$FAIL" = 0 ]; then
