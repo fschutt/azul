@@ -1,8 +1,21 @@
-//! What a node asks before it takes a new key of a space.
+//! What a new key of a space names: how whoever makes the key finds it ([`to_name`]), and what a node asks before it takes the key
+//! ([`may_name`]).
 //!
 //! After somebody was taken out a manager makes a new key, and names the last entry of the log that he has seen. Entries after that one
-//! count only when their author still had the right to write when the key changed. The node takes the new key when nothing honest is lost
-//! by it:
+//! count only when their author still had the right to write when the key changed.
+//!
+//! # Whoever makes the key
+//!
+//! He names the newest entry. Among the entries up to there may be some of the person who was taken out. The ones that his program had
+//! taken before it read of the removal are beyond doubt. What it sees of that person only afterwards can be honest work that came late,
+//! or a change that he made after the removal with the help of a hacked server. Nobody can tell the two apart. The key does not wait until
+//! somebody has decided it, and it does not hide the question either: [`ToName::seen_late`] lists these entries, and the managers get to
+//! see them. Example: "Bob's last changes: 3 files, seen only after he was removed", with a button that sets them back. That is an
+//! ordinary entry of the log.
+//!
+//! # The node
+//!
+//! The node takes the new key when nothing honest is lost by it:
 //!
 //! - The named entry is in the log, or an earlier key of the space named it.
 //! - Whoever moved the head after it may still write in the space. When somebody did who may not any more, his last entry has to be named,
@@ -19,8 +32,178 @@
 //! ends with entry 90. No later key may name an entry before 100, and there is none after it until somebody writes. So key 3 names entry
 //! 100 once more. That loses nothing: the entries up to 90 count as before, and those after the restore have higher numbers than 100.
 
-use crate::names::{LogPoint, UpTo};
-use crate::space::KeyChange;
+use std::collections::BTreeMap;
+
+use azlin_known::Read;
+use azlin_seams::UnixTime;
+
+use crate::body::Author;
+use crate::check::{check_named, read_ours, Checked, NotTaken, Unknown};
+use crate::names::{EntryNumber, EntryRef, LogPoint, UpTo};
+use crate::space::{KeyChange, Space};
+use crate::walk::{Entries, Remembered, MOST_OPENED};
+
+/// Whether somebody may write in the space now, by everything that is known now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MayWrite {
+    /// Yes.
+    Still,
+    /// Not any more: he was taken out, may only read now, or his right ended on its day.
+    NoMore {
+        /// Since when, by the time that the server gave to the entry that says so.
+        since: UnixTime,
+    },
+}
+
+/// What a new key names, and what the managers get to see with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToName {
+    /// The entry that the key names: the newest one.
+    pub after: UpTo,
+    /// Entries of people who may not write any more, and which this program saw only after it knew that. The oldest comes first.
+    pub seen_late: Vec<SeenLate>,
+    /// Whether every such entry is in the list.
+    pub looked_back: LookedBack,
+}
+
+/// How far back [`to_name`] has looked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LookedBack {
+    /// To the last entry that was taken before the removal. Without one: to the beginning of the log.
+    ToTheEnd,
+    /// To the entry after this one. It has read [`MOST_OPENED`] entries and stopped, so the key does not have to wait. The managers get to
+    /// see that older entries were not looked at.
+    NotTo(EntryNumber),
+}
+
+/// An entry of somebody who may not write any more, seen only after he had lost the right.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeenLate {
+    /// The entry. It says who made it, and the entry before it has the files as they were.
+    pub entry: Checked,
+    /// What the clock of its author said.
+    pub dated: Dated,
+}
+
+/// The time that an entry gives for itself, against the time at which its author lost the right to write. It proves nothing: a clock can
+/// run ahead, and somebody who cheats writes another time. It is a hint for the person who looks at the changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Dated {
+    /// Before it.
+    BeforeTheRemoval,
+    /// After it.
+    AfterTheRemoval,
+}
+
+/// An entry on the way back from the newest one.
+struct Open {
+    entry: EntryRef,
+    /// It is the last entry that was taken before the removal, or stands before it.
+    taken: bool,
+}
+
+/// Finds what a new key names, and the entries that the managers should look at.
+///
+/// `taken` is what the program wrote down about the last entry that it took before it read of the removal; `None` when it had taken none.
+/// With an older one the list gets longer and nothing is missing in it. `newest` is the entry of the head now. `still` says whether an
+/// author may write now (`azlin_spaces::Writers::still`).
+///
+/// It reads every entry since `taken`, also those in the list of a checkpoint. Otherwise one of Bob's could hide there: Anna, who has not
+/// heard of the removal, makes a checkpoint after it, and with her entry nothing is wrong.
+///
+/// # Errors
+///
+/// [`NotTaken`]: an entry on the way is wrong, or something could not be read. Then the program tries again before it makes the key.
+///
+/// A new computer that has never taken an entry gives `None` and reads the whole log, at most [`MOST_OPENED`] entries of it.
+pub fn to_name(
+    space: Space<'_>,
+    taken: Option<&Remembered>,
+    newest: &Checked,
+    still: impl Fn(&Author) -> Read<MayWrite>,
+    entries: &dyn Entries,
+) -> Result<ToName, NotTaken> {
+    let mut seen_late = Vec::new();
+    let mut looked_back = LookedBack::ToTheEnd;
+    let mut opened = 0usize;
+    // What is still to be read. Whatever names an entry has a higher number, so the highest one comes first.
+    let mut open: BTreeMap<LogPoint, Open> = BTreeMap::new();
+    for (entry, taken) in [
+        (Some(newest.entry()), false),
+        (taken.map(Remembered::entry), true),
+    ] {
+        open.extend(entry.map(|entry| {
+            (
+                entry.point,
+                Open {
+                    entry: *entry,
+                    taken,
+                },
+            )
+        }));
+    }
+    while open.values().any(|open| !open.taken) {
+        let Some((point, next)) = open.pop_last() else {
+            break;
+        };
+        if opened >= MOST_OPENED {
+            looked_back = LookedBack::NotTo(point.number);
+            break;
+        }
+        opened = opened.saturating_add(1);
+        let before = if next.taken {
+            let bytes = entries.opened(&next.entry);
+            read_ours(bytes.as_ref().map(Vec::as_slice), &space, &next.entry)?.before
+        } else {
+            let entry = if point == newest.entry().point {
+                newest.clone()
+            } else {
+                let bytes = entries.opened(&next.entry);
+                check_named(bytes.as_ref().map(Vec::as_slice), &space, &next.entry)?
+            };
+            let before = entry.body().before;
+            seen_late.extend(late(entry, &still)?);
+            before
+        };
+        for earlier in before.entries() {
+            let known = open.entry(earlier.point).or_insert(Open {
+                entry: *earlier,
+                taken: false,
+            });
+            known.taken |= next.taken;
+        }
+    }
+    seen_late.reverse();
+    Ok(ToName {
+        after: UpTo::Entry(newest.entry().point),
+        seen_late,
+        looked_back,
+    })
+}
+
+/// The entry, when its author may not write any more.
+fn late(
+    entry: Checked,
+    still: &impl Fn(&Author) -> Read<MayWrite>,
+) -> Result<Option<SeenLate>, Unknown> {
+    let author = &entry.body().author;
+    match still(author) {
+        Read::Known(MayWrite::Still) => Ok(None),
+        Read::Known(MayWrite::NoMore { since }) => {
+            let dated = if entry.body().made_at > since {
+                Dated::AfterTheRemoval
+            } else {
+                Dated::BeforeTheRemoval
+            };
+            Ok(Some(SeenLate { entry, dated }))
+        }
+        Read::NotThere => Err(Unknown::Author {
+            member: author.member,
+            device: author.device,
+        }),
+        Read::NotKnown(why) => Err(Unknown::Members(why)),
+    }
+}
 
 /// One move of the head of a space, as the node remembers it. The node cannot read the entry. It knows its number and hash from the value
 /// of the head, and who sent it.
@@ -32,18 +215,26 @@ pub struct HeadMove {
     pub writer: MayWrite,
 }
 
-/// Whether somebody may write in the space now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MayWrite {
-    /// Yes.
-    Still,
-    /// Not any more: he was taken out, or may only read now.
-    NoMore,
+/// The moves of the head that a node remembers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moves<'a> {
+    /// Every move to an entry with this number or a higher one is in the list, except those that a restore has set back. A node that has
+    /// forgotten none says 1.
+    pub all_from: EntryNumber,
+    /// The moves, in any order.
+    pub list: &'a [HeadMove],
 }
 
 /// Why a new key has to name another entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum NameAnother {
+    /// The node does not remember any more who moved the head so long ago. One of them may have been taken out since, and his honest work
+    /// would be lost without a word. Nor can it say whether the log has the named entry.
+    #[error("this server knows who wrote the entries from {all_from} on, and the new key names an older one")]
+    Forgotten {
+        /// The oldest entry whose writer the node still knows.
+        all_from: EntryNumber,
+    },
     /// The log does not have the named entry, and no earlier key named it.
     #[error("the log of the space does not have the entry {0} that the new key names")]
     NotInTheLog(LogPoint),
@@ -54,30 +245,40 @@ pub enum NameAnother {
 
 /// Whether a new key of a space may name `after`.
 ///
-/// `keys` are the new keys of the space so far (`SpaceState::key_changes` of `azlin-spaces`). `moves` are the moves of the head since the
-/// storage was last set back, or since the space was made, in any order. A node that keeps only the newest ones gives these, and then an
-/// entry from before them is [`NameAnother::NotInTheLog`].
+/// `keys` are the new keys of the space so far (`SpaceState::key_changes` of `azlin-spaces`).
 ///
 /// That a key names nothing older than the key before it is asked elsewhere, by the check of the member list (`azlin_spaces::admit`).
 ///
 /// # Errors
 ///
 /// [`NameAnother`]. The manager's device looks at the log again, names the newest entry and signs the key once more.
-pub fn may_name(after: &UpTo, keys: &[KeyChange], moves: &[HeadMove]) -> Result<(), NameAnother> {
+pub fn may_name(after: &UpTo, keys: &[KeyChange], moves: &Moves<'_>) -> Result<(), NameAnother> {
     let named = match after {
         UpTo::Nothing => 0,
-        UpTo::Entry(point) => {
-            let in_the_log = moves.iter().any(|moved| moved.entry == *point);
-            let named_before = keys.iter().any(|key| key.after == *after);
-            if !in_the_log && !named_before {
-                return Err(NameAnother::NotInTheLog(*point));
-            }
-            point.number.get()
-        }
+        UpTo::Entry(point) => point.number.get(),
     };
+    let forgotten = NameAnother::Forgotten {
+        all_from: moves.all_from,
+    };
+    // The entry directly before the oldest remembered one is enough: everybody who wrote after it is in the list.
+    if named.saturating_add(1) < moves.all_from.get() {
+        return Err(forgotten);
+    }
+    if let UpTo::Entry(point) = after {
+        let in_the_log = moves.list.iter().any(|moved| moved.entry == *point);
+        let named_before = keys.iter().any(|key| key.after == *after);
+        if !in_the_log && !named_before {
+            return Err(if point.number < moves.all_from {
+                forgotten
+            } else {
+                NameAnother::NotInTheLog(*point)
+            });
+        }
+    }
     let last_of_those_who_left = moves
+        .list
         .iter()
-        .filter(|moved| moved.writer == MayWrite::NoMore)
+        .filter(|moved| matches!(moved.writer, MayWrite::NoMore { .. }))
         .map(|moved| moved.entry)
         .max_by_key(|entry| entry.number);
     match last_of_those_who_left {

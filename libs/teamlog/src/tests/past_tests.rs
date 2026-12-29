@@ -289,6 +289,11 @@ fn a_loss_names_exactly_what_was_lost() {
     let then = kit.state.at_place(expected[2].at).expect("it is read");
     let seen: Vec<Loss> = then.taken_out_after(expected[0].at).cloned().collect();
     assert_eq!(seen, expected[1..=2]);
+    // Every day on which a membership of his was to end, also the one that was put off.
+    assert_eq!(
+        kit.state.ends_of(&member(6)),
+        BTreeSet::from([at(1_000_000), at(2_000_000)])
+    );
 }
 
 /// "Not read" and "he was no member" are two answers.
@@ -348,6 +353,7 @@ fn an_app_stops_at_its_end_without_an_entry() {
     let then = kit.state.at_place(newest(&kit.state)).expect("it is read");
     assert!(then.is_active(&member(7), at(4_999)));
     assert!(!then.is_active(&member(7), at(5_000)));
+    assert_eq!(kit.state.ends_of(&member(7)), BTreeSet::from([at(5_000)]));
 }
 
 /// The short way to a first state gives the same past as the entry itself.

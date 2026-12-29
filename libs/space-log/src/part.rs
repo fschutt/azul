@@ -20,7 +20,7 @@ use crate::check::{
 };
 use crate::names::{EntryNumber, EntryRef, LogPoint};
 use crate::space::Space;
-use crate::walk::{named_by, Entries, Facts, Link, Remembered, Step, MOST_OPENED};
+use crate::walk::{named_by, Entries, Facts, Link, Remembered, Step, Then, MOST_OPENED};
 
 /// Where two histories part.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,8 +62,9 @@ pub fn part(
 struct Wanted {
     entry: EntryRef,
     theirs: bool,
-    /// What the later entries of the storage's history say about it.
+    /// What the later entries of the storage's history say about it, and whether that history is read on from here.
     links: Vec<Link>,
+    then: Then,
     ours: bool,
 }
 
@@ -98,7 +99,9 @@ impl<'a> Parting<'a> {
             answer: None,
         };
         parting.wanted(*ours.entry()).ours = true;
-        parting.wanted(*theirs.entry()).theirs = true;
+        let newest = parting.wanted(*theirs.entry());
+        newest.theirs = true;
+        newest.then = Then::Further;
         parting
     }
 
@@ -155,10 +158,14 @@ impl<'a> Parting<'a> {
             return Ok(Some(entry));
         }
         self.theirs.insert(hash);
-        for (earlier, link) in named_by(entry.body()) {
-            let wanted = self.wanted(earlier);
+        if wanted.then == Then::End {
+            return Ok(None);
+        }
+        for earlier in named_by(entry.body()) {
+            let wanted = self.wanted(earlier.entry);
             wanted.theirs = true;
-            wanted.links.push(link);
+            wanted.links.push(earlier.link);
+            wanted.then = wanted.then.max(earlier.then);
         }
         if let Kind::Checkpoint { listed, .. } = &entry.body().kind {
             self.theirs.extend(listed);
@@ -194,6 +201,7 @@ impl<'a> Parting<'a> {
             entry,
             theirs: false,
             links: Vec::new(),
+            then: Then::End,
             ours: false,
         })
     }

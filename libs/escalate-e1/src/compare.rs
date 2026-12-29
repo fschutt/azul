@@ -66,6 +66,8 @@ pub fn class_of(r: &Refusal) -> Class {
         Refusal::Chain(_) => Class::Chain,
         // an entry that claims a restore epoch above the chain's floor: only an announced restore moves it
         Refusal::EpochNotAnnounced { .. } => Class::Chain,
+        // the clock of the signer runs ahead of the leader's stamp: like a stamp that runs backwards
+        Refusal::SignedAhead { .. } => Class::Chain,
         Refusal::BadSignature => Class::Signature,
         Refusal::SignerUnknown => Class::SignerNotActive,
         Refusal::SignerNotActive { .. } => Class::SignerNotActive,

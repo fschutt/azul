@@ -436,6 +436,36 @@ fn two_entries_are_brought_together_only_where_two_can_stand_side_by_side() {
     assert!(world.look(&merged).is_ok());
 }
 
+/// The space has its second key since place 8 of the member list. Whoever names place 7 had not read of it, and nobody has read of a third.
+#[test]
+fn a_key_that_the_space_did_not_have_yet_is_refused() {
+    let epoch = |number| Epoch::new(number).unwrap();
+    let mut world = World::new();
+    let named = world.anna_writes(1);
+    let with_key = |world: &mut World, place, used| {
+        world.log.go_back_to(&named);
+        let entry = world.anna_writes_with(|body| {
+            body.position = at(place, 0);
+            body.key_epoch = epoch(used);
+        });
+        world.look(&entry)
+    };
+    let not_there_yet = |used, newest| Refusal::KeyNotThereYet {
+        used: epoch(used),
+        newest: epoch(newest),
+    };
+    for used in [2, u32::MAX] {
+        let answer = with_key(&mut world, 0, used);
+        assert_eq!(refused(answer), not_there_yet(used, 1));
+    }
+    world.bob_is_out_and_the_new_key_names(&named);
+    for (place, used, newest) in [(7, 2, 1), (8, 3, 2)] {
+        let answer = with_key(&mut world, place, used);
+        assert_eq!(refused(answer), not_there_yet(used, newest));
+    }
+    assert!(with_key(&mut world, 8, 2).is_ok());
+}
+
 #[test]
 fn an_entry_that_had_read_of_the_new_key_and_uses_the_old_one_is_refused() {
     let mut world = World::new();

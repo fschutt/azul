@@ -343,7 +343,7 @@ fn delegation_expiry_uses_the_leader_stamp() {
     let claims_late = fresh.reshape(
         &by_delegate(&fresh, 40, &[], suspend(24)),
         Shape {
-            at: Some(at(u64::MAX)),
+            at: Some(at(end.as_secs() + 50)),
             ..Shape::default()
         },
     );

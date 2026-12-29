@@ -196,7 +196,10 @@ impl Doubt {
             Doubt::Entry { why, .. } => match why {
                 NotTaken::Refused(_) => false,
                 NotTaken::NotKnown(why) => match why {
-                    Unknown::NotRead(_) | Unknown::Newer { .. } | Unknown::Members(_) => true,
+                    Unknown::NotRead(_)
+                    | Unknown::Newer { .. }
+                    | Unknown::Waiting { .. }
+                    | Unknown::Members(_) => true,
                     Unknown::HeadValue
                     | Unknown::Missing
                     | Unknown::Unreadable

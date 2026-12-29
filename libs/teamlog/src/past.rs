@@ -116,6 +116,52 @@ pub struct DeviceThen<'a> {
     pub keys: &'a PublicKeys,
     /// In its hold, active or revoked.
     pub state: DeviceState,
+    /// When it was taken out, if it was since: the leader's stamp of that entry.
+    pub taken_out: Option<Stamp>,
+}
+
+impl DeviceThen<'_> {
+    /// Whether something counts that the device signed when the log stood at this place. `now` is the clock
+    /// of whoever asks, and no stamp of the log: a hacked server could put a stamp ahead and end a hold
+    /// with it.
+    ///
+    /// A device that administrators enrolled waits for its hold to end, and no entry of the log says when
+    /// that is. Until then the answer is [`Counts::NotBefore`]. When somebody takes the device out before
+    /// that, what it signed in its hold never counts.
+    ///
+    /// Example: a thief gets an administrator to let in a second laptop "of Anna" on Monday at noon, and
+    /// signs an entry with it in the evening. Until Wednesday at noon nobody takes that entry. Anna sees
+    /// the notice on Tuesday and takes the laptop out, so nobody takes it on Thursday either.
+    ///
+    /// Implements planning/architecture.md section 7.5 (notice and hold) and section 5.9.
+    ///
+    /// Caller: `azlin_spaces::Writers`.
+    pub fn counts(&self, now: Stamp) -> Counts {
+        match self.state {
+            DeviceState::Active => Counts::Yes,
+            DeviceState::Revoked => Counts::No,
+            DeviceState::Pending { hold_until } => match self.taken_out {
+                Some(taken_out) if taken_out < hold_until => Counts::No,
+                Some(_) | None if now < hold_until => Counts::NotBefore(hold_until),
+                Some(_) | None => Counts::Yes,
+            },
+        }
+    }
+}
+
+/// Whether something counts that a device signed.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `DeviceThen::counts`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counts {
+    /// Yes.
+    Yes,
+    /// Not before this time, when the hold of the device ends. Then ask again.
+    NotBefore(Stamp),
+    /// No, and it never will: the device was taken out.
+    No,
 }
 
 /// Somebody lost something with one entry: a member or a device was taken out or locked, a member left a
@@ -361,6 +407,37 @@ impl TeamState {
         }
     }
 
+    /// The leader's stamp of every entry, oldest first.
+    ///
+    /// Implements planning/architecture.md section 5.9.
+    ///
+    /// Caller: `azlin_spaces::Writers::still`.
+    pub fn stamps(&self) -> impl DoubleEndedIterator<Item = Stamp> + '_ {
+        self.past.stamps.iter().map(|(_, stamp)| *stamp)
+    }
+
+    /// The dates on which something of this member ends by itself, or has ended: a membership of a group
+    /// with a last day, and an app. No entry of the log comes on such a day. A date that was changed later
+    /// is among them, so whoever takes one from here asks [`Then::groups_of`] before it and at it.
+    ///
+    /// Implements planning/architecture.md section 5.3 (`reg_group_member.ends_at`) and section 5.6.
+    ///
+    /// Caller: `azlin_spaces::Writers`.
+    pub fn ends_of(&self, id: &MemberId) -> BTreeSet<Stamp> {
+        let groups = self.past.memberships.get(id).into_iter().flatten();
+        let memberships =
+            groups
+                .flat_map(|(_, line)| &line.0)
+                .filter_map(|(_, direct)| match direct {
+                    Direct::In(Until::Time(end)) => Some(*end),
+                    Direct::In(Until::Always) | Direct::Out => None,
+                });
+        let app = self
+            .member(id)
+            .and_then(|member| member.app.as_ref()?.expires_at);
+        memberships.chain(app).collect()
+    }
+
     /// The place of the last entry that the leader stamped before `stamp`; `None` when there is none. A
     /// device that checks an old member list of a space answers for each entry with the team at this place.
     ///
@@ -424,6 +501,7 @@ impl<'a> Then<'a> {
             member: device.member,
             keys: &device.keys,
             state,
+            taken_out: device.revoked_at,
         })
     }
 

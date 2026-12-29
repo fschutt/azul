@@ -18,7 +18,7 @@ use crate::model::{
     model_admit, model_violations, plus, quorum_requirement, AccountSpec, AcctKind, AppId, Class,
     CosigClaim, DState, Dev, DevApproval, EpochSpec, ExtSharing, Grp, Key, MApp, MAssertion, MKind,
     MOp, MPatch, MSigner, MState, Mem, ModelEntry, ModelState, OpKind, PField, PScope, PrevSpec,
-    Reason, Role, SeqSpec, SigClaim, Verdict,
+    Reason, Role, SeqSpec, SigClaim, Verdict, AHEAD_CAP,
 };
 use crate::universe::{between, pct, pick, Universe, UNKNOWN_DEV, UNKNOWN_GRP, UNKNOWN_MEM};
 
@@ -63,6 +63,7 @@ pub enum NearMiss {
     ForgedSignature,
     CorruptCopy,
     StampBackwards,
+    SignedAheadOfTheStamp,
     EpochNotTheChains,
     WrongAccount,
     UnknownWireOp,
@@ -80,7 +81,7 @@ pub enum NearMiss {
 
 impl NearMiss {
     /// Every kind.
-    pub const ALL: [NearMiss; 36] = [
+    pub const ALL: [NearMiss; 37] = [
         NearMiss::SignerOneRoleTooLow,
         NearMiss::SignerScopeOffByOneGroup,
         NearMiss::QuorumShortByOnePerson,
@@ -104,6 +105,7 @@ impl NearMiss {
         NearMiss::ForgedSignature,
         NearMiss::CorruptCopy,
         NearMiss::StampBackwards,
+        NearMiss::SignedAheadOfTheStamp,
         NearMiss::EpochNotTheChains,
         NearMiss::WrongAccount,
         NearMiss::UnknownWireOp,
@@ -147,6 +149,7 @@ impl NearMiss {
             NearMiss::ForgedSignature => "forged_signature",
             NearMiss::CorruptCopy => "corrupt_copy",
             NearMiss::StampBackwards => "stamp_backwards",
+            NearMiss::SignedAheadOfTheStamp => "signed_ahead_of_the_stamp",
             NearMiss::EpochNotTheChains => "epoch_not_the_chains",
             NearMiss::WrongAccount => "wrong_account",
             NearMiss::UnknownWireOp => "unknown_wire_op",
@@ -181,6 +184,7 @@ impl NearMiss {
             | NearMiss::CosigOverAnotherEntryHash => Class::QuorumShort,
             NearMiss::WrongPrevOrSeq
             | NearMiss::StampBackwards
+            | NearMiss::SignedAheadOfTheStamp
             | NearMiss::EpochNotTheChains
             | NearMiss::WrongAccount => Class::Chain,
             NearMiss::DelegationExpiredByOneSecond => Class::DelegationExpired,
@@ -1410,10 +1414,12 @@ impl G<'_> {
         None
     }
 
-    /// Finishes a valid entry: a claimed time that is never read, now and then a restore.
+    /// Finishes a valid entry: any claimed time up to the latest one that is allowed, now and then a
+    /// restore.
     fn dress(&mut self, e: &mut ModelEntry) {
         if self.pct(50) {
-            e.at = Stamp::from_secs(self.rng.next_u64() % 10_000_000);
+            let latest = self.now.as_secs().saturating_add(AHEAD_CAP);
+            e.at = Stamp::from_secs(self.rng.next_u64() % latest.saturating_add(1));
         }
         if self.pct(2) {
             e.epoch = EpochSpec::Bump;
@@ -2096,6 +2102,12 @@ impl G<'_> {
                     entry: e,
                     now: Stamp::from_secs(last.as_secs() - 1),
                 })
+            }
+            NearMiss::SignedAheadOfTheStamp => {
+                let mut e = self.valid()?;
+                // one second more than a clock may run ahead
+                e.at = plus(self.now, Span::secs(AHEAD_CAP + 1));
+                Some(self.step(e))
             }
             NearMiss::EpochNotTheChains => {
                 let mut e = self.valid()?;

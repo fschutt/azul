@@ -21,8 +21,8 @@
 //! strictly with the engine's codec (azlin-cbor, S5's contract types); this crate never parses a
 //! preimage and never builds one.
 //!
-//! WHAT IS SIGNED: the account, the position (`seq`, `prev`), the signer's own claim `at` (informational:
-//! the leader's stamp decides), the restore `epoch`, the `signer` and the `op` with its arguments. WHAT IS
+//! WHAT IS SIGNED: the account, the position (`seq`, `prev`), the signer's own claim `at` (the
+//! leader's stamp decides, and `at` may not lie ahead of it), the restore `epoch`, the `signer` and the `op` with its arguments. WHAT IS
 //! NOT: `sig` and `cosigs` (they sign the
 //! preimage), `assertions` (the verdicts of `azlin-webauthn` over the entry hash) and `sealed` (display data
 //! encrypted under the account's seal key with the entry's hash as associated data: it is bound to the
@@ -54,7 +54,8 @@ pub struct DecodedEntry {
     pub seq: ChainSeq,
     /// The hash of the entry before it; zero for a genesis.
     pub prev: Hash48,
-    /// The time the signer's device claims (informational: the leader's stamp decides).
+    /// The time the signer's device claims. The leader's stamp decides, and this one may not lie ahead
+    /// of it ([`MAX_AHEAD`](crate::MAX_AHEAD)).
     pub at: Stamp,
     /// The restore epoch the entry was written in.
     pub epoch: RestoreEpoch,

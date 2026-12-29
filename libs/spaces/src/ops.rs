@@ -28,7 +28,9 @@ pub enum RekeyReason {
     Manual,
     /// A member joined a forward space: the key rotates on add.
     Joiner,
-    /// A grant that could read was ended: the removed grantee knows the key.
+    /// Somebody who knows the key lost the right to read, or the right to write. Without the first he could
+    /// go on reading. Without the second he could go on writing with the help of a server, under a place
+    /// from before (section 5.6).
     Removal,
 }
 

@@ -859,7 +859,7 @@ pub struct ModelEntry {
     pub prev: PrevSpec,
     pub epoch: EpochSpec,
     pub account: AccountSpec,
-    /// The time the signer's device claims: informational, never read by the check.
+    /// The time the signer's device claims. It may not lie ahead of the leader's stamp ([`AHEAD_CAP`]).
     pub at: Stamp,
     pub signer: MSigner,
     pub sig: SigClaim,
@@ -1047,12 +1047,14 @@ impl ModelState {
         self.groups
             .keys()
             .filter(|g| self.in_subtree(**g, group))
-            .any(|g| match (self.effective_policy(*g), moved.effective_policy(*g)) {
-                (Some(now), Some(after)) => PField::ALL
-                    .iter()
-                    .any(|f| !after.tighter_or_equal(&now, *f)),
-                _ => false,
-            })
+            .any(
+                |g| match (self.effective_policy(*g), moved.effective_policy(*g)) {
+                    (Some(now), Some(after)) => PField::ALL
+                        .iter()
+                        .any(|f| !after.tighter_or_equal(&now, *f)),
+                    _ => false,
+                },
+            )
     }
 
     /// Whether `g` lies in the subtree of `root` (`root` included), by walking up the parents.
@@ -1196,6 +1198,10 @@ pub const MAX_GROUP_DEPTH: usize = 16;
 /// chose 16 KiB (est., drift rows 6 and 27 of lane S17c) and the model adopts it (a test compares it with
 /// the production constant).
 pub const APP_BODY_CAP: usize = 16 * 1024;
+
+/// How many seconds the time that a signer claims may lie ahead of the leader's stamp: "ten minutes"
+/// (planning/architecture.md section 5.9). A test compares it with the production constant.
+pub const AHEAD_CAP: u64 = 600;
 
 /// The position an entry claims, resolved against the chain it is offered to.
 pub fn resolved_seq(s: &ModelState, e: &ModelEntry) -> u64 {
@@ -1523,6 +1529,9 @@ fn standing(c: &Ctx, out: &mut Out) {
 /// for a wrong `prev`").
 fn chain_violated(s: &ModelState, e: &ModelEntry, now: Stamp) -> bool {
     if e.account == AccountSpec::Other {
+        return true;
+    }
+    if e.at.as_secs() > now.as_secs().saturating_add(AHEAD_CAP) {
         return true;
     }
     let is_genesis = matches!(e.op, MOp::Genesis { .. });
