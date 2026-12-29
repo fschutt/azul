@@ -35,7 +35,7 @@ use crate::{
 pub enum Found<T> {
     Here(T),
     /// The space is there, and it has no such object: two servers have said so, or the only one that
-    /// the storage has. A space that is not there, or that belongs to somebody else, is
+    /// this client knows. A space that is not there, or that belongs to somebody else, is
     /// [`NotDone::Refused`].
     NotThere,
 }

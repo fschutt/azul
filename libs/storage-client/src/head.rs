@@ -44,6 +44,11 @@ use crate::memory::BadHead;
 /// packs through the same client, and they may not look at the head of the same space.
 pub trait History: Sync {
     /// What this device has. [`Read::NotThere`]: nothing yet, it is new in this space.
+    ///
+    /// The files have to be those of this entry. When a program was stopped while it took over an entry,
+    /// it finishes that or undoes it before it calls the client again. Example: an entry that turns out
+    /// false later has no `b.txt`. The program takes `b.txt` off the disk and is stopped before it writes
+    /// the entry down. Measured from the older entry, it looks as if this person had deleted `b.txt`.
     fn ours(&self) -> impl Future<Output = Read<Ours>> + Send;
 
     /// Fetches an entry of the log and opens its seal. The caller believes nothing of it: this crate
@@ -53,7 +58,7 @@ pub trait History: Sync {
     /// caller keeps the entries that he has taken and made, and looks there first.
     ///
     /// [`Read::NotThere`] is an answer that counts: two servers of the storage have said it, or the only
-    /// one that there is. One server alone could hide an entry of somebody else with that word.
+    /// one that the client knows. One server alone could hide an entry of somebody else with that word.
     /// [`Client::part`](crate::Client::part) asks the second one, so its
     /// [`Found::NotThere`](crate::Found::NotThere) can be passed on as it is. Whatever went wrong on the
     /// way is [`Read::NotKnown`].
