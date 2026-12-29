@@ -33,9 +33,14 @@ fn server(dir: &TempDir, name: &str) -> Store {
     let proxy = Store::new(dir.path().join(name));
     let site = proxy.ensure_site(HOST).unwrap();
     acme_site::keep_account(&proxy, &account_name(), &acme::key_pem(&account()), &acme::thumbprint(&account())).unwrap();
-    acme_site::use_account(&site, &account_name()).unwrap();
-    perm::write_file(&site.acme_file(), settings().to_text().as_bytes(), 0o600, true).unwrap();
+    on_acme(&site, &settings());
     proxy
+}
+
+/// Puts a site of a [`server`] on ACME, with the account that the server has.
+fn on_acme(site: &Store, with: &Settings) {
+    acme_site::use_account(site, &account_name()).unwrap();
+    perm::write_file(&site.acme_file(), with.to_text().as_bytes(), 0o600, true).unwrap();
 }
 
 /// An authority whose proof asks the servers' answers: the first server that answers wins (the authority reaches any of them).
@@ -405,10 +410,15 @@ fn a_proxy_without_the_account_key_says_which_command_makes_it() {
     let proxy = server(&dir, "one");
     let authority = authority_of(&[&proxy]);
     std::fs::remove_file(proxy.acme_account_file(&account_name())).unwrap();
-    let log = pass(&proxy, &authority, &limits(), NOW, 1);
-    assert!(log.iter().any(|line| line.contains("azproxy cert www.example.test --acme")), "{log:?}");
-    assert_eq!(authority.state.lock().unwrap().orders, 0, "nothing was sent without the key");
-    assert_eq!(State::load(&site_of(&proxy)).outcome, acme_site::Outcome::Failed);
+    // The settings of the website are there, and nothing says with which account.
+    let unnamed = server(&dir, "two");
+    std::fs::remove_file(site_of(&unnamed).acme_account_name_file()).unwrap();
+    for (proxy, why) in [(&proxy, ". Run azproxy cert"), (&unnamed, "this server has no account at the authority for this website. Run azproxy cert")] {
+        let log = pass(proxy, &authority, &limits(), NOW, 1);
+        assert!(log.iter().any(|line| line.contains(&format!("{why} www.example.test --acme"))), "{log:?}");
+        assert_eq!(authority.state.lock().unwrap().orders, 0, "nothing was sent without the key");
+        assert_eq!(State::load(&site_of(proxy)).outcome, acme_site::Outcome::Failed);
+    }
 }
 
 #[test]
@@ -689,7 +699,7 @@ fn a_certificate_goes_to_the_sites_it_names_that_have_none_and_follows_every_ren
     certs::import(&own, &theirs, &limits(), Policy::Hybrid, NOW).unwrap();
     // A site that is kept by ACME itself, and whose own try fails here (nothing answers over HTTP).
     let kept = proxy.ensure_site("kept.example.test").unwrap();
-    perm::write_file(&kept.acme_file(), settings().to_text().as_bytes(), 0o600, true).unwrap();
+    on_acme(&kept, &settings());
     let authority = authority_of(&[]);
     let log = pass_dns(&proxy, &authority, NOW, 1);
     assert!(log.contains(&format!("shop.example.test: takes the certificate of {HOST}, which names it")), "{log:?}");
@@ -718,8 +728,7 @@ fn a_certificate_goes_to_the_sites_it_names_that_have_none_and_follows_every_ren
 /// A second site of the proxy of [`wildcard_server`], `example.test`, that is on ACME over HTTP with the further names `names`.
 fn second_site(proxy: &Store, names: &[&str]) -> Store {
     let site = proxy.ensure_site("example.test").unwrap();
-    let with = Settings { names: names.iter().map(|name| (*name).to_string()).collect(), ..settings() };
-    perm::write_file(&site.acme_file(), with.to_text().as_bytes(), 0o600, true).unwrap();
+    on_acme(&site, &Settings { names: names.iter().map(|name| (*name).to_string()).collect(), ..settings() });
     site
 }
 
@@ -929,7 +938,7 @@ fn a_hold_that_comes_while_another_site_waits_for_its_record_holds_the_next_site
     let dir = TempDir::new("azproxy-acme-serve");
     let proxy = server(&dir, "one");
     let first = proxy.ensure_site("a.example.test").unwrap();
-    perm::write_file(&first.acme_file(), Settings { way: Way::Dns, ..settings() }.to_text().as_bytes(), 0o600, true).unwrap();
+    on_acme(&first, &Settings { way: Way::Dns, ..settings() });
     token().unwrap().save(&first).unwrap();
     let authority = authority_of(&[&proxy]);
     let handle = Arc::clone(&authority);

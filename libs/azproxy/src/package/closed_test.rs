@@ -169,16 +169,17 @@ fn a_folder_that_the_proxy_sends_for_an_app_is_closed_where_visitors_find_it() {
 /// The files of the visitors are in no package, but the proxy sends them, and the old server asked for a password before it did.
 #[test]
 fn a_password_in_a_folder_of_uploads_is_not_lost() {
-    let site = |guest: &str, deny: &str| {
-        app(PUBLIC, &format!(r#""static": [{{ "prefix": "/files/", "from": "mount:files" }}]{deny}"#))
-            .replacen(r#"[{ "guest": "/app", "from": "tree" }]"#, &format!(r#"[{{ "guest": "/app", "from": "tree" }}, {{ "guest": "{guest}", "persist": "files", "quota_mb": 10 }}]"#), 1)
-            .replacen(r#""root": "app""#, r#""root": "app", "exclude": ["/public/files/*"]"#, 1)
-    };
     let files = [("app/public/index.php", "<?php"), ("app/public/files/2019/members/.htaccess", PASSWORD)];
-    for guest in ["/app/public/files", "/data/files"] {
-        refused(of(&site(guest, ""), &files), "app/public/files/2019/members/.htaccess:1 asks for a password for /files/2019/members/", DOCS_URL);
-        assert_eq!(of(&site(guest, r#", "deny": ["/files/2019/members/*"]"#), &files), Ok(()), "{guest}");
-        assert_eq!(of(&site(guest, ""), &[("app/public/index.php", "<?php"), ("app/public/files/.htaccess", PLUGIN)]), Ok(()), "{guest}: closed for scripts");
+    // The second command does not say which folder it serves.
+    for command in [PUBLIC, UNKNOWN] {
+        let site = |deny: &str| {
+            app(command, &format!(r#""static": [{{ "prefix": "/files/", "from": "mount:files" }}]{deny}"#))
+                .replacen(r#"[{ "guest": "/app", "from": "tree" }]"#, r#"[{ "guest": "/app", "from": "tree" }, { "guest": "/data/files", "persist": "files", "quota_mb": 10 }]"#, 1)
+                .replacen(r#""root": "app""#, r#""root": "app", "exclude": ["/public/files/*"]"#, 1)
+        };
+        refused(of(&site(""), &files), "app/public/files/2019/members/.htaccess:1 asks for a password for /files/2019/members/", DOCS_URL);
+        assert_eq!(of(&site(r#", "deny": ["/files/2019/members/*"]"#), &files), Ok(()), "{command}");
+        assert_eq!(of(&site(""), &[("app/public/index.php", "<?php"), ("app/public/files/.htaccess", PLUGIN)]), Ok(()), "{command}: closed for scripts");
     }
 }
 
