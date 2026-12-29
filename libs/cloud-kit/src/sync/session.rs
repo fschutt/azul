@@ -1614,7 +1614,9 @@ impl SyncSession {
             for folder in folders.into_iter().filter(|folder| tree.dir_existing(folder).is_err()) {
                 // collapse-ok: a folder that cannot be made (a name the rows refuse, a link, a full
                 // disk, another folder that has its name here) is a folder that is not there: the file
-                // stays cloud-only, as it was.
+                // stays cloud-only, as it was. Whoever opens the file asks the same question again and gets
+                // the reason ([`fetch_file`]), so it never comes into another folder.
+                // drop: opening a file of this folder asks again and says why
                 let _ = super::names::make_folder(&ways, &policy, folder);
             }
         }
