@@ -29,6 +29,7 @@ use azul_appkit::{
     ui as kit, ModePref, Theme,
 };
 use azcal_core::opened::{opened, Opened};
+use azul_pim::shortened::shortened;
 use chrono::NaiveDate;
 
 use crate::{
@@ -1095,7 +1096,7 @@ pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
                 problems.push(t_args(
                     "azcalendar-import-left-out",
                     &[
-                        ("title", Arg::from(shortened(&imported.title))),
+                        ("title", Arg::from(shortened(&imported.title, TITLE_SHOWN))),
                         ("why", Arg::from(match e {
                             event::EventError::OverLimit(limit) => limit_text(limit),
                             other => other.to_string(),
@@ -1158,7 +1159,7 @@ pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
 pub(crate) fn import_note(note: &ics::ImportNote) -> String {
     use ics::ImportNote;
     // The messages quote the title or zone as the language quotes.
-    let name = |title: &str| Arg::from(shortened(title));
+    let name = |title: &str| Arg::from(shortened(title, TITLE_SHOWN));
     match note {
         ImportNote::ZoneWithoutRules(zone) => t_args(
             "azcalendar-import-zone-without-rules",
@@ -1205,14 +1206,8 @@ pub(crate) fn limit_text(limit: Limit) -> String {
     })
 }
 
-/// A title of a file as a message shows it: its first characters. A file can hold one of thousands.
-fn shortened(title: &str) -> String {
-    const SHOWN: usize = 80;
-    match title.char_indices().nth(SHOWN) {
-        None => title.to_string(),
-        Some((end, _)) => format!("{}\u{2026}", &title[..end]),
-    }
-}
+/// The letters of a title that a message shows. A file can hold one of thousands.
+const TITLE_SHOWN: usize = 80;
 
 /// The name of the calendar Export writes (all of them: "AzCalendar").
 fn export_name(s: &CalState) -> String {

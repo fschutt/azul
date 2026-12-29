@@ -878,7 +878,7 @@ fn html_font_size(value: &str) -> Option<u32> {
     };
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     let n: i64 = rest[..digits].parse().ok()?;
-    let size = sign.map_or(n, |sign| 3 + sign * n).clamp(1, 7);
+    let size = sign.map_or(n, |sign| (sign * n).saturating_add(3)).clamp(1, 7);
     usize::try_from(size - 1).ok().and_then(|i| PX.get(i).copied())
 }
 
