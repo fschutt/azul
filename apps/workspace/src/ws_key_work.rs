@@ -1,6 +1,6 @@
 //! What a press on the page of the keys changes in the keychain, in a file of this computer or on a server: a key is made, put on a
 //! server, replaced on every server that it opens, deleted, or written back to its file; the first sign-in with the password of a server
-//! puts the key there, and passwords are turned off or on.
+//! puts the key there. The lock down of a server, after which no password opens it, is in [`crate::ws_orders`].
 //!
 //! Every one of them starts with a press and runs on a worker. The keychain is read only for the key that the press is about. A key is
 //! deleted by [`KeyAct::Delete`], behind the question that names the servers it opens, and with "Remove old key" on the page of a server
@@ -40,6 +40,7 @@ use crate::{
     ws_actions::{work, Effect},
     ws_jobs::{target_of, Next, WsJob},
     ws_keystore::KeyringKeys,
+    ws_orders::{LockAct, LockAnswer, LockJob},
     ws_sshkeys::{listed_key, look_job, note_key, OpenKey, OpenedFrom, SshJob, SshSheet},
 };
 
@@ -115,9 +116,7 @@ pub(crate) enum KeyAct {
     Replace(String),
     FirstLoginAsk(String),
     FirstLogin(String),
-    PasswordOffAsk(String),
-    PasswordOff(String),
-    PasswordOn(String),
+    Lock(LockAct),
 }
 
 /// The sheets.
@@ -128,7 +127,7 @@ pub(crate) enum KeySheet {
     Delete { key: String },
     Replace { key: String },
     FirstLogin { server: String },
-    PasswordOff { server: String },
+    LockDown { server: String },
 }
 
 pub(crate) const fn name(sheet: &KeySheet) -> &'static str {
@@ -138,15 +137,8 @@ pub(crate) const fn name(sheet: &KeySheet) -> &'static str {
         KeySheet::Delete { .. } => "ssh-delete-key",
         KeySheet::Replace { .. } => "ssh-rotate",
         KeySheet::FirstLogin { .. } => "ssh-first-login",
-        KeySheet::PasswordOff { .. } => "ssh-password-off",
+        KeySheet::LockDown { .. } => "server-lock-down",
     }
-}
-
-/// Whether a server takes passwords.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Passwords {
-    Off,
-    On,
 }
 
 /// What is closed to the other users of this computer.
@@ -276,7 +268,7 @@ pub(crate) enum KeyJob {
     /// `stays`: the logins that do not get the new key.
     TakeOldOff { lines: Box<OldLines>, stays: Vec<Login>, ways: Box<Ways> },
     FirstLogin { server: String, target: Target, key: KeyRef, password: Secret, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
-    Passwords { server: String, target: Target, to: Passwords, services: Services },
+    Lock(Box<LockJob>),
 }
 
 /// What the work came to.
@@ -290,7 +282,7 @@ pub(crate) enum KeyAnswer {
     Replaced { key: String, name: String, result: Result<Replaced, Words> },
     OldOff { lines: OldLines, result: Result<Vec<SpotResult>, Words> },
     FirstLogin { server: String, result: Result<(), Words> },
-    Passwords { server: String, to: Passwords, result: Result<(), Words> },
+    Lock(Box<LockAnswer>),
 }
 
 fn store(keyring: Option<Arc<dyn KeyringStore>>) -> Box<dyn KeyStore> {
@@ -407,9 +399,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: KeyAct, out: &mut Vec<Effect>) {
                 work(ws, "azworkspace-busy-first-login", job, out);
             }
         }
-        KeyAct::PasswordOffAsk(server) => open_sheet(ws, KeySheet::PasswordOff { server }),
-        KeyAct::PasswordOff(server) => passwords(ws, server, Passwords::Off, out),
-        KeyAct::PasswordOn(server) => passwords(ws, server, Passwords::On, out),
+        KeyAct::Lock(act) => crate::ws_orders::reduce(ws, act, out),
     }
 }
 
@@ -459,13 +449,6 @@ fn protect(ws: &mut Ws, what: Closed, paths: Vec<String>, out: &mut Vec<Effect>)
     }
 }
 
-fn passwords(ws: &mut Ws, server: String, to: Passwords, out: &mut Vec<Effect>) {
-    ws.sheet = Sheet::None;
-    let Some(target) = target_of(ws, &server) else { return };
-    let services = ws.services_for(&server);
-    work(ws, "azworkspace-busy-sign-in", job_of(KeyJob::Passwords { server, target, to, services }), out);
-}
-
 /// Runs the work.
 pub(crate) fn run(job: KeyJob, limits: &Limits) -> KeyAnswer {
     match job {
@@ -501,13 +484,7 @@ pub(crate) fn run(job: KeyJob, limits: &Limits) -> KeyAnswer {
             KeyAnswer::OldOff { lines: *lines, result }
         }
         KeyJob::FirstLogin { server, target, key, password, services, keyring } => KeyAnswer::FirstLogin { server, result: first_login(&target, &key, password, &services, keyring, limits) },
-        KeyJob::Passwords { server, target, to, services } => {
-            let result = match to {
-                Passwords::Off => ssh_password::turn_off_password(services.ssh.as_ref(), &target, limits),
-                Passwords::On => ssh_password::turn_on_password(services.ssh.as_ref(), &target, limits),
-            };
-            KeyAnswer::Passwords { server, to, result }
-        }
+        KeyJob::Lock(job) => KeyAnswer::Lock(Box::new(crate::ws_orders::run(*job))),
     }
 }
 
@@ -808,15 +785,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: KeyAnswer) -> Next {
                 Next::save()
             }
         },
-        KeyAnswer::Passwords { server, to, result } => {
-            let name = name_of(ws, &server);
-            ws.notice = Some(match (result, to) {
-                (Ok(()), Passwords::Off) => Words::new("azworkspace-password-off-done").arg("server", name.as_str()),
-                (Ok(()), Passwords::On) => Words::new("azworkspace-password-on-done").arg("server", name.as_str()),
-                (Err(words), Passwords::Off | Passwords::On) => words,
-            });
-            Next::nothing()
-        }
+        KeyAnswer::Lock(answer) => crate::ws_orders::apply(ws, *answer),
     }
 }
 

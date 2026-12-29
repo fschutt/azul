@@ -13,19 +13,25 @@
 pub mod access;
 pub mod accounts;
 pub mod mail;
+pub mod ports;
 
 use std::{collections::BTreeSet, fmt::Debug, time::Duration};
 
 use azlin_orders::{
     frame,
     ready::{ready, Ready, Stays},
-    send::{Brought, Known, Login, Processor, Sender, Sent},
+    send::{Brought, Login, Sender, Sent},
     ClaimNo, Ended, Left, Refusal, Rng,
+};
+pub use azlin_orders::{
+    send::{Known, Processor},
+    Number, ServerId,
 };
 use azlin_root::{
     app::{lock_down, LockedDown},
-    Around, Done, FirewallNo, Listener, No, Order, Port, SshdNo,
+    Done, FirewallNo, No, Order, SshdNo,
 };
+pub use azlin_root::{Around, Firewall, Listener, OtherFirewall, Port, Protocol, Seen, SignIn, Updates};
 use azul_crypto::sig::SigningKeys;
 
 use crate::{
@@ -120,12 +126,12 @@ impl OwnedServer<'_> {
             No::Sshd(SshdNo::NoKeys) => self.words("azworkspace-lock-no-keys"),
             No::Firewall(FirewallNo::NoNft) => self.words("azworkspace-lock-no-nft"),
             No::Firewall(FirewallNo::ChangedByHand) => self.words("azworkspace-lock-by-hand"),
+            No::NobodyListens => self.words("azworkspace-lock-nobody-listens"),
+            No::ListenersNotKnown => self.words("azworkspace-lock-ports-not-known"),
             No::OwnPort
             | No::Sshd(SshdNo::NotThere | SshdNo::NotWritten | SshdNo::Accounts)
             | No::Firewall(FirewallNo::TooManyPorts | FirewallNo::NotWritten | FirewallNo::Refused | FirewallNo::NotAtStart)
             | No::Undo(_)
-            | No::ListenersNotKnown
-            | No::NobodyListens
             | No::IsSsh
             | No::NotLockedDown
             | No::Updates(_)
@@ -224,6 +230,18 @@ impl OwnedServer<'_> {
             LockedDown::ShutOut => self.words("azworkspace-lock-shut-out"),
             LockedDown::Stuck => self.words("azworkspace-lock-stuck"),
         })
+    }
+
+    /// Lets one more port in, for a program that listens there already. Answers which other firewalls run on the server: they can still keep it shut.
+    ///
+    /// # Errors
+    ///
+    /// The words of the connection, `azworkspace-orders-<reason>`, or `azworkspace-lock-nobody-listens`.
+    pub fn open_port(&self, known: &mut Known, port: Port, rng: &mut dyn Rng) -> Outcome<BTreeSet<OtherFirewall>> {
+        match self.done(self.with(|sender| sender.own(known, Order::OpenPort { port }, &[], rng)), |no| self.of_no(no))? {
+            Done::PortOpen { others } => Ok(others),
+            Done::Around(_) | Done::LockedDown { .. } | Done::PortClosed | Done::UpdatesOn | Done::Mail(_) | Done::Accounts(_) => Err(self.no_answer()),
+        }
     }
 
     /// The server installs its security updates by itself from now on.

@@ -13,6 +13,7 @@
 //! "The signing service cannot be reached" is not a domain but a [`SampleSigner`] that fails.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     net::{IpAddr, SocketAddr},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -27,14 +28,18 @@ use azul_storage::{
     transport::{HttpCall, HttpReply, Transport},
 };
 use azworkspace_core::{
+    admin_model::{Lock, TakesOrders},
     dns::{DnsLookup, Kind, StaticDns},
     dns_records::Expected,
     domain_connect::{Signed, UrlSigner},
+    server_orders::{Around, Firewall, Known, Listener, Number, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Updates},
     ssh::{HostKey, SshTransport, Target},
     stalwart_ssh::Reach,
     words::{Outcome, Words},
     zone_net::{ServerEntry, ZoneNet},
 };
+
+use crate::ws_orders::{Came, Door, Down, Place, Stands};
 
 /// The domain whose provider takes our template.
 pub(crate) const CASE_CONNECT: &str = "example.org";
@@ -650,6 +655,67 @@ impl UrlSigner for SampleSigner {
         } else {
             Err(Words::new("azworkspace-dc-signer-unreachable"))
         }
+    }
+}
+
+/// The servers of a sample run, as the program for orders sees them: a website, mail and a database that everybody can reach, until somebody locks the
+/// server down.
+#[derive(Debug, Default)]
+pub(crate) struct SampleDoor {
+    /// What is open on the servers that are locked down, by their hosts.
+    open: Mutex<BTreeMap<String, BTreeSet<Port>>>,
+    /// What every server answers instead.
+    refuses: Option<Words>,
+}
+
+impl SampleDoor {
+    #[cfg(test)]
+    pub(crate) fn refusing(words: Words) -> SampleDoor {
+        SampleDoor { refuses: Some(words), ..SampleDoor::default() }
+    }
+
+    fn open(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, BTreeSet<Port>>> {
+        self.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn came<T>(&self, at: &Place, lock: Lock, answer: T) -> Came<T> {
+        let last = match at.orders {
+            TakesOrders::NotYet => Number::new(1),
+            TakesOrders::Yes { known, .. } => known.last.next().unwrap_or(known.last),
+        };
+        let orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last }, lock };
+        match &self.refuses {
+            Some(words) => Came { orders: at.orders, result: Err(words.clone()) },
+            None => Came { orders, result: Ok(answer) },
+        }
+    }
+}
+
+impl Door for SampleDoor {
+    fn look(&self, at: &Place) -> Came<Stands> {
+        let tcp = |number: u16, program: &str| Listener { port: Port { protocol: Protocol::Tcp, number }, program: Seen::Known(program.to_string()) };
+        let open = self.open().get(&at.target.host).cloned();
+        let (firewall, sign_in, updates, lock) = match open {
+            Some(open) => (Firewall::On { open }, SignIn::KeyOnly, Updates::On, Lock::Down { at: 1_800_000_000 }),
+            None => (Firewall::None, SignIn::Password, Updates::Off, Lock::Open),
+        };
+        let around = Around {
+            listens: Seen::Known(vec![tcp(at.target.port, "sshd"), tcp(25, "stalwart"), tcp(443, "azproxy"), tcp(465, "stalwart"), tcp(993, "stalwart"), tcp(5432, "postgres")]),
+            sign_in: Seen::Known(sign_in),
+            firewall,
+            others: Seen::Known(BTreeSet::new()),
+            updates: Seen::Known(updates),
+            restart: Seen::NotKnown,
+        };
+        self.came(at, lock, Stands { around, program: ProgramThere::Newest })
+    }
+
+    fn lock(&self, at: &Place, mut open: BTreeSet<Port>) -> Came<Down> {
+        open.insert(Port { protocol: Protocol::Tcp, number: at.target.port });
+        if self.refuses.is_none() {
+            self.open().insert(at.target.host.clone(), open.clone());
+        }
+        self.came(at, Lock::Down { at: 1_800_000_000 }, Down { open, updates: Ok(()) })
     }
 }
 

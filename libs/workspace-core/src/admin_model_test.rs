@@ -8,12 +8,18 @@ fn a_server_is_changed_and_another_address_needs_its_key_confirmed_again() {
     let id = ws.servers[0].id.clone();
     ws.servers[0].programs.clear();
     ws.servers[0].host_key = Some("SHA256:known".to_string());
+    let known = Known { server: azlin_orders::ServerId([5; 32]), last: azlin_orders::Number::new(7) };
+    let orders = TakesOrders::Yes { known, lock: Lock::Down { at: 1_800_000_000 } };
+    ws.servers[0].orders = orders;
+    let kept: Workspace = serde_json::from_str(&serde_json::to_string(&ws).expect("text")).expect("a workspace");
+    assert_eq!(kept.servers[0].orders, orders, "it is there after a restart");
     let (host, port, user) = (ws.servers[0].host.clone(), ws.servers[0].port, ws.servers[0].user.clone());
     assert_eq!(ws.change_server(&id, " Mail ", &host, port, &user, &limits), Ok(false));
-    assert_eq!((ws.servers[0].name.as_str(), ws.servers[0].host_key.is_some()), ("Mail", true), "only the name changed");
+    assert_eq!((ws.servers[0].name.as_str(), ws.servers[0].host_key.is_some(), ws.servers[0].orders), ("Mail", true, orders), "only the name changed");
     assert_eq!(ws.change_server(&id, "", "Mail2.Example.net", 2222, &user, &limits), Ok(true));
     let server = &ws.servers[0];
     assert_eq!((server.name.as_str(), server.host.as_str(), server.port, server.host_key.is_none(), server.checks.len()), ("mail2.example.net", "mail2.example.net", 2222, true, 0));
+    assert_eq!(server.orders, TakesOrders::NotYet, "another machine");
     assert!(ws.change_server(&id, "", "not a host", 22, &user, &limits).is_err());
     assert_eq!(ws.change_server("srv-none", "", "a.example.net", 22, &user, &limits).map_err(|w| w.key), Err("azworkspace-model-unknown".to_string()));
 }

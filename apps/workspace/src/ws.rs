@@ -97,6 +97,8 @@ pub(crate) struct Services {
     pub(crate) proven: crate::ws_recovery::Proven,
     /// The home of azproxy, which notes the keys of the servers and websites that this computer has. None in a sample run.
     pub(crate) proxy_home: Option<PathBuf>,
+    /// The way of the signed orders to the servers.
+    pub(crate) door: Arc<dyn crate::ws_orders::Door>,
 }
 
 /// The client of the signing service of the Domain Connect links, at its own address. The private key is
@@ -161,10 +163,12 @@ impl Services {
         };
         let (keyring, owner_keyring) = (with_copy(keyring, crate::ws_recovery::SHARED), with_copy(owner_keyring, azproxy::keychain::OWNER_SERVICE));
         let copies = Arc::new(crate::ws_mail_back::DriveCopies { keyring: keyring.clone(), quiet: timer_keyring.clone() });
+        let proxy_home = crate::ws_connect_real::AzproxyConnect::of_this_computer().home().map(|home| home.dir().to_path_buf());
+        let door = Arc::new(crate::ws_orders::RealDoor { keyring: keyring.clone(), home: proxy_home.clone() });
         Services {
             ci_keyring: None,
             proven,
-            proxy_home: crate::ws_connect_real::AzproxyConnect::of_this_computer().home().map(|home| home.dir().to_path_buf()),
+            proxy_home,
             ssh,
             copies,
             reach: Arc::new(TcpReach::default()),
@@ -187,6 +191,7 @@ impl Services {
             connect_dns: Arc::new(MicroDns::default()),
             azlin: Some(Arc::new(azul_storage_azul::azul_transport::AzulTransport::azlin("AzWorkspace"))),
             approved: Arc::new(Approved::default()),
+            door,
         }
     }
 
@@ -273,6 +278,7 @@ impl Services {
             ci_keyring: None,
             proven: crate::ws_recovery::Proven::default(),
             proxy_home: None,
+            door: Arc::new(ws_fakes::SampleDoor::default()),
         }
     }
 

@@ -52,6 +52,16 @@ fn variable(name: &str) -> Option<String> {
     std::env::var_os(name).and_then(|value| value.into_string().ok())
 }
 
+/// Where the programs for the servers come from: the releases that this build trusts. They are kept in the folder of azproxy.
+pub(crate) fn server_source(home: &Home) -> ServerSource {
+    ServerSource {
+        base: variable(SOURCE_VARIABLE).filter(|base| !base.is_empty()).unwrap_or_else(|| DEFAULT_SOURCE.to_string()),
+        cache: home.programs_dir(),
+        release: RELEASE_KEY.map(str::to_string),
+        now: azproxy::clock::now(),
+    }
+}
+
 /// azproxy's and azci's install in this process.
 pub(crate) struct AzproxyInstall {
     home: Option<PathBuf>,
@@ -297,12 +307,7 @@ impl InstallBackend for AzproxyInstall {
             None => home,
         };
         let (ssh, key) = self.transport(plan)?;
-        let source = ServerSource {
-            base: variable(SOURCE_VARIABLE).filter(|base| !base.is_empty()).unwrap_or_else(|| DEFAULT_SOURCE.to_string()),
-            cache: home.programs_dir(),
-            release: RELEASE_KEY.map(str::to_string),
-            now: azproxy::clock::now(),
-        };
+        let source = server_source(&home);
         let args = install_args(plan, key, Some(source.clone()));
         let confirmed = plan.host_key.clone();
         let mut step: Option<u8> = None;

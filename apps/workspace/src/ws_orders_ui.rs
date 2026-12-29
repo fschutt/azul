@@ -1,0 +1,114 @@
+//! The sheet of the lock down of a server, and the line about it on the page of the server.
+
+use azul::prelude::*;
+use azul_appkit::{
+    l10n::{t, t_args, Arg},
+    pieces,
+};
+use azworkspace_core::{
+    admin_model::{Lock, Server, TakesOrders},
+    server_orders::{
+        ports::{Row, Stays, Usual},
+        OtherFirewall, ProgramThere, Protocol,
+    },
+};
+
+use crate::{
+    ws::Ws,
+    ws_actions::Act,
+    ws_key_work::KeyAct,
+    ws_look::{button, controls, danger, muted, plain, primary, say},
+    ws_orders::{LockAct, Step},
+    ws_runners_ui::switch,
+    ws_sshkeys::SshAct,
+};
+
+fn act(a: LockAct) -> Act {
+    Act::Ssh(SshAct::Key(KeyAct::Lock(a)))
+}
+
+fn cancel(app: &RefAny) -> Dom {
+    button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet)
+}
+
+fn host(server: &Server) -> [(&'static str, Arg); 1] {
+    [("server", Arg::from(server.name.as_str()))]
+}
+
+/// `443, website (azproxy)`.
+fn row_text(row: &Row) -> String {
+    let number = match row.port.protocol {
+        Protocol::Tcp => row.port.number.to_string(),
+        Protocol::Udp => format!("{}/udp", row.port.number),
+    };
+    let usual = match row.usual {
+        Usual::Web => Some(t("azworkspace-lock-usual-web")),
+        Usual::Mail => Some(t("azworkspace-lock-usual-mail")),
+        Usual::Other => None,
+    };
+    let program = (!row.program.is_empty()).then(|| row.program.clone());
+    match (usual, program) {
+        (Some(usual), Some(program)) => format!("{number}, {usual} ({program})"),
+        (Some(one), None) | (None, Some(one)) => format!("{number}, {one}"),
+        (None, None) => number,
+    }
+}
+
+/// The lines to tick, and what the button does with the rest.
+fn choose(app: &RefAny, server: &Server, rows: &[Row], program: &ProgramThere, others: &[OtherFirewall]) -> Vec<Dom> {
+    let mut lines = vec![plain(&t_args("azworkspace-lock-choose", &host(server))), muted(&t_args("azworkspace-lock-ssh", &[("port", Arg::from(server.port.to_string()))]))];
+    for (i, row) in rows.iter().enumerate() {
+        let is_open = match row.stays {
+            Stays::Open => true,
+            Stays::Shut => false,
+        };
+        lines.push(switch(app, &format!("workspace-lock-port-{i}"), &row_text(row), is_open, act(LockAct::Turn(row.port)), true));
+    }
+    lines.push(plain(&t("azworkspace-lock-effect")));
+    match program {
+        ProgramThere::Newest => {}
+        ProgramThere::Old { says, why } => lines.push(muted(&format!("{} {}", say(says), say(why))).with_id("workspace-lock-old-program")),
+    }
+    for other in others {
+        let name = match other {
+            OtherFirewall::Ufw => "ufw",
+            OtherFirewall::Firewalld => "firewalld",
+        };
+        lines.push(muted(&t_args("azworkspace-lock-other-firewall", &[("name", Arg::from(name))])).with_id("workspace-lock-other-firewall"));
+    }
+    lines.push(controls(vec![cancel(app), danger(app, "azworkspace-lock-yes", "workspace-lock-down-yes", act(LockAct::Down(server.id.clone())))]));
+    lines
+}
+
+/// The sheet: its title and what stands in it.
+pub(crate) fn sheet(ws: &Ws, app: &RefAny, id: &str) -> (&'static str, Dom) {
+    let step = ws.ssh_ui.lock.as_ref().filter(|lock| lock.server == id).map(|lock| &lock.step);
+    let lines = match (ws.workspace.server(id), step) {
+        (Some(server), Some(Step::MayBring)) => {
+            vec![plain(&t_args("azworkspace-lock-bring", &host(server))), controls(vec![cancel(app), primary(app, "azworkspace-button-next", "workspace-lock-bring-yes", act(LockAct::Bring(server.id.clone())))])]
+        }
+        (Some(server), Some(Step::Looking)) => vec![plain(&t_args("azworkspace-lock-looking", &host(server))), controls(vec![cancel(app)])],
+        (Some(server), Some(Step::Choose { rows, program, others })) => choose(app, server, rows, program, others),
+        (Some(server), Some(Step::Locking)) => vec![plain(&t_args("azworkspace-lock-working", &host(server))), controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)])],
+        (Some(server), Some(Step::Not(words))) => {
+            vec![plain(&say(words)).with_id("workspace-lock-not"), controls(vec![cancel(app), primary(app, "azworkspace-try-again", "workspace-lock-again", act(LockAct::Ask(server.id.clone())))])]
+        }
+        // the server is gone, or the person signed out in between
+        (None, _) | (Some(_), None) => vec![controls(vec![cancel(app)])],
+    };
+    ("azworkspace-lock-title", pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", lines).with_id("workspace-lock-down"))
+}
+
+/// Whether the server is locked down, for its page. A server that is locked down still says that it takes scripts, as long as a part of this app sends
+/// some there.
+pub(crate) fn state(server: &Server) -> Dom {
+    let key = match server.orders {
+        TakesOrders::NotYet | TakesOrders::Yes { lock: Lock::Open, .. } => "azworkspace-lock-state-open",
+        TakesOrders::Yes { lock: Lock::Down { .. }, .. } => "azworkspace-lock-state-down",
+    };
+    muted(&t(key)).with_id("workspace-server-lock-state")
+}
+
+#[cfg(test)]
+#[path = "ws_orders_ui_test.rs"]
+mod ws_orders_ui_test;

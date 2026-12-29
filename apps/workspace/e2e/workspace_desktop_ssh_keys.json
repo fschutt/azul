@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_ssh_keys",
-    "description": "SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), one server at Hetzner from the first key to keys only: the key of mail1 goes on with the root password once, the post-quantum key replaces it, the old key is removed and passwords are turned off.",
+    "description": "SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), one server at Hetzner from the first key to keys only: the key of mail1 goes on with the root password once, the post-quantum key replaces it, the old key is removed and the server is locked down.",
     "only_on": [
       "linux",
       "windows",
@@ -148,7 +148,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "ssh-password-off"
+        "name": "server-lock-down"
       },
       {
         "op": "wait_frame"
@@ -165,11 +165,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-password-off"
+        "selector": "#workspace-lock-port-0"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-password-off-yes"
+        "selector": "#workspace-lock-down-yes"
       },
       {
         "op": "azworkspace_state"
@@ -177,11 +177,11 @@
       {
         "op": "assert_response",
         "path": "result.sheet",
-        "equals": "ssh-password-off"
+        "equals": "server-lock-down"
       },
       {
         "op": "print",
-        "text": "SHOT Turn off passwords on mail1, after the sign-in with the key worked"
+        "text": "SHOT Lock down mail1: which ports stay open, and the rest closes"
       },
       {
         "op": "take_screenshot"

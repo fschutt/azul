@@ -27,6 +27,7 @@ use crate::{
     ws_groups_ui::icon,
     ws_key_work::{KeyAct, KeySheet, SshField},
     ws_look::{button, card, controls, danger, dot, field, frame_page, heading, icon_button, line_row, muted, plain, pressable, primary, secret_field},
+    ws_orders::LockAct,
     ws_servers::KeyWork,
     ws_sshkeys::{listed, listed_key, OpenKey, OpenedFrom, SshAct, SshSheet},
     ws_updates::setting,
@@ -429,12 +430,13 @@ pub(crate) fn server_keys(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
     let can_sign_in = server.key.as_ref().and_then(|key| key.store_name()).is_some();
     let mut sign_in = Commands::of(format!("workspace-server-login-{}", server.id), server.name.as_str());
     if can_sign_in {
-        sign_in = sign_in
-            .with(ask("workspace-server-first-login", "azworkspace-first-login-button", "login", KeyAct::FirstLoginAsk(server.id.clone())))
-            .with(ask("workspace-server-password-off", "azworkspace-password-off-button", "password", KeyAct::PasswordOffAsk(server.id.clone())));
+        sign_in = sign_in.with(ask("workspace-server-first-login", "azworkspace-first-login-button", "login", KeyAct::FirstLoginAsk(server.id.clone())));
+    }
+    if server.key.is_some() {
+        sign_in = sign_in.with(ask("workspace-server-lock-down", "azworkspace-lock-button", "lock", KeyAct::Lock(LockAct::Ask(server.id.clone()))));
     }
     let title = pieces::block("flex-grow: 1; min-width: 0px;", heading(&t("azworkspace-keys-of-server-title")));
-    let mut rows = vec![pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![title, card_bar(app, &sign_in)])];
+    let mut rows = vec![pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![title, card_bar(app, &sign_in)]), crate::ws_orders_ui::state(server)];
     let keys: Vec<ListedKey> = listed(ws).into_iter().filter(|key| key.opens(&server.id)).collect();
     if keys.is_empty() {
         rows.push(plain(&t("azworkspace-keys-none")));
@@ -566,20 +568,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &KeySheet) -> (&'static str, D
             );
             ("azworkspace-first-login-title", body)
         }
-        KeySheet::PasswordOff { server } => {
-            let body = sheet_body(
-                "workspace-password-off",
-                vec![
-                    plain(&t_args("azworkspace-password-off-ask", &[("server", Arg::from(name_of(server)))])),
-                    controls(vec![
-                        cancel(app),
-                        danger(app, "azworkspace-password-off-yes", "workspace-password-off-yes", act(KeyAct::PasswordOff(server.clone()))),
-                        button(app, "azworkspace-password-on-button", "workspace-password-on", act(KeyAct::PasswordOn(server.clone()))),
-                    ]),
-                ],
-            );
-            ("azworkspace-password-off-title", body)
-        }
+        KeySheet::LockDown { server } => crate::ws_orders_ui::sheet(ws, app, server),
     }
 }
 

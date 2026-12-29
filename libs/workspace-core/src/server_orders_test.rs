@@ -165,3 +165,14 @@ fn an_answer_to_another_question_is_no_answer() {
     let off = Ended::Stopped { why: No::Updates(UpdatesNo::NotOn), left: Left::Changed };
     assert_eq!(key(with(vec![own(off)], |owned, known| owned.security_updates(known, &mut OsRng))), "azworkspace-orders-half");
 }
+
+#[test]
+fn a_port_opens_for_a_program_that_listens() {
+    let web = Port { protocol: Protocol::Tcp, number: 443 };
+    let open = |answer| with(vec![own(answer)], |owned, known| owned.open_port(known, web, &mut OsRng));
+    let others = BTreeSet::from([OtherFirewall::Ufw]);
+    assert_eq!(open(Ended::Done(Done::PortOpen { others: others.clone() })), Ok(others));
+    assert_eq!(key(open(Ended::No(No::NobodyListens))), "azworkspace-lock-nobody-listens");
+    assert_eq!(key(open(Ended::No(No::ListenersNotKnown))), "azworkspace-lock-ports-not-known");
+    assert_eq!(key(open(Ended::Done(Done::PortClosed))), "azworkspace-orders-no-answer");
+}

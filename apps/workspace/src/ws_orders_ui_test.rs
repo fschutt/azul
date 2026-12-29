@@ -1,0 +1,61 @@
+//! The sheet of the lock down, step by step.
+
+use std::{collections::BTreeSet, path::PathBuf};
+
+use azworkspace_core::{admin_model, limits::Limits, server_orders::{ports::Row, Port}, words::Words};
+
+use super::*;
+use crate::{has_id, ws::Services, ws_orders::LockUi};
+
+fn texts(dom: &Dom, out: &mut Vec<String>) {
+    if let Some(text) = dom.root.node_type.get_text().into_option() {
+        out.push(text.as_str().to_string());
+    }
+    dom.children.as_slice().iter().for_each(|child| texts(child, out));
+}
+
+/// The sheet of the first server at this step, and every word on it.
+fn at(step: Step) -> (Dom, String) {
+    let _words = crate::l10n::in_english();
+    let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), admin_model::sample(), Limits::default(), Services::sample(), None);
+    ws.workspace.servers[0].name = "web".to_string();
+    let server = ws.workspace.servers[0].id.clone();
+    ws.ssh_ui.lock = Some(LockUi { server: server.clone(), step });
+    let (title, dom) = sheet(&ws, &RefAny::new(()), &server);
+    assert_eq!(title, "azworkspace-lock-title");
+    let mut out = Vec::new();
+    texts(&dom, &mut out);
+    (dom, out.join("\n"))
+}
+
+#[test]
+fn the_sheet_names_what_closes_before_it_closes() {
+    let row = |protocol, number, program: &str, usual, stays| Row { port: Port { protocol, number }, program: program.to_string(), usual, stays };
+    let rows = vec![
+        row(Protocol::Tcp, 443, "azproxy", Usual::Web, Stays::Open),
+        row(Protocol::Tcp, 993, "", Usual::Mail, Stays::Open),
+        row(Protocol::Tcp, 5432, "postgres", Usual::Other, Stays::Shut),
+        row(Protocol::Udp, 53, "", Usual::Other, Stays::Shut),
+    ];
+    let program = ProgramThere::Old { says: Words::new("azworkspace-orders-old-program").arg("host", "web").arg("version", "0.0.1"), why: Words::new("azworkspace-orders-file-older").arg("host", "web") };
+    let (dom, words) = at(Step::Choose { rows, program, others: BTreeSet::from([OtherFirewall::Ufw]).into_iter().collect() });
+    for line in ["443, websites (azproxy)", "993, mail", "5432, postgres", "53/udp", "All other ports close", "ufw also runs there", "version 0.0.1"] {
+        assert!(words.contains(line), "{line} is missing in {words}");
+    }
+    for id in ["workspace-lock-port-0", "workspace-lock-port-3", "workspace-lock-old-program", "workspace-lock-other-firewall", "workspace-lock-down-yes"] {
+        assert!(has_id(&dom, id), "{id}");
+    }
+}
+
+#[test]
+fn a_step_that_waits_offers_nothing_to_press_twice() {
+    for step in [Step::Looking, Step::Locking] {
+        let (dom, _) = at(step);
+        assert!(has_id(&dom, "workspace-sheet-close"));
+        assert!(!has_id(&dom, "workspace-lock-down-yes") && !has_id(&dom, "workspace-lock-bring-yes") && !has_id(&dom, "workspace-lock-again"));
+    }
+    let (dom, words) = at(Step::MayBring);
+    assert!(has_id(&dom, "workspace-lock-bring-yes") && words.contains("azlin-root") && words.contains("web"));
+    let (dom, words) = at(Step::Not(Words::new("azworkspace-orders-busy").arg("host", "web")));
+    assert!(has_id(&dom, "workspace-lock-again") && words.contains("Another change runs on web"));
+}

@@ -20,12 +20,12 @@ The Servers section on a desktop window (1280 x 800, flora): the list with each 
 
 ## workspace_desktop_ssh_keys
 
-SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), one server at Hetzner from the first key to keys only: the key of mail1 goes on with the root password once, the post-quantum key replaces it, the old key is removed and passwords are turned off.
+SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), one server at Hetzner from the first key to keys only: the key of mail1 goes on with the root password once, the post-quantum key replaces it, the old key is removed and the server is locked down.
 
 1. Add key with password: the server is already running at Hetzner, so the key goes on with its root password once
 2. Keys: mail1 signs in with a post-quantum key; the old key is still active, with Remove old key
 3. Remove old key: the question before mail1 opens only with the post-quantum key
-4. Turn off passwords on mail1, after the sign-in with the key worked
+4. Lock down mail1: which ports stay open, and the rest closes
 
 ## workspace_desktop_keys
 
@@ -35,7 +35,7 @@ The SSH keys in AzWorkspace on a desktop window (1280 x 800, flora): the list, o
 2. SSH keys: the notes about the ssh config, unfolded
 3. One key: what is wrong with it, where it is used, its public half to copy, and Replace key
 4. Replace key: a new key on every host that uses the old one, and what is lost, before anything happens
-5. One server: its key, Add key with password and Turn off passwords
+5. One server: its key, Add key with password and Lock down
 6. SSH keys: the list is there while this computer is still looked at
 7. SSH keys: no key yet
 
@@ -405,7 +405,7 @@ The SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): t
 
 1. SSH keys: every key once with where it is used, where it lies and when it was made; what is wrong stands at its key
 2. One key: what is wrong with it, where it is used, its public half to copy, and Replace key
-3. One server: its key, Add key with password and Turn off passwords
+3. One server: its key, Add key with password and Lock down
 
 ## workspace_phone_ssh_keys
 
@@ -416,10 +416,10 @@ SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): mail1
 
 ## workspace_phone_ssh_password
 
-SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the key goes onto mail1 with its root password once, and passwords are turned off.
+SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the key goes onto mail1 with its root password once, and the server is locked down.
 
 1. Add key with password: the server is already running at Hetzner, so the key goes on with its root password once
-2. Turn off passwords on mail1, after the sign-in with the key worked
+2. Lock down mail1: which ports stay open, and the rest closes
 
 ## workspace_phone_versions
 

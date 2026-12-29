@@ -195,6 +195,8 @@ mod ws_newsite;
 mod ws_newsite_ui;
 mod ws_openfile;
 mod ws_openfile_ui;
+mod ws_orders;
+mod ws_orders_ui;
 mod ws_page_sheets;
 mod ws_pages;
 mod ws_pages_ui;
