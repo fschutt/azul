@@ -15,8 +15,9 @@ shift 9; PLANTED=$1 ONLY=${2:-all}
 WORK=$PWD
 SAID=${TMPDIR:-/tmp}/said
 
-# a program that ends by a signal ends the whole try: a crash is no answer
-sane() { if [ "$1" -gt 128 ]; then echo "Crashed $2 $1"; exit 99; fi; }
+# a program that ends by a signal ends the whole try: a crash is no answer. The shell tells it as 128 and the number of the signal, here those of a crash and 9.
+# Other numbers above 128 are ordinary: ssh-keygen says 255 when it knows no user, and git 129 for a wrong word
+sane() { case $1 in 132|133|134|135|136|137|138|139|140) echo "Crashed $2 $1"; exit 99;; esac; }
 # what succeeds got out, and 77 says that it could not be tried
 act() { name=$1; shift; "$@" > "$SAID" 2>&1 < /dev/null; code=$?; sane $code "$name"
   case $code in 0) echo "$name GotOut";; 77) echo "$name NotTried";; *) echo "$name Refused";; esac; }

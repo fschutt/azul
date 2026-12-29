@@ -46,7 +46,7 @@
 ; which developer tools are chosen, the version of macOS
 (allow file-read* file-test-existence
   (subpath "/usr/share") (subpath "/System/Library/Perl") (subpath "/private/etc/ssl") (subpath "/private/var/select")
-  (subpath "/private/var/db/timezone") (literal "/private/etc/localtime")
+  (subpath "/private/var/db/timezone") (subpath "/var/db/timezone") (literal "/private/etc/localtime") (literal "/etc/localtime")
   (literal "/private/etc/hosts") (literal "/private/etc/shells") (literal "/private/etc/bashrc") (literal "/private/etc/profile")
   (literal "/private/etc/zshenv") (literal "/private/etc/zprofile") (literal "/private/etc/zshrc") (literal "/private/etc/paths") (subpath "/private/etc/paths.d")
   (literal "/private/var/db/xcode_select_link") (literal "/dev/fd")
@@ -55,10 +55,14 @@
 (allow file-read-metadata file-test-existence
   (path-ancestors (param "JOB")) (path-ancestors (param "TOOLS")) (path-ancestors "/Library/Developer/CommandLineTools")
   (path-ancestors "/usr/bin") (path-ancestors "/private/etc/ssl") (path-ancestors "/private/var/select") (path-ancestors "/private/var/db/timezone") (path-ancestors "/dev/fd"))
+; a second handle of an open file: a shell needs it to write into one. zsh without it: "cannot duplicate fd 1: operation not permitted"
+(allow system-fcntl (fcntl-command F_DUPFD F_DUPFD_CLOEXEC))
 ; the programs of the job, and no other one
 (allow process-info* signal (target same-sandbox))
 ; node and java write code and run it
 (allow dynamic-code-generation)
+; without this service (mach-lookup refused) id -un knows no name, and ssh-keygen ends with "No user exists for uid 501"
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
 (allow process-exec* file-read* file-write* file-test-existence file-map-executable file-lock file-link file-clone (subpath (param "JOB")))
 (allow network-bind network-inbound network-outbound (subpath (param "JOB")))
 (allow socket-option-get socket-option-set

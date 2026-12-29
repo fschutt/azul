@@ -37,6 +37,11 @@ pub struct Reach {
 }
 
 /// What a job gets after the common beginning. A service of macOS that a tool turns out to need goes into [`SERVICES`].
+///
+/// What is refused though each program asks for it, and goes on without (macOS 15.5, `true`, `cat`, the shells, `date`, `sw_vers`): the terminal
+/// (`/dev/tty`), the port over which a debugger listens (`mach-task-special-port-set`), the services for logs, notes and settings (`logd`,
+/// `notification_center`, `cfprefsd`) with their shared memory, the probe of dtrace, `kern.bootargs`, `kern.osvariant_status`, `/dev/autofs_nowait`,
+/// the file `.CFUserTextEncoding` of the person, and the question whether the loader may let the kernel link the libraries (the loader does it itself then).
 static JOB: &str = r#"
 ; the programs of the system and of the developer tools. A set-id program does not start in a sandbox
 (allow process-fork)
@@ -47,7 +52,7 @@ static JOB: &str = r#"
 ; which developer tools are chosen, the version of macOS
 (allow file-read* file-test-existence
   (subpath "/usr/share") (subpath "/System/Library/Perl") (subpath "/private/etc/ssl") (subpath "/private/var/select")
-  (subpath "/private/var/db/timezone") (literal "/private/etc/localtime")
+  (subpath "/private/var/db/timezone") (subpath "/var/db/timezone") (literal "/private/etc/localtime") (literal "/etc/localtime")
   (literal "/private/etc/hosts") (literal "/private/etc/shells") (literal "/private/etc/bashrc") (literal "/private/etc/profile")
   (literal "/private/etc/zshenv") (literal "/private/etc/zprofile") (literal "/private/etc/zshrc") (literal "/private/etc/paths") (subpath "/private/etc/paths.d")
   (literal "/private/var/db/xcode_select_link") (literal "/dev/fd")
@@ -56,6 +61,8 @@ static JOB: &str = r#"
 (allow file-read-metadata file-test-existence
   (path-ancestors (param "JOB")) (path-ancestors (param "TOOLS")) (path-ancestors "/Library/Developer/CommandLineTools")
   (path-ancestors "/usr/bin") (path-ancestors "/private/etc/ssl") (path-ancestors "/private/var/select") (path-ancestors "/private/var/db/timezone") (path-ancestors "/dev/fd"))
+; a second handle of an open file: a shell needs it to write into one. zsh without it: "cannot duplicate fd 1: operation not permitted"
+(allow system-fcntl (fcntl-command F_DUPFD F_DUPFD_CLOEXEC))
 ; the programs of the job, and no other one
 (allow process-info* signal (target same-sandbox))
 ; node and java write code and run it
@@ -65,10 +72,16 @@ static JOB: &str = r#"
 /// What a job may do in a folder of its own.
 static OWN: &str = "process-exec* file-read* file-write* file-test-existence file-map-executable file-lock file-link file-clone";
 
-/// The services of macOS that a job may ask, each with the message that showed the need. All others are closed. The list is empty until a tool has shown
-/// one: the tools of a job run once in a form of this profile that allows all and reports what no line names (`(allow (with report) default)`).
+/// The services of macOS that a job may ask, each with the message that showed the need. All others are closed. How a need is shown: the tools of a job run
+/// once in a form of this profile that allows all and reports what no line names (`(allow (with report) default)`), then each such thing is refused.
 /// The first text is the name of the service, the second says which tool needs it and what the system said without it.
-static SERVICES: &[(&str, &str)] = &[];
+///
+/// `opendirectoryd.libinfo` tells the accounts of this Mac, as `/etc/passwd` does on Linux: name, number, groups, home folder and shell of each, no password.
+/// On a Mac that belongs to the directory of a company, the system also asks the server of that directory for a name.
+static SERVICES: &[(&str, &str)] = &[(
+    "com.apple.system.opendirectoryd.libinfo",
+    "without this service (mach-lookup refused) id -un knows no name, and ssh-keygen ends with \"No user exists for uid 501\"",
+)];
 
 /// What no rule before it opens again.
 static LAST: &str = "(deny file-write-setugid)\n";
