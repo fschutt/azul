@@ -15,8 +15,8 @@
 # NO BUILD BESIDE THE TOKEN. By itself `cargo publish` compiles the crate with
 # all its dependencies, and each of them may run a program of its own while it
 # is compiled: that program could read the token. So the crates are packed and
-# compiled in the job publish_safety, which has no token, and this script sends
-# them off with --no-verify.
+# compiled in the job publish_safety, which has no token (`cargo package` with
+# the three in one call), and this script sends them off with --no-verify.
 #
 # IDEMPOTENT. A version already on crates.io is skipped rather than failing with
 # "already uploaded". Publishing is irreversible, so a re-run after ANY partial

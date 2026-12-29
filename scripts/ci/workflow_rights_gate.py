@@ -10,14 +10,15 @@ GitHub for the pass that crates.io accepts, one bad package publishes a version 
 other, and a small job that compiles nothing publishes the finished file.
 
 The places of today stand in scripts/ci/workflow_rights_left.txt: `rule | file | job | reason`. A place without a row is red, and so is a row
-without a place: whoever mends one takes its row out, and the list gets shorter.
+without a place: whoever fixes one takes its row out, and the list gets shorter.
 
 It reads the files by their indentation, like check_job_graph.py. It follows `uses: ./.github/actions/NAME` and the shell scripts that a step
 starts. It does not see the settings on GitHub: which environment asks a person stands in ASKS_THE_OWNER below.
 
-Ends: 0 nothing found, 1 places found (each is printed), 3 it could not judge (no files, or a rule that finds nothing). 3 is not green.
+Ends: 0 nothing found, 1 places found (each is printed), 3 it could not judge (no files, a rule that finds nothing, or git
+does not answer when a script is not checked out here). 3 is not green.
 """
-import argparse, pathlib, re, subprocess, sys
+import argparse, functools, pathlib, re, subprocess, sys, tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from check_job_graph import parse_jobs
@@ -320,7 +321,31 @@ def self_test():
     wrong += [f"not seen as the newest: {x}" for x in TAKES_THE_NEWEST if not NEWEST.search(x)] + [f"seen as the newest: {x}" for x in NAMES_IT if NEWEST.search(x)]
     row, place = ("rights-for-all-jobs", "w.yml", "-", "a reason of words"), ("rights-for-all-jobs", "w.yml", "-", "what")
     if judge([place], [row]) != ([], []) or judge([place], []) != ([place], []) or judge([], [row]) != ([], [row]): wrong.append("the list with the reasons lets the wrong places through")
+    with tempfile.TemporaryDirectory() as empty:
+        try: wrong.append(f"a script in a folder without git: got {reader(pathlib.Path(empty))('scripts/a.sh')!r}, expected an error")
+        except (OSError, ValueError): pass
     return wrong
+
+
+def git(folder, *words):
+    """What git prints. A git that fails is a ValueError with its own words: "I cannot read it" is not the answer "there is no such file"."""
+    ran = subprocess.run(["git", "-C", str(folder), *words], capture_output=True, text=True, timeout=120)
+    if ran.returncode: raise ValueError(f"git {words[0]} ended with {ran.returncode}: {ran.stderr.strip() or 'no words'}")
+    return ran.stdout
+
+
+def reader(folder):
+    """Gives the function that reads a file of the repository in `folder`: from the disk, else from HEAD (a checkout may hold only a part of the
+    files), else None, when git says that HEAD has no such file."""
+    @functools.cache
+    def held():
+        names = set(git(folder, "ls-tree", "-r", "--name-only", "HEAD", "scripts", "libs", "packaging", ".github").splitlines())
+        if not names: raise ValueError(f"git names no file of HEAD in {folder}, so a missing script cannot be judged")
+        return names
+    def read(path):
+        if (folder / path).is_file(): return (folder / path).read_text(encoding="utf-8")
+        return git(folder, "show", f"HEAD:{path}") if path in held() else None
+    return read
 
 
 def main():
@@ -331,18 +356,14 @@ def main():
         print("workflow_rights_gate: its own cases fail, so it judges no file:\n  " + "\n  ".join(wrong)); return 3
     files = [(p.relative_to(ROOT).as_posix(), p.read_text(encoding="utf-8")) for p in sorted((ROOT / ".github/workflows").glob("*.yml"))]
     if not files: print("workflow_rights_gate: no file in .github/workflows"); return 3
-    held = set(subprocess.run(["git", "-C", str(ROOT), "ls-tree", "-r", "--name-only", "HEAD", "scripts", "libs", "packaging", ".github"], capture_output=True, text=True, timeout=120).stdout.splitlines())
-    def read(path):
-        """A file of the repository, from HEAD when it is not checked out here, or None when there is none."""
-        if (ROOT / path).is_file(): return (ROOT / path).read_text(encoding="utf-8")
-        if path not in held: return None
-        return subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{path}"], capture_output=True, text=True, timeout=120, check=True).stdout
-    if args.release:
-        for path, text in files: print(f"{path}: {', '.join(sorted(Work(text, read).release())) or 'none'}")
-        return 0
-    try: rows = left_out((ROOT / LEFT).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e: print(f"workflow_rights_gate: {e}"); return 3
-    found = places(files, read)
+    read = reader(ROOT)
+    try:
+        if args.release:
+            for path, text in files: print(f"{path}: {', '.join(sorted(Work(text, read).release())) or 'none'}")
+            return 0
+        rows = left_out((ROOT / LEFT).read_text(encoding="utf-8"))
+        found = places(files, read)
+    except (OSError, ValueError, subprocess.SubprocessError) as e: print(f"workflow_rights_gate: it judges no file: {e}"); return 3
     new, gone = judge(found, rows)
     for rule, path, job, what in (found if args.places else new): print(f"{path}: {job}: {rule}: {what}")
     for rule, path, job, _ in gone: print(f"{LEFT}: `{rule} | {path} | {job}` fits no place any more: take the row out")

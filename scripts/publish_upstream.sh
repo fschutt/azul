@@ -46,7 +46,8 @@ publish_crates_io() {
   fi
   # --no-verify: a build here would run the build scripts of all dependencies
   # beside the token, which cargo reads from the environment. The job
-  # verify_install_linux builds a program with this crate, without a token.
+  # build_website_skeleton has packed and compiled this file
+  # (scripts/ci/try_crate.sh).
   ( cd "$w/azul-$V" && cargo publish --no-verify --allow-dirty ) \
     || { echo "::error::[crates.io] cargo publish failed for azul $V"; return 1; }
   echo "  [crates.io] published azul $V"
