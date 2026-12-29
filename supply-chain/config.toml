@@ -5093,8 +5093,9 @@ criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.tfd]]
-version = "0.1.2"
+version = "0.1.3"
 criteria = "safe-to-deploy"
+notes = "the azul project's own crate; its source at commit 56ec781 read, its 20 tests pass, seven of its dialogs tried by the owner on macOS 15.5; Cancel in a dialog not tried."
 
 [[exemptions.thiserror]]
 version = "2.0.21"
