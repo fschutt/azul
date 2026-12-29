@@ -332,7 +332,27 @@ mod on_unix {
         let file = room.join("script");
         std::fs::write(&file, "#!/no/such/shell\n").unwrap();
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let why = Run::new(Program::File(file.clone()), ["x"], Env::Empty, LONG).run().unwrap_err().why;
-        assert_eq!(why, Why::NoInterpreter);
+        let why = || Run::new(Program::File(file.clone()), ["x"], Env::Empty, LONG).run().unwrap_err().why;
+        assert_eq!(why(), Why::NoInterpreter);
+        // the C library would give this one to /bin/sh
+        std::fs::write(&file, "exit 0\n").unwrap();
+        assert_eq!(why(), Why::OtherMachine);
+    }
+
+    /// As after a build: the file is there, and somebody still has it open to write.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_is_still_being_written_starts_a_moment_later() {
+        let room = Room::new("busy");
+        let file = room.join("child");
+        std::fs::copy(env!("CARGO_BIN_EXE_run-program-child"), &file).unwrap();
+        let open = std::fs::File::options().append(true).open(&file).unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(open);
+        });
+        let ran = Run::new(Program::File(file.clone()), ["code", "3"], Env::Empty, LONG).run();
+        writer.join().unwrap();
+        assert_eq!(ran.unwrap().end, End::Code(3));
     }
 }
