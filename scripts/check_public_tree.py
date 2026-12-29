@@ -35,7 +35,7 @@ CREDENTIALS = [
         "a secret written into a file",
         re.compile(
             r"(?i)\b(?:password|passwd|secret(?:_key)?|api[_-]?key|access[_-]?token|auth[_-]?token)"
-            r"\s*[:=]\s*[\"'](?![<$])[A-Za-z0-9+/_=.-]{24,}[\"']"
+            r"\s*[:=]\s*[\"'](?![<$])(?P<value>[A-Za-z0-9+/_=.-]{24,})[\"']"
         ),
     ),
 ]
@@ -70,15 +70,32 @@ MADE_UP = {
     "libs/workspace-core/testdata/openssh_mldsa44_ed25519_2": ("a key of the reader's tests, made by OpenSSH for them", ("10d5f4525c79",)),
 }
 
+# The names of the texts that a person reads: `azworkspace-person-password = Password of this computer` in an `.ftl` file. Code takes a text by its
+# name, for example `let password = "azworkspace-person-password";`, and such a name is no secret.
+TEXT_NAME = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*) *=", re.MULTILINE)
+
 SKIP_SUFFIXES = (".lock", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".ttf", ".otf", ".woff",
                  ".woff2", ".pdf", ".zip", ".gz", ".zst", ".wasm", ".bin", ".mp4", ".mp3", ".ogg")
 
 
-def findings_in(path, text, made_up=()):
+def text_names(paths, read):
+    names = set()
+    for path in paths:
+        if path.endswith(".ftl"):
+            try:
+                names.update(TEXT_NAME.findall(read(path).decode("utf-8", "replace")))
+            except OSError:
+                continue
+    return names
+
+
+def findings_in(path, text, made_up=(), names=frozenset()):
     out = []
     for name, pattern in CREDENTIALS:
         for m in pattern.finditer(text):
             if hashlib.sha256(m.group(0).encode()).hexdigest()[:12] in made_up:
+                continue
+            if m.groupdict().get("value") in names:
                 continue
             line = text.count("\n", 0, m.start()) + 1
             out.append(f"{path}:{line}: {name}")
@@ -97,7 +114,7 @@ def tracked():
 
 
 def check(paths, read, made_up=MADE_UP):
-    found = []
+    found, names = [], text_names(paths, read)
     for path in paths:
         found += note_finding(path)
         if path.endswith(SKIP_SUFFIXES):
@@ -108,7 +125,7 @@ def check(paths, read, made_up=MADE_UP):
             continue
         if b"\0" in data[:8192] or len(data) > 4 * 1024 * 1024:
             continue
-        found += findings_in(path, data.decode("utf-8", "replace"), made_up.get(path, ("", ()))[1])
+        found += findings_in(path, data.decode("utf-8", "replace"), made_up.get(path, ("", ()))[1], names)
     return found
 
 
@@ -138,6 +155,13 @@ def self_test():
     assert not check(["c.rs"], lambda p: fake[p], known)
     assert check(["c.rs"], lambda p: fake[p].replace(b"hunter2h", b"another2"), known)
     assert len(check(["c.rs"], lambda p: fake[p] + fake["e.txt"], known)) == 1
+    # the name of a text is no secret; without the text of that name the same line is a finding
+    takes = 'let password = "%s";\n'
+    name = "workspace-person-password"
+    texts = {"field.rs": (takes % name).encode(), "other.rs": (takes % (name + "-1")).encode(), "en.ftl": f"{name} = Password of this computer\n".encode()}
+    assert not check(["field.rs", "en.ftl"], lambda p: texts[p])
+    assert check(["field.rs"], lambda p: texts[p])
+    assert check(["other.rs", "en.ftl"], lambda p: texts[p])
     print("self-test ok")
 
 
