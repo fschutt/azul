@@ -202,5 +202,5 @@ no-tests: azlin-requests        # skeleton, lane W1-S16f: requests and AZD2 drop
 no-tests: azlin-system-dll      # its tests are azul-core's (core/src/system_dll_test.rs, test_lib): both build the same file
 no-tests: azlin-session         # skeleton, lane W1-S9h: the client's session
 no-tests: azlin-wire            # empty so far: the fields of the storage protocol azlin/1
-no-tests: azlin-space-log       # empty so far: the signed entries of a space's log
+no-tests: azlin-space-log       # two doc tests so far, the test files follow: the signed entries of a space's log
 no-tests: azlin-fn              # empty so far: the side of a site in a server function that is a WebAssembly program

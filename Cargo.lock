@@ -2739,6 +2739,7 @@ dependencies = [
  "azlin-keys",
  "azlin-policy",
  "azlin-seams",
+ "azlin-space-log",
  "subtle",
  "thiserror 2.0.21",
 ]
