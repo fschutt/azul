@@ -882,11 +882,15 @@ pub fn flash(
     if pinned {
         std::fs::write(&known, known_hosts_text(ip, host_keys))?;
     }
-    let mut opts = rescue_ssh_opts(&known, pinned);
-    // a run nobody sits at (the GUI, `--json`, a script) never waits for a password prompt
-    if !crate::ctx::terminal() {
-        opts.extend(["-o".to_string(), "BatchMode=yes".to_string()]);
-    }
+    let ssh_opts = |pinned: bool| {
+        let mut opts = rescue_ssh_opts(&known, pinned);
+        // a run nobody sits at (the GUI, `--json`, a script) never waits for a password prompt
+        if !crate::ctx::terminal() {
+            opts.extend(["-o".to_string(), "BatchMode=yes".to_string()]);
+        }
+        opts
+    };
+    let mut opts = ssh_opts(pinned);
     // what a refused or failed copy says: a key other than the named ones is one reason
     let why = if pinned {
         format!(
@@ -920,10 +924,16 @@ pub fn flash(
             .lines()
             .filter_map(|l| l.split_once(' ').map(|(_, key)| key.to_string()))
             .collect();
-        if let Err(why) = super::rescue::check(server, &seen, answer) {
-            let _ = std::fs::remove_file(&known);
-            return Err(why);
-        }
+        let confirmed = match super::rescue::check(server, &seen, answer) {
+            Ok(keys) => keys,
+            Err(why) => {
+                let _ = std::fs::remove_file(&known);
+                return Err(why);
+            }
+        };
+        // from here on ssh takes the confirmed key and no other one
+        std::fs::write(&known, known_hosts_text(ip, &confirmed))?;
+        opts = ssh_opts(true);
     }
     crate::ctx::checkpoint()?;
     copy_toml
@@ -996,6 +1006,10 @@ pub fn rescue_ssh_opts(known: &Path, pinned: bool) -> Vec<String> {
         format!("StrictHostKeyChecking={check}"),
         "-o".to_string(),
         format!("UserKnownHostsFile={}", known.display()),
+        // ssh would otherwise write down every further key that the server names after the login, and
+        // nobody has seen those
+        "-o".to_string(),
+        "UpdateHostKeys=no".to_string(),
     ];
     // a server that stops answering ends the session in a minute, instead of holding the run
     // (REVIEW28 X-AR4-18)
@@ -1106,7 +1120,10 @@ pub async fn cancel_server_of(
     if let Some(n) = others.iter().find(|n| n.ipv4.as_deref() == Some(ip)) {
         return Err(out::err(
             out::REFUSED,
-            format!("{ip} is the address of {} now: its server is not cancelled", n.name),
+            format!(
+                "{ip} is the address of {} now: its server is not cancelled",
+                n.name
+            ),
         ));
     }
     let listed = providers::servers_by_provider(api).await;
@@ -1416,7 +1433,11 @@ pub fn removal_unknown(e: &anyhow::Error) -> bool {
 
 impl Fence {
     /// Before anything changes: the blocks `node` holds the key of, and every key checked.
-    pub async fn read(ctl: &Ctl, node: &Signed<Node>, block: &Signed<Block>) -> anyhow::Result<Fence> {
+    pub async fn read(
+        ctl: &Ctl,
+        node: &Signed<Node>,
+        block: &Signed<Block>,
+    ) -> anyhow::Result<Fence> {
         let others = ctl.held_cluster_blocks(node).await?;
         ctl.token_master()?;
         for b in std::iter::once(block).chain(others.iter()) {
@@ -3759,6 +3780,18 @@ async fn refuse_one_group(ctl: &Ctl, a: &Signed<Block>, b: &Signed<Block>) -> an
     })?;
     let na = ctl.all_nodes(Some(a.id)).await?;
     let nb = ctl.all_nodes(Some(b.id)).await?;
+    // which map serves a cluster is read off its servers
+    for (block, nodes) in [(a, &na), (b, &nb)] {
+        if nodes.is_empty() {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "the control database names no server of block {}, so whether blocks {} and {} are served by one cluster is not known, and nothing is moved or deleted on a guess",
+                    block.name, a.name, b.name
+                ),
+            ));
+        }
+    }
     let [na, nb] = [na, nb].map(|nodes| nodes.iter().map(|n| n.id).collect::<Vec<i64>>());
     match shared_cluster(&maps, &na, &nb) {
         Some(cluster) => Err(out::err(
@@ -5147,9 +5180,11 @@ mod move_tests {
             pinned.contains(&"UserKnownHostsFile=/tmp/rescue.known_hosts".to_string()),
             "{pinned:?}"
         );
-        assert!(
-            rescue_ssh_opts(known, false).contains(&"StrictHostKeyChecking=accept-new".to_string())
-        );
+        let first = rescue_ssh_opts(known, false);
+        assert!(first.contains(&"StrictHostKeyChecking=accept-new".to_string()));
+        for opts in [pinned, first] {
+            assert!(opts.contains(&"UpdateHostKeys=no".to_string()), "{opts:?}");
+        }
     }
 
     #[test]

@@ -71,6 +71,17 @@ fn among(seen: &[String], fingerprint: &str) -> bool {
     seen.iter().any(|s| bare(s) == bare(fingerprint))
 }
 
+/// Those of `host_keys` that have this fingerprint.
+fn only(host_keys: &[String], fingerprint: &str) -> Vec<String> {
+    let is = |line: &&String| {
+        among(
+            &fleet::fingerprints(std::slice::from_ref(*line)),
+            fingerprint,
+        )
+    };
+    host_keys.iter().filter(is).cloned().collect()
+}
+
 /// The rescue system of `server`: the one that waits for this `answer`, or a freshly started one,
 /// which power-cycles the server.
 pub async fn session(
@@ -96,8 +107,8 @@ pub async fn session(
     fleet::boot_rescue(api, p, server, ssh_key).await
 }
 
-/// Whether node.toml may go to the rescue system of `server`, whose provider named no key for it and
-/// which showed `host_keys`.
+/// The host key under which node.toml may go to the rescue system of `server`, whose provider named no
+/// key for it and which showed `host_keys`. The rest of the run takes this key alone.
 ///
 /// # Errors
 /// A person said no, named another key, or nobody was there to be asked. For the last two the server
@@ -106,7 +117,7 @@ pub fn check(
     server: &Claimed<Server>,
     host_keys: &[String],
     answer: Answer<'_>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<String>> {
     let ip = server.ip();
     let seen = fleet::fingerprints(host_keys);
     let shown = if seen.is_empty() {
@@ -116,8 +127,8 @@ pub fn check(
     };
     match answer {
         Answer::Is(fingerprint) if among(&seen, fingerprint) => {
-            say!("the rescue system on {ip} shows the SSH host key you named ({shown})");
-            Ok(())
+            say!("the rescue system on {ip} shows the SSH host key you named ({fingerprint})");
+            Ok(only(host_keys, fingerprint))
         }
         Answer::Is(fingerprint) => {
             remember(server, host_keys)?;
@@ -133,7 +144,8 @@ pub fn check(
                 "the rescue system on {ip} shows the SSH host key {shown}, and its provider names none: does the provider's console show the same fingerprint? (No: node.toml with the server's secrets is not sent)"
             );
             if config::confirm(&asked, false)? {
-                return Ok(());
+                // every key that the question named
+                return Ok(host_keys.to_vec());
             }
             Err(out::err(
                 out::REFUSED,
@@ -187,13 +199,12 @@ fn waiting_with(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(anyhow::anyhow!("{}: {e}", path.display())),
     };
-    let waiting: Waiting = serde_json::from_slice(&bytes)
-        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let waiting: Waiting =
+        serde_json::from_slice(&bytes).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let ours = waiting.provider == server.get().provider
         && waiting.server == server.get().id
         && waiting.ip == server.ip();
-    let key = |line: &&String| among(&fleet::fingerprints(std::slice::from_ref(*line)), fingerprint);
-    let keys: Vec<String> = waiting.host_keys.iter().filter(key).cloned().collect();
+    let keys = only(&waiting.host_keys, fingerprint);
     Ok((ours && !keys.is_empty()).then_some(keys))
 }
 
