@@ -18,6 +18,8 @@ use azlin_regbase::{AccountId, SpaceId};
 use azlin_wire::ids::{DropId, ObjectName, RepositoryName, RequestId};
 use azlin_wire::verbs::ObjectClass;
 
+use super::account::Writes;
+
 /// The bucket of an account.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Bucket(String);
@@ -26,6 +28,13 @@ impl Bucket {
     #[must_use]
     pub fn of(account: &AccountId) -> Bucket {
         Bucket(account.to_string())
+    }
+
+    /// The bucket with this name. `None`: it is not one of an account.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Bucket> {
+        let account: AccountId = name.parse().ok()?;
+        Some(Bucket::of(&account))
     }
 
     #[must_use]
@@ -152,6 +161,45 @@ impl Shelf {
         // one object has one key: `p/00/abab..` is not the place of the pack `abab..`
         (key_of(&self.space, &name) == key).then_some(name)
     }
+}
+
+/// What lies at a place of the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lies {
+    Head,
+    Object(ObjectName),
+}
+
+impl Lies {
+    #[must_use]
+    pub const fn writes(&self) -> Writes {
+        match self {
+            Lies::Head => Writes::Index,
+            Lies::Object(name) => Writes::of(name.class()),
+        }
+    }
+}
+
+/// What lies under a key of a bucket, for whoever has only these two, as the leader of the metadata group.
+/// `None`: this protocol puts nothing there. The old door could still have something there: in its buckets the
+/// entries begin with `.azlin/meta/`, without a space before it.
+#[must_use]
+pub fn what_lies_at(bucket: &str, key: &str) -> Option<Lies> {
+    let account: AccountId = bucket.parse().ok()?;
+    let (space, _) = key.strip_prefix("s/")?.split_once('/')?;
+    let space: SpaceId = space.parse().ok()?;
+    if Place::head(&account, &space).key() == key {
+        return Some(Lies::Head);
+    }
+    let classes = [
+        ObjectClass::Pack,
+        ObjectClass::Repository,
+        ObjectClass::Drop,
+    ];
+    let name = classes
+        .into_iter()
+        .find_map(|class| Shelf::of(&account, &space, class).name(key));
+    name.map(Lies::Object)
 }
 
 fn sixteen(digits: &str) -> Option<[u8; 16]> {

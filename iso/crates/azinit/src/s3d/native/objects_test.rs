@@ -3,7 +3,6 @@
 use azlin_proto::contract4::native::Status;
 use azlin_proto::raft::QuotaCheck;
 use azlin_regbase::LeaderTime;
-use azlin_wire::ids::RepositoryName;
 use azlin_wire::refuse::{NotFound, Refusal};
 use azlin_wire::values::Count;
 use azlin_wire::verbs::ObjectClass;
@@ -215,11 +214,8 @@ async fn a_list_in_parts_is_the_whole_list() {
         names.push(bed.store(&alice, HERS, &pack(500)).await.0);
     }
     let bytes = pack(700);
-    let upload = bed.upload(&alice, HERS, &bytes).await;
-    let name = RepositoryName::parse("config").unwrap();
-    let config = ObjectName::Repository { name };
-    let ask = commit(HERS, upload, config.clone());
-    let told = bed.ask(&alice, ask, b"").await;
+    let config = part("config");
+    let told = bed.part(&alice, "config", &bytes).await;
     let told = told.done::<azlin_wire::verbs::PackCommitAnswer>();
 
     let shelf = Shelf::of(&ALICE, &HERS, ObjectClass::Pack);

@@ -579,13 +579,14 @@ impl Node {
     /// them by the same rule ([`azlin_proto::usage::UsageProof::counted_against`]); the leader's
     /// stamp takes the parts outside `held` off the quota ([`seal_entry`]).
     pub async fn quota_count(&self, bucket: &str) -> Result<u64, ReadFailed> {
+        Ok(self.quota_used(bucket).await?.all())
+    }
+
+    /// [`Self::quota_count`] in its two parts: what the leader compares with a line, and what it takes off
+    /// the quota to make that line.
+    pub async fn quota_used(&self, bucket: &str) -> Result<native::room::Used, ReadFailed> {
         let (b, st) = (bucket.to_string(), self.control.get());
-        self.sm
-            .read(move |db| {
-                let held = held_in(db, &st.snap, &b)?;
-                Ok(held.saturating_add(retained_over_in(db, &st.snap, &b)?))
-            })
-            .await
+        self.sm.read(move |db| used_in(db, &st.snap, &b)).await
     }
 
     /// What `share` holds in `bucket` against its cap (S14): its stored bytes and its parts.
@@ -3967,6 +3968,29 @@ pub fn retained_over_in(
     Ok(meta::db::retained_over(quota, retained))
 }
 
+/// What counts against the quota of `bucket` beside the bytes of its owner: what shares that are no
+/// longer live left there, and what the bucket retains past its quota ([`retained_over_in`]).
+pub fn beside_in(
+    db: &meta::db::MetaDb,
+    snap: &azlin_proto::control::ControlSnapshot,
+    bucket: &str,
+) -> Result<u64, ReadFailed> {
+    let orphaned = orphaned_share_bytes_in(db, snap, bucket)?;
+    Ok(orphaned.saturating_add(retained_over_in(db, snap, bucket)?))
+}
+
+/// What `bucket` holds against its quota, in the two parts: the bytes of its owner, and [`beside_in`].
+pub fn used_in(
+    db: &meta::db::MetaDb,
+    snap: &azlin_proto::control::ControlSnapshot,
+    bucket: &str,
+) -> Result<native::room::Used, ReadFailed> {
+    Ok(native::room::Used {
+        own: db.held(bucket).required("the drive's stored bytes")?,
+        beside: beside_in(db, snap, bucket)?,
+    })
+}
+
 /// The leader's seal on an entry before its log (RF4), what `propose_local` runs over its own
 /// state machine and control rows once the throttles, the receipts and the reports' own disks
 /// are checked:
@@ -4040,18 +4064,27 @@ pub fn seal_entry(
     // so does what the bucket retains past its quota (trash and versions, OD28); unread
     // (K5-1), the stamp would count 0 where the drive holds bytes, so the entry is not logged
     let orphaned = match req.quota_mut() {
-        Some((bucket, _)) => orphaned_share_bytes_in(v.db, v.snap, bucket)
-            .and_then(|o| Ok(o.saturating_add(retained_over_in(v.db, v.snap, bucket)?)))
-            .map_err(|e| SealRefusal::Failed(e.to_string()))?,
+        Some((bucket, _)) => {
+            beside_in(v.db, v.snap, bucket).map_err(|e| SealRefusal::Failed(e.to_string()))?
+        }
         None => 0,
     };
     // an owner's index commit on a read-only drive stops at the drive's line here too (K1-6)
     let frozen_at = req.quota_mut().and_then(|(bucket, _)| {
         s3::auth::index_frozen_at(v.snap, v.frozen_bytes.get(bucket).copied(), bucket)
     });
+    // on an encrypted drive a deletion is an entry of its log and a new head: an account of azlin/1 has a
+    // little more room for these, so that it can delete when it is full (`native::room`)
+    let entry_line = native::room::of_entry(&req, v.snap, orphaned, frozen_at);
     stamp_quota(&mut req, v.snap, orphaned, from != v.me).map_err(SealRefusal::UnknownBucket)?;
     if let (Some(frozen_at), Some((_, quota))) = (frozen_at, req.quota_mut()) {
         *quota = s3::auth::index_quota(*quota, frozen_at);
+    }
+    if let (Some(line), Some((_, quota))) = (entry_line, req.quota_mut()) {
+        // an exemption that the stamp left there stays
+        if matches!(quota, QuotaCheck::Enforce(_)) {
+            *quota = QuotaCheck::Enforce(line);
+        }
     }
     // RF4: under its request id, with its proposer and the leader's time, once every node
     // of the group reads protocol 6; as it is before that (the release before applies it so)

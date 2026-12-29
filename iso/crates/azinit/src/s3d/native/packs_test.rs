@@ -6,7 +6,7 @@ use azlin_creds::AppPerms;
 use azlin_proto::contract4::native::Status;
 use azlin_proto::units::ByteSize;
 use azlin_regbase::SpaceId;
-use azlin_wire::ids::{LogName, MapEpoch, ObjectVersion, RecordNumber, RepositoryName};
+use azlin_wire::ids::{LogName, MapEpoch, ObjectVersion, RecordNumber};
 use azlin_wire::refuse::{
     BadRequest, Conflict, Lost, MapStale, NotFound, NotSealed, QuotaExceeded, QuotaLine, Refusal,
     RetryAfter, UnsupportedVerb, WhyBad, WhyNotSealed, WhyWait,
@@ -26,11 +26,6 @@ fn no_upload() -> Refusal {
 
 fn conflict(with: Lost) -> Refusal {
     Conflict { with }.into()
-}
-
-fn part(name: &str) -> ObjectName {
-    let name = RepositoryName::parse(name).unwrap();
-    ObjectName::Repository { name }
 }
 
 /// RED when the check comes after the write, or not at all: what a program forgot to seal then lies on the disks,
@@ -129,9 +124,10 @@ async fn a_commit_whose_answer_got_lost_counts_once() {
     for fault in [Fault::LostBefore("Commit"), Fault::LostAfter("Commit")] {
         let bed = Bed::new();
         let alice = bed.alice().await;
-        let bytes = pack(1_000);
-        let upload = bed.upload(&alice, HERS, &bytes).await;
-        let ask = commit(HERS, upload, name_of(&bytes));
+        let (bytes, name) = (pack(1_000), part("index/0"));
+        let sent = bed.ask(&alice, bed.put_part(HERS, &bytes), &bytes).await;
+        let upload = sent.done::<PackPutAnswer>().upload;
+        let ask = commit(HERS, upload, name.clone());
         bed.desk.around().fault = Some(fault);
         let got = bed.ask(&alice, ask.clone(), b"").await;
         assert_eq!(got.status(), Status::RetryAfter, "{fault:?}");
@@ -143,7 +139,7 @@ async fn a_commit_whose_answer_got_lost_counts_once() {
 
         let got = bed.ask(&alice, ask.clone(), b"").await;
         let told = got.done::<PackCommitAnswer>();
-        let read = bed.read(&alice, &name_of(&bytes)).await;
+        let read = bed.read(&alice, &name).await;
         assert_eq!(read.done::<ObjectGetAnswer>().version, told.version);
         // and whoever loses this answer too hears the same again
         let got = bed.ask(&alice, ask, b"").await;
@@ -220,7 +216,9 @@ async fn a_condition_names_what_has_to_be_there() {
     let try_it = |condition| {
         let (bed, alice, name) = (&bed, &alice, name.clone());
         async move {
-            let upload = bed.upload(alice, HERS, &pack(500)).await;
+            let bytes = pack(500);
+            let sent = bed.ask(alice, bed.put_part(HERS, &bytes), &bytes).await;
+            let upload = sent.done::<PackPutAnswer>().upload;
             let ask = PackCommit {
                 condition,
                 ..commit(HERS, upload, name)
@@ -276,6 +274,35 @@ async fn an_upload_belongs_to_the_one_who_sent_it() {
     let why = WhyBad::NotAllowed;
     assert_eq!(got.refused(), BadRequest { why }.into());
     bed.ask(&alice, ask, b"").await.done::<PackCommitAnswer>();
+}
+
+/// An entry of the log gets room in an account that is full, and a file does not. RED when the class counts only
+/// for the room: whoever says "an entry" then stores a file there.
+#[tokio::test]
+async fn an_upload_becomes_what_it_was_sent_as() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let refused: Refusal = BadRequest {
+        why: WhyBad::NotAllowed,
+    }
+    .into();
+    let bytes = pack(1_000);
+    let (file, entry) = (name_of(&bytes), part("log/1"));
+    for (sent_as, right, wrong) in [
+        (bed.put_part(HERS, &bytes), &entry, &file),
+        (bed.put(HERS, &bytes), &file, &entry),
+    ] {
+        let sent = bed.ask(&alice, sent_as, &bytes).await;
+        let upload = sent.done::<PackPutAnswer>().upload;
+        let got = bed
+            .ask(&alice, commit(HERS, upload, wrong.clone()), b"")
+            .await;
+        assert_eq!(got.refused(), refused, "{wrong:?}");
+        let got = bed
+            .ask(&alice, commit(HERS, upload, right.clone()), b"")
+            .await;
+        got.done::<PackCommitAnswer>();
+    }
 }
 
 /// RED when the uploads of a device are not counted, or when an ended one still counts.
