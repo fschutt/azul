@@ -33,6 +33,16 @@ const TRIES: usize = 8;
 /// How long what the drive said of the members is good, for one that is behind a network.
 const RECHECK: Duration = Duration::from_secs(5);
 
+/// Why a computer goes out of the workspace. It decides what becomes of the links that were made on it: those to documents, and those that let others
+/// add files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Leaves {
+    /// Its person has another one now. The links go on: the computer that takes it out signs them in its place.
+    Replaced,
+    /// It is lost, stolen, sold, or somebody else's. The links end, because whoever has it could have made some.
+    Lost,
+}
+
 /// What the work does before it reads the list.
 #[derive(Clone)]
 pub(crate) enum Call {
@@ -48,7 +58,7 @@ pub(crate) enum Call {
     Withdraw { id: String },
     /// A code for one more computer of the person here.
     AddComputer,
-    RemoveComputer { device: String },
+    RemoveComputer { device: String, leaves: Leaves },
     /// Takes a member out whom the list does not have ([`Found::strangers`]).
     TakeOut { member: String },
     /// Somebody has read that the code `id` was used a second time ([`Found::tried`]).
@@ -703,7 +713,7 @@ fn tend(job: &Job, service: &Service, space: &Space, found: &mut Found, trouble:
             trouble.of(service.withdraw(id));
             None
         }
-        Call::RemoveComputer { device } => Some(remove_computer(service, device)),
+        Call::RemoveComputer { device, leaves } => Some(remove_computer(service, device, *leaves)),
         // The list can have this one by now.
         Call::TakeOut { member } if found.strangers.iter().any(|one| one.member == *member) => {
             found.strangers.retain(|one| one.member != *member);
@@ -792,9 +802,9 @@ fn take_out(job: &Job, service: &Service, file: &TeamFile) -> TakenOut {
         }
     }
     let (of_whom, removed) = match &job.call {
-        Call::RemoveComputer { device } => {
+        Call::RemoveComputer { device, leaves } => {
             let of_whom = computers(service, &file.state).ok().and_then(|all| all.into_iter().find(|one| one.id == *device)).map(|one| one.person);
-            (of_whom, remove_computer(service, device))
+            (of_whom, remove_computer(service, device, *leaves))
         }
         Call::TakeOut { member } if file.state.person_of(member).is_none() => {
             let there = match service.members() {
@@ -822,11 +832,16 @@ enum Removed {
     HasTheOnlyKey,
 }
 
-fn remove_computer(service: &Service, device: &str) -> Result<Removed, DriveError> {
+fn remove_computer(service: &Service, device: &str, leaves: Leaves) -> Result<Removed, DriveError> {
     if !service.closed_without_device(device)?.is_empty() {
         return Ok(Removed::HasTheOnlyKey);
     }
-    service.remove_device(device, true)?;
+    // Whoever has a lost one is out before anything else happens. For one that is replaced the space first takes its links over.
+    let at_once = match leaves {
+        Leaves::Replaced => false,
+        Leaves::Lost => true,
+    };
+    service.remove_device(device, at_once)?;
     Ok(Removed::Gone)
 }
 

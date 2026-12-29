@@ -439,7 +439,8 @@ fn of_team(act: &TeamAct) -> Wants {
         | TeamAct::Withdraw(_)
         | TeamAct::LetIn { .. }
         | TeamAct::TakeOut(_)
-        | TeamAct::RemoveComputer(_)
+        | TeamAct::AskRemoveComputer(_)
+        | TeamAct::RemoveComputer { .. }
         | TeamAct::StartAnew => Wants::Nothing,
     }
 }

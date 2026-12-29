@@ -172,7 +172,7 @@ fn team(act: &TeamAct) -> Need {
         TeamAct::AddPerson | TeamAct::InviteNext | TeamAct::InviteBack | TeamAct::InviteLater => people(),
         TeamAct::Invite(_) | TeamAct::Withdraw(_) | TeamAct::LetIn { .. } | TeamAct::TakeOut(_) | TeamAct::ForgetTried(_) => people(),
         // the own ones; whose else he may take out the space says
-        TeamAct::AddComputer | TeamAct::RemoveComputer(_) | TeamAct::CopyCode | TeamAct::ShareCode => Need::Person,
+        TeamAct::AddComputer | TeamAct::AskRemoveComputer(_) | TeamAct::RemoveComputer { .. } | TeamAct::CopyCode | TeamAct::ShareCode => Need::Person,
     }
 }
 
