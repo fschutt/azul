@@ -105,7 +105,7 @@ if [ ! -d "${CXX_COMMON_DIR}/${CXX_COMMON_SUBDIR}" ]; then
     mkdir -p "${CXX_COMMON_DIR}"
     cd "${CXX_COMMON_DIR}"
     if [ ! -f "${CXX_COMMON_ASSET}" ]; then
-        curl -fL -o "${CXX_COMMON_ASSET}" "${CXX_COMMON_URL}"
+        curl -fL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "${CXX_COMMON_ASSET}" "${CXX_COMMON_URL}"
     fi
     echo "[remill] extracting cxx-common (~1 GB → ~6 GB)"
     tar -xJf "${CXX_COMMON_ASSET}"

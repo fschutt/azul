@@ -5,14 +5,11 @@
 # fcntl, which our engine has (wasmer-bugs/file-locks.patch): `make -O -j4` prints the lines of one recipe together.
 # Needs: wasixcc on PATH with its pinned toolchain, a host make.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../recipe-common.sh"; recipe make-wasix
+needs wasixcc make
 : "${AZCI_STAGE:?}"
 export WASIXCC_WASM_EXCEPTIONS=no WASIXCC_AUTOCONF_WORKAROUNDS=yes
-export CFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=."
-CC=wasixcc AR=wasixar RANLIB=wasixranlib ./configure --host=wasm32-wasmer-wasi --build="$(build-aux/config.guess)" --prefix=/make --disable-nls \
-  --without-guile --disable-load > configure.log 2>&1 || { tail -n 30 configure.log >&2; echo "make-wasix: configure failed" >&2; exit 3; }
-make -j"${AZCI_JOBS:-2}" > make.log 2>&1 || { grep -m 30 -E 'error|undefined' make.log >&2; echo "make-wasix: make failed" >&2; exit 4; }
-[ "$(head -c 4 make | od -An -tx1 | tr -d ' \n')" = 0061736d ] || { echo "make-wasix: the program is no wasm file" >&2; exit 4; }
-mkdir -p "$AZCI_STAGE/bin"
-cp make "$AZCI_STAGE/bin/make"; chmod 0755 "$AZCI_STAGE/bin/make"
+run configure env CC=wasixcc AR=wasixar RANLIB=wasixranlib ./configure "${HOST[@]}" --prefix=/make --disable-nls --without-guile --disable-load CFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=."
+run make make -j"$J"
+program make make
 cp COPYING "$AZCI_STAGE/COPYING"
-echo "make-wasix/build.sh: make in $AZCI_STAGE/bin"

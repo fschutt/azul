@@ -45,7 +45,7 @@ flock -n 9 || die "another build runs in $WORK"
 headers() { # ARCH URL SHA256
   local file="$WORK/deb/musl-dev-$1.deb"
   if [ ! -f "$file" ] || ! echo "$3  $file" | sha256sum -c --quiet - 2> /dev/null; then
-    curl -fsSL --retry 3 -o "$file.part" "$2"
+    curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$file.part" "$2"
     echo "$3  $file.part" | sha256sum -c --quiet - || die "$2 is not the pinned package"
     mv "$file.part" "$file"
   fi
@@ -68,7 +68,7 @@ case "$HOST" in
 esac
 archive="$WORK/deb/zig-$HOST-linux-$ZIG.tar.xz"
 if ! echo "$ZIG_SHA256  $archive" | sha256sum -c --quiet - 2> /dev/null; then
-  curl -fsSL --retry 3 -o "$archive.part" "https://ziglang.org/download/$ZIG/zig-$HOST-linux-$ZIG.tar.xz"
+  curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$archive.part" "https://ziglang.org/download/$ZIG/zig-$HOST-linux-$ZIG.tar.xz"
   echo "$ZIG_SHA256  $archive.part" | sha256sum -c --quiet - || die "the zig of ziglang.org is not the pinned file"
   mv "$archive.part" "$archive"
 fi

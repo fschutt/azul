@@ -98,6 +98,7 @@ P
   done
   try "core_pattern is not written" refused '[ -w /proc/sys/kernel/core_pattern ]'
   try "the cgroup is not written" refused 'mkdir /sys/fs/cgroup/azci-smoke'
+  # shell: the pipe runs in the shell of the box, which has no pipefail
   for at in /proc/kcore /proc/keys /proc/timer_list; do try "$at says nothing" refused "head -c 1 $at | grep -q ."; done
 
   # open files: of this shell and of the two first processes

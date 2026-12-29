@@ -9,21 +9,21 @@
 #   tree    configured on the host; then the paths of the host (perl, m4, sed, grep) become the ones of the guest
 # Needs: wasixcc on PATH with its pinned toolchain, a host gcc, make and perl.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../recipe-common.sh"; recipe autotools
+needs wasixcc gcc make perl patch
 umask 022
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TOP="$(cd .. && pwd)"; AC="$PWD"; NATIVE="$TOP/native"; J="${AZCI_JOBS:-2}"
-# folder <name prefix>: the unpacked folder of a release (its archive lies next to it)
-folder() { local d; for d in "$TOP/$1"*/; do [ -d "$d" ] && { echo "${d%/}"; return; }; done; echo "no folder $1 in $TOP" >&2; return 2; }
+TOP="$(cd .. && pwd)"; AC="$PWD"; NATIVE="$TOP/native"; LOGS="$TOP" SOURCES="$TOP"
 AM="$(folder automake-)"; LT="$(folder libtool-)"; M4="$(folder m4-)"; PERL="$(folder perl-5)"; CROSS="$(folder perl-cross-)"
 HOSTPERL="$(command -v perl)"
 unset CC AR NM RANLIB
 export PATH="$NATIVE/bin:$PATH"
 # in_copy: configure, make and install in a copy of the folder
 in_copy() { # <source> <copy> <destdir or ""> <configure args...>
-  local src=$1 copy=$2 dest=$3; shift 3
+  local src=$1 copy=$2 dest=$3 name; shift 3
   rm -rf "${copy:?}"; cp -Rp "$src" "$copy"
-  (cd "$copy" && ./configure "$@" && make -j"$J" && make install DESTDIR="$dest") > "$copy.log" 2>&1 \
-    || { tail -n 30 "$copy.log" >&2; echo "autotools: $(basename "$copy") failed" >&2; exit 3; }
+  name="$(basename "$copy")"
+  (cd "$copy"; run "$name-configure" ./configure "$@"; run "$name-make" make -j"$J"; run "$name-install" make install DESTDIR="$dest")
 }
 case "${1:-}" in
 native)
@@ -72,7 +72,7 @@ tree)
   find "$AZCI_STAGE/perl/lib" -type d -empty -delete
   for a in autoconf automake libtool m4; do case $a in autoconf) d=$AC ;; automake) d=$AM ;; libtool) d=$LT ;; m4) d=$M4 ;; esac; for f in "$d"/COPYING*; do cp "$f" "$AZCI_STAGE/$(basename "$f").$a"; done; done
   cp "$PERL/Copying" "$AZCI_STAGE/COPYING.perl"; cp "$PERL/Artistic" "$AZCI_STAGE/Artistic.perl"
-  for p in bin/m4 perl/bin/perl; do [ "$(head -c 4 "$AZCI_STAGE/$p" | od -An -tx1 | tr -d ' \n')" = 0061736d ] || { echo "autotools: $p is no wasm file" >&2; exit 4; }; done
+  for p in bin/m4 perl/bin/perl; do is_wasm "$AZCI_STAGE/$p" || stop "$p is no WebAssembly file"; done
   elf="$(find "$AZCI_STAGE" -type f -exec sh -c 'for f; do [ "$(head -c 4 "$f" | od -An -tx1 | tr -d " \n")" != 7f454c46 ] || echo "$f"; done' sh {} +)"
   [ -z "$elf" ] || { echo "autotools: programs of the host in the tree: $elf" >&2; exit 4; }
   echo "autotools-wasix/build.sh: $(ls "$AZCI_STAGE/bin" | tr '\n' ' ')in $AZCI_STAGE/bin"

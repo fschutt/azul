@@ -95,7 +95,7 @@ python3 "$check" runtime "$out/$staged" --column "$column"
 case "$kind-$column" in
   desktop-macos-*|ios-*)
     # the install name must not be the path of the build folder
-    otool -D "$out/$staged" | tail -n 1 | grep -q "^@rpath/$file\$" || { echo "::error::$staged has a wrong install name: $(otool -D "$out/$staged" | tail -n 1)"; exit 1; } ;;
+    grep -q "^@rpath/$file\$" <<< "$(otool -D "$out/$staged" | tail -n 1)" || { echo "::error::$staged has a wrong install name: $(otool -D "$out/$staged" | tail -n 1)"; exit 1; } ;;
 esac
 
 python3 - "$out/localai-runtime-$column.info.json" "$column" "$target" "$(git rev-parse HEAD)" "$(( $(date +%s) - started ))" "$out/$staged" <<'PY'

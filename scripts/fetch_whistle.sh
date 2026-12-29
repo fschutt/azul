@@ -122,7 +122,7 @@ fetch_checked() {   # url, file, sha256
     return 0
   fi
   echo "fetch  $url"
-  curl --fail --silent --show-error --location --output "$file.part" "$url"
+  curl --fail --silent --show-error --location --connect-timeout 30 --speed-limit 1000 --speed-time 60 --output "$file.part" "$url"
   got="$(sha256_of "$file.part")"
   if [ "$got" != "$sha" ]; then
     echo "CHECKSUM MISMATCH for $url: expected $sha, got $got (the file is left as $file.part: delete it)" >&2

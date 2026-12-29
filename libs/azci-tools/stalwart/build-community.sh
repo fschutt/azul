@@ -42,7 +42,8 @@ exec 9> "$WORK/lock"; flock -n 9 || die "another build runs in $WORK"
 
 checked() { # FILE SHA URL
   [ -f "$1" ] && echo "$2  $1" | sha256sum -c --quiet - 2> /dev/null && return 0
-  curl -fsSL --proto '=https' --retry 3 -o "$1.part" "$3"
+  # this script goes to everyone with the source, so it has the limits of fetch.sh here: an end after a minute without data, and after an hour
+  curl -fsSL --proto '=https' --connect-timeout 30 --speed-limit 1000 --speed-time 60 --max-time 3600 --retry 3 -o "$1.part" "$3" < /dev/null || die "$3 did not come"
   echo "$2  $1.part" | sha256sum -c --quiet - || die "$3 is not the pinned file"
   mv "$1.part" "$1"
 }
@@ -50,6 +51,7 @@ checked "$WORK/tools/zig.tar.xz" "$ZIG_SHA" "https://ziglang.org/download/$ZIG/z
 [ -x "$WORK/tools/zig-$HOST-linux-$ZIG/zig" ] || tar -xJf "$WORK/tools/zig.tar.xz" -C "$WORK/tools"
 export PATH="$WORK/tools/bin:$WORK/tools/zig-$HOST-linux-$ZIG:$PATH"
 export CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS # flags of this computer would make another program
 if [ ! -x "$WORK/tools/bin/cargo-zigbuild" ]; then
   checked "$WORK/tools/zigbuild.crate" "$ZIGBUILD_SHA" "https://static.crates.io/crates/cargo-zigbuild/cargo-zigbuild-$ZIGBUILD.crate"
   mkdir -p "$WORK/tools/zigbuild-src" && tar -xzf "$WORK/tools/zigbuild.crate" -C "$WORK/tools/zigbuild-src"
@@ -83,7 +85,8 @@ for arch in x86_64 aarch64; do
   file="$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/stalwart"
   want=62; [ "$arch" = x86_64 ] || want=183
   [ "$(machine_of "$file")" = "$want" ] || die "$file is not a program for $arch"
-  if readelf -l "$file" | grep -q INTERP; then die "$file is not static"; fi
+  parts="$(readelf -lW "$file")" || die "readelf cannot read $file"
+  if grep -q INTERP <<< "$parts"; then die "$file is not static"; fi
   pack="$WORK/pack-$arch"; mkdir -p "$pack"
   install -m 755 "$file" "$pack/stalwart"
   install -m 644 "$SRC/LICENSES/AGPL-3.0-only.txt" "$pack/LICENSE"
@@ -102,7 +105,7 @@ NOTICE
   sha="TOOL_SHA_$arch"
   checked "$OUT/stalwart-tool-$arch-linux.tar.xz" "${!sha}" "https://github.com/stalwartlabs/cli/releases/download/$CLI/stalwart-cli-$arch-unknown-linux-musl.tar.xz"
 done
-"$WORK/pack-$HOST/stalwart" --version | grep -qF "${VERSION#v}" || die "the build does not say ${VERSION#v}"
+grep -qF "${VERSION#v}" <<< "$("$WORK/pack-$HOST/stalwart" --version)" || die "the build does not say ${VERSION#v}"
 
 # the source: both trees, the forks at the commits of the lock file, and how it was built
 offer="$WORK/stalwart-source"; mkdir -p "$offer/forks"

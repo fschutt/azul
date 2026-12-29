@@ -48,8 +48,7 @@ sleep 8
 # check, and is the stronger of the two: a native SIGSEGV writes no
 # AndroidRuntime block at all, and only "is it still alive?" catches that.
 adb logcat -d > /tmp/logcat.txt || true
-if grep -E "FATAL EXCEPTION|ClassNotFoundException|E AndroidRuntime" /tmp/logcat.txt \
-     | grep -q "$PKG"; then
+if grep -q "$PKG" <<< "$(grep -E "FATAL EXCEPTION|ClassNotFoundException|E AndroidRuntime" /tmp/logcat.txt)"; then
   echo "::group::crash block for $PKG"
   grep -B 5 -A 40 -E "FATAL EXCEPTION" /tmp/logcat.txt | grep -A 40 "$PKG" || true
   echo "::endgroup::"
