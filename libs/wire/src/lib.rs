@@ -6,6 +6,7 @@
 //! - [`refuse`]: what a node says when it does not do it, one struct for each status.
 //! - [`question`]: from the first bytes of a stream to a question, and from an answer back to bytes.
 //! - [`body`]: how long the body behind a header may be. [`frame`]: a body of many documents.
+//! - [`restore`]: from the document of a restore to the types of `azlin_chain`, which checks it, and back.
 //! - [`ids`], [`values`]: the types of the fields. [`limits`]: how long they may be.
 //! - [`shape`], [`scan`], [`head`], [`bad`]: how a header is read, and why bytes are none.
 //!
@@ -43,5 +44,6 @@ pub mod ids;
 pub mod open;
 pub mod question;
 pub mod refuse;
+pub mod restore;
 pub mod values;
 pub mod verbs;

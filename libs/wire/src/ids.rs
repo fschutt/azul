@@ -1,6 +1,6 @@
 //! The ids, hashes and counters that only this protocol has. Those of accounts, spaces and packs come from the crates that own them.
 
-use std::fmt;
+use std::{fmt, num::NonZeroU64};
 
 use azlin_cbor::Value;
 use azlin_content::{PackId, PackName};
@@ -218,23 +218,32 @@ macro_rules! counter {
     ($($(#[$about:meta])* $counter:ident,)+) => {
         $($(#[$about])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $counter(u64);
+        pub struct $counter(NonZeroU64);
 
         impl $counter {
-            pub const FIRST: $counter = $counter(1);
+            pub const FIRST: $counter = $counter(NonZeroU64::MIN);
 
             /// Nothing for 0.
             #[must_use]
             pub const fn new(number: u64) -> Option<$counter> {
-                if number == 0 {
-                    None
-                } else {
-                    Some($counter(number))
+                match NonZeroU64::new(number) {
+                    Some(number) => Some($counter(number)),
+                    None => None,
                 }
             }
 
             #[must_use]
+            pub const fn of(number: NonZeroU64) -> $counter {
+                $counter(number)
+            }
+
+            #[must_use]
             pub const fn get(self) -> u64 {
+                self.0.get()
+            }
+
+            #[must_use]
+            pub const fn non_zero(self) -> NonZeroU64 {
                 self.0
             }
 
@@ -258,7 +267,7 @@ macro_rules! counter {
             const KIND: Kind = Kind::Number { least: 1, most: u64::MAX };
 
             fn to_value(&self) -> Value {
-                Value::Uint(self.0)
+                Value::Uint(self.get())
             }
 
             fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
