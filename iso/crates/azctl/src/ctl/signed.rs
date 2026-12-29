@@ -377,6 +377,15 @@ impl Ctl {
         ))
     }
 
+    /// [`Ctl::blocks`] for a step that takes the list for all clusters there are: it deletes the
+    /// load balancer of every other one.
+    pub async fn all_blocks(&self) -> anyhow::Result<Vec<Signed<Block>>> {
+        Ctl::whole(
+            self.found("select * from blocks order by id", vec![])
+                .await?,
+        )
+    }
+
     /// The cluster named `name`, if there is one. A read that failed is the error: a step that makes
     /// the cluster when there is none must not make it then (X-DELTA-OPS-CMD-6).
     pub async fn block_row(&self, name: &str) -> anyhow::Result<Option<Signed<Block>>> {
@@ -426,9 +435,23 @@ impl Ctl {
     /// [`Ctl::nodes`] for a step that takes the list for all servers there are: it wipes a server
     /// because none of ours stands at its address, or closes a firewall to everybody else. One row
     /// that is none of ours stops it, since a server of ours whose row somebody spoiled would be
-    /// missing in the list.
+    /// missing in the list. So does a row that is gone: this computer saw the server, and no signed
+    /// word says that it was removed.
     pub async fn all_nodes(&self, block_id: Option<i64>) -> anyhow::Result<Vec<Signed<Node>>> {
-        Ctl::whole(self.found_nodes(block_id).await?)
+        let nodes = Ctl::whole(self.found_nodes(block_id).await?)?;
+        if block_id.is_none() {
+            let there: Vec<i64> = nodes.iter().map(|n| n.id).collect();
+            let gone = self.seen.read(|seen| seen.gone(&there))?;
+            if let Some(id) = gone.first() {
+                return Err(out::err(
+                    out::REFUSED,
+                    format!(
+                        "the row of server number {id} is gone from the control database, and it was not removed with azctl. This step needs to know every server, so it changes nothing. Put the row back from a backup (`azctl backup restore`), or, when the server is really gone: `azctl node strangers --take-back`"
+                    ),
+                ));
+            }
+        }
+        Ok(nodes)
     }
 
     /// The server named `name`, if there is one; a read that failed is the error, as in

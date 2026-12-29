@@ -1953,7 +1953,7 @@ impl<H: HttpPost> Service<H> {
         let rows = self.dbs.ctl.query(sql, vec![]).await.map_err(db_err)?;
         Ok(rows
             .iter()
-            .map(azlin_proto::control::rows::row_generation)
+            .filter_map(azlin_proto::control::rows::row_generation)
             .collect())
     }
 

@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use azlin_proto::control::{Block, Node};
 use azlin_proto::outcome::{Classified, Failure};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -29,6 +30,7 @@ use super::control::Ctl;
 use super::env::Env;
 use super::out::{self, Action, Progress};
 use super::secrets;
+use super::signed::Signed;
 
 /// A credential a call sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1214,8 +1216,8 @@ pub fn monitor_body() -> Value {
 /// Cloudflare takes it as the SNI of the health check, without it the check has no name to
 /// validate the certificate against.
 pub fn pool_origins(
-    block: &azlin_proto::control::Block,
-    nodes: &[azlin_proto::control::Node],
+    block: &Signed<Block>,
+    nodes: &[Signed<Node>],
     domain: &str,
 ) -> Vec<Value> {
     let host = format!("{}.{domain}", block.name);
@@ -1309,7 +1311,7 @@ pub const NODES_LISTEN_ON_IPV6: bool = false;
 /// The node records `lb sync` wants: `(name, type) -> address`, an A record per node with an IPv4
 /// and, once [`NODES_LISTEN_ON_IPV6`], an AAAA per node with an IPv6.
 pub fn node_records(
-    nodes: &[azlin_proto::control::Node],
+    nodes: &[Signed<Node>],
     domain: &str,
 ) -> BTreeMap<(String, String), String> {
     node_records_with(nodes, domain, NODES_LISTEN_ON_IPV6)
@@ -1317,7 +1319,7 @@ pub fn node_records(
 
 /// [`node_records`] with the IPv6 switch given.
 pub fn node_records_with(
-    nodes: &[azlin_proto::control::Node],
+    nodes: &[Signed<Node>],
     domain: &str,
     ipv6: bool,
 ) -> BTreeMap<(String, String), String> {
@@ -1384,8 +1386,8 @@ pub fn challenge_zone(cfg: &CtlConfig, env: &str) -> Option<String> {
 /// `_acme-challenge.<name>` CNAME into the challenge zone `zone`, where the token server writes
 /// the TXT records with a token that can edit nothing else. `(name, "CNAME") -> target`.
 pub fn challenge_records(
-    blocks: &[azlin_proto::control::Block],
-    nodes: &[azlin_proto::control::Node],
+    blocks: &[Signed<Block>],
+    nodes: &[Signed<Node>],
     domain: &str,
     zone: &str,
 ) -> BTreeMap<(String, String), String> {
@@ -1533,8 +1535,9 @@ pub async fn lb_sync(api: &Api, ctl: &Ctl, yes: bool) -> anyhow::Result<LbPlan> 
     let cf = cloudflare();
     let (zone, account) = cloudflare_ids(api)?;
     let domain = api.cfg.domain(&api.env);
-    let blocks = ctl.blocks().await?;
-    let nodes = ctl.nodes(None).await?;
+    // whoever is missing in these lists loses his records, and whoever is in them gets customers
+    let blocks = ctl.all_blocks().await?;
+    let nodes = ctl.all_nodes(None).await?;
     let mut plan = LbPlan {
         creates: vec![],
         updates: vec![],
@@ -2003,8 +2006,8 @@ mod tests {
 
     const MOCK: &str = "http://127.0.0.1:8099";
 
-    fn node(id: i64, ipv4: Option<&str>, ipv6: Option<&str>) -> azlin_proto::control::Node {
-        azlin_proto::control::Node {
+    fn node(id: i64, ipv4: Option<&str>, ipv6: Option<&str>) -> Signed<Node> {
+        Signed::for_test(Node {
             id,
             block_id: 1,
             slot: id as u32,
@@ -2021,7 +2024,7 @@ mod tests {
             site: None,
             profile: None,
             datacenter: None,
-        }
+        })
     }
 
     fn key(name: &str, typ: &str) -> (String, String) {
@@ -2086,8 +2089,8 @@ mod tests {
         assert_eq!(stale, vec!["r2".to_string(), "r3".to_string()]);
     }
 
-    fn block(id: i64, name: &str) -> azlin_proto::control::Block {
-        azlin_proto::control::Block {
+    fn block(id: i64, name: &str) -> Signed<Block> {
+        Signed::for_test(Block {
             id,
             name: name.into(),
             endpoint: String::new(),
@@ -2096,7 +2099,7 @@ mod tests {
             m: 1,
             backend: "local".into(),
             created_at: 0,
-        }
+        })
     }
 
     #[test]

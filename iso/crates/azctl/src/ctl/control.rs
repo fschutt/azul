@@ -673,7 +673,7 @@ impl Ctl {
         let rows = self.client.query(sql, vec![]).await.map_err(|e| {
             super::schema::hint(e, "the token-master generations' table is missing")
         })?;
-        Ok(rows.iter().map(row_generation).collect())
+        Ok(rows.iter().filter_map(row_generation).collect())
     }
 
     /// The previous, the current and the next epoch: what a block's secrets are sealed for.

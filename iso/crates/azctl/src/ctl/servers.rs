@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use azinit::util::now;
 use azlin_proto::args;
-use azlin_proto::control::Block;
+use azlin_proto::control::{Block, Node};
 use azlin_proto::hwcheck::{self, Level};
 use azlin_proto::inventory::{Asset, DiskInfo, Inventory, InventoryRow, ServerInfo};
 use azlin_proto::keys::BoxKey;
@@ -177,7 +177,7 @@ pub struct ReplacePlan {
 /// (`signer`), because the replacement's row must carry the operator's signature for any node
 /// to take it.
 pub fn replace_plan(
-    old: &azlin_proto::control::Node,
+    old: &Signed<Node>,
     spec: &AddSpec,
     signer: bool,
 ) -> Result<ReplacePlan, String> {
@@ -608,13 +608,8 @@ async fn block_for(
     // an add that stopped after the node's row (before its node.toml) is run again: the row's
     // block and slot, which `node_add_at` finishes from the kept seed (or refuses, without one).
     // Before, its first server's block was made again and refused (TESTREVIEW27 rf5_tests.rs:940)
-    if let Ok(node) = ctl.node_by_name(&spec.name).await {
-        let block = ctl
-            .blocks()
-            .await?
-            .into_iter()
-            .find(|b| b.id == node.block_id)
-            .ok_or_else(|| anyhow::anyhow!("block {} of {}", node.block_id, node.name))?;
+    if let Some(node) = ctl.node_row(&spec.name).await? {
+        let block = ctl.block_by_id(node.block_id).await?;
         let key = ctl.block_key(&block.name)?;
         let beyond = !block.has_slot(node.slot);
         return Ok((block, key, node.slot, beyond));
@@ -623,7 +618,7 @@ async fn block_for(
         let block = ctl.block_by_name(name).await?;
         let key = ctl.block_key(name)?;
         let taken: Vec<u32> = ctl
-            .nodes(Some(block.id))
+            .all_nodes(Some(block.id))
             .await?
             .iter()
             .map(|n| n.slot)
@@ -640,7 +635,7 @@ async fn block_for(
         let block = ctl.block_by_name(&name).await?;
         let key = ctl.block_key(&name)?;
         let slot = ctl
-            .nodes(Some(block.id))
+            .all_nodes(Some(block.id))
             .await?
             .iter()
             .map(|n| n.slot + 1)
@@ -700,12 +695,7 @@ pub async fn report(
     env: &str,
     server: ServerId,
 ) -> anyhow::Result<Option<(Inventory, BTreeMap<String, String>, i64)>> {
-    let node = ctl
-        .nodes(None)
-        .await?
-        .into_iter()
-        .find(|n| n.id == i64::from(server))
-        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {server}")))?;
+    let node = ctl.signed_node(i64::from(server)).await?;
     let rs = ctl
         .rows(
             "select node_id, reported_at, body, serials_sealed, sig from node_inventory where node_id = ?",
@@ -771,7 +761,7 @@ pub struct OtherSerials {
 async fn serials_of(
     ctl: &Ctl,
     key: &BoxKey,
-    node: &azlin_proto::control::Node,
+    node: &Signed<Node>,
 ) -> Result<Vec<String>, String> {
     let rows = ctl
         .client
@@ -827,7 +817,7 @@ pub async fn serials_of_other_nodes(ctl: &Ctl, env: &str, except: &[&str]) -> Ot
             return out;
         }
     };
-    let nodes = match ctl.nodes(None).await {
+    let nodes = match ctl.all_nodes(None).await {
         Ok(n) => n,
         Err(e) => {
             out.unchecked.push(format!(
@@ -1030,10 +1020,13 @@ fn check_rows(
 /// The device lines of the server's hardware profile (`hw_profiles.devices` of the profile its
 /// node row names); None when it names none.
 async fn profile_devices(ctl: &Ctl, server: ServerId) -> anyhow::Result<Option<String>> {
+    let Some(profile) = ctl.signed_node(i64::from(server)).await?.profile.clone() else {
+        return Ok(None);
+    };
     Ok(ctl
         .rows(
-            "select h.devices from nodes n join hw_profiles h on h.slug = n.profile where n.id = ?",
-            args![i64::from(server)],
+            "select devices from hw_profiles where slug = ?",
+            args![profile],
         )
         .await
         .unwrap_or_default()

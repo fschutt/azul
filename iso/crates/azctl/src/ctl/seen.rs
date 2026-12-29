@@ -69,6 +69,17 @@ impl Seen {
         self.versions.contains_key(&id)
     }
 
+    /// The servers this computer has seen that are neither in `there` nor removed: somebody deleted
+    /// their rows.
+    #[must_use]
+    pub fn gone(&self, there: &[i64]) -> Vec<i64> {
+        self.versions
+            .keys()
+            .filter(|id| !there.contains(id) && !self.removed.contains(id))
+            .copied()
+            .collect()
+    }
+
     /// Takes in the lowest version that a signed manifest of the image line `slug` names; the
     /// highest of those this computer has seen. It never goes down, also when the newer images are
     /// gone from the database.
@@ -80,6 +91,14 @@ impl Seen {
             }
         }
         self.floors.get(slug).cloned()
+    }
+
+    /// A backup was restored whose row of server `id` has `version`: that one counts from now on. A
+    /// server that was removed since the backup was made stays removed.
+    pub fn restored(&mut self, id: i64, version: i64) {
+        if !self.removed.contains(&id) {
+            self.versions.insert(id, version);
+        }
     }
 
     /// The row of server `id` at `version` counts again, although this computer saw a newer one or

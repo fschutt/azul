@@ -213,12 +213,14 @@ pub fn status_text(st: &FailoverStatus) -> String {
     out
 }
 
-/// `dns failover enable`: the records, the certificate (when due), then the signed row.
+/// `dns failover enable`: the records, the certificate (when due), then the signed row. Its plan
+/// names every address, and the person says yes to it: customers are sent there.
 pub async fn enable(
     cfg: &CtlConfig,
     env: &str,
     ctl: &Ctl,
     dry_run: bool,
+    yes: bool,
 ) -> anyhow::Result<Action> {
     let st = status(cfg, env, ctl, true).await?;
     let mut a = Action::new(
@@ -227,17 +229,30 @@ pub async fn enable(
         format!("Switch the failover domain {} on (D36)", st.domain),
     );
     a.steps = enable_steps(&st, env).map_err(|e| out::err(out::NOT_CONFIGURED, e))?;
+    let domain = cfg.domain(env);
+    let wanted = providers::node_records(&ctl.all_nodes(None).await?, &domain);
+    a.steps.extend(
+        wanted
+            .iter()
+            .map(|((name, typ), address)| format!("{typ} {name} -> {address}")),
+    );
     a.details = json!(st);
     if dry_run {
         return Ok(a);
     }
+    if !yes && !out::json() {
+        for step in &a.steps {
+            say!("{step}");
+        }
+    }
+    anyhow::ensure!(
+        super::config::confirm(&format!("switch {} on with these records?", st.domain), yes)?,
+        "cancelled"
+    );
     let Some((provider, zone)) = providers::failover_zone(cfg, env)? else {
         return Err(out::err(out::NOT_CONFIGURED, "no failover zone"));
     };
     let api = Api::new(cfg.clone(), env.to_string(), false);
-    let domain = cfg.domain(env);
-    let nodes = ctl.nodes(None).await?;
-    let wanted = providers::node_records(&nodes, &domain);
     let mut plan = LbPlan {
         creates: vec![],
         updates: vec![],

@@ -428,7 +428,7 @@ pub fn golive_backup_restore(
             if let Some(want) = expected.as_deref().filter(|w| *w != digest) {
                 return Err(super::backup::changed_since_plan(&file, want, &digest));
             }
-            let ex = super::backup::decode(&super::secrets::decrypt(&data)?)?;
+            let ex = super::backup::open(&super::secrets::decrypt(&data)?)?.for_restore(None)?;
             let drill = super::backup::drill(&ex)?;
             let rows: usize = ex.tables.iter().map(|t| t.rows.len()).sum();
             let mut a = Action::destructive(

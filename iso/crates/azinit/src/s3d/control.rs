@@ -1237,7 +1237,7 @@ impl Control {
             .query("select * from master_generations order by gen", vec![])
             .await;
         let mut gens: Vec<GenerationRow> = match gens {
-            Ok(rows) => rows.iter().map(rows::row_generation).collect(),
+            Ok(rows) => rows.iter().filter_map(rows::row_generation).collect(),
             Err(e) => {
                 log::debug!("control: master_generations: {e}");
                 self.get().snap.master_generations.clone()
@@ -1410,7 +1410,7 @@ impl Control {
             .query("select * from master_generations order by gen", vec![])
             .await;
         if let Ok(rows) = again {
-            gens = rows.iter().map(rows::row_generation).collect();
+            gens = rows.iter().filter_map(rows::row_generation).collect();
         }
         // the blocks' keys once more, after every other read (C18)
         let keys_now = c

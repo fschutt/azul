@@ -1284,6 +1284,7 @@ async fn clear_release(ctl: &Ctl, node_id: i64, version: &str) -> Cleared {
     let mut with = azlin_proto::hrana::Tx::new();
     with.check(
         azlin_proto::hrana::Check::Exists(
+            // gate:rows-of-servers allow: a condition of the write that follows it, which checks the row's signature itself; the answer goes nowhere else [N815]
             "select 1 from nodes where id = ? and desired_release = ?".into(),
             azlin_proto::args![node_id, version],
         ),
@@ -1296,16 +1297,10 @@ async fn clear_release(ctl: &Ctl, node_id: i64, version: &str) -> Cleared {
         Ok(azlin_proto::rowsig::NodeWrite::Written(_)) => Cleared::Done,
         Ok(azlin_proto::rowsig::NodeWrite::Refused(_)) => {
             // the check found another value; a failed read of it says so, it is not "no release"
-            let held = match ctl
-                .rows(
-                    "select desired_release from nodes where id = ?",
-                    azlin_proto::args![node_id],
-                )
-                .await
-            {
-                Ok(rows) => rows
-                    .first()
-                    .and_then(|r| r.get("desired_release").cloned())
+            let held = match ctl.signed_node(node_id).await {
+                Ok(node) => node
+                    .desired_release
+                    .clone()
                     .filter(|v| !v.is_empty())
                     .unwrap_or_else(|| "no release".to_string()),
                 Err(e) => format!("a release that could not be read ({e:#})"),
@@ -1573,7 +1568,7 @@ mod tests {
     /// stops it before a row changes.
     #[test]
     fn every_target_node_needs_an_active_image_covering_its_profile() {
-        let node = |name: &str, profile: Option<&str>| azlin_proto::control::Node {
+        let node = |name: &str, profile: Option<&str>| Signed::for_test(azlin_proto::control::Node {
             id: 1,
             block_id: 1,
             slot: 0,
@@ -1590,7 +1585,7 @@ mod tests {
             site: None,
             profile: profile.map(String::from),
             datacenter: None,
-        };
+        });
         let (a, b, c) = (
             node("n1", Some("qemu-x86-v1-virtio")),
             node("n2", Some("t640-x86-v4-xfs12disk")),

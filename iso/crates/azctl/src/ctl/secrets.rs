@@ -27,6 +27,7 @@ use super::keychain;
 use super::look;
 use super::operation::{require, Operation};
 use super::out::{self, Action};
+use super::signed::Signed;
 use super::target::{Target, TargetKind, Targets};
 
 pub const IDENTITY_SECRET: &str = "secrets/age-identity";
@@ -2404,7 +2405,7 @@ async fn rotate_held(
     ctl: &super::control::Ctl,
     op: &Operation,
     current: &MasterKey,
-    blocks: &[azlin_proto::control::Block],
+    blocks: &[Signed<Block>],
     epochs: &[u32],
     dev: bool,
     mut a: Action,

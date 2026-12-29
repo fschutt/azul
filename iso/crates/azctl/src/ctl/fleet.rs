@@ -3757,8 +3757,9 @@ async fn refuse_one_group(ctl: &Ctl, a: &Signed<Block>, b: &Signed<Block>) -> an
             ),
         )
     })?;
-    let na: Vec<i64> = ctl.nodes(Some(a.id)).await?.iter().map(|n| n.id).collect();
-    let nb: Vec<i64> = ctl.nodes(Some(b.id)).await?.iter().map(|n| n.id).collect();
+    let na = ctl.all_nodes(Some(a.id)).await?;
+    let nb = ctl.all_nodes(Some(b.id)).await?;
+    let [na, nb] = [na, nb].map(|nodes| nodes.iter().map(|n| n.id).collect::<Vec<i64>>());
     match shared_cluster(&maps, &na, &nb) {
         Some(cluster) => Err(out::err(
             out::REFUSED,

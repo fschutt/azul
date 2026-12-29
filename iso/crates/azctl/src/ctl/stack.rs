@@ -962,11 +962,14 @@ async fn first_steps(cfg: &CtlConfig, s: &LocalStack, p: &StackPaths) -> anyhow:
     let t = azinit::util::now();
     let ex = super::backup::export(&ctl, DEV_ENV, t).await?;
     let repo = super::secrets::repo(cfg, false)?;
-    let sealed = super::secrets::encrypt(&repo, &super::backup::encode(&ex)?)?;
+    let sealed = super::secrets::encrypt(
+        &repo,
+        &super::backup::signed(DEV_ENV, &super::backup::encode(&ex)?)?,
+    )?;
     std::fs::create_dir_all(&p.backups)?;
     let file = p.backups.join(super::backup::file_name(DEV_ENV, t));
     super::config::write_private(&file, &sealed)?;
-    let back = super::backup::decode(&super::secrets::decrypt(&std::fs::read(&file)?)?)?;
+    let back = super::backup::open(&super::secrets::decrypt(&std::fs::read(&file)?)?)?;
     let drill = super::backup::drill(&back)?;
     anyhow::ensure!(
         drill.ok,

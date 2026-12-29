@@ -175,6 +175,7 @@ pub struct EncryptionRow {
 }
 
 /// The map-key generations in the control database (`map_keys`) and their public halves.
+// gate:rows-of-servers allow: only shown beside the keychain's own key, in the set-up's page [N815]
 const MAP_KEYS_SQL: &str = "select gen, pubkey from map_keys order by gen";
 
 /// Every table and its columns, as the database has them.
@@ -1309,6 +1310,7 @@ fn store_files(cfg: &CtlConfig, env: &str) -> (u64, u64) {
 
 /// The counts of the sealed rows: node tokens, block keys (each node's of its own block; the keys
 /// of its cluster's other blocks come on top, REVIEW27 R03), block secrets of the coming month.
+// gate:rows-of-servers allow: only counts for the set-up's page, no row of them is used [N815]
 const SEALED_SQL: &str = "select (select count(*) from nodes) as nodes, \
     (select count(distinct node_id) from node_tokens where not_after > ?) as tokens, \
     (select count(*) from block_keys join nodes on nodes.id = block_keys.node_id \

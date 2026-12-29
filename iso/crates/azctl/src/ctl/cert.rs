@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use azlin_proto::args;
-use azlin_proto::control::Block;
+use azlin_proto::control::{Block, Node};
 use azlin_proto::hrana::Stmt;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
@@ -417,7 +417,7 @@ pub struct NodeCertState {
 /// Each node's own certificate (`certs`: node id and `not_after`) and its renewal (`orders`:
 /// node id, phase, transient attempts, error) at `now`.
 pub fn node_states(
-    nodes: &[azlin_proto::control::Node],
+    nodes: &[Signed<Node>],
     certs: &[(i64, i64)],
     orders: &[(i64, String, i64, Option<String>)],
     now: i64,
@@ -1595,6 +1595,7 @@ mod tests {
         // b1's two nodes serve their own for two months, n3 of b2 has none yet, b3 has no node
         let mut nodes = vec![node_row(1, "n1"), node_row(2, "n2"), node_row(3, "n3")];
         nodes[2].block_id = 2;
+        let nodes: Vec<Signed<Node>> = nodes.into_iter().map(Signed::for_test).collect();
         let certs = vec![(1, now + 60 * day), (2, now + 60 * day)];
         let own = node_states(&nodes, &certs, &[], now);
         let served = served_by_own(&own, &domains, domain, now);

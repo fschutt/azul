@@ -341,9 +341,12 @@ fn public_half(name: &str, value: &str) -> Option<String> {
                 .join(",")
         }),
         "token-master-next" => MasterKey::parse(value).ok().map(|k| k.anchor()),
-        "map-key" => azlin_proto::placement::sign::MapKey::from_entry(value)
-            .ok()
-            .map(|k| k.anchor()),
+        // the current one, and those that a rotation keeps beside it (`map-key-g3`)
+        name if name == "map-key" || name.starts_with("map-key-g") => {
+            azlin_proto::placement::sign::MapKey::from_entry(value)
+                .ok()
+                .map(|k| k.anchor())
+        }
         "jwt-seed" => azlin_proto::keys::Seed::from_b64(value)
             .ok()
             .map(|s| azlin_proto::b64(s.identity().verifying_key().as_bytes())),

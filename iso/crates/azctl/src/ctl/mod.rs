@@ -1649,6 +1649,10 @@ pub enum BackupCmd {
         /// Restore even when the target holds rows.
         #[arg(long)]
         force: bool,
+        /// The short name of the key that signed the backup, when another computer or a server made
+        /// it. The refusal without it names the key.
+        #[arg(long, value_name = "KEY")]
+        maker: Option<String>,
     },
 }
 
@@ -3893,7 +3897,7 @@ pub enum BuildCmd {
 #[derive(serde::Serialize)]
 struct NodeListRow {
     #[serde(flatten)]
-    node: azlin_proto::control::Node,
+    node: signed::Signed<azlin_proto::control::Node>,
     release: Option<String>,
     ready: bool,
     reported_at: Option<i64>,
@@ -4291,7 +4295,7 @@ fn key_rights(perms: &str, prefix: Option<&str>) -> anyhow::Result<azlin_proto::
 async fn key_to_host(
     ctl: &Ctl,
     bucket: &azlin_proto::control::Bucket,
-    block: &azlin_proto::control::Block,
+    block: &signed::Signed<azlin_proto::control::Block>,
     rights: &azlin_proto::creds::KeyRights,
     key: control::NewKey,
     place: &backup_host::Place,
@@ -6411,7 +6415,7 @@ async fn run(
             match cmd {
                 LbCmd::Sync { dry_run } => {
                     if providers::needs_plan_or_yes(out::json(), dry_run, yes) {
-                        let q = "lb sync changes Cloudflare and asks before each delete";
+                        let q = "lb sync changes the records at Cloudflare: see its plan first (--dry-run)";
                         return Err(out::needs_confirmation(q));
                     }
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
@@ -6517,7 +6521,7 @@ async fn run(
                     }
                     FailoverCmd::Enable { dry_run } => {
                         live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                        let a = failover::enable(&cfg, &e, &ctl, dry_run).await?;
+                        let a = failover::enable(&cfg, &e, &ctl, dry_run, yes).await?;
                         out::emit(&a, |a| {
                             action_text(a, |a| {
                                 format!(
@@ -7560,7 +7564,7 @@ async fn run(
                 BackupCmd::Drill { from } => {
                     let data = std::fs::read(&from)
                         .map_err(|err| anyhow::anyhow!("{}: {err}", from.display()))?;
-                    let ex = backup::decode(&secrets::decrypt(&data)?)?;
+                    let ex = backup::open(&secrets::decrypt(&data)?)?;
                     let rep = backup::drill(&ex)?;
                     out::emit(&rep, |r| {
                         let mut s = format!(
@@ -7588,13 +7592,15 @@ async fn run(
                     from,
                     into_env,
                     force,
+                    maker,
                 } => {
                     let into_env = checked_env(into_env)?;
                     // asked in live; the audit row comes after the restore (X-DELTA-OPS-CMD-7)
                     command_spec::ask_live_for(&into_env, yes)?;
                     let data = std::fs::read(&from)
                         .map_err(|err| anyhow::anyhow!("{}: {err}", from.display()))?;
-                    let ex = backup::decode(&secrets::decrypt(&data)?)?;
+                    let ex =
+                        backup::open(&secrets::decrypt(&data)?)?.for_restore(maker.as_deref())?;
                     // a new, empty database is what a disaster restore goes into: it has no tables
                     // yet, which the plain gate would refuse
                     let ctl = ctl_for_apply(&cfg, &into_env).await?;

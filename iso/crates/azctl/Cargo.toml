@@ -60,7 +60,7 @@ rustls = { workspace = true }
 tokio-rustls = { workspace = true }
 aws-lc-rs = { workspace = true }
 rcgen = { workspace = true }
-rusqlite = { workspace = true, features = ["hooks"] }
+rusqlite = { workspace = true, features = ["hooks", "limits"] }
 ed25519-dalek = { workspace = true }
 blake3 = { workspace = true }
 sha2 = { workspace = true }

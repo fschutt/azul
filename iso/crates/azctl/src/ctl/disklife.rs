@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use super::config;
 use super::ops::Ops;
 use super::out::{self, Action};
+use super::signed::Signed;
 use super::servers;
 use super::sites::admin_post;
 use super::target::{Target, TargetKind, Targets};
@@ -485,7 +486,7 @@ pub async fn life(ops: &Ops, env: &str, node: Option<&str>) -> anyhow::Result<Li
     Ok(LifeDoc::from_rows(disks))
 }
 
-async fn node_rows(ops: &Ops, n: &azlin_proto::control::Node) -> anyhow::Result<Vec<DiskRow>> {
+async fn node_rows(ops: &Ops, n: &Signed<Node>) -> anyhow::Result<Vec<DiskRow>> {
     let life: azlin_proto::admin_doc::DiskLifeDoc = ops
         .admin_doc(n, "/admin/disks/life")
         .await

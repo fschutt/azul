@@ -1595,7 +1595,7 @@ pub struct NodeSpec {
 /// way every dev path does it; the caller spawns it. One implementation for processes and VMs.
 pub async fn register_node(
     ctl: &Ctl,
-    block: &azlin_proto::control::Block,
+    block: &super::signed::Signed<azlin_proto::control::Block>,
     box_key: &azlin_proto::keys::BoxKey,
     spec: NodeSpec,
 ) -> anyhow::Result<DevNode> {

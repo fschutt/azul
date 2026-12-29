@@ -5,7 +5,12 @@
 //!
 //! The export is JSON, compressed with brotli and encrypted to the secrets repo's age recipients
 //! by its maker; this module holds what both makers share: the format, the reading of the tables,
-//! the file names and which old exports go.
+//! the signature, the file names and which old exports go.
+//!
+//! An export holds rows and no SQL. It once carried the `create table` statements of its tables, and
+//! whoever opened the file ran them. A server that somebody had broken into could put any statement
+//! there, one that writes a file on the operator's computer among them. The tables are made from this
+//! program's own schema now ([`crate::schema`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +18,7 @@ use crate::hrana::{Client, HranaError, HttpPost, Rows, Value};
 use crate::units::Days;
 
 /// The export's format; a file of another format is refused.
-pub const FORMAT: &str = "azlin-turso-export-v1";
+pub const FORMAT: &str = "azlin-turso-export-v2";
 /// The largest export this code builds or reads, uncompressed. The control plane holds a few MB
 /// at 100 users; an export near this means something else is wrong.
 pub const MAX_EXPORT_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(1 << 30);
@@ -29,15 +34,6 @@ pub const PAGE_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(2_500
 pub const VALUE_JSON_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(64);
 /// Where the exports go in the off-site copy, under its base URL.
 pub const OFFSITE_DIR: &str = "backups/";
-
-/// One `sqlite_master` row: a table's or an index's `create` statement.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SchemaRow {
-    /// `table`, `index`, `view` or `trigger`.
-    pub kind: String,
-    pub name: String,
-    pub sql: String,
-}
 
 /// One table's rows, in rowid order, each value as hrana's typed JSON (`Value::to_json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,8 +75,52 @@ pub struct Export {
     pub env: String,
     /// Unix seconds.
     pub made_at: i64,
-    pub schema: Vec<SchemaRow>,
     pub tables: Vec<TableDump>,
+}
+
+/// `packed`, an export as its maker packed it, with the maker's key and signature in a line before
+/// it. This is what gets sealed to the operator's keys: whoever knows those public keys can seal a
+/// file of his own, so the seal alone says nothing about who made it.
+#[must_use]
+pub fn sign(packed: &[u8], key: &ed25519_dalek::SigningKey) -> Vec<u8> {
+    let maker = crate::b64(key.verifying_key().as_bytes());
+    let sig = crate::keys::ed::sign_b64(key, &signed_text(packed));
+    let mut out = format!("{FORMAT} {maker} {sig}\n").into_bytes();
+    out.extend_from_slice(packed);
+    out
+}
+
+/// The public key that made `file` (a file of [`sign`]) and the packed export in it.
+///
+/// # Errors
+/// It is no such file, or the signature does not fit.
+pub fn signed_by(file: &[u8]) -> Result<(String, &[u8]), String> {
+    let not_ours = || format!("this is no signed backup ({FORMAT})");
+    // the line before the export: the format, a key and a signature, 200 bytes at most
+    let end = file
+        .iter()
+        .take(256)
+        .position(|b| *b == b'\n')
+        .ok_or_else(not_ours)?;
+    let (line, packed) = file.split_at(end);
+    let packed = packed.get(1..).unwrap_or_default();
+    let line = std::str::from_utf8(line).map_err(|_| not_ours())?;
+    let mut words = line.split(' ');
+    let (Some(FORMAT), Some(maker), Some(sig), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        return Err(not_ours());
+    };
+    crate::keys::ed::verify_b64(maker, &signed_text(packed), sig)
+        .map_err(|e| format!("the signature of the backup does not fit: {e}"))?;
+    Ok((maker.to_string(), packed))
+}
+
+fn signed_text(packed: &[u8]) -> Vec<u8> {
+    let mut text = FORMAT.as_bytes().to_vec();
+    text.push(0);
+    text.extend_from_slice(blake3::hash(packed).as_bytes());
+    text
 }
 
 /// A table name inside double quotes, any quote in it doubled: a name read from the database
@@ -102,36 +142,26 @@ pub fn plain_env(env: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Reads every exported table of the control database `db` at `now`, as made in `env`.
+/// Reads every table of our schema in the control database `db` at `now`, as made in `env`. A table
+/// that is none of ours stays out ([`strange_tables`] names it): somebody else made it, and a restore
+/// could not fill it.
 pub async fn read_export<H: HttpPost>(
     db: &Client<H>,
     env: &str,
     now: i64,
 ) -> Result<Export, HranaError> {
-    let master = db
-        .query(
-            "select type, name, sql from sqlite_master where sql is not null order by case type when 'table' then 0 else 1 end, name",
-            vec![],
-        )
-        .await?;
-    let mut schema = Vec::new();
-    for r in master.iter() {
-        let name = r.str("name");
-        let table_of = r.str("type") != "table";
-        if !exported(&name) || (table_of && name.starts_with("sqlite_")) {
-            continue;
-        }
-        schema.push(SchemaRow {
-            kind: r.str("type"),
-            name,
-            sql: r.str("sql"),
-        });
-    }
-    let names: Vec<String> = schema
-        .iter()
-        .filter(|s| s.kind == "table")
-        .map(|s| s.name.clone())
-        .collect();
+    read_tables(db, env, now, &crate::schema::tables()).await
+}
+
+/// [`read_export`] of the tables `ours`.
+pub async fn read_tables<H: HttpPost>(
+    db: &Client<H>,
+    env: &str,
+    now: i64,
+    ours: &std::collections::BTreeSet<String>,
+) -> Result<Export, HranaError> {
+    let mut names = table_names(db).await?;
+    names.retain(|n| ours.contains(n));
     // Every page is its own request (no stream holds one snapshot), so rows written while the
     // export runs are read in some tables and not in others. The tables are read children first:
     // a parent and its child written between two reads leave the parent in the export and the
@@ -161,7 +191,6 @@ pub async fn read_export<H: HttpPost>(
             format: FORMAT.into(),
             env: env.to_string(),
             made_at: now,
-            schema,
             tables,
         });
     }
@@ -171,6 +200,24 @@ pub async fn read_export<H: HttpPost>(
     Err(HranaError::Protocol(format!(
         "the export is not whole: {said}, and it changed with each of {EXPORT_TRIES} reads (rows were written while it was read): run it again"
     )))
+}
+
+/// The tables of `db` that are none of ours and so stay out of an export, as text that is safe to
+/// show: whoever makes the export says so.
+pub async fn strange_tables<H: HttpPost>(db: &Client<H>) -> Result<Vec<String>, HranaError> {
+    let ours = crate::schema::tables();
+    Ok(table_names(db)
+        .await?
+        .iter()
+        .filter(|n| exported(n) && !ours.contains(*n))
+        .map(|n| crate::scrub::visible(n))
+        .collect())
+}
+
+async fn table_names<H: HttpPost>(db: &Client<H>) -> Result<Vec<String>, HranaError> {
+    let sql = "select name from sqlite_master where type = 'table' and sql is not null order by name";
+    let there = db.query(sql, vec![]).await?;
+    Ok(there.iter().map(|r| r.str("name")).collect())
 }
 
 /// How many times an export is read at most before it is refused for rows written while it was
