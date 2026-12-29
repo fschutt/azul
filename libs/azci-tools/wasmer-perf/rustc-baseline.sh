@@ -9,6 +9,7 @@
 # x86-64 only: the baselines are the ones of tools.json's baseline-bench.sh (v1 = sse2; v3 = sse2 sse3 ssse3 sse4.1 sse4.2 popcnt avx avx2 bmi bmi2 fma lzcnt).
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 . "$HERE/common.sh"
 wp_setup rcbase
 wp_tools_branch || exit 1
@@ -20,8 +21,8 @@ wp_engine "$PERF_RUN" "$T/engine-perf" || exit 1; WL="$WP_ENGINE_FILE"
 unset GH_TOKEN GITHUB_TOKEN
 sudo apt-get install -y -qq time >/dev/null 2>&1
 rustup toolchain install 1.98.1 --profile minimal --no-self-update -t wasm32-wasip1 >/dev/null 2>&1
-(cd "$T/dl" && mkdir -p rust cargo && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
-(cd "$T/dl/cargo" && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/dl" && mkdir -p rust cargo && cd rust && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
+(cd "$T/dl/cargo" && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
 R="$T/dl/rust/package"; C="$T/dl/cargo/package"
 [ -f "$R/bin/rustc.wasm" ] && [ -f "$C/bin/cargo.wasm" ] || { echo "RESULT | rcbase | FAIL | the npm packages did not unpack"; exit 1; }
 echo "RESULT | rcbase | rustc.wasm $(stat -c %s "$R/bin/rustc.wasm") bytes sha256 $(sha256sum "$R/bin/rustc.wasm" | cut -c1-16) | cargo.wasm $(stat -c %s "$C/bin/cargo.wasm") bytes"

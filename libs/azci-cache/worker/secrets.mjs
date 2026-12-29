@@ -1,4 +1,4 @@
-// Prints the secrets of the Worker (the read-only token of the cache database and, when given, the write token of the counter database with the key of the visitor marks) as the JSON that `wrangler secret bulk` reads from stdin. The values come from the
+// Prints the secrets of the Worker (the read-only token of the cache database and, when given, the write token of the counter database with the key of the visitor marks) as the JSON that `cloudflare.py deploy --secrets` reads from stdin. The values come from the
 // environment of this one process; nothing is written to a file or to the terminal.
 const { TURSO_READ_URL, TURSO_READ_TOKEN } = process.env;
 if (!TURSO_READ_URL || !TURSO_READ_TOKEN) {

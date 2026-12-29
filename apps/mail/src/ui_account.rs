@@ -250,6 +250,17 @@ impl AccountEditor {
         !kept
     }
 
+    /// The answer to the question about the servers `hosts` ([`hosts_question`]).
+    fn answer_hosts(&mut self, hosts: Vec<String>, answer: HostsAnswer) {
+        match answer {
+            HostsAnswer::Send => self.form.approved.extend(hosts),
+            // the usual names at the domain of the address stand in the fields again, and the person can type others
+            HostsAnswer::Keep => self.form.discovered = None,
+        }
+        self.drawn = self.form.defaults();
+        self.error.clear();
+    }
+
     /// The sending settings the form describes: the route and STARTTLS, then DKIM.
     fn sending_settings(&self) -> Result<SendSettings, String> {
         let applied = self.sending.apply(&self.settings)?;
@@ -489,6 +500,9 @@ fn form_error(e: &account::FormError) -> String {
         account::FormError::PlainNotLocal(host) => {
             t_args("azmail-form-plain-not-local", &[("host", Arg::from(host.as_str()))])
         }
+        account::FormError::OtherHosts(hosts) => {
+            t_args("azmail-form-other-hosts", &[("hosts", Arg::from(hosts.join(", ")))])
+        }
         account::FormError::NoTokenServer => t("azmail-form-no-token-server"),
         account::FormError::BadTokenServer(why) => why.clone(),
         account::FormError::NoDrive => t("azmail-form-no-drive"),
@@ -672,6 +686,20 @@ struct FieldRef {
 struct FlagRef {
     app: RefAny,
     flag: Flag,
+}
+
+/// Whether the password may go to servers that only DNS names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostsAnswer {
+    Send,
+    Keep,
+}
+
+/// A button of [`hosts_question`]: a yes counts for the servers that the question named.
+struct HostsRef {
+    app: RefAny,
+    hosts: Vec<String>,
+    answer: HostsAnswer,
 }
 
 fn label(text: &str) -> Dom {
@@ -923,11 +951,64 @@ fn azlin_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
     ))
 }
 
-/// Step 2: the incoming server (an Azlin account's drive: [`azlin_fields`]).
-fn server_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
-    if editor.form.azlin {
-        return azlin_fields(s, editor, app);
+/// The words of [`hosts_question`].
+fn hosts_words(editor: &AccountEditor, hosts: &[String]) -> String {
+    let domain = account::email_domain(&editor.form.email).unwrap_or_default();
+    t_args(
+        "azmail-acct-other-hosts",
+        &[("domain", Arg::from(domain)), ("hosts", Arg::from(hosts.join(", ")))],
+    )
+}
+
+/// The question about servers that lie outside of the address's domain and that only DNS names ([`AccountForm::hosts_to_ask`]): whoever runs the network
+/// answers DNS. `None` when there is nothing to ask.
+fn hosts_question(editor: &AccountEditor, app: &RefAny) -> Option<Dom> {
+    let hosts = editor.form.hosts_to_ask();
+    if hosts.is_empty() {
+        return None;
     }
+    let button = |text: &str, answer: HostsAnswer, id: AzString| {
+        let data = RefAny::new(HostsRef {
+            app: app.clone(),
+            hosts: hosts.clone(),
+            answer,
+        });
+        Button::create(l10n::label(text))
+            .with_on_click(data, on_hosts_answer as ButtonOnClickCallbackType)
+            .dom()
+            .with_id(id)
+    };
+    Some(
+        Dom::create_div()
+            .with_css("display: flex; flex-direction: column; margin-bottom: 8px;")
+            .with_child(Dom::create_span_with_text(hosts_words(editor, &hosts)).with_css("font-size: 13px;"))
+            .with_child(
+                Dom::create_div()
+                    .with_css("display: flex; flex-direction: row; margin-top: 8px;")
+                    .with_child(button("azmail-acct-other-hosts-keep", HostsAnswer::Keep, ids::ACCT_HOSTS_KEEP))
+                    .with_child(Dom::create_div().with_css("width: 8px;"))
+                    .with_child(button("azmail-acct-other-hosts-send", HostsAnswer::Send, ids::ACCT_HOSTS_SEND)),
+            ),
+    )
+}
+
+/// Step 2: the incoming server, or an Azlin account's drive, under the question about a server that only DNS names.
+fn server_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
+    let fields = if editor.form.azlin {
+        azlin_fields(s, editor, app)
+    } else {
+        incoming_fields(s, editor, app)
+    };
+    match hosts_question(editor, app) {
+        Some(question) => Dom::create_div()
+            .with_css("display: flex; flex-direction: column;")
+            .with_child(question)
+            .with_child(fields),
+        None => fields,
+    }
+}
+
+fn incoming_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
     let f = &editor.form;
     let d = &editor.drawn;
     let default_folder = account::account_id(&f.email)
@@ -1490,6 +1571,24 @@ extern "C" fn on_field(mut data: RefAny, _info: CallbackInfo, state: TextInputSt
     }
 }
 
+/// "Send it there" or "Don't send" under [`hosts_question`].
+extern "C" fn on_hosts_answer(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some((mut app, hosts, answer)) = data
+        .downcast_ref::<HostsRef>()
+        .map(|r| (r.app.clone(), r.hosts.clone(), r.answer))
+    else {
+        return Update::DoNothing;
+    };
+    let Some(mut s) = app.downcast_mut::<MailApp>() else {
+        return Update::DoNothing;
+    };
+    let Some(editor) = s.editor.as_mut() else {
+        return Update::DoNothing;
+    };
+    editor.answer_hosts(hosts, answer);
+    Update::RefreshDom
+}
+
 /// Leaving the address field redraws the page when the address changed what the empty fields
 /// stand for (the provider's servers and note).
 extern "C" fn on_email_done(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> Update {
@@ -1546,7 +1645,7 @@ pub(crate) fn discovered(s: &mut MailApp, email: &str, found: Option<azmail_core
                 editor.form.incoming = preferred;
             }
         }
-        editor.form.discovered = Some((email.to_string(), found));
+        editor.form.set_discovered(email, found);
         editor.drawn = editor.form.defaults();
     }
 }
@@ -2004,3 +2103,7 @@ mod tests {
 #[cfg(test)]
 #[path = "ui_account_relay_test.rs"]
 mod ui_account_relay_test;
+
+#[cfg(test)]
+#[path = "ui_account_hosts_test.rs"]
+mod ui_account_hosts_test;

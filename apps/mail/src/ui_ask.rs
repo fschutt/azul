@@ -279,7 +279,10 @@ extern "C" fn on_confirm(mut data: RefAny, mut info: CallbackInfo, event: Standa
             (Some(Ask::DeleteForGood { folder, uids }), true) if ui_main::shows_azlin(s) => {
                 crate::spawn_azlin(s, &mut info, app, crate::AzlinAction::Delete { folder, uids });
             }
-            (Some(Ask::Link { href, .. }), true) => ui_fraud::open_web(&href),
+            (Some(Ask::Link { href, .. }), true) => {
+                // drop: the notice says why it did not open, and the window is drawn again either way
+                let _ = ui_fraud::open_web(s, &href);
+            }
             (Some(Ask::File { index, wish, .. }), true) => match wish {
                 FileWish::Open => crate::ui_share::share_attachment(s, &mut info, index, true),
                 FileWish::Save => crate::ui_share::save_attachment(s, &app, index),

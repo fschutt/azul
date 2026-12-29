@@ -826,7 +826,7 @@ fn signer_pool_refuses_a_key_off_the_list_and_a_file_that_is_not_its_hash() {
     let damaged = m.keep(&spec("rand"), Some(&member));
     let blob = &damaged.outputs[0].blob;
     let hex = blob.split_once('-').unwrap().1;
-    let path = m.dir.join(format!("v{}", crate::cache::FORMAT)).join("blobs").join(&hex[..2]).join(blob);
+    let path = m.dir.join(format!("v{}", crate::cache::FORMAT)).join("checked-blobs").join(&hex[..2]).join(blob);
     let mut bytes = fs::read(&path).unwrap();
     bytes[0] ^= 0xff;
     fs::write(&path, bytes).unwrap();

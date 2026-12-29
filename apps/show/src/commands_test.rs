@@ -135,8 +135,8 @@ fn opening_a_deck_marks_whether_its_file_exists() {
 #[test]
 fn an_export_is_named_after_the_deck_with_what_a_file_system_refuses_replaced() {
     assert_eq!(export_name("Quarterly plan", "show"), "Quarterly plan.show");
-    assert_eq!(export_name("Q1/Q2: plan", "pdf"), "Q1-Q2_ plan.pdf");
-    assert!(export_name("", "pdf").ends_with(".pdf"));
+    assert_eq!(export_name("Q1/Q2: plan", "pdf"), "Q1_Q2_ plan.pdf");
+    assert_eq!(export_name("", "pdf"), "presentation.pdf");
 }
 
 #[test]

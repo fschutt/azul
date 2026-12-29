@@ -306,6 +306,12 @@ pub fn after_change(before: &RichTextEditorState, after: &RichTextEditorState) -
     }
 }
 
+/// Whether `command` leaves the text as it is. Example: a person reads a document that only its host may change, and Copy still works there.
+#[must_use]
+pub const fn leaves_the_text(command: &RichTextCommand) -> bool {
+    matches!(command, RichTextCommand::Copy)
+}
+
 /// Applies `commands` to the document in `editor`. `true` when the document changed: the app then asks for a new page. The editor works
 /// on the caret and the selection as they were before the button took the focus, and puts all three back by itself. The caller must have folded
 /// what was typed and not reported yet into `editor` first (`RichTextEditorState::sync`).

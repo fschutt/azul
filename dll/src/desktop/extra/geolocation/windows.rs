@@ -170,7 +170,7 @@ mod imp {
             *mut ComPtr,
         ) -> Hresult;
 
-        let Ok(ole32) = (unsafe { libloading::Library::new("ole32.dll") }) else {
+        let Ok(ole32) = crate::desktop::system_library("ole32.dll") else {
             return;
         };
         let co_init = match unsafe { ole32.get::<CoInitializeEx>(b"CoInitializeEx\0") } {

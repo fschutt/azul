@@ -22,7 +22,7 @@ OUT="$PWD/azci-out/engine"
 mkdir -p "$T"/{dl,tools,bin,work,c,wd} "$OUT"
 SECTIONS="${SECTIONS:-compile latency memory fork journal mem64}"
 ARCH="$(uname -m)"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 has() { case " $SECTIONS " in *" $1 "*) return 0;; *) return 1;; esac; }
 echo "runner: $ARCH, $(nproc) cpus, sections: $SECTIONS"
 
@@ -54,7 +54,7 @@ if get "$T/dl/wasixcc.tar.gz" "https://github.com/wasix-org/wasixcc/releases/dow
   echo "wasixcc tarball sha256 $(sha256sum "$T/dl/wasixcc.tar.gz" | cut -c1-64)"
   tar -xzf "$T/dl/wasixcc.tar.gz" -C "$T/wasixcc/dl"
   "$(find "$T/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$T/wasixcc/bin" >/dev/null 2>&1
-  GITHUB_TOKEN="$KEEP_TOKEN" "$T/wasixcc/bin/wasixccenv" download-all >"$T/wasixcc/download.log" 2>&1 || echo "wasixccenv download-all failed: $(tail -n 2 "$T/wasixcc/download.log" | tr '\n' ' ' | cut -c1-200)"
+  azci_pin_wasixcc "$T/wasixcc-toolchain" >"$T/wasixcc/download.log" 2>&1 || echo "the toolchain of wasixcc did not come: $(tail -n 2 "$T/wasixcc/download.log" | tr '\n' ' ' | cut -c1-200)"
 else
   echo "no wasixcc for $WX"
 fi
@@ -262,8 +262,8 @@ ls -la "$C"/*.wasm 2>/dev/null | awk '{print "  " $NF " " $5}'
 
 echo "=================== the store tools (rustc 1.98.1, cargo 0.99.0, node-quickjs 0.2.5, jq 1.8.1, awk)"
 mkdir -p "$T/tools/rust" "$T/tools/cargo"
-(cd "$T/tools/rust" && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
-(cd "$T/tools/cargo" && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/tools/rust" && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
+(cd "$T/tools/cargo" && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
 get "$T/tools/node-quickjs.webc" https://cdn.wasmer.io/webcimages/812c1d8078e47291e1f024588d818aed4fedeaa3b8db03e411b5ea3a540ab124.webc || echo "no node-quickjs"
 if has compile; then
   # jq and awk are built from source with wasixcc, as ingest.sh does

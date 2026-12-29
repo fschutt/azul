@@ -91,16 +91,15 @@ fn a_file_of_a_repository_has_its_key_under_the_repositorys_folder() {
 
 #[test]
 fn a_folder_of_repositories_is_not_a_repository_and_lists_them() {
-    let base = fresh("status");
-    folder(&base, "one", true);
-    // there may be no git on the machine that runs the test: then the answer is "unavailable", not a list
-    match status(&base) {
-        Status::Repositories(list) => {
-            assert_eq!(list.len(), 1);
-            assert_eq!(list[0].path, "one");
-            assert_eq!(list[0].changes, 0, "a .git folder with nothing in it lists no changes");
-        }
-        Status::Unavailable(_) | Status::NoRepository => {}
-        Status::Repository { .. } => panic!("the temp folder lies in no repository"),
-    }
+    let bed = azlin_foreign_folder::hostile::Bed::new();
+    let one = bed.repository("projects/one", &[("a", "")]);
+    std::fs::write(one.join("new"), "").expect("a file");
+    let base = bed.path().join("projects");
+    folder(&base, "damaged", true);
+    let Status::Repositories(list) = status(&base) else { panic!("a folder of repositories") };
+    assert_eq!(list.iter().map(|repo| repo.path.as_str()).collect::<Vec<_>>(), ["damaged", "one"]);
+    assert!(matches!(list[0].changes, Count::NotKnown(_)), "a .git folder with nothing in it is not read as one without changes");
+    assert_eq!((list[1].branch.as_deref(), &list[1].changes), (Some("main"), &Count::Known(1)));
+    folder(&bed.path(), "empty", false);
+    assert_eq!(status(&bed.path().join("empty")), Status::NoRepository);
 }

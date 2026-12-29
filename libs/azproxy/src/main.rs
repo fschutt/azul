@@ -35,7 +35,13 @@ fn read_stdin(cap: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+azlin_system_dll::own_imports!();
+
 fn main() {
+    if let Err(error) = azlin_system_dll::system_folder_only() {
+        let _ = writeln!(io::stderr(), "azproxy: Windows refused to take its libraries from its own folder only (error {error})");
+        std::process::exit(1);
+    }
     let args: Result<Vec<String>, OsString> = std::env::args_os().skip(1).map(OsString::into_string).collect();
     let Ok(args) = args else {
         let _ = writeln!(io::stderr(), "azproxy: the arguments must be UTF-8 text");

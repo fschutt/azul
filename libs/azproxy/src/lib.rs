@@ -45,9 +45,9 @@ pub mod acme_serve;
 pub mod acme_site;
 pub mod address;
 pub mod adopt;
+pub mod alert;
 pub mod answers;
 #[cfg(feature = "server")]
-pub mod alert;
 pub mod app;
 pub mod app_database;
 pub mod app_jobs;
@@ -126,6 +126,7 @@ pub mod line_command;
 pub mod link;
 #[cfg(all(feature = "server", any(test, feature = "link-sim")))]
 pub mod link_sim;
+pub mod mayhave;
 pub mod mcp;
 pub mod memory;
 pub mod folders;
@@ -148,6 +149,7 @@ pub mod outside;
 pub mod pause;
 pub mod package;
 pub mod packager;
+pub mod repofolder;
 pub mod template_parts;
 pub mod pagefile;
 pub mod pages;

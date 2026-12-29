@@ -16,7 +16,7 @@ use std::{
 
 use azlin_drop::{handover::to_hex, suite::Sha256Stream, DropSecret};
 use azul_storage::{
-    verbs::{stream::get_stream, Control, OpsErrorKind},
+    verbs::{stream::open_stream, Control, OpsErrorKind},
     Drive,
 };
 
@@ -62,7 +62,7 @@ fn check_opened(entry: &Entry, path: &Path, opened: &Metadata) -> io::Result<()>
     if !opened.is_file() {
         return Err(io::Error::other("it is no longer a file"));
     }
-    if entry.inode == 0 || entry.inode == identity(opened).1 {
+    if entry.inode == 0 || entry.identity() == identity(opened) {
         return Ok(());
     }
     let parent = path.parent().unwrap_or(path);
@@ -92,7 +92,8 @@ pub fn settled(entry: &Entry) -> bool {
 
 fn same_file_state(a: &Entry, b: &Entry) -> bool {
     a.size == b.size
-        && (a.mtime, a.mtime_nanos, a.ctime, a.ctime_nanos, a.inode) == (b.mtime, b.mtime_nanos, b.ctime, b.ctime_nanos, b.inode)
+        && a.identity() == b.identity()
+        && (a.mtime, a.mtime_nanos, a.ctime, a.ctime_nanos) == (b.mtime, b.mtime_nanos, b.ctime, b.ctime_nanos)
 }
 
 /// Whether the index knows this file as it is now.
@@ -206,7 +207,7 @@ impl<'a> PackSource<'a> {
                 let mut before = Entry::new(entry.path.clone(), Kind::File);
                 describe(&mut before, &meta);
                 before.settled = settled(&before);
-                if entry.inode != before.inode {
+                if entry.identity() != before.identity() {
                     self.replaced = true;
                     self.next_name(at);
                 }
@@ -319,7 +320,7 @@ impl Read for PackSource<'_> {
 pub fn hash_file(path: &Path, found: &Entry) -> Option<String> {
     let mut file = open_file(path).ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || identity(&meta).1 != found.inode {
+    if !meta.is_file() || identity(&meta) != found.identity() {
         return None;
     }
     let mut sha = Sha256Stream::new();
@@ -484,7 +485,7 @@ pub fn replay(
             written: 0,
             error: None,
         };
-        let got = get_stream(drive, &pack_key(base, &pack.name), &mut cutter, Some(secret), false, &[], &Control::none());
+        let got = open_stream(drive, &pack_key(base, &pack.name), &mut cutter, secret, &Control::none());
         report.bytes += cutter.written;
         if let Some(e) = cutter.error.take() {
             let code = if e.kind() == io::ErrorKind::StorageFull { "disk-full" } else { "io" };
@@ -531,3 +532,7 @@ pub fn replay(
     }
     Ok(report)
 }
+
+#[cfg(all(test, unix))]
+#[path = "dir_pack_test.rs"]
+mod dir_pack_test;

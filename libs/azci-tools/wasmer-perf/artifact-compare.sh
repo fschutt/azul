@@ -19,6 +19,7 @@
 # FUNCS="231425 231428 ...": function indexes of rustc.wasm to describe (size, loops, calls, loads) with progs/wasm-func-info.py.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 . "$HERE/common.sh"
 wp_setup acmp
 wp_tools_branch || exit 1
@@ -35,15 +36,15 @@ sudo apt-get install -y -qq time >/dev/null 2>&1
 echo "RESULT | acmp | engines | timed: run $STORE_RUN $("$W" --version) | compile and profile: run $PERF_RUN $("$WP" --version)"
 
 # the modules of the workloads
-(cd "$T/dl" && mkdir -p rust cargo && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
-(cd "$T/dl/cargo" && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/dl" && mkdir -p rust cargo && cd rust && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
+(cd "$T/dl/cargo" && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
 R="$T/dl/rust/package"; C="$T/dl/cargo/package"
 if [ -n "${FUNCS:-}" ] && [ -f "$R/bin/rustc.wasm" ]; then
   echo "RESULT | acmp | functions | what the hot generated functions of rustc.wasm are (index space as perf names them; no name section)"
   python3 -I "$HERE/progs/wasm-func-info.py" "$R/bin/rustc.wasm" $FUNCS | sed 's/^/RESULT | acmp | function | /'
 fi
 toolurl() { python3 -I -c 'import json,sys; print(next(t["url"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == sys.argv[2]))' "$TB/libs/azci-tools/tools.json" "$1"; }
-case " $WORKLOADS " in *" clang "*) wp_get "$T/dl/clang.webc" "$(toolurl clang)" || echo "RESULT | acmp | clang.webc | download failed";; esac
+case " $WORKLOADS " in *" clang "*) get "$T/dl/clang.webc" "$(toolurl clang)" || echo "RESULT | acmp | clang.webc | download failed";; esac
 
 echo "=================== the stored artifacts (run $ARTIFACT_RUN)"
 python3 -I - "$AJ" <<'PYA'
@@ -217,7 +218,7 @@ fi
 if case " $WORKLOADS " in *" clang "*) true;; *) false;; esac && [ -s "$T/dl/clang.webc" ] && ! late; then
   echo "=================== workload clang: sqlite3.c to a wasm32 object, -O2, the clang of the clang/clang package"
   mkdir -p "$T/csrc"
-  wp_get "$T/csrc/sqlite.zip" https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && python3 -I -m zipfile -e "$T/csrc/sqlite.zip" "$T/csrc"
+  get "$T/csrc/sqlite.zip" https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && python3 -I -m zipfile -e "$T/csrc/sqlite.zip" "$T/csrc"
   SQL="$(find "$T/csrc" -name sqlite3.c | head -n 1)"
   [ -n "$SQL" ] || { echo "RESULT | acmp | clang | FAIL | no sqlite3.c"; SQL=""; }
   if [ -n "$SQL" ]; then

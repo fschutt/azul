@@ -20,13 +20,9 @@ temp-dir 1 apps/code/src/actions_repeat_test.rs
 temp-dir 2 apps/code/src/app_text_test.rs
 temp-dir 2 apps/code/src/commands_test.rs
 temp-dir 2 apps/code/src/compile_test.rs
-temp-dir 1 apps/code/src/filter_test.rs
 temp-dir 1 apps/code/src/format_test.rs
 temp-dir 1 apps/code/src/git_repos_test.rs
-temp-dir 1 apps/code/src/git_status_test.rs
-temp-dir 1 apps/code/src/git_test.rs
 temp-dir 2 apps/code/src/navigate_test.rs
-temp-dir 1 apps/code/src/origin_test.rs
 temp-dir 1 apps/code/src/popup_ops_test.rs
 temp-dir 3 apps/code/src/repo_test.rs
 temp-dir 1 apps/code/src/storage.rs
@@ -246,6 +242,7 @@ temp-dir 1 libs/deliver/src/testdir.rs
 temp-dir 1 libs/erp-core/src/local_db_test.rs
 temp-dir 1 libs/erp-core/tests/registry_ddl.rs
 temp-dir 1 libs/erp-core/tests/registry_turso.rs
+temp-dir 1 libs/foreign-folder/src/own.rs
 temp-dir 2 libs/forge-ui/src/accounts_page_test.rs
 temp-dir 1 libs/forge-ui/src/copy_test.rs
 temp-dir 1 libs/forge-ui/src/place_test.rs

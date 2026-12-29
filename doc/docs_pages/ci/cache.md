@@ -47,6 +47,15 @@ azci cache sync build-1
 azci cache sync build-1 --pull
 ```
 
+An entry of another machine passes the same check in `azci cache sync` and in a build: a key of the pool list signed it, it is for the crate that was asked, and each file has the digest that the entry names. azci prints the entries that it refused, each with the reason, and ends with 1.
+
+To use the entries of your own machines without a pool list, write this into `ci.toml` in the folder of azci, on each machine that takes entries:
+
+```toml
+[cache]
+peer_trust = "owner"
+```
+
 Ask other machines for an entry before compiling:
 
 ```bash
@@ -98,7 +107,7 @@ azci cache purge --yes
 - `azci cache summary [--since TIME]`: one line (default the last hour).
 - `azci cache env [--dir DIR] [--peers LIST]`: lines that turn the cache on.
 - `azci cache suggest [FILE] [--called] [--json]`: folders worth a cache.
-- `azci cache sync NODE [--push | --pull] [--dir DIR]`: copy the entries one side lacks.
+- `azci cache sync NODE [--push | --pull] [--dir DIR]`: copy the entries one side lacks. Each side checks what it gets.
 - `azci cache pull [--all | --lock FILE | --graph PACKAGE | ci:push | FILE.yml] [--workers N] [--max-mb N] [--keep-free-mb N] [--dry]`.
 - `azci cache step restore|save|list|drop`: step caches; `--deps`, `--outputs`, `--bust TEXT`.
 - `azci cache gc`: delete the oldest entries until the folder is at 90 percent of its limit. `azci cache purge --yes`: delete all.

@@ -10,6 +10,7 @@
 #   2. a C program (dynamic-main) loads it with dlopen and looks up the symbol rustc looks for (__rustc_proc_macro_decls_*__).
 # STAGE=src stops after the source, STAGE=std after the std build.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 S="${RUNNER_TEMP:-$HOME}/azci-procmacro"
 mkdir -p "$S"
@@ -17,7 +18,7 @@ mkdir -p "$S"
 wx_setup "$S" || { echo "setup failed"; exit 1; }
 PW="$W"
 mkdir -p "$S/stock-dl"
-wx_get "$S/stock.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
+get "$S/stock.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$S/stock.tar.gz" -C "$S/stock-dl"
 SW="$S/stock-dl/bin/wasmer"
 TAG='v2026-09-18.1+rust-1.97'

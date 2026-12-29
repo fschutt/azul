@@ -156,8 +156,7 @@ def fetch_tool(name, tools_dir):
         env_sh = tools_dir / "wasix" / "env.sh"
         if not env_sh.exists():
             bin_dir = fetch_tool("wasixcc", tools_dir)
-            tag = json.loads(TOOLS_JSON.read_text())["wasix_build"]["toolchain"]
-            r = subprocess.run(["bash", str(ROOT / "lib" / "setup-wasix.sh"), str(tools_dir / "wasix"), str(bin_dir), tag], capture_output=True, text=True)
+            r = subprocess.run(["bash", str(ROOT / "lib" / "setup-wasix.sh"), str(tools_dir / "wasix"), str(bin_dir)], capture_output=True, text=True)
             if r.returncode or not env_sh.exists():
                 raise Skip("setting up the WASIX toolchain failed: " + ((r.stderr or r.stdout).strip().splitlines() or ["no output"])[-1][:200])
         return env_sh

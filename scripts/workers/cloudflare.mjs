@@ -1,15 +1,13 @@
-// What a deploy asks Cloudflare itself: whose account holds the zone, which Worker has an address, which version is live and with
-// which bindings. The deploy goes through Wrangler. Going back goes through this file, because Wrangler asks a question when a
-// secret changed since, and without a terminal its answer is "no", with the exit code of a success.
+// What a deploy asks Cloudflare: whose account holds the zone, which Worker has an address, which version is live and with which bindings, and how it goes
+// back to a version. The upload itself is cloudflare.py.
 
-import { Stop, wrangler } from "./programs.mjs";
-import { readFileSync } from "node:fs";
+import { Stop, login } from "./programs.mjs";
 
 export const ZONE = "azlin.io";
 
 /**
  * The address of the stand-ins of a test: the loopback only, so that no setting can send a token elsewhere. The programs must be
- * stand-ins as well: with the real Wrangler behind it, a setting that was left over would turn off the checks of a real deploy.
+ * stand-ins as well: with the real programs behind it, a setting that was left over would turn off the checks of a real deploy.
  */
 export function testOrigin() {
   const value = process.env.AZLIN_WORKERS_TEST;
@@ -18,21 +16,6 @@ export function testOrigin() {
   if (!programs || process.env.PATH.split(":")[0] !== programs) throw new Stop("AZLIN_WORKERS_TEST is set, and this is not a test. Unset it");
   if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(value)) throw new Stop("AZLIN_WORKERS_TEST is not an address of this computer");
   return value;
-}
-
-function login() {
-  const file = process.env.CF_API_TOKEN_FILE;
-  if (!process.env.CLOUDFLARE_API_TOKEN && file) process.env.CLOUDFLARE_API_TOKEN = readFileSync(file, "utf8").trim();
-  const answer = wrangler(["auth", "token", "--json"]);
-  let token = null;
-  try {
-    const found = JSON.parse(answer.out);
-    if (found.type !== "api_key") token = found.token;
-  } catch {
-    // not logged in: no JSON
-  }
-  if (!answer.ok || !token) throw new Stop("not logged in to Cloudflare. Run: npx wrangler@4.168.0 login");
-  return token;
 }
 
 export async function openCloudflare() {
@@ -45,7 +28,7 @@ export async function openCloudflare() {
       try {
         return await once(method, path, body, whole);
       } catch (error) {
-        // A login lives for about an hour and may end while this runs: Wrangler takes a new one when it is asked.
+        // A token may end while this runs, and its file holds a new one then.
         const ended = error.status === 401 || error.status === 403;
         const later = ended || error.status === undefined || error.status === 429 || error.status >= 500;
         if (n >= (ended ? 2 : 4) || !later) throw error;
@@ -121,18 +104,6 @@ export async function openCloudflare() {
       if (now !== version) throw new Stop(`Cloudflare took the change, but ${now} is live, not ${version}`);
     },
   };
-}
-
-/** The bindings of a build: Wrangler writes the whole upload to a file, and its first part is the metadata. */
-export function builtBindings(form) {
-  const text = form.toString("latin1");
-  const at = text.indexOf('name="metadata"');
-  const start = text.indexOf("\r\n\r\n", at) + 4;
-  const end = text.indexOf("\r\n--", start);
-  if (at < 0 || start < 4 || end < 0) throw new Stop("the build has no metadata: the pinned Wrangler writes another form now");
-  const { bindings } = JSON.parse(Buffer.from(text.slice(start, end), "latin1").toString("utf8"));
-  if (!Array.isArray(bindings)) throw new Stop("the metadata of the build has no bindings");
-  return bindings;
 }
 
 /**

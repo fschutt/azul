@@ -256,11 +256,8 @@ mod hid_dll {
 
     fn hid() -> Option<&'static HidDll> {
         HID.get_or_init(|| unsafe {
-            use winapi::um::libloaderapi::{GetProcAddress, LoadLibraryW};
-            let lib = LoadLibraryW(wide("hid.dll").as_ptr());
-            if lib.is_null() {
-                return None;
-            }
+            use winapi::um::libloaderapi::GetProcAddress;
+            let lib = azul_core::system_dll::load("hid.dll").ok()?.as_ptr().cast();
             let serial = GetProcAddress(lib, b"HidD_GetSerialNumberString\0".as_ptr().cast());
             let feature = GetProcAddress(lib, b"HidD_GetFeature\0".as_ptr().cast());
             if serial.is_null() || feature.is_null() {

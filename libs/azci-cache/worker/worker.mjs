@@ -44,6 +44,7 @@
 // a Worker that lies is refused there.
 
 import { Buffer } from "node:buffer";
+import { overHttp, unknownQuery } from "../../azci-site/door.mjs";
 import { shell } from "../../azci-site/site.mjs";
 
 const KEY = "[0-9]{1,5}-[0-9a-f]{8,128}";
@@ -104,13 +105,17 @@ function fromEdge(env) {
 }
 
 async function handle(request, env, ctx) {
+  const toHttps = overHttp(request.url);
+  if (toHttps) return toHttps;
   const { pathname } = new URL(request.url);
   const head = request.method === "HEAD" && pathname === "/";
   if (request.method !== "GET" && !head) return plain(405, "Only GET is served here.", { allow: "GET" });
   const caller = request.headers.get("cf-connecting-ip") ?? "unknown";
   if (!(await env.LIMITER.limit({ key: caller })).success) {
-    return plain(429, "Too many requests. Try again in a minute.", { "retry-after": "60" });
+    return tooMany();
   }
+  const strange = unknownQuery(request.url, pathname === "/v2/index" ? ["limit", "after"] : ENTRY.test(pathname) ? ["pull"] : []);
+  if (strange) return strange;
   let answer;
   try {
     answer = await route(request, env, ctx, pathname);
@@ -121,6 +126,8 @@ async function handle(request, env, ctx) {
   }
   return withFill(answer, env, ctx);
 }
+
+const tooMany = () => plain(429, "Too many requests. Try again in a minute.", { "retry-after": "60" });
 
 async function route(request, env, ctx, pathname) {
   if (pathname === "/") return front(request, env, ctx);
@@ -224,6 +231,9 @@ async function entryIndex(request, env, ctx) {
     fromEdge(env);
     return conditional(request, cached);
   }
+  // Everybody can write a cursor that nobody asked for before, and each reads up to 1001 rows. A reader of the whole list asks for a page after the other,
+  // so a small number of new pages a minute is enough for it.
+  if (!(await env.INDEX_LIMITER.limit({ key: request.headers.get("cf-connecting-ip") ?? "unknown" })).success) return tooMany();
   const rows = await indexRows(env, cursor, limit);
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
@@ -518,7 +528,7 @@ async function status(env, ctx) {
 }
 
 async function front(request, env, ctx) {
-  const key = new Request(new URL(request.url).toString());
+  const key = new Request("https://cache.azlin.io/");
   const cached = await caches.default.match(key);
   if (cached) {
     fromEdge(env);

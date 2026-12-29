@@ -11,7 +11,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -505,6 +505,13 @@ impl RecorderHost {
     }
 
     // ---- exporting a recording ----
+
+    /// Opens a recording's folder or its video. What did not open is said.
+    pub fn show_file(&mut self, path: &Path) {
+        if let Err(why) = azul_appkit::files::open_file(path) {
+            self.push(Severity::Warning, Text::plain(why));
+        }
+    }
 
     fn refuse_export(&mut self, name: &str, why: &str) -> bool {
         self.push(Severity::Warning, Text::from(Phrase::new("azreview-rec-error-export").arg("name", name).arg("why", why)));

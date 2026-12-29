@@ -10,13 +10,13 @@ import { parseArgs } from "node:util";
 import { KIND, LIST_KEY, SCHEMA, isPath, makeBundle, objectKey, originProblems, parseRepos, problems, readBundle } from "../../doc/workers/downloads/list.js";
 import { openCloudflare } from "./cloudflare.mjs";
 import { openClient, openDns } from "./net.mjs";
-import { Stop, run, say, step, wrangler } from "./programs.mjs";
+import { Stop, run, say, step, uploader } from "./programs.mjs";
 import { WORKERS } from "./workers.mjs";
 
 const AZUL = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const FOLDER = join(AZUL, "doc/workers/downloads");
 const NAME_SERVERS = ["aron.ns.cloudflare.com", "matteo.ns.cloudflare.com"];
-/** `wrangler r2 object put` takes no larger file. A larger one is served from its release. */
+/** Cloudflare takes no larger file in one request. A larger one is served from its release. */
 const MAX_OBJECT = 300 * 1024 * 1024;
 /** azlin_verify reads no larger file. */
 const MAX_LIST = 1024 * 1024;
@@ -103,10 +103,10 @@ async function liveClient() {
 /** The object the Worker reads now, or null when there is none. Any other failure stops: it must not look like an empty bucket. */
 function currentBundle(cloudflare, temp) {
   const file = join(temp, "current.json");
-  const got = wrangler(["r2", "object", "get", `${WORKERS.downloads.bucket}/${LIST_KEY}`, "--file", file, "--remote"], { cwd: FOLDER, cloudflare });
+  const got = uploader(["object-get", WORKERS.downloads.bucket, LIST_KEY, file], { cloudflare });
   if (got.ok) return readBundle(readFileSync(file, "utf8"), repos());
-  if (/specified key does not exist/i.test(got.out + got.err)) return null;
-  throw new Stop(`the bucket did not give the list:\n${(got.err || got.out).trim().slice(-600)}\nIs the Worker deployed? scripts/workers/deploy.sh downloads`);
+  if (got.code === 3) return null;
+  throw new Stop(`the bucket did not give the list:\n${got.err.trim().slice(-600)}\nIs the Worker deployed? scripts/workers/deploy.sh downloads`);
 }
 
 async function upload(folder, o, temp) {
@@ -136,10 +136,9 @@ async function upload(folder, o, temp) {
 
   step("The files");
   const put = (key, path, type) => {
-    const once = () => wrangler(["r2", "object", "put", `${WORKERS.downloads.bucket}/${key}`, "--file", path, "--content-type", type, "--remote"], { cwd: FOLDER, cloudflare });
-    let done = once();
-    for (let n = 0; n < 2 && !done.ok; n += 1) done = once();
-    if (!done.ok) throw new Stop(`the bucket did not take ${key}:\n${(done.err || done.out).trim().slice(-600)}\nThe live list is as before. Run the command again: it goes on where it stopped`);
+    // It tries four times by itself.
+    const done = uploader(["object-put", WORKERS.downloads.bucket, key, path, "--type", type], { cloudflare, timeout: 62 * 60_000 });
+    if (!done.ok) throw new Stop(`the bucket did not take ${key}:\n${done.err.trim().slice(-600)}\nThe live list is as before. Run the command again: it goes on where it stopped`);
   };
   for (const [path, f] of wanted) {
     if (there.has(f.sha256)) {

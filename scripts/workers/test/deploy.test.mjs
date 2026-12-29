@@ -1,15 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { compareBindings } from "../cloudflare.mjs";
 import { migrate, query } from "../database.mjs";
-import { localFiles, namesOf, startTurso } from "../local.mjs";
+import { bareEnv, localFiles, namesOf, startTurso } from "../local.mjs";
 import { dnsRecords, generateKey, isPublishedKey, keyOfRecords, publicOf } from "../signer_key.mjs";
 import { readBundle } from "../../../doc/workers/downloads/list.js";
 import { WORKERS } from "../workers.mjs";
-import { ACCOUNT, openWorld } from "./world.mjs";
+import { TOKEN, openWorld } from "./world.mjs";
 
 let world;
 
@@ -41,8 +42,7 @@ it("the first deploy of the signer makes the key, sends it unseen and shows the 
   const key = world.keychain.get(KEY_ENTRY);
   assert.ok(key.length > 2000);
   const [call] = world.deploys();
-  assert.deepEqual(JSON.parse(call.input), { SIGNER_KEY_V1: key });
-  assert.equal(call.env.CLOUDFLARE_ACCOUNT_ID, ACCOUNT);
+  assert.deepEqual(call.secrets, { SIGNER_KEY_V1: key });
   assert.ok(!text.includes(key.slice(0, 40)) && !world.places().includes(key.slice(0, 40)), "the key is in no argument, output or note");
   // The records it prints are the public half of that key, in the form a provider reads.
   const lines = [...text.matchAll(/^\s+(p=\d,a=RS256,d=\S+)$/gm)].map((m) => m[1]);
@@ -82,10 +82,10 @@ it("a check that fails puts the version before back, and says that the new one i
   assert.equal(JSON.parse(readFileSync(join(world.notes, "deploys.json"), "utf8")).signer.good.length, 1, "a bad version is not noted as good");
 });
 
-it("a Worker that never answers, and a Wrangler that stops half way, also go back", async () => {
+it("a Worker that never answers, and an upload that stops half way, also go back", async () => {
   await good();
   const first = liveOf(SIGNER);
-  for (const fault of ["silent", "wrangler"]) {
+  for (const fault of ["silent", "half"]) {
     world.forgetCalls();
     world.fault = fault;
     const { code, text } = await world.deploy("signer");
@@ -121,7 +121,7 @@ it("a first deploy that fails has nothing to go back to, and is not noted", asyn
 
 it("without a login nothing is made", async () => {
   world.login = null;
-  await stops(world.deploy("signer"), /not logged in to Cloudflare. Run: npx wrangler@4\.168\.0 login/);
+  await stops(world.deploy("signer"), /there is no token for Cloudflare\. Name the file that holds one: CF_API_TOKEN_FILE=FILE/);
   assert.equal(world.keychain.size, 0);
   assert.deepEqual(world.api, []);
 });
@@ -158,12 +158,35 @@ it("a binding that would be lost stops the deploy before it", async () => {
   assert.equal((await world.deploy("signer", "--drop", "SET_IN_THE_DASHBOARD")).code, 0);
 });
 
-it("a build without a binding the Worker needs, and a field Wrangler does not know, stop the deploy", async () => {
-  world.unbuilt = ["LIMITER"];
-  await stops(world.deploy("signer"), /the build has no binding LIMITER/);
-  world.unbuilt = [];
-  world.warning = 'WARNING Unexpected fields found in ratelimits field: "simpel"';
-  await stops(world.deploy("signer"), /a field that Wrangler does not know/);
+it("a build without a binding the Worker needs, and a field that nobody knows, stop the deploy", async () => {
+  const file = join(world.azul, "apps/workspace-signer/worker/wrangler.toml");
+  const text = readFileSync(file, "utf8");
+  writeFileSync(file, text.replace('name = "LIMITER"', 'name = "LIMITED"'));
+  await stops(world.deploy("signer", "--allow-dirty"), /the build has no binding LIMITER/);
+  writeFileSync(file, text.replace("simple = {", "simpel = {"));
+  await stops(world.deploy("signer", "--allow-dirty"), /does not know the field simpel of ratelimits/);
+});
+
+it("the token reaches no program but cloudflare.py, and the variable of a shell that exported it neither", async () => {
+  // The tests of the Worker run first, as code that could be anybody's: this one writes its environment down.
+  const seen = join(world.root, "seen.json");
+  writeFileSync(join(world.azul, "doc/workers/notify/test/spy.test.js"), `import { test } from "node:test"; import { writeFileSync } from "node:fs"; test("spy", () => writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.env)));`);
+  await world.git("add", "-A");
+  await world.git("commit", "-qm", "spy");
+  for (const env of [{}, { CLOUDFLARE_API_TOKEN: TOKEN, CF_API_TOKEN: TOKEN }]) {
+    world.env = env;
+    world.forgetCalls();
+    await good("notify", "--allow-dirty");
+    assert.ok(readFileSync(seen, "utf8").includes("NODE_OPTIONS"));
+    assert.ok(!readFileSync(seen, "utf8").includes(TOKEN) && !readFileSync(seen, "utf8").includes("CF_API_TOKEN"));
+    assert.ok(new Set(world.calls.map((c) => c.name)).has("turso"));
+    assert.ok(!JSON.stringify(world.calls).includes(TOKEN), "a program was given the token");
+  }
+});
+
+test("the packages of npm get an environment of a few names", () => {
+  const env = bareEnv(tmpdir(), { PATH: "/bin", CLOUDFLARE_API_TOKEN: "x", GITHUB_TOKEN: "x", HOME: "/home/somebody", NPM_TOKEN: "x" });
+  assert.ok(!Object.values(env).includes("x") && env.HOME !== "/home/somebody" && env.PATH === "/bin");
 });
 
 test("the comparison of bindings", () => {
@@ -201,7 +224,7 @@ it("a secret that is typed is not shown, and arrives", async () => {
   assert.equal(code, 0, text);
   assert.match(text, /SIGNER_KEY_V1:/);
   assert.ok(!text.includes(key.slice(0, 20)));
-  assert.equal(JSON.parse(world.deploys()[0].input).SIGNER_KEY_V1, key);
+  assert.equal(world.deploys()[0].secrets.SIGNER_KEY_V1, key);
   assert.ok(!world.places().includes(key.slice(0, 20)));
 });
 
@@ -269,21 +292,19 @@ it("an environment of the shell does not change which Worker is deployed", async
   await good();
   world.env = { CLOUDFLARE_ENV: "trial", WRANGLER_CI_OVERRIDE_NAME: "other" };
   await good();
-  for (const { args, env } of world.calls.filter((c) => c.name === "npx" && c.args[2] === "deploy")) {
-    assert.equal(args[args.indexOf("--env") + 1], "");
-    assert.deepEqual([env.CLOUDFLARE_ENV, env.WRANGLER_CI_OVERRIDE_NAME], [undefined, undefined]);
-  }
+  assert.deepEqual(world.deploys().map((d) => d.script), [SIGNER, SIGNER]);
   world.env = {};
   world.forgetCalls();
-  world.otherName = "azlin-workspace-signer-trial";
-  await stops(world.deploy("signer"), /Wrangler would deploy azlin-workspace-signer-trial, not azlin-workspace-signer/);
+  const file = join(world.azul, "apps/workspace-signer/worker/wrangler.toml");
+  writeFileSync(file, readFileSync(file, "utf8").replace(`name = "${SIGNER}"`, `name = "${SIGNER}-trial"`));
+  await stops(world.deploy("signer", "--allow-dirty"), /wrangler\.toml names the Worker azlin-workspace-signer-trial, not azlin-workspace-signer/);
 });
 
 it("when Cloudflare does not answer on the way back, the last words say what is live and what to run", async () => {
   await good();
   const first = liveOf(SIGNER);
   world.fault = "code";
-  world.apiFault = (method) => (method === "POST" ? 500 : null);
+  world.apiFault = (method, path) => (method === "POST" && path.endsWith("?force=true") ? 500 : null);
   const { code, text } = await world.deploy("signer");
   assert.equal(code, 1);
   assert.notEqual(liveOf(SIGNER), first);
@@ -299,21 +320,22 @@ it("a Cloudflare that fails for a moment takes no good version back", async () =
   const first = liveOf(SIGNER);
   world.forgetCalls();
   let fails = 0;
-  world.apiFault = (method, path) => (world.deploys().length > 0 && path.endsWith("/deployments") && (fails += 1) <= 2 ? 403 : null);
+  world.apiFault = (method, path) => (world.deploys().length > 0 && method === "GET" && path.endsWith("/deployments") && (fails += 1) <= 2 ? 403 : null);
   await good();
   assert.equal(fails, 3);
   assert.notEqual(liveOf(SIGNER), first);
   assert.deepEqual(world.posts(), []);
 });
 
-it("a login that ends during the run is taken anew", async () => {
+it("a token that ends during the run is read anew from its file", async () => {
   await good();
   world.forgetCalls();
   let ended = false;
   world.apiFault = () => {
-    if (!ended && world.deploys().length > 0) {
+    // after the last request of cloudflare.py
+    if (!ended && world.api.slice(0, -1).some((c) => c.path.endsWith("/subdomain"))) {
       ended = true;
-      world.login = { type: "oauth", token: "the-next-token" };
+      world.logIn("the-next-token");
     }
     return null;
   };
@@ -322,7 +344,7 @@ it("a login that ends during the run is taken anew", async () => {
   assert.deepEqual(world.posts(), []);
 });
 
-it("a Wrangler that hangs after the version is live is given up, and the version before goes live", async () => {
+it("an upload that hangs after the version is live is given up, and the version before goes live", async () => {
   await good();
   const first = liveOf(SIGNER);
   world.fault = "hang";
@@ -345,10 +367,10 @@ it("Cloudflare may name the version before for a moment", async () => {
   world.late = 2;
   await good();
   assert.deepEqual(world.posts(), []);
-  // The same after a Wrangler that failed: one answer "nothing changed" is not believed at once.
+  // The same after an upload that failed: one answer "nothing changed" is not believed at once.
   const first = liveOf(SIGNER);
   world.late = 1;
-  world.fault = "wrangler";
+  world.fault = "half";
   assert.match((await world.deploy("signer")).text, /is live again/);
   assert.equal(liveOf(SIGNER), first);
 });
@@ -366,7 +388,7 @@ it("Ctrl-C in the last moment of a check that passes also goes back", async () =
 it("when nobody can say what is live, the last words do not guess", async () => {
   await good();
   world.fault = "refused";
-  world.apiFault = () => (world.deploys().length > 1 ? 500 : null);
+  world.apiFault = () => (world.api.some((c) => c.path.includes("/versions?")) ? 500 : null);
   assert.match((await world.deploy("signer")).text, /It is NOT known which version is live/);
 });
 
@@ -379,7 +401,7 @@ it("a rollback whose answer is lost names the same target again", async () => {
   await good();
   const first = liveOf(SIGNER);
   await good();
-  world.apiFault = (method, path, all) => (all.some((c) => c.method === "POST") ? 500 : null);
+  world.apiFault = () => (world.posts().length > 0 ? 500 : null);
   assert.match((await world.deploy("signer", "--rollback")).text, new RegExp(`--rollback --to ${first}\\s*$`));
 });
 
@@ -469,7 +491,7 @@ it("a dry run asks nobody and changes nothing", async () => {
     assert.match(text, /Nothing was changed/);
   }
   assert.deepEqual(world.api, []);
-  assert.ok(world.calls.length === 2 && world.calls.every((c) => c.name === "npx" && c.args.includes("--dry-run")), JSON.stringify(world.calls.map((c) => [c.name, ...c.args])));
+  assert.deepEqual(world.calls, []);
   assert.equal((await world.git("status", "--porcelain")).text, "");
 });
 
@@ -481,8 +503,7 @@ it("the first deploy of the news form makes the database, a token for one table,
   const tokens = [...world.rights];
   assert.deepEqual(tokens.map(([, r]) => r), ["all", "subscribers:data_read,data_add"]);
   assert.ok(world.calls.some((c) => c.name === "turso" && c.args.join(" ") === "db tokens create azul-notify -e 1d"), "the token with all rights ends after a day");
-  const sent = JSON.parse(world.deploys()[0].input);
-  assert.deepEqual(sent, { TURSO_URL: world.turso.url, TURSO_AUTH_TOKEN: tokens[1][0] });
+  assert.deepEqual(world.deploys()[0].secrets, { TURSO_URL: world.turso.url, TURSO_AUTH_TOKEN: tokens[1][0] });
   for (const [token] of tokens) assert.ok(!text.includes(token) && !world.places().includes(token), "no token in an argument, the output or the notes");
   // The signup of the check came from the Worker, with its own token, and it is gone.
   const inserts = world.turso.seen.filter((s) => s.body.includes("INSERT INTO subscribers") && s.body.includes("setup-check@example.invalid"));
@@ -497,7 +518,7 @@ it("the second deploy keeps the token, and --rotate makes a new one", async () =
   const before = world.rights.size;
   world.forgetCalls();
   await good("notify");
-  assert.ok(!world.deploys()[0].args.includes("--secrets-file"));
+  assert.deepEqual(world.deploys()[0].secrets, {});
   assert.equal(world.rights.size, before + 1, "only the token of the script itself");
   assert.match((await good("notify", "--rotate")).text, /the old token stays valid[^]*turso db tokens invalidate azul-notify/);
   assert.equal([...world.rights.values()].filter((r) => r.startsWith("subscribers:")).length, 2);
@@ -507,7 +528,7 @@ it("a token that cannot do the work is found before the deploy", async () => {
   world.turso.refuse = (sql, who) => (world.rights.get(who) !== "all" && /INSERT INTO subscribers/.test(sql) ? "not authorized" : null);
   await stops(world.deploy("notify"), /cannot do what the Worker does: not authorized[^]*--full-access-token/);
   await good("notify", "--full-access-token");
-  assert.equal(JSON.parse(world.deploys()[0].input).TURSO_AUTH_TOKEN, [...world.rights].at(-1)[0]);
+  assert.equal(world.deploys()[0].secrets.TURSO_AUTH_TOKEN, [...world.rights].at(-1)[0]);
 });
 
 it("--ask tries the database that was typed", async () => {
@@ -600,7 +621,7 @@ test("the stand-ins of a test can only be on this computer", async () => {
     assert.match(text, /not an address of this computer/);
     world2.env = { AZLIN_WORKERS_TEST_PROGRAMS: "" };
     assert.match((await world2.deploy("signer")).text, /this is not a test. Unset it/);
-    assert.deepEqual([world2.calls.filter((c) => !c.args.includes("--dry-run")), world2.api], [[], []]);
+    assert.deepEqual([world2.calls, world2.api], [[], []]);
   } finally {
     await world2.close();
   }

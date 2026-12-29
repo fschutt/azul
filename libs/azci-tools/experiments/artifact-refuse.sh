@@ -16,7 +16,7 @@ START=$SECONDS
 : "${WASMER_RUN:?WASMER_RUN (the run that built the engine of the store)}"
 : "${ARTIFACT_RUN:?ARTIFACT_RUN (a run of artifact-llvm.sh on x86)}"
 [ "$(uname -m)" = x86_64 ] || { echo "RESULT | artifact-refuse | x86_64 only"; exit 0; }
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 echo "RESULT | machine | $(uname -m) | $(nproc) cpus | $(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}') | $(. /etc/os-release; echo "$PRETTY_NAME")"
 echo "RESULT | cpu flags | $(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2)"
 gh run download "$WASMER_RUN" --repo fschutt/azul -n remote-Linux -D "$T/engine" > "$T/log/dl-engine.log" 2>&1

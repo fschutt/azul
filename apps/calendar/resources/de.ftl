@@ -109,7 +109,11 @@ azcalendar-import-give-file = Die zu importierende Datei angeben oder über „D
 azcalendar-reading = { $file } wird gelesen…
 azcalendar-imported-name = Importiert
 azcalendar-import-left-out = „{ $title }“ wurde übersprungen: { $why }.
-azcalendar-imported = { $added } neue und { $updated } aktualisierte Termine aus { $file } importiert.
+azcalendar-imported = { $added } neue Termine aus { $file } importiert; { $there } waren schon vorhanden.
+azcalendar-import-beside = { $count ->
+    [one] 1 Termin weicht von Ihrem Termin ab: Ihrer bleibt unverändert, der aus der Datei steht daneben.
+   *[other] { $count } Termine weichen von Ihren Terminen ab: Ihre bleiben unverändert, die aus der Datei stehen daneben.
+ }
 azcalendar-exported = { $count ->
     [one] 1 Termin nach { $path } exportiert.
    *[other] { $count } Termine nach { $path } exportiert.

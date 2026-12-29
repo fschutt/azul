@@ -9,7 +9,7 @@ use std::{
 
 use azlin_doc_sync::Line;
 use azlin_space_kit::{
-    documents::{Document, DocumentLine, FrameKeys, Here, Lists, Right, State, Writer},
+    documents::{Document, DocumentLine, FrameKeys, Here, KeyId, Lists, Right, State, Writer},
     Answer, Desk, Question,
 };
 use azul_storage::DriveError;
@@ -111,7 +111,8 @@ pub(crate) struct Worker {
 #[derive(PartialEq)]
 struct Told {
     state: State,
-    key: u32,
+    /// `None`: this device has no key yet.
+    key: Option<KeyId>,
     guests: usize,
     over: bool,
     history: u64,
@@ -142,7 +143,7 @@ impl Worker {
     pub(crate) fn run(mut self) {
         let mut waiting: VecDeque<Job> = VecDeque::new();
         let mut pause = Duration::from_millis(500);
-        let doc = loop {
+        let mut doc = loop {
             match (self.open)() {
                 Ok(doc) => break doc,
                 Err(e) => {
@@ -164,7 +165,7 @@ impl Worker {
         // A guest is in no list of devices: who they are themselves is known from here.
         self.know(doc.writer(), doc.person());
         // (While nobody looked the lists may have been exchanged: then there is nothing left to go on from.)
-        if self.known.is_some_and(|known| doc.goes_on_from(&known)) {
+        if self.known.as_ref().is_some_and(|known| doc.goes_on_from(known)) {
             self.known = None;
         }
         let mut desk = Desk::new(doc);

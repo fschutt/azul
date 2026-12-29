@@ -164,7 +164,7 @@ fn a_real_repository_goes_in_and_comes_out_equal() {
     let dir = tempfile::tempdir().expect("folder");
     let path = dir.path().to_str().expect("path");
     assert!(Command::new("git").args(["init", "-q", path]).status().expect("git").success());
-    let mut store = ShardStore::new(GitRepo::new(path, Arc::new(ProcessSpawner::default())));
+    let mut store = ShardStore::new(GitRepo::open(path, Arc::new(ProcessSpawner::default())).expect("the new repository"));
     let done = migrate(&mut source, &ctx, &mut store, &CryptoHasher, &options, &Now).expect("store");
     println!(
         "copied: {} issues, {} pull requests, {} releases, {} files, {} bytes; links {:?}",

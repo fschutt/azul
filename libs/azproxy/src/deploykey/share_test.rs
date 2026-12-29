@@ -367,7 +367,7 @@ fn only_the_servers_of_the_list_get_anything() {
     let own = crate::control::proxy_fingerprint(&two.b).unwrap();
     let build = take::tickets(&two.bed.site)[0].ticket.build;
     assert!(export(&two.bed.site, &own, NOW).is_none() && package(&two.bed.site, &own, &build, NOW).is_none());
-    assert!(!catchup::live_text(&two.bed.proxy, &own, NOW).contains("deploys"));
+    assert_eq!(catchup::tests::live_text(&two.bed.proxy, "main", &two.b.bridge_public().unwrap(), B), "", "the owner did not put the site on the network either");
     let _ = two.b_looks();
     assert_eq!(live_on(&two.site_b()), 1);
     // A build without a ticket is no build of a key: the version of the owner has its own way.

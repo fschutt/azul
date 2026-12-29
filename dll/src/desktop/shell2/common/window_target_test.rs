@@ -119,7 +119,7 @@ fn context(version: &'static core::ffi::CStr, srgb: bool) -> GlContextPtr {
     });
     // SAFETY: every field is a function pointer, null is valid for each.
     let mut gl: GenericGlContext = unsafe { core::mem::zeroed() };
-    // `_`: the crate of the table has its own `c_void` on macOS and takes the one of Rust on Linux.
+    // `_`: the table comes from a crate that has a `c_void` of its own.
     gl.glGetIntegerv = get_integer as extern "system" fn(u32, *mut i32) as *const () as *mut _;
     gl.glBindFramebuffer = bind_framebuffer as extern "system" fn(u32, u32) as *const () as *mut _;
     gl.glEnable = enable as extern "system" fn(u32) as *const () as *mut _;

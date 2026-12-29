@@ -204,8 +204,14 @@ end;;"
   equal "mariadb: and the other database was not dropped" "mine" "$(r "show tables in other like 'mine'")"
   check "mariadb: its restore test drops nothing" az backup verify drops --restore-test --secret-file "$SECRET" "${T[@]}"
   equal "mariadb: the live database is as it was" "$before" "$(dump shop)"
-  # Forged dumps: commands of the client, and SQL for databases that are not in the test.
+  # Forged dumps: commands of the client, statements that make the client send a file, and SQL for databases that are not in the test.
   r "create database live; create table live.t(a int); insert into live.t values (1)"
+  # The control for the file: the plain client reads it and sends it to the server, which writes it into its folder.
+  echo content-of-the-control-file >"$WORK/control.txt"; echo content-of-a-private-file >"$WORK/private.txt"
+  r "create database control"
+  printf "create table loot (b text);\nLOAD DATA LOCAL INFILE '%s' INTO TABLE loot;\n" "$WORK/control.txt" | mariadb --no-defaults -S "$d/s.sock" -uroot --local-infile=1 control >/dev/null 2>&1
+  if grep -raqF content-of-the-control-file "$d"; then pass "mariadb: control, the plain client sends a file to the server"; else fail "mariadb: control, the plain client sends a file to the server"; fi
+  r "drop database control"
   local n=0 line
   while IFS= read -r line; do
     n=$((n+1)); printf 'CREATE TABLE `a` (b int);\n%b\n' "$line" >"$WORK/evil.sql"
@@ -230,8 +236,11 @@ USE/**/live;\\ndelete from t;
 /* x */ USE live;\\ndelete from t;
 delete from live.t;
 CREATE EVENT e ON SCHEDULE AT now() DO delete from live.t;
+CREATE TABLE loot (b text);\\nLOAD DATA LOCAL INFILE '$WORK/private.txt' INTO TABLE loot;
+CREATE TABLE loot (b text);\\nSELECT 1; LOAD DATA LOCAL INFILE '$WORK/private.txt' INTO TABLE loot;
 EVIL
-  equal "mariadb: $n forged dumps were tried" "11" "$n"
+  equal "mariadb: $n forged dumps were tried" "13" "$n"
+  if grep -raqF content-of-a-private-file "$d"; then fail "mariadb: a forged dump gets no file of this computer"; else pass "mariadb: a forged dump gets no file of this computer"; fi
   if [ -e "$WORK/pwned" ]; then fail "mariadb: a forged dump starts no program"; else pass "mariadb: a forged dump starts no program"; fi
   equal "mariadb: and reaches no other database" "1" "$(r 'select count(*) from live.t')"
   # The user of a restore: an administrator is refused without the flag, a user for the one database is enough.

@@ -1,4 +1,4 @@
-# `wrangler deploy` from iso/azworker/watcher, after `azctl schema apply` (the pages' alert columns).
+# README.md has the commands of a deploy, after `azctl schema apply` (the pages' alert columns).
 # Secrets, all installed by `azctl secrets push watcher --env <env>` from <env>/watcher.yaml of the
 # secrets repo, never as [vars] (azctl's tests check it): CONTROL_URL, CONTROL_TOKEN (a read-write JWT:
 # the watcher records its pages), DISCORD_WEBHOOK, ALERT_WEBHOOK (a plain JSON webhook, the second

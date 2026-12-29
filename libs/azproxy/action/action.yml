@@ -1,5 +1,7 @@
 name: Deploy to azproxy
-description: Puts a folder on the servers of a site, as a preview with a link or live.
+description: >-
+  Puts a folder on the servers of a site, as a preview with a link or live. The steps before it in the same job run as the same user and
+  can change what it starts, so a job that builds with packages of others hands its folder to a second job, and that one deploys.
 
 inputs:
   folder:
@@ -38,24 +40,23 @@ outputs:
 runs:
   using: composite
   steps:
-    # This step runs a script from the network, which checks the signature of the program. Forgejo gives every step the inputs and the token.
+    # Fetches azproxy, whose signature is checked with the key of this commit. Forgejo gives every step the inputs and the token.
     - name: Install azproxy
+      id: install
       shell: bash
       env:
+        ACTION: ${{ github.action_path }}
         PLACE: ${{ runner.temp }}
       run: |
-        set -euo pipefail
         for name in $(compgen -e); do case "$name" in INPUT_* | *TOKEN*) unset "$name" ;; esac; done
-        if command -v azproxy > /dev/null; then exit 0; fi
-        curl -fsSL --proto '=https' --retry 3 -o "$PLACE/azproxy-install.sh" https://proxy.azlin.io/install.sh
-        AZLIN_INSTALL_DIR="$PLACE/azproxy-bin" bash "$PLACE/azproxy-install.sh"
-        echo "$PLACE/azproxy-bin" >> "$GITHUB_PATH"
+        node "$ACTION/install.mjs" "$PLACE"
     - name: Deploy
       id: deploy
       shell: bash
       env:
         ACTION: ${{ github.action_path }}
         AZPAGES_KEY: ${{ inputs.key }}
+        AZPROXY_PROGRAM: ${{ steps.install.outputs.program }}
         DEPLOY_FOLDER: ${{ inputs.folder }}
         DEPLOY_MODE: ${{ inputs.mode }}
         DEPLOY_MINUTES: ${{ inputs.minutes }}

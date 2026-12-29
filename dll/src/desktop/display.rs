@@ -100,14 +100,58 @@ pub fn get_monitors() -> MonitorVec {
     number_monitors(monitors, &native_display_ids()).into()
 }
 
+/// The number of a display whose own number the system did not say. No capture knows a display with this number, so sharing that one is
+/// refused. A 0 would not be: it means the main display.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+pub(crate) const NO_NUMBER: u32 = u32::MAX;
+
 /// The system's own numbers of the displays, in the order of [`get_displays`]: the `CGDirectDisplayID`s on
-/// macOS; none where the system has no such number.
+/// macOS, the 2 of `\\.\DISPLAY2` on Windows; none where the system has no such number.
 fn native_display_ids() -> Vec<u32> {
     #[cfg(target_os = "macos")]
     return macos::native_ids();
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return get_displays().iter().map(|display| number_in_name(&display.name).unwrap_or(NO_NUMBER)).collect();
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     return Vec::new();
+}
+
+/// The number in the name that Windows gives a display: 2 for `\\.\DISPLAY2`. The list of the monitors and the screen capture both
+/// know a display by this name, and they do not list the displays in the same order.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn number_in_name(name: &str) -> Option<u32> {
+    name.strip_prefix(r"\\.\DISPLAY")?.parse().ok().filter(|number| *number != 0)
+}
+
+/// The number of the display that a capture is asked for, by the list that the app chose from. `None`: that display is not there, or a
+/// window is asked for. The caller refuses then, and takes no other display.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn number_of_source(source: azul_core::screencap::ScreenCaptureSource, monitors: &[Monitor]) -> Option<u32> {
+    use azul_core::screencap::ScreenCaptureSource;
+    let monitor = match source {
+        ScreenCaptureSource::PrimaryDisplay | ScreenCaptureSource::DisplayId(0) => monitors.iter().find(|monitor| monitor.is_primary_monitor),
+        ScreenCaptureSource::Display(index) => monitors.get(usize::try_from(index).ok()?),
+        ScreenCaptureSource::DisplayId(number) => return Some(number),
+        ScreenCaptureSource::Window(_) => None,
+    };
+    monitor.map(|monitor| monitor.native_id).filter(|number| *number != 0)
+}
+
+/// macOS: the place of the chosen display in `numbers`, the displays that can be captured by the system's own numbers. `main` is the number
+/// of the main display. `None`: the chosen one is not among them, or a window is asked for. The caller refuses then, and takes no other display.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn place_of_source(source: azul_core::screencap::ScreenCaptureSource, main: Option<u32>, numbers: &[u32]) -> Option<usize> {
+    use azul_core::screencap::ScreenCaptureSource;
+    let place_of = |number: u32| numbers.iter().position(|one| *one == number);
+    match source {
+        // a machine with one display has no other one that could be meant
+        ScreenCaptureSource::PrimaryDisplay | ScreenCaptureSource::DisplayId(0) => main.and_then(place_of).or((numbers.len() == 1).then_some(0)),
+        ScreenCaptureSource::Display(index) => usize::try_from(index).ok().filter(|index| *index < numbers.len()),
+        ScreenCaptureSource::DisplayId(number) => place_of(number),
+        ScreenCaptureSource::Window(_) => None,
+    }
 }
 
 /// `monitors` with their `native_id`s: the n-th number goes to the n-th monitor, and a monitor with no number
@@ -650,7 +694,7 @@ mod macos {
         };
         NSScreen::screens(mtm)
             .iter()
-            .map(|screen| crate::desktop::shell2::macos::coregraphics::get_display_id_from_screen(&screen).unwrap_or(0))
+            .map(|screen| crate::desktop::shell2::macos::coregraphics::get_display_id_from_screen(&screen).unwrap_or(NO_NUMBER))
             .collect()
     }
 

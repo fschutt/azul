@@ -18,7 +18,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io::{self, BufReader, Cursor, Read, Write},
-    net::{IpAddr, Ipv4Addr},
+    net::IpAddr,
     os::unix::fs::{chown, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{atomic::Ordering, Arc},
@@ -72,6 +72,7 @@ use crate::{
     sites::{Caller, Route, Sites},
     store::Store,
     traffic::{Fault, Way},
+    visitor::front::visitor_address,
 };
 
 /// The host whose folder holds the version (`sites/HOST/versions/N`): the name the runner knows the app by, and the one its secrets and its
@@ -1394,7 +1395,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
             Asks::Version(version) => Some(version),
             Asks::Live | Asks::Nobody => None,
         },
-        peer: address.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        peer: visitor_address(address, &host).unwrap_or(bridge::UNKNOWN),
         https: secure,
         body_cap: run.limits.body_mb.saturating_mul(1024 * 1024),
         wait: Duration::from_secs(run.limits.request_seconds.saturating_add(5)),

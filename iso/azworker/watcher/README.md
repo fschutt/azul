@@ -6,7 +6,8 @@ cargo check                              # wasm32 target from .cargo/config.toml
 azctl schema apply --env trial           # the pages' alert columns and the alert tables first
 azctl secrets push watcher --env trial   # CONTROL_URL, CONTROL_TOKEN, DISCORD_WEBHOOK, ALERT_WEBHOOK,
                                          # ALERT_SECOND, ALERT_MAIL_FROM, ALERT_MAIL_TO, HEALTHCHECKS_PING
-npx wrangler deploy --env trial
+# after the [build] command of wrangler.toml; CF_API_TOKEN_FILE is the path of a file with the Cloudflare token
+python3 -I ../../../scripts/workers/cloudflare.py deploy . --env trial
 azctl alerts test --env trial            # the next run sends a test notice through every channel
 ```
 

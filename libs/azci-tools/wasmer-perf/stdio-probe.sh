@@ -7,13 +7,14 @@
 # tar from the coreutils webc is not used here; the matrix (tools-matrix.sh) has the tar and jq rows.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 . "$HERE/common.sh"
 wp_setup stdio
 STORE_RUN="${STORE_RUN:-49031139167}"
 wp_engine "$STORE_RUN" "$T/engine-store" || exit 1; WS="$WP_ENGINE_FILE"
 unset GH_TOKEN GITHUB_TOKEN
 mkdir -p "$T/stock"
-wp_get "$T/stock/wasmer.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz || { echo "RESULT | stdio | blocked | no release binary"; exit 0; }
+get "$T/stock/wasmer.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz || { echo "RESULT | stdio | blocked | no release binary"; exit 0; }
 tar -xzf "$T/stock/wasmer.tar.gz" -C "$T/stock"
 W0="$T/stock/bin/wasmer"; [ -x "$W0" ] || W0="$(find "$T/stock" -type f -name wasmer | head -n 1)"
 echo "RESULT | stdio | engines | stock: $("$W0" --version 2>&1 | head -n 1), sha384 $(sha384sum "$W0" | cut -c1-24) | store: $("$WS" --version 2>&1 | head -n 1) (run $STORE_RUN)"

@@ -30,6 +30,7 @@ pub use azul_pim::content_line::{
     escape_text, fold, parse_line, unescape_text, unfold, ContentLine,
 };
 use azul_pim::mail_address::{is_email, parse_mailbox};
+use azul_storage::file_name::FileName;
 use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike};
 
 use crate::{
@@ -817,25 +818,10 @@ pub fn write(events: &[&Event], name: &str, stamp: NaiveDateTime) -> String {
     out
 }
 
-/// A file name for an export of the calendar `name`: its letters, digits and dashes, `.ics`.
+/// The file name of an export of the calendar `name`.
 #[must_use]
 pub fn file_name_for(name: &str) -> String {
-    let stem: String = name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let stem = stem.trim_matches('-');
-    if stem.is_empty() {
-        String::from("calendar.ics")
-    } else {
-        format!("{stem}.ics")
-    }
+    FileName::of_title(name, "calendar", "ics").into()
 }
 
 #[cfg(test)]
@@ -1156,7 +1142,7 @@ mod tests {
     #[test]
     fn an_export_is_named_after_its_calendar() {
         assert_eq!(file_name_for("Work"), "Work.ics");
-        assert_eq!(file_name_for("My cal/../x"), "My-cal----x.ics");
+        assert_eq!(file_name_for("My cal/../x"), "My cal_.._x.ics");
         assert_eq!(file_name_for("  "), "calendar.ics");
     }
 }

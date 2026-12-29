@@ -112,7 +112,8 @@ globalThis.caches = {
   },
 };
 let allowed = true;
-const env = { TURSO_HITS_URL: hitsUrl, TURSO_HITS_TOKEN: "write-token", HIT_MARK_KEY: "test-mark-key-one", TURSO_READ_URL: url, TURSO_READ_TOKEN: "read-token", CACHE_STORE_MAX_BYTES: "", LIMITER: { limit: async () => ({ success: allowed }) } };
+let pagesAllowed = true;
+const env = { TURSO_HITS_URL: hitsUrl, TURSO_HITS_TOKEN: "write-token", HIT_MARK_KEY: "test-mark-key-one", TURSO_READ_URL: url, TURSO_READ_TOKEN: "read-token", CACHE_STORE_MAX_BYTES: "", LIMITER: { limit: async () => ({ success: allowed }) }, INDEX_LIMITER: { limit: async () => ({ success: pagesAllowed }) } };
 const pending = [];
 const ctx = { waitUntil: (promise) => pending.push(promise) };
 const settle = async () => {
@@ -478,6 +479,39 @@ for (const path of ["/v2/pool-list", "/v2/pool-list.sig"]) {
   assert.equal(statements, 2, `${path}: the pair and the fill in one request`);
   assert.ok(answers.every((a) => a.headers.get("x-azci-cache-fill") === "91"), `${path}: the fill is in every answer`);
 }
+{
+  // a hundred addresses of one page: the database hears of the first, the one without a query, and of no other
+  await ten("/");
+  await fetch(`${url}/__reset`, { method: "POST", body: "{}" });
+  clock += 61_000;
+  assert.equal((await get("/")).status, 200);
+  await settle();
+  const once = await statementsAsked();
+  assert.ok(once > 0);
+  const strange = Array.from({ length: 100 }, (_, n) => `/?${n}`);
+  strange.push("/?utm_source=x", "/v2/status.json?1", "/v2/pool-list?x=1", "/v2/pool-list.sig?x", `/v2/blobs/${blob}/0?x=1`, `/v2/entries/pool/${key}?pull=1&x=1`, `/v2/entries/pool/${key}?pull=1&pull=2`,
+    "/v2/index?limit=500&unknown=1", "/v2/index?unknown=1&limit=500", "/v2/index?limit=5&limit=6");
+  for (const path of strange) {
+    const answer = await get(path);
+    assert.equal(answer.status, 404, path);
+    assert.match(await answer.text(), /^This path takes (no|these) parameters/, path);
+    assert.equal(answer.headers.get("cache-control"), "no-store");
+  }
+  await settle();
+  assert.equal(await statementsAsked(), once, "no address with a strange parameter asks the database");
+  assert.equal((await get("/?")).headers.get("x-azci-edge"), "hit", "an empty query is none");
+
+  // over http there is no entry and no list, only the way to https
+  for (const path of ["/v2/pool-list", `/v2/entries/pool/${key}`, "/v2/index?limit=5"]) {
+    const refused = await worker.fetch(new Request(`http://cache.azlin.io${path}`), env, ctx);
+    assert.equal(refused.status, 403, path);
+    assert.equal(await refused.text(), `# This address answers over https only: https://cache.azlin.io${path}\n`);
+  }
+  const page = await worker.fetch(new Request("http://cache.azlin.io/"), env, ctx);
+  assert.deepEqual([page.status, page.headers.get("location")], [301, "https://cache.azlin.io/"]);
+  await settle();
+  assert.equal(await statementsAsked(), once);
+}
 for (const path of ["/v2/status.json", "/"]) {
   const { answers, statements } = await ten(path);
   assert.deepEqual(answers.map((a) => a.headers.get("x-azci-edge")), ["miss", ...Array(9).fill("hit")], path);
@@ -577,10 +611,14 @@ store.clear();
   assert.deepEqual((await all.json()).count, 5);
   assert.equal(all.headers.get("x-azci-edge"), "miss");
   await settle();
-  for (const path of ["/v2/index?limit=500", "/v2/index?limit=500&unknown=1", "/v2/index?unknown=1&limit=500"]) {
-    all = await get(path);
-    assert.equal(all.headers.get("x-azci-edge"), "hit", `${path} is the page that was kept`);
-  }
+  all = await get("/v2/index?limit=500");
+  assert.equal(all.headers.get("x-azci-edge"), "hit", "the default size is the page that was kept");
+  // new pages of the list are counted for each address, and a page that is kept is not
+  pagesAllowed = false;
+  assert.equal((await get("/v2/index")).status, 200);
+  const more = await get("/v2/index?limit=499");
+  assert.deepEqual([more.status, more.headers.get("retry-after"), more.headers.get("x-azci-queries")], [429, "60", "0"]);
+  pagesAllowed = true;
   assert.equal((await get("/v2/index?limit=1000")).headers.get("x-azci-edge"), "miss", "another size is another page");
   await settle();
   assert.equal((await (await get("/v2/index?limit=0")).json()).count, 1, "a limit under 1 is 1");

@@ -1,7 +1,7 @@
 //! Actions on the local clone that belong to a forge's page: check out a pull request or a merge
-//! request. Through the `git` program (so the user's own credential helper, hooks and config
-//! apply), never through a shell: every argument is its own list entry and every name that comes
-//! from the page is checked first.
+//! request. Through the `git` program (so the user's own credential helper and config apply),
+//! never through a shell: every argument is its own list entry and every name that comes from the
+//! page is checked first.
 //!
 //! The rules:
 //!
@@ -10,9 +10,13 @@
 //!   (`refs/forge/changes/<n>`), which only this function writes. A local branch that already has
 //!   commits the change does not have is left alone and the person is told.
 //! - Git never waits for a prompt (`GIT_TERMINAL_PROMPT=0`).
+//! - The folder can come from somebody else, and its git settings can name programs. Git does not
+//!   start in such a folder ([`Before`]), and it starts no hook of the folder.
 
 use std::path::Path;
 use std::time::Duration;
+
+use azlin_foreign_folder::start::Before;
 
 use crate::cli::{CliJob, CliOutput, End, SpawnError, Spawner, GIT_OURS};
 use crate::error::ForgeError;
@@ -32,6 +36,17 @@ pub struct Local<'a> {
     pub dir: &'a Path,
     /// The program to run (`git`, or the full path the settings name).
     pub program: &'a str,
+    /// What git gets before each command. It comes from a look at the settings of the folder.
+    pub before: &'a Before,
+}
+
+/// Looks at the settings of the repository around `dir`, and says what git is told there.
+///
+/// # Errors
+///
+/// [`ForgeError::Limit`] when `dir` is in no repository, or when the settings of the repository can start a program.
+pub fn before_git(dir: &Path) -> Result<Before, ForgeError> {
+    Before::around(dir).map_err(|why| ForgeError::Limit(why.to_string()))
 }
 
 /// What a check-out did.
@@ -70,16 +85,19 @@ fn valid_remote(name: &str) -> bool {
 impl Local<'_> {
     fn job(&self, args: &[&str], timeout: Duration) -> CliJob {
         let mut all = vec![String::from("-C"), self.dir.to_string_lossy().into_owned()];
+        all.extend(self.before.words.iter().map(|word| word.to_string_lossy().into_owned()));
         all.extend(args.iter().map(|a| (*a).to_string()));
+        let mut env = vec![
+            (String::from("GIT_TERMINAL_PROMPT"), String::from("0")),
+            (String::from("GCM_INTERACTIVE"), String::from("never")),
+            (String::from("LC_ALL"), String::from("C")),
+        ];
+        env.extend(self.before.variables.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())));
         CliJob {
             program: self.program.to_string(),
             args: all,
             ours: GIT_OURS,
-            env: vec![
-                (String::from("GIT_TERMINAL_PROMPT"), String::from("0")),
-                (String::from("GCM_INTERACTIVE"), String::from("never")),
-                (String::from("LC_ALL"), String::from("C")),
-            ],
+            env,
             stdin: Vec::new(),
             timeout,
             max_stdout: MAX_GIT_STDOUT,
@@ -138,7 +156,9 @@ pub fn checkout_change(
             "this host keeps no ref for the head of a change; fetch the branch instead",
         )));
     };
-    if !local.run(&["status", "--porcelain"], QUICK_TIMEOUT)?.is_empty() {
+    // A submodule has settings of its own, which nobody has looked at: git is not started in it. That goes for the lists of changes that `status` makes,
+    // and `switch` without `--quiet`.
+    if !local.run(&["status", "--porcelain", "--ignore-submodules=all"], QUICK_TIMEOUT)?.is_empty() {
         return Err(ForgeError::Limit(String::from(
             "the work tree has changes; commit or stash them before switching",
         )));
@@ -151,7 +171,7 @@ pub fn checkout_change(
     let own = format!("refs/heads/{branch}");
     let exists = local.raw(&["rev-parse", "--verify", "--quiet", &format!("{own}^{{commit}}")], QUICK_TIMEOUT)?;
     if exists.end != End::Code(0) {
-        local.run(&["switch", "--create", &branch, &ours], QUICK_TIMEOUT)?;
+        local.run(&["switch", "--quiet", "--create", &branch, &ours], QUICK_TIMEOUT)?;
         return Ok(Checkout { branch, created: true, commit, fetched_ref: ours });
     }
     let at = String::from_utf8_lossy(&exists.stdout).trim().to_string();
@@ -164,9 +184,9 @@ pub fn checkout_change(
             )));
         }
     }
-    local.run(&["switch", &branch], QUICK_TIMEOUT)?;
+    local.run(&["switch", "--quiet", &branch], QUICK_TIMEOUT)?;
     if at != commit {
-        local.run(&["merge", "--ff-only", &ours], QUICK_TIMEOUT)?;
+        local.run(&["merge", "--quiet", "--no-stat", "--ff-only", &ours], QUICK_TIMEOUT)?;
     }
     Ok(Checkout { branch, created: false, commit, fetched_ref: ours })
 }

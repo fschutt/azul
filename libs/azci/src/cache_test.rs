@@ -37,7 +37,7 @@ fn the_folders_and_files_of_the_local_cache_are_private_when_the_umask_is_002() 
     unsafe { libc::umask(saved) };
     opened.unwrap();
     wrote.unwrap();
-    for path in [format!("store/v{FORMAT}"), format!("store/v{FORMAT}/entries"), format!("store/v{FORMAT}/blobs"), "up".to_string(), "up/down".to_string()] {
+    for path in [format!("store/v{FORMAT}"), format!("store/v{FORMAT}/{ENTRIES}"), format!("store/v{FORMAT}/{BLOBS}"), "up".to_string(), "up/down".to_string()] {
         assert_eq!(mode(&path), 0o700, "{path}");
     }
     assert_eq!(mode("up/down/file"), 0o600);
@@ -90,12 +90,17 @@ impl Transport for InProcess {
         if self.down {
             return Err("connection refused".to_string());
         }
-        let mut answer = serve(&self.store, op, args, input)?;
+        let mut answer = serve(&self.store, &owner(), op, args, input)?;
         if self.lies && op == "get-blob" && answer.len() > 1 {
             answer[1] ^= 1;
         }
         Ok(answer)
     }
+}
+
+/// The rules of a machine whose owner believes his other machines, and has no pool list.
+fn owner() -> Trust {
+    Trust::default().with_peer_trust(true)
 }
 
 fn peer(dir: &Path, label: &'static str, lies: bool, down: bool) -> RemoteStore {
@@ -321,22 +326,22 @@ fn a_peer_takes_an_entry_only_after_its_blobs() {
     let dir = folder("serve");
     let store = LocalStore::open(&dir, 1 << 30).unwrap();
     let (entry, blobs) = entry_of("s", b"served");
-    let key = key_of("serve");
+    let key = entry.key.clone();
     let args = vec![key.clone()];
-    assert_eq!(serve(&store, "get-entry", &args, &[]).unwrap(), b"N");
-    let refused = serve(&store, "put-entry", &args, entry.to_json().as_bytes()).unwrap_err();
+    assert_eq!(serve(&store, &owner(), "get-entry", &args, &[]).unwrap(), b"N");
+    let refused = serve(&store, &owner(), "put-entry", &args, entry.to_json().as_bytes()).unwrap_err();
     assert!(refused.contains("send the blobs first"), "{refused}");
-    assert_eq!(serve(&store, "put-blob", &[entry.outputs[0].blob.clone()], &blobs[0]).unwrap(), b"Y");
+    assert_eq!(serve(&store, &owner(), "put-blob", &[entry.outputs[0].blob.clone()], &blobs[0]).unwrap(), b"Y");
     // the data of a blob is checked against the id the sender names
-    assert!(serve(&store, "put-blob", &[blob_id(b"x")], b"y").is_err());
-    assert_eq!(serve(&store, "put-entry", &args, entry.to_json().as_bytes()).unwrap(), b"Y");
-    let got = serve(&store, "get-entry", &args, &[]).unwrap();
+    assert!(serve(&store, &owner(), "put-blob", &[blob_id(b"x")], b"y").is_err());
+    assert_eq!(serve(&store, &owner(), "put-entry", &args, entry.to_json().as_bytes()).unwrap(), b"Y");
+    let got = serve(&store, &owner(), "get-entry", &args, &[]).unwrap();
     assert_eq!(got[0], b'Y');
     assert_eq!(Entry::parse(std::str::from_utf8(&got[1..]).unwrap()).unwrap(), entry);
-    let listed = serve(&store, "list", &[], &[]).unwrap();
+    let listed = serve(&store, &owner(), "list", &[], &[]).unwrap();
     assert_eq!(&listed[1..], key.as_bytes());
-    assert!(serve(&store, "rm-rf", &args, &[]).is_err());
-    assert!(serve(&store, "get-entry", &[], &[]).is_err());
+    assert!(serve(&store, &owner(), "rm-rf", &args, &[]).is_err());
+    assert!(serve(&store, &owner(), "get-entry", &[], &[]).is_err());
 }
 
 #[test]
@@ -344,10 +349,10 @@ fn an_entry_found_at_a_peer_is_kept_here() {
     let (here, there) = (folder("chain-here"), folder("chain-there"));
     let theirs = LocalStore::open(&there, 1 << 30).unwrap();
     let (entry, blobs) = entry_of("remote", b"made on another machine");
-    let key = key_of("remote 1");
+    let key = entry.key.clone();
     theirs.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
     theirs.put_entry(&key, &entry).unwrap();
-    let chain = ChainStore::new(LocalStore::open(&here, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node b", false, false))], false);
+    let chain = ChainStore::new(LocalStore::open(&here, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node b", false, false))], false).with_trust(owner());
     let found = chain.find(&key, "team").unwrap().unwrap();
     assert_eq!(found.from, "node b");
     assert_eq!(found.blobs, blobs);
@@ -379,7 +384,7 @@ fn an_entry_of_another_scope_is_not_a_hit() {
 fn a_peer_that_is_down_is_told_once_and_is_an_error_when_strict() {
     let dir = folder("down");
     let there = folder("down-there");
-    let chain = ChainStore::new(LocalStore::open(&dir, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node c", false, true))], false);
+    let chain = ChainStore::new(LocalStore::open(&dir, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node c", false, true))], false).with_trust(owner());
     let key = key_of("down");
     assert!(chain.find(&key, "team").unwrap().is_none());
     assert!(chain.find(&key, "team").unwrap().is_none());
@@ -389,7 +394,7 @@ fn a_peer_that_is_down_is_told_once_and_is_an_error_when_strict() {
     chain.save(&key, &entry, &blobs).unwrap();
     assert!(chain.find(&key, "team").unwrap().is_some());
     let strict_dir = folder("down-strict");
-    let strict = ChainStore::new(LocalStore::open(&strict_dir, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node c", false, true))], true);
+    let strict = ChainStore::new(LocalStore::open(&strict_dir, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node c", false, true))], true).with_trust(owner());
     let why = strict.find(&key, "team").unwrap_err();
     assert!(why.contains("node c") && why.contains("connection refused"), "{why}");
     assert!(strict.save(&key, &entry, &blobs).is_err());
@@ -403,18 +408,18 @@ fn a_blob_a_peer_changed_is_never_used() {
     let key = key_of("lie");
     theirs.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
     theirs.put_entry(&key, &entry).unwrap();
-    let chain = ChainStore::new(LocalStore::open(&here, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node d", true, false))], false);
+    let chain = ChainStore::new(LocalStore::open(&here, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node d", true, false))], false).with_trust(owner());
     assert!(chain.find(&key, "team").unwrap().is_none());
     assert_eq!(chain.local.keys(), Vec::<String>::new());
     let keep1 = folder("lies-strict");
-    let strict = ChainStore::new(LocalStore::open(&keep1, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node d", true, false))], true);
+    let strict = ChainStore::new(LocalStore::open(&keep1, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node d", true, false))], true).with_trust(owner());
     assert!(strict.find(&key, "team").unwrap_err().contains("not what its id says"));
 }
 
 #[test]
-fn save_writes_here_and_at_the_peer_and_update_marks_an_entry_bad() {
+fn save_writes_here_and_at_the_peer_and_both_stop_using_an_entry_that_is_marked() {
     let (here, there) = (folder("save-here"), folder("save-there"));
-    let chain = ChainStore::new(LocalStore::open(&here, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node e", false, false))], true);
+    let chain = ChainStore::new(LocalStore::open(&here, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node e", false, false))], true).with_trust(owner());
     let (mut entry, blobs) = entry_of("saved", b"saved twice");
     let key = key_of("save");
     // save keeps an entry under the key it is saved with
@@ -423,9 +428,11 @@ fn save_writes_here_and_at_the_peer_and_update_marks_an_entry_bad() {
     let theirs = LocalStore::open(&there, 1 << 30).unwrap();
     assert_eq!(theirs.entry(&key).unwrap(), Some(entry.clone()));
     assert_eq!(theirs.blob(&entry.outputs[0].blob).unwrap(), Some(blobs[0].clone()));
-    let mut bad = entry.clone();
-    bad.bad = true;
-    chain.update(&key, &bad).unwrap();
+    // a second compile gave the same files, which this machine counts for itself
+    chain.mark(&key, Mark::Same).unwrap();
+    assert_eq!((chain.local.entry(&key).unwrap().unwrap().verified, theirs.entry(&key).unwrap().unwrap().verified), (1, 0));
+    // a third one gave others: the entry goes out of use on both
+    chain.mark(&key, Mark::Differs).unwrap();
     assert!(theirs.entry(&key).unwrap().unwrap().bad);
     assert_eq!(chain.local.usage().bad, 1);
     // a bad entry comes back without blobs: it is only a warning
@@ -441,22 +448,22 @@ fn sync_copies_what_is_missing_and_nothing_twice() {
     let mut keys = Vec::new();
     for i in 0..3 {
         let (entry, blobs) = entry_of(&format!("s{i}"), format!("bytes {i}").as_bytes());
-        let key = key_of(&format!("sync {i}"));
+        let key = entry.key.clone();
         from.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
         from.put_entry(&key, &entry).unwrap();
         keys.push(key);
     }
-    assert_eq!(copy_missing(&from, &keys, &to, "team").unwrap(), 3);
-    assert_eq!(copy_missing(&from, &keys, &to, "team").unwrap(), 0);
+    assert_eq!(pull_missing(&from, &keys, &to, &owner(), "team").unwrap().moved, 3);
+    assert_eq!(pull_missing(&from, &keys, &to, &owner(), "team").unwrap().moved, 0);
     assert_eq!(to.keys().len(), 3);
     assert_eq!(to.usage().blobs, 3);
     // an entry of another scope stays where it is
     let (mut entry, blobs) = entry_of("private", b"private");
     entry.scope = "run-9".to_string();
-    let key = key_of("sync private");
+    let key = entry.key.clone();
     from.put_blob(&entry.outputs[0].blob, &blobs[0]).unwrap();
     from.put_entry(&key, &entry).unwrap();
-    assert_eq!(copy_missing(&from, &[key], &to, "team").unwrap(), 0);
+    assert_eq!(pull_missing(&from, &[key], &to, &owner(), "team").unwrap(), Copied::default());
 }
 
 #[test]

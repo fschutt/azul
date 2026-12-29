@@ -511,7 +511,7 @@ fn outward(s: &mut DriveState, info: &mut CallbackInfo, app: &RefAny, action: Fo
         ForgeAction::OpenFile(file) => {
             let local = s.forge.root.as_ref().map(|root| root.join(&file));
             match local.filter(|p| p.is_file()) {
-                Some(local) => open_external(s, &local.to_string_lossy()),
+                Some(local) => say_opened(s, &local.to_string_lossy(), azul_appkit::files::open_file(&local)),
                 None => ui_command_bar::say(
                     s,
                     Text::from(Phrase::new("azdrive-forge-no-local-file").arg("path", file)),
@@ -568,13 +568,13 @@ pub(crate) fn checked_out(s: &mut DriveState, number: u64, result: Result<Checko
 
 /// `address` in the browser; the notice says which, or why not.
 fn open_web(s: &mut DriveState, address: &str) -> bool {
-    open_external(s, address);
+    say_opened(s, address, azul_appkit::files::open_link(address));
     true
 }
 
-/// `target` (an address or a file) in the system's program for it; the notice says which, or why not.
-fn open_external(s: &mut DriveState, target: &str) {
-    let text = match azul_appkit::files::open_external(target) {
+/// The notice after `target` (an address or a file) went to its program: which it was, or why it did not open.
+fn say_opened(s: &mut DriveState, target: &str, opened: Result<(), String>) {
+    let text = match opened {
         Ok(()) => Text::from(Phrase::new("azdrive-forge-opened").arg("address", target.to_string())),
         Err(why) => Text::from(Phrase::new("azdrive-forge-open-failed").arg("why", why)),
     };

@@ -507,7 +507,7 @@ extern "C" fn on_paper(mut data: RefAny, mut info: CallbackInfo) -> Update {
         Ok(bytes) if print => {
             let opened = crate::paper::print_copy(&name, &bytes).and_then(|path| {
                 println!("AZDRIVE_CASH_PRINT {} {}", page.word(), bytes.len());
-                azul_appkit::files::open_external(&path.to_string_lossy())
+                azul_appkit::files::open_file(&path)
             });
             match opened {
                 Ok(()) => t("azdrive-cash-print-open"),

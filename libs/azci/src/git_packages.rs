@@ -1,12 +1,12 @@
 //! The packages that cargo takes from git repositories, fetched by azci before the step, so that the step itself needs no network and no `git` for them.
 //!
-//! `Cargo.lock` names them: `git+https://github.com/fschutt/wasmer?rev=09723a51…#09723a51…`. cargo fetches the submodules of such a repository too, each from
+//! `Cargo.lock` names them: `git+https://github.com/fschutt/wasmer?rev=09723a51...#09723a51...`. cargo fetches the submodules of such a repository too, each from
 //! its own address, so azci does the same, by the commit that the parent names. Each address has one repository in the store, with the asked commits and
 //! without their history. For a step [`Packages::lay`] makes a folder with those that this `Cargo.lock` names, and a file `gitconfig` in which each address
 //! leads to its copy:
 //!
 //! ```text
-//! [url "file:///azci-git/wasmer-5d2c….git"]
+//! [url "file:///azci-git/wasmer-5d2c....git"]
 //!     insteadOf = "https://github.com/fschutt/wasmer"
 //! ```
 

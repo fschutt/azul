@@ -831,7 +831,7 @@ fn rich_commands(
     handle: &RefAny,
     commands: Vec<azul::widgets::RichTextCommand>,
 ) -> Update {
-    if st.may_only_read() && commands.iter().any(|cmd| !matches!(cmd, azul::widgets::RichTextCommand::Copy)) {
+    if st.may_only_read() && !commands.iter().all(flow::leaves_the_text) {
         return Update::DoNothing;
     }
     let Some(doc) = st.doc_mut() else {

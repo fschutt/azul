@@ -185,7 +185,7 @@ def classify(paths: list[Path], scope: str = "build-script") -> tuple[str, int, 
         # biggest sources of noise here: every other -sys crate documents a URL
         # in a comment, and test helpers routinely read credential-shaped
         # variables that no build ever touches.
-        stripped = sc.normalise_source(text)
+        stripped = sc.normalise_source(text, path.suffix)
         for rule_id, weight, desc, pat in active:
             found = pat.findall(stripped)
             if not found:
@@ -225,12 +225,14 @@ def collect(vendor: Path, build_deps: set[str] | None = None) -> list[dict]:
     """
     build_deps = build_deps or set()
     out = []
-    for crate in sc.walk_vendor(vendor):
+    for crate in sc.read_facts(sc.walk_vendor(vendor)):
         facts = sc.manifest_facts(crate)
         bpaths = sc.build_script_paths(crate)
+        # A script that the manifest names and that is not there: `evaluate` reports it, by the escapes.
+        escapes = sc.build_script_escapes(crate)
         is_pm = facts["proc_macro"]
         is_bd = crate.name in build_deps
-        if not bpaths and not is_pm and not is_bd:
+        if not bpaths and not escapes and not is_pm and not is_bd:
             continue
         # A proc-macro crate's *sources* are build-time code, but hashing all of
         # src/ would repin on every cosmetic release. Digest the build script
@@ -245,7 +247,7 @@ def collect(vendor: Path, build_deps: set[str] | None = None) -> list[dict]:
             "kind": ("build-script+proc-macro" if bpaths and is_pm
                      else "build-script" if bpaths
                      else "proc-macro" if is_pm else "build-dependency"),
-            "escapes": sc.build_script_escapes(crate),
+            "escapes": escapes,
             "links": facts["links"],
             "files": [str(p.relative_to(crate.path)).replace("\\", "/") for p in paths],
             "digest": sc.digest_files(crate.path, paths),
@@ -272,7 +274,7 @@ def evaluate(found: list[dict], policy: dict) -> tuple[list[dict], list[dict]]:
         # ship, and it is how a pin over "this crate's files" gets bypassed.
         if entry.get("escapes"):
             violations.append({**entry, "why": "ESCAPES", "detail":
-                               "build-time code references files outside the crate: "
+                               "build-time code names files outside the crate or that are not there: "
                                + ", ".join(entry["escapes"][:3])})
             continue
         if rule is None:

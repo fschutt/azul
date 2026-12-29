@@ -148,16 +148,19 @@ pub fn engine_file_name(os: &str) -> &'static str {
 /// The model's file name.
 pub const MODEL_FILE_NAME: &str = "whistle.cact";
 
-/// Where the two files are looked for when the app names none, folders in order: next to the
-/// executable, in a `speech` folder there, and in a bundle's `Resources` (`Contents/MacOS/..`).
+/// Where the two files are looked for when the app names none, folders in order: the `speech` folder next to the
+/// executable, and for a macOS app also next to the executable and in `Resources` (`Contents/MacOS/..`).
+///
+/// An engine that lies loose beside another program is not taken: a program that was started from the Downloads folder
+/// would run a `libcactus.dll` that a web page saved there.
 #[must_use]
 pub fn default_places(exe_dir: &Path) -> Vec<PathBuf> {
-    vec![
-        exe_dir.to_path_buf(),
-        exe_dir.join("speech"),
-        exe_dir.join("../Resources"),
-        exe_dir.join("../Resources/speech"),
-    ]
+    let speech = exe_dir.join("speech");
+    if exe_dir.ends_with("Contents/MacOS") {
+        vec![exe_dir.to_path_buf(), speech, exe_dir.join("../Resources"), exe_dir.join("../Resources/speech")]
+    } else {
+        vec![speech]
+    }
 }
 
 /// The first of `places` that holds `name`.

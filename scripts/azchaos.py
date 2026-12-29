@@ -620,6 +620,7 @@ class ChaosProxy:
         self._lock = threading.Lock()
         self._released = threading.Event()
         self._held = 0
+        self._running = 0
         self._clients = set()
         self._listener = None
         self._control_listener = None
@@ -651,17 +652,23 @@ class ChaosProxy:
         listener.bind((self.host, self.port))
         listener.listen(128)
         self._listener = listener
-        threading.Thread(target=self._accept, args=(listener, False), name="azchaos-accept",
-                         daemon=True).start()
+        self._accepting = threading.Thread(target=self._accept, args=(listener, False), name="azchaos-accept",
+                                           daemon=True)
+        self._accepting.start()
 
     def _close(self):
         """Stops listening: a connect is refused, as on a network that is down."""
         listener, self._listener = self._listener, None
         if listener is not None:
-            try:
-                listener.close()
-            except OSError:
-                pass
+            # Linux keeps the port open as long as another thread waits in accept(): the next connect got through, and the
+            # port could not be opened again. shutdown() ends that wait. macOS answers it with an error and needs only close().
+            # The port is free when the thread has ended.
+            for stop in (lambda: listener.shutdown(socket.SHUT_RDWR), listener.close):
+                try:
+                    stop()
+                except OSError:
+                    pass
+            self._accepting.join(5)
 
     @property
     def address(self):
@@ -781,6 +788,14 @@ class ChaosProxy:
         return sink
 
     def requests(self, op=None, key=None):
+        """What the proxy was asked. A request is logged after its answer went out, so a client that asks right after its answer
+        waits here until that line is written: up to a second, and not for requests that are held."""
+        deadline = time.time() + 1
+        while time.time() < deadline:
+            with self._lock:
+                if self._running <= self._held:
+                    break
+            time.sleep(0.005)
         with self._lock:
             out = [dict(e) for e in self._log]
         if op:
@@ -905,11 +920,15 @@ class ChaosProxy:
                  "bucket": request.bucket, "key": request.key, "query": request.raw_query,
                  "status": None, "upstream_status": None, "sent": 0, "received": 0,
                  "fault": None, "forwarded": False, "client": request.client.strip()[:48]}
+        with self._lock:
+            self._running += 1
         try:
             return self._handle(sock, reader, request, entry)
         finally:
             entry["ms"] = int((time.time() - started) * 1000)
             self._record(entry)
+            with self._lock:
+                self._running -= 1
 
     def _send(self, sock, data, bps=None):
         if not bps:

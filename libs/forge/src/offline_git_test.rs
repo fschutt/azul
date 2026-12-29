@@ -50,10 +50,11 @@ fn bare(name: &str) -> Option<Room> {
 }
 
 fn open(dir: &std::path::Path) -> ShardStore<GitRepo> {
-    let repo = GitRepo::new(
+    let repo = GitRepo::open(
         &dir.display().to_string(),
         Arc::new(ProcessSpawner::default()),
     )
+    .expect("the new repository")
     .with_fixed_time(1_700_000_000);
     ShardStore::new(repo)
 }

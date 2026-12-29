@@ -166,6 +166,7 @@ extern "C" fn on_entry(mut data: RefAny, mut info: CallbackInfo) -> Update {
 }
 
 fn main() {
+    azlin_app_identity::system_folder_only();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if !args.iter().any(|arg| arg == "serve") {
         args.push(String::from("serve"));

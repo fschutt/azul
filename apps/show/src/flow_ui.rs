@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 
 use azul::{
-    callbacks::{CallbackInfo, GraphemeClusterId, RefAny, RichTextEditorOnChangeCallbackType, TimerCallbackInfo, TimerCallbackReturn, Update},
+    callbacks::{CallbackInfo, GraphemeClusterId, RefAny, RichTextEditorOnChangeCallbackType, RichTextEditorOnLinkCallbackType, TimerCallbackInfo, TimerCallbackReturn, Update},
     css::{EventFilter, FocusEventFilter, HoverEventFilter},
     dom::{Dom, DomId, DomNodeId, FocusTarget, NodeId, ScrollIntoViewOptions, Selection, VirtualKeyCode},
     image::ImageRef,
@@ -277,7 +277,8 @@ pub fn page(app: &RefAny, d: &OpenDeck, phone: bool) -> Dom {
         .with_id(AzString::from(HOST_ID))
         .with_accessibility_name(label("azshow-flow-name"))
         .with_font_size(TEXT_PX)
-        .with_bullet(bullet_of(TextFace::Family(STACK)));
+        .with_bullet(bullet_of(TextFace::Family(STACK)))
+        .with_on_link(app.clone(), azul_appkit::notice::on_link::<AppState> as RichTextEditorOnLinkCallbackType);
     match live {
         Some(app) => editor = editor.with_on_change(app.clone(), on_flow_change as RichTextEditorOnChangeCallbackType),
         None => editor = editor.with_read_only(true),

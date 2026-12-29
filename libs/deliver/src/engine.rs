@@ -28,7 +28,7 @@ use crate::{
     jmap::{self, EmailInfo, Folders, Jmap, JmapConnect, JmapError, When},
     journal::{Event, Item, Journal, Step, DEFAULT_ROTATE_BYTES},
     rules::{self, mailbox_id, Backlog, Loaded, MailboxRule, Rules},
-    spool::Spool,
+    spool::{Spool, Usage},
     status::{self, MailboxStatus, Status},
     time::Clock,
 };
@@ -134,6 +134,7 @@ impl From<JmapError> for Stop {
 
 /// What is the same for every mailbox of a pass.
 struct Cx {
+    spool: Spool,
     drop: DropPublic,
     max_message: usize,
     /// Which storage the copies go to.
@@ -244,6 +245,19 @@ fn jmap_code(e: &JmapError, id: &str) -> String {
     }
 }
 
+/// The hash of the sealed file when the ack says what the file is.
+fn verify_ack(spool: &Spool, name: &str) -> Result<String, &'static str> {
+    let sealed = spool.read_sealed(name, MAX_SEALED as u64).map_err(|_| "ack-without-file")?;
+    let raw = spool.read_ack(name).map_err(|_| "ack-unreadable")?.ok_or("ack-gone")?;
+    let ack = Ack::parse(&raw).map_err(|_| "ack-bad")?;
+    let key = handover::object_key(name).map_err(|_| "ack-bad")?;
+    let hash = sha256_hex(&sealed);
+    if ack.object != key || ack.size != sealed.len() as u64 || ack.sha256 != hash {
+        return Err("ack-mismatch");
+    }
+    Ok(hash)
+}
+
 /// Reads the bytes free on the disk at a path, `None` when it cannot.
 pub type FreeReading = Box<dyn Fn(&Path) -> Option<u64>>;
 
@@ -255,7 +269,6 @@ pub struct Engine {
     entropy: Box<dyn Entropy>,
     free: FreeReading,
     journal: Journal,
-    spool: Spool,
     started: u64,
     pid: u32,
     rotate_bytes: u64,
@@ -283,7 +296,6 @@ impl Engine {
         entropy: Box<dyn Entropy>,
     ) -> Result<Engine, String> {
         let journal = Journal::open(&paths.state)?;
-        let spool = Spool::new(&paths.spool);
         let started = clock.now();
         Ok(Engine {
             paths,
@@ -292,7 +304,6 @@ impl Engine {
             entropy,
             free: Box::new(disk::free_bytes),
             journal,
-            spool,
             started,
             pid: std::process::id(),
             rotate_bytes: DEFAULT_ROTATE_BYTES,
@@ -323,11 +334,6 @@ impl Engine {
     #[must_use]
     pub fn journal(&self) -> &Journal {
         &self.journal
-    }
-
-    #[must_use]
-    pub fn spool(&self) -> &Spool {
-        &self.spool
     }
 
     /// Whether a "Stop deleting" flag holds this mailbox.
@@ -375,7 +381,8 @@ impl Engine {
         status.state = "waiting".to_string();
         status.waiting = Some(code.clone());
         status.last_error = Some(code.clone());
-        let usage = self.spool.usage();
+        // a folder that is not there holds nothing
+        let usage = Spool::open(&self.paths.spool).map_or_else(|_| Usage::default(), |spool| spool.usage());
         status.spool_files = usage.files;
         status.spool_bytes = usage.bytes;
         if status::write(&self.paths.state, &status).is_err() {
@@ -408,19 +415,19 @@ impl Engine {
         status.drop_suite = Some(drop.key.suite());
         status.drop_key_id = Some(drop.key.key_id_hex());
         status.spool_cap_bytes = rules.spool_max_bytes;
-        if self.spool.ensure().is_err() {
+        let Ok(spool) = Spool::open_or_make(&self.paths.spool) else {
             report.errors.push("spool-unusable".to_string());
             return self.finish_waiting(status, report, "spool-unusable".to_string());
-        }
-        self.spool.sweep_temp(now, TEMP_SWEEP_SECONDS);
-        self.reconcile(&rules, !self.reconciled, &mut report);
+        };
+        spool.sweep_temp(now, TEMP_SWEEP_SECONDS);
+        self.reconcile(&spool, &rules, !self.reconciled, &mut report);
         self.reconciled = true;
         if now >= self.retry_failed_at {
             self.retry_failed_at = now.saturating_add(RETRY_FAILED_SECONDS);
             self.try_failed_again(&rules, &mut report);
         }
-        self.collect_acks(&mut report, &mut status);
-        let usage = self.spool.usage();
+        self.collect_acks(&spool, &mut report, &mut status);
+        let usage = spool.usage();
         let mut gate = Gate {
             bytes: usage.bytes,
             cap: rules.spool_max_bytes,
@@ -429,6 +436,7 @@ impl Engine {
             low: false,
         };
         let cx = Cx {
+            spool,
             drop: drop.key,
             max_message: usize::try_from(rules.max_message_bytes).unwrap_or(usize::MAX),
             store: drop.store,
@@ -474,12 +482,12 @@ impl Engine {
                 break;
             }
         }
-        let usage = self.spool.usage();
+        let usage = cx.spool.usage();
         status.spool_files = usage.files;
         status.spool_bytes = usage.bytes;
         status.spool_full = gate.full || usage.bytes >= rules.spool_max_bytes;
         status.disk_low =
-            gate.low || (self.free)(self.spool.dir()).is_some_and(|f| f < rules.min_free_bytes);
+            gate.low || (self.free)(&self.paths.spool).is_some_and(|f| f < rules.min_free_bytes);
         if status.spool_full {
             report.errors.push("spool-full".to_string());
         }
@@ -555,8 +563,7 @@ impl Engine {
     /// A sealed message is sealed again under a new name when its object name is taken in the storage (the
     /// sync side's note says so) and, at the first pass of a run (`first`), when its file is not in the
     /// spool any more (someone removed it).
-    fn reconcile(&mut self, rules: &Rules, first: bool, report: &mut PassReport) {
-        let spool = self.spool.clone();
+    fn reconcile(&mut self, spool: &Spool, rules: &Rules, first: bool, report: &mut PassReport) {
         for rule in &rules.mailboxes {
             let id = mailbox_id(&rule.address);
             let lost = self
@@ -619,33 +626,29 @@ impl Engine {
     }
 
     /// Reads the acks: a message whose ack and own hash agree is `verified`.
-    fn collect_acks(&mut self, report: &mut PassReport, status: &mut Status) {
+    fn collect_acks(&mut self, spool: &Spool, report: &mut PassReport, status: &mut Status) {
         let now = self.clock.now();
-        for name in self.spool.acked_names() {
+        for name in spool.acked_names() {
             let owner = self
                 .journal
                 .by_object(&name)
                 .map(|(m, e)| (m.to_string(), e.to_string()));
             let Some((mailbox, email)) = owner else {
                 status.foreign_acks += 1;
-                if self
-                    .spool
-                    .ack_age(&name, now)
-                    .is_some_and(|age| age > FOREIGN_ACK_SECONDS)
-                {
-                    self.spool.remove_all(&name);
+                if spool.ack_age(&name, now).is_some_and(|age| age > FOREIGN_ACK_SECONDS) {
+                    spool.remove_all(&name);
                 }
                 continue;
             };
             match self.journal.item(&mailbox, &email).map(|i| i.step) {
                 Some(Step::Verified) => {
-                    self.spool.remove_all(&name);
+                    spool.remove_all(&name);
                     continue;
                 }
                 Some(Step::Sealing | Step::Sealed) => {}
                 _ => continue,
             }
-            match self.verify_ack(&name) {
+            match verify_ack(spool, &name) {
                 Ok(hash) => {
                     let ev = Event::new(self.clock.now(), &mailbox, Step::Verified)
                         .email(&email)
@@ -655,35 +658,15 @@ impl Engine {
                         report.errors.push("journal-write".to_string());
                         return;
                     }
-                    self.spool.remove_all(&name);
+                    spool.remove_all(&name);
                     report.verified += 1;
                 }
                 Err(code) => {
-                    self.spool.remove_ack(&name);
+                    spool.remove_ack(&name);
                     report.errors.push(format!("{code}:{name}"));
                 }
             }
         }
-    }
-
-    /// The hash of the sealed file when the ack says what the file is.
-    fn verify_ack(&self, name: &str) -> Result<String, &'static str> {
-        let sealed = self
-            .spool
-            .read_sealed(name, MAX_SEALED as u64)
-            .map_err(|_| "ack-without-file")?;
-        let raw = self
-            .spool
-            .read_ack(name)
-            .map_err(|_| "ack-unreadable")?
-            .ok_or("ack-gone")?;
-        let ack = Ack::parse(&raw).map_err(|_| "ack-bad")?;
-        let key = handover::object_key(name).map_err(|_| "ack-bad")?;
-        let hash = sha256_hex(&sealed);
-        if ack.object != key || ack.size != sealed.len() as u64 || ack.sha256 != hash {
-            return Err("ack-mismatch");
-        }
-        Ok(hash)
     }
 
     fn mailbox_work(
@@ -698,7 +681,7 @@ impl Engine {
             .map_err(|code| Stop::Mailbox(format!("{code}:{id}")))?;
         let mut jmap = self.connect.connect(&cx.base, &rule.login, &password)?;
         self.note_account(id, &jmap.account())?;
-        self.note_store(id, &cx.store)?;
+        self.note_store(id, cx)?;
         let mut folders = jmap.folders()?;
         if folders.inbox.is_none() && folders.junk.is_none() {
             return Err(Stop::Mailbox(format!("jmap-protocol:no-folders:{id}")));
@@ -733,22 +716,22 @@ impl Engine {
     /// Writes the storage the copies of this mailbox go to. When it is another one than before, the journal
     /// forgets the messages: the new storage has none of them, so everything on the server is old mail, which is
     /// copied and kept. What was sealed for the storage before is taken out of the spool.
-    fn note_store(&mut self, id: &str, store: &str) -> Result<(), Stop> {
+    fn note_store(&mut self, id: &str, cx: &Cx) -> Result<(), Stop> {
         let known = self.journal.mailbox(id).drive;
-        if known.as_deref() == Some(store) {
+        if known.as_deref() == Some(cx.store.as_str()) {
             return Ok(());
         }
         if known.is_some() {
             for (_, item) in self.journal.items_at(id, &[Step::Sealing, Step::Sealed, Step::Verified], usize::MAX) {
                 if let Some(name) = &item.object {
-                    self.spool.remove_all(name);
+                    cx.spool.remove_all(name);
                 }
             }
             self.attempts.retain(|(mailbox, _), _| mailbox != id);
             self.resealed.retain(|(mailbox, _), _| mailbox != id);
         }
         let now = self.clock.now();
-        self.log(&Event::new(now, id, Step::Drive).value(store))
+        self.log(&Event::new(now, id, Step::Drive).value(&cx.store))
     }
 
     /// Mail that arrived after the first look: `Email/changes` from the cursor.
@@ -980,7 +963,7 @@ impl Engine {
                     && item
                         .object
                         .as_ref()
-                        .is_some_and(|name| self.spool.has_sealed(name))
+                        .is_some_and(|name| cx.spool.has_sealed(name))
                 {
                     let now = self.clock.now();
                     self.log(&Event::new(now, id, Step::Sealed).email(email))?;
@@ -995,7 +978,7 @@ impl Engine {
             let ids: Vec<String> = need.iter().map(|(email, _)| email.clone()).collect();
             let infos = jmap.get(&ids)?;
             for (email, item) in need {
-                if gate.blocked((self.free)(self.spool.dir())) {
+                if gate.blocked((self.free)(&self.paths.spool)) {
                     return Ok(());
                 }
                 let Some(info) = infos.iter().find(|i| i.id == email) else {
@@ -1077,7 +1060,7 @@ impl Engine {
             Err(DropError::Entropy) => return Err(Stop::Pass("entropy-failed".to_string())),
             Err(e) => return Err(Stop::Mailbox(format!("{}:{id}", e.code()))),
         };
-        self.spool
+        cx.spool
             .write_sealed(&name, &sealed)
             .map_err(|_| Stop::Pass("spool-write".to_string()))?;
         let now = self.clock.now();

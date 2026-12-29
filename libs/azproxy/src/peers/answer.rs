@@ -4,7 +4,7 @@
 use std::{
     cell::RefCell,
     io::{self, BufReader, Cursor, Read, Write},
-    net::{IpAddr, Ipv4Addr, TcpStream},
+    net::{IpAddr, TcpStream},
     sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
@@ -212,7 +212,7 @@ fn is_offer(text: &str) -> bool {
 fn read_pass(text: &str) -> Option<Passed> {
     let (lines, head) = text.split_once("\n\n")?;
     let request = raw::read_request(&mut Cursor::new(head), MOST_QUESTION).ok()?;
-    let mut passed = Passed { asked: Which::Live, version: None, address: IpAddr::V4(Ipv4Addr::LOCALHOST), https: false, body_cap: 0, wait: Duration::from_secs(60), pause: None, add: Vec::new(), signed_in: false, patient: false, request };
+    let mut passed = Passed { asked: Which::Live, version: None, address: azrun::bridge::UNKNOWN, https: false, body_cap: 0, wait: Duration::from_secs(60), pause: None, add: Vec::new(), signed_in: false, patient: false, request };
     for line in lines.lines() {
         match line.split_once(' ').unwrap_or((line, "")) {
             ("version", number) => passed.asked = Which::OnSite(number.parse().ok()?),

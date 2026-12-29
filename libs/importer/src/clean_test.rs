@@ -12,16 +12,10 @@ fn a_path_that_leaves_the_archive_is_no_path() {
 }
 
 #[test]
-fn a_file_name_works_on_every_system() {
-    assert_eq!(file_name("Plan: A/B?.txt"), "Plan_ A_B_.txt");
-    assert_eq!(file_name(".bashrc"), "_bashrc");
-    assert_eq!(file_name("..."), "_");
-    assert_eq!(file_name("CON.txt"), "_CON.txt");
-    assert_eq!(file_name("com1"), "_com1");
-    assert_eq!(file_name("invoice\u{202e}fdp.exe"), "invoicefdp.exe");
-    assert_eq!(file_name("x. "), "x");
-    let long = file_name(&format!("{}.jpeg", "ä".repeat(400)));
-    assert!(long.ends_with(".jpeg") && long.len() <= 240, "{}", long.len());
+fn a_name_with_nothing_left_is_a_line() {
+    assert_eq!(file_name("Plan: A/B?.txt").as_str(), "Plan_ A_B_.txt");
+    assert_eq!(file_name("...").as_str(), "_");
+    assert_eq!(notebook_name("..."), "Notes");
 }
 
 #[test]

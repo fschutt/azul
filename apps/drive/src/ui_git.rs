@@ -42,18 +42,22 @@ use azul::{
         TextInputState, TextInputValid,
     },
 };
+use azlin_foreign_folder::{
+    changes::{Apart, Limits, NotKnown},
+    start::IN_A_TERMINAL,
+    Head,
+};
 use azul_appkit::l10n::{label, t, t_args, Arg, Text};
 use azul_forge::{
     cli::ProcessSpawner,
     error::ForgeError,
-    local::{checkout_change, Checkout, Local},
+    local::{before_git, checkout_change, Checkout, Local},
     model::ForgeKind,
 };
 
 use crate::{
     git_repo::{
-        self, chip_text, filter_branches, AheadBehind, Branch, Changes, Head, Limits, RepoInfo,
-        Stamp, SwitchPlan, Unknown,
+        self, chip_text, filter_branches, short_id, Branch, Changes, RepoInfo, Stamp, SwitchPlan,
     },
     hot_row, look, rank, ui_add_drive::everywhere, ui_command_bar, ui_find, with_state,
     DriveState,
@@ -76,7 +80,7 @@ pub(crate) struct GitView {
     /// The folder of this computer the window shows (the chip's), `None` off a local folder.
     pub dir: Option<PathBuf>,
     /// What the last finished look at `dir` found: `None` = no repository (no chip), `Err` =
-    /// a repository gix could not read (a chip that says so).
+    /// a repository that is not read (a chip that says so).
     pub repo: Option<Result<RepoInfo, String>>,
     /// The address of the repository's remote (`origin`, else the first one), read by the same look: the
     /// repository's page ([`crate::forge_place`]) is offered where there is one.
@@ -381,11 +385,8 @@ pub(crate) fn checkout_pull(dir: &Path, forge: ForgeKind, number: u64) -> Result
         return Err(ForgeError::Limit(String::from("this repository has no remote")));
     };
     let spawner = ProcessSpawner::default();
-    let local = Local {
-        spawner: &spawner,
-        dir,
-        program: "git",
-    };
+    let before = before_git(dir)?;
+    let local = Local { spawner: &spawner, dir, program: "git", before: &before };
     checkout_change(&local, &remote, forge, number)
 }
 
@@ -542,9 +543,9 @@ fn chip_tooltip(s: &DriveState) -> String {
             "azdrive-git-tip-bare",
             &[("branch", Arg::from(info.head.branch().unwrap_or_default()))],
         ),
-        Head::Branch(branch) => t_args("azdrive-git-tip-branch", &[("branch", Arg::from(branch))]),
-        Head::Unborn(branch) => t_args("azdrive-git-tip-unborn", &[("branch", Arg::from(branch))]),
-        Head::Detached(id) => t_args("azdrive-git-tip-detached", &[("id", Arg::from(id))]),
+        Head::Branch { name, .. } => t_args("azdrive-git-tip-branch", &[("branch", Arg::from(name))]),
+        Head::Unborn(name) => t_args("azdrive-git-tip-unborn", &[("branch", Arg::from(name))]),
+        Head::Commit(commit) => t_args("azdrive-git-tip-detached", &[("id", Arg::from(short_id(commit)))]),
     }];
     if info.linked_worktree {
         parts.push(t("azdrive-git-tip-linked"));
@@ -559,14 +560,20 @@ fn chip_tooltip(s: &DriveState) -> String {
                 ("untracked", Arg::from(*untracked)),
             ],
         )),
-        Changes::Unknown(Unknown::TooBig) => parts.push(t("azdrive-git-tip-too-big")),
-        Changes::Unknown(Unknown::TimedOut) => parts.push(t("azdrive-git-tip-timed-out")),
-        Changes::Unknown(Unknown::Failed(why)) => parts.push(t_args(
+        Changes::Unknown(NotKnown::TooManyFiles(_)) => parts.push(t("azdrive-git-tip-too-big")),
+        Changes::Unknown(NotKnown::OutOfTime) => parts.push(t("azdrive-git-tip-timed-out")),
+        Changes::Unknown(
+            why @ (NotKnown::NoFiles
+            | NotKnown::Sha256
+            | NotKnown::ObjectsElsewhere(_)
+            | NotKnown::Fault(_)
+            | NotKnown::Failed(_)),
+        ) => parts.push(t_args(
             "azdrive-git-tip-scan-failed",
-            &[("detail", Arg::from(why.as_str()))],
+            &[("detail", Arg::from(why.to_string()))],
         )),
     }
-    if let (Some(upstream), Some(AheadBehind { ahead, behind, capped })) =
+    if let (Some(upstream), Some(Apart { ahead, behind, capped })) =
         (&info.upstream, info.ahead_behind)
     {
         let key = if capped {
@@ -927,11 +934,12 @@ fn planned(
     }
 }
 
-/// The command line of a switch: `git switch <branch>`, the name quoted for the shell (a
-/// branch name may hold `$`, `;` or quotes).
+/// The command line of a switch: `git ... switch --quiet <branch>`, the name quoted for the shell (a
+/// branch name may hold `$`, `;` or quotes). It runs after [`git_repo::plan_switch`] had no objection to the
+/// settings of the repository. Submodules stay as they are: a git that goes into one obeys the settings there.
 fn switch_line(branch: &str) -> String {
     format!(
-        "git switch {}",
+        "{IN_A_TERMINAL} switch --quiet --no-recurse-submodules {}",
         crate::command_line::shell_quote(branch, crate::command_line::Platform::this())
     )
 }
@@ -1041,9 +1049,13 @@ fn confirm_view(
         Some(Ok(SwitchPlan::Unknown(why))) => {
             buttons.push(show_changes_button(app));
             let why = match why {
-                Unknown::TooBig => t("azdrive-git-why-too-big"),
-                Unknown::TimedOut => t("azdrive-git-why-timed-out"),
-                Unknown::Failed(detail) => detail.clone(),
+                NotKnown::TooManyFiles(_) => t("azdrive-git-why-too-big"),
+                NotKnown::OutOfTime => t("azdrive-git-why-timed-out"),
+                NotKnown::NoFiles
+                | NotKnown::Sha256
+                | NotKnown::ObjectsElsewhere(_)
+                | NotKnown::Fault(_)
+                | NotKnown::Failed(_) => why.to_string(),
             };
             t_args(
                 "azdrive-git-switch-unknown",
@@ -1140,7 +1152,7 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
             close_from_inside(info, s);
         }
         Answer::ShowChanges => {
-            s.git.switcher.after_close = Some(String::from("git status"));
+            s.git.switcher.after_close = Some(format!("{IN_A_TERMINAL} status --ignore-submodules=all"));
             close_from_inside(info, s);
         }
         Answer::Back => {

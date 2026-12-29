@@ -978,6 +978,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
  "azlin-storage",
+ "azlin-system-dll",
  "azul-dll",
 ]
 
@@ -1050,6 +1051,7 @@ dependencies = [
  "azlin-credits",
  "azlin-crypto",
  "azlin-fonts-calmet",
+ "azlin-foreign-folder",
  "azlin-known",
  "azlin-lan",
  "azlin-local-account",
@@ -1065,6 +1067,7 @@ dependencies = [
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-syscalls",
+ "azlin-system-dll",
  "azlin-tls",
  "azlin-trust",
  "azlin-watch",
@@ -1099,6 +1102,7 @@ version = "0.3.3"
 dependencies = [
  "azlin-agent-kit",
  "azlin-azrun",
+ "azlin-beneath",
  "azlin-contain",
  "azlin-crypto",
  "azlin-drive-cli",
@@ -1108,11 +1112,13 @@ dependencies = [
  "azlin-mesh",
  "azlin-metrics",
  "azlin-optimize",
+ "azlin-run-program",
  "azlin-sdt",
  "azlin-service-parent",
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-system-dll",
  "azlin-testroom",
  "azlin-tls",
  "azlin-tls-server",
@@ -1142,6 +1148,7 @@ dependencies = [
  "azlin-service-parent",
  "azlin-storage",
  "azlin-syscalls",
+ "azlin-system-dll",
  "libc",
  "rustix 1.1.6",
  "serde_json",
@@ -1154,6 +1161,15 @@ dependencies = [
  "wasmer-types",
  "wasmer-wasix",
  "webc",
+]
+
+[[package]]
+name = "azlin-beneath"
+version = "0.1.0"
+dependencies = [
+ "azlin-testroom",
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1314,6 +1330,7 @@ dependencies = [
  "azlin-appkit-config",
  "azlin-contract",
  "azlin-crypto",
+ "azlin-foreign-folder",
  "azlin-linkkit",
  "azlin-run-program",
  "azlin-srcgate",
@@ -1341,10 +1358,11 @@ dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
  "azlin-codeindex",
+ "azlin-foreign-folder",
  "azlin-forge",
  "azlin-forge-ui",
+ "azlin-run-program",
  "azlin-search",
- "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-termkit",
@@ -1546,6 +1564,7 @@ name = "azlin-deliver"
 version = "0.2.0"
 dependencies = [
  "azlin-drop",
+ "azlin-storage",
  "base64 0.22.1",
  "libc",
  "serde",
@@ -1581,6 +1600,7 @@ dependencies = [
  "azlin-appkit",
  "azlin-bridge",
  "azlin-cloud-kit",
+ "azlin-foreign-folder",
  "azlin-forge",
  "azlin-forge-ui",
  "azlin-importer",
@@ -1597,7 +1617,6 @@ dependencies = [
  "azul-dll",
  "chrono",
  "ctor",
- "gix",
  "serde",
  "serde_json",
  "zeroize",
@@ -1774,11 +1793,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-foreign-folder"
+version = "0.1.0"
+dependencies = [
+ "azlin-run-program",
+ "gix",
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "azlin-forge"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-crypto",
+ "azlin-foreign-folder",
  "azlin-run-program",
  "azlin-storage",
  "azlin-storage-azul",
@@ -2388,9 +2417,11 @@ dependencies = [
  "azlin-appkit",
  "azlin-crypto",
  "azlin-review-link",
+ "azlin-run-program",
  "azlin-start-mode",
  "azlin-storage",
  "azul-dll",
+ "chrono",
  "serde",
  "serde_json",
 ]
@@ -2652,6 +2683,7 @@ name = "azlin-storage"
 version = "0.1.0"
 dependencies = [
  "aegis",
+ "azlin-beneath",
  "azlin-compress",
  "azlin-contract",
  "azlin-crypto",
@@ -2676,7 +2708,6 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "turso-azul",
  "unicode-normalization",
- "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -2716,6 +2747,10 @@ version = "0.1.0"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "azlin-system-dll"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-tasks"
@@ -2781,6 +2816,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-testroom"
+version = "0.1.0"
+
+[[package]]
 name = "azlin-tlog"
 version = "0.1.0"
 dependencies = [
@@ -2788,10 +2827,6 @@ dependencies = [
  "azlin-merkle",
  "base64 0.22.1",
 ]
-
-[[package]]
-name = "azlin-testroom"
-version = "0.1.0"
 
 [[package]]
 name = "azlin-tls"

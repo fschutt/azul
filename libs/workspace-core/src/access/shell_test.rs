@@ -77,9 +77,10 @@ impl LocalSh {
             ),
         );
         program(&bin.join("id"), "case \"$1\" in -un) echo u ;; -u | -g) echo 1000 ;; esac");
-        program(&bin.join("getent"), &format!("printf 'u:x:1000:1000::{home}:/bin/sh\\ndeploy:x:2:2::{home}/deploy:/bin/sh\\n'"));
-        // the log contains the session of the script, which is this shell
-        program(&bin.join("journalctl"), &format!("cat <<LOG\n{log}\n1700000000.1 h sshd[$(cat '{home}/shell')]: Accepted publickey for u from 10.0.0.1 port 1 ssh2: ED25519 SHA256:mine\nLOG"));
+        program(&bin.join("getent"), &format!("cat '{home}/people' 2>/dev/null || printf 'u:x:1000:1000::{home}:/bin/sh\\ndeploy:x:2:2::{home}/deploy:/bin/sh\\n'"));
+        // the log contains the session of the script, which is this shell. The file `forged` holds what an account wrote with `logger -t sshd`:
+        // the journal leaves it out when only entries of root are asked for
+        program(&bin.join("journalctl"), &format!("case \"$*\" in '-b '*'_COMM=sshd _UID=0 + _COMM=sshd-session _UID=0') F= ;; *) F='{home}/forged' ;; esac\ncat <<LOG\n{log}\n1700000000.1 h sshd[$(cat '{home}/shell')]: Accepted publickey for u from 10.0.0.1 port 1 ssh2: ED25519 SHA256:mine\nLOG\nif [ -n \"$F\" ]; then cat \"$F\" 2>/dev/null; fi\nexit 0"));
         let gone = match self.ending {
             Ending::Ends => "/bin/rm -r \"$D\"".to_string(),
             Ending::Stays => String::new(),
@@ -91,7 +92,7 @@ impl LocalSh {
         program(
             &bin.join("systemctl"),
             &format!(
-                "if [ -e '{home}/no-systemctl' ]; then exit 127; fi\ncase \"$1\" in\nshow) printf 'User=\\nId=ssh.service\\n\\nUser=2\\nId=user@2.service\\n\\n'; cat '{home}/services' 2>/dev/null ;;\n\
+                "if [ -e '{home}/no-systemctl' ]; then exit 127; fi\ncase \"$1\" in\nshow) printf 'User=\\nId=ssh.service\\n\\nUser=2\\nId=user@2.service\\n\\n'; if [ -e '{home}/services' ]; then cat '{home}/services'; fi ;;\n\
                  is-enabled) if [ -e '{home}/no-enabled' ]; then exit 124; fi; if grep -qx \"$2\" '{home}/enabled' 2>/dev/null; then echo enabled; else echo disabled; fi ;;\n\
                  is-active) if [ -e '{home}/no-state' ]; then exit 1; fi; if grep -qx \"$2\" '{home}/active' 2>/dev/null; then echo active; else echo inactive; fi ;;\n\
                  disable) if [ -e '{home}/no-disable' ]; then exit 1; fi; grep -vx \"$2\" '{home}/enabled' > '{home}/enabled.new'; cat '{home}/enabled.new' > '{home}/enabled' ;;\n\
@@ -179,6 +180,7 @@ impl SshTransport for LocalSh {
             .replace("/var/spool/", &format!("{home}/spool/"))
             .replace("/var/lib/systemd/linger/", &format!("{home}/linger/"))
             .replace("/var/lib/azlin-ended", &format!("{home}/azlin-ended"))
+            .replace("/var/log/auth.log", &format!("{home}/forged"))
             .replace("/etc/ssh/", &format!("{home}/etc-ssh/"))
             .replace("/etc/crontab /etc/cron.d", &format!("{home}/crontab {home}/cron.d"));
         let script = format!("echo $$ > \"$HOME/shell\"\nmkdir -p \"$HOME/proc\"\nif [ -e \"$HOME/proc/listed\" ]; then\n  mkdir \"$HOME/proc/$$\"\n  printf 'Name:\\tsh\\nState:\\tS (sleeping)\\nPid:\\t%s\\nPPid:\\t1\\nUid:\\t1000\\t1000\\t1000\\t1000\\n' $$ > \"$HOME/proc/$$/status\"\n  echo '0::/' > \"$HOME/proc/$$/cgroup\"\nfi\n{script}");
@@ -345,6 +347,46 @@ fn as_root_every_user_is_read_and_only_the_sessions_of_the_key_are_ended() {
     let Sessions::Of(sessions) = seen.sessions else { panic!("the log names the session of the script") };
     assert_eq!(sessions.iter().filter(|key| **key == print_of(CLARA)).count(), 1, "and said before: {sessions:?}");
     assert_eq!(taken.left.len(), 1, "the list of the test never gets shorter, so the sessions count as still open");
+}
+
+/// Clara's session is 900001 and Ben's is 900002. The lines that somebody else wrote say it the other way round.
+#[test]
+#[cfg(unix)]
+fn a_line_that_an_account_wrote_itself_decides_about_no_session() {
+    let mut bed = Bed::as_root("shell-forged", &format!("ssh-ed25519 {CLARA} clara\nssh-ed25519 {BEN} ben\n"));
+    let line = |pid: u32, print: &str| format!("1700000000.0 h sshd[{pid}]: Accepted publickey for deploy from 10.0.0.2 port 2 ssh2: ED25519 {print}");
+    let (clara, ben) = (print_of(CLARA), print_of(BEN));
+    put(&bed, "forged", &format!("{}\n{}\n", line(900_001, &ben), line(900_002, &clara)));
+    // sshd itself wrote the third line, with a user name that somebody made up for it. The last session has a fingerprint of another kind
+    let made_up = format!("1700000000.0 h sshd[900099]: Invalid user x sshd[900002]: Accepted publickey for y ssh2: Z {clara} from 10.0.0.9 port 9");
+    let md5 = line(900_003, "MD5:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff");
+    bed.ssh.root = Some([line(900_001, &clara), line(900_002, &ben), made_up, md5].join("\n"));
+    bed.ssh.processes = "900001 1 sshd: deploy [priv]\n900002 1 sshd: deploy [priv]\n900003 1 sshd: deploy@pts/7".into();
+    let taken = bed.access().take(&[key(CLARA)]).unwrap();
+    let ended = bed.noted("ended");
+    assert_eq!(ended.lines().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>(), ["900001"]);
+    assert_eq!(taken.open.unwrap().get("names"), Some("deploy@pts/7 (900003)"), "whose key the journal does not name");
+}
+
+#[test]
+#[cfg(unix)]
+fn an_account_whose_name_does_not_fit_into_a_command_is_reported_and_keeps_its_things() {
+    let bed = with_everything("shell-odd-names");
+    let home = bed.dir.path().display().to_string();
+    for name in ["CORP\\nina", "a'b", "a b", "a/../b", "..", ".x", "-n"] {
+        put(&bed, "people", &format!("u:x:1000:1000::{home}:/bin/sh\n{name}:x:2:2::{home}/deploy:/bin/sh\n"));
+        let seen = bed.access().look().unwrap();
+        let account = seen.accounts.iter().find(|a| a.name == name).unwrap_or_else(|| panic!("{name}: {seen:?}"));
+        assert_eq!((account.usage, &account.stops), (AccountUse::Shared, &Stops::default()), "{name}: what stops with it is not known");
+        let refused = bed.access().take(&[key(CLARA), Ref::new(RefKind::ServerAccount, name, "")]).unwrap_err();
+        assert_eq!((refused.why.key.as_str(), refused.again), ("azworkspace-model-unknown", false), "{name}");
+        // the script refuses by itself too
+        let output = bed.ssh.run(&bed.target, &take_script(&[CLARA.to_string()], &[], &[name.to_string()], KEEP.split(' ').nth(1).unwrap()), Duration::from_secs(60)).unwrap();
+        assert!(output.code == 0 && output.stdout.lines().any(|l| l == format!("AZ-PROGRAMS={name}")), "{name}: {output:?}");
+        assert!(std::fs::read_to_string(bed.deploy()).unwrap().contains(CLARA), "{name}");
+        assert_eq!((bed.noted("enabled").as_str(), bed.noted("stopped").as_str(), bed.noted("ended").as_str()), ("site.timer\n", "", ""), "{name}");
+        assert!(!bed.dir.path().join("azlin-ended").exists(), "{name}");
+    }
 }
 
 #[test]
@@ -725,7 +767,7 @@ fn root_and_our_own_login_are_refused_before_anything_changes() {
 /// `crate::as_user` instead.
 #[test]
 fn root_itself_touches_no_file_of_a_user() {
-    let known = ["true ", "getent passwd", "sh -c 'PATH=", "sh -c 'for F in /etc/ssh/sshd_config /etc/ssh/sshd_config.d; ", "journalctl ", "cat \"$L\" ", "sh -c \"$SEND\" sh \"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "systemctl list-unit-files ", "systemctl is-enabled ", "systemctl is-active ", "systemctl disable ", "loginctl disable-linger ", "sh -c 'grep -H \"\" /proc/[0-9]*/cgroup'", "sh -c 'tr \"\\0\" \" \" < \"/proc/$1/cmdline\"'", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "sh -c 'for F in \"/var/spool/cron/", "sh -c 'for F in /etc/crontab /etc/cron.d; ", "sh -c 'set -eu\numask 077\nmkdir -p -- \"$1\"", "mv -- \"$JOB\" \"$TO\" ", "test -e \"$ENDED/$U/back.sh\" "];
+    let known = ["true ", "getent passwd", "sh -c 'PATH=", "sh -c 'for F in /etc/ssh/sshd_config /etc/ssh/sshd_config.d; ", "journalctl ", "sh -c \"$SEND\" sh \"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "systemctl list-unit-files ", "systemctl is-enabled ", "systemctl is-active ", "systemctl disable ", "loginctl disable-linger ", "sh -c 'grep -H \"\" /proc/[0-9]*/cgroup'", "sh -c 'tr \"\\0\" \" \" < \"/proc/$1/cmdline\"'", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "sh -c 'for F in \"/var/spool/cron/", "sh -c 'for F in /etc/crontab /etc/cron.d; ", "sh -c 'set -eu\numask 077\nmkdir -p -- \"$1\"", "mv -- \"$JOB\" \"$TO\" ", "test -e \"$ENDED/$U/back.sh\" "];
     for script in [look_script(), take_script(&[], &[], &[], "k")] {
         let own = script.replacen(PRELUDE, "", 1).replacen(AS_USER, "", 1);
         assert!(own.len() + PRELUDE.len() + AS_USER.len() == script.len());

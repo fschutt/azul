@@ -10,7 +10,7 @@
 # Both build outside of our repository, in a folder of their own (cargo wasix writes its
 # registry into the cargo settings of the folder it runs in).
 
-wx_get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 
 wx_setup() {
   local S="$1" HERE
@@ -23,7 +23,7 @@ wx_setup() {
     chmod +x "$W"
     echo "wasmer: our patched build of run $WASMER_RUN"
   else
-    wx_get "$S/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
+    get "$S/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
     tar -xzf "$S/wasmer.tar.gz" -C "$S/wasmer"
     W="$S/wasmer/bin/wasmer"
     echo "wasmer: the stock release"
@@ -31,15 +31,14 @@ wx_setup() {
   export WASMER_DIR="$S/wasmer"
   PATH="$(dirname "$W"):$PATH"
   export PATH
-  export GITHUB_TOKEN="${GH_TOKEN:-}" # cargo-wasix and wasixccenv ask the GitHub API
   command -v cargo-wasix >/dev/null || cargo install cargo-wasix --version 0.1.34 --locked >>"$S/setup.log" 2>&1 || echo "no cargo-wasix"
-  cargo wasix download-toolchain "v2026-09-18.1+rust-1.97" >>"$S/setup.log" 2>&1 || echo "no WASIX toolchain"
-  wx_get "$S/wasixcc.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasixcc-url)"
+  get_wasix_rust "$S/wasix-rust" >>"$S/setup.log" 2>&1 || echo "no WASIX toolchain"
+  get "$S/wasixcc.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasixcc-url)"
   echo "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f  $S/wasixcc.tar.gz" | sha256sum -c - || return 1
   tar -xzf "$S/wasixcc.tar.gz" -C "$S/wasixcc/dl"
   "$(find "$S/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$S/wasixcc/bin" >/dev/null
   WX_ENV="$S/wasixcc/bin/wasixccenv"
-  "$WX_ENV" download-all >>"$S/setup.log" 2>&1 || echo "wasixccenv download-all failed"
+  azci_pin_wasixcc "$S/wasixcc-toolchain" >>"$S/setup.log" 2>&1 || echo "the toolchain of wasixcc did not come"
   unset GITHUB_TOKEN GH_TOKEN # the projects' build scripts do not get the token
   WX_CC="$S/wasixcc/bin/wasixcc"
   WX_AR="$S/wasixcc/bin/wasixar"

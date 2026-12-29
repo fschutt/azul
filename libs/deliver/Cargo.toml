@@ -17,6 +17,8 @@ publish = false
 
 [dependencies]
 azlin-drop = { path = "../drop" }
+# The files of the spool folder, reached without a link (`beneath`). The program and the app that use this crate have it already.
+azlin-storage = { path = "../storage" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"

@@ -78,7 +78,8 @@ mod forge_source;
 mod forge_status;
 /// The one file that starts git, and the reader of its settings.
 mod git;
-mod git_config;
+/// What a settings file of git says, as data. The apps read the folders of other people with the same reader.
+use azlin_foreign_folder::settings as git_config;
 /// Repositories without the program: what is fetched, the files of a commit, and the packages that cargo takes from git.
 mod git_files;
 mod git_packages;
@@ -266,6 +267,7 @@ pub mod stats_cmd;
 mod step_class;
 mod step_adapter;
 mod step_place;
+mod step_names;
 mod step_plan;
 mod step_read;
 mod stepwise;

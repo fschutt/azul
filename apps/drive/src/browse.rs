@@ -675,7 +675,6 @@ pub fn counted(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-pub use azul_appkit::files::file_url;
 
 /// The region an empty "Region" field means.
 pub const DEFAULT_REGION: &str = "us-east-1";

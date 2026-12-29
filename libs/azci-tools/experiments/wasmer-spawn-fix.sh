@@ -7,16 +7,15 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 BUGS="$HERE/../wasmer-bugs"
 T="$REPO/azci-out/wasmer-fix"
 mkdir -p "$T/stock" "$T/repro" "$T/wasixcc/dl" "$T/wasixcc/bin"
-export GITHUB_TOKEN="${GH_TOKEN:-}"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$1" "$2"; }
+unset GH_TOKEN GITHUB_TOKEN # not for foreign code
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 get "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/wasmer.tar.gz" -C "$T/stock"
 get "$T/wasixcc.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasixcc-url)"
 echo "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f  $T/wasixcc.tar.gz" | sha256sum -c - || exit 1
 tar -xzf "$T/wasixcc.tar.gz" -C "$T/wasixcc/dl"
 "$(find "$T/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$T/wasixcc/bin" >/dev/null
-"$T/wasixcc/bin/wasixccenv" download-all >/dev/null 2>&1 || echo "wasixccenv download-all failed"
-unset GITHUB_TOKEN GH_TOKEN
+azci_pin_wasixcc "$T/wasixcc-toolchain" >/dev/null 2>&1 || echo "the toolchain of wasixcc did not come"
 
 "$T/wasixcc/bin/wasixcc" "$BUGS/spawn-open-fd.c" -o "$T/repro/spawn-open-fd.wasm" || echo "the reproduction did not compile"
 echo "=== stock wasmer"
@@ -45,7 +44,7 @@ for engine in "released:$T/stock/bin/wasmer" "patched:$FIXED"; do
 done
 
 echo "=== the test fixture path/hard-link-on-disk"
-get "$T/fixture.c" https://raw.githubusercontent.com/fschutt/wasmer/fix/host-fs-hard-link/lib/wasix/tests/wasm_tests/path/hard-link-on-disk/main.c
+get "$T/fixture.c" https://raw.githubusercontent.com/fschutt/wasmer/70cd6335848a541cd5ffe0c1ee5616ecfc5ce6ac/lib/wasix/tests/wasm_tests/path/hard-link-on-disk/main.c
 "$T/wasixcc/bin/wasixcc" "$T/fixture.c" -o "$T/fixture.wasm" || echo "the fixture did not compile"
 for engine in "released:$T/stock/bin/wasmer" "patched:$FIXED"; do
   d="$T/fixture-${engine%%:*}"

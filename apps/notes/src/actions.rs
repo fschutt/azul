@@ -307,9 +307,8 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
         Action::SetTheme(theme) => ui::set_look(info, app, s, Some(theme), None),
         Action::SetMode(mode) => ui::set_look(info, app, s, None, Some(mode)),
         Action::OpenLink(url) => {
-            if editor::open_url(&url) {
-                println!("AZNOTES_OPENED_LINK {url}");
-            }
+            // drop: the status line says why it did not open, and every action draws the window again
+            let _ = editor::open_url(s, &url);
         }
         // the exports ran in `run`
         Action::ExportPdf | Action::ExportMarkdown | Action::ExportText => {}

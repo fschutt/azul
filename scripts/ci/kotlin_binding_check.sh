@@ -9,8 +9,11 @@
 # and the jar holds more than 1000 classes (the same floor as the workflow's).
 set -u
 
-KOTLIN_VERSION="${KOTLIN_VERSION:-2.3.21}"
+KOTLIN_VERSION="2.3.21"
+KOTLIN_SHA256="a8cfc1d62cd4d0de4d04f42575e40135bd620588c17d568a20eb9c7c259af14f"
 JNA_VERSION="5.14.0"
+JNA_SHA256="34ed1e1f27fa896bca50dbc4e99cf3732967cec387a7a0d5e3486c09673fe8c6"
+. "$(dirname "${BASH_SOURCE[0]}")/../../libs/azci-tools/fetch.sh"
 
 src="target/codegen/kotlin/Azul.kt"
 if [ ! -f "$src" ]; then
@@ -21,13 +24,11 @@ fi
 work="$(mktemp -d)"
 echo "=== kotlin binding check: kotlinc $KOTLIN_VERSION, JNA $JNA_VERSION, work dir $work"
 
-curl -fsSL --retry 5 --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$work/jna.jar" \
-  "https://repo1.maven.org/maven2/net/java/dev/jna/jna/$JNA_VERSION/jna-$JNA_VERSION.jar" || {
+fetch "https://repo1.maven.org/maven2/net/java/dev/jna/jna/$JNA_VERSION/jna-$JNA_VERSION.jar" "$JNA_SHA256" "$work/jna.jar" || {
   echo "KOTLIN CHECK: could not download JNA"
   exit 3
 }
-curl -fsSL --retry 5 --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$work/kotlin.zip" \
-  "https://github.com/JetBrains/kotlin/releases/download/v$KOTLIN_VERSION/kotlin-compiler-$KOTLIN_VERSION.zip" || {
+fetch "https://github.com/JetBrains/kotlin/releases/download/v$KOTLIN_VERSION/kotlin-compiler-$KOTLIN_VERSION.zip" "$KOTLIN_SHA256" "$work/kotlin.zip" || {
   echo "KOTLIN CHECK: could not download kotlinc $KOTLIN_VERSION"
   exit 3
 }

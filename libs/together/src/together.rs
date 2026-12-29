@@ -11,7 +11,7 @@ use std::{
 };
 
 use azlin_doc_sync::{
-    Actor, Cursor, Device, Entry, Journal, LinkError, Links, Log, Message, Pace, Peers, Person, Replica, Reread, Rights, Role,
+    Actor, Added, Cursor, Device, Entry, Journal, LinkError, Links, Log, Message, Pace, Peers, Person, Replica, Reread, Rights, Role,
     Session, Spot, Standing, Store,
 };
 use azlin_space_kit::{
@@ -188,11 +188,15 @@ impl Rights for Roles {
     }
 }
 
+/// The first byte behind the person: no lists follow, or they do. (1 was the form of an older version: such a copy is read anew.)
+const NO_LISTS: u8 = 0;
+const WITH_LISTS: u8 = 2;
+
 impl Roles {
     /// `lists`: those the document was read with.
     fn encode(&self, me: Person, lists: Option<&Lists>) -> Vec<u8> {
         let mut out = Vec::from(me.0);
-        out.push(u8::from(lists.is_some()));
+        out.push(if lists.is_some() { WITH_LISTS } else { NO_LISTS });
         out.extend(lists.map(Lists::encode).unwrap_or_default());
         out.extend_from_slice(&self.number.to_le_bytes());
         let all = self.now.iter().map(|(who, role)| (who, u64::MAX, role));
@@ -213,11 +217,9 @@ impl Roles {
     fn decode(bytes: &[u8]) -> Option<(Person, Option<Lists>, Roles)> {
         let (me, rest) = bytes.split_first_chunk::<16>()?;
         let (lists, rest) = match rest.split_first()? {
-            (0, rest) => (None, rest),
-            (_, rest) => {
-                let (lists, rest) = rest.split_at_checked(Lists::LEN)?;
-                (Some(Lists::decode(lists)?), rest)
-            }
+            (&NO_LISTS, rest) => (None, rest),
+            (&WITH_LISTS, rest) => Lists::decode(rest).map(|(lists, rest)| (Some(lists), rest))?,
+            _ => return None,
         };
         let (number, mut rest) = rest.split_first_chunk::<8>()?;
         let mut roles = Roles { number: u64::from_le_bytes(*number), ..Roles::default() };
@@ -252,6 +254,10 @@ struct Window {
     all: bool,
     lists_at: u64,
     adding: bool,
+    /// The lines this device added that were not read back yet.
+    added: BTreeSet<u64>,
+    /// What the session has not asked for yet.
+    became: Added,
     /// The last line the newest snapshot covers.
     newest: u64,
 }
@@ -288,6 +294,9 @@ impl Window {
         }
         let over = lines.iter().filter(|l| l.said.is_none()).count() as u64;
         for line in lines {
+            if self.added.remove(&line.number) && line.said.is_none() {
+                self.became = Added::SaysNothing;
+            }
             self.next = line.number + 1;
             self.lines.insert(line.number, Self::entry(line, then));
         }
@@ -338,6 +347,10 @@ impl Log for LogSide<'_> {
         }
         // It is on its way. The steps count as saved when the line is read.
         Ok(())
+    }
+
+    fn added(&mut self) -> Added {
+        std::mem::take(&mut self.window.became)
     }
 
     fn is_far(&mut self, from: u64) -> bool {
@@ -469,6 +482,10 @@ impl Log for Nothing {
     fn add(&mut self, _line: &[u8]) -> Result<(), LinkError> {
         Err(LinkError(String::new()))
     }
+
+    fn added(&mut self) -> Added {
+        Added::Counts
+    }
 }
 
 impl Store for Nothing {
@@ -599,9 +616,9 @@ impl std::fmt::Debug for Together {
         let w = &self.window;
         write!(
             f,
-            "Together(connections {known} of {}, key {}, next line {}, whole {}, looking {}, adding {}, trouble {:?})",
+            "Together(connections {known} of {}, key {:032x}, next line {}, whole {}, looking {}, adding {}, trouble {:?})",
             self.peers.len(),
-            self.keys.newest(),
+            self.keys.newest().map(u128::from_be_bytes).unwrap_or_default(),
             w.next,
             w.whole,
             w.looking,
@@ -652,7 +669,7 @@ impl Together {
             }
         };
         let worker =
-            Worker { jobs: inbox, news, open, guests: BTreeMap::new(), checks: Bucket::new((10.0, 1.0), wall_ms()), over: false, known };
+            Worker { jobs: inbox, news, open, guests: BTreeMap::new(), checks: Bucket::new((10.0, 1.0), wall_ms()), over: false, known: known.clone() };
         std::thread::Builder::new()
             .name(String::from("together"))
             .spawn(move || worker.run())
@@ -1147,7 +1164,8 @@ impl Together {
             | Standing::NotSaved(_)
             | Standing::ReadOnly
             | Standing::NeedsNewerApp(_)
-            | Standing::WaitsForMembers) => standing,
+            | Standing::WaitsForMembers
+            | Standing::NotTaken) => standing,
         };
         self.look(now);
         self.speak(now);
@@ -1173,7 +1191,7 @@ impl Together {
 
     fn tick_session(&mut self, changed: &mut bool) -> Standing {
         if self.session.as_ref().is_some_and(|s| !s.is_to_read_anew()) {
-            self.lists = self.table.lists.or(self.lists);
+            self.lists = self.table.lists.clone().or_else(|| self.lists.take());
         }
         let who = self.person.map(|me| self.roles.encode(me, self.lists.as_ref()));
         if let Some(who) = who.filter(|who| *who != self.who_saved) {
@@ -1273,7 +1291,13 @@ impl Together {
                     // It is there, or it is not known: only a look from now on tells. (The jobs are done in order.)
                     (self.window.adding, self.window.whole, self.window.look_at) = (false, false, 0);
                     self.window.looking = false;
-                    let _ = added;
+                    match added {
+                        Ok(number) => {
+                            self.window.added.insert(number);
+                        }
+                        // drop: the line can be there all the same, and then its steps are found in it. The window hears why from `News::Trouble`.
+                        Err(_) => {}
+                    }
                 }
                 News::Snapshots(names) => {
                     let covers = |name: &String| name.split('-').next().and_then(|n| n.parse::<u64>().ok());

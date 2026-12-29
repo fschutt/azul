@@ -1368,8 +1368,8 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
                 let r = window.process_window_events(0);
                 log_info!(
                     LogCategory::Input,
-                    "[Android] IME applied {:?} -> {:?} (relayout_only={}, regen={})",
-                    text,
+                    "[Android] IME applied {} letters -> {:?} (relayout_only={}, regen={})",
+                    text.chars().count(),
                     r,
                     window.common.relayout_only_pending(),
                     window.common.regeneration_pending(),

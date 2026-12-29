@@ -154,3 +154,21 @@ fn the_filter_branch_commands_clean_a_generated_repository() {
     assert!(refs.contains("refs/heads/old") && refs.contains("refs/tags/v1") && !refs.contains("refs/original"), "{refs}");
     let _ = std::fs::remove_dir_all(&mirror);
 }
+
+/// The names in a repository are chosen by its authors, and the person runs the script. A line end in a name begins no command.
+#[test]
+fn a_name_with_a_line_end_begins_no_command_in_the_script() {
+    let dir = fixture("pkg-cleanup-name", &[("a.txt", "a")]);
+    let values = Values::default();
+    let key = format!("<?php $key = '{}{}';", ["sk_", "live_"].concat(), body(28));
+    let findings = scan_file("a\ntouch owned #.php", key.as_bytes(), ScanLimits::default());
+    let live: Vec<&Finding> = findings.iter().filter(|finding| finding.class == Class::Live).collect();
+    assert_eq!(live.len(), 1);
+    let input = Input { repo: dir.path(), host: "old.example.test", findings: &live, values: &values, filter_repo: true, private_dir: &dir.path().join("private"), remote: Some(("https://example.org/a\ntouch owned".to_string(), false)) };
+    let plan = plan(&input).unwrap();
+    for text in [&plan.text, &plan.script] {
+        // the one place where the name has its line end is the command git add, inside the quotes
+        assert_eq!(text.matches("\ntouch owned").count(), 1, "{text}");
+        assert!(text.contains("git add -- 'a\ntouch owned #.php'"), "{text}");
+    }
+}

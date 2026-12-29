@@ -99,7 +99,7 @@ fn a_formatters_text_is_split_into_lines_without_the_carriage_return() {
     assert_eq!(lines_of(""), vec![String::new()]);
 }
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("azcode-format-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a scratch folder");
     dir
@@ -135,13 +135,8 @@ fn with_no_manifest_the_default_edition_is_used() {
 
 #[test]
 fn a_file_gets_the_formatter_of_its_language() {
-    let rust = plan_for(Path::new("/p/src/main.rs")).expect("rustfmt");
-    assert_eq!(rust.program, "rustfmt");
-    assert!(rust.args.contains(&"--edition".to_string()));
-    assert!(!rust.args.iter().any(|a| a == "--config-path"), "rustfmt fails on a folder without a rustfmt.toml when it is given one");
-    assert_eq!(rust.folder, PathBuf::from("/p/src"));
-    let go = plan_for(Path::new("/p/cmd/main.GO")).expect("gofmt");
-    assert_eq!((go.program.as_str(), go.args.len()), ("gofmt", 0));
-    assert_eq!(plan_for(Path::new("/p/README.md")), None);
-    assert_eq!(plan_for(Path::new("/p/Makefile")), None);
+    assert_eq!(tool_for(Path::new("/p/src/main.rs")), Some(Tool::Rust { edition: DEFAULT_EDITION.to_string() }));
+    assert_eq!(tool_for(Path::new("/p/cmd/main.GO")), Some(Tool::Go));
+    assert_eq!(tool_for(Path::new("/p/README.md")), None);
+    assert_eq!(tool_for(Path::new("/p/Makefile")), None);
 }

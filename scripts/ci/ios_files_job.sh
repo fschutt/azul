@@ -40,16 +40,19 @@ echo "== the app: $bundle"
 # build from source wants /Applications/Xcode.app 26.0, which the runner does not have under that name) and the client is the wheel of the same release.
 # The client starts the companion of a Simulator itself when idb_companion is on the PATH.
 if [ "${AZ_FILES_IDB:-0}" = "1" ]; then
-  idbver="${AZ_IDB_VERSION:-1.8.0}"
+  idbver=1.8.0   # with the SHA-256 of its two files below
   idbdir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/idb-$idbver"
   mkdir -p "$idbdir/companion" demo-out
   idburl="https://github.com/facebook/idb/releases/download/v$idbver"
-  if curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$idbdir/companion.tgz" "$idburl/idb-companion.macos-arm64.tar.gz" >demo-out/idb-install.log 2>&1 \
+  . "$(dirname "${BASH_SOURCE[0]}")/../../libs/azci-tools/fetch.sh"
+  wheel="$idbdir/fb_idb-$idbver-py3-none-any.whl"
+  if { fetch "$idburl/idb-companion.macos-arm64.tar.gz" 0c6712efea15926e163160bce2295c02a01dd26b2e488089536e2f18028c4c3a "$idbdir/companion.tgz" \
+       && fetch "$idburl/${wheel##*/}" fed69e59527b6ad3e860363bf28d93b93dc67db1f98b35415899118bc3299afe "$wheel"; } >demo-out/idb-install.log 2>&1 \
      && tar -xzf "$idbdir/companion.tgz" -C "$idbdir/companion" >>demo-out/idb-install.log 2>&1; then
     export PATH="$idbdir/companion:$PATH"
     idbenv="$idbdir/venv"
     if python3 -m venv "$idbenv" >>demo-out/idb-install.log 2>&1 \
-       && "$idbenv/bin/pip" install "$idburl/fb_idb-$idbver-py3-none-any.whl" >>demo-out/idb-install.log 2>&1; then
+       && "$idbenv/bin/pip" install "$wheel" >>demo-out/idb-install.log 2>&1; then
       export PATH="$idbenv/bin:$PATH"
     fi
   fi

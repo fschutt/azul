@@ -5,18 +5,20 @@ The same `azlin-token` crate as `azctl token`, compiled to WebAssembly.
 ```sh
 cd iso/azworker/token
 cargo check                              # wasm32 target from .cargo/config.toml
-npx wrangler secret put CONTROL_URL      # libsql://azlin-trial-<org>.turso.io
-npx wrangler secret put CONTROL_TOKEN    # a Turso database token: turso db tokens create azlin-trial -e 90d
-npx wrangler secret put TOKEN_MASTER     # azctl secrets get trial/token-server.token_master
-npx wrangler secret put ISSUER_KEYS      # azctl token keys --file <keys.json> --year <ISSUER_YEAR> (keep the file)
-npx wrangler secret put WEBHOOK_SECRET   # the payment provider's endpoint secret (token-webhook-secret)
-npx wrangler secret put CASH_KEY         # cash by post: the activation codes' MAC key (random, kept)
-npx wrangler secret put CASH_MAIL_TO     # cash by post: {"name": "...", "lines": ["...", "..."]}
-npx wrangler secret put ACME_ACCOUNT_KEY # the nodes' certificates: the ACME account key (azctl cert setup)
-npx wrangler secret put CHALLENGE_ZONE_TOKEN  # Cloudflare token, DNS edit on the challenge zone only
-npx wrangler secret put PROVIDER_STRIPE_SECRET_KEY      # and _WEBHOOK_SECRET; likewise GOCARDLESS, DLOCAL, EBANX, KOMOJU
-npx wrangler secret put PROVIDER_EBANX_JWS_KEY          # and _JWS_KID, once EBANX takes signed requests
-npx wrangler deploy --env trial
+# CF_API_TOKEN_FILE is the path of a file with the Cloudflare token
+CF="python3 -I ../../../scripts/workers/cloudflare.py"
+$CF set-secret azlin-token-trial CONTROL_URL      # libsql://azlin-trial-<org>.turso.io
+$CF set-secret azlin-token-trial CONTROL_TOKEN    # a Turso database token: turso db tokens create azlin-trial -e 90d
+$CF set-secret azlin-token-trial TOKEN_MASTER     # azctl secrets get trial/token-server.token_master
+$CF set-secret azlin-token-trial ISSUER_KEYS      # azctl token keys --file <keys.json> --year <ISSUER_YEAR> (keep the file)
+$CF set-secret azlin-token-trial WEBHOOK_SECRET   # the payment provider's endpoint secret (token-webhook-secret)
+$CF set-secret azlin-token-trial CASH_KEY         # cash by post: the activation codes' MAC key (random, kept)
+$CF set-secret azlin-token-trial CASH_MAIL_TO     # cash by post: {"name": "...", "lines": ["...", "..."]}
+$CF set-secret azlin-token-trial ACME_ACCOUNT_KEY # the nodes' certificates: the ACME account key (azctl cert setup)
+$CF set-secret azlin-token-trial CHALLENGE_ZONE_TOKEN  # Cloudflare token, DNS edit on the challenge zone only
+$CF set-secret azlin-token-trial PROVIDER_STRIPE_SECRET_KEY      # and _WEBHOOK_SECRET; likewise GOCARDLESS, DLOCAL, EBANX, KOMOJU
+$CF set-secret azlin-token-trial PROVIDER_EBANX_JWS_KEY          # and _JWS_KID, once EBANX takes signed requests
+$CF deploy . --env trial    # after the [build] command of wrangler.toml
 ```
 
 Besides the secrets, the vars in `wrangler.toml` must be set per environment: `MAP_KEYS` (the operator's map key
@@ -48,7 +50,7 @@ next Turso token 10 days before the current one ends and seals it into `node_tok
 it only seals the next block-secret epoch ahead.
 
 `iso-release.yml` would deploy it with `CLOUDFLARE_API_TOKEN` from the `release` environment after a
-release is published; azul-apps runs no CI, so deploy by hand with `wrangler deploy`. `azctl test e2e
+release is published; azul-apps runs no CI, so deploy by hand with `cloudflare.py deploy` as above. `azctl test e2e
 --processes` tests the identical code natively; check the Worker build with `cargo check --target
 wasm32-unknown-unknown` here (`iso.yml` has the same step, run by hand).
 

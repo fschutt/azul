@@ -27,7 +27,7 @@ use azul_crypto::sig::VerifyKeys;
 use serde_json::Value;
 
 use crate::{
-    cache::{self, CacheStore, Entry, Laps},
+    cache::{self, CacheStore, Entry, Laps, Place},
     cache_encoding, cache_helper,
     cache_store,
     cache_trust::{self, MOST_CANDIDATES, MOST_POOL_LIST_BYTES},
@@ -1021,8 +1021,8 @@ impl CacheStore for HttpStore {
         host_of(&self.remote.url)
     }
 
-    fn trusted(&self) -> bool {
-        false
+    fn place(&self) -> Place {
+        Place::Internet
     }
 
     fn look_ahead(&self, keys: &[&str]) {
@@ -1041,14 +1041,6 @@ impl CacheStore for HttpStore {
     fn blob(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
         let result = self.blob_of(id);
         self.soft(result)
-    }
-
-    fn put_blob(&self, _id: &str, _data: &[u8]) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn put_entry(&self, _key: &str, _entry: &Entry) -> Result<(), String> {
-        Ok(())
     }
 
     fn take_times(&self) -> Vec<(&'static str, f64)> {

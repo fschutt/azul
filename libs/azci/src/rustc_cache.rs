@@ -35,7 +35,7 @@ use std::{
 use azul_crypto::hash::HashRole;
 
 use crate::{
-    cache::{self, CacheStore, ChainStore, Entry, LocalStore, Meta, Output, Producer, RemoteStore, SshTransport},
+    cache::{self, CacheStore, ChainStore, Entry, LocalStore, Mark, Meta, Output, Producer, RemoteStore, SshTransport},
     cache_meta::{self, MetaLog, Row},
     cache_trust::Trust,
     job::Store,
@@ -1503,15 +1503,14 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
     };
     if let Some(old) = found.filter(|_| verify).map(|f| f.entry) {
         let differ = differing(&entry, &old);
-        let mut kept = old.clone();
-        if differ.is_empty() {
-            kept.verified = kept.verified.saturating_add(1);
-            log_event(config, "verify-ok", &crate_name, compile_ms, &format!("run {} of this entry", kept.verified));
+        let mark = if differ.is_empty() {
+            log_event(config, "verify-ok", &crate_name, compile_ms, &format!("run {} of this entry", old.verified.saturating_add(1)));
+            Mark::Same
         } else {
-            kept.bad = true;
             log_event(config, "verify-bad", &crate_name, compile_ms, &format!("differs: {}", differ.join(" ")));
-        }
-        if let Err(why) = chain.update(&found_key, &kept) {
+            Mark::Differs
+        };
+        if let Err(why) = chain.mark(&found_key, mark) {
             eprintln!("AzCI: compile cache: {why}");
         }
         return 0;

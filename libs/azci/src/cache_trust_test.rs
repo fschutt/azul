@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::scratch::{Held, Scratch};
-use crate::cache::{blob_id, id_of, CacheStore, ChainStore, LocalStore, Meta, Output, Producer};
+use crate::cache::{blob_id, id_of, CacheStore, ChainStore, LocalStore, Meta, Output, Place, Producer};
 
 fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-trust-{name}-{}", std::process::id()));
@@ -65,8 +65,8 @@ impl CacheStore for Internet {
         "cache.test".to_string()
     }
 
-    fn trusted(&self) -> bool {
-        false
+    fn place(&self) -> Place {
+        Place::Internet
     }
 
     fn entry(&self, _key: &str) -> Result<Option<Entry>, String> {
@@ -85,17 +85,9 @@ impl CacheStore for Internet {
             data
         }))
     }
-
-    fn put_blob(&self, _id: &str, _data: &[u8]) -> Result<(), String> {
-        Err("read only".to_string())
-    }
-
-    fn put_entry(&self, _key: &str, _entry: &Entry) -> Result<(), String> {
-        Err("read only".to_string())
-    }
 }
 
-/// A node of the owner that answers over ssh: believed as it is until a pool list is set, then judged by the pool rules.
+/// A node of the owner that answers over ssh.
 struct OwnerNode(Internet);
 
 impl CacheStore for OwnerNode {
@@ -103,8 +95,8 @@ impl CacheStore for OwnerNode {
         "node.test".to_string()
     }
 
-    fn judged_by_pool(&self) -> bool {
-        true
+    fn place(&self) -> Place {
+        Place::Machine
     }
 
     fn entry(&self, key: &str) -> Result<Option<Entry>, String> {
@@ -117,14 +109,6 @@ impl CacheStore for OwnerNode {
 
     fn blob(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
         self.0.blob(id)
-    }
-
-    fn put_blob(&self, id: &str, data: &[u8]) -> Result<(), String> {
-        self.0.put_blob(id, data)
-    }
-
-    fn put_entry(&self, key: &str, entry: &Entry) -> Result<(), String> {
-        self.0.put_entry(key, entry)
     }
 }
 
@@ -675,7 +659,7 @@ fn the_quorum_comes_from_the_environment_inside_its_limits() {
     assert_eq!(quorum_from(Some("2")), Some(2));
     assert_eq!(quorum_from(Some("0")), Some(1));
     assert_eq!(quorum_from(Some("500")), Some(MOST_QUORUM));
-    assert_eq!(quorum_from(Some("many")), Some(1));
+    assert_eq!(quorum_from(Some("many")), None, "the pool list decides");
     let get = |name: &str| (name == "AZCI_POOL_QUORUM").then(|| "3".to_string());
     assert_eq!(Trust::from_get(&get, Path::new("/nowhere")).quorum(), 3);
 }
@@ -724,12 +708,12 @@ fn an_entry_of_an_ssh_peer_that_a_signer_of_the_pool_made_is_used_and_kept_here(
 }
 
 #[test]
-fn an_ssh_peer_is_believed_as_it_is_until_a_pool_list_is_set() {
+fn an_ssh_peer_counts_without_a_signature_when_its_owner_says_so_and_no_pool_list_is_set() {
     let w = world("node-believed", 1);
     let node = OwnerNode(w.internet("node-believed", vec![unsigned("dep", &w.key, &w.data)], false));
     let keep8 = folder("node-believed-here");
     let local = LocalStore::open(&keep8, 1 << 30).unwrap();
-    let chain = ChainStore::new(local, vec![Box::new(node)], true);
+    let chain = ChainStore::new(local, vec![Box::new(node)], true).with_trust(Trust::default().with_peer_trust(true));
     assert!(!chain.trust.pool_is_set());
     let found = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
     assert_eq!(found.from, "node.test");
@@ -744,6 +728,13 @@ fn a_pool_list_file_that_is_there_counts_as_set() {
     assert!(!trust.pool_is_set());
     fs::write(dir.join("pool-list"), "a pool list").unwrap();
     assert!(Trust::from_get(&get, &dir).pool_is_set());
+    // a link to a file that is gone is a list that cannot be read, and its rules hold
+    #[cfg(unix)]
+    {
+        fs::remove_file(dir.join("pool-list")).unwrap();
+        std::os::unix::fs::symlink(dir.join("gone"), dir.join("pool-list")).unwrap();
+        assert!(Trust::from_get(&get, &dir).pool_is_set());
+    }
 }
 
 #[test]

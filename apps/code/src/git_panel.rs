@@ -16,7 +16,7 @@ use azul_appkit::l10n::{self, t, t_args, Arg};
 use crate::{
     app::AppState,
     commands,
-    git::{self, Change, ChangeKind, Status},
+    git::{self, Change, ChangeKind, Count, Status},
     ids, phone,
     ui::{self, column, label, side_title},
     workspace::{file_name, parent_folder},
@@ -60,7 +60,7 @@ pub fn openable_key(change: &Change, prefix: &str) -> Option<String> {
     git::workspace_key(&change.path, prefix).map(str::to_string)
 }
 
-/// The source control view: its title row (with the repository on its forge, and Refresh), then what git said.
+/// The source control view: its title row (with the repository on its forge, and Refresh), then the changes.
 #[must_use]
 pub fn git_panel(app: &RefAny, st: &AppState) -> Dom {
     let compact = st.compact;
@@ -78,7 +78,7 @@ fn note(key: &str) -> Dom {
     label(key, "flex-shrink: 0; font-size: 13px; padding: 8px 20px 12px 20px; white-space: normal;").with_id(ids::GIT_EMPTY)
 }
 
-/// What the view shows for the state of git's answer.
+/// What the view shows for the state of the folder.
 fn body(app: &RefAny, st: &AppState, compact: bool) -> Dom {
     if st.workspace.is_none() {
         return note("azcode-git-no-folder");
@@ -87,7 +87,7 @@ fn body(app: &RefAny, st: &AppState, compact: bool) -> Dom {
         None if st.git.loading => note("azcode-git-loading"),
         // A workspace git was never asked about: the sample, which is no repository.
         None | Some(Status::NoRepository) => note("azcode-git-no-repository"),
-        Some(Status::Unavailable(_)) => note("azcode-git-unavailable"),
+        Some(Status::Unavailable(why)) => note(&t_args("azcode-git-unavailable", &[("why", Arg::from(why.as_str()))])),
         Some(Status::Repositories(repos)) => repositories(app, repos, compact),
         Some(Status::Repository { branch, changes, more, prefix }) => {
             repository(app, branch.as_deref(), changes, *more, &Place { scope: &st.git.scope, prefix }, compact)
@@ -129,6 +129,14 @@ fn repo_row(app: &RefAny, index: usize, repo: &git::RepoSummary, height: f32) ->
     let name = file_name(&repo.path).to_string();
     let folder = parent_folder(&repo.path).unwrap_or("").to_string();
     let branch = repo.branch.clone().unwrap_or_else(|| "-".to_string());
+    let (name_arg, branch_arg) = (("name", Arg::from(name.as_str())), ("branch", Arg::from(branch.as_str())));
+    let (words, count) = match &repo.changes {
+        Count::Known(count) => {
+            let words = t_args("azcode-git-repo-name", &[name_arg, branch_arg, ("count", Arg::from(*count))]);
+            (words, if *count == 0 { String::new() } else { count.to_string() })
+        }
+        Count::NotKnown(why) => (t_args("azcode-git-repo-not-read", &[name_arg, ("why", Arg::from(why.as_str()))]), String::from("?")),
+    };
     ui::clickable(
         ids::repo(index),
         &format!(
@@ -136,7 +144,7 @@ fn repo_row(app: &RefAny, index: usize, repo: &git::RepoSummary, height: f32) ->
              padding: 0px 12px 0px 16px; font-size: 13px; white-space: nowrap; overflow: hidden; cursor: pointer; \
              :hover {{ background: rgba(128, 128, 128, 0.15); }}"
         ),
-        &t_args("azcode-git-repo-name", &[("name", Arg::from(name.as_str())), ("branch", Arg::from(branch.as_str())), ("count", Arg::from(repo.changes))]),
+        &words,
         AccessibilityRole::ListItem,
         RefAny::new(RepoRef { app: app.clone(), path: repo.path.clone() }),
         on_repo,
@@ -146,7 +154,7 @@ fn repo_row(app: &RefAny, index: usize, repo: &git::RepoSummary, height: f32) ->
     .with_child(label(&folder, "min-width: 0px; overflow: hidden; font-size: 12px; opacity: 0.6; flex-grow: 1;"))
     .with_child(label(&branch, "flex-shrink: 0; padding-left: 8px; font-size: 12px; opacity: 0.8;"))
     .with_child(label(
-        &if repo.changes == 0 { String::new() } else { repo.changes.to_string() },
+        &count,
         "flex-shrink: 0; min-width: 24px; text-align: right; padding-left: 8px; font-size: 12px; font-weight: 700; color: system:warning;",
     ))
 }

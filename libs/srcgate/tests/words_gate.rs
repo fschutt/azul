@@ -129,10 +129,16 @@ fn letter_runs(text: &str) -> Vec<usize> {
     text.split(|c: char| !c.is_ascii_alphabetic()).map(str::len).filter(|n| *n > 0).collect()
 }
 
+/// Whether `text` is an address without a slash: a scheme, a colon and the name of a host, as in `mailto:anna@example.com`.
+fn is_address(text: &str) -> bool {
+    let is_scheme = |scheme: &str| scheme.len() >= 2 && scheme.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    text.split_once(':').is_some_and(|(scheme, rest)| is_scheme(scheme) && rest.contains('.') && !text.contains(char::is_whitespace))
+}
+
 /// Whether `text` is English words a screen would show: not a key, not a URL or a path, not a code, not a product's
 /// name. A text with `{name}` arguments needs words of its own around them.
 fn says_english(text: &str) -> bool {
-    if is_key(text) || text.contains('/') || !text.chars().any(|c| c.is_ascii_lowercase()) {
+    if is_key(text) || is_address(text) || text.contains('/') || !text.chars().any(|c| c.is_ascii_lowercase()) {
         return false;
     }
     if !text.contains(' ') && (text.starts_with("Az") || text.starts_with("AZ")) {
@@ -314,7 +320,11 @@ fn a_key_a_url_a_code_and_a_name_are_no_english_words() {
     for not_words in ["azmail-send", "https://", "Documents/", "/path/to/tasks.ics", "XXXXX-XXXXX", "AzMail", "AZLIN", "{name}", "{a}{b}"] {
         assert!(!says_english(not_words), "{not_words}");
     }
-    for words in ["Send", "Close the window", "No files yet", "Open the file {name}", "{count} files in {folder}", "Bold", "Favorites"] {
+    // the example that a field shows for the link of a provider in AzDrive
+    for address in ["azlin-operator:token.example.com#…", "mailto:anna@example.com"] {
+        assert!(!says_english(address), "{address}");
+    }
+    for words in ["Send", "Note: see below.", "note:example", "Close the window", "No files yet", "Open the file {name}", "{count} files in {folder}", "Bold", "Favorites"] {
         assert!(says_english(words), "{words}");
     }
 }

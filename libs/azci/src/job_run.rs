@@ -1132,13 +1132,6 @@ pub(crate) fn withheld(name: &str) -> bool {
     ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY"].iter().any(|w| upper.contains(w))
 }
 
-/// The names of the variables that reach a step of the native lane, and the beginnings of names that do ([`STEP_PREFIXES`]). The
-/// job sets the rest in the wrapper script of the step (`env:` of the workflow), and this machine names more in [`KEEP_VARIABLE`].
-static STEP_NAMES: [&str; 21] = [
-    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TEMP", "TMP", "CI", "PWD", "CARGO_HOME",
-    "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "SDKROOT", "DEVELOPER_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
-];
-static STEP_PREFIXES: [&str; 5] = ["LC_", "GITHUB_", "RUNNER_", "AZCI_", "XDG_"];
 /// The variable of this machine that lists more names (separated by commas) that reach the steps, also a name that looks like a secret.
 pub static KEEP_VARIABLE: &str = "AZCI_STEP_KEEP";
 
@@ -1147,14 +1140,10 @@ fn is_kept(name: &str, keep: Option<&str>) -> bool {
     keep.is_some_and(|list| list.split(',').map(str::trim).any(|kept| !kept.is_empty() && kept.eq_ignore_ascii_case(name)))
 }
 
-/// Whether a variable reaches a step of the native lane: a name of the list or one that this machine keeps ([`KEEP_VARIABLE`], in `keep`),
-/// and a name of the list only when it looks like no secret ([`withheld`]).
+/// Whether a variable reaches a step of the native lane: a name of the list ([`crate::step_names`]) that looks like no secret ([`withheld`]), or one
+/// that this machine keeps ([`KEEP_VARIABLE`], in `keep`). The job sets the rest in the wrapper script of the step (`env:` of the workflow).
 pub(crate) fn step_gets(name: &str, keep: Option<&str>) -> bool {
-    if is_kept(name, keep) {
-        return true;
-    }
-    let upper = name.to_ascii_uppercase();
-    !withheld(name) && (STEP_NAMES.contains(&upper.as_str()) || STEP_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)))
+    is_kept(name, keep) || (!withheld(name) && crate::step_names::has(name))
 }
 
 /// The variable that names the wrapper of rustc. The compile cache of azci is such a wrapper (`RUSTC_WRAPPER=azci`), so the steps of a job that
@@ -1194,7 +1183,7 @@ pub(crate) fn member_environment(vars: Vec<(String, String)>) -> Vec<(String, St
 pub(crate) fn left_out_text(left: &[String]) -> String {
     let shown = left.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
     let more = if left.len() > 8 { format!(" and {} more", left.len() - 8) } else { String::new() };
-    let list = "the steps of this job get the variables of the list (PATH, HOME, GITHUB_*, RUNNER_* and a few more)";
+    let list = "the steps of this job get the variables of the list (PATH, HOME, those of GitHub and a few more)";
     format!("AzCI: {list}; left out: {shown}{more}. A step reads one of them when the workflow sets it in env:, or when {KEEP_VARIABLE} names it on this machine")
 }
 
