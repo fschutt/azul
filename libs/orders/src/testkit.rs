@@ -82,6 +82,7 @@ impl OrderSet for Toy {
 pub mod machine {
     use std::{
         cell::{Cell, RefCell},
+        collections::BTreeSet,
         fs::{self, DirBuilder},
         io,
         os::unix::fs::DirBuilderExt as _,
@@ -119,6 +120,7 @@ pub mod machine {
         pub boot: RefCell<Read<Boot>>,
         pub now: Cell<Read<Moment>>,
         pub connected: Cell<Read<Moment>>,
+        pub way_in: RefCell<Read<BTreeSet<u16>>>,
         pub file: RefCell<Vec<u8>>,
         pub timer: Cell<Result<(), NoTimer>>,
         /// What the check of a new program says.
@@ -140,6 +142,7 @@ pub mod machine {
                 boot: RefCell::new(Read::Known(Boot("first".into()))),
                 now: Cell::new(Read::Known(Moment(1_000_000))),
                 connected: Cell::new(Read::Known(Moment(999_000))),
+                way_in: RefCell::new(Read::Known(BTreeSet::from([22]))),
                 file: RefCell::new(b"the program".to_vec()),
                 timer: Cell::new(Ok(())),
                 says: RefCell::new(Err(Fails::NotStarted)),
@@ -188,6 +191,10 @@ pub mod machine {
 
         fn connected(&self) -> Read<Moment> {
             self.connected.get()
+        }
+
+        fn way_in(&self) -> Read<BTreeSet<u16>> {
+            self.way_in.borrow().clone()
         }
 
         fn own_file(&self) -> Read<Zeroizing<Vec<u8>>> {

@@ -88,6 +88,11 @@ impl<'a, W: Work> Desk<'a, W> {
         self.home.place()
     }
 
+    /// At which port of this machine the connection came in over which the order came.
+    pub fn way_in(&self) -> Read<std::collections::BTreeSet<u16>> {
+        self.machine.way_in()
+    }
+
     #[must_use]
     pub fn file(&self) -> &FileOf<'a> {
         &self.file

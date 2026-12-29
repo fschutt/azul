@@ -23,7 +23,7 @@ pub enum Right {
     Network,
     /// End processes of other users.
     Signals,
-    /// See which process of another user has a port open.
+    /// See which process has a port open. sshd keeps its own processes closed also for root without it.
     LookIntoOthers,
 }
 
@@ -35,7 +35,7 @@ impl Right {
             Right::ChangeUser => &[6, 7],
             Right::Network => &[12, 13],
             Right::Signals => &[5],
-            Right::LookIntoOthers => &[19],
+            Right::LookIntoOthers => &[2, 19],
         }
     }
 }
@@ -158,7 +158,6 @@ pub fn now() -> Read<Moment> {
 }
 
 /// The moment that `/proc` writes as this number of clock ticks.
-#[cfg(target_os = "linux")]
 pub(crate) fn of_ticks(ticks: u64) -> Read<Moment> {
     // SAFETY: the call reads one number of the system.
     match u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }) {

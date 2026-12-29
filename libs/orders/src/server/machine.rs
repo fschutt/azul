@@ -1,6 +1,11 @@
 //! What the order loop asks of the machine. A test brings a machine of its own, and so runs without root and without systemd.
 
-use std::{fs, io, path::Path, time::Duration};
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use azlin_known::{Read, Why};
 use azlin_run_program::{variables::Variables, Env, Program, Run, Time};
@@ -48,6 +53,8 @@ pub trait Machine {
     fn now(&self) -> Read<Moment>;
     /// When the SSH connection began over which this order came. [`Read::NotThere`] when the program was not started over SSH.
     fn connected(&self) -> Read<Moment>;
+    /// At which port of this machine that connection came in. A firewall has to leave it open.
+    fn way_in(&self) -> Read<BTreeSet<u16>>;
     /// The file of the running program.
     fn own_file(&self) -> Read<Zeroizing<Vec<u8>>>;
     fn limit(&self, limit: Limit);
@@ -93,24 +100,27 @@ fn units(name: &str) -> [(String, String); 2] {
 /// The folders of the programs of a system, for a started program.
 static FOLDERS: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// A program of the system, for example `systemctl`. It is looked for in the folders of the system only, and starts with `PATH` as its one variable.
+/// Where a program of the system is, for example `/usr/bin/systemctl`. It is looked for in the folders of the system only.
 ///
 /// [`Read::NotThere`] when the machine does not have it.
-pub fn system_program<W: AsRef<std::ffi::OsStr>>(name: &str, words: impl IntoIterator<Item = W>, time: Duration) -> Read<Run> {
-    let mut found = Read::NotThere;
+pub fn system_path(name: &str) -> Read<PathBuf> {
     for folder in FOLDERS.split(':') {
         let path = Path::new(folder).join(name);
         match fs::metadata(&path) {
-            Ok(about) if about.is_file() => {
-                found = Read::Known(path);
-                break;
-            }
+            Ok(about) if about.is_file() => return Read::Known(path),
             Ok(_) => {}
             Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
             Err(error) => return Read::NotKnown(Why::Failed(error.kind())),
         }
     }
-    found.and_then(|path| {
+    Read::NotThere
+}
+
+/// A program of the system, which starts with `PATH` as its one variable.
+///
+/// [`Read::NotThere`] when the machine does not have it.
+pub fn system_program<W: AsRef<std::ffi::OsStr>>(name: &str, words: impl IntoIterator<Item = W>, time: Duration) -> Read<Run> {
+    system_path(name).and_then(|path| {
         let mut variables = Variables::none();
         match variables.set("PATH", FOLDERS) {
             Ok(()) => Read::Known(Run::new(Program::file(path), words, Env::Named(variables), Time::AtMost(time))),
@@ -149,6 +159,10 @@ impl Machine for Real {
 
     fn connected(&self) -> Read<Moment> {
         super::session::connected()
+    }
+
+    fn way_in(&self) -> Read<BTreeSet<u16>> {
+        super::session::way_in()
     }
 
     fn own_file(&self) -> Read<Zeroizing<Vec<u8>>> {
