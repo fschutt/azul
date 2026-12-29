@@ -271,7 +271,13 @@ fn a_firewall_from_an_older_version_still_takes_orders() {
     let of = bed.owned.now();
     bed.owned.bed.later(LIMIT);
     assert_eq!(bed.owned.timer(), Ok(Undo::CameBack { of }));
-    assert_eq!((bed.owned.bed.text(RULES), bed.server.kernel.borrow().clone()), (text.clone(), Some(text)));
+    assert_eq!((bed.owned.bed.text(RULES), bed.server.kernel.borrow().clone()), (text.clone(), Some(text.clone())));
+    // the `nft` of this server does not take what this version writes: the older file is there again, to the byte
+    bed.fail("nft -c");
+    let refused = bed.owned.own(Order::OpenPort { port: tcp(443) });
+    assert_eq!(refused, Ended::Stopped { why: No::Firewall(FirewallNo::Refused), left: Left::NotKnown });
+    assert_eq!(bed.owned.bed.text(RULES), text);
+    bed.server.fails.borrow_mut().clear();
     // the next change writes it anew
     assert_eq!(bed.owned.own(Order::OpenPort { port: tcp(443) }), Ended::Done(Done::PortOpen { others: BTreeSet::new() }));
     assert_eq!(around(&bed).firewall, Firewall::On { open: ports(&[22, 443]) });

@@ -1729,6 +1729,7 @@ azworkspace-orders-not-copied = The program could not be copied to { $host } (co
 azworkspace-orders-other-owner = { $host } belongs to another workspace.
 azworkspace-orders-app-older = The program on { $host } is newer than this app. Update the app first.
 azworkspace-orders-file-older = The newest program for { $host } is older than this app. Try again after the next release.
+azworkspace-orders-old-program = { $host } still has version { $version } of our program.
 azworkspace-orders-busy = Another change runs on { $host }. Try again in a minute.
 azworkspace-orders-waiting = A change on { $host } is not confirmed yet. Try again in five minutes.
 azworkspace-orders-no-room = The disk of { $host } is full.

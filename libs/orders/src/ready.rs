@@ -25,11 +25,18 @@ pub enum Came {
     Brought,
     /// An older one was there.
     Replaced,
-    /// An older one is there and stays. It has the same orders, and there is no newer one for it: the source of the app could not be reached or has none
-    /// yet, or the machine did not take it.
-    Older {
-        version: Release,
-    },
+}
+
+/// Why an older program stays on a machine. `P` is why the app has no program for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stays<P> {
+    /// The source of the app gave none, for example because it could not be reached.
+    NoFile(P),
+    /// The newest one that the source has is the one on the machine.
+    NoNewer,
+    /// The machine did not take the new one, for example because it does not start there.
+    NotTaken(frame::No),
+    Refused(Refusal),
 }
 
 /// Whether a machine takes orders. `E` is why there was no connection, and `P` why the app has no program for it.
@@ -38,6 +45,9 @@ pub enum Came {
 pub enum Ready<E, P> {
     /// The caller stores `known`.
     Takes { known: Known, came: Came },
+    /// It takes them with an older program that has the same orders. The caller stores `known` and says that the program is old: until it is replaced, the
+    /// machine keeps the faults that the newer one does not have.
+    TakesOld { known: Known, version: Release, why: Stays<P> },
     NotStarted(E),
     /// The machine did not say what it is.
     NoAnswer,
@@ -130,21 +140,28 @@ fn replace<S: OrderSet, W: Way, P>(
     rng: &mut dyn Rng,
 ) -> Ready<W::Error, P> {
     // with the same orders the old one can go on: a source of programs that is down keeps nobody from closing a port
-    let stays = |known, not| if have.orders == S::VERSION { Ready::Takes { known, came: Came::Older { version: have.version } } } else { not };
+    let stays = |known, why| match (have.orders == S::VERSION, why) {
+        (true, why) => Ready::TakesOld { known, version: have.version, why },
+        (false, Stays::NoFile(why)) => Ready::NoFile(why),
+        (false, Stays::NoNewer) => Ready::FileOlder { have: have.orders },
+        (false, Stays::NotTaken(no)) => Ready::NotReplaced(Sent::Ended(Ended::No(no))),
+        (false, Stays::Refused(refusal)) => Ready::NotReplaced(Sent::Ended(Ended::Refused(refusal))),
+    };
     let file = match file::<S, W, P>(sender.way, program) {
         Ok(file) => file,
-        Err(not @ Ready::NoFile(_)) => return stays(known, not),
+        Err(Ready::NoFile(why)) => return stays(known, Stays::NoFile(why)),
         Err(not) => return not,
     };
     let sha384 = Digest::of(&file);
     if sha384 == have.sha384 {
-        return stays(known, Ready::FileOlder { have: have.orders });
+        return stays(known, Stays::NoNewer);
     }
     let order = frame::Order::NewProgram { sha384, bytes: u64::try_from(file.len()).unwrap_or(u64::MAX) };
     let now = match sender.frame::<S>(&mut known, order, &file, rng) {
         Sent::Ended(Ended::Done(frame::Done::Replaced { program })) => program.orders,
         // nothing was changed, for example because the new one does not start there
-        not @ Sent::Ended(Ended::No(_) | Ended::Refused(_)) => return stays(known, Ready::NotReplaced(not)),
+        Sent::Ended(Ended::No(no)) => return stays(known, Stays::NotTaken(no)),
+        Sent::Ended(Ended::Refused(refusal)) => return stays(known, Stays::Refused(refusal)),
         not => return Ready::NotReplaced(not),
     };
     match now.cmp(&S::VERSION) {

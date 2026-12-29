@@ -633,8 +633,11 @@ fn a_disk_too_short_for_data_takes_an_image_alone() {
 fn a_used_disk_is_blank_after_it_was_cleared() {
     let bed = two("clear-good");
     bed.put("sda", LONG - 512, b"the copy of the old table");
+    // the other disk was never written to
+    let blank = bed.id("S2").table;
     let cleared = |disk: &DiskId| {
         Ended::Done(Done::Cleared(DiskId {
+            table: blank.clone(),
             holds: Holds::Whole(Content::Blank),
             ..disk.clone()
         }))

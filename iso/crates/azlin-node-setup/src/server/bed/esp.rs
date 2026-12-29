@@ -133,11 +133,4 @@ impl Esp {
             self.0[Esp::at(*cluster)..][..piece.len()].copy_from_slice(piece);
         }
     }
-
-    pub fn read(&self, clusters: &[u32]) -> Vec<u8> {
-        clusters
-            .iter()
-            .flat_map(|cluster| self.0[Esp::at(*cluster)..][..S].to_vec())
-            .collect()
-    }
 }
