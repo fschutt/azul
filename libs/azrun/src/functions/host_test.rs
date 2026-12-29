@@ -2,7 +2,7 @@
 //! marked `ignore`, because they need the engine in a program, the package of PHP and the program `libs/fn/examples/hostile.rs`:
 //!
 //! ```text
-//! cargo build --release --target wasm32-wasip1 -p azlin-fn --features https --example hostile
+//! cargo rustc --release --target wasm32-wasip1 -p azlin-fn --features https --example hostile -- -C strip=debuginfo
 //! AZRUN_TEST_PROGRAM=.../azrun (built with --features sandbox,real-engine-tests) AZRUN_TEST_TOOLS=DIR AZRUN_TEST_RUNTIME=sha256-HEX \
 //! AZRUN_TEST_MODULE=.../wasm32-wasip1/release/examples/hostile.wasm AZRUN_TEST_SIGNATURE=HEX cargo test -p azlin-azrun -- --ignored engine_
 //! ```
