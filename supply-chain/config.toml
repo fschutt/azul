@@ -458,6 +458,11 @@ criteria = "safe-to-deploy"
 version = "2.6.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.bitstream-io]]
+version = "4.10.0"
+criteria = "safe-to-deploy"
+notes = "Not read. Looked at only: the crate forbids unsafe code, has no build script, and names no file, network, process or environment access outside its doc comments. 2.6.0 stays in the tree beside it. Used by the AV1 encoder rav1e."
+
 [[exemptions.bitvec]]
 version = "1.1.1"
 criteria = "safe-to-deploy"
@@ -498,6 +503,11 @@ criteria = "safe-to-deploy"
 [[exemptions.blocking]]
 version = "1.7.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.blowfish]]
+version = "0.10.0"
+criteria = "safe-to-deploy"
+notes = "Read: the whole difference 0.9.1 -> 0.10.0, not 0.9.1 itself. The macro that wrote the cipher traits is now written-out impls for the RustCrypto traits of cipher 0.5; the S-box and P-array tables are unchanged. No unsafe, build script, I/O or environment access. Used by bcrypt-pbkdf and azlin-crypto."
 
 [[exemptions.bon]]
 version = "3.10.3"
