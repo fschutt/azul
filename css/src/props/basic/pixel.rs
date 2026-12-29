@@ -33,7 +33,12 @@ pub const CM_PER_IN: f32 = 2.54;
 /// Millimeters per inch (`1in = 25.4mm`).
 pub const MM_PER_IN: f32 = 25.4;
 
-/// The longest length the engine takes, in CSS px: 2^25, the limit the browsers clamp at.
+/// The longest length the engine takes, in CSS px: 2^25, the limit the browsers clamp at, and 2^21
+/// (2,097,152 px) on a system of 32 bits, such as WASM in a browser or an older phone.
+///
+/// A [`FloatValue`] counts thousandths in an `isize`, which ends at 2,147,483 px there. The limit is
+/// below that end, so that a longer length is held at a number which this constant names: the style
+/// sheet is told, and a widget that stands in for more px knows how many one box can take.
 ///
 /// A longer one is held at the limit, with its sign ([`PixelValue::from_metric`] for what a
 /// style sheet or an app writes, the resolvers for what a percentage or an `em` makes of it).
@@ -44,11 +49,12 @@ pub const MM_PER_IN: f32 = 25.4;
 /// It is the limit of ONE length: the content of a page may be longer, and a widget that stands in for more px than this builds
 /// several boxes. In flex and grid the percentage is held instead of its product, which taffy works out by itself
 /// (`solver3::taffy_bridge`).
-pub const MAX_LENGTH_PX: f32 = 33_554_432.0;
+pub const MAX_LENGTH_PX: f32 = if isize::BITS < 64 { 2_097_152.0 } else { 33_554_432.0 };
 
 /// [`MAX_LENGTH_PX`] as a [`FloatValue`] holds it.
 #[cfg(test)]
-pub(crate) const MAX_LENGTH_NUMBER: isize = 33_554_432_000;
+#[allow(clippy::cast_possible_truncation)] // a whole number that fits: `pixel_limit_test` says which
+pub(crate) const MAX_LENGTH_NUMBER: isize = MAX_LENGTH_PX as isize * 1000;
 
 /// From here on a size is none: layout says "no size on this axis" with `f32::MAX` or infinity, and reads every size from
 /// here on that way (`solver3::cache`).
@@ -1738,7 +1744,9 @@ mod autotest_generated {
             assert_eq!(v.number.get(), MAX_LENGTH_PX, "{huge:?}");
         }
         assert_eq!(parse_pixel_value("-1e40px").unwrap().number.get(), -MAX_LENGTH_PX);
-        assert_eq!(parse_pixel_value("33554430px").unwrap().number.get(), 33_554_430.0, "a length within the limit is its own");
+        let within = MAX_LENGTH_PX - 2.0;
+        let parsed = parse_pixel_value(&format!("{within}px")).unwrap();
+        assert_eq!(parsed.number.get(), within, "a length within the limit is its own");
     }
 
     #[test]
