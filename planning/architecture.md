@@ -631,9 +631,11 @@ The app then fetches the prices from that storage (`prices`, signed) and shows t
   that has seen map 7 takes no list of map 6.
 - **The full map goes only to credentialed callers.** A paying attacker still learns it; nothing in section 3 relies on
   it being secret.
-- **QUIC identity**[^quic] is the node's Ed25519 key[^ed25519] from the map (raw public key[^raw-public-key-tls],
-  pinned). No CA (certificate authority)[^certificate-authority], no ACME (Automatic Certificate Management
-  Environment)[^acme], no per-node DNS names.
+- **Who a node is.** The key of the TLS connection (a raw public key[^raw-public-key-tls]) proves nothing. The node proves
+  itself on its first stream[^quic] with a signature of suite 3 over the connection's exporter, a value that only the two
+  ends of this connection know. Before this proof was checked against the id from the map or from the `azlin://` text, the
+  device sends nothing about itself. No CA (certificate authority)[^certificate-authority], no ACME (Automatic
+  Certificate Management Environment)[^acme], no per-node DNS names.
 - **Profiles and anchors**: anchors are per profile. "Azlin" is the built-in profile with compiled-in anchors. A
   self-hosted cluster's anchors arrive with an invite, an MDM profile or the workspace pin (section 8.4), never from DNS
   alone. Profiles never share keys, connections or resumption tickets[^resumption-ticket].
@@ -823,6 +825,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - A request is `u16 verb | u16 flags | u32 header length | header (deterministic CBOR) | body`[^cbor].
   - A response is `u16 status | u32 header length | header | body`.
   - The flag bits are: idempotent[^idempotent], 0-RTT allowed[^0-rtt].
+  - The second flag is off for now. Data in 0-RTT goes out before the node has proven who it is (2.3), so a node answers
+    `bad_request` to it until a resumed connection has a proof of its own.
 - **Extension**: a header with a key that its verb does not have is refused with `bad_request`; nothing is skipped. A
   side sends a new field only after both sides named its feature in `hello`. `hello` returns `features` (`delta`,
   `teams`, `links.v2`, `lock`, `sso`, `watch.stream`, `p2p`, ...) and `limits`. The fields of every verb and of every
@@ -989,8 +993,9 @@ flowchart TB
   allocation.
 - **Connection striping** uses 2-4 QUIC[^quic] connections per node, so that one client can use several server cores.
   Userspace QUIC is bound to one core per connection.
-- **0-RTT[^0-rtt] on resumption for shard verbs** saves the handshake round trip when the client reconnects. It is safe
-  because shard writes are idempotent[^idempotent] (2.5).
+- **0-RTT[^0-rtt] on resumption for shard verbs** saves the handshake round trip when the client reconnects. Shard writes
+  are idempotent[^idempotent] (2.5), so a repeat is harmless. It stays off until a resumed connection proves the node
+  (2.3).
 - **BBR[^bbr] and flow-control windows sized to the bandwidth-delay product (BDP)[^bdp]** give full rate on long, fat
   paths. This is a `noq`[^noq] option.
 - **UDP generic segmentation offload (GSO)[^gso] and generic receive offload (GRO)[^gro] on Linux, and batched send on
