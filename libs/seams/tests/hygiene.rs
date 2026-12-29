@@ -451,20 +451,12 @@ fn every_cited_plan_section_exists_in_the_plan() {
 /// `AZLIN_MUTANT=<id> cargo test -p azlin-seams --features mutants` and expects a red test.
 const MUTANTS: &[(&str, &str)] = &[
     (
-        "seams_hash48_ignores_domain",
+        "seams_hash_ignores_domain",
         "the_same_parts_under_another_domain_give_another_hash",
     ),
     (
-        "seams_hash48_no_length_frame",
+        "seams_hash_no_length_frame",
         "the_same_bytes_cut_into_other_parts_give_another_hash",
-    ),
-    (
-        "seams_hash32_ignores_domain",
-        "hash32_is_domain_separated_and_displays_lowercase_hex",
-    ),
-    (
-        "seams_hash32_no_length_frame",
-        "hash32_is_domain_separated_and_displays_lowercase_hex",
     ),
     (
         "seams_byte_count_wraps",

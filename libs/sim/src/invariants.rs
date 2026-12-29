@@ -13,10 +13,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_chain::{
-    verify_from_checkpoint, verify_from_genesis, ChainEntry, ChainId, PeerVerdict,
-};
-use azlin_seams::{ChainSeq, Hash32, RestoreEpoch, Stamp};
+use azlin_chain::{verify_from_checkpoint, verify_from_genesis, ChainEntry, ChainId, PeerVerdict};
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch, Stamp};
 
 use crate::config::{
     Stage, MAX_ALARMS, MAX_DISK_RECORDS, MAX_INFLIGHT, MAX_JOBS_PER_NODE, MAX_OFFSITE_COPIES,
@@ -366,7 +364,7 @@ pub(crate) struct Checker {
     pub(crate) counts: BTreeMap<InvariantId, u64>,
     last_stamp: BTreeMap<ChainId, Stamp>,
     served: BTreeMap<ChainId, (RestoreEpoch, ChainSeq)>,
-    heads: BTreeMap<(ChainId, ChainSeq, RestoreEpoch), Hash32>,
+    heads: BTreeMap<(ChainId, ChainSeq, RestoreEpoch), Hash48>,
 }
 
 impl Checker {
@@ -734,7 +732,7 @@ fn c_no_fork(w: &World) -> Option<String> {
             }
         }
         for (id, raw) in &dev.raw {
-            let mut seen: BTreeMap<ChainSeq, Hash32> = BTreeMap::new();
+            let mut seen: BTreeMap<ChainSeq, Hash48> = BTreeMap::new();
             for e in raw {
                 if let Some(other) = seen.insert(e.seq, e.hash) {
                     if other != e.hash {
@@ -1392,7 +1390,7 @@ fn c_checkpoint_due(w: &World) -> Option<String> {
 
 /// The first entry a resent one stands for: an entry that was sent again, lost to a second restore
 /// and sent again leads back to the entry of the first loss.
-fn resend_root(w: &World, mut hash: Hash32) -> Hash32 {
+fn resend_root(w: &World, mut hash: Hash48) -> Hash48 {
     for _ in 0..w.ledger.resent_as.len() {
         match w.ledger.resent_as.get(&hash) {
             Some(earlier) => hash = *earlier,

@@ -86,6 +86,8 @@ fn the_same_bytes_cut_into_other_parts_give_another_hash() {
     ];
     let hashes: BTreeSet<Hash48> = cuts.iter().map(|parts| hash48("d", parts)).collect();
     assert_eq!(hashes.len(), cuts.len());
+    let short: BTreeSet<Hash32> = cuts.iter().map(|parts| hash32("d", parts)).collect();
+    assert_eq!(short.len(), cuts.len());
     assert_ne!(
         hash48("d", &[]),
         hash48("d", &[b""]),

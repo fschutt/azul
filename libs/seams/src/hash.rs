@@ -154,10 +154,13 @@ fn parse_hex<const N: usize>(text: &str) -> Result<[u8; N], IdError> {
     Ok(out)
 }
 
-/// The length of `part` as both hashes frame it: `u64`, little-endian.
-fn length_frame(part: &[u8]) -> [u8; 8] {
-    // `usize` fits `u64` on every supported target (the assertion in lib.rs).
-    (part.len() as u64).to_le_bytes()
+/// Hands `part` to `write` as both hashes take it: its length (`u64`, little-endian), then its bytes.
+fn write_framed(part: &[u8], mut write: impl FnMut(&[u8])) {
+    if !mutant!("seams_hash_no_length_frame") {
+        // `usize` fits `u64` on every supported target (the assertion in lib.rs).
+        write(&(part.len() as u64).to_le_bytes());
+    }
+    write(part);
 }
 
 // ---- the hash of something public ---------------------------------------------------------------
@@ -187,7 +190,7 @@ impl Hash48Writer {
         let mut hasher = Hasher::for_role(HashRole::Id);
         hasher.update(HASH48_PREFIX);
         let mut writer = Hash48Writer { hasher };
-        if !mutant!("seams_hash48_ignores_domain") {
+        if !mutant!("seams_hash_ignores_domain") {
             writer.part(domain.as_bytes());
         }
         writer
@@ -196,10 +199,7 @@ impl Hash48Writer {
     /// Adds one part behind its length, so `part(b"ab")` and `part(b"c")` give another hash than
     /// `part(b"abc")`.
     pub fn part(&mut self, part: &[u8]) {
-        if !mutant!("seams_hash48_no_length_frame") {
-            self.hasher.update(&length_frame(part));
-        }
-        self.hasher.update(part);
+        write_framed(part, |bytes| self.hasher.update(bytes));
     }
 
     /// The hash of the parts.
@@ -249,22 +249,16 @@ pub fn hash48(domain: &str, parts: &[&[u8]]) -> Hash48 {
 /// azlin-space-kit (the number of a document key), azlin-sim (its draws and the sums that compare two
 /// runs).
 pub fn hash32(domain: &str, parts: &[&[u8]]) -> Hash32 {
-    if mutant!("seams_hash32_ignores_domain") {
+    if mutant!("seams_hash_ignores_domain") {
         let mut hasher = Blake3Hasher::new();
-        feed_framed(parts, |bytes| hasher.update(bytes));
+        for part in parts {
+            write_framed(part, |bytes| hasher.update(bytes));
+        }
         return Hash32(hasher.snapshot());
     }
     let mut hasher = Blake3Derive::new(domain);
-    feed_framed(parts, |bytes| hasher.update(bytes));
-    Hash32(*hasher.finish())
-}
-
-/// Hands `parts` to `write`, each behind its length.
-fn feed_framed(parts: &[&[u8]], mut write: impl FnMut(&[u8])) {
     for part in parts {
-        if !mutant!("seams_hash32_no_length_frame") {
-            write(&length_frame(part));
-        }
-        write(part);
+        write_framed(part, |bytes| hasher.update(bytes));
     }
+    Hash32(*hasher.finish())
 }
