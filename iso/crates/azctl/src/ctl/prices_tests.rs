@@ -1072,6 +1072,36 @@ fn prices_are_computed_from_the_seed_only_when_no_competitor_table_is_there() {
     });
 }
 
+/// Somebody spoils the newest competitor table. The one before it is still signed and is taken, and
+/// both commands say that a newer one was left out. Asked for by its number it is no surprise.
+#[test]
+fn an_older_competitor_table_is_taken_with_a_word_about_the_newer_one() {
+    let dir = tempfile::tempdir().unwrap();
+    super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        super::map::key_init(&ctl, "trial").await.expect("the key");
+        competitors_apply(&ctl, "trial", None, true, false)
+            .await
+            .expect("table 1 is signed");
+        let (flags, scenario) = (ParamFlags::default(), ScenarioInput::default());
+        let computed = |version| compute(Some(&ctl), "trial", None, &flags, version, &scenario);
+        let drafted = || draft_compute(&ctl, "trial", "computed", None, &flags, None, true, true);
+        assert!(computed(None).await.expect("table 1").warnings.is_empty());
+        assert!(drafted().await.expect("table 1").warnings.is_empty());
+
+        plant(&ctl, "competitor_tables", "version", Some("a signature")).await;
+        let doc = computed(None).await.expect("table 1 again");
+        assert!(doc.competitors_signed);
+        assert_eq!(doc.competitors.version, 1);
+        let text = compute_text(&doc);
+        assert!(text.contains("warning: competitor table 7"), "{text}");
+        assert!(text.contains("the older table 1 is used"), "{text}");
+        let draft = drafted().await.expect("table 1 again");
+        assert_eq!(draft.warnings, doc.warnings);
+        assert!(computed(Some(1)).await.expect("asked").warnings.is_empty());
+    });
+}
+
 /// A plan says which tiers the room of the cluster map would close. A map that this computer cannot
 /// check is not "no map", and it stops no price: the plan names the reason and goes on.
 #[test]

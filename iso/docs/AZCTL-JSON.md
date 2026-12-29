@@ -1613,7 +1613,7 @@ under `refused`, never shown as a price.
 "cost_cents_per_tb_month","vat_permille","fee_ppm","fee_fixed_cents","support_cents_month",
 "undercut":[{"up_to_gb","permille"}],"endings":[49,99],"yearly_without_envelope_months"},
 "competitors":{"version","read_on","plans":[{"provider","plan","size_gb","month_cents","year_cents",
-"currency","read_on","source"}],"note"},"competitors_signed":bool,
+"currency","read_on","source"}],"note"},"competitors_signed":bool,"warnings":[..],
 "rows":[every 50 GB step: {"size_gb","month_cents","year_cents","floor_month_cents","floor_year_cents",
 "competitor_month":{"provider","plan","size_gb","cents"} or null,"competitor_year":..}],
 "tiers":[the rows at the tier sizes],"margins":[{"tier","size_gb","month_cents","year_cents",

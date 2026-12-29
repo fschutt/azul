@@ -529,7 +529,8 @@ pub async fn draft_compute(
     draft_name_ok(name)?;
     let mut p = load_params(params)?;
     flags.apply(&mut p)?;
-    let (c, signed) = pick_competitors(ctl, env, competitors).await?;
+    let picked = pick_competitors(ctl, env, competitors).await?;
+    let c = picked.table;
     let frozen = ladder::freeze(&p, &c).map_err(|e| out::err(out::REFUSED, e.to_string()))?;
     let l = ladder_from_prices(name, &frozen, &p, c.version);
     let mut a = Action::new(
@@ -545,12 +546,13 @@ pub async fn draft_compute(
             money(r.year_cents)
         ));
     }
-    if !signed {
+    if !picked.signed {
         a.warnings.push(
             "no competitor table is signed: computed against the seed table (`azctl prices competitors seed`)"
                 .to_string(),
         );
     }
+    a.warnings.extend(picked.warning);
     a.details = json!({ "ladder": l, "params": p, "competitors_version": c.version });
     if dry_run {
         return Ok(a);
@@ -661,27 +663,44 @@ fn load_params(file: Option<&Path>) -> anyhow::Result<LadderParams> {
     Ok(p)
 }
 
+/// The competitor table that prices are computed with.
+struct Picked {
+    table: Competitors,
+    /// Whether it is a signed version, else it is the seed table.
+    signed: bool,
+    /// Says that a newer table does not pass the check, so that this one is an older one.
+    warning: Option<String>,
+}
+
 /// The competitor table to compute with: the signed `version`, else the newest signed one, else
 /// the seed table (unsigned: the answer says so).
 ///
 /// # Errors
 /// There is no signed `version`, or the tables could not be read or checked, or none of them passes
 /// the check: that is not "none is signed", and prices computed from the seed would follow it.
-async fn pick_competitors(
-    ctl: &Ctl,
-    env: &str,
-    version: Option<u64>,
-) -> anyhow::Result<(Competitors, bool)> {
+async fn pick_competitors(ctl: &Ctl, env: &str, version: Option<u64>) -> anyhow::Result<Picked> {
     let (tables, refused) = competitor_tables(ctl, env).await?;
     let good = match version {
         Some(v) => tables.into_iter().find(|c| c.version == v),
         None => tables.into_iter().next(),
     };
-    if let Some(c) = good {
-        return Ok((c, true));
-    }
     let asked = |r: &&RowRefusal| version.is_none_or(|v| r.id == v);
-    match (refused.iter().filter(asked).max_by_key(|r| r.id), version) {
+    let newest_refused = refused.iter().filter(asked).max_by_key(|r| r.id);
+    if let Some(table) = good {
+        let newer = newest_refused.filter(|row| row.id > table.version);
+        let warning = newer.map(|row| {
+            format!(
+                "competitor table {} does not verify with this environment's key chain ({}): the older table {} is used",
+                row.id, row.refusal, table.version
+            )
+        });
+        return Ok(Picked {
+            table,
+            signed: true,
+            warning,
+        });
+    }
+    match (newest_refused, version) {
         (Some(row), _) => Err(out::err(
             out::REFUSED,
             format!(
@@ -693,7 +712,16 @@ async fn pick_competitors(
             out::REFUSED,
             format!("no signed competitor table {v}"),
         )),
-        (None, None) => Ok((ladder::seed_competitors(), false)),
+        (None, None) => Ok(seed_table()),
+    }
+}
+
+/// The table that comes with azctl.
+fn seed_table() -> Picked {
+    Picked {
+        table: ladder::seed_competitors(),
+        signed: false,
+        warning: None,
     }
 }
 
@@ -1866,6 +1894,8 @@ pub struct ComputeDoc {
     pub competitors: Competitors,
     /// Whether the table is a signed version (else the seed).
     pub competitors_signed: bool,
+    /// What to know about these numbers: a newer competitor table was left out.
+    pub warnings: Vec<String>,
     /// Every 50 GB step: the curve.
     pub rows: Vec<Price>,
     /// The fixed tiers it would freeze.
@@ -1928,6 +1958,7 @@ pub fn compute_doc(
         params: p.clone(),
         competitors: competitors.clone(),
         competitors_signed: signed,
+        warnings: Vec::new(),
         rows,
         tiers,
         margins,
@@ -1950,11 +1981,13 @@ pub async fn compute(
 ) -> anyhow::Result<ComputeDoc> {
     let mut p = load_params(params)?;
     flags.apply(&mut p)?;
-    let (c, signed) = match ctl {
+    let picked = match ctl {
         Some(ctl) => pick_competitors(ctl, env, competitors).await?,
-        None => (ladder::seed_competitors(), false),
+        None => seed_table(),
     };
-    compute_doc(&p, &c, signed, s)
+    let mut doc = compute_doc(&p, &picked.table, picked.signed, s)?;
+    doc.warnings.extend(picked.warning);
+    Ok(doc)
 }
 
 pub fn compute_text(d: &ComputeDoc) -> String {
@@ -1968,6 +2001,9 @@ pub fn compute_text(d: &ComputeDoc) -> String {
             " (the seed, not signed)"
         }
     );
+    for w in &d.warnings {
+        out.push_str(&format!("  warning: {w}\n"));
+    }
     for r in &d.tiers {
         let near = r.competitor_month.as_ref().map_or("-".to_string(), |c| {
             format!("{} {} {}", c.provider, c.plan, money(c.cents))
