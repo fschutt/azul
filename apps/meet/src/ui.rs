@@ -730,6 +730,19 @@ pub(crate) fn text(s: &str, css: &str) -> Dom {
     Dom::create_span_with_text(s).with_css(css)
 }
 
+/// Words with a name on one line of a narrow place, in `css`. The name gives way there (an ellipsis). The id that stands behind a name
+/// in a direct call has a box of its own, which does not.
+pub(crate) fn name_line(words: &str, css: &str) -> Dom {
+    let gives_way = format!("{css} white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0px;");
+    let Some((name, from_id)) = crate::direct::split_at_id(words) else {
+        return text(words, &gives_way);
+    };
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: baseline; gap: 4px; min-width: 0px;")
+        .with_child(text(name, &gives_way))
+        .with_child(text(from_id, &format!("{css} white-space: nowrap; flex-shrink: 0;")))
+}
+
 /// A strings vector.
 fn strings(items: &[String]) -> StringVec {
     StringVec::from_vec(items.iter().map(|s| AzString::from(s.as_str())).collect())

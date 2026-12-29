@@ -589,7 +589,7 @@ fn told_apart(s: &MeetState, id: &str, name: &str) -> String {
         || direct::same_name(&shown, &ui::person_name(&s.name))
         || s.direct.names_beside(id).any(|other| direct::same_name(&shown, &ui::person_name(other)));
     if marked {
-        format!("{shown} ({})", short_id(id))
+        direct::with_id(&shown, id)
     } else {
         name.to_string()
     }

@@ -126,8 +126,29 @@ fn a_name_is_the_same_in_small_letters_with_a_dot_and_with_somebodys_id_behind_i
     for name in with_brackets.into_iter().chain(["Carl (Sales)", "\u{3164}", "\u{2800} \u{200b}"]) {
         assert!(needs_id(name), "{name:?}");
     }
-    for name in ["Carl", "Carl O\u{2019}Brien-M\u{fc}ller", "\u{201e}Charly\u{201c}", "\u{1f642}"].into_iter().chain(&blank[..4]) {
+    for name in ["Carl", "Carl O\u{2019}Brien-M\u{fc}ller", "\u{201e}Charly\u{201c}", "\u{1f642}"].into_iter().chain(blank) {
         assert!(!needs_id(name), "{name:?}");
+    }
+}
+
+/// A name has up to 64 characters, and a tile shows as many as fit.
+#[test]
+fn a_long_name_pushes_no_id_out_of_sight() {
+    let id = "1398f62c6d";
+    let blank = "\u{2800}".repeat(50);
+    for name in ["Carl".to_string(), format!("Carl{blank}"), format!("Carl{blank}x"), "\u{1f642}".repeat(64), format!("{blank}Carl")] {
+        let shown = with_id(&name, ADA);
+        assert!(shown.ends_with(" (1f2e3d4c5b)") && shown.chars().count() <= CHARS_BEFORE_ID + 14, "{shown:?}");
+        assert_eq!(split_at_id(&shown).map(|(_, rest)| rest), Some("(1f2e3d4c5b)"));
+    }
+    // two whose beginning is the same show the same there
+    assert!(same_name(&format!("Carl{blank}x"), "Carl") && needs_id(&format!("{blank}Carl")));
+    let long = "x".repeat(CHARS_BEFORE_ID);
+    assert!(same_name(&format!("{long} Ben"), &format!("{long} Carl")) && !same_name(&format!("Ben {long}"), &format!("Carl {long}")));
+    // an id in the name itself is the person's own text: the last one counts, also in the middle of a line
+    assert_eq!(split_at_id(&format!("{}'s screen", with_id(&format!("Dora ({id})"), ADA))), Some(("Dora (1398f62c6d)", "(1f2e3d4c5b)'s screen")));
+    for words in ["Carl", "Carl (Sales)", "Carl (1398f62c6d", "Carl(1398f62c6d)", " (", ""] {
+        assert_eq!(split_at_id(words), None, "{words:?}");
     }
 }
 

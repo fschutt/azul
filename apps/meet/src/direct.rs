@@ -208,18 +208,49 @@ fn compared(name: &str) -> String {
     }
 }
 
+/// How many characters of an endpoint id stand for it where a person reads it.
+pub const ID_CHARS: usize = 10;
+/// How many characters of a name show when the beginning of the id stands behind it.
+const CHARS_BEFORE_ID: usize = 24;
+
+/// The beginning of `name`, as it shows before an id.
+fn beginning(name: &str) -> &str {
+    name.char_indices().nth(CHARS_BEFORE_ID).map_or(name, |(end, _)| &name[..end])
+}
+
 /// Whether a person takes `one` and `other` for the same name. Everybody chooses their own: "Carl", "carl." and "Carl (1398f62c6d)"
-/// are one name here, else somebody would call themselves "Carl" with the id of Carl behind it.
+/// are one name here, else somebody would call themselves "Carl" with the id of Carl behind it. Two that differ only far behind are
+/// one as well: a narrow place shows no more than their beginning.
 #[must_use]
 pub fn same_name(one: &str, other: &str) -> bool {
-    compared(one) == compared(other)
+    compared(one) == compared(other) || compared(beginning(one)) == compared(beginning(other))
+}
+
+/// `name` with the beginning of the endpoint id `id` behind it: "Carl (1398f62c6d)". A long name is shortened for it.
+#[must_use]
+pub fn with_id(name: &str, id: &str) -> String {
+    let id = id.get(..ID_CHARS).unwrap_or(id);
+    let front = beginning(name);
+    let more = if front.len() < name.len() { "\u{2026}" } else { "" };
+    format!("{}{more} ({id})", front.trim_end())
+}
+
+/// Words with a name in two parts: before the id that [`with_id`] put behind the name, and from the id on ("Carl", "(1398f62c6d)'s
+/// screen"). A narrow place cuts the first part off and never the second.
+#[must_use]
+pub fn split_at_id(words: &str) -> Option<(&str, &str)> {
+    // (the last one: what stands before it is the person's own text)
+    words.rmatch_indices(" (").map(|(at, _)| (&words[..at], &words[at + 1..])).find(|(_, rest)| {
+        let id = rest[1..].split(')').next().unwrap_or_default();
+        id.len() == ID_CHARS && id.len() + 1 < rest.len() && id.bytes().all(|b| b.is_ascii_hexdigit())
+    })
 }
 
 /// Whether `name` stands with a part of the id behind it even when nobody else has the same one: it has a bracket, so it could end like a
 /// name that AzMeet put an id behind ("Carl (1398f62c6d)"), or it shows nothing.
 #[must_use]
 pub fn needs_id(name: &str) -> bool {
-    name.chars().any(is_bracket) || name.chars().all(is_blank)
+    name.chars().any(is_bracket) || beginning(name).chars().all(is_blank)
 }
 
 /// Which form of this computer's address the dialog shows, and with it how this computer is connected to everybody.

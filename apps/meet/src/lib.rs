@@ -1398,7 +1398,7 @@ fn consumer_stream(id: u32) -> (u32, u16) {
 }
 
 fn short_id(id: &str) -> &str {
-    id.get(..10).unwrap_or(id)
+    id.get(..direct::ID_CHARS).unwrap_or(id)
 }
 
 /// The name to show for the peer with endpoint id `node_id`: its member's, from the signed
