@@ -68,8 +68,10 @@ fn a_request_goes_out_with_its_key_over_a_hybrid_key_exchange_and_the_answer_com
     assert_eq!(came.body_mut().read_json::<Value>().unwrap()["url"], "https://pay.test/7");
     let (group, request) = served.seen.join().unwrap().unwrap();
     assert!(group.is_some_and(|group| HYBRID.contains(&group)), "{group:?}");
-    let request = request.to_ascii_lowercase();
-    assert!(request.starts_with("post /v1/orders http/1.1\r\n") && request.contains("authorization: bearer sk-1\r\n") && request.ends_with(r#"{"cart":7}"#), "{request}");
+    let (head, body) = request.split_once("\r\n\r\n").unwrap();
+    let head = head.to_ascii_lowercase();
+    assert!(head.starts_with("post /v1/orders http/1.1\r\n") && head.lines().any(|line| line == "authorization: bearer sk-1"), "{request}");
+    assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({ "cart": 7 }));
 }
 
 #[test]
