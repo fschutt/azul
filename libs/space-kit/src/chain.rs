@@ -602,9 +602,7 @@ impl Chain {
             }
             chain.kept = people.kept.for_the_first_time();
             chain.refresh(drive, people)?;
-            if let Some((number, device)) = chain.signs_of_damage(drive, people, false)?.first() {
-                return Err(chain.damaged(people, *number, device));
-            }
+            chain.has_no_damage(drive, people)?;
             people.kept.take_over(&chain.kept)?;
             chain.kept = people.kept.clone();
         }
@@ -622,6 +620,14 @@ impl Chain {
             out.extend(bytes.and_then(|bytes| self.signed_here(people, number, &bytes)).map(|entry| (end, entry.by)));
         }
         Ok(out)
+    }
+
+    /// The damage as an error, when the drive shows one.
+    pub(crate) fn has_no_damage(&self, drive: &dyn Drive, people: &People) -> Result<()> {
+        match self.signs_of_damage(drive, people, false)?.first() {
+            Some((number, device)) => Err(self.damaged(people, *number, device)),
+            None => Ok(()),
+        }
     }
 
     fn damaged(&self, people: &People, number: u64, device: &DeviceId) -> DriveError {
