@@ -55,7 +55,7 @@ pub use connect::{is_account_token, Access};
 pub use error::{Result, SecretsError};
 pub use keyring::{Keyring, KeyringError, MemoryKeyring, KEYRING_SERVICE};
 pub use name::{check_name, looks_like_value, JobScope, Scope};
-pub use secrets::{SecretInfo, Secrets, VersionInfo, SECRETS_PER_JOB};
+pub use secrets::{SecretInfo, Secrets, VersionInfo, Versions, SECRETS_PER_JOB};
 pub use stores::{Caps, StoreEntry, StoreKind, DEFAULT_KEY_ID, LOCAL_STORE};
 pub use transport::{HttpRequest, HttpResponse, Transport};
 pub use zeroize::Zeroizing;

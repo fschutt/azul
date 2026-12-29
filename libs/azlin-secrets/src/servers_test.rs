@@ -86,7 +86,7 @@ pub(crate) fn everything(secrets: &Secrets, store: &str) {
         ]
     );
     assert!(list.iter().all(|s| s.created_at > 1_700_000_000), "{list:?}");
-    let versions = secrets.versions(store, &org, "TOKEN").expect("versions");
+    let versions = secrets.versions(store, &org, "TOKEN").expect("versions").all;
     assert_eq!(versions.iter().map(|v| v.version).collect::<Vec<_>>(), [2, 1]);
 
     // edit: only on top of the version that was read
@@ -119,8 +119,10 @@ pub(crate) fn everything(secrets: &Secrets, store: &str) {
     assert_eq!(secrets.get(store, &org, "TOKEN").err(), not_found);
     assert_eq!(secrets.delete_secret(store, &org, "TOKEN").err(), not_found);
     assert_eq!(value(secrets, store, &repo, "TOKEN").1, "repo-value");
-    // deleted is deleted, in whatever letters: no job finds an old value of the repository afterwards
-    assert_eq!(secrets.delete_secret(store, &typed, "TOKEN"), Ok(2));
+    // only the letters of the entry itself delete it
+    assert_eq!(secrets.delete_secret(store, &typed, "TOKEN").err(), not_found);
+    assert_eq!(value(secrets, store, &repo, "TOKEN").1, "repo-value");
+    assert_eq!(secrets.delete_secret(store, &repo, "TOKEN"), Ok(2));
     assert_eq!(secrets.get(store, &repo, "TOKEN").err(), Some(SecretsError::NotFound));
     // on a server whose rows this machine remembers the numbers go on, so no old row fits the new version
     let again = secrets.put(store, &org, "TOKEN", "again").expect("put");

@@ -1265,18 +1265,23 @@ fn seen_by_a_person(reason: &str) -> Result<(), String> {
     }
 }
 
+/// The answer to a deletion in letters under which there is no value: another entry than the one that was named is not deleted.
+fn other_letters(name: &str, typed: &Scope, known: &Scope) -> String {
+    format!("nothing was deleted: {name} is not there for the {}. The value that a job gets is saved in small letters. To delete that one:\n  azci secret delete {name} --{} {}", place(typed), known.kind(), known.target())
+}
+
 fn delete(name: &str, rest: &[&str]) -> Result<(), String> {
     let yes = rest.contains(&"--yes");
     let rest: Vec<&str> = rest.iter().copied().filter(|a| *a != "--yes").collect();
     let (name, scope) = one_secret(name, &rest)?;
     let secrets = open(Dialogs::Allowed)?;
     let store = active(&secrets)?;
-    let versions = match secrets.versions(&store, &scope, name) {
-        Ok(versions) => versions.len(),
-        // deleted on another machine: this one can have it in its memory
-        Err(SecretsError::NotFound) => 0,
-        Err(why) => return Err(words(why)),
-    };
+    let there = secrets.versions(&store, &scope, name).map_err(words)?;
+    if there.scope != scope {
+        return Err(other_letters(name, &scope, &there.scope));
+    }
+    // none: it was deleted on another machine, and this one can have it in its memory
+    let versions = there.all.len();
     if !yes {
         if !io::stdin().is_terminal() {
             return Err("nothing was deleted: confirm in a terminal, or add --yes".to_string());
