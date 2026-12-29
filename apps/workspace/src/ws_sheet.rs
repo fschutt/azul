@@ -19,7 +19,12 @@ use crate::{
     ws_commands::{again, page_bar},
     ws_frame,
     ws_group_sheets::{said, SAID},
+    ws_groups::GroupSheet,
     ws_look::{button, code, code_block, controls, heading, muted, plain, primary},
+    ws_networks::NetworkSheet,
+    ws_pages::PageSheet,
+    ws_runners::RunnerSheet,
+    ws_vm_picker::VmSheet,
 };
 
 fn s(text: &str) -> AzString {
@@ -162,6 +167,48 @@ pub(crate) fn is_open(ws: &Ws) -> bool {
         Sheet::None => false,
         Sheet::HostKey { .. } => !ws.onboarding_open && !crate::ws_vm_page::asks_code(ws),
         _ => true,
+    }
+}
+
+/// What a tap beside the sheet of a phone does. The page behind the sheet gets no tap while a sheet is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Beside {
+    /// The sheet shows something, or asks before something is done: it closes, as with "Close" or "Cancel".
+    Closes,
+    /// Something is typed there, is shown once, or runs: only its buttons and its grip close it. Example: the new password of a mailbox.
+    Stays,
+}
+
+pub(crate) fn beside(ws: &Ws) -> Beside {
+    if ws.password_field().is_some() {
+        return Beside::Stays;
+    }
+    match &ws.sheet {
+        Sheet::None | Sheet::Text { .. } | Sheet::Check { .. } | Sheet::Question(_) => Beside::Closes,
+        Sheet::Groups(sheet) => match sheet {
+            GroupSheet::Detail { .. } | GroupSheet::Person { .. } | GroupSheet::Rules { edit: false, .. } | GroupSheet::Delete { .. } | GroupSheet::Log => Beside::Closes,
+            GroupSheet::Add { .. } | GroupSheet::New { .. } | GroupSheet::Move { .. } | GroupSheet::Rules { edit: true, .. } | GroupSheet::Offboard { .. } | GroupSheet::Import => Beside::Stays,
+            GroupSheet::Access { .. } | GroupSheet::Change | GroupSheet::Owner { .. } | GroupSheet::Lost { .. } | GroupSheet::Places { .. } => Beside::Stays,
+        },
+        Sheet::Pages(sheet) => match sheet {
+            PageSheet::Page { .. } | PageSheet::Versions { .. } | PageSheet::Remove { .. } => Beside::Closes,
+            PageSheet::Add | PageSheet::AddFor { .. } | PageSheet::Rename { .. } | PageSheet::Address { .. } | PageSheet::Link { .. } => Beside::Stays,
+        },
+        Sheet::Networks(sheet) => match sheet {
+            NetworkSheet::Network { .. } | NetworkSheet::RemoveServer { .. } => Beside::Closes,
+            NetworkSheet::New { .. } | NetworkSheet::AddServer { .. } => Beside::Stays,
+        },
+        Sheet::Runners(sheet) => match sheet {
+            RunnerSheet::Runner { .. } | RunnerSheet::RemoveSecret { .. } => Beside::Closes,
+            RunnerSheet::Secret { .. } => Beside::Stays,
+        },
+        Sheet::Vm(sheet) => match sheet {
+            VmSheet::Light { .. } => Beside::Closes,
+            VmSheet::End { .. } => Beside::Stays,
+        },
+        Sheet::ChangeServer { .. } | Sheet::HostKey { .. } | Sheet::Key | Sheet::Connect { .. } | Sheet::NewPassword(_) | Sheet::Recovery | Sheet::ForgetAccount | Sheet::Team(_) | Sheet::Password { .. } => Beside::Stays,
+        Sheet::Mail(_) | Sheet::Drive(_) | Sheet::Upgrade(_) | Sheet::Move(_) | Sheet::Buy(_) | Sheet::Secrets(_) | Sheet::Ssh(_) | Sheet::Programs(_) | Sheet::Databases(_) => Beside::Stays,
+        Sheet::Deploy(_) | Sheet::SiteKeys(_) | Sheet::NewSite(_) | Sheet::File(_) | Sheet::Fleet(_) | Sheet::Mesh(_) | Sheet::PageConnect(_) | Sheet::Zone(_) | Sheet::Requests(_) | Sheet::Rule => Beside::Stays,
     }
 }
 
