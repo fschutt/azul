@@ -7,13 +7,16 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use azlin_chain::{ChainId, Head, RestoreRecord, RestoreRefusal, RestoreTrust, VerifiedRestore};
+use azlin_chain::{
+    LogEnd, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow, RestoreRows, RestoreTrust,
+    VerifiedRestore,
+};
 use azlin_client::{
     Base, Client, ClientSettings, Found, HeadStep, History, Moved, NotDone, Ours, Survivor, Uploads,
 };
 use azlin_known::{Read, Why};
 use azlin_regbase::LeaderTime;
-use azlin_seams::{ChainSeq, Epoch, Hash48, RestoreEpoch, SpaceId, UnixTime};
+use azlin_seams::{Epoch, RestoreEpoch, SpaceId, UnixTime};
 use azlin_space_log::{
     testkit::{at, People, Person},
     Body, EntryName, EntryRef, FilesRoot, KeyChange, Kind, Members, Position, Versions, Written,
@@ -89,26 +92,23 @@ pub struct Log<'a> {
     kept: Arc<Mutex<Kept>>,
 }
 
-/// The signed notice that the storage was set back to a copy for the time `epoch`, with this space
-/// in it. Whether real signatures are checked right is the business of `azlin-chain`.
-pub fn restore(epoch: u64, space: SpaceId) -> VerifiedRestore {
+/// The signed notice that the storage was set back to a copy for the time `epoch`, and that the log
+/// of this space ends there with `end`. Whether real signatures are checked right is the business of
+/// `azlin-chain`.
+pub fn restore(epoch: u64, space: SpaceId, end: LogEnd) -> VerifiedRestore {
     struct Signed;
     impl RestoreTrust for Signed {
         fn check(&self, _: &RestoreRecord) -> Result<(), RestoreRefusal> {
             Ok(())
         }
     }
-    let record = RestoreRecord {
-        epoch: RestoreEpoch::new(epoch),
-        at: LeaderTime::from_secs(1_800_000_000),
-        positions: vec![Head {
-            chain: ChainId::space(space),
-            seq: ChainSeq::new(1),
-            hash: Hash48::from_bytes([6; 48]),
-        }],
-        signatures: Vec::new(),
+    let rows = RestoreRows::new([RestoreRow::Log { space, end }]).unwrap();
+    let time = LeaderTime::from_secs(1_800_000_000);
+    let notice = RestoreNotice {
+        record: rows.record(RestoreEpoch::new(epoch), time).unwrap(),
+        rows: rows.show(|_| true).unwrap(),
     };
-    azlin_chain::verify_record(&record, &Signed).unwrap()
+    azlin_chain::verify_record(&notice, &Signed).unwrap()
 }
 
 pub fn settings(storage: &Storage, folder: &Room) -> ClientSettings {
@@ -231,19 +231,27 @@ impl Device {
 
     /// A person puts a file into the folder. The storage hears of it with the next [`Device::sync`].
     pub fn add(&self, file: &str) {
+        self.change(|files| {
+            files.insert(file.to_string());
+        });
+    }
+
+    /// A person takes a file away. The storage hears of that too.
+    pub fn remove(&self, file: &str) {
+        self.change(|files| {
+            files.remove(file);
+        });
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Files)) {
         let mut kept = self.kept();
-        kept.files.insert(file.to_string());
+        change(&mut kept.files);
         let after = kept.ours.take().and_then(|ours| match ours {
             Ours::At(entry) => Some(entry),
             Ours::Unsent { after, .. } => after,
         });
         let root = root_of(&kept.files);
         kept.ours = Some(Ours::Unsent { after, root });
-    }
-
-    /// A person takes a file away.
-    pub fn remove(&self, file: &str) {
-        self.kept().files.remove(file);
     }
 
     pub async fn look(&self, restore: Option<&VerifiedRestore>) -> HeadStep {

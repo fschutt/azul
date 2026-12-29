@@ -29,10 +29,10 @@ use azlin_wire::{
     ids::{HeadNumber, MapEpoch, ObjectName, ObjectVersion, UploadId},
     question::{Answer, Answered, Question},
     refuse::{
-        self, Conflict, Forbidden, Lagging, Leader, MapStale, Missing, NotFound, Refusal,
-        WhyForbidden,
+        self, Conflict, Forbidden, Lagging, Leader, MapStale, Missing, NotFound, QuotaExceeded,
+        QuotaLine, Refusal, WhyForbidden,
     },
-    values::{List, NodeTime, ObjectLength, ReadBytes, ReadLength},
+    values::{Amount, List, NodeTime, ObjectLength, ReadBytes, ReadLength},
     verbs::*,
 };
 use azul_crypto::{
@@ -77,6 +77,7 @@ pub struct Head {
 struct Upload {
     space: SpaceId,
     pack: PackId,
+    class: ObjectClass,
     hash: PackName,
     bytes: Vec<u8>,
     done: Option<ObjectVersion>,
@@ -87,7 +88,10 @@ pub struct State {
     map: Option<(MapEpoch, Vec<u8>)>,
     pub objects: BTreeMap<(SpaceId, ObjectName), Object>,
     pub heads: BTreeMap<SpaceId, Head>,
-    pub restores: RestoreEpoch,
+    /// The restore that set a space back to a copy. A space that is not here was never set back.
+    pub restores: BTreeMap<SpaceId, RestoreEpoch>,
+    /// The account has no room for files any more. Entries and lists are still taken.
+    pub full: bool,
     /// The key of the space that counts.
     pub key: Epoch,
     uploads: BTreeMap<u128, Upload>,
@@ -135,6 +139,11 @@ impl State {
             .values()
             .filter(|upload| upload.done.is_none())
             .count()
+    }
+
+    fn last_restore_of(&self, space: SpaceId) -> RestoreEpoch {
+        let never = RestoreEpoch::new(0);
+        self.restores.get(&space).copied().unwrap_or(never)
     }
 
     /// Puts a head there as no honest server would: without a `head_cas`.
@@ -195,7 +204,8 @@ impl Storage {
                 map: None,
                 objects: BTreeMap::new(),
                 heads: BTreeMap::new(),
-                restores: RestoreEpoch::new(0),
+                restores: BTreeMap::new(),
+                full: false,
                 key: Epoch::new(1).unwrap(),
                 uploads: BTreeMap::new(),
                 next_upload: 1,
@@ -601,8 +611,9 @@ pub const CHALLENGE: Challenge = Challenge::from_bytes([9; 16]);
 
 /// The head of a space with its value.
 fn now(state: &State, space: SpaceId) -> (HeadNow, Vec<u8>) {
+    let restores = state.last_restore_of(space);
     match state.heads.get(&space) {
-        None => (HeadNow::Never, Vec::new()),
+        None => (HeadNow::Never { restores }, Vec::new()),
         Some(head) => (
             HeadNow::At {
                 number: head.number,
@@ -619,6 +630,16 @@ fn pack_put(state: &mut State, put: &PackPut, body: &[u8]) -> Vec<u8> {
         Some((epoch, _)) if put.map != *epoch => return refused(MapStale { epoch: *epoch }, &[]),
         _ => {}
     }
+    if state.full && put.class == ObjectClass::Pack {
+        return refused(
+            QuotaExceeded {
+                line: QuotaLine::Storage,
+                used: Amount::of(10),
+                limit: Amount::of(10),
+            },
+            &[],
+        );
+    }
     assert_eq!(
         azlin_content::pack::pack_name(body),
         put.hash,
@@ -629,6 +650,7 @@ fn pack_put(state: &mut State, put: &PackPut, body: &[u8]) -> Vec<u8> {
     let upload = Upload {
         space: put.space,
         pack: put.pack,
+        class: put.class,
         hash: put.hash,
         bytes: body.to_vec(),
         done: None,
@@ -655,6 +677,7 @@ fn pack_commit(state: &mut State, commit: &PackCommit) -> Vec<u8> {
         );
     };
     assert_eq!(upload.space, commit.space);
+    assert_eq!(upload.class, commit.name.class());
     if let ObjectName::Pack { id } = &commit.name {
         assert_eq!(*id, upload.pack);
     }
@@ -730,7 +753,7 @@ fn head_cas(state: &mut State, cas: &HeadCas, body: &[u8]) -> Vec<u8> {
     }
     let (head, value) = now(state, cas.space);
     let number = match (cas.expected, head) {
-        (Expected::Never, HeadNow::Never) => HeadNumber::FIRST,
+        (Expected::Never, HeadNow::Never { .. }) => HeadNumber::FIRST,
         (
             Expected::Head { number, hash },
             HeadNow::At {
@@ -750,7 +773,7 @@ fn head_cas(state: &mut State, cas: &HeadCas, body: &[u8]) -> Vec<u8> {
     };
     let value = HeadValue::new(body.to_vec());
     let hash = value.hash();
-    let restores = state.restores;
+    let restores = state.last_restore_of(cas.space);
     state.heads.insert(
         cas.space,
         Head {

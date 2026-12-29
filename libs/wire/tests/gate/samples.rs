@@ -19,13 +19,13 @@ use azlin_regbase::{
     AccountId, Challenge, ClientVersion, DeviceId, Features, LeaderTime, LogIndex, MemberId,
     SmallText, SpaceId, UserGroupId,
 };
-use azlin_seams::{Epoch, KeyId, RestoreEpoch};
+use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, RestoreEpoch};
 use azlin_wire::{
     bad::Bad,
     head::Header,
     ids::{
         HardwareSignature, HeadHash, HeadNumber, LogName, MapEpoch, NodeId, ObjectName,
-        ObjectVersion, PricesNumber, RecordNumber, RepositoryName, RequestId, UploadId,
+        ObjectVersion, PricesNumber, RecordNumber, RepositoryName, RequestId, TreeHash, UploadId,
     },
     question::{Ask, Question},
     refuse::*,
@@ -150,6 +150,55 @@ pub fn head_now() -> HeadNow {
         number: HeadNumber::new(6).unwrap(),
         hash: head_hash(),
         restores: RestoreEpoch::new(1),
+    }
+}
+
+/// A restore with five rows, of which a member gets those of one space.
+fn restore() -> SignedRestore {
+    let hash = |byte| TreeHash::from_bytes([byte; 48]);
+    let row = |row, place, path| RestoredRow {
+        row,
+        place: TreePlace::new(place).unwrap(),
+        path: list(path),
+    };
+    SignedRestore {
+        number: RestoreEpoch::new(1),
+        time: time(NOW),
+        rows: TreeRows::new(5).unwrap(),
+        root: hash(0x50),
+        signed: list(vec![RestoreSigned {
+            key: Hash48::from_bytes([0x58; 48]),
+            signatures: signatures(),
+        }]),
+        shown: list(vec![
+            row(
+                Survived::TeamLog {
+                    account: account(),
+                    seq: ChainSeq::new(6),
+                    hash: Hash48::from_bytes([0x17; 48]),
+                },
+                0,
+                vec![hash(0x51), hash(0x52), hash(0x53)],
+            ),
+            row(
+                Survived::SpaceChain {
+                    space: space(),
+                    seq: ChainSeq::new(2),
+                    hash: Hash48::from_bytes([0x17; 48]),
+                },
+                2,
+                vec![hash(0x54), hash(0x55), hash(0x53)],
+            ),
+            row(
+                Survived::SpaceLog {
+                    space: space(),
+                    number: HeadNumber::new(6).unwrap(),
+                    hash: Hash48::from_bytes([0x57; 48]),
+                },
+                4,
+                vec![hash(0x56)],
+            ),
+        ]),
     }
 }
 
@@ -347,6 +396,7 @@ fn data(rows: &mut Rows) {
         length: ObjectLength::new(4_194_304).unwrap(),
         hash,
         map: MapEpoch::new(25).unwrap(),
+        class: ObjectClass::Pack,
     });
     rows.answer::<PackPut>(
         "",
@@ -393,6 +443,7 @@ fn data(rows: &mut Rows) {
             length: ReadBytes::new(65_536).unwrap(),
         },
     );
+    rows.add("object_get", "body of the answer for a restore", &restore());
 
     rows.ask(Delete { space: space() });
     rows.add(
@@ -475,7 +526,9 @@ fn spaces(rows: &mut Rows) {
     rows.answer::<HeadGet>(
         " without a head",
         &HeadGetAnswer {
-            head: HeadNow::Never,
+            head: HeadNow::Never {
+                restores: RestoreEpoch::new(1),
+            },
             seen: Seen::Leader,
         },
     );

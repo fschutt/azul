@@ -4,8 +4,11 @@
 
 mod common;
 
+use std::num::NonZeroU64;
+
+use azlin_chain::{LogEnd, VerifiedRestore};
 use azlin_client::{BadHead, HeadStep, Moved, NotDone, NotReady, Ours, Refusal, Survivor, Unsure};
-use azlin_contract::native::Verb;
+use azlin_contract::native::{Status, Verb};
 use azlin_known::Why;
 use azlin_seams::{Epoch, RestoreEpoch};
 use azlin_space_log::{
@@ -46,7 +49,7 @@ fn number(number: u64) -> EntryNumber {
 }
 
 /// Looks, and expects this answer and no other byte in the folder of the client.
-async fn hears(device: &Device, notice: Option<&azlin_chain::VerifiedRestore>, expected: HeadStep) {
+async fn hears(device: &Device, notice: Option<&VerifiedRestore>, expected: HeadStep) {
     let (before, files) = (bytes_of_folder(device.folder.path()), device.files());
     assert_eq!(device.look(notice).await, expected);
     assert_eq!(bytes_of_folder(device.folder.path()), before);
@@ -296,7 +299,16 @@ async fn a_signed_restore_is_the_one_exception_and_keeps_what_only_we_have() {
     };
     hears(&anna, None, refused(unannounced)).await;
 
-    let notice = restore(1, SPACE);
+    // The signature is good, and it is about another entry than the one that the storage shows.
+    let other = restore(1, SPACE, end_of(&heads[1]));
+    let not_that = log::Refusal::NotTheRestored {
+        epoch: RestoreEpoch::new(1),
+        set_back_to: UpTo::Entry(entry_of(&heads[1]).point),
+        shown: number(1),
+    };
+    hears(&anna, Some(&other), refused(not_that)).await;
+
+    let notice = restore(1, SPACE, end_of(&heads[0]));
     match anna.look(Some(&notice)).await {
         HeadStep::Restored {
             epoch,
@@ -323,8 +335,17 @@ async fn a_signed_restore_is_the_one_exception_and_keeps_what_only_we_have() {
 fn set_back(storage: &Storage, to: &Head) {
     let next = head(storage).number.get() + 1;
     let mut state = storage.state();
-    state.restores = RestoreEpoch::new(1);
+    state.restores.insert(SPACE, RestoreEpoch::new(1));
     state.show(SPACE, next, to.value.clone(), 1);
+}
+
+/// What the signed notice of a restore says about the space, when this was the head in the copy.
+fn end_of(head: &Head) -> LogEnd {
+    let point = entry_of(head).point;
+    LogEnd::Entry {
+        number: NonZeroU64::new(point.number.get()).unwrap(),
+        hash: point.hash,
+    }
 }
 
 /// The copy is from before the first file. The space has no head, and what the device has goes
@@ -332,10 +353,19 @@ fn set_back(storage: &Storage, to: &Head) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_to_nothing_deletes_nothing() {
     let (storage, shared) = (Storage::start(1), Shared::default());
-    let (anna, _) = anna_with(&storage, &shared, 2).await;
+    let (anna, heads) = anna_with(&storage, &shared, 2).await;
     storage.state().heads.clear();
-    storage.state().restores = RestoreEpoch::new(1);
-    let notice = restore(1, SPACE);
+    storage.state().restores.insert(SPACE, RestoreEpoch::new(1));
+    // The storage says so, and nobody has signed it.
+    let unannounced = BadHead::UnannouncedRestore {
+        restores: RestoreEpoch::new(1),
+    };
+    hears(&anna, None, refused(unannounced)).await;
+    // In this copy there was a file, so the storage has to show a head.
+    let with_a_file = restore(1, SPACE, end_of(&heads[0]));
+    hears(&anna, Some(&with_a_file), refused(BadHead::Vanished)).await;
+
+    let notice = restore(1, SPACE, LogEnd::Empty);
     let step = anna.look(Some(&notice)).await;
     assert!(
         matches!(
@@ -353,13 +383,61 @@ async fn a_restore_to_nothing_deletes_nothing() {
     assert_eq!(bob.files(), ["1.txt", "2.txt"]);
 }
 
+/// The storage was set back once, and somebody makes a space after that. Nothing of it was ever lost,
+/// so its count of restores is 0, and that is no lie of the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_from_after_a_restore_is_not_refused() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (_, heads) = anna_with(&storage, &shared, 2).await;
+    set_back(&storage, &heads[0]);
+    let notice = restore(1, SPACE, end_of(&heads[0]));
+    let mut devices = Vec::new();
+    for person in [ANNA, BOB] {
+        let mut device = Device::new(&storage, &shared, person).await;
+        device.space = OTHER_SPACE;
+        device
+            .client
+            .join(OTHER_SPACE, Some(&notice))
+            .await
+            .unwrap();
+        devices.push(device);
+    }
+    devices[0].add("new.txt");
+    for device in &devices {
+        device.sync(Some(&notice)).await.unwrap();
+        assert_eq!(device.files(), ["new.txt"]);
+    }
+    let restores = storage.state().heads[&OTHER_SPACE].restores;
+    assert_eq!(restores, RestoreEpoch::new(0));
+}
+
+/// The account is full, so the next file is refused. The person deletes one to make room, and that is
+/// an entry and a head.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_account_takes_no_file_and_still_deletes() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 2).await;
+    storage.state().full = true;
+    let pack = shared.seals.seal(SPACE, b"a film");
+    match anna.client.store(SPACE, pack).await.unwrap_err() {
+        NotDone::Refused(why) => assert_eq!(why.status(), Status::QuotaExceeded),
+        other => panic!("{other:?}"),
+    }
+    anna.remove("1.txt");
+    anna.sync(None).await.unwrap();
+    assert_eq!(storage.state().moves, 3);
+    let bob = Device::new(&storage, &shared, BOB).await;
+    bob.sync(None).await.unwrap();
+    assert_eq!(bob.files(), ["2.txt"]);
+}
+
 /// The program is closed while it is still sending again what the storage lost.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_stays_open_until_it_is_healed() {
     let (storage, shared) = (Storage::start(1), Shared::default());
     let (anna, heads) = anna_with(&storage, &shared, 2).await;
     set_back(&storage, &heads[0]);
-    let notice = restore(1, SPACE);
+    let notice = restore(1, SPACE, end_of(&heads[0]));
     let mut anna = anna;
     for _ in 0..2 {
         let step = anna.look(Some(&notice)).await;
@@ -451,7 +529,7 @@ async fn a_higher_restore_epoch_without_an_announcement_is_refused() {
     let (storage, shared) = (Storage::start(1), Shared::default());
     let (anna, heads) = anna_with(&storage, &shared, 2).await;
     set_back(&storage, &heads[0]);
-    let elsewhere = restore(1, OTHER_SPACE);
+    let elsewhere = restore(1, OTHER_SPACE, end_of(&heads[0]));
     let new = Device::new(&storage, &shared, BOB).await;
     let unannounced = BadHead::UnannouncedRestore {
         restores: RestoreEpoch::new(1),

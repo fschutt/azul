@@ -73,7 +73,11 @@ pub enum BadHead {
 /// What a node says about the head of a space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shown {
-    Nothing,
+    /// There is no head.
+    Nothing {
+        /// The restore after which there is none any more, as the node says it. 0: there never was one.
+        restores: RestoreEpoch,
+    },
     Head {
         number: Version,
         value: Hash48,
@@ -173,11 +177,13 @@ impl Memory {
                 restores,
                 ..
             } => (number, value, restores),
-            Shown::Nothing => {
-                return match judge_none(&seen, restore, space) {
+            Shown::Nothing { restores } => {
+                return match judge_none(&seen, restores, restore, space) {
                     NoHead::NeverSeen => Ok(as_before),
                     NoHead::Vanished => Err(BadHead::Vanished),
                     NoHead::Restored { epoch } => Ok(restored(epoch)),
+                    NoHead::Rollback => Err(BadHead::Rollback),
+                    NoHead::UnannouncedEpoch => Err(BadHead::UnannouncedRestore { restores }),
                 };
             }
         };

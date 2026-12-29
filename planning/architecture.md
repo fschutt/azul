@@ -855,12 +855,18 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`.
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
   (ranged), `locate` (direct shard reads), `delete`, `cancel`, `object_list`.
+  - **`pack_put`** says which class of object the pack will be: a pack of files, an object of the repository or a drop.
+    A full account can still record a deletion, because the node takes objects of the repository up to 64 MiB beyond the
+    quota, and it refuses a file before the body comes. A `pack_commit` with a name of another class is refused.
   - **`cancel`**: uploads, deletes and copies can be cancelled at any time; unfinished data becomes garbage at once and is
     never visible.
   - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a
     broken upload left, and builds a lost chunk index again.
 - **0x02 space**: `head_get`, `head_cas`, `head_history`, `restore_as_of`, `space_keys_get`, `space_create`,
   `space_rekey`, `log_append`, `log_read`, `retention_set`, `space_chain_get`, `space_history`.
+  - `head_get` names beside the head the newest restore whose signed record has a row for this space, 0 when there is
+    none, also for a space without a head. The number counts for the space: one that was made after a restore stands in
+    no record, so it says 0. The device believes a higher number only with the record, which it reads with `object_get`.
   - `space_chain_get` returns the entries of the space's own chain and its signed head (5.9). It is a verb apart from
     `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
   - `space_history` says whether somebody who joins gets the older keys (5.4). It is no part of `space_rekey`: an app may
