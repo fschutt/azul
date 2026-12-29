@@ -14,6 +14,8 @@ publish = false
 [dependencies]
 # The reader of sdt.toml (the tables [run], [health] and the rest), and the random source behind the request ids.
 azlin-sdt = { path = "../sdt" }
+# Windows: the first act of the program and its import list, so that no library beside it is loaded in place of one of Windows.
+azlin-system-dll = { path = "../system-dll" }
 # The state of the runner and its answers are JSON, as they are in azproxy (same version, same features).
 serde_json = { version = "1", optional = true }
 # kill(2) for a process group and the signal mask: the only unsafe code of this crate, in src/sys.rs. The same crate and

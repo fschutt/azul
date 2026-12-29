@@ -978,6 +978,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
  "azlin-storage",
+ "azlin-system-dll",
  "azul-dll",
 ]
 
@@ -1065,6 +1066,7 @@ dependencies = [
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-syscalls",
+ "azlin-system-dll",
  "azlin-tls",
  "azlin-trust",
  "azlin-watch",
@@ -1112,6 +1114,7 @@ dependencies = [
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-system-dll",
  "azlin-testroom",
  "azlin-tls",
  "azlin-tls-server",
@@ -1140,6 +1143,7 @@ dependencies = [
  "azlin-sdt",
  "azlin-service-parent",
  "azlin-syscalls",
+ "azlin-system-dll",
  "libc",
  "rustix 1.1.6",
  "serde_json",
@@ -2713,6 +2717,10 @@ version = "0.1.0"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "azlin-system-dll"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-tasks"
