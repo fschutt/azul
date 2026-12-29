@@ -14,29 +14,31 @@
 //!
 //! [`VerifiedCredential`] is a witness: the only way to get one is `verify_credential` (or its two
 //! variants), which checked, in order, the clock, the shape, the certificate's window and chain, the
-//! credential key's signature set, that the group that certified the key owns the account, and the
-//! device's hardware key when the claims name one. It has no public constructor, no `Clone`, no
-//! `Default`, no `From<&str>`.
+//! credential key's signature set, that the group that certified the key owns the account, and that
+//! whoever shows it is its holder. It has no public constructor, no `Clone`, no `Default`, no
+//! `From<&str>`.
 //!
-//! WHO HOLDS IT is a second question. A credential says which device it is for, and `hello` carries a
-//! signature of that device over the connection (`azlin_regbase::HelloProof`). The device's own key is in
-//! the registry's row, so the connection handler checks it there (`verify_hello_proof`). A HARDWARE key
-//! is named in the claims themselves, so it is checked here: [`Shown`] is a required parameter, and no
-//! caller can get a [`VerifiedCredential`] and forget the question.
+//! WHO HOLDS IT is a question of its own, because a credential can be copied. The claims name the key of
+//! the device or app ([`Holder::Key`]), and `hello` carries that public key with a signature over the
+//! connection (`azlin_regbase::HelloProof`). For example: somebody who copied a credential from a log
+//! has no signature for his own connection, and a node that passes a client's `hello` on to another node
+//! has one for the wrong connection. Both are refused here. [`Shown`] is a required parameter, so no
+//! caller can get a [`VerifiedCredential`] and forget the question, and a node needs no row of the
+//! registry to answer it.
 
 use core::fmt;
 
 use azlin_cbor::{decode, IntMap, IntMapBuilder};
 use azlin_regbase::{
-    check_hardware, document_verifier, hello_message, AccountId, AnchorSet, CredentialNonce,
-    DeviceId, Exporter, FamilyId, HardwareKey, HardwareSignature, HelloFrom, KeyEpoch, LeaderTime,
-    MemberId, MetaGroupId, PolicyEpoch, SignatureSet,
+    document_verifier, verify_hello_proof, AccountId, AnchorSet, CredentialNonce, DeviceId,
+    Exporter, FamilyId, HardwareKey, HelloFrom, HelloProof, KeyEpoch, LeaderTime, MemberId,
+    MetaGroupId, PolicyEpoch, ProofError, SignatureSet,
 };
 use azlin_seams::SignatureVerifier;
 
 use crate::canon::{build, bytes_of, preimage_of, read_set, write, Canonical, OUTER_LIMITS};
 use crate::cert::Certificate;
-use crate::claims::{CredentialClaims, SsoClaim};
+use crate::claims::{CredentialClaims, Holder, SsoClaim};
 use crate::error::{CanonicalError, CredError, WireError};
 use crate::groups::{check_placement, AccountGroups};
 use crate::scopes::Scopes;
@@ -272,6 +274,11 @@ impl VerifiedCredential {
         self.claims.sso.as_ref()
     }
 
+    /// Who may use the credential; the signature of a named key over the connection was checked.
+    pub fn holder(&self) -> Holder {
+        self.claims.holder
+    }
+
     /// The hardware key the credential names; its signature over the connection was checked.
     pub fn hardware(&self) -> Option<&HardwareKey> {
         self.claims.hardware.as_ref()
@@ -299,30 +306,44 @@ impl fmt::Debug for VerifiedCredential {
     }
 }
 
-/// What came with a credential on this connection: the connection's exporter, and the signature of a
-/// hardware key when the device sent one (`HelloProof::hardware`).
+/// What came with a credential on this connection: the connection's exporter, and the proof in the body
+/// of `hello`, if there was one.
 ///
 /// Caller: the connection handler, for `verify_credential`.
 #[derive(Clone, Copy, Debug)]
 pub struct Shown<'a> {
     /// The exporter of the connection the credential came on.
     pub exporter: &'a Exporter,
-    /// The signature of the device's hardware key over `azlin_regbase::hello_message`.
-    pub hardware: Option<&'a HardwareSignature>,
+    /// The holder's proof; `None` when `hello` carried none (a link).
+    pub proof: Option<&'a HelloProof>,
 }
 
-/// The rule of the hardware key: a credential that names one is refused without its good signature over
-/// THIS connection, and a signature of a key nobody named is refused too.
-fn check_shown(claims: &CredentialClaims, shown: &Shown<'_>) -> Result<(), CredError> {
-    if azlin_seams::mutant!("creds_hardware_unchecked") {
+/// The rule of the holder: a credential that names a key is refused without a good signature of that key
+/// (and of the hardware key, when it names one) over THIS connection, and a proof for a credential that
+/// names no key is refused too.
+fn check_holder(claims: &CredentialClaims, shown: &Shown<'_>) -> Result<(), CredError> {
+    if azlin_seams::mutant!("creds_holder_unchecked") {
         return Ok(());
     }
+    let (named, proof) = match (claims.holder, shown.proof) {
+        (Holder::WhoeverHasIt, None) => return Ok(()),
+        (Holder::WhoeverHasIt, Some(_)) => return Err(CredError::Proof(ProofError::NotNamed)),
+        (Holder::Key(_), None) => return Err(CredError::Proof(ProofError::Missing)),
+        (Holder::Key(named), Some(proof)) => (named, proof),
+    };
     let from = match claims.device {
         Some(device) => HelloFrom::Device(device),
         None => HelloFrom::App(claims.member),
     };
-    let message = hello_message(&from, &claims.account, shown.exporter);
-    check_hardware(claims.hardware.as_ref(), shown.hardware, &message).map_err(CredError::Hardware)
+    verify_hello_proof(
+        &from,
+        &claims.account,
+        shown.exporter,
+        &named,
+        claims.hardware.as_ref(),
+        proof,
+    )
+    .map_err(CredError::Proof)
 }
 
 /// Does NOT consult revocations: this verifies a signature chain, a lifetime and the placement of the
@@ -332,8 +353,9 @@ fn check_shown(claims: &CredentialClaims, shown: &Shown<'_>) -> Result<(), CredE
 ///
 /// What it checks, in this order, and the first failure is the answer: the node's clock is trusted
 /// (`ClockUntrusted`); the signed bytes parse and the claims are well shaped, `expires_at` after
-/// `issued_at`, at most `max_credential_lifetime`, a credential of no device carries scopes and a device
-/// credential names its family (`Malformed`, `LifetimeTooLong`, `UnknownScope`); the certificate's window
+/// `issued_at`, at most `max_credential_lifetime`, a credential of no device carries scopes, a device
+/// credential names its family, a device and an app name their key and nobody else does (`Malformed`,
+/// `LifetimeTooLong`, `UnknownScope`); the certificate's window
 /// is sane (`CertMalformed`); the credential's `key_epoch` is the certificate's (`CertMismatch`); not
 /// before `issued_at - skew` (`NotYetValid`) and before `expires_at` (`Expired`); the certificate's
 /// window covers `issued_at` and the node's now (`CertWindow`); the certificate's signer is an identity
@@ -343,8 +365,8 @@ fn check_shown(claims: &CredentialClaims, shown: &Shown<'_>) -> Result<(), CredE
 /// all); then, once the chain is authentic, the placement: `groups` knows the credential's account
 /// (`UnknownAccount`) and names the group whose identity key certified the credential key
 /// (`GroupMismatch`, an ALARM: a voter of another group is vouching for an account that is not its own);
-/// and last the hardware key: when the claims name one, `shown` has its good signature over this
-/// connection (`Hardware`).
+/// and last the holder: when the claims name a key, `shown` has a proof made with it over this
+/// connection, and with the hardware key too when they name one (`Proof`).
 ///
 /// `groups` is REQUIRED (drift row X-DELTA-W1S9E-3, decision D-W1S9E3): there is no verification
 /// without a placement, and no implementation of [`AccountGroups`] answers for every account. The
@@ -384,13 +406,13 @@ pub fn verify_credential_with(
 ) -> Result<VerifiedCredential, CredError> {
     let (claims, certified) = verify_chain_with(verifier, c, anchors, now, rules)?;
     check_placement(groups, &claims.account, certified)?;
-    check_shown(&claims, shown)?;
+    check_holder(&claims, shown)?;
     Ok(VerifiedCredential::new(claims, certified))
 }
 
-/// Everything `verify_credential` checks but the placement of the account and the hardware key: the
-/// clock, the shape, the chain and both signature sets. The claims it returns are read from the signed bytes, with the group whose
-/// identity key certified the credential key. Crate-internal: a value that has not passed the placement
+/// Everything `verify_credential` checks but the placement of the account and the holder: the clock, the
+/// shape, the chain and both signature sets. The claims it returns are read from the signed bytes, with
+/// the group whose identity key certified the credential key. Crate-internal: a value that has not passed the placement
 /// is no [`VerifiedCredential`]; the issuers' probe tests a key, not an account, and uses this.
 pub(crate) fn verify_chain_with(
     verifier: &dyn SignatureVerifier,

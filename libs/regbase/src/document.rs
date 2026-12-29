@@ -60,6 +60,14 @@ fn document_suite(id: SuiteId) -> Option<&'static Suite> {
     (allowed && suite.can_sign() && !suite.root_only).then_some(suite)
 }
 
+/// The suite a key made today is of: the strongest for ordinary records. The bundles beside a new signing
+/// key (a device's KEM bundle) are made under the same suite, because a row holds one suite for both.
+///
+/// Caller: a new device, the testkit of azlin-registry.
+pub fn new_key_suite() -> SuiteId {
+    default_suite(false)
+}
+
 /// The first bytes of a value in a log line: enough to tell two apart, never the whole.
 fn write_short(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
     for byte in bytes.iter().take(4) {
@@ -373,7 +381,7 @@ impl DocumentKey {
     /// Caller: the rotation of the credential key, a new device.
     pub fn generate(ent: &mut dyn Entropy) -> Result<DocumentKey, KeyFault> {
         let mut rng = SeamRng::new(ent);
-        match sig_keygen(default_suite(false), &mut rng) {
+        match sig_keygen(new_key_suite(), &mut rng) {
             Ok((_, keys)) => DocumentKey::of(keys),
             Err(error) => Err(rng.explain(&error)),
         }

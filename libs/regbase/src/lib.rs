@@ -59,7 +59,9 @@ pub use bytes::{
     ClientVersion, Features, RegionId, RegionSet, SealedBlob, SignedBytes, SmallText, UsedHashes,
     FEATURES_MAX, REGIONS_MAX, SEALED_BLOB_MAX, SIGNED_BYTES_MAX, SMALL_TEXT_MAX, USED_HASHES_KEPT,
 };
-pub use document::{document_verifier, DocumentKey, SignatureSet, SignerId, SignerPublic, SuiteId};
+pub use document::{
+    document_verifier, new_key_suite, DocumentKey, SignatureSet, SignerId, SignerPublic, SuiteId,
+};
 pub use enums::{
     AccountKind, AccountRole, EntitlementState, MemberKind, PolicyEpoch, RefusalWord, UnknownWord,
 };
@@ -77,5 +79,7 @@ pub use proof::{
     ProofPurpose,
 };
 pub use sign::{signing_input, Domain};
-pub use strong::{strong_columns_len, strong_columns_len_max, StrongColumns};
+pub use strong::{
+    bundle_lens, strong_columns_len, strong_columns_len_max, SealPublic, StrongColumns,
+};
 pub use time::{DayStart, LeaderClock, LeaderTime};

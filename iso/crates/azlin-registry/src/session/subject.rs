@@ -23,7 +23,7 @@ use azlin_regbase::{DeviceId, FamilyId, KeyProof, LeaderTime, MemberId, SmallTex
 /// Implements planning/architecture.md section 2.4 ("device key or token") and DRIFT X-D-07.
 ///
 /// Caller: `RefreshSubject::Device`; `prepare_refresh` builds it from the frame of azlin-creds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeviceProof {
     /// The token of a family: the family the token names and the hash of its secret. A hash that is
     /// not one of the family's is refused (`Unauthorized`), an old one is a reuse.
@@ -35,7 +35,7 @@ pub enum DeviceProof {
     },
     /// A signature with the device key over `proof_message(Refresh, account, device, challenge)`
     /// (azlin-regbase's `proof`). Whether the challenge is fresh is the leader's, before the entry
-    /// is logged; the registry checks the signature against the device's `sign_pub`.
+    /// is logged; the registry checks the signature against the device's `sig_pub` and `hardware_key`.
     Key(KeyProof),
 }
 
@@ -51,7 +51,7 @@ pub type AppProof = KeyProof;
 /// Implements planning/architecture.md section 2.4 and section 5.3.
 ///
 /// Caller: `RefreshCmd::subject`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefreshSubject {
     /// A device of the account.
     Device {

@@ -11,10 +11,11 @@
 //!   [`HelloProof`]. Whoever copied the credential, or passes it on from another connection, cannot make
 //!   this signature.
 //!
-//! The registry checks both against the keys in the device's row ([`ProofKeys`]). The checks are PURE:
-//! signature verifications and nothing else (no clock, no randomness, no registry read). Whether the
-//! challenge is fresh and whether the keys are the registered ones are the caller's (S9b, S9c, the
-//! connection handler).
+//! The registry checks a [`KeyProof`] against the keys in the device's row ([`ProofKeys`]). A node has no
+//! such row. Its device brings the public key in the [`HelloProof`], and the credential, which the
+//! metadata group signed, names that key by its [`SignerId`] (azlin-creds' `verify_credential`). The
+//! checks are PURE: signature verifications and nothing else (no clock, no randomness, no registry
+//! read). Whether the challenge is fresh is the caller's (S9b, S9c).
 //!
 //! The message is `signing_input(domain, account || subject || fresh value)` with one domain per
 //! purpose, so a proof made for one purpose is no proof for another. The domain is NUL-free ASCII and
@@ -33,7 +34,7 @@ use core::fmt;
 
 use azlin_keys::{Entropy, EntropyError};
 
-use crate::document::{document_verifier, DocumentKey, SignatureSet, SignerPublic};
+use crate::document::{document_verifier, DocumentKey, SignatureSet, SignerId, SignerPublic};
 use crate::error::{KeyFault, ProofError};
 use crate::hardware::{check_hardware, HardwareKey, HardwareSignature};
 use crate::ids::{AccountId, DeviceId, MemberId};
@@ -140,10 +141,10 @@ impl ProofPurpose {
     }
 }
 
-/// The keys a proof must be made with, as the registry's row has them: the signing key of the device
-/// and, when the row names one, its hardware key.
+/// The keys a proof must be made with, as the registry's row has them: the signing key of the device or
+/// app and, when the row names one, the device's hardware key.
 ///
-/// Caller: S9b, S9c and the connection handler build it from a row.
+/// Caller: S9b and S9c build it from a row, [`verify_hello_proof`] from what the credential names.
 #[derive(Clone, Copy, Debug)]
 pub struct ProofKeys<'a> {
     /// The signing key (the `sig_pub` column).
@@ -268,7 +269,7 @@ pub fn sign_key_proof(
 }
 
 /// Who says `hello`: a device or an app principal. A link has no key of its own; it says `hello`
-/// without a proof and its credential carries the scopes of the link.
+/// without a proof, and its credential names no key and carries the scopes of the link.
 ///
 /// Caller: the connection handler (from the verified credential), azlin-creds' `verify_credential`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,15 +289,19 @@ impl HelloFrom {
     }
 }
 
-/// What a device sends beside its credential in `hello`: its signature set over [`hello_message`], and
-/// the signature of its hardware key when its credential names one.
+/// What a device sends beside its credential in `hello`: its public key, its signature set over
+/// [`hello_message`], and the signature of its hardware key when its credential names one.
 ///
-/// On the wire: the bytes of the set (4,765 today, `SignatureSet::as_bytes`) and, as a field that may
-/// be absent, 64 bytes (`HardwareSignature::as_bytes`).
+/// On the wire: the bytes of the key (2,626 today, `SignerPublic::to_bytes`), the bytes of the set
+/// (4,765 today, `SignatureSet::as_bytes`) and, as a field that may be absent, 64 bytes
+/// (`HardwareSignature::as_bytes`).
 ///
 /// Caller: azlin-wire (the body of `hello`), the connection handler.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HelloProof {
+    /// The public key the set is made with. Nobody has vouched for it: it counts only when it is the
+    /// key the credential names.
+    pub public: SignerPublic,
     /// The device's signature set.
     pub signature: SignatureSet,
     /// The hardware key's signature over the same message.
@@ -319,27 +324,37 @@ impl HelloProof {
 /// The bytes a device signs on a new connection: `signing_input(domain, account || device or member ||
 /// exporter)`.
 ///
-/// Caller: `verify_hello_proof`, azlin-creds (the hardware key of a credential); a device's chip.
+/// Caller: `verify_hello_proof`; a device's chip (it signs exactly these bytes).
 pub fn hello_message(from: &HelloFrom, account: &AccountId, exporter: &Exporter) -> Vec<u8> {
     let (domain, subject) = from.parts();
     signing_input(&domain, &body(account, subject, exporter.as_bytes()))
 }
 
-/// Whether `proof` is made with `keys` by exactly this device (or app principal) of this account on
-/// the connection with this exporter.
+/// Whether `proof` is made with the key `named`, by exactly this device (or app principal) of this
+/// account, on the connection with this exporter; and with the hardware key too when there is one.
+/// `named` and `hardware` come from a credential whose signature was checked.
 ///
 /// # Errors
 ///
-/// As [`verify_key_proof`].
+/// [`ProofError::OtherKey`] when the key the proof brings is not `named`; the rest as
+/// [`verify_key_proof`].
 ///
-/// Caller: the connection handler, with the keys of the device's row.
+/// Caller: azlin-creds' `verify_credential`. A connection handler asks that function, not this one.
 pub fn verify_hello_proof(
     from: &HelloFrom,
     account: &AccountId,
     exporter: &Exporter,
-    keys: &ProofKeys<'_>,
+    named: &SignerId,
+    hardware: Option<&HardwareKey>,
     proof: &HelloProof,
 ) -> Result<(), ProofError> {
+    if proof.public.id() != *named {
+        return Err(ProofError::OtherKey);
+    }
+    let keys = ProofKeys {
+        public: &proof.public,
+        hardware,
+    };
     let message = hello_message(from, account, exporter);
     keys.check(&message, &proof.signature, proof.hardware.as_ref())
 }
@@ -362,6 +377,7 @@ pub fn sign_hello_proof(
     let (domain, subject) = from.parts();
     let message = body(account, subject, exporter.as_bytes());
     Ok(HelloProof {
+        public: key.public().clone(),
         signature: key.sign(&domain, &message, ent)?,
         hardware: None,
     })

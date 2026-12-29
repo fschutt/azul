@@ -160,9 +160,8 @@ impl fmt::Debug for FamilyToken {
 pub enum RefreshProof {
     /// The device's family token.
     Token(FamilyToken),
-    /// A key proof over the node's challenge (`azlin_regbase::proof`). It has about 5 KB; the token
-    /// beside it has 48 bytes, so the proof stands behind a pointer.
-    Key(Box<KeyProof>),
+    /// A key proof over the node's challenge (`azlin_regbase::proof`).
+    Key(KeyProof),
 }
 
 impl fmt::Debug for RefreshProof {
@@ -399,11 +398,11 @@ impl RefreshRequest {
                 )))
             }
             (PROOF_KEY, None, None, Some(challenge), Some(signature)) => {
-                Ok(RefreshProof::Key(Box::new(KeyProof {
+                Ok(RefreshProof::Key(KeyProof {
                     challenge: Challenge::from_bytes(challenge),
                     signature,
                     hardware: hardware.map(HardwareSignature::from_bytes),
-                })))
+                }))
             }
             _ => Err(WireError::Malformed),
         };

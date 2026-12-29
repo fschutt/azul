@@ -25,7 +25,7 @@
 //! | [`IssueError`], [`IssuerError`] | the issuers: a claim set they refuse, a probe that failed |
 
 use azlin_cbor::{DecodeError, ShapeError};
-use azlin_regbase::{HardwareRefusal, SetError};
+use azlin_regbase::{ProofError, SetError};
 
 use crate::signer::SignError;
 
@@ -146,8 +146,8 @@ pub(crate) enum Placement {
 /// The checks run in this order and the first that fails is the answer: `ClockUntrusted`, `Malformed`,
 /// `LifetimeTooLong`, `CertMalformed`, `CertMismatch`, `NotYetValid`, `Expired`, `CertWindow`,
 /// `UnknownIdentity`, `IdentityWindow`, `BadCert`, `BadSignature`, `UnknownAccount`, `GroupMismatch`,
-/// `Hardware`. (`UnknownScope` is raised by the decoder, at the step where `Malformed` is.) The last
-/// three are the placement check and the hardware key and run only after both signatures verified.
+/// `Proof`. (`UnknownScope` is raised by the decoder, at the step where `Malformed` is.) The last three
+/// are the placement check and the proof of the holder and run only after both signatures verified.
 ///
 /// Caller: `verify_credential` (S9g maps each to a status of its own).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -158,7 +158,7 @@ pub enum CredError {
     ClockUntrusted,
     /// The signed bytes do not parse, or the claims break a rule of their shape: `expires_at <=
     /// issued_at`, a device credential without its family, a credential of no device without scopes,
-    /// scopes that are present and empty.
+    /// scopes that are present and empty, a device or an app without the key it signs with.
     #[error("the credential is malformed")]
     Malformed,
     /// `expires_at - issued_at` is above the verifier's `max_credential_lifetime`.
@@ -201,10 +201,11 @@ pub enum CredError {
     /// (drift row X-DELTA-W1S9E-3, decision D-W1S9E3). An ALARM.
     #[error("the credential is certified by a group that does not own the account")]
     GroupMismatch,
-    /// The credential is good and names a hardware key, and the signature of that key over this
-    /// connection is missing or wrong; or it names none and one came.
-    #[error("the credential's hardware key: {0}")]
-    Hardware(HardwareRefusal),
+    /// The credential is good, and whoever shows it did not prove to be its holder: the signature of
+    /// the key it names, or of the hardware key it names, over this connection is missing or wrong; or
+    /// it names no such key and a signature came.
+    #[error("the credential's holder: {0}")]
+    Proof(ProofError),
     /// A scope kind this build does not know: refused, never read as "allow all".
     #[error("the credential holds an unknown scope")]
     UnknownScope,

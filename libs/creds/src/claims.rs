@@ -5,8 +5,10 @@
 //!   policy change invalidates older credentials), `scopes` (only narrows), `issued_at`, `expires_at`,
 //!   `key_epoch`, `nonce`, `sso` (identity provider and auth time); plus `family` (DRIFT D-1c, X-D-06:
 //!   the family whose token the refresh spent, so a revoked family cuts exactly its credentials; `None`
-//!   for an app principal and a link) and `hardware` (the key inside the device's chip, when it has one:
-//!   a credential that names it is refused without a signature of it, see `verify_credential`).
+//!   for an app principal and a link), `holder` (who may use the credential: whoever holds the named key,
+//!   or, for a link and a request, whoever has it) and `hardware` (the key inside the device's chip, when
+//!   it has one). A credential that names a key is refused without a signature of it over the connection,
+//!   see `verify_credential`.
 //! - **Member assertion** (`azlin-member-assert-v1`): account, member, device, role, groups, issued,
 //!   expiry (minutes). "This is how services learn membership without storage access."
 //!
@@ -24,12 +26,12 @@ use core::fmt;
 use azlin_cbor::{decode, IntMap, IntMapBuilder, Value};
 use azlin_regbase::{
     AccountId, AccountRole, CredentialNonce, DeviceId, FamilyId, HardwareChip, HardwareKey,
-    HardwareKind, KeyEpoch, LeaderTime, MemberId, PolicyEpoch, SmallText, UserGroupId,
+    HardwareKind, KeyEpoch, LeaderTime, MemberId, PolicyEpoch, SignerId, SmallText, UserGroupId,
 };
 
 use crate::canon::{
-    build, bytes_of, finish_closed, id16_of, read_time, read_u32, text_of, uint_of, write,
-    Canonical, Short, CREDENTIAL_V2, MEMBER_ASSERT_V1, PAYLOAD_LIMITS,
+    build, bytes_of, finish_closed, id16_of, read_signer_id, read_time, read_u32, text_of, uint_of,
+    write, Canonical, Short, CREDENTIAL_V2, MEMBER_ASSERT_V1, PAYLOAD_LIMITS,
 };
 use crate::error::{CanonicalError, CredError, WireError};
 use crate::order::SignFor;
@@ -53,6 +55,7 @@ const K_KEY_EPOCH: u64 = 9;
 const K_NONCE: u64 = 10;
 const K_SSO: u64 = 11;
 const K_HARDWARE: u64 = 12;
+const K_HOLDER: u64 = 13;
 
 // The wire keys of an SSO claim.
 const K_SSO_PROVIDER: u64 = 1;
@@ -62,6 +65,12 @@ const K_SSO_AUTH: u64 = 2;
 const K_HARDWARE_KIND: u64 = 1;
 const K_HARDWARE_CHIP: u64 = 2;
 const K_HARDWARE_PUBLIC: u64 = 3;
+
+// The wire keys of the holder, and the numbers of its two kinds.
+const K_HOLDER_KIND: u64 = 1;
+const K_HOLDER_KEY: u64 = 2;
+const HOLDER_KEY: u64 = 1;
+const HOLDER_WHOEVER: u64 = 2;
 
 // The wire keys of an assertion's claims.
 const A_ACCOUNT: u64 = 1;
@@ -137,6 +146,48 @@ fn hardware_from(value: &Value) -> Result<HardwareKey, WireError> {
     HardwareKey::new(kind, chip, public).map_err(|_| WireError::Malformed)
 }
 
+/// Who may use a credential. Every credential says it.
+///
+/// A credential travels and can be copied, so having it proves nothing by itself. A device and an app
+/// principal have a signing key, the credential names it, and `verify_credential` asks for a signature of
+/// that key over the connection. A link has no key: its credential is worth what the link is worth, and
+/// says so here instead of leaving a gap that a node has to interpret.
+///
+/// Caller: `CredentialClaims`, `GrantClaims`; S9i takes the key from the device's or the app's row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    /// Only who signs with this key: a device, an app principal.
+    Key(SignerId),
+    /// Whoever has the credential: a link, a request. Its scopes say how little that is.
+    WhoeverHasIt,
+}
+
+impl Holder {
+    fn to_value(self) -> Result<Value, CanonicalError> {
+        build(match self {
+            Holder::Key(id) => IntMapBuilder::new()
+                .put(K_HOLDER_KIND, uint_of(HOLDER_KEY))
+                .put(K_HOLDER_KEY, bytes_of(id.as_bytes())),
+            Holder::WhoeverHasIt => {
+                IntMapBuilder::new().put(K_HOLDER_KIND, uint_of(HOLDER_WHOEVER))
+            }
+        })
+    }
+
+    /// The holder of a map, a CLOSED schema: a kind this build does not know, a key without its id and an
+    /// id beside `WhoeverHasIt` are refused.
+    fn from_value(value: &Value) -> Result<Holder, WireError> {
+        let mut map = IntMap::new(value)?;
+        let holder = match map.req_u64(K_HOLDER_KIND)? {
+            HOLDER_KEY => Holder::Key(read_signer_id(&mut map, K_HOLDER_KEY)?),
+            HOLDER_WHOEVER => Holder::WhoeverHasIt,
+            _ => return Err(WireError::OutOfRange(K_HOLDER_KIND)),
+        };
+        finish_closed(map)?;
+        Ok(holder)
+    }
+}
+
 /// The claims of a credential v2.
 ///
 /// A device credential names its device and its family and has no scopes; the credential of an app
@@ -171,6 +222,8 @@ pub struct CredentialClaims {
     pub nonce: CredentialNonce,
     /// The single sign-on fact, when the account requires one.
     pub sso: Option<SsoClaim>,
+    /// Who may use the credential. The claim is always there and always listed in `crit`.
+    pub holder: Holder,
     /// The key inside the device's chip, when the device has one. The credential is then refused unless
     /// this key signed the connection too. The claim is listed in `crit`, so a verifier that does not
     /// know it refuses the credential and never takes it for one without a hardware key.
@@ -194,6 +247,7 @@ impl fmt::Debug for CredentialClaims {
             .field("key_epoch", &self.key_epoch)
             .field("nonce", &self.nonce)
             .field("sso", &self.sso)
+            .field("holder", &self.holder)
             .field("hardware", &self.hardware)
             .finish()
     }
@@ -243,7 +297,7 @@ impl CredentialClaims {
         if let Some(key) = &self.hardware {
             b = b.put(K_HARDWARE, hardware_value(key)?).crit(&[K_HARDWARE]);
         }
-        build(b)
+        build(b.put(K_HOLDER, self.holder.to_value()?).crit(&[K_HOLDER]))
     }
 
     /// The claims of the signed bytes (the payload of a credential), STRICTLY: a missing key, a wrong
@@ -276,6 +330,7 @@ impl CredentialClaims {
             Some(value) => Some(hardware_from(value)?),
             None => None,
         };
+        let holder = Holder::from_value(map.req_value(K_HOLDER)?)?;
         map.finish()?;
         Ok(CredentialClaims {
             account,
@@ -289,6 +344,7 @@ impl CredentialClaims {
             key_epoch,
             nonce,
             sso,
+            holder,
             hardware,
         })
     }
@@ -296,8 +352,9 @@ impl CredentialClaims {
     /// The rules of the SHAPE of a credential, checked by the verifier and, before signing, by the
     /// issuer: `expires_at` after `issued_at` (`Malformed`), at most `max_credential_lifetime` long
     /// (`LifetimeTooLong`), a credential of no device carries scopes and a device credential names its
-    /// family (`Malformed`), scopes that are present are not empty (`Malformed`), only a device has a
-    /// hardware key (`Malformed`).
+    /// family (`Malformed`), scopes that are present are not empty (`Malformed`), a device and an app
+    /// principal name their key and nobody else does (`Malformed`), only a device has a hardware key
+    /// (`Malformed`).
     ///
     /// Caller: `verify_credential`, `CredentialIssuer::issue`.
     pub(crate) fn check_shape(&self, rules: &VerifyRules) -> Result<(), CredError> {
@@ -316,6 +373,15 @@ impl CredentialClaims {
             return Err(CredError::Malformed);
         }
         if self.sso.as_ref().is_some_and(|sso| sso.provider.is_empty()) {
+            return Err(CredError::Malformed);
+        }
+        let has_a_key =
+            self.device.is_some() || self.scopes.as_ref().is_some_and(Scopes::names_app);
+        let named = match self.holder {
+            Holder::Key(_) => true,
+            Holder::WhoeverHasIt => false,
+        };
+        if named != has_a_key && !azlin_seams::mutant!("creds_holder_of_anybody") {
             return Err(CredError::Malformed);
         }
         if self.hardware.is_some() && self.device.is_none() {
@@ -354,6 +420,8 @@ pub struct GrantClaims {
     pub nonce: CredentialNonce,
     /// The single sign-on fact, when the account requires one.
     pub sso: Option<SsoClaim>,
+    /// Who may use the credential: the id of the key in the device's or the app's row.
+    pub holder: Holder,
     /// The key inside the device's chip, from the device's row: every credential of the device names it.
     pub hardware: Option<HardwareKey>,
 }
@@ -373,6 +441,7 @@ impl GrantClaims {
             key_epoch,
             nonce: self.nonce,
             sso: self.sso,
+            holder: self.holder,
             hardware: self.hardware,
         }
     }
@@ -394,6 +463,7 @@ impl fmt::Debug for GrantClaims {
             .field("expires_at", &self.expires_at)
             .field("nonce", &self.nonce)
             .field("sso", &self.sso)
+            .field("holder", &self.holder)
             .field("hardware", &self.hardware)
             .finish()
     }

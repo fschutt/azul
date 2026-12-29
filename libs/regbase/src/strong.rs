@@ -18,6 +18,8 @@
 //! | item | what |
 //! |---|---|
 //! | [`StrongColumns`] | the suite, `kem_pub` and `sig_pub` of a row; refuses a length the suite does not give |
+//! | [`SealPublic`] | a KEM bundle that stands alone: the audit key and the escrow key of a team |
+//! | [`bundle_lens`] | the bytes of the two bundles of a suite |
 //! | [`strong_columns_len`] | the bytes of the stored value of a suite |
 //! | [`strong_columns_len_max`] | the longest stored value over the suites a row may name |
 
@@ -34,9 +36,15 @@ use crate::error::BoundError;
 /// The bytes of the suite id at the start of the stored value.
 const SUITE_ID_LEN: usize = 2;
 
-/// The lengths of the two bundles of `suite`: (`kem_pub`, `sig_pub`). A suite that cannot both
-/// seal and sign has none, and the row cannot name it.
-fn lens(suite: SuiteId) -> Result<(usize, usize), BoundError> {
+/// The lengths of the two bundles of `suite`: (`kem_pub`, `sig_pub`), 1,665 and 2,624 bytes for suite 3.
+/// A suite that cannot both seal and sign has none, and no row can name it.
+///
+/// # Errors
+///
+/// [`BoundError::UnknownSuite`].
+///
+/// Caller: this module, the testkit of azlin-registry.
+pub fn bundle_lens(suite: SuiteId) -> Result<(usize, usize), BoundError> {
     let kem = kem_public_len(suite).map_err(|_| BoundError::UnknownSuite {
         what: "StrongColumns",
         suite: suite.0,
@@ -59,7 +67,7 @@ fn lens(suite: SuiteId) -> Result<(usize, usize), BoundError> {
 ///
 /// Caller: the rows of azlin-registry (S9a), the tests.
 pub fn strong_columns_len(suite: SuiteId) -> Result<usize, BoundError> {
-    let (kem, sig) = lens(suite)?;
+    let (kem, sig) = bundle_lens(suite)?;
     Ok(SUITE_ID_LEN.saturating_add(kem).saturating_add(sig))
 }
 
@@ -111,7 +119,7 @@ impl StrongColumns {
         kem_pub: Vec<u8>,
         sig_pub: Vec<u8>,
     ) -> Result<StrongColumns, BoundError> {
-        let (kem_len, sig_len) = lens(suite)?;
+        let (kem_len, sig_len) = bundle_lens(suite)?;
         if kem_pub.len() != kem_len {
             return Err(BoundError::WrongLength {
                 what: "kem_pub",
@@ -153,7 +161,7 @@ impl StrongColumns {
             });
         };
         let suite = SuiteId(u16::from_be_bytes(*suite));
-        let (kem_len, sig_len) = lens(suite)?;
+        let (kem_len, sig_len) = bundle_lens(suite)?;
         if rest.len() != kem_len.saturating_add(sig_len) {
             return Err(BoundError::WrongLength {
                 what: "StrongColumns",
@@ -231,6 +239,95 @@ impl fmt::Debug for StrongColumns {
             self.suite.0,
             self.kem_pub.len(),
             self.sig_pub.len()
+        )
+    }
+}
+
+/// The public half of a key that things are SEALED to and that signs nothing: a team's audit key
+/// (its events are sealed to it) and its escrow key. It is the KEM bundle of one suite with the
+/// suite's number, exactly as long as the suite says (1,665 bytes for suite 3: P-384 and ML-KEM-1024
+/// together). It is a type of its own, so nobody can hand it to a function that checks a signature.
+///
+/// Like [`StrongColumns`] it checks the shape and no more: that the keys are points and canonical
+/// keys is checked where something is sealed to them. `Debug` prints the suite and the length.
+///
+/// Implements planning/architecture.md section 5.3 (`audit_pub`, `escrow_pub`).
+///
+/// Caller: `AccountRow` of azlin-registry, the tests.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SealPublic {
+    suite: SuiteId,
+    keys: Vec<u8>,
+}
+
+impl SealPublic {
+    /// The key of `suite` from its KEM bundle.
+    ///
+    /// # Errors
+    ///
+    /// [`BoundError::UnknownSuite`] for a suite no row may name, [`BoundError::WrongLength`] for a
+    /// bundle that is not the suite's length.
+    ///
+    /// Caller: azlin-registry (the row of an account), the tests.
+    pub fn new(suite: SuiteId, keys: Vec<u8>) -> Result<SealPublic, BoundError> {
+        let (want, _) = bundle_lens(suite)?;
+        if keys.len() != want {
+            return Err(BoundError::WrongLength {
+                what: "SealPublic",
+                len: keys.len(),
+                want,
+            });
+        }
+        Ok(SealPublic { suite, keys })
+    }
+
+    /// Reads the stored value: the suite (two bytes, big endian) and the bundle, nothing after it.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of [`SealPublic::new`]; a value shorter than the suite id is
+    /// [`BoundError::WrongLength`].
+    ///
+    /// Caller: azlin-registry (a row read from the log), the tests.
+    pub fn from_bytes(bytes: &[u8]) -> Result<SealPublic, BoundError> {
+        let Some((suite, keys)) = bytes.split_first_chunk::<SUITE_ID_LEN>() else {
+            return Err(BoundError::WrongLength {
+                what: "SealPublic",
+                len: bytes.len(),
+                want: SUITE_ID_LEN,
+            });
+        };
+        SealPublic::new(SuiteId(u16::from_be_bytes(*suite)), keys.to_vec())
+    }
+
+    /// The stored value: the suite (two bytes, big endian) and the bundle.
+    ///
+    /// Caller: azlin-registry (the column), the tests.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(SUITE_ID_LEN.saturating_add(self.keys.len()));
+        out.extend_from_slice(&self.suite.0.to_be_bytes());
+        out.extend_from_slice(&self.keys);
+        out
+    }
+
+    /// The suite of the bundle.
+    pub fn suite(&self) -> SuiteId {
+        self.suite
+    }
+
+    /// The KEM bundle: what an envelope is sealed to.
+    pub fn keys(&self) -> &[u8] {
+        &self.keys
+    }
+}
+
+impl fmt::Debug for SealPublic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "SealPublic(suite {}, {} bytes)",
+            self.suite.0,
+            self.keys.len()
         )
     }
 }

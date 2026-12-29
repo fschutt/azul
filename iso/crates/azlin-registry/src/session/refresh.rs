@@ -31,7 +31,9 @@
 //!
 //! The GRANT is the facts of the credential the group will sign ([`GrantFacts`]: S9i's
 //! `claims_of` maps them to azlin-creds' claims and the issuer stamps the key epoch) and what the
-//! device needs besides it (the generation, the day its family runs out, the account's access).
+//! device needs besides it (the generation, the day its family runs out, the account's access). The
+//! facts name the key of the ROW, whatever the refresh was proved with: a stolen token gives a
+//! credential that only the device itself can use.
 //!
 //! The device-key path (DRIFT X-D-07) never triggers a reuse revocation (it presents no token) and
 //! never revives a family: it continues the device's LIVE family (not revoked, not lapsed) with a
@@ -40,8 +42,9 @@
 
 use azlin_contract::{DriveAccess, ReadOnlyWhy};
 use azlin_regbase::{
-    verify_key_proof, AccountId, ClientVersion, CredentialNonce, DayStart, DeviceId, FamilyId,
-    Generation, KeyProof, LeaderTime, MemberId, MemberKind, PolicyEpoch, ProofPurpose, TokenHash,
+    AccountId, ClientVersion, CredentialNonce, DayStart, DeviceId, FamilyId, Generation,
+    HardwareKey, KeyProof, LeaderTime, MemberId, MemberKind, PolicyEpoch, ProofPurpose, SignerId,
+    StrongColumns, TokenHash,
 };
 
 use crate::apply::{Applied, ApplyCtx};
@@ -135,6 +138,11 @@ pub struct GrantFacts {
     pub scopes: Option<AppScopes>,
     /// The single sign-on fact, when the account requires one.
     pub sso: Option<SsoFacts>,
+    /// The id of the key in the device's or the app principal's row: `Holder::Key` of the claims. The
+    /// credential is worth nothing without a signature of this key.
+    pub holder: SignerId,
+    /// The device's hardware key, from its row; `None` for an app principal.
+    pub hardware: Option<HardwareKey>,
 }
 
 /// A granted refresh: the credential's facts and what the device needs besides.
@@ -313,7 +321,7 @@ fn by_token(
     let rotated = family::rotate(&family, matched, new_hash, today).map_err(rotation_failed)?;
     let runs_out = family_expires_at(rotated.last_used, account.period_until)
         .ok_or(Invariant::new("family_dates_overflow"))?;
-    let grant = device_grant(ctx, cmd, &account, &rotated, terms, runs_out);
+    let grant = device_grant(ctx, cmd, &account, &device, &rotated, terms, runs_out)?;
     Ok(Applied {
         changes: vec![Change::PutFamily(rotated)],
         events: Vec::new(),
@@ -377,14 +385,9 @@ fn by_device_key(
         return Err(RefreshRefusal::Unauthorized.into());
     }
     // the signature before anything about the device's state: a stranger learns nothing
-    verify_key_proof(
-        ProofPurpose::Refresh,
-        &cmd.account,
-        device_id.as_bytes(),
-        &device.sign_pub,
-        proof,
-    )
-    .map_err(|_| RefreshRefusal::Unauthorized)?;
+    device
+        .check_proof(ProofPurpose::Refresh, proof)
+        .map_err(|_| RefreshRefusal::Unauthorized)?;
     if device.state == DeviceState::Revoked {
         return Err(RefreshRefusal::Unauthorized.into());
     }
@@ -441,7 +444,7 @@ fn by_device_key(
     };
     let runs_out = family_expires_at(row.last_used, account.period_until)
         .ok_or(Invariant::new("family_dates_overflow"))?;
-    let grant = device_grant(ctx, cmd, &account, &row, terms, runs_out);
+    let grant = device_grant(ctx, cmd, &account, &device, &row, terms, runs_out)?;
     let line = LogLine {
         account: cmd.account,
         at: today,
@@ -476,14 +479,9 @@ fn by_app_key(
     if member.kind != MemberKind::App {
         return Err(RefreshRefusal::Unauthorized.into());
     }
-    verify_key_proof(
-        ProofPurpose::AppRefresh,
-        &cmd.account,
-        member_id.as_bytes(),
-        &member.sign_pub,
-        proof,
-    )
-    .map_err(|_| RefreshRefusal::Unauthorized)?;
+    member
+        .check_proof(ProofPurpose::AppRefresh, proof)
+        .map_err(|_| RefreshRefusal::Unauthorized)?;
     let app = member
         .app
         .as_ref()
@@ -517,6 +515,8 @@ fn by_app_key(
             nonce: cmd.nonce,
             scopes: Some(app.scopes.clone()),
             sso: None,
+            holder: holder_of(&member.keys)?,
+            hardware: None,
         },
         generation: None,
         family_expires_at: None,
@@ -693,17 +693,27 @@ fn rotation_failed(error: FamilyError) -> Invariant {
     }
 }
 
-/// The grant of a device: its credential names the family, has no scopes, and the answer says when
-/// the family runs out.
+/// The id of the signing key of a row, which the credential names. A row whose suite has been withdrawn
+/// has no key to name: the device or the app has to be enrolled again, like a revoked one.
+fn holder_of(keys: &StrongColumns) -> Result<SignerId, RefreshRefusal> {
+    match keys.signer() {
+        Ok(public) => Ok(public.id()),
+        Err(_) => Err(RefreshRefusal::CredentialsRevoked),
+    }
+}
+
+/// The grant of a device: its credential names the family and the device's keys, has no scopes, and the
+/// answer says when the family runs out.
 fn device_grant(
     ctx: &ApplyCtx,
     cmd: &RefreshCmd,
     account: &AccountRow,
+    device: &DeviceRow,
     family: &FamilyRow,
     terms: Terms,
     runs_out: DayStart,
-) -> Grant {
-    Grant {
+) -> Result<Grant, RefreshRefusal> {
+    Ok(Grant {
         facts: GrantFacts {
             account: cmd.account,
             member: family.member,
@@ -715,9 +725,11 @@ fn device_grant(
             nonce: cmd.nonce,
             scopes: None,
             sso: terms.sso,
+            holder: holder_of(&device.keys)?,
+            hardware: device.hardware,
         },
         generation: Some(family.generation),
         family_expires_at: Some(runs_out),
         access: terms.access,
-    }
+    })
 }

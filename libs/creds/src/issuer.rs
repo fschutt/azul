@@ -23,7 +23,7 @@ use azlin_regbase::{
 
 use crate::assertion::{verify_chain_with as verify_assertion_chain, Assertion};
 use crate::cert::Certificate;
-use crate::claims::{AssertionClaims, GrantClaims, MAX_GROUPS};
+use crate::claims::{AssertionClaims, GrantClaims, Holder, MAX_GROUPS};
 use crate::credential::{verify_chain_with as verify_credential_chain, Credential};
 use crate::error::{AssertError, CredError, IssueError, IssuerError, ProbeFailure};
 use crate::order::SignOrder;
@@ -132,6 +132,7 @@ impl<'a> CredentialIssuer<'a> {
             expires_at: expires,
             nonce: CredentialNonce::from_bytes(PROBE_ID),
             sso: None,
+            holder: Holder::WhoeverHasIt,
             hardware: None,
         };
         let credential = self

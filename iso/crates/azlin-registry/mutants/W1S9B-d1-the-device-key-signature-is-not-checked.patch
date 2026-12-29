@@ -4,12 +4,12 @@
 diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
 --- a/iso/crates/azlin-registry/src/session/refresh.rs
 +++ b/iso/crates/azlin-registry/src/session/refresh.rs
-@@ -384,7 +384,7 @@
-         &device.sign_pub,
-         proof,
-     )
--    .map_err(|_| RefreshRefusal::Unauthorized)?;
-+    .unwrap_or(());
+@@ -387,7 +387,7 @@
+     // the signature before anything about the device's state: a stranger learns nothing
+     device
+         .check_proof(ProofPurpose::Refresh, proof)
+-        .map_err(|_| RefreshRefusal::Unauthorized)?;
++        .unwrap_or(());
      if device.state == DeviceState::Revoked {
          return Err(RefreshRefusal::Unauthorized.into());
      }

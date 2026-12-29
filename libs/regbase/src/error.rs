@@ -156,7 +156,8 @@ pub enum HardwareRefusal {
 
 /// Why a key proof does not hold (planning/architecture.md section 2.4 "refresh: device key or
 /// token"). The refusal of the device's own signature is one word: it says nothing about which part
-/// (purpose, account, subject, challenge, signature, key) failed.
+/// (purpose, account, subject, challenge, signature, key) failed. `OtherKey`, `Missing` and `NotNamed`
+/// are answers to a `hello` only: a refresh is checked with the key of the registry's row.
 ///
 /// Caller: `verify_key_proof`, `verify_hello_proof`; S9b (device and app refresh), S9c
 /// (`device_enroll_finish`), the connection handler (`hello`).
@@ -166,6 +167,16 @@ pub enum ProofError {
     /// challenge.
     #[error("the key proof does not verify")]
     Bad,
+    /// The proof is made with another key than the one the credential names.
+    #[error("the key proof is made with another key than the one named")]
+    OtherKey,
+    /// A credential names the key of its holder, and no proof came on the connection.
+    #[error("the credential names a key and no proof came")]
+    Missing,
+    /// A proof came with a credential that names no key: there is nothing to check it with, and
+    /// whoever sent it believes it was checked.
+    #[error("a key proof came and the credential names no key")]
+    NotNamed,
     /// The device's own signature verifies, and the one of its hardware key is refused.
     #[error("the key proof is refused: {0}")]
     Hardware(#[from] HardwareRefusal),
