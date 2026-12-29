@@ -1546,6 +1546,7 @@ name = "azlin-deliver"
 version = "0.2.0"
 dependencies = [
  "azlin-drop",
+ "azlin-storage",
  "base64 0.22.1",
  "libc",
  "serde",

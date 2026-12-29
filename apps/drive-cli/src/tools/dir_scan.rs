@@ -211,7 +211,7 @@ pub fn describe(entry: &mut Entry, meta: &Metadata) {
     entry.mtime_nanos = u32::try_from(meta.mtime_nsec()).unwrap_or(0);
     entry.ctime = meta.ctime();
     entry.ctime_nanos = u32::try_from(meta.ctime_nsec()).unwrap_or(0);
-    entry.inode = meta.ino();
+    (entry.disk, entry.inode) = identity(meta);
     entry.size = if meta.is_file() { meta.len() } else { 0 };
 }
 
@@ -361,7 +361,7 @@ pub fn changed_since(root: &Path, scan: &Scan) -> bool {
             Ok(meta) => describe(&mut now, &meta),
             Err(_) => return true,
         }
-        (now.mtime, now.mtime_nanos, now.inode) != (entry.mtime, entry.mtime_nanos, entry.inode)
+        (now.mtime, now.mtime_nanos, now.identity()) != (entry.mtime, entry.mtime_nanos, entry.identity())
     })
 }
 
