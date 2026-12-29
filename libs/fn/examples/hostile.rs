@@ -18,9 +18,8 @@ use std::{
 };
 
 use azlin_fn::{connect, connect_to, serve, variable, Call, Failed, Refused, Wrong};
-use hmac::{Hmac, Mac};
+use azul_crypto::{ct::ct_eq, kdf::mac_sha256};
 use serde_json::{json, Value};
-use sha2::Sha256;
 
 /// What a call would leave behind for the next one.
 static COUNT: AtomicU64 = AtomicU64::new(0);
@@ -148,10 +147,9 @@ fn said(connection: std::io::Result<TcpStream>) -> Value {
 /// Another server signs the raw body with a key that both know.
 fn signed(call: &Call) -> Result<Value, Wrong> {
     let hook = call.hook.as_ref().ok_or_else(|| Failed("this is a webhook".to_string()))?;
-    let mut mac = Hmac::<Sha256>::new_from_slice(variable!(call, "PAY_KEY")?.as_bytes()).map_err(|error| Failed(error.to_string()))?;
-    mac.update(&hook.body);
+    let mac = mac_sha256(variable!(call, "PAY_KEY")?.as_bytes(), &hook.body).map_err(|error| Failed(error.to_string()))?;
     let signature: Option<Vec<u8>> = hook.header("X-Signature").filter(|text| text.is_ascii()).and_then(|text| (0..text.len()).step_by(2).map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok()).collect());
-    let good = signature.is_some_and(|signature| mac.verify_slice(&signature).is_ok());
+    let good = signature.is_some_and(|signature| ct_eq(&mac, &signature));
     Ok(if good { json!({ "status": 200, "body": "thanks" }) } else { json!({ "status": 400, "body": "bad signature" }) })
 }
 
