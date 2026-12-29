@@ -3,10 +3,9 @@
 //! errors of the layers below), so a caller maps each to its own status and a `Display` can be
 //! logged as it is (planning/architecture.md section 5.7 "Pointer v2"; build unit S14, lane W1-S14d).
 //!
-//! UNKNOWN IS A STATE (section 1.4 rule 11): a directory that cannot answer, a signature that does
-//! not verify, a sealer that refuses and an object that is not the one the pointer names are errors
-//! that stop the operation, never a default and never "valid". A pointer of a NEWER format is not an
-//! error at all: `PointerV2::from_cbor` answers `Decoded::Newer(version)` (the idea of
+//! UNKNOWN IS A STATE (section 1.4 rule 11): a sealer that refuses and an object that is not the one
+//! the pointer names are errors that stop the operation, never a default. A pointer of a NEWER format is
+//! not an error at all: `PointerV2::from_cbor` answers `Decoded::Newer(version)` (the idea of
 //! `azlin-storage`'s `meta/pointer.rs::newer_format`: a newer pointer is never damage).
 
 use core::fmt;
@@ -148,11 +147,10 @@ impl fmt::Display for SealError {
 
 impl std::error::Error for SealError {}
 
-/// Why a pointer or a chunk-list object cannot be written, read, signed or verified.
+/// Why a pointer or a chunk-list object cannot be written or read.
 ///
 /// Caller: INT-S14-1 and INT-S14-2 map each variant to a status and a retry (a damaged pointer is not
-/// a newer one, an unavailable directory is not an unknown author), INT-S16 (log records that carry
-/// signed pointers).
+/// a newer one), INT-S16 (log records that carry pointers).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PointerError {
     /// The strict CBOR codec refused the bytes (truncated, trailing bytes, a non-shortest integer, an
@@ -175,7 +173,7 @@ pub enum PointerError {
     BadVersion,
     /// The bytes are valid CBOR with valid fields but not the one encoding of their pointer (an empty
     /// list written as an empty array, a `null` for an absent field, or any difference the re-encoding
-    /// shows). The signature covers canonical bytes only.
+    /// shows). A version is the hash of these bytes, so there is only one form.
     NotCanonical,
     /// `mode` has a bit above the low twelve (the permission bits).
     BadMode,
@@ -186,9 +184,10 @@ pub enum PointerError {
     SizeTooLarge,
     /// A preview or stream dimension above 65,535.
     BadDimension,
-    /// The `unknown` fields are not unsigned-integer keys from 16 up, strictly ascending.
+    /// The `unknown` fields are not unsigned-integer keys from 16 up, strictly ascending. A pointer
+    /// with key 14, where the signature stood once, gets this answer too.
     BadUnknown,
-    /// `crit` lists key 0, a key above 15, or is not strictly ascending.
+    /// `crit` lists key 0, key 14, a key above 15, or is not strictly ascending.
     BadCrit,
     /// A chunk-list reference or object declares more than `MAX_FILE_CHUNKS` chunks.
     TooManyChunks,
@@ -213,18 +212,6 @@ pub enum PointerError {
     DuplicateXattr,
     /// A label or a text field that is empty where text is required, or holds a NUL byte.
     BadText,
-    /// The pointer has no signature.
-    Unsigned,
-    /// The signature does not verify: another space, another author key, any changed field.
-    BadSignature,
-    /// The device directory knows no device of the pointer's `author_device`.
-    UnknownAuthor,
-    /// The author's key is not valid yet at the instant asked about.
-    AuthorNotYetActive,
-    /// The author's key is revoked at the instant asked about.
-    AuthorRevoked,
-    /// The device directory could not answer (never "unknown device", never "valid").
-    DirectoryUnavailable,
     /// The sealer refused the chunk-list object.
     Seal(SealError),
     /// The sealed chunk-list object is not the one the pointer names (its BLAKE3 is not `name`).
@@ -284,14 +271,6 @@ impl fmt::Display for PointerError {
             }
             PointerError::DuplicateXattr => f.write_str("two attributes have the same name"),
             PointerError::BadText => f.write_str("a text is empty or holds a NUL byte"),
-            PointerError::Unsigned => f.write_str("the pointer has no signature"),
-            PointerError::BadSignature => f.write_str("the pointer's signature does not verify"),
-            PointerError::UnknownAuthor => f.write_str("the pointer's author device is unknown"),
-            PointerError::AuthorNotYetActive => f.write_str("the author's key is not active yet"),
-            PointerError::AuthorRevoked => f.write_str("the author's key is revoked"),
-            PointerError::DirectoryUnavailable => {
-                f.write_str("the device directory is unavailable")
-            }
             PointerError::Seal(e) => {
                 write!(f, "the chunk-list object cannot be sealed or opened: {e}")
             }

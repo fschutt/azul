@@ -1,10 +1,12 @@
 //! Somebody leaves, and the space gets a new key.
 
-use azlin_seams::Epoch;
+use azlin_seams::{Epoch, RestoreEpoch};
 use azlin_space_log::testkit::at;
-use azlin_space_log::{may_name, EntryRef, HeadMove, MayWrite, NameAnother, Place, Refusal, UpTo};
+use azlin_space_log::{
+    may_name, EntryRef, HeadMove, KeyChange, MayWrite, NameAnother, Place, Refusal, Taken, UpTo,
+};
 
-use crate::world::{number, refused, second_key, World};
+use crate::world::{number, refused, restored_to, second_key, World, SPACE};
 
 /// Bob, as he appears in a refusal.
 fn no_right_any_more(world: &World) -> Refusal {
@@ -75,7 +77,7 @@ fn a_new_key_is_taken_in_a_space_where_somebody_writes_all_the_time() {
         .map(|_| world.anna_writes_with(|body| body.position = at(6, 0)))
         .collect();
     moves.extend(meanwhile.iter().map(|entry| moved(entry, MayWrite::Still)));
-    assert_eq!(may_name(&UpTo::Entry(named.point), &moves), Ok(()));
+    assert_eq!(may_name(&UpTo::Entry(named.point), &[], &moves), Ok(()));
     world.bob_is_out_and_the_new_key_names(&named);
     for entry in &meanwhile {
         assert!(world.look(entry).is_ok(), "entry {}", entry.number());
@@ -95,17 +97,78 @@ fn a_new_key_that_would_lose_honest_work_has_to_name_a_later_entry() {
         moved(&first, MayWrite::Still),
     ];
     let at_least = Err(NameAnother::AtLeast(by_bob.point));
-    assert_eq!(may_name(&UpTo::Nothing, &moves), at_least);
-    assert_eq!(may_name(&UpTo::Entry(first.point), &moves), at_least);
+    assert_eq!(may_name(&UpTo::Nothing, &[], &moves), at_least);
+    assert_eq!(may_name(&UpTo::Entry(first.point), &[], &moves), at_least);
     for enough in [by_bob, last] {
-        assert_eq!(may_name(&UpTo::Entry(enough.point), &moves), Ok(()));
+        assert_eq!(may_name(&UpTo::Entry(enough.point), &[], &moves), Ok(()));
     }
     // An entry with a number of the log and another hash is none of the log.
     let mut false_one = last.point;
     false_one.hash = first.hash();
     assert_eq!(
-        may_name(&UpTo::Entry(false_one), &moves),
+        may_name(&UpTo::Entry(false_one), &[], &moves),
         Err(NameAnother::NotInTheLog(false_one))
+    );
+}
+
+/// The newest key names entry 2, and the storage is set back to entry 1. Then Carl is taken out, and nobody has written since. A key that
+/// could name neither entry 1 (it is before the last key) nor entry 2 (it is gone) would have to wait until somebody writes.
+#[test]
+fn after_a_restore_to_before_the_newest_key_the_next_key_is_taken() {
+    let mut world = World::new();
+    let back = world.anna_writes(1);
+    let gone = world.anna_writes(1);
+    world.bob_is_out_and_the_new_key_names(&gone);
+    let second = second_key(UpTo::Entry(gone.point));
+    world.restores.push(restored_to(SPACE, 1, &back));
+    world.log.go_back_to(&back);
+    let head = world.head(3, 1, &back);
+    assert!(matches!(world.look_at(&head), Ok(Taken::Restored { .. })));
+
+    let mut moves = vec![moved(&back, MayWrite::Still)];
+    assert_eq!(may_name(&second.after, &[second], &moves), Ok(()));
+    // Nobody has named it: then it is an entry that this log does not have.
+    assert_eq!(
+        may_name(&second.after, &[], &moves),
+        Err(NameAnother::NotInTheLog(gone.point))
+    );
+    let third = KeyChange {
+        epoch: Epoch::new(3).unwrap(),
+        at: at(10, 0),
+        after: second.after,
+    };
+    world.people.new_key(third);
+
+    // Every device takes the old entry and the next one with this key, and Bob comes in with neither.
+    assert!(matches!(world.look_at(&head), Ok(Taken::Restored { .. })));
+    let mut after_the_restore = |by_bob: bool, place: u64, key: u32| {
+        world.log.go_back_to(&back);
+        let change = |body: &mut azlin_space_log::Body| {
+            body.number = number(4);
+            body.restore_epoch = RestoreEpoch::new(1);
+            body.position = at(place, 0);
+            body.key_epoch = Epoch::new(key).unwrap();
+        };
+        let entry = if by_bob {
+            world.bob_writes_with(change)
+        } else {
+            world.anna_writes_with(change)
+        };
+        (entry, world.look_at(&world.head(4, 1, &entry)))
+    };
+    let (by_anna, taken) = after_the_restore(false, 10, 3);
+    assert!(matches!(taken, Ok(Taken::Newest(_))));
+    let (_, by_bob) = after_the_restore(true, 5, 1);
+    assert!(matches!(
+        refused(by_bob),
+        Refusal::NoRightAtTheNewKey { .. }
+    ));
+
+    // What somebody wrote after the restore, before he was taken out, is not lost with the old name.
+    moves.push(moved(&by_anna, MayWrite::NoMore));
+    assert_eq!(
+        may_name(&second.after, &[second], &moves),
+        Err(NameAnother::AtLeast(by_anna.point))
     );
 }
 

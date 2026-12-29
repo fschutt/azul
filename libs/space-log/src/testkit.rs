@@ -30,7 +30,7 @@
 //! ```
 
 use core::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_known::{Read, Why};
 use azlin_regbase::{DocumentKey, KeyFault, SignerPublic};
@@ -41,9 +41,12 @@ use azlin_seams::{
 };
 
 use crate::body::{Author, Before, Body, FilesRoot, Home, Kind, Pack, Position, Sealed, Versions};
+use crate::check::Checked;
 use crate::entry::{hash_of, MakeError};
 use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
+use crate::origins::{Line, NewTable, Origins};
 use crate::space::{KeyChange, Members, Writer};
+use crate::versions::{FileVersion, Lists, VersionId, VersionList};
 use crate::walk::Entries;
 
 /// Random numbers from a seed.
@@ -115,6 +118,38 @@ impl Person {
     pub const fn key(&self) -> &DocumentKey {
         &self.key
     }
+
+    /// A version of a file whose pointer has these bytes and names the device of this person.
+    #[must_use]
+    pub fn wrote(&self, pointer: &str) -> FileVersion {
+        FileVersion {
+            id: VersionId::of(pointer.as_bytes()),
+            author_device: self.author.device,
+        }
+    }
+}
+
+/// What a device knows that has read up to `newest` and was given exactly these lines, right or wrong. A table that is written from it says
+/// the same.
+#[must_use]
+pub fn told(newest: &Checked, lines: &[(FileVersion, EntryRef)]) -> Origins {
+    let mut origins = Origins::new();
+    origins.read_to = Some(newest.entry().point);
+    let line = |(version, entry): &(FileVersion, EntryRef)| Line {
+        version: *version,
+        entry: *entry,
+    };
+    origins.lines = lines.iter().map(line).collect();
+    origins
+}
+
+/// What stands before the bytes in place of a seal.
+const SEAL: &[u8] = b"sealed for the test: ";
+
+/// Bytes with a seal that hides nothing. A storage that changes them is noticed all the same, by their sum.
+#[must_use]
+pub fn seal(opened: &[u8]) -> Vec<u8> {
+    [SEAL, opened].concat()
 }
 
 /// From when until when somebody may write.
@@ -224,6 +259,8 @@ impl Members for People {
 pub struct Log {
     space: SpaceId,
     objects: BTreeMap<EntryRef, Vec<u8>>,
+    /// The sealed lists, tables and pages, by name.
+    lists: BTreeMap<String, Vec<u8>>,
     newest: Option<EntryRef>,
     dice: Dice,
     opened: Cell<u32>,
@@ -236,6 +273,7 @@ impl Log {
         Log {
             space: SpaceId::from_bytes([space; 16]),
             objects: BTreeMap::new(),
+            lists: BTreeMap::new(),
             newest: None,
             dice: Dice::new(u64::from(space)),
             opened: Cell::new(0),
@@ -286,6 +324,80 @@ impl Log {
             made_at: UnixTime::from_secs(1_800_000_000),
             kind: Kind::Change(Versions::Listed(sealed(b"the versions of entry "))),
         }
+    }
+
+    /// A change by this person that brings these versions, on top of the newest entry, stored with its list.
+    ///
+    /// # Errors
+    ///
+    /// The entry was not made ([`Body::sign`]).
+    pub fn bring(
+        &mut self,
+        person: &Person,
+        versions: &VersionList,
+    ) -> Result<EntryRef, MakeError> {
+        let body = self.change(person);
+        self.add_with_list(person, body, versions)
+    }
+
+    /// Signs this change with this list, and stores both.
+    ///
+    /// # Errors
+    ///
+    /// The entry was not made ([`Body::sign`]).
+    pub fn add_with_list(
+        &mut self,
+        person: &Person,
+        mut body: Body,
+        versions: &VersionList,
+    ) -> Result<EntryRef, MakeError> {
+        let sealed = seal(&versions.to_bytes());
+        body.kind = Kind::Change(Versions::Listed(Sealed::of(&sealed)));
+        let entry = self.add(person, &body)?;
+        self.lists.insert(entry.versions_object(), sealed);
+        Ok(entry)
+    }
+
+    /// Signs this compaction or checkpoint with this table, and stores all of it.
+    ///
+    /// # Errors
+    ///
+    /// The entry was not made ([`Body::sign`]).
+    pub fn add_with_table(
+        &mut self,
+        person: &Person,
+        mut body: Body,
+        table: NewTable,
+    ) -> Result<EntryRef, MakeError> {
+        let sealed = seal(&table.bytes);
+        match &mut body.kind {
+            Kind::Compaction { origins } | Kind::Checkpoint { origins, .. } => {
+                *origins = Sealed::of(&sealed);
+            }
+            Kind::Change(_) => {}
+        }
+        let entry = self.add(person, &body)?;
+        self.lists.extend(table.pages);
+        self.lists.insert(entry.origins_object(), sealed);
+        Ok(entry)
+    }
+
+    /// The names of everything that lies in the storage.
+    pub fn stored(&self) -> impl Iterator<Item = String> + '_ {
+        let entries = self.objects.keys().map(EntryRef::object);
+        entries.chain(self.lists.keys().cloned())
+    }
+
+    /// Deletes everything whose name is not in this set.
+    pub fn delete_all_but(&mut self, names: &BTreeSet<String>) {
+        self.objects
+            .retain(|entry, _| names.contains(&entry.object()));
+        self.lists.retain(|name, _| names.contains(name));
+    }
+
+    /// The storage gives these sealed bytes under this name from now on.
+    pub fn exchange(&mut self, object: String, sealed: Vec<u8>) {
+        self.lists.insert(object, sealed);
     }
 
     /// Signs an entry with the key of this person and stores it. It is the newest one now.
@@ -360,6 +472,22 @@ impl Entries for Log {
         match self.objects.get(entry) {
             Some(bytes) => Read::Known(bytes.clone()),
             None => Read::NotThere,
+        }
+    }
+}
+
+impl Lists for Log {
+    fn sealed(&self, object: &str, _len: u64) -> Read<Vec<u8>> {
+        match self.lists.get(object) {
+            Some(sealed) => Read::Known(sealed.clone()),
+            None => Read::NotThere,
+        }
+    }
+
+    fn open(&self, _object: &str, sealed: &[u8]) -> Read<Vec<u8>> {
+        match sealed.strip_prefix(SEAL) {
+            Some(opened) => Read::Known(opened.to_vec()),
+            None => Read::NotKnown(Why::Unreadable),
         }
     }
 }

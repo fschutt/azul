@@ -17,8 +17,6 @@ use azlin_content::pointer::{
     decode_chunk_list, ChunkList, Decoded, PointerError, PointerV2, SealError, UnknownFields,
 };
 use azlin_content::{ChunkRef, Full};
-use azlin_keys::sign::{ALL_DOMAINS, POINTER_V2};
-use azlin_keys::VerifyAt;
 use pointer_common::*;
 use zeroize::Zeroizing;
 
@@ -27,7 +25,7 @@ fn root() -> PathBuf {
 }
 
 /// The library files of this lane.
-const FILES: [&str; 6] = ["mod", "error", "wire", "sign", "validate", "chunk_list"];
+const FILES: [&str; 5] = ["mod", "error", "wire", "validate", "chunk_list"];
 
 fn source(name: &str) -> String {
     fs::read_to_string(root().join(format!("src/pointer/{name}.rs"))).expect("a source file")
@@ -67,7 +65,6 @@ fn c10_secrets_are_wiped_and_never_printed() {
     p.unknown =
         UnknownFields::from_entries(vec![(40, Value::Bytes(b"SECRETUNKNOWNVALUE".to_vec()))])
             .expect("keys");
-    let p = signed(p);
 
     let forbidden: Vec<(String, String)> = vec![
         ("the hash as hex".to_string(), "c7c7".to_string()),
@@ -114,12 +111,6 @@ fn c10_secrets_are_wiped_and_never_printed() {
                 PointerV2::from_cbor(&bytes, &OBJECT).expect("reads")
             )
         }),
-        ("{:?} of the witness".to_string(), {
-            let verified = p
-                .verify(&space(), &directory(), VerifyAt::Now)
-                .expect("verifies");
-            format!("{verified:?}")
-        }),
     ];
     if let ChunkList::Inline(refs) = &p.chunks {
         outputs.push((
@@ -131,7 +122,6 @@ fn c10_secrets_are_wiped_and_never_printed() {
     }
     // The errors name keys and limits, never data.
     for error in [
-        PointerError::BadSignature,
         PointerError::SizeMismatch,
         PointerError::Seal(SealError::Auth),
     ] {
@@ -218,8 +208,8 @@ fn c10_nothing_that_holds_a_chunk_hash_has_clone() {
             );
         }
     }
-    // A decoded `Decoded` and a `Verified` are not copyable either.
-    let bytes = signed(full()).to_cbor().expect("writes");
+    // A `Decoded` is not copyable either.
+    let bytes = full().to_cbor().expect("writes");
     assert!(matches!(
         PointerV2::from_cbor(&bytes, &OBJECT),
         Ok(Decoded::Current(_))
@@ -245,16 +235,6 @@ fn c10_the_hashes_go_through_the_wiping_tools() {
             "{file}.rs wraps its trees"
         );
     }
-    // The preimage of the signature is built in wiped buffers and framed by the one definition of the
-    // signing rule; the raw layer of azlin-keys is used so no unwiped copy of the body is made.
-    let code = code_only(&source("sign"));
-    assert!(
-        code.contains("signing_input(&POINTER_V2"),
-        "the framing is signing_input"
-    );
-    assert!(code.contains("sign_preimage("));
-    assert!(code.contains("verify_preimage("));
-    assert!(code.matches("Zeroizing::new(").count() >= 2);
     // The encoded buffer is wiped.
     assert!(code_only(&source("wire")).contains("Zeroizing::new(encode("));
 }
@@ -320,11 +300,7 @@ fn c14_crate_hygiene() {
         }
     }
 
-    // The domain this lane signs under is well formed (D-W1S15A: `Domain::new` does not validate), and is
-    // the one azlin-keys registers; the context the object is sealed under is plain ASCII.
-    assert!(POINTER_V2.is_wellformed());
-    assert_eq!(POINTER_V2.as_str(), "azlin-pointer-v2");
-    assert!(ALL_DOMAINS.contains(&POINTER_V2));
+    // The context the object is sealed under is plain ASCII.
     let context = azlin_content::limits::LIST_SEAL.as_str();
     assert!(
         !context.is_empty() && context.len() <= 64 && context.is_ascii() && !context.contains('\0')
@@ -381,7 +357,7 @@ fn c14_every_public_item_names_its_caller_or_its_seam() {
         }
     }
     assert!(
-        checked >= 60,
+        checked >= 50,
         "the scan found only {checked} public items: has the layout changed?"
     );
 }

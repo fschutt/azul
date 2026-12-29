@@ -22,6 +22,7 @@
 //! | `apply`, `Admitted`, `SpaceEffects`, `replay`: the deterministic apply | [`apply`](mod@apply) | 5.9, 5.5, 5.6 |
 //! | `epoch_authorized`, `SpaceChains`, `chain_visible_to`: authorized key epochs | [`epochs`] | 5.5, 5.4 |
 //! | `access`, `Principal`: what a node checks per connection | [`access`](mod@access) | 2.4, 5.15 M6 |
+//! | `Writers`: who could write at an earlier moment, for the check of the space's log | [`writers`] | 5.9, 5.13 |
 //! | `charge`, `Charge`: whose quota a write counts against | [`charge`](mod@charge) | 5.4, 6.10 S14 |
 //!
 //! THE FLOW of one entry, for the node and for every device: `verify_entry` checks the signatures and
@@ -42,8 +43,8 @@
 //! A NEW KEY AFTER A REMOVAL (section 5.6): somebody who was taken out keeps the old key, and what he
 //! writes with it looks right. So a `space_rekey` says two more things: the last entry of the space's log
 //! that its author had seen, and how far the author had read the log of the team. A new key from before a
-//! removal is refused (`TakenOutAfterThePlace`), and [`SpaceState::key_changes`] is what `azlin-space-log`
-//! checks each entry with.
+//! removal is refused (`TakenOutAfterThePlace`). [`Writers`] gives `azlin-space-log` the new keys and who
+//! could write at a place, and that library checks each entry with it.
 //!
 //! THE EPOCH RULE (section 5.5): `epoch_authorized(state, epoch, key_id)` is true only for a key id that a
 //! signed `space_create` or `space_rekey` entry committed for that epoch. A removed member who knows epoch
@@ -143,6 +144,7 @@ pub mod ops;
 pub mod proposal;
 pub mod role;
 pub mod state;
+pub mod writers;
 
 pub use access::{access, Principal};
 pub use admit::{admit, AccountView, SignerFacts, SpaceRefusal, TakenOut};
@@ -168,6 +170,7 @@ pub use state::{
     Actor, Authority, EntryRecord, SpaceRow, SpaceState, MAX_CAPABILITIES, MAX_ENTRIES, MAX_GRANTS,
     STATE_HASH_DOMAIN,
 };
+pub use writers::Writers;
 
 /// The ids of the mutation guards of this crate (`azlin_seams::mutant!`), each at one decision that a
 /// privilege escalation, a plant of a key epoch or a quota bypass would turn off. The hold that proves

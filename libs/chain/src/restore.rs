@@ -39,6 +39,13 @@
 //!   ([`Reanchored::resend_ranges`]);
 //! - a chain without a row is never touched.
 //!
+//! **One space alone.** The operator can set back the files of one space and nothing else. Then the
+//! record has one row, the log of that space, and no chain went back. Such a record leaves the pins and
+//! their floor as they are ([`VerifiedRestore::apply`]). Example: restore 1 set the whole server back,
+//! and restore 2 one space. If restore 2 raised the floor, the device would refuse every head of a chain
+//! that the group signed between the two, though all of them are still true. The log of the space has its
+//! own check (`azlin-space-log`), with [`VerifiedRestore::log`].
+//!
 //! [`VerifiedRestore`] is the witness of all this. It has private fields and no `Clone`, `Default` or
 //! `From`, so [`verify_record`] is the only way to one (and [`reanchor`], which calls it).
 //!
@@ -607,6 +614,10 @@ impl VerifiedRestore {
     /// The rows can come one after the other: the same record with other rows moves the chains of
     /// those rows, once each.
     ///
+    /// A restore that shows no row of a chain leaves the pin as it is, floor included, and that is no
+    /// refusal: the operator has set back the files of a space, or the rows of the chains come later.
+    /// A server that keeps them back gains nothing by it. It could keep back the whole record as well.
+    ///
     /// # Errors
     ///
     /// `Replayed` for an older restore, and for one that brings nothing new. `AnotherOne` when the pin
@@ -614,6 +625,20 @@ impl VerifiedRestore {
     pub fn apply(&self, pin: &mut HeadPin) -> Result<Reanchored, RestoreRefusal> {
         let epoch = self.epoch();
         let accepted = pin.restore_epoch();
+        if self.positions.is_empty() {
+            return match pin.followed() {
+                Some(followed)
+                    if epoch == accepted && !followed.record().says_the_same(&self.record) =>
+                {
+                    Err(RestoreRefusal::AnotherOne(epoch))
+                }
+                Some(_) | None => Ok(Reanchored {
+                    epoch: accepted,
+                    moved: Vec::new(),
+                    kept: Vec::new(),
+                }),
+            };
+        }
         let replayed = RestoreRefusal::Replayed {
             record: epoch,
             pinned: accepted,
@@ -830,11 +855,12 @@ impl Reanchored {
 
 /// Follows a restore: verifies it (`verify_record`), then re-anchors `pin` (`apply`): the pins of the
 /// shown chains are set to the survivors, the floor (the pin's restore epoch) is raised to the
-/// record's epoch, a chain whose pinned head is newer than the record is kept. The witness and the
-/// account of what moved; on any refusal the pin is unchanged.
+/// record's epoch, a chain whose pinned head is newer than the record is kept. A record that shows no
+/// row of a chain changes nothing of the pin. The witness and the account of what moved; on any refusal
+/// the pin is unchanged.
 ///
-/// After it the device raises the floor of every chain object it keeps (`Tip::raise_floor`,
-/// `Chain::raise_floor`) and rebuilds the ones it moved at the survivor (`Chain::resume`), so that
+/// After it the device raises the floor of every chain object it keeps to [`Reanchored::epoch`]
+/// (`Tip::raise_floor`, `Chain::raise_floor`) and rebuilds the ones it moved at the survivor (`Chain::resume`), so that
 /// the entries of the lost timeline are refused there too.
 ///
 /// Implements planning/architecture.md section 2.17, section 5.13, section 6.10 V3 and section 12

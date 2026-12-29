@@ -2,6 +2,7 @@
 
 mod entry;
 mod forms;
+mod origins;
 mod team;
 mod way;
 mod world;

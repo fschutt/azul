@@ -951,7 +951,7 @@ defmt = "Optional logging of faster-hex for embedded targets; not enabled on des
 # === Azlin engine crates (examples/azlin-*, wave W1): workspace members, not yet in the dll tree ===
 azlin-cbor = "azul's own crate (workspace member): the strict deterministic CBOR codec every Azlin wire and signed format is written and read with; std only."
 azlin-keys = "azul's own crate (workspace member): ids, secrets, entropy and clock seams, signatures, envelopes, key hierarchy: the one vocabulary of the Azlin engine."
-azlin-content = "azul's own crate (workspace member): FastCDC chunker, AZL2 chunks, AZP2 packs, signed pointers, chunk index and client prune."
+azlin-content = "azul's own crate (workspace member): FastCDC chunker, AZL2 chunks, AZP2 packs, pointers, chunk index and client prune."
 azlin-seams = "azul's own crate (workspace member): vocabulary adapter of the engine crates: hashes, stamps, sizes, the signature verifier seam, the mutation guard, the seeded simulation."
 azlin-chain = "azul's own crate (workspace member): signed hash chains of the team log and the space chains."
 azlin-policy = "azul's own crate (workspace member): the account policy table, inheritance, tightening and quorum counting."

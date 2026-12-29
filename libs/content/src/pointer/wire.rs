@@ -6,8 +6,8 @@
 //!   material, so every byte buffer of the decoded tree is wiped when it drops, and each `full` is
 //!   handed to `Full::from_slice` at once. After the fields are read and checked, the pointer is
 //!   WRITTEN again and the bytes must be the input: a pointer that is accepted is in its one canonical
-//!   encoding, so the signature over the encoding is a signature over the bytes that were received
-//!   (DRIFT X-DELTA-W1S14D-10).
+//!   encoding, so the hash of the encoding, which a signed entry lists, is the hash of the bytes that
+//!   were received (DRIFT X-DELTA-W1S14D-10).
 //! - WRITING builds a tree and wraps it in a `SecretValue` before it is encoded (its buffers hold the
 //!   hashes), and the encoder writes into a buffer of exactly the right size, which is then wrapped in
 //!   `Zeroizing`: no growth copies a hash to a second allocation.
@@ -17,7 +17,7 @@
 use azlin_cbor::{
     decode_secret, encode, IntMap, IntMapBuilder, Limits, SecretValue, ShapeError, Value,
 };
-use azlin_keys::{DeviceId, Signature, UnixTime};
+use azlin_keys::{DeviceId, UnixTime};
 use zeroize::Zeroizing;
 
 use super::error::{Limit, Part, PointerError};
@@ -44,7 +44,7 @@ const K_STREAMS: u64 = 10;
 const K_XATTRS: u64 = 11;
 const K_LABELS: u64 = 12;
 const K_DERIVED: u64 = 13;
-const K_SIG: u64 = 14;
+// Key 14 was the signature. It is not given to another field: a pointer that still has it is refused.
 const K_CREATED_AT: u64 = 15;
 
 // The keys of the chunk-list reference `{1: name, 2: count, 3: total_raw}`.
@@ -447,28 +447,20 @@ fn encode_tree(tree: &SecretValue) -> Result<Zeroizing<Vec<u8>>, PointerError> {
 
 impl PointerV2 {
     /// The one canonical encoding of the pointer: deterministic CBOR (RFC 8949 section 4.2.1) of the
-    /// map in the documentation of the `pointer` module, `sig` included when there is one, in a buffer
-    /// that is wiped when it drops (it holds the chunk hashes, which are key material). The pointer is
-    /// validated first ([`PointerV2::validate`]): nothing is written that [`PointerV2::from_cbor`]
-    /// would refuse.
+    /// map in the documentation of the `pointer` module, in a buffer that is wiped when it drops (it
+    /// holds the chunk hashes, which are key material). The pointer is validated first
+    /// ([`PointerV2::validate`]): nothing is written that [`PointerV2::from_cbor`] would refuse.
     ///
     /// Caller: INT-S14-1 and INT-S14-2 (the repository stores the bytes), INT-S16 (log records),
     /// `PointerV2::from_cbor` (the check that an accepted pointer is canonical).
     pub fn to_cbor(&self) -> Result<Zeroizing<Vec<u8>>, PointerError> {
         self.validate()?;
-        encode_tree(&self.to_value(true)?)
+        encode_tree(&self.to_value()?)
     }
 
-    /// The canonical encoding WITHOUT key 14: the bytes the signature covers (after the space id).
-    /// Not validated: a verifier checks the signature before it judges the content (a flipped field
-    /// is a bad signature, whatever else it breaks).
-    pub(super) fn encode_unsigned(&self) -> Result<Zeroizing<Vec<u8>>, PointerError> {
-        encode_tree(&self.to_value(false)?)
-    }
-
-    /// The tree of the pointer: every field, the unknown ones, `crit` and, when asked for and present,
-    /// the signature. The part that can fail and holds no key material is done first.
-    fn to_value(&self, with_sig: bool) -> Result<SecretValue, PointerError> {
+    /// The tree of the pointer: every field, the unknown ones and `crit`. The part that can fail and
+    /// holds no key material is done first.
+    fn to_value(&self) -> Result<SecretValue, PointerError> {
         if self.crit.contains(&0) {
             return Err(PointerError::BadCrit);
         }
@@ -534,11 +526,6 @@ impl PointerV2 {
                 Value::Array(self.derived.iter().map(derived_to_value).collect()),
             );
         }
-        if with_sig {
-            if let Some(sig) = &self.sig {
-                builder = builder.put(K_SIG, Value::Bytes(sig.as_bytes().to_vec()));
-            }
-        }
         // `crit` sorts and de-duplicates its keys; a key 0 was refused above, a duplicate key cannot
         // happen (the fields have distinct keys and the unknown ones are 16 and up).
         let tree = builder.crit(&self.crit).build()?;
@@ -550,12 +537,13 @@ impl PointerV2 {
     /// and the sums ([`PointerV2::validate`]), then the check that the pointer writes back to exactly
     /// these bytes.
     ///
-    /// - version 2: `Decoded::Current`; the signature is NOT checked (that is [`PointerV2::verify`]);
+    /// - version 2: `Decoded::Current`; who made it is NOT known from it (see the module documentation);
     /// - version 3 to 255: `Decoded::Newer(version)`, and nothing else of the bytes is read: a newer
     ///   pointer is never damage;
     /// - version 0 or 1: `UnsupportedVersion`; above 255: `BadVersion` (DRIFT X-DELTA-W1S14D-10);
     /// - a key listed in `crit` that this build does not know: refused; an unknown key that is not in
-    ///   `crit`: accepted and kept (`PointerV2::unknown`), so a copy still verifies.
+    ///   `crit`: accepted and kept (`PointerV2::unknown`), so a copy is the same version;
+    /// - key 14, where the signature stood once: refused (`BadUnknown`).
     ///
     /// The chunk hashes are read with `azlin_cbor::decode_secret` and copied into `Full` at once
     /// (rule R17); the whole tree is wiped when this returns.
@@ -613,7 +601,6 @@ impl PointerV2 {
             Limit::Derived,
             derived_from_value,
         )?;
-        let sig = m.opt_bytes_n::<64>(K_SIG)?.map(Signature::from_bytes);
         let created_at = UnixTime::from_secs(m.req_u64(K_CREATED_AT)?);
 
         // Rule R18: the must-understand list is kept, so a copy writes the same bytes.
@@ -635,7 +622,6 @@ impl PointerV2 {
             transform,
             chunks,
             author_device,
-            sig,
             previews,
             streams,
             xattrs,
@@ -651,12 +637,12 @@ impl PointerV2 {
     }
 }
 
-/// The safety net behind the signature rule: a pointer that was read must WRITE BACK to exactly the
-/// bytes it was read from, so the signature, which covers canonical bytes, is a signature over what was
-/// received. Every rule of the reader already makes this true (shortest forms, sorted keys, one form for
-/// an empty list, the unknown fields and `crit` kept); this refuses a pointer for which it is not, so a
-/// field added to the format and forgotten by the writer can never be accepted and then verified over
-/// bytes other than the ones that arrived (DRIFT X-DELTA-W1S14D-10). No input reaches the refusal today:
+/// The safety net behind the hash of a version: a pointer that was read must WRITE BACK to exactly the
+/// bytes it was read from, so the hash of what this device writes is the hash of what was received.
+/// Every rule of the reader already makes this true (shortest forms, sorted keys, one form for an empty
+/// list, the unknown fields and `crit` kept); this refuses a pointer for which it is not, so a field
+/// added to the format and forgotten by the writer can never be accepted and then turn into another
+/// version when it is copied (DRIFT X-DELTA-W1S14D-10). No input reaches the refusal today:
 /// the unit test below holds the comparison itself.
 fn written_back(pointer: &PointerV2, bytes: &[u8]) -> Result<(), PointerError> {
     let again = pointer.to_cbor()?;
@@ -680,7 +666,6 @@ mod tests {
             transform: None,
             chunks: ChunkList::Inline(Vec::new()),
             author_device: DeviceId::from_bytes([0xA1; 16]),
-            sig: None,
             previews: Vec::new(),
             streams: Vec::new(),
             xattrs: Vec::new(),

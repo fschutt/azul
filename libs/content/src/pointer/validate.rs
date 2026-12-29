@@ -3,8 +3,8 @@
 //! rule 4 "Everything has a limit, stated up front", section 5.7, rule I2 of section 6.10; build unit
 //! S14, lane W1-S14d).
 //!
-//! [`PointerV2::validate`] runs on every pointer that is written, signed or read, so what this build
-//! writes it also reads and what it reads it could have written. [`PointerV2::check_consistency`] is
+//! [`PointerV2::validate`] runs on every pointer that is written or read, so what this build writes it
+//! also reads and what it reads it could have written. [`PointerV2::check_consistency`] is
 //! its arithmetic half: the lengths of the chunks add up to the declared length, every reference
 //! describes a chunk that can exist, and the choice between an inline list and a chunk-list object is
 //! the canonical one (rule P-2). All arithmetic on a length is checked (a hostile pointer with the
@@ -14,7 +14,7 @@ use azlin_cbor::{encode, Limits};
 
 use super::error::{Limit, Part, PointerError};
 use super::{
-    ChunkList, DerivedRef, PointerV2, Preview, StreamRef, TransformRef, INLINE_MAX,
+    ChunkList, DerivedRef, PointerV2, Preview, StreamRef, TransformRef, GONE_KEY, INLINE_MAX,
     INLINE_MAX_CHUNKS, LAST_KNOWN_KEY, MAX_DERIVED, MAX_DIMENSION, MAX_FILE_SIZE, MAX_LABEL,
     MAX_LABELS, MAX_PREVIEWS, MAX_PREVIEW_CHUNKS, MAX_STREAMS, MAX_STREAM_CHUNKS, MAX_TEXT,
     MAX_TIME_SECS, MAX_TRANSFORM_PARAMS, MAX_XATTRS, MAX_XATTR_NAME, MAX_XATTR_TOTAL,
@@ -29,8 +29,8 @@ impl PointerV2 {
     /// [`PointerV2::check_consistency`]. `Ok` means [`PointerV2::to_cbor`] can write the pointer and
     /// [`PointerV2::from_cbor`] reads the bytes back to an equal one.
     ///
-    /// Caller: `PointerV2::to_cbor`, `PointerV2::from_cbor`, `PointerV2::sign`, `PointerV2::verify`,
-    /// INT-S14-1 (a pointer is checked before an upload).
+    /// Caller: `PointerV2::to_cbor`, `PointerV2::from_cbor`, INT-S14-1 (a pointer is checked before an
+    /// upload).
     pub fn validate(&self) -> Result<(), PointerError> {
         if self.mode > MODE_MASK {
             return Err(PointerError::BadMode);
@@ -164,11 +164,11 @@ fn check_transform(t: &TransformRef) -> Result<(), PointerError> {
     }
 }
 
-/// `crit`: ascending, each a known key (1 to 15). Key 0 is `crit` itself.
+/// `crit`: ascending, each a known key (1 to 15 without 14). Key 0 is `crit` itself.
 fn check_crit(crit: &[u64]) -> Result<(), PointerError> {
     let mut previous = 0u64;
     for key in crit {
-        if *key <= previous || *key > LAST_KNOWN_KEY {
+        if *key <= previous || *key > LAST_KNOWN_KEY || *key == GONE_KEY {
             return Err(PointerError::BadCrit);
         }
         previous = *key;

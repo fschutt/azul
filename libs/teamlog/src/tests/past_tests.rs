@@ -1,0 +1,379 @@
+//! Tests of the questions about an earlier place of the log: what the state says about a place is what it
+//! said when that place was the newest one, and whoever lost something since is in the list of losses.
+//!
+//! Implements planning/architecture.md section 5.9 and section 5.6.
+
+use std::collections::BTreeSet;
+
+use azlin_seams::sim::Rng;
+use azlin_seams::{AccountKind, ChainSeq, MemberKind, RestoreEpoch, Stamp};
+
+use super::kit::{account, at, device, group, hash, keys, member, secret_hash, Kit};
+use crate::devices::DeviceState;
+use crate::members::{AppSpec, MemberState};
+use crate::ops::{GroupKind, GroupRole, Op};
+use crate::past::{Loss, MemberThen, NotReadSoFar};
+use crate::roles::Role;
+use crate::state::TeamState;
+
+/// Members, devices and groups have the numbers 1 to 9.
+const NUMBERS: std::ops::RangeInclusive<u8> = 1..=9;
+
+fn place(n: u64) -> ChainSeq {
+    ChainSeq::new(n)
+}
+
+/// The place of the newest entry.
+fn newest(state: &TeamState) -> ChainSeq {
+    state.head().expect("a genesis").seq
+}
+
+/// The losses after `after`, seen from the newest place.
+fn losses(kit: &Kit, after: ChainSeq) -> Vec<Loss> {
+    let then = kit.state.at_place(newest(&kit.state)).expect("it is read");
+    then.taken_out_after(after).cloned().collect()
+}
+
+fn any_op(rng: &mut Rng, now: u64) -> Op {
+    let mut upto = |n: u64| rng.below(n).unwrap_or(0);
+    let mut number = || (upto(9) + 1) as u8;
+    let (a, b, c) = (number(), number(), number());
+    let some = upto(4);
+    match upto(12) {
+        0 => Op::GroupCreate {
+            group: group(a),
+            parent: (some > 0).then(|| group(b)),
+        },
+        1 => Op::GroupMove {
+            group: group(a),
+            new_parent: group(b),
+        },
+        2 => Op::GroupKind {
+            group: group(9),
+            kind: if some == 0 {
+                GroupKind::Department
+            } else {
+                GroupKind::Everyone
+            },
+        },
+        3 | 4 => Op::GroupMember {
+            group: group(a),
+            member: member(b),
+            present: some > 0,
+        },
+        5 => Op::GroupRole {
+            group: group(a),
+            member: member(b),
+            role: GroupRole::Member,
+            ends: (some > 0).then(|| at(now + upto(400))),
+        },
+        6 => Op::MemberRole {
+            member: member(a),
+            role: if some > 1 { Role::Member } else { Role::Guest },
+            admin_scope: None,
+        },
+        7 if some == 0 => Op::MemberSuspend { member: member(a) },
+        7 if some == 1 => Op::MemberRemove { member: member(a) },
+        8 | 9 => Op::DeviceAdd {
+            member: member(a),
+            device: device(b),
+            keys: keys(c),
+        },
+        10 => Op::DeviceRemove { device: device(a) },
+        _ => Op::MemberInvite {
+            member: member(a),
+            kind: MemberKind::Person,
+            role: Role::Member,
+            invite_hash: secret_hash(a),
+            groups: BTreeSet::new(),
+            app: None,
+        },
+    }
+}
+
+/// A team in which much happens, and its state after each entry.
+fn a_long_life(seed: u64) -> (Kit, Vec<(Stamp, TeamState)>) {
+    let mut rng = Rng::new(seed);
+    let mut kit = Kit::new(AccountKind::Business);
+    let mut after = vec![(
+        kit.state.tip().last_at().expect("a genesis"),
+        kit.state.clone(),
+    )];
+    while after.len() < 120 {
+        let now = kit.next_stamp();
+        let op = any_op(&mut rng, now.as_secs());
+        let invited = match &op {
+            Op::MemberInvite { member, .. } => Some(member.as_bytes()[0]),
+            _ => None,
+        };
+        if !kit.step(1, 1, op).applied {
+            continue;
+        }
+        after.push((now, kit.state.clone()));
+        if let Some(n) = invited {
+            let now = kit.next_stamp();
+            if kit.join(n).applied {
+                after.push((now, kit.state.clone()));
+            }
+        }
+    }
+    (kit, after)
+}
+
+#[test]
+fn an_earlier_place_says_what_the_state_said_then() {
+    for seed in 0..20 {
+        let (kit, after) = a_long_life(seed);
+        for (index, (stamp, state)) in after.iter().enumerate() {
+            let then = kit.state.at_place(newest(state)).expect("it is read");
+            assert_eq!((then.place(), then.stamp()), (place(index as u64), *stamp));
+            for n in NUMBERS {
+                let member_then = state.member(&member(n)).map(|found| MemberThen {
+                    state: found.state,
+                    role: found.role,
+                });
+                assert_eq!(then.member(&member(n)), member_then);
+                let device_then = state
+                    .device(&device(n))
+                    .map(|found| (found.member, &found.keys, found.state));
+                assert_eq!(
+                    then.device(&device(n))
+                        .map(|found| (found.member, found.keys, found.state)),
+                    device_then
+                );
+                assert_eq!(
+                    then.has_group(&group(n)),
+                    state.groups().contains(&group(n))
+                );
+                for later in [0, 150, 300, 5_000] {
+                    let now = at(stamp.as_secs() + later);
+                    assert_eq!(
+                        then.groups_of(&member(n), now),
+                        state.effective_groups(&member(n), now),
+                        "seed {seed}, place {index}, member {n}, {later} seconds later"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A new key names an earlier place, and then the people of that place count. So everybody who had
+/// something there and has it no longer must be in the list, whatever the entry was that took it.
+#[test]
+fn whoever_had_something_and_has_it_no_longer_is_in_the_list() {
+    let mut lost = 0usize;
+    for seed in 0..8 {
+        let (_, after) = a_long_life(seed);
+        for (index, (now, state)) in after.iter().enumerate() {
+            let then = state.at_place(newest(state)).expect("it is read");
+            for (_, earlier) in after.iter().take(index) {
+                let since: Vec<&Loss> = then.taken_out_after(newest(earlier)).collect();
+                for n in NUMBERS {
+                    let active = |state: &TeamState| {
+                        state
+                            .member(&member(n))
+                            .is_some_and(|found| found.state == MemberState::Active)
+                    };
+                    let works = |state: &TeamState| {
+                        let device = state.device(&device(n))?;
+                        (device.state != DeviceState::Revoked).then_some(device.member)
+                    };
+                    let mut must_be_there: Vec<_> = Vec::new();
+                    if active(earlier) && !active(state) {
+                        must_be_there.push(member(n));
+                    }
+                    if let (Some(owner), None) = (works(earlier), works(state)) {
+                        let could_act = earlier
+                            .member(&owner)
+                            .is_some_and(|found| found.state == MemberState::Active);
+                        must_be_there.extend(could_act.then_some(owner));
+                    }
+                    for who in must_be_there {
+                        lost += 1;
+                        assert!(since.iter().any(|loss| loss.member == Some(who)));
+                    }
+                    let had = earlier.effective_groups(&member(n), *now);
+                    let has = state.effective_groups(&member(n), *now);
+                    for gone in had.iter().filter(|group| !has.contains(group)) {
+                        lost += 1;
+                        assert!(
+                            since.iter().any(|loss| loss.groups.contains(gone)),
+                            "seed {seed}, places {} to {index}, member {n}",
+                            newest(earlier)
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(lost > 500, "only {lost} losses were looked at");
+}
+
+/// Groups 1 > 2 > 3, and 4 on the top. Member 5 is in 3, member 6 in 4.
+fn three_floors() -> Kit {
+    let mut kit = Kit::new(AccountKind::Business);
+    assert!(kit.make_group(1, None).applied);
+    assert!(kit.make_group(2, Some(1)).applied);
+    assert!(kit.make_group(3, Some(2)).applied);
+    assert!(kit.make_group(4, None).applied);
+    kit.enrol(5, Role::Member, &[3]);
+    kit.enrol(6, Role::Member, &[4]);
+    kit
+}
+
+#[test]
+fn a_loss_names_exactly_what_was_lost() {
+    let mut kit = three_floors();
+    let before = newest(&kit.state);
+    assert!(losses(&kit, place(0)).is_empty());
+    let steps = [
+        // Out of one group, and in the two above it only through that one.
+        (
+            Op::GroupMember {
+                group: group(3),
+                member: member(5),
+                present: false,
+            },
+            None,
+            vec![1, 2, 3],
+        ),
+        // A new name takes nothing away. An end does, and a later end does not.
+        (Op::GroupRename { group: group(4) }, None, vec![]),
+        (
+            Op::GroupRole {
+                group: group(4),
+                member: member(6),
+                role: GroupRole::Member,
+                ends: Some(at(1_000_000)),
+            },
+            None,
+            vec![4],
+        ),
+        (
+            Op::GroupRole {
+                group: group(4),
+                member: member(6),
+                role: GroupRole::Member,
+                ends: Some(at(2_000_000)),
+            },
+            None,
+            vec![],
+        ),
+        // Whoever has the device had all that its owner has.
+        (Op::DeviceRemove { device: device(6) }, Some(6), vec![4]),
+        (
+            Op::GroupMove {
+                group: group(3),
+                new_parent: group(4),
+            },
+            None,
+            vec![1, 2],
+        ),
+        (Op::MemberRemove { member: member(5) }, Some(5), vec![]),
+    ];
+    let mut expected = Vec::new();
+    for (op, who, groups) in steps {
+        let name = op.name();
+        assert!(kit.step(1, 1, op).applied, "{name}");
+        if who.is_some() || !groups.is_empty() {
+            expected.push(Loss {
+                at: newest(&kit.state),
+                member: who.map(member),
+                groups: groups.into_iter().map(group).collect(),
+            });
+        }
+        assert_eq!(losses(&kit, before), expected, "{name}");
+    }
+    // From an earlier place only the losses up to there are seen, and only those after the asked one.
+    let then = kit.state.at_place(expected[2].at).expect("it is read");
+    let seen: Vec<Loss> = then.taken_out_after(expected[0].at).cloned().collect();
+    assert_eq!(seen, expected[1..=2]);
+}
+
+/// "Not read" and "he was no member" are two answers.
+#[test]
+fn a_place_that_was_not_read_is_no_answer_about_anybody() {
+    let empty = TeamState::empty(account(), AccountKind::Business);
+    assert_eq!(
+        empty.at_place(ChainSeq::MIN).err(),
+        Some(NotReadSoFar {
+            asked: ChainSeq::MIN
+        })
+    );
+    let kit = three_floors();
+    let next = newest(&kit.state).next().expect("a short log");
+    assert_eq!(
+        kit.state.at_place(next).err(),
+        Some(NotReadSoFar { asked: next })
+    );
+    let first = kit.state.at_place(ChainSeq::MIN).expect("the genesis");
+    assert_eq!(first.member(&member(5)), None);
+    assert!(first.is_active(&member(1), first.stamp()));
+}
+
+/// The entry of a member list was stamped at 1,050. The team it was made in is the one of the last entry
+/// before that second.
+#[test]
+fn the_place_for_a_time_is_the_last_one_before_it() {
+    let kit = three_floors();
+    let stamp = |n: u64| kit.state.at_place(place(n)).expect("it is read").stamp();
+    assert_eq!(kit.state.last_place_before(stamp(0)), None);
+    assert_eq!(kit.state.last_place_before(stamp(3)), Some(place(2)));
+    let a_second_later = at(stamp(3).as_secs() + 1);
+    assert_eq!(kit.state.last_place_before(a_second_later), Some(place(3)));
+    assert_eq!(
+        kit.state.last_place_before(at(u64::MAX)),
+        Some(newest(&kit.state))
+    );
+}
+
+/// An app that was let in until a certain time can do nothing from then on, and no entry says so.
+#[test]
+fn an_app_stops_at_its_end_without_an_entry() {
+    let mut kit = Kit::new(AccountKind::Business);
+    let app = Op::MemberInvite {
+        member: member(7),
+        kind: MemberKind::App,
+        role: Role::Member,
+        invite_hash: secret_hash(7),
+        groups: BTreeSet::new(),
+        app: Some(AppSpec {
+            scopes: BTreeSet::new(),
+            expires_at: Some(at(5_000)),
+        }),
+    };
+    assert!(kit.step(1, 1, app).applied);
+    assert!(kit.join(7).applied);
+    let then = kit.state.at_place(newest(&kit.state)).expect("it is read");
+    assert!(then.is_active(&member(7), at(4_999)));
+    assert!(!then.is_active(&member(7), at(5_000)));
+}
+
+/// The short way to a first state gives the same past as the entry itself.
+#[test]
+fn a_state_that_begins_with_the_genesis_has_its_first_place() {
+    let state = TeamState::genesis_state(
+        account(),
+        AccountKind::Business,
+        member(1),
+        device(1),
+        &keys(1),
+        &keys(101),
+        hash(9),
+        at(1_010),
+        RestoreEpoch::ZERO,
+    );
+    let then = state.at_place(ChainSeq::MIN).expect("the genesis");
+    assert_eq!(then.stamp(), at(1_010));
+    assert!(then.is_active(&member(1), at(1_010)));
+    assert_eq!(
+        then.device(&device(1)).map(|found| found.state),
+        Some(DeviceState::Active)
+    );
+    let kit = Kit::new(AccountKind::Business);
+    assert_eq!(
+        kit.state.at_place(ChainSeq::MIN).map(|then| then.stamp()),
+        Ok(at(1_010))
+    );
+}

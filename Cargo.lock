@@ -2745,9 +2745,12 @@ dependencies = [
  "azlin-chain",
  "azlin-crypto",
  "azlin-keys",
+ "azlin-known",
  "azlin-policy",
+ "azlin-regbase",
  "azlin-seams",
  "azlin-space-log",
+ "azlin-teamlog",
  "subtle",
  "thiserror 2.0.21",
 ]

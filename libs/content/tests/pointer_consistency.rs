@@ -609,21 +609,13 @@ fn c8_bounds_of_every_collection() {
         // Written and read agree, and both give the answer the table says.
         assert_eq!(both(&p), (*expected, *expected), "{name}");
         if expected.is_none() {
-            // What is at the limit is a pointer: it writes, reads back equal, and verifies once signed.
+            // What is at the limit is a pointer: it writes and reads back equal.
             let bytes = p.to_cbor().expect("writes");
             let Decoded::Current(back) = PointerV2::from_cbor(&bytes, &OBJECT).expect("reads")
             else {
                 panic!("{name}: current");
             };
             assert!(*back == p, "{name}: read back equal");
-            let signed_copy = signed(p.duplicate());
-            assert_eq!(
-                signed_copy
-                    .verify(&space(), &directory(), azlin_keys::VerifyAt::Now)
-                    .map(|_| ()),
-                Ok(()),
-                "{name}"
-            );
         }
     }
 }
@@ -645,7 +637,7 @@ fn c8_a_hostile_pointer_with_a_million_tiny_previews_is_refused_by_the_limits() 
         Value::Array(Vec::new()),
     ]);
     let bytes = with_entry(
-        &signed(minimal_one_chunk()).to_cbor().expect("writes"),
+        &minimal_one_chunk().to_cbor().expect("writes"),
         9,
         Some(Value::Array(vec![tiny_preview; 65_000])),
     );
@@ -662,7 +654,7 @@ fn c8_a_hostile_pointer_with_a_million_tiny_previews_is_refused_by_the_limits() 
     ] {
         let junk = Value::Array(vec![Value::Null; n]);
         let bytes = with_entry(
-            &signed(minimal_one_chunk()).to_cbor().expect("writes"),
+            &minimal_one_chunk().to_cbor().expect("writes"),
             key,
             Some(junk),
         );
@@ -675,7 +667,7 @@ fn c8_a_hostile_pointer_with_a_million_tiny_previews_is_refused_by_the_limits() 
     // More than INLINE_MAX_CHUNKS inline: refused by count too.
     let junk = Value::Array(vec![Value::Null; 1025]);
     let bytes = with_entry(
-        &signed(minimal_one_chunk()).to_cbor().expect("writes"),
+        &minimal_one_chunk().to_cbor().expect("writes"),
         7,
         Some(junk),
     );
@@ -751,16 +743,11 @@ fn c8_the_largest_valid_pointer_fits_the_codec_limits() {
         "{} bytes: smaller than intended",
         bytes.len()
     );
-    assert_eq!(bytes.as_slice(), reference_encode(&p, true).as_slice());
+    assert_eq!(bytes.as_slice(), reference_encode(&p).as_slice());
     let Decoded::Current(back) = PointerV2::from_cbor(&bytes, &OBJECT).expect("reads") else {
         panic!("current");
     };
     assert!(*back == p);
-    // ... and it signs and verifies like any other.
-    let signed_copy = signed(p.duplicate());
-    signed_copy
-        .verify(&space(), &directory(), azlin_keys::VerifyAt::Now)
-        .expect("verifies");
 }
 
 // ---------------------------------------------------------------------------------------------

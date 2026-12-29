@@ -1,6 +1,6 @@
 //! C6 (the property: `encode(decode(b)) == b` for every accepted pointer, over seeded random pointers and
-//! over damaged copies of their bytes) and C13 (no input panics: `from_cbor`, `decode_chunk_list` and
-//! `verify` on 20,000 seeded inputs and on every bit flip of a valid pointer; the two fuzz target files
+//! over damaged copies of their bytes) and C13 (no input panics: `from_cbor` and `decode_chunk_list`
+//! on 20,000 seeded inputs and on every bit flip of a valid pointer; the two fuzz target files
 //! exist and run the same entry points).
 
 mod pointer_common;
@@ -10,7 +10,6 @@ use std::path::PathBuf;
 
 use azlin_cbor::{DecodeError, Limits};
 use azlin_content::pointer::{Decoded, PointerError, PointerV2};
-use azlin_keys::VerifyAt;
 use pointer_common::fuzz_entry::{
     chunk_list_decode_bytes, chunk_list_decode_damaged, pointer_decode, valid_pointer_bytes,
 };
@@ -30,7 +29,7 @@ fn c6_encode_decode_is_the_identity_over_random_pointers() {
         // The library writes what the documented layout says, for every random pointer.
         assert_eq!(
             bytes.as_slice(),
-            reference_encode(&p, true).as_slice(),
+            reference_encode(&p).as_slice(),
             "case {case}: the writer and the reference encoder differ"
         );
         // Reading gives the same pointer, which writes the same bytes; a copy does too.
@@ -96,7 +95,7 @@ fn c6_the_callers_limits_apply() {
     big.size = azlin_content::FileSize::new(total_raw(&list));
     big.chunks = azlin_content::pointer::ChunkList::Inline(list);
     big.xattrs = vec![("user.padding".to_string(), vec![0x5A; 10_000])];
-    let bytes = signed(big).to_cbor().expect("writes").to_vec();
+    let bytes = big.to_cbor().expect("writes").to_vec();
     assert!(bytes.len() > 64 * 1024, "{} bytes", bytes.len());
     assert!(matches!(
         PointerV2::from_cbor(&bytes, &Limits::OBJECT),
@@ -109,10 +108,7 @@ fn c6_the_callers_limits_apply() {
         );
     }
     // A small pointer fits a log record.
-    let small = signed(minimal_one_chunk())
-        .to_cbor()
-        .expect("writes")
-        .to_vec();
+    let small = minimal_one_chunk().to_cbor().expect("writes").to_vec();
     assert!(matches!(
         PointerV2::from_cbor(&small, &Limits::LOG_RECORD),
         Ok(Decoded::Current(_))
@@ -124,7 +120,7 @@ fn c13_fuzz_inputs_never_panic() {
     let mut rng = SplitMix64::new(13);
 
     // 20,000 seeded inputs through the entry points of the two fuzz targets: random bytes, and damaged
-    // copies of a valid signed pointer (pointer_decode also verifies whatever it accepts).
+    // copies of a valid pointer.
     for _ in 0..20_000u32 {
         let len = rng.below(150) as usize;
         let data = rng.bytes(len);
@@ -137,10 +133,13 @@ fn c13_fuzz_inputs_never_panic() {
         chunk_list_decode_damaged(&rng.bytes(len));
     }
 
-    // Every single bit of a valid signed pointer flipped, one at a time: refused or accepted, never a
-    // panic, and a pointer that is accepted verifies or says why not.
+    // Every single bit of a valid pointer flipped, one at a time: refused, or accepted as another
+    // pointer, never a panic and never the same pointer from other bytes.
     let valid = valid_pointer_bytes();
-    let dir = directory_for_fuzz_seed();
+    let Decoded::Current(seed) = PointerV2::from_cbor(valid, &OBJECT).expect("the seed reads")
+    else {
+        panic!("current");
+    };
     let mut accepted = 0usize;
     for at in 0..valid.len() {
         for bit in 0..8 {
@@ -148,11 +147,7 @@ fn c13_fuzz_inputs_never_panic() {
             bytes[at] ^= 1 << bit;
             if let Ok(Decoded::Current(p)) = PointerV2::from_cbor(&bytes, &OBJECT) {
                 accepted += 1;
-                let verdict = p.verify(&fuzz_space(), &dir, VerifyAt::Now).map(|_| ());
-                assert!(
-                    verdict.is_err(),
-                    "a flipped bit at {at}.{bit} still verifies"
-                );
+                assert!(p != seed, "a flipped bit at {at}.{bit} changes nothing");
             }
         }
     }
@@ -160,33 +155,10 @@ fn c13_fuzz_inputs_never_panic() {
         accepted > 50,
         "{accepted} accepted flips: the seed has strings and hashes"
     );
-    // The unflipped seed verifies.
-    let Decoded::Current(seed) = PointerV2::from_cbor(valid, &OBJECT).expect("the seed reads")
-    else {
-        panic!("current");
-    };
-    assert_eq!(
-        seed.verify(&fuzz_space(), &dir, VerifyAt::Now).map(|_| ()),
-        Ok(())
-    );
     // Every prefix and a few extensions of it.
     for n in 0..valid.len() {
         assert!(PointerV2::from_cbor(&valid[..n], &OBJECT).is_err());
     }
-}
-
-/// The directory and space of the fuzz seed pointer (the entry module keeps its own).
-fn fuzz_space() -> azlin_keys::SpaceId {
-    azlin_keys::SpaceId::from_bytes([1; 16])
-}
-
-fn directory_for_fuzz_seed() -> azlin_keys::MapDirectory {
-    let mut d = azlin_keys::MapDirectory::new();
-    d.insert_active(
-        azlin_keys::DeviceId::from_bytes([2; 16]),
-        azlin_keys::SignKeypair::from_seed(&azlin_keys::Secret::from_bytes([3; 32])).verify_key(),
-    );
-    d
 }
 
 #[test]

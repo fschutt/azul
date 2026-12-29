@@ -1,0 +1,520 @@
+//! Who could write in a space at an earlier moment (planning/architecture.md section 5.9): the member list
+//! and the log of the team are looked up at the two places that an entry of the space's log names.
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use azlin_known::{Read, Why};
+use azlin_regbase::DocumentKey;
+use azlin_seams::{
+    signing_input, AccountId, AccountKind, ChainSeq, DeviceId, Entropy, EntropyError, Epoch,
+    FakeScheme, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, UnixTime,
+};
+use azlin_space_log::{
+    check, Author, Before, Body, EntryName, EntryNumber, EntryRef, FilesRoot, Home, Kind, Members,
+    NotTaken, Place, Position, Refusal, Sealed, ShownHead, Space, Taken, Versions, Writer,
+};
+use azlin_spaces::{
+    access, Grantee, HistoryMode, Principal, SpaceKind, SpaceRole, SpaceState, TakenOut, Writers,
+};
+use azlin_teamlog::{
+    DecodedEntry, FakeDecoder, GroupRole, InviteSecret, Op, PublicKeys, RawEntry, Role, Signer,
+    TeamState, TrustedKeys, TEAM_LOG_DOMAIN,
+};
+use common::*;
+
+/// The number of the device of member `n` that signs the entries of a space's log. Its first device, `n`,
+/// has a key of the old kind.
+fn strong(n: u8) -> DeviceId {
+    device(100 + n)
+}
+
+/// 2,624 bytes that stand for the public signing keys of the device `strong(n)`.
+fn bundle(n: u8) -> Vec<u8> {
+    vec![100 + n; PublicKeys::STRONG_LEN]
+}
+
+/// The log of a team, made of signed and checked entries.
+struct Team {
+    account: AccountId,
+    state: TeamState,
+    decoder: FakeDecoder,
+    /// The state after each entry.
+    after: Vec<TeamState>,
+}
+
+impl Team {
+    /// Member 1 is the owner.
+    fn new(account: AccountId) -> Team {
+        let mut team = Team {
+            account,
+            state: TeamState::empty(account, AccountKind::Team),
+            decoder: FakeDecoder::new(),
+            after: Vec::new(),
+        };
+        let genesis = Op::Genesis {
+            owner: member(1),
+            device: device(1),
+            member_keys: PublicKeys::classic([201; 32], [0; 32]),
+            device_keys: PublicKeys::classic([1; 32], [0; 32]),
+        };
+        team.adds(1, &[], genesis, 1_000);
+        team
+    }
+
+    /// The next entry, signed by the first device of member `by`, stamped `now` by the leader.
+    fn adds(&mut self, by: u8, cosigners: &[u8], op: Op, now: u64) {
+        let (seq, prev) = match self.state.head() {
+            Some(head) => (head.seq.next().expect("a short log"), head.hash),
+            None => (ChainSeq::MIN, Hash48::ZERO),
+        };
+        let signed = DecodedEntry {
+            account: self.account,
+            seq,
+            prev,
+            at: at(now),
+            epoch: RestoreEpoch::ZERO,
+            signer: Signer::Device(device(by)),
+            op,
+        };
+        let text = format!("{signed:?}").into_bytes();
+        self.decoder.register(text.clone(), signed.clone());
+        let preimage = signing_input(&TEAM_LOG_DOMAIN, &text);
+        let sign = |n: u8| FakeScheme::sign(&KeyId::from_bytes([n; 32]), &preimage);
+        let entry = RawEntry {
+            account: signed.account,
+            seq: signed.seq,
+            prev: signed.prev,
+            hash: azlin_teamlog::entry_hash(&preimage),
+            at: signed.at,
+            epoch: signed.epoch,
+            signer: signed.signer,
+            op: signed.op,
+            sig: sign(by),
+            cosigs: cosigners.iter().map(|n| (device(*n), sign(*n))).collect(),
+            assertions: Vec::new(),
+            preimage: preimage.clone(),
+            sealed: None,
+        };
+        self.state = azlin_teamlog::replay(
+            self.state.clone(),
+            &[entry],
+            &FakeScheme,
+            &TrustedKeys::new(Vec::new()),
+            &self.decoder,
+            &[at(now)],
+        )
+        .expect("the entry is right");
+        self.after.push(self.state.clone());
+    }
+
+    /// Member `n` joins, and enrolls a second device with this key.
+    fn lets_in_with(&mut self, n: u8, sig_pub: Vec<u8>, now: u64) {
+        let secret = InviteSecret([n; 32]);
+        let invite = Op::MemberInvite {
+            member: member(n),
+            kind: MemberKind::Person,
+            role: Role::Member,
+            invite_hash: azlin_teamlog::invite_hash(&secret),
+            groups: BTreeSet::new(),
+            app: None,
+        };
+        self.adds(1, &[], invite, now);
+        let join = Op::MemberJoin {
+            member: member(n),
+            device: device(n),
+            member_keys: PublicKeys::classic([200 + n; 32], [0; 32]),
+            device_keys: PublicKeys::classic([n; 32], [0; 32]),
+            secret,
+        };
+        self.adds(n, &[1], join, now);
+        let keys = PublicKeys::of_strong([0; 32], vec![0; 1_665], sig_pub);
+        let second = Op::DeviceAdd {
+            member: member(n),
+            device: strong(n),
+            keys: keys.expect("the bundle is long enough"),
+        };
+        self.adds(n, &[], second, now);
+    }
+
+    fn lets_in(&mut self, n: u8, now: u64) {
+        self.lets_in_with(n, bundle(n), now);
+    }
+
+    fn has_group(&mut self, n: u8, parent: Option<u8>, now: u64) {
+        let op = Op::GroupCreate {
+            group: group(n),
+            parent: parent.map(group),
+        };
+        self.adds(1, &[], op, now);
+    }
+
+    fn puts(&mut self, n: u8, into: u8, present: bool, now: u64) {
+        let op = Op::GroupMember {
+            group: group(into),
+            member: member(n),
+            present,
+        };
+        self.adds(1, &[], op, now);
+    }
+
+    /// The place of the newest entry.
+    fn place(&self) -> u64 {
+        self.state.head().expect("a genesis").seq.get()
+    }
+}
+
+/// Member `n` of the team with its second device, as it stands in an entry that it signs.
+fn author(n: u8) -> Author {
+    let key = azlin_regbase::SignerPublic::new(azlin_regbase::new_key_suite(), &bundle(n));
+    Author {
+        home: Home::Here,
+        member: member(n),
+        device: strong(n),
+        signer: key.expect("the right length").id(),
+    }
+}
+
+fn places(space_chain: u64, team_log: u64) -> Position {
+    Position {
+        space_chain: seq(space_chain),
+        team_log: seq(team_log),
+    }
+}
+
+/// What a device that has read both lists says about an author.
+fn answer(space: &SpaceState, team: &Team, author: &Author, at: Position) -> Read<Writer> {
+    Writers::new(space, &[&team.state]).writer(author, &at)
+}
+
+fn may(space: &SpaceState, team: &Team, author: &Author, at: Position) -> bool {
+    match answer(space, team, author, at) {
+        Read::Known(Writer::May(key)) => {
+            assert_eq!(key.id(), author.signer);
+            true
+        }
+        Read::Known(Writer::MayNot) => false,
+        Read::NotThere | Read::NotKnown(_) => panic!("{author:?} at {at} is not known"),
+    }
+}
+
+/// Bob (5) is in the group "sales" (2), which may write in the space. He leaves the group, and later takes
+/// an old place for his entries. An honest entry from before that comes late is as good as ever.
+#[test]
+fn somebody_who_left_a_group_wrote_only_until_then() {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let mut team = Team::new(account(1));
+    team.has_group(1, None, 1_000);
+    team.has_group(2, Some(1), 1_000);
+    team.lets_in(5, 1_000);
+    let before = team.place();
+    team.puts(5, 2, true, 1_000);
+    let joined = team.place();
+    // The role is that of the group above.
+    w.do_by(1, grant_op(g(1), SpaceRole::Editor));
+    let bob = author(5);
+    assert!(!may(&w.state, &team, &bob, places(1, before)));
+    assert!(!may(&w.state, &team, &bob, places(0, joined)));
+    assert!(may(&w.state, &team, &bob, places(1, joined)));
+    team.puts(5, 2, false, 1_000);
+    let left = team.place();
+    assert!(!may(&w.state, &team, &bob, places(1, left)));
+    assert!(may(&w.state, &team, &bob, places(1, joined)));
+    // What the check of a new key asks: who was taken out since.
+    let then = team.state.at_place(seq(left)).expect("it is read");
+    let out: Vec<TakenOut> = then
+        .taken_out_after(seq(joined))
+        .map(TakenOut::from)
+        .collect();
+    assert_eq!(
+        out,
+        [TakenOut {
+            at: seq(left),
+            had: vec![g(1), g(2)],
+        }]
+    );
+}
+
+/// The membership of a project ends on its last day, and there is no entry then. A new key of the space
+/// has a stamp from after that day, so at the place of the key nobody of the project counts any more.
+#[test]
+fn a_membership_with_an_end_is_over_at_the_next_entry_after_it() {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let mut team = Team::new(account(1));
+    team.has_group(2, None, 1_000);
+    team.lets_in(5, 1_000);
+    team.puts(5, 2, true, 1_000);
+    let ends = Op::GroupRole {
+        group: group(2),
+        member: member(5),
+        role: GroupRole::Member,
+        ends: Some(at(5_000)),
+    };
+    team.adds(1, &[], ends, 1_000);
+    let place = team.place();
+    w.do_by(1, grant_op(g(2), SpaceRole::Editor));
+    w.clock = 6_000;
+    w.account.team_log = seq(place);
+    w.do_by(1, rekey_op(2, 2));
+    let bob = author(5);
+    assert!(may(&w.state, &team, &bob, places(1, place)));
+    assert!(!may(&w.state, &team, &bob, places(2, place)));
+}
+
+#[test]
+fn a_right_of_somebody_else_does_not_help() {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let mut team = Team::new(account(1));
+    for n in [5, 7, 8, 9] {
+        team.lets_in(n, 1_000);
+    }
+    let all_here = team.place();
+    w.do_by(1, grant_op(m(5), SpaceRole::Editor));
+    w.do_by(1, grant_op(m(7), SpaceRole::Viewer));
+    w.do_by(1, grant_op(m(8), SpaceRole::Uploader));
+    let now = places(3, all_here);
+    assert!(may(&w.state, &team, &author(5), now));
+    // A role that only reads, one that only writes, and none.
+    for n in [7, 8, 9] {
+        assert!(!may(&w.state, &team, &author(n), now), "member {n}");
+    }
+    // Carol (7) signs with her own device and says that she is Bob (5).
+    let as_bob = Author {
+        member: member(5),
+        ..author(7)
+    };
+    assert!(!may(&w.state, &team, &as_bob, now));
+    // Somebody of another account who has the same member id as Bob, and somebody who says that he is a
+    // guest from the very account of the space.
+    for home in [account(2), account(1)] {
+        let mut other = Team::new(home);
+        other.lets_in(5, 1_000);
+        let guest = Author {
+            home: Home::Elsewhere {
+                account: home,
+                log: seq(other.place()),
+            },
+            ..author(5)
+        };
+        let teams = [&team.state, &other.state];
+        assert_eq!(
+            Writers::new(&w.state, &teams).writer(&guest, &now),
+            Read::Known(Writer::MayNot)
+        );
+    }
+    // Bob's device was stolen and taken out. Whoever has it names a place from after that.
+    team.adds(1, &[], Op::DeviceRemove { device: strong(5) }, 1_000);
+    assert!(!may(&w.state, &team, &author(5), places(3, team.place())));
+    // A place at which the device did not belong to the team yet.
+    assert!(!may(&w.state, &team, &author(5), places(3, 1)));
+}
+
+/// A guest has his right in the member list of the space, and his device in the log of his own account.
+#[test]
+fn a_guest_is_looked_up_in_the_log_of_his_own_account() {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let team = Team::new(account(1));
+    let mut home = Team::new(account(2));
+    home.lets_in(5, 1_000);
+    let with_device = home.place();
+    let grantee = Grantee::External {
+        account: account(2),
+        member: member(5),
+    };
+    w.do_by(1, grant_op(grantee, SpaceRole::Editor));
+    home.adds(5, &[], Op::DeviceRemove { device: strong(5) }, 1_000);
+    let guest = |log: u64| Author {
+        home: Home::Elsewhere {
+            account: account(2),
+            log: seq(log),
+        },
+        ..author(5)
+    };
+    let teams = [&team.state, &home.state];
+    let writers = Writers::new(&w.state, &teams);
+    let place = places(1, 0);
+    assert!(matches!(
+        writers.writer(&guest(with_device), &place),
+        Read::Known(Writer::May(_))
+    ));
+    assert_eq!(
+        writers.writer(&guest(home.place()), &place),
+        Read::Known(Writer::MayNot)
+    );
+    // The log of the guest's account is not at hand, or not that far. Nobody can say then.
+    let unread = Read::NotKnown(Why::NoAnswer);
+    assert_eq!(writers.writer(&guest(home.place() + 1), &place), unread);
+    assert_eq!(answer(&w.state, &team, &guest(with_device), place), unread);
+}
+
+#[test]
+fn a_place_that_was_not_read_is_not_a_no() {
+    let empty = SpaceState::new(space(1), account(1));
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let mut team = Team::new(account(1));
+    team.lets_in(5, 1_000);
+    w.do_by(1, grant_op(m(5), SpaceRole::Editor));
+    let place = team.place();
+    let unread = Read::NotKnown(Why::NoAnswer);
+    for at in [places(2, place), places(1, place + 1)] {
+        assert_eq!(answer(&w.state, &team, &author(5), at), unread, "{at}");
+    }
+    assert_eq!(answer(&empty, &team, &author(5), places(0, place)), unread);
+    // Without the member list nobody can say that the space never had a new key.
+    let keys = |space: &SpaceState| {
+        let writers = Writers::new(space, &[]);
+        writers.key_changes().map(<[_]>::len)
+    };
+    assert_eq!(keys(&empty), Read::NotKnown(Why::NoAnswer));
+    assert_eq!(keys(&w.state), Read::Known(0));
+    // A device that no list has ever had, and one that cannot sign an entry.
+    assert_eq!(
+        answer(&w.state, &team, &author(9), places(1, place)),
+        Read::NotThere
+    );
+    let old_key = Author {
+        device: device(5),
+        ..author(5)
+    };
+    assert_eq!(
+        answer(&w.state, &team, &old_key, places(1, place)),
+        Read::NotThere
+    );
+}
+
+/// The answer for an earlier moment is the one that the node gave then (`access`).
+#[test]
+fn at_every_place_the_answer_is_the_one_of_that_moment() {
+    let mut rng = azlin_seams::sim::Rng::new(7);
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let mut team = Team::new(account(1));
+    team.has_group(1, None, 1_000);
+    team.has_group(2, Some(1), 1_000);
+    team.has_group(3, None, 1_000);
+    for n in [5, 7, 8] {
+        team.lets_in(n, 1_000);
+    }
+    let first = team.after.len() - 1;
+    let mut spaces = vec![w.state.clone()];
+    let grantees = [m(5), m(7), m(8), g(1), g(2), g(3)];
+    let roles = SpaceRole::ALL;
+    while spaces.len() < 40 {
+        let mut upto = |n: usize| rng.below(n as u64).unwrap_or(0) as usize;
+        let who = [5u8, 7, 8][upto(3)];
+        let into = upto(3) as u8 + 1;
+        let present = upto(2) == 0;
+        team.puts(who, into, present, 1_000);
+        let grantee = grantees[upto(6)];
+        let op = if upto(3) == 0 {
+            revoke_op(grantee)
+        } else {
+            grant_op(grantee, roles[upto(roles.len())])
+        };
+        if w.submit_by(1, op).is_ok() {
+            spaces.push(w.state.clone());
+        }
+    }
+    let mut answers = BTreeMap::from([(false, 0usize), (true, 0)]);
+    for (chain_place, space) in spaces.iter().enumerate() {
+        for (log_place, then) in team.after.iter().enumerate().skip(first) {
+            for n in [5, 7, 8] {
+                let principal = Principal::Member {
+                    member: member(n),
+                    groups: then.effective_groups(&member(n), at(1_000)),
+                };
+                let caps = access(space, &principal, at(1_000));
+                let expected = caps.can_read() && caps.can_write();
+                let at = places(chain_place as u64, log_place as u64);
+                assert_eq!(
+                    may(&w.state, &team, &author(n), at),
+                    expected,
+                    "{n} at {at}"
+                );
+                *answers.entry(expected).or_default() += 1;
+            }
+        }
+    }
+    assert!(answers.values().all(|count| *count > 100), "{answers:?}");
+}
+
+/// Numbers for keys that are the same in each run.
+struct Dice(azlin_seams::sim::Rng);
+
+impl Entropy for Dice {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
+        self.0.fill_bytes(out);
+        Ok(())
+    }
+}
+
+/// From the two signed lists to the entry, with real keys: Bob's entry counts until he is taken out. The
+/// one that he makes with the old key and an old place after that does not, once the space has a new key.
+#[test]
+fn an_entry_is_checked_against_the_two_signed_lists() {
+    let mut dice = Dice(azlin_seams::sim::Rng::new(3));
+    let key = DocumentKey::generate(&mut dice).expect("a key");
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let mut team = Team::new(account(1));
+    team.lets_in_with(5, key.public().keys().to_vec(), 1_000);
+    let here = team.place();
+    w.do_by(1, grant_op(m(5), SpaceRole::Editor));
+
+    let mut write = |number: u64, before: Before| {
+        let body = Body {
+            space: space(1),
+            number: EntryNumber::new(number).expect("not 0"),
+            before,
+            root: FilesRoot::from_bytes([number as u8; 32]),
+            added: Vec::new(),
+            replaced: Vec::new(),
+            author: Author {
+                home: Home::Here,
+                member: member(5),
+                device: strong(5),
+                signer: key.public().id(),
+            },
+            position: places(1, here),
+            key_epoch: Epoch::FIRST,
+            restore_epoch: RestoreEpoch::ZERO,
+            made_at: UnixTime::from_secs(2_000),
+            kind: Kind::Change(Versions::Listed(Sealed::of(b"a sealed list"))),
+        };
+        let written = body.sign(&key, &mut dice).expect("it is signed");
+        let entry = written.at(EntryName::from_bytes([number as u8; EntryName::LEN]));
+        (written.bytes().to_vec(), entry)
+    };
+    let (first_bytes, first) = write(1, Before::First);
+    let (second_bytes, second) = write(2, Before::After(first));
+    let look = |w: &World, team: &Team, bytes: &[u8], entry: &EntryRef| {
+        let teams = [&team.state];
+        let writers = Writers::new(&w.state, &teams);
+        let space = Space {
+            id: space(1),
+            place: Place::OneAfterTheOther,
+            members: &writers,
+            restores: &[],
+        };
+        let head =
+            ShownHead::from_server(entry.number(), RestoreEpoch::ZERO, &entry.to_head_value())
+                .expect("the value of a head");
+        check(Read::Known(bytes), &space, &head)
+    };
+    assert!(matches!(
+        look(&w, &team, &first_bytes, &first),
+        Ok(Taken::Newest(_))
+    ));
+
+    team.adds(1, &[], Op::MemberRemove { member: member(5) }, 1_000);
+    w.account.leaves(5, team.place());
+    let after = azlin_spaces::UpTo::Entry(first.point);
+    w.do_by(1, rekey_after(2, 2, after, team.place()));
+    assert!(matches!(
+        look(&w, &team, &first_bytes, &first),
+        Ok(Taken::Newest(_))
+    ));
+    assert!(matches!(
+        look(&w, &team, &second_bytes, &second),
+        Err(NotTaken::Refused(Refusal::NoRightAtTheNewKey { .. }))
+    ));
+}

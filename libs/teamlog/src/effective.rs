@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::{GroupId, MemberId, MemberKind, Stamp};
 
-use crate::members::{Member, MemberState};
+use crate::members::MemberState;
 use crate::ops::GroupKind;
 use crate::roles::Role;
 use crate::state::{TeamState, MAX_GROUP_DEPTH};
@@ -43,11 +43,36 @@ pub struct AssertionGroups {
     pub cut: bool,
 }
 
-/// Whether the member is in the everyone group: an active person who is no guest.
-fn counts_for_everyone(member: &Member) -> bool {
-    member.kind == MemberKind::Person
-        && member.state == MemberState::Active
-        && member.role != Role::Guest
+/// Whether a member is in the everyone group: an active person who is no guest.
+pub(crate) fn counts_for_everyone(kind: MemberKind, state: MemberState, role: Role) -> bool {
+    kind == MemberKind::Person && state == MemberState::Active && role != Role::Guest
+}
+
+/// Whether the groups above its own count for a member with this role.
+pub(crate) fn goes_up(role: Role) -> bool {
+    GUEST_MEMBERSHIP_GOES_UP || role != Role::Guest
+}
+
+/// These groups and, when `goes_up`, all groups above them, each with its distance: 0 for one of `direct`, 1
+/// for the group above it, and so on. The nearest way counts.
+pub(crate) fn upwards(
+    direct: impl IntoIterator<Item = GroupId>,
+    goes_up: bool,
+    parent: impl Fn(&GroupId) -> Option<GroupId>,
+) -> BTreeMap<GroupId, usize> {
+    let mut ranked: BTreeMap<GroupId, usize> = BTreeMap::new();
+    for start in direct {
+        let mut at = start;
+        for rank in 0..=MAX_GROUP_DEPTH {
+            let held = ranked.entry(at).or_insert(rank);
+            *held = rank.min(*held);
+            match parent(&at) {
+                Some(above) if goes_up => at = above,
+                Some(_) | None => break,
+            }
+        }
+    }
+    ranked
 }
 
 impl TeamState {
@@ -67,39 +92,19 @@ impl TeamState {
     /// of (and for the everyone group), 1 for the group above it, and so on. Empty for a member that is
     /// unknown or not active.
     fn ranked_groups(&self, id: &MemberId, now: Stamp) -> BTreeMap<GroupId, usize> {
-        let mut ranked: BTreeMap<GroupId, usize> = BTreeMap::new();
         let Some(member) = self.member(id) else {
-            return ranked;
+            return BTreeMap::new();
         };
         if member.state != MemberState::Active {
-            return ranked;
+            return BTreeMap::new();
         }
         let groups = self.groups();
-        if let Some(direct) = groups.groups_of(id) {
-            let climb = GUEST_MEMBERSHIP_GOES_UP || member.role != Role::Guest;
-            for start in direct {
-                if groups.role_in(start, id, now).is_none() {
-                    continue;
-                }
-                let mut at = *start;
-                let mut rank = 0usize;
-                for _ in 0..=MAX_GROUP_DEPTH {
-                    let held = ranked.entry(at).or_insert(rank);
-                    if *held > rank {
-                        *held = rank;
-                    }
-                    let above = groups.get(&at).and_then(|found| found.parent);
-                    match above {
-                        Some(parent) if climb => {
-                            at = parent;
-                            rank += 1;
-                        }
-                        _ => break,
-                    }
-                }
-            }
-        }
-        if counts_for_everyone(member) {
+        let direct = groups.groups_of(id).into_iter().flatten().copied();
+        let direct = direct.filter(|group| groups.role_in(group, id, now).is_some());
+        let mut ranked = upwards(direct, goes_up(member.role), |group| {
+            groups.get(group)?.parent
+        });
+        if counts_for_everyone(member.kind, member.state, member.role) {
             if let Some(everyone) = self.everyone_group() {
                 ranked.entry(everyone).or_insert(0);
             }
@@ -165,7 +170,7 @@ impl TeamState {
         let mut found: BTreeSet<MemberId> = BTreeSet::new();
         if groups.kind_of(group) == GroupKind::Everyone {
             for member in self.members() {
-                if counts_for_everyone(member) {
+                if counts_for_everyone(member.kind, member.state, member.role) {
                     found.insert(member.id);
                 }
             }

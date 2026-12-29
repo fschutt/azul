@@ -3,6 +3,8 @@
 //! The numbers of the keys are part of the format. A program reads the form that it knows and nothing else: a key that it does not know
 //! makes the whole entry unreadable. A later form gets a number of its own, and an older program says "made by a newer version" to it.
 
+use std::collections::BTreeSet;
+
 use azlin_cbor::{decode, encode, IntMap, IntMapBuilder, Limits, Value};
 use azlin_regbase::{SignatureSet, SignerId};
 use azlin_seams::{
@@ -15,9 +17,11 @@ use crate::body::{
 };
 use crate::check::{NotTaken, Refusal, Unknown};
 use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
+use crate::origins::{Page, MOST_PAGES};
+use crate::versions::{ListFault, VersionId, MOST_VERSIONS};
 use crate::walk::{Remembered, MOST_GUESTS};
 
-/// The form of an entry that this program writes.
+/// The form of an entry, of a list and of a table that this program writes.
 const FORM: u64 = 1;
 
 /// The most bytes of an entry. The longest one, with [`MOST_PACKS`] packs and [`MOST_LISTED`] hashes, has about 215,000.
@@ -50,6 +54,16 @@ const NOTE: Limits = Limits {
     max_text: 64,
 };
 
+/// A list of versions, a page or a table. A page has at most [`MOST_VERSIONS`] entries with seven items each, a table at most
+/// [`MOST_PAGES`] pages with three.
+const LIST: Limits = Limits {
+    max_input: 4 * 1024 * 1024,
+    max_depth: 4,
+    max_items: 16_384,
+    max_total_items: 131_072,
+    max_text: 1024 * 1024,
+};
+
 /// The keys of an entry: the signed text, and the signatures over it.
 mod outer {
     pub const TEXT: u64 = 1;
@@ -80,12 +94,18 @@ mod kind {
     pub const CHECKPOINT: u64 = 3;
 }
 
-/// The bytes do not have the form of an entry.
+/// The bytes do not have the form of an entry or of a list.
 struct Unreadable;
 
 impl From<Unreadable> for Unknown {
     fn from(_: Unreadable) -> Unknown {
         Unknown::Unreadable
+    }
+}
+
+impl From<Unreadable> for ListFault {
+    fn from(_: Unreadable) -> ListFault {
+        ListFault::Unreadable
     }
 }
 
@@ -199,6 +219,39 @@ pub(crate) fn write_remembered(last: &Remembered) -> Vec<u8> {
     ]);
     // The guests are counted when they are added, so this always fits. An empty note is a damaged one for the reader.
     encode(&value, &NOTE).unwrap_or_default()
+}
+
+/// The hashes one after the other, in their order.
+fn versions_to(versions: &BTreeSet<VersionId>) -> Value {
+    let hashes = versions
+        .iter()
+        .flat_map(|version| version.hash().as_bytes());
+    Value::Bytes(hashes.copied().collect())
+}
+
+pub(crate) fn write_versions(versions: &BTreeSet<VersionId>) -> Vec<u8> {
+    let value = Value::Array(vec![Value::Uint(FORM), versions_to(versions)]);
+    // The versions are counted when the list is made, so this always fits. No reader takes empty bytes for a list.
+    encode(&value, &LIST).unwrap_or_default()
+}
+
+pub(crate) fn write_page(page: &Page) -> Vec<u8> {
+    let brought = |((entry, device), versions): (&(EntryRef, DeviceId), &BTreeSet<VersionId>)| {
+        Value::Array(vec![
+            entry.to_value(),
+            bytes(device.as_bytes()),
+            versions_to(versions),
+        ])
+    };
+    let entries = Value::Array(page.iter().map(brought).collect());
+    // A page is closed before it has more versions than fit. No reader takes empty bytes for a page.
+    encode(&Value::Array(vec![Value::Uint(FORM), entries]), &LIST).unwrap_or_default()
+}
+
+pub(crate) fn write_table(pages: &[Sealed]) -> Vec<u8> {
+    let pages = Value::Array(pages.iter().map(sealed_to).collect());
+    // The pages are counted before. No reader takes empty bytes for a table.
+    encode(&Value::Array(vec![Value::Uint(FORM), pages]), &LIST).unwrap_or_default()
 }
 
 // ---- reading ----
@@ -445,4 +498,67 @@ pub(crate) fn read_remembered(bytes: &[u8]) -> Result<Remembered, Unknown> {
         })
     };
     read(bytes).map_err(|_| Unknown::Note)
+}
+
+/// The one part of a list, a page or a table that comes after the number of its form.
+fn read_list(bytes: &[u8]) -> Result<Value, ListFault> {
+    let Value::Array(mut parts) = decode(bytes, &LIST).map_err(|_| Unreadable)? else {
+        return Err(ListFault::Unreadable);
+    };
+    let last = parts.pop();
+    match (parts.as_slice(), last) {
+        ([Value::Uint(FORM)], Some(last)) => Ok(last),
+        ([Value::Uint(form), ..], _) if *form != FORM => Err(ListFault::Newer { form: *form }),
+        _ => Err(ListFault::Unreadable),
+    }
+}
+
+/// At most as many as one entry brings, each once and in their order, so one list has one form.
+fn versions(value: &Value) -> Part<BTreeSet<VersionId>> {
+    let (hashes, rest) = value
+        .as_bytes()
+        .ok_or(Unreadable)?
+        .as_chunks::<{ Hash48::LEN }>();
+    let in_order = hashes.is_sorted_by(|one, next| one < next);
+    if !rest.is_empty() || !in_order || hashes.len() > MOST_VERSIONS {
+        return Err(Unreadable);
+    }
+    let version = |hash: &[u8; Hash48::LEN]| VersionId::from_hash(Hash48::from_bytes(*hash));
+    Ok(hashes.iter().map(version).collect())
+}
+
+pub(crate) fn read_versions(bytes: &[u8]) -> Result<BTreeSet<VersionId>, ListFault> {
+    Ok(versions(&read_list(bytes)?)?)
+}
+
+pub(crate) fn read_page(bytes: &[u8]) -> Result<Page, ListFault> {
+    let value = read_list(bytes)?;
+    let mut page = Page::new();
+    let mut count: usize = 0;
+    for brought in list(&value)? {
+        let [entry, device, brought] = list(brought)? else {
+            return Err(ListFault::Unreadable);
+        };
+        let key = (entry_ref(entry)?, DeviceId::from_bytes(exactly(device)?));
+        let brought = versions(brought)?;
+        count = count.saturating_add(brought.len());
+        let in_order = page.last_key_value().is_none_or(|(last, _)| *last < key);
+        if brought.is_empty() || !in_order || count > MOST_VERSIONS {
+            return Err(ListFault::Unreadable);
+        }
+        page.insert(key, brought);
+    }
+    if page.is_empty() {
+        return Err(ListFault::Unreadable);
+    }
+    Ok(page)
+}
+
+pub(crate) fn read_table(bytes: &[u8]) -> Result<Vec<Sealed>, ListFault> {
+    let value = read_list(bytes)?;
+    let pages = list(&value)?;
+    if pages.len() > MOST_PAGES {
+        return Err(ListFault::Unreadable);
+    }
+    Ok(pages.iter().map(sealed).collect::<Part<_>>()?)
 }

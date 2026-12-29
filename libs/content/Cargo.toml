@@ -7,7 +7,7 @@ edition = "2021"
 rust-version = "1.100"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
-description = "Azlin content: FastCDC chunker, AZL2 chunks, AZP2 packs, signed pointers, chunk index, dedup and client prune"
+description = "Azlin content: FastCDC chunker, AZL2 chunks, AZP2 packs, pointers, chunk index, dedup and client prune"
 publish = false
 
 [dependencies]

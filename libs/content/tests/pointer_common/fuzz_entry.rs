@@ -3,9 +3,8 @@
 //! what the fuzzer is told to find, the ordinary tests look for on 20,000 fixed inputs.
 //!
 //! It uses only the public API of the crate and the dependencies of the fuzz project (azlin-cbor,
-//! azlin-keys with its test doubles, zeroize), and holds one rule against every input: nothing here may
-//! panic, and what `from_cbor` accepts writes back to exactly the bytes that were read (the signature
-//! rule: the signature covers canonical bytes).
+//! azlin-keys, zeroize), and holds one rule against every input: nothing here may panic, and what
+//! `from_cbor` accepts writes back to exactly the bytes that were read (a version is the hash of them).
 #![allow(dead_code)]
 
 use std::sync::OnceLock;
@@ -16,7 +15,7 @@ use azlin_content::pointer::{
     ObjectSealer, PointerV2, Preview, SealError, UnknownFields,
 };
 use azlin_content::{ChunkLen, ChunkRef, FileSize, FileTime, Full, PackId, PackOffset};
-use azlin_keys::{DeviceId, MapDirectory, Secret, SignKeypair, SpaceId, UnixTime, VerifyAt};
+use azlin_keys::{DeviceId, SpaceId, UnixTime};
 use zeroize::Zeroizing;
 
 /// A sealer that seals nothing: the sealed object is the plaintext (and the name is the BLAKE3 of the
@@ -41,16 +40,6 @@ fn fuzz_author() -> DeviceId {
     DeviceId::from_bytes([2; 16])
 }
 
-fn fuzz_key() -> SignKeypair {
-    SignKeypair::from_seed(&Secret::from_bytes([3; 32]))
-}
-
-fn fuzz_directory() -> MapDirectory {
-    let mut d = MapDirectory::new();
-    d.insert_active(fuzz_author(), fuzz_key().verify_key());
-    d
-}
-
 fn fuzz_chunk(tag: u8, raw: u32) -> ChunkRef {
     ChunkRef {
         full: Full::from_bytes([tag; 32]),
@@ -62,7 +51,7 @@ fn fuzz_chunk(tag: u8, raw: u32) -> ChunkRef {
 }
 
 fn build_valid_pointer() -> Vec<u8> {
-    let mut p = PointerV2 {
+    let p = PointerV2 {
         size: FileSize::new(1500),
         mtime: FileTime::new(-5, 7).expect("a time"),
         mode: 0o644,
@@ -70,7 +59,6 @@ fn build_valid_pointer() -> Vec<u8> {
         transform: None,
         chunks: ChunkList::Inline(vec![fuzz_chunk(1, 1000), fuzz_chunk(2, 500)]),
         author_device: fuzz_author(),
-        sig: None,
         previews: vec![Preview {
             kind: 1,
             w: 64,
@@ -86,8 +74,6 @@ fn build_valid_pointer() -> Vec<u8> {
             .expect("ascending keys"),
         crit: vec![7],
     };
-    p.sign(&fuzz_space(), &fuzz_key())
-        .expect("the seed pointer signs");
     p.to_cbor().expect("the seed pointer writes").to_vec()
 }
 
@@ -102,7 +88,7 @@ fn build_valid_list() -> (Vec<u8>, ChunkListRef) {
 static VALID_POINTER: OnceLock<Vec<u8>> = OnceLock::new();
 static VALID_LIST: OnceLock<(Vec<u8>, ChunkListRef)> = OnceLock::new();
 
-/// A valid signed pointer with a preview, an attribute, a label, a `crit` list and a field a newer minor
+/// A valid pointer with a preview, an attribute, a label, a `crit` list and a field a newer minor
 /// version wrote: the seed of the structured inputs.
 pub fn valid_pointer_bytes() -> &'static [u8] {
     VALID_POINTER.get_or_init(build_valid_pointer).as_slice()
@@ -114,9 +100,8 @@ pub fn valid_list() -> &'static (Vec<u8>, ChunkListRef) {
     VALID_LIST.get_or_init(build_valid_list)
 }
 
-/// What every input must satisfy: no panic; an accepted pointer writes back to the input and can be
-/// verified (any answer, no panic).
-fn check_pointer(bytes: &[u8], dir: &MapDirectory) {
+/// What every input must satisfy: no panic; an accepted pointer writes back to the input.
+fn check_pointer(bytes: &[u8]) {
     match PointerV2::from_cbor(bytes, &Limits::OBJECT) {
         Ok(Decoded::Current(p)) => {
             let again = p.to_cbor().expect("an accepted pointer writes back");
@@ -125,7 +110,6 @@ fn check_pointer(bytes: &[u8], dir: &MapDirectory) {
                 bytes,
                 "an accepted pointer must be in its one canonical encoding"
             );
-            let _ = p.verify(&fuzz_space(), dir, VerifyAt::Now);
             let _ = p.max_decoded_len();
             let _ = p.chunk_refs().count();
         }
@@ -134,11 +118,10 @@ fn check_pointer(bytes: &[u8], dir: &MapDirectory) {
 }
 
 /// One fuzz input of `pointer_decode`: the bytes themselves are tried as a pointer; and as a list of
-/// `(position, xor)` triples that damage a valid signed pointer (so the inputs reach the fields, the
-/// limits, the sums and the signature check, which random bytes almost never do).
+/// `(position, xor)` triples that damage a valid pointer (so the inputs reach the fields, the limits and
+/// the sums, which random bytes almost never do).
 pub fn pointer_decode(data: &[u8]) {
-    let dir = fuzz_directory();
-    check_pointer(data, &dir);
+    check_pointer(data);
 
     let valid = valid_pointer_bytes();
     let mut bytes = valid.to_vec();
@@ -146,15 +129,15 @@ pub fn pointer_decode(data: &[u8]) {
         let at = usize::from(u16::from_be_bytes([triple[0], triple[1]])) % bytes.len();
         bytes[at] ^= triple[2];
     }
-    check_pointer(&bytes, &dir);
+    check_pointer(&bytes);
 
     // The first byte of the input also picks a truncation or an extension.
     if let Some(first) = data.first() {
         let cut = usize::from(*first) % (valid.len() + 1);
-        check_pointer(&valid[..cut], &dir);
+        check_pointer(&valid[..cut]);
         let mut longer = valid.to_vec();
         longer.extend_from_slice(data);
-        check_pointer(&longer, &dir);
+        check_pointer(&longer);
     }
 }
 

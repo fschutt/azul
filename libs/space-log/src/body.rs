@@ -228,7 +228,7 @@ pub enum Kind {
     Change(Versions),
     /// The same files in fewer packs.
     Compaction {
-        /// The sealed table that says which entry brought each version of a file.
+        /// The sealed table that says which entry brought each version of a file ([`crate::Origins::write_table`]).
         origins: Sealed,
     },
     /// A resting place for devices that were away. It names all entries since `start`, so such a device reads one checkpoint instead of
@@ -248,7 +248,7 @@ pub enum Kind {
 pub enum Versions {
     /// None: files were only taken away or given another name, or an owner set the space back to an earlier state.
     None,
-    /// The sealed list of them.
+    /// The sealed list of them ([`crate::VersionList`]).
     Listed(Sealed),
 }
 

@@ -1,0 +1,477 @@
+//! What the log said at an earlier place (planning/architecture.md section 5.9 "The team log and the space
+//! chains", section 5.6 "Key rotation" and section 5.3).
+//!
+//! [`TeamState`] says how the team stands now. Three questions are about an earlier place:
+//!
+//! - An entry of a space's log says "looked up at place 41 of the team log". Could its author write there
+//!   (`azlin_spaces::Writers`)?
+//! - A new key of a space names place 41. Was anybody taken out after it ([`Then::taken_out_after`])?
+//! - A device reads a member list that is a year old. Who was in the group "sales" when that entry was made
+//!   ([`TeamState::last_place_before`], then [`TeamState::at_place`])?
+//!
+//! So the state keeps, for each member, device, group and membership, the places at which it changed and
+//! what held from there on. That is a few dozen bytes for a change; the entry itself is some thousands. The
+//! keys are not kept a second time: a device keeps its keys for ever, and a removed one stays in the state.
+//!
+//! **A place that was not read is an answer of its own** ([`NotReadSoFar`]) and never "he was no member".
+//!
+//! **Time.** Two things end without an entry: a membership of a group with an end, and an app. Whoever asks
+//! gives the time, and [`Then::stamp`] is the earliest one that fits the place.
+//!
+//! The past is no part of the state hash. It says nothing that the entries do not say.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use azlin_seams::{ChainSeq, DeviceId, GroupId, MemberId, Stamp};
+
+use crate::devices::{DeviceState, PublicKeys};
+use crate::effective::{counts_for_everyone, goes_up, upwards};
+use crate::effects::RegistryDelta;
+use crate::groups::Groups;
+use crate::members::MemberState;
+use crate::ops::{GroupKind, Op};
+use crate::roles::Role;
+use crate::state::TeamState;
+
+/// One thing in the log: each place where it changed, and what held from there on until the next one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Line<T>(Vec<(ChainSeq, T)>);
+
+impl<T> Default for Line<T> {
+    fn default() -> Line<T> {
+        Line(Vec::new())
+    }
+}
+
+impl<T: PartialEq> Line<T> {
+    fn changes(&mut self, place: ChainSeq, now: T) {
+        if self.0.last().is_none_or(|(_, before)| *before != now) {
+            self.0.push((place, now));
+        }
+    }
+
+    /// What held after the entry at `place`; `None` when there was nothing yet.
+    fn at(&self, place: ChainSeq) -> Option<&T> {
+        let after = self.0.partition_point(|(since, _)| *since <= place);
+        let (_, held) = self.0.get(after.checked_sub(1)?)?;
+        Some(held)
+    }
+}
+
+/// How long something holds. A later end is greater.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Until {
+    /// From this time on not any more.
+    Time(Stamp),
+    /// It has no end.
+    Always,
+}
+
+impl Until {
+    fn holds_at(self, now: Stamp) -> bool {
+        match self {
+            Until::Time(end) => now < end,
+            Until::Always => true,
+        }
+    }
+}
+
+impl From<Option<Stamp>> for Until {
+    fn from(ends: Option<Stamp>) -> Until {
+        ends.map_or(Until::Always, Until::Time)
+    }
+}
+
+/// Whether a member was in a group itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Direct {
+    In(Until),
+    /// Not any more.
+    Out,
+}
+
+/// A member at one place of the log.
+///
+/// Implements planning/architecture.md section 5.3 (`reg_member.state`, `role`).
+///
+/// Caller: `Then::member`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemberThen {
+    /// Its state.
+    pub state: MemberState,
+    /// Its role in the account.
+    pub role: Role,
+}
+
+/// A device at one place of the log.
+///
+/// Implements planning/architecture.md section 5.3 (`reg_device`).
+///
+/// Caller: `Then::device`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceThen<'a> {
+    /// The member it belongs to. That never changes.
+    pub member: MemberId,
+    /// Its keys. They never change either.
+    pub keys: &'a PublicKeys,
+    /// In its hold, active or revoked.
+    pub state: DeviceState,
+}
+
+/// Somebody lost something with one entry: a member or a device was taken out or locked, a member left a
+/// group or got an earlier end there, or a group went to another place in the tree.
+///
+/// Implements planning/architecture.md section 5.6 (what a removal costs).
+///
+/// Caller: `Then::taken_out_after`; `azlin-spaces` asks it before it takes a new key of a space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loss {
+    /// The place of the entry.
+    pub at: ChainSeq,
+    /// The member, when the member itself or one of its devices was taken out. `None` when only groups
+    /// were lost.
+    pub member: Option<MemberId>,
+    /// The groups, those above them included.
+    pub groups: BTreeSet<GroupId>,
+}
+
+/// This state has not read as far as the place that was asked for. That says nothing about anybody.
+///
+/// Implements planning/architecture.md section 5.9.
+///
+/// Caller: `TeamState::at_place`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("place {asked} of the team log is not read here")]
+pub struct NotReadSoFar {
+    /// The place.
+    pub asked: ChainSeq,
+}
+
+/// In whose name somebody can get at a space, and for how long.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reach {
+    member: Option<MemberId>,
+    groups: BTreeMap<GroupId, Until>,
+}
+
+impl Reach {
+    /// The groups alone, without an end.
+    fn of_groups(groups: impl IntoIterator<Item = GroupId>) -> Reach {
+        Reach {
+            member: None,
+            groups: groups.into_iter().map(|id| (id, Until::Always)).collect(),
+        }
+    }
+}
+
+/// Everything that changed, with its places. See the module documentation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Past {
+    /// The leader's stamp of every entry, in the order of the places. The stamps never fall.
+    stamps: Vec<(ChainSeq, Stamp)>,
+    members: BTreeMap<MemberId, Line<MemberThen>>,
+    devices: BTreeMap<DeviceId, Line<DeviceState>>,
+    /// The group above each group.
+    parents: BTreeMap<GroupId, Line<Option<GroupId>>>,
+    kinds: BTreeMap<GroupId, Line<GroupKind>>,
+    memberships: BTreeMap<MemberId, BTreeMap<GroupId, Line<Direct>>>,
+    losses: Vec<Loss>,
+}
+
+impl Past {
+    /// Notes what the entry at `place` changed. `groups` are the groups after it.
+    pub(crate) fn note(
+        &mut self,
+        place: ChainSeq,
+        stamp: Stamp,
+        changes: &[RegistryDelta],
+        groups: &Groups,
+    ) {
+        self.stamps.push((place, stamp));
+        for change in changes {
+            match change {
+                RegistryDelta::Member(member) => {
+                    let now = MemberThen {
+                        state: member.state,
+                        role: member.role,
+                    };
+                    let line = self.members.entry(member.id).or_default();
+                    line.changes(place, now);
+                }
+                RegistryDelta::Device(device) => {
+                    let line = self.devices.entry(device.id).or_default();
+                    line.changes(place, device.state);
+                }
+                RegistryDelta::Group(group) => {
+                    let line = self.parents.entry(group.id).or_default();
+                    line.changes(place, group.parent);
+                }
+                RegistryDelta::GroupFacts { group, kind, .. } => {
+                    self.kinds.entry(*group).or_default().changes(place, *kind);
+                }
+                RegistryDelta::GroupMember { group, member, .. }
+                | RegistryDelta::GroupRole { group, member, .. } => {
+                    let is_in = groups
+                        .groups_of(member)
+                        .is_some_and(|all| all.contains(group));
+                    let now = if is_in {
+                        Direct::In(groups.member_facts(group, member).ends.into())
+                    } else {
+                        Direct::Out
+                    };
+                    let of_member = self.memberships.entry(*member).or_default();
+                    of_member.entry(*group).or_default().changes(place, now);
+                }
+                RegistryDelta::AccountGenesis { .. }
+                | RegistryDelta::AccountPolicy { .. }
+                | RegistryDelta::PolicyEpoch(_)
+                | RegistryDelta::GroupPolicy { .. }
+                | RegistryDelta::AccountEscrow { .. }
+                | RegistryDelta::AccountAudit { .. }
+                | RegistryDelta::AccountEntitlement(_)
+                | RegistryDelta::Revocation { .. }
+                | RegistryDelta::Delegation { .. }
+                | RegistryDelta::EscrowOpen(_) => {}
+            }
+        }
+    }
+
+    /// Notes what somebody had before the entry at `place` and does not have after it, or not as long. An
+    /// earlier end counts now, because on that day there is no entry.
+    pub(crate) fn note_loss(&mut self, place: ChainSeq, before: &Reach, after: &Reach) {
+        let member = before.member.filter(|_| after.member.is_none());
+        let shorter = |(id, until): &(&GroupId, &Until)| after.groups.get(*id) < Some(*until);
+        let groups: BTreeSet<GroupId> = before
+            .groups
+            .iter()
+            .filter(shorter)
+            .map(|(id, _)| *id)
+            .collect();
+        if member.is_some() || !groups.is_empty() {
+            self.losses.push(Loss {
+                at: place,
+                member,
+                groups,
+            });
+        }
+    }
+}
+
+impl TeamState {
+    /// What the subject of an op can get at. Asked before the entry and after it, the difference is what
+    /// the entry took away. An op that takes nothing from anybody has no subject here.
+    pub(crate) fn reach_of(&self, op: &Op, now: Stamp) -> Reach {
+        match op {
+            Op::MemberRole { member, .. }
+            | Op::MemberSuspend { member }
+            | Op::MemberRemove { member }
+            | Op::GroupMember { member, .. }
+            | Op::GroupRole { member, .. } => self.reach_of_member(member, now),
+            // Whoever has the device could do everything that the member can.
+            Op::DeviceRemove { device } => match self.device(device) {
+                Some(found) if found.state != DeviceState::Revoked => {
+                    self.reach_of_member(&found.member, now)
+                }
+                Some(_) | None => Reach::default(),
+            },
+            // Everybody below it loses the groups that were above it.
+            Op::GroupMove { group, .. } => Reach::of_groups(self.with_those_above(group)),
+            // The everyone group holds people without a row for each of them.
+            Op::GroupKind { group, .. } => match self.groups().kind_of(group) {
+                GroupKind::Everyone => Reach::of_groups([*group]),
+                GroupKind::Team | GroupKind::Department | GroupKind::Project => Reach::default(),
+            },
+            Op::Genesis { .. }
+            | Op::DeviceAdd { .. }
+            | Op::MemberInvite { .. }
+            | Op::MemberJoin { .. }
+            | Op::MemberManaged { .. }
+            | Op::GroupCreate { .. }
+            | Op::PolicySet { .. }
+            | Op::EscrowSet { .. }
+            | Op::AuditKeySet { .. }
+            | Op::AdminQuorumSet { .. }
+            | Op::EscrowOpen { .. }
+            | Op::Delegate { .. }
+            | Op::Entitlement { .. }
+            | Op::App { .. }
+            | Op::GroupRename { .. }
+            | Op::GroupState { .. } => Reach::default(),
+        }
+    }
+
+    fn reach_of_member(&self, id: &MemberId, now: Stamp) -> Reach {
+        let member = match self.member(id) {
+            Some(member) if member.state == MemberState::Active => member,
+            Some(_) | None => return Reach::default(),
+        };
+        let mut reach = Reach {
+            member: Some(*id),
+            groups: BTreeMap::new(),
+        };
+        for direct in self.groups().groups_of(id).into_iter().flatten() {
+            let until = Until::from(self.groups().member_facts(direct, id).ends);
+            if !until.holds_at(now) {
+                continue;
+            }
+            // Of several ways to a group the one that lasts longest counts.
+            for group in self.with_those_above(direct) {
+                let held = reach.groups.entry(group).or_insert(until);
+                *held = until.max(*held);
+            }
+        }
+        if counts_for_everyone(member.kind, member.state, member.role) {
+            let everyone = self.everyone_group();
+            reach
+                .groups
+                .extend(everyone.map(|group| (group, Until::Always)));
+        }
+        reach
+    }
+
+    /// The group and all groups above it.
+    fn with_those_above(&self, group: &GroupId) -> impl Iterator<Item = GroupId> {
+        let parent = |id: &GroupId| self.groups().get(id)?.parent;
+        upwards([*group], true, parent).into_keys()
+    }
+
+    /// The team as it stood after the entry at `place`.
+    ///
+    /// # Errors
+    ///
+    /// [`NotReadSoFar`]: this state has not come to that place.
+    ///
+    /// Implements planning/architecture.md section 5.9 (an entry of a space's log is looked up at a place
+    /// of the team log).
+    ///
+    /// Caller: `azlin_spaces::Writers`; the node and the device where they answer for an earlier place
+    /// (SPACES-APPLY).
+    pub fn at_place(&self, place: ChainSeq) -> Result<Then<'_>, NotReadSoFar> {
+        let stamps = &self.past.stamps;
+        match stamps.binary_search_by_key(&place, |(at, _)| *at) {
+            Ok(index) => match stamps.get(index) {
+                Some((_, stamp)) => Ok(Then {
+                    state: self,
+                    place,
+                    stamp: *stamp,
+                }),
+                None => Err(NotReadSoFar { asked: place }),
+            },
+            Err(_) => Err(NotReadSoFar { asked: place }),
+        }
+    }
+
+    /// The place of the last entry that the leader stamped before `stamp`; `None` when there is none. A
+    /// device that checks an old member list of a space answers for each entry with the team at this place.
+    ///
+    /// Implements planning/architecture.md section 5.9.
+    ///
+    /// Caller: the check of an old member list (SPACES-APPLY).
+    pub fn last_place_before(&self, stamp: Stamp) -> Option<ChainSeq> {
+        let stamps = &self.past.stamps;
+        let after = stamps.partition_point(|(_, at)| *at < stamp);
+        stamps.get(after.checked_sub(1)?).map(|(place, _)| *place)
+    }
+}
+
+/// The team at one place of its log ([`TeamState::at_place`]).
+///
+/// Implements planning/architecture.md section 5.9.
+///
+/// Caller: `azlin_spaces::Writers`, SPACES-APPLY.
+#[derive(Clone, Copy, Debug)]
+pub struct Then<'a> {
+    state: &'a TeamState,
+    place: ChainSeq,
+    stamp: Stamp,
+}
+
+impl<'a> Then<'a> {
+    /// The place.
+    pub fn place(&self) -> ChainSeq {
+        self.place
+    }
+
+    /// The leader's stamp of the entry at this place: the earliest time at which the team stood so.
+    pub fn stamp(&self) -> Stamp {
+        self.stamp
+    }
+
+    /// The member; `None` when the log did not have it yet.
+    pub fn member(&self, id: &MemberId) -> Option<MemberThen> {
+        let line = self.state.past.members.get(id)?;
+        line.at(self.place).copied()
+    }
+
+    /// Whether the member could act at `now`: it had joined, was neither suspended nor removed, and an app
+    /// had not come to its end.
+    pub fn is_active(&self, id: &MemberId, now: Stamp) -> bool {
+        let joined = self
+            .member(id)
+            .is_some_and(|member| member.state == MemberState::Active);
+        let ends = self
+            .state
+            .member(id)
+            .and_then(|member| member.app.as_ref()?.expires_at);
+        joined && ends.is_none_or(|ends| now < ends)
+    }
+
+    /// The device; `None` when the log did not have it yet.
+    pub fn device(&self, id: &DeviceId) -> Option<DeviceThen<'a>> {
+        let state = *self.state.past.devices.get(id)?.at(self.place)?;
+        let device = self.state.device(id)?;
+        Some(DeviceThen {
+            member: device.member,
+            keys: &device.keys,
+            state,
+        })
+    }
+
+    /// Whether the group existed.
+    pub fn has_group(&self, id: &GroupId) -> bool {
+        self.above(id).is_some()
+    }
+
+    /// The group above this one, if the group existed.
+    fn above(&self, id: &GroupId) -> Option<&Option<GroupId>> {
+        self.state.past.parents.get(id)?.at(self.place)
+    }
+
+    /// The groups that the member was in at `now`, directly or through nesting, sorted by id. The same
+    /// rules as [`TeamState::effective_groups`]. Empty for a member that was not active.
+    pub fn groups_of(&self, id: &MemberId, now: Stamp) -> Vec<GroupId> {
+        let past = &self.state.past;
+        let Some(member) = self.member(id) else {
+            return Vec::new();
+        };
+        if member.state != MemberState::Active {
+            return Vec::new();
+        }
+        let direct = past.memberships.get(id).into_iter().flatten();
+        let direct = direct.filter_map(|(group, line)| match line.at(self.place)? {
+            Direct::In(until) if until.holds_at(now) => Some(*group),
+            Direct::In(_) | Direct::Out => None,
+        });
+        let mut groups = upwards(direct, goes_up(member.role), |group| *self.above(group)?);
+        let kind = self.state.member(id).map(|member| member.kind);
+        if kind.is_some_and(|kind| counts_for_everyone(kind, member.state, member.role)) {
+            let mut kinds = past.kinds.iter();
+            let found = kinds.find(|(_, line)| line.at(self.place) == Some(&GroupKind::Everyone));
+            groups.extend(found.map(|(group, _)| (*group, 0)));
+        }
+        groups.into_keys().collect()
+    }
+
+    /// Everybody who lost something after `place` and not after the place of this view, oldest first.
+    ///
+    /// Implements planning/architecture.md section 5.6 (a new key names a place of the team log).
+    ///
+    /// Caller: `azlin_spaces::AccountView::taken_out_after` (SPACES-APPLY, TEAMLOG-APPLY).
+    pub fn taken_out_after(&self, place: ChainSeq) -> impl Iterator<Item = &'a Loss> + 'a {
+        let losses = &self.state.past.losses;
+        let last = self.place;
+        let from = losses.partition_point(|loss| loss.at <= place);
+        let later = losses.get(from..).unwrap_or_default();
+        later.iter().take_while(move |loss| loss.at <= last)
+    }
+}

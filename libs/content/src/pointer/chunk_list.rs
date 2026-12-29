@@ -9,8 +9,8 @@
 //! XChaCha20-Poly1305 under a subkey of `K_seal`) with the context
 //! `"azlin 2026-11 chunk list seal v1" || space_id`, so an object of one space does not open in another.
 //! The pointer names it by [`ChunkListRef`]: `name` is the BLAKE3 hash of the sealed bytes (the name the
-//! store keeps), `count` the number of references and `total_raw` the sum of their raw lengths; the
-//! pointer is signed, so the object a signed pointer names cannot be swapped.
+//! store keeps), `count` the number of references and `total_raw` the sum of their raw lengths. A
+//! pointer with another list is another version of the file (see "Who made it" in the `pointer` module).
 //!
 //! WHAT IS CHECKED, IN THIS ORDER, before anything is allocated for the list: the declared `count` is
 //! more than `INLINE_MAX_CHUNKS` and at most `MAX_FILE_CHUNKS`; the declared total is possible for that
@@ -22,7 +22,7 @@
 //!
 //! MEMORY: a decoded list costs about 70 bytes per chunk in the result and a few times that while the
 //! tree is read (1 million chunks, a file of about 1 TiB, is a few hundred MiB for a moment); at the cap
-//! `MAX_FILE_CHUNKS` it is a few GiB. The bound is the DECLARED count of a signed pointer, never the size
+//! `MAX_FILE_CHUNKS` it is a few GiB. The bound is the count that the pointer DECLARES, never the size
 //! of the bytes a server sends (DRIFT X-DELTA-W1S14D-12).
 
 use azlin_cbor::{decode_secret, encode, IntMap, IntMapBuilder, Limits, SecretValue, Value};
@@ -61,8 +61,8 @@ const HEADER_BYTES: u64 = 16;
 /// a context that is authenticated and not stored (INT-S14-1 adapts azlin-storage's `meta::Sealer`, whose
 /// `seal` and `open` have this shape).
 ///
-/// The contract (DRIFT X-DELTA-W1S14D-14): `open(context, sealed)` returns the plaintext of what `seal(context, plaintext)` made, and
-/// an error for anything else: another context, another key, any changed byte; the sealed object is never
+/// The contract (DRIFT X-DELTA-W1S14D-14): `open(context, sealed)` returns the plaintext of what
+/// `seal(context, plaintext)` made, and an error for anything else: another context, another key, any changed byte; the sealed object is never
 /// shorter than its plaintext and adds at most `MAX_SEAL_OVERHEAD` bytes; the plaintext comes back in a
 /// wiped-on-drop buffer.
 ///
@@ -182,8 +182,8 @@ pub fn encode_chunk_list(
     Ok((sealed, list))
 }
 
-/// Reads the chunk references of a huge file from its sealed object, checked against what the signed
-/// pointer declares (`r`). In this order (see the module documentation): the declared count and total
+/// Reads the chunk references of a huge file from its sealed object, checked against what the pointer
+/// declares (`r`). In this order (see the module documentation): the declared count and total
 /// (`ObjectTooSmall`, `TooManyChunks`, `ListTotal`), the length of `sealed` (`ListTooLong`), its BLAKE3
 /// against `r.name` (`ListName`: a spliced or substituted object), the sealer (`Seal`: another space, a
 /// wrong key, a flipped bit), the CBOR and its version (`Cbor`, `Shape`, `NewerList`), the number of

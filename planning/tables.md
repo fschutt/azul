@@ -1078,7 +1078,7 @@ original layout). The bullet versions are in architecture.md.
 | `v`, `size`, `mtime`, `mode`, `blake3` of the original |
 | `transform` and its parameters |
 | `chunks`: `(full hash, raw length, pack, offset, stored length)`, or a chunk-list object for huge files |
-| `author_device`, `sig` |
+| `author_device`; no signature, the signed entry of the space's log lists the version (5.9) |
 | `previews` `(kind, w, h, chunk refs)` |
 | `streams` (HLS-style renditions), `xattrs`, `labels` |
 | `derived`: `(extractor, model_id, model_version, record ref)` |
@@ -1508,7 +1508,7 @@ original layout). The bullet versions are in architecture.md.
 | A4 | **A journal** records every multi-step change before it starts: a download into its temp file, a conflict (copy uploaded, local rename, download), a move into the trash, a two-step case rename. At start, recovery finishes or rolls back what a crash left. Without it, a crash after a conflict's commit makes a second conflict copy | res-crash-points, res-kill9-random |
 | A5 | **Atomic download:** a temp file in the target's own folder (the same filesystem, never the system temp folder) is written while hashing. If the hash does not match, the temp file is removed. Otherwise the file is fsynced, the target is checked to be still as scanned, the temp file is renamed in and the folder is fsynced. The old version is whole until the rename | res-crash-points, res-disk-full, res-truncated-download, merge-sleep-resume, port-power-cut, sec-hardlink-outside |
 | A6 | **Upload of a file that holds still:** fstat before, hash while reading, fstat after (size, mtime, ctime, link count). It must equal what the scan hashed; a file deleted while read is not committed. A file modified within the settle period (2 s) is taken once it is quiet, and is never a delete meanwhile | res-changed-while-uploading, res-growing-file, sec-toctou-file-swap-upload |
-| A7 | **Commit:** packs first, then the repository's log entry with the signed pointers, then the head by `head_cas` with the expected version. A lost race reads the head again, merges again and retries; packs already stored stay. The repository names its format features, and a client that does not know one changes nothing | res-partition-mid-transfer, res-sleep-mid-commit, res-crash-points, delete-newer-format-readonly |
+| A7 | **Commit:** packs first, then the signed entry of the space's log (5.9), then the head by `head_cas` with the expected version. A lost race reads the head again, merges again and retries; packs already stored stay. The repository names its format features, and a client that does not know one changes nothing | res-partition-mid-transfer, res-sleep-mid-commit, res-crash-points, delete-newer-format-readonly |
 
 ### 6.10 table: the conflict rules C1-C4, with scenarios (also in bullets in architecture.md; the scenarios column is only here)
 

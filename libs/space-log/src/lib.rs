@@ -17,6 +17,8 @@
 //! | [`mod@check`] | from the opened bytes and the head to a [`Checked`], or a refusal |
 //! | [`walk`] | whether a newer entry goes on from the one that this device took last |
 //! | [`mod@part`] | the newest entry that two histories have in common |
+//! | [`versions`] | the versions of files that an entry brought: the list that it names |
+//! | [`origins`] | who wrote a version, and the table that says so for the ones from long ago |
 //! | [`new_key`] | what a node asks before it takes a new key of the space |
 //! | `testkit` | people with keys and a log in memory, for tests; only with the feature of that name |
 //!
@@ -26,6 +28,8 @@
 //!    [`Taken`] with a [`Checked`] in it, a [`Refusal`], or [`Unknown`] when something could not be read. Unknown is never "nothing new".
 //! 2. It asks [`goes_on`] whether the entry has the last one that this device took ([`Remembered`]) in its history.
 //! 3. It takes the files, and keeps [`Walk::remember`] for the next time.
+//! 4. It reads the lists of the new entries ([`Origins::read_on`]). From then on it can say who wrote each version of a file, and it shows
+//!    the red banner over a version when nobody signed for it ([`Origins::who_wrote`]).
 //!
 //! When the last entry that it took does not count any more, or is in no history of the new one, it asks [`part()`] for the newest entry
 //! that both have. From there it goes on, and what only this device has is offered again. So a file that a false entry took away comes
@@ -67,10 +71,12 @@ mod codec;
 pub mod entry;
 pub mod names;
 pub mod new_key;
+pub mod origins;
 pub mod part;
 pub mod space;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
+pub mod versions;
 pub mod walk;
 
 pub use body::{
@@ -80,6 +86,8 @@ pub use check::{check, Checked, Contradiction, Next, NotTaken, Refusal, Taken, U
 pub use entry::{MakeError, Written, ENTRY_V1};
 pub use names::{EntryName, EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
 pub use new_key::{may_name, HeadMove, MayWrite, NameAnother};
+pub use origins::{Doubt, NewTable, NoAuthor, NoTable, NotReadOn, Origins};
 pub use part::{part, Part, Parting};
 pub use space::{KeyChange, Members, Place, Space, Writer};
+pub use versions::{FileVersion, ListFault, Lists, TooManyVersions, VersionId, VersionList};
 pub use walk::{goes_on, Entries, GoesOn, Remembered, Step, Walk};

@@ -257,9 +257,15 @@ pub fn apply(state: &mut TeamState, a: Admitted) -> Effects {
     if state.is_empty() != matches!(a.op, Op::Genesis { .. }) {
         return Effects::not_applied();
     }
+    let before = state.reach_of(&a.op, a.stamp);
     match apply_op(state, &a) {
         Some(out) => {
             state.tip = next_tip;
+            let after = state.reach_of(&a.op, a.stamp);
+            state.past.note_loss(a.meta.seq, &before, &after);
+            state
+                .past
+                .note(a.meta.seq, a.stamp, &out.registry, &state.groups);
             let (subject, audience) = subject_of(&a.op);
             Effects {
                 registry: out.registry,

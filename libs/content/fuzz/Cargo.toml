@@ -14,7 +14,7 @@
 #     chunk_open         W1-S14b  `open_chunk` on a blob, `SealedChunk::from_stored`, `Chunker::feed`
 #     pack_header        W1-S14c  `PackHeader::parse`, `check_new_pack`
 #     pack_trailer       W1-S14c  `read_trailer`, `rebuild_entries`
-#     pointer_decode     W1-S14d  `PointerV2::from_cbor`, `verify`
+#     pointer_decode     W1-S14d  `PointerV2::from_cbor`
 #     chunk_list_decode  W1-S14d  `decode_chunk_list`
 #     index_shard        W1-S14e1 `ChunkIndex::from_shards`
 #     prune_journal      W1-S14e2 the prune journal's decoder

@@ -171,6 +171,19 @@ impl EntryRef {
         format!("log/{:016x}-{}", self.point.number.get(), self.name)
     }
 
+    /// The name of the sealed list of the versions that this entry brought ([`crate::VersionList`]). It lies beside the entry, so a device
+    /// that lost a race deletes both.
+    #[must_use]
+    pub fn versions_object(&self) -> String {
+        format!("{}.versions", self.object())
+    }
+
+    /// The name of the sealed table of a compaction or a checkpoint ([`crate::origins`]).
+    #[must_use]
+    pub fn origins_object(&self) -> String {
+        format!("{}.origins", self.object())
+    }
+
     /// The value of a head that points to this entry.
     #[must_use]
     pub fn to_head_value(&self) -> Vec<u8> {

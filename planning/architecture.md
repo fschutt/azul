@@ -3478,6 +3478,9 @@ flowchart TB
   - Nodes and devices refuse a new key whose place in the team log lies before the removal of somebody who had a right in
     the space. The author reads the team log again and signs the key anew.
   - After the new key a head below the named entry is refused.
+  - A later key names the same entry again or a newer one. After a restore the entry can be gone: key 2 names entry 100,
+    and the copy ends with entry 90. The next key then names 100 once more, so a removal need not wait until somebody
+    writes. It loses nothing, because the first entry after the restore has a number above 100.
 
 ### 5.7 Content: chunks, packs, delta sync
 
@@ -3514,7 +3517,8 @@ length)`. The server sees an opaque 4 MiB object, and a lost chunk index can be 
 - `v`, `size`, `mtime`, `mode` and the `blake3` of the original.
 - `transform` and its parameters.
 - `chunks`: `(full hash, raw length, pack, offset, stored length)`, or a chunk-list object for huge files.
-- `author_device` and `sig`.
+- `author_device`. A pointer has no signature. The entry of the space's log that brought the version is signed, and it
+  lists the version (5.9).
 - `previews`: `(kind, w, h, chunk refs)`.
 - `streams` (renditions in the style of HTTP Live Streaming (HLS)[^hls]), `xattrs`[^xattr] and `labels`.
 - `derived`: `(extractor, model_id, model_version, record ref)`.
@@ -3551,7 +3555,7 @@ sequenceDiagram
   R-->>D: the new ones
   D->>N: packs of the new chunks, mode a, b or c
   N-->>D: signed receipts
-  D->>N: repository pack and log entry with signed pointers
+  D->>N: repository pack with the pointers, and the signed log entry
   D->>H: head_cas with the expected version
   H-->>D: ok, or conflict: merge and retry
   H-->>O: watch event head_changed
@@ -3662,9 +3666,25 @@ that entry (`azlin-space-entry-v1`, suite 3).
 - A device takes a head only when the entry holds: the numbers and hashes fit, both signatures verify, and the author had
   the right to write there. Everything else is refused, and the window says why. When something cannot be read, the
   answer is "not known" and never "nothing new".
+- To look a place up, every device and every node keeps, beside the team as it is now, at which place each member, device
+  and group membership came and ended, and when each role in the space began. An author needs a role that reads and
+  writes: an uploader makes no entry. A place that was not read yet is "not known" and never "had no right".
+- A place says how much the author had read, and not what time it was. So a group membership with an end counts until one
+  of the two logs has an entry from after that day, and a new key of the space is one. A device in its hold (7.5) counts,
+  because no entry says when the hold is over; the nodes take nothing from it until then and give it no key.
 - Example: Bob left on Monday and still has the old key. On Tuesday he and a server put up a head without the file
   `contract.pdf`. Every device asks who signed the entry, and keeps the file.
 - A device that was away reads the checkpoints. Each names all entries since the one before it.
+- An entry names, by length and sum, a sealed list of the versions of files that it brought. A version is the SHA-384
+  hash of its pointer (5.7).
+- Compactions and checkpoints name a sealed table. It says for every version that the space keeps which entry brought
+  it, so a new device need not read all the lists. The table consists of pages, and a new table names the old pages
+  again when nothing in them has changed.
+- **Who wrote a version** is said by the entry that brought it. The device opens that entry, checks it, and looks whether
+  the version is in its list and whether the device named in the pointer has signed it. The table is only a hint where to
+  look: a table that names an entry of somebody else is refused, with a sentence that says so.
+- An entry and its list stay in the storage as long as one version that it brought is kept, over all compactions and
+  checkpoints.
 
 ### 5.10 The account policy (set by `policy_set`; groups inherit and may only tighten)
 
@@ -4024,8 +4044,9 @@ and a duplicate is recognized by its index.
   is an announced restore (`restore_as_of` for one space, the off-site copy for a server). The metadata group writes the
   record of it and the operator signs it with the map key; devices heal from that announcement only. A restore from the
   off-site copy re-anchors every position at once through its restore record (2.17), and the head of a space may then
-  point only to the entry that the record names. An owner who sets one space back to yesterday needs none of this: he
-  writes an ordinary new entry with yesterday's files.
+  point only to the entry that the record names. The restore of one space has one row, the log of that space. Member
+  lists and team logs do not go back with it, so a device goes on with them as before. An owner who sets one space back
+  to yesterday needs none of this: he writes an ordinary new entry with yesterday's files.
 - **What a device cannot notice**: a device that remembers nothing, on its first day for example, takes an older entry
   with its own old number, because the entry is real and only a newer one would prove that it is old. It knows of a newer
   one as far as the signed head of the space's chain says so, which is at most ten minutes old (5.9). A device that has
@@ -4827,7 +4848,7 @@ start - recover the journal - check the root - scan (descriptor-relative) - read
   - The result must equal what the scan hashed. A file deleted while it is read is not committed.
   - A file modified within the settle period (2 s) is taken once it is quiet, and is never a delete meanwhile.
 - **A7. Commit.**
-  - The engine commits the packs first, then the repository's log entry with the signed pointers, then the head by
+  - The engine commits the packs first, then the signed entry of the space's log (5.9), then the head by
     `head_cas`[^cas] with the expected version.
   - A lost race reads the head again, merges again and retries. Packs already stored stay.
   - The repository names its format features, and a client that does not know one changes nothing.
@@ -5312,10 +5333,14 @@ encrypts on send, with the automatic OpenPGP[^openpgp] and S/MIME[^smime] of 6.3
   Resource Sharing (CORS)[^cors] headers, so a web page cannot reach it, not even by DNS rebinding[^dns-rebinding].
 - It runs on the desktop only: phones run no background services.
 
-**Content placed with a stolen key** gets a minimal protection on the device. Every file version's pointer is signed by
-the device that wrote it (5.7). The app checks that the signer was a device active in the registry at that time.
-- A version signed by an unknown or revoked device, or not signed, shows a red banner, never opens or runs on a
-  double-click, and is listed in the space's activity as an unverified change.
+**Content placed with a stolen key** gets a minimal protection on the device. Every file version's pointer names the
+device that wrote it (5.7), and that device has signed the entry of the space's log that brought the version (5.9). The
+app opens that entry and checks both, and that the device had the right to write there.
+- A version that no entry brought shows a red banner, never opens or runs on a double-click, and is listed in the
+  space's activity as an unverified change. The same goes for a version whose entry was signed by another device, by an
+  unknown one or by one that may not write any more.
+- When the entry cannot be fetched now, for example without a connection, the app says that the author is not known yet.
+  It shows no banner then, and no name either.
 - A program, script or macro document changed by a device that is not one of the user's own gets the quarantine
   mark[^quarantine-mark] (S18), even inside the user's own spaces.
 
