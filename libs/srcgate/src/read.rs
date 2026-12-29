@@ -198,16 +198,19 @@ pub static PROGRAMS: &[Root] = &[
     Root { dir: "libs", min_files: 500 },
     Root { dir: "libs/azci-tools", min_files: 1 },
     Root { dir: "scripts/ci/ssh_phone_proof", min_files: 1 },
-    Root { dir: "webrender", min_files: 40 },
+    Root { dir: "webrender/api", min_files: 8 },
+    Root { dir: "webrender/build", min_files: 3 },
+    Root { dir: "webrender/core", min_files: 40 },
+    Root { dir: "webrender/glyph", min_files: 3 },
 ];
 
 /// The engine and the program that makes its bindings and the site.
 pub static ENGINE: &[Root] = &[
-    Root { dir: "core", min_files: 20 },
-    Root { dir: "css", min_files: 5 },
-    Root { dir: "dll", min_files: 100 },
-    Root { dir: "doc", min_files: 5 },
-    Root { dir: "layout", min_files: 50 },
+    Root { dir: "core/src", min_files: 20 },
+    Root { dir: "css/src", min_files: 5 },
+    Root { dir: "dll/src", min_files: 100 },
+    Root { dir: "doc/src", min_files: 5 },
+    Root { dir: "layout/src", min_files: 50 },
 ];
 
 /// Every file below `base`, from `base` and in the order of the alphabet. Folders that a build makes (cargo marks them with a file
