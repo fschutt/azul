@@ -47,7 +47,7 @@ use azlin_known::{Read, Why};
 use azlin_regbase::SignerPublic;
 use azlin_seams::{AccountId, ChainSeq, DeviceId, MemberId, UnixTime};
 use azlin_space_log::{Author, Home, KeyChange, MayWrite, Members, Position, WithTheKey, Writer};
-use azlin_teamlog::{Counts, DeviceState, LostBy, PublicKeys, TeamState, Then};
+use azlin_teamlog::{Counts, DeviceState, LostBy, NotReadSoFar, PublicKeys, TeamState, Then};
 use azul_crypto::registry::SUITE_STRONG_1024;
 
 use crate::grant::Grantee;
@@ -274,8 +274,8 @@ impl<'a> Writers<'a> {
     /// Somebody who lost a right and has it again is among them. In between he had none, and only the new
     /// key says so.
     ///
-    /// [`Read::NotKnown`]: the member list or the log of the team is not at hand. Of a guest whose team's
-    /// log is not at hand nothing is said.
+    /// [`Read::NotKnown`]: the member list or the log of the team is not at hand, or the log was not read as
+    /// far back as this needs. Of a guest whose team's log is not at hand nothing is said.
     ///
     /// Implements planning/architecture.md section 5.6 ("When a new key is due").
     ///
@@ -284,12 +284,12 @@ impl<'a> Writers<'a> {
         if self.space.archived().is_some() {
             return Read::Known(Vec::new());
         }
-        if self.team(self.space.account).is_none() {
+        let Some(own) = self.team(self.space.account) else {
             return Read::NotKnown(Why::NoAnswer);
-        }
+        };
         let newest_key = self.space.key_changes().last();
         let place = newest_key.map_or(ChainSeq::MIN, |change| change.at.space_chain);
-        self.entry_at(place).map(|key| {
+        self.entry_at(place).and_then(|key| {
             let by_the_list = self.space.due.iter().map(|raised| Due {
                 since: raised.since,
                 reason: DueReason::Grant {
@@ -298,26 +298,85 @@ impl<'a> Writers<'a> {
                 },
             });
             let mut due: BTreeSet<Due> = by_the_list.collect();
+            match self.ended_uploads(own, key) {
+                Ok(ended) => due.extend(ended),
+                Err(NotReadSoFar { .. }) => return Read::NotKnown(Why::NoAnswer),
+            }
             for team in self.teams.iter().copied() {
-                due.extend(self.taken_out(team, key));
+                match self.taken_out(team, key) {
+                    Ok(out) => due.extend(out),
+                    Err(NotReadSoFar { .. }) if team.account() != own.account() => {}
+                    Err(NotReadSoFar { .. }) => return Read::NotKnown(Why::NoAnswer),
+                }
                 due.extend(self.ended_on_a_day(team, key));
             }
-            due.into_iter().collect()
+            Read::Known(due.into_iter().collect())
         })
     }
 
-    /// Everybody who lost a right in the space with an entry of the team's log since this key.
-    fn taken_out(&self, team: &'a TeamState, key: &EntryRecord) -> Vec<Due> {
-        let account = team.account();
-        let newest = team.head().and_then(|head| team.at_place(head.seq).ok());
-        let losses = newest
-            .into_iter()
-            .flat_map(|newest| newest.taken_out_after(ChainSeq::MIN));
+    /// The entries of the member list since this key that ended a grant which only writes, when somebody could
+    /// make entries with it.
+    ///
+    /// Such a grant needs another one beside it that reads, and only who knows the groups sees the two
+    /// together. So [`SpaceState::rekey_due`] does not have this reason. Example: Bob is a viewer, and his
+    /// group "sales" is an uploader, so he may change files. Then "sales" has no role any more. Bob has the
+    /// key, and his entries from before would count for ever. Somebody in "sales" who is no viewer never had
+    /// the key, and for him alone the space needs no new one.
+    fn ended_uploads(
+        &self,
+        team: &'a TeamState,
+        key: &EntryRecord,
+    ) -> Result<Vec<Due>, NotReadSoFar> {
         let mut due = Vec::new();
-        for loss in losses {
-            let Some((before, after)) = around(team, loss.at) else {
+        let entries = self.space.chain.entries().iter();
+        for entry in entries.filter(|entry| entry.seq > key.seq) {
+            let grantee = match &entry.op {
+                SpaceOp::Grant { grantee, .. } | SpaceOp::Revoke { grantee } => *grantee,
+                SpaceOp::Create { .. } | SpaceOp::Rekey { .. } | SpaceOp::History { .. } => {
+                    continue
+                }
+            };
+            let Some(earlier) = place_before(entry.seq) else {
                 continue;
             };
+            let had = self.caps_at(&grantee, earlier);
+            let has = self.caps_at(&grantee, entry.seq);
+            if had.can_read() || !had.can_write() || has.can_write() {
+                continue;
+            }
+            // An entry of the team's log can have the same second, and nobody knows which one was first.
+            let ends = [entry.at, a_second_after(entry.at)];
+            let places = ends
+                .into_iter()
+                .filter_map(|end| team.last_place_before(end));
+            for place in places {
+                let then = team.at_place(place)?;
+                let caps = |member: &MemberId, place: ChainSeq| {
+                    self.caps((team.account(), member), &then, place, entry.at)
+                };
+                let mut all = team.members().map(|member| member.id);
+                if all.any(|id| lost_a_right(caps(&id, earlier), caps(&id, entry.seq))) {
+                    due.push(Due {
+                        since: entry.at,
+                        reason: DueReason::Grant {
+                            grantee,
+                            reason: RekeyReason::Removal,
+                        },
+                    });
+                }
+            }
+        }
+        Ok(due)
+    }
+
+    /// Everybody who lost a right in the space with an entry of the team's log since this key.
+    fn taken_out(&self, team: &'a TeamState, key: &EntryRecord) -> Result<Vec<Due>, NotReadSoFar> {
+        let account = team.account();
+        let head = team.head().map_or(ChainSeq::MIN, |head| head.seq);
+        let newest = team.at_place(head)?;
+        let mut due = Vec::new();
+        for loss in newest.taken_out_after(ChainSeq::MIN) {
+            let after = team.at_place(loss.at)?;
             // The key says how far its author had read the log of the team. For the log of a guest, and for
             // the first key of the space, only the time says it. Of two things in the same second nobody
             // knows which was first, and one key more does no harm.
@@ -328,11 +387,16 @@ impl<'a> Writers<'a> {
             if is_known_to_the_key {
                 continue;
             }
+            // Before the first entry there was no team.
+            let Some(earlier) = place_before(loss.at) else {
+                continue;
+            };
+            let before = team.at_place(earlier)?;
             // Whoever made the key can have missed an entry from before it. Then the space needs the next
             // one from the moment on at which it had this one, for what the lists said at that moment.
             let since = after.stamp().max(key.at);
             let Some((place, _)) = self.lists_on(team, since) else {
-                continue;
+                return Err(NotReadSoFar { asked: loss.at });
             };
             let caps = |then: &Then<'_>, member: &MemberId| {
                 self.caps((account, member), then, place, since)
@@ -367,7 +431,7 @@ impl<'a> Writers<'a> {
                 }
             }
         }
-        due
+        Ok(due)
     }
 
     /// Everybody whose right in the space has ended on its day since this key. No entry says so.
@@ -447,12 +511,9 @@ fn lost_a_right(before: Caps, after: Caps) -> bool {
     lost(Caps::can_read) || lost(Caps::can_make_entries)
 }
 
-/// The team as it stood before the entry at this place of its log, and after it.
-fn around(team: &TeamState, at: ChainSeq) -> Option<(Then<'_>, Then<'_>)> {
-    let earlier = ChainSeq::new(at.get().checked_sub(1)?);
-    let before = team.at_place(earlier).ok()?;
-    let after = team.at_place(at).ok()?;
-    Some((before, after))
+/// The place before this one; `None` before the first entry.
+fn place_before(place: ChainSeq) -> Option<ChainSeq> {
+    place.get().checked_sub(1).map(ChainSeq::new)
 }
 
 fn a_second_after(time: UnixTime) -> UnixTime {
