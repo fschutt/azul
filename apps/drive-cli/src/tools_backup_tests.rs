@@ -928,7 +928,9 @@ fn a_job_of_root_does_nothing_that_a_config_file_of_a_user_says() {
     let mut w = world_with_ada("backup-job-root-config");
     let theirs = w.path("ada-chose-this");
     let text = format!("AZDRIVE_STATE_DIR={0}\nAZDRIVE_PROM_DIR={0}\nAZDRIVE_PING_URL=https://ada.example/call\n", text_of(&theirs));
-    let config = w.write("root/home/ada/backup.env", text.as_bytes());
+    // azdrive itself writes no file into a folder that is open to everybody
+    let config = w.path("root/home/ada/backup.env");
+    fs::write(&config, text).unwrap();
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
     job_of_root(&mut w, "nightly", &format!("backup\ncommand\n--set\nshop\n--config\n{}\n--\n/usr/bin/gen\n", text_of(&config)));
     // no variable of the run stands above what the file says

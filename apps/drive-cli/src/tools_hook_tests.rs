@@ -786,6 +786,8 @@ fn the_arguments_of_an_install_are_checked() {
         (&["hook", "install", "x", "--run-as", "-root", "--", "backup", "db", "sqlite", "/x.db"], "not a user name"),
         (&["hook", "install", "x", "--user", "--run-as", "postgres", "--", "backup", "db", "sqlite", "/x.db"], "system scope"),
         (&["hook", "install", "x", "--exe", "azdrive", "--", "backup", "db", "sqlite", "/x.db"], "absolute path"),
+        (&["hook", "install", "x", "--user", "--exe", "azdrive", "--", "backup", "db", "sqlite", "/x.db"], "absolute path"),
+        (&["hook", "install", "x", "--user", "--", "backup", "db", "sqlite", "app.db"], "sqlite file takes an absolute path"),
         (&["hook", "install", "x", "--", "put", "-", "a"], "starts with backup db"),
         (&["hook", "install", "x", "--", "backup", "run", "y"], "starts with backup db"),
         (&["hook", "install", "x", "--", "backup", "db", "postgres", "shop", "--password-file", "pw"], "absolute path"),
@@ -802,7 +804,7 @@ fn the_arguments_of_an_install_are_checked() {
     }
     let comment = w.run(&["hook", "install", "x", "--user", "--", "backup", "command", "--set", "a", "--pre", "#x", "--", "tar"], b"");
     assert_eq!(comment.code, 64, "{}", comment.stderr);
-    assert!(runs(&w).is_empty());
+    assert_eq!(runs(&w), Vec::<String>::new());
 }
 
 #[test]

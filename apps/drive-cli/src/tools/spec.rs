@@ -95,7 +95,7 @@ macro_rules! backup_flags {
                 long: "post",
                 short: None,
                 value: Some("COMMAND"),
-                help: "run this shell command after the backup, with AZDRIVE_BACKUP_STATUS (ok or failed) and AZDRIVE_BACKUP_KEY set; when it fails, no old backup is removed",
+                help: "run this shell command after the backup, with AZDRIVE_BACKUP_STATUS (ok or failed) and AZDRIVE_BACKUP_KEY set; when it fails, the old backups all stay",
             },
             FlagSpec {
                 long: "prom-dir",
@@ -656,7 +656,7 @@ Opening needs the secret key, so run it on the computer that holds it.",
         details: "Opens the backup with the owner's secret key and gives it to the restore tool of the \
 engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb, sqlite3 for an SQL dump of sqlite. A \
 sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or \
-a set name for its newest backup. When the newest one is a copy of a damaged database, or was made without its --pre and --post, the command stops \
+a set name for its newest backup. When the newest one is a copy of a damaged database, or was made with its --pre and --post left out, the command stops \
 with exit 65 and names it and the last good one: give the name of the one to take.\n\n\
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that \
 checks out reaches a database. The database gets it from a second read, which is compared with the first: when the storage \
@@ -857,9 +857,9 @@ files as they are. azdrive hook uninstall takes it all away. Times are the local
 The job gets the PATH of the install, so the dump tools are found.\n\n\
 A job of the system names its user with --run-as; for root write --run-as root. Only root, or that user, may be able to \
 change what the job starts: the program after -- has its full path, and it, each argument with a / in it (a web address aside) and every folder above \
-them belong to root or to that user. As root the job runs no text (sh -c) and no program that starts another one (env, sudo): \
+them belong to root or to that user. In a job of root a text (sh -c) and a program that starts another one (env, sudo) are refused: \
 put such a command into a script that belongs to root. The same holds for --pre and --post, and for the files of --config, --link and --recipient. Each run checks this \
-again. When --pre or --post does not pass, neither of them runs: the backup is made, no old one is removed, and the run ends with code 1.\n\n\
+again. When --pre or --post is refused, both are left out: the backup is made, the old ones all stay, and the run ends with code 1.\n\n\
 The job runs from another folder than yours: files in the backup after -- take absolute paths. \
 A user hook of systemd runs only while the user is logged in, unless root runs \
 loginctl enable-linger USER.",

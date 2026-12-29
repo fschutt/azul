@@ -277,12 +277,12 @@ fn target(cx: &Ctx<'_, '_>, job: &str, scope: Scope) -> Result<Target, Failure> 
             return Err(Failure::usage(format!("--run-as: \"{user}\" is not a user name")));
         }
     }
-    let (scheduler, why) = choose(want, scope, &gather(cx, scope))?;
     let exe = match cx.parsed.value("exe") {
         Some(path) if Path::new(path).is_absolute() => PathBuf::from(path),
         Some(path) => return Err(Failure::usage(format!("--exe takes an absolute path, not \"{path}\""))),
         None => cx.parts.platform.exe.clone(),
     };
+    let (scheduler, why) = choose(want, scope, &gather(cx, scope))?;
     let (config_dir, state_dir) = config_and_state(&cx.parts.vars, scope, job);
     let unit_dir = unit_dir_of(&cx.parts.vars, scheduler, scope)?;
     let domain = match scheduler {
@@ -954,11 +954,13 @@ fn check_job_args(words_of_job: &[String]) -> Result<(), Failure> {
 pub fn install(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let job = job_name(cx, "hook install")?;
     let scope = scope_of(cx)?;
-    let mut t = target(cx, &job, scope)?;
+    // The arguments first: to find the scheduler of a user, `systemctl` is started.
     let job_args = (!cx.parsed.rest.is_empty()).then(|| cx.parsed.rest.clone());
     if let Some(args) = &job_args {
         check_job_args(args)?;
+        units::job_file(&job, args)?;
     }
+    let mut t = target(cx, &job, scope)?;
     let left_out = match t.scope {
         Scope::System => for_the_system(cx, &mut t, job_args.as_deref())?,
         Scope::User => Vec::new(),
