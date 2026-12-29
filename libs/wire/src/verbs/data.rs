@@ -2,20 +2,26 @@
 
 use azlin_content::{pack::pack_id, PackId, PackName};
 use azlin_contract::native::Verb;
-use azlin_regbase::{LeaderTime, SpaceId};
-use azlin_seams::RestoreEpoch;
+use azlin_regbase::{AccountId, LeaderTime, SpaceId};
+use azlin_seams::{ChainSeq, Hash48, KeyId, RestoreEpoch};
 
 use crate::{
     bad::Bad,
     body::BodyLength,
     head::Header,
     ids::{
-        DropId, LogName, MapEpoch, ObjectName, ObjectVersion, RecordNumber, RepositoryName,
-        RequestId, UploadId,
+        DropId, HeadNumber, LogName, MapEpoch, ObjectName, ObjectVersion, RecordNumber,
+        RepositoryName, RequestId, TreeHash, UploadId,
     },
-    limits::{NAMES_MOST, OBJECT_MOST, RESTORE_MOST},
+    limits::{
+        NAMES_MOST, OBJECT_MOST, RESTORED_ROWS_MOST, RESTORE_MOST, RESTORE_SIGNERS_MOST,
+        TREE_PATH_MOST,
+    },
     question::{Answer, Ask},
-    values::{Count, List, ObjectLength, ReadBytes, ReadLength, WhyNotKnown},
+    values::{
+        Count, List, ObjectLength, ReadBytes, ReadLength, Signatures, TreePlace, TreeRows,
+        WhyNotKnown,
+    },
 };
 
 // ---- pack_put ----
@@ -151,7 +157,7 @@ choice! {
         3 Drop { request: RequestId, drop: DropId },
         /// The signed record of the restore with this number, and what it says about this space, with the proofs that it does. A device that reads a higher
         /// number of restores in the answer to `head_get` asks for it, and believes the number only when all of this verifies. For a number that the
-        /// cluster never announced the answer is `not_found`.
+        /// cluster never announced the answer is `not_found`. The body is a [`SignedRestore`].
         4 Restore { number: RestoreEpoch },
     }
 }
@@ -224,6 +230,61 @@ impl ObjectGetAnswer {
         } else {
             Err(Bad::NotAllowed { field: "length" })
         }
+    }
+}
+
+// ---- the body of object_get for a restore ----
+
+choice! {
+    /// What was left after a restore of one log. There is no row for a log that the restore does not have.
+    #[derive(Copy)]
+    Survived {
+        /// The team log of the account ends with this entry.
+        1 TeamLog { account: AccountId, seq: ChainSeq, hash: Hash48 },
+        /// The chain of the space ends with this entry.
+        2 SpaceChain { space: SpaceId, seq: ChainSeq, hash: Hash48 },
+        /// The log of the space ends with this entry, so its files are what the entry says. The hash is that of the opened entry, not the one in a head.
+        3 SpaceLog { space: SpaceId, number: HeadNumber, hash: Hash48 },
+        /// The space was there and had no entry yet.
+        4 EmptyLog { space: SpaceId },
+    }
+}
+
+header! {
+    /// A row of a restore with the proof that it stands in the signed tree.
+    RestoredRow {
+        1 must row: Survived,
+        2 must place: TreePlace,
+        /// The hashes beside the way from the row to the root, beginning at the row.
+        3 must path: List<TreeHash, 0, TREE_PATH_MOST>,
+    }
+}
+
+header! {
+    /// Who signed a restore, and the signature.
+    RestoreSigned {
+        1 must key: KeyId,
+        2 must signatures: Signatures,
+    }
+}
+
+header! {
+    /// The body of the answer to `object_get` for [`Wanted::Restore`]: the record of a restore, and those of its rows that belong to the space that was
+    /// asked for. The number, the time, the count of the rows and the root are what is signed, under `azlin_chain::RESTORE_RECORD_V1`.
+    ///
+    /// Example: the storage burnt down on Friday, and the newest copy is of Thursday. A device has seen the entry 10 of a log that ends with 6 now. It
+    /// takes the 6 only with this document. A guest of the space gets the rows of this space and does not learn which others there are.
+    ///
+    /// Nothing in it is checked here but its form. `azlin_chain::verify_record` checks the signatures, the order of the rows and their proofs.
+    SignedRestore {
+        1 must number: RestoreEpoch,
+        2 must time: LeaderTime,
+        3 must rows: TreeRows,
+        4 must root: TreeHash,
+        /// Only keys that sign the map of the cluster count, so a signature of the metadata group has no place here.
+        5 must signed: List<RestoreSigned, 1, RESTORE_SIGNERS_MOST>,
+        /// The team log of the account is among them only for a member of it.
+        6 must shown: List<RestoredRow, 0, RESTORED_ROWS_MOST>,
     }
 }
 

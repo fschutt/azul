@@ -114,6 +114,10 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "the operator's order to set a space back to a time, `restore_as_of` (5.13)",
     ),
     proposed(
+        "azlin-restore-record-v1",
+        "the record of a restore: its number, the time and the root over its rows (2.17), signed by the operator with the map key",
+    ),
+    proposed(
         "azlin-promote-order-v1",
         "the order that makes another region the home of a space, `space_promote` (2.10)",
     ),
