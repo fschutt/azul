@@ -107,31 +107,36 @@ fn each_process_node_has_its_own_udp_port_on_this_computer_and_a_vm_the_servers(
     assert_eq!(here, None);
 }
 
-/// The keys that a node trusts reach its node.toml before it starts, and nothing else there changes. A
-/// node without the door gets none.
+/// The keys that a node trusts reach its node.toml before it starts, and the root of the map too. Nothing
+/// else there changes. A node without the door gets no keys for it.
 #[test]
 fn the_keys_a_node_trusts_are_in_its_node_toml_before_it_starts() {
     use azlin_proto::node_toml::{AnchorKey, IdentityAnchor};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("node.toml");
     let read = || NodeToml::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let trusted = |byte: u8| AnchorsToml {
-        identity: vec![IdentityAnchor {
-            group: 0,
-            key: AnchorKey::new(vec![byte; 32]).unwrap(),
-            from: azlin_proto::units::UnixSecs::new(1_790_000_000),
-            until: None,
-        }],
-        ..AnchorsToml::default()
+    let trusted = |byte: u8| DevJson {
+        native_anchors: AnchorsToml {
+            identity: vec![IdentityAnchor {
+                group: 0,
+                key: AnchorKey::new(vec![byte; 32]).unwrap(),
+                from: azlin_proto::units::UnixSecs::new(1_790_000_000),
+                until: None,
+            }],
+            ..AnchorsToml::default()
+        },
+        map_root: Some(RootId::from_bytes([byte; 48])),
+        ..DevJson::default()
     };
     let mut with_a_door = production();
     with_a_door.native = Some(native_of(false, 0).0);
     std::fs::write(&path, with_a_door.to_toml()).unwrap();
-    for anchors in [trusted(1), trusted(2), AnchorsToml::default()] {
-        before_the_start(&path, &anchors, Some(1 << 30)).unwrap();
+    for dev in [trusted(1), trusted(2), DevJson::default()] {
+        before_the_start(&path, &dev, Some(1 << 30)).unwrap();
         let mut expected = with_a_door.clone();
         expected.dev.disk_total_bytes = Some(azlin_proto::units::ByteSize::new(1 << 30));
-        expected.native.as_mut().unwrap().anchors = anchors;
+        expected.native.as_mut().unwrap().anchors = dev.native_anchors;
+        expected.map.root = dev.map_root;
         assert_eq!(read().to_toml(), expected.to_toml());
     }
     std::fs::write(&path, production().to_toml()).unwrap();

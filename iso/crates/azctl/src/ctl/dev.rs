@@ -2,12 +2,14 @@
 //! when nothing else is asked for), a local database standing in for Turso with JWT auth, the token
 //! server and the load balancer. State lives in `iso/dev/state/` (or `$AZLIN_DEV_STATE`), never committed.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use azlin_proto::creds::Perms;
 use azlin_proto::node_toml::{AnchorsToml, Dev, ListenAddress, NativeToml, Ports};
+use azlin_proto::placement::names::RootId;
 use serde::{Deserialize, Serialize};
 
 use super::control::{self, Ctl};
@@ -218,6 +220,10 @@ pub struct DevJson {
     /// at every start, also one that joins later. None: the nodes refuse every credential there.
     #[serde(default)]
     pub native_anchors: AnchorsToml,
+    /// The root key that vouches for the cluster's map, by its name. Each node has it in its node.toml, and
+    /// a client needs it to believe the map. None: the block store, which has no map.
+    #[serde(default)]
+    pub map_root: Option<RootId>,
 }
 
 fn yes() -> bool {
@@ -304,7 +310,7 @@ pub struct DevNode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeDoor {
     /// Its UDP address. A node that starts again has the same one.
-    pub address: std::net::SocketAddr,
+    pub address: SocketAddr,
     /// The id of the key that the node proves on each connection: 96 hexadecimal digits, made from its
     /// public keys, as the node's row has it (`mesh_id`).
     pub node: String,
@@ -1206,6 +1212,13 @@ async fn up_inner(
     )
     .await?;
 
+    // made before the first node starts, which reads the root's name at its start
+    let map_root = if v1 {
+        let (key, _) = super::map::key_init(&ctl, DEV_ENV).await?;
+        Some(key.root())
+    } else {
+        None
+    };
     let token_url = format!("http://127.0.0.1:{}", port(TOKEN_PORT));
     let mut dev = DevJson {
         mode: if vm_target.is_some() {
@@ -1252,6 +1265,7 @@ async fn up_inner(
         load_balancer: run.lb,
         db: Some(db),
         native_anchors: anchors.clone(),
+        map_root,
     };
 
     // 3. the fault proxy and the relay, then the nodes
@@ -1563,11 +1577,13 @@ async fn first_map(
         let row = ctl.node_by_name(&nd.name).await?;
         let tags = rows.into_iter().map(|(_, tag)| tag).collect();
         // the datacenter's id is the map's to give; first_map_of sets it
-        servers.push((super::map::server_from_node(&row, 0), tags));
+        let udp = udp_of(nd, &row);
+        servers.push((super::map::server_from_node(&row, 0, udp)?, tags));
     }
     let m = super::devsim::first_map_of(
         DEV_CLUSTER,
         super::devsim::DEV_DC,
+        key.root(),
         rule,
         azinit::util::now(),
         STAGE0_DISK_GB,
@@ -1587,7 +1603,7 @@ async fn first_map(
         m.epoch,
         m.servers.len(),
         m.disks.len(),
-        m.rule.max_per_server
+        m.rule().max_per_server
     );
     // a server opens placed storage on its next look at the map; until then it has no store to
     // serve S3 from, so `up` is done once every one has
@@ -2239,26 +2255,33 @@ fn write_disk_total(nd: &DevNode, bytes: u64) -> anyhow::Result<()> {
     std::fs::write(&file, bytes.to_string()).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))
 }
 
+/// Where an app reaches a server over UDP, for the map: a process at its port of this computer, a VM at the
+/// address that its row has.
+pub(super) fn udp_of(nd: &DevNode, row: &azlin_proto::control::Node) -> Vec<SocketAddr> {
+    match &nd.native {
+        Some(door) => vec![door.address],
+        None => super::map::udp_of(row),
+    }
+}
+
 /// Writes what the environment decides into the node.toml at `path`, before the node starts and reads
-/// it: `anchors`, the keys whose credentials it takes over `azlin/1`, and for a process `disk_bytes`, the
-/// size its directory disks report.
-fn before_the_start(
-    path: &Path,
-    anchors: &AnchorsToml,
-    disk_bytes: Option<u64>,
-) -> anyhow::Result<()> {
+/// it: the root key whose maps it takes, the keys whose credentials it takes over `azlin/1`, and for a
+/// process `disk_bytes`, the size its directory disks report.
+fn before_the_start(path: &Path, dev: &DevJson, disk_bytes: Option<u64>) -> anyhow::Result<()> {
     let text =
         std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let was = azlin_proto::node_toml::NodeToml::parse(&text)
         .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let mut node = was.clone();
     if let Some(native) = &mut node.native {
-        native.anchors = anchors.clone();
+        native.anchors = dev.native_anchors.clone();
     }
     if let Some(bytes) = disk_bytes {
         node.dev.disk_total_bytes = Some(azlin_proto::units::ByteSize::new(bytes));
     }
-    if node.native == was.native && node.dev.disk_total_bytes == was.dev.disk_total_bytes {
+    node.map.root = dev.map_root;
+    let same_size = node.dev.disk_total_bytes == was.dev.disk_total_bytes;
+    if node.native == was.native && node.map == was.map && same_size {
         return Ok(());
     }
     super::config::write_private(path, node.to_toml().as_bytes())
@@ -2315,7 +2338,7 @@ pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, start: &StartAs) -> anyhow::
     let ndir = PathBuf::from(&nd.dir);
     let settings = ndir.join("node.toml");
     if dev.mode == "vms" {
-        before_the_start(&settings, &dev.native_anchors, None)?;
+        before_the_start(&settings, dev, None)?;
         return spawn_vm(dev, nd);
     }
     ensure_keeper(&state_dir())?;
@@ -2341,7 +2364,7 @@ pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, start: &StartAs) -> anyhow::
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(64u64 * 1024 * 1024 * 1024);
-    before_the_start(&settings, &dev.native_anchors, Some(total))?;
+    before_the_start(&settings, dev, Some(total))?;
     if let Some(n) = start.nofile {
         anyhow::ensure!(cfg!(unix), "a node's file limit is set on Unix only");
         let mut sh = crate::ctx::command("/bin/sh");
