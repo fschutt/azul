@@ -23,7 +23,7 @@ use azlin_regbase::{
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 
-use super::orders::{Device, Signs};
+use super::orders::{Device, KnownDevice, Signs};
 
 /// The metadata group that owns the account of the test: a cluster of one group has the group 0.
 const GROUP: MetaGroupId = MetaGroupId::new(0);
@@ -175,6 +175,7 @@ impl Keys {
         };
         let id = |e| fault("an id")(&e);
         let device = DeviceId::generate(rng).map_err(id)?;
+        let member = MemberId::generate(rng).map_err(id)?;
         let write = AppPerms::READ.union(AppPerms::WRITE);
         let scope = Scope::App(AppScope {
             space,
@@ -182,7 +183,7 @@ impl Keys {
         });
         let grant = GrantClaims {
             account: self.account,
-            member: MemberId::generate(rng).map_err(id)?,
+            member,
             device: Some(device),
             holder: Holder::Key(named),
             family: Some(FamilyId::generate(rng).map_err(id)?),
@@ -211,9 +212,12 @@ impl Keys {
         Ok(Device {
             credential: BASE64.encode(bytes),
             account: self.account(),
-            id: device.to_string(),
+            who: KnownDevice {
+                member: member.to_string(),
+                device: device.to_string(),
+                public: BASE64.encode(key.public().to_bytes()),
+            },
             seed: BASE64.encode(key.secret().as_slice()),
-            public: BASE64.encode(key.public().to_bytes()),
             signs: match flaw {
                 Flaw::None | Flaw::RanOut | Flaw::OtherKey => Signs::ThisConnection,
                 Flaw::OtherConnection => Signs::AnotherConnection,

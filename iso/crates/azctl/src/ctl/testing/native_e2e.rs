@@ -285,7 +285,7 @@ impl Bench<'_> {
             nodes: self.known()?,
             device: device.clone(),
             space: space.to_string(),
-            writers: vec![writer.public.clone()],
+            writers: vec![writer.who.clone()],
             patience_secs: PATIENCE.as_secs(),
             connect_ms: millis(CONNECT),
             attempts: None,

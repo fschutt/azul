@@ -13,27 +13,29 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use azlin_client::{
-    Account, Base, Client, ClientSettings, Draft, EntryRef, Found, Gap, HeadStep, History, Holder,
-    Introduction, Limits, Moved, NoCredential, NoLink, NodeAt, NodeId, NotDone, Ours, Survivor,
-    Unsure, Uploads,
+    Account, Base, Client, ClientSettings, Found, HeadStep, History, Holder, Introduction, Limits,
+    Moved, NoCredential, NoLink, NodeAt, NodeId, NotDone, Ours, Survivor, Unsure, Uploads,
 };
 use azlin_content::PackId;
 use azlin_creds::refresh::RefreshRequest;
-use azlin_keys::{Epoch, OsEntropy};
+use azlin_keys::OsEntropy;
 use azlin_known::{Read, Why};
 use azlin_proto::placement::names::RootId;
 use azlin_proto::placement::open::Anchors;
 use azlin_regbase::{
-    sign_hello_proof, AccountId, Challenge, ClientVersion, DeviceId, DocumentKey, Exporter,
-    HelloFrom, SpaceId,
+    sign_hello_proof, AccountId, Challenge, ClientVersion, DocumentKey, Exporter, HelloFrom,
+    SpaceId,
 };
-use azlin_wire::ids::ObjectName;
+use azlin_space_log::{Author, EntryName, EntryRef, Members, Unknown};
+use azlin_wire::ids::{ObjectName, RepositoryName};
 use azlin_wire::values::CredentialBytes;
 use azlin_wire::verbs::Platform;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 
-use super::entries::{no_entry, root_of, Named, Newest, Stands, Work, Writers, ENTRY, ENTRY_MOST};
+use super::entries::{
+    author_of, body, no_entry, Named, Newest, Noted, Stands, Work, Writers, ENTRY_MOST,
+};
 use super::orders::{
     Device, Failure, FailureKind, KnownNode, Line, Orders, Pause, Signs, Step, Told, GAVE_UP, GO,
 };
@@ -215,10 +217,13 @@ impl Process {
             Some(Stands::Unsent(_) | Stands::At(_)) | None => None,
         };
         // what the next head is made against
-        let base = match (step, unsent) {
+        let base = match (step, &unsent) {
             // the answer to an earlier try was lost, and the head was moved
-            (HeadStep::Same(_) | HeadStep::Forward { .. }, Some(work)) => {
-                return self.head_moved(work.made);
+            (HeadStep::Same(base), Some(work)) => {
+                return self.head_moved(work.made, &base);
+            }
+            (HeadStep::Forward { theirs }, Some(work)) => {
+                return self.head_moved(work.made, theirs.base());
             }
             (HeadStep::NoneYet(base) | HeadStep::Same(base), _) => base,
             (
@@ -226,13 +231,17 @@ impl Process {
                 | HeadStep::Ahead { theirs, .. }
                 | HeadStep::Merge { theirs, .. },
                 _,
-            ) => *theirs.base(),
+            ) => theirs.base().clone(),
             (HeadStep::NotKnown(why), _) => return unsure(&why),
-            (other @ (HeadStep::Restored { .. } | HeadStep::Refused(_)), _) => {
-                return Try::Never(ours(format!("the head: {other:?}")));
-            }
+            // the storage of the test is never set back, and nobody loses a right
+            (
+                other @ (HeadStep::Restored { .. }
+                | HeadStep::OursFell { .. }
+                | HeadStep::Refused(_)),
+                _,
+            ) => return Try::Never(ours(format!("the head: {other:?}"))),
         };
-        let after = base.entry().map(Named);
+        let after = base.entry().map(Noted);
         let work = match unsent {
             // the entry of the first try, since another signature would make another entry
             Some(work) if work.after == after => work,
@@ -249,7 +258,8 @@ impl Process {
         let log = self.log();
         let moved = self.client.move_head(&base, &work.made.0, None, &log);
         match moved.await {
-            Ok(Moved::Yes(_) | Moved::Under(_)) => self.head_moved(work.made),
+            Ok(Moved::Yes(now)) => self.head_moved(work.made, &now),
+            Ok(Moved::Under(theirs)) => self.head_moved(work.made, theirs.base()),
             Ok(Moved::No(HeadStep::NotKnown(why))) => unsure(&why),
             Ok(Moved::No(step)) => Try::Again(ours(format!("another head stands there: {step:?}"))),
             // nobody removes a member here, and the entry was made for this base
@@ -262,23 +272,19 @@ impl Process {
 
     /// Makes the entry that comes after `base` and writes it down, before anybody else hears of it.
     fn make(&self, mark: u32, base: &Base) -> Result<Work, String> {
-        let draft = Draft {
-            space: self.space,
-            number: base.next_number().ok_or("the log is full")?,
-            after: base.entry(),
-            root: root_of(mark),
-            restores: base.restores(),
-            key: Epoch::FIRST,
-        };
-        let made = draft.signed(|text| self.person.signs_entry(text))?;
-        let (entry, bytes) = made.ok_or("an entry of the test is too long")?;
+        let next = base.next().ok_or("the log is full")?;
+        let body = body(self.space, next, mark, self.person.author)?;
+        let written = body.sign(&self.person.key, &mut OsEntropy);
+        let written = written.map_err(|e| e.to_string())?;
+        let name = EntryName::draw(&mut OsEntropy);
+        let name = name.map_err(|e| format!("the name of an entry: {e:?}"))?;
         let work = Work {
             mark,
-            after: base.entry().map(Named),
-            made: Named(entry),
+            after: base.entry().map(Noted),
+            made: Named(written.at(name)),
         };
-        self.newest.keep(work.made, &bytes)?;
-        self.newest.is_now(Stands::Unsent(work))?;
+        self.newest.keep(work.made, written.bytes())?;
+        self.newest.is_now(Stands::Unsent(work.clone()))?;
         Ok(work)
     }
 
@@ -292,14 +298,17 @@ impl Process {
             }
         };
         let sealed = pack::seal_entry(self.space, &entry.0, &bytes).map_err(own)?;
-        let name = entry.object().map_err(own)?;
+        let name = object_of(&entry.0).map_err(own)?;
         let stored = self.client.store_object(self.space, name, sealed).await;
         stored.map(|_| ()).map_err(|why| tried(&why))
     }
 
-    /// The storage has confirmed that a head named this entry of ours.
-    fn head_moved(&self, entry: Named) -> Try<()> {
-        if let Err(why) = self.newest.is_now(Stands::At(entry)) {
+    /// The storage has confirmed that a head named this entry of ours. `now` is the head that stands there.
+    fn head_moved(&self, entry: Named, now: &Base) -> Try<()> {
+        let Some(now) = now.entry() else {
+            return Try::Never(ours("the head was moved, and there is none".to_string()));
+        };
+        if let Err(why) = self.newest.is_now(Stands::At(Noted(now))) {
             return Try::Never(ours(why));
         }
         let head = entry.head();
@@ -314,7 +323,7 @@ impl Process {
         };
         let entry = match step {
             HeadStep::NoneYet(_) => None,
-            HeadStep::Same(base) => base.entry(),
+            HeadStep::Same(base) => base.entry().map(|entry| *entry.entry()),
             HeadStep::Forward { theirs }
             | HeadStep::Ahead { theirs, .. }
             | HeadStep::Merge { theirs, .. }
@@ -323,7 +332,9 @@ impl Process {
                 ..
             } => Some(*theirs.entry().entry()),
             HeadStep::NotKnown(why) => return unsure(&why),
-            other @ (HeadStep::Restored { .. } | HeadStep::Refused(_)) => {
+            other @ (HeadStep::Restored { .. }
+            | HeadStep::OursFell { .. }
+            | HeadStep::Refused(_)) => {
                 return Try::Never(ours(format!("the head: {other:?}")));
             }
         };
@@ -372,8 +383,6 @@ struct Log<'a> {
 }
 
 impl History for Log<'_> {
-    type Members = Writers;
-
     async fn ours(&self) -> Read<Ours> {
         self.newest.ours()
     }
@@ -384,7 +393,7 @@ impl History for Log<'_> {
         if made != Read::NotThere {
             return made;
         }
-        let Ok(name) = Named(*entry).object() else {
+        let Ok(name) = object_of(entry) else {
             return Read::NotKnown(Why::Unreadable);
         };
         let object = ObjectName::Repository { name };
@@ -403,9 +412,15 @@ impl History for Log<'_> {
         }
     }
 
-    fn members(&self) -> &Writers {
+    fn members(&self) -> &dyn Members {
         self.writers
     }
+}
+
+/// Where the storage has an entry.
+fn object_of(entry: &EntryRef) -> Result<RepositoryName, String> {
+    let name = entry.object();
+    RepositoryName::parse(&name).map_err(|e| format!("{name}: {e}"))
 }
 
 /// What it means for the next try that something about a head cannot be read.
@@ -414,7 +429,7 @@ fn unsure<T>(why: &Unsure) -> Try<T> {
         // too few of its pieces are there now, or no node answered
         Unsure::Entry {
             number,
-            gap: Gap::NotKnown(Why::NoAnswer | Why::Refused),
+            why: Unknown::NotRead(Why::NoAnswer | Why::Refused),
         } => Try::Again(Failure {
             kind: FailureKind::HeadUnread {
                 number: number.get(),
@@ -536,7 +551,7 @@ fn wait_for_the_word() {
 struct Person {
     credential: Vec<u8>,
     account: AccountId,
-    id: DeviceId,
+    author: Author,
     key: DocumentKey,
     signs: Signs,
 }
@@ -548,20 +563,10 @@ impl Person {
         Ok(Person {
             credential: BASE64.decode(&device.credential)?,
             account: AccountId::from_str(&device.account).map_err(id)?,
-            id: DeviceId::from_str(&device.id).map_err(id)?,
+            author: author_of(&device.who).map_err(anyhow::Error::msg)?.0,
             key: DocumentKey::from_secret(&key).map_err(|e| anyhow::anyhow!("the key: {e:?}"))?,
             signs: device.signs,
         })
-    }
-}
-
-impl Person {
-    /// The public key and the signature of this device over the text of an entry.
-    fn signs_entry(&self, text: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
-        let signature = self.key.sign(&ENTRY, text, &mut OsEntropy);
-        let signature = signature.map_err(|e| format!("the signature of an entry: {e:?}"))?;
-        let signer = self.key.public().to_bytes();
-        Ok((signer, signature.as_bytes().to_vec()))
     }
 }
 
@@ -572,7 +577,7 @@ impl Account for Person {
             // no two connections have the same one, so this one belongs to none
             Signs::AnotherConnection => Exporter::from_bytes(exporter.as_bytes().map(|byte| !byte)),
         };
-        let from = HelloFrom::Device(self.id);
+        let from = HelloFrom::Device(self.author.device);
         let proof = sign_hello_proof(&from, &self.account, &exporter, &self.key, &mut OsEntropy);
         Ok(Introduction {
             credential: CredentialBytes::new(self.credential.clone()).ok_or(NoCredential)?,

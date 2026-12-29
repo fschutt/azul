@@ -2,7 +2,7 @@
 
 use super::*;
 use azlin_content::pack::check_new_pack;
-use azlin_sync_node::HeadValue;
+use azlin_space_log::testkit::{Log, Person};
 
 const SPACE: SpaceId = SpaceId::from_bytes([7; 16]);
 
@@ -28,35 +28,45 @@ fn a_pack_of_the_plan_is_one_that_a_node_takes() {
     );
 }
 
-fn entry(number: u8, hash: u8) -> EntryRef {
-    let bytes = [&[0, 0, 0, 0, 0, 0, 0, number][..], &[hash; 48]].concat();
-    EntryRef::of(&HeadValue::new(bytes)).unwrap()
-}
-
 /// A reader has only the head, and that is enough to open the entry. Under another head, in another space or
 /// with another byte it stays shut.
 #[test]
 fn an_entry_opens_with_its_own_head_and_with_no_other() {
-    let bytes: Vec<u8> = (0..7_600u32).map(|n| (n % 251) as u8).collect();
-    let pack = seal_entry(SPACE, &entry(3, 9), &bytes).unwrap();
+    let anna = Person::new(1).unwrap();
+    let mut log = Log::new(7);
+    let entry = log.add(&anna, &log.change(&anna)).unwrap();
+    let later = log.add(&anna, &log.change(&anna)).unwrap();
+    let bytes = log.bytes(&entry).unwrap().to_vec();
+    let pack = seal_entry(SPACE, &entry, &bytes).unwrap();
     check_new_pack(pack.bytes(), pack.len()).unwrap();
-    let again = seal_entry(SPACE, &entry(3, 9), &bytes).unwrap();
+    let again = seal_entry(SPACE, &entry, &bytes).unwrap();
     assert_eq!(
         pack.bytes(),
         again.bytes(),
         "a second try is the same object"
     );
 
-    let opened = |space, entry: &EntryRef, pack: &[u8]| open_entry(space, entry, pack);
-    assert_eq!(opened(SPACE, &entry(3, 9), pack.bytes()), Ok(bytes));
-    assert!(opened(SPACE, &entry(4, 9), pack.bytes()).is_err());
-    assert!(opened(SPACE, &entry(3, 8), pack.bytes()).is_err());
+    assert_eq!(open_entry(SPACE, &entry, pack.bytes()), Ok(bytes));
+    let other_point = EntryRef {
+        point: later.point,
+        ..entry
+    };
+    let other_name = EntryRef {
+        name: later.name,
+        ..entry
+    };
+    for other in [later, other_point, other_name] {
+        assert!(
+            open_entry(SPACE, &other, pack.bytes()).is_err(),
+            "{other:?}"
+        );
+    }
     let elsewhere = SpaceId::from_bytes([8; 16]);
-    assert!(opened(elsewhere, &entry(3, 9), pack.bytes()).is_err());
+    assert!(open_entry(elsewhere, &entry, pack.bytes()).is_err());
     for at in [0, 30, pack.bytes().len() / 2, pack.bytes().len() - 1] {
         let mut changed = pack.bytes().to_vec();
         changed[at] ^= 1;
-        assert!(opened(SPACE, &entry(3, 9), &changed).is_err(), "byte {at}");
+        assert!(open_entry(SPACE, &entry, &changed).is_err(), "byte {at}");
     }
-    assert!(opened(SPACE, &entry(3, 9), &[]).is_err());
+    assert!(open_entry(SPACE, &entry, &[]).is_err());
 }

@@ -3,10 +3,9 @@
 //! The same number gives the same bytes, so a client that was started again goes on with the same pack and
 //! needs no copy of it. The keys come from the number too, and what is in the packs is worth nothing.
 //!
-//! An entry of the log lies in a pack of its own ([`seal_entry`]). Its keys come from the number and the hash
-//! of the entry, which every reader has from the head.
+//! An entry of the log lies in a pack of its own ([`seal_entry`]). Its keys come from the value of the head that
+//! names it, which every reader has.
 
-use azlin_client::EntryRef;
 use azlin_content::chunk::blob;
 use azlin_content::pack::{
     chunk_range, rebuild_entries, AddOutcome, PackBuilder, PackGeometry, PackHeader, SealKey,
@@ -17,6 +16,7 @@ use azlin_content::{
     PackClass, PackLen, StoredOnly,
 };
 use azlin_keys::{Entropy, EntropyError, Epoch, Secret, SpaceId};
+use azlin_space_log::EntryRef;
 
 /// The length of a chunk of the test.
 const CHUNK: u64 = 256 * 1024;
@@ -34,8 +34,7 @@ impl FromNumber {
     /// The same for the pack of an entry.
     fn of_entry(entry: &EntryRef, what: &str) -> FromNumber {
         let mut hash = blake3::Hasher::new_derive_key("azctl test native, keys of an entry");
-        hash.update(entry.value().as_bytes())
-            .update(what.as_bytes());
+        hash.update(&entry.to_head_value()).update(what.as_bytes());
         FromNumber(hash.finalize_xof())
     }
 

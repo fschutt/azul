@@ -203,7 +203,7 @@ impl Round<'_, '_> {
             nodes: wires.known.clone(),
             device: self.writer.clone(),
             space: self.space.to_string(),
-            writers: vec![self.writer.public.clone()],
+            writers: vec![self.writer.who.clone()],
             patience_secs: WRITER_PATIENCE.as_secs(),
             connect_ms: millis(WRITER_CONNECT),
             attempts: None,

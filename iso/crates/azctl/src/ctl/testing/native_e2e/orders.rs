@@ -35,8 +35,8 @@ pub struct Orders {
     pub device: Device,
     /// The space it works in, in hexadecimal digits.
     pub space: String,
-    /// The public keys of the devices whose entries count in this space, in base64.
-    pub writers: Vec<String>,
+    /// The devices whose entries count in this space.
+    pub writers: Vec<KnownDevice>,
     /// How long the client tries one step again before it gives up.
     pub patience_secs: u64,
     /// How long a node may take for a new connection, in milliseconds.
@@ -60,15 +60,23 @@ pub struct KnownNode {
 pub struct Device {
     /// The encoded credential, in base64.
     pub credential: String,
-    /// Which account and which device the credential names, in hexadecimal digits. An app has them from
-    /// its registration; a proof of the key is made for both.
+    /// Which account the credential names, in hexadecimal digits. An app has this and the ids in `who` from
+    /// its registration.
     pub account: String,
-    pub id: String,
+    pub who: KnownDevice,
     /// The seed of the device's key, in base64.
     pub seed: String,
-    /// The public half of the same key, in base64.
-    pub public: String,
     pub signs: Signs,
+}
+
+/// A device as the others in its space know it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownDevice {
+    /// Whose device it is, and which one, in hexadecimal digits.
+    pub member: String,
+    pub device: String,
+    /// The public half of its key, in base64.
+    pub public: String,
 }
 
 /// What a device signs on a new connection.
