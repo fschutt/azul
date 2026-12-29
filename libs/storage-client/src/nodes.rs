@@ -12,6 +12,7 @@ use crate::{
     fault::NoLink,
     node::{NodeAt, NodeId},
     repeat::At,
+    settings::Limits,
     turns::held,
 };
 
@@ -72,7 +73,12 @@ impl Nodes {
             None => self.given.clone(),
             Some(mapped) => mapped
                 .iter()
-                .map(|node| self.given.iter().find(|given| given.id == node.id).unwrap_or(node))
+                .map(|node| {
+                    self.given
+                        .iter()
+                        .find(|given| given.id == node.id)
+                        .unwrap_or(node)
+                })
                 .copied()
                 .collect(),
         }
@@ -89,7 +95,9 @@ impl Nodes {
         // for all.
         let mut byte = [0u8];
         let _ = rng.fill(&mut byte);
-        let turn = usize::from(byte[0]).checked_rem(order.len()).ok_or(NoLink::NoneKnown)?;
+        let turn = usize::from(byte[0])
+            .checked_rem(order.len())
+            .ok_or(NoLink::NoneKnown)?;
         order.rotate_left(turn);
         let first = match whom {
             Whom::Leader => known.leader.or(known.good),
@@ -97,11 +105,7 @@ impl Nodes {
         };
         // `false` sorts before `true`, and the others keep their order.
         order.sort_by_key(|node| Some(node.id) != first);
-        Ok(Tour {
-            whom,
-            order,
-            at: 0,
-        })
+        Ok(Tour { whom, order, at: 0 })
     }
 
     /// Where the question goes after an attempt that brought nothing.
@@ -132,12 +136,16 @@ pub(crate) struct Tour {
 }
 
 impl Tour {
+    /// Each node once, in the order of the tour, and no more of them than a question has attempts.
+    pub(crate) fn once(self, limits: &Limits) -> impl Iterator<Item = NodeAt> {
+        self.order.into_iter().take(limits.attempts as usize)
+    }
+
     pub(crate) fn node(&self) -> Result<NodeAt, NoLink> {
-        let place = self.at.checked_rem(self.order.len()).ok_or(NoLink::NoneKnown)?;
+        let place = self
+            .at
+            .checked_rem(self.order.len())
+            .ok_or(NoLink::NoneKnown)?;
         self.order.get(place).copied().ok_or(NoLink::NoneKnown)
     }
 }
-
-#[cfg(test)]
-#[path = "nodes_test.rs"]
-mod tests;

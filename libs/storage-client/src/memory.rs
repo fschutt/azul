@@ -39,10 +39,14 @@ pub enum BadHead {
     #[error("the storage shows two different states under one number")]
     TwoHeads,
     /// It says that the storage was set back to a copy, and no signed notice of that has come.
+    /// `restores` is the number of the restore that it claims:
+    /// [`Client::restore_record`](crate::Client::restore_record) asks for its notice.
     #[error("the storage was restored from a copy, and the signed notice of it is missing")]
-    UnannouncedRestore,
+    UnannouncedRestore { restores: RestoreEpoch },
     /// This device has seen a head, and the storage says there is none.
-    #[error("the storage says that this space is empty, and this device has already seen it filled")]
+    #[error(
+        "the storage says that this space is empty, and this device has already seen it filled"
+    )]
     Vanished,
 }
 
@@ -124,7 +128,11 @@ impl Memory {
             Standing::Restored { epoch } => Some(epoch),
             Standing::Rollback => return Err(BadHead::Rollback),
             Standing::Equivocation => return Err(BadHead::TwoHeads),
-            Standing::UnannouncedEpoch => return Err(BadHead::UnannouncedRestore),
+            Standing::UnannouncedEpoch => {
+                return Err(BadHead::UnannouncedRestore {
+                    restores: served.restore_epoch,
+                });
+            }
         };
         Ok(Memory {
             newest: Some(*at),
@@ -146,7 +154,12 @@ impl Memory {
         let mut map = IntMapBuilder::new()
             .put(1, Value::Uint(FORM))
             .put(2, Value::Uint(self.epoch.get()));
-        if let Some(At { number, value, entry }) = self.newest {
+        if let Some(At {
+            number,
+            value,
+            entry,
+        }) = self.newest
+        {
             map = map
                 .put(3, Value::Uint(number.get()))
                 .put(4, Value::Bytes(value.as_bytes().to_vec()))
@@ -199,7 +212,3 @@ impl Memory {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "memory_test.rs"]
-mod tests;

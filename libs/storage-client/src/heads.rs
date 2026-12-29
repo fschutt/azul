@@ -13,10 +13,10 @@
 
 use azlin_chain::VerifiedRestore;
 use azlin_known::Read;
-use azlin_seams::{RestoreEpoch, SpaceId};
+use azlin_seams::{Epoch, RestoreEpoch, SpaceId};
 use azlin_sync_node::{HeadValue, Version};
 use azlin_wire::{
-    ids::{HeadHash, HeadNumber},
+    ids::HeadNumber,
     refuse::{Conflict, Lost as LostTo, Refusal as Refused},
     verbs::{Expected, HeadCas, HeadGet, HeadNow, Newest, Seen},
 };
@@ -29,8 +29,8 @@ use crate::{
     entry::{Checked, EntryRef},
     fault::{Lost, NotDone},
     head::{
-        agree, back, entry, step, At, Base, Halt, HeadStep, History, Moved, NotReady, Ours, Refusal,
-        Theirs, Unsure,
+        agree, back, entry, step, At, Base, Halt, HeadStep, History, Moved, NotReady, Ours,
+        Refusal, Theirs, Unsure,
     },
     memory::{Memory, Shown},
     nodes::Whom,
@@ -52,6 +52,8 @@ enum Sent {
     Yes(Base),
     /// Another head is there.
     Other(Result<Accepted, Halt>),
+    /// The entry is sealed with a key that does not count any more. This one does.
+    OldKey(Epoch),
     Lost(Lost),
 }
 
@@ -116,7 +118,11 @@ impl Client {
         restore: Option<&VerifiedRestore>,
         history: &H,
     ) -> Result<HeadStep, NotDone> {
-        let beside = Beside { space, restore, history };
+        let beside = Beside {
+            space,
+            restore,
+            history,
+        };
         self.until_stopped(async {
             let _turn = self.heads.take(space).await;
             let ours = match history.ours().await {
@@ -141,7 +147,8 @@ impl Client {
     /// # Errors
     ///
     /// The storage could not be asked. After [`NotDone::Unknown`] the head may have been moved: the
-    /// next [`Client::look`] says [`HeadStep::Same`] then.
+    /// next [`Client::look`] says [`HeadStep::Same`] then. After [`NotDone::NoRightAnyMore`] nothing
+    /// is to be tried again, and the work stays on this device as it is.
     pub async fn move_head<H: History>(
         &self,
         base: &Base,
@@ -149,7 +156,11 @@ impl Client {
         restore: Option<&VerifiedRestore>,
         history: &H,
     ) -> Result<Moved, NotDone> {
-        let beside = Beside { space: base.space, restore, history };
+        let beside = Beside {
+            space: base.space,
+            restore,
+            history,
+        };
         self.until_stopped(self.moving(beside, base, new)).await
     }
 
@@ -179,13 +190,16 @@ impl Client {
     }
 
     async fn memory(&self, space: SpaceId) -> Result<Read<Memory>, NotDone> {
-        let read = self.on_disk(move |folder| folder.read(Name::Seen(space))).await?;
+        let read = self
+            .on_disk(move |folder| folder.read(Name::Seen(space)))
+            .await?;
         Ok(read.and_then(|bytes| Memory::from_bytes(&bytes)))
     }
 
     async fn remember(&self, space: SpaceId, memory: Memory) -> Result<(), NotDone> {
         let bytes = memory.to_bytes().map_err(Trouble::NotReadable)?;
-        self.on_disk(move |folder| folder.write(Name::Seen(space), &bytes)).await??;
+        self.on_disk(move |folder| folder.write(Name::Seen(space), &bytes))
+            .await??;
         Ok(())
     }
 
@@ -231,7 +245,11 @@ impl Client {
         shown: Shown,
         stands: Option<Version>,
     ) -> Result<Result<Accepted, Halt>, NotDone> {
-        let Beside { space, restore, history } = beside;
+        let Beside {
+            space,
+            restore,
+            history,
+        } = beside;
         let after = match memory.weigh(&shown, restore, space) {
             Ok(after) => after,
             Err(why) => return Ok(Err(Halt::Refused(why.into()))),
@@ -244,7 +262,13 @@ impl Client {
                 let accepted = memory.newest().filter(|_| after.epoch() == memory.epoch());
                 let stands = stands.filter(|_| after.open().is_none());
                 let until = [accepted.map(|head| head.entry.number), stands];
-                let way = way(history, space, &at, restores, until.into_iter().flatten().min());
+                let way = way(
+                    history,
+                    space,
+                    &at,
+                    restores,
+                    until.into_iter().flatten().min(),
+                );
                 let way = match way.await {
                     Ok(way) => way,
                     Err(halt) => return Ok(Err(halt)),
@@ -261,7 +285,11 @@ impl Client {
             self.remember(space, after).await?;
         }
         Ok(Ok(Accepted {
-            base: Base { space, head },
+            base: Base {
+                space,
+                head,
+                restores: after.epoch(),
+            },
             way,
             open: after.open(),
         }))
@@ -274,13 +302,19 @@ impl Client {
         whom: Whom,
     ) -> Result<(Shown, Seen), NotDone> {
         // A server that has not come as far says so, and the question goes to the leading one.
-        let newest = match memory.newest().and_then(|head| HeadNumber::new(head.number.get())) {
+        let newest = match memory
+            .newest()
+            .and_then(|head| HeadNumber::new(head.number.get()))
+        {
             Some(number) => Newest::Head { number },
             None => Newest::Never,
         };
         let make = |_| Ok(HeadGet { space, newest });
         let answer = self.ask(make, Bytes::new(), 0, whom).await;
         let answer = answer.map_err(Unanswered::into_not_done)?;
+        if answer.said.seen == Seen::Leader {
+            self.nodes.leads(Some(answer.from));
+        }
         Ok((shown(answer.said.head, answer.body)?, answer.said.seen))
     }
 
@@ -302,10 +336,17 @@ impl Client {
             Some(head) => Expected::Head {
                 // Neither the number of a version nor that of a head is ever 0.
                 number: HeadNumber::new(head.number.get()).unwrap_or(HeadNumber::FIRST),
-                hash: HeadHash::from_bytes(*head.value.as_bytes()),
+                hash: head.value,
             },
         };
-        let make = |_| Ok(HeadCas { space, expected });
+        let key_epoch = mine.key();
+        let make = |_| {
+            Ok(HeadCas {
+                space,
+                expected,
+                key_epoch,
+            })
+        };
         let value = mine.entry().value();
         let body = Bytes::copy_from_slice(value.as_bytes());
         match self.ask_with(attempts, make, body, 0, Whom::Leader).await {
@@ -320,13 +361,23 @@ impl Client {
                 self.has_landed(&memory, beside, head, value, mine).await
             }
             Err(Unanswered::Refused(
-                Refused::Conflict(Conflict { with: LostTo::Head { head } }),
+                Refused::Conflict(Conflict {
+                    with: LostTo::Head { head },
+                }),
                 body,
             )) => {
                 let shown = shown(head, body)?;
                 let mine = Some(mine.entry().number);
-                Ok(Sent::Other(self.accept(beside, &memory, shown, mine).await?))
+                Ok(Sent::Other(
+                    self.accept(beside, &memory, shown, mine).await?,
+                ))
             }
+            Err(Unanswered::Refused(
+                Refused::Conflict(Conflict {
+                    with: LostTo::KeyEpoch { epoch },
+                }),
+                _,
+            )) => Ok(Sent::OldKey(epoch)),
             Err(Unanswered::Look(lost)) => Ok(Sent::Lost(lost)),
             Err(why) => Err(why.into_not_done()),
         }
@@ -352,7 +403,11 @@ impl Client {
         match memory.weigh(&shown, beside.restore, space) {
             Ok(after) => {
                 self.remember(space, after).await?;
-                Ok(Sent::Yes(Base { space, head: Some(at) }))
+                Ok(Sent::Yes(Base {
+                    space,
+                    head: Some(at),
+                    restores: after.epoch(),
+                }))
             }
             Err(why) => halt(why.into()),
         }
@@ -374,7 +429,10 @@ impl Client {
             }
             Err(halt) => return Ok(Moved::No(halt.into())),
         };
-        if mine.after().copied() != base.entry() || Some(new.number) != base.next_number() {
+        let is_next = mine.after().copied() == base.entry()
+            && Some(new.number) == base.next_number()
+            && mine.restores() == base.restores;
+        if !is_next {
             return Ok(Moved::NotSent(NotReady::OtherBase));
         }
         let ours = Ours::Unsent {
@@ -391,6 +449,7 @@ impl Client {
             let _turn = self.heads.take(space).await;
             let (looked, lost) = match self.head_cas(&mut attempts, beside, base, &mine).await? {
                 Sent::Yes(base) => return Ok(Moved::Yes(base)),
+                Sent::OldKey(now) => return Ok(Moved::OldKey { now }),
                 Sent::Other(looked) => (looked, None),
                 // Nobody knows whether it was done. The head says it.
                 Sent::Lost(lost) => {
@@ -414,14 +473,19 @@ impl Client {
             }
             // Is ours in there? A restore that is still open does not change the answer, so this
             // comes before the step.
-            return Ok(match accepted.way.iter().position(|entry| entry.entry() == new) {
-                Some(0) => Moved::Yes(accepted.base),
-                Some(_) => match accepted.way.into_iter().next() {
-                    Some(entry) => Moved::Under(Theirs { entry, base: accepted.base }),
-                    None => return Err(NotDone::Unknown(Lost::Odd)),
+            return Ok(
+                match accepted.way.iter().position(|entry| entry.entry() == new) {
+                    Some(0) => Moved::Yes(accepted.base),
+                    Some(_) => match accepted.way.into_iter().next() {
+                        Some(entry) => Moved::Under(Theirs {
+                            entry,
+                            base: accepted.base,
+                        }),
+                        None => return Err(NotDone::Unknown(Lost::Odd)),
+                    },
+                    None => Moved::No(self.step(space, Some(ours), Ok(accepted)).await?),
                 },
-                None => Moved::No(self.step(space, Some(ours), Ok(accepted)).await?),
-            });
+            );
         }
     }
 
@@ -470,11 +534,15 @@ fn after_lost(lost: Lost, why: NotDone) -> NotDone {
 fn shown(head: HeadNow, body: Vec<u8>) -> Result<Shown, NotDone> {
     let (number, hash, restores) = match head {
         HeadNow::Never => return Ok(Shown::Nothing),
-        HeadNow::At { number, hash, restores } => (number, hash, restores),
+        HeadNow::At {
+            number,
+            hash,
+            restores,
+        } => (number, hash, restores),
     };
     let odd = || NotDone::Unknown(Lost::Odd);
     let value = HeadValue::new(body);
-    if value.hash().as_bytes() != hash.as_bytes() {
+    if value.hash() != hash {
         return Err(odd());
     }
     Ok(Shown::Head {

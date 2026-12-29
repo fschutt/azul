@@ -1,20 +1,23 @@
 //! The calls that read, list and delete, and those about the node itself.
 
+use std::sync::Arc;
+
 use azlin_content::{
-    pack::{pack_id, pack_name, HARD_MAX},
+    pack::{pack_id, pack_name},
     PackId,
 };
 use azlin_creds::refresh::RefreshAnswerWire;
-use azlin_regbase::SpaceId;
+use azlin_seams::{RestoreEpoch, SpaceId};
 use azlin_wire::{
     head::Header,
     ids::{ObjectName, ObjectVersion},
     limits::NAMES_MOST,
-    refuse::{Forbidden, Missing, Refusal, WhyForbidden},
-    values::{Count, List, ObjectBytes, ObjectLength},
+    question::Answered,
+    refuse::{Forbidden, Missing, Refusal, RetryAfter, WhyForbidden, WhyWait},
+    values::{Count, List, ReadBytes, ReadLength},
     verbs::{
         After, Delete, DeleteBody, Deleted, Deletions, HowMuch, Listed, ObjectClass, ObjectGet,
-        ObjectList, Objects, Ping, PingAnswer, Refresh, Rest,
+        ObjectList, Objects, Ping, PingAnswer, Refresh, Rest, Wanted,
     },
 };
 use azul_crypto::rng::OsRng;
@@ -62,9 +65,7 @@ impl Client {
     ///
     /// The storage could not be asked, or what came is not this pack.
     pub async fn pack(&self, space: SpaceId, pack: PackId) -> Result<Found<Vec<u8>>, NotDone> {
-        let object = ObjectName::Pack { id: pack };
-        let most = u64::from(HARD_MAX.get());
-        let read = self.read(space, object, ObjectBytes::START, HowMuch::ToTheEnd, most);
+        let read = self.read(space, Wanted::Pack { id: pack }, 0, HowMuch::ToTheEnd);
         match self.until_stopped(read).await? {
             Found::Here(part) if pack_id(&pack_name(&part.bytes)) == pack => {
                 Ok(Found::Here(part.bytes))
@@ -88,50 +89,76 @@ impl Client {
         from: u64,
         length: u64,
     ) -> Result<Found<Part>, NotDone> {
-        let (Some(from), Some(count)) = (ObjectBytes::new(from), ObjectLength::new(length)) else {
-            return Err(unwritable());
-        };
-        self.until_stopped(self.read(space, object, from, HowMuch::Bytes { count }, length)).await
+        let count = ReadLength::new(length).ok_or_else(unwritable)?;
+        self.until_stopped(self.read(space, object.into(), from, HowMuch::Bytes { count }))
+            .await
+    }
+
+    /// Reads the signed record of the restore with this number, an `azlin_chain::RestoreRecord`.
+    /// After [`BadHead::UnannouncedRestore`](crate::BadHead::UnannouncedRestore) the caller fetches
+    /// it, checks its signatures (`azlin_chain::verify_record`), and looks at the head again with
+    /// it. Nothing in it counts before.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked.
+    pub async fn restore_record(
+        &self,
+        space: SpaceId,
+        number: RestoreEpoch,
+    ) -> Result<Found<Vec<u8>>, NotDone> {
+        let read = self.read(space, Wanted::Restore { number }, 0, HowMuch::ToTheEnd);
+        Ok(match self.until_stopped(read).await? {
+            Found::Here(part) => Found::Here(part.bytes),
+            Found::NotThere => Found::NotThere,
+        })
     }
 
     async fn read(
         &self,
         space: SpaceId,
-        object: ObjectName,
-        from: ObjectBytes,
+        object: Wanted,
+        from: u64,
         much: HowMuch,
-        most: u64,
     ) -> Result<Found<Part>, NotDone> {
-        let make = |_| {
-            Ok(ObjectGet {
-                space,
-                object: object.clone(),
-                from,
-                much,
-            })
+        // For the time that it may take. A whole object does not say before how long it is.
+        let length = match much {
+            HowMuch::ToTheEnd => object.most(),
+            HowMuch::Bytes { count } => count.get(),
         };
-        let answer = match self.ask(make, Bytes::new(), most, Whom::Anybody).await {
-            Ok(answer) => answer,
-            Err(Unanswered::Refused(Refusal::NotFound(why), _)) if why.what == Missing::Object => {
-                return Ok(Found::NotThere);
-            }
-            Err(why) => return Err(why.into_not_done()),
+        let question = ObjectGet {
+            space,
+            object,
+            from: ReadBytes::new(from).ok_or_else(unwritable)?,
+            much,
         };
-        let whole = answer.said.whole.get();
-        // How much has to be there, by the length that the node itself names.
-        let left = whole.saturating_sub(from.get());
-        let wanted = match much {
-            HowMuch::ToTheEnd => left,
-            HowMuch::Bytes { count } => left.min(count.get()),
-        };
-        if answer.body.len() as u64 != wanted {
-            return Err(NotDone::Unknown(Lost::Odd));
+        // A server that is late does not have to know yet that an object is there: another device
+        // has committed it a moment ago, for example. So only the leading one can say "not there".
+        for whom in [Whom::Anybody, Whom::Leader] {
+            let answer = self
+                .ask(|_| Ok(question.clone()), Bytes::new(), length, whom)
+                .await;
+            let answer = match answer {
+                Ok(answer) => answer,
+                Err(Unanswered::Refused(Refusal::NotFound(why), _))
+                    if why.what == Missing::Object =>
+                {
+                    continue;
+                }
+                Err(why) => return Err(why.into_not_done()),
+            };
+            // As much as was asked for, by the length that the node itself names.
+            answer
+                .said
+                .answers(&question)
+                .map_err(|_| NotDone::Unknown(Lost::Odd))?;
+            return Ok(Found::Here(Part {
+                bytes: answer.body,
+                whole: answer.said.whole.get(),
+                version: answer.said.version,
+            }));
         }
-        Ok(Found::Here(Part {
-            bytes: answer.body,
-            whole,
-            version: answer.said.version,
-        }))
+        Ok(Found::NotThere)
     }
 
     /// Lists the objects of a space in the order of their names, at most 1,000 at a time. The next
@@ -146,19 +173,25 @@ impl Client {
         class: ObjectClass,
         after: After,
     ) -> Result<Page, NotDone> {
+        let most = Count::new(u64::from(NAMES_MOST)).ok_or_else(unwritable)?;
         let make = |_| {
             Ok(ObjectList {
                 space,
                 class,
                 after: after.clone(),
-                most: Count::ALL,
+                most,
             })
         };
         self.until_stopped(async {
-            let answer = self.ask(make, Bytes::new(), Objects::MOST, Whom::Anybody).await;
+            let answer = self
+                .ask(make, Bytes::new(), Objects::MOST, Whom::Anybody)
+                .await;
             let answer = answer.map_err(Unanswered::into_not_done)?;
             let odd = |_| NotDone::Unknown(Lost::Odd);
-            let objects = Objects::decode(&answer.body).map_err(odd)?.objects.into_vec();
+            let objects = Objects::decode(&answer.body)
+                .map_err(odd)?
+                .objects
+                .into_vec();
             // A node that begins the list anew each time would keep a caller busy for ever.
             let mut last = match &after {
                 After::Start => None,
@@ -214,7 +247,10 @@ impl Client {
             let odd = |_| NotDone::Unknown(Lost::Odd);
             let deletions = Deletions::decode(&answer.body).map_err(odd)?;
             let pairs = deletions.pairs(&question).map_err(odd)?;
-            Ok(pairs.into_iter().map(|(name, became)| (name.clone(), *became)).collect())
+            Ok(pairs
+                .into_iter()
+                .map(|(name, became)| (name.clone(), *became))
+                .collect())
         })
         .await
     }
@@ -226,7 +262,9 @@ impl Client {
     /// No node could be asked.
     pub async fn ping(&self) -> Result<PingAnswer, NotDone> {
         self.until_stopped(async {
-            let answer = self.ask(|_| Ok(Ping {}), Bytes::new(), 0, Whom::Anybody).await;
+            let answer = self
+                .ask(|_| Ok(Ping {}), Bytes::new(), 0, Whom::Anybody)
+                .await;
             Ok(answer.map_err(Unanswered::into_not_done)?.said)
         })
         .await
@@ -245,62 +283,74 @@ impl Client {
     /// # Errors
     ///
     /// No node could be asked, or the program could not make the question. After
-    /// [`NotDone::Unknown`] the same call again brings the same credential, as long as the token has
-    /// not been used for another one.
+    /// [`NotDone::Unknown`] the storage may have given out a new token that did not arrive. The
+    /// caller asks again with the old one after a while: the storage takes it once more as long as
+    /// nobody has used the new one. The client does not do that by itself. If the lost question
+    /// were still on its way, it would come after the second one, and the storage would take the
+    /// second token for a stolen one.
     pub async fn refresh(&self) -> Result<RefreshAnswerWire, NotDone> {
         self.until_stopped(async {
-            let account = self.pool.account().ok_or(NotDone::NoNode(NoLink::NoCredential))?;
-            let tour = self.nodes.tour(Whom::Leader, &mut OsRng).map_err(NotDone::NoNode)?;
+            let account = self
+                .pool
+                .account()
+                .ok_or(NotDone::NoNode(NoLink::NoCredential))?;
+            let tour = self
+                .nodes
+                .tour(Whom::Leader, &mut OsRng)
+                .map_err(NotDone::NoNode)?;
             let mut last = NotDone::NoNode(NoLink::NoneKnown);
-            for node in tour.once() {
+            for node in tour.once(&self.limits) {
                 let link = match self.pool.dial(&node, self.chart.has(), None).await {
                     Ok(link) => link,
                     Err(why) => {
-                        last = keep_unknown(last, NotDone::NoNode(why));
+                        last = NotDone::NoNode(why);
                         continue;
                     }
                 };
                 let challenge = link.node().challenge;
-                let account = std::sync::Arc::clone(&account);
+                let account = Arc::clone(&account);
                 let made = self.tasks.blocking(move || {
-                    let request = account.renewal(&challenge).map_err(|_| NoLink::NoCredential)?;
+                    let request = account
+                        .renewal(&challenge)
+                        .map_err(|_| NoLink::NoCredential)?;
                     request.encode().map_err(|_| NoLink::NoCredential)
                 });
-                let body = made.await.map_err(|_| NotDone::Stopped)?.map_err(NotDone::NoNode)?;
+                let body = made
+                    .await
+                    .map_err(|_| NotDone::Stopped)?
+                    .map_err(NotDone::NoNode)?;
                 let body = Bytes::copy_from_slice(&body);
                 let sending = Sending::new(Refresh {}, body).ok_or_else(unwritable)?;
                 let answered = link.ask(&sending, self.limits.answer).await;
                 link.close();
                 last = match answered {
-                    Ok((answered, body)) => match answered {
-                        azlin_wire::question::Answered::Done(_)
-                        | azlin_wire::question::Answered::Refused(Refusal::Forbidden(Forbidden {
+                    Ok((
+                        Answered::Done(_)
+                        | Answered::Refused(Refusal::Forbidden(Forbidden {
                             why: WhyForbidden::Refresh,
-                        })) => {
-                            let odd = |_| NotDone::Unknown(Lost::Odd);
-                            let answer = RefreshAnswerWire::decode(&body).map_err(odd)?;
-                            // The next question says `hello` with the new credential.
-                            self.pool.forget_links();
-                            return Ok(answer);
+                        })),
+                        body,
+                    )) => {
+                        let odd = |_| NotDone::Unknown(Lost::Odd);
+                        let answer = RefreshAnswerWire::decode(&body).map_err(odd)?;
+                        // The next question says `hello` with the new credential.
+                        self.pool.forget_links();
+                        return Ok(answer);
+                    }
+                    Ok((Answered::Refused(why), _)) => match why {
+                        Refusal::RetryAfter(RetryAfter {
+                            why: WhyWait::Node, ..
+                        }) => {
+                            return Err(NotDone::Unknown(Lost::NotSaid));
                         }
-                        azlin_wire::question::Answered::Refused(why) => {
-                            keep_unknown(last, NotDone::Refused(why))
-                        }
+                        why => NotDone::Refused(why),
                     },
-                    Err(Broke::NotSent) => keep_unknown(last, NotDone::NoNode(NoLink::Ended)),
-                    Err(Broke::Lost(lost)) => NotDone::Unknown(lost),
+                    Err(Broke::NotSent) => NotDone::NoNode(NoLink::Ended),
+                    Err(Broke::Lost(lost)) => return Err(NotDone::Unknown(lost)),
                 };
             }
             Err(last)
         })
         .await
-    }
-}
-
-/// A question that got lost once may have been done, whatever the next node says.
-fn keep_unknown(before: NotDone, now: NotDone) -> NotDone {
-    match before {
-        NotDone::Unknown(_) => before,
-        _ => now,
     }
 }

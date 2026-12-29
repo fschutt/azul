@@ -125,7 +125,9 @@ impl Unanswered {
 /// Where one round of attempts ends.
 enum Stop {
     /// The nodes go by a newer map. The question goes on after it was fetched.
-    NewMap { wait: Duration },
+    NewMap {
+        wait: Duration,
+    },
     Unanswered(Unanswered),
 }
 
@@ -160,7 +162,9 @@ impl Client {
             })
             .await;
         // The set of tasks is new, so nobody has stopped it.
-        let (folder, map) = opened.map_err(|_| NoStart::NoRuntime)?.map_err(NoStart::Folder)?;
+        let (folder, map) = opened
+            .map_err(|_| NoStart::NoRuntime)?
+            .map_err(NoStart::Folder)?;
         let pool = Pool::new(&settings, Arc::clone(&tasks)).map_err(NoStart::Tls)?;
         let (chart, mapped) = Chart::from_kept(settings.anchors, map).map_err(|why| match why {
             NotKept::Disk(why) => NoStart::Folder(why),
@@ -231,7 +235,10 @@ impl Client {
         work: impl FnOnce(&Folder) -> T + Send + 'static,
     ) -> Result<T, NotDone> {
         let folder = held(&self.folder).clone().ok_or(NotDone::Stopped)?;
-        self.tasks.blocking(move || work(&folder)).await.map_err(|_| NotDone::Stopped)
+        self.tasks
+            .blocking(move || work(&folder))
+            .await
+            .map_err(|_| NotDone::Stopped)
     }
 
     /// Asks a question of the storage, with every repeat that is allowed. `make` writes it for the
@@ -267,7 +274,9 @@ impl Client {
         Q::Answer: Send,
     {
         self.bring_map().await?;
-        let time = self.limits.time_for(length.saturating_add(body.len() as u64));
+        let time = self
+            .limits
+            .time_for(length.saturating_add(body.len() as u64));
         let mut tour = self.nodes.tour(whom, &mut OsRng).map_err(NotDone::NoNode)?;
         loop {
             let question = make(self.chart.epoch())?;
@@ -302,12 +311,16 @@ impl Client {
             let next = match self.once(sending, &node, time).await {
                 Ok((Answered::Done(said), body)) => {
                     self.nodes.has_answered(node.id);
-                    return Ok(Answer { from: node.id, said, body });
+                    return Ok(Answer {
+                        from: node.id,
+                        said,
+                        body,
+                    });
                 }
                 Ok((Answered::Refused(why), body)) => {
                     self.nodes.has_answered(node.id);
                     self.learn(&why);
-                    match attempts.refused(why, &mut OsRng) {
+                    match attempts.refused(Q::VERB, why, &mut OsRng) {
                         Next::Over(NotDone::Refused(why)) => {
                             return Err(Stop::Unanswered(Unanswered::Refused(why, body)));
                         }
@@ -318,7 +331,10 @@ impl Client {
                 Err(NotAsked::Lost(lost)) => attempts.no_answer(Q::VERB, lost, &mut OsRng),
             };
             match next {
-                Next::Again { at: At::AfterNewMap, wait } => return Err(Stop::NewMap { wait }),
+                Next::Again {
+                    at: At::AfterNewMap,
+                    wait,
+                } => return Err(Stop::NewMap { wait }),
                 Next::Again { at, wait } => {
                     tokio::time::sleep(wait).await;
                     self.nodes.go_on(tour, at, &mut OsRng)?;
@@ -335,7 +351,11 @@ impl Client {
         node: &NodeAt,
         time: Duration,
     ) -> Result<(Answered<Q::Answer>, Vec<u8>), NotAsked> {
-        let link = self.pool.link(node, self.chart.has()).await.map_err(NotAsked::NoLink)?;
+        let link = self
+            .pool
+            .link(node, self.chart.has())
+            .await
+            .map_err(NotAsked::NoLink)?;
         self.chart.hear_of(link.node().map);
         link.ask(sending, time).await.map_err(|why| match why {
             Broke::NotSent => NotAsked::NoLink(NoLink::Ended),
@@ -381,11 +401,16 @@ impl Client {
             return Ok(());
         }
         let mut attempts = Attempts::new(&self.limits);
-        let mut tour = self.nodes.tour(Whom::Anybody, &mut OsRng).map_err(NotDone::NoNode)?;
+        let mut tour = self
+            .nodes
+            .tour(Whom::Anybody, &mut OsRng)
+            .map_err(NotDone::NoNode)?;
         // A node that sends a map that is no good is passed over, and its reason is kept.
         let mut last = None;
         for _ in 0..self.limits.attempts {
-            let question = Map { has: self.chart.has() };
+            let question = Map {
+                has: self.chart.has(),
+            };
             let sending = Sending::new(question, Bytes::new()).ok_or_else(unwritable)?;
             // The map of a large storage has a few MiB. It counts as one.
             let time = self.limits.time_for(1 << 20);
@@ -406,7 +431,9 @@ impl Client {
                     Err(why) => last = Some(NotDone::Map(why)),
                 },
             }
-            self.nodes.go_on(&mut tour, At::Other, &mut OsRng).map_err(NotDone::NoNode)?;
+            self.nodes
+                .go_on(&mut tour, At::Other, &mut OsRng)
+                .map_err(NotDone::NoNode)?;
         }
         Err(last.unwrap_or(NotDone::NoMapYet))
     }
@@ -417,7 +444,8 @@ impl Client {
             Ok(opened) => opened,
             Err(why) => return Ok(Err(why)),
         };
-        self.on_disk(move |folder| folder.write(Name::Map, &bytes)).await??;
+        self.on_disk(move |folder| folder.write(Name::Map, &bytes))
+            .await??;
         self.chart.take(&opened);
         self.nodes.set_mapped(nodes_of(&opened));
         Ok(Ok(()))
@@ -434,7 +462,12 @@ enum NotAsked {
 /// A question whose fields contradict each other never leaves. A node would refuse it with the same
 /// word.
 pub(crate) fn unwritable() -> NotDone {
-    NotDone::Refused(BadRequest { why: WhyBad::NotAllowed }.into())
+    NotDone::Refused(
+        BadRequest {
+            why: WhyBad::NotAllowed,
+        }
+        .into(),
+    )
 }
 
 /// A client that was not stopped ends its tasks all the same, without a goodbye to the nodes.

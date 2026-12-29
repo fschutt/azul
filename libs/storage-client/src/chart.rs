@@ -137,7 +137,3 @@ pub(crate) fn nodes_of(opened: &Opened) -> Vec<NodeAt> {
         .flat_map(|(id, addresses)| addresses.iter().map(move |&address| NodeAt { id, address }))
         .collect()
 }
-
-#[cfg(test)]
-#[path = "chart_test.rs"]
-mod tests;

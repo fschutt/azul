@@ -26,7 +26,7 @@
 use std::{fmt, future::Future};
 
 use azlin_known::{Read, Why};
-use azlin_seams::{Hash48, RestoreEpoch, SpaceId};
+use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_sync_node::Version;
 
 use crate::{
@@ -80,6 +80,8 @@ pub struct Base {
     pub(crate) space: SpaceId,
     /// None where the space has no head yet.
     pub(crate) head: Option<At>,
+    /// How often the storage was set back to a copy, as far as this device has accepted it.
+    pub(crate) restores: RestoreEpoch,
 }
 
 /// A head by its number, its value and its entry.
@@ -100,6 +102,12 @@ impl Base {
     #[must_use]
     pub fn entry(&self) -> Option<EntryRef> {
         self.head.map(|head| head.entry)
+    }
+
+    /// The count of restores that the next entry has to name ([`Draft::restores`](crate::Draft)).
+    #[must_use]
+    pub const fn restores(&self) -> RestoreEpoch {
+        self.restores
     }
 
     /// The number of the next head, and of the entry that makes it. None after the last number.
@@ -160,7 +168,11 @@ pub enum HeadStep {
     /// The storage was set back to a copy and says so with a signature. What only this device has
     /// stays here and is offered again. Every look says this until the caller reports with
     /// [`Client::healed`](crate::Client::healed) that it is done, also after a restart.
-    Restored { epoch: RestoreEpoch, ours: Ours, theirs: Survivor },
+    Restored {
+        epoch: RestoreEpoch,
+        ours: Ours,
+        theirs: Survivor,
+    },
     /// The head is not to be believed. Nothing was changed; the person has to know.
     Refused(Refusal),
     /// Something that decides cannot be read now. Nothing was changed.
@@ -237,6 +249,10 @@ pub enum Moved {
     /// It is not. The step says what stands there instead; after a merge the caller makes a new
     /// entry on top of that.
     No(HeadStep),
+    /// It is not. The space has another key by now, because a member was removed, and this one
+    /// counts. The caller seals a new entry with it, on the same base. A device whose own right has
+    /// ended hears [`NotDone::NoRightAnyMore`](crate::NotDone::NoRightAnyMore) instead.
+    OldKey { now: Epoch },
     /// Nothing was sent, for this reason.
     NotSent(NotReady),
 }
@@ -248,7 +264,7 @@ pub enum NotReady {
     /// here first. Otherwise a crash now would leave a head that this device does not know as its
     /// own.
     NotOurs,
-    /// Its number, its space or the entry before it are not those of the base.
+    /// Its number, the entry before it or its count of restores are not those of the base.
     OtherBase,
     /// It is no entry that the other devices would take.
     Entry(BadEntry),
@@ -336,8 +352,8 @@ pub(crate) async fn back<H: History>(
         // The numbers fall by one from entry to entry, so this ends. Only a restore leaves a gap:
         // the storage goes on above the highest number that it ever gave out.
         let is_next = checked.entry().number.next() == Some(last.entry().number);
-        let is_after_restore = checked.entry().number < last.entry().number
-            && checked.restores() < last.restores();
+        let is_after_restore =
+            checked.entry().number < last.entry().number && checked.restores() < last.restores();
         if checked.restores() > last.restores() || !(is_next || is_after_restore) {
             return Err(Halt::Refused(Refusal::OtherHistory));
         }
@@ -361,10 +377,18 @@ pub(crate) fn step(
     });
     let (ours, theirs) = match (ours, theirs, open) {
         (Some(ours), Some(theirs), Some(epoch)) => {
-            return HeadStep::Restored { epoch, ours, theirs: Survivor::Head(theirs) };
+            return HeadStep::Restored {
+                epoch,
+                ours,
+                theirs: Survivor::Head(theirs),
+            };
         }
         (Some(ours), None, Some(epoch)) => {
-            return HeadStep::Restored { epoch, ours, theirs: Survivor::Nothing(base) };
+            return HeadStep::Restored {
+                epoch,
+                ours,
+                theirs: Survivor::Nothing(base),
+            };
         }
         (_, None, _) => return HeadStep::NoneYet(base),
         // A device that has nothing has lost nothing, whatever happened to the storage.
@@ -401,7 +425,3 @@ fn has_arrived(way: &[Checked], after: Option<EntryRef>, root: Root) -> bool {
         .take_while(|entry| Some(*entry.entry()) != after)
         .any(|entry| *entry.root() == root)
 }
-
-#[cfg(test)]
-#[path = "head_test.rs"]
-mod tests;

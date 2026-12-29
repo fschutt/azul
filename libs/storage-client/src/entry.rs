@@ -10,7 +10,7 @@
 
 use azlin_cbor::{decode, encode, IntMap, IntMapBuilder, Limits, Value};
 use azlin_known::{Read, Why};
-use azlin_seams::{hash48, Hash48, RestoreEpoch, SpaceId};
+use azlin_seams::{hash48, Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_sync_node::{HeadValue, Version};
 
 const DOMAIN: &str = "azlin-space-log-entry-v1";
@@ -58,6 +58,9 @@ pub struct Draft {
     pub root: Root,
     /// How often the storage was set back to a copy before this entry was made.
     pub restores: RestoreEpoch,
+    /// The key of the space with which this entry is sealed. Each removal of a member makes the
+    /// next one.
+    pub key: Epoch,
 }
 
 impl Draft {
@@ -98,7 +101,8 @@ impl Draft {
             .put(2, Value::Bytes(self.space.as_bytes().to_vec()))
             .put(3, Value::Uint(self.number.get()))
             .put(4, Value::Bytes(self.root.0.to_vec()))
-            .put(5, Value::Uint(self.restores.get()));
+            .put(5, Value::Uint(self.restores.get()))
+            .put(8, Value::Uint(u64::from(self.key.get())));
         if let Some(after) = self.after {
             map = map
                 .put(6, Value::Uint(after.number.get()))
@@ -118,6 +122,7 @@ impl Draft {
             number: Version::new(map.req_u64(3).ok()?)?,
             root: Root(map.req_bytes_n(4).ok()?),
             restores: RestoreEpoch::new(map.req_u64(5).ok()?),
+            key: Epoch::new(u32::try_from(map.req_u64(8).ok()?).ok()?)?,
             after: match (map.opt_u64(6).ok()?, map.opt_bytes_n(7).ok()?) {
                 (None, None) => None,
                 (Some(number), Some(hash)) => Some(EntryRef {
@@ -173,6 +178,12 @@ impl Checked {
     #[must_use]
     pub const fn restores(&self) -> RestoreEpoch {
         self.draft.restores
+    }
+
+    /// The key of the space with which it is sealed.
+    #[must_use]
+    pub const fn key(&self) -> Epoch {
+        self.draft.key
     }
 }
 

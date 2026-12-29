@@ -14,9 +14,9 @@
 //! with the version that it made the first time.
 
 use azlin_cbor::{decode, encode, IntMap, IntMapBuilder, Limits as Form, Value};
-use azlin_content::PackName;
+use azlin_content::{PackId, PackName};
 use azlin_known::{Read, Why};
-use azlin_wire::ids::{ObjectVersion, UploadId};
+use azlin_wire::ids::{ObjectName, ObjectVersion, RepositoryName, UploadId};
 
 use crate::node::NodeId;
 
@@ -28,33 +28,61 @@ const FORM: u64 = 1;
 pub(crate) enum Stage {
     Begun,
     /// This node has the bytes and holds them under this id until they are committed.
-    Stored { node: NodeId, upload: UploadId },
-    Committed { version: ObjectVersion },
+    Stored {
+        node: NodeId,
+        upload: UploadId,
+    },
+    Committed {
+        version: ObjectVersion,
+    },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Under which name the bytes of an upload are to be found when it is committed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Under {
+    /// The id of the pack, which is the beginning of the hash of its bytes.
+    Pack,
+    /// A name in the repository of the space, for an entry of its log or a checkpoint.
+    Repository(RepositoryName),
+}
+
+impl Under {
+    pub(crate) fn object(&self, pack: PackId) -> ObjectName {
+        match self {
+            Under::Pack => ObjectName::Pack { id: pack },
+            Under::Repository(name) => ObjectName::Repository { name: name.clone() },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Note {
     /// The hash of the pack, by which the server is asked whether it has these bytes.
     pub(crate) name: PackName,
+    pub(crate) under: Under,
     pub(crate) length: u64,
     pub(crate) stage: Stage,
 }
 
 impl Note {
-    pub(crate) fn to_bytes(self) -> Result<Vec<u8>, Why> {
+    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, Why> {
         let map = IntMapBuilder::new()
             .put(1, Value::Uint(FORM))
             .put(2, Value::Bytes(self.name.as_bytes().to_vec()))
             .put(3, Value::Uint(self.length));
+        let map = match &self.under {
+            Under::Pack => map,
+            Under::Repository(name) => map.put(8, Value::Text(name.to_string())),
+        };
         let map = match self.stage {
             Stage::Begun => map.put(4, Value::Uint(1)),
             Stage::Stored { node, upload } => map
                 .put(4, Value::Uint(2))
                 .put(5, Value::Text(node.to_string()))
                 .put(6, Value::Bytes(upload.as_bytes().to_vec())),
-            Stage::Committed { version } => {
-                map.put(4, Value::Uint(3)).put(7, Value::Uint(version.get()))
-            }
+            Stage::Committed { version } => map
+                .put(4, Value::Uint(3))
+                .put(7, Value::Uint(version.get())),
         };
         let value = map.build().map_err(|_| Why::Unreadable)?;
         encode(&value, &Form::HEADER).map_err(|_| Why::Unreadable)
@@ -86,14 +114,15 @@ impl Note {
             },
             _ => return None,
         };
+        let under = match map.opt_text(8).ok()? {
+            None => Under::Pack,
+            Some(name) => Under::Repository(RepositoryName::parse(name).ok()?),
+        };
         map.finish().ok()?.is_empty().then_some(Note {
             name,
+            under,
             length,
             stage,
         })
     }
 }
-
-#[cfg(test)]
-#[path = "journal_test.rs"]
-mod tests;

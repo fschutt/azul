@@ -95,10 +95,12 @@ fn check(proof: &[u8], wanted: &NodeId, exporter: &Exporter) -> Result<(), NoLin
         NoProof::OtherForm => NoLink::OtherVersion,
         NoProof::Malformed | NoProof::NotSigned => NoLink::NoProof(why),
     })?;
-    claim.check_for_client(wanted, exporter).map_err(|why| match why {
-        NotWanted::OtherServer => NoLink::OtherNode,
-        NotWanted::NoProof(why) => NoLink::NoProof(why),
-    })
+    claim
+        .check_for_client(wanted, exporter)
+        .map_err(|why| match why {
+            NotWanted::OtherServer => NoLink::OtherNode,
+            NotWanted::NoProof(why) => NoLink::NoProof(why),
+        })
 }
 
 /// A connection to a node that has proved which one it is, and that does not know us yet.
@@ -336,7 +338,9 @@ impl Outgoing {
             // The node has read enough. Its answer says why.
             Err(WriteError::Stopped(_)) => Ok(()),
             Err(
-                WriteError::ConnectionLost(_) | WriteError::ClosedStream | WriteError::ZeroRttRejected,
+                WriteError::ConnectionLost(_)
+                | WriteError::ClosedStream
+                | WriteError::ZeroRttRejected,
             ) => Err(Lost::Ended),
         }
     }
@@ -361,10 +365,13 @@ async fn read<A: Answer>(stream: &mut RecvStream) -> Result<Reply<A>, Lost> {
     let answer = Answered::<A>::decode(prefix.status, &header).map_err(|_| Lost::Odd)?;
     let length = answer.body();
     let most = usize::try_from(length.most()).map_err(|_| Lost::TooLong)?;
-    let body = stream.read_to_end(most).await.map_err(|error| match error {
-        ReadToEndError::TooLong => Lost::TooLong,
-        ReadToEndError::Read(error) => lost(&error),
-    })?;
+    let body = stream
+        .read_to_end(most)
+        .await
+        .map_err(|error| match error {
+            ReadToEndError::TooLong => Lost::TooLong,
+            ReadToEndError::Read(error) => lost(&error),
+        })?;
     length.fits(body.len() as u64).map_err(|_| Lost::Odd)?;
     Ok((answer, body))
 }

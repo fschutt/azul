@@ -50,7 +50,9 @@ pub enum NoTls {
 impl fmt::Display for NoTls {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NoTls::NotHybrid => out.write_str("the storage client takes a hybrid key exchange only"),
+            NoTls::NotHybrid => {
+                out.write_str("the storage client takes a hybrid key exchange only")
+            }
             NoTls::NoQuic => out.write_str("the TLS provider cannot seal the packets of QUIC"),
             NoTls::NoRandomness => out.write_str("the system gave no randomness"),
             NoTls::Refused(why) => write!(out, "the TLS library refused the settings: {why}"),
@@ -146,7 +148,11 @@ pub(crate) fn endpoint() -> Result<EndpointConfig, NoTls> {
 /// The settings of every connection.
 pub(crate) fn connection(provider: &Arc<CryptoProvider>) -> Result<noq::ClientConfig, NoTls> {
     let groups = &provider.kx_groups;
-    if groups.is_empty() || groups.iter().any(|group| !HYBRID.contains(&u16::from(group.name()))) {
+    if groups.is_empty()
+        || groups
+            .iter()
+            .any(|group| !HYBRID.contains(&u16::from(group.name())))
+    {
         return Err(NoTls::NotHybrid);
     }
     let refused = |error: rustls::Error| NoTls::Refused(error.to_string());
@@ -175,4 +181,3 @@ pub(crate) fn connection(provider: &Arc<CryptoProvider>) -> Result<noq::ClientCo
     config.transport_config(Arc::new(transport));
     Ok(config)
 }
-

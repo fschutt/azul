@@ -45,32 +45,70 @@ fn refusal(status: Status) -> Option<Refusal> {
     let amount = Amount::of(1);
     Some(match status {
         Status::Ok => return None,
-        Status::Conflict => Conflict { with: refuse::Lost::NoObject }.into(),
-        Status::MapStale => MapStale { epoch: MapEpoch::FIRST }.into(),
-        Status::Overloaded => Overloaded { others: List::new(vec![]).unwrap() }.into(),
-        Status::Lagging => Lagging { leader: Leader::Electing }.into(),
-        Status::RetryAfter => RetryAfter { wait, why: WhyWait::Uploads }.into(),
+        Status::Conflict => Conflict {
+            with: refuse::Lost::NoObject,
+        }
+        .into(),
+        Status::MapStale => MapStale {
+            epoch: MapEpoch::FIRST,
+        }
+        .into(),
+        Status::Overloaded => Overloaded {
+            others: List::new(vec![]).unwrap(),
+        }
+        .into(),
+        Status::Lagging => Lagging {
+            leader: Leader::Electing,
+        }
+        .into(),
+        Status::RetryAfter => RetryAfter {
+            wait,
+            why: WhyWait::Uploads,
+        }
+        .into(),
         Status::NotReady => NotReady { wait }.into(),
-        Status::NotFound => NotFound { what: Missing::Space }.into(),
-        Status::Forbidden => Forbidden { why: WhyForbidden::Role }.into(),
+        Status::NotFound => NotFound {
+            what: Missing::Space,
+        }
+        .into(),
+        Status::Forbidden => Forbidden {
+            why: WhyForbidden::Role,
+        }
+        .into(),
         Status::UnsupportedVerb => UnsupportedVerb {}.into(),
         Status::BadRequest => BadRequest { why: WhyBad::Body }.into(),
-        Status::NotSealed => NotSealed { why: WhyNotSealed::NotRandom }.into(),
-        Status::Revoked => Revoked { what: WhatRevoked::Device }.into(),
-        Status::QuotaExceeded => {
-            QuotaExceeded { line: QuotaLine::Storage, used: amount, limit: amount }.into()
+        Status::NotSealed => NotSealed {
+            why: WhyNotSealed::NotRandom,
         }
+        .into(),
+        Status::Revoked => Revoked {
+            what: WhatRevoked::Device,
+        }
+        .into(),
+        Status::QuotaExceeded => QuotaExceeded {
+            line: QuotaLine::Storage,
+            used: amount,
+            limit: amount,
+        }
+        .into(),
         Status::Locked => Locked { held }.into(),
-        Status::ClientTooOld => ClientTooOld { smallest: ClientVersion::new(1, 2, 3) }.into(),
+        Status::ClientTooOld => ClientTooOld {
+            smallest: ClientVersion::new(1, 2, 3),
+        }
+        .into(),
     })
 }
 
 #[test]
 fn a_status_of_each_class_is_answered_as_the_table_says() {
-    for status in Status::ALL.iter().copied().filter(|status| *status != Status::Ok) {
+    for status in Status::ALL
+        .iter()
+        .copied()
+        .filter(|status| *status != Status::Ok)
+    {
         let refusal = refusal(status).unwrap();
         assert_eq!(refusal.status(), status);
-        let next = attempts().refused(refusal.clone(), &mut Always(0));
+        let next = attempts().refused(Verb::ObjectGet, refusal.clone(), &mut Always(0));
         match status.class().unwrap() {
             // The caller reads the head and merges; the client never repeats a `conflict` as it was.
             StatusClass::Retry if status == Status::Conflict => {
@@ -78,18 +116,33 @@ fn a_status_of_each_class_is_answered_as_the_table_says() {
             }
             StatusClass::Retry => {
                 assert!(
-                    matches!(next, Next::Again { at: At::AfterNewMap, .. }),
+                    matches!(
+                        next,
+                        Next::Again {
+                            at: At::AfterNewMap,
+                            ..
+                        }
+                    ),
                     "{status:?}: {next:?}"
                 );
             }
             StatusClass::Elsewhere => {
                 assert!(
-                    matches!(next, Next::Again { at: At::Other | At::Leader, .. }),
+                    matches!(
+                        next,
+                        Next::Again {
+                            at: At::Other | At::Leader,
+                            ..
+                        }
+                    ),
                     "{status:?}: {next:?}"
                 );
             }
             StatusClass::After => {
-                assert!(matches!(next, Next::Again { at: At::Same, .. }), "{status:?}: {next:?}");
+                assert!(
+                    matches!(next, Next::Again { at: At::Same, .. }),
+                    "{status:?}: {next:?}"
+                );
             }
             StatusClass::Fatal => assert_eq!(next, Next::Over(NotDone::Refused(refusal))),
         }
@@ -102,7 +155,10 @@ fn a_status_of_each_class_is_answered_as_the_table_says() {
 fn a_node_that_does_not_let_us_in_is_answered_by_the_same_table() {
     let full = NoLink::Refused(refusal(Status::Overloaded).unwrap());
     let next = attempts().no_link(full, &mut Always(0));
-    assert!(matches!(next, Next::Again { at: At::Other, .. }), "{next:?}");
+    assert!(
+        matches!(next, Next::Again { at: At::Other, .. }),
+        "{next:?}"
+    );
 
     let revoked = NoLink::Refused(refusal(Status::Revoked).unwrap());
     let next = attempts().no_link(revoked.clone(), &mut Always(0));
@@ -115,13 +171,66 @@ fn a_node_that_does_not_let_us_in_is_answered_by_the_same_table() {
 
 #[test]
 fn the_wait_that_a_node_names_is_kept_and_a_long_one_goes_to_the_caller() {
-    let asking = |seconds: u64| Refusal::from(NotReady { wait: Wait::new(seconds * 1000).unwrap() });
-    let next = attempts().refused(asking(20), &mut Always(255));
-    assert_eq!(next, Next::Again { at: At::Same, wait: Duration::from_secs(20) });
+    let asking = |seconds: u64| {
+        Refusal::from(NotReady {
+            wait: Wait::new(seconds * 1000).unwrap(),
+        })
+    };
+    let next = attempts().refused(Verb::ObjectGet, asking(20), &mut Always(255));
+    assert_eq!(
+        next,
+        Next::Again {
+            at: At::Same,
+            wait: Duration::from_secs(20)
+        }
+    );
 
-    let next = attempts().refused(asking(3600), &mut Always(255));
+    let next = attempts().refused(Verb::ObjectGet, asking(3600), &mut Always(255));
     let hour = Duration::from_secs(3600);
-    assert_eq!(next, Next::Over(NotDone::Later { why: asking(3600), after: hour }));
+    assert_eq!(
+        next,
+        Next::Over(NotDone::Later {
+            why: asking(3600),
+            after: hour
+        })
+    );
+}
+
+/// A server whose group chooses a new leader may have written the head before it says "wait". A
+/// client that took this for "nothing was done" would send the same change a second time.
+#[test]
+fn a_server_that_cannot_say_whether_it_was_done_is_like_a_lost_answer() {
+    let wait = Wait::new(700).unwrap();
+    let node_waits = Refusal::from(RetryAfter {
+        wait,
+        why: WhyWait::Node,
+    });
+    let next = attempts().refused(Verb::HeadCas, node_waits.clone(), &mut Always(0));
+    assert_eq!(next, Next::Look(Lost::NotSaid));
+
+    let mut attempts = attempts();
+    loop {
+        match attempts.refused(Verb::PackCommit, node_waits.clone(), &mut Always(0)) {
+            Next::Again { at, .. } => assert_eq!(at, At::Same),
+            next => {
+                assert_eq!(next, Next::Over(NotDone::Unknown(Lost::NotSaid)));
+                break;
+            }
+        }
+    }
+}
+
+/// Somebody was taken out of a space. That is no refusal of one question, it is the end of all of
+/// them, and the app shows it as such.
+#[test]
+fn a_right_that_has_ended_has_an_answer_of_its_own() {
+    let ended = Refusal::from(Forbidden {
+        why: WhyForbidden::Ended,
+    });
+    for verb in [Verb::HeadCas, Verb::PackPut, Verb::ObjectGet] {
+        let next = attempts().refused(verb, ended.clone(), &mut Always(0));
+        assert_eq!(next, Next::Over(NotDone::NoRightAnyMore), "{verb:?}");
+    }
 }
 
 #[test]
@@ -138,12 +247,26 @@ fn no_question_is_asked_more_than_five_times() {
 #[test]
 fn a_write_that_counts_once_is_never_repeated_blindly() {
     for verb in [Verb::HeadCas, Verb::LogAppend, Verb::TeamLogAppend] {
-        for lost in [Lost::Late, Lost::Ended, Lost::Cut, Lost::Odd, Lost::TooLong] {
-            assert_eq!(attempts().no_answer(verb, lost, &mut Always(0)), Next::Look(lost), "{verb:?}");
+        for lost in [
+            Lost::Late,
+            Lost::Ended,
+            Lost::Cut,
+            Lost::Odd,
+            Lost::TooLong,
+            Lost::NotSaid,
+        ] {
+            assert_eq!(
+                attempts().no_answer(verb, lost, &mut Always(0)),
+                Next::Look(lost),
+                "{verb:?}"
+            );
         }
         // A question that never left this device was not done, so it may be asked again.
         let next = attempts().no_link(NoLink::Silent, &mut Always(0));
-        assert!(matches!(next, Next::Again { at: At::Other, .. }), "{verb:?}: {next:?}");
+        assert!(
+            matches!(next, Next::Again { at: At::Other, .. }),
+            "{verb:?}: {next:?}"
+        );
     }
 }
 
@@ -201,6 +324,13 @@ fn the_waits_grow_and_differ_between_devices() {
     assert_eq!(short.first(), Some(&(SHORTEST / 2)));
     assert_eq!(long.first(), Some(&SHORTEST));
     assert!(short.windows(2).all(|pair| pair[0] < pair[1]), "{short:?}");
-    assert!(short.iter().zip(&long).all(|(short, long)| short < long), "{short:?} {long:?}");
-    assert_eq!(waits(&mut Broken), long, "no randomness is no reason to come back at once");
+    assert!(
+        short.iter().zip(&long).all(|(short, long)| short < long),
+        "{short:?} {long:?}"
+    );
+    assert_eq!(
+        waits(&mut Broken),
+        long,
+        "no randomness is no reason to come back at once"
+    );
 }

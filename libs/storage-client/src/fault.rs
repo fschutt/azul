@@ -5,7 +5,7 @@
 //! | what the caller hears | was it done? |
 //! |---|---|
 //! | [`NotDone::NoNode`], [`NotDone::NoMapYet`], [`NotDone::Map`] | no: the question never left this device |
-//! | [`NotDone::Refused`], [`NotDone::Later`] | no: a node said so |
+//! | [`NotDone::Refused`], [`NotDone::NoRightAnyMore`], [`NotDone::Later`] | no: a node said so |
 //! | [`NotDone::Unknown`] | nobody knows: it left, and no answer came |
 //! | [`NotDone::Stopped`], [`NotDone::Disk`] | nobody knows, when it was on its way |
 
@@ -74,7 +74,11 @@ impl fmt::Display for NoLink {
 }
 
 fn refused(status: Status, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(out, "the storage server did not let this device in: {}", status.name())
+    write!(
+        out,
+        "the storage server did not let this device in: {}",
+        status.name()
+    )
 }
 
 impl std::error::Error for NoLink {}
@@ -149,6 +153,9 @@ pub enum Lost {
     Odd,
     /// The answer is longer than any answer to this question may be.
     TooLong,
+    /// The node answered that it cannot say now whether it was done, for example because its group
+    /// chooses a new leader.
+    NotSaid,
 }
 
 impl fmt::Display for Lost {
@@ -159,6 +166,7 @@ impl fmt::Display for Lost {
             Lost::Cut => "the answer was cut off",
             Lost::Odd => "the storage server sent something that is no answer",
             Lost::TooLong => "the answer of the storage server is too long",
+            Lost::NotSaid => "the storage server cannot say now what became of it",
         })
     }
 }
@@ -173,6 +181,9 @@ pub enum NotDone {
     /// A node refused, and it will refuse the same question again. Nothing was done. The refusal has
     /// what it said about it: which line of the plan is used up, until when an object is locked.
     Refused(Refusal),
+    /// This device, or its person, had a right in the space, and it has ended. Nothing is tried
+    /// again, and whatever was not sent stays on the device as it is.
+    NoRightAnyMore,
     /// The storage cannot do it now. Nothing was done. `after` is the time that it asked for.
     Later { why: Refusal, after: Duration },
     /// The question left this device and no answer came, also after every repeat that is allowed.
@@ -196,8 +207,14 @@ impl NotDone {
     #[must_use]
     pub fn is_final(&self) -> bool {
         match self {
+            NotDone::NoRightAnyMore => true,
             NotDone::Refused(why) | NotDone::NoNode(NoLink::Refused(why)) => {
                 why.status().class() == Some(StatusClass::Fatal)
+            }
+            // The node closed the connection before its answer to the `hello` was here. The status
+            // is the same.
+            NotDone::NoNode(NoLink::TurnedAway(status)) => {
+                status.class() == Some(StatusClass::Fatal)
             }
             NotDone::Map(why) => match why {
                 NoMap::NewerThanThisProgram { .. }
@@ -221,7 +238,14 @@ impl fmt::Display for NotDone {
         match self {
             NotDone::NoNode(why) => why.fmt(out),
             NotDone::Refused(why) => {
-                write!(out, "the storage server refused it: {}", why.status().name())
+                write!(
+                    out,
+                    "the storage server refused it: {}",
+                    why.status().name()
+                )
+            }
+            NotDone::NoRightAnyMore => {
+                out.write_str("this device may not read or write in this space any more")
             }
             NotDone::Later { why, after } => write!(
                 out,

@@ -42,12 +42,17 @@ pub enum Trouble {
 impl fmt::Display for Trouble {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Trouble::InUse => out.write_str("another program uses the folder of the storage client"),
+            Trouble::InUse => {
+                out.write_str("another program uses the folder of the storage client")
+            }
             Trouble::NotReadable(why) => {
                 write!(out, "a file of the storage client cannot be read: {why}")
             }
             Trouble::NotWritten(kind) => {
-                write!(out, "a file of the storage client cannot be written: {kind}")
+                write!(
+                    out,
+                    "a file of the storage client cannot be written: {kind}"
+                )
             }
         }
     }
@@ -189,7 +194,12 @@ impl Folder {
 
 fn digest(name: Name, content: &[u8]) -> [u8; DIGEST] {
     // The name goes in: a note about one space, copied over that of another, is not read.
-    sha384_parts(&[b"azlin-client-file-1\0", name.text().as_bytes(), b"\0", content])
+    sha384_parts(&[
+        b"azlin-client-file-1\0",
+        name.text().as_bytes(),
+        b"\0",
+        content,
+    ])
 }
 
 fn make_private(path: &Path) -> Result<(), Trouble> {

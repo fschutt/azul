@@ -10,6 +10,7 @@
 //! | no answer to `head_cas`, `log_append`, `team_log_append` | the caller first reads whether it was done |
 //! | `overloaded`, `lagging` | another node, or the leader |
 //! | `retry_after`, `not_ready` | the same after the wait that the node names |
+//! | `retry_after` because the node itself has to wait | it may have been done: as for no answer |
 //! | `map_stale` | the same after the newer map |
 //! | `conflict` and every fatal status | the caller hears it at once |
 //!
@@ -18,7 +19,10 @@
 use std::time::Duration;
 
 use azlin_contract::native::{Status, Verb};
-use azlin_wire::{refuse::Refusal, values::Wait};
+use azlin_wire::{
+    refuse::{Forbidden, Refusal, RetryAfter, WhyForbidden, WhyWait},
+    values::Wait,
+};
 use azul_crypto::Rng;
 
 use crate::{
@@ -44,7 +48,10 @@ pub(crate) enum At {
 /// What follows an attempt that did not bring what was asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Next {
-    Again { at: At, wait: Duration },
+    Again {
+        at: At,
+        wait: Duration,
+    },
     /// It may have been done, and a repeat could do it twice: read first.
     Look(Lost),
     Over(NotDone),
@@ -63,7 +70,12 @@ pub(crate) struct Attempts {
 
 impl Attempts {
     pub(crate) const fn new(limits: &Limits) -> Attempts {
-        Attempts { most: limits.attempts, longest: limits.wait, made: 0, lost: None }
+        Attempts {
+            most: limits.attempts,
+            longest: limits.wait,
+            made: 0,
+            lost: None,
+        }
     }
 
     /// After an attempt that never left this device.
@@ -114,11 +126,30 @@ impl Attempts {
         if self.made >= self.most {
             return Next::Over(NotDone::Unknown(lost));
         }
-        Next::Again { at: At::Leader, wait: self.pause(rng) }
+        Next::Again {
+            at: At::Leader,
+            wait: self.pause(rng),
+        }
     }
 
     /// After an answer that is a refusal.
-    pub(crate) fn refused(&mut self, why: Refusal, rng: &mut dyn Rng) -> Next {
+    pub(crate) fn refused(&mut self, verb: Verb, why: Refusal, rng: &mut dyn Rng) -> Next {
+        if let Refusal::RetryAfter(RetryAfter {
+            why: WhyWait::Node, ..
+        }) = why
+        {
+            self.lost = Some(Lost::NotSaid);
+            if !verb.repeats_without_reading() {
+                self.made += 1;
+                return Next::Look(Lost::NotSaid);
+            }
+        }
+        if let Refusal::Forbidden(Forbidden {
+            why: WhyForbidden::Ended,
+        }) = why
+        {
+            return self.end(NotDone::NoRightAnyMore);
+        }
         let Some(at) = place_after(why.status()) else {
             return self.end(NotDone::Refused(why));
         };
@@ -139,7 +170,10 @@ impl Attempts {
         if self.made >= self.most || asked > self.longest {
             return Next::Over(self.over(end));
         }
-        Next::Again { at, wait: asked.max(self.pause(rng)) }
+        Next::Again {
+            at,
+            wait: asked.max(self.pause(rng)),
+        }
     }
 
     /// "Nothing was done" is not true when an earlier attempt got lost. A refusal of the question

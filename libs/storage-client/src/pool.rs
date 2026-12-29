@@ -81,6 +81,16 @@ impl Pool {
     /// connection, the next one says `hello` anew.
     pub(crate) fn speak_for(&self, account: Option<Arc<dyn Account>>) {
         self.speaker.set(account);
+        self.forget_links();
+    }
+
+    pub(crate) fn account(&self) -> Option<Arc<dyn Account>> {
+        self.speaker.now()
+    }
+
+    /// The next question makes a new connection. Those that run go on where they are, and a
+    /// connection goes with the last one on it.
+    pub(crate) fn forget_links(&self) {
         held(&self.places).clear();
     }
 
@@ -94,7 +104,11 @@ impl Pool {
         let place = Arc::clone(held(&self.places).entry(at.id).or_default());
         // Held while one of us dials, so that the others wait for that connection.
         let mut place = place.lock().await;
-        if let Some(link) = place.link.as_ref().filter(|link| link.is_good(self.limits.life)) {
+        if let Some(link) = place
+            .link
+            .as_ref()
+            .filter(|link| link.is_good(self.limits.life))
+        {
             return Ok(Arc::clone(link));
         }
         place.link = None;
@@ -107,7 +121,8 @@ impl Pool {
         match self.dial(at, map, self.speaker.now()).await {
             Ok(link) => {
                 let link = Arc::new(link);
-                self.tasks.spawn(close_when_unused(Arc::downgrade(&link), self.limits.idle));
+                self.tasks
+                    .spawn(close_when_unused(Arc::downgrade(&link), self.limits.idle));
                 place.link = Some(Arc::clone(&link));
                 Ok(link)
             }
@@ -148,10 +163,11 @@ impl Pool {
             Some(account) => {
                 let exporter = Exporter::from_bytes(*node.exporter());
                 let said = self.tasks.blocking(move || account.hello(&exporter)).await;
-                let body = said
+                let said = said
                     .map_err(|_| NoLink::Ended)?
                     .map_err(|_| NoLink::NoCredential)?;
-                (Caller::Known, body.encode().map_err(|_| NoLink::NoCredential)?)
+                let body = said.into_body().and_then(|body| body.encode().ok());
+                (Caller::Known, body.ok_or(NoLink::NoCredential)?)
             }
         };
         let hello = Hello {
@@ -167,9 +183,8 @@ impl Pool {
     }
 
     async fn open(&self, at: &NodeAt) -> Result<Unproven, NoLink> {
-        let begin = |socket: noq::Endpoint| {
-            socket.connect_with(self.config.clone(), at.address, tls::NAME)
-        };
+        let begin =
+            |socket: noq::Endpoint| socket.connect_with(self.config.clone(), at.address, tls::NAME);
         let connecting = match begin(self.socket(&at.address)?) {
             // A phone takes the sockets of an app away while it sleeps. The one that is gone is
             // replaced, once.
@@ -233,6 +248,6 @@ impl Pool {
         };
         // A node that does not hear it notices by itself after a minute.
         let _ = tokio::time::timeout(self.limits.farewell, goodbye).await;
-        held(&self.places).clear();
+        self.forget_links();
     }
 }

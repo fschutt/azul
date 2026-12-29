@@ -4,9 +4,9 @@
 //! 2. It sends the bytes to one node (`pack_put`), hears an id for this upload, and writes that down.
 //! 3. It commits the upload under the name of the pack (`pack_commit`), and writes that down too.
 //!
-//! The name of a pack is the hash of its bytes, and the commit asks for a name that nobody has yet.
-//! So whatever gets lost on the way, a repeat makes no second object: either the first one counted
-//! and the storage says that it is there, or it did not.
+//! The commit asks for a name that nobody has yet. So whatever gets lost on the way, a repeat makes
+//! no second object: either the first one counted and the storage says that it is there, or it did
+//! not.
 //!
 //! Only a [`SealedPack`] goes out. There is no call that takes plain bytes, so a program cannot
 //! send a file as it is by mistake.
@@ -18,10 +18,10 @@ use azlin_contract::native::Status;
 use azlin_known::Read;
 use azlin_seams::SpaceId;
 use azlin_wire::{
-    ids::{ObjectName, ObjectVersion, UploadId},
-    refuse::{Missing, Refusal},
-    values::{ObjectBytes, ObjectLength},
-    verbs::{Cancel, Condition, HowMuch, ObjectGet, PackCommit, PackPut},
+    ids::{ObjectVersion, RepositoryName, UploadId},
+    refuse::{Conflict, Lost as LostTo, Missing, Refusal},
+    values::{ObjectLength, ReadBytes},
+    verbs::{Cancel, Condition, Covers, HowMuch, ObjectGet, PackCommit, PackPut},
 };
 use bytes::Bytes;
 
@@ -29,7 +29,7 @@ use crate::{
     client::{unwritable, Client, Unanswered},
     disk::{Name, Trouble},
     fault::{Lost, NoLink, NotDone},
-    journal::{Note, Stage},
+    journal::{Note, Stage, Under},
     node::NodeId,
     nodes::Whom,
 };
@@ -75,10 +75,11 @@ pub enum Resumed {
 }
 
 /// What belongs to one upload.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Parcel {
     space: SpaceId,
     pack: PackId,
+    under: Under,
     name: PackName,
     length: u64,
 }
@@ -87,6 +88,7 @@ impl Parcel {
     fn note(&self, stage: Stage) -> Note {
         Note {
             name: self.name,
+            under: self.under.clone(),
             length: self.length,
             stage,
         }
@@ -111,14 +113,40 @@ impl Client {
     ///
     /// It is not stored, or nobody knows. The same call later goes on in both cases.
     pub async fn store(&self, space: SpaceId, pack: SealedPack) -> Result<Stored, NotDone> {
+        self.store_under(space, Under::Pack, pack).await
+    }
+
+    /// Stores a pack under a name in the repository of the space: an entry of its log, or a
+    /// checkpoint. All the rest is as for [`Client::store`]. When other bytes have this name already,
+    /// they stay, and the answer is [`NotDone::Refused`] with a `conflict`.
+    ///
+    /// # Errors
+    ///
+    /// It is not stored, or nobody knows. The same call later goes on in both cases.
+    pub async fn store_object(
+        &self,
+        space: SpaceId,
+        name: RepositoryName,
+        pack: SealedPack,
+    ) -> Result<Stored, NotDone> {
+        self.store_under(space, Under::Repository(name), pack).await
+    }
+
+    async fn store_under(
+        &self,
+        space: SpaceId,
+        under: Under,
+        pack: SealedPack,
+    ) -> Result<Stored, NotDone> {
         let parcel = Parcel {
             space,
             pack: pack.id(),
+            under,
             name: pack.name(),
             length: u64::from(pack.len().get()),
         };
         let bytes = Bytes::from(pack.into_bytes());
-        self.until_stopped(self.storing(parcel, bytes)).await
+        self.until_stopped(self.storing(&parcel, bytes)).await
     }
 
     /// Goes on with every upload of a space that is written down here, without the bytes: after a
@@ -172,8 +200,10 @@ impl Client {
     pub async fn cancel(&self, space: SpaceId, pack: PackId) -> Result<(), NotDone> {
         self.until_stopped(async {
             let _turn = self.packs.take((space, pack)).await;
-            if let Read::Known(Note { stage: Stage::Stored { node, upload }, .. }) =
-                self.note(space, pack).await?
+            if let Read::Known(Note {
+                stage: Stage::Stored { node, upload },
+                ..
+            }) = self.note(space, pack).await?
             {
                 let make = |_| Ok(Cancel { upload });
                 let answer = self.ask(make, Bytes::new(), 0, Whom::Only(node)).await;
@@ -187,17 +217,17 @@ impl Client {
         .await
     }
 
-    async fn storing(&self, parcel: Parcel, bytes: Bytes) -> Result<Stored, NotDone> {
-        let Parcel { space, pack, .. } = parcel;
+    async fn storing(&self, parcel: &Parcel, bytes: Bytes) -> Result<Stored, NotDone> {
+        let Parcel { space, pack, .. } = *parcel;
         // Two parts of a program may have cut the same content into the same pack.
         let _turn = self.packs.take((space, pack)).await;
         // It is closed never, so the only way to an error is a client that is gone.
         let _slot = self.slots.acquire().await.map_err(|_| NotDone::Stopped)?;
         let mut known = match self.note(space, pack).await? {
             Read::NotThere => None,
-            Read::Known(note) => Some(note.stage),
-            // Whatever it said, the storage knows better.
-            Read::NotKnown(_) => Some(Stage::Begun),
+            Read::Known(note) if note.under == parcel.under => Some(note.stage),
+            // It is about another name for the same bytes, or it cannot be read. The storage knows.
+            Read::Known(_) | Read::NotKnown(_) => Some(Stage::Begun),
         };
         for _ in 0..SENT_ANEW {
             let there = match known.take() {
@@ -226,7 +256,9 @@ impl Client {
                     None => Err(NotDone::Unknown(Lost::Ended)),
                 }
             }
-            Some(Stage::Begun | Stage::Committed { .. }) | None => Err(NotDone::Unknown(Lost::Ended)),
+            Some(Stage::Begun | Stage::Committed { .. }) | None => {
+                Err(NotDone::Unknown(Lost::Ended))
+            }
         }
     }
 
@@ -242,21 +274,22 @@ impl Client {
         let parcel = Parcel {
             space,
             pack,
+            under: note.under,
             name: note.name,
             length: note.length,
         };
         let there = match note.stage {
-            Stage::Stored { node, upload } => self.commit_or_find(parcel, node, upload).await?,
-            Stage::Begun | Stage::Committed { .. } => self.find(parcel).await?,
+            Stage::Stored { node, upload } => self.commit_or_find(&parcel, node, upload).await?,
+            Stage::Begun | Stage::Committed { .. } => self.find(&parcel).await?,
         };
         Ok(Some(match there {
-            Some(version) => Resumed::Committed(self.committed(parcel, version).await?),
+            Some(version) => Resumed::Committed(self.committed(&parcel, version).await?),
             None => Resumed::Missing(pack),
         }))
     }
 
     /// Sends the bytes to a node.
-    async fn put(&self, parcel: Parcel, bytes: Bytes) -> Result<(NodeId, UploadId), NotDone> {
+    async fn put(&self, parcel: &Parcel, bytes: Bytes) -> Result<(NodeId, UploadId), NotDone> {
         let length = ObjectLength::new(parcel.length).ok_or_else(unwritable)?;
         let make = |map: Option<_>| {
             Ok(PackPut {
@@ -276,7 +309,7 @@ impl Client {
     /// is not there and the bytes have to be sent again.
     async fn commit_or_find(
         &self,
-        parcel: Parcel,
+        parcel: &Parcel,
         node: NodeId,
         upload: UploadId,
     ) -> Result<Option<ObjectVersion>, NotDone> {
@@ -284,19 +317,21 @@ impl Client {
             Ok(Commit::Done(version)) => Ok(Some(version)),
             Ok(Commit::Gone) => self.find(parcel).await,
             // The node that has the bytes does not answer. The commit may have counted before.
-            Err(why @ (NotDone::NoNode(_) | NotDone::Unknown(_))) => match self.find(parcel).await {
-                Ok(there) => Ok(there),
-                // With one node both fail for one reason, and the first one says more.
-                Err(NotDone::NoNode(_)) => Err(why),
-                Err(why) => Err(why),
-            },
+            Err(why @ (NotDone::NoNode(_) | NotDone::Unknown(_))) => {
+                match self.find(parcel).await {
+                    Ok(there) => Ok(there),
+                    // With one node both fail for one reason, and the first one says more.
+                    Err(NotDone::NoNode(_)) => Err(why),
+                    Err(why) => Err(why),
+                }
+            }
             Err(why) => Err(why),
         }
     }
 
     async fn commit(
         &self,
-        parcel: Parcel,
+        parcel: &Parcel,
         node: NodeId,
         upload: UploadId,
     ) -> Result<Commit, NotDone> {
@@ -304,16 +339,21 @@ impl Client {
             Ok(PackCommit {
                 space: parcel.space,
                 upload,
-                name: ObjectName::Pack { id: parcel.pack },
+                name: parcel.under.object(parcel.pack),
                 condition: Condition::New,
+                covers: Covers::Nothing,
             })
         };
         match self.ask(make, Bytes::new(), 0, Whom::Only(node)).await {
             Ok(answer) => Ok(Commit::Done(answer.said.version)),
             // Somebody has stored the same pack before, or this very upload was committed and the
             // answer got lost. `find` compares the bytes.
-            Err(Unanswered::Refused(why, _)) if why.status() == Status::Conflict => Ok(Commit::Gone),
-            Err(Unanswered::Refused(why, _)) if why.status() == Status::NotFound => Ok(Commit::Gone),
+            Err(Unanswered::Refused(why, _)) if why.status() == Status::Conflict => {
+                Ok(Commit::Gone)
+            }
+            Err(Unanswered::Refused(why, _)) if why.status() == Status::NotFound => {
+                Ok(Commit::Gone)
+            }
             // The node was taken out of the storage.
             Err(Unanswered::Over(NotDone::NoNode(NoLink::NoneKnown))) => Ok(Commit::Gone),
             Err(why) => Err(why.into_not_done()),
@@ -321,21 +361,29 @@ impl Client {
     }
 
     /// Asks the storage whether it has these bytes under this name.
-    async fn find(&self, parcel: Parcel) -> Result<Option<ObjectVersion>, NotDone> {
+    async fn find(&self, parcel: &Parcel) -> Result<Option<ObjectVersion>, NotDone> {
         let make = |_| {
             Ok(ObjectGet {
                 space: parcel.space,
-                object: ObjectName::Pack { id: parcel.pack },
+                object: parcel.under.object(parcel.pack).into(),
                 // From its end on there is nothing left, so no byte of it comes.
-                from: ObjectBytes::new(parcel.length).ok_or_else(unwritable)?,
+                from: ReadBytes::new(parcel.length).ok_or_else(unwritable)?,
                 much: HowMuch::ToTheEnd,
             })
         };
         // The leading node: another one may not have heard yet of a commit that has just counted.
         match self.ask(make, Bytes::new(), 0, Whom::Leader).await {
             Ok(answer) if answer.said.hash == parcel.name => Ok(Some(answer.said.version)),
-            // The id is the beginning of the name, so other bytes under it are no accident.
-            Ok(_) => Err(NotDone::Unknown(Lost::Odd)),
+            Ok(answer) => Err(match parcel.under {
+                // The id is the beginning of the hash, so other bytes under it are no accident.
+                Under::Pack => NotDone::Unknown(Lost::Odd),
+                Under::Repository(_) => {
+                    let with = LostTo::Version {
+                        version: answer.said.version,
+                    };
+                    NotDone::Refused(Conflict { with }.into())
+                }
+            }),
             // "There is no such space" is another answer, and one for a person.
             Err(Unanswered::Refused(Refusal::NotFound(why), _)) if why.what == Missing::Object => {
                 Ok(None)
@@ -344,7 +392,7 @@ impl Client {
         }
     }
 
-    async fn committed(&self, parcel: Parcel, version: ObjectVersion) -> Result<Stored, NotDone> {
+    async fn committed(&self, parcel: &Parcel, version: ObjectVersion) -> Result<Stored, NotDone> {
         self.write(parcel, Stage::Committed { version }).await?;
         Ok(Stored {
             pack: parcel.pack,
@@ -353,20 +401,25 @@ impl Client {
     }
 
     async fn note(&self, space: SpaceId, pack: PackId) -> Result<Read<Note>, NotDone> {
-        let read = self.on_disk(move |folder| folder.read(Name::Upload(space, pack))).await?;
+        let read = self
+            .on_disk(move |folder| folder.read(Name::Upload(space, pack)))
+            .await?;
         Ok(read.and_then(|bytes| Note::from_bytes(&bytes)))
     }
 
     /// Writes a step down, and tells the program of it.
-    async fn write(&self, parcel: Parcel, stage: Stage) -> Result<(), NotDone> {
-        let bytes = parcel.note(stage).to_bytes().map_err(Trouble::NotReadable)?;
+    async fn write(&self, parcel: &Parcel, stage: Stage) -> Result<(), NotDone> {
+        let bytes = parcel
+            .note(stage)
+            .to_bytes()
+            .map_err(Trouble::NotReadable)?;
         let watcher = self.watcher.as_ref().map(Arc::clone);
         let step = match stage {
             Stage::Begun => Step::Begun,
             Stage::Stored { .. } => Step::Stored,
             Stage::Committed { .. } => Step::Committed,
         };
-        let Parcel { space, pack, .. } = parcel;
+        let Parcel { space, pack, .. } = *parcel;
         let written = self.on_disk(move |folder| {
             folder.write(Name::Upload(space, pack), &bytes)?;
             if let Some(watcher) = watcher {
@@ -378,6 +431,8 @@ impl Client {
     }
 
     pub(crate) async fn forget(&self, space: SpaceId, pack: PackId) -> Result<(), NotDone> {
-        Ok(self.on_disk(move |folder| folder.remove(Name::Upload(space, pack))).await??)
+        Ok(self
+            .on_disk(move |folder| folder.remove(Name::Upload(space, pack)))
+            .await??)
     }
 }

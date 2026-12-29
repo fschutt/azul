@@ -99,7 +99,13 @@ impl Limits {
     ///
     /// The name of the first limit with which the client could do nothing.
     pub(crate) fn check(&self) -> Result<(), BadLimit> {
-        let is_set = |name, time: Duration| if time.is_zero() { Err(BadLimit(name)) } else { Ok(()) };
+        let is_set = |name, time: Duration| {
+            if time.is_zero() {
+                Err(BadLimit(name))
+            } else {
+                Ok(())
+            }
+        };
         is_set("connect", self.connect)?;
         is_set("answer", self.answer)?;
         is_set("wait", self.wait)?;
@@ -131,7 +137,11 @@ pub struct BadLimit(pub &'static str);
 
 impl fmt::Display for BadLimit {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(out, "the limit `{}` of the storage client is out of its range", self.0)
+        write!(
+            out,
+            "the limit `{}` of the storage client is out of its range",
+            self.0
+        )
     }
 }
 
