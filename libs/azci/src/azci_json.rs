@@ -717,6 +717,7 @@ fn read_value(value: &Value) -> Result<File, String> {
 /// The text of the file of a checkout; `None` when it has none.
 pub fn text_of(root: &Path) -> Result<Option<String>, String> {
     let file = root.join(NAME);
+    crate::step_place::no_link(&file)?;
     match std::fs::symlink_metadata(&file) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{NAME}: {e}")),

@@ -518,6 +518,7 @@ impl Baseline {
     }
 
     pub fn load(path: &Path) -> Result<Baseline, String> {
+        crate::step_place::no_link(path)?;
         match fs::read_to_string(path) {
             Ok(text) => Baseline::parse(&text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Baseline::default()),
@@ -1417,7 +1418,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             if new != ctx.baseline {
                 let path = dir.join("baseline.toml");
-                fs::write(&path, new.text()).map_err(|e| format!("{}: {e}", path.display()))?;
+                crate::step_place::write_own(&path, &new.text())?;
                 say(&format!("written: {}", path.display()));
             } else {
                 say("baseline.toml is as it was");
