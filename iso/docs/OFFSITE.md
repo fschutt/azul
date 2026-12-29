@@ -117,7 +117,10 @@ The server(s) node_config `turso_export_nodes` names export the control database
      table with the digest it was made with).
   2. Make a new, empty Turso database under the same name (so its URL stays the one every node.toml
      and Worker names), give azctl a token for it (`azctl init`, or AzCtl's Setup page), then `azctl backup restore
-     --from turso-<env>-<date>.azlb --into-env <env>` (AzCtl: Go live, Backups, Restore). It needs no
+     --from turso-<env>-<date>.azlb --into-env <env>` (AzCtl: Go live, Backups, Restore). An export
+     that a server or another computer made is restored only when you say that you mean it: the first
+     try refuses and names the server and its key, the second adds `--maker <key>`. AzCtl names both
+     in its question before the restore. It needs no
      `schema apply` first: the export carries every table, index and trigger. A database that only
      `schema apply` set up counts as new (its version row, the operator's audit rows and the restore's
      own lease row are no data: `SETUP_TABLES`);

@@ -54,11 +54,23 @@ fn every_call_reads_back_from_its_words() {
         Call::BackupNow,
         Call::BackupDrill,
         Call::BackupSchedule { at: "03:30".into(), keep_days: 30, dry_run: true },
-        Call::BackupRestore { file: None, sha256: None, dry_run: true },
-        Call::BackupRestore { file: Some("/Users/x/Azlin backups/turso-trial-2026-10-29.azlb".into()), sha256: None, dry_run: false },
+        Call::BackupRestore { file: None, sha256: None, maker: None, dry_run: true },
+        Call::BackupRestore {
+            file: Some("/Users/x/Azlin backups/turso-trial-2026-10-29.azlb".into()),
+            sha256: None,
+            maker: None,
+            dry_run: false,
+        },
         Call::BackupRestore {
             file: Some("/Users/x/Azlin backups/turso-trial-2026-10-29.azlb".into()),
             sha256: Some("ab".repeat(32)),
+            maker: None,
+            dry_run: false,
+        },
+        Call::BackupRestore {
+            file: Some("/Users/x/Azlin backups/turso-trial-2026-10-29.azlb".into()),
+            sha256: Some("ab".repeat(32)),
+            maker: Some("0123456789abcdef".into()),
             dry_run: false,
         },
         Call::Drill,
@@ -219,7 +231,8 @@ fn a_fields_text_is_kept_and_a_secret_field_empties() {
 /// its words read back as the call with that file and digest.
 #[test]
 fn restore_runs_the_file_its_plan_named() {
-    let request = request(Plan::BackupRestore, &Call::BackupRestore { file: None, sha256: None, dry_run: true });
+    let request =
+        request(Plan::BackupRestore, &Call::BackupRestore { file: None, sha256: None, maker: None, dry_run: true });
     assert_eq!(request.plan_args(), ["golive", "backup-restore", "--dry-run"]);
     let file = "/Users/x/Azlin backups/turso-trial-2026-10-29.azlb";
     let sha = "5e".repeat(32);
@@ -233,9 +246,41 @@ fn restore_runs_the_file_its_plan_named() {
     let words: Vec<&str> = run[1..].iter().map(String::as_str).collect();
     assert_eq!(
         Call::of_words(&words),
-        Some(Call::BackupRestore { file: Some(file.into()), sha256: Some(sha.clone()), dry_run: false })
+        Some(Call::BackupRestore { file: Some(file.into()), sha256: Some(sha.clone()), maker: None, dry_run: false })
     );
     // a plan that names no file runs as it was planned
     let none = request.planned(&crate::model::ActionDoc::default()).run_args();
     assert_eq!(none, ["golive", "backup-restore", "--yes"]);
+}
+
+/// A server made the export: the confirm says so with its key, and the confirmed run names that key
+/// to azctl, which refuses the export without it.
+#[test]
+fn the_restore_of_a_servers_backup_carries_the_maker_the_confirm_named() {
+    let _words = crate::l10n::in_english();
+    let request =
+        request(Plan::BackupRestore, &Call::BackupRestore { file: None, sha256: None, maker: None, dry_run: true });
+    let file = "/Users/x/Azlin backups/turso-trial-2026-10-29.azlb";
+    let sha = "5e".repeat(32);
+    let maker = "0123456789abcdef";
+    let warning = format!("this computer did not make the backup: it is signed by the server n1 (key {maker}).");
+    let plan = crate::model::ActionDoc {
+        dry_run: true,
+        warnings: vec![warning.clone()],
+        details: serde_json::json!({ "file": file, "sha256": sha, "maker": maker, "made_at": 1_793_232_000 }),
+        ..crate::model::ActionDoc::default()
+    };
+    assert!(crate::ui::confirm_text(&plan, false).contains(&warning));
+    let run = request.planned(&plan).run_args();
+    assert_eq!(run, ["golive", "backup-restore", file, sha.as_str(), maker, "--yes"]);
+    let words: Vec<&str> = run[1..].iter().map(String::as_str).collect();
+    assert_eq!(
+        Call::of_words(&words),
+        Some(Call::BackupRestore {
+            file: Some(file.into()),
+            sha256: Some(sha.clone()),
+            maker: Some(maker.into()),
+            dry_run: false,
+        })
+    );
 }

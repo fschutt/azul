@@ -593,7 +593,9 @@ pub enum Call {
     /// plan's the newest one, the confirmed run's the `file` its plan named.
     /// `sha256`: the bytes the plan opened (its `details.sha256`); the confirm restores the file
     /// only while it still holds them.
-    BackupRestore { file: Option<String>, sha256: Option<String>, dry_run: bool },
+    /// `maker`: the key that signed it, when this computer did not (the plan's `details.maker`,
+    /// which its warning named); azctl refuses the confirmed run of such an export without it.
+    BackupRestore { file: Option<String>, sha256: Option<String>, maker: Option<String>, dry_run: bool },
     Drill,
     DrillStep { step: DrillStep, node: Option<String>, dry_run: bool },
     Vouchers { request: azctl::api::VoucherRequest, pdf: String, dry_run: bool },
@@ -703,9 +705,10 @@ impl Call {
                 keep_days: days.parse().ok()?,
                 dry_run: d,
             },
-            (["backup-restore", rest @ ..], Some(d)) if rest.len() <= 2 => Call::BackupRestore {
+            (["backup-restore", rest @ ..], Some(d)) if rest.len() <= 3 => Call::BackupRestore {
                 file: opt(rest.first()),
                 sha256: opt(rest.get(1)),
+                maker: opt(rest.get(2)),
                 dry_run: d,
             },
             (["drill"], None) => Call::Drill,
@@ -770,12 +773,15 @@ impl Call {
             Call::BackupSchedule { at, keep_days, dry_run } => {
                 push(&["backup-schedule", at, &keep_days.to_string(), flag(*dry_run)]);
             }
-            Call::BackupRestore { file, sha256, dry_run } => {
+            Call::BackupRestore { file, sha256, maker, dry_run } => {
                 push(&["backup-restore"]);
                 if let Some(f) = file {
                     push(&[f]);
                     if let Some(h) = sha256 {
                         push(&[h]);
+                        if let Some(m) = maker {
+                            push(&[m]);
+                        }
                     }
                 }
                 push(&[flag(*dry_run)]);
@@ -879,11 +885,12 @@ impl Call {
             Call::BackupSchedule { at, keep_days, dry_run } => {
                 Reply::Action(api::golive_backup_schedule(io, env, at, *keep_days, *dry_run)?)
             }
-            Call::BackupRestore { file, sha256, dry_run } => Reply::Action(api::golive_backup_restore(
+            Call::BackupRestore { file, sha256, maker, dry_run } => Reply::Action(api::golive_backup_restore(
                 io,
                 env,
                 file.as_deref().map(Path::new),
                 sha256.as_deref(),
+                maker.as_deref(),
                 *dry_run,
             )?),
             Call::Drill => Reply::Drill(api::golive_drill(io, env)?),

@@ -1171,7 +1171,7 @@ fn c5b_the_typed_restore_takes_the_rows_lease_by_the_calls_admission() {
     let typed = |dry_run: bool| {
         let (io, _out, _err) = w.io();
         w.seen.lock().unwrap().clear();
-        let answer = golive_backup_restore(io, Some("trial"), Some(&file), None, dry_run);
+        let answer = golive_backup_restore(io, Some("trial"), Some(&file), None, None, dry_run);
         let glimpses = std::mem::take(&mut *w.seen.lock().unwrap());
         (answer, glimpses)
     };

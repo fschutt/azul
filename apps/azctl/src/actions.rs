@@ -248,7 +248,7 @@ impl ActionRequest {
     /// The request its plan `plan` named, for the confirmed run: what the operator confirmed is
     /// what runs (TESTREVIEW27 53-55). A map or price draft's fingerprint (`--draft-hash`: azctl
     /// refuses a draft changed since), the export file a restore's plan opened (not the newest
-    /// one again). Anything else runs as it was planned.
+    /// one again) and who made it. Anything else runs as it was planned.
     #[must_use]
     pub fn planned(&self, plan: &crate::model::ActionDoc) -> ActionRequest {
         let mut r = self.clone();
@@ -267,6 +267,7 @@ impl ActionRequest {
                     let call = crate::golive::Call::BackupRestore {
                         file: Some(f.to_string()),
                         sha256: plan.details["sha256"].as_str().map(str::to_string),
+                        maker: plan.details["maker"].as_str().map(str::to_string),
                         dry_run: true,
                     };
                     r = crate::golive::request(crate::golive::Plan::BackupRestore, &call);

@@ -2202,3 +2202,43 @@ fn a_restore_asks_who_made_the_backup() {
         assert!(opened().for_restore(Some(&maker)).is_ok());
     });
 }
+
+/// The table of servers with one row: n1, whose public key is `key`.
+fn one_server(key: &str) -> TableDump {
+    let cols = ["id", "name", "sign_pubkey"].map(String::from).to_vec();
+    let row = vec![
+        Value::Integer(1),
+        Value::Text("n1".into()),
+        Value::Text(key.into()),
+    ];
+    TableDump::new("nodes", cols, &[row])
+}
+
+/// What a person reads before he restores a backup of a server: the server's name, as the backup
+/// has it, and the short name of the key. AzCtl's window shows the text, so no command is in it. A
+/// backup of this computer asks nothing.
+#[test]
+fn the_question_before_a_restore_names_the_server_that_made_the_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |_ctl| async move {
+        let key = azlin_proto::b64(servers_key().verifying_key().as_bytes());
+        let mut e = export();
+        e.tables.push(one_server(&key));
+        let packed = encode(&e).unwrap();
+        let maker_of = |file: &[u8]| {
+            open(file)
+                .expect("signed")
+                .other_maker()
+                .expect("the keychain is read")
+        };
+        let other = maker_of(&azlin_proto::backup::sign(&packed, &servers_key()))
+            .expect("a server made it");
+        assert_eq!(other.key, super::super::audit::key_id(&key));
+        let said = other.to_string();
+        assert!(said.contains("the server n1"), "{said}");
+        assert!(said.contains(&other.key), "{said}");
+        assert!(!said.contains('`'), "{said}");
+        let own = signed(&e.env, &packed).expect("signed by this computer");
+        assert_eq!(maker_of(&own), None);
+    });
+}

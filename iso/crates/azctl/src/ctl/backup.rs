@@ -242,6 +242,28 @@ pub fn open(file: &[u8]) -> anyhow::Result<Opened> {
     })
 }
 
+/// Who made a backup that this computer did not make. Its text is what a person reads before he
+/// says that he means this backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherMaker {
+    /// The short name of the key that signed the backup: a restore takes the backup when it is
+    /// given this name.
+    pub key: String,
+    /// The server that has this key in the backup's own table of servers.
+    server: Option<String>,
+}
+
+impl std::fmt::Display for OtherMaker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "this computer did not make the backup: it is signed by ")?;
+        match &self.server {
+            Some(name) => write!(f, "the server {name}, as the backup itself says")?,
+            None => write!(f, "a key that this computer does not know")?,
+        }
+        write!(f, " (key {}). A restore writes all of its rows.", self.key)
+    }
+}
+
 /// A backup that a restore may write: this computer made it, or the person named its maker.
 #[derive(Debug, Clone)]
 pub struct Restorable(Loadable);
@@ -255,32 +277,42 @@ impl std::ops::Deref for Restorable {
 }
 
 impl Opened {
-    /// The backup for a restore. One that this computer made needs no question. Every other one is
-    /// taken only when `named` is the short name of its maker's key: whoever holds the keys of the
-    /// off-site store can put a file there, and a restore writes its prices, drives and accounts.
+    /// Who made the backup, when it was not this computer.
     ///
     /// # Errors
-    /// Somebody else made it and was not named, or the keychain could not be read.
-    pub fn for_restore(self, named: Option<&str>) -> anyhow::Result<Restorable> {
+    /// The backup names no environment, or the keychain could not be read.
+    pub fn other_maker(&self) -> anyhow::Result<Option<OtherMaker>> {
         anyhow::ensure!(
             azlin_proto::backup::plain_env(&self.env),
             "the backup names no environment"
         );
         let own = super::audit::audit_key_held(&self.env)?;
-        let id = super::audit::key_id(&self.maker);
-        if own.is_some_and(|k| k.pubkey == self.maker) || named == Some(id.as_str()) {
-            return Ok(Restorable(self.export));
+        if own.is_some_and(|k| k.pubkey == self.maker) {
+            return Ok(None);
         }
-        let who = match self.server() {
-            Some(name) => format!("the server {name}, as the backup itself says"),
-            None => "a key that this computer does not know".to_string(),
-        };
-        Err(super::out::err(
-            super::out::REFUSED,
-            format!(
-                "this computer did not make the backup: it is signed by {who} (key {id}). A restore writes all of its rows. When this is the backup you mean: `azctl backup restore --maker {id}`"
-            ),
-        ))
+        Ok(Some(OtherMaker {
+            key: super::audit::key_id(&self.maker),
+            server: self.server(),
+        }))
+    }
+
+    /// The backup for a restore. One that this computer made needs no question. Every other one is
+    /// taken only when `named` is the short name of its maker's key: whoever holds the keys of the
+    /// off-site store can put a file there, and a restore writes its prices, drives and accounts.
+    ///
+    /// # Errors
+    /// Somebody else made it and was not named, or [`Opened::other_maker`] could not tell.
+    pub fn for_restore(self, named: Option<&str>) -> anyhow::Result<Restorable> {
+        match self.other_maker()? {
+            Some(other) if named != Some(other.key.as_str()) => Err(super::out::err(
+                super::out::REFUSED,
+                format!(
+                    "{other} When this is the backup you mean: `azctl backup restore --maker {}`",
+                    other.key
+                ),
+            )),
+            Some(_) | None => Ok(Restorable(self.export)),
+        }
     }
 
     /// The name of the server whose row in the backup has the maker's key.

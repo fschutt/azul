@@ -93,6 +93,14 @@ Restore the control database into a fresh environment:
 azctl backup restore --from <export> --into-env <env>
 ```
 
+An export that a server made is signed with the key of that server. The first try names the server and the key and restores nothing. When it is the server that makes your exports, repeat the command with the key:
+
+```bash
+azctl backup restore --from <export> --into-env <env> --maker <key>
+```
+
+AzCtl asks the same question in its window: **Go live**, **Backups**, **Restore**.
+
 <!-- scene: backups-restore-drill -->
 
 **Backups of your own servers.**
@@ -184,7 +192,7 @@ pg_dump mydb | azdrive put - backups/mydb/$(date +%F).dump
 
 ## Reference
 
-- `backup export [--offsite] [--to <url>] [--dir <folder>] [--out <file>]`, `backup schedule`, `backup drill --from <file>`, `backup restore --from <file> --into-env <env> [--force]`.
+- `backup export [--offsite] [--to <url>] [--dir <folder>] [--out <file>]`, `backup schedule`, `backup drill --from <file>`, `backup restore --from <file> --into-env <env> [--maker <key>] [--force]`.
 - `offsite status --node <n>`, `offsite repair --node <n> --bucket <b> --key <k>`, `offsite restore --node <n> [--wait]`, `offsite announce [--bucket <b> | --node <n>] [--as-of <time>]`.
 - `azdrive`: `keygen`, `login`, `whoami`, `backup db|dir|command|status|list|verify|prune|detect`, `restore db|dir`, `hook install|status|uninstall|print`, `put`, `get`, `ls`, `rm`.
 - Databases: PostgreSQL, MySQL, MariaDB, MongoDB, Redis and SQLite. `restore db` and `backup verify --restore-test` work for all of them. A Redis backup is restored as its `dump.rdb` file. Any other database goes through `azdrive backup command`.

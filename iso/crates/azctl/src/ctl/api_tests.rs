@@ -536,7 +536,7 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
     std::fs::write(&file, sealed).unwrap();
 
     // the plan opens the export and names the new database as empty enough
-    let plan = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, true)
+    let plan = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, None, true)
         .expect("X-DELTA-OPS-CMD-7: the plan of a restore into a database without tables");
     assert!(plan.dry_run && !plan.done);
     let sha = plan.details["sha256"]
@@ -544,8 +544,15 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
         .expect("the digest")
         .to_string();
     // the confirmed run restores the file the plan named
-    let done = golive_backup_restore(io_here(), Some("trial"), Some(&file), Some(&sha), false)
-        .expect("the restore");
+    let done = golive_backup_restore(
+        io_here(),
+        Some("trial"),
+        Some(&file),
+        Some(&sha),
+        None,
+        false,
+    )
+    .expect("the restore");
     assert!(done.done, "{done:?}");
     assert_eq!(done.result["tables"], 2);
     assert_eq!(done.result["rows"], 3);
@@ -561,8 +568,15 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
             .unwrap()
     });
     assert_eq!(n, 2);
-    let f = golive_backup_restore(io_here(), Some("trial"), Some(&file), Some(&sha), true)
-        .expect_err("a database in use");
+    let f = golive_backup_restore(
+        io_here(),
+        Some("trial"),
+        Some(&file),
+        Some(&sha),
+        None,
+        true,
+    )
+    .expect_err("a database in use");
     assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
     assert!(f.message.contains("holds 2 rows"), "{f:?}");
 }
@@ -649,7 +663,7 @@ fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_c
         assert_eq!(n, 1, "setup: schema apply wrote its version row");
     });
     // the plan names the file and its digest, and changes nothing
-    let plan = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), None, true)
+    let plan = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), None, None, true)
         .expect("the plan of the restore into a database `schema apply` made");
     assert!(plan.dry_run && !plan.done, "{plan:?}");
     let sha = plan.details["sha256"]
@@ -668,8 +682,15 @@ fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_c
     });
     assert_eq!(none, 0, "the plan wrote nothing");
     // the confirm restores the file the plan named, without --force
-    let done = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), Some(&sha), false)
-        .expect("the restore");
+    let done = golive_backup_restore(
+        io_at(&fresh),
+        Some("trial"),
+        Some(&file),
+        Some(&sha),
+        None,
+        false,
+    )
+    .expect("the restore");
     assert!(done.done, "{done:?}");
     // every table reads back as the export had it (the doc: "reads back identical, table by table")
     let back = rt.block_on(async {
@@ -690,10 +711,95 @@ fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_c
         );
     }
     // a second restore is refused: the database is in use now
-    let again = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), Some(&sha), true)
-        .expect_err("a database in use");
+    let again = golive_backup_restore(
+        io_at(&fresh),
+        Some("trial"),
+        Some(&file),
+        Some(&sha),
+        None,
+        true,
+    )
+    .expect_err("a database in use");
     assert_eq!(again.kind, kinds::REFUSED, "{again:?}");
     assert!(again.message.contains("holds"), "{again:?}");
+}
+
+/// The newest export in the off-site copy is one that a server made. The window's plan says so and
+/// names the key; the confirmed run takes that key's export, and refuses it when the key is not
+/// named or is another one.
+#[test]
+fn a_backup_that_a_server_made_is_restored_when_its_maker_is_named() {
+    use azlin_proto::backup::{Export, FORMAT};
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = standin_in(&rt);
+    let io_here = || {
+        let (io, _, _) = io_in(dir.path());
+        io.with_var("AZLIN_TURSO_URL", url.clone())
+    };
+    secrets_init(io_here(), Some("trial"), true).expect("secrets init");
+    let export = Export {
+        format: FORMAT.into(),
+        env: "trial".into(),
+        made_at: 1_760_000_000,
+        tables: vec![two_drives(), this_schema()],
+    };
+    let sealed = {
+        let (_run, _entered) = crate::ctx::begin(io_here());
+        let packed = super::super::backup::encode(&export).unwrap();
+        let server = ed25519_dalek::SigningKey::from_bytes(&[21; 32]);
+        let signed = azlin_proto::backup::sign(&packed, &server);
+        super::super::secrets::encrypt(&dir.path().join("config").join("secrets"), &signed)
+            .expect("encrypted to the store")
+    };
+    let file = dir.path().join("turso-trial-2026-11-06.azlb");
+    std::fs::write(&file, sealed).unwrap();
+
+    let plan = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, None, true)
+        .expect("the plan asks who made it, it does not refuse");
+    let detail = |name: &str| plan.details[name].as_str().expect(name).to_string();
+    let (sha, maker) = (detail("sha256"), detail("maker"));
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("did not make the backup") && w.contains(&maker)),
+        "{plan:?}"
+    );
+    let run = |maker: Option<&str>| {
+        golive_backup_restore(
+            io_here(),
+            Some("trial"),
+            Some(&file),
+            Some(&sha),
+            maker,
+            false,
+        )
+    };
+    for named in [None, Some("another key")] {
+        let f = run(named).expect_err("nobody took this maker");
+        assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
+        assert!(f.message.contains(&maker), "{f:?}");
+    }
+    let tables = rt.block_on(async {
+        super::super::control::Ctl::with_token(&url, None, "trial")
+            .client
+            .query(
+                "select count(*) as n from sqlite_master where type = 'table'",
+                vec![],
+            )
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"))
+    });
+    assert_eq!(tables, Some(0), "a refused run made a table");
+    let done = run(Some(&maker)).expect("the restore");
+    assert!(done.done, "{done:?}");
+    assert_eq!(done.result["rows"], 3);
 }
 
 /// X-DELTA-OPS-CMD-7: the typed plan of a restore of an export made by a build whose schema this one
@@ -741,7 +847,7 @@ fn x_delta_ops_cmd_7_the_typed_restore_refuses_an_export_of_a_newer_schema_and_w
     let file = dir.path().join("turso-trial-2026-11-06.azlb");
     std::fs::write(&file, sealed).unwrap();
     for dry_run in [true, false] {
-        let f = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, dry_run)
+        let f = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, None, dry_run)
             .expect_err("an export of a newer schema");
         assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
         assert!(

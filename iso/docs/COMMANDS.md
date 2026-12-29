@@ -7377,6 +7377,7 @@ Options:
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
       --force                Restore even when the target holds rows
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --maker <KEY>          The short name of the key that signed the backup, when another computer or a server made it. The refusal without it names the key
   -h, --help                 Print help
 ```
 
