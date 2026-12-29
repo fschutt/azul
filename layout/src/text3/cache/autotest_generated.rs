@@ -2258,6 +2258,87 @@
         }
     }
 
+    /// The pairs of UAX 14 around the signs that hold a line together. `true`: a line may end between the two.
+    ///
+    /// Mutation: `is_soft_wrap_between` looks at the letter before it looks at the sign behind it: a line ended between a Chinese
+    /// letter and a no-break space, and under `break-all` between any letter and one.
+    #[test]
+    fn a_no_break_sign_holds_beside_every_letter() {
+        const GLUE: [&str; 4] = ["\u{00A0}", "\u{202F}", "\u{2007}", "\u{2011}"];
+        const JOINERS: [&str; 2] = ["\u{2060}", "\u{FEFF}"];
+        let may_end = |left: &str, right: &str, word_break, line_break| {
+            is_soft_wrap_between(None, &cl(left, 8.0), &cl(right, 8.0), word_break, line_break)
+        };
+        let auto = LineBreakStrictness::Auto;
+        for word_break in [WordBreak::Normal, WordBreak::BreakAll, WordBreak::KeepAll] {
+            for letter in ["\u{4E2D}", "\u{3042}", "\u{30AB}", "\u{D55C}", "a", "7", "/"] {
+                for sign in GLUE.into_iter().chain(JOINERS) {
+                    assert!(
+                        !may_end(letter, sign, word_break, auto),
+                        "LB11, LB12a: {letter} x {sign:?} ({word_break:?})"
+                    );
+                }
+            }
+            for letter in ["\u{4E2D}", "\u{3042}", "\u{30AB}", "\u{D55C}", "a", "7"] {
+                for sign in GLUE.into_iter().chain(JOINERS) {
+                    assert!(
+                        !may_end(sign, letter, word_break, auto),
+                        "LB11, LB12: {sign:?} x {letter} ({word_break:?})"
+                    );
+                }
+            }
+            for sign in GLUE {
+                assert!(
+                    may_end(" ", sign, word_break, auto),
+                    "LB12a, LB18: a line may end after a space ({sign:?}, {word_break:?})"
+                );
+                assert!(
+                    may_end("-", sign, word_break, auto),
+                    "LB12a: and after a hyphen ({sign:?}, {word_break:?})"
+                );
+                assert!(
+                    may_end("\u{200B}", sign, word_break, auto),
+                    "LB8: and after a zero width space ({sign:?}, {word_break:?})"
+                );
+            }
+        }
+        // A space behind the sign is a unit of its own, which the end of a line takes away, and a forced break stays one.
+        for sign in GLUE {
+            assert!(may_end(sign, " ", WordBreak::Normal, auto), "{sign:?}");
+            assert!(
+                is_soft_wrap_between(None, &cl(sign, 8.0), &brk(), WordBreak::Normal, auto),
+                "{sign:?}"
+            );
+        }
+        // Without such a sign the letters break as before.
+        assert!(may_end("\u{4E2D}", "\u{6587}", WordBreak::Normal, auto));
+        assert!(may_end("\u{4E2D}", "a", WordBreak::Normal, auto));
+        assert!(may_end("a", "\u{4E2D}", WordBreak::Normal, auto));
+        assert!(may_end("a", "b", WordBreak::BreakAll, auto));
+        assert!(!may_end("a", "b", WordBreak::Normal, auto));
+        // `line-break: anywhere` disregards the signs (CSS Text 3, 5.3).
+        assert!(may_end(
+            "\u{4E2D}",
+            "\u{00A0}",
+            WordBreak::Normal,
+            LineBreakStrictness::Anywhere
+        ));
+    }
+
+    /// The name of a person and the number behind it, held by a no-break space, stay on one line: the unit that the line breaker
+    /// takes holds both.
+    #[test]
+    fn a_chinese_name_and_its_number_are_one_unit() {
+        let items: Vec<ShapedItem> = ["\u{674E}", "\u{5A1C}", "\u{00A0}", "4", "2"]
+            .iter()
+            .map(|text| cl(text, 16.0))
+            .collect();
+        let mut cursor = BreakCursor::new(&items);
+        assert_eq!(cursor.next_unit_len(), 1, "between the two letters a line may end");
+        cursor.consume(1);
+        assert_eq!(cursor.next_unit_len(), 4, "the letter, the space, and the number");
+    }
+
     #[test]
     fn zero_width_space_breaks_even_under_keep_all() {
         let zwsp = cl("\u{200B}", 0.0);

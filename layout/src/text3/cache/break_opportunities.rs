@@ -47,6 +47,40 @@ pub(super) const fn is_break_suppressing_control(ch: char) -> bool {
     )
 }
 
+/// The no-break spaces and the no-break hyphen (UAX 14, class GL): what stands on their two sides stays on one line.
+const fn is_no_break_glue(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00A0}' | // NO-BREAK SPACE
+        '\u{2007}' | // FIGURE SPACE
+        '\u{2011}' | // NON-BREAKING HYPHEN
+        '\u{202F}' // NARROW NO-BREAK SPACE
+    )
+}
+
+/// Whether a sign that holds a line together stands between the two letters `prev` and `next`. It holds whatever they are, a
+/// Chinese one as well as a Latin one (UAX 14, LB8a, LB9, LB11, LB12 and LB12a).
+///
+/// A space and a forced break beside the sign keep their break: the line breakers end a unit before a space, which a line's end
+/// takes away, and a line may end after one. A hyphen may end a line before a no-break space too (LB12a).
+fn is_held_by_a_no_break_sign(prev: &ShapedItem, next: &ShapedItem) -> bool {
+    let left = prev.as_cluster().and_then(|c| c.text().chars().next_back());
+    let right = next.as_cluster().and_then(|c| c.text().chars().next());
+    let (Some(left), Some(right)) = (left, right) else {
+        return false;
+    };
+    // `is_whitespace` counts the no-break spaces in.
+    let keeps_its_break =
+        |ch: char| !is_no_break_glue(ch) && (ch.is_whitespace() || is_break_forcing_control(ch));
+    if keeps_its_break(left) || keeps_its_break(right) {
+        return false;
+    }
+    is_break_suppressing_control(left)
+        || is_no_break_glue(left)
+        || is_break_suppressing_control(right)
+        || (is_no_break_glue(right) && !matches!(left, '-' | '\u{2010}' | '\u{00AD}'))
+}
+
 pub(super) const fn is_break_forcing_control(ch: char) -> bool {
     matches!(
         ch,
@@ -191,6 +225,8 @@ pub(crate) fn is_break_opportunity_with_word_break(
 /// balanced one puts a penalty there. An item that breaks on both its sides
 /// (`breaks_around`) offers a break after it, and one before it unless a
 /// joiner or the `line-break` strictness keeps it with the item before. A
+/// no-break space and a joiner hold before any of that
+/// (`is_held_by_a_no_break_sign`), but not under `line-break: anywhere`. A
 /// hyphen or a solidus offers a break after it only, by the rules of
 /// `breaks_after_hyphen_or_solidus`. A soft hyphen is none here: it is a
 /// break inside its word, where a hyphen ends the line, and the word's
@@ -202,6 +238,9 @@ pub(crate) fn is_soft_wrap_between(
     word_break: WordBreak,
     line_break: LineBreakStrictness,
 ) -> bool {
+    if line_break != LineBreakStrictness::Anywhere && is_held_by_a_no_break_sign(prev, next) {
+        return false;
+    }
     if breaks_around(prev, word_break)
         || (word_break == WordBreak::BreakAll && matches!(prev, ShapedItem::Cluster(_)))
     {
