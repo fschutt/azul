@@ -141,7 +141,7 @@ static NOT_LISTED: [(&str, &str); 7] = [
 ];
 
 /// The words of the dispatch that exist in a build with the mesh only.
-static MESH_WORDS: [&str; 10] = ["mesh", "join", "leave", "requests", "accept", "refuse", "update", "network", "set", "alert"];
+static MESH_WORDS: [&str; 9] = ["mesh", "join", "leave", "requests", "accept", "refuse", "update", "network", "set"];
 
 #[test]
 fn every_command_of_the_dispatch_is_in_the_help_and_every_command_in_the_help_exists() {
@@ -378,16 +378,13 @@ fn negative(sentence: &str) -> bool {
 }
 
 /// Sentences that keep a negative word, each with the reason. The names of two verdicts that azci check prints, a value of a flag and the name of a variable.
-static ALLOWED: [(&str, &str); 4] = [
+static ALLOWED: [(&str, &str); 5] = [
+    ("it sees no keys of other users and no process that lives for less than half a second.", "whoever relies on the watch has to know what gets past it"),
     ("needs a tool the store does not have", "the name of a verdict, which azci check prints for a job in the same words"),
     ("cannot be told from the file alone", "the name of a verdict, which azci check prints for a job in the same words"),
     ("MODE is ask (the default; it shows the command and asks once), yes (it runs the command) or no (it prints the command)", "no is one of the three values of the flag"),
     ("AZCI_NATIVE_WITHOUT=landlock also takes a kernel that lacks Landlock.", "without is a part of the name of the variable"),
 ];
-
-/// The same for the commands that exist in a build with the mesh only: a build without it has no text with this sentence.
-static ALLOWED_WITH_MESH: [(&str, &str); 1] =
-    [("it sees no keys of other users and no process that lives for less than half a second.", "whoever relies on the watch has to know what gets past it")];
 
 /// Every string of the product text that is prose: the sentences of the table, the skill, the hint of an agent and the tools of the
 /// MCP server.
@@ -425,18 +422,17 @@ fn prose() -> Vec<(String, String)> {
 #[test]
 fn the_help_the_skill_and_the_tool_texts_say_what_azci_does() {
     let texts = prose();
-    let allowed: Vec<(&str, &str)> = ALLOWED.iter().chain(ALLOWED_WITH_MESH.iter().filter(|_| cfg!(feature = "mesh"))).copied().collect();
     let mut said = Vec::new();
     for (name, text) in &texts {
         for sentence in sentences(text) {
-            if negative(&sentence) && !allowed.iter().any(|(allowed, _)| *allowed == sentence) {
+            if negative(&sentence) && !ALLOWED.iter().any(|(allowed, _)| *allowed == sentence) {
                 said.push(format!("{name}: {sentence}"));
             }
         }
     }
     assert!(said.is_empty(), "sentences that say what azci does not do:\n{}", said.join("\n"));
     // an allowed sentence has a reason and is in a text
-    for (sentence, reason) in allowed {
+    for (sentence, reason) in ALLOWED {
         assert!(reason.len() > 10, "{sentence}");
         assert!(texts.iter().any(|(_, text)| sentences(text).iter().any(|s| s == sentence)), "{sentence} is in no text");
     }

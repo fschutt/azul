@@ -944,20 +944,19 @@ impl Found {
         let mut parts = vec![("$schema", json!("https://azul.rs/schemas/azci-1.json")), ("version", json!(1)), ("network", network)];
         let mut secrets = Map::new();
         let goes: Map<String, Value> = self.secrets.iter().filter(|(_, goes)| !goes.is_held()).map(|(name, goes)| (name.clone(), json!(goes.hosts))).collect();
-        let held: Vec<&String> = self.secrets.iter().filter(|(_, goes)| goes.is_held()).map(|(name, _)| name).collect();
-        // Names go in by the alphabet: azci with its window keeps the order they go in with, azci without it sorts them, and both write the same file.
-        if !held.is_empty() {
-            secrets.insert("in_job".to_string(), json!(held));
-        }
         if !goes.is_empty() {
             secrets.insert("may_go_to".to_string(), goes.into());
+        }
+        let held: Vec<&String> = self.secrets.iter().filter(|(_, goes)| goes.is_held()).map(|(name, _)| name).collect();
+        if !held.is_empty() {
+            secrets.insert("in_job".to_string(), json!(held));
         }
         if !secrets.is_empty() {
             parts.push(("secrets", secrets.into()));
         }
         if !self.native.is_empty() {
             let small = crate::own_limits::Limits::small();
-            parts.push(("native", json!({"cpus": small.cpus, "disk": small.disk >> 10, "memory": small.memory >> 10, "minutes": small.minutes})));
+            parts.push(("native", json!({"cpus": small.cpus, "memory": small.memory >> 10, "disk": small.disk >> 10, "minutes": small.minutes})));
         }
         // each part is one level deeper in the file than alone
         let parts: Vec<String> = parts.into_iter().map(|(name, part)| format!("  {}: {}", json!(name), format!("{part:#}").replace('\n', "\n  "))).collect();

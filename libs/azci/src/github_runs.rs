@@ -222,8 +222,6 @@ impl Local {
         if inputs.len() > MOST_INPUTS {
             return Err(Answer::error(422, "there are too many inputs"));
         }
-        // a run is told its inputs by the alphabet, in whatever order they came
-        inputs.sort();
         crate::workflow::check_dispatch(&text, &inputs).map_err(|why| Answer::error(422, &why))?;
         let run = (self.dispatch)(&path, &name, &inputs).map_err(|why| Answer::error(422, &format!("azci: {why}")))?;
         wrote(Answer { status: 204, headers: Vec::new(), body: Vec::new() }, format!("the run {run} of {path} on {name}, started on this machine"))
