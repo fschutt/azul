@@ -23,7 +23,14 @@
 //!
 //! A request goes over a link once: the server that takes it runs it or refuses it, and never passes it on, so there is no loop to break.
 
+#[cfg(feature = "server")]
+use std::sync::Arc;
+
+#[cfg(feature = "server")]
+use azdrive_cli::tools::exit::Failure;
 use azdrive_cli::tools::perm;
+#[cfg(feature = "server")]
+use azlin_mesh::{Me, Members};
 use serde_json::Value;
 
 use crate::store::Store;
@@ -58,6 +65,18 @@ pub mod secrets;
 pub mod tables;
 #[cfg(feature = "server")]
 pub mod told;
+
+/// This server, ready to make links to the others of its networks: with the link key of `store` and the TLS that every link has. `members` says who is in a
+/// network now. A link has no certificate, so the authorities that a person has blocked have no part in it: the signed list of the owner says who may be at the
+/// other end.
+///
+/// # Errors
+///
+/// The failure of the link key.
+#[cfg(feature = "server")]
+pub fn me_of(store: &Store, members: Members) -> Result<Me, Failure> {
+    Me::new(store.link_key()?, Arc::new(azlin_tls::strict_provider()), members).map_err(|why| Failure::config("link-key", why.to_string()))
+}
 
 /// The file in the folder of the proxy that says how the servers stand, written every five seconds by `azproxy serve`.
 pub static STATUS_FILE: &str = "peers.json";
