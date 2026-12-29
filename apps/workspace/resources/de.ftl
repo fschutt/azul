@@ -439,6 +439,9 @@ azworkspace-install-not-running = { $state ->
  }
 azworkspace-install-no-keys = Der Server hat seine Signaturschlüssel noch nicht erzeugt. In einer Minute erneut versuchen.
 azworkspace-mail-no-domain = Der Server kennt die Domain { $domain } nicht.
+azworkspace-mail-no-server = Auf { $host } gibt es keinen Mailserver von AzWorkspace.
+azworkspace-mail-address-taken = { $address } gibt es schon.
+azworkspace-mail-password-unfit = Dieses Passwort ist leer, zu lang oder enthält einen Zeilenumbruch.
 azworkspace-mail-failed = Die Adresse { $address } ließ sich nicht anlegen. { $detail }
 azworkspace-check-reachable = Port { $port } ({ $name }) ist von diesem Computer aus erreichbar.
 azworkspace-check-unreachable = Port { $port } ({ $name }) ist von diesem Computer aus nicht erreichbar. Das kann am eigenen Netzwerk liegen, der Server kann trotzdem laufen.

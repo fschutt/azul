@@ -1,0 +1,152 @@
+//! The orders about the mail server, with their answers as sentences.
+
+use azlin_orders::{Ended, Left};
+use azlin_root::{
+    mail::{Address, Done, DriveCopy, NewPassword, No, Order, Others, Password, Renewed, WaysIn},
+    Seen,
+};
+
+use super::{Known, OwnedServer, Rng, Sent};
+use crate::{
+    access::mail::{Ended as EndedSignIns, GONE, UNSURE},
+    stalwart_plan::Secret,
+    words::{Outcome, Words},
+};
+
+/// How a new mailbox got its password.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Made {
+    /// The server made it. It is shown once and kept nowhere.
+    ByTheServer(Secret),
+    AsTyped,
+}
+
+type SentMail = Sent<azlin_root::Done, azlin_root::No, Words>;
+
+fn address_of(address: &str) -> Outcome<Address> {
+    Address::try_from(address.to_string()).map_err(|_| Words::new("azworkspace-mail-failed").arg("address", address).arg("detail", ""))
+}
+
+/// The credentials that ended, and what of them the person has to look at.
+fn ended(address: &str, renewed: &Renewed) -> EndedSignIns {
+    let about = |key: &str| Words::new(key).arg("address", address);
+    let mut all = EndedSignIns::default();
+    match renewed.ways_in {
+        Seen::Known(WaysIn { app_passwords, api_keys, passkeys, kept }) => all = EndedSignIns { app_passwords, api_keys, passkeys, kept, ..all },
+        Seen::NotKnown => {
+            all.unsure = true;
+            all.open.push(about("azworkspace-password-keys-open"));
+        }
+    }
+    match renewed.copy {
+        DriveCopy::Written | DriveCopy::NoCopy => {}
+        DriveCopy::NotWritten => all.open.push(about("azworkspace-password-not-stored")),
+    }
+    match renewed.notices {
+        Seen::Known(notices) => all.notices = notices,
+        Seen::NotKnown => all.open.push(about("azworkspace-password-notices-open")),
+    }
+    match renewed.programs {
+        Seen::Known(programs) => all.programs = programs,
+        Seen::NotKnown => all.open.push(about("azworkspace-password-programs-open")),
+    }
+    match renewed.rules {
+        Seen::Known(0) => {}
+        Seen::Known(on) => all.open.push(about("azworkspace-password-rules-on").arg("count", on)),
+        Seen::NotKnown => all.open.push(about("azworkspace-password-rules-unknown")),
+    }
+    all
+}
+
+impl OwnedServer<'_> {
+    fn mail(&self, known: &mut Known, order: Order, rng: &mut dyn Rng) -> SentMail {
+        self.with(|sender| sender.own(known, azlin_root::Order::Mail(order), &[], rng))
+    }
+
+    fn of_mail_no(&self, address: &str, no: azlin_root::No) -> Words {
+        let azlin_root::No::Mail(no) = no else { return self.refused(&no) };
+        match no {
+            No::NotUp => Words::new("azworkspace-mail-admin-nobody"),
+            No::OtherProgram => Words::new("azworkspace-mail-admin-port"),
+            No::ListenerNotKnown => Words::new("azworkspace-mail-admin-unknown"),
+            No::NotThere => self.words("azworkspace-mail-no-server"),
+            No::NoDomain => Words::new("azworkspace-mail-no-domain").arg("domain", address.split_once('@').map_or("", |(_, domain)| domain)),
+            No::NoMailbox => Words::new(GONE).arg("address", address),
+            No::NotAMailbox => Words::new("azworkspace-password-not-a-mailbox").arg("address", address),
+            No::AddressTaken => Words::new("azworkspace-mail-address-taken").arg("address", address),
+            No::NoPassword => Words::new("azworkspace-mail-password-unfit"),
+            No::Administrator
+            | No::NotLetIn
+            | No::Answer
+            | No::Refused
+            | No::NoRandom
+            | No::NotStored
+            | No::NotWritten
+            | No::NotStarted
+            | No::OldTokens => self.refused(&no),
+        }
+    }
+
+    /// What the mail server did. An answer to another question is none.
+    fn mail_done(&self, address: &str, sent: SentMail) -> Outcome<Done> {
+        match self.done(sent, |no| self.of_mail_no(address, no))? {
+            azlin_root::Done::Mail(done) => Ok(done),
+            azlin_root::Done::Around(_)
+            | azlin_root::Done::LockedDown { .. }
+            | azlin_root::Done::PortOpen { .. }
+            | azlin_root::Done::PortClosed
+            | azlin_root::Done::UpdatesOn => Err(self.no_answer()),
+        }
+    }
+
+    /// Makes the mailbox `address`. One that is there already stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// The words of the connection, `azworkspace-orders-<reason>`, or why the mail server does not have the mailbox now.
+    pub fn add_mailbox(&self, known: &mut Known, address: &str, password: NewPassword, rng: &mut dyn Rng) -> Outcome<Made> {
+        let sent = self.mail(known, Order::AddMailbox { address: address_of(address)?, password }, rng);
+        match self.mail_done(address, sent)? {
+            Done::Added(Password::Made { password }) => Ok(Made::ByTheServer(Secret::new(password.expose()))),
+            Done::Added(Password::AsTyped) => Ok(Made::AsTyped),
+            Done::Renewed(_) | Done::NewAdministrator => Err(self.no_answer()),
+        }
+    }
+
+    /// Gives the mailbox a new password that the server makes, and ends what was signed in with the old one. The password comes back once.
+    ///
+    /// # Errors
+    ///
+    /// The words of the connection, [`GONE`] when there is no such mailbox, [`UNSURE`] when no answer came and the old password may be gone, or why the
+    /// mail server did not take it.
+    pub fn new_password(&self, known: &mut Known, address: &str, others: Others, rng: &mut dyn Rng) -> Outcome<(Secret, EndedSignIns)> {
+        let sent = self.mail(known, Order::NewPassword { address: address_of(address)?, others }, rng);
+        if let Sent::Ended(Ended::NotKnown(_)) = sent {
+            return Err(Words::new(UNSURE).arg("address", address));
+        }
+        match self.mail_done(address, sent)? {
+            Done::Renewed(renewed) => Ok((Secret::new(renewed.password.expose()), ended(address, &renewed))),
+            Done::Added(_) | Done::NewAdministrator => Err(self.no_answer()),
+        }
+    }
+
+    /// Gives the administrator of the mail server a new password that no person sees, and ends every sign-in from before.
+    ///
+    /// # Errors
+    ///
+    /// The words of the connection or `azworkspace-orders-<reason>`; `azworkspace-access-mail-admin` when the old password is in force again.
+    pub fn new_administrator(&self, known: &mut Known, rng: &mut dyn Rng) -> Outcome<()> {
+        let sent = self.mail(known, Order::NewAdministrator, rng);
+        if let Sent::Ended(Ended::Stopped { why, left: Left::AsBefore }) = sent {
+            return Err(Words::new("azworkspace-access-mail-admin").arg("detail", format!("{why:?}")));
+        }
+        match self.mail_done("", sent)? {
+            Done::NewAdministrator => Ok(()),
+            Done::Added(_) | Done::Renewed(_) => Err(self.no_answer()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "mail_test.rs"]
+mod mail_test;
