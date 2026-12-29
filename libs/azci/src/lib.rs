@@ -189,6 +189,7 @@ mod own_sources;
 mod pack;
 mod landlock;
 pub mod private;
+mod processor;
 mod profile;
 pub mod program_source;
 mod python_reads;
@@ -416,6 +417,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     if let Some(line) = removed_word(name, rest) {
         return Err(line);
     }
+    if matches!(name.as_str(), "run" | "job" | "mesh" | "__serve" | "__setup" | "__ci-job") {
+        processor::itself()?;
+    }
     match name.as_str() {
         "__setup" => {
             let wasmer = runner::announced(&store)?;
@@ -501,7 +505,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                 "job {}: {}\nengine: {}\ncommand: {}\nwork folder: {folder}",
                 job.code,
                 job.state().describe(),
-                engine_label(&job),
+                if own_lane::is_emulated(&job) { "native, emulated" } else { engine_label(&job) },
                 job.spec().command
             ));
             if let Some(total) = follow::read_total(&job) {
@@ -774,7 +778,8 @@ fn run_form(store: &Store, args: &[String], given: &secrets::Given) -> Result<u8
 }
 
 /// `azci run`, here or (with `node`) on a member of the mesh, where the job is a job of this machine that follows the job there.
-fn run(store: &Store, args: &[String], node: Option<&str>, given: &secrets::Given) -> Result<u8, String> {
+fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secrets::Given) -> Result<u8, String> {
+    let node = goes.map(|goes| goes.node);
     let mut run = parse_run(args)?;
     run.wanted.given = given.clone();
     let caller = agent::caller();
@@ -789,7 +794,7 @@ fn run(store: &Store, args: &[String], node: Option<&str>, given: &secrets::Give
         return Err("--out is for a job on a member of the mesh (--node NAME): the files of a job here are in its work folder".to_string());
     }
     if node.is_none() && run.arch != plan::this_arch() {
-        return Err(format!("the command is for {}, and this machine is {} (--node any picks one of that processor)", plan::arch_name(run.arch), plan::arch_name(plan::this_arch())));
+        return Err(format!("the command is for {}, and this machine is {}. {}: --node any picks one", plan::arch_name(run.arch), plan::arch_name(plan::this_arch()), processor::who_has(store, run.arch)));
     }
     // a native step on this machine is judged before a job is made: the answer names the line to type
     if node.is_none() && native_linux::is_step(&run.spec.command) {
@@ -826,7 +831,7 @@ fn run(store: &Store, args: &[String], node: Option<&str>, given: &secrets::Give
     // a job on another machine is the runner of that name; its secrets travel sealed to a key made for this one job
     let secrets = secrets_of(&run.wanted, node)?;
     let copy = |work: &Path| runner::copy_checkout(&checkout, work);
-    let job = match node {
+    let job = match goes {
         None if run.native => {
             let job = runner::prepare(store, &run.spec, rights::Asked::By(rights::Origin::Here), |_| Ok(()))?;
             own_lane::note_command(&job, &here)?;
@@ -840,7 +845,7 @@ fn run(store: &Store, args: &[String], node: Option<&str>, given: &secrets::Give
             runner::note_repo(&job, &checkout)?;
             job
         }
-        Some(member) => remote::prepare(store, member, &run.spec, run.out.as_deref(), &checkout)?,
+        Some(goes) => remote::prepare(store, goes, &run.spec, run.out.as_deref(), &checkout)?,
     };
     // the wish is in the job folder, flushed, before the job starts
     if let Some(intent) = &intent {
@@ -1008,6 +1013,10 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
     }
     let mut run = parse_run(args)?;
     if run.native {
+        let (wanted, own) = (plan::arch_name(run.arch), plan::arch_name(plan::this_arch()));
+        if wanted != own {
+            return Err(format!("the command is for {wanted}, and a native command runs on the machine that starts it, which is {own}. {}", processor::who_has(store, run.arch)));
+        }
         eprintln!("AzCI: on here: a native command runs on the machine that starts it");
         return crate::run(store, args, None, given);
     }
@@ -1029,12 +1038,22 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
         };
         if let (plan::State::Open, Err(why)) = (&report.state, member_takes(&name, &report, &run)) {
             report.state = plan::State::Refuses(why.to_string());
+        } else if report.state == plan::State::Open && !report.full.is_empty() {
+            report.state = plan::State::Refuses(report.full.clone());
         }
         nodes.push(report);
     }
-    let (at, why) = plan::best(&plan::PlanJob::in_wasm(command, run.arch), &nodes).map_err(|why| format!("no machine takes the job:\n  {}", terminal::plain(&why.join("\n  "))))?;
+    let job = plan::PlanJob::in_wasm(command, run.arch);
+    let (at, why) = plan::best(&job, &nodes).map_err(|why| format!("no machine takes the job:\n  {}", terminal::plain(&why.join("\n  "))))?;
     eprintln!("AzCI: on {}: {}", terminal::plain(&nodes[at].name), terminal::plain(&why));
-    crate::run(store, args, (at > 0).then_some(nodes[at].name.as_str()), given)
+    if at == 0 {
+        return crate::run(store, args, None, given);
+    }
+    // the member after it, should this one be full or gone when the job comes
+    let node = nodes.swap_remove(at).name;
+    nodes.remove(0);
+    let next = plan::best(&job, &nodes).ok().map(|(next, _)| nodes[next].name.as_str());
+    crate::run(store, args, Some(remote::Goes { node: &node, next }), given)
 }
 
 /// Whether a member takes the command with its secrets, as far as this machine knows: the member decides again.
@@ -1144,7 +1163,8 @@ fn engine_label(job: &Job) -> &'static str {
 
 /// The column of the table that says what runs a job: the member of the mesh it runs on, or the engine.
 fn runs_with(job: &Job) -> String {
-    remote::node_of(job).map_or_else(|| engine_label(job).to_string(), |node| format!("on {node}"))
+    let emulated = if own_lane::is_emulated(job) { ", emulated" } else { "" };
+    remote::node_of(job).map_or_else(|| format!("{}{emulated}", engine_label(job)), |node| format!("on {node}{emulated}"))
 }
 
 fn exit_code(state: &State) -> u8 {

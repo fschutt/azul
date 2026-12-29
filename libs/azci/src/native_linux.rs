@@ -512,6 +512,8 @@ pub struct Place {
     pub me: u32,
     /// Where the cgroups of this node are: the step runs inside limits there. `None` leaves the step outside the cgroups.
     pub cgroup: Option<cgroup::Source>,
+    /// The processor that the programs have to be built for.
+    pub machine: crate::processor::Machine,
 }
 
 /// What the job around a step gives it.
@@ -555,7 +557,7 @@ enum Ended {
 
 impl Place {
     pub fn of(store: &Store) -> Place {
-        Place { root: store.root.clone(), folders: FOLDERS.iter().map(PathBuf::from).collect(), me: current_uid(), cgroup: cgroup::Source::of_linux() }
+        Place { root: store.root.clone(), folders: FOLDERS.iter().map(PathBuf::from).collect(), me: current_uid(), cgroup: cgroup::Source::of_linux(), machine: crate::processor::Machine::here() }
     }
 
     /// The entry of the list for the step, or the sentence that says what to do.
@@ -581,11 +583,17 @@ impl Place {
                 _ => None,
             };
             return match own {
-                Some(pin) => crate::nodejs::verified_program(&self.root, pin).map(|_| entry.clone()),
+                Some(pin) => crate::nodejs::verified_program(&self.root, pin).and_then(|_| self.fits(entry)).map(|()| entry.clone()),
                 None => Err(refusal(&entry.name, real)),
             };
         }
+        self.fits(entry)?;
         Ok(entry.clone())
+    }
+
+    /// Refuses a program for another processor, whatever handler the node has for it.
+    fn fits(&self, entry: &Entry) -> Result<(), String> {
+        self.machine.check(&entry.path).map_err(|why| why.with_member(&Store { root: self.root.clone() }))
     }
 
     fn audit(&self, line: &str, said: &mut Vec<String>) -> Result<(), String> {
@@ -619,6 +627,7 @@ impl Place {
         if now.size != entry.size || now.mtime_ns != entry.mtime_ns || now.inode != entry.inode || !now.file {
             return Err(format!("{} changed since it was allowed: {}", entry.name, allow_line(&entry.name)));
         }
+        self.fits(entry)?;
         let mut said = Vec::new();
         let begin = format!(
             "ts_ms={} job={} event=exec program={} path={} size={} argv={} requester={}",

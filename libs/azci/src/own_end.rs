@@ -57,6 +57,8 @@ pub enum NotStarted {
     NotAsked(String),
     /// Something else that azci makes for the job first.
     NotReady(String),
+    /// A program is built for another processor. `who`: the sentence about the machines of the network that have it.
+    Processor { foreign: crate::processor::Foreign, who: String },
 }
 
 /// Why the jobs of a repository do not run on this machine.
@@ -308,6 +310,8 @@ impl fmt::Display for NotStarted {
             NotStarted::NoProgram { program, why } => write!(f, "{program}: {why}"),
             NotStarted::NotAsked(why) => write!(f, "the step did not reach its box: {why}"),
             NotStarted::NotReady(why) => f.write_str(why),
+            NotStarted::Processor { foreign, who } if who.is_empty() => foreign.fmt(f),
+            NotStarted::Processor { foreign, who } => write!(f, "{foreign}. {who}"),
         }
     }
 }
@@ -339,7 +343,7 @@ impl fmt::Display for NoBox {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const CLOSED: &str = "a native job runs in a closed box, and";
         match self {
-            NoBox::System => write!(f, "{CLOSED} azci makes one on Linux on x86-64 only"),
+            NoBox::System => write!(f, "{CLOSED} azci makes one on Linux on x86-64 and ARM64 only"),
             NoBox::Test => write!(f, "{CLOSED} the program of a test makes none"),
             NoBox::Cgroups => write!(f, "{CLOSED} its limits need cgroups of version 2"),
             NoBox::Limits(why) => write!(f, "{CLOSED} {why}"),

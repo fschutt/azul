@@ -17,8 +17,8 @@ description = """
 publish = false
 
 [dependencies]
-# No console window opens for the programs it starts (`no_console_window`; Windows).
-azlin-start-mode = { path = "../start-mode" }
+# Runs `ssh`, `scp`, `ssh-agent`: a time limit, caps, and the end of what they started.
+azlin-run-program = { path = "../run-program" }
 # The transport the app sends its HTTPS calls through (the trait only: no libazul).
 azlin-storage = { path = "../storage" }
 # The company directory the other apps read: the workspace's people and groups implement it.
@@ -64,6 +64,9 @@ libc = "0.2"
 # The tests of a removed person against a real Stalwart (`AZ_ACCESS_STALWART`) and a real OpenSSH (`AZ_ACCESS_SSHD`) run; off, they are ignored.
 real-stalwart-tests = []
 real-sshd-tests = []
+# Enables the test that checks passwords with PAM of this computer (`pam_of_this_computer_answers`). It enters a wrong password, which the
+# system counts as a failed login. Off by default.
+real-pam-tests = []
 russh = ["dep:russh", "dep:tokio", "dep:ssh-key"]
 
 [dev-dependencies]

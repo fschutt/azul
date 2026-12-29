@@ -820,7 +820,11 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     eprintln!("[4/4] a smoke job");
     smoke(&node).map_err(undo)?;
     crate::update::prove(&node);
-    eprintln!("{}", kvm_line(&node.name, facts(&node).as_deref()));
+    let said = facts(&node);
+    eprintln!("{}", kvm_line(&node.name, said.as_deref()));
+    if let Some(line) = said.as_deref().and_then(|text| crate::plan::parse_facts(&node.name, text)).and_then(|report| crate::processor::emulates_line(&report.emulators)) {
+        eprintln!("{}: {line}", node.name);
+    }
 
     let nodes = store.root.join("nodes");
     fs::create_dir_all(&nodes).map_err(|e| crate::fsio::io_error(&nodes, &e))?;

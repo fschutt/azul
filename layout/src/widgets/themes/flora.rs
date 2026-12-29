@@ -5748,13 +5748,7 @@ pub fn badge(b: crate::widgets::badge::Badge) -> Dom {
         .into_option()
         .unwrap_or_else(|| CssPropertyWithConditionsVec::from_vec(flora_badge_style(kind)));
 
-    let pill = crate::widgets::widget_p_with_text(string)
-        .with_ids_and_classes(IdOrClassVec::from_const_slice(FLORA_BADGE_CLASSES))
-        .with_css_props(style);
-    match crate::widgets::badge::sign_of(kind) {
-        Some(sign) => pill.with_child(sign),
-        None => pill,
-    }
+    crate::widgets::badge::pill(string, kind, FLORA_BADGE_CLASSES, style)
 }
 
 // ==== divider ====

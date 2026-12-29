@@ -1008,6 +1008,7 @@ dependencies = [
  "azlin-localai",
  "azlin-office-core",
  "azlin-pim",
+ "azlin-run-program",
  "azlin-spell",
  "azlin-storage",
  "azlin-storage-azul",
@@ -1302,6 +1303,7 @@ dependencies = [
  "azlin-contract",
  "azlin-crypto",
  "azlin-linkkit",
+ "azlin-run-program",
  "azlin-srcgate",
  "azlin-storage",
  "base64 0.22.1",
@@ -1763,7 +1765,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-crypto",
- "azlin-start-mode",
+ "azlin-run-program",
  "azlin-storage",
  "azlin-storage-azul",
  "serde",
@@ -2404,6 +2406,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-run-program"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-sdt"
 version = "0.1.0"
 dependencies = [
@@ -2611,6 +2622,7 @@ dependencies = [
  "azlin-contract",
  "azlin-crypto",
  "azlin-drop",
+ "azlin-run-program",
  "azlin-srcgate",
  "base64 0.22.1",
  "crc32fast",
@@ -2722,7 +2734,9 @@ name = "azlin-termkit"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "azlin-run-program",
  "azul-dll",
+ "libc",
 ]
 
 [[package]]
@@ -2762,6 +2776,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-doc-sync",
  "azlin-room-core",
+ "azlin-run-program",
  "azlin-space-kit",
  "azlin-storage",
  "iroh",
@@ -2787,6 +2802,7 @@ dependencies = [
 name = "azlin-trust"
 version = "0.1.0"
 dependencies = [
+ "azlin-run-program",
  "azul-core",
  "azul-css",
  "serde_json",
@@ -2868,9 +2884,9 @@ dependencies = [
  "azlin-directory",
  "azlin-keyfind",
  "azlin-metrics",
+ "azlin-run-program",
  "azlin-sdt",
  "azlin-secrets",
- "azlin-start-mode",
  "azlin-storage",
  "base64 0.22.1",
  "getrandom 0.2.17",
@@ -2905,6 +2921,7 @@ dependencies = [
  "azlin-drive-cli",
  "azlin-drop",
  "azlin-mail-core",
+ "azlin-run-program",
  "azlin-storage",
  "azlin-workspace-core",
  "azlin-workspace-signer",
@@ -2972,6 +2989,7 @@ dependencies = [
  "android-activity",
  "android_logger",
  "azlin-contain",
+ "azlin-run-program",
  "azlin-sdt",
  "azlin-storage-sdk",
  "azlin-tls-server",

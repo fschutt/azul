@@ -345,13 +345,7 @@ fn blobs_are_asked_for_on_stdin_and_the_ask_is_halved_when_the_answer_is_too_big
     let (repo, spawner) = scripted();
     let ids = vec![String::from(OID_A), String::from(OID_B)];
     // First try: too much came. Then one blob each.
-    spawner.push(Ok(CliOutput {
-        code: None,
-        stdout: Vec::new(),
-        stderr: Vec::new(),
-        stdout_truncated: true,
-        timed_out: false,
-    }));
+    spawner.push(Ok(CliOutput::silent(End::TooMuch)));
     spawner.push_output(0, &format!("{OID_A} blob 1\nx\n"), "");
     spawner.push_output(0, &format!("{OID_B} blob 2\nyz\n"), "");
     let blobs = repo.read_blobs(&ids).unwrap();
@@ -373,10 +367,7 @@ fn blobs_are_asked_for_on_stdin_and_the_ask_is_halved_when_the_answer_is_too_big
 
     // One blob that is too big alone is an error, not a loop.
     let (repo, spawner) = scripted();
-    spawner.push(Ok(CliOutput {
-        stdout_truncated: true,
-        ..CliOutput::default()
-    }));
+    spawner.push(Ok(CliOutput::silent(End::TooMuch)));
     assert!(matches!(
         repo.read_blobs(&ids[..1]),
         Err(StoreError::Backend(_))
@@ -663,19 +654,12 @@ fn a_missing_git_and_a_slow_git_are_said_plainly() {
         Err(StoreError::Backend(why)) => assert!(why.contains("not installed"), "{why}"),
         other => panic!("{other:?}"),
     }
-    spawner.push(Ok(CliOutput {
-        timed_out: true,
-        ..CliOutput::default()
-    }));
+    spawner.push(Ok(CliOutput::silent(End::OverTime(Duration::from_secs(1)))));
     match repo.ref_tip(REF) {
         Err(StoreError::Backend(why)) => assert!(why.contains("too long"), "{why}"),
         other => panic!("{other:?}"),
     }
-    spawner.push(Ok(CliOutput {
-        code: Some(0),
-        stdout_truncated: true,
-        ..CliOutput::default()
-    }));
+    spawner.push(Ok(CliOutput::silent(End::TooMuch)));
     assert!(matches!(repo.ref_tip(REF), Err(StoreError::Backend(_))));
     spawner.push_output(0, "not an oid\n", "");
     assert!(matches!(repo.ref_tip(REF), Err(StoreError::Backend(_))));
@@ -702,6 +686,7 @@ fn git(dir: &std::path::Path, args: &[&str]) -> Option<CliOutput> {
     let job = CliJob {
         program: String::from("git"),
         args: all,
+        ours: GIT_OURS,
         env: Vec::new(),
         stdin: Vec::new(),
         timeout: Duration::from_secs(30),
@@ -719,8 +704,8 @@ fn bare(name: &str) -> Option<(PathBuf, GitRepo)> {
     let dir = scratch(name);
     let init = git(&dir, &["init", "--quiet", "--bare"])?;
     assert_eq!(
-        init.code,
-        Some(0),
+        init.end,
+        End::Code(0),
         "{:?}",
         String::from_utf8_lossy(&init.stderr)
     );
@@ -921,7 +906,7 @@ fn real_git_two_clones_meet_in_a_bare_remote_and_a_race_ends_in_a_merge() {
             dir,
             &["remote", "add", "origin", &remote.display().to_string()],
         );
-        assert_eq!(added.and_then(|o| o.code), Some(0));
+        assert_eq!(added.map(|o| o.end), Some(End::Code(0)));
     }
     let mut a = ShardStore::new(repo_a);
     let mut b = ShardStore::new(repo_b);
