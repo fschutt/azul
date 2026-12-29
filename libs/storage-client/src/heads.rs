@@ -13,7 +13,7 @@
 //!
 //! Whatever is refused on the way leaves every byte of the note as it was.
 
-use azlin_chain::VerifiedRestore;
+use azlin_chain::{LogEnd, VerifiedRestore};
 use azlin_known::Read;
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
@@ -674,6 +674,17 @@ async fn came_from<H: History>(
     }
 }
 
+/// The restore to a copy without any entry of this space, when the files of this device stand on an
+/// entry from before it. An entry that names this restore was made after it, and no restore explains
+/// that one is missing.
+fn lost_with_all<H>(beside: Beside<'_, H>, ours: Option<&Ours>) -> Option<RestoreEpoch> {
+    let (restore, on) = (beside.restore?, ours?.on()?);
+    match restore.log(&beside.space)? {
+        LogEnd::Empty => Some(restore.epoch()).filter(|epoch| on.restore_epoch() < *epoch),
+        LogEnd::Entry { .. } => None,
+    }
+}
+
 /// Measures what a node shows, and changes nothing: the note as it is to be from now on, and what
 /// the head is for this device.
 async fn weigh<H: History>(
@@ -691,7 +702,10 @@ async fn weigh<H: History>(
         ..
     } = *shown
     else {
-        let weighed = weighed?;
+        let mut weighed = weighed?;
+        if let Some(epoch) = lost_with_all(beside, ours) {
+            weighed.open = Some(epoch);
+        }
         let accepted = Accepted {
             base: Base::empty(space, weighed.epoch),
             theirs: None,
