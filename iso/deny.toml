@@ -31,9 +31,9 @@ yanked = "deny"
 ignore = [
     # Unmaintained, no vulnerability and no fixed release. Each is reviewed at the weekly run; the
     # way out is named.
-    { id = "RUSTSEC-2026-0374", reason = "basic-toml unmaintained (archived). Only azctl, through age -> i18n-embed-fl -> i18n-config, which reads age's own embedded i18n.toml at build time; no input of ours is parsed by it. Goes when age moves off i18n-embed-fl." },
-    { id = "RUSTSEC-2024-0384", reason = "instant unmaintained. Pulled by parking_lot 0.11: azctl through age -> i18n-embed, azinit only as a dev-dependency (reed-solomon-erasure, the EC test's independent witness). On native targets instant is std::time::Instant. Goes with parking_lot 0.12 upstream." },
-    { id = "RUSTSEC-2024-0436", reason = "paste unmaintained (archived): a proc-macro used at compile time by netlink-packet-core (netdev, netwatch; the iroh feature's network monitor). Runs no code in the image beyond its expansion. Goes when netlink-packet-core moves to pastey." },
+    { id = "RUSTSEC-2026-0374", reason = "until 2027-03-29: basic-toml unmaintained (archived). Only azctl, through age -> i18n-embed-fl -> i18n-config, which reads age's own embedded i18n.toml at build time; no input of ours is parsed by it. Goes when age moves off i18n-embed-fl." },
+    { id = "RUSTSEC-2024-0384", reason = "until 2027-03-29: instant unmaintained. Pulled by parking_lot 0.11: azctl through age -> i18n-embed, azinit only as a dev-dependency (reed-solomon-erasure, the EC test's independent witness). On native targets instant is std::time::Instant. Goes with parking_lot 0.12 upstream." },
+    { id = "RUSTSEC-2024-0436", reason = "until 2027-03-29: paste unmaintained (archived): a proc-macro used at compile time by netlink-packet-core (netdev, netwatch; the iroh feature's network monitor). Runs no code in the image beyond its expansion. Goes when netlink-packet-core moves to pastey." },
 
     { id = "RUSTSEC-2026-0543", reason = "until 2027-03-29: chrono 0.4 unmaintained, no vulnerability, no fixed release named. Only through openraft 0.9, s3s 0.17, wmi (the network monitor on Windows) and, in the two Workers, worker 0.8. Goes when those four move to jiff or time." },
 
@@ -43,7 +43,7 @@ ignore = [
     # One that cargo-deny's graph does not hold and `cargo audit` (the whole lockfile) lists. It
     # is written here because this is the one list of ignores: run_all.sh gives cargo audit these
     # ids (ARCH27 C34). cargo-deny may say it did not meet it; that is expected.
-    { id = "RUSTSEC-2026-0253", reason = "lru 0.7.8 unsound. Only through reed-solomon-erasure 6.0.0, azinit's dev-dependency (the EC test's independent witness): no shipped binary links it. Goes when the witness moves off reed-solomon-erasure 6 or it drops lru 0.7." },
+    { id = "RUSTSEC-2026-0253", reason = "until 2027-03-29: lru 0.7.8 unsound. Only through reed-solomon-erasure 6.0.0, azinit's dev-dependency (the EC test's independent witness): no shipped binary links it. Goes when the witness moves off reed-solomon-erasure 6 or it drops lru 0.7." },
 
 ]
 
