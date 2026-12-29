@@ -162,12 +162,17 @@ pub fn verdict(found: Found, ours: (i64, i64)) -> Verdict {
 /// table and judged by [`verdict`]: a newer version, a later epoch, or an earlier one (made before
 /// a squash, which no migration crosses) is refused before the first write, saying nothing was
 /// written. So is an older version: the restore makes the tables of this build, and the rows of an
-/// older one do not fit them. None: it can be restored - the same version, or an export without that
-/// table or row (made before versions: nothing to judge). A row that does not read is a refusal and
-/// not "nothing to judge".
+/// older one do not fit them. So is an export without that row, which every database of ours has:
+/// the restored database would not say its version either, and every later command would refuse it.
+/// None: it can be restored.
 pub fn export_refusal(ex: &Export) -> Option<String> {
-    let table = ex.tables.iter().find(|t| t.name == "schema_meta")?;
-    let row = table.rows.first()?;
+    let meta = ex.tables.iter().find(|t| t.name == "schema_meta");
+    let Some((table, row)) = meta.and_then(|t| Some((t, t.rows.first()?))) else {
+        return Some(
+            "the export does not say which schema its tables have (it has no schema_meta row): nothing was written; take another export"
+                .to_string(),
+        );
+    };
     let int = |name: &str| {
         let cell = table
             .cols

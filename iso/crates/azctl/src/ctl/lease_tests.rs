@@ -1074,11 +1074,17 @@ fn export_in(w: &World) -> String {
         Value::Integer(1),
     ];
     row.extend([5, 5, 0, 0, 0].map(Value::Integer));
+    let meta = {
+        use super::schema::{EPOCH, VERSION};
+        let cols = ["id", "epoch", "version", "applied_at"].map(String::from);
+        let row = [1, EPOCH, VERSION, 1_760_000_000].map(Value::Integer);
+        TableDump::new("schema_meta", cols.to_vec(), &[row.to_vec()])
+    };
     let export = Export {
         format: FORMAT.into(),
         env: "trial".into(),
         made_at: 1_760_000_000,
-        tables: vec![TableDump::new("canary_runs", cols, &[row])],
+        tables: vec![TableDump::new("canary_runs", cols, &[row]), meta],
     };
     let packed = super::backup::encode(&export).unwrap();
     let repo = w.dir.path().join("config").join("secrets");

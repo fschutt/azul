@@ -465,6 +465,9 @@ async fn k8_1_an_export_of_a_stored_release_fits_sqld_s_answer_limit_and_restore
     db.apply_schema(super::super::control::SCHEMA_SQL)
         .await
         .unwrap();
+    db.execute_many(&[super::super::schema::record_version(1_790_000_000)])
+        .await
+        .unwrap();
     let file: Vec<u8> = (0..10 * azlin_proto::release::BLOB_CHUNK)
         .map(|i| (i % 251) as u8)
         .collect();
@@ -523,6 +526,9 @@ async fn one_status(db: &Client<Direct>) {
 /// that refuses updates.
 async fn fill(db: &Client<Direct>) {
     db.apply_schema(WITH_TEST_TABLES.as_str()).await.unwrap();
+    db.execute_many(&[super::super::schema::record_version(1_790_000_000)])
+        .await
+        .unwrap();
     for sql in [
         "insert into master_generations(gen, pubkey, activated_at, created_at) values(0, 'PK', 1, 1)",
         "insert into service_status(service, reported_at, token_until) values('token-server', 1790000000, 1795000000)",
@@ -1222,9 +1228,10 @@ impl azlin_proto::hrana::HttpPost for CountsFail {
 /// export's rows by `insert or replace` without --force.
 #[tokio::test]
 async fn a_count_that_fails_refuses_the_restore() {
+    use super::super::schema::{EPOCH, VERSION};
     let sent = CountsFail::default();
     let db = Client::new(sent.clone(), "http://local", None);
-    let r = restore_into(&db, &export(), false).await;
+    let r = restore_into(&db, &export_at(EPOCH, VERSION), false).await;
     let all = sent.0.lock().unwrap().clone();
     assert!(
         all.iter().any(|b| b.contains("select count(*)")),
@@ -1502,18 +1509,25 @@ fn export_at(epoch: i64, version: i64) -> Export {
 /// refused the database with the data in it ("update azctl first"). The export's `schema_meta` row is
 /// read before the first write: a newer version, a later epoch, an earlier one (before a squash) and
 /// a row that does not read are refused in the operator's sentence, with nothing written; the same
-/// schema and an export that has no such row go in. An older version is refused too: the rows go into
-/// this program's tables, never into tables that the file describes.
+/// schema goes in. An older version is refused too: the rows go into this program's tables, never
+/// into tables that the file describes. So is an export without the row: it was restored, and every
+/// later command refused the database as one from before the versions.
 #[tokio::test]
 async fn x_delta_ops_cmd_7_an_export_of_a_schema_this_build_cannot_use_is_refused_before_it_writes()
 {
     use super::super::schema::{export_refusal, EPOCH, VERSION};
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(
-        export_refusal(&export()),
-        None,
-        "an export without the table: nothing to judge"
-    );
+    let silent = export_refusal(&export()).expect("an export without the table");
+    assert!(silent.contains("nothing was written"), "{silent}");
+    let mut emptied = export_at(EPOCH, VERSION);
+    for t in emptied
+        .tables
+        .iter_mut()
+        .filter(|t| t.name == "schema_meta")
+    {
+        t.rows.clear();
+    }
+    assert!(export_refusal(&emptied).is_some(), "without the row");
     assert_eq!(export_refusal(&export_at(EPOCH, VERSION)), None);
     let older = export_refusal(&export_at(EPOCH, VERSION - 1)).expect("an older version");
     assert!(older.contains("nothing was written"), "{older}");
