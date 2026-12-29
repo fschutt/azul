@@ -12,6 +12,16 @@ impl Scratch {
     pub fn new(path: PathBuf) -> Scratch {
         Scratch(path)
     }
+
+    /// Makes an empty folder for one test below `target` of this checkout: `Scratch::for_test("wrapper")` in the process 4711 is
+    /// `target/azci-tests/wrapper-4711`. What a failed test left under that name is removed first.
+    pub fn for_test(name: &str) -> Scratch {
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
+        let path = checkout.join("target/azci-tests").join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Scratch(path)
+    }
 }
 
 impl Deref for Scratch {

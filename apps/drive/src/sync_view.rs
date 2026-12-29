@@ -68,6 +68,7 @@ use azul::{
 
 use azul_appkit::{
     client_health::{client_health, Device},
+    help::with_help,
     l10n::{self, t, t_phrase, t_text, Phrase, Text},
 };
 use azul_storage::{catalog, config::DriveEntry, shortcuts::FileServers};
@@ -1928,7 +1929,10 @@ pub(crate) fn options_section(s: &DriveState, app: &RefAny) -> Dom {
                     .dom(),
             )
             .with_child(line("azdrive-sync-keep-gb-note").with_css(small))
-            .with_child(label("azdrive-sync-file-servers"))
+            .with_child(with_help(
+                label("azdrive-sync-file-servers"),
+                &t("azdrive-sync-file-servers-info"),
+            ))
             .with_child(
                 TextInput::create()
                     .with_text(AzString::from(setup.file_servers.to_string()))
@@ -1938,7 +1942,6 @@ pub(crate) fn options_section(s: &DriveState, app: &RefAny) -> Dom {
                     )
                     .dom(),
             )
-            .with_child(line("azdrive-sync-file-servers-note").with_css(small))
             .with_child(
                 Dom::create_div()
                     .with_css(
