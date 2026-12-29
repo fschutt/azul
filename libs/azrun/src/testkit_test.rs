@@ -10,7 +10,10 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread,
     time::Duration,
 };
@@ -69,6 +72,70 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// An app that swaps a folder of its own for a link to a folder of another site, and back, as fast as it can. Example: `uploads/2026` is a
+/// folder with `a.png`; a moment later `uploads/2026` is a link to `other-site/uploads/2026`, which has an `a.png` too. Whoever looks at a path
+/// first and opens it then can get the file of the other site.
+pub struct Swapper {
+    stop: Arc<AtomicBool>,
+    swaps: Option<thread::JoinHandle<u64>>,
+}
+
+impl Swapper {
+    /// Starts to swap `folder`, which is there, for a link to `foreign`.
+    #[must_use]
+    pub fn start(folder: &Path, foreign: &Path) -> Swapper {
+        let (at, link, aside) = (folder.to_path_buf(), folder.with_extension("link"), folder.with_extension("aside"));
+        std::os::unix::fs::symlink(foreign, &link).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let swaps = thread::spawn(move || {
+            let (mut swaps, mut made) = (0, 0);
+            while !stopped.load(Ordering::Relaxed) {
+                for (from, to) in [(&at, &aside), (&link, &at), (&at, &link), (&aside, &at)] {
+                    // The runner may have made a folder of this name in the moment where there was none: it gives way.
+                    while std::fs::rename(from, to).is_err() {
+                        made += 1;
+                        let _ = std::fs::rename(to, to.with_extension(format!("made{made}")));
+                    }
+                }
+                swaps += 1;
+            }
+            swaps
+        });
+        Swapper { stop, swaps: Some(swaps) }
+    }
+
+    /// Ends it, with the folder back in its place, and says how often it was swapped.
+    pub fn stop(mut self) -> u64 {
+        self.stop.store(true, Ordering::Relaxed);
+        self.swaps.take().map_or(0, |swaps| swaps.join().unwrap())
+    }
+}
+
+impl Drop for Swapper {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(swaps) = self.swaps.take() {
+            let _ = swaps.join();
+        }
+    }
+}
+
+/// Runs `work` and says whether it came to its end within ten seconds. Example: opening a named pipe waits until somebody writes to it.
+pub fn ends(work: impl FnOnce() + Send + 'static) -> bool {
+    let (done, wait) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        work();
+        let _ = done.send(());
+    });
+    wait.recv_timeout(Duration::from_secs(10)).is_ok()
+}
+
+/// Makes a named pipe.
+pub fn pipe(path: &Path) {
+    assert!(std::process::Command::new("mkfifo").arg(path).status().unwrap().success());
 }
 
 /// The command that starts the fake app: this test program, running the test `fake_app_entry`.

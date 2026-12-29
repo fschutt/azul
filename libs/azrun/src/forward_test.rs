@@ -679,3 +679,31 @@ fn an_app_that_failed_is_not_waited_for() {
     assert!(status_of(&visit(&runner, &request("GET", "/ok", &[(crate::bridge::PATIENT, "1")]), b"").0) >= 500 && began.elapsed() < Duration::from_secs(20));
     runner.shutdown();
 }
+
+/// A picture of a static route comes from a folder that the app writes, and the app swaps the folder in it for a link to the one of another site.
+#[test]
+fn a_visitor_gets_no_picture_of_another_site() {
+    let rig = rig(test_limits());
+    let runner = live_with_files(&rig);
+    let (own, foreign) = (files_folder(&rig).join("2026"), rig.scratch.path().join("other-site"));
+    for (folder, text) in [(&own, "of this site"), (&foreign, "of the other")] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("a.png"), text).unwrap();
+    }
+    let instance = runner.lookup("blog.test", None).unwrap();
+    let app = crate::testkit::Swapper::start(&own, &foreign);
+    let mut read = 0;
+    for number in 1..=20_000 {
+        let mut text = String::new();
+        if let Some(mut found) = mount_file(&instance, &request("GET", "/files/2026/a.png", &[])) {
+            found.file.read_to_string(&mut text).unwrap();
+            read += 1;
+        }
+        assert_ne!(text, "of the other", "request {number} got the picture of the other site");
+    }
+    assert!(app.stop() > 100 && read > 100, "{read}");
+    std::fs::remove_dir_all(&own).unwrap();
+    crate::testkit::pipe(&files_folder(&rig).join("pipe.png"));
+    assert!(crate::testkit::ends(move || assert!(mount_file(&instance, &request("GET", "/files/pipe.png", &[])).is_none())));
+    runner.shutdown();
+}
