@@ -6,9 +6,17 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
+use azlin_run_program::{
+    process::{Ended, Process, What},
+    Env, Output, Program, Run, Time,
+};
 use azcloud_kit::{lock::HeldLock, LockDir};
 use serde::{Deserialize, Serialize};
 
@@ -275,35 +283,32 @@ pub fn start(program: &crate::autostart::Program, state: &Path) -> Result<(), St
     let _: Asked = take_stop(state)?;
     let path = state.join("bridge.log");
     let log = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut command = std::process::Command::new(&program.file);
-    command
-        .args(program.args(state))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(log);
-    // Its own group: what ends this program in a terminal does not end the bridge.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = azlin_start_mode::no_console_window(&mut command)
-        .spawn()
-        .map_err(|e| format!("{}: {e}", program.file.display()))?;
-    let mut ended = false;
-    let serves = until(|| {
-        ended = matches!(child.try_wait(), Ok(Some(_)) | Err(_));
-        // Not `running`: it takes the lock for a moment, and the bridge that starts would find it taken.
-        ended || read_running(state).is_some_and(|one| one.pid == child.id())
-    });
-    if serves && !ended {
+    let env = Env::WholeOfThePerson { because: "it is this program again, and it finds the drive and the keyring of the person as this one does" };
+    let has_ended = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&has_ended);
+    let time = Time::NoLimit { because: "it serves until the person stops it" };
+    // It has a session of its own: Ctrl-C in the terminal of this program does not end it.
+    let number = Run::new(Program::file(&program.file), program.args(state), env, time)
+        .err(Output::File(log))
+        .leave(move |_| seen.store(true, Ordering::Relaxed))
+        .map_err(|not| not.to_string())?;
+    let bridge = Process::of(number);
+    let ended = || has_ended.load(Ordering::Relaxed);
+    // Not `running`: it takes the lock for a moment, and the bridge that starts would find it taken.
+    let serves = until(|| ended() || read_running(state).is_some_and(|one| one.pid == number));
+    if serves && !ended() {
         return Ok(());
     }
     // the login item was faster
     if matches!(now(state), Now::Serves(_)) {
         return Ok(());
     }
-    if !ended {
-        return Err(match child.kill().and_then(|()| child.wait()) {
-            Ok(_) => String::from("the bridge did not start in time"),
-            Err(e) => format!("the bridge did not start in time, and the process {} could not be ended: {e}", child.id()),
+    if !ended() {
+        return Err(match bridge.map(|bridge| bridge.end(What::ItsGroup)) {
+            Ok(Ended::Told | Ended::Gone) => String::from("the bridge did not start in time"),
+            Ok(Ended::NoGroup | Ended::NotItsGroup | Ended::Failed(_)) | Err(_) => {
+                format!("the bridge did not start in time, and the process {number} could not be ended")
+            }
         });
     }
     let said = std::fs::read_to_string(&path).map_err(|e| format!("the bridge did not start ({}: {e})", path.display()))?;

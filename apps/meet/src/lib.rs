@@ -3008,18 +3008,17 @@ fn display_name() -> String {
 /// The account's full name: on macOS what `id -F` says, elsewhere the first field of the
 /// account's GECOS entry (`getent passwd`); `None` when the system keeps none.
 fn account_full_name() -> Option<String> {
-    let output = if cfg!(target_os = "macos") {
-        std::process::Command::new("id").arg("-F").output().ok()?
+    use azlin_run_program::{window_thread::MOST, Env, Program, Ran, Run, Time, SYSTEM};
+    // In a company the answer can come from a directory in the network. The window opens without it when that does not answer.
+    let ask = |program, words: &[&str]| Run::new(Program::on_path(program), words, Env::ours(&[SYSTEM]), Time::AtMost(MOST)).run().ok().filter(Ran::went_well);
+    let ran = if cfg!(target_os = "macos") {
+        ask("id", &["-F"])?
     } else if cfg!(unix) {
-        let user = std::env::var("USER").ok()?;
-        std::process::Command::new("getent").args(["passwd", &user]).output().ok()?
+        ask("getent", &["passwd", &std::env::var("USER").ok()?])?
     } else {
         return None;
     };
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = ran.out.text();
     if cfg!(target_os = "macos") {
         full_name_of(text.trim())
     } else {

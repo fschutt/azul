@@ -1087,13 +1087,10 @@ fn end(options: &Options, state: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let launchctl = |word: &str| {
-            std::process::Command::new("/bin/launchctl")
-                .args([word, autostart::LABEL])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|code| code.success())
-                .map_err(|e| format!("launchctl: {e}"))
+            use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
+            let time = Time::AtMost(std::time::Duration::from_secs(20));
+            let ran = Run::new(Program::file("/bin/launchctl"), [word, autostart::LABEL], Env::ours(&[SYSTEM]), time).run();
+            ran.map(|ran| ran.went_well()).map_err(|not| not.to_string())
         };
         // `list` answers 0 for a job that is loaded; `remove` ends one a moment after it returned.
         if launchctl("list")? {
