@@ -493,6 +493,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("secrets anchor").on(SECRETS).plan(),
     change("secrets add-recipient").on(SECRETS),
     change("secrets remove-recipient").on(SECRETS),
+    read("secrets recipients"),
+    // changes what this computer keeps, not the environment; the fingerprint is the confirmation
+    local("secrets accept-recipients").on(SECRETS),
     read("secrets status"),
     change("secrets issuer-keys").on(SECRETS).plan(),
     read("providers types"),

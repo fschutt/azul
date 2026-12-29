@@ -1198,10 +1198,10 @@ fn adding_a_recipient_opens_every_file_before_it_writes_anything() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let f = &src[src.find("pub fn add_recipient(").unwrap()..];
-    let f = &f[..f.find("fn walk(").unwrap()];
-    let first_open = f.find("decrypt(").expect("opens the files");
-    let first_write = f.find("replace(entry").expect("writes");
+    let f = &src[src.find("fn seal_again(").unwrap()..];
+    let f = &f[..f.find("fn say_the_list(").unwrap()];
+    let first_open = f.find("decrypt_with(").expect("opens the files");
+    let first_write = f.find("to.keep(").expect("writes");
     assert!(first_open < first_write, "{f}");
 }
 

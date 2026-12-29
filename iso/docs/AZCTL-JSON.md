@@ -726,6 +726,19 @@ promoted:<v>; `last_error`: init's newest warning; `dropped`: lines lost before 
 `releases`: the versions with active images, newest first (what `rollout start` and `rollback` accept);
 `targets` are the image lines active at that version, `created_at` when the newest of them went live.
 
+### `secrets recipients`, `secrets accept-recipients`
+
+The computers that open the secrets repo, named by the fingerprint of their keys. `state` says whether
+files are sealed for this list on this computer: `accepted`, `waiting` (this computer has not accepted a
+list yet) or `changed` (it is another list than the accepted one). `line` is `this_computer`, `accepted`,
+`new`, or `gone` for one that was accepted here and is not on the list any more.
+
+```json
+{"contract":1,"command":"secrets recipients","env":"trial","at":1759900000,
+ "fingerprint":"5d1c...","state":"changed",
+ "computers":[{"fingerprint":"77aa...","line":"this_computer"},{"fingerprint":"03fe...","line":"new"}]}
+```
+
 ### `secrets status`
 
 The age and presence of everything azctl can rotate or must renew - never a value.

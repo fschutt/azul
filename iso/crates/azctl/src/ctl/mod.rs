@@ -96,6 +96,7 @@ pub mod relkey;
 pub mod relvault;
 pub mod rescue;
 pub mod schema;
+pub mod sealed_to;
 pub mod secrets;
 pub mod seen;
 pub mod servers;
@@ -837,6 +838,14 @@ pub enum SecretsCmd {
     /// it could read stays readable by it (the repo's history, the exports already made).
     RemoveRecipient {
         pubkey: String,
+    },
+    /// The computers that open the secrets repo, by fingerprint, and whether their list counts here.
+    Recipients,
+    /// Seal files for the list of the repo from now on: for a list that another computer of yours
+    /// changed. Compare its fingerprint with the one that `azctl secrets recipients` shows there.
+    AcceptRecipients {
+        /// The fingerprint of the list.
+        fingerprint: String,
     },
     /// The presence and age of every secret ctl rotates or renews (never a value).
     Status,
@@ -6304,6 +6313,15 @@ async fn run(
                 SecretsCmd::List => {
                     let d = secrets::list_doc(&cfg)?;
                     out::emit(&d, secrets::list_text)?;
+                }
+                SecretsCmd::Recipients => {
+                    let list = sealed_to::show(&secrets::repo(&cfg, true)?)?;
+                    out::emit(&list, sealed_to::Answer::text)?;
+                }
+                SecretsCmd::AcceptRecipients { fingerprint } => {
+                    let repo = secrets::repo(&cfg, true)?;
+                    sealed_to::accept(&repo, &fingerprint)?;
+                    out::emit(&sealed_to::show(&repo)?, sealed_to::Answer::text)?;
                 }
                 SecretsCmd::Status => {
                     let d = secrets::status_doc(&cfg, &e).await?;

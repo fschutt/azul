@@ -1049,13 +1049,13 @@ fn export_in(w: &World) -> String {
         tables: vec![TableDump::new("canary_runs", cols, &[row])],
     };
     let packed = super::backup::encode(&export).unwrap();
-    let signed = {
+    let repo = w.dir.path().join("config").join("secrets");
+    let sealed = {
         let (io, _out, _err) = w.io();
         let (_run, _entered) = crate::ctx::begin(io);
-        super::backup::signed("trial", &packed).expect("signed by this computer")
+        let signed = super::backup::signed("trial", &packed).expect("signed by this computer");
+        super::secrets::encrypt(&repo, &signed).expect("encrypted to the store")
     };
-    let repo = w.dir.path().join("config").join("secrets");
-    let sealed = super::secrets::encrypt(&repo, &signed).expect("encrypted to the store");
     let file = w.dir.path().join("export.azlb");
     std::fs::write(&file, sealed).unwrap();
     file.to_str().unwrap().to_string()

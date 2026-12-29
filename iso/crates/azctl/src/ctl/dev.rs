@@ -811,7 +811,10 @@ pub fn throwaway_vault(dir: &Path) -> anyhow::Result<(PathBuf, String)> {
     let repo = dir.join(SECRETS_REPO_DIR);
     std::fs::create_dir_all(&repo)?;
     super::secrets::init_repo(&repo)?;
-    super::secrets::lay_out(&repo, &id.public())?;
+    // the repo is this environment's alone, so its one key is the list, whatever this computer knows
+    // of the operator's repo
+    let public = id.public();
+    super::secrets::lay_out(&repo, &public, &super::sealed_to::Knows::Own(id))?;
     super::secrets::commit(&repo, "secrets: the local environment's throwaway repo")?;
     Ok((repo, identity))
 }
@@ -3580,9 +3583,10 @@ mod tests {
         assert!(repo.starts_with(dir.path()), "{}", repo.display());
         assert!(repo.join(".git").exists(), "a git repo");
         let id = super::super::secrets::Identity::parse(&identity).expect("an identity");
-        let recipients = std::fs::read_to_string(repo.join(".age-recipients")).expect("recipients");
-        assert!(recipients.contains(&id.public()));
-        let sealed = super::super::secrets::encrypt(&repo, b"rows").expect("sealed");
+        let knows = super::super::sealed_to::Knows::Own(id.clone());
+        let list = super::super::sealed_to::Accepted::of(&repo, &knows).expect("the list");
+        assert_eq!(list.lines(), [id.public()]);
+        let sealed = list.seal(b"rows").expect("sealed");
         let open = super::super::secrets::decrypt_with(&id, &sealed).expect("opens");
         assert_eq!(open, b"rows");
         let (_, again) = throwaway_vault(dir.path()).expect("found");

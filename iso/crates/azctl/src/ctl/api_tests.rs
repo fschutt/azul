@@ -445,11 +445,16 @@ fn ops_cmd_2_the_plan_of_a_typed_change_is_dropped_like_a_read() {
 
 // ---- X-DELTA-OPS-CMD-7: AzCtl's restore into a new database ---------------------------------------
 
-/// `export` as the file that the computer of the run `io` makes, before it is encrypted.
-fn signed_here(io: Io, export: &azlin_proto::backup::Export) -> Vec<u8> {
+/// `export` as the file that the computer of the run `io` makes for its secrets store `repo`.
+fn sealed_here(
+    io: Io,
+    repo: &std::path::Path,
+    export: &azlin_proto::backup::Export,
+) -> anyhow::Result<Vec<u8>> {
     let (_run, _entered) = crate::ctx::begin(io);
     let packed = super::super::backup::encode(export).unwrap();
-    super::super::backup::signed("trial", &packed).expect("signed by this computer")
+    let signed = super::super::backup::signed("trial", &packed).expect("signed by this computer");
+    super::super::secrets::encrypt(repo, &signed)
 }
 
 /// The table `drives` with two rows.
@@ -513,8 +518,7 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
         tables: vec![two_drives()],
     };
     let repo = dir.path().join("config").join("secrets");
-    let sealed = super::super::secrets::encrypt(&repo, &signed_here(io_here(), &export))
-        .expect("encrypted to the store");
+    let sealed = sealed_here(io_here(), &repo, &export).expect("encrypted to the store");
     let file = dir.path().join("turso-trial-2026-11-06.azlb");
     std::fs::write(&file, sealed).unwrap();
 
@@ -614,8 +618,7 @@ fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_c
         "setup: the export carries the audit trail"
     );
     let repo = dir.path().join("config").join("secrets");
-    let sealed = super::super::secrets::encrypt(&repo, &signed_here(io_at(&fresh), &export))
-        .expect("encrypted to the store");
+    let sealed = sealed_here(io_at(&fresh), &repo, &export).expect("encrypted to the store");
     let file = dir.path().join("turso-trial-2026-11-06.azlb");
     std::fs::write(&file, sealed).unwrap();
     // the new database, under the name the old one had: `schema apply` made it, nothing else
@@ -721,8 +724,7 @@ fn x_delta_ops_cmd_7_the_typed_restore_refuses_an_export_of_a_newer_schema_and_w
         ],
     };
     let repo = dir.path().join("config").join("secrets");
-    let sealed = super::super::secrets::encrypt(&repo, &signed_here(io_here(), &export))
-        .expect("encrypted to the store");
+    let sealed = sealed_here(io_here(), &repo, &export).expect("encrypted to the store");
     let file = dir.path().join("turso-trial-2026-11-06.azlb");
     std::fs::write(&file, sealed).unwrap();
     for dry_run in [true, false] {
