@@ -3,7 +3,7 @@
 //! - its speed: with `read-seconds` at 10, an upload of 80 KiB has 20 seconds in all, 10 and one more for each 8 KiB ([`Pace`]);
 //! - how many bodies one address sends at the same moment: `bodies-each`, or an eighth of `busy-requests`. One more gets a 503.
 //!
-//! azrun applies the same speed limit to the body that the proxy passes on.
+//! The request takes its time along ([`Coming::pause`]): azrun, and another server that runs the app, wait as long as this one.
 
 use std::{
     io,
@@ -80,6 +80,12 @@ impl Coming {
             _ => None,
         };
         Ok(Coming { pace: Pace::new(Duration::from_secs(limits.read_seconds)), missing, place })
+    }
+
+    /// The longest pause that the body may make: `read-seconds`. The runner gets it with the request.
+    #[must_use]
+    pub fn pause(&self) -> Duration {
+        self.pace.first()
     }
 
     /// Reads the next bytes of the body from its connection.

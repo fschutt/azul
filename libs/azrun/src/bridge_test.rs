@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use super::*;
-use crate::testkit::{live, running, test_limits, Running, Scratch};
+use crate::testkit::{live, pauses, running, test_limits, Running, Scratch};
 
 fn link(running: &Running) -> Link {
     Link::new(running.socket.clone())
@@ -12,7 +12,23 @@ fn request(method: &str, target: &str, headers: &[(&str, &str)]) -> Request {
 }
 
 fn visit() -> Visit<'static> {
-    Visit { site: "blog.test", version: None, peer: "203.0.113.9".parse().unwrap(), https: true, body_cap: 1024 * 1024, wait: Duration::from_secs(30), add_headers: &[], error_page: None, ahead: None, patient: false }
+    Visit { site: "blog.test", version: None, peer: "203.0.113.9".parse().unwrap(), https: true, body_cap: 1024 * 1024, wait: Duration::from_secs(30), pause: Duration::from_secs(30), add_headers: &[], error_page: None, ahead: None, patient: false }
+}
+
+/// Before 2026-12-29 this side ended each pause after 30 seconds, whatever `read-seconds` of the proxy said.
+#[test]
+fn an_upload_that_stops_for_45_seconds_goes_on_where_60_are_allowed_and_the_runner_hears_the_same_number() {
+    for (seconds, whole) in [(30, false), (60, true)] {
+        let visit = Visit { pause: Duration::from_secs(seconds), ..visit() };
+        let (mut visitor, clock) = pauses(&[0, 45, 0]);
+        let came = http::copy_fixed(&mut body_of(&mut visitor, &visit, clock), 30, &mut Vec::new());
+        assert_eq!((came.is_ok(), came.is_err_and(|error| error.is_timeout())), (whole, !whole), "{seconds} seconds");
+        // What the visitor says of it himself stays behind.
+        let head = runner_head(&request("POST", "/", &[("Host", "blog.test"), (PAUSE, "3600")]), &visit, &Framing::Fixed(30));
+        let told = http::read_request(&mut Cursor::new(head.as_bytes()), 65_536).unwrap();
+        assert_eq!((head.matches(PAUSE).count(), pause_of(&told)), (1, Some(visit.pause)), "{head}");
+    }
+    assert!(!runner_head(&request("GET", "/", &[("Host", "blog.test")]), &visit(), &Framing::None).contains(PAUSE), "a request without a body needs none");
 }
 
 /// Relays a request and returns the status, the head, the body and the report.
