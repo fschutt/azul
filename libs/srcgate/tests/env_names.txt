@@ -137,6 +137,7 @@
 1 iso/crates/azinit/src/s3d/mod.rs
 2 iso/crates/azinit/src/s3d/upgrade.rs
 1 iso/crates/azinit/src/util/logging.rs
+1 iso/crates/azlin-proto/src/lib.rs | read while compiling: azctl build hands the image's release number to the compiler, no running program reads it
 1 iso/crates/azlin-proto/src/mutants.rs
 1 iso/crates/azlin-proto/src/pins.rs
 1 iso/crates/azlin-proto/src/pins/gate/kit/judgement.rs
