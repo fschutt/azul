@@ -111,9 +111,9 @@
 14 iso/crates/azctl/src/ctl/build.rs
 6 iso/crates/azctl/src/ctl/config.rs
 4 iso/crates/azctl/src/ctl/control.rs
-13 iso/crates/azctl/src/ctl/dev.rs
+12 iso/crates/azctl/src/ctl/dev.rs
 6 iso/crates/azctl/src/ctl/devenv.rs
-64 iso/crates/azctl/src/ctl/env.rs
+63 iso/crates/azctl/src/ctl/env.rs
 1 iso/crates/azctl/src/ctl/eric.rs
 4 iso/crates/azctl/src/ctl/keychain.rs
 3 iso/crates/azctl/src/ctl/localrun.rs
