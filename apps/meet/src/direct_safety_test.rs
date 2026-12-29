@@ -114,9 +114,13 @@ fn a_name_is_the_same_in_small_letters_with_a_dot_and_with_somebodys_id_behind_i
     // (U+3164 is a letter that shows nothing)
     let blank = ["Carl\u{3164}", "\u{ffa0}Carl", "Ca\u{115f}rl", "Carl\u{2800}\u{fe0f}"];
     // (a Cyrillic С and а, a capital i, a one, full-width letters)
-    let alike = ["Саrl", "CarI", "Car1", "\u{ff23}\u{ff41}\u{ff52}\u{ff4c}"];
+    let alike = ["Саrl", "CarI", "Car1", "\u{ff23}\u{ff41}\u{ff52}\u{ff4c}", "Car\u{2502}"];
     for other in ["carl", " CARL ", "Carl.", "C a r l", "Carl\u{ad}"].into_iter().chain(with_brackets).chain(blank).chain(alike) {
         assert!(same_name("Carl", other), "{other:?}");
+    }
+    // (Greek capitals, whose small letters look like an n, a u, a v and a u)
+    for (name, other) in [("Hans", "Ηans"), ("Maria", "Μaria"), ("Nina", "Νina"), ("Yvonne", "Υvonne")] {
+        assert!(same_name(name, other), "{other:?}");
     }
     for other in ["Carla", "Karl", "", "\u{1f642}"] {
         assert!(!same_name("Carl", other), "{other:?}");

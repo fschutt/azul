@@ -25,6 +25,7 @@
 //! byte, a version byte, then JSON. This module is the pure part: the messages, the safety words,
 //! the address forms and the recent calls. `lib.rs` wires them to the endpoint and the window.
 
+use azlin_lookalike::NameAsRead;
 use azul_appkit::l10n::Text;
 use serde::{Deserialize, Serialize};
 
@@ -195,9 +196,9 @@ fn shows_nothing(text: &str) -> bool {
 }
 
 /// What a name is compared by: what a person reads in it, without what stands in brackets behind it.
-fn compared(name: &str) -> String {
+fn compared(name: &str) -> NameAsRead {
     let front = name.split(is_bracket).next().filter(|front| !shows_nothing(front)).unwrap_or(name);
-    azlin_lookalike::name_as_read(front)
+    NameAsRead::of(front)
 }
 
 /// How many characters of an endpoint id stand for it where a person reads it.
@@ -215,7 +216,13 @@ fn beginning(name: &str) -> &str {
 /// a call that has both. Two that differ only far behind are one: a narrow place shows no more than their beginning.
 #[must_use]
 pub fn same_name(one: &str, other: &str) -> bool {
-    compared(one) == compared(other) || compared(beginning(one)) == compared(beginning(other))
+    if compared(one).is(&compared(other)) {
+        return true;
+    }
+    let (front, others) = (beginning(one), beginning(other));
+    // (two short names are their own beginnings)
+    let cut = front.len() < one.len() || others.len() < other.len();
+    cut && compared(front).is(&compared(others))
 }
 
 /// `name` with the beginning of the endpoint id `id` behind it: "Carl (1398f62c6d)". A long name is shortened for it.

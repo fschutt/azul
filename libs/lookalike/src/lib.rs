@@ -10,8 +10,8 @@
 //! The honest cases that stay silent were learned from Chromium's `lookalike_url_util.cc` (its rules, not its code), from
 //! names in Germany and from a review with 200 honest names; `honest_test.rs` holds them.
 //!
-//! **Data**: `data/suffixes.txt` (Public Suffix List of 21 December 2026, MPL-2.0), `data/pictures.txt` (Unicode TR39 18.0.0)
-//! and `data/plain.txt` (both Unicode-3.0, `data/LICENSE-UNICODE.txt`). `data/make.py` writes them and names the checksums.
+//! **Data**: `data/suffixes.txt` (Public Suffix List of 21 December 2026, MPL-2.0), `data/pictures.txt` and
+//! `data/capitals.txt` (Unicode TR39 18.0.0) and `data/plain.txt` (all three Unicode-3.0, `data/LICENSE-UNICODE.txt`). `data/make.py` writes them and names the checksums.
 
 pub mod companies;
 mod host;
@@ -27,7 +27,7 @@ use std::collections::HashSet;
 use companies::{Company, Kind, COMPANIES, FREE_MAIL};
 use host::Host;
 pub use host::{is_blank, is_invisible, readable, registered};
-pub use picture::{name_as_read, read_as_ascii};
+pub use picture::{read_as_ascii, NameAsRead};
 use picture::Trick;
 use typing::Slip;
 use words::{Front, Lists, Part, Wanted};

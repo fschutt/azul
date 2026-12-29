@@ -6,6 +6,7 @@ use crate::{
 };
 
 static PICTURES: &str = include_str!("../data/pictures.txt");
+static CAPITALS: &str = include_str!("../data/capitals.txt");
 
 /// Letters an eye reads as a Latin one although Unicode's table, which compares capital with capital, keeps them apart.
 fn read_as(c: char) -> Option<char> {
@@ -31,6 +32,23 @@ fn is_mark(c: char) -> bool {
     matches!(u32::from(c), 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }
 
+/// The letters of a line of a table, behind the one that it is about.
+fn seen_in(line: &str) -> impl Iterator<Item = char> + '_ {
+    line.split(' ')
+        .skip(1)
+        .filter_map(|hex| u32::from_str_radix(hex, 16).ok())
+        .filter_map(char::from_u32)
+}
+
+/// What `c` looks like as it is written, in lower case and with its accents, where its small letter looks like something else: a Greek
+/// Eta is an H, and the small one an n.
+fn as_written(c: char) -> Option<String> {
+    if c.is_ascii() {
+        return None;
+    }
+    line_of(body(CAPITALS), &format!("{:05x}", u32::from(c))).map(|line| seen_in(line).collect())
+}
+
 fn push(c: char, out: &mut String) {
     if c.is_ascii_lowercase() && c != 'm' {
         out.push(c);
@@ -46,12 +64,7 @@ fn push(c: char, out: &mut String) {
     }
     match line_of(body(PICTURES), &format!("{:05x}", u32::from(c))) {
         Some(line) => {
-            for point in line
-                .split(' ')
-                .skip(1)
-                .filter_map(|hex| u32::from_str_radix(hex, 16).ok())
-                .filter_map(char::from_u32)
-            {
+            for point in seen_in(line) {
                 out.push(read_as(point).unwrap_or(point));
             }
         }
@@ -78,15 +91,21 @@ pub(crate) fn with_accents(name: &str) -> String {
 #[must_use]
 pub fn read_as_ascii(c: char) -> Option<char> {
     let small = c.to_lowercase().next().unwrap_or(c);
+    let alone = |seen: String| {
+        let mut letters = seen.chars();
+        letters.next().filter(|_| letters.next().is_none())
+    };
+    // Only letters: a capital Ze looks like a 3, and is a letter in every honest text. (An l in that table is an L or a stroke, which is
+    // an I among capitals: the small letter says which.)
+    let written = || as_written(c).and_then(alone).filter(|seen| seen.is_ascii_alphabetic() && *seen != 'l');
     let seen = match c {
         _ if c.is_ascii() => Some(c),
         // a stroke: in a name it is taken for an l, among capitals it is an I
         'Ι' | 'ι' | 'І' | 'і' | 'Ӏ' | 'ӏ' => Some('I'),
-        _ => plain_letter(c).or_else(|| read_as(small)).or_else(|| {
-            let picture = with_accents(&c.to_string());
-            let mut letters = picture.chars();
-            letters.next().filter(|_| letters.next().is_none())
-        }),
+        _ => plain_letter(c)
+            .or_else(written)
+            .or_else(|| read_as(small))
+            .or_else(|| alone(with_accents(&c.to_string()))),
     };
     seen.filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase())
 }
@@ -96,24 +115,58 @@ pub(crate) fn bare(picture: &str) -> String {
     picture.chars().filter(|c| !is_mark(*c)).collect()
 }
 
-/// What a person reads in the name of somebody, to compare two of them. For comparing only, never for showing.
+/// A stroke that is a sign and no letter: nobody can tell it from an l.
+fn is_stroke(c: char) -> bool {
+    matches!(c, '|' | '\u{2223}' | '\u{2502}' | '\u{ff5c}' | '\u{ffe8}')
+}
+
+/// What a person reads in the name of somebody, to compare two of them ([`NameAsRead::is`]).
 ///
 /// Letters of other alphabets are the ones they look like, as in [`read_as_ascii`]. What looks the same in many fonts is one letter:
 /// `I`, `l`, `i`, `1` and `|`, or `0` and `o`. Capitals, spaces, signs and accents do not count, so an accent that is a sign of its
 /// own (`e` and U+0308) is no other name than the ready-made letter (`ë`). A name without a letter is the signs it shows.
-#[must_use]
-pub fn name_as_read(name: &str) -> String {
-    let shown: String = name
-        .chars()
-        .filter(|c| !(is_invisible(*c) || is_blank(*c) || c.is_whitespace() || c.is_control()))
-        .map(|c| if c == '|' { 'l' } else { c })
-        .collect();
-    let read = bare(&with_accents(&plain_letters(&shown))).replace('m', "rn").replace('i', "l");
-    let letters: String = read.chars().filter(|c| c.is_alphanumeric()).collect();
-    if letters.is_empty() {
-        shown
-    } else {
-        letters
+///
+/// A name is read twice, because some capitals look like another letter than their small ones do. "Ηans" with a Greek Eta looks like
+/// "Hans", and yet "ΕΛΕΝΗ" and "ελενη" are one name, although the small Eta looks like an n.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameAsRead {
+    /// By the small letters.
+    small: String,
+    /// By the letters as they are written.
+    written: String,
+}
+
+impl NameAsRead {
+    #[must_use]
+    pub fn of(name: &str) -> Self {
+        let shown: String = name
+            .chars()
+            .filter(|c| !(is_invisible(*c) || is_blank(*c) || c.is_whitespace() || c.is_control()))
+            .map(|c| if is_stroke(c) { 'l' } else { c })
+            .collect();
+        let mut written = String::with_capacity(shown.len());
+        for c in shown.chars() {
+            match as_written(c) {
+                Some(seen) => written.push_str(&seen),
+                None => plain_letters(&c.to_string()).chars().for_each(|c| push(c, &mut written)),
+            }
+        }
+        let letters = |picture: &str| {
+            let read = bare(picture).replace('m', "rn").replace('i', "l");
+            let letters: String = read.chars().filter(|c| c.is_alphanumeric()).collect();
+            if letters.is_empty() {
+                shown.clone()
+            } else {
+                letters
+            }
+        };
+        Self { small: letters(&with_accents(&plain_letters(&shown))), written: letters(&written.replace("vv", "w")) }
+    }
+
+    /// Whether a person takes the two for one name.
+    #[must_use]
+    pub fn is(&self, other: &Self) -> bool {
+        self.small == other.small || self.written == other.written
     }
 }
 

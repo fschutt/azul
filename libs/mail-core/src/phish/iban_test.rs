@@ -81,6 +81,20 @@ fn only_right_numbers_are_found_however_they_are_written() {
     assert!(start.elapsed().as_secs() < 10);
 }
 
+/// Greek capitals that look like H, M, N and Y, and whose small letters look like an n, a u, a v and a u: whoever puts one into a number
+/// shows it to every reader, and AzMail has to see the new account too.
+#[test]
+fn a_number_with_a_greek_capital_in_it_is_found() {
+    for (text, number) in [
+        ("C\u{397}93 0076 2011 6238 5295 7", "CH9300762011623852957"),
+        ("\u{39c}T84 \u{39c}ALT 0110 0001 2345 \u{39c}TLC AST0 01S", "MT84MALT011000012345MTLCAST001S"),
+        ("\u{39d}L91 AB\u{39d}A 0417 1643 00", "NL91ABNA0417164300"),
+        ("\u{3a5}E15 CB\u{3a5}E 0001 0188 6123 4567 8912 34", "YE15CBYE0001018861234567891234"),
+    ] {
+        assert_eq!(find(text), [number], "{text}");
+    }
+}
+
 #[test]
 fn a_new_account_is_noticed_only_when_the_sender_had_another() {
     let mut memory = Memory::default();
