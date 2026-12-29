@@ -181,3 +181,50 @@ fn the_apps_own_picker_is_told_only_when_it_took_too_long() {
         ]
     );
 }
+
+/// An app that signs out after more than five seconds, and the file picker of a phone.
+#[test]
+fn looking_for_a_file_keeps_a_person_signed_in_until_it_takes_too_long_or_the_screen_goes_off() {
+    // how long the app was away by what it is told, when the picker was open for `open` seconds
+    let away_ms = |open: u64, screen_off_after: Option<u64>| {
+        let log = SessionLog::new();
+        let mut m = DeviceEventManager::new();
+        m.use_session_log(&log);
+        let t = start();
+        log.left_the_screen_at(Cover::OwnPicker, t);
+        if let Some(after) = screen_off_after {
+            log.screen_went_off_at(later(t, after));
+        }
+        log.suspend_at(SuspendCause::Background, false, later(t, open));
+        heard(&mut m, &log).last().map_or(0, |(_, ms)| *ms)
+    };
+    assert_eq!(away_ms(30, None), 0, "stays");
+    assert_eq!(away_ms(121, None), 121_000, "signed out");
+    assert_eq!(
+        away_ms(30, Some(26)),
+        4_000,
+        "stays: the screen was off for less than five seconds"
+    );
+    assert_eq!(away_ms(30, Some(24)), 6_000, "signed out");
+}
+
+/// With the app itself in front, or another one, the screen changes nothing: the way of the app off the screen tells.
+#[test]
+fn a_dark_screen_without_a_picker_is_told_by_the_background_alone() {
+    let log = SessionLog::new();
+    let mut m = DeviceEventManager::new();
+    m.use_session_log(&log);
+    let t = start();
+    log.screen_went_off_at(t);
+    assert!(heard(&mut m, &log).is_empty());
+    log.left_the_screen_at(Cover::AnythingElse, later(t, 1));
+    log.screen_went_off_at(later(t, 2));
+    log.suspend_at(SuspendCause::Background, false, later(t, 9));
+    assert_eq!(
+        heard(&mut m, &log),
+        vec![
+            (SessionChange::Suspended, 0),
+            (SessionChange::Resumed, 8000)
+        ]
+    );
+}

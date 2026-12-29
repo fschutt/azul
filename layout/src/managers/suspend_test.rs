@@ -119,7 +119,7 @@ fn a_picker_of_the_apps_own_is_no_suspension() {
     let mut w = SuspendWatch::default();
     w.own_picker_covers(c.run(1));
     assert_eq!(w.lasting(c.run(60)), None);
-    assert!(!w.picker_took_too_long(c.0));
+    assert!(!w.picker_is_no_excuse(c.0));
     assert_eq!(
         w.end(SuspendCause::Background, c.run(60)),
         None,
@@ -145,10 +145,10 @@ fn a_picker_that_is_open_for_too_long_counts_from_its_beginning() {
     let mut w = SuspendWatch::default();
     w.own_picker_covers(c.run(1));
     assert!(
-        w.picker_took_too_long(c.run(121)),
+        w.picker_is_no_excuse(c.run(121)),
         "suspended from here on, and told once"
     );
-    assert!(!w.picker_took_too_long(c.run(1)));
+    assert!(!w.picker_is_no_excuse(c.run(1)));
     assert_eq!(w.end(SuspendCause::Background, c.run(1)), secs(123));
 }
 
@@ -160,8 +160,12 @@ fn a_lock_or_a_sleep_behind_a_picker_counts_at_once() {
     w.own_picker_covers(c.run(1));
     assert!(w.begin(SuspendCause::Lock, c.run(10)));
     assert_eq!(w.lasting(c.run(6)), secs(6));
-    assert_eq!(w.end(SuspendCause::Lock, c.0), secs(6));
-    assert_eq!(w.end(SuspendCause::Background, c.run(1)), None);
+    assert_eq!(
+        w.end(SuspendCause::Lock, c.0),
+        None,
+        "not on the screen yet"
+    );
+    assert_eq!(w.end(SuspendCause::Background, c.run(1)), secs(7));
 
     let mut w = SuspendWatch::default();
     w.own_picker_covers(c.run(1));
@@ -182,4 +186,19 @@ fn a_picker_ends_no_suspension_that_holds() {
         "still off the screen"
     );
     assert_eq!(w.end(SuspendCause::Background, c.run(5)), secs(7));
+}
+
+/// The loop of an app with a background service turns behind the picker, and sees the sleep before the return does.
+#[test]
+fn a_sleep_that_a_look_finds_behind_a_picker_counts_from_the_picker_on() {
+    let mut c = Clocks::new();
+    let mut w = SuspendWatch::default();
+    w.own_picker_covers(c.run(1));
+    c.run(20);
+    assert!(!w.picker_is_no_excuse(c.0));
+    assert_eq!(w.look(c.0), None);
+    c.sleep(3);
+    assert!(w.picker_is_no_excuse(c.0));
+    assert_eq!(w.look(c.0), None, "still off the screen");
+    assert_eq!(w.end(SuspendCause::Background, c.run(10)), secs(33));
 }

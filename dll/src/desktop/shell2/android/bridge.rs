@@ -157,6 +157,20 @@ pub unsafe extern "system" fn Java_com_azul_app_AzulActivity_nativeOnTrimMemory(
     }
 }
 
+/// `AzulActivity.nativeOnScreenOff()`: the screen went off while the activity is stopped. A file picker that covers the app keeps
+/// the person signed in only as long as the screen is on. The log has its own lock, so nothing is queued for the loop, which
+/// stands still off the screen: the length counts from this moment.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_azul_app_AzulActivity_nativeOnScreenOff(
+    _env: *mut core::ffi::c_void,
+    _class: *mut core::ffi::c_void,
+) {
+    if let Some(services) = crate::desktop::process_app::services() {
+        services.session.screen_went_off();
+    }
+    wake_event_loop();
+}
+
 /// `AzulActivity.nativeOnBack(cookie)`: the system's Back key or gesture. NativeActivity forwards no Back
 /// press to native code, and the system's own answer (leave) must not be given before the app has had its
 /// say, so the activity forwards it here and the LOOP decides ([`UiEvent::Back`]): the app's callbacks, a

@@ -200,3 +200,36 @@ fn only_android_asks_for_an_open_picker_when_it_leaves_the_screen() {
     assert!(ios.contains("lifecycle::background(window, true)"));
     assert!(!ios.contains("lifecycle::stopped("));
 }
+
+/// The phone is put away with the picker open.
+#[test]
+fn the_screen_that_goes_off_behind_the_file_picker_is_an_absence() {
+    let (state, mut window) = window();
+    let services = window
+        .common
+        .layout_window
+        .as_ref()
+        .expect("layout window")
+        .app_services
+        .clone();
+    let _request = services
+        .pickers
+        .register("a file, please")
+        .expect("room for one request");
+    let _ = crate::desktop::lifecycle::stopped(&mut window);
+    services.session.screen_went_off();
+    let _ = window.hear_session_changes();
+    assert_eq!(heard(&state), [SessionChange::Suspended]);
+    let _ = crate::desktop::lifecycle::background(&mut window, false);
+    assert_eq!(
+        heard(&state),
+        [SessionChange::Suspended, SessionChange::Resumed]
+    );
+
+    // the activity asks the system for the screen, and its call has an answer in Rust
+    let java = include_str!("../../../../../../scripts/android/AzulActivity.java");
+    assert!(java.contains("new IntentFilter(Intent.ACTION_SCREEN_OFF)"));
+    assert!(java.contains("native void nativeOnScreenOff()"));
+    assert!(include_str!("../../android/bridge.rs")
+        .contains("fn Java_com_azul_app_AzulActivity_nativeOnScreenOff("));
+}

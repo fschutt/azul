@@ -42,3 +42,34 @@ fn where_the_clock_of_the_program_goes_on_a_step_that_did_not_come_is_the_sleep(
 fn the_timer_of_the_window_steps_as_often_as_the_watch_expects() {
     assert_eq!(Duration::from_millis(crate::POLL_MS), STEP);
 }
+
+/// Android's file picker stops the app, and its timer with it: the step after half a minute of looking for a file is no sleep.
+#[test]
+fn the_step_after_androids_file_picker_is_no_absence_and_a_sleep_is() {
+    let at = Duration::from_secs;
+    let mut watch = Watch::default();
+    assert_eq!(
+        watch.step(at(1000), at(10), late_step_counts("android")),
+        Since::Ran
+    );
+    assert_eq!(
+        watch.step(at(1030), at(40), late_step_counts("android")),
+        Since::Ran
+    );
+    assert_eq!(
+        watch.step(at(1060), at(41), late_step_counts("android")),
+        Since::Slept
+    );
+    for os in ["windows", "ios"] {
+        let mut watch = Watch::default();
+        assert_eq!(
+            watch.step(at(1000), at(10), late_step_counts(os)),
+            Since::Ran
+        );
+        assert_eq!(
+            watch.step(at(1030), at(40), late_step_counts(os)),
+            Since::Slept,
+            "{os}"
+        );
+    }
+}

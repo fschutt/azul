@@ -376,6 +376,20 @@ impl SessionLog {
         });
     }
 
+    /// The screen of a phone went dark ([`SuspendWatch::screen_went_off`]).
+    pub fn screen_went_off(&self) {
+        self.screen_went_off_at(Moment::now());
+    }
+
+    /// [`Self::screen_went_off`] at a moment of the caller's clocks.
+    pub fn screen_went_off_at(&self, now: Moment) {
+        self.with(|log| {
+            if log.watch.screen_went_off(now) {
+                log.add(SessionChange::Suspended, None);
+            }
+        });
+    }
+
     /// Compare the clocks: a sleep nobody announced is logged as `Resumed`
     /// ([`SuspendWatch::look`]).
     pub fn look_at_the_clocks(&self) {
@@ -385,7 +399,7 @@ impl SessionLog {
     /// [`Self::look_at_the_clocks`] at a moment of the caller's clocks.
     pub fn look_at(&self, now: Moment) {
         self.with(|log| {
-            if log.watch.picker_took_too_long(now) {
+            if log.watch.picker_is_no_excuse(now) {
                 log.add(SessionChange::Suspended, None);
             }
             let after = log.watch.look(now);

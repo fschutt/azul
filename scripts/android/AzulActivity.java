@@ -22,9 +22,13 @@
 package com.azul.app;
 
 import android.app.NativeActivity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -484,15 +488,54 @@ public class AzulActivity extends NativeActivity {
         super.onPause();
     }
 
+    /**
+     * Hears the screen go off while the app is stopped, null while it is not. Behind the system's file picker the person counts as
+     * at the app, and Android tells a stopped activity nothing of a phone that is put away then.
+     */
+    private BroadcastReceiver screenOff;
+
+    private void hearScreenOff() {
+        if (screenOff != null) {
+            return;
+        }
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                nativeOnScreenOff();
+            }
+        };
+        // Only the system may send this one.
+        registerReceiver(receiver, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+        screenOff = receiver;
+        // Off already: the button was pressed while the picker opened.
+        PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (power != null && !power.isInteractive()) {
+            nativeOnScreenOff();
+        }
+    }
+
+    private void stopHearingScreenOff() {
+        if (screenOff != null) {
+            unregisterReceiver(screenOff);
+            screenOff = null;
+        }
+    }
+
+    /** Implemented in Rust (dll/src/desktop/shell2/android/bridge.rs). */
+    private static native void nativeOnScreenOff();
+
     @Override
     protected void onStart() {
         super.onStart();
+        stopHearingScreenOff();
         AzulBackground.end(this);
     }
 
     @Override
     protected void onStop() {
+        // Returns when the engine knows that the app is off the screen, and behind what.
         super.onStop();
+        hearScreenOff();
         AzulBackground.leave(this);
     }
 
@@ -509,6 +552,7 @@ public class AzulActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        stopHearingScreenOff();
         AzulGamepad.detach(this);
         AzulSensors.stop(this);
         AzulMediaSession.stop(this);

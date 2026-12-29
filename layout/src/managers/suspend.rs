@@ -10,7 +10,7 @@
 //! A window that lost the focus, or is minimised, is not suspended.
 //!
 //! Neither is a phone's app while the file picker that it opened itself covers it ([`Cover::OwnPicker`]),
-//! for [`MOST_HELD`] at most: a person who looks for a file is at the app.
+//! for [`MOST_HELD`] at most and while the screen is on: a person who looks for a file is at the app.
 
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
@@ -136,10 +136,15 @@ pub struct SuspendWatch {
 }
 
 impl SuspendWatch {
-    /// `cause` began. `true` when this is what suspends the app (nothing did before).
+    /// `cause` began. `true` when this is what suspends the app (nothing did before). A picker of the
+    /// app's own holds nothing back any more then: from here on it is a suspension until the app is
+    /// on the screen again.
     pub fn begin(&mut self, cause: SuspendCause, now: Moment) -> bool {
         self.seen = Some(now);
         self.causes |= cause.bit();
+        if self.held.take().is_some() {
+            self.causes |= SuspendCause::Background.bit();
+        }
         if self.since.is_some() {
             return false;
         }
@@ -158,32 +163,43 @@ impl SuspendWatch {
         }
     }
 
-    /// The picker has covered the app for more than [`MOST_HELD`]: the app is suspended, since the
-    /// picker covered it. `true` when this is what suspends the app (nothing did before).
-    pub fn picker_took_too_long(&mut self, now: Moment) -> bool {
-        let Some(held) = self.held.filter(|held| held.until(&now) > MOST_HELD) else {
+    /// The screen of a phone went dark. Told only for the picker: without one the app that leaves the
+    /// screen is suspended anyway. `true` when this is what suspends the app.
+    pub fn screen_went_off(&mut self, now: Moment) -> bool {
+        self.held.is_some() && self.begin(SuspendCause::Background, now)
+    }
+
+    /// Since when the app is suspended although its own picker covers it: the picker is open for more
+    /// than [`MOST_HELD`], or the machine slept since the last look, so the phone was put away.
+    fn picker_counts_since(&self, now: Moment) -> Option<Moment> {
+        let slept = self
+            .seen
+            .is_some_and(|seen| seen.sleep_until(&now).is_some());
+        self.held
+            .filter(|held| slept || held.until(&now) > MOST_HELD)
+    }
+
+    /// The picker keeps the suspension back no longer: it began when the picker covered the app.
+    /// Asked before [`Self::look`], which moves the last look on. `true` when this is what suspends
+    /// the app (nothing did before).
+    pub fn picker_is_no_excuse(&mut self, now: Moment) -> bool {
+        let Some(since) = self.picker_counts_since(now) else {
             return false;
         };
         self.held = None;
         self.causes |= SuspendCause::Background.bit();
-        self.since.replace(held).is_none()
+        self.since.replace(since).is_none()
     }
 
     /// `cause` ended. The length of the suspension when it was the last one that held.
     pub fn end(&mut self, cause: SuspendCause, now: Moment) -> Option<Duration> {
-        let slept = self
-            .seen
-            .replace(now)
-            .is_some_and(|seen| seen.sleep_until(&now).is_some());
-        self.causes &= !cause.bit();
         if cause == SuspendCause::Background {
-            if let Some(held) = self.held.take() {
-                // A phone that slept meanwhile was put away with the picker open.
-                if slept || held.until(&now) > MOST_HELD {
-                    self.since = Some(held);
-                }
-            }
+            let since = self.picker_counts_since(now);
+            self.held = None;
+            self.since = since.or(self.since);
         }
+        self.seen = Some(now);
+        self.causes &= !cause.bit();
         if self.causes != 0 {
             return None;
         }
@@ -214,7 +230,7 @@ impl SuspendWatch {
     #[must_use]
     pub fn lasting(&self, now: Moment) -> Option<Duration> {
         self.since
-            .or_else(|| self.held.filter(|held| held.until(&now) > MOST_HELD))
+            .or_else(|| self.picker_counts_since(now))
             .map(|since| since.until(&now))
     }
 }
