@@ -22,7 +22,10 @@ use std::{
     time::Duration,
 };
 
-use crate::git_config::{Fault, Settings};
+use crate::{
+    git_config::{Fault, Settings},
+    owner::{self, Account},
+};
 
 /// For `git status` and `git diff`: a submodule is judged by the commit it is at, and no git looks into its files.
 pub static NOT_IN_SUBMODULES: &str = "--ignore-submodules=dirty";
@@ -53,7 +56,9 @@ pub enum Trouble {
     /// The repository keeps its refs in a table, and this is not done there.
     RefTable { at: PathBuf, what: OfATable },
     /// It belongs to this other user of the machine. git does not open it either.
-    OfAnother { at: PathBuf, owner: u32 },
+    OfAnother { at: PathBuf, owner: Account },
+    /// The system does not say whom it belongs to, so it is taken for one of somebody else.
+    OwnerNotRead { at: PathBuf, why: String },
     /// The settings say that it is kept in a way that this file does not know.
     Newer { at: PathBuf, what: String },
     /// There is no git on this machine.
@@ -88,6 +93,9 @@ impl fmt::Display for Trouble {
             Trouble::RefTable { at, what: OfATable::Write } => write!(to, "{}: azci writes no ref into a repository whose refs are in a table (extensions.refStorage)", at.display()),
             Trouble::OfAnother { at, owner } => {
                 write!(to, "{} belongs to another user of this machine ({owner}). If you trust it: git config --global --add safe.directory '{}'", at.display(), at.display())
+            }
+            Trouble::OwnerNotRead { at, why } => {
+                write!(to, "whom {} belongs to cannot be read ({why}). If you trust it: git config --global --add safe.directory '{}'", at.display(), at.display())
             }
             Trouble::Newer { at, what } => write!(to, "{}: azci does not know this kind of repository ({what})", at.display()),
             Trouble::NoGit => write!(to, "this machine has no git"),
@@ -674,36 +682,45 @@ fn found(from: &Path) -> Result<Found, Trouble> {
     Err(Trouble::NoRepository(from.to_path_buf()))
 }
 
-/// Refuses a repository of another user of the machine, as git does: who made it says what it holds. One of root counts, and so does one that the settings
-/// of the person name (`safe.directory`).
-#[cfg(unix)]
+/// Refuses a repository of another user of the machine, as git does: who made it says what it holds. One of the system counts (root; on Windows the
+/// administrators too), and so does one that the settings of the person name (`safe.directory`).
 fn owned(found: &Found) -> Result<(), Trouble> {
-    use std::os::unix::fs::MetadataExt;
-    let owner = |at: &Path| fs::symlink_metadata(at).map(|meta| meta.uid()).map_err(broken(at));
-    // a folder made just now belongs to who asks
-    let me = owner(&Shadow::new()?.0)?;
-    let caller = std::env::var("SUDO_UID").ok().and_then(|text| text.parse::<u32>().ok()).filter(|_| me == 0);
-    let link = found.top.as_ref().map(|top| top.join(".git"));
-    for at in [found.top.as_ref(), link.as_ref(), Some(&found.folder), Some(&found.common)].into_iter().flatten() {
-        let owner = owner(at)?;
-        if ![Some(me), Some(0), caller].contains(&Some(owner)) {
-            let named = found.top.as_ref().unwrap_or(&found.folder);
-            let person = of_the_person(&found.folder, &Settings::default())?;
-            return if is_safe(&person, named) { Ok(()) } else { Err(Trouble::OfAnother { at: named.clone(), owner }) };
-        }
-    }
-    Ok(())
+    owned_by(found, &ours(found)?, &owner::of, &|named| Ok(is_safe(&of_the_person(&found.folder, &Settings::default())?, named)))
 }
 
-/// On Windows the owner of a folder is not looked at.
-#[cfg(not(unix))]
-fn owned(_found: &Found) -> Result<(), Trouble> {
+/// The accounts of who asks. Under `sudo` that is the user who typed it, too.
+#[cfg(not(windows))]
+fn ours(_found: &Found) -> Result<Vec<Account>, Trouble> {
+    // a folder made just now belongs to who asks
+    let new = Shadow::new()?;
+    let me = owner::of(&new.0).map_err(broken(&new.0))?;
+    let caller = std::env::var("SUDO_UID").ok().and_then(|text| text.parse::<u32>().ok()).filter(|_| me.is_of_the_system()).map(Account::user);
+    Ok(std::iter::once(me).chain(caller).collect())
+}
+
+#[cfg(windows)]
+fn ours(found: &Found) -> Result<Vec<Account>, Trouble> {
+    let not_read = |why: io::Error| Trouble::OwnerNotRead { at: found.top.as_ref().unwrap_or(&found.folder).clone(), why: format!("azci does not know who runs it: {why}") };
+    owner::me().map(|me| vec![me]).map_err(not_read)
+}
+
+/// The judgment of [`owned`]. An owner that cannot be read is nobody we know: it is refused like another user.
+fn owned_by(found: &Found, ours: &[Account], owner: &dyn Fn(&Path) -> io::Result<Account>, is_named_safe: &dyn Fn(&Path) -> Result<bool, Trouble>) -> Result<(), Trouble> {
+    let named = found.top.as_ref().unwrap_or(&found.folder);
+    let link = found.top.as_ref().map(|top| top.join(".git"));
+    for at in [found.top.as_ref(), link.as_ref(), Some(&found.folder), Some(&found.common)].into_iter().flatten() {
+        let trouble = match owner(at) {
+            Ok(owner) if owner.is_of_the_system() || ours.contains(&owner) => continue,
+            Ok(owner) => Trouble::OfAnother { at: named.clone(), owner },
+            Err(why) => Trouble::OwnerNotRead { at: named.clone(), why: format!("{}: {why}", at.display()) },
+        };
+        return if is_named_safe(named)? { Ok(()) } else { Err(trouble) };
+    }
     Ok(())
 }
 
 /// Whether the settings of the person say that a repository is safe: by its folder, by one above it (`/srv/*`) or all of them (`*`). An empty one takes
 /// back what stands before it.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn is_safe(person: &Settings, at: &Path) -> bool {
     let is_named = |name: &str| {
         let (name, is_above) = name.strip_suffix("/*").map_or((name, false), |name| (name, true));

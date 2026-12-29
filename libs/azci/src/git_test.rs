@@ -601,6 +601,31 @@ fn a_repository_of_another_user_is_safe_when_the_settings_of_the_person_name_it(
     assert!(owned(&found(&at).unwrap()).is_ok());
 }
 
+/// The same on every system: another user made the repository, or a part of it, or the system does not say who did.
+#[test]
+fn a_repository_whose_owner_is_another_one_or_cannot_be_read_is_refused() {
+    let bench = Bench::new("owner");
+    let at = bench.0.join("shop");
+    fs::create_dir_all(&at).unwrap();
+    repository(&at);
+    let place = found(&at).unwrap();
+    let top = place.top.clone().unwrap();
+    let (me, other) = (Account::named("me"), Account::named("other"));
+    let judged = |owner: &dyn Fn(&Path) -> io::Result<Account>, is_named: bool| owned_by(&place, &[me.clone()], owner, &|named| Ok(named == top && is_named));
+    assert_eq!(judged(&|_| Ok(me.clone()), false), Ok(()));
+    let strange = Trouble::OfAnother { at: top.clone(), owner: other.clone() };
+    assert_eq!(judged(&|_| Ok(other.clone()), false), Err(strange.clone()));
+    // the folder is mine, and its `.git` came from somebody else
+    let only_git = |at: &Path| Ok(if at.ends_with(".git") { other.clone() } else { me.clone() });
+    assert_eq!(judged(&only_git, false), Err(strange));
+    let unread = judged(&|_| Err(io::Error::from(io::ErrorKind::PermissionDenied)), false);
+    assert!(matches!(&unread, Err(Trouble::OwnerNotRead { at, .. }) if *at == top), "{unread:?}");
+    assert!(unread.unwrap_err().to_string().contains("safe.directory"));
+    // the person named it
+    assert_eq!(judged(&only_git, true), Ok(()));
+    assert_eq!(judged(&|_| Err(io::Error::from(io::ErrorKind::Unsupported)), true), Ok(()));
+}
+
 #[test]
 fn a_folder_that_an_azci_left_goes_after_a_while() {
     let bench = Bench::new("left");
