@@ -133,7 +133,9 @@ fn who_has_not_read_the_list_is_told_that_it_is_damaged() {
             let annas = office.annas_pc.connect().unwrap();
             let hers = annas.space("books", false).unwrap();
             hers.role().unwrap();
-            for role in [Role::Viewer, Role::Editor] {
+            // Ben writes in both of these roles, so the space keeps its key. (With a new key the index would lie under one that Anna's computer
+            // cannot know yet.)
+            for role in [Role::Editor, Role::Manager] {
                 office.owner.invite_member(&format!("{role:?}")).unwrap();
                 books.grant("ben", role).unwrap();
             }
@@ -158,6 +160,39 @@ fn who_has_not_read_the_list_is_told_that_it_is_damaged() {
             hers.log("new").unwrap().append("x").unwrap();
             let phone = if which == "people" { phone_pc.join(&code) } else { phone_pc.connect() }.unwrap();
             assert_eq!(phone.space("books", false).unwrap().drive().unwrap().get("a.txt").unwrap(), b"one", "{case}");
+        }
+    }
+}
+
+/// Ben becomes a viewer, so the space gets a new key and the old one goes from the drive. Anna's program has only asked for her role by then, and an entry
+/// before the new key is damaged. She is told of the damage, and not that nobody has given her computer a key.
+#[test]
+fn who_finds_no_key_because_of_a_damaged_list_is_told_of_the_damage() {
+    for which in ["people", "chain"] {
+        for how in ["gone", "rubbish"] {
+            let case = format!("{which}: {how}");
+            let office = office();
+            let folder = if which == "people" { String::from("people") } else { office.chain_folder() };
+            let count = office.files(&folder).len();
+            let annas = office.annas_pc.connect().unwrap();
+            let hers = annas.space("books", false).unwrap();
+            hers.role().unwrap();
+            for name in ["carla", "dora"] {
+                office.owner.invite_member(name).unwrap();
+            }
+            office.owner.space("books", false).unwrap().grant("ben", Role::Viewer).unwrap();
+            let file = office.files(&folder)[count].clone();
+            match how {
+                "gone" => std::fs::remove_file(&file).unwrap(),
+                _ => std::fs::write(&file, b"rubbish").unwrap(),
+            }
+            let answers = [hers.drive().map(|_| ()), hers.log("new").unwrap().append("x").map(|_| ())];
+            for refused in answers {
+                assert!(matches!(refused, Err(DriveError::Corrupt { .. })), "{case}: {refused:?}");
+            }
+            // The owner's computer has read the list, and puts it right.
+            office.owners_pc.connect().unwrap().space("books", false).unwrap();
+            assert_eq!(hers.drive().unwrap().get("a.txt").unwrap(), b"one", "{case}");
         }
     }
 }
@@ -406,7 +441,7 @@ fn the_last_entries_are_for_what_an_owner_does() {
         if n % 2 == 0 {
             PeopleOp::Rank { member: hex(office.anna.inner.me.member.as_bytes()), rank: if n % 4 == 0 { Rank::Administrator } else { Rank::Member } }
         } else {
-            PeopleOp::Space { space: member.clone(), tag: format!("{member}{member}"), name: String::new(), first: format!("{member}{member}") }
+            PeopleOp::Space { space: member.clone(), tag: format!("{member}{member}"), name: String::new(), first: member.repeat(3) }
         }
     };
     let mut n = 0;

@@ -962,7 +962,8 @@ pub fn random_pointer(rng: &mut SplitMix64) -> PointerV2 {
     }
     if rng.chance(15) {
         let mut crit = Vec::new();
-        for key in 1..=15u64 {
+        // 14 was the key of a signature once. No pointer has that field, so no pointer can need it.
+        for key in (1..=15u64).filter(|key| *key != 14) {
             if rng.chance(25) {
                 crit.push(key);
             }

@@ -4114,6 +4114,19 @@ and a duplicate is recognized by its index.
   one and the storage does not have them, it goes on from nowhere and tells the person that the storage shows another
   history. Example: a computer has Anna's entries 101 and 102, and a hacked server gives it a false 103 on top. Then
   the server shows entry 100 again. The 103 falls, and the computer says that 101 and 102 are missing.
+  - The false entry names the one before it, and the list of a checkpoint names many. That is the word of its author.
+    So the entry that both have is one that the device has read itself, when there is one of its own in between that the
+    storage does not have. Example: the server has shown another computer another 101 and a 102 on top. Bob lists "101,
+    102" with the first 101 and the second 102. Then the storage shows that 102. Both have entry 100.
+  - Each entry of the device falls for a reason of its own. A new key that names entry 101 makes another 101 false, and
+    not a 102 that stands on the named one.
+  - A false entry can name one that was never stored, or rubbish. What only a false entry names is checked like a
+    stranger's entry, with its signature, and is passed over when nobody can judge it. Otherwise one member who leaves
+    could stop every device that took an entry of his. The search waits only where the same question can have another
+    answer in a moment: the storage gives no answer, a key is not there yet, a new device is in its waiting time.
+  - A server can hide a good entry in the same way. So the device names what it has passed over, with the reason, and
+    the person hears of it. Until then the program takes no file away, neither on the device nor in the storage. Only
+    when the bytes have the right hash and are no entry of this space, nothing is missing.
 - **A device that was shown another history before the restore**: a hacked server has shown one computer false entries
   91 to 97, and the operator sets the storage back to the true entry 95. The computer had an entry 95 too, another one.
   Its note says so: one of its hashes up to the end of the copy is not in the storage's history, or the end of the copy
