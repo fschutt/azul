@@ -498,6 +498,7 @@ fn every_field_of_the_state_is_on_one_of_the_three_lists() {
         bridge: _,
         drives_file: _,
         settings_drive: _,
+        shared: _,
         downloads: _,
         cache_dir: _,
         kit: _,

@@ -167,8 +167,8 @@ impl Hub {
         }
     }
 
-    /// A server answers again after it was away.
-    pub(super) fn is_back(&self, id: &str) {
+    /// The server `id` was away, or is no server of the network any more: what it wrote last may not be known here.
+    pub(super) fn may_have_missed(&self, id: &str) {
         self.all_names().iter().for_each(|name| self.wrote_elsewhere(id, None, name));
     }
 }

@@ -872,7 +872,7 @@ async fn node_count<H: HttpPost>(
         return Ok(None);
     };
     let signers = svc.signers(now).await?;
-    let nodes = drives::signed_nodes(svc, drive.block_id, signers.as_deref()).await?;
+    let nodes = drives::signed_nodes(svc, drive.block_id, &signers).await?;
     let key_of = |id: i64| {
         nodes
             .iter()
@@ -1186,7 +1186,7 @@ mod tests {
     /// read - and does what the statements' SETs did.
     #[test]
     fn wo_1_a_plan_applies_only_to_the_row_it_was_made_from() {
-        use azlin_proto::rowsig::DriveFields;
+        use azlin_proto::rowsig::{DriveFields, RecoveryKeys};
         use azlin_proto::units::{ByteSize, UnixSecs};
         let row = |tier: &str, status: &str, until: i64| DriveFields {
             id: "d_x".into(),
@@ -1195,6 +1195,7 @@ mod tests {
             quota_bytes: ByteSize::gib(1),
             status: status.into(),
             period_until: Some(UnixSecs::new(until)),
+            recovery_keys: RecoveryKeys::NeverHad,
         };
         let up = Plan::Upgrade { until: 5_000 };
         assert!(up.fits(&row("100GB", "active", 5), "100GB", 5));

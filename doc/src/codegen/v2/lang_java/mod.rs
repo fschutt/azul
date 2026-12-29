@@ -58,11 +58,6 @@ use anyhow::Result;
 
 use super::{config::CodegenConfig, generator::CodeBuilder, ir::CodegenIR};
 
-/// Library name that JNA passes to `Native.load(...)`. Resolves to
-/// `azul.dll` on Windows, `libazul.so` on Linux, `libazul.dylib` on
-/// macOS.
-pub const LIBRARY_NAME: &str = "azul";
-
 /// Java package the generated sources land in. Mirrors
 /// `com.azul.<ClassName>` on disk.
 pub const PACKAGE: &str = "com.azul";
@@ -97,6 +92,14 @@ pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
     //    of that module. See `functions::generate_native_module_files` for the rationale (JVM 64KB
     //    <clinit> limit on JNA Proxy bytecode + idiomatic per-module structure).
     functions::generate_native_module_files(&mut out, ir, config)?;
+    out.push_str(&emit_file(
+        "AzulLibrary.java",
+        |b| {
+            super::library_search::java_library(b);
+            Ok(())
+        },
+        config,
+    )?);
 
     // 2. POD/struct types — one file per type. Tagged-union enums are flattened into
     //    `<Type>_Tag.java` + `<Type>.java`.

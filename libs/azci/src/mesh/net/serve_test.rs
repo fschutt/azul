@@ -78,7 +78,7 @@ fn open_requests_are_capped_one_per_machine_and_mirrored_into_files() {
     assert!(server.add_request(asking(&server, "one-too-many"), None, None, None).unwrap_err().contains("the most"));
     assert_eq!(server.waiting().len(), MAX_REQUESTS);
     // a second machine with an open name is refused, the first request stays
-    let again = server.take("m3").unwrap();
+    let again = server.take("m3", Which::Named).unwrap();
     assert!(!server.home.requests_dir().join("m3.json").exists());
     let taken = server.add_request(asking(&server, "m4"), None, None, None).unwrap_err();
     assert!(taken.contains("\"m4\" is open"), "{taken}");
@@ -98,6 +98,30 @@ fn a_request_that_ran_out_of_time_is_ended_and_its_machine_told() {
     assert!(server.waiting().is_empty());
     assert!(answer.try_recv().unwrap().unwrap_err().contains("in time"));
     assert!(server.said().iter().any(|line| line.contains("expired")));
+}
+
+/// Two machines can ask under one name, one after the other. The person compared the code of the first; the second is another machine.
+#[tokio::test]
+async fn a_machine_that_asks_under_the_name_of_another_one_is_not_accepted_with_the_code_of_the_first() {
+    let server = founder_server("serve-exchanged", Duration::from_secs(60));
+    let first = asking(&server, "laptop");
+    let first_id = first.joiner_id();
+    let handle = server.add_request(first, None, None, None).unwrap();
+    let compared = server.waiting()[0].2.clone();
+    server.check_code(&handle, "accept", &compared).unwrap();
+
+    // act: after the look at the code the first machine goes away, and a stranger asks under its name
+    let _ = server.take(&handle, Which::Machine(&first_id)).unwrap();
+    let stranger = asking(&server, "laptop");
+    let stranger_id = stranger.joiner_id();
+    assert_eq!(server.add_request(stranger, None, None, None).unwrap(), handle);
+
+    let why = server.decide_on(&handle, "accept", Which::Code(&compared)).await.unwrap_err();
+    assert!(why.contains("the code differs"), "{why}");
+    assert!(server.list().unwrap().find(&stranger_id).is_none(), "the stranger is no member");
+    // what is left of the first machine takes nothing away from the request of the second
+    assert!(server.take(&handle, Which::Machine(&first_id)).is_err());
+    assert_eq!(server.waiting().len(), 1, "the request of the second stays open");
 }
 
 #[tokio::test]

@@ -18,6 +18,7 @@ use serde::Serialize;
 use super::dev;
 use super::ops::Ops;
 use super::out;
+use super::signed::Signed;
 use azinit::util::now;
 
 /// Bytes a second: `bytes` over `secs`; nothing measured is 0.
@@ -70,7 +71,7 @@ async fn sites(
     bucket: Option<&str>,
     nodes: bool,
 ) -> anyhow::Result<Vec<Site>> {
-    let blocks: Vec<Block> = ops
+    let blocks: Vec<Signed<Block>> = ops
         .ctl
         .blocks()
         .await?

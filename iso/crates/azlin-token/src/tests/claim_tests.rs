@@ -95,7 +95,9 @@ fn a_pool_drive_is_made_with_its_claim_ticket_s_hash_and_a_master_s_mac() {
             .parse()
             .ok()
             .map(azlin_proto::units::UnixSecs::new),
+        recovery_keys: rowsig::RecoveryKeys::NeverHad,
     };
+    assert_eq!(arg(&row, 8), "0", "it never had a recovery key: {row}");
     assert_eq!(
         (fields.id.as_str(), fields.status.as_str()),
         (drive.as_str(), "pool")
@@ -108,7 +110,7 @@ fn a_pool_drive_is_made_with_its_claim_ticket_s_hash_and_a_master_s_mac() {
         rowsig::mac_ok(
             &[master()],
             &rowsig::drive_msg(&fields, 1),
-            Some(arg(&row, 8).as_str())
+            Some(arg(&row, 9).as_str())
         ),
         "the pool drive's row is MAC'd: {row}"
     );

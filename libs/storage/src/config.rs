@@ -524,19 +524,18 @@ impl DriveEntry {
         }
     }
 
-    /// Whether `secrets` were saved for the address this entry has: those saved before they were
-    /// bound (no [`ORIGIN_KEY`]) are taken as they were; bound ones must match.
+    /// Whether `secrets` were saved for the address this entry has. A password without a note of its address ([`ORIGIN_KEY`]) is not
+    /// handed out either: it went to whatever address `drives.json` named, and any program of the person can write that file (S0447).
     fn check_bound(&self, secrets: &SecretOptions) -> Result<(), DriveError> {
-        let Some(bound) = secrets.get(ORIGIN_KEY) else {
-            return Ok(());
+        let why = match secrets.get(ORIGIN_KEY) {
+            Some(bound) if self.secret_origin().as_deref() == Some(bound) => return Ok(()),
+            Some(_) => "its address changed since its password was saved, so the password is not sent to the new one",
+            None if secrets.is_empty() => return Ok(()),
+            None => "its password was saved without the address it belongs to, so it is sent to none",
         };
-        if self.secret_origin().as_deref() == Some(bound) {
-            return Ok(());
-        }
         Err(DriveError::Denied {
             message: format!(
-                "\"{}\": its address changed since its password was saved, so the password is not \
-                 sent to the new one: open the drive's form and enter it again",
+                "\"{}\": {why}: open the drive's form and enter it again",
                 self.name
             ),
         })

@@ -164,28 +164,31 @@ fn a_pattern_of_many_stars_and_a_file_in_no_repository_end() {
 
 #[cfg(unix)]
 #[test]
-fn azci_is_looked_for_where_it_is_installed_and_then_on_the_path() {
-    let home = repository("program", &[("one/azci", "#!/bin/sh"), ("two/azci", "#!/bin/sh"), ("text/azci", "no program")]);
+fn azci_is_taken_from_its_package_or_from_where_it_is_installed_and_never_from_the_path() {
+    let home = repository("program", &[("text/azci", "no program")]);
     let exe = |folder: &str| {
+        fs::create_dir_all(home.join(folder)).expect("a folder");
         crate::scratch::write_exe(&home.join(folder).join("azci"), "#!/bin/sh\n").expect("a program");
         Program::At(home.join(folder).join("azci"))
     };
-    let (one, two) = (exe("one"), exe("two"));
-    let find = |path: &str| {
-        let path = path.replace('@', &home.to_string_lossy());
-        program_in(None, &|name| match name {
+    let find = |package: Option<&str>, chosen: Option<&str>| {
+        program_in(package.map(|folder| home.join(folder)).as_deref(), &|name| match name {
             "HOME" => Some(home.as_os_str().to_owned()),
-            "PATH" => Some(path.clone().into()),
+            // the `bin` of a stranger's checkout
+            "PATH" => Some(home.join("theirs/bin").into()),
+            "AZLIN_INSTALL_DIR" => chosen.map(|folder| if folder == "text" { folder.into() } else { home.join(folder).into() }),
             _ => None,
         })
     };
-    assert_eq!(find("one:@/text:@/gone"), Program::NotInstalled, "a folder that is not named in full and a file that is no program are none");
-    assert_eq!((find("@/text:@/one:@/two"), find("@/two:@/one")), (one, two));
-    fs::create_dir_all(home.join(".local/bin")).expect("a folder");
-    assert_eq!(exe(".local/bin"), find("@/one"));
-    // the azci of the window's own package wins over every other one; a package without one changes nothing
-    let packaged = |folder: &str| program_in(Some(&home.join(folder)), &|name| (name == "HOME").then(|| home.as_os_str().to_owned()));
-    assert_eq!((packaged("two"), packaged("text")), (Program::At(home.join("two/azci")), find("")));
+    let theirs = exe("theirs/bin");
+    assert_ne!(find(None, None), theirs, "the azci of a checkout runs because its folder is in PATH");
+    let installed = exe(".local/bin");
+    assert_eq!((find(None, None), find(None, Some("text"))), (installed.clone(), installed.clone()), "a folder that is not named in full is none");
+    let chosen = exe("chosen");
+    assert_eq!(find(None, Some("chosen")), chosen);
+    // the azci of the window's own package wins over every other one; a package without one, or with a file that is no program, changes nothing
+    let own = exe("own");
+    assert_eq!((find(Some("own"), Some("chosen")), find(Some("text"), None)), (own, installed));
 }
 
 #[test]

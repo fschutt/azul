@@ -57,6 +57,8 @@ mod alerts_test;
 #[cfg(test)]
 mod dashboard_test;
 #[cfg(test)]
+mod engine_test;
+#[cfg(test)]
 mod export_test;
 #[cfg(test)]
 mod gather_test;

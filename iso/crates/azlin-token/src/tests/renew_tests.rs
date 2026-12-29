@@ -18,6 +18,7 @@ use crate::renew::{
     check_request, plan, renew, CertView, OrderView, Plan, Renewer, EVENT_RENEW, MAX_ATTEMPTS,
     RETRY_AFTER_FAILURE_SECS,
 };
+use crate::sqlite_db::master_of_these_tests;
 use crate::tests::{ready, scripted_sent, Row};
 
 const CSR: &str = include_str!("../../../../fixtures/acme/csr-p256.pem");
@@ -221,43 +222,26 @@ fn a_request_counts_only_under_a_signed_nodes_row_and_for_the_nodes_own_names() 
     let req = TlsRequest::sign(&seed, 1, CSR, &names(), T).unwrap();
     let n1 = signed_node(&node(&seed, "n1"), &m);
     let b1 = signed_block(&block(), &m);
-    let csr = check_request(&req, Some(&n1), Some(&b1), &domains(), Some(&signers)).unwrap();
+    let csr = check_request(&req, Some(&n1), Some(&b1), &domains(), &signers).unwrap();
     assert_eq!(csr.key_sha256(), KEY);
-    // a nodes row no master signed, once generations exist
+    // a nodes row no master signed
     let planted = (n1.0.clone(), RowSig::default());
-    let err =
-        check_request(&req, Some(&planted), Some(&b1), &domains(), Some(&signers)).unwrap_err();
+    let err = check_request(&req, Some(&planted), Some(&b1), &domains(), &signers).unwrap_err();
     assert!(err.contains("nodes row"), "{err}");
-    // before generations every row counts, as on the nodes
-    let unsigned_block = (block(), RowSig::default());
-    assert!(check_request(
-        &req,
-        Some(&planted),
-        Some(&unsigned_block),
-        &domains(),
-        None
-    )
-    .is_ok());
     // a request another key signed
     let forged = TlsRequest::sign(&Seed([8; 32]), 1, CSR, &names(), T).unwrap();
-    assert!(check_request(&forged, Some(&n1), Some(&b1), &domains(), Some(&signers)).is_err());
+    assert!(check_request(&forged, Some(&n1), Some(&b1), &domains(), &signers).is_err());
     // the names of another node
     let n2 = signed_node(&node(&seed, "n2"), &m);
-    let err = check_request(&req, Some(&n2), Some(&b1), &domains(), Some(&signers)).unwrap_err();
+    let err = check_request(&req, Some(&n2), Some(&b1), &domains(), &signers).unwrap_err();
     assert!(err.contains("n2.s3-trial.azlin.io"), "{err}");
     // the block's name only from a signed block row
     let planted_block = (block(), RowSig::default());
-    let err = check_request(
-        &req,
-        Some(&n1),
-        Some(&planted_block),
-        &domains(),
-        Some(&signers),
-    )
-    .unwrap_err();
+    let err =
+        check_request(&req, Some(&n1), Some(&planted_block), &domains(), &signers).unwrap_err();
     assert!(err.contains("b1.s3-trial.azlin.io"), "{err}");
     // no nodes row at all
-    assert!(check_request(&req, None, Some(&b1), &domains(), Some(&signers)).is_err());
+    assert!(check_request(&req, None, Some(&b1), &domains(), &signers).is_err());
 }
 
 /// An account key whose "signature" is SHA-256 of the input twice (as in the proto tests).
@@ -382,7 +366,10 @@ fn node_row(n: &Node) -> Row {
         ("public_url", json!(n.public_url)),
         ("created_at", json!(n.created_at)),
         ("version", json!(0)),
-        ("sig", Value::Null),
+        (
+            "sig",
+            json!(master_of_these_tests().sign_row(&rowsig::node_msg(n, 0))),
+        ),
     ]
 }
 
@@ -396,12 +383,14 @@ fn block_row(b: &Block) -> Row {
         ("m", json!(b.m)),
         ("backend", json!(b.backend)),
         ("created_at", json!(b.created_at)),
-        ("sig", Value::Null),
+        (
+            "sig",
+            json!(master_of_these_tests().sign_row(&rowsig::block_msg(b))),
+        ),
     ]
 }
 
-/// One cron tick at `now` against `db` (a database before generations: unsigned rows count),
-/// the rows it wrote carried into `db`; what it reported.
+/// One cron tick at `now` against `db`: the rows it wrote carried into `db`; what it reported.
 fn tick(ca: &Arc<MockCa>, req: &TlsRequest, seed: &Seed, db: &mut Db, now: i64) -> Vec<String> {
     let answers = vec![
         (
@@ -409,7 +398,14 @@ fn tick(ca: &Arc<MockCa>, req: &TlsRequest, seed: &Seed, db: &mut Db, now: i64) 
             vec![vec![
                 ("value", json!("s3-trial.azlin.io")),
                 ("version", json!(0)),
-                ("sig", Value::Null),
+                (
+                    "sig",
+                    json!(master_of_these_tests().sign_row(&rowsig::config_msg(
+                        azlin_proto::acme::node::TLS_DOMAINS_KEY,
+                        "s3-trial.azlin.io",
+                        0
+                    ))),
+                ),
             ]],
         ),
         ("from tls_requests", vec![request_row(req)]),

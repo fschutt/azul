@@ -327,12 +327,25 @@ pub(super) fn persistent_directories(env: &PlatformEnv) -> (CString, CString) {
         .ok()
         .and_then(|exe| exe.file_stem().map(|s| s.to_string_lossy().into_owned()))
         .unwrap_or_else(|| String::from("azul-app"));
-    persistent_directories_of(&app, env)
+    persistent_directories_of(&app, env, home_without_the_variable)
 }
 
-/// [`persistent_directories`] for the app named `app`.
-fn persistent_directories_of(app: &str, env: &PlatformEnv) -> (CString, CString) {
-    let home = env.home().unwrap_or("/tmp");
+/// The folder that stands for the home when `HOME` is not set: the one that the system knows for this user, else a new folder that only
+/// this user can open. The web data in a new folder lasts for this run.
+fn home_without_the_variable() -> String {
+    if let Some(home) = azul_layout::file::FilePath::get_home_dir() {
+        return home.as_str().to_string();
+    }
+    match azul_layout::own_folder::NewFolder::in_temp("azul-webview-") {
+        Ok(folder) => folder.keep().to_string_lossy().into_owned(),
+        // no folder can be made below a device: the views keep their data in memory
+        Err(_) => String::from("/dev/null"),
+    }
+}
+
+/// [`persistent_directories`] for the app named `app`, with `other_home` where `HOME` is not set.
+fn persistent_directories_of(app: &str, env: &PlatformEnv, other_home: impl FnOnce() -> String) -> (CString, CString) {
+    let home = env.home().map_or_else(other_home, str::to_string);
     let base = |dir: Option<&str>, fallback: &str| {
         dir.filter(|dir| !dir.is_empty())
             .map_or_else(|| format!("{home}/{fallback}"), str::to_string)

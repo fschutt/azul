@@ -54,6 +54,10 @@ struct State {
     newer: bool,
     /// What the look says of the place of the data.
     place: String,
+    /// The rule that keeps others out has no effect on this server.
+    cannot_hold: bool,
+    /// The server let everybody in by itself, because the app was away for long.
+    let_in: bool,
     /// The old release has lost the second DKIM key (somebody changed it).
     old_lost_key: bool,
     no_firewall: bool,
@@ -151,10 +155,11 @@ impl State {
         match tag {
             "show" => ok(&format!("{}AZ-STATE=unchanged\n", self.marker_lines())),
             "preflight" => ok(&format!(
-                "ARCH=x86_64\nCURRENT={}\nDATA_KB=1000\nCONF_KB=20\nBIN_KB=200000\nFREE_BACKUP_KB={}\nFREE_OPT_KB={}\nSAME_FS=1\nFIREWALL=ufw\nSERVICE={}\nNEWER={}\nPLACE={}\n{}AZ-STATE=unchanged\n",
+                "ARCH=x86_64\nCURRENT={}\nDATA_KB=1000\nCONF_KB=20\nBIN_KB=200000\nFREE_BACKUP_KB={}\nFREE_OPT_KB={}\nSAME_FS=1\nFIREWALL=ufw\nHOLD={}\nSERVICE={}\nNEWER={}\nPLACE={}\n{}AZ-STATE=unchanged\n",
                 self.link,
                 self.free_kb,
                 self.free_kb,
+                if self.cannot_hold { "not-shown" } else { "works" },
                 if self.running { "active" } else { "inactive" },
                 u8::from(self.newer),
                 self.place,
@@ -221,6 +226,9 @@ impl State {
                 ok("AZ-STATE=changed\n")
             }
             "rollback" => {
+                if self.let_in && script.contains("if [ app = app ]") && self.marker.as_ref().is_some_and(|m| m.stage == "started") {
+                    return failed(40, "AZ-ERROR=in-use\n");
+                }
                 if self.rollback_fails {
                     return failed(33, "AZ-ERROR=backup-count\n");
                 }
@@ -497,6 +505,20 @@ fn a_server_that_does_not_stay_up_gets_its_old_data_back_and_the_failed_data_is_
     assert_eq!(finish.lines().len(), 2);
     assert!(events.iter().any(|(s, e)| *s == UpStep::Health && matches!(e, Event::Failed(_))));
     assert!(events.iter().any(|(s, e)| *s == UpStep::Rollback && matches!(e, Event::Done(_))));
+}
+
+/// Mail came in while the new version was tested, and the way back put the copy over it.
+#[test]
+fn a_new_version_that_others_reached_is_not_taken_back_without_a_person() {
+    let server = Server::healthy().with(|s| (s.new_loses_key, s.let_in) = (true, true));
+    let (result, _) = run_upgrade(&server);
+    assert!(matches!(&result, Ok(Finish::Undecided { why, .. }) if why.key == "azworkspace-upgrade-differs-key"), "{result:?}");
+    assert_eq!(server.read(|s| (s.link.clone(), s.running, s.kept.len(), s.marker.is_some())), (NEW.to_string(), true, 0, true));
+    assert!(matches!(go_back(&server).0, Ok(Finish::RolledBack { .. })), "a person may");
+    // and where the rule has no effect nothing is begun
+    let open = Server::healthy().with(|s| s.cannot_hold = true);
+    assert_eq!(run_upgrade(&open).0.unwrap_err().key, "azworkspace-upgrade-no-hold");
+    assert_eq!((open.count("hold"), open.count("stop"), open.read(|s| s.running)), (0, 0, true));
 }
 
 #[test]
@@ -923,6 +945,7 @@ fn the_room_needed_counts_two_copies_and_is_per_file_system() {
         free_opt_kb: 10_000_000,
         same_fs: true,
         firewall: "ufw".to_string(),
+        hold: Hold::Works,
         marker: None,
     };
     let (backup, opt) = pre.needed_kb();
@@ -989,7 +1012,8 @@ fn the_marker_is_written_before_the_firewall_is_touched_and_before_the_new_serve
     assert!(hold.find("tee \"$STATE\"").unwrap() < hold.find("ufw insert 1 deny 25/tcp").unwrap());
     assert!(hold.find("tee \"$STATE\"").unwrap() < hold.find("firewall-cmd --remove-port=25/tcp").unwrap());
     let start = Upgrade::script(START, &[]);
-    assert!(start.find("STAGE=started").unwrap() < start.find("systemctl restart").unwrap());
+    let end = start.rsplit("\nfi\n").next().unwrap();
+    assert_eq!(end.lines().map(str::trim).take(3).collect::<Vec<_>>(), ["hold_on", "started", "$SUDO systemctl restart stalwart.service"]);
     // the port is opened before the marker goes
     let open = Upgrade::script(OPEN, &[("RESULT", "'x'")]);
     assert!(open.find("ufw --force delete deny 25/tcp").unwrap() < open.find("rm -f \"$STATE\"").unwrap());
@@ -1009,12 +1033,12 @@ fn a_release_without_a_checked_file_is_refused_before_anything_is_stopped() {
 fn nothing_the_user_owns_is_deleted_by_an_upgrade() {
     // the backup is moved aside, the data of a failed try is moved to a folder of its own
     let backup = Upgrade::script(BACKUP, &[("FROM", "'v1.2.0-v2.0.1'")]);
-    let deletes = |text: &str| text.lines().filter(|l| l.contains("rm ") && !l.contains("rm -rf \"$T\"")).map(|l| l.trim().to_string()).collect::<Vec<_>>();
+    let deletes = |text: &str| text.lines().filter(|l| l.contains("rm ") && !l.contains("rm -rf \"$T\"") && !l.contains(HOLD_FILE)).map(|l| l.trim().to_string()).collect::<Vec<_>>();
     // a copy that was not finished is the only thing any of them deletes, besides its own lock: before the copy, and when it breaks off
     let unfinished = "$SUDO rm -rf \"$B.partial\"";
     assert_eq!(deletes(&backup), ["$SUDO rm -rf \"$2.azlin-partial\"", unfinished, unfinished]);
     assert!(backup.contains("mv \"$B\" \"$B-$(date +%s)\""));
-    let rollback = Upgrade::script(ROLLBACK, &[("FROM", "'a'"), ("TO", "'b'"), ("RESTORE", "1")]);
+    let rollback = Upgrade::script(ROLLBACK, &[("FROM", "'a'"), ("TO", "'b'"), ("RESTORE", "1"), ("ASKED", "person")]);
     assert_eq!(deletes(&rollback), ["$SUDO rm -rf \"$2.azlin-partial\"", "$SUDO rm -rf /var/lib/stalwart.azlin-partial /etc/stalwart.azlin-partial", unfinished]);
     // and the old program stays in its folder: the replace step only flips the link
     let replace = replace_script(&to_spec(), "x86_64-unknown-linux-musl", &Upgrade::script(MAY_REPLACE, &[])).unwrap().script;

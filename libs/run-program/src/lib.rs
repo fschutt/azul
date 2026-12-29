@@ -531,8 +531,8 @@ impl Run {
             Around::Bare => {
                 // without it Windows does not find the libraries for random numbers and for the network
                 #[cfg(windows)]
-                if let Some(folder) = std::env::var_os("SystemRoot") {
-                    command.env("SystemRoot", folder);
+                {
+                    command.env("SystemRoot", windows_folder());
                 }
             }
             Around::Ours { without } => {
@@ -548,6 +548,12 @@ impl Run {
         }
         Ok((command, name))
     }
+}
+
+/// The folder of Windows itself, `C:\Windows`. Only an administrator writes there, so a program that starts in it finds no file of a stranger.
+#[must_use]
+pub fn windows_folder() -> PathBuf {
+    std::env::var_os("SystemRoot").map(PathBuf::from).filter(|folder| folder.is_absolute()).unwrap_or_else(|| PathBuf::from("C:\\Windows"))
 }
 
 /// What came of a run.

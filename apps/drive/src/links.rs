@@ -112,11 +112,21 @@ pub(crate) struct Dialog {
     error: Text,
     /// The link whose Stop was pressed once (`""`: Stop all), and when: the second press ends it.
     asked: Option<(String, Instant)>,
+    /// The page that opens the person's links ([`crate::model::Settings::link_page`]).
+    page: String,
 }
 
 impl Dialog {
     fn new(number: u64, drive_id: &str, view: View) -> Dialog {
-        Dialog { number, drive_id: drive_id.to_string(), view, busy: false, error: Text::default(), asked: None }
+        let page = String::from(crate::model::LINK_PAGE);
+        Dialog { number, drive_id: drive_id.to_string(), view, busy: false, error: Text::default(), asked: None, page }
+    }
+
+    /// Whether `link` leads to the page that opens the person's links. A record of a link does not say which member wrote it: with one that
+    /// leads to `https://open-azlin.example`, "Copy link" put that address into the clipboard, and the person sent it to a customer (S0033).
+    fn leads_to_our_page(&self, link: &MyLink) -> bool {
+        let ours = cors::origin_of(&self.page);
+        ours.is_some() && cors::origin_of(&link.url) == ours
     }
 }
 
@@ -170,7 +180,9 @@ fn path_of(item: &Entry) -> String {
 /// "My links" of the drive.
 pub(crate) fn open_mine(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, drive_id: &str) {
     s.popups_opened += 1;
-    s.popup.open(Popup::Links(Box::new(Dialog::new(s.popups_opened, drive_id, View::Mine(None)))));
+    let mut dialog = Dialog::new(s.popups_opened, drive_id, View::Mine(None));
+    dialog.page.clone_from(&s.settings.link_page);
+    s.popup.open(Popup::Links(Box::new(dialog)));
     start(info, app, s, |at| LinkJob::List { at });
 }
 
@@ -711,7 +723,9 @@ fn row(d: &Dialog, link: &MyLink, at: usize, app: &RefAny) -> Dom {
         Dom::create_span_with_text(AzString::from(name.as_str())).with_css("font-weight: bold;"),
         Dom::create_span_with_text(AzString::from(t_text(&facts(link)))).with_css(SMALL),
     ];
+    let ours = d.leads_to_our_page(link);
     let since = match link.since {
+        _ if !ours => Some("azdrive-weblink-other-page"),
         _ if link.closing => Some("azdrive-weblink-closing"),
         Since::Same => None,
         Since::Changed => Some("azdrive-weblink-changed"),
@@ -722,7 +736,7 @@ fn row(d: &Dialog, link: &MyLink, at: usize, app: &RefAny) -> Dom {
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;")
         .with_children(DomVec::from(words))];
     if !d.busy {
-        if !link.closing {
+        if !link.closing && ours {
             cells.push(copy_button(app, link, at, ButtonType::Default));
         }
         cells.push(stop_button(d, &link.id, "azdrive-weblink-stop", Some(&name), app).with_id(AzString::from(format!("__azdrive_links_stop_{at}"))));

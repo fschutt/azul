@@ -20,7 +20,8 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     let dir = tempfile::tempdir().unwrap();
-    let vars: Vec<(&str, String)> = if ids {
+    let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+    let mut vars: Vec<(&str, String)> = if ids {
         vec![
             ("AZLIN_SECRET_TRIAL_CLOUDFLARE_ZONE_ID", "z1".to_string()),
             ("AZLIN_SECRET_TRIAL_CLOUDFLARE_ACCOUNT_ID", "a1".to_string()),
@@ -28,6 +29,7 @@ where
     } else {
         Vec::new()
     };
+    vars.push(("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry()));
     let fx = fx.to_path_buf();
     crate::ctl::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
         ctl.client
@@ -41,6 +43,7 @@ where
             )
             .await
             .unwrap();
+        crate::ctl::faulty_db_tests::sign_rows(&ctl).await;
         f(api_over(&fx), ctl).await;
     });
 }
@@ -258,6 +261,7 @@ fn c2_14_a_pool_answer_with_more_fields_than_were_sent_is_not_put_again() {
             )
             .await
             .unwrap();
+        crate::ctl::faulty_db_tests::sign_rows(&ctl).await;
         let plan = lb_sync(&api, &ctl, true).await.expect("lb sync");
         assert!(
             plan.updates.is_empty(),
@@ -297,6 +301,7 @@ fn c2_14_a_pool_whose_origin_address_changed_is_put() {
             )
             .await
             .unwrap();
+        crate::ctl::faulty_db_tests::sign_rows(&ctl).await;
         let plan = lb_sync(&api, &ctl, true).await.expect("lb sync");
         assert_eq!(plan.updates, vec!["pool azlin-trial-b1".to_string()]);
         assert_eq!(sent(&api, "PUT"), ["/accounts/a1/load_balancers/pools/p1"]);

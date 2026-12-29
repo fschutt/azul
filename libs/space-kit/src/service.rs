@@ -9,13 +9,13 @@ use std::{
 };
 
 use azlin_seams::{AccountId, DeviceId, Hash32, MemberId, SpaceId};
-use azul_crypto::{hash::blake3_256, recovery_code};
+use azul_crypto::{hash::blake3_256, kdf::blake3_derive_key, recovery_code};
 use azul_storage::{
     keyring::{KeyringError, KeyringStore},
     lock::HeldLock,
     meta::RestoreSource,
     ops::list_all,
-    Drive, DriveError, Limit,
+    Drive, DriveError, Limit, ListRequest,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -159,6 +159,11 @@ pub enum Work {
         /// The log.
         log: String,
     },
+    /// To bring what this device wrote into the index of a space, after another index came to lie there. Until then files that it added are missing in the space.
+    TakeInIndex {
+        /// The space.
+        space: String,
+    },
     /// To decide between two histories of the list of the members, with the word of an owner.
     SettleMembers,
     /// The same in a space.
@@ -286,10 +291,23 @@ struct JoinText {
 /// How long a join code is without its letters: the account and the secret.
 pub const CODE_BYTES: usize = 16 + 32;
 
-/// What a join code says: the account, and the keys that it stands for.
-pub(crate) fn opened_code(code: &str) -> Result<(String, SecretKeys)> {
+/// What the package of an invitation is sealed with: a key that comes out of the secret of the code.
+const PACKAGE_KEY: &str = "azlin-space-kit invitation package v1";
+
+/// What a join code says.
+pub(crate) struct Code {
+    /// The account it is for.
+    pub(crate) account: String,
+    /// The keys that it stands for: the signed list names them.
+    pub(crate) keys: SecretKeys,
+    /// The key of its package. The list names the public half of `keys`, so everybody can seal something to them. Only
+    /// who has the code has this one: another member cannot put a package there that names an older state of a space.
+    package: Zeroizing<[u8; 32]>,
+}
+
+pub(crate) fn opened_code(code: &str) -> Result<Code> {
     let (account, secret) = read_code(code)?;
-    Ok((account, SecretKeys::of_secret(&secret)?))
+    Ok(Code { account, keys: SecretKeys::of_secret(&secret)?, package: blake3_derive_key(PACKAGE_KEY, secret.as_slice()) })
 }
 
 /// The account and the secret of a join code.
@@ -390,6 +408,21 @@ fn check_drive(host: &Host) -> Result<()> {
     }
 }
 
+/// The folders that only an account has.
+const OF_AN_ACCOUNT: [&str; 3] = ["people/", "s/", "links/"];
+
+/// Asked where the list of the members has no first entry: `NotArrived` when a part of an account lies there. Example: the folder of the account is a synced
+/// one, and is still being copied to this computer. An account that is made now would get into the way of the one that arrives.
+pub(crate) fn check_empty(drive: &dyn Drive) -> Result<()> {
+    for folder in OF_AN_ACCOUNT {
+        let page = drive.list(&ListRequest::recursive(folder).with_max_keys(1).refreshed())?;
+        if !page.objects.is_empty() || page.next.is_some() {
+            return Err(DriveError::NotArrived { key: crate::people::key_of(0), what: "the list of the members of this account" });
+        }
+    }
+    Ok(())
+}
+
 /// Changes what this device has seen, one process at a time.
 fn change_seen(host: &Host, change: impl FnOnce(&mut Seen)) -> Result<()> {
     let _held = host.keyring.hold(&entry_of(&host.service)).map_err(keyring)?;
@@ -483,7 +516,7 @@ impl Service {
     /// # Errors
     ///
     /// `Locked` when the drive holds an account this device has not joined, `Corrupt` when it does
-    /// not hold the account this device knows, and what the drive or the keyring says.
+    /// not hold the account this device knows, `NotArrived` when only a part of an account is there yet, and what the drive or the keyring says.
     pub fn connect(host: Host, login: &str) -> Result<Service> {
         check_name(login)?;
         check_drive(&host)?;
@@ -496,11 +529,17 @@ impl Service {
         let copies = known.as_ref().filter(|stored| !stored.account.is_empty()).map(|stored| kept(&host, stored)).transpose()?;
         let people = People::load(host.drive.as_ref(), copies.unwrap_or_default())?;
         match (known, people) {
-            (None, None) => Service::found(host, login, None),
+            (None, None) => {
+                check_empty(host.drive.as_ref())?;
+                Service::found(host, login, None)
+            }
             (None, Some(_)) => Err(DriveError::Locked { drive: host.service }),
             // A first connection stopped between the keyring and the account. Its keys opened
             // nothing yet, unless the account is the one they made.
-            (Some(stored), None) if stored.account.is_empty() => Service::found(host, login, Some(stored)),
+            (Some(stored), None) if stored.account.is_empty() => {
+                check_empty(host.drive.as_ref())?;
+                Service::found(host, login, Some(stored))
+            }
             (Some(mut stored), Some(people)) if stored.account.is_empty() => {
                 let keys = SecretKeys::from_stored(&stored.keys)?;
                 if people.founder != keys.id {
@@ -711,12 +750,15 @@ impl Service {
     /// # Errors
     ///
     /// `InvalidConfig` for a text that is no code, `Denied` for a code that was used, has expired or
-    /// is of another account, `Conflict` when this device is in an account of this service already.
+    /// is of another account, `Conflict` when this device is in an account of this service already, `NotArrived` when only a part of the account is there yet.
     pub fn join(host: Host, code: &str) -> Result<Service> {
-        let (its_account, invite) = opened_code(code)?;
+        let Code { account: its_account, keys: invite, package: package_key } = opened_code(code)?;
         check_drive(&host)?;
         let _held = hold_connect(&host)?;
-        let mut people = People::load(host.drive.as_ref(), Kept::default())?.ok_or_else(|| missing("the account"))?;
+        let Some(mut people) = People::load(host.drive.as_ref(), Kept::default())? else {
+            check_empty(host.drive.as_ref())?;
+            return Err(missing("the account"));
+        };
         if hex(people.account.as_bytes()) != its_account {
             return Err(denied("this code is of another account"));
         }
@@ -746,13 +788,12 @@ impl Service {
             return Err(denied("this code was used already, or taken back"));
         };
         let what = "the keys of the invitation";
-        let package: Package = serde_json::from_slice(&invite.open(what, at.as_bytes(), &sealed)?)
+        let package: Package = serde_json::from_slice(&unseal(what, &package_key, at.as_bytes(), &sealed)?)
             .map_err(|e| corrupt(what, e.to_string()))?;
         let names = Zeroizing::new(unhex::<32>(what, &package.names)?);
 
         let member = people.invited(&invite.id).ok_or_else(|| denied("this invitation is not of this account"))?;
-        // Anybody who writes to the drive can seal another package to this code. The name of the member
-        // is in the signed log: only the account's own key for names opens it.
+        // The name of the member is in the signed log: only the account's own key for names opens it.
         let own_name = people.members.get(&member).ok_or_else(|| missing("the member"))?;
         open_name(&names, &member, &own_name.name).map_err(|_| corrupt(what, "they are not of this account"))?;
         let keys = match &before {
@@ -768,6 +809,11 @@ impl Service {
             keys: keys.to_stored(),
         };
         save_stored(&host, &stored)?;
+        // What an earlier device of this computer has seen says nothing about this one. What the inviting device has seen does: a
+        // drive that shows this one an older list of a space is refused, and nothing new is sealed for somebody who is out. It is
+        // written before the code is used up, or a stop in between would forget it.
+        let spaces = package.spaces.iter().map(|(space, note)| (space.clone(), note.newest.clone())).collect();
+        change_seen(&host, |seen| *seen = Seen { spaces, ..Seen::default() })?;
         let joined = PeopleOp::Join { invite: id, keys: keys.public.clone() };
         // A drive that sends a write again can refuse the second one because the first is there.
         let is_in = || -> Result<bool> {
@@ -797,8 +843,6 @@ impl Service {
         // The package opens with the code only, and the code is used up. A delete that fails leaves
         // a sealed object that nobody needs.
         let _ = host.drive.delete(&at);
-        // What an earlier device of this computer has seen says nothing about this one.
-        change_seen(&host, |seen| *seen = Seen::default())?;
         let people = People::load(host.drive.as_ref(), kept(&host, &stored)?)?.ok_or_else(|| missing("the account"))?;
         let account = people.account;
         Service::over(host, Me { keys, member, names, account }, people)
@@ -1008,8 +1052,8 @@ impl Service {
     /// Takes one device out of the account, by its id, ends the join codes it made, and gives every space
     /// it could read a new key. Answers and refuses as [`Service::remove_member`], and goes on as it does.
     ///
-    /// For a device that is replaced: the links that take files and that this member made on it go on,
-    /// signed by the device that asks. With `at_once`, for one that is stolen, they take no more files:
+    /// For a device that is replaced: the links that take files, and those to one document, that this member made on it go on,
+    /// signed by the device that asks. With `at_once`, for one that is stolen, they take no more files and open no document:
     /// whoever has the device could have made some for itself.
     ///
     /// # Errors
@@ -1031,7 +1075,12 @@ impl Service {
         if !at_once {
             left = self.before_leaving(&member, false, |leaves, _| *leaves == id)?;
             for left in left.iter().filter(|_| !own) {
-                let made = if left.space.role().is_ok() { crate::links::links_made_on(&left.space, &id)? } else { Vec::new() };
+                let made = if left.space.role().is_ok() {
+                    left.space.take_over_document_links(&id)?;
+                    crate::links::links_made_on(&left.space, &id)?
+                } else {
+                    Vec::new()
+                };
                 links.push(made);
             }
         }
@@ -1643,7 +1692,7 @@ impl Inner {
         let with_keys = !spaces.is_empty();
         let package = Package { names: hex(self.me.names.as_slice()), spaces };
         let plain = serde_json::to_vec(&package).map(Zeroizing::new).map_err(|e| corrupt("an invitation", e.to_string()))?;
-        let sealed = invite.public.seal("an invitation", at.as_bytes(), &plain)?;
+        let sealed = seal("an invitation", &blake3_derive_key(PACKAGE_KEY, secret.as_slice()), at.as_bytes(), &plain)?;
         self.host.drive.put(&at, &sealed)?;
         let what = PeopleOp::Invite {
             invite: invite.public.clone(),

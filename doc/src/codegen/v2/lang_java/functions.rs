@@ -24,7 +24,7 @@ use super::{
         generator::CodeBuilder,
         ir::{ArgRefKind, CodegenIR, FunctionDef, TypeCategory},
     },
-    emit_file, javadoc_escape, map_jvm_type_byvalue, sanitize_identifier, LIBRARY_NAME,
+    emit_file, javadoc_escape, map_jvm_type_byvalue, sanitize_identifier,
 };
 
 /// Look up the api.json module that owns `class_name`. Falls back to
@@ -76,7 +76,7 @@ pub fn native_class_for_class(class_name: &str, ir: &CodegenIR) -> String {
 /// (matches the structure already present in api.json) and every JVM
 /// binding gets a natural, idiomatic shape.
 ///
-/// Each per-module class still uses `Native.register("azul")` direct
+/// Each per-module class uses `Native.register(AzulLibrary.PATH)` direct
 /// mapping (proven by commit 6e7cc7bd2) so behaviour is unchanged
 /// modulo where the methods now live.
 pub fn generate_native_module_files(
@@ -111,7 +111,7 @@ pub fn generate_native_module_files(
                 ));
                 builder.line(" * <p>");
                 builder.line(" * One {@code public static native} method per exported C symbol");
-                builder.line(" * in this module. Bound via {@code Native.register(\"azul\")}");
+                builder.line(" * in this module. Bound via {@code Native.register(AzulLibrary.PATH)}");
                 builder
                     .line(" * direct mapping — no JNA Proxy class, no 64KB &lt;clinit&gt; limit.");
                 builder.line(" * <p>");
@@ -123,10 +123,7 @@ pub fn generate_native_module_files(
                 builder.line(" */");
                 builder.line(&format!("public final class {} {{", class_name));
                 builder.indent();
-                builder.line(&format!(
-                    "static {{ Native.register(\"{}\"); }}",
-                    LIBRARY_NAME
-                ));
+                builder.line("static { Native.register(AzulLibrary.PATH); }");
                 builder.line(&format!(
                     "public static final {} INSTANCE = null;",
                     class_name

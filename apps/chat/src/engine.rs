@@ -306,6 +306,6 @@ pub(crate) fn start_call(s: &mut ChatApp) -> Option<String> {
     let link = format!("{MEETING_LINK}{room}#{}", invite.secret());
     s.net.register_meeting(&room, &invite.invite_key());
     s.write(azul_room_core::entry::Entry::call(&link, 0))?;
-    println!("AZCHAT_CALL {link}");
+    println!("AZCHAT_CALL {}", azul_appkit::said::link(&link));
     Some(link)
 }

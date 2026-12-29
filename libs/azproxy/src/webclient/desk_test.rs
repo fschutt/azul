@@ -248,6 +248,35 @@ fn the_worker_names_the_version_of_this_visitor_and_not_the_name_of_another() {
     assert!(everybody.contains(&two) && !everybody.contains(&three[..32]) && !everybody.contains(&three[32..]));
 }
 
+/// A tab shows a version for days: the worker takes its list from the browser only when the proxy names it, also after a start and after two deploys.
+#[test]
+fn the_versions_of_before_are_named_after_a_start_of_the_proxy_and_not_after_a_clean_one() {
+    let dir = TempDir::new("azproxy-webclient-before");
+    let store = crate::store::Store::new(&dir.path().join("site"));
+    std::fs::create_dir_all(store.state_dir()).unwrap();
+    let shared = Shared::new(Some(load(dir.path(), APP, 1, &app_files("one"))));
+    shared.set(load(dir.path(), APP, 2, &app_files("two")));
+    shared.set(load(dir.path(), APP, 3, &app_files("three")));
+    let (now, before, _) = site_line(&shared, &Extras::default());
+    assert_eq!(before.len(), 2, "{before:?}");
+    super::super::before::keep(&store, &shared.desk.before()).unwrap();
+    let started = |place: &str| {
+        let place = dir.path().join(place);
+        std::fs::create_dir_all(&place).unwrap();
+        let shared = Shared::new(None);
+        shared.desk.recall(&store);
+        shared.set(load(&place, APP, 3, &app_files("three")));
+        shared
+    };
+    let again = started("again");
+    assert_eq!(site_line(&again, &Extras::default()), (now, before, 0));
+    // After a break-in no list of before counts, also when the word came while the proxy was not there.
+    super::super::switch::take(&store, super::super::switch::Order::Clean, 1_800_000_000).unwrap();
+    again.desk.tell(super::super::switch::load(&store));
+    assert!(site_line(&again, &Extras::default()).1.is_empty());
+    assert!(site_line(&started("third"), &Extras::default()).1.is_empty());
+}
+
 #[test]
 fn each_side_of_a_share_gets_a_worker_with_its_own_version() {
     let dir = TempDir::new("azproxy-webclient-share-line");

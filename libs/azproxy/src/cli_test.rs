@@ -355,9 +355,17 @@ fn a_project_without_a_site_file_is_packaged_and_deployed_with_the_file_that_its
     let (code, out, err) = go(&env, &format!("deploy {shown} --site blog.test {to}"));
     assert_eq!(code, 0, "{out}{err}");
     assert!(err.contains("azproxy.json is new: Hugo, the pages are in public"), "{err}");
-    // The next one reads the file, and so does package, which takes no --site then.
+    // The next one reads the file, and so does package, which takes the host that is in it and no other.
+    let written = std::fs::read(blog.join("azproxy.json")).unwrap();
+    for host in ["other.test", "blog.test --site b.test"] {
+        let (code, _, err) = go(&env, &format!("package {shown} {} --site {host}", file.display()));
+        assert!(code == 64 && err.contains("site.hosts") && !file.exists(), "{host}: {err}");
+    }
+    let (code, _, err) = go(&env, &format!("deploy {shown} --site other.test {to}"));
+    assert!(code == 64 && err.contains("other.test is not one of the hosts"), "{err}");
     let (code, _, err) = go(&env, &format!("package {shown} {} --site blog.test", file.display()));
-    assert!(code == 64 && err.contains("in its azproxy.json"), "{err}");
+    assert!(code == 0 && file.is_file(), "the same command a second time: {err}");
+    assert_eq!(std::fs::read(blog.join("azproxy.json")).unwrap(), written);
     let (code, _, err) = go(&env, &format!("package {shown} {}", file.display()));
     assert!(code == 0 && file.is_file() && !err.contains("is new"), "{err}");
     // A site that still has the example address of its template takes one.
@@ -2595,6 +2603,32 @@ mod deploy_acme {
         assert_eq!(status.unwrap(), 0, "{out}{err}");
         assert_eq!(servers.held("three").unwrap().1, ["one", "three"]);
         assert_eq!(second.network("main").unwrap().members, ["one", "three"]);
+    }
+
+    /// Two people put servers into one network, each from a computer of their own, and both call one `two`. The second machine must not take the place of
+    /// the first: the others would send no visitor and no version to that one any more, and nobody would have said so.
+    #[cfg(feature = "install")]
+    #[test]
+    fn a_machine_does_not_take_the_place_of_another_one_that_has_its_name_in_the_network() {
+        let (servers, first) = crate::scripted::Servers::new(&["one", "three", "two"], NOW);
+        assert_eq!(typed(&servers, &first, "create main one two").0.unwrap(), 0);
+        // The new machine is the one at the address of three, and it is called two here.
+        let second = servers.computer("second", &first, &["one", "three"]);
+        second.save_record(&ProxyRecord { name: "two".to_string(), ..servers.record("three") }).unwrap();
+        servers.given();
+        // The same command again is refused again.
+        for _ in 0..2 {
+            let (status, out, _) = typed(&servers, &second, "add main two");
+            let failure = status.unwrap_err();
+            assert_eq!((failure.code.as_str(), failure.exit), ("name-taken", exit::REFUSED), "{out}{}", failure.message);
+            assert!(failure.message.contains("azproxy network remove main two"), "{}", failure.message);
+            assert_eq!((servers.held("one"), servers.given()), (listed(1, &["one", "two"]), Vec::new()));
+        }
+        // The person says that the other one is gone: now the name is free.
+        assert_eq!(typed(&servers, &second, "remove main two").0.unwrap(), 0);
+        assert_eq!(servers.held("one"), listed(2, &["one"]));
+        let (status, out, err) = typed(&servers, &second, "add main two");
+        assert_eq!((status.unwrap(), servers.held("one")), (0, listed(3, &["one", "two"])), "{out}{err}");
     }
 
     #[cfg(feature = "install")]

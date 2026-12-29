@@ -23,7 +23,7 @@ use crate::{
     groups::Groups,
     pages::Pages,
     runners::Runners,
-    dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, State},
+    dns_records::{mail_records, mail_today, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailMove, MailSpec, MailToday, State},
     limits::{cap_text, Limits},
     policy::PeerRule,
     record::{Header, Kind, SUITE_PLAIN},
@@ -315,6 +315,9 @@ pub struct Domain {
     /// What the relay that sends the mail of the domain wants in the SPF line (`mailgun.org`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spf_include: Option<String>,
+    /// Whether the mail may be taken from where it arrives today. Of this computer alone: whoever presses the button writes the lines.
+    #[serde(default)]
+    pub mail_move: MailMove,
 }
 
 /// What stands before the id of an account that is none of the people.
@@ -333,10 +336,42 @@ fn is_local_part(text: &str, limits: &Limits) -> bool {
         && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
 }
 
+/// The answer to "can the mail of this domain be moved to our server?".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MayMove {
+    Yes,
+    /// Nobody has a mailbox at the domain.
+    NoMailbox,
+    /// These addresses have no mailbox yet.
+    Without(Vec<String>),
+}
+
 impl Domain {
+    /// The lines of [`Workspace::lines_to_have`].
+    #[must_use]
+    pub fn lines_to_have(&self) -> Vec<Expected> {
+        crate::dns_records::to_have(&self.records, self.mail_move)
+    }
+
+    /// Where the mail arrives while nobody has said that it may be moved; `None` when it is not at somebody else, or may be.
+    #[must_use]
+    pub fn mail_waits_at(&self) -> Option<String> {
+        match (mail_today(&self.records), self.mail_move) {
+            (MailToday::Elsewhere(found), MailMove::NotYet) => Some(found),
+            (MailToday::Elsewhere(_), MailMove::Now) | (MailToday::NotKnown | MailToday::Nowhere | MailToday::Here, _) => None,
+        }
+    }
+
+    /// Whether the required ones of these lines are there. While the mail waits at somebody else there may be none of them.
+    #[must_use]
+    pub fn lines_ready(&self) -> bool {
+        let lines = self.lines_to_have();
+        !lines.is_empty() && lines.iter().filter(|line| line.need == crate::dns_records::Need::Required).all(|line| line.state == State::Found)
+    }
+
     /// A domain of which nothing is decided yet.
     pub(crate) fn named(name: &str) -> Domain {
-        Domain { name: name.to_string(), mail_server: None, provider: None, path: ConnectPath::Undecided, dmarc: DmarcPolicy::Quarantine, dkim: Vec::new(), records: Vec::new(), checked_at: 0, spf_include: None }
+        Domain { name: name.to_string(), mail_server: None, provider: None, path: ConnectPath::Undecided, dmarc: DmarcPolicy::Quarantine, dkim: Vec::new(), records: Vec::new(), checked_at: 0, spf_include: None, mail_move: MailMove::NotYet }
     }
 }
 
@@ -1083,7 +1118,37 @@ impl Workspace {
     /// The lines `domain` has to have, as they are copied and written ([`crate::dns_records::to_have`]).
     #[must_use]
     pub fn lines_to_have(&self, domain: &str) -> Vec<Expected> {
-        self.domain(domain).map(|entry| crate::dns_records::to_have(&entry.records)).unwrap_or_default()
+        self.domain(domain).map(Domain::lines_to_have).unwrap_or_default()
+    }
+
+    /// Whether the mail of `domain` can be moved to our server now. Everybody with an address there needs a mailbox first: mail to an address
+    /// without one is refused from then on.
+    #[must_use]
+    pub fn may_move_mail(&self, domain: &str) -> MayMove {
+        let without = self.people.iter().filter_map(|person| person.mail.as_ref()).filter(|mail| mail.is_at(domain) && mail.mailbox != Mailbox::Yes);
+        let without: Vec<String> = without.filter_map(PersonMail::address).collect();
+        if !self.has_mailboxes_at(domain) {
+            MayMove::NoMailbox
+        } else if without.is_empty() {
+            MayMove::Yes
+        } else {
+            MayMove::Without(without)
+        }
+    }
+
+    /// Notes that the mail of `domain` may be moved now.
+    ///
+    /// # Errors
+    ///
+    /// Somebody with an address there has no mailbox yet, or nobody has one.
+    pub fn move_mail(&mut self, domain: &str) -> Outcome<()> {
+        match self.may_move_mail(domain) {
+            MayMove::Yes => {}
+            MayMove::NoMailbox => return Err(Words::new("azworkspace-move-no-mailbox").arg("domain", domain)),
+            MayMove::Without(addresses) => return Err(Words::new("azworkspace-move-without").arg("addresses", addresses.join(", "))),
+        }
+        self.domain_mut(domain).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", domain))?.mail_move = MailMove::Now;
+        Ok(())
     }
 
     /// Notes what a look at the DNS of `domain` found. What is planned stays as it is planned, whatever line was looked for.
@@ -1093,6 +1158,10 @@ impl Workspace {
         entry.records = looked;
         for record in entry.records.iter_mut().filter(|record| record.role == crate::dns_records::Role::Spf) {
             record.value = planned.clone().unwrap_or_else(|| std::mem::take(&mut record.value));
+        }
+        // once it has arrived here, a line that brings it to somebody else is a fault and no question any more
+        if mail_today(&entry.records) == MailToday::Here {
+            entry.mail_move = MailMove::Now;
         }
         entry.checked_at = at;
     }

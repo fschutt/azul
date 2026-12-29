@@ -4,7 +4,7 @@ use super::{state_lasts, Server};
 use crate::{
     testdir::TestDir,
     tools::{
-        platform::{Os, Platform},
+        platform::{Os, Platform, RootIs},
         proc::ProcSpec,
         status::valid_set,
     },
@@ -62,6 +62,7 @@ fn a_state_folder_lasts_where_something_keeps_it() {
         }
         let platform = Platform {
             os: Os::Linux,
+            root: RootIs::SYSTEM,
             root_dir,
             exe: Path::new("/usr/local/bin/azdrive").to_path_buf(),
         };

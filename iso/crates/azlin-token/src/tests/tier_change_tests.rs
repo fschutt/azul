@@ -49,19 +49,42 @@ fn answers(after: Row) -> Vec<(&'static str, Vec<Row>)> {
     a
 }
 
-/// The node of drive `d_x`'s block (`d-x` on block 1), with the identity `seed` signs with.
+/// The node of drive `d_x`'s block (`d-x` on block 1), with the identity `seed` signs with; its row is signed by the
+/// token master.
 fn node_of_block(seed: &azlin_proto::keys::Seed) -> (&'static str, Vec<Row>) {
     let (sign_pubkey, box_pubkey) = seed.public_keys();
+    let n = azlin_proto::control::Node {
+        id: 3,
+        block_id: 1,
+        slot: 0,
+        name: "n3".into(),
+        sign_pubkey,
+        mesh_id: String::new(),
+        box_pubkey,
+        cluster_addr: "127.0.0.1:7000".into(),
+        public_url: "http://127.0.0.1:9000".into(),
+        desired_release: None,
+        created_at: T - DAY,
+        ipv4: None,
+        ipv6: None,
+        site: None,
+        profile: None,
+        datacenter: None,
+    };
+    let master = crate::sqlite_db::master_of_these_tests();
+    let sig = master.sign_row(&azlin_proto::rowsig::node_msg(&n, 1));
     let node: Row = vec![
-        ("id", json!(3)),
-        ("block_id", json!(1)),
-        ("slot", json!(0)),
-        ("name", json!("n3")),
-        ("sign_pubkey", json!(sign_pubkey)),
-        ("box_pubkey", json!(box_pubkey)),
-        ("cluster_addr", json!("127.0.0.1:7000")),
-        ("public_url", json!("http://127.0.0.1:9000")),
-        ("created_at", json!(T - DAY)),
+        ("id", json!(n.id)),
+        ("block_id", json!(n.block_id)),
+        ("slot", json!(n.slot)),
+        ("name", json!(n.name)),
+        ("sign_pubkey", json!(n.sign_pubkey)),
+        ("box_pubkey", json!(n.box_pubkey)),
+        ("cluster_addr", json!(n.cluster_addr)),
+        ("public_url", json!(n.public_url)),
+        ("created_at", json!(n.created_at)),
+        ("version", json!(1)),
+        ("sig", json!(sig)),
     ];
     ("from nodes where block_id", vec![node])
 }

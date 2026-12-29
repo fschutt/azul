@@ -236,10 +236,12 @@ fn who_joins_while_the_drive_is_full_joins_later_with_the_same_code() {
     assert_eq!(denied(Service::join(host.clone(), &code).map(drop)), "read only");
     let keys = || pc.keyring.get(&entry_of(&pc.service)).unwrap();
     assert!(keys().is_some());
-    assert_eq!(owner.members().unwrap().len(), 1);
+    // (Anna is a member since the owner invited her. She is in when a device of hers is.)
+    let devices = |service: &Service| service.members().unwrap().iter().map(|member| member.devices.len()).sum::<usize>();
+    assert_eq!(devices(&owner), 1);
     *refused.lock().unwrap() = None;
     let anna = Service::join(host, &code).unwrap();
-    assert_eq!((anna.members().unwrap().len(), owner.members().unwrap().len()), (2, 2));
+    assert_eq!((devices(&anna), devices(&owner)), (2, 2));
 }
 
 /// The owner makes the space "books" while the drive takes no entry in the list of the account. A slow drive can answer in the same way and show the entry a

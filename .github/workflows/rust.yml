@@ -200,7 +200,7 @@ jobs:
           && python3 scripts/test_android_release_sign.py && python3 scripts/test_ios_sideload.py
           && python3 scripts/test_check_localai_bundle.py && python3 scripts/test_speech_engine.py
           && python3 scripts/test_docs_lock.py && python3 scripts/test_counted_tests.py && python3 scripts/test_app_scenes.py && python3 scripts/test_check_guide_samples.py && python3 scripts/test_arch_guard.py
-          && python3 scripts/test_run_install_steps.py && python3 scripts/test_published_release.py
+          && python3 scripts/test_run_install_steps.py && python3 scripts/test_published_release.py && python3 scripts/test_release_page.py
           && python3 -I scripts/test_e2e_pixel_diff.py
 
       # The disk images, the notarizing, the .msix and the winget files of the offered apps (apps/offered.toml): with stand-ins for the tools of
@@ -1632,7 +1632,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked -p azlin-agent-kit -p azlin-azrun -p azlin-credits -p azlin-dns -p azlin-foreign-folder -p azlin-idtoken -p azlin-importer -p azlin-keyfind -p azlin-known -p azlin-lan -p azlin-local-account -p azlin-lookalike -p azlin-mail-crypt -p azlin-mesh-requests -p azlin-page-approval -p azlin-qr-read -p azlin-readcode -p azlin-run-program \
-            -p azlin-service-parent -p azlin-start-mode -p azlin-syscalls -p azlin-testroom -p azlin-tls -p azlin-tls-server -p azlin-trust -p azlin-watch -p azlin-webauthn --no-fail-fast 2>&1 | tee azul-program-libraries-tests.txt
+            -p azlin-service-parent -p azlin-start-mode -p azlin-syscalls -p azlin-testroom -p azlin-tls -p azlin-tls-server -p azlin-trust -p azlin-watch -p azlin-webauthn --features azlin-foreign-folder/changes --no-fail-fast 2>&1 | tee azul-program-libraries-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-program-libraries-tests.txt
 
       - name: Run azlin-termkit tests
@@ -6318,6 +6318,10 @@ jobs:
           AZLIN_IMPRINT_TOML: ${{ secrets.AZLIN_IMPRINT_TOML }}
         run: azul-doc deploy
 
+      # deploy_pages takes this very file out of the skeleton and publishes it on crates.io, with the token and without compiling it.
+      - name: Pack and compile the crate azul
+        run: bash scripts/ci/try_crate.sh "doc/target/deploy/ui/release/${AZUL_VERSION}/azul-${AZUL_VERSION}.crate"
+
       - name: Debug - Tree before upload
         run: |
           sudo apt-get update -qq || true && sudo apt-get install -y tree
@@ -8466,11 +8470,10 @@ jobs:
           print("no [patch] on any dependency of azul-css / azul-core / azul-layout")
           PY
 
-      - name: cargo package --verify azul-css
-        run: cargo package -p azul-css --allow-dirty
-
-      - name: cargo check azul-core / azul-layout against the published dep graph
-        run: cargo check -p azul-core -p azul-layout
+      # One call for the three: cargo packs them, unpacks them again and compiles each against the packed form of the others, with the
+      # dependencies from crates.io. A file that the package lacks is an error here. publish-crates.sh compiles no more: it has the token.
+      - name: Pack azul-css / azul-core / azul-layout and compile what was packed
+        run: cargo package --allow-dirty -p azul-css -p azul-core -p azul-layout
 
       - name: Every include_bytes!/include_str! must live inside the package
         run: python3 scripts/check_package_includes.py
@@ -8774,6 +8777,8 @@ jobs:
           path: dll-share
 
       - name: Publish to azul-go
+        env:
+          AZUL_GO_PAT: ${{ secrets.AZUL_GO_PAT }}
         run: |
           cd dll-share/codegen/go
           git init
@@ -8786,8 +8791,9 @@ jobs:
           # site (scripts/build_registry_mirrors.sh build_go) to this repo; the
           # v<version> tag is what `@latest` and `@v$AZUL_VERSION` select.
           git tag -f "v$AZUL_VERSION"
-          # Push to the azul-go repo (assumes AZUL_GO_PAT is a repository secret)
-          git push --force "https://${{ secrets.AZUL_GO_PAT }}@github.com/fschutt/azul-go.git" main "v$AZUL_VERSION"
+          # AZUL_GO_PAT is a repository secret. git asks for it, so it stands in no line, no list of processes and no error message
+          git -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo "password=$AZUL_GO_PAT"; }; f' \
+            push --force https://github.com/fschutt/azul-go.git main "v$AZUL_VERSION"
 
   npm:
     # Builds and publishes the Node binding (FFI loader via koffi).

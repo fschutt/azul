@@ -18,7 +18,8 @@ create table if not exists drives (            -- drive side: no payer informati
   ban_locked_at integer,                                   -- ARCH29 9.12 A2: when the ban's grace-end lock was made; a field of the ban's MAC, read by no SQL predicate
   created_at integer not null, deleted_at integer,
   version integer not null default 0,                      -- WO-1 / RC5: the row's version, one more with every change (rowsig::update_drive)
-  mac text);                                               -- a token master's MAC of (id, bucket, tier, quota_bytes, status, period_until, version) (rowsig::drive_msg): what the unpaid hold, the credentials and the lockdown's end decide with; null on rows from before the re-signing run
+  had_recovery_key integer not null default 0,             -- 1 from its first recovery key on; the MAC covers it: a drive whose keys somebody deleted takes no new first one on a device's token
+  mac text);                                               -- a token master's MAC of (id, bucket, tier, quota_bytes, status, period_until, version, had_recovery_key) (rowsig::drive_msg): what the unpaid hold, the credentials and the lockdown's end decide with; null on rows from before the re-signing run
 create table if not exists drive_tokens (      -- refresh-token families (§4.9): rotated on every use
   family text primary key, drive text not null references drives(id), member text not null,
   current_hash text not null, generation integer not null default 0,

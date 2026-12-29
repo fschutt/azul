@@ -8,11 +8,13 @@
 use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::cmp::Ordering;
 
-use azul_css::input_chars::normalize_input_text;
+use azul_css::{
+    input_chars::normalize_input_text,
+    limits::{ContentLimits, Extent, Limit},
+};
 
 use super::{
     entities::HTML5_NAMED_REFERENCES, AzString, AzStringPair, XmlNode, XmlNodeChild,
-    MAX_XML_NESTING_DEPTH,
 };
 
 // Character references
@@ -330,9 +332,23 @@ impl TreeSink for XmlTreeSink {
 ///
 /// The tree builder controls tokenizer states (such as raw text for HTML `<style>`,
 /// markup for SVG `<style>`, and CDATA handling).
+///
+/// Under the [`ContentLimits`] of an ordinary document.
 pub fn parse_html_into(html: &str, sink: &mut dyn TreeSink) {
-    let mut builder = TreeBuilder::new(TreeRules::Html);
-    let mut tokenizer = HtmlTokenizer::new(html);
+    let _ = parse_html_into_within(html, sink, &ContentLimits::standard());
+}
+
+/// [`parse_html_into`] under the limits of the caller, and whether the document was read to its end.
+///
+/// A document over a limit ends there, as if its text did: what was read before it is a whole tree.
+pub fn parse_html_into_within(
+    html: &str,
+    sink: &mut dyn TreeSink,
+    limits: &ContentLimits,
+) -> Extent {
+    let (html, mut extent) = limits.readable(html);
+    let mut builder = TreeBuilder::within(TreeRules::Html, limits);
+    let mut tokenizer = HtmlTokenizer::within(html, limits);
     while let Some(token) = tokenizer.next() {
         match token {
             HtmlToken::StartTag {
@@ -350,9 +366,14 @@ pub fn parse_html_into(html: &str, sink: &mut dyn TreeSink) {
             HtmlToken::Cdata(text) => builder.cdata(sink, text),
             HtmlToken::Doctype(doctype) => builder.doctype(&doctype),
         }
+        if builder.is_full() {
+            extent = extent.and(Extent::Cut(Limit::Nodes));
+            break;
+        }
         tokenizer.set_cdata_allowed(builder.in_foreign_content());
     }
     let _ = builder.finish(sink);
+    extent.and(tokenizer.extent())
 }
 
 /// HTML as a browser reads it, as an [`XmlNode`] tree: the lenient loader.
@@ -360,9 +381,16 @@ pub fn parse_html_into(html: &str, sink: &mut dyn TreeSink) {
 /// build from it (see the module docs for what is simplified).
 #[must_use]
 pub fn parse_html_nodes(html: &str) -> Vec<XmlNodeChild> {
+    parse_html_nodes_within(html, &ContentLimits::standard()).0
+}
+
+/// [`parse_html_nodes`] under the limits of the caller, and whether the document was read to its
+/// end: an app that shows somebody else's document says so where it was not.
+#[must_use]
+pub fn parse_html_nodes_within(html: &str, limits: &ContentLimits) -> (Vec<XmlNodeChild>, Extent) {
     let mut sink = XmlTreeSink::new();
-    parse_html_into(html, &mut sink);
-    sink.finish()
+    let extent = parse_html_into_within(html, &mut sink, limits);
+    (sink.finish(), extent)
 }
 
 // Outline

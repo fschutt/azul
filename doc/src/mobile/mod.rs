@@ -391,21 +391,21 @@ fn print_env(tc: &Toolchain) {
         if k == crate::settings::PATH {
             // Printing the whole inherited PATH back is noise; print the
             // prepend instead, which is what actually needs to happen.
-            println!(
-                "export PATH=\"{}:{}:$PATH\"",
-                tc.build_tools().display(),
-                tc.android_home.join("platform-tools").display()
-            );
+            let own = [tc.build_tools(), tc.android_home.join("platform-tools")]
+                .map(|folder| toolchain::shell_quote(&folder.display().to_string()));
+            let path = format!("{}:{}:\"$PATH\"", own[0], own[1]);
+            println!("{}", toolchain::export_line(&k, &path));
             continue;
         }
-        println!("export {k}={}", toolchain::shell_quote(&v));
+        println!(
+            "{}",
+            toolchain::export_line(&k, &toolchain::shell_quote(&v))
+        );
     }
     if tc.host_os == HostOs::MacOs && tc.has_xcode() {
         if let Some(dev) = &tc.xcode_developer_dir {
-            println!(
-                "export DEVELOPER_DIR={}",
-                toolchain::shell_quote(&dev.display().to_string())
-            );
+            let folder = toolchain::shell_quote(&dev.display().to_string());
+            println!("{}", toolchain::export_line("DEVELOPER_DIR", &folder));
         }
     }
 }

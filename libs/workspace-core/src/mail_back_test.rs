@@ -4,7 +4,10 @@
 use std::{cell::RefCell, path::PathBuf, sync::Mutex};
 
 use super::*;
-use crate::ssh::{HostKey, Output};
+use crate::{
+    mail_admin::mail_admin_test::{table, ADMIN},
+    ssh::{HostKey, Output},
+};
 
 struct List(Vec<Option<Batch>>, u64);
 
@@ -189,6 +192,7 @@ fn the_limits_from_before_come_back() {
     };
     fs::write(root.join("etc/stalwart/cli.env"), "STALWART_URL=x\nSTALWART_USER=x\nSTALWART_PASSWORD=x\n").unwrap();
     program("bin/id", "echo 0\n");
+    fs::write(root.join("tcp"), table(&[(ADMIN, 0)])).unwrap();
     program("bin/curl", "exit 0\n");
     program("bin/systemctl", &format!("echo \"$*\" >> {r}/calls\n"));
     // `get` prints what the last `update` set
@@ -197,7 +201,7 @@ fn the_limits_from_before_come_back() {
         program("bin/flock", "while [ \"$1\" != sh ]; do shift; done\nexec \"$@\"\n");
     }
     let run = |open: bool| {
-        let script = limits_script(open).replace("/etc/", &format!("{r}/etc/")).replace("/opt/", &format!("{r}/opt/")).replace("/run/azlin", &format!("{r}/azlin"));
+        let script = limits_script(open).replace("/proc/net/tcp", &format!("{r}/tcp")).replace("/etc/", &format!("{r}/etc/")).replace("/opt/", &format!("{r}/opt/")).replace("/run/azlin", &format!("{r}/azlin"));
         let mut child = Command::new("sh").arg("-s").env("PATH", format!("{r}/bin:{}", std::env::var("PATH").unwrap())).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();

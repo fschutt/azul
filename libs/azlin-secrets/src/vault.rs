@@ -203,7 +203,7 @@ impl Backend for Vault<'_> {
     fn delete(&self, scope: &Scope, name: &str) -> Result<u64> {
         let versions = self.versions(scope, name)?.len() as u64;
         if versions == 0 {
-            return Ok(0);
+            return Err(SecretsError::NotFound);
         }
         let (status, answer) = self.call(
             "DELETE",

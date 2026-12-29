@@ -13,7 +13,7 @@
 //!    `_is_cdata` / `_tonum`, that hide the two implementations' differences.
 //! 2. `ffi.cdef[[ ... ]]` — the TYPES of `azul.h` with preprocessor directives stripped (see
 //!    [`cdef::strip_for_cdef`]). Function declarations are registered lazily (ctype budget).
-//! 3. `local C = <memoizing proxy over ffi.load('azul')>` — resolves each function on first use
+//! 3. `local C = <memoizing proxy over the library>` — resolves each function on first use
 //!    and routes every call that moves a struct / tagged union by value through its generated
 //!    `<fn>Byref` twin (see [`byref_routes`]).
 //! 4. Managed prelude ([`managed`]) — host-invoker registrations, RefAny helpers, `_consume`.
@@ -174,6 +174,8 @@ pub fn generate(ir: &CodegenIR, _config: &CodegenConfig) -> Result<String> {
     // 4. Load the native library behind a MEMOIZING PROXY: first access to a function cdefs its
     //    declaration, resolves it (through the Byref twin where the routing table says so) and
     //    caches the callable; enum constants and anything else fall through untouched.
+    super::library_search::lua_open(&mut builder);
+    builder.blank();
     builder.raw(LOAD_PROXY);
 
     // 5. Public namespace table.
@@ -455,7 +457,7 @@ local function __az_byref_wrap(raw_fn, meta)
     end
 end
 
-local __az_raw = ffi.load('azul')
+local __az_raw = __az_open()
 local C = setmetatable({}, {
     __index = function(cache, name)
         local value

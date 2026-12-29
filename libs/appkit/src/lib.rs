@@ -171,6 +171,7 @@ pub mod one_program;
 pub mod opened_from;
 pub mod options;
 pub mod qr;
+pub mod said;
 pub mod sample;
 pub mod settings;
 pub mod shared_endpoint;

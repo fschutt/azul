@@ -105,9 +105,9 @@ fn archive_row(proven: bool, released: bool) -> Row {
     ]
 }
 
-/// The locked bucket as the nodes read it.
+/// The locked bucket as the nodes read it, signed.
 fn locked_bucket() -> Row {
-    vec![
+    let mut row: Row = vec![
         ("name", json!("d-x")),
         ("block_id", json!(1)),
         ("quota_bytes", json!(1)),
@@ -118,7 +118,9 @@ fn locked_bucket() -> Row {
         ("ban_until", json!(null)),
         ("read_only_reason", json!("archived")),
         ("version", json!(3)),
-    ]
+    ];
+    crate::drives::pending_tests::sign_bucket(&mut row, &master());
+    row
 }
 
 /// A recovery key of `d_x` (`id`, `label`) in the table, MAC'd as the server does: a passkey or
@@ -776,6 +778,7 @@ fn a_month_on_a_locked_drive_counts_from_its_old_period_end_and_keeps_it_locked(
         quota_bytes: azlin_proto::units::ByteSize::gib(1),
         status: status.into(),
         period_until: until.map(azlin_proto::units::UnixSecs::new),
+        recovery_keys: azlin_proto::rowsig::RecoveryKeys::NeverHad,
     };
     let month = azlin_proto::units::Days::new(30).secs();
     let after = |status: &str, until: Option<i64>| {

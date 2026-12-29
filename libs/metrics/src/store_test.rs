@@ -198,3 +198,56 @@ fn a_series_with_nothing_left_is_removed() {
     store.compact(T0 + 3 * 365 * 86_400);
     assert!(store.is_empty());
 }
+
+/// 1 January 2100.
+const FAR: u64 = 4_102_444_800;
+
+#[test]
+fn a_point_with_a_time_in_the_future_changes_nothing_about_another_series() {
+    let mut store = Store::standard();
+    let (wrong, right) = (key("wrong"), key("right"));
+    store.push(&right, Kind::Gauge, T0, 1.0).unwrap();
+    store.push(&wrong, Kind::Gauge, FAR, 1.0).unwrap();
+    store.push(&right, Kind::Gauge, T0 + 60, 2.0).unwrap();
+    assert!(!store.needs_compaction(T0 + 60));
+    store.compact(T0 + 60);
+    assert_eq!(store.get(&right).unwrap().raw, vec![Point { t: T0, v: 1.0 }, Point { t: T0 + 60, v: 2.0 }]);
+    assert_eq!(store.newest(T0 + 60), T0 + 60);
+}
+
+#[test]
+fn with_a_clock_a_series_goes_on_after_a_point_in_the_future() {
+    let mut store = Store::standard();
+    let k = key("a");
+    store.push(&k, Kind::Gauge, FAR, 1.0).unwrap();
+    store.set_clock(T0);
+    store.push(&k, Kind::Gauge, T0, 2.0).unwrap();
+    let series = store.get(&k).unwrap();
+    assert_eq!((series.raw_until(T0), series.last_until(T0)), (&[Point { t: T0, v: 2.0 }][..], Some(Point { t: T0, v: 2.0 })));
+}
+
+/// One server that sends names without end does not keep the numbers of the others out: their alarms would have nothing to look at.
+#[test]
+fn a_server_that_sends_names_without_end_takes_no_place_from_the_others() {
+    let mut store = Store::new(Limits { series: 12, ..Limits::default() }, Retention::default());
+    let of = |server: &str, name: &str| Key::new(name, &[("server", server)], &Limits::default()).unwrap();
+    for minute in 0..5 {
+        store.push(&of("loud", "server.cpu.pct"), Kind::Gauge, T0 + minute * 60, 1.0).unwrap();
+    }
+    let flood = |store: &mut Store, from: usize| (from..from + 50).filter(|n| store.push(&of("loud", &format!("made.up.{n}")), Kind::Gauge, T0 + 300, 1.0).is_ok()).count();
+    assert_eq!(flood(&mut store, 0), 11, "alone it has the whole store");
+    // Two servers that are new: each gets what it has, up to its share.
+    for (server, names) in [("new", 3), ("second", 4)] {
+        for n in 0..names {
+            store.push(&of(server, &format!("server.n{n}")), Kind::Gauge, T0 + 300, 1.0).unwrap_or_else(|why| panic!("{server} {n}: {why}"));
+        }
+    }
+    assert_eq!(flood(&mut store, 100), 0);
+    let count = |server: &str| store.iter().filter(|(key, _)| key.label("server") == Some(server)).count();
+    assert_eq!((count("loud"), count("new"), count("second"), store.len()), (5, 3, 4, 12));
+    assert!(store.get(&of("loud", "server.cpu.pct")).is_some(), "the numbers of a while stay, a name that was made up goes");
+    // And still so after the old points were folded.
+    store.compact(T0 + 300);
+    assert!(store.push(&of("loud", "one.more"), Kind::Gauge, T0 + 300, 1.0).is_err());
+    store.push(&of("new", "server.n9"), Kind::Gauge, T0 + 300, 1.0).unwrap();
+}

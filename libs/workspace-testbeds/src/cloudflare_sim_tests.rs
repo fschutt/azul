@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use azul_storage::transport::Method;
 use azworkspace_core::{
-    cloudflare::{Cloudflare, Endpoints},
+    cloudflare::{Cloudflare, Endpoints, InTheWay},
     dns::MicroDns,
     dns_records::{self, DkimAlgorithm, DkimKey, DmarcPolicy, MailSpec, State},
     dns_writer::{CloudflareWriter, DnsWriter, Wanted},
@@ -69,7 +69,7 @@ fn the_records_written_through_the_api_are_in_the_zone_when_its_own_servers_are_
     let w = world(0);
     let cf = client(&w);
     let wanted = Wanted::mail(&spec());
-    let report = CloudflareWriter { client: &cf, replace_conflicts: false }.write(&wanted).unwrap();
+    let report = CloudflareWriter { client: &cf, in_the_way: InTheWay::Leave }.write(&wanted).unwrap();
     assert_eq!(report.written.created.len(), wanted.records.len());
     let mut records = wanted.records.clone();
     dns_records::verify(&w.resolver, &mut records);
@@ -89,7 +89,7 @@ fn a_second_run_writes_nothing_with_either_way_cloudflare_shows_a_txt_value() {
         w.sim.set_txt_style(style);
         let cf = client(&w);
         let wanted = Wanted::mail(&spec());
-        let writer = CloudflareWriter { client: &cf, replace_conflicts: false };
+        let writer = CloudflareWriter { client: &cf, in_the_way: InTheWay::Leave };
         writer.write(&wanted).unwrap();
         let after_first = posts(&w);
         let again = writer.write(&wanted).unwrap();
@@ -105,11 +105,12 @@ fn a_record_of_the_user_in_the_way_is_left_alone_until_the_user_says_replace() {
     let theirs = w.sim.put_record(&w.zone_id, "MX", "example.org", "aspmx.l.google.com", Some(1), None);
     let cf = client(&w);
     let wanted = Wanted::mail(&spec());
-    let left = CloudflareWriter { client: &cf, replace_conflicts: false }.write(&wanted).unwrap();
-    assert_eq!(left.written.conflicts, vec!["MX example.org"]);
+    let left = CloudflareWriter { client: &cf, in_the_way: InTheWay::Leave }.write(&wanted).unwrap();
+    assert!(left.written.held.contains(&"MX example.org".to_string()) && left.written.held.contains(&"TXT example.org".to_string()), "the mail waits, with the line that says who may send: {:?}", left.written);
+    assert!(left.written.conflicts.is_empty(), "{:?}", left.written);
     assert!(w.sim.records(&w.zone_id).iter().any(|(k, _, c, _, _)| k == "MX" && c == "aspmx.l.google.com"), "{theirs}: still there");
     assert_eq!(w.dns_zone.texts("example.org", 15), vec!["1 aspmx.l.google.com"], "and in DNS");
-    let replaced = CloudflareWriter { client: &cf, replace_conflicts: true }.write(&wanted).unwrap();
+    let replaced = CloudflareWriter { client: &cf, in_the_way: InTheWay::ReplaceAndMoveMail }.write(&wanted).unwrap();
     assert_eq!(replaced.written.replaced, vec!["MX example.org"]);
     assert_eq!(w.dns_zone.texts("example.org", 15), vec!["10 mail.example.org"], "the old MX is gone and ours is the only one");
 }
@@ -121,7 +122,7 @@ fn a_batch_with_one_record_that_cloudflare_refuses_writes_none_of_them() {
     w.sim.put_record(&w.zone_id, "CNAME", "mail.example.org", "elsewhere.example.net", None, None);
     let cf = client(&w);
     let before = w.sim.records(&w.zone_id).len();
-    let error = CloudflareWriter { client: &cf, replace_conflicts: false }.write(&Wanted::mail(&spec())).unwrap_err();
+    let error = CloudflareWriter { client: &cf, in_the_way: InTheWay::Leave }.write(&Wanted::mail(&spec())).unwrap_err();
     assert_eq!(error.key, "azworkspace-cf-error");
     assert_eq!(error.get("code"), Some("81054"));
     assert_eq!(w.sim.records(&w.zone_id).len(), before, "the other records of the batch were not written either");
@@ -133,7 +134,7 @@ fn the_undo_takes_away_what_azlin_wrote_and_nothing_else() {
     w.sim.put_record(&w.zone_id, "TXT", "example.org", "google-site-verification=abc", None, Some("mine"));
     let cf = client(&w);
     let wanted = Wanted::mail(&spec());
-    CloudflareWriter { client: &cf, replace_conflicts: false }.write(&wanted).unwrap();
+    CloudflareWriter { client: &cf, in_the_way: InTheWay::Leave }.write(&wanted).unwrap();
     let removed = cf.remove_ours(&w.zone_id).unwrap();
     assert_eq!(removed, wanted.records.len());
     let left = w.sim.records(&w.zone_id);
@@ -147,7 +148,7 @@ fn a_record_that_has_not_reached_the_name_servers_yet_shows_as_missing_and_then_
     let w = world(3);
     let cf = client(&w);
     let wanted = Wanted::mail(&spec());
-    CloudflareWriter { client: &cf, replace_conflicts: false }.write(&wanted).unwrap();
+    CloudflareWriter { client: &cf, in_the_way: InTheWay::Leave }.write(&wanted).unwrap();
     let mut records = wanted.records.clone();
     dns_records::verify(&w.resolver, &mut records);
     assert!(!dns_records::required_ready(&records), "the first look comes before the record is everywhere");
@@ -177,7 +178,7 @@ fn a_token_that_is_wrong_expired_or_may_not_edit_is_told_apart() {
     assert!(read_only.verify_token().is_ok());
     assert_eq!(read_only.zones(None).unwrap().len(), 1, "it can read");
     let wanted = Wanted::mail(&spec());
-    let error = CloudflareWriter { client: &read_only, replace_conflicts: false }.write(&wanted).unwrap_err();
+    let error = CloudflareWriter { client: &read_only, in_the_way: InTheWay::Leave }.write(&wanted).unwrap_err();
     assert_eq!(error.key, "azworkspace-cf-token-denied", "and cannot write");
     assert!(w.sim.records(&w.zone_id).is_empty());
 }
@@ -200,10 +201,10 @@ fn a_zone_that_is_not_active_yet_is_not_written_to() {
     w.sim.add_zone("pending.org", "pending");
     let cf = client(&w);
     let wanted = Wanted::mail(&MailSpec { domain: "pending.org".to_string(), ..spec() });
-    let error = CloudflareWriter { client: &cf, replace_conflicts: false }.write(&wanted).unwrap_err();
+    let error = CloudflareWriter { client: &cf, in_the_way: InTheWay::Leave }.write(&wanted).unwrap_err();
     assert_eq!(error.key, "azworkspace-cf-zone-pending");
     let elsewhere = Wanted::mail(&MailSpec { domain: "not-mine.org".to_string(), ..spec() });
-    assert_eq!(CloudflareWriter { client: &cf, replace_conflicts: false }.write(&elsewhere).unwrap_err().key, "azworkspace-cf-no-zone");
+    assert_eq!(CloudflareWriter { client: &cf, in_the_way: InTheWay::Leave }.write(&elsewhere).unwrap_err().key, "azworkspace-cf-no-zone");
 }
 
 #[test]
@@ -218,10 +219,10 @@ fn a_page_on_two_servers_writes_two_address_records_that_both_answer() {
     let w = world(0);
     let cf = client(&w);
     let wanted = Wanted::page("example.org", "docs.example.org", &["203.0.113.1".to_string(), "203.0.113.2".to_string()]);
-    CloudflareWriter { client: &cf, replace_conflicts: false }.write(&wanted).unwrap();
+    CloudflareWriter { client: &cf, in_the_way: InTheWay::Leave }.write(&wanted).unwrap();
     let mut texts = w.dns_zone.texts("docs.example.org", 1);
     texts.sort();
     assert_eq!(texts, vec!["203.0.113.1", "203.0.113.2"]);
-    let again = CloudflareWriter { client: &cf, replace_conflicts: false }.write(&wanted).unwrap();
+    let again = CloudflareWriter { client: &cf, in_the_way: InTheWay::Leave }.write(&wanted).unwrap();
     assert!(again.written.created.is_empty());
 }

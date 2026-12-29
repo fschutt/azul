@@ -190,3 +190,21 @@ fn what_is_in_many_files_is_not_taken_for_a_secret() {
     assert_eq!(vault.found_in(b"/repos/mapsforprint/site us-east-1"), None);
     assert_eq!(vault.found_in(job["REGION"].as_bytes()), Some("REGION"), "its stand-in is no word");
 }
+
+/// A job holds KEY itself and knows PASSWORD by its stand-in; a host told it the value of PASSWORD. It asks for names below a wildcard that is open.
+#[test]
+fn a_value_in_the_name_of_a_host_is_found_in_small_letters_and_with_dots_in_it() {
+    let password = "Xk7-Qw9ZrT2-Lm4";
+    let (vault, job) = Vault::new(&values(&[("KEY", TOKEN), ("PASSWORD", password)]), &hosts(&[("PASSWORD", &["a.example"])]), BTreeSet::new()).unwrap();
+    for (secret, value) in [("KEY", TOKEN), ("PASSWORD", password)] {
+        let small = value.to_ascii_lowercase();
+        let (one, two) = small.split_at(9);
+        let hex = azul_crypto::vectors::encode_hex(value.as_bytes());
+        for name in [value.to_string(), small.clone(), format!("{one}.{two}"), hex.to_ascii_uppercase(), hex] {
+            assert_eq!(vault.found_in_host(&format!("{name}.evil.example")), Some(secret), "{name}");
+        }
+    }
+    for name in ["registry.npmjs.org", "static.crates.io", &format!("{}.evil.example", job["PASSWORD"].to_ascii_lowercase())] {
+        assert_eq!(vault.found_in_host(name), None, "{name}");
+    }
+}

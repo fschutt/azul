@@ -357,7 +357,11 @@ mod platform {
         let mut i = 0;
         while i < bytes.len() {
             if bytes[i] == b'%' && i + 2 < bytes.len() {
-                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                // `None` where the two bytes are no two characters (`%aé`).
+                if let Some(Ok(v)) = s
+                    .get(i + 1..i + 3)
+                    .map(|digits| u8::from_str_radix(digits, 16))
+                {
                     out.push(v);
                     i += 3;
                     continue;
@@ -435,6 +439,17 @@ mod tests {
             super::platform::path_of("'file:///home/me/Pictures/Lake%20Garda.jpg'")
                 .map(|p| p.to_string_lossy().into_owned()),
             Some("/home/me/Pictures/Lake Garda.jpg".to_string())
+        );
+    }
+
+    /// The byte after the `a` is the first of the two bytes of an `é`: no digits, and no end of
+    /// the program.
+    #[test]
+    fn a_percent_before_a_letter_of_two_bytes_stays_as_written() {
+        assert_eq!(
+            super::platform::path_of("file:///home/me/%aé.jpg")
+                .map(|p| p.to_string_lossy().into_owned()),
+            Some("/home/me/%aé.jpg".to_string())
         );
     }
 }

@@ -154,6 +154,7 @@ async fn peer_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Re
         period_until: row.opt_i64("period_until"),
         lockdown_pending_until: None,
         ban: crate::ban::ban_of(&row, id, &svc.config().masters()),
+        recovery_keys: entitled.fields.recovery_keys,
         version: entitled.version,
         mac: entitled.mac,
     })

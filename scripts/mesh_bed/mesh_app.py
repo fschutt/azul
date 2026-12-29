@@ -11,16 +11,11 @@ import ssl
 import time
 
 import mesh_proxy as proxy
-from common import BED, HTTPS, LO, NODES, OWNER, announced, cut, faults, main, must, on, sh, ssh_args, until, visitor_tls
+from common import BED, HTTPS, LO, NODES, OWNER, announced, cut, faults, main, must, on, put, until, visitor_tls
 
 HOST = "app.mesh-bed.test"
 RUNNER = "mesh-bed-azrun"
 RUNS = "~/mesh-bed/runs.log"
-
-
-def put(node, source, target):
-    code, _, err = sh(["bash", "-c", f"cat '{source}' | " + " ".join(f"'{a}'" for a in ssh_args(node)) + f" 'cat > {target}.new && chmod 755 {target}.new && mv {target}.new {target}'"])
-    assert code == 0, err
 
 
 def runner(node, verb="start"):
@@ -66,10 +61,10 @@ def site(version):
 def fresh():
     proxy.fresh()
     for i, n in enumerate(NODES):
-        put(n, os.path.join(BED, "app.py"), "~/mesh-bed/app.py")
+        put(n, os.path.join(BED, "app.py"), "mesh-bed/app.py")
         must(n, f"echo {n} > ~/mesh-bed/me; test -e {RUNS} || : > {RUNS}")
         if on(n, "test -x ~/mesh-bed/azrun")[0] != 0:
-            put(n, os.path.join(BED, "bin", "azrun"), "~/mesh-bed/azrun")
+            put(n, os.path.join(BED, "bin", "azrun"), "mesh-bed/azrun")
         runner(n)
     if any(ask(n, "/work?id=0&n=1")[0] != 200 for n in NODES):
         v = proxy.next_version(HOST)

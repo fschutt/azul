@@ -236,9 +236,9 @@ pub(crate) fn window(
     azul_appkit::command_bar::attach_shortcut::<crate::MeetState>(body, data)
 }
 
-/// What the incoming call's dialog hands its close: the app and the Decline callback.
+/// What the incoming call's dialog hands its close: the question it asks and the Decline callback.
 struct IncomingClose {
-    app: RefAny,
+    answer: RefAny,
     decline: azul::callbacks::ButtonOnClickCallbackType,
 }
 
@@ -246,11 +246,11 @@ struct IncomingClose {
 /// Decline. The close box and Escape decline.
 fn incoming_dialog(call: &ui::IncomingView, data: &RefAny, actions: &Actions) -> Dom {
     Modal::create(ui::incoming_prompt(call, data, actions))
-        .with_title(label("azmeet-incoming-title").as_str())
+        .with_title(label(call.title()).as_str())
         .with_open(true)
         .with_on_close(
             RefAny::new(IncomingClose {
-                app: data.clone(),
+                answer: crate::direct_call::answer_data(data, &call.question),
                 decline: actions.direct_decline,
             }),
             on_incoming_close as ModalOnCloseCallbackType,
@@ -260,13 +260,13 @@ fn incoming_dialog(call: &ui::IncomingView, data: &RefAny, actions: &Actions) ->
 
 /// The close box or Escape on the prompt: the call is declined.
 extern "C" fn on_incoming_close(mut data: RefAny, info: CallbackInfo, _state: ModalState) -> Update {
-    let Some((app, decline)) = data
+    let Some((answer, decline)) = data
         .downcast_ref::<IncomingClose>()
-        .map(|c| (c.app.clone(), c.decline))
+        .map(|c| (c.answer.clone(), c.decline))
     else {
         return Update::DoNothing;
     };
-    decline(app, info)
+    decline(answer, info)
 }
 
 #[cfg(test)]

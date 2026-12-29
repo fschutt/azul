@@ -552,12 +552,16 @@ fn k2_14_a_key_asked_by_a_device_revoked_meanwhile_is_not_made() {
 #[test]
 fn k2_10_a_key_sealed_to_a_box_key_a_rekey_replaced_is_not_made() {
     let (svc, db) = paid_drive();
-    let new = azlin_proto::keys::BoxKey::generate();
+    // the rekey writes the new key and signs the row again
+    let there = ready(svc.db.query("select * from blocks where id = 1", vec![])).unwrap();
+    let mut block = azlin_proto::control::rows::row_block(there.first().expect("the block"));
+    block.box_pubkey = azlin_proto::keys::BoxKey::generate().public_b64();
+    let sig = master().sign_row(&rowsig::block_msg(&block));
     db.interleave(
         "insert into access_keys",
         &format!(
-            "update blocks set box_pubkey = '{}' where id = 1",
-            new.public_b64()
+            "update blocks set box_pubkey = '{}', sig = '{sig}' where id = 1",
+            block.box_pubkey
         ),
     );
     let r = ask_key(&svc);

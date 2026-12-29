@@ -19,7 +19,7 @@ use super::*;
 
 use azworkspace_core::{
     advanced::{advanced, bind_zone, AdvancedRequest, AdvancedView, Dot, SrvFields},
-    cloudflare::{Cloudflare, Endpoints},
+    cloudflare::{Cloudflare, Endpoints, InTheWay},
     dns::{Kind, MicroDns},
     dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, Role},
     dns_writer::{CloudflareWriter, DnsWriter, Wanted, WriteReport},
@@ -346,12 +346,12 @@ fn a_mail_host_behind_the_orange_cloud_is_named_kept_when_the_user_says_nothing_
 
     // the API: the record has the right address, and it is still in the way (not a match)
     let client = Cloudflare::new(&cf.net, Secret::new(TOKEN), Endpoints::production(), Limits::default());
-    let report = CloudflareWriter { client: &client, replace_conflicts: false }.write(&wanted()).unwrap();
+    let report = CloudflareWriter { client: &client, in_the_way: InTheWay::Leave }.write(&wanted()).unwrap();
     assert!(report.written.conflicts.contains(&"A mail.example.org".to_string()), "{:?}", report.written);
     assert!(cf.sim.is_proxied(&cf.zone_id, &id), "the user's record was left alone");
 
     // the user says replace: the record becomes a grey one and the name servers answer with the server
-    let report = CloudflareWriter { client: &client, replace_conflicts: true }.write(&wanted()).unwrap();
+    let report = CloudflareWriter { client: &client, in_the_way: InTheWay::ReplaceAndMoveMail }.write(&wanted()).unwrap();
     assert!(report.written.replaced.contains(&"A mail.example.org".to_string()), "{:?}", report.written);
     assert!(!cf.sim.is_proxied(&cf.zone_id, &id));
     let after = cf.dns.view(records);
@@ -365,7 +365,7 @@ fn a_page_behind_the_orange_cloud_is_left_alone_and_the_write_adds_only_the_seco
     let id = cf.sim.put_proxied_record(&cf.zone_id, "A", "docs.example.org", "203.0.113.9");
     let client = Cloudflare::new(&cf.net, Secret::new(TOKEN), Endpoints::production(), Limits::default());
     let page = Wanted::page(ZONE, "docs.example.org", &["203.0.113.9".to_string(), "203.0.113.10".to_string()]);
-    let report = CloudflareWriter { client: &client, replace_conflicts: false }.write(&page).unwrap();
+    let report = CloudflareWriter { client: &client, in_the_way: InTheWay::Leave }.write(&page).unwrap();
     assert_eq!((report.written.kept.len(), report.written.created.len(), report.written.conflicts.len()), (1, 1, 0), "{:?}", report.written);
     assert!(cf.sim.is_proxied(&cf.zone_id, &id));
 }
@@ -403,9 +403,9 @@ impl Bed {
         connect(self.id, &self.key, &self.sim.site(), &self.net, &self.pace, Limits::default()).unwrap()
     }
 
-    fn write_with(&self, wanted: &Wanted, replace: bool) -> Outcome<WriteReport> {
+    fn write_with(&self, wanted: &Wanted, in_the_way: InTheWay) -> Outcome<WriteReport> {
         let api = self.api();
-        ProviderWriter { api: &*api, replace_conflicts: replace }.write(wanted)
+        ProviderWriter { api: &*api, in_the_way }.write(wanted)
     }
 
     /// The name of the zone itself as the simulators hold it: relative to the zone, `@`.
@@ -422,7 +422,7 @@ impl Bed {
 fn no_provider_ever_gets_the_domain_in_the_name_field_twice() {
     for id in ALL {
         let bed = bed(id);
-        bed.write_with(&wanted(), false).unwrap();
+        bed.write_with(&wanted(), InTheWay::Leave).unwrap();
         let rows = bed.rows();
         assert!(rows.len() >= 11, "{id:?}: {}", rows.len());
         for r in &rows {
@@ -437,9 +437,9 @@ fn no_provider_ever_gets_the_domain_in_the_name_field_twice() {
 fn a_second_write_changes_nothing_whatever_the_spelling_of_a_text_a_host_or_a_service_line() {
     for id in ALL {
         let bed = bed(id);
-        let first = bed.write_with(&wanted(), false).unwrap();
+        let first = bed.write_with(&wanted(), InTheWay::Leave).unwrap();
         assert!(first.written.created.len() >= 11, "{id:?}");
-        let again = bed.write_with(&wanted(), false).unwrap();
+        let again = bed.write_with(&wanted(), InTheWay::Leave).unwrap();
         assert!(again.written.created.is_empty() && again.written.replaced.is_empty() && again.written.conflicts.is_empty(), "{id:?}: {:?}", again.written);
         assert_eq!(again.written.kept.len(), first.written.created.len(), "{id:?}");
     }
@@ -452,7 +452,7 @@ fn a_text_the_user_made_with_or_without_quote_marks_is_the_same_text() {
         for typed in [spf.value.clone(), format!("\"{}\"", spf.value)] {
             let bed = bed(id);
             bed.sim.put_row(ZONE, bed.apex(), "TXT", &typed, 3600, None);
-            let report = bed.write_with(&wanted(), false).unwrap();
+            let report = bed.write_with(&wanted(), InTheWay::Leave).unwrap();
             assert!(report.written.kept.contains(&"TXT example.org".to_string()), "{id:?} {typed}: {:?}", report.written);
             assert!(!report.written.created.contains(&"TXT example.org".to_string()), "{id:?} {typed}");
             assert!(report.written.conflicts.is_empty(), "{id:?} {typed}: {:?}", report.written.conflicts);
@@ -464,7 +464,7 @@ fn a_text_the_user_made_with_or_without_quote_marks_is_the_same_text() {
 fn a_service_line_keeps_priority_weight_port_and_host_in_their_places_at_every_provider() {
     for id in ALL {
         let bed = bed(id);
-        bed.write_with(&wanted(), false).unwrap();
+        bed.write_with(&wanted(), InTheWay::Leave).unwrap();
         let read = bed.api().records(ZONE).unwrap();
         for (service, port) in [("_imaps._tcp", 993), ("_submissions._tcp", 465)] {
             let name = format!("{service}.{ZONE}");
@@ -481,7 +481,7 @@ fn an_alias_at_the_apex_is_left_alone_and_the_lines_of_the_apex_are_made_beside_
         let bed = bed(id);
         // the user's website: a flattened alias at Cloudflare, an ALIAS record elsewhere; in the list it is a CNAME
         bed.sim.put_row(ZONE, bed.apex(), "CNAME", "site.example.net.", 3600, None);
-        let report = bed.write_with(&wanted(), false).unwrap();
+        let report = bed.write_with(&wanted(), InTheWay::Leave).unwrap();
         assert!(report.written.conflicts.is_empty(), "{id:?}: {:?}", report.written);
         assert!(bed.rows().iter().any(|r| r.kind == "MX"), "{id:?}: the MX line was made");
         assert!(bed.rows().iter().any(|r| r.kind == "CNAME" && r.name == bed.apex()), "{id:?}: the alias of the user is still there");
@@ -493,7 +493,7 @@ fn a_page_at_the_apex_is_made_of_address_lines_never_of_an_alias() {
     let ips = ["203.0.113.9".to_string(), "2001:db8::9".to_string()];
     for id in ALL {
         let bed = bed(id);
-        bed.write_with(&Wanted::page(ZONE, ZONE, &ips), false).unwrap();
+        bed.write_with(&Wanted::page(ZONE, ZONE, &ips), InTheWay::Leave).unwrap();
         let kinds: Vec<String> = bed.rows().into_iter().map(|r| r.kind).collect();
         assert!(kinds.contains(&"A".to_string()) && kinds.contains(&"AAAA".to_string()), "{id:?}: {kinds:?}");
         assert!(!kinds.contains(&"CNAME".to_string()), "{id:?}: an apex cannot hold one");
@@ -506,12 +506,12 @@ fn an_alias_at_the_mail_host_stops_the_address_line_and_is_replaced_only_when_th
         let bed = bed(id);
         let host = "mail";
         bed.sim.put_row(ZONE, host, "CNAME", "web.example.org.", 3600, None);
-        let report = bed.write_with(&wanted(), false).unwrap();
+        let report = bed.write_with(&wanted(), InTheWay::Leave).unwrap();
         assert!(report.written.conflicts.iter().any(|c| c == "A mail.example.org"), "{id:?}: {:?}", report.written);
         assert!(bed.rows().iter().all(|r| r.kind != "A"), "{id:?}: no address was made beside the alias");
         assert!(bed.rows().iter().any(|r| r.kind == "CNAME" && r.name == host), "{id:?}: the alias is still there");
         // the user says replace
-        let report = bed.write_with(&wanted(), true).unwrap();
+        let report = bed.write_with(&wanted(), InTheWay::ReplaceAndMoveMail).unwrap();
         assert!(report.written.replaced.iter().any(|c| c == "A mail.example.org"), "{id:?}: {:?}", report.written);
         assert!(bed.rows().iter().any(|r| r.kind == "A" && r.name == host), "{id:?}");
         assert!(bed.rows().iter().all(|r| !(r.kind == "CNAME" && r.name == host)), "{id:?}: the alias is gone");
@@ -534,7 +534,7 @@ fn a_provider_refuses_a_line_beside_an_alias_and_the_writer_does_not_ask_it_to()
         assert!(bed.rows().iter().all(|r| r.kind != "A"), "{id:?}");
         // the writer looks first and makes no call for it
         let before = bed.sim.writes();
-        bed.write_with(&Wanted { zone: ZONE.to_string(), records: vec![address], template: None }, false).unwrap();
+        bed.write_with(&Wanted { zone: ZONE.to_string(), records: vec![address], template: None }, InTheWay::Leave).unwrap();
         assert_eq!(bed.sim.writes(), before, "{id:?}: the writer made no write");
     }
 }
@@ -545,7 +545,7 @@ fn a_line_is_never_written_with_a_time_to_live_below_the_provider_minimum() {
     assert!(page.records.iter().all(|r| r.ttl < 600), "the case: a short TTL that GoDaddy and Porkbun refuse");
     for id in ALL {
         let bed = bed(id);
-        bed.write_with(&page, false).unwrap();
+        bed.write_with(&page, InTheWay::Leave).unwrap();
         let docs: Vec<Row> = bed.rows().into_iter().filter(|r| r.kind == "A").collect();
         assert_eq!(docs.len(), 1, "{id:?}");
         assert!(docs[0].ttl >= id.min_ttl(), "{id:?}: {} < {}", docs[0].ttl, id.min_ttl());

@@ -223,6 +223,8 @@ struct PickAlert {
 struct PickJoin {
     ui: RefAny,
     handle: String,
+    /// The code that stands beside the button: the one that the person compared.
+    code: String,
     verb: &'static str,
 }
 
@@ -358,7 +360,7 @@ fn join_panel(ui: &Ui, handle: &RefAny) -> Dom {
         entry.add_child(text(&line, "flex-grow: 1;"));
         let button = |label: &str, kind: ButtonType, verb: &'static str| {
             let mut b = Button::create(label).with_button_type(kind);
-            b.set_on_click(RefAny::new(PickJoin { ui: handle.clone(), handle: wanted.clone(), verb }), on_join_decide);
+            b.set_on_click(RefAny::new(PickJoin { ui: handle.clone(), handle: wanted.clone(), code: word("code"), verb }), on_join_decide);
             b.dom()
         };
         if ui.asked.contains(&wanted) {
@@ -378,8 +380,8 @@ fn join_panel(ui: &Ui, handle: &RefAny) -> Dom {
 }
 
 extern "C" fn on_join_decide(mut data: RefAny, _info: CallbackInfo) -> Update {
-    let picked = data.downcast_ref::<PickJoin>().map(|p| (p.ui.clone(), p.handle.clone(), p.verb));
-    let Some((mut handle, request, verb)) = picked else {
+    let picked = data.downcast_ref::<PickJoin>().map(|p| (p.ui.clone(), p.handle.clone(), p.code.clone(), p.verb));
+    let Some((mut handle, request, code, verb)) = picked else {
         return Update::DoNothing;
     };
     let Some(mut ui) = handle.downcast_mut::<Ui>() else {
@@ -387,7 +389,7 @@ extern "C" fn on_join_decide(mut data: RefAny, _info: CallbackInfo) -> Update {
     };
     #[cfg(feature = "mesh")]
     {
-        match crate::mesh::net::cli::decide_now(&request, verb) {
+        match crate::mesh::net::cli::decide_now(&request, verb, &code) {
             Ok(()) => {
                 ui.asked.push(request.clone());
                 ui.message = format!("{verb} sent for {request}; the serving machine answers in a moment");
@@ -397,7 +399,7 @@ extern "C" fn on_join_decide(mut data: RefAny, _info: CallbackInfo) -> Update {
     }
     #[cfg(not(feature = "mesh"))]
     {
-        let _ = (&request, verb);
+        let _ = (&request, &code, verb);
         ui.message = "this build has no mesh".to_string();
     }
     Update::RefreshDom

@@ -312,31 +312,36 @@ fn open_requests(home: &Home) -> Vec<Value> {
 }
 
 /// The open requests to join now, for the window (an empty list when this machine has no mesh folder yet).
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+#[cfg(feature = "gui")]
 pub fn open_requests_now() -> Vec<Value> {
     Home::open().map(|home| open_requests(&home)).unwrap_or_default()
 }
 
 /// What the window does when a person presses a button: writes the decision (`accept`, `refuse` or `ask`) for the request `handle` and
-/// returns at once; the serving machine acts within half a second and leaves its answer, which [`take_result`] reads.
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
-pub fn decide_now(handle: &str, verb: &str) -> Result<(), String> {
+/// returns at once; the serving machine acts within half a second and leaves its answer, which [`take_result`] reads. `code` is the one that stands beside
+/// the button. Another machine can have asked under the same name since it was drawn, and its code is another one.
+#[cfg(feature = "gui")]
+pub fn decide_now(handle: &str, verb: &str, code: &str) -> Result<(), String> {
+    decide_in(&Home::open()?, handle, verb, code)
+}
+
+#[cfg(any(feature = "gui", test))]
+fn decide_in(home: &Home, handle: &str, verb: &str, code: &str) -> Result<(), String> {
     if !matches!(verb, "accept" | "refuse" | "ask") {
         return Err(format!("{verb:?} is not a decision"));
     }
-    let home = Home::open()?;
-    if !open_requests(&home).iter().any(|r| text_of(r, "handle") == handle) {
-        return Err(format!("no request to join from {handle:?} is open any more"));
+    let open = open_requests(home);
+    let request = open.iter().find(|r| text_of(r, "handle") == handle).ok_or_else(|| format!("no request to join from {handle:?} is open any more"))?;
+    if serve::digits_of(text_of(request, "code")) != serve::digits_of(code) {
+        return Err(format!("another machine asks to join as {handle:?} now, with another code: compare it again"));
     }
     let result = home.requests_dir().join(format!("{handle}.result"));
     let _ = std::fs::remove_file(&result);
-    // the window shows the code of the request and the person pressed the button next to it
-    let code = open_requests(&home).iter().find(|r| text_of(r, "handle") == handle).map(|r| text_of(r, "code").to_string()).unwrap_or_default();
-    serve::write_decision(&home, handle, verb, "window", &code)
+    serve::write_decision(home, handle, verb, "window", code)
 }
 
 /// The answer of the serving machine to a decision made with [`decide_now`], once it is there: the text, and whether it said ok.
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+#[cfg(feature = "gui")]
 pub fn take_result(handle: &str) -> Option<(bool, String)> {
     let home = Home::open().ok()?;
     azlin_mesh_requests::Requests::of_mesh(&home.dir).take_result(handle)

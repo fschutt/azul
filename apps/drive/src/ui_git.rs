@@ -47,7 +47,7 @@ use azlin_foreign_folder::{
     start::IN_A_TERMINAL,
     Head,
 };
-use azul_appkit::l10n::{label, t, t_args, Arg, Text};
+use azul_appkit::l10n::{label, t, t_args, t_text, Arg, Text};
 use azul_forge::{
     cli::ProcessSpawner,
     error::ForgeError,
@@ -57,8 +57,9 @@ use azul_forge::{
 
 use crate::{
     git_repo::{
-        self, chip_text, filter_branches, short_id, Branch, Changes, RepoInfo, Stamp, SwitchPlan,
+        self, chip_text, filter_branches, short_id, Branch, Changes, RepoInfo, Stamp, Standing, SwitchPlan,
     },
+    git_start::{self, may_start, NoGit, Start, Words},
     hot_row, look, rank, ui_add_drive::everywhere, ui_command_bar, ui_find, with_state,
     DriveState,
 };
@@ -119,11 +120,37 @@ pub(crate) struct Switcher {
     pub branches: Option<Result<Vec<Branch>, String>>,
     /// The switch being checked or asked about: the branch, and what the check found (`None`
     /// while it runs).
-    pub confirm: Option<(String, Option<Result<SwitchPlan, String>>)>,
+    pub confirm: Option<(String, Option<Result<SwitchPlan, NoPlan>>)>,
     /// The listing or check asked last; an older answer is dropped.
     pub serial: u64,
     /// What the app's window does once the dialog has closed (its close event runs there).
-    pub after_close: Option<String>,
+    pub after_close: Option<AfterClose>,
+}
+
+/// What follows the close of the switcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AfterClose {
+    /// git with these words: the switch.
+    Git(Vec<String>),
+    /// The changes, as `/status` shows them.
+    ShowStatus,
+}
+
+/// Why a switch was not checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NoPlan {
+    /// git does not start in this folder.
+    Git(NoGit),
+    /// The repository was not read.
+    Repository(String),
+}
+
+/// Why a pull request was not checked out.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum NoCheckout {
+    /// git does not start in this folder.
+    Git(NoGit),
+    Forge(ForgeError),
 }
 
 impl GitView {
@@ -186,9 +213,14 @@ pub(crate) fn request_probe(info: &mut CallbackInfo, app: &RefAny, s: &mut Drive
 enum GitJob {
     Probe { dir: PathBuf },
     Branches { serial: u64, dir: PathBuf },
-    Plan { serial: u64, dir: PathBuf, branch: String },
+    /// `synced` are the folders that a drive writes into, here and below ([`may_start`]).
+    Plan { serial: u64, dir: PathBuf, synced: Vec<PathBuf>, branch: String },
     /// Fetch the head of a pull request of the repository's host and switch to it.
-    Checkout { dir: PathBuf, forge: ForgeKind, number: u64 },
+    Checkout { dir: PathBuf, synced: Vec<PathBuf>, forge: ForgeKind, number: u64 },
+    /// How the folder stands (`/status`); `sync` is what is known of its sync already.
+    Status { dir: PathBuf, sync: Option<String> },
+    /// Whether the shell may run `line`, which starts git.
+    Start { dir: PathBuf, synced: Vec<PathBuf>, start: Start },
 }
 
 /// What a job found.
@@ -210,12 +242,23 @@ enum GitDone {
     Planned {
         serial: u64,
         branch: String,
-        result: Result<SwitchPlan, String>,
+        result: Result<SwitchPlan, NoPlan>,
     },
     CheckedOut {
         number: u64,
         /// Boxed: the other answers are small.
-        result: Box<Result<Checkout, ForgeError>>,
+        result: Box<Result<Checkout, NoCheckout>>,
+    },
+    Stands {
+        dir: PathBuf,
+        sync: Option<String>,
+        /// Boxed: the other answers are small.
+        result: Box<Result<Option<Standing>, String>>,
+    },
+    MayStart {
+        dir: PathBuf,
+        start: Start,
+        result: Result<(), NoGit>,
     },
 }
 
@@ -278,15 +321,28 @@ extern "C" fn git_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: 
         GitJob::Plan {
             serial,
             dir,
+            synced,
             branch,
         } => GitDone::Planned {
             serial,
-            result: git_repo::plan_switch(&dir, &branch, &limits),
+            result: may_start(&dir, &synced, "", Words::Ours)
+                .map_err(NoPlan::Git)
+                .and_then(|()| git_repo::plan_switch(&dir, &branch, &limits).map_err(NoPlan::Repository)),
             branch,
         },
-        GitJob::Checkout { dir, forge, number } => GitDone::CheckedOut {
+        GitJob::Checkout { dir, synced, forge, number } => GitDone::CheckedOut {
             number,
-            result: Box::new(checkout_pull(&dir, forge, number)),
+            result: Box::new(checkout_pull(&dir, &synced, forge, number)),
+        },
+        GitJob::Status { dir, sync } => GitDone::Stands {
+            result: Box::new(git_repo::status(&dir, &limits)),
+            dir,
+            sync,
+        },
+        GitJob::Start { dir, synced, start } => GitDone::MayStart {
+            result: start.may_begin(&dir, &synced),
+            dir,
+            start,
         },
     };
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
@@ -355,6 +411,14 @@ extern "C" fn on_git_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             // The branch is another one now: the chip looks again.
             request_probe(&mut info, &handle, s);
         }
+        GitDone::Stands { dir, sync, result } => {
+            let answer = standing_text(sync, &result);
+            ui_command_bar::show_answer(s, "/status", dir, &answer);
+        }
+        GitDone::MayStart { dir, start, result } => match result {
+            Ok(()) => ui_command_bar::begin(&mut info, &handle, s, start, dir),
+            Err(why) => ui_command_bar::say(s, why.text()),
+        },
     }
     if s.git.switcher.open {
         Update::RefreshDomAllWindows
@@ -374,20 +438,65 @@ pub(crate) fn request_checkout(
     let Some(dir) = s.git.dir.clone() else {
         return false;
     };
-    spawn(info, app, GitJob::Checkout { dir, forge, number });
+    let synced = git_start::synced_folders(&s.settings.synced);
+    spawn(info, app, GitJob::Checkout { dir, synced, forge, number });
     true
+}
+
+/// `/status`: how the open folder stands. AzDrive reads it, and git is not started.
+pub(crate) fn request_status(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    let Some(dir) = local_folder(s) else {
+        let why = ui_command_bar::why_not(s);
+        ui_command_bar::say(s, why);
+        return;
+    };
+    if s.command_bar.running() {
+        ui_command_bar::say(s, Text::key("azdrive-cli-busy"));
+        return;
+    }
+    let sync = crate::sync_view::place_in_pair(s).and_then(|(drive, _)| {
+        let name = &s.slots.get(s.slot_index(&drive)?)?.entry.name;
+        Some(format!("{name}: {}", t_text(&crate::sync_view::drive_status(s, &drive)?)))
+    });
+    spawn(info, app, GitJob::Status { dir, sync });
+}
+
+/// Begins `start`, which starts git, as soon as a look at `dir` had no objection.
+pub(crate) fn request_start(info: &mut CallbackInfo, app: &RefAny, s: &DriveState, dir: PathBuf, start: Start) {
+    let synced = git_start::synced_folders(&s.settings.synced);
+    spawn(info, app, GitJob::Start { dir, synced, start });
+}
+
+/// The answer to `/status`: the sync of the folder, the sentences of the chip, and the changed files as git writes them.
+fn standing_text(sync: Option<String>, result: &Result<Option<Standing>, String>) -> String {
+    let mut lines: Vec<String> = sync.into_iter().collect();
+    match result {
+        Ok(None) => lines.push(t("azdrive-git-no-repository")),
+        Err(why) => lines.push(t_args("azdrive-git-tip-unreadable", &[("detail", Arg::from(why.as_str()))])),
+        Ok(Some(found)) => {
+            lines.extend(sentences(&found.info));
+            lines.extend(found.files.iter().cloned());
+            if found.more > 0 {
+                lines.push(format!("+{}", found.more));
+            }
+        }
+    }
+    // a name or a reason from the folder is no command for the screen of the output
+    let plain = |line: String| line.chars().map(|sign| if sign.is_control() { '\u{fffd}' } else { sign }).collect::<String>() + "\n";
+    lines.into_iter().map(plain).collect()
 }
 
 /// The check-out itself: the head of the pull request is fetched from the remote the folder's repository has, by its
 /// name, and the folder switches to a branch that follows it. A work tree with changes is refused, nothing is forced.
-pub(crate) fn checkout_pull(dir: &Path, forge: ForgeKind, number: u64) -> Result<Checkout, ForgeError> {
+pub(crate) fn checkout_pull(dir: &Path, synced: &[PathBuf], forge: ForgeKind, number: u64) -> Result<Checkout, NoCheckout> {
+    may_start(dir, synced, "", Words::Ours).map_err(NoCheckout::Git)?;
     let Some((remote, _)) = azul_forge::origin::remote_of(dir) else {
-        return Err(ForgeError::Limit(String::from("this repository has no remote")));
+        return Err(NoCheckout::Forge(ForgeError::Limit(String::from("this repository has no remote"))));
     };
     let spawner = ProcessSpawner::default();
-    let before = before_git(dir)?;
+    let before = before_git(dir).map_err(NoCheckout::Forge)?;
     let local = Local { spawner: &spawner, dir, program: "git", before: &before };
-    checkout_change(&local, &remote, forge, number)
+    checkout_change(&local, &remote, forge, number).map_err(NoCheckout::Forge)
 }
 
 /// For scripts, when it changed: `AZDRIVE_GIT none | unreadable | <branch> dirty=<0|1|?>
@@ -538,6 +647,15 @@ fn chip_tooltip(s: &DriveState) -> String {
         }
         None => return String::new(),
     };
+    let mut parts = sentences(info);
+    if !info.bare() {
+        parts.push(t_args("azdrive-git-tip-click", &[("keys", Arg::from(keys))]));
+    }
+    parts.join(" ")
+}
+
+/// What there is to say of a repository, in sentences.
+fn sentences(info: &RepoInfo) -> Vec<String> {
     let mut parts = vec![match &info.head {
         _ if info.bare() => t_args(
             "azdrive-git-tip-bare",
@@ -590,10 +708,7 @@ fn chip_tooltip(s: &DriveState) -> String {
             ],
         ));
     }
-    if !info.bare() {
-        parts.push(t_args("azdrive-git-tip-click", &[("keys", Arg::from(keys))]));
-    }
-    parts.join(" ")
+    parts
 }
 
 /// The chip and its switcher (azul's Dialog, a popover on `anchor`'s side of the chip: above it
@@ -883,12 +998,14 @@ fn choose(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, index: usiz
     switcher.serial += 1;
     switcher.confirm = Some((branch.name.clone(), None));
     let serial = switcher.serial;
+    let synced = git_start::synced_folders(&s.settings.synced);
     spawn(
         info,
         app,
         GitJob::Plan {
             serial,
             dir,
+            synced,
             branch: branch.name,
         },
     );
@@ -901,7 +1018,7 @@ fn planned(
     app: &RefAny,
     s: &mut DriveState,
     branch: String,
-    result: Result<SwitchPlan, String>,
+    result: Result<SwitchPlan, NoPlan>,
 ) {
     println!(
         "AZDRIVE_GIT_PLAN {}",
@@ -918,12 +1035,12 @@ fn planned(
     );
     match result {
         Ok(SwitchPlan::Clean) => {
-            s.git.switcher.after_close = Some(switch_line(&branch));
+            s.git.switcher.after_close = Some(AfterClose::Git(switch_to(&branch)));
             if !close_from_inside(info, s) {
                 // No dialog to close (it was closed meanwhile): the switch runs from here.
                 s.git.switcher.open = false;
-                if let Some(line) = s.git.switcher.after_close.take() {
-                    ui_command_bar::run_line(info, app, s, &line);
+                if let Some(after) = s.git.switcher.after_close.take() {
+                    go_on(info, app, s, after);
                 }
             }
         }
@@ -934,14 +1051,12 @@ fn planned(
     }
 }
 
-/// The command line of a switch: `git ... switch --quiet <branch>`, the name quoted for the shell (a
-/// branch name may hold `$`, `;` or quotes). It runs after [`git_repo::plan_switch`] had no objection to the
-/// settings of the repository. Submodules stay as they are: a git that goes into one obeys the settings there.
-fn switch_line(branch: &str) -> String {
-    format!(
-        "{IN_A_TERMINAL} switch --quiet --no-recurse-submodules {}",
-        crate::command_line::shell_quote(branch, crate::command_line::Platform::this())
-    )
+/// The words after `git` for a switch: `... switch --quiet <branch>`. It runs after [`may_start`] had no objection to the folder and
+/// [`git_repo::plan_switch`] none to the name. Whoever wrote the repository chose the name of the branch, and it may hold `$`, `;`, `%` or quotes. So it
+/// is one argument of git, and no shell reads it. Submodules stay as they are: a git that goes into one obeys the settings there.
+pub(crate) fn switch_to(branch: &str) -> Vec<String> {
+    let before = IN_A_TERMINAL.split_whitespace().skip(1);
+    before.chain(["switch", "--quiet", "--no-recurse-submodules", branch]).map(str::to_string).collect()
 }
 
 /// Closes the switcher from a control inside it or a job's answer: the dialog's close event
@@ -976,10 +1091,18 @@ extern "C" fn on_switcher_closed(
         switcher.query.clear();
         switcher.serial += 1;
         println!("AZDRIVE_GIT_SWITCHER closed");
-        if let Some(line) = after {
-            ui_command_bar::run_line(info, app, s, &line);
+        if let Some(after) = after {
+            go_on(info, app, s, after);
         }
     })
+}
+
+/// Does what waited for the close of the switcher.
+fn go_on(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, after: AfterClose) {
+    match after {
+        AfterClose::Git(words) => ui_command_bar::run_git(info, app, s, words),
+        AfterClose::ShowStatus => request_status(info, app, s),
+    }
 }
 
 /// What a confirm button does.
@@ -987,7 +1110,7 @@ extern "C" fn on_switcher_closed(
 enum Answer {
     /// Switch anyway: git carries the changes.
     Carry(String),
-    /// Show the changes (`git status` in the command bar).
+    /// Show the changes, as `/status` does.
     ShowChanges,
     /// Back to the branches.
     Back,
@@ -1066,7 +1189,8 @@ fn confirm_view(
         Some(Ok(SwitchPlan::NoWorkTree)) => t("azdrive-git-switch-bare"),
         // Clean and Current never stay: the switcher closes on them.
         Some(Ok(SwitchPlan::Clean | SwitchPlan::Current)) => String::new(),
-        Some(Err(why)) => t_args("azdrive-git-switch-failed", &[("detail", Arg::from(why.as_str()))]),
+        Some(Err(NoPlan::Git(why))) => t_text(&why.text()),
+        Some(Err(NoPlan::Repository(why))) => t_args("azdrive-git-switch-failed", &[("detail", Arg::from(why.as_str()))]),
     };
     buttons.push(answer_button(
         app,
@@ -1148,11 +1272,11 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     everywhere(with_state(&mut app, &mut info, |info, _app, s| match answer {
         Answer::Carry(branch) => {
-            s.git.switcher.after_close = Some(switch_line(&branch));
+            s.git.switcher.after_close = Some(AfterClose::Git(switch_to(&branch)));
             close_from_inside(info, s);
         }
         Answer::ShowChanges => {
-            s.git.switcher.after_close = Some(format!("{IN_A_TERMINAL} status --ignore-submodules=all"));
+            s.git.switcher.after_close = Some(AfterClose::ShowStatus);
             close_from_inside(info, s);
         }
         Answer::Back => {

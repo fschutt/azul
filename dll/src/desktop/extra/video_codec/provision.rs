@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use azlin_run_program::{Cap, Env, Output, Program, Run, Time, DESKTOP, NETWORK, SYSTEM};
+use azlin_run_program::{Cap, Env, Input, Output, Program, Run, Time, Zeroizing, DESKTOP, NETWORK, SYSTEM};
 use azul_css::AzString;
 
 use crate::desktop::platform_settings::PlatformEnv;
@@ -336,6 +336,8 @@ pub struct ProvisionCommand {
     pub args: Vec<String>,
     /// Requires elevation (run via `pkexec`/`sudo`).
     pub elevated: bool,
+    /// What `program` reads on its standard input: the content of a file that it writes. Empty for the others.
+    pub input: String,
 }
 
 impl ProvisionCommand {
@@ -347,7 +349,14 @@ impl ProvisionCommand {
             program: program.to_string(),
             args: args.iter().map(|s| s.to_string()).collect(),
             elevated,
+            input: String::new(),
         }
+    }
+
+    /// Writes `text` into the file `path` as root, and makes its folder. No shell reads the text.
+    #[cfg(any(target_os = "linux", test))]
+    fn writes(path: &str, text: String) -> Self {
+        ProvisionCommand { input: text, ..Self::new("install", &["-D", "-m", "0644", "/dev/stdin", path], true) }
     }
 }
 
@@ -494,6 +503,9 @@ impl ProvisionPlan {
             let mut command = Run::new(program, before.iter().chain(&c.args), env, Time::NoLimit { because }).out(Output::Dropped).err(Output::Kept(Cap::last(4096)));
             if c.elevated && elevator == Some("sudo") {
                 command = command.may_ask_at_the_terminal();
+            }
+            if !c.input.is_empty() {
+                command = command.input(Input::Bytes(Zeroizing::new(c.input.clone().into_bytes())));
             }
             match command.run() {
                 Ok(ran) if ran.went_well() => run += 1,
@@ -758,7 +770,22 @@ fn kernel_has_module(kernel_version: &str, module: &str) -> bool {
 /// Returns the highest version-sorted kernel directory under `/lib/modules` (default GRUB target).
 #[cfg(target_os = "linux")]
 pub fn newest_installed_kernel() -> Option<String> {
-    capture("sh", &["-c", "ls -1 /lib/modules | sort -V | tail -1"])
+    let folders = std::fs::read_dir("/lib/modules").ok()?.flatten().filter(|entry| entry.path().is_dir());
+    folders.filter_map(|entry| entry.file_name().into_string().ok()).max_by_key(|name| version_order(name))
+}
+
+/// For comparing version names: numbers count as numbers, so `6.8.0-45` comes after `6.8.0-9`.
+#[cfg(any(target_os = "linux", test))]
+fn version_order(name: &str) -> Vec<(String, u64)> {
+    let mut parts = Vec::new();
+    let mut rest = name;
+    while !rest.is_empty() {
+        let (text, behind) = rest.split_at(rest.find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len()));
+        let (number, behind) = behind.split_at(behind.find(|c: char| !c.is_ascii_digit()).unwrap_or(behind.len()));
+        parts.push((text.to_string(), if number.is_empty() { 0 } else { number.parse().unwrap_or(u64::MAX) }));
+        rest = behind;
+    }
+    parts
 }
 
 /// Builds an elevated apt/initramfs repair plan (`linux-modules-extra-<kver>` + `update-initramfs`)
@@ -1339,6 +1366,14 @@ fn detect_display_manager() -> Option<&'static str> {
     }
 }
 
+/// `plasmax11`, `gnome-xorg`: a name that can stand in the settings of a display manager. Those settings also name programs that root starts, one on
+/// each line, so a file name with a line break in it would be more than a name.
+#[cfg(any(target_os = "linux", test))]
+fn is_a_session_name(name: &str) -> bool {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "._+-".contains(c);
+    name.len() <= 64 && name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(is_plain)
+}
+
 /// Selects an installed X11 session from `/usr/share/xsessions` preferring the active desktop.
 #[cfg(target_os = "linux")]
 fn x11_fallback_session() -> Option<String> {
@@ -1349,6 +1384,7 @@ fn x11_fallback_session() -> Option<String> {
             e.file_name()
                 .to_string_lossy()
                 .strip_suffix(".desktop")
+                .filter(|s| is_a_session_name(s))
                 .map(|s| s.to_string())
         })
         .collect();
@@ -1405,37 +1441,47 @@ fn visible_login_net_commands() -> Vec<ProvisionCommand> {
         Some(d) => d,
         None => return Vec::new(),
     };
-    let script = match dm {
+    let gdm_settings = match std::fs::read_to_string(GDM_SETTINGS) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // settings that cannot be read are not replaced
+        Err(_) => return Vec::new(),
+    };
+    let file = x11_fallback_file(dm, x11_fallback_session().as_deref(), &gdm_settings);
+    file.map(|(path, text)| ProvisionCommand::writes(path, text)).into_iter().collect()
+}
+
+#[cfg(any(target_os = "linux", test))]
+const GDM_SETTINGS: &str = "/etc/gdm3/custom.conf";
+
+/// The file that makes the display manager `dm` start with X11, and its whole text. gdm has one settings file, so what stands in it (`gdm_settings`)
+/// stays, and the switch comes behind it. `None`: there is no session to start, or gdm has the switch already.
+#[cfg(any(target_os = "linux", test))]
+fn x11_fallback_file(dm: &str, session: Option<&str>, gdm_settings: &str) -> Option<(&'static str, String)> {
+    match dm {
         "lightdm" => {
-            let sess = match x11_fallback_session() {
-                Some(s) => s,
-                None => return Vec::new(),
-            };
-            format!(
-                "install -d /etc/lightdm/lightdm.conf.d && printf '%s\\n' '# azul: \
-                 guaranteed-visible X11 fallback so nvidia+Wayland cannot boot black. Delete to \
-                 restore.' '[Seat:*]' 'user-session={sess}' 'autologin-session={sess}' > \
-                 /etc/lightdm/lightdm.conf.d/99-azul-x11-fallback.conf"
-            )
+            let name = session.filter(|name| is_a_session_name(name))?;
+            Some((
+                "/etc/lightdm/lightdm.conf.d/99-azul-x11-fallback.conf",
+                format!(
+                    "# azul: guaranteed-visible X11 fallback so nvidia+Wayland cannot boot black. Delete to restore.\n[Seat:*]\nuser-session={name}\nautologin-session={name}\n"
+                ),
+            ))
         }
         "sddm" => {
-            let sess = match x11_fallback_session() {
-                Some(s) => s,
-                None => return Vec::new(),
-            };
-            format!(
-                "install -d /etc/sddm.conf.d && printf '%s\\n' '# azul: guaranteed-visible X11 \
-                 fallback. Delete to restore.' '[Autologin]' 'Session={sess}.desktop' > \
-                 /etc/sddm.conf.d/99-azul-x11-fallback.conf"
-            )
+            let name = session.filter(|name| is_a_session_name(name))?;
+            Some((
+                "/etc/sddm.conf.d/99-azul-x11-fallback.conf",
+                format!("# azul: guaranteed-visible X11 fallback. Delete to restore.\n[Autologin]\nSession={name}.desktop\n"),
+            ))
         }
-        "gdm" => String::from(
-            "install -d /etc/gdm3 && (grep -qs '^WaylandEnable=false' /etc/gdm3/custom.conf || \
-             printf '%s\\n' '[daemon]' 'WaylandEnable=false' >> /etc/gdm3/custom.conf)",
-        ),
-        _ => return Vec::new(),
-    };
-    vec![ProvisionCommand::new("sh", &["-c", script.as_str()], true)]
+        "gdm" if gdm_settings.lines().any(|line| line.starts_with("WaylandEnable=false")) => None,
+        "gdm" => {
+            let line_end = if gdm_settings.is_empty() || gdm_settings.ends_with('\n') { "" } else { "\n" };
+            Some((GDM_SETTINGS, format!("{gdm_settings}{line_end}[daemon]\nWaylandEnable=false\n")))
+        }
+        _ => None,
+    }
 }
 
 /// Is the proprietary NVIDIA driver bound right now (so the simpledrm handoff and
@@ -1469,7 +1515,7 @@ fn x11_net_present() -> bool {
     ]
     .iter()
     .any(|p| std::path::Path::new(p).exists())
-        || std::fs::read_to_string("/etc/gdm3/custom.conf")
+        || std::fs::read_to_string(GDM_SETTINGS)
             .map(|s| s.contains("WaylandEnable=false"))
             .unwrap_or(false)
 }

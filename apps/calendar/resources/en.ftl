@@ -206,6 +206,8 @@ azcalendar-program-folder-unknown = the AzCalendar program's folder is unknown
 azcalendar-opening-azmeet = Opening AzMeet for "{ $title }"…
 azcalendar-azmeet-not-started = AzMeet could not be started ({ $why }), so the meeting link was copied: { $link }
 azcalendar-azmeet-no-handler = no app on this device opens the link
+azcalendar-join-other-server = This meeting is on { $host }, not on your meeting server. Join there?
+azcalendar-join-open-server = { $host } has no encrypted connection. AzMeet does not join there.
 
 ## The event window
 
@@ -285,6 +287,14 @@ azcalendar-import-zone-without-rules = Time zone “{ $zone }” has no rules in
 azcalendar-import-no-start = “{ $title }” has no start time and was skipped.
 azcalendar-import-past-midnight = "{ $title }" runs past midnight: here it ends at 23:59 on its first day.
 azcalendar-import-first-date-only = "{ $title }": { $why }; only its first date is imported.
+azcalendar-import-in-part = “{ $title }” was shortened: { $why }.
+azcalendar-limit-title = the title is too long
+azcalendar-limit-location = the location is too long
+azcalendar-limit-notes = the notes are too long
+azcalendar-limit-guests = too many attendees
+azcalendar-limit-days = the event lasts too long
+azcalendar-limit-repeat = the event repeats too often
+azcalendar-limit-reminder = the reminder is too early
 azcalendar-import-cancelled = "{ $title }" is canceled and was skipped.
 azcalendar-import-not-events =
     { $count ->

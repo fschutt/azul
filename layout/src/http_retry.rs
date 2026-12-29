@@ -21,7 +21,8 @@ use ureq::{
     Error,
 };
 
-use crate::http::DEFAULT_TLS_MEMORY_HOSTS;
+use crate::http::{HttpReach, DEFAULT_TLS_MEMORY_HOSTS};
+use crate::http_reach::Reach;
 use crate::http_tls::{
     capped_hosts, is_missing_group, memory_connector, ClassicalHosts, TlsRefused,
 };
@@ -96,10 +97,13 @@ impl Transport for Uninterrupted {
 /// [`TlsRefused`] that names the host. A connector of the other kind (`only`) is made for an agent
 /// whose rustls provider also offers the classical groups: it connects only to the hosts the
 /// allowance names (a redirect to another host is refused), and logs each connection it makes.
+///
+/// `reach` says whether it connects to every address or to those of the public internet only.
 #[derive(Debug)]
 pub(crate) struct UninterruptedConnector {
     chain: Box<dyn Connector<(), Out = Box<dyn Transport>>>,
     only: Option<Arc<ClassicalHosts>>,
+    reach: Reach,
 }
 
 impl UninterruptedConnector {
@@ -113,7 +117,14 @@ impl UninterruptedConnector {
                     .chain(memory_connector(hosts)),
             ),
             only,
+            reach: Reach::Anywhere,
         }
+    }
+
+    /// This connector for an agent with the settings `config`, held to `reach`.
+    pub(crate) fn reaching(mut self, reach: HttpReach, config: &ureq::config::Config) -> Self {
+        self.reach = Reach::of(reach, config);
+        self
     }
 }
 
@@ -125,6 +136,7 @@ impl Connector<()> for UninterruptedConnector {
         details: &ConnectionDetails<'_>,
         chained: Option<()>,
     ) -> Result<Option<Self::Out>, Error> {
+        self.reach.check(details)?;
         let host = if details.needs_tls() {
             details.uri.host().map(str::to_owned)
         } else {

@@ -1019,7 +1019,10 @@ fn elements_deeper_than_the_limit_become_siblings() {
         depth += 1;
         cursor = e.children.as_ref();
     }
-    assert!(depth <= MAX_XML_NESTING_DEPTH, "nested {depth} deep");
+    assert!(
+        depth <= ContentLimits::standard().depth,
+        "nested {depth} deep"
+    );
     assert!(depth > 500, "the divs nest up to the limit: {depth}");
     drop(nodes);
 }
@@ -1143,4 +1146,34 @@ fn a_webview_is_void_with_or_without_a_slash() {
         ("webview \"xy\"".into(), 0)
     );
     assert!(rules::is("webview", rules::VOID));
+}
+
+/// A document over a limit ends there: what stands before it is a whole tree, and the caller is
+/// told that something is missing.
+#[test]
+fn a_document_over_a_limit_ends_there_and_says_so() {
+    let mut limits = ContentLimits::standard();
+    let page = "<p>a<p id=1 id=2 class=b title=c>d";
+    let whole = "html{head body{p{\"a\"} p[id=1 class=b title=c]{\"d\"}}}";
+    let (nodes, extent) = parse_html_nodes_within(page, &limits);
+    assert_eq!((outline(&nodes, true).as_str(), extent), (whole, Extent::Whole));
+
+    limits.attributes = 2;
+    let (nodes, extent) = parse_html_nodes_within(page, &limits);
+    assert_eq!(
+        outline(&nodes, true),
+        "html{head body{p{\"a\"} p[id=1 class=b]{\"d\"}}}"
+    );
+    assert_eq!(extent, Extent::Cut(Limit::Attributes));
+
+    // The document, html, head, body, p and its text.
+    limits.nodes = 6;
+    let (nodes, extent) = parse_html_nodes_within(page, &limits);
+    assert_eq!(outline(&nodes, true), "html{head body{p{\"a\"}}}");
+    assert_eq!(extent, Extent::Cut(Limit::Nodes));
+
+    limits.input_bytes = 4;
+    let (nodes, extent) = parse_html_nodes_within(page, &limits);
+    assert_eq!(outline(&nodes, true), "html{head body{p{\"a\"}}}");
+    assert_eq!(extent, Extent::Cut(Limit::InputBytes));
 }

@@ -23,6 +23,34 @@ fn the_first_device_makes_the_account_and_a_second_one_joins_with_a_code() {
     assert_eq!(again.info().unwrap().device, second.info().unwrap().device);
 }
 
+/// The folder of the account is a synced one, and a new computer has a part of it. A second account would lie where the first one arrives.
+#[test]
+fn no_second_account_is_made_where_a_part_of_one_has_arrived() {
+    let dir = folder();
+    let owner = Computer::new(dir.path(), "laptop").connect().unwrap();
+    let space = owner.space("notes", true).unwrap();
+    space.drive().unwrap().put("a.txt", b"hello").unwrap();
+    space.create_link("a.txt", &LinkSettings::default()).unwrap();
+    let code = owner.invite_device().unwrap();
+    for part in ["people", "s", "links"] {
+        let here = folder();
+        copy_tree(&dir.path().join(part), &here.path().join(part));
+        let first = here.path().join("people/000000000000.json");
+        if first.exists() {
+            std::fs::remove_file(&first).unwrap();
+        }
+        let phone = Computer::new(here.path(), "phone");
+        for _ in 0..2 {
+            assert!(matches!(phone.connect(), Err(DriveError::NotArrived { .. })), "{part}");
+            assert!(matches!(phone.join(&code), Err(DriveError::NotArrived { .. })), "{part}");
+        }
+        assert!(!first.exists(), "{part}: nothing was made");
+        copy_tree(dir.path(), here.path());
+        assert!(matches!(phone.connect(), Err(DriveError::Locked { .. })), "{part}");
+        assert_eq!(phone.join(&code).unwrap().space_names().unwrap(), ["notes"], "{part}");
+    }
+}
+
 #[test]
 fn a_code_works_once_and_a_damaged_one_not_at_all() {
     let dir = folder();

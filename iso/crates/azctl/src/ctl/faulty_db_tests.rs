@@ -137,3 +137,23 @@ pub(crate) fn fail_once(needle: &'static str) -> Fail {
         body.contains(needle) && !done.swap(true, std::sync::atomic::Ordering::SeqCst)
     })
 }
+
+/// Signs the rows a test wrote with SQL, as azctl signs the ones it writes, and names the first
+/// generation of the token master when the database names none.
+pub(crate) async fn sign_rows(ctl: &Ctl) {
+    let master = ctl.token_master().expect("the test's token master");
+    if ctl.generations().await.expect("the generations").is_empty() {
+        let root = azlin_proto::master::GenerationRow::root(&master, 1);
+        ctl.client
+            .execute(
+                super::control::INSERT_GENERATION,
+                super::control::generation_args(&root),
+            )
+            .await
+            .expect("the first generation");
+    }
+    let held = std::slice::from_ref(&master);
+    azlin_proto::rowsig::resign_all(&ctl.client, held, &master, 1, true)
+        .await
+        .expect("the rows are signed");
+}

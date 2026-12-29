@@ -136,8 +136,7 @@ fn rf31_flash_of_a_cancelled_run_starts_nothing() {
         &Walls::of(Labelled::Stop, &claim, Vec::new(), Vec::new()),
         "",
         &[],
-        None,
-        true,
+        Answer::Nobody,
         false,
     )
     .expect_err("a cancelled run");
@@ -305,7 +304,9 @@ fn x_delta_struct_kit_5_a_stopped_move_does_not_wait_for_the_destination_or_the_
     use std::time::Duration;
     azinit::util::install_crypto_provider();
     let dir = tempfile::tempdir().unwrap();
-    super::super::schema::tests::with_db_vars(dir.path(), "trial", &[], |ctl| async move {
+    let master = azlin_proto::master::MasterKey::new(0, [3; 32]).entry();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master)];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
         ctl.apply_schema().await.unwrap();
         for sql in [
             "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'e', 'k', 1)",
@@ -313,6 +314,7 @@ fn x_delta_struct_kit_5_a_stopped_move_does_not_wait_for_the_destination_or_the_
         ] {
             ctl.client.execute(sql, vec![]).await.unwrap();
         }
+        crate::ctl::faulty_db_tests::sign_rows(&ctl).await;
         // a node that told nothing: a move that goes on waits for it
         let waiting = tokio::time::timeout(
             Duration::from_millis(500),

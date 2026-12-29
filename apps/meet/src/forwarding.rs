@@ -372,7 +372,8 @@ pub(crate) fn replan(s: &mut MeetState) -> bool {
     if plan == s.plan {
         return false;
     }
-    s.plan = plan;
+    s.plan_before = std::mem::replace(&mut s.plan, plan);
+    s.plan_since = now_ms(s);
     let view: &MeetState = s;
     let name = |key: u64| name_of(view, key);
     eprintln!(
@@ -560,8 +561,11 @@ pub(crate) fn receive_item(
     let bytes = event.data.as_slice();
     if event.kind == IrohEventKind::Message {
         // A direct call's hello, answer or roster, from a peer or a connection still waiting.
-        if let Some(msg) = direct::decode(bytes) {
-            return direct_call::on_message(s, conn, msg);
+        match direct::decode(bytes) {
+            direct::Decoded::Message(msg) => return direct_call::on_message(s, conn, msg),
+            direct::Decoded::OtherVersion => return direct_call::on_other_version(s, conn),
+            direct::Decoded::Damaged => return false,
+            direct::Decoded::NotDirect => {}
         }
         // A chat message over the peers.
         if let Some(record) = chatroom::ChatRecord::decode(bytes) {
@@ -638,6 +642,36 @@ pub(crate) fn receive_item(
     }
 }
 
+/// How long the plan before the current one still counts, ms: a report reaches the others at
+/// different times, so for a moment they send by another plan than this side has.
+const OLD_PLAN_MS: u64 = 3_000;
+
+/// Whether the plan has `origin`'s sound and pictures reach this side through connection `conn`.
+///
+/// An envelope says itself whose media it holds. In a call where everyone is connected to everyone
+/// nobody passes anything on, so no envelope counts; in a larger one only the peer that the plan
+/// names for this origin is believed. Else anybody in the call could speak as anybody else.
+fn passes_on(s: &MeetState, conn: u64, origin: u64) -> bool {
+    let Some(from) = s.remotes.iter().find(|r| r.handle == conn).map(|r| r.key) else {
+        return false;
+    };
+    let names = |plan: &routes::Plan| plan.parent(s.me, origin) == Some(from);
+    let old_counts = now_ms(s).saturating_sub(s.plan_since) < OLD_PLAN_MS;
+    names(&s.plan) || (old_counts && names(&s.plan_before))
+}
+
+/// Media of `origin` came over a connection that has no part in it: it is dropped, and said once.
+fn refuse_media(s: &mut MeetState, conn: u64, origin: u64) {
+    if s.relay.refused.insert((conn, origin)) {
+        eprintln!(
+            "[azmeet] {}: {} sends media as {:?} and is not the one who passes it on: dropped",
+            s.name,
+            name_of_handle(s, conn),
+            name_of(s, origin)
+        );
+    }
+}
+
 /// An item a forwarder passed on through connection `conn` (`envelope` is all of it): someone's
 /// media, a keyframe request on its way to the origin, or a child's acknowledgement of a stream
 /// this side passes on.
@@ -660,12 +694,20 @@ pub(crate) fn receive_relayed(
         };
     }
     if relayed.track == AUDIO_TRACK {
+        if !passes_on(s, conn, origin) {
+            refuse_media(s, conn, origin);
+            return false;
+        }
         let stage_moved = receive_audio(s, origin, relayed.inner);
         pass_on_audio(s, endpoint, origin, conn, Carried::Relayed(envelope));
         return stage_moved && speaker_moved(s);
     }
     match video_wire::decode_message(relayed.inner) {
         Some(Message::Packet(header, payload)) => {
+            if !passes_on(s, conn, origin) {
+                refuse_media(s, conn, origin);
+                return false;
+            }
             let new_tile = take_video(s, endpoint, origin, conn, &header, payload, pictures);
             pass_on_video(
                 s,
@@ -996,3 +1038,7 @@ pub(crate) fn peer_row(s: &MeetState, r: &Remote) -> routes::PeerRow {
         from,
     }
 }
+
+#[cfg(test)]
+#[path = "forwarding_test.rs"]
+mod forwarding_test;

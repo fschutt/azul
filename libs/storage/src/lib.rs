@@ -85,6 +85,8 @@ pub mod keyring;
 pub mod keyring_places;
 /// Named maximums for numbers somebody else wrote: what an object may weigh before it is read.
 pub mod limits;
+/// Which symbolic links a folder on this computer is read and written through.
+pub mod links;
 pub mod local;
 /// Locks every process of this user shares: the OS's own file lock, dropped with its process.
 pub mod lock;
@@ -126,6 +128,8 @@ pub mod scrub;
 /// Where an object's bytes lie in an Azlin server's 4 + 2 code: chunks and data shards.
 pub mod shards;
 pub mod sigv4;
+/// Folders that nobody else may write into: the system starts programs from them.
+pub mod start_places;
 pub mod tables;
 pub mod time;
 pub mod transfer;

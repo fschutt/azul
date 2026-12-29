@@ -317,6 +317,57 @@ fn an_ack_with_another_hash_is_not_believed() {
     assert_eq!((report.verified, report.deleted), (1, 1), "{report:?}");
 }
 
+/// The program that uploads can write in the spool: it puts another file in place of the message, uploads that and
+/// says so truthfully. The message is in no storage, so it stays on the server.
+#[test]
+fn a_file_that_was_exchanged_in_the_spool_does_not_delete_the_message() {
+    let mut h = harness_with(0, Backlog::Undecided, true, 0);
+    h.pass();
+    h.clock.advance(1);
+    let email = h.deliver(b"Subject: x\r\n\r\ny\r\n");
+    h.pass();
+    let name = h.sealed_names().remove(0);
+    fs::write(h.paths.spool.join(format!("{name}.azx")), b"something else").unwrap();
+    h.azdrive();
+    let report = h.pass();
+    assert_eq!((report.verified, report.deleted), (0, 0), "{report:?}");
+    assert!(report.errors.iter().any(|e| e.starts_with("file-changed:")), "{report:?}");
+    assert!(h.stand.has(ADDRESS, &email));
+    let again = h.sealed_names();
+    assert_eq!(again.len(), 1);
+    assert_ne!(again[0], name, "what lies under the old name in the storage is not the message");
+    assert_eq!(h.open(&again[0]).1, b"Subject: x\r\n\r\ny\r\n");
+    h.azdrive();
+    let report = h.pass();
+    assert_eq!((report.verified, report.deleted), (1, 1), "{report:?}");
+}
+
+/// The same exchange in the moment after a crash, when the journal has no line yet that the file is there, and
+/// after a rotation of the journal.
+#[test]
+fn an_exchanged_file_is_not_taken_for_the_message_after_a_crash_or_a_rotation() {
+    let mut h = harness_with(0, Backlog::Undecided, true, 0);
+    h.pass();
+    h.clock.advance(1);
+    let email = h.deliver(b"Subject: x\r\n\r\ny\r\n");
+    h.pass();
+    let name = h.sealed_names().remove(0);
+    let mut journal = Journal::open(&h.paths.state).unwrap();
+    let digest = journal.item(&h.id(), &email).unwrap().digest.clone();
+    assert!(digest.is_some());
+    let mut ev = crate::journal::Event::new(T0 + 2, &h.id(), Step::Sealing).email(&email).object(&name);
+    ev.v.clone_from(&digest);
+    journal.append(&ev).unwrap();
+    assert!(journal.rotate_if_over(0, T0 + 3).unwrap());
+    assert_eq!(journal.item(&h.id(), &email).unwrap().digest, digest);
+    drop(journal);
+    fs::write(h.paths.spool.join(format!("{name}.azx")), b"something else").unwrap();
+    h.restart();
+    h.pass();
+    assert_eq!(h.open(&h.sealed_names()[0]).1, b"Subject: x\r\n\r\ny\r\n");
+    assert!(h.stand.has(ADDRESS, &email));
+}
+
 #[test]
 fn an_ack_for_another_object_or_a_broken_ack_is_not_believed() {
     let mut h = harness_with(0, Backlog::Undecided, true, 0);
@@ -476,7 +527,8 @@ fn a_crash_between_the_file_and_its_line_finds_the_file_again() {
             &crate::journal::Event::new(T0 + 2, &h.id(), Step::Sealing)
                 .email(&email)
                 .hash(&item.hash)
-                .object(&name),
+                .object(&name)
+                .value(item.digest.as_deref().unwrap()),
         )
         .unwrap();
     drop(journal);

@@ -1,5 +1,5 @@
-//! The safety words of version 2 of a direct call (CRYPTO-43d): sixteen words, 128 bits of the
-//! digest of both endpoint ids, and the four words of version 1 kept for a peer that shows no more.
+//! The safety words of a direct call (CRYPTO-43d): sixteen words, 128 bits of the digest of both
+//! endpoint ids, whatever the other side says. And who may be asked about in a call.
 
 use super::*;
 
@@ -10,113 +10,98 @@ const BEN: &str = "a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a
 const ADA_BEN_BYTES: [usize; 16] = [142, 7, 81, 152, 92, 163, 186, 181, 23, 53, 148, 237, 180, 203, 93, 80];
 
 #[test]
-fn the_words_of_version_2_are_sixteen_words_of_eight_bits_each() {
-    assert_eq!(SAFETY_WORDS_V2, 16);
+fn a_call_shows_sixteen_words_of_eight_bits_each() {
+    assert_eq!(SAFETY_WORDS, 16);
     assert_eq!(WORDS.len(), 256, "one word for each value of a byte");
-    assert_eq!(SAFETY_WORDS_V2 * 8, 128, "128 bits of the digest");
-    let words = safety_words_v2(ADA, BEN);
-    assert_eq!(words.len(), SAFETY_WORDS_V2);
-    assert!(words.iter().all(|w| WORDS.contains(w)), "{words:?}");
+    assert_eq!(SAFETY_WORDS * 8, 128, "128 bits of the digest");
+    let words = safety_words(ADA, BEN);
+    assert_eq!(words.split(' ').count(), SAFETY_WORDS);
+    assert!(words.split(' ').all(|w| WORDS.contains(&w)), "{words:?}");
 }
 
 #[test]
 fn the_words_are_the_first_sixteen_bytes_of_the_digest_of_both_ids() {
     let expected: Vec<&str> = ADA_BEN_BYTES.iter().map(|i| WORDS[*i]).collect();
-    assert_eq!(safety_words_v2(ADA, BEN), expected);
+    assert_eq!(safety_words(ADA, BEN), expected.join(" "));
 }
 
 #[test]
 fn both_sides_see_the_same_sixteen_words_whoever_called_and_in_any_case() {
-    assert_eq!(safety_words_v2(ADA, BEN), safety_words_v2(BEN, ADA));
-    assert_eq!(safety_words_v2(&ADA.to_uppercase(), BEN), safety_words_v2(ADA, BEN));
+    assert_eq!(safety_words(ADA, BEN), safety_words(BEN, ADA));
+    assert_eq!(safety_words(&ADA.to_uppercase(), BEN), safety_words(ADA, BEN));
 }
 
 #[test]
 fn another_id_gives_other_words_in_most_places() {
     let other = BEN.replace('a', "b");
-    let same = safety_words_v2(ADA, BEN)
-        .iter()
-        .zip(safety_words_v2(ADA, &other))
-        .filter(|(a, b)| *a == b)
-        .count();
+    let (one, two) = (safety_words(ADA, BEN), safety_words(ADA, &other));
+    let same = one.split(' ').zip(two.split(' ')).filter(|(a, b)| a == b).count();
     assert!(same <= 2, "{same} of 16 words stayed the same");
 }
 
-#[test]
-fn the_words_of_version_2_are_not_the_words_of_version_1_with_more_after_them() {
-    let old = safety_words(ADA, BEN);
-    let new = safety_words_v2(ADA, BEN);
-    assert_ne!(&new[..4], &old[..], "another label and another hash: a version 1 collision does not carry over");
+/// The bytes of a direct-call message of `version`.
+fn message(version: u8, json: &str) -> Vec<u8> {
+    let mut bytes = vec![KIND_DIRECT, version];
+    bytes.extend_from_slice(json.as_bytes());
+    bytes
 }
 
 #[test]
-fn a_peer_of_version_1_gets_four_words_and_a_pair_of_version_2_sixteen() {
-    let old = words_for(ADA, BEN, 0);
-    assert_eq!(old, words_line(safety_words(ADA, BEN)), "a message with no version reads as 0");
-    assert_eq!(old.split(' ').count(), 4);
-    assert_eq!(words_for(ADA, BEN, SAFETY_V1), old);
-    let new = words_for(ADA, BEN, SAFETY_V2);
-    assert_eq!(new.split(' ').count(), 16);
-    assert_eq!(new, safety_words_v2(ADA, BEN).join(" "));
-    assert_eq!(words_for(ADA, BEN, SAFETY_V2 + 1), new, "a later version is at least as strong as 2");
-    assert_eq!(words_for(BEN, ADA, SAFETY_V1), old, "the old words stay the same on both sides");
+fn a_message_of_a_version_with_fewer_words_is_no_call() {
+    let hello = r#"{"t":"hello","name":"Ada","ticket":"endpointxyz","safety":1}"#;
+    let accept = r#"{"t":"accept","name":"Ben","ticket":"endpointabc"}"#;
+    for json in [hello, accept] {
+        for version in [0, 1, DIRECT_VERSION + 1] {
+            assert_eq!(decode(&message(version, json)), Decoded::OtherVersion, "version {version}: {json}");
+        }
+    }
+    assert_eq!(decode(&message(DIRECT_VERSION, "{")), Decoded::Damaged);
+    assert_eq!(decode(&[KIND_DIRECT]), Decoded::Damaged);
+    assert_eq!(decode(&[1, DIRECT_VERSION]), Decoded::NotDirect);
 }
 
 #[test]
-fn a_hello_of_version_1_has_no_version_and_reads_as_such() {
-    let old = br#"{"t":"hello","name":"Ada","ticket":"endpointxyz"}"#;
-    let mut bytes = vec![KIND_DIRECT, DIRECT_VERSION];
-    bytes.extend_from_slice(old);
-    assert_eq!(
-        decode(&bytes),
-        Some(DirectMsg::Hello { name: "Ada".into(), ticket: "endpointxyz".into(), safety: 0 })
-    );
-    let mut accept = vec![KIND_DIRECT, DIRECT_VERSION];
-    accept.extend_from_slice(br#"{"t":"accept","name":"Ben","ticket":"endpointabc"}"#);
-    assert_eq!(
-        decode(&accept),
-        Some(DirectMsg::Accept { name: "Ben".into(), ticket: "endpointabc".into(), safety: 0 })
-    );
+fn what_is_sent_reads_back() {
+    let messages = [
+        DirectMsg::Hello { name: "Ada".into(), ticket: "endpointxyz".into() },
+        DirectMsg::Accept { name: "Ben".into(), ticket: "endpointabc".into() },
+        DirectMsg::Decline { busy: true },
+        DirectMsg::Roster { peers: vec![person(1)] },
+        DirectMsg::Expect { peer: person(2) },
+    ];
+    for msg in messages {
+        let bytes = encode(&msg);
+        assert_eq!(&bytes[..2], &[KIND_DIRECT, DIRECT_VERSION]);
+        assert_eq!(decode(&bytes), Decoded::Message(msg));
+    }
 }
 
-/// What a peer of version 1 reads: the messages without the `safety` field, and nothing that
-/// denies an unknown one.
-#[derive(Debug, PartialEq, serde::Deserialize)]
-#[serde(tag = "t", rename_all = "snake_case")]
-enum OldMsg {
-    Hello { name: String, ticket: String },
-    Accept { name: String, ticket: String },
+fn person(n: usize) -> RosterPeer {
+    RosterPeer { id: format!("{n:064x}"), name: format!("Person {n}"), ticket: format!("endpoint{n}") }
 }
 
 #[test]
-fn a_peer_of_version_1_reads_the_hello_and_the_accept_of_version_2() {
-    let hello = encode(&DirectMsg::Hello { name: "Ada".into(), ticket: "endpointxyz".into(), safety: SAFETY_V2 });
-    let text = std::str::from_utf8(&hello[2..]).expect("JSON");
-    assert!(text.contains("\"safety\":2"), "{text}");
-    assert_eq!(
-        serde_json::from_str::<OldMsg>(text).ok(),
-        Some(OldMsg::Hello { name: "Ada".into(), ticket: "endpointxyz".into() })
-    );
-    let accept = encode(&DirectMsg::Accept { name: "Ben".into(), ticket: "endpointabc".into(), safety: SAFETY_V2 });
-    let text = std::str::from_utf8(&accept[2..]).expect("JSON");
-    assert_eq!(
-        serde_json::from_str::<OldMsg>(text).ok(),
-        Some(OldMsg::Accept { name: "Ben".into(), ticket: "endpointabc".into() })
-    );
+fn a_call_asks_about_a_few_people_and_about_each_once() {
+    let mut call = DirectState { in_call: true, ..DirectState::default() };
+    let asked = (0..1000).filter(|n| call.brings("Ben", person(*n), Way::WeDial) == Named::Asked).count();
+    assert_eq!(asked, MOST_NEWCOMERS);
+    // Who was turned down is not asked about again, and leaves no place for the next one.
+    for newcomer in &mut call.newcomers {
+        newcomer.answer = Answer::TurnedDown;
+    }
+    assert_eq!(call.brings("Ben", person(0), Way::TheyDial), Named::Known);
+    assert_eq!(call.brings("Ben", person(2000), Way::TheyDial), Named::TooMany);
+    assert!(call.asks_about().is_none());
 }
 
 #[test]
-fn a_call_goes_on_with_the_words_of_the_version_the_callee_showed() {
-    let out = Outgoing {
-        address: String::new(),
-        handle: Some(1),
-        id: Some(BEN.into()),
-        words: words_for(ADA, BEN, SAFETY_V2),
-        words_v1: words_for(ADA, BEN, SAFETY_V1),
-        since_ms: 0,
-        accepted_meanwhile: Vec::new(),
-    };
-    assert_eq!(out.words_after(SAFETY_V2).split(' ').count(), 16);
-    assert_eq!(out.words_after(0).split(' ').count(), 4, "an Accept of version 1 has no version");
-    assert_eq!(out.words_after(SAFETY_V1), words_line(safety_words(ADA, BEN)));
+fn a_name_without_an_address_of_one_computer_is_nobody() {
+    let mut call = DirectState { in_call: true, ..DirectState::default() };
+    let list = RosterPeer { ticket: "a".repeat(MOST_TICKET_CHARS + 1), ..person(1) };
+    let none = RosterPeer { ticket: String::new(), ..person(1) };
+    let no_id = RosterPeer { id: "192.168.1.1".into(), ..person(1) };
+    for nobody in [list, none, no_id] {
+        assert_eq!(call.brings("Ben", nobody, Way::WeDial), Named::NoAddress);
+    }
+    assert!(call.newcomers.is_empty());
 }

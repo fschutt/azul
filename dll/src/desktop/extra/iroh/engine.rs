@@ -49,7 +49,7 @@ const FRAME_PRIORITY: i32 = 0;
 const MESSAGE_PRIORITY: i32 = 1;
 const CLOSED_BY_APP: u32 = 0;
 const PROTOCOL_VIOLATION: u32 = 1;
-/// The close code of a connection from a peer not in the allowed list.
+/// The close code of a connection of a peer not in the allowed list.
 const NOT_ALLOWED: u32 = 2;
 /// The close code of a connection for which there is no seat ([`Limits::seats`]).
 const TOO_MANY: u32 = 3;
@@ -426,12 +426,40 @@ impl Engine {
     }
 
     /// Restricts incoming connections to `peers` (`None` allows all); parse failures leave the set unchanged.
+    ///
+    /// Who is not in the new list is out at once: the connections that came from them end, and so do those that this side made to somebody
+    /// who was in the list before. Example: the owner of a shared folder removes a person whose computer is connected; nothing more of that person
+    /// reaches the app and nothing more goes to them. A connection that the app itself makes to somebody who never was in a list stays.
     pub(super) fn set_allowed_peers(&self, peers: Option<Vec<String>>) -> Result<(), String> {
         let allowed = match peers {
             Some(peers) => Some(endpoint_ids(peers.iter().map(String::as_str))?),
             None => None,
         };
-        *lock(&self.state.allowed) = allowed;
+        let before = std::mem::replace(&mut *lock(&self.state.allowed), allowed.clone());
+        let Some(allowed) = allowed else {
+            return Ok(());
+        };
+        let was_removed = |who: &EndpointId| !allowed.contains(who) && before.as_ref().is_some_and(|before| before.contains(who));
+        let out: Vec<u64> = lock(&self.state.peers)
+            .values()
+            .filter(|peer| {
+                let who = peer.conn.remote_id();
+                was_removed(&who) || (peer.seat.is_some() && !allowed.contains(&who))
+            })
+            .map(|peer| peer.id)
+            .collect();
+        // (inside the runtime's context, as the closing of a connection expects to be)
+        let _inside = runtime()?.enter();
+        for peer in out {
+            self.state.end_not_allowed(peer);
+        }
+        lock(&self.state.requests).retain(|who, conn| {
+            let stays = !was_removed(who);
+            if !stays {
+                conn.close(VarInt::from_u32(NOT_ALLOWED), b"not an allowed peer");
+            }
+            stays
+        });
         Ok(())
     }
 
@@ -468,7 +496,9 @@ impl Engine {
         let state = self.state.clone();
         runtime.spawn(async move {
             match endpoint.connect(addr, &alpn).await {
-                Ok(conn) => adopt(&state, conn, None),
+                Ok(conn) => {
+                    adopt(&state, conn, None);
+                }
                 Err(e) => state.push(IrohEvent::new(
                     IrohEventKind::Error,
                     0,
@@ -602,15 +632,7 @@ impl Engine {
         let Some(peer) = lock(&self.state.peers).remove(&peer) else {
             return false;
         };
-        {
-            let mut events = lock(&self.state.events);
-            peer.ended.set();
-            events.retain(|waiting| waiting.event.kind != IrohEventKind::Message || waiting.event.peer != peer.id);
-        }
-        lock(&self.state.frames).retain(|(of, _), _| *of != peer.id);
-        for slot in lock(&peer.tracks).values() {
-            lock(&slot.pending).take();
-        }
+        self.state.forget(&peer);
         // the sending task closes the connection, and this one does when the word does not arrive
         let conn = peer.conn.clone();
         match runtime() {
@@ -740,6 +762,29 @@ impl State {
             .is_none_or(|allowed| allowed.contains(peer))
     }
 
+    /// The application is done with `peer`: what waits of it is not told, and the frames that wait for it are not sent.
+    fn forget(&self, peer: &Peer) {
+        {
+            let mut events = lock(&self.events);
+            peer.ended.set();
+            events.retain(|waiting| waiting.event.kind != IrohEventKind::Message || waiting.event.peer != peer.id);
+        }
+        lock(&self.frames).retain(|(of, _), _| *of != peer.id);
+        for slot in lock(&peer.tracks).values() {
+            lock(&slot.pending).take();
+        }
+    }
+
+    /// Ends the connection of a peer that may not be connected any more: at once, without a last word.
+    fn end_not_allowed(&self, peer: u64) {
+        let Some(peer) = lock(&self.peers).remove(&peer) else {
+            return;
+        };
+        // (closed before the sending task sees the end and closes with its own code)
+        peer.conn.close(VarInt::from_u32(NOT_ALLOWED), b"not an allowed peer");
+        self.forget(&peer);
+    }
+
     fn push(&self, event: IrohEvent) {
         self.push_held(event, HeldBack::default());
     }
@@ -852,8 +897,8 @@ impl Peer {
     }
 }
 
-/// A connection becomes a peer. `seat`: its place among the connections from others (none for one this side made).
-fn adopt(state: &Arc<State>, conn: Connection, seat: Option<OwnedSemaphorePermit>) {
+/// A connection becomes a peer, whose number is the answer. `seat`: its place among the connections from others (none for one this side made).
+fn adopt(state: &Arc<State>, conn: Connection, seat: Option<OwnedSemaphorePermit>) -> u64 {
     let id = state.next_peer.fetch_add(1, Ordering::Relaxed);
     let (messages, outbox) = mpsc::unbounded_channel();
     let from_others = state.limits.seats - state.seats.available_permits();
@@ -898,6 +943,7 @@ fn adopt(state: &Arc<State>, conn: Connection, seat: Option<OwnedSemaphorePermit
         lock(&state.frames).retain(|(peer, _), _| *peer != id);
         state.push_about(&peer, IrohEventKind::PeerDisconnected, reason.to_string());
     });
+    id
 }
 
 /// The request connection to `addr`'s peer: the kept one while it is open, else a new one.
@@ -1025,7 +1071,13 @@ fn take_in(state: &Arc<State>, conn: Connection) {
         return;
     }
     match state.seats.clone().try_acquire_owned() {
-        Ok(seat) => adopt(state, conn, Some(seat)),
+        Ok(seat) => {
+            let id = adopt(state, conn, Some(seat));
+            // The list may be a new one since the look at it above. `set_allowed_peers` ends the peers it finds, and this one was not there yet.
+            if !state.accepts(&peer) {
+                state.end_not_allowed(id);
+            }
+        }
         Err(_) => {
             conn.close(VarInt::from_u32(TOO_MANY), b"too many connections");
             state.push_about_stranger(format!("refused a connection from {peer}: there are {} already", state.limits.seats));
@@ -1819,3 +1871,7 @@ mod local_discovery_tests;
 #[cfg(test)]
 #[path = "flood_test.rs"]
 mod flood_test;
+
+#[cfg(test)]
+#[path = "allowed_test.rs"]
+mod allowed_test;

@@ -68,7 +68,7 @@ use crate::{
     net,
     pim::{self, Names, Pim},
     secrets::{self, KeyringChoice, KeyringStore, PASSWORD_ENTRY},
-    sender::{AzMailSubmitter, Which},
+    sender::{AzMailSubmitter, Which, REPORTS_DIR},
     sent::SentRegistry,
     single::{self, Asked, Now, Sent, Waiting},
     smtp::{self, Smtp},
@@ -1009,37 +1009,57 @@ pub enum Off {
     StillSending,
 }
 
-/// The mail of the bridge that waits to be sent. An entry that cannot be read counts: nobody knows that it went out.
+/// The mail of the bridge that waits to be sent. An entry that cannot be read counts: nobody knows that it went out. So does all the mail
+/// in the folder when the settings cannot be read, which say whose it is: the bridge can be turned off and removed all the same.
 ///
 /// # Errors
 ///
-/// The settings or the folder of the mail cannot be read.
+/// The folder of the mail cannot be read.
 pub fn waiting(options: &Options) -> Result<Waiting, String> {
     let state = state_of(options)?;
-    let Some(config) = BridgeConfig::load(&state).map_err(|e| e.to_string())? else {
-        return Ok(Waiting::default());
+    let accounts = match BridgeConfig::load(&state) {
+        Ok(Some(config)) => vec![config.account],
+        Ok(None) => Vec::new(),
+        Err(_) => accounts_in_spool(&state)?,
     };
-    waiting_of(&state, &config.account)
+    let mut all = Waiting::default();
+    for account in accounts {
+        let left = waiting_of(&state, &account)?;
+        all.mails += left.mails;
+        if all.why.is_empty() {
+            all.why = left.why;
+        }
+    }
+    Ok(all)
+}
+
+/// Every account that has a folder in the spool.
+fn accounts_in_spool(state: &Path) -> Result<Vec<String>, String> {
+    let entries = entries_of(&state.join(config::SPOOL_DIR))?;
+    Ok(entries.iter().filter(|entry| entry.is_dir()).filter_map(|entry| Some(entry.file_name()?.to_str()?.to_string())).collect())
+}
+
+/// What is in `folder`; nothing when it is not there.
+fn entries_of(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", folder.display());
+    match std::fs::read_dir(folder) {
+        Ok(entries) => entries.map(|entry| entry.map(|entry| entry.path()).map_err(failed)).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(failed(e)),
+    }
 }
 
 fn waiting_of(state: &Path, account: &str) -> Result<Waiting, String> {
     use azmail_core::send::{outbox_dir, outbox_entries, OutboxState, RecipientProgress};
     let spool = azmail_core::store::DriveFolder::outside(state.join(config::SPOOL_DIR));
-    let folder = outbox_dir(&spool, account).path();
-    let files = match std::fs::read_dir(&folder) {
-        Ok(files) => files,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Waiting::default()),
-        Err(e) => return Err(format!("{}: {e}", folder.display())),
+    let count = |folder: &Path, kind: &str| -> Result<usize, String> {
+        Ok(entries_of(folder)?.iter().filter(|file| file.extension().is_some_and(|ext| ext == kind)).count())
     };
-    let mut mails = 0usize;
-    for file in files {
-        let file = file.map_err(|e| format!("{}: {e}", folder.display()))?.path();
-        mails += usize::from(file.extension().is_some_and(|ext| ext == "json"));
-    }
+    let mut mails = count(&outbox_dir(&spool, account).path(), "json")?;
     let mut why = String::new();
     for entry in outbox_entries(&spool, account) {
         match entry.state {
-            // Nobody waits for it any more: the report about it is in the Inbox.
+            // Nobody waits for it any more: the report about it is in the Inbox, or counted below.
             OutboxState::Failed => mails = mails.saturating_sub(1),
             OutboxState::Queued => {
                 let pending = entry.recipients.iter().filter(|r| r.state == RecipientProgress::Pending);
@@ -1049,6 +1069,8 @@ fn waiting_of(state: &Path, account: &str) -> Result<Waiting, String> {
             }
         }
     }
+    // The report that a mail was refused waits for the drive: nobody has heard of it yet.
+    mails += count(&azmail_core::account::account_dir(&spool, account).child(REPORTS_DIR).path(), "eml")?;
     Ok(Waiting { mails, why })
 }
 
@@ -1174,20 +1196,32 @@ fn take_along(state: &Path, old: &str, new: &str) -> std::io::Result<()> {
     if !to.exists() {
         return std::fs::rename(from, to);
     }
-    let (from, to) = (from.join(azmail_core::send::OUTBOX_DIR), to.join(azmail_core::send::OUTBOX_DIR));
-    if !from.is_dir() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(&to)?;
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&from)?.map(|entry| entry.map(|e| e.path())).collect::<Result<_, _>>()?;
-    // the message before the line that names it
-    files.sort_by_key(|file| file.extension().is_some_and(|ext| ext == "json"));
-    for file in files {
-        if let Some(name) = file.file_name() {
-            std::fs::rename(&file, to.join(name))?;
+    for part in [azmail_core::send::OUTBOX_DIR, REPORTS_DIR] {
+        let (from, to) = (from.join(part), to.join(part));
+        if !from.is_dir() {
+            continue;
+        }
+        std::fs::create_dir_all(&to)?;
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&from)?.map(|entry| entry.map(|e| e.path())).collect::<Result<_, _>>()?;
+        // the message before the line that names it
+        files.sort_by_key(|file| file.extension().is_some_and(|ext| ext == "json"));
+        for file in files {
+            if let Some(name) = file.file_name() {
+                std::fs::rename(&file, to.join(name))?;
+            }
         }
     }
     Ok(())
+}
+
+/// The settings before could not be read: they stay beside the new ones. Whose mail waits stood in them, so all of it goes along to
+/// `account`.
+fn put_unreadable_aside(state: &Path, account: &str) -> Result<(), String> {
+    for other in accounts_in_spool(state)? {
+        take_along(state, &other, account).map_err(|e| format!("the mail that waits: {e}"))?;
+    }
+    let file = state.join(config::CONFIG_FILE);
+    std::fs::rename(&file, file.with_extension("json.unreadable")).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// The first free port from `port` on: Proton's bridge has the same first ones, and so has the bridge of another person of
@@ -1223,7 +1257,8 @@ fn port_of(config: &BridgeConfig, server: Server) -> u16 {
     }
 }
 
-/// Writes the settings of this run and makes the password when there is none; answers the new password.
+/// Writes the settings of this run and makes the password when there is none; answers the new password. Settings that cannot be read do
+/// not stop it: setting the bridge up again is the way out of them.
 fn configure(
     options: &Options,
     state: &Path,
@@ -1234,9 +1269,10 @@ fn configure(
     if !address.contains('@') {
         return Err(format!("{address} is not an address"));
     }
-    let mut config = match BridgeConfig::load(state).map_err(|e| e.to_string())? {
-        Some(config) => config,
-        None => BridgeConfig::new(&address),
+    let before = BridgeConfig::load(state);
+    let mut config = match &before {
+        Ok(Some(config)) => config.clone(),
+        Ok(None) | Err(_) => BridgeConfig::new(&address),
     };
     // One that runs holds its ports itself.
     let mut changed = if single::now(state) == Now::Free { free_ports(&mut config) } else { Vec::new() };
@@ -1300,6 +1336,9 @@ fn configure(
         }
     };
     take_along(state, &account_before, &config.account).map_err(|e| format!("the mail that waits: {e}"))?;
+    if before.is_err() {
+        put_unreadable_aside(state, &config.account)?;
+    }
     config.save(state).map_err(|e| e.to_string())?;
     Ok((password, config))
 }

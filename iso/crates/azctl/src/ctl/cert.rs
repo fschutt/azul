@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use azlin_proto::args;
-use azlin_proto::control::Block;
+use azlin_proto::control::{Block, Node};
 use azlin_proto::hrana::Stmt;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
@@ -22,10 +22,12 @@ use serde_json::json;
 use super::acme;
 use super::config::{secret_name, CtlConfig};
 use super::control::Ctl;
+use super::daily::{self, ScheduleFiles};
 use super::keychain;
 use super::out::{self, Action, Progress};
 use super::providers::Api;
 use super::secrets;
+use super::signed::Signed;
 use azinit::util::now;
 
 /// The names the environment's certificate covers: the wildcard for every block and node name
@@ -90,7 +92,7 @@ impl CertSigner {
 /// `box_pubkey`, signed at the block's next version (RC25).
 pub fn seal_rows(
     signer: &CertSigner,
-    blocks: &[Block],
+    blocks: &[Signed<Block>],
     chain_pem: &str,
     key_pem: &str,
     not_after: i64,
@@ -212,7 +214,7 @@ pub fn import_command(cert: &Path, key: &Path) -> String {
 /// signed at its next version, the domain signed too (RC25).
 pub fn seal_domain_rows(
     signer: &CertSigner,
-    blocks: &[Block],
+    blocks: &[Signed<Block>],
     domain: &str,
     chain_pem: &str,
     key_pem: &str,
@@ -258,7 +260,12 @@ fn first_der(pem: &str) -> Option<Vec<u8>> {
 
 /// The state of every block's certificate at `now` (`rows`: block id -> chain PEM; `own`: the
 /// blocks [`served_by_own`] found).
-pub fn states(blocks: &[Block], rows: &[(i64, String)], own: &[i64], now: i64) -> Vec<CertState> {
+pub fn states(
+    blocks: &[Signed<Block>],
+    rows: &[(i64, String)],
+    own: &[i64],
+    now: i64,
+) -> Vec<CertState> {
     blocks
         .iter()
         .map(|b| {
@@ -316,7 +323,7 @@ pub fn reseal_rows(
     key_sealed: &str,
     source_key: &azlin_proto::keys::BoxKey,
     not_after: i64,
-    targets: &[Block],
+    targets: &[Signed<Block>],
 ) -> anyhow::Result<Vec<Stmt>> {
     let key = source_key
         .unseal_b64(key_sealed)
@@ -326,7 +333,7 @@ pub fn reseal_rows(
 }
 
 /// Every block with its `tls_certs` chain (none: no row).
-async fn current(ctl: &Ctl) -> anyhow::Result<(Vec<Block>, Vec<(i64, String)>)> {
+async fn current(ctl: &Ctl) -> anyhow::Result<(Vec<Signed<Block>>, Vec<(i64, String)>)> {
     let blocks = ctl.blocks().await?;
     let rows = ctl
         .rows("select block_id, cert_pem from tls_certs", vec![])
@@ -416,7 +423,7 @@ pub struct NodeCertState {
 /// Each node's own certificate (`certs`: node id and `not_after`) and its renewal (`orders`:
 /// node id, phase, transient attempts, error) at `now`.
 pub fn node_states(
-    nodes: &[azlin_proto::control::Node],
+    nodes: &[Signed<Node>],
     certs: &[(i64, i64)],
     orders: &[(i64, String, i64, Option<String>)],
     now: i64,
@@ -819,7 +826,7 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
     let mut spread: Vec<String> = Vec::new();
     if let (true, Some((source, targets))) = (o.only_when_due, spread_plan(&st)) {
         let src = &blocks[source];
-        let to: Vec<Block> = targets.iter().map(|i| blocks[*i].clone()).collect();
+        let to: Vec<Signed<Block>> = targets.iter().map(|i| blocks[*i].clone()).collect();
         spread = to.iter().map(|b| b.name.clone()).collect();
         a.steps.push(format!(
             "{}'s certificate to {} (its key resealed; no new order)",
@@ -1107,17 +1114,6 @@ async fn issue_failover(
     Ok(a)
 }
 
-/// The files `cert schedule` writes: the job runs `cert renew` and `cert renew --failover` every
-/// day (each does nothing until a certificate is two thirds through its life).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ScheduleFiles {
-    /// `(file name, contents)` in `~/Library/LaunchAgents` (macOS).
-    pub launchd: (String, String),
-    /// `(file name, contents)` of the service and the timer in `~/.config/systemd/user` (Linux).
-    pub systemd_service: (String, String),
-    pub systemd_timer: (String, String),
-}
-
 /// The launchd label of `env`'s renewal job (its plist is `<label>.plist`).
 fn schedule_label(env: &str) -> String {
     format!("io.azlin.cert-renew.{env}")
@@ -1155,7 +1151,8 @@ pub fn schedule_state(
 }
 
 /// The scheduled renewal for `env`, running azctl as `azctl` says (its program, and `--cli` when
-/// that is AzCtl), its output in `log_dir`.
+/// that is AzCtl), its output in `log_dir`: `cert renew` and `cert renew --failover` every day (each does
+/// nothing until a certificate is two thirds through its life).
 pub fn schedule_files(azctl: &[String], env: &str, log_dir: &str) -> anyhow::Result<ScheduleFiles> {
     anyhow::ensure!(
         !env.is_empty()
@@ -1164,60 +1161,16 @@ pub fn schedule_files(azctl: &[String], env: &str, log_dir: &str) -> anyhow::Res
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
         "{env:?}: an environment is a plain name"
     );
-    let sh = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    let xml = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
-    let program = azctl
-        .iter()
-        .map(|w| sh(w.as_str()))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let main = format!("{program} cert renew --env {env} --yes");
-    let failover = format!("{program} cert renew --failover --env {env} --yes");
-    let label = schedule_label(env);
-    let log = format!(
-        "{}/azlin-cert-renew-{env}.log",
-        log_dir.trim_end_matches('/')
-    );
-    // both run whatever the first does: the failover domain's renews while Cloudflare is down
-    let plist = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>{label}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/bin/sh</string>
-    <string>-c</string>
-    <string>{cmd}</string>
-  </array>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key>
-    <integer>4</integer>
-    <key>Minute</key>
-    <integer>17</integer>
-  </dict>
-  <key>StandardOutPath</key>
-  <string>{log}</string>
-  <key>StandardErrorPath</key>
-  <string>{log}</string>
-</dict>
-</plist>
-"#,
-        cmd = xml(&format!("{main}; {failover}")),
-        log = xml(&log),
-    );
+    let main = daily::command(azctl, &["cert", "renew", "--env", env, "--yes"]);
+    let failover = daily::command(azctl, &["cert", "renew", "--failover", "--env", env, "--yes"]);
+    let log = |name: &str| format!("{}/azlin-cert-{name}-{env}.log", log_dir.trim_end_matches('/'));
     // `-`: a failed first renewal does not stop the second (systemd runs them in order)
     let service = format!(
         "[Unit]\nDescription=Azlin: renew the {env} certificates (azctl cert renew)\n\
          Wants=network-online.target\nAfter=network-online.target\n\n\
-         [Service]\nType=oneshot\nExecStart=-{main}\nExecStart={failover}\n"
+         [Service]\nType=oneshot\nExecStart=-{}\nExecStart={}\n",
+        daily::exec_line(&main),
+        daily::exec_line(&failover)
     );
     let timer = format!(
         "[Unit]\nDescription=Azlin: renew the {env} certificates every day\n\n\
@@ -1225,7 +1178,11 @@ pub fn schedule_files(azctl: &[String], env: &str, log_dir: &str) -> anyhow::Res
          [Install]\nWantedBy=timers.target\n"
     );
     Ok(ScheduleFiles {
-        launchd: (format!("{label}.plist"), plist),
+        // an agent of launchd starts one program, so each command has its own: the failover domain's renews while Cloudflare is down
+        launchd: vec![
+            daily::agent(&schedule_label(env), &main, (4, 17), &log("renew")),
+            daily::agent(&format!("io.azlin.cert-renew-failover.{env}"), &failover, (4, 47), &log("renew-failover")),
+        ],
         systemd_service: (format!("azlin-cert-renew-{env}.service"), service),
         systemd_timer: (schedule_timer(env), timer),
     })
@@ -1246,14 +1203,11 @@ pub fn schedule(env: &str, dry_run: bool) -> anyhow::Result<Action> {
     let files = schedule_files(&azctl, env, &log_dir)?;
     let (dir, written, load) = if mac {
         let dir = format!("{home}/Library/LaunchAgents");
-        let load = format!("launchctl bootstrap gui/$(id -u) {dir}/{}", files.launchd.0);
-        (dir, vec![files.launchd.clone()], load)
+        let load = daily::load_agents(&dir, &files.launchd);
+        (dir, files.launchd.clone(), load)
     } else {
         let dir = format!("{home}/.config/systemd/user");
-        let load = format!(
-            "systemctl --user daemon-reload && systemctl --user enable --now {}",
-            files.systemd_timer.0
-        );
+        let load = daily::load_timer(&files.systemd_timer.0);
         let units = vec![files.systemd_service.clone(), files.systemd_timer.clone()];
         (dir, units, load)
     };
@@ -1356,8 +1310,8 @@ mod tests {
 
     use super::*;
 
-    fn block(id: i64, key: &BoxKey) -> Block {
-        Block {
+    fn block(id: i64, key: &BoxKey) -> Signed<Block> {
+        Signed::for_test(Block {
             id,
             name: format!("b{id}"),
             endpoint: format!("https://b{id}.s3-trial.azlin.io"),
@@ -1366,7 +1320,7 @@ mod tests {
             m: 0,
             created_at: 0,
             backend: "local".into(),
-        }
+        })
     }
 
     fn text(v: &Value) -> String {
@@ -1459,7 +1413,8 @@ mod tests {
             "/Users/op/Library/Logs",
         )
         .unwrap();
-        let (name, plist) = &f.launchd;
+        let [(name, plist), (failover_name, failover)] = &f.launchd[..] else { panic!("two agents: {f:?}") };
+        assert_eq!(failover_name, "io.azlin.cert-renew-failover.trial.plist");
         assert_eq!(name, "io.azlin.cert-renew.trial.plist");
         assert!(
             plist.contains("<string>io.azlin.cert-renew.trial</string>"),
@@ -1470,16 +1425,17 @@ mod tests {
             "{plist}"
         );
         assert!(
-            plist.contains("'/opt/azlin bin/azctl' cert renew --env trial --yes"),
-            "the path quoted for the shell: {plist}"
+            plist.contains("    <string>/opt/azlin bin/azctl</string>\n    <string>cert</string>\n    <string>renew</string>\n    <string>--env</string>\n"),
+            "each word by itself: {plist}"
         );
         assert!(
-            plist.contains("cert renew --failover --env trial --yes"),
-            "{plist}"
+            failover.contains("    <string>--failover</string>\n    <string>--env</string>\n    <string>trial</string>\n"),
+            "{failover}"
         );
         assert!(plist.contains("/Users/op/Library/Logs/azlin-cert-renew-trial.log"));
         let (sname, service) = &f.systemd_service;
         let (tname, timer) = &f.systemd_timer;
+        assert!(service.contains("ExecStart=-\"/opt/azlin bin/azctl\" \"cert\" \"renew\" \"--env\" \"trial\" \"--yes\"\n"), "{service}");
         assert_eq!(sname, "azlin-cert-renew-trial.service");
         assert_eq!(tname, "azlin-cert-renew-trial.timer");
         assert_eq!(
@@ -1562,8 +1518,8 @@ mod tests {
         assert!(late[0].due, "60 of 90 days are over");
     }
 
-    fn node_row(id: i64, name: &str) -> azlin_proto::control::Node {
-        azlin_proto::control::Node {
+    fn node_row(id: i64, name: &str) -> Signed<azlin_proto::control::Node> {
+        Signed::for_test(azlin_proto::control::Node {
             id,
             block_id: 1,
             slot: 0,
@@ -1580,7 +1536,7 @@ mod tests {
             site: None,
             profile: None,
             datacenter: None,
-        }
+        })
     }
 
     #[test]
@@ -1592,8 +1548,15 @@ mod tests {
         let (k1, k2, k3) = (BoxKey::generate(), BoxKey::generate(), BoxKey::generate());
         let blocks = vec![block(1, &k1), block(2, &k2), block(3, &k3)];
         // b1's two nodes serve their own for two months, n3 of b2 has none yet, b3 has no node
-        let mut nodes = vec![node_row(1, "n1"), node_row(2, "n2"), node_row(3, "n3")];
-        nodes[2].block_id = 2;
+        let third = Node {
+            block_id: 2,
+            ..(*node_row(3, "n3")).clone()
+        };
+        let nodes = vec![
+            node_row(1, "n1"),
+            node_row(2, "n2"),
+            Signed::for_test(third),
+        ];
         let certs = vec![(1, now + 60 * day), (2, now + 60 * day)];
         let own = node_states(&nodes, &certs, &[], now);
         let served = served_by_own(&own, &domains, domain, now);

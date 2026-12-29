@@ -676,6 +676,22 @@ pub(crate) fn detach(command: &mut Command) {
     let _ = command;
 }
 
+/// Shows its first argument to the person. The script never changes: a text that became a part of it could start a program with `do shell script`.
+static SHOW: &str = "on run argv
+	display notification (item 1 of argv) with title \"AzCI\"
+end run";
+
+/// The program that shows `text` to the person. The text is an argument of its own, after the `--` that ends the options.
+fn notification(text: &str, on_a_mac: bool) -> Command {
+    let mut command = Command::new(if on_a_mac { "/usr/bin/osascript" } else { "notify-send" });
+    if on_a_mac {
+        command.args(["-e", SHOW, "--", text]);
+    } else {
+        command.args(["--", "AzCI", text]);
+    }
+    command
+}
+
 impl Effects for Real {
     fn resume(&self, wake: Resume, session: &str, cwd: &Path, text: &str, log: &Path) -> Result<(), String> {
         match wake {
@@ -698,13 +714,8 @@ impl Effects for Real {
     }
 
     fn notify(&self, text: &str) -> Result<(), String> {
-        let text: String = text.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').take(300).collect();
-        let status = if cfg!(target_os = "macos") {
-            Command::new("osascript").arg("-e").arg(format!("display notification \"{text}\" with title \"AzCI\"")).stdin(Stdio::null()).status()
-        } else {
-            Command::new("notify-send").arg("AzCI").arg(&text).stdin(Stdio::null()).status()
-        };
-        match status {
+        let text: String = text.chars().filter(|c| !c.is_control()).take(300).collect();
+        match notification(&text, cfg!(target_os = "macos")).stdin(Stdio::null()).status() {
             Ok(s) if s.success() => Ok(()),
             Ok(s) => Err(format!("the notification program ended with {s}")),
             Err(e) => Err(format!("no notification program: {e}")),

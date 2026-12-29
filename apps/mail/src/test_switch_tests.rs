@@ -3,7 +3,7 @@
 //! test-hooks`). A shipped AzMail takes neither - the certificate in particular would make the
 //! IMAP connection of a user's mail accept a stranger's server.
 
-use crate::{args::MailArgs, dns_servers_of, test_ca, test_ca_in, test_secret, test_secret_in};
+use crate::{args::MailArgs, dns_servers_of, picture_reach_in, test_ca, test_ca_in, test_secret, test_secret_in};
 
 /// The environment `pairs` describe.
 fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
@@ -112,6 +112,16 @@ fn this_shipped_process_takes_nothing_from_its_environment() {
         ca.is_none(),
         "a shipped AzMail trusted a certificate a variable named"
     );
+}
+
+/// The sender of a mail names `http://127.0.0.1/` or the router's address as a picture: a shipped AzMail asks neither, whatever its
+/// environment holds.
+#[test]
+fn a_mail_takes_no_picture_from_the_home_network() {
+    use azul::http::HttpReach;
+    assert_eq!(picture_reach_in(false, true), HttpReach::PublicInternet);
+    assert_eq!(picture_reach_in(true, false), HttpReach::PublicInternet);
+    assert_eq!(picture_reach_in(true, true), HttpReach::Anywhere);
 }
 
 /// Which name servers say whether a mail is signed is typed by a person: a variable, which another program or a shell profile can

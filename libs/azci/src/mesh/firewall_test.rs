@@ -150,18 +150,26 @@ fn the_line_is_what_a_person_types() {
     assert_eq!(line_of(&win, &plan(&win, Backend::Defender, Some(&r), None)), "netsh advfirewall firewall delete rule name=azci-listener");
 }
 
+/// The folder of azci is a value: PowerShell reads a curly quote as the end of a text in quotes, and Windows allows one in the name of a folder.
 #[test]
-fn a_windows_prompt_carries_the_command_and_its_exit_code() {
-    let words: Vec<String> = ["netsh", "advfirewall", "firewall", "add", "rule", "name=azci-listener", "program=\"C:\\Program Files\\azci.exe\""].iter().map(ToString::to_string).collect();
-    assert_eq!(
-        elevated(&words),
-        [
-            "powershell",
-            "-NoProfile",
-            "-Command",
-            "$p = Start-Process -FilePath 'netsh' -ArgumentList 'advfirewall firewall add rule name=azci-listener program=\"C:\\Program Files\\azci.exe\"' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
-        ]
-    );
+fn a_windows_prompt_gets_the_command_as_values() {
+    let folder = "C:\\it\u{2019}; echo HOSTILE; $(echo HOSTILE)";
+    let words: Vec<String> = ["netsh", "advfirewall", "firewall", "add", "rule", "name=azci-listener", &format!("program=\"{folder}\\azci.exe\"")].iter().map(ToString::to_string).collect();
+    let keep = scratch("fw-prompt");
+    let home = Home::at(keep.to_path_buf());
+    let none = Path::new("/none");
+    let sys = Sys { os: Os::Windows, path: None, vars: Vec::new(), root: false, terminal: false, exe: none, ufw_conf: none, socketfilterfw: none, home: &home };
+    let asked = sys.privileged(&words);
+    assert_eq!(asked, BEHIND_THE_PROMPT, "the text for PowerShell is always the same");
+    let [program, rest] = for_the_prompt(&words);
+    assert_eq!(program, ("AZCI_PROGRAM", "netsh".to_string()));
+    assert_eq!(rest, ("AZCI_WORDS", format!("advfirewall firewall add rule name=azci-listener program=\"{folder}\\azci.exe\"")));
+    assert!(asked[3].contains("$env:AZCI_PROGRAM") && asked[3].contains("$env:AZCI_WORDS") && asked[3].ends_with("exit $p.ExitCode"));
+}
+
+#[test]
+fn the_rule_is_read_by_the_name_that_it_was_made_with() {
+    assert!(READ_THE_RULE.contains(&format!("-DisplayName '{TAG}' ")));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -346,11 +354,10 @@ case "$S" in
 *Get-NetFirewallRule*)
   if [ -e "$D/win.rule" ]; then while read l; do echo "$l"; done < "$D/win.rule"; fi;;
 *Start-Process*)
-  a=${S#*-ArgumentList \'}
-  a=${a%%\' -Verb*}
+  echo "asked for: $AZCI_PROGRAM $AZCI_WORDS" >> "$FAKE_LOG"
   FAKE_AS_ROOT=1
   export FAKE_AS_ROOT
-  exec netsh $a;;
+  exec "$AZCI_PROGRAM" $AZCI_WORDS;;
 esac
 "##;
 
@@ -414,7 +421,7 @@ if [ -e "$FAKE_DIR/ifconfig.out" ]; then while IFS= read -r l; do printf '%s\n' 
         /// The commands that change a firewall or ask for rights, as the tools logged them.
         pub fn changes(&self) -> Vec<String> {
             let text = std::fs::read_to_string(self.dir.join("log")).unwrap_or_default();
-            let changing = ["sudo", "ufw allow", "ufw delete", "firewall-cmd --permanent", "firewall-cmd --reload", "socketfilterfw --add", "socketfilterfw --remove", "socketfilterfw --unblockapp", "netsh ", "powershell -NoProfile -Command $p"];
+            let changing = ["sudo", "ufw allow", "ufw delete", "firewall-cmd --permanent", "firewall-cmd --reload", "socketfilterfw --add", "socketfilterfw --remove", "socketfilterfw --unblockapp", "netsh ", "asked for: "];
             text.lines().filter(|l| changing.iter().any(|c| l.starts_with(c))).map(str::to_string).collect()
         }
     }
@@ -775,7 +782,7 @@ fn windows_defender_gets_a_rule_for_the_program_and_the_local_subnet() {
     );
     assert_eq!(bed.read("win.rule"), "True|Inbound|Allow|UDP|7477|LocalSubnet|/opt/azci/bin/azci\n");
     let changes = bed.changes();
-    assert!(changes[0].starts_with("powershell -NoProfile -Command $p = Start-Process -FilePath 'netsh' -ArgumentList 'advfirewall firewall delete rule name=azci-listener'"), "{changes:?}");
+    assert_eq!(changes[0], "asked for: netsh advfirewall firewall delete rule name=azci-listener", "{changes:?}");
     assert!(changes.iter().any(|c| c.starts_with("netsh advfirewall firewall add rule name=azci-listener dir=in action=allow protocol=UDP localport=7477 remoteip=LocalSubnet")), "{changes:?}");
     let count = changes.len();
     assert_eq!(open(&sys, 7477, Mode::Ask, &mut never).level, Level::Open);

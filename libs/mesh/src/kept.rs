@@ -134,7 +134,7 @@ pub enum Stored {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
     Now,
-    /// There was no file. A service that runs may hold a list that it could not store: a command that hears this starts the service again.
+    /// There was no file. A service that runs may hold a list that it could not store: the mark that [`Kept::leave`] writes ends it there as well.
     Before,
 }
 
@@ -373,6 +373,8 @@ struct Last {
     /// Of which file; none when it has to be read again.
     stamp: Option<Stamp>,
     file: Seen,
+    /// The mark of the last leave, as it was when this program was in no network and got a list. Another one says that somebody left after that.
+    left: Option<Stamp>,
     held: Held,
     /// What this program has checked: what holds never goes back behind it.
     newest: Option<Arc<Known>>,
@@ -495,6 +497,21 @@ impl Kept {
         Ok(Some((judge(newest, text, &self.network, &self.owner)?, stamp)))
     }
 
+    /// The file beside the list that says when a program of this machine left the network. It is written anew each time, and what it holds says nothing.
+    fn mark(&self) -> PathBuf {
+        let mut mark = self.path.clone().into_os_string();
+        mark.push(".left");
+        PathBuf::from(mark)
+    }
+
+    fn left(&self) -> Result<Option<Stamp>, Trouble> {
+        match fs::symlink_metadata(self.mark()) {
+            Ok(about) => Ok(Some(Stamp::of(&about))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(Trouble::Io(self.mark(), Arc::new(error))),
+        }
+    }
+
     /// The list that holds now, for every question who is a member. It costs a look at the file, and a read when somebody has changed it.
     pub fn held(&self) -> Held {
         let mut last = lock(&self.last);
@@ -503,8 +520,15 @@ impl Kept {
                 last.file = Seen::Once;
                 Some(Stamp::of(&about))
             }
-            // A list that could not be stored yet is not gone with its file.
-            Err(error) if error.kind() == io::ErrorKind::NotFound && last.file == Seen::Never && matches!(last.held, Held::NotStored(..)) => return last.held.clone(),
+            // A list that could not be stored yet is not gone with its file. It is gone when a command left the network since this program has it.
+            Err(error) if error.kind() == io::ErrorKind::NotFound && last.file == Seen::Never && matches!(last.held, Held::NotStored(..)) => match self.left() {
+                Ok(left) if left == last.left => return last.held.clone(),
+                Ok(_) => {
+                    self.is_gone(&mut last);
+                    return Held::NoFile;
+                }
+                Err(trouble) => return last.held.but(trouble),
+            },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 self.is_gone(&mut last);
                 return Held::NoFile;
@@ -684,6 +708,8 @@ impl Kept {
     pub fn leave(&self) -> Result<Left, Trouble> {
         // Also in a folder that others can open.
         let _lock = self.lock_folder()?;
+        // The mark goes first: without it a service that holds a list which it could not store would put that one into the file later.
+        self.write_mark()?;
         let left = match fs::remove_file(&self.path) {
             Ok(()) => Left::Now,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Left::Before,
@@ -693,13 +719,26 @@ impl Kept {
         self.sync().map(|()| left)
     }
 
+    /// Only under the lock of the folder.
+    fn write_mark(&self) -> Result<(), Trouble> {
+        let mark = self.mark();
+        // One byte longer than the one before: two leaves have two marks also where the clock of the files is coarse.
+        let bytes = fs::symlink_metadata(&mark).map_or(0, |about| usize::try_from(about.len() % 512).unwrap_or(0)) + 1;
+        let written = match fs::remove_file(&mark) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            // A new file and nothing else, so that no link that lies there is followed.
+            _ => OpenOptions::new().create_new(true).write(true).open(&mark).and_then(|mut file| file.write_all(&vec![b'.'; bytes])),
+        };
+        written.map_err(|error| Trouble::Io(mark, Arc::new(error)))
+    }
+
     /// Puts what holds into the file, and returns what is in there then: more, when another program has stored a newer one. `before` is what the caller saw: when
     /// that was a list and there is none now, the file was taken away while this one waited for the lock.
     fn store(&self, held: &Known, before: &Held) -> Result<Known, Trouble> {
         let _lock = self.lock()?;
         let is_taken_away = {
             let last = lock(&self.last);
-            last.file == Seen::Once || (before.known().is_some() && matches!(last.held, Held::NoFile))
+            last.file == Seen::Once || (before.known().is_some() && matches!(last.held, Held::NoFile)) || self.left()? != last.left
         };
         let file = match self.read_stamped(None)? {
             Some((file, _)) => file.held,
@@ -755,6 +794,13 @@ impl Kept {
             // An answer that was still on its way when the file was taken away does not bring this server back.
             Held::NoFile if by == By::Server && lock(&self.last).newest.is_some() => return Err(Refused::NoNetwork),
             Held::NoFile | Held::List(_) | Held::NotStored(..) | Held::Before(..) | Held::NotRead(_) => {}
+        }
+        if held.known().is_none() {
+            // What comes now is a list of after the last leave.
+            // drop: where the mark cannot be seen, one that is seen later counts as a new one, and this server is out
+            if let Ok(left) = self.left() {
+                lock(&self.last).left = left;
+            }
         }
         let mut taken = judge(held.as_known(), text, &self.network, &self.owner)?;
         if matches!(taken.news, News::Same | News::Conflict { .. }) && matches!(held, Held::List(_)) {
@@ -966,7 +1012,7 @@ impl Kept {
         let _lock = self.lock()?;
         let (newest, is_unstored) = {
             let last = lock(&self.last);
-            (last.newest.as_deref().cloned(), last.file == Seen::Never && matches!(last.held, Held::NotStored(..)))
+            (last.newest.as_deref().cloned(), last.file == Seen::Never && matches!(last.held, Held::NotStored(..)) && self.left()? == last.left)
         };
         // The next one is made from the newest, also when that one could not be stored.
         let held = match self.read_stamped(newest.as_ref()) {
@@ -1002,7 +1048,7 @@ impl Kept {
                 Stored::Safe => Held::List(Arc::clone(&known)),
                 Stored::Not(why) => Held::NotStored(Arc::clone(&known), Arc::clone(why)),
             };
-            *last = Last { stamp: None, file: Seen::Once, held: now, newest: Some(Arc::clone(&known)), made: Made::FromTheLast };
+            *last = Last { stamp: None, file: Seen::Once, left: last.left, held: now, newest: Some(Arc::clone(&known)), made: Made::FromTheLast };
         }
         Ok(Changed { known, stored })
     }

@@ -1081,6 +1081,16 @@ fn spawn_reporter_for(dump: &std::path::Path) -> bool {
         .is_ok()
 }
 
+/// Writes a dump that the queue did not take (its folder is on a full disk, or cannot be written)
+/// into a new folder in the folder for temporary files, which only this user can open.
+fn beside_the_queue(dump: &str) -> std::io::Result<std::path::PathBuf> {
+    let file = crate::own_folder::NewFolder::in_temp("azul-crash-")?
+        .keep()
+        .join("crash.json");
+    std::fs::write(&file, dump)?;
+    Ok(file)
+}
+
 /// The newest queued crash dump among `pending` queue files (the hook can
 /// only enqueue; a dump still here on a later launch is a report the user
 /// never sent — the reporter was closed, or crashed with the app).
@@ -1365,7 +1375,7 @@ pub fn install_panic_hook() {
                     },
                 })
                 .to_string();
-                drop(queue.enqueue(PingKind::Crash, &dump));
+                let queued = queue.enqueue(PingKind::Crash, &dump);
 
                 let endpoint_configured = config_snapshot().signal_url("logs").is_some();
 
@@ -1390,21 +1400,14 @@ pub fn install_panic_hook() {
                 // owed. A crash CONTACT is not required: the dialog shows the
                 // dump either way and, without a mail transport, points the
                 // user at the file on disk; only its Send needs the contact.
-                // Write the dump to a temp file and reinvoke OUR OWN
-                // executable, detached, with AZ_CRASH_DUMP pointing at it;
-                // the dying process then finishes dying. The reinvoked
+                // Reinvoke OUR OWN executable, detached, with AZ_CRASH_DUMP
+                // pointing at the dump in the queue; Send removes it there.
+                // The dying process then finishes dying. The reinvoked
                 // process (AzApp::run checks the env var) parses the dump,
                 // shows it (CPU rendering only) and asks about submission.
                 // Never from a headless/e2e run: nobody can dismiss it.
                 if !endpoint_configured && !settings().e2e_run {
-                    let file = std::env::temp_dir().join(format!(
-                        "azul-crash-{}-{}.json",
-                        std::process::id(),
-                        SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .map_or(0, |d| d.as_secs()),
-                    ));
-                    if std::fs::write(&file, &dump).is_ok() {
+                    if let Ok(file) = queued.or_else(|_| beside_the_queue(&dump)) {
                         drop(spawn_reporter_for(&file));
                     }
                 }

@@ -29,7 +29,9 @@ fn what_is_appended_loads_back_in_order_after_a_restart() {
     let mut store = Store::open(&dir.0, key(), "dev-a").unwrap();
     store.append(ROOM, &[rec(2, "two"), rec(1, "one")]).unwrap();
     store.append(ROOM, &[rec(3, "three")]).unwrap();
-    assert_eq!(store.own_segments(ROOM).unwrap(), vec![1, 2]);
+    // a file for each call, and the number of a file is the time it was written
+    let files = store.own_segments(ROOM).unwrap();
+    assert!(files.len() == 2 && files[0] < files[1], "{files:?}");
     let again = Store::open(&dir.0, key(), "dev-a").unwrap();
     let loaded = again.load(ROOM).unwrap();
     let texts: Vec<&str> = loaded.records.iter().map(|r| r.entry.text.as_str()).collect();
@@ -38,7 +40,7 @@ fn what_is_appended_loads_back_in_order_after_a_restart() {
     // the next append goes on after the last segment, not over it
     let mut resumed = Store::open(&dir.0, key(), "dev-a").unwrap();
     resumed.append(ROOM, &[rec(4, "four")]).unwrap();
-    assert_eq!(resumed.own_segments(ROOM).unwrap(), vec![1, 2, 3]);
+    assert_eq!(resumed.own_segments(ROOM).unwrap().len(), 3);
 }
 
 #[test]

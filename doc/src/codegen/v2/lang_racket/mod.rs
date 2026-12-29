@@ -11,7 +11,7 @@
 //! ## File structure (top to bottom)
 //!
 //! 1. `#lang racket/base` banner + `(require ffi/unsafe ffi/unsafe/define)`.
-//! 2. `(define azul-lib (ffi-lib ...))` — locate `libazul.{so,dylib}` / `azul.dll`, honouring
+//! 2. `(define azul-lib ...)` — locate `libazul.{so,dylib}` / `azul.dll`, honouring
 //!    `AZ_LIB_DIR`.
 //! 3. `(define-ffi-definer define-azul azul-lib ...)` — the binding macro every `Az*` function is
 //!    declared through.
@@ -68,11 +68,6 @@ mod example_test;
 use anyhow::Result;
 
 use super::{config::CodegenConfig, generator::CodeBuilder, ir::CodegenIR};
-
-/// Library base name used in `ffi-lib`. Racket's `ffi-lib` appends the
-/// platform-specific extension (`.so` / `.dylib` / `.dll`) and tries the
-/// `lib`-prefixed and bare forms automatically.
-pub const LIB_NAME: &str = "azul";
 
 /// Public entry point. Produces the complete `azul.rkt` source as a
 /// `String`. The caller writes it to disk (e.g.
@@ -131,35 +126,7 @@ fn emit_library_load(builder: &mut CodeBuilder) {
     builder.line(";; ----------------------------------------------------------------------------");
     builder.line(";; Foreign library");
     builder.line(";;");
-    builder.line(";; `ffi-lib` resolves libazul.so / libazul.dylib / azul.dll via the OS");
-    builder.line(";; dynamic loader. Honour AZ_LIB_DIR (used by the e2e matrix, which copies");
-    builder.line(";; the prebuilt library next to the example) by trying an absolute path");
-    builder.line(";; first, then falling back to the bare name on the default search path.");
-    builder.line(";; ----------------------------------------------------------------------------");
-    // AZ_LIB_DIR points at a directory containing the prebuilt library; join it
-    // with the PLATFORM filename (libazul.dylib / libazul.so / azul.dll). NB:
-    // `(ffi-lib (build-path dir "azul"))` does NOT add the `lib` prefix when
-    // given a path, so it would look for `azul.dylib` and miss `libazul.dylib` —
-    // build the full filename explicitly. The bare-name fallback keeps the
-    // normal loader-search behavior (which does add prefix + suffix).
-    builder.line("(define azul-lib");
-    builder.line("  (let ([dir (getenv \"AZ_LIB_DIR\")]");
-    builder.line("        [fname (case (system-type)");
-    builder.line(&format!(
-        "                 [(macosx)  \"lib{}.dylib\"]",
-        LIB_NAME
-    ));
-    builder.line(&format!(
-        "                 [(windows) \"{}.dll\"]",
-        LIB_NAME
-    ));
-    builder.line(&format!(
-        "                 [else      \"lib{}.so\"])])",
-        LIB_NAME
-    ));
-    builder.line("    (or (and dir (not (string=? dir \"\"))");
-    builder.line("             (ffi-lib (build-path dir fname) #:fail (lambda () #f)))");
-    builder.line(&format!("        (ffi-lib \"{}\"))))", LIB_NAME));
+    super::library_search::racket_library(builder);
     builder.blank();
     builder.line(";; The binding macro every Az* function is declared through. The default");
     builder.line(";; #:make-c-id keeps the Racket identifier verbatim as the C symbol name,");

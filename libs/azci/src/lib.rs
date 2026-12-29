@@ -44,6 +44,7 @@ mod cache_hits;
 mod cache_http;
 mod cache_meta;
 mod cache_pull;
+mod cache_pull_rust;
 mod cache_pull_target;
 mod cache_seed;
 mod cache_step;
@@ -146,6 +147,7 @@ mod ci_ref;
 mod ci_remote;
 mod ci_run;
 mod ci_secrets;
+mod ci_vouch;
 mod ci_watch;
 mod https;
 pub mod keeper;
@@ -426,6 +428,10 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         // `azci __lock-acts` runs inside a job's box and tries to get out of it, for example by opening a key of the person
         Some(lock_acts::WORD) => return lock_acts::command(&args[1..]),
         _ => {}
+    }
+    // a scheduled task of Windows: the program again, with what its file says
+    if args.first().map(String::as_str) == Some(service::TASK) {
+        return service::run_task(&args[1..]);
     }
     if let Some((way, program)) = own_box_setup::asked(args) {
         return own_box_setup::command(way, program);

@@ -35,6 +35,8 @@ pub const NDK_VERSION: &str = "27.0.12077973";
 pub const IMAGE_TAG: &str = "google_apis";
 /// Default AVD name created by `mobile install android`.
 pub const AVD_NAME: &str = "azul";
+/// The cargo-ndk that `mobile install android` installs, the one of the CI (`rust.yml`).
+pub const CARGO_NDK_VERSION: &str = "4.1.2";
 /// JDK the Android command-line tools run under.
 pub const JDK_FORMULA: &str = "openjdk@17";
 
@@ -412,6 +414,13 @@ impl Cmd {
         }
     }
 
+    /// `cargo install` of exactly this version of a program, with the versions of its own lock
+    /// file. Without `--locked` cargo takes the newest release of each crate below it, which can
+    /// be an hour old and which nobody has looked at.
+    pub fn cargo_install(name: &str, version: &str) -> Self {
+        Self::new("cargo").args(["install", name, "--version", version, "--locked"])
+    }
+
     pub fn arg(mut self, a: impl Into<String>) -> Self {
         self.args.push(a.into());
         self
@@ -528,3 +537,12 @@ pub fn shell_quote(s: &str) -> String {
         format!("'{}'", s.replace('\'', r"'\''"))
     }
 }
+
+/// A line that `eval` reads: it sets the variable. `word` comes from [`shell_quote`].
+pub fn export_line(name: &str, word: &str) -> String {
+    format!("export {name}={word}")
+}
+
+#[cfg(all(test, unix))]
+#[path = "toolchain_test.rs"]
+mod tests;

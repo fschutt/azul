@@ -40,7 +40,7 @@ fn plan_of(dir: &TempDir, renew: bool) -> Plan {
     let home = Home::new(dir.path().join("home"));
     let (account, _) = acme::account_key(&home, "main", DIRECTORY, &mut rng(), false).unwrap();
     let settings = acme_site::Settings { directory: DIRECTORY.to_string(), contact: Some("me@example.org".to_string()), terms: Some("https://ca.test/terms.pdf".to_string()), way: crate::acme_site::Way::Http, names: Vec::new() };
-    Plan::new(HOST, settings, &account, renew, 30).unwrap()
+    Plan::new(HOST, "main", settings, &account, renew, 30).unwrap()
 }
 
 #[test]
@@ -63,7 +63,7 @@ fn a_plan_has_the_thumbprint_of_the_key_and_refuses_a_host_that_is_no_name() {
     assert!(plan.key_pem.starts_with("-----BEGIN PRIVATE KEY-----"));
     let account = Es256Key::from_secret(&[3u8; 32]).unwrap();
     for bad in ["", "localhost", "Upper.test", "a b.test", "a;b.test", "*.test"] {
-        assert_eq!(Plan::new(bad, plan.settings.clone(), &account, false, 30).err().unwrap().exit, exit::USAGE, "{bad:?}");
+        assert_eq!(Plan::new(bad, "main", plan.settings.clone(), &account, false, 30).err().unwrap().exit, exit::USAGE, "{bad:?}");
     }
 }
 
@@ -200,14 +200,14 @@ fn a_proxy_on_this_computer_gets_the_files_with_the_modes_of_a_secret() {
     let site = proxy.site(HOST).unwrap();
     let settings = acme_site::Settings::load(&site).unwrap();
     assert_eq!(settings.directory, DIRECTORY);
-    let key = acme::read_key(&proxy.acme_account_file(), "the account key").unwrap();
-    assert_eq!(std::fs::read_to_string(proxy.acme_thumbprint_file()).unwrap(), format!("{}\n", acme::thumbprint(&key)));
+    let (key, account) = (acme_site::account_key_of_site(&site).unwrap(), acme_site::account_of_site(&site).unwrap());
+    assert_eq!(std::fs::read_to_string(proxy.acme_thumbprint_file(&account)).unwrap(), format!("{}\n", acme::thumbprint(&key)));
     assert!(site.acme_now_file().is_file(), "--renew asks for a certificate now");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!((mode(&proxy.acme_account_file()), mode(&proxy.acme_thumbprint_file()), mode(&site.acme_file())), (0o600, 0o600, 0o600));
+        assert_eq!((mode(&proxy.acme_account_file(&account)), mode(&proxy.acme_thumbprint_file(&account)), mode(&site.acme_file())), (0o600, 0o600, 0o600));
         assert_eq!(mode(&proxy.acme_dir()), 0o700);
     }
     let again = Store::new(dir.path().join("second"));
@@ -394,7 +394,7 @@ mod ssh_flow {
         }
         let check = script(&plan, &Instance::default(), Step::Check, &mut SeqRng::new(&[0xab; 64])).unwrap();
         assert!(check.contains("<<'AZPROXY_END_ABABABABABABABAB'\n-----BEGIN PRIVATE KEY-----") && check.contains("acme-check --root \"$ROOT\" --site \"$SITE\" --key-file \"$TMP/key\" --settings-file \"$TMP/settings\""), "{check}");
-        assert!(!check.contains("acme-hold") && !check.contains("account.key"), "the check writes nothing");
+        assert!(!check.contains("acme-hold") && !check.contains("$ROOT/acme/"), "the check writes nothing");
         assert!(check.contains("AZ-ACME-PORT80=ours") && check.contains("sport = :80"));
     }
 
@@ -403,10 +403,10 @@ mod ssh_flow {
         let dir = TempDir::new("azproxy-acme-owner");
         let plan = plan_of(&dir, false);
         let arm = script(&plan, &Instance::default(), Step::Arm, &mut SeqRng::new(&[1; 64])).unwrap();
-        let (hold, key, acme_txt) = (arm.find("acme-hold\"").unwrap(), arm.find("account.key\"").unwrap(), arm.find("acme.txt\"").unwrap());
+        let (hold, key, acme_txt) = (arm.find("acme-hold\"").unwrap(), arm.find("$ACCOUNT.key\"").unwrap(), arm.find("acme.txt\"").unwrap());
         assert!(hold < key && key < acme_txt, "the hold first, the settings (which make a server answer) last\n{arm}");
         assert!(arm.find("acme-check").unwrap() < hold, "the pair is checked before anything is put in place");
-        assert!(arm.contains("az_put 0600 \"$ROOT/acme/account.key\" < \"$TMP/key\"") && arm.contains("az_dir \"$ROOT/sites\""), "{arm}");
+        assert!(arm.contains("az_put 0600 \"$ROOT/acme/$ACCOUNT.key\" < \"$TMP/key\"") && arm.contains("\naccount-main-ca.test\n") && arm.contains("az_dir \"$ROOT/sites\""), "{arm}");
         let go = script(&plan, &Instance::default(), Step::Go, &mut SeqRng::new(&[1; 64])).unwrap();
         assert!(go.contains("az_rm \"$ROOT/sites/$SITE/state/acme-hold\""), "{go}");
         assert!(go.contains(&format!("seq 1 {}", plan.wait_seconds / 2)));
@@ -585,7 +585,7 @@ mod ssh_flow {
         let take = script(&taking, &Instance::default(), Step::Take, &mut SeqRng::new(&[1; 64])).unwrap();
         parses(&take);
         assert!(take.contains("AZ-BUNDLE-BEGIN") && take.contains("$AS cat \"$ROOT/sites/$SITE/tls/bundle.pem\"") && !take.contains("BEGIN PRIVATE KEY"), "the script reads the file as the user of the proxy and carries no key: {take}");
-        assert!(!take.contains("@ORDERER@") && !take.contains("account.key"), "{take}");
+        assert!(!take.contains("@ORDERER@") && !take.contains("$ACCOUNT"), "{take}");
     }
 
     #[test]

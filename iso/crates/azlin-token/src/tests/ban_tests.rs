@@ -335,21 +335,7 @@ fn lock_after_rotation(ago: i64) -> Vec<String> {
         .iter_mut()
         .find(|(needle, _)| *needle == "from buckets where name")
         .expect("the bucket's row");
-    let b = Bucket {
-        name: "d-x".into(),
-        block_id: 1,
-        quota_bytes: azlin_proto::units::ByteSize::new(1),
-        read_only: false,
-        canary: false,
-        created_at: T - 86_400,
-        deleted_at: None,
-        retention_days: azlin_proto::units::Days::new(14),
-        lockdown_until: None,
-        ban_until: None,
-        read_only_reason: Default::default(),
-    };
-    let sig = g1.sign_row(&rowsig::bucket_msg(&b, 1));
-    bucket.1[0].push(("sig", json!(sig)));
+    crate::drives::pending_tests::sign_bucket(&mut bucket.1[0], &g1);
     let (svc, seen) = scripted(a);
     svc.cfg.lock().unwrap().token_masters = vec![g1.entry().into(), g0.entry().into()];
     let done = ready(lock_bans(&svc, T));

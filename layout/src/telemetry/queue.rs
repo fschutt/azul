@@ -133,7 +133,8 @@ impl PingQueue {
     pub fn enqueue(&self, kind: PingKind, payload: &str) -> std::io::Result<PathBuf> {
         use std::io::Write;
 
-        std::fs::create_dir_all(&self.dir)?;
+        // A crash report names the files and the machine of the person: the folder is theirs alone.
+        crate::own_folder::private(&self.dir)?;
         let millis = super::unix_nanos() / 1_000_000;
         // Pings written inside the same millisecond are told apart by a sequence number: one
         // past the highest already queued in that millisecond, and the file is created

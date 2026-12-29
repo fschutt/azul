@@ -8,6 +8,7 @@
 //! PLACE/<RUN>/<job>.log                    --logs-to PLACE
 //!       <RUN>/<job>/<artifact>/...         --artifacts-to PLACE (an artifact of many files is one <artifact>.tar)
 //!       <RUN>/outputs.json                 the same list, so that another machine can fetch and check the files
+//!       <RUN>/outputs.sig                  the signature of the machine that ran the jobs over the list (`ci_vouch.rs`)
 //! ```
 //!
 //! The secrets of the run are blanked in a log once more before it leaves. On a drive the files are sealed to the key that `azdrive` was
@@ -25,6 +26,7 @@ use crate::{
     args::Cursor,
     ci_ask::{self, FileRow},
     ci_run::{slug, Done, Entry, Final},
+    ci_vouch::{self, Signature, Voucher},
     clock::now_ms,
     fsio::io_error,
     job::{Code, Job, Store},
@@ -44,7 +46,7 @@ const MOST_LIST_BYTES: u64 = 64 << 20;
 /// A line of a log is masked in pieces of this size.
 const LINE_PIECE: u64 = 1 << 20;
 
-pub const USAGE: &str = "usage: azci artifacts [RUN] [--to PLACE] [--from PLACE] [--job ID] [--name ARTIFACT] [--logs] [--list] [--json]";
+pub const USAGE: &str = "usage: azci artifacts [RUN] [--to PLACE] [--from PLACE] [--job ID] [--name ARTIFACT] [--unsigned] [--logs] [--list] [--json]";
 
 /// A folder that a person names: `drive:FOLDER` or a folder of this machine.
 pub fn place_of(text: &str) -> Result<Folder, String> {
@@ -229,7 +231,7 @@ fn mode_of(path: &Path) -> u32 {
 
 /// Sends the logs of the run to `logs` and its artifacts to `files`, and the list to both. The answer has a line for each thing that did
 /// not arrive.
-pub fn send(store: &Store, dir: &Path, list: &mut Value, logs: Option<&Folder>, files: Option<&Folder>) -> Vec<String> {
+pub fn send(store: &Store, dir: &Path, list: &mut Value, logs: Option<&Folder>, files: Option<&Folder>, voucher: &Voucher) -> Vec<String> {
     let run = list["run"].as_str().unwrap_or("").to_string();
     let scratch = dir.join("send");
     let mut missing = Vec::new();
@@ -287,7 +289,22 @@ pub fn send(store: &Store, dir: &Path, list: &mut Value, logs: Option<&Folder>, 
     let mut missing: Vec<String> = written.err().into_iter().chain(missing).collect();
     let mut places: Vec<&Folder> = logs.into_iter().chain(files).collect();
     places.dedup_by(|a, b| a == b);
+    let signature = scratch.join(ci_vouch::NAME);
+    let signed = voucher.sign(&text).and_then(|made| match made {
+        #[cfg(feature = "mesh")]
+        Signature::Made(text) => crate::fsio::write_whole(&signature, &text).map(|()| Some(text.len() as u64)),
+        Signature::NoNetwork => Ok(None),
+    });
+    let signed = signed.unwrap_or_else(|why| {
+        missing.push(format!("the signature of the list of the files: {why}"));
+        None
+    });
     for place in places {
+        if let Some(bytes) = signed {
+            if let Err(why) = put(place, &Parcel { from: signature.clone(), name: ci_vouch::NAME.to_string(), bytes }) {
+                missing.push(format!("the signature of the list of the files in {}: {why}", place.name()));
+            }
+        }
         if let Err(why) = put(place, &Parcel { from: kept.clone(), name: LIST.to_string(), bytes: text.len() as u64 }) {
             missing.push(format!("the list of the files in {}: {why}", place.name()));
         }
@@ -306,6 +323,8 @@ struct Arguments {
     from: Option<String>,
     job: Option<String>,
     name: Option<String>,
+    /// The files are taken although no machine of the network vouches for them.
+    unsigned: bool,
     logs: bool,
     list: bool,
     json: bool,
@@ -320,6 +339,7 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             "--from" => out.from = Some(it.value("--from")?),
             "--job" => out.job = Some(it.value("--job")?),
             "--name" => out.name = Some(it.value("--name")?),
+            "--unsigned" => out.unsigned = true,
             "--logs" => out.logs = true,
             "--list" => out.list = true,
             "--json" => out.json = true,
@@ -331,6 +351,9 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
     if out.run.is_none() && (out.to.is_some() || out.from.is_some() || out.job.is_some() || out.name.is_some() || out.logs) {
         return Err(format!("name the run\n{USAGE}"));
     }
+    if out.unsigned && out.from.is_none() {
+        return Err(format!("--unsigned goes with --from\n{USAGE}"));
+    }
     if out.list && out.to.is_some() {
         return Err("--list shows the files and --to fetches them: use one of them".to_string());
     }
@@ -338,11 +361,30 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
 }
 
 fn read_list(file: &Path, run: Code) -> Result<Value, String> {
-    let list: Value = serde_json::from_str(&crate::fsio::read_text_capped(file, MOST_LIST_BYTES)?).map_err(|e| format!("the list of the files is no JSON: {e}"))?;
+    list_of(&crate::fsio::read_text_capped(file, MOST_LIST_BYTES)?, run)
+}
+
+fn list_of(text: &str, run: Code) -> Result<Value, String> {
+    let list: Value = serde_json::from_str(text).map_err(|e| format!("the list of the files is no JSON: {e}"))?;
     if list["v"] != 1 || list["run"].as_str().and_then(Code::parse) != Some(run) {
         return Err(format!("the list of the files is not the one of run {run}"));
     }
     Ok(list)
+}
+
+/// The list of a run in a place that others can write to. The signature is over the very bytes that are read here.
+fn list_in(place: &Folder, run: Code, scratch: &Path, voucher: &Voucher, unsigned: bool) -> Result<Value, String> {
+    let get = |name: &str| place.get_sealed(&format!("{run}/{name}"), scratch);
+    let file = get(LIST)?.ok_or_else(|| format!("{} has no run {run}", place.name()))?;
+    let text = crate::fsio::read_text_capped(&file, MOST_LIST_BYTES)?;
+    let signature = get(ci_vouch::NAME)?.map(|file| crate::fsio::read_text_capped(&file, ci_vouch::MOST_BYTES)).transpose()?;
+    match voucher.check(&text, signature.as_deref()) {
+        Ok(machine) => eprintln!("AzCI: run {run} was signed by {}", crate::terminal::plain(&machine)),
+        Err(why) if unsigned && why.is_for_a_person() => {}
+        Err(why) if why.is_for_a_person() => return Err(format!("run {run} in {}: {why}. --unsigned takes the files all the same", place.name())),
+        Err(why) => return Err(format!("run {run} in {}: {why}", place.name())),
+    }
+    list_of(&text, run)
 }
 
 /// Where the files of a run come from.
@@ -430,6 +472,10 @@ impl Source {
 
 /// `azci artifacts`: the runs that have files, the files of one run, or a copy of them in a place.
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
+    command_by(store, args, &Voucher::Here)
+}
+
+fn command_by(store: &Store, args: &[String], voucher: &Voucher) -> Result<u8, String> {
     let asked = parse(args)?;
     let Some(run) = asked.run else {
         list_runs(store, asked.json);
@@ -437,17 +483,14 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     };
     let dir = store.root.join("ci").join(run.to_string());
     let scratch = store.root.join("fetch").join(std::process::id().to_string());
-    let result = with_run(&asked, run, &dir, &scratch);
+    let result = with_run(&asked, run, &dir, &scratch, voucher);
     let _ = fs::remove_dir_all(&scratch);
     result
 }
 
-fn with_run(asked: &Arguments, run: Code, dir: &Path, scratch: &Path) -> Result<u8, String> {
+fn with_run(asked: &Arguments, run: Code, dir: &Path, scratch: &Path, voucher: &Voucher) -> Result<u8, String> {
     let list = match &asked.from {
-        Some(from) => {
-            let file = place_of(from)?.get_sealed(&format!("{run}/{LIST}"), scratch)?.ok_or_else(|| format!("{from} has no run {run}"))?;
-            read_list(&file, run)?
-        }
+        Some(from) => list_in(&place_of(from)?, run, scratch, voucher, asked.unsigned)?,
         None if dir.join(LIST).is_file() => read_list(&dir.join(LIST), run)?,
         None if dir.is_dir() => return Err(format!("run {run} has no list of files yet: it is written when the run ends")),
         None => return Err(format!("there is no run {run} on this machine: --from PLACE names the folder or the drive it was sent to")),

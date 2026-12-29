@@ -73,14 +73,18 @@
 //! higher `version` was written by a newer AzCalendar and is left alone, never guessed at; fields
 //! this version does not know are ignored.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
-use azul_pim::mail_address::is_email;
+use azul_pim::{dates::in_the_calendar, mail_address::is_email};
 use azul_storage::Drive;
 use chrono::{Duration, NaiveDate, NaiveTime, Timelike};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    limits::{CalendarLimits, Extent, Limit},
     meet_rooms::{self, RoomKey},
     rrule::Rule,
 };
@@ -200,6 +204,8 @@ pub enum EventError {
     BadCalendar(String),
     /// The repeat rule does not parse, or is outside what AzCalendar keeps (`rrule.rs`).
     BadRepeat(String),
+    /// More than an event may have (`limits.rs`): it would hold up every view that shows it.
+    OverLimit(Limit),
 }
 
 impl std::fmt::Display for EventError {
@@ -229,6 +235,7 @@ impl std::fmt::Display for EventError {
             EventError::BadAttendee(who) => write!(f, "{who:?} is not an e-mail address"),
             EventError::BadCalendar(id) => write!(f, "the calendar id {id:?} is not a calendar's"),
             EventError::BadRepeat(why) => write!(f, "{why}"),
+            EventError::OverLimit(limit) => write!(f, "{limit}"),
         }
     }
 }
@@ -289,7 +296,8 @@ impl Event {
     /// all-day event's last day is not before its first (and it runs from 00:00 to the day's
     /// last minute), any other event's last day is its day, the attendees are e-mail addresses
     /// (trimmed, each once), the calendar is a calendar's id, and the exceptions are sorted
-    /// and each once. Text fields are trimmed.
+    /// and each once. Text fields are trimmed. Its days are in the years 1 to 9999, and it is within
+    /// [`CalendarLimits::standard`]: an event file of a shared folder is read at every start.
     pub fn check(mut self) -> Result<Event, EventError> {
         if !is_event_id(&self.id) {
             return Err(EventError::BadId(self.id));
@@ -320,13 +328,14 @@ impl Event {
         }
         self.location = self.location.trim().to_string();
         self.notes = self.notes.trim_end().to_string();
-        let mut attendees: Vec<String> = Vec::with_capacity(self.attendees.len());
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut attendees: Vec<String> = Vec::new();
         for who in &self.attendees {
             let who = who.trim();
             if !is_email(who) {
                 return Err(EventError::BadAttendee(who.to_string()));
             }
-            if !attendees.iter().any(|a| a.eq_ignore_ascii_case(who)) {
+            if seen.insert(who.to_ascii_lowercase()) {
                 attendees.push(who.to_string());
             }
         }
@@ -337,7 +346,18 @@ impl Event {
         self.except.sort();
         self.except.dedup();
         self.uid = self.uid.trim().to_string();
-        Ok(self)
+        for (field, day) in [("date", self.date), ("last_day", self.last_day)] {
+            if in_the_calendar(day).is_none() {
+                return Err(EventError::BadField {
+                    field,
+                    value: day.to_string(),
+                });
+            }
+        }
+        match CalendarLimits::standard().event(&self) {
+            Extent::Whole => Ok(self),
+            Extent::Over(limit) => Err(EventError::OverLimit(limit)),
+        }
     }
 
     /// The event uses a field version 2 does not have.
@@ -368,7 +388,9 @@ impl Event {
         if to < from {
             return Vec::new();
         }
-        let earliest = from - Duration::days(self.span_days());
+        let earliest = Duration::try_days(self.span_days())
+            .and_then(|span| from.checked_sub_signed(span))
+            .unwrap_or(from);
         match &self.repeat {
             None => {
                 if self.date >= earliest && self.date <= to {
@@ -499,10 +521,13 @@ pub fn from_json(text: &str) -> Result<Event, EventError> {
     let file: EventFile =
         serde_json::from_value(value).map_err(|e| EventError::Malformed(e.to_string()))?;
     let day = |field: &'static str, value: &str| {
-        NaiveDate::parse_from_str(value, DATE_FORMAT).map_err(|_| EventError::BadField {
-            field,
-            value: value.to_string(),
-        })
+        NaiveDate::parse_from_str(value, DATE_FORMAT)
+            .ok()
+            .and_then(in_the_calendar)
+            .ok_or_else(|| EventError::BadField {
+                field,
+                value: value.to_string(),
+            })
     };
     let date = day("date", &file.date)?;
     let time = |field: &'static str, value: Option<&String>| {

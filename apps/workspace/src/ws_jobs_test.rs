@@ -165,7 +165,7 @@ fn a_link_is_made_for_the_automatic_case_and_not_for_the_others() {
     let found = ws.domain_view_of(CASE_CONNECT).and_then(|v| v.discovery.clone()).expect("what was found");
     // the template needs the keys the server made, as they are known after the install
     let spec = MailSpec { domain: CASE_CONNECT.to_string(), server_ip: Some("203.0.113.10".to_string()), dkim: sample().domains[0].dkim.clone(), dmarc: azworkspace_core::dns_records::DmarcPolicy::None };
-    match run(WsJob::ApplyLink { domain: CASE_CONNECT.to_string(), discovery: Box::new(found), spec, services }, &Limits::default()) {
+    match run(WsJob::ApplyLink { domain: CASE_CONNECT.to_string(), discovery: Box::new(found), spec, mail: MailMove::NotYet, services }, &Limits::default()) {
         WsResult::ApplyLink { result: Ok(url), .. } => assert!(url.starts_with("https://"), "{url}"),
         other => panic!("a link was expected, not {other:?}"),
     }
@@ -187,6 +187,22 @@ fn a_link_that_was_made_opens_the_provider_sheet() {
     let mut ws = window_with(CASE_CONNECT, Services::sample());
     apply(&mut ws, WsResult::ApplyLink { domain: CASE_CONNECT.to_string(), result: Ok("https://dash.example/apply".to_string()) });
     assert_eq!(ws.sheet, Sheet::Connect { domain: CASE_CONNECT.to_string(), url: "https://dash.example/apply".to_string() });
+}
+
+/// The address of the page comes from an answer that nobody signed: a page of a company that is not known never opens inside the window, where no
+/// address stands above it.
+#[test]
+fn only_the_page_of_a_known_company_opens_inside_the_window() {
+    let _words = crate::l10n::in_english();
+    let shown = |url: &str| {
+        let mut ws = window_with(CASE_CONNECT, Services::sample());
+        ws.sheet = Sheet::Connect { domain: CASE_CONNECT.to_string(), url: url.to_string() };
+        let dom = crate::ws_sheet::desktop(&ws, &azul::prelude::RefAny::new(())).expect("the sheet");
+        let host_is_named = crate::ws_mac_test::texts(std::slice::from_ref(&dom)).iter().any(|text| text.contains("dash.cloudflare.com.evil.example"));
+        (crate::has_id(&dom, "workspace-connect-page"), host_is_named)
+    };
+    assert!(shown("https://dash.cloudflare.com/domainconnect/v2/x?domain=example.org").0);
+    assert_eq!(shown("https://dash.cloudflare.com.evil.example/domainconnect/v2/x?domain=example.org"), (false, true));
 }
 
 #[test]

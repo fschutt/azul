@@ -51,6 +51,7 @@ fn world() -> World {
         "insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://127.0.0.1:9000', '{}', 2, 1, 'local', 1)",
         azlin_proto::keys::BoxKey::generate().public_b64()
     ));
+    db.sign_rows();
     World { svc, db, pem }
 }
 

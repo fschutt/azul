@@ -272,7 +272,7 @@ fn field(app: &RefAny, which: Draft, value: &str, label: &str, id: &str, css: &s
         .with_on_text_input(target, on_input as TextInputOnTextInputCallbackType)
         .dom()
         .with_id(s(id));
-    pieces::column(css, vec![pieces::block("font-size: 12px;", pieces::text(t(label))), input])
+    crate::ws_look::labelled(label, input, css)
 }
 
 /// Which list of the editor a dropdown chooses from.
@@ -323,7 +323,7 @@ fn dropdown(app: &RefAny, which: Pick, choices: Vec<String>, selected: usize, la
         .with_on_choice_change(RefAny::new(PickRef { app: app.clone(), which }), on_choice as DropDownOnChoiceChangeCallbackType)
         .dom()
         .with_id(s(id));
-    pieces::column("gap: 3px; min-width: 0px; flex-grow: 1;", vec![pieces::block("font-size: 12px;", pieces::text(t(label))), menu])
+    crate::ws_look::labelled(label, menu, "gap: 3px; min-width: 0px; flex-grow: 1;")
 }
 
 // ---- sizes ----

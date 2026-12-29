@@ -12,6 +12,9 @@ use azul_css::{
     },
 };
 
+/// The alignment of a pointer: the largest one in these unions, 8 on a system of 64 bits and 4 on one of 32.
+const POINTER: usize = core::mem::align_of::<*const u8>();
+
 /// Reads `N` initialized bytes of `value` at byte offset `at`.
 fn bytes_at<T, const N: usize>(value: &T, at: usize) -> [u8; N] {
     assert!(at + N <= core::mem::size_of::<T>());
@@ -22,39 +25,39 @@ fn bytes_at<T, const N: usize>(value: &T, at: usize) -> [u8; N] {
 
 #[test]
 fn a_union_payload_sits_after_the_largest_alignment() {
-    // The gradient variants hold Vecs (pointers), so the union is 8-aligned
-    // and every payload - even ColorU's four 1-aligned bytes - starts at 8.
-    assert_eq!(core::mem::align_of::<StyleBackgroundContent>(), 8);
+    // The gradient variants hold Vecs (pointers), so the union is aligned like a pointer
+    // and every payload - even ColorU's four 1-aligned bytes - starts there.
+    assert_eq!(core::mem::align_of::<StyleBackgroundContent>(), POINTER);
     let value = StyleBackgroundContent::Color(ColorU { r: 1, g: 2, b: 3, a: 4 });
 
     // Tag: `Color` is the fifth variant.
     assert_eq!(bytes_at::<_, 1>(&value, 0), [4]);
     assert_eq!(
-        bytes_at::<_, 4>(&value, 8),
+        bytes_at::<_, 4>(&value, POINTER),
         [1, 2, 3, 4],
-        "the ColorU payload of StyleBackgroundContent::Color starts at offset 8, after the \
+        "the ColorU payload of StyleBackgroundContent::Color starts at offset {POINTER}, after the \
          largest alignment of any variant, not at offset 1 right after the u8 tag"
     );
 }
 
 #[test]
 fn a_nested_union_payload_sits_after_the_largest_alignment_at_every_level() {
-    // `CssProperty` is 8-aligned (many variants hold Vecs), so the
-    // `CssPropertyValue<LayoutDisplay>` payload of `Display` starts at 8
+    // `CssProperty` is aligned like a pointer (many variants hold Vecs), so the
+    // `CssPropertyValue<LayoutDisplay>` payload of `Display` starts there
     // although its own alignment is 4 (the int-sized `repr(C)` LayoutDisplay).
-    assert_eq!(core::mem::align_of::<CssProperty>(), 8);
+    assert_eq!(core::mem::align_of::<CssProperty>(), POINTER);
     assert_eq!(core::mem::align_of::<CssPropertyValue<LayoutDisplay>>(), 4);
     let value = CssProperty::Display(CssPropertyValue::Exact(LayoutDisplay::Flex));
 
-    // The inner union's tag at 8: `Exact` is its seventh variant.
+    // The inner union's tag: `Exact` is its seventh variant.
     assert_eq!(
-        bytes_at::<_, 1>(&value, 8),
+        bytes_at::<_, 1>(&value, POINTER),
         [6],
-        "the CssPropertyValue payload of CssProperty::Display starts at offset 8, not 4"
+        "the CssPropertyValue payload of CssProperty::Display starts at offset {POINTER}"
     );
-    // The inner payload at 8 + 4: the inner union is 4-aligned.
+    // The inner payload 4 bytes behind it: the inner union is 4-aligned.
     assert_eq!(
-        u32::from_ne_bytes(bytes_at::<_, 4>(&value, 12)),
+        u32::from_ne_bytes(bytes_at::<_, 4>(&value, POINTER + 4)),
         LayoutDisplay::Flex as u32
     );
 }

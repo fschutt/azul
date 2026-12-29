@@ -12,7 +12,11 @@ fn a_message_a_knock_and_a_call_are_announced_once_and_only_behind_another_windo
     assert!(seen.due(&facts).is_empty(), "what was unread at the start is no news");
     facts.rooms = vec![room(3)];
     facts.knocks = vec![(String::from("r cleo"), String::from("Cleo"), String::from("4k7-29q"))];
-    facts.call = Some((String::from("Ada one two"), String::from("Ada")));
+    facts.call = Some(Asking {
+        id: String::from("Ada one two"),
+        title: "azmeet-incoming-title",
+        body: String::from("Ada calls you directly"),
+    });
     let due = seen.due(&facts);
     let bodies: Vec<&str> = due.iter().map(|a| a.body.as_str()).collect();
     assert_eq!(bodies, ["Ada calls you directly", "Cleo asks to join", "Ben: Hello"]);

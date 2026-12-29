@@ -682,7 +682,7 @@ pub(super) fn unpublished(
 }
 
 /// Whether `ancestor` is `id` or comes before it.
-fn is_ancestor(objects: &Objects, ancestor: &ObjectId, id: &ObjectId) -> Result<bool, MetaError> {
+pub(super) fn is_ancestor(objects: &Objects, ancestor: &ObjectId, id: &ObjectId) -> Result<bool, MetaError> {
     let mut seen = HashSet::new();
     let mut stack = vec![*id];
     while let Some(next) = stack.pop() {

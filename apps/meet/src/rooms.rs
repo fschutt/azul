@@ -442,7 +442,9 @@ pub enum ServerSource {
 
 /// A meeting server address as typed: trimmed, without trailing slashes. `None` unless it is an
 /// http or https address with a host, printable ASCII without spaces, a query or a fragment, and at
-/// most 2048 characters. A custom relay's address follows the same rules.
+/// most 2048 characters. The host has nothing but a name or an address and a port: with a user name
+/// in front (`https://meet.example.com@evil.example`) people read another host than the one that is
+/// asked. A custom relay's address follows the same rules.
 pub fn normalize_server(input: &str) -> Option<String> {
     let s = input.trim().trim_end_matches('/');
     if s.is_empty() || s.len() > MAX_SERVER_CHARS || !s.bytes().all(|b| b.is_ascii_graphic()) {
@@ -454,7 +456,8 @@ pub fn normalize_server(input: &str) -> Option<String> {
     let rest = strip_prefix_ignore_case(s, "https://")
         .or_else(|| strip_prefix_ignore_case(s, "http://"))?;
     let host = rest.split('/').next().unwrap_or("");
-    if host.is_empty() || host.starts_with(':') {
+    let is_host = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':' | b'[' | b']');
+    if host.is_empty() || host.starts_with(':') || !host.bytes().all(is_host) {
         return None;
     }
     Some(s.to_string())
@@ -1047,6 +1050,9 @@ mod tests {
             "https://meet example.com",
             "https://meet.example.com/?room=1",
             "https://meet.example.com/#x",
+            "https://meet.example.com@evil.example",
+            "https://meet.example.com\\@evil.example",
+            "https://meet.example.com%2f.evil.example",
             long.as_str(),
         ] {
             assert_eq!(normalize_server(bad), None, "{bad}");

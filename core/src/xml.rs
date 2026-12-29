@@ -314,7 +314,7 @@ impl_vec_clone!(
 
 /// Maximum XML/HTML nesting depth traversed by DOM builders, resource scans, and `<body>` lookup
 /// to prevent stack overflow on deeply nested markup.
-pub(crate) const MAX_XML_NESTING_DEPTH: usize = 512;
+pub(crate) const MAX_XML_NESTING_DEPTH: usize = azul_css::limits::ContentLimits::standard().depth;
 
 /// Maximum wrapper recursion depth for [`ComponentFieldType::parse`] to avoid stack overflow on
 /// deeply nested `Option<...>` / `Vec<...>` type strings.
@@ -326,6 +326,14 @@ const MAX_TYPE_PARSE_DEPTH: usize = 64;
 pub struct Xml {
     /// Top-level XML/HTML child nodes in document order.
     pub root: XmlNodeChildVec,
+}
+
+/// A URL read from a stylesheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CssUrl<'a> {
+    value: &'a str,
+    /// Where the text goes on after it, counted from where the reading of it began.
+    end: usize,
 }
 
 impl Xml {
@@ -620,19 +628,24 @@ impl Xml {
                 search_from = after;
                 continue;
             }
-            let after_url = &css[after..];
-            if let Some(url) = Self::extract_url_value(after_url) {
-                let mime = Self::guess_mime_from_url(&url, "");
-                let kind = Self::guess_kind_from_url(&url);
-                resources.push(ExternalResource {
-                    url: AzString::from(url),
-                    kind,
-                    mime_type: mime.into(),
-                    source_element: AzString::from("style"),
-                    source_attribute: AzString::from("url()"),
-                });
-            }
-            search_from = after;
+            let Some(url) = Self::extract_url_value(&css[after..]) else {
+                // Without a closing bracket in the rest, nothing after it is a `url()` either.
+                if !lower[after..].contains(')') {
+                    break;
+                }
+                search_from = after;
+                continue;
+            };
+            resources.push(ExternalResource {
+                url: AzString::from(url.value),
+                kind: Self::guess_kind_from_url(url.value),
+                mime_type: Self::guess_mime_from_url(url.value, "").into(),
+                source_element: AzString::from("style"),
+                source_attribute: AzString::from("url()"),
+            });
+            // On after its end: what stands inside a URL is no other URL. (A text of nothing but
+            // `url(` with one bracket at its end was copied once per `url(`.)
+            search_from = after + url.end;
         }
 
         // Handle @import "url" or @import url(...) (case-insensitive)
@@ -645,54 +658,66 @@ impl Xml {
             // Match `url(` case-insensitively without allocating. `get(..4)`
             // returns `None` if byte 4 is not a char boundary, so the slice below
             // can never panic on multi-byte input.
-            let import_url = if trimmed
+            let argument = after + (after_import.len() - trimmed.len());
+            let (value_start, import_url) = if trimmed
                 .get(..4)
                 .is_some_and(|p| p.eq_ignore_ascii_case("url("))
             {
-                Self::extract_url_value(&trimmed[4..])
+                let value_start = argument + 4;
+                let url = Self::extract_url_value(&css[value_start..]);
+                if url.is_none() && !lower[value_start..].contains(')') {
+                    break;
+                }
+                (value_start, url)
             } else {
-                Self::extract_quoted_string(trimmed)
+                (argument, Self::extract_quoted_string(trimmed))
             };
 
+            search_from = value_start;
             if let Some(url) = import_url {
                 resources.push(ExternalResource {
-                    url: AzString::from(url),
+                    url: AzString::from(url.value),
                     kind: ExternalResourceKind::Stylesheet,
                     mime_type: Some(MimeTypeHint::new("text/css")).into(),
                     source_element: AzString::from("style"),
                     source_attribute: AzString::from("@import"),
                 });
+                search_from += url.end;
             }
-
-            search_from = after;
         }
     }
 
-    /// Extract value from url(...) - handles quoted and unquoted URLs
-    fn extract_url_value(s: &str) -> Option<String> {
+    /// The value of a `url(...)`, quoted or not; `s` begins after the opening bracket. `None`
+    /// where the value has no end.
+    fn extract_url_value(s: &str) -> Option<CssUrl<'_>> {
         let trimmed = s.trim_start();
-        if trimmed.starts_with('"') {
-            Self::extract_quoted_string(trimmed)
-        } else if let Some(rest) = trimmed.strip_prefix('\'') {
-            let end = rest.find('\'')?;
-            Some(rest[..end].to_string())
+        let start = s.len() - trimmed.len();
+        if trimmed.starts_with(['"', '\'']) {
+            let quoted = Self::extract_quoted_string(trimmed)?;
+            Some(CssUrl {
+                value: quoted.value,
+                end: start + quoted.end,
+            })
         } else {
             let end = trimmed.find(')')?;
-            Some(trimmed[..end].trim().to_string())
+            Some(CssUrl {
+                value: trimmed[..end].trim(),
+                end: start + end + 1,
+            })
         }
     }
 
-    /// Extract a quoted string value
-    fn extract_quoted_string(s: &str) -> Option<String> {
-        if let Some(rest) = s.strip_prefix('"') {
-            let end = rest.find('"')?;
-            Some(rest[..end].to_string())
-        } else if let Some(rest) = s.strip_prefix('\'') {
-            let end = rest.find('\'')?;
-            Some(rest[..end].to_string())
-        } else {
-            None
-        }
+    /// The value of the quoted string at the start of `s`, `None` where there is none or it has no
+    /// end.
+    fn extract_quoted_string(s: &str) -> Option<CssUrl<'_>> {
+        let quote = s.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let rest = &s[1..];
+        let end = rest.find(quote)?;
+        Some(CssUrl {
+            value: &rest[..end],
+            // The two quotes are one byte each.
+            end: end + 2,
+        })
     }
 
     /// Parse srcset attribute into individual URLs

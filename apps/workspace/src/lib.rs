@@ -1080,6 +1080,7 @@ pub fn start() {
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &[], args.clone());
     let mut config = kit::app_config(&kit_ref);
     let _words = l10n::register(&mut config);
+    let system_language = config.system_style.language.id.as_str().to_string();
     ws_e2e::register_ops(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
@@ -1161,6 +1162,7 @@ pub fn start() {
         ws::Ws::open(places.azlin_dir.clone(), ws::Services::real())
     };
     ws.form = azul_appkit::form::form_from_env("AZWORKSPACE_FORM");
+    ws.system_language = system_language;
     let package_manager = model::detect_package_manager(
         &std::env::var("PATH").unwrap_or_default(),
         places.os,

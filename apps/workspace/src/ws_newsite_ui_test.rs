@@ -51,10 +51,11 @@ fn the_form_is_one_page_with_the_databases_that_are_free() {
 fn the_password_is_shown_with_the_site_and_none_for_one_that_was_there() {
     let _words = crate::l10n::in_english();
     let (stage, model) = (Stage::new("account:me"), model());
-    let made = |password: Option<Secret>, end: OrderEnd, domain: DomainLook| {
+    let made_with = |state: Password, password: Option<Secret>, end: OrderEnd, domain: DomainLook| {
         let made = Made { host: "shop.example.org".to_string(), admin: "ada".to_string(), admin_url: "https://shop.example.org/wp-admin/".to_string(), page: Some("wp".to_string()), password, what: Ordered::Site(end, domain) };
-        sheet(&NewUi { made: Some(made), ..NewUi::default() }, &model, &stage.facts(), &app(), &NewSheet::Made).1
+        sheet(&NewUi { made: Some(made), password: state, ..NewUi::default() }, &model, &stage.facts(), &app(), &NewSheet::Made).1
     };
+    let made = |password: Option<Secret>, end: OrderEnd, domain: DomainLook| made_with(Password::OnTheSheet, password, end, domain);
     let new = made(Some(Secret::new("Kestrel-Lagoon-7")), OrderEnd::Done, DomainLook::Here);
     assert!(has_id(&new, "workspace-newsite-made-password") && has_id(&new, "workspace-newsite-copy") && has_id(&new, "workspace-newsite-open-admin"));
     let old = made(None, OrderEnd::WasThere, DomainLook::NotLooked);
@@ -69,6 +70,9 @@ fn the_password_is_shown_with_the_site_and_none_for_one_that_was_there() {
     let bare = made(Some(Secret::new("Kestrel-Lagoon-7")), OrderEnd::Done, DomainLook::NoCertificate);
     assert!(has_id(&bare, "workspace-newsite-connect") && has_id(&bare, "workspace-newsite-copy") && !has_id(&bare, "workspace-newsite-open-admin"));
     assert!(!has_id(&new, "workspace-newsite-connect"));
+    assert!(!has_id(&bare, "workspace-newsite-not-copied"));
+    let asked = made_with(Password::Asked, Some(Secret::new("Kestrel-Lagoon-7")), OrderEnd::Done, DomainLook::NoCertificate);
+    assert!(has_id(&asked, "workspace-newsite-not-copied") && has_id(&asked, "workspace-newsite-made-password") && has_id(&asked, "workspace-newsite-connect"));
 }
 
 #[test]

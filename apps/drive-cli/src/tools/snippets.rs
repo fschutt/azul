@@ -149,6 +149,9 @@ pub fn kubernetes_cronjob(input: &SnippetInput<'_>) -> Result<String, Failure> {
     Ok(out)
 }
 
+/// What the shell of the sidecar runs, always the same: the seconds and the words of azdrive are its arguments.
+static AGAIN_AND_AGAIN: &str = "seconds=$1; shift; while true; do azdrive \"$@\" || echo \"azdrive: the backup failed, the next try is in $seconds s\" >&2; sleep \"$seconds\"; done";
+
 /// A Docker Compose service that runs the backup when it starts and then every period.
 ///
 /// # Errors
@@ -157,10 +160,6 @@ pub fn kubernetes_cronjob(input: &SnippetInput<'_>) -> Result<String, Failure> {
 pub fn compose_sidecar(input: &SnippetInput<'_>) -> Result<String, Failure> {
     check(input)?;
     let seconds = interval_seconds(input.schedule);
-    let script = format!(
-        "while true; do {} || echo \"azdrive: the backup failed, the next try is in {seconds} s\" >&2; sleep {seconds}; done",
-        shell_line(input.args)
-    );
     let mut out = String::new();
     out.push_str(&format!("# {} kind=compose-sidecar\n", units::job_marker(input.job)));
     out.push_str(image_note());
@@ -181,9 +180,11 @@ pub fn compose_sidecar(input: &SnippetInput<'_>) -> Result<String, Failure> {
     }
     out.push_str("    volumes:\n");
     out.push_str(&format!("      - {}\n", yaml(&format!("./azdrive:{CONFIG_DIR}:ro"))));
-    out.push_str("    entrypoint: [\"sh\", \"-c\"]\n");
     // Compose reads $ in a value: a doubled one is a plain one.
-    out.push_str(&format!("    command: [{}]\n", yaml(&script.replace('$', "$$"))));
+    let word = |text: &str| yaml(&text.replace('$', "$$"));
+    out.push_str(&format!("    entrypoint: [\"sh\", \"-c\", {}, \"sh\"]\n", word(AGAIN_AND_AGAIN)));
+    let words: Vec<String> = std::iter::once(yaml(&seconds.to_string())).chain(input.args.iter().map(|arg| word(arg))).collect();
+    out.push_str(&format!("    command: [{}]\n", words.join(", ")));
     Ok(out)
 }
 

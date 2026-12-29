@@ -679,7 +679,7 @@ pub struct Facts {
     pub archive: Option<ArchiveRow>,
 }
 
-const FACTS_SQL: &str = "select d.id, d.bucket, d.status, d.tier, d.quota_bytes, d.period_until, d.version, d.mac, d.block_id, b.block_id as bucket_block, b.read_only as bucket_read_only, b.read_only_reason as bucket_reason, b.retention_days as bucket_retention, k.endpoint as block_endpoint from drives d left join buckets b on b.name = d.bucket left join blocks k on k.id = coalesce(b.block_id, d.block_id) where d.id = ? and d.deleted_at is null";
+const FACTS_SQL: &str = "select d.id, d.bucket, d.status, d.tier, d.quota_bytes, d.period_until, d.version, d.mac, d.block_id, b.block_id as bucket_block, b.read_only as bucket_read_only, b.read_only_reason as bucket_reason, b.retention_days as bucket_retention from drives d left join buckets b on b.name = d.bucket where d.id = ? and d.deleted_at is null";
 const ARCHIVE_SQL: &str =
     "select * from drive_archives where drive = ? order by locked_at desc limit 1";
 
@@ -706,13 +706,18 @@ pub async fn facts(ctl: &Ctl, drive: &str) -> anyhow::Result<Facts> {
         ));
     }
     let archive = ctl.client.query(ARCHIVE_SQL, args![drive]).await?;
+    // the requests that carry our signature go to the endpoint of a block of ours
+    let block = ctl
+        .block_by_id(
+            r.opt_i64("bucket_block")
+                .unwrap_or_else(|| r.i64("block_id")),
+        )
+        .await?;
     Ok(Facts {
         drive: r.str("id"),
         bucket: r.str("bucket"),
-        block_id: r
-            .opt_i64("bucket_block")
-            .unwrap_or_else(|| r.i64("block_id")),
-        endpoint: r.str("block_endpoint"),
+        block_id: block.id,
+        endpoint: block.endpoint.clone(),
         status: r.str("status"),
         tier: r.str("tier"),
         quota_bytes: r.i64("quota_bytes"),
@@ -1204,14 +1209,14 @@ async fn read_back(
 }
 
 /// The Ed25519 public keys of our token-master generations: those an archive's summary may be
-/// signed by.
-async fn trusted_keys(ctl: &Ctl) -> anyhow::Result<Vec<String>> {
+/// signed by. They come out of the keychain, which keeps every generation; a key that stands only in
+/// the database may be anybody's.
+fn trusted_keys(ctl: &Ctl) -> anyhow::Result<Vec<String>> {
     let mut keys: Vec<String> = ctl
         .token_masters()?
         .iter()
         .map(MasterKey::public_b64)
         .collect();
-    keys.extend(ctl.generations().await?.into_iter().map(|g| g.pubkey));
     keys.sort();
     keys.dedup();
     Ok(keys)
@@ -1507,7 +1512,7 @@ pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Resu
     // pass behind for `release-live` to drop the live copy on; only a whole read-back MACs it
     // again.
     unverify(ctl, drive, a.locked_at).await?;
-    let trusted = trusted_keys(ctl).await?;
+    let trusted = trusted_keys(ctl)?;
     let checked = check_archive(&root, &trusted);
     // a stop is no failed read-back: the drive's log says nothing, the row is unverified already
     // and stays so, and the typed stop goes to the caller
@@ -1955,7 +1960,7 @@ pub async fn import(
         );
         return Err(out::err(out::REFUSED, why));
     }
-    let trusted = trusted_keys(ctl).await?;
+    let trusted = trusted_keys(ctl)?;
     let c = check_archive(from, &trusted).map_err(|not| match not {
         NotChecked::Stopped => noting_a_stop(anyhow::Error::new(crate::ctx::Cancelled), || {
             format!("archive import of drive {drive} stopped while it read the archive: nothing was written")

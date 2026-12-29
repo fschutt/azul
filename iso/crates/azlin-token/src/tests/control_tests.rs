@@ -18,8 +18,29 @@ fn master() -> MasterKey {
     MasterKey::new(0, [7; 32])
 }
 
+/// iso-rest-H1: whoever holds a full token of the control database deletes the rows of
+/// `master_generations`, or puts his own key there. The server took the empty table for a database
+/// from before the signatures and sealed the clusters' secrets to every key in it.
+#[test]
+fn a_table_of_generations_without_our_master_makes_no_row_count() {
+    let stranger = MasterKey::new(0, [8; 32]);
+    let planted = generation(&GenerationRow::root(&stranger, T - 86_400));
+    for rows_there in [vec![], vec![planted]] {
+        let mut answers = vec![("from master_generations", rows_there)];
+        answers.extend(rows("owner", false));
+        let (svc, seen, _) = scripted_sent(answers);
+        let signers = ready(svc.signers(T));
+        assert_eq!(signers.err().map(|e| e.status), Some(503));
+        let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+        let out = body_of(&r);
+        assert_eq!(r.status, 503, "{out}");
+        assert_eq!(out["error"], "not_verified", "{out}");
+        assert!(writes(&seen).is_empty(), "the token is not rotated");
+    }
+}
+
 /// `master_generations` with the scripted server's master as the root.
-fn generations() -> (&'static str, Vec<Row>) {
+pub(crate) fn generations() -> (&'static str, Vec<Row>) {
     let m = master();
     let root: Row = vec![
         ("gen", json!(0)),
@@ -171,10 +192,9 @@ fn a_generation_counts_until_its_successors_activation_and_the_overlap() {
         vec![1],
         "retired"
     );
-    assert_eq!(
-        gens(&counting_masters(&held, &[], after)),
-        vec![1, 0],
-        "before generations"
+    assert!(
+        counting_masters(&held, &[], after).is_empty(),
+        "an emptied table names no master"
     );
 }
 
@@ -261,8 +281,9 @@ fn a_drive_row_pointing_at_another_drives_bucket_gets_no_credentials() {
 
 #[test]
 fn an_unsigned_block_row_sends_no_client_anywhere_and_rotates_nothing() {
-    let mut answers = vec![generations()];
-    answers.extend(rows("owner", false));
+    let block = vec![block_row(1, "", None)];
+    let mut answers = with(rows("owner", false), "from blocks where id", block);
+    answers.push(generations());
     let (svc, seen, _) = scripted_sent(answers);
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
     let out = body_of(&r);
@@ -492,7 +513,7 @@ fn with(
 #[test]
 fn a_long_lived_key_names_rw_or_ro() {
     let key = BoxKey::generate();
-    let block = vec![block_row(1, &key.public_b64(), None)];
+    let block = vec![block_row(1, &key.public_b64(), Some(&master()))];
     let answers = with(rows("owner", false), "from blocks where id", block);
     let (svc, _, sent) = scripted_sent(answers.clone());
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/keys", r#"{"perms": "r"}"#), T));

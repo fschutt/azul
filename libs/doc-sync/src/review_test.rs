@@ -243,9 +243,10 @@ fn r3f_words_that_a_snapshot_puts_into_the_mouth_of_somebody_are_never_written_b
     let digest = hash_role(HashRole::Content, &bytes);
     // Site 0 is far behind, so it goes on from the snapshot.
     let mut replica = w.replica(0).clone();
-    assert!(!replica.adopt(state.clone(), digest.clone()), "it has read as far");
+    let origin = Origin { digest, by: person(1) };
+    assert!(!replica.adopt(state.clone(), origin.clone()), "it has read as far");
     state.line += 1;
-    assert!(replica.adopt(state, digest));
+    assert!(replica.adopt(state, origin));
     assert_eq!(text(&replica), "I quit hello");
     assert_eq!(replica.start_from(w.replica(1).settled().clone(), None), Own::Stand);
     assert_eq!(text(&replica), "hello");

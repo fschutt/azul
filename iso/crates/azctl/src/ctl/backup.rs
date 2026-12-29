@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
+use azlin_proto::control::Node;
 use azlin_proto::hrana::{Client, HttpPost, Stmt, StmtKind, Value};
 use azlin_proto::units::{ByteSize, Days};
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use super::command_spec;
 use super::control::Ctl;
+use super::daily::{self, ScheduleFiles};
 use super::operation::Operation;
+use super::signed::Signed;
 
 // the format and the reading of the tables are shared with the server's own daily export
 pub use azlin_proto::backup::{
@@ -102,6 +105,13 @@ pub fn decode_capped(bytes: &[u8], cap: u64) -> anyhow::Result<Export> {
 
 /// Reads every exported table of the control plane.
 pub async fn export(ctl: &Ctl, env: &str, now: i64) -> anyhow::Result<Export> {
+    let strange = azlin_proto::backup::strange_tables(&ctl.client).await?;
+    if !strange.is_empty() {
+        say!(
+            "not in the backup, since they are no tables of ours: {}",
+            strange.join(", ")
+        );
+    }
     let e = azlin_proto::backup::read_export(&ctl.client, env, now).await?;
     let rows: usize = e.tables.iter().map(|t| t.rows.len()).sum();
     log::info!("backup: {} tables, {rows} rows", e.tables.len());
@@ -130,20 +140,182 @@ fn from_sql(v: rusqlite::types::ValueRef<'_>) -> Value {
     }
 }
 
+/// An export of which every row belongs to a table and to columns of this program: the only thing
+/// that gets loaded, into a database in memory or into the control database.
+///
+/// The file is data. It says "these rows are of the table `nodes`", and the table comes from this
+/// program's own schema. A file that names a table or a column we do not have is refused as a whole.
+#[derive(Debug, Clone)]
+pub struct Loadable {
+    export: Export,
+    /// The statements that make the tables.
+    schema: &'static str,
+}
+
+impl std::ops::Deref for Loadable {
+    type Target = Export;
+
+    fn deref(&self) -> &Export {
+        &self.export
+    }
+}
+
+/// `export` for the tables of this program.
+///
+/// # Errors
+/// It names a table or a column that is none of ours, or has a row of another length.
+pub fn loadable(export: Export) -> anyhow::Result<Loadable> {
+    loadable_in(export, azlin_proto::schema::all())
+}
+
+fn loadable_in(export: Export, schema: &'static str) -> anyhow::Result<Loadable> {
+    let refused = |what: String| super::out::err(super::out::REFUSED, format!("the backup {what}"));
+    let db = own_database(schema)?;
+    let mut columns = db.prepare("select name from pragma_table_info(?1)")?;
+    for t in &export.tables {
+        let ours: Vec<String> = columns
+            .query_map([&t.name], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let shown = |name: &str| azlin_proto::scrub::visible(name);
+        if ours.is_empty() {
+            return Err(refused(format!(
+                "names {:?}, which is not one of our tables",
+                shown(&t.name)
+            )));
+        }
+        if let Some(c) = t.cols.iter().find(|c| !ours.contains(c)) {
+            return Err(refused(format!(
+                "names the column {:?} of {}, which this version of azctl does not have",
+                shown(c),
+                t.name
+            )));
+        }
+        if let Some(row) = t.rows.iter().find(|row| row.len() != t.cols.len()) {
+            return Err(refused(format!(
+                "has a row of {} with {} values for {} columns",
+                t.name,
+                row.len(),
+                t.cols.len()
+            )));
+        }
+    }
+    drop(columns);
+    Ok(Loadable { export, schema })
+}
+
+/// An empty database in memory with the tables of `schema`. It opens no file, whatever statement it
+/// is given: the number of files that may be attached to it is 0.
+fn own_database(schema: &str) -> anyhow::Result<rusqlite::Connection> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)?;
+    // a reference that the database held dangling itself is loaded as it was: the drill names it
+    db.execute_batch("pragma foreign_keys = off")?;
+    db.execute_batch(schema)?;
+    Ok(db)
+}
+
+/// A backup file, opened: what it holds, and the key that signed it.
+#[derive(Debug, Clone)]
+pub struct Opened {
+    export: Loadable,
+    maker: String,
+}
+
+impl std::ops::Deref for Opened {
+    type Target = Loadable;
+
+    fn deref(&self) -> &Loadable {
+        &self.export
+    }
+}
+
+/// Opens `file`, a decrypted backup.
+///
+/// # Errors
+/// It has no good signature, is no export, or names tables that are none of ours.
+pub fn open(file: &[u8]) -> anyhow::Result<Opened> {
+    let (maker, packed) = azlin_proto::backup::signed_by(file)
+        .map_err(|why| super::out::err(super::out::REFUSED, why))?;
+    Ok(Opened {
+        export: loadable(decode(packed)?)?,
+        maker,
+    })
+}
+
+/// A backup that a restore may write: this computer made it, or the person named its maker.
+#[derive(Debug, Clone)]
+pub struct Restorable(Loadable);
+
+impl std::ops::Deref for Restorable {
+    type Target = Loadable;
+
+    fn deref(&self) -> &Loadable {
+        &self.0
+    }
+}
+
+impl Opened {
+    /// The backup for a restore. One that this computer made needs no question. Every other one is
+    /// taken only when `named` is the short name of its maker's key: whoever holds the keys of the
+    /// off-site store can put a file there, and a restore writes its prices, drives and accounts.
+    ///
+    /// # Errors
+    /// Somebody else made it and was not named, or the keychain could not be read.
+    pub fn for_restore(self, named: Option<&str>) -> anyhow::Result<Restorable> {
+        anyhow::ensure!(
+            azlin_proto::backup::plain_env(&self.env),
+            "the backup names no environment"
+        );
+        let own = super::audit::audit_key_held(&self.env)?;
+        let id = super::audit::key_id(&self.maker);
+        if own.is_some_and(|k| k.pubkey == self.maker) || named == Some(id.as_str()) {
+            return Ok(Restorable(self.export));
+        }
+        let who = match self.server() {
+            Some(name) => format!("the server {name}, as the backup itself says"),
+            None => "a key that this computer does not know".to_string(),
+        };
+        Err(super::out::err(
+            super::out::REFUSED,
+            format!(
+                "this computer did not make the backup: it is signed by {who} (key {id}). A restore writes all of its rows. When this is the backup you mean: `azctl backup restore --maker {id}`"
+            ),
+        ))
+    }
+
+    /// The name of the server whose row in the backup has the maker's key.
+    fn server(&self) -> Option<String> {
+        let nodes = self.tables.iter().find(|t| t.name == "nodes")?;
+        let column = |name: &str| nodes.cols.iter().position(|c| c == name);
+        let (name, key) = (column("name")?, column("sign_pubkey")?);
+        let text = |row: &[serde_json::Value], at: usize| match Value::try_from_json(row.get(at)?) {
+            Some(Value::Text(t)) => Some(t),
+            _ => None,
+        };
+        let row = nodes
+            .rows
+            .iter()
+            .find(|row| text(row, key).as_deref() == Some(self.maker.as_str()))?;
+        text(row, name).map(|n| azlin_proto::scrub::visible(&n))
+    }
+}
+
+/// `packed` as the file this computer seals and keeps, signed with its audit key of `env`.
+pub fn signed(env: &str, packed: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let key = super::audit::audit_key(env)?;
+    Ok(azlin_proto::backup::sign(packed, &key.signing_key()))
+}
+
 /// The export's tables in the order they load: every table after the tables its foreign keys
-/// name (the export lists them by name, which puts `drive_claims` before `drives`). The
-/// references are read from the export's own schema, created in a scratch database. A table
+/// name (the export lists them by name, which puts `drive_claims` before `drives`). A table
 /// that refers to itself keeps its rows' order; tables in a cycle of references keep the
 /// export's order after the rest (their load then fails on the first dangling row, which is
 /// what the drill is for).
-pub fn load_order(e: &Export) -> anyhow::Result<Vec<&TableDump>> {
-    let scratch = rusqlite::Connection::open_in_memory()?;
-    for s in e.schema.iter().filter(|s| s.kind == "table") {
-        scratch.execute_batch(&s.sql)?;
-    }
+pub fn load_order(e: &Loadable) -> anyhow::Result<Vec<&TableDump>> {
+    let ours = own_database(e.schema)?;
     let mut needs: Vec<(usize, Vec<String>)> = Vec::with_capacity(e.tables.len());
     for (i, t) in e.tables.iter().enumerate() {
-        let mut st = scratch.prepare("select \"table\" from pragma_foreign_key_list(?1)")?;
+        let mut st = ours.prepare("select \"table\" from pragma_foreign_key_list(?1)")?;
         let parents = st
             .query_map([&t.name], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?
@@ -170,15 +342,10 @@ pub fn load_order(e: &Export) -> anyhow::Result<Vec<&TableDump>> {
     Ok(out)
 }
 
-/// Loads an export into a SQLite connection: the tables, their rows (parents first, see
-/// [`load_order`]), then the indexes and the rest of the schema. A reference the database held
-/// dangling itself is loaded as it was (this SQLite enforces foreign keys): the drill names it.
-pub fn load_sqlite(conn: &rusqlite::Connection, e: &Export) -> anyhow::Result<()> {
-    conn.execute_batch("pragma foreign_keys = off")?;
-    for s in e.schema.iter().filter(|s| s.kind == "table") {
-        conn.execute_batch(&s.sql)?;
-    }
-    for t in load_order(e)? {
+/// The rows of an export in a database in memory, in this program's own tables.
+fn loaded(e: &Loadable) -> anyhow::Result<rusqlite::Connection> {
+    let db = own_database(e.schema)?;
+    for t in &e.tables {
         let cols: Vec<String> = t.cols.iter().map(|c| quote_ident(c)).collect();
         let marks = vec!["?"; cols.len()].join(",");
         let sql = format!(
@@ -186,7 +353,7 @@ pub fn load_sqlite(conn: &rusqlite::Connection, e: &Export) -> anyhow::Result<()
             quote_ident(&t.name),
             cols.join(",")
         );
-        let tx = conn.unchecked_transaction()?;
+        let tx = db.unchecked_transaction()?;
         {
             let mut st = tx.prepare(&sql)?;
             for r in &t.rows {
@@ -196,11 +363,7 @@ pub fn load_sqlite(conn: &rusqlite::Connection, e: &Export) -> anyhow::Result<()
         }
         tx.commit()?;
     }
-    for s in e.schema.iter().filter(|s| s.kind != "table") {
-        conn.execute_batch(&s.sql)?;
-    }
-    conn.execute_batch("pragma foreign_keys = on")?;
-    Ok(())
+    Ok(db)
 }
 
 /// One table of a drill.
@@ -232,9 +395,8 @@ pub struct DrillReport {
 
 /// Loads the export into an in-memory SQLite and reads every table back: each must give the
 /// digest recorded when the export was made.
-pub fn drill(e: &Export) -> anyhow::Result<DrillReport> {
-    let conn = rusqlite::Connection::open_in_memory()?;
-    load_sqlite(&conn, e)?;
+pub fn drill(e: &Loadable) -> anyhow::Result<DrillReport> {
+    let conn = loaded(e)?;
     let mut tables = Vec::new();
     for t in &e.tables {
         let cols: Vec<String> = t.cols.iter().map(|c| quote_ident(c)).collect();
@@ -314,7 +476,7 @@ pub fn restore_detail(from: &std::path::Path, e: &Export) -> String {
 #[cfg(test)]
 pub async fn restore_recorded(
     ctl: &Ctl,
-    e: &Export,
+    e: &Restorable,
     force: bool,
     detail: &str,
 ) -> anyhow::Result<(u64, Option<String>)> {
@@ -336,13 +498,14 @@ pub const RESTORE_LEASE_TARGET: &str = "database";
 /// has no schema yet, which has no `leases` table to hold one in).
 pub async fn restore_recorded_held(
     ctl: &Ctl,
-    e: &Export,
+    e: &Restorable,
     force: bool,
     detail: &str,
     op: Option<&Operation>,
 ) -> anyhow::Result<(u64, Option<String>)> {
     let written =
         restore_into_with(&ctl.client, e, force, &|| super::operation::checkpoint(op)).await?;
+    ctl.take_restored().await?;
     let warning = if super::env::Env::of(&ctl.env).is_live() {
         ctl.log_done("ctl", "live backup restore", Some(detail))
             .await
@@ -406,13 +569,13 @@ pub async fn existing_rows<H: HttpPost>(
     Ok(existing)
 }
 
-/// Loads an export into the database `db`: the schema, then the rows a page per transaction. The
+/// Loads an export into the database `db`: our tables, then the rows a page per transaction. The
 /// restore of the commands is [`restore_recorded`], which holds the lease and writes the audit row;
 /// this is the load without them, for the tests.
 #[cfg(test)]
 pub async fn restore_into<H: HttpPost>(
     db: &Client<H>,
-    e: &Export,
+    e: &Restorable,
     force: bool,
 ) -> anyhow::Result<u64> {
     restore_into_with(db, e, force, &|| Ok(())).await
@@ -423,7 +586,7 @@ pub async fn restore_into<H: HttpPost>(
 /// run, ARCH28 RF22).
 pub async fn restore_into_with<H: HttpPost>(
     db: &Client<H>,
-    e: &Export,
+    e: &Restorable,
     force: bool,
     go_on: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<u64> {
@@ -434,13 +597,8 @@ pub async fn restore_into_with<H: HttpPost>(
     }
     let existing = existing_rows(db, e, force).await?;
     may_restore(existing, force).map_err(|e| anyhow::anyhow!(e))?;
-    for s in e.schema.iter().filter(|s| s.kind == "table") {
-        let sql = s
-            .sql
-            .replacen("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1);
-        let sql = sql.replacen("create table ", "create table if not exists ", 1);
-        db.execute(&sql, vec![]).await?;
-    }
+    // the tables, their indexes and triggers, each made where it is not there yet
+    db.apply_schema(e.schema).await?;
     let mut written = 0u64;
     for t in load_order(e)? {
         let cols: Vec<String> = t.cols.iter().map(|c| quote_ident(c)).collect();
@@ -467,25 +625,6 @@ pub async fn restore_into_with<H: HttpPost>(
             written = written.saturating_add(page.len() as u64);
         }
     }
-    for s in e.schema.iter().filter(|s| s.kind != "table") {
-        let sql = s
-            .sql
-            .replacen("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1);
-        let sql = sql.replacen("create index ", "create index if not exists ", 1);
-        let sql = sql.replacen(
-            "CREATE UNIQUE INDEX ",
-            "CREATE UNIQUE INDEX IF NOT EXISTS ",
-            1,
-        );
-        let sql = sql.replacen(
-            "create unique index ",
-            "create unique index if not exists ",
-            1,
-        );
-        if let Err(err) = db.execute(&sql, vec![]).await {
-            log::warn!("backup restore: {}: {err}", s.name);
-        }
-    }
     Ok(written)
 }
 
@@ -508,7 +647,7 @@ pub fn schedule_files(
     at: (u8, u8),
     dir: &str,
     log_dir: &str,
-) -> anyhow::Result<super::cert::ScheduleFiles> {
+) -> anyhow::Result<ScheduleFiles> {
     anyhow::ensure!(
         !env.is_empty()
             && env
@@ -521,55 +660,14 @@ pub fn schedule_files(
         hour < 24 && minute < 60,
         "{hour:02}:{minute:02} is not a time of day"
     );
-    let sh = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    let xml = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
-    let program: Vec<String> = azctl.iter().map(|w| sh(w.as_str())).collect();
-    let cmd = format!(
-        "{} backup export --offsite --dir {} --env {env} --yes",
-        program.join(" "),
-        sh(dir)
-    );
-    let label = schedule_label(env);
+    let command = daily::command(azctl, &["backup", "export", "--offsite", "--dir", dir, "--env", env, "--yes"]);
     let unit = schedule_unit(env);
     let log = format!("{}/{unit}.log", log_dir.trim_end_matches('/'));
-    let plist = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>{label}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/bin/sh</string>
-    <string>-c</string>
-    <string>{cmd}</string>
-  </array>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key>
-    <integer>{hour}</integer>
-    <key>Minute</key>
-    <integer>{minute}</integer>
-  </dict>
-  <key>StandardOutPath</key>
-  <string>{log}</string>
-  <key>StandardErrorPath</key>
-  <string>{log}</string>
-</dict>
-</plist>
-"#,
-        cmd = xml(&cmd),
-        log = xml(&log),
-    );
     let service = format!(
         "[Unit]\nDescription=Azlin: the daily {env} export of Turso, off site (azctl backup export)\n\
          Wants=network-online.target\nAfter=network-online.target\n\n\
-         [Service]\nType=oneshot\nExecStart={cmd}\n"
+         [Service]\nType=oneshot\nExecStart={}\n",
+        daily::exec_line(&command)
     );
     // a day the computer was off runs at its next start (Persistent)
     let timer = format!(
@@ -577,8 +675,8 @@ pub fn schedule_files(
          [Timer]\nOnCalendar=*-*-* {hour:02}:{minute:02}:00\nPersistent=true\n\n\
          [Install]\nWantedBy=timers.target\n"
     );
-    Ok(super::cert::ScheduleFiles {
-        launchd: (format!("{label}.plist"), plist),
+    Ok(ScheduleFiles {
+        launchd: vec![daily::agent(&schedule_label(env), &command, at, &log)],
         systemd_service: (format!("{unit}.service"), service),
         systemd_timer: (format!("{unit}.timer"), timer),
     })
@@ -609,17 +707,11 @@ pub fn schedule(
     let files = schedule_files(&azctl, env, at, &dir, &log_dir)?;
     let (agents, written, load) = if mac {
         let agents = format!("{home}/Library/LaunchAgents");
-        let load = format!(
-            "launchctl bootstrap gui/$(id -u) {agents}/{}",
-            files.launchd.0
-        );
-        (agents, vec![files.launchd.clone()], load)
+        let load = daily::load_agents(&agents, &files.launchd);
+        (agents, files.launchd.clone(), load)
     } else {
         let agents = format!("{home}/.config/systemd/user");
-        let load = format!(
-            "systemctl --user daemon-reload && systemctl --user enable --now {}",
-            files.systemd_timer.0
-        );
+        let load = daily::load_timer(&files.systemd_timer.0);
         let units = vec![files.systemd_service.clone(), files.systemd_timer.clone()];
         (agents, units, load)
     };
@@ -725,7 +817,7 @@ pub async fn export_to(
     // catches an encoder, size-cap or format fault on the day it is made, before anything is written
     loads_whole(&packed)?;
     let repo = super::secrets::repo(cfg, false)?;
-    let sealed = super::secrets::encrypt(&repo, &packed)?;
+    let sealed = super::secrets::encrypt(&repo, &signed(env, &packed)?)?;
     let name = file_name(env, now);
     let path = match (&o.dir, o.out) {
         (Some(d), _) => {
@@ -780,7 +872,8 @@ pub async fn export_to(
 fn loads_whole(packed: &[u8]) -> anyhow::Result<()> {
     let back = decode(packed)
         .map_err(|e| anyhow::anyhow!("the export does not decode ({e:#}); nothing was written"))?;
-    let report = drill(&back)
+    let report = loadable(back)
+        .and_then(|e| drill(&e))
         .map_err(|e| anyhow::anyhow!("the export does not load ({e:#}); nothing was written"))?;
     if !report.ok {
         let bad: Vec<&str> = report
@@ -969,7 +1062,7 @@ pub async fn backups_doc(cfg: &super::config::CtlConfig, env: &str) -> BackupsDo
 /// `backup drill` of the export `file`, its result kept as the last drill of `env`.
 pub fn drill_file(env: &str, file: &std::path::Path, now: i64) -> anyhow::Result<DrillReport> {
     let data = std::fs::read(file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
-    let ex = decode(&super::secrets::decrypt(&data)?)?;
+    let ex = open(&super::secrets::decrypt(&data)?)?;
     let rep = drill(&ex)?;
     let record = DrillRecord {
         at: now,
@@ -1065,13 +1158,15 @@ async fn node_export_of(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => anyhow::bail!("{}: {e}", local.display()),
         }
-        return Ok(open_node_made(name, &bytes));
+        let servers = ctl.nodes(None).await?;
+        return Ok(open_node_made(name, &bytes, &servers));
     }
     Ok(NodeExport::NoneYet)
 }
 
-/// A server's export `file` opened with this computer's identity and loaded.
-fn open_node_made(name: &str, file: &[u8]) -> NodeExport {
+/// A server's export `file` opened with this computer's identity and loaded, when one of our
+/// `servers` signed it.
+fn open_node_made(name: &str, file: &[u8], servers: &[Signed<Node>]) -> NodeExport {
     let not_opened = |why: String| NodeExport::NotOpened {
         name: name.to_string(),
         why,
@@ -1090,10 +1185,13 @@ fn open_node_made(name: &str, file: &[u8]) -> NodeExport {
         Ok(p) => p,
         Err(e) => return not_opened(format!("{e:#}")),
     };
-    let ex = match decode(&plain) {
+    let ex = match open(&plain) {
         Ok(ex) => ex,
-        Err(e) => return not_opened(format!("it decrypts and does not decode: {e:#}")),
+        Err(e) => return not_opened(format!("it decrypts, and then: {e:#}")),
     };
+    if !servers.iter().any(|n| n.sign_pubkey == ex.maker) {
+        return not_opened("none of our servers signed it: somebody else put it there".to_string());
+    }
     match drill(&ex) {
         Ok(r) if r.ok => NodeExport::Opened {
             name: name.to_string(),

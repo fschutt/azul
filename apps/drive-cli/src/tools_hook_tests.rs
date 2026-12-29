@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::{
     tools::{
+        exit,
         hook::{self, Facts, Scheduler},
         platform::Os,
         proc::ProcSpec,
@@ -553,6 +554,35 @@ fn the_system_scope_needs_root_and_says_so_before_anything_happens() {
 
     let conflict = install(&mut w, &["--system", "--user"]);
     assert_eq!(conflict.code, 64);
+}
+
+/// ada can write where the program lies and into a folder of the PATH: at the next backup she would be root (S0040).
+#[cfg(unix)]
+#[test]
+fn a_job_of_root_starts_nothing_that_a_user_can_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut w = root_computer("hook-not-roots");
+    login_in(&w, "/etc/azdrive");
+    let ada = at(&w, "/home/ada/bin");
+    fs::create_dir_all(&ada).unwrap();
+    fs::write(ada.join("dump.sh"), b"").unwrap();
+    fs::set_permissions(ada.join("dump.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&ada, fs::Permissions::from_mode(0o777)).unwrap();
+
+    let theirs = install(&mut w, &["--yes", "--exe", "/home/ada/bin/azdrive"]);
+    assert_eq!(theirs.code, exit::DENIED, "{}", theirs.stderr);
+    assert!(theirs.stderr.contains("/home/ada/bin can be changed by others"), "{}", theirs.stderr);
+    let script = w.run(&["hook", "install", "nightly", "--yes", "--", "backup", "command", "--", "sh", "/home/ada/bin/dump.sh"], b"");
+    assert_eq!(script.code, exit::DENIED, "{}", script.stderr);
+    assert!(runs(&w).is_empty(), "nothing was started: {:?}", runs(&w));
+    assert!(!at(&w, "/etc/systemd/system/azdrive-nightly.service").exists());
+
+    w.set("PATH", "/home/ada/bin:/usr/bin");
+    let out = install(&mut w, &["--yes"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains("/home/ada/bin is not in the PATH of the job"), "{}", out.stderr);
+    let unit = read(&w, "/etc/systemd/system/azdrive-nightly.service");
+    assert!(unit.contains("Environment=PATH=/usr/bin\n"), "{unit}");
 }
 
 #[test]

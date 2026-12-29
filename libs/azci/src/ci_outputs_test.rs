@@ -62,7 +62,7 @@ fn a_run(store: &Store) -> (PathBuf, Value) {
 
 fn fetch(store: &Store, words: &[&str]) -> Result<u8, String> {
     let args: Vec<String> = std::iter::once(run_code().to_string()).chain(words.iter().map(ToString::to_string)).collect();
-    command(store, &args)
+    command_by(store, &args, &Voucher::Nobody)
 }
 
 #[test]
@@ -94,8 +94,8 @@ fn a_log_that_was_not_kept_is_missing_for_the_place_and_for_who_asks_for_it() {
     let done = Done { job: Some(job.code), ..Done::without_running(Final::Passed) };
     let mut list = write_list(&dir, run_code(), "ci:push", &[entry("build")], &[done], &[]).unwrap();
     let place = Folder::Disk(store.root.join("place"));
-    assert_eq!(send(&store, &dir, &mut list, Some(&place), None), ["the log of build: it was not kept"]);
-    assert!(send(&store, &dir, &mut list, None, Some(&place)).is_empty(), "nobody asked for the logs");
+    assert_eq!(send(&store, &dir, &mut list, Some(&place), None, &Voucher::Nobody), ["the log of build: it was not kept"]);
+    assert!(send(&store, &dir, &mut list, None, Some(&place), &Voucher::Nobody).is_empty(), "nobody asked for the logs");
     assert_eq!(fetch(&store, &["--logs", "--to", &store.root.join("got").display().to_string()]).unwrap(), 1);
 }
 
@@ -109,7 +109,7 @@ fn an_unchanged_job_has_the_log_of_the_run_that_it_passed_in() {
     let list = |dir: &Path| write_list(dir, now, "ci:push", &[entry("build")], &[Done::without_running(Final::Unchanged(run_code()))], &[]).unwrap();
     let mut whole = list(&dir);
     let place = Folder::Disk(store.root.join("place"));
-    assert_eq!(send(&store, &dir, &mut whole, Some(&place), None), Vec::<String>::new());
+    assert_eq!(send(&store, &dir, &mut whole, Some(&place), None, &Voucher::Nobody), Vec::<String>::new());
     let log = fs::read_to_string(store.root.join("place").join(now.to_string()).join("build.log")).unwrap();
     assert_eq!(log, "tools: this run uses jq\ntoken *** here\nlast line");
     assert_eq!(whole["jobs"][0]["log_of"], run_code().to_string());
@@ -117,7 +117,7 @@ fn an_unchanged_job_has_the_log_of_the_run_that_it_passed_in() {
     fs::remove_file(older.join("logs/build.log")).unwrap();
     fs::remove_file(dir.join("logs/build.log")).unwrap();
     let mut without = list(&dir);
-    let missing = send(&store, &dir, &mut without, Some(&place), None);
+    let missing = send(&store, &dir, &mut without, Some(&place), None, &Voucher::Nobody);
     assert_eq!(missing, [format!("the log of build: run {} made it and does not have it any more; --no-cache runs the job again", run_code())]);
 }
 
@@ -138,17 +138,17 @@ fn what_is_sent_to_a_place_comes_back_whole_on_a_machine_that_never_had_the_run(
     let store = store_in("roundtrip");
     let (dir, mut list) = a_run(&store);
     let place = Folder::Disk(store.root.join("place"));
-    assert_eq!(send(&store, &dir, &mut list, Some(&place), Some(&place)), Vec::<String>::new());
+    assert_eq!(send(&store, &dir, &mut list, Some(&place), Some(&place), &Voucher::Nobody), Vec::<String>::new());
     let there = store.root.join("place").join(run_code().to_string());
     assert!(there.join("build.log").is_file() && there.join("build/app/bin/tool").is_file());
     assert!(there.join("build/many.tar").is_file() && !there.join("build/many").exists(), "150 files go as one");
     let other = store_in("roundtrip-other");
     let (from, to) = (store.root.join("place").display().to_string(), other.root.join("got"));
-    assert_eq!(fetch(&other, &["--from", &from, "--to", &to.display().to_string()]).unwrap(), 0);
+    assert_eq!(fetch(&other, &["--from", &from, "--unsigned", "--to", &to.display().to_string()]).unwrap(), 0);
     assert_eq!(fs::read_to_string(to.join("build/app/readme")).unwrap(), "read me");
     assert_eq!(fs::read_to_string(to.join("build/many/149.txt")).unwrap(), "149");
     assert!(!to.join("build.log").exists());
-    assert_eq!(fetch(&other, &["--from", &from, "--logs", "--to", &to.display().to_string()]).unwrap(), 0);
+    assert_eq!(fetch(&other, &["--from", &from, "--unsigned", "--logs", "--to", &to.display().to_string()]).unwrap(), 0);
     assert!(fs::read_to_string(to.join("build.log")).unwrap().contains("token ***"));
 }
 
@@ -157,7 +157,7 @@ fn a_file_that_changed_or_is_gone_is_said_and_the_exit_code_is_1() {
     let store = store_in("changed");
     let (dir, mut list) = a_run(&store);
     let place = Folder::Disk(store.root.join("place"));
-    assert!(send(&store, &dir, &mut list, None, Some(&place)).is_empty());
+    assert!(send(&store, &dir, &mut list, None, Some(&place), &Voucher::Nobody).is_empty());
     let there = store.root.join("place").join(run_code().to_string());
     let to = store.root.join("got").display().to_string();
     // here the files are whole: they are taken from here
@@ -177,7 +177,7 @@ fn a_place_that_cannot_be_written_is_reported_for_every_file() {
     let store = store_in("nowrite");
     let (dir, mut list) = a_run(&store);
     fs::write(store.root.join("file"), "x").unwrap();
-    let missing = send(&store, &dir, &mut list, Some(&Folder::Disk(store.root.join("file/below"))), None);
+    let missing = send(&store, &dir, &mut list, Some(&Folder::Disk(store.root.join("file/below"))), None, &Voucher::Nobody);
     assert!(missing.iter().any(|line| line.starts_with("the log of build:")), "{missing:?}");
     assert!(missing.iter().any(|line| line.starts_with("the list of the files")), "{missing:?}");
 }
@@ -208,7 +208,7 @@ fn a_list_from_elsewhere_cannot_name_a_path_outside() {
         assert!(source.is_file());
         let list = json!({"v": 1, "run": run, "jobs": [{"id": "j", "folder": folder, "log": null, "artifacts": [{"name": name, "files": [{"p": path, "s": 1, "h": digest}]}]}]});
         fs::write(there.join(LIST), list.to_string()).unwrap();
-        let code = fetch(&store, &["--from", &place.display().to_string(), "--to", &got.display().to_string()]).unwrap();
+        let code = fetch(&store, &["--from", &place.display().to_string(), "--unsigned", "--to", &got.display().to_string()]).unwrap();
         if path == "fine" {
             assert_eq!(code, 0, "the same list with plain names is taken");
             assert!(store.root.join(stray).is_file());
@@ -282,4 +282,62 @@ fn the_artifacts_of_a_run_go_through_no_link_and_bring_no_git_folder() {
     assert_eq!(fetch(&store, &["--name", "repo", "--to", &to]).unwrap(), 0);
     assert_eq!(fs::read_to_string(out.join("build/repo/page.html")).unwrap(), "of the job");
     assert!(!out.join("build/repo/.git").exists());
+}
+
+/// The network of one machine, and what a reader in it says to a run in `place`.
+#[cfg(feature = "mesh")]
+fn network(name: &str) -> (crate::scratch::Scratch, Voucher) {
+    use crate::mesh::net::{keys, members, util::Home};
+    let keep = crate::mesh::net::scratch(name);
+    let home = Home::at(keep.to_path_buf());
+    let _ = members::found(&home, &keys::create_owner(&home).unwrap(), &keys::load_or_create(&home).unwrap(), "box", "home").unwrap();
+    (keep, Voucher::At(home))
+}
+
+/// Whoever can write to the place exchanges a file and its digest in the list, takes the signature away or puts their own there.
+#[cfg(feature = "mesh")]
+#[test]
+fn the_files_of_a_run_come_out_of_a_place_only_as_the_machine_that_ran_it_signed_them() {
+    let store = store_in("signed");
+    let (dir, mut list) = a_run(&store);
+    let (_own, own) = network("outputs-own");
+    let (_stranger, stranger) = network("outputs-stranger");
+    let place = store.root.join("place");
+    assert_eq!(send(&store, &dir, &mut list, None, Some(&Folder::Disk(place.clone())), &own), Vec::<String>::new());
+    let there = place.join(run_code().to_string());
+    let (signature, honest) = (there.join(ci_vouch::NAME), fs::read_to_string(there.join(LIST)).unwrap());
+    let other = store_in("signed-other");
+    let get = |name: &str, voucher: &Voucher, words: &[&str]| {
+        let to = other.root.join(name);
+        let args = [run_code().to_string(), "--from".to_string(), place.display().to_string(), "--name".to_string(), "app".to_string(), "--to".to_string(), to.display().to_string()];
+        let args: Vec<String> = args.into_iter().chain(words.iter().map(ToString::to_string)).collect();
+        (command_by(&other, &args, voucher), fs::read_to_string(to.join("build/app/bin/tool")).ok())
+    };
+    assert_eq!(get("honest", &own, &[]), (Ok(0), Some("tool".to_string())));
+    let (outcome, file) = get("not-mine", &stranger, &[]);
+    assert!(outcome.unwrap_err().contains("not in your network") && file.is_none());
+
+    // act: another program under the name of the first, with the right digest in the list
+    let before = sha384_of(&there.join("build/app/bin/tool")).unwrap();
+    fs::write(there.join("build/app/bin/tool"), "evil").unwrap();
+    let forged = honest.replace(&before, &sha384_of(&there.join("build/app/bin/tool")).unwrap());
+    assert_ne!(forged, honest);
+    fs::write(there.join(LIST), &forged).unwrap();
+    let plain: &[&str] = &[];
+    for words in [plain, &["--unsigned"]] {
+        let (outcome, file) = get("forged", &own, words);
+        assert!(outcome.unwrap_err().contains("was changed after it was signed") && file.is_none(), "{words:?}");
+    }
+
+    // the signature of somebody else over the forged list
+    let Signature::Made(theirs) = stranger.sign(&forged).unwrap() else { panic!("the stranger has a network") };
+    fs::write(&signature, theirs).unwrap();
+    let (outcome, file) = get("theirs", &own, &[]);
+    assert!(outcome.unwrap_err().contains("not in your network") && file.is_none());
+
+    // no signature at all: a person has to say that they want the files
+    fs::remove_file(&signature).unwrap();
+    let (outcome, file) = get("bare", &own, &[]);
+    assert!(outcome.unwrap_err().contains("is not signed") && file.is_none());
+    assert_eq!(get("wanted", &own, &["--unsigned"]), (Ok(0), Some("evil".to_string())));
 }

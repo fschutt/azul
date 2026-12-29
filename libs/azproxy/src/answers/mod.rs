@@ -298,7 +298,7 @@ struct Inner {
     /// Answers that changed by themselves: the tick of the one before, and when it was seen.
     doubts: Vec<(Key, u64, Instant)>,
     word: OwnersWord,
-    hears: Hears,
+    listens: Listens,
     /// When an answer was compared last because of [`OwnersWord::OnlyOurs`].
     proved: Option<Instant>,
 }
@@ -307,12 +307,33 @@ impl Inner {
     /// The word of the owner as it counts now. While a server of the network is silent, nobody here hears what its app writes, so its writes are looked
     /// for like the ones of somebody else.
     fn word_now(&self) -> OwnersWord {
-        match (self.word, self.hears) {
-            (OwnersWord::OnlyOurs, Hears::NotAll) => OwnersWord::Nothing,
-            (word, Hears::All | Hears::NotAll) => word,
+        match (self.word, self.listens) {
+            (OwnersWord::OnlyOurs, Listens::NotSince(_)) => OwnersWord::Nothing,
+            (word, Listens::ToAll | Listens::NotSince(_)) => word,
         }
     }
 }
+
+/// [`Hears`], and since when one of them is silent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Listens {
+    #[default]
+    ToAll,
+    NotSince(Instant),
+}
+
+impl Listens {
+    const fn hears(self) -> Hears {
+        match self {
+            Listens::ToAll => Hears::All,
+            Listens::NotSince(_) => Hears::NotAll,
+        }
+    }
+}
+
+/// How long a server may be silent before the answers of that time are old. What it wrote in a shorter silence is told or counted when it answers
+/// again ([`crate::peers::told`], [`crate::peers::tables`]), and on a link that loses an answer now and then nothing would ever be kept.
+const SHORT_SILENCE: Duration = Duration::from_secs(10);
 
 /// Whether this server hears what the others write to a site.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -334,6 +355,7 @@ pub struct Counts {
     pub again: u64,
     pub same: u64,
     pub word: OwnersWord,
+    pub hears: Hears,
 }
 
 impl Counts {
@@ -343,11 +365,12 @@ impl Counts {
         let of_100 = |part: u64, all: u64| part * 100 / all.max(1);
         let kept = (self.entries > 0).then(|| format!("{} answers kept for the pages ({} KB), {} of 100 questions answered from them; {} asked again, {} of 100 were the same", self.entries, self.bytes / 1024, of_100(self.given, self.asked), self.again, of_100(self.same, self.again)));
         let ahead = (ahead > 0).then(|| format!("{ahead} questions asked ahead for signed-in people, {} of 100 used", of_100(used, ahead)));
-        let disproved = match self.word {
-            OwnersWord::Disproved => Some("only_our_writes is on, but somebody else wrote to the database: the answers are compared with it in turn again".to_string()),
-            OwnersWord::Nothing | OwnersWord::OnlyOurs => None,
+        let not_now = match (self.word, self.hears) {
+            (OwnersWord::Disproved, _) => Some("only_our_writes is on, but somebody else wrote to the database: the answers are compared with it in turn again".to_string()),
+            (OwnersWord::OnlyOurs, Hears::NotAll) => Some("only_our_writes is on, but a server of the network does not answer: the answers are compared with the database in turn until it does".to_string()),
+            (OwnersWord::OnlyOurs, Hears::All) | (OwnersWord::Nothing, _) => None,
         };
-        let words: Vec<String> = disproved.into_iter().chain(kept).chain(ahead).collect();
+        let words: Vec<String> = not_now.into_iter().chain(kept).chain(ahead).collect();
         (!words.is_empty()).then(|| words.join("; "))
     }
 }
@@ -464,18 +487,30 @@ impl Answers {
         self.lock().word_now() == OwnersWord::OnlyOurs
     }
 
-    /// Whether this server hears what the others write. What a silent server wrote is not always told later (it may have been taken off the list), so
+    /// Whether this server hears what the others write. After a longer silence ([`SHORT_SILENCE`]) it is not known whether all of it was told, so
     /// where the word of the owner counts again, every answer from before is old.
     pub fn set_hears(&self, hears: Hears) {
+        self.set_hears_at(hears, Instant::now());
+    }
+
+    fn set_hears_at(&self, hears: Hears, now: Instant) {
         let (before, word) = {
             let inner = self.lock();
-            (inner.hears, inner.word)
+            (inner.listens, inner.word)
         };
-        // While the database is away the answers are all that the visitors have, and its return makes them old.
-        if (before, hears, word) == (Hears::NotAll, Hears::All, OwnersWord::OnlyOurs) && !self.is_down() {
-            self.heard(&Tables::Unknown);
-        }
-        self.lock().hears = hears;
+        let listens = match (hears, before) {
+            (Hears::All, Listens::ToAll) => return,
+            (Hears::All, Listens::NotSince(since)) => {
+                // While the database is away the answers are all that the visitors have, and its return makes them old.
+                if word == OwnersWord::OnlyOurs && now.saturating_duration_since(since) >= SHORT_SILENCE && !self.is_down() {
+                    self.heard(&Tables::Unknown);
+                }
+                Listens::ToAll
+            }
+            (Hears::NotAll, Listens::ToAll) => Listens::NotSince(now),
+            (Hears::NotAll, Listens::NotSince(_)) => return,
+        };
+        self.lock().listens = listens;
     }
 
     pub fn set_word(&self, word: OwnersWord) {
@@ -996,7 +1031,7 @@ impl Answers {
     pub fn counts(&self) -> Counts {
         let inner = self.lock();
         let of = |count: &AtomicU64| count.load(Ordering::Relaxed);
-        Counts { entries: inner.entries.len(), bytes: inner.bytes, given: of(&self.given), asked: of(&self.asked), again: of(&self.again), same: of(&self.same), word: inner.word }
+        Counts { entries: inner.entries.len(), bytes: inner.bytes, given: of(&self.given), asked: of(&self.asked), again: of(&self.again), same: of(&self.same), word: inner.word, hears: inner.listens.hears() }
     }
 }
 

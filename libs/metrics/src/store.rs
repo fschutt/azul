@@ -8,12 +8,16 @@
 //! What a bucket keeps: the mean, the smallest, the biggest and the last value, and how many points
 //! it holds. A gauge is read by its mean (or its extremes), a counter by its last value, a state by
 //! its biggest value (the worst).
+//!
+//! The age of a point is judged by our own clock ([`Store::set_clock`]) and by the other points of the same series. A server whose clock is
+//! wrong therefore changes its own series only. Example: `web-1` sends a point of the year 2100. The points of `web-2` keep their tiers, and its
+//! alarms go on.
 
 use std::collections::BTreeMap;
 
 use crate::{
     limits::Limits,
-    model::{Key, Kind, Refusal, Time},
+    model::{Key, Kind, Refusal, Time, AHEAD_MAX},
     retention::Retention,
 };
 
@@ -127,16 +131,25 @@ impl Series {
         self.raw.len() + self.mid.len() + self.long.len()
     }
 
-    /// The newest point's time.
+    /// The raw points up to `now`. A point that is later by more than [`AHEAD_MAX`] has a wrong time and is left out.
     #[must_use]
-    pub fn newest(&self) -> Option<Time> {
-        self.raw.last().map(|p| p.t).or_else(|| self.mid.last().map(|b| b.last_t)).or_else(|| self.long.last().map(|b| b.last_t))
+    pub fn raw_until(&self, now: Time) -> &[Point] {
+        let end = now.saturating_add(AHEAD_MAX);
+        &self.raw[..self.raw.partition_point(|p| p.t <= end)]
     }
 
-    /// The newest value.
+    /// The newest value and its time, as far as it is not later than `now` (see [`Series::raw_until`]).
     #[must_use]
-    pub fn latest(&self) -> Option<f64> {
-        self.raw.last().map(|p| p.v).or_else(|| self.mid.last().map(|b| b.last)).or_else(|| self.long.last().map(|b| b.last))
+    pub fn last_until(&self, now: Time) -> Option<Point> {
+        let end = now.saturating_add(AHEAD_MAX);
+        let of = |list: &[Bucket]| list.iter().rev().find(|b| b.last_t <= end).map(|b| Point { t: b.last_t, v: b.last });
+        self.raw_until(now).last().copied().or_else(|| of(&self.mid)).or_else(|| of(&self.long))
+    }
+
+    /// The newest time in any of the three tiers, 0 for an empty series.
+    fn high(&self) -> Time {
+        let of = |list: &[Bucket]| list.last().map_or(0, |b| b.last_t);
+        self.raw.last().map_or(0, |p| p.t).max(of(&self.mid)).max(of(&self.long))
     }
 }
 
@@ -167,15 +180,22 @@ pub struct Store {
     pub limits: Limits,
     pub retention: Retention,
     series: BTreeMap<Key, Series>,
-    /// The newest time any point had: the cuts are counted back from it.
-    high: Time,
+    /// How many series each server has ([`owner_of`]).
+    held: BTreeMap<String, usize>,
+    /// What our own clock said last ([`Store::set_clock`]), and [`Time::MAX`] as long as nobody told the store.
+    clock: Time,
+}
+
+/// The server that a series is of: the label that the reader of a dump gives it, never a word of the dump. Empty for a series without one.
+fn owner_of(key: &Key) -> &str {
+    key.label("server").unwrap_or_default()
 }
 
 impl Store {
     /// An empty store.
     #[must_use]
     pub fn new(limits: Limits, retention: Retention) -> Store {
-        Store { limits, retention, series: BTreeMap::new(), high: 0 }
+        Store { limits, retention, series: BTreeMap::new(), held: BTreeMap::new(), clock: Time::MAX }
     }
 
     /// An empty store with the default caps and tiers.
@@ -196,10 +216,16 @@ impl Store {
         self.series.is_empty()
     }
 
-    /// The newest time any point had (0 for an empty store).
+    /// The time of the newest point of all series, as far as it is not later than `now` (0 for an empty store).
     #[must_use]
-    pub fn high(&self) -> Time {
-        self.high
+    pub fn newest(&self, now: Time) -> Time {
+        self.series.values().filter_map(|s| s.last_until(now)).map(|p| p.t).max().unwrap_or(0)
+    }
+
+    /// Tells the store what our own clock says. [`Store::push`] then counts the age of a point back from `now` at the latest, also when the
+    /// series already holds a point of a later time.
+    pub fn set_clock(&mut self, now: Time) {
+        self.clock = now;
     }
 
     /// Every series with its key, in key order.
@@ -220,33 +246,49 @@ impl Store {
     }
 
     fn entry(&mut self, key: &Key, kind: Kind) -> Result<&mut Series, Refusal> {
+        let max = self.limits.series;
         if !self.series.contains_key(key) {
-            if self.series.len() >= self.limits.series {
-                return Err(Refusal::TooManySeries { max: self.limits.series });
+            if self.series.len() >= max {
+                self.make_room(owner_of(key))?;
             }
             self.series.insert(key.clone(), Series::new(kind));
+            *self.held.entry(owner_of(key).to_string()).or_default() += 1;
         }
-        let max = self.limits.series;
         // the key is there now
         self.series.get_mut(key).ok_or(Refusal::TooManySeries { max })
     }
 
+    /// Makes room for a new series of `owner` in a full store: the server that has the most series gives one up when it has more than `owner` is
+    /// about to have. So each server has a share of the store, whatever another one sends, and one that is alone has all of it. The series that
+    /// goes is the one with the fewest points: names that are made up have few, and the numbers of weeks stay.
+    fn make_room(&mut self, owner: &str) -> Result<(), Refusal> {
+        let refused = Refusal::TooManySeries { max: self.limits.series };
+        let own = self.held.get(owner).copied().unwrap_or_default();
+        let Some(crowd) = self.held.iter().max_by_key(|(_, count)| **count).filter(|(_, count)| **count > own + 1).map(|(name, _)| name.clone()) else { return Err(refused) };
+        let Some(gone) = self.series.iter().filter(|(key, _)| owner_of(key) == crowd).min_by_key(|(_, series)| series.size()).map(|(key, _)| key.clone()) else { return Err(refused) };
+        self.series.remove(&gone);
+        if let Some(count) = self.held.get_mut(&crowd) {
+            *count = count.saturating_sub(1);
+        }
+        Ok(())
+    }
+
     /// Adds a point. The time is cut down to the minute. A point older than the raw tier goes into
-    /// the bucket it belongs to.
+    /// the bucket it belongs to. Its age is counted back from the newest point of the same series.
     ///
     /// # Errors
     ///
-    /// The value is not finite, or the store holds the most series it may and this one is new.
+    /// The value is not finite, or the store holds the most series it may, this one is new and its server has its share.
     pub fn push(&mut self, key: &Key, kind: Kind, t: Time, v: f64) -> Result<(), Refusal> {
         if !v.is_finite() {
             return Err(Refusal::NotFinite);
         }
         let retention = self.retention;
         let t = t - t % retention.raw_step.max(1);
-        let high = self.high.max(t);
-        self.high = high;
+        let latest = self.clock.saturating_add(AHEAD_MAX);
         let series = self.entry(key, kind)?;
         series.kind = kind;
+        let high = series.high().max(t).min(latest);
         let raw_cut = retention.raw_cut(high);
         if t >= raw_cut {
             match series.raw.binary_search_by_key(&t, |p| p.t) {
@@ -269,12 +311,11 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// The store holds the most series it may and this one is new, or a number is not finite.
+    /// The store holds the most series it may, this one is new and its server has its share, or a number is not finite.
     pub fn merge_bucket(&mut self, key: &Key, kind: Kind, tier: TierId, bucket: Bucket) -> Result<(), Refusal> {
         if ![bucket.mean, bucket.min, bucket.max, bucket.last].iter().all(|v| v.is_finite()) {
             return Err(Refusal::NotFinite);
         }
-        self.high = self.high.max(bucket.last_t);
         let series = self.entry(key, kind)?;
         series.kind = kind;
         match tier {
@@ -287,17 +328,17 @@ impl Store {
     /// Whether [`Store::compact`] would change anything at `now`.
     #[must_use]
     pub fn needs_compaction(&self, now: Time) -> bool {
-        let high = self.high.max(now);
-        let (raw_cut, mid_cut, long_cut) = (self.retention.raw_cut(high), self.retention.mid_cut(high), self.retention.long_cut(high));
+        let (raw_cut, mid_cut, long_cut) = (self.retention.raw_cut(now), self.retention.mid_cut(now), self.retention.long_cut(now));
         self.series.values().any(|s| s.raw.first().is_some_and(|p| p.t < raw_cut) || s.mid.first().is_some_and(|b| b.t < mid_cut) || s.long.first().is_some_and(|b| b.t < long_cut))
     }
 
     /// Folds what is older than its tier into the tier above, and drops what is older than the
-    /// last tier. A series that has nothing left is removed.
+    /// last tier. A series that has nothing left is removed. The age is counted back from `now`, our own clock, so a point with a wrong time
+    /// deletes nothing.
     pub fn compact(&mut self, now: Time) {
         let retention = self.retention;
-        let high = self.high.max(now);
-        let (raw_cut, mid_cut, long_cut) = (retention.raw_cut(high), retention.mid_cut(high), retention.long_cut(high));
+        self.clock = now;
+        let (raw_cut, mid_cut, long_cut) = (retention.raw_cut(now), retention.mid_cut(now), retention.long_cut(now));
         for series in self.series.values_mut() {
             let split = series.raw.partition_point(|p| p.t < raw_cut);
             let folded: Vec<Point> = series.raw.drain(..split).collect();
@@ -315,6 +356,10 @@ impl Store {
             series.long.drain(..split);
         }
         self.series.retain(|_, s| s.size() > 0);
+        self.held.clear();
+        for key in self.series.keys() {
+            *self.held.entry(owner_of(key).to_string()).or_default() += 1;
+        }
     }
 
     /// The series whose name is `name` and whose labels pass every filter.

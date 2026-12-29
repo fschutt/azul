@@ -138,7 +138,7 @@ exercise() {
   fi
   job=$(job_of --secret OTHER -- 'printf %s "$OTHER" > seen.txt')
   test "$(cat "$AZCI_HOME/jobs/$job/work/seen.txt")" = "$rotated" || fail "a refused exchange wrote"
-  in_terminal sh -c "printf %s '$new' | '$azci' secret exchange OTHER" < /dev/null |
+  in_terminal sh -c 'printf %s "$1" | "$2" secret exchange OTHER' sh "$new" "$azci" < /dev/null |
     tr -d '\r' > "$base/out/get"
   grep -x -F -e "$rotated" "$base/out/get" > /dev/null || fail "exchange did not give the old value: $(cat "$base/out/get")"
   job=$(job_of --secret OTHER -- 'printf %s "$OTHER" > seen.txt')
