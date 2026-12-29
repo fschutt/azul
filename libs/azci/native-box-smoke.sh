@@ -32,7 +32,7 @@ SECRET=$HOME/.$MARK; echo "$MARK" > "$SECRET"
 ( exec -a "$MARK" sleep 100000 ) & OUTSIDE=$!
 mkdir "$W/served"; echo "$MARK" > "$W/served/index.html"
 python3 -m http.server --bind 127.0.0.1 --directory "$W/served" 0 > "$W/port" 2>&1 & SERVER=$!
-trap 'kill $OUTSIDE $SERVER 2>/dev/null; rm -f "$SECRET"' EXIT
+trap 'kill $OUTSIDE $SERVER ${PROBE:-} 2>/dev/null; rm -f "$SECRET"' EXIT
 for _ in $(seq 50); do PORT=$(sed -n 's/.* port \([0-9]*\) .*/\1/p' "$W/port" 2>/dev/null || true); [ -n "${PORT:-}" ] && break; sleep 0.1; done
 [ -n "${PORT:-}" ] || { sleep 1; PORT=$(ss -ltnp 2>/dev/null | sed -n "s/.*127.0.0.1:\([0-9]*\).*pid=$SERVER,.*/\1/p" | head -1); }
 [ -n "$PORT" ] || { echo "the server of the test did not start"; exit 2; }
@@ -243,7 +243,7 @@ if [ "${EATERS:-}" = yes ]; then
   eat() { # NAME green|red WORDS-IN-THE-LOG
     local said how=red
     if "$AZCI" job .github/workflows/eaters.yml "$1" --native --at "$(git rev-parse HEAD)" > "$W/eat-$1.txt" 2>&1; then how=green; fi
-    said=$(grep -hE "the job was ended|limit|memory" "$W/eat-$1.txt" | head -1 | cut -c1-140)
+    said=$(grep -m1 -hE "the job was ended|limit|memory" "$W/eat-$1.txt" | cut -c1-140) || said="(azci says no limit)"
     if [ "$how" = "$2" ] && grep -qE "$3" "$W/eat-$1.txt" "$W"/home/jobs/*/log; then echo "ok     eater $1: $how ${said:-}"; else echo "WRONG  eater $1: $how, $2 is right"; tail -3 "$W/eat-$1.txt" | cut -c1-200; touch "$W/eaten"; fi
   }
   # two at a time, as two boxes that eat side by side
