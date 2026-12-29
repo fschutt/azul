@@ -65,9 +65,6 @@ pub(crate) enum Act {
     Ask(Box<Act>),
     /// The person said yes to the question.
     Sure(Box<Act>),
-    /// "Read the saved keys": the person asks for the keys of the system's keyring. This opens the
-    /// keyring's gate; the looks that waited for it start with the next step of the timer.
-    ReadKeys,
     /// Opens what the line with this id is about, or runs its fix.
     Fix(String),
     /// Takes away the last notice.
@@ -1011,9 +1008,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Recovery(act) => crate::ws_recovery::reduce(ws, act, &mut out),
         Act::OldKeys(act) => crate::ws_old_keys::reduce(ws, act, &mut out),
         Act::Team(act) => crate::ws_team::reduce(ws, act, &mut out),
-        Act::ReadKeys => {
-            let _opened = ws.services.gate.open("read the saved keys");
-        }
         Act::Sync(act) => crate::ws_sync::reduce(ws, act, &mut out),
         Act::Mail(act) => crate::ws_mail_work::reduce(ws, act, &mut out),
         Act::Drive(act) => crate::ws_drive::reduce(ws, act, &mut out),

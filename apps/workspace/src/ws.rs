@@ -1474,24 +1474,9 @@ impl Ws {
     }
 
     /// Whether a look of the timer that needs the SSH key of a server has to wait: the key is in the key
-    /// store, and the person has not opened the keyring yet.
+    /// store, and nobody has signed in yet.
     pub(crate) fn servers_wait_for_keys(&self) -> bool {
         !self.services.keys_ready() && self.workspace.servers.iter().any(|s| s.key.as_ref().and_then(KeyRef::store_name).is_some())
-    }
-
-    /// Whether the page that is open waits for the person to read the saved keys: its first look needs the
-    /// keyring, and the gate is closed. The frame shows a line with the button then.
-    pub(crate) fn waits_for_keys(&self) -> bool {
-        if self.services.keys_ready() || self.onboarding_open {
-            return false;
-        }
-        match (self.section, self.view()) {
-            (Section::Runners, View::Stores) => true,
-            (Section::Domains, _) => crate::ws_buy::offer_visible(self),
-            (Section::Servers, View::Servers) => self.shows_programs() && self.servers_wait_for_keys(),
-            (Section::Mail, View::Health | View::Sync | View::Sending) => self.servers_wait_for_keys(),
-            _ => false,
-        }
     }
 
     /// The workspace's own `known_hosts`: the keys the user confirmed.

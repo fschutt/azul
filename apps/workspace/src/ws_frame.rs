@@ -294,9 +294,6 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         column.push(notice(app, words));
     }
     column.extend(crate::ws_half::strip(ws, app));
-    if ws.waits_for_keys() && ws.flows.shown().is_none() {
-        column.push(keys_waiting(app));
-    }
     if let Some(line) = crate::ws_waiting::line(ws).filter(|_| !ws_sheet::is_open(ws)) {
         column.push(pieces::block("padding: 8px 16px; flex-shrink: 0;", line));
     }
@@ -358,19 +355,6 @@ fn not_saved(ws: &Ws, again: Option<Dom>) -> Option<Dom> {
     let mut row = vec![pieces::block("flex-grow: 1; font-size: 13px; user-select: text;", pieces::text(crate::ws_look::say(&why).as_str()))];
     row.extend(again);
     Some(pieces::flex_row("gap: 10px; padding: 8px 16px; background: rgba(127, 127, 127, 0.12); flex-shrink: 0;", row).with_id(s("workspace-not-saved")))
-}
-
-/// The line over a page whose first look needs the saved keys: nothing was read at the start, and the
-/// button reads them (the system may ask to unlock its keyring then).
-fn keys_waiting(app: &RefAny) -> Dom {
-    pieces::flex_row(
-        "gap: 10px; padding: 8px 16px; background: rgba(127, 127, 127, 0.12); flex-shrink: 0;",
-        vec![
-            pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(t("azworkspace-keys-waiting").as_str())),
-            crate::ws_look::primary(app, "azworkspace-keys-read", "workspace-keys-read", Act::ReadKeys),
-        ],
-    )
-    .with_id(s("workspace-keys-waiting"))
 }
 
 // ---- the sheet on a phone ----
