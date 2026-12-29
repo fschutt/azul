@@ -187,12 +187,18 @@ fn the_start_of_postgres_is_the_one_of_its_image() {
     assert!(of(&[("POSTGRES_PASSWORD", "x"), ("POSTGRES_INITDB_ARGS", "; rm x")]).is_err());
 }
 
-/// The variables that the engine gets for a service, from the words of its own command line, or why nothing starts for it.
+/// The variables with a value that the engine gets for a service, from the words of its own command line, or why nothing starts for it.
 fn at_the_engine(image: &str, env: &[(&str, &str)]) -> Result<Vec<String>, String> {
     let env = env.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
     let service = Service { key: "s".to_string(), image: image.to_string(), env, ..Service::default() };
     let Begin { script, variables } = (kind_of(&service)?.0.begin)(&service)?;
-    let words = runner::wasmer_args(None, &Spec { command: script.to_string(), variables, ..Spec::default() }, None);
+    let bed = Scratch::for_test("service-variables");
+    let file = bed.join("variables");
+    let empty: String = variables.iter().filter(|(_, value)| value.is_empty()).map(|(name, _)| format!("{name}=\"\"\n")).collect();
+    let words = runner::wasmer_line(None, &Spec { command: script.to_string(), variables, ..Spec::default() }, None, &file)?;
+    // the ones without a value are in the file, which the line names
+    assert_eq!(std::fs::read_to_string(&file).unwrap_or_default(), empty, "{image}");
+    assert_eq!(words.contains(&file.display().to_string()), !empty.is_empty(), "{image}");
     let given: Vec<String> = words.windows(2).filter(|pair| pair[0] == "--env").map(|pair| pair[1].clone()).collect();
     for word in &given {
         assert!(word.split_once('=').is_some_and(|(name, value)| !name.is_empty() && !value.is_empty()), "{image}: the engine ends at once with --env {word}");

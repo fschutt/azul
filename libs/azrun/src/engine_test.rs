@@ -180,22 +180,22 @@ fn an_app_and_its_jobs_connect_to_the_doors_that_the_proxy_has_for_them() {
     }
 }
 
-/// The file is read by the engine as a shell reads such a file: a sign that means something there stands behind a backslash.
-#[test]
-fn a_value_with_signs_of_a_shell_is_quoted() {
-    assert_eq!(quoted("plain-1_2"), "plain-1_2");
-    assert_eq!(quoted("a\"b\\c$d\ne"), "a\\\"b\\\\c\\$d\\ne");
+/// Gives the engine one secret for the server or for a job, and says in which file.
+fn give(run: &Path, value: &str, port: Option<u16>) -> PathBuf {
+    let file = env_file(run, port);
+    make_private_dir(&mounts::given(run)).unwrap();
+    assert_eq!(guest::words(&[], &[("A".to_string(), value.to_string())], &file).unwrap(), ["--env-file".to_string(), file.display().to_string()]);
+    file
 }
 
 #[test]
 fn a_job_and_the_server_have_a_file_each() {
     let scratch = Scratch::new("engine-env");
     let run = scratch.path().join("run");
-    let pair = [("A".to_string(), "1".to_string())];
-    let (server, job) = (env_file(&run, &pair, Some(1)).unwrap(), env_file(&run, &pair, None).unwrap());
+    let (server, job) = (give(&run, "1", Some(1)), give(&run, "1", None));
     assert_ne!(server, job);
     // A second start writes it again, over a file that cannot be written.
-    assert_eq!(env_file(&run, &[("A".to_string(), "2".to_string())], None).unwrap(), job);
+    assert_eq!(give(&run, "2", None), job);
     assert_eq!((std::fs::read_to_string(&server).unwrap(), std::fs::read_to_string(&job).unwrap()), ("A=\"1\"\n".to_string(), "A=\"2\"\n".to_string()));
     assert_eq!(std::fs::read_dir(mounts::given(&run)).unwrap().count(), 2, "nothing else is left");
     std::fs::create_dir_all(code_folder(&run).join("compiled")).unwrap();
@@ -228,10 +228,9 @@ fn a_start_with_the_same_variables_writes_nothing_and_a_full_disk_is_no_wrong_ve
     use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new("engine-full");
     let run = scratch.path().join("run");
-    let pair = [("A".to_string(), "1".to_string())];
-    let file = env_file(&run, &pair, Some(1)).unwrap();
+    let file = give(&run, "1", Some(1));
     let before = std::fs::metadata(&file).unwrap().ino();
-    assert_eq!(env_file(&run, &pair, Some(1)).unwrap(), file);
+    assert_eq!(give(&run, "1", Some(1)), file);
     assert_eq!(std::fs::metadata(&file).unwrap().ino(), before, "the same file, and not another one with its name");
     // A file stands where the folder is to be: nothing can be written there.
     let plan = plan_in(scratch.path(), "");

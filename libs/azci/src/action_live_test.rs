@@ -93,6 +93,31 @@ fn a_file_of_a_step_that_is_not_understood_fails_the_step() {
     }
 }
 
+/// Bash reads the variables of a step from its script, a JavaScript action from a file: nothing is lost on either way.
+#[test]
+fn a_variable_reaches_a_step_and_an_action_as_it_was_written() {
+    let mut bed = Bed::new("odd-variables").program("main.js", say_text).program("post.js", passes);
+    let (source, _) = serve(&bed.root, "acme/echo", &[("action.yml", ECHO), ("dist/main.js", "m"), ("dist/post.js", "p")]);
+    let head = "on: push\nenv:\n  EMPTY: \"\"\n  NOTHING:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    env:\n      BLANK: \"a \"\n    steps:\n";
+    let own = "        env:\n          TEXT: |\n            one\n              x = 2\n          SIGNS: \" $HOME 'a' \\\"b\\\" \\\\ \"\n";
+    let say = "printf '[%s]' \"${EMPTY?}\" \"${NOTHING?}\" \"$BLANK\" \"$TEXT\" \"$SIGNS\"";
+    let report = bed.run(&format!("{head}      - name: s\n{own}        run: {say}\n"), &source);
+    assert_eq!(states(&report), [("s", StepEnd::Passed)], "{:?}", report.steps);
+    let signs = " $HOME 'a' \"b\" \\ ";
+    assert_eq!(bed.log(), format!("[][][a ][one\n  x = 2\n][{signs}]"));
+    // what one step writes for the ones after it
+    let writes = "printf 'LATER<<END\\nx \\n\\ny=1\\nEND\\nBARE=\\n' >> \"$GITHUB_ENV\"";
+    let report = bed.run(&format!("{head}      - name: w\n        run: {writes}\n      - name: r\n        run: printf '[%s]' \"$LATER\" \"${{BARE?}}\"\n"), &source);
+    assert_eq!(states(&report), [("w", StepEnd::Passed), ("r", StepEnd::Passed)], "{:?}", report.steps);
+    assert_eq!(bed.log(), "[x \n\ny=1][]");
+    let report = bed.run(&format!("{head}      - uses: acme/echo@main\n        name: e\n{own}"), &source);
+    assert_eq!(step(&report, "e").end, StepEnd::Passed, "{:?}", report.steps);
+    let call = &bed.calls[0];
+    for (name, value) in [("EMPTY", ""), ("NOTHING", ""), ("BLANK", "a "), ("TEXT", "one\n  x = 2\n"), ("SIGNS", signs)] {
+        assert_eq!(env_of(call, name), value, "{name}");
+    }
+}
+
 /// A step prints a file that somebody else wrote, with the line `::add-path::/work/planted` in it. The next step still finds its programs in the old folders.
 #[test]
 fn a_printed_add_path_changes_no_later_step() {

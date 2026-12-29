@@ -2582,6 +2582,7 @@ dependencies = [
 name = "azlin-service-parent"
 version = "0.1.0"
 dependencies = [
+ "azlin-testroom",
  "libc",
  "windows-sys 0.61.2",
 ]

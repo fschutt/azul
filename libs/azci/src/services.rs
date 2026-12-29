@@ -119,9 +119,8 @@ if [ -n \"$AZCI_CREATE\" ]; then
 fi
 exec postgres -D \"$PGDATA\" -h 0.0.0.0 -p 5432 -k '' -c fsync=off";
 
-/// The engine refuses to start with a variable that has no value (`--env AZCI_MORE=`). An empty one is left out: both scripts read a missing one as empty.
 fn variables<const N: usize>(pairs: [(&str, &str); N]) -> Vec<(String, String)> {
-    pairs.into_iter().filter(|(_, value)| !value.is_empty()).map(|(name, value)| (name.to_string(), value.to_string())).collect()
+    pairs.into_iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
 }
 
 /// A package of the store that is a server.
