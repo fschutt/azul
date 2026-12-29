@@ -782,7 +782,8 @@ azctl asks the servers before it copies or deletes anything: it starts an upload
 other for it. If the other one knows the upload, or if it gives no answer, the command stops. The published maps
 are checked too: a map that this computer has seen and that is gone or older now stops the command. Every file is read
 back from the new block and compared before the switch. `--finish` deletes only where the servers themselves say
-that the bucket has moved away, and only while the bucket has files at its new place.
+that the bucket has moved away, and only while the bucket has files at its new place. A sweep that is run again
+asks the same, and it stops when the old copy has no file any more: it would delete every file at the new place.
 
 #### `azctl bucket sweep`
 
