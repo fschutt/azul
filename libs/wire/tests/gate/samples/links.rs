@@ -119,7 +119,7 @@ fn changing(rows: &mut Rows) {
         change: LinkUpdating::Rotate {
             kind: LinkKind::FolderSnapshot,
             subfolders: Switch::On,
-            audience: Audience::Members {
+            audience: Audience::Groups {
                 groups: list(vec![group()]),
             },
             manifest: manifest(),

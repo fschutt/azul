@@ -1,11 +1,13 @@
 //! What a library writes fits into the field that carries it. A limit that is smaller here than there would refuse something good, and only for
 //! somebody who has much of it.
 
+use azlin_contract::links::{LinkAudience, LinkNotify, LinkRights, LINK_OPTIONS};
 use azlin_regbase::{strong_columns_len_max, SMALL_TEXT_MAX};
 use azlin_wire::{
+    head::Worth,
     limits::*,
     shape::Kind,
-    verbs::{News, NodeLimits},
+    verbs::{Audience, LinkKind, LinkOption, News, NodeLimits, Notify, Rights},
 };
 
 #[test]
@@ -71,7 +73,6 @@ fn a_node_does_not_promise_a_longer_record_than_the_field_takes() {
 /// `SmallText` keeps its own limit, and the shape repeats it.
 #[test]
 fn a_short_text_ends_where_its_type_says() {
-    use azlin_wire::head::Worth;
     let Kind::Choice(cases) = News::KIND else {
         panic!("another kind")
     };
@@ -84,4 +85,57 @@ fn a_short_text_ends_where_its_type_says() {
         panic!("another kind")
     };
     assert_eq!(u64::from(most), SMALL_TEXT_MAX.get());
+}
+
+/// `FirstOpen` as the plan writes it: `first_open`.
+fn as_in_the_plan(name: &str) -> String {
+    let mut text = String::new();
+    for letter in name.chars() {
+        if letter.is_ascii_uppercase() && !text.is_empty() {
+            text.push('_');
+        }
+        text.push(letter.to_ascii_lowercase());
+    }
+    text
+}
+
+fn names<T: Worth>() -> Vec<String> {
+    let names: Vec<&str> = match T::KIND {
+        Kind::Word(words) => words.iter().map(|(_, word)| *word).collect(),
+        Kind::Choice(cases) => cases.iter().map(|case| case.name).collect(),
+        other => panic!("{other:?} has no names"),
+    };
+    names.into_iter().map(as_in_the_plan).collect()
+}
+
+/// The contract has the plan's words for links, and the same ones stand here, in the same order.
+#[test]
+fn a_link_has_the_options_of_the_plan() {
+    assert_eq!(names::<LinkKind>(), azlin_contract::links::LinkKind::NAMES);
+    assert_eq!(names::<Rights>(), LinkRights::NAMES);
+    assert_eq!(names::<Notify>(), LinkNotify::NAMES);
+    // "This account, or chosen groups" is one word of the plan and two cases here.
+    let mut audiences = names::<Audience>();
+    audiences.retain(|name| name != "groups");
+    assert_eq!(audiences, LinkAudience::NAMES);
+
+    // Where the two have different names for one option: the plan's first.
+    let other_names = [
+        ("expires_at", "expires"),
+        ("max_downloads", "most_downloads"),
+        ("bytes_cap", "most_bytes"),
+        ("max_devices", "most_devices"),
+        ("allow_upload", "upload"),
+        ("allow_reshare", "reshare"),
+    ];
+    let mut in_the_plan = Vec::new();
+    for row in LINK_OPTIONS {
+        // `download` and `preview_only` are the two values of one option.
+        let options: &[&str] = if row.choice { &["rights"] } else { row.options };
+        for name in options {
+            let other = other_names.iter().find(|(plan, _)| plan == name);
+            in_the_plan.push(other.map_or(*name, |(_, here)| *here).to_string());
+        }
+    }
+    assert_eq!(names::<LinkOption>(), in_the_plan);
 }
