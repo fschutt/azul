@@ -34,7 +34,7 @@ use crate::{
     packages::Packages,
     proc::{self, Proc, Process},
     setuid::{Step, Walk},
-    signed::{Beat, Signed},
+    signed::{Beat, Comes, Signed},
     silence::{Silence, BEAT_MS},
     tell::{Line, Say, Tell},
 };
@@ -57,8 +57,10 @@ const PORT_GONE_MS: u64 = 10_000;
 /// Another server may go by another state for so long: the owner gives a new one to one server after the other.
 const OTHER_STATE_MS: u64 = 60_000;
 const STATE_MS: u64 = 30_000;
-/// An update that does not work goes back in this time.
+/// An update that does not work goes back in this time by itself.
 const WAY_BACK_MS: u64 = 60 * 60_000;
+/// What belongs to a changed program comes in this time: its unit, and the new start of the watch.
+const FOLLOWS_MS: u64 = 15 * 60_000;
 /// Reading /proc/net/tcp makes the kernel walk its whole connection table, which grows with the memory: 4 ms on a server with 16 GB. The tables are
 /// therefore read so rarely that they take at most 1/200 of the time, but at least every `TABLES_MS`.
 const TABLES_PART: u32 = 200;
@@ -74,7 +76,7 @@ const AGAIN_MS: u64 = 3_600_000;
 /// The copies of changed files that are kept, and the most bytes of one.
 const MOST_COPIES: usize = 64;
 const MOST_COPY: u64 = 1 << 20;
-static BEFORE: &str = "before.json";
+static CHANGES: &str = "changes.json";
 static LEFT: &str = "left.json";
 
 /// How far below a service its programs are known.
@@ -196,12 +198,21 @@ struct LeftTold {
     not_read: u64,
 }
 
-/// The program before a signed update: a failed update puts it back.
+/// The last signed change of an item. A failed update puts back what was there, and so does the owner who takes an update back.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Before {
+struct Change {
     item: Item,
-    mark: Mark,
-    until_ms: u64,
+    was: Option<Mark>,
+    is: Mark,
+    cause: Cause,
+    at_ms: u64,
+}
+
+impl Change {
+    /// Whether it happened in the last `span` milliseconds.
+    fn is_within(&self, span: u64, now: u64) -> bool {
+        (self.at_ms..=self.at_ms.saturating_add(span)).contains(&now)
+    }
 }
 
 /// Goes through our programs a piece at a time.
@@ -246,7 +257,8 @@ pub struct Watch {
     first: First,
     /// Changes that were explained by something the owner signed.
     known: Items,
-    before: Vec<Before>,
+    /// One for each item at most.
+    changes: Vec<Change>,
     wanted: Items,
     baseline: Option<(u64, String)>,
     baseline_time: Option<SystemTime>,
@@ -331,7 +343,7 @@ impl Watch {
             services: BTreeMap::new(),
             first: first.unwrap_or_default(),
             known: read_json(&own.join("known.json")).unwrap_or_default(),
-            before: read_json(&own.join(BEFORE)).unwrap_or_default(),
+            changes: read_json(&own.join(CHANGES)).unwrap_or_default(),
             wanted: Items::default(),
             baseline: None,
             baseline_time: None,
@@ -387,7 +399,7 @@ impl Watch {
             return Vec::new();
         }
         let cause = match (&program, self.setup.programs.first()) {
-            (Some(digest), Some(path)) if before.program != program => self.signed_cause(&Item::new(Kind::Program, path.to_string_lossy()), digest, now),
+            (Some(digest), Some(path)) if before.program != program => self.cause_in_place(&Item::new(Kind::Program, path.to_string_lossy()), digest, now),
             _ => Cause::NotSaid,
         };
         vec![News { what: What::BeganAgain { ended: before.ended, cause }, times: 1 }]
@@ -889,25 +901,21 @@ impl Watch {
         let news = told.judge(&items, &wanted, now, &mut |item, is| {
             let cause = self.cause(item, is, now);
             if let (Cause::Release { .. } | Cause::Expected { .. } | Cause::WentBack, Some(is)) = (&cause, is) {
-                signed.push((item.clone(), is.clone()));
+                signed.push((item.clone(), is.clone(), cause.clone()));
             }
             cause
         });
         (self.told, self.wanted) = (told, wanted);
         if !signed.is_empty() {
-            for (item, mark) in signed {
+            for (item, is, cause) in signed {
                 self.told.settle(&item);
-                // only the way back from here, and once: an old program with a known hole is not put back later
-                let went_back = self.before.iter().any(|before| before.item == item && before.mark.digest() == mark.digest());
-                self.before.retain(|before| before.item != item && before.until_ms > now);
-                if let Some(was) = self.wanted.0.get(&item).filter(|_| !went_back) {
-                    self.before.push(Before { item: item.clone(), mark: was.clone(), until_ms: now + WAY_BACK_MS });
-                }
-                self.wanted.put(item.clone(), mark.clone());
-                self.known.put(item, mark);
+                self.changes.retain(|change| change.item != item);
+                self.changes.push(Change { item: item.clone(), was: self.wanted.0.get(&item).cloned(), is: is.clone(), cause, at_ms: now });
+                self.wanted.put(item.clone(), is.clone());
+                self.known.put(item, is);
             }
             self.keep("known.json", &self.known);
-            self.keep(BEFORE, &self.before);
+            self.keep(CHANGES, &self.changes);
         }
         if !news.is_empty() {
             self.keep("told.json", &self.told);
@@ -920,19 +928,31 @@ impl Watch {
 
     /// Where the owner said that an item gets this digest.
     fn signed_cause(&self, item: &Item, digest: &str, now: u64) -> Cause {
+        // the last signed change, when it replaced a file with this digest
+        let replaced = self.changes.iter().find(|change| change.item == *item && change.was.as_ref().and_then(Mark::digest) == Some(digest));
+        let is_meant = |comes: &Comes| match comes {
+            Comes::As { digest: wanted } => wanted == digest,
+            Comes::Before => replaced.is_some(),
+        };
         for expected in self.setup.desk.expected(now) {
-            if expected.items.iter().any(|(named, wanted)| named == item && wanted == digest) {
+            if expected.items.iter().any(|(named, comes)| named == item && is_meant(comes)) {
                 return Cause::Expected { number: expected.number };
             }
         }
-        let is_before = |before: &Before| before.item == *item && before.mark.digest() == Some(digest) && (now..=now + WAY_BACK_MS).contains(&before.until_ms);
-        if self.before.iter().any(is_before) {
+        // unannounced only soon after the update, and once: an old program with a known hole is not put back later
+        if replaced.is_some_and(|change| change.cause != Cause::WentBack && change.is_within(WAY_BACK_MS, now)) {
             return Cause::WentBack;
         }
         match item.kind {
             Kind::Program => self.setup.host.vouches(Path::new(&item.name), digest).map_or(Cause::NotSaid, |version| Cause::Release { version }),
             _ => Cause::NotSaid,
         }
+    }
+
+    /// Where the owner said that the program in its place now has this digest. The watch may have seen it a moment ago already.
+    fn cause_in_place(&self, program: &Item, digest: &str, now: u64) -> Cause {
+        let seen = self.changes.iter().find(|change| change.item == *program && change.is.digest() == Some(digest) && change.is_within(FOLLOWS_MS, now));
+        seen.map_or_else(|| self.signed_cause(program, digest, now), |change| change.cause.clone())
     }
 
     /// The unit of a service of ours that came with its program: the owner announced the program, and the unit is word for word what that program prints.
@@ -943,7 +963,7 @@ impl Watch {
         let unit = Path::new(&item.name);
         let Some(program) = self.setup.host.printer(unit) else { return Cause::NotSaid };
         let Some(mark) = files::mark_of(&program, Kind::Program) else { return Cause::NotSaid };
-        let cause = mark.digest().map_or(Cause::NotSaid, |digest| self.signed_cause(&Item::new(Kind::Program, program.to_string_lossy()), digest, now));
+        let cause = mark.digest().map_or(Cause::NotSaid, |digest| self.cause_in_place(&Item::new(Kind::Program, program.to_string_lossy()), digest, now));
         // a program that nobody announced is not started
         let is_its_own = cause != Cause::NotSaid && self.setup.host.printed(unit).is_some_and(|text| crate::digest(text.as_bytes()) == digest);
         if is_its_own { cause } else { Cause::NotSaid }

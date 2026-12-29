@@ -5,7 +5,7 @@ use crate::{
     alert::Weight,
     help::{id, Folder, Net, NET, NOW},
     packages::NoPackages,
-    signed::{Baseline, Expected},
+    signed::{Baseline, Comes, Expected},
 };
 
 const HEAD: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
@@ -177,7 +177,7 @@ fn a_release_and_an_announced_change_ring_nowhere_and_only_with_the_right_digest
     let (mut watch, _) = server.begin(NOW);
     server.root.write("usr/bin/azci", "program two");
     assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["note changed"]);
-    let expected = Expected { server: id(&server.net.one).to_string(), network: NET.into(), number: 1, from_ms: NOW, until_ms: NOW + 60_000, items: vec![(Item::new(Kind::Program, server.root.0.join("usr/bin/azci").to_string_lossy()), crate::digest(b"program 3"))] };
+    let expected = Expected { server: id(&server.net.one).to_string(), network: NET.into(), number: 1, from_ms: NOW, until_ms: NOW + 60_000, items: vec![(Item::new(Kind::Program, server.root.0.join("usr/bin/azci").to_string_lossy()), Comes::As { digest: crate::digest(b"program 3") })] };
     let signed = Signed::sign(&expected, &server.net.owner).unwrap();
     let question = serde_json::to_vec(&crate::desk::Question::Expected { signed }).unwrap();
     assert!(server.net.desk_one().answer_here(&question, NOW).starts_with(b"{\"t\":\"taken\""));
@@ -209,6 +209,46 @@ fn an_update_brings_the_unit_that_the_new_program_prints_and_no_other() {
     // the update goes back, and the unit with it
     assert_eq!(put(&mut watch, "program one", "unit of program one", 2_000), ["note changed", "note changed"]);
     assert_eq!(put(&mut watch, "program two", "unit of program two\nExecStartPre=/tmp/x", 4_000), ["critical changed", "note changed"]);
+}
+
+#[test]
+fn an_update_that_the_owner_takes_back_later_is_a_note_and_so_are_its_unit_and_the_new_start_of_the_watch() {
+    let server = Server::new();
+    let (program, unit) = ("usr/bin/azci", "etc/systemd/system/azci.service");
+    server.root.write(unit, "unit of program one");
+    let announce = |comes: Comes, now: u64| {
+        let item = Item::new(Kind::Program, server.root.0.join(program).to_string_lossy());
+        let expected = Expected { server: id(&server.net.one).to_string(), network: NET.into(), number: now, from_ms: now, until_ms: now + 900_000, items: vec![(item, comes)] };
+        let question = serde_json::to_vec(&crate::desk::Question::Expected { signed: Signed::sign(&expected, &server.net.owner).unwrap() }).unwrap();
+        assert!(server.net.desk_one().answer_here(&question, now).starts_with(b"{\"t\":\"taken\""));
+    };
+    let put = |watch: &mut Watch, file: &str, text: &str, at: u64| {
+        server.root.write(file, text);
+        sentences(&looks(watch, at, 1))
+    };
+    let (mut watch, _) = server.begin(NOW);
+    announce(Comes::As { digest: crate::digest(b"program two") }, NOW);
+    // the watch looks between the program and its unit
+    assert_eq!(put(&mut watch, program, "program two", NOW), ["note changed"]);
+    assert_eq!(put(&mut watch, unit, "unit of program two", NOW + 2_000), ["note changed"]);
+    drop(watch);
+    let (mut watch, alerts) = server.begin(NOW + 4_000);
+    assert_eq!(sentences(&alerts), ["note began-again"]);
+
+    let later = NOW + 2 * WAY_BACK_MS;
+    announce(Comes::Before, later);
+    assert_eq!(put(&mut watch, program, "program one", later), ["note changed"]);
+    assert_eq!(put(&mut watch, unit, "unit of program one", later + 2_000), ["note changed"]);
+    // the program of before does not run any more, so the server puts the newer one back, and the owner tries again
+    assert_eq!(put(&mut watch, program, "program two", later + 4_000), ["note changed"]);
+    assert_eq!(put(&mut watch, unit, "unit of program two", later + 6_000), ["note changed"]);
+    assert_eq!(put(&mut watch, program, "program one", later + 8_000), ["note changed"]);
+    assert_eq!(put(&mut watch, unit, "unit of program one", later + 10_000), ["note changed"]);
+    drop(watch);
+    let (mut watch, alerts) = server.begin(later + 12_000);
+    assert_eq!(sentences(&alerts), ["note began-again"]);
+    // the announcement is still valid, and any other program is an attack
+    assert_eq!(put(&mut watch, program, "program evil", later + 14_000), ["critical changed"]);
 }
 
 #[test]

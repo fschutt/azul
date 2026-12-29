@@ -483,7 +483,7 @@ WantedBy={writes}
 }
 
 #[cfg(feature = "install")]
-pub(crate) use from_afar::{before_update, restart_words, Announced};
+pub(crate) use from_afar::{before_update, before_way_back, restart_words, Announced};
 
 #[cfg(feature = "install")]
 mod from_afar {
@@ -496,6 +496,7 @@ mod from_afar {
         home::{split_login, Home},
         relay::remote::{self, Servers},
         remote::{trust_host, Remote, SCRIPT_SECONDS},
+        server_program::Part,
     };
 
     /// The owner's computer.
@@ -581,9 +582,19 @@ mod from_afar {
         NotTold,
     }
 
-    /// Before an update changes the programs of the server `name`: its watch, when one runs, is told which ones come. The key of the owner is
-    /// opened only then.
+    /// Before an update changes the programs of the server `name`: its watch, when one runs, is told which ones come.
     pub(crate) fn before_update(ssh: &dyn SshTransport, home: &Home, name: &str, files: &[(&str, &std::path::Path)]) -> Announced {
+        announce(ssh, home, name, &|owner| azlin_watch::command::expect_programs(owner, name, files))
+    }
+
+    /// Before an update of the server `name` is taken back: its watch, when one runs, is told that the programs of before come again.
+    pub(crate) fn before_way_back(ssh: &dyn SshTransport, home: &Home, name: &str) -> Announced {
+        let bins = [Part::Proxy, Part::Runner, Part::Engine, Part::Php].map(Part::bin);
+        announce(ssh, home, name, &|owner| azlin_watch::command::expect_way_back(owner, name, &bins))
+    }
+
+    /// Asks the server for its watch, and gives it the words when it has one. The key of the owner is opened only then.
+    fn announce(ssh: &dyn SshTransport, home: &Home, name: &str, words: &dyn Fn(&Owner<'_>) -> Result<usize, String>) -> Announced {
         let Ok(record) = home.record(name) else { return Announced::NoWatch };
         let own = record.link.to_string();
         // a server without the word `alert` has no watch
@@ -593,7 +604,7 @@ mod from_afar {
             return Announced::NoWatch;
         }
         let network = network_of(home, &Servers::Proxy(name.to_string()));
-        let told = owner_of(home, ssh, network.as_deref(), vec![name.to_string()]).map_err(|failure| failure.message).and_then(|owner| azlin_watch::command::expect_programs(&owner, name, files));
+        let told = owner_of(home, ssh, network.as_deref(), vec![name.to_string()]).map_err(|failure| failure.message).and_then(|owner| words(&owner));
         told.map_or(Announced::NotTold, Announced::Told)
     }
 

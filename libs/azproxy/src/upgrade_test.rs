@@ -658,6 +658,17 @@ fn a_look_that_fails_after_the_update_does_not_change_its_outcome() {
     assert!(sent.contains(&format!("WANT_PROXY='{}'", world.new)) && sent.contains("SERIAL=9\n"));
 }
 
+#[test]
+fn a_way_back_asks_for_the_watch_first_and_starts_it_again_at_the_end() {
+    let done = || output(0, "AZ-RESULT=done\nAZ-SITE=x 200 200\n", "");
+    let ssh = Scripted::new(7).answering(vec![output(0, "", ""), no_watch(), done(), output(0, "", ""), output(0, "", ""), look_of(OLD_SHA)]);
+    let world = World::new(&ssh);
+    assert!(matches!(roll_back(&ssh, &world.home, "a", &mut OsRng).unwrap(), Outcome::Done(_)));
+    let scripts = ssh.scripts();
+    let at = |word: &str| scripts.iter().position(|text| text.contains(word)).unwrap_or_else(|| panic!("{word}: {scripts:?}"));
+    assert!(at("alert") < at("TASK=back") && at("TASK=back") < at("try-restart alert-azproxy"), "{scripts:?}");
+}
+
 /// Finding 8: the hash that the server checks is the one of the signed release, not the one of a file on this disk.
 #[test]
 fn a_kept_program_that_was_exchanged_is_fetched_again_and_never_sent() {

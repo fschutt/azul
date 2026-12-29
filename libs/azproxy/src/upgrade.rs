@@ -702,7 +702,14 @@ fn roll_back_from(ssh: &dyn SshTransport, home: &Home, name: &str, only: &[Strin
     let remote = sign_in(ssh, home, &record)?;
     let stage = new_stage(rng)?;
     remote.run_ok(&stage_script(&stage, &instance), 60, "making a folder")?;
+    match crate::alert::before_way_back(ssh, home, name) {
+        // the programs go back whatever the watch answers: one that was not told reports them
+        Announced::NoWatch | Announced::Told(_) | Announced::NotTold => {}
+    }
     let outcome = change(&remote, &stage, &script(Task::Back, &stage, &[], 0, only, &instance)?, &mut settle_pause)?;
+    // In any case, since a program that does not run any more cannot say whether there is a watch.
+    // drop: without a watch these words start nothing; one that does not start again goes silent, and the other servers say so
+    let _ = remote.run(&crate::alert::restart_words(&instance), 60);
     note_version(home, name, &remote, &instance);
     Ok(outcome)
 }

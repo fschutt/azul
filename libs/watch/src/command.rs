@@ -15,7 +15,7 @@ use crate::{
     now_ms,
     numbers::Order,
     prompt::{plain, prompt},
-    signed::{Ask, Baseline, Expected, Signed, MOST_AHEAD_MS},
+    signed::{Ask, Baseline, Comes, Expected, Signed, MOST_AHEAD_MS},
 };
 
 /// The usages, without the name of the program.
@@ -235,14 +235,30 @@ fn state_of(program: &dyn Program, server: &str, keys: &SigningKeys) -> Result<S
 ///
 /// Why the server refused the announcement. The update can still go on; the watch then reports it as an unexplained change.
 pub fn expect_programs(program: &dyn Program, name: &str, files: &[(&str, &Path)]) -> Result<usize, String> {
+    let coming = files.iter().map(|(bin, file)| Ok((*bin, Comes::As { digest: program_digest(file)? }))).collect::<Result<Vec<_>, String>>()?;
+    announce(program, name, &coming)
+}
+
+/// Tells the server that an update is taken back, so that it is no alarm: each of these programs may become the one that its last signed change
+/// replaced. The watch there keeps in mind which one that was. One that was switched on after that change does not know it and reports the way back. How
+/// many were announced.
+///
+/// # Errors
+///
+/// Why the server refused the announcement. The way back can still go on.
+pub fn expect_way_back(program: &dyn Program, name: &str, bins: &[&str]) -> Result<usize, String> {
+    announce(program, name, &bins.iter().map(|bin| (*bin, Comes::Before)).collect::<Vec<_>>())
+}
+
+/// Signs what the programs with these names become, wherever the server has them.
+fn announce(program: &dyn Program, name: &str, coming: &[(&str, Comes)]) -> Result<usize, String> {
     let server = server_of(program.desk(), name)?;
     let keys = program.owner()?;
     let state = state_of(program, &server, &keys)?;
     let mut items = Vec::new();
-    for (bin, file) in files {
-        let digest = program_digest(file)?;
+    for (bin, comes) in coming {
         let there = state.items.0.keys().filter(|item| item.kind == Kind::Program && Path::new(&item.name).file_name().is_some_and(|name| name == *bin));
-        items.extend(there.map(|item| (item.clone(), digest.clone())));
+        items.extend(there.map(|item| (item.clone(), comes.clone())));
     }
     if items.is_empty() {
         return Ok(0);
@@ -317,7 +333,7 @@ fn expect(program: &dyn Program, name: &str, words: &[&str]) -> Result<Vec<Strin
     let server = server_of(desk, name)?;
     let digest = program_digest(Path::new(file))?;
     let now = now_ms();
-    let expected = Expected { server: server.clone(), network: desk.network().to_string(), number: now, from_ms: now, until_ms: now + ahead, items: vec![(Item::new(Kind::Program, path), digest.clone())] };
+    let expected = Expected { server: server.clone(), network: desk.network().to_string(), number: now, from_ms: now, until_ms: now + ahead, items: vec![(Item::new(Kind::Program, path), Comes::As { digest: digest.clone() })] };
     let owner = program.owner()?;
     let signed = Signed::sign(&expected, &owner).map_err(|why| why.to_string())?;
     give(program, &server, &Question::Expected { signed })?;
