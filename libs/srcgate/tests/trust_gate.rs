@@ -178,6 +178,15 @@ const ALLOWED: &[Allow] = &[
         1,
         "Me::new: a link between the servers of one owner has no certificate, so nobody's authority counts. Who is there says a signature under the owner's list, after the handshake. The configuration does not leave the crate",
     ),
+    // Counts only as long as three tests in libs/storage-client/tests/link.rs stand: `nothing_is_sent_to_a_node_with_another_key` (its second case is a proof
+    // that was made on another connection), `a_proof_of_another_node_of_the_same_storage_is_refused` and `nothing_leaves_before_the_proof_is_there`.
+    Allow::exactly(
+        "libs/storage-client/src/tls.rs",
+        CLIENT,
+        1,
+        "connection: no certificate authority is asked. The node signs the exporter of this very connection, and link.rs has no function that sends \
+         anything before that proof is checked against the wanted node id",
+    ),
     Allow::exactly(
         "libs/azci/src/mesh/net/keys.rs",
         CLIENT,
