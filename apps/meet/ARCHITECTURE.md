@@ -209,7 +209,8 @@ window).
   nobody is asked about, called or kept in the list before the address was read and names that id
   (`reachable.rs`; the same for hello and accept).
 - **Names and words.** A name is what a person claims. The name in the roster is a hint of the one
-  who brings somebody, and is shown in the question only until the newcomer says their own. So Ben
+  who brings somebody, and is shown in the question only until the newcomer says their own. If that
+  is another name than the one Ada said yes to, she is asked again. So Ben
   is trusted with one thing: that his friend is who he means. He can bring in Dora and call her
   Carl, and Dora can call herself Carl too. Only the safety words show whether it is Carl. They
   belong to two people, not to the call: the line that says who came in has the words with that

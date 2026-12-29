@@ -366,12 +366,16 @@ pub struct Newcomer {
 }
 
 impl Newcomer {
-    /// They say their own name. The first one counts: it does not change any more while the person here reads it.
+    /// They say their own name. The first one counts: it does not change any more while the person here reads it. A yes was for the
+    /// name in the question. If this is another one, the dialog asks again.
     pub fn says(&mut self, name: String) {
-        match self.name {
-            GoesBy::Hint(_) => self.name = GoesBy::Own(name),
-            GoesBy::Own(_) => {}
+        let GoesBy::Hint(hint) = &self.name else {
+            return;
+        };
+        if self.answer == Answer::LetIn && *hint != name {
+            self.answer = Answer::Open;
         }
+        self.name = GoesBy::Own(name);
     }
 
     /// Who comes into the call, and on which connection, once both sides said yes: this side's person, and theirs with the name.
@@ -425,8 +429,8 @@ pub enum Named {
 pub enum Question {
     /// Somebody calls on this connection.
     Call(u64),
-    /// Somebody in the call brings in the person with this endpoint id.
-    Newcomer(String),
+    /// Somebody in the call brings in the person with this endpoint id. `name` is the one that the question shows.
+    Newcomer { id: String, name: String },
 }
 
 /// A connection that came in while this side was in no meeting: a caller once it says hello,

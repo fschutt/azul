@@ -200,7 +200,7 @@ fn on_joins(s: &mut MeetState, handle: u64, name: &str) -> bool {
     };
     newcomer.says(name);
     let id = newcomer.who.id().to_string();
-    // (not in yet: the question about them has their own name in it now)
+    // (not in yet: the question about them has their own name in it now, also when the yes was for another one)
     join(s, &id);
     true
 }
@@ -251,6 +251,14 @@ fn let_in(s: &mut MeetState, node_id: &str) {
                 let _dialing = endpoint.connect(who.address());
             }
         }
+    }
+}
+
+/// "Admit" under the question that shows `name` for the newcomer `node_id`.
+fn admit(s: &mut MeetState, node_id: &str, name: &str) {
+    // Their own name can come while the person is about to click. The dialog asks with that one now, and the click was not for it.
+    if s.direct.newcomer_mut(node_id).is_some_and(|newcomer| newcomer.name.name() == name) {
+        let_in(s, node_id);
     }
 }
 
@@ -661,7 +669,7 @@ pub(crate) fn incoming_view(s: &MeetState) -> Option<ui::IncomingView> {
         name: ui::person_name(&told_apart(s, newcomer.who.id(), newcomer.name.name())),
         words: code_blocks::words_text(&direct::safety_words(&own_id(s), newcomer.who.id())),
         comes: ui::Comes::BroughtBy(ui::person_name(&told_apart(s, newcomer.by.who.id(), &newcomer.by.name))),
-        question: Question::Newcomer(newcomer.who.id().to_string()),
+        question: Question::Newcomer { id: newcomer.who.id().to_string(), name: newcomer.name.name().to_string() },
     })
 }
 
@@ -866,11 +874,11 @@ pub(crate) extern "C" fn on_accept(data: RefAny, info: CallbackInfo) -> Update {
     };
     match question {
         Question::Call(handle) => take_call(app, info, handle),
-        Question::Newcomer(id) => {
+        Question::Newcomer { id, name } => {
             let Some(mut guard) = app.downcast_mut::<MeetState>() else {
                 return Update::DoNothing;
             };
-            let_in(&mut guard, &id);
+            admit(&mut guard, &id, &name);
             Update::RefreshDom
         }
     }
@@ -942,7 +950,7 @@ pub(crate) extern "C" fn on_decline(data: RefAny, _info: CallbackInfo) -> Update
             disconnect(s, call.handle);
             println!("AZMEET_DIRECT_DECLINED_HERE {}", call.name);
         }
-        Question::Newcomer(id) => turn_down(s, &id),
+        Question::Newcomer { id, name: _ } => turn_down(s, &id),
     }
     Update::RefreshDom
 }

@@ -282,7 +282,7 @@ fn in_a_call_with_ben() -> MeetState {
 }
 
 fn carl() -> RosterPeer {
-    RosterPeer { id: CARL.to_string(), name: "Carl\u{1b}[2J".into(), ticket: CARL.into() }
+    RosterPeer { id: CARL.to_string(), name: "Carl".into(), ticket: CARL.into() }
 }
 
 /// The person over there lets Ada in, and this is their name.
@@ -302,7 +302,8 @@ fn carl_comes_in_as(s: &mut MeetState, name: &str) {
 #[test]
 fn whom_ben_brings_in_hears_nothing_before_ada_said_yes() {
     let mut s = in_a_call_with_ben();
-    assert!(on_message(&mut s, 2, DirectMsg::Expect { peer: carl() }), "the dialog asks");
+    let peer = RosterPeer { name: "Carl\u{1b}[2J".into(), ..carl() };
+    assert!(on_message(&mut s, 2, DirectMsg::Expect { peer }), "the dialog asks");
     assert_eq!(on_connected(&mut s, 5, CARL), Some(false));
     assert!(!s.direct.in_call_with(5), "his connection alone opens no door");
     assert_eq!(s.remotes.iter().map(|r| r.handle).collect::<Vec<_>>(), [2], "nothing is sent to him, nothing of his is played");
@@ -336,14 +337,35 @@ fn the_name_that_somebody_says_counts_and_not_the_one_ben_gives_them() {
     assert_eq!(incoming_view(&s).map(|view| view.name).as_deref(), Some("Dora"));
     let_in(&mut s, DORA);
     assert_eq!(remote_name(&s, DORA), "Dora");
-    // she says it after
+}
+
+/// Ada says yes to Carl, and it is Dora who comes: the yes was not for her.
+#[test]
+fn a_yes_to_one_name_lets_in_nobody_with_another() {
+    let _words = crate::l10n::in_english();
+    let dora = || RosterPeer { id: DORA.into(), name: "Carl".into(), ticket: DORA.into() };
+    // she dials, and is dialed
+    for brought in [DirectMsg::Expect { peer: dora() }, DirectMsg::Roster { peers: vec![dora()] }] {
+        let mut s = in_a_call_with_ben();
+        on_message(&mut s, 2, brought);
+        let_in(&mut s, DORA);
+        on_connected(&mut s, 5, DORA);
+        assert!(on_message(&mut s, 5, joins("Dora")), "the window changes");
+        assert!(!s.direct.in_call_with(5) && s.remotes.len() == 1, "nothing is sent to her, nothing of hers is played");
+        assert_eq!(incoming_view(&s).map(|view| view.name).as_deref(), Some("Dora"));
+        let_in(&mut s, DORA);
+        assert!(s.direct.in_call_with(5) && remote_name(&s, DORA) == "Dora");
+        assert!(t_text(&s.notice).starts_with("Dora"), "{}", t_text(&s.notice));
+    }
+    // her name comes while Ada is about to click on the question about Carl
     let mut s = in_a_call_with_ben();
     on_message(&mut s, 2, DirectMsg::Expect { peer: dora() });
-    let_in(&mut s, DORA);
     on_connected(&mut s, 5, DORA);
     on_message(&mut s, 5, joins("Dora"));
-    assert!(s.direct.in_call_with(5) && remote_name(&s, DORA) == "Dora");
-    assert!(t_text(&s.notice).starts_with("Dora"), "{}", t_text(&s.notice));
+    admit(&mut s, DORA, "Carl");
+    assert!(!s.direct.in_call_with(5) && incoming_view(&s).is_some());
+    admit(&mut s, DORA, "Dora");
+    assert!(s.direct.in_call_with(5));
 }
 
 /// Ada comes into Ben's call with Carl: she dials Carl, and his computer asks him about her first.
