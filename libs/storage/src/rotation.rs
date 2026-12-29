@@ -1395,6 +1395,11 @@ pub fn reencrypt_pass<D: Drive>(
         // A member whose record does not check out is left where it is, like a file of its own whose
         // object does not open: it is counted, and the old versions stay (X-DELTA-SYNC7-2).
         state.failed += report.files_damaged as u64;
+        for path in report.damaged_paths {
+            if state.failed_paths.len() < ReencryptState::NAMED_DAMAGED {
+                state.failed_paths.push(path);
+            }
+        }
         state.packs_done = true;
         if report.packs_read > 0 {
             save(state)?;
