@@ -12,6 +12,7 @@
 
 use super::{
     plan::{Choice, Plan, PlannedFile},
+    repositories::{self, What},
     site::{overlap, Overlap},
 };
 use crate::{
@@ -67,6 +68,8 @@ pub struct Report {
     /// The folders of a move that were not removed because something is still in them: the files
     /// that were skipped or failed, or were made there since the plan.
     pub left: Vec<String>,
+    /// The folders of git repositories that came without their settings and hooks.
+    pub without_settings: Vec<String>,
 }
 
 /// The proof that a file is in place at the target. Made by [`run`] when a file landed, never
@@ -528,6 +531,12 @@ pub fn run(
             },
         ));
     }
+    for stays in &plan.stays {
+        match &stays.what {
+            What::SettingsAndHooks => out.without_settings.push(stays.folder.clone()),
+            what @ What::Everything(_) => out.failed.push((stays.folder.clone(), DriveError::Unsupported(what.to_string()))),
+        }
+    }
     // A folder is renamed as a whole; the files go in one batch (an encrypted drive changes its
     // index once for all of them, a bucket copies them side by side).
     let (folder_moves, file_moves): (Vec<PlannedMove<'_>>, Vec<PlannedMove<'_>>) =
@@ -620,6 +629,14 @@ pub fn run(
             report(&progress);
             continue;
         }
+        let ready = repositories::before(file, source, target).and_then(|()| repositories::settle(file, plan, &out.failed, target));
+        if let Err(why) = ready {
+            out.failed.push((file.source_key.clone(), why));
+            progress.bytes_done = base + file.size.unwrap_or(0);
+            progress.files_done += 1;
+            report(&progress);
+            continue;
+        }
         let guard = Guard::of(file);
         // The version of the source that is copied: what a move retires and nothing else. A
         // bucket's listing says; a folder on disk is looked at now, before its bytes are read. A
@@ -686,7 +703,7 @@ pub fn run(
                 progress.bytes_done = base + bytes;
                 report(&progress);
             };
-            copy_one(source, target, file, &guard, ctl, &mut on_bytes)
+            copy_one(source, target, file, &guard, ctl, &mut on_bytes).and_then(|len| repositories::is_right(file, plan, target).map(|()| len))
         };
         match result {
             Ok(len) => {
@@ -725,6 +742,10 @@ pub fn run(
     }
     if !out.cancelled {
         batch.send(target, &mut out, &mut landed, &mut progress, report);
+    }
+    if removes_source && !plan.repositories.is_empty() {
+        let stay = repositories::not_whole(plan, &out.copied);
+        landed.retain(|landing| !stay.contains(landing.key.as_str()));
     }
     if removes_source && !landed.is_empty() {
         // A file whose version is unknown landed and stays where it is: its source is not

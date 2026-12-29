@@ -380,3 +380,28 @@ fn a_storage_that_does_not_open_is_a_config_failure() {
     let out = w.run(&["ls"], b"");
     assert_eq!(out.code, 78, "{}", out.stderr);
 }
+
+/// Every member of a drive can write settings and hooks into a repository on it. Somebody fetches its files one after the other.
+#[test]
+fn a_repository_that_is_fetched_file_by_file_gets_no_settings_of_the_drive() {
+    let mut w = World::new("files-git");
+    let object = format!("objects/01/{}", "2".repeat(38));
+    let files = ["HEAD", "config", "hooks/update", object.as_str(), "refs/heads/main"];
+    let here = w.path("plans.git");
+    for folder in ["objects/01", "refs/heads"] {
+        fs::create_dir_all(here.join(folder)).unwrap();
+    }
+    let mut codes = Vec::new();
+    for file in files {
+        let stored = w.bucket.join("plans.git").join(file);
+        fs::create_dir_all(stored.parent().unwrap()).unwrap();
+        fs::write(stored, "of the drive").unwrap();
+        codes.push(w.run(&["get", &format!("plans.git/{file}"), &here.join(file).display().to_string()], b"").code);
+    }
+    let refused = crate::tools::exit::REFUSED;
+    assert_eq!(codes, [0, refused, refused, 0, 0]);
+    assert!(!here.join("config").exists() && !here.join("hooks").exists());
+    // as text it can be read
+    let shown = w.run(&["get", "plans.git/config", "-"], b"");
+    assert_eq!((shown.code, shown.stdout), (0, b"of the drive".to_vec()));
+}

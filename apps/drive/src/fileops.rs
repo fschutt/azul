@@ -257,6 +257,8 @@ pub struct TransferReport {
     pub copied: Vec<(String, String)>,
     /// The folders of a move that stay because something is still in them.
     pub left: Vec<String>,
+    /// The git repositories that came without their settings and hooks.
+    pub without_settings: Vec<String>,
 }
 
 /// The stop of a transfer: a flag the window sets. It hears no bytes (the queue's progress comes
@@ -305,6 +307,7 @@ pub fn run_transfer(
         moved: ran.moved,
         copied: ran.copied,
         left: ran.left,
+        without_settings: ran.without_settings,
     }
 }
 

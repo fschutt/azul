@@ -141,6 +141,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-foreign-folder"
+version = "0.1.0"
+dependencies = [
+ "azlin-run-program",
+ "rustix",
+]
+
+[[package]]
 name = "azlin-localai"
 version = "0.1.0"
 dependencies = [
@@ -176,6 +184,7 @@ dependencies = [
  "azlin-beneath",
  "azlin-contract",
  "azlin-crypto",
+ "azlin-foreign-folder",
  "azlin-run-program",
  "base64 0.22.1",
  "hmac 0.12.1",

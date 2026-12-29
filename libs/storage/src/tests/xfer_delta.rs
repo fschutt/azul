@@ -771,7 +771,7 @@ fn x_delta_azdrive_files_15_a_folder_the_target_refused_stays_at_the_source() {
 /// `LocalDrive::path_of`, which checks the shape only: `.GIT/config` of a shared drive is
 /// `.git/config` on APFS and NTFS (a conflict question, then a file in a real repository). A spelling
 /// the disk would read as a protected name is refused by the plan, each as a failure of its own;
-/// the exact `.git` of a repository the user copies on purpose is not. The engine's own folder is the
+/// the exact `.git` of a repository is not: its data comes, and its `config` stays (`xfer_repositories`). The engine's own folder is the
 /// root's alone: `proj/.AZLIN` is an ordinary folder of the user's - the sync admits `proj/.azlin` the
 /// same way - and is copied (X-DELTA-STRUCT3-17: this test listed it among the refused names, which
 /// only the any-depth rule of the bookkeeping spelling made so; `.AZLIN` as the FIRST name is refused
@@ -805,9 +805,9 @@ fn x_delta_azdrive_files_32_a_name_the_disk_reads_as_git_is_not_written_from_a_d
         .filter(|(_, why)| matches!(why, DriveError::InvalidKey { .. }))
         .count();
     assert_eq!(refusals, 2, "{report:?}");
-    assert_eq!(report.done, 3, "{report:?}");
+    assert_eq!(report.done, 2, "{report:?}");
     assert_eq!(target.get("proj/readme.txt").unwrap(), b"hello");
-    assert_eq!(target.get("proj/.git/config").unwrap(), b"[core]");
+    assert_eq!(report.without_settings, ["proj/.git"]);
     assert_eq!(target.get("proj/.AZLIN/x").unwrap(), b"y");
     let mut made: Vec<String> = std::fs::read_dir(tmp.path().join("other").join("proj"))
         .unwrap()
@@ -816,7 +816,7 @@ fn x_delta_azdrive_files_32_a_name_the_disk_reads_as_git_is_not_written_from_a_d
     made.sort();
     assert_eq!(
         made,
-        [".AZLIN", ".git", "readme.txt"],
+        [".AZLIN", "readme.txt"],
         "nothing was made for the refused names"
     );
     // A move leaves the refused names where they are.

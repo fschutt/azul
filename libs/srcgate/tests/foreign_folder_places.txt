@@ -1,9 +1,13 @@
 # The files that open a repository or name git, rustfmt or gofmt: `NUMBER FILE | why it is right`. foreign_folder_gate.rs reads this list.
 # A folder of somebody else can name programs that git and rustfmt start. A new place takes libs/foreign-folder.
+# A call that writes a file of a drive to this disk stands here too. A new place takes `azul_storage::xfer`, or asks `xfer::repositories::can_come` first.
+1 apps/bridge/examples/s3_transfer.rs | an example that times one file, in a folder of its own
 2 apps/code/src/compile.rs | gofmt has no settings, and the person starts it like a build; the other one is the name of a command in AzCode
 1 apps/code/src/keymap.rs | the name of a command in AzCode, beside its key
+1 apps/drive/src/archive.rs | the copy of a drive that ends keeps every file, and `HEAD` gets another name, so git finds no repository
 1 apps/drive/src/bar_commands.rs | the name of a command that the person types
 1 apps/drive/src/command_line.rs | reads what the person typed
+1 apps/drive/src/jobs.rs | one file that the person opens, in a folder of its own
 1 apps/drive/src/ui_git.rs | the person checks out a pull request, after `before_git` has looked at the settings
 1 apps/review/build.rs | our own checkout, when the app is built
 2 apps/review/src/whiteboard_git.rs | git gets no filter and no watcher of the folder (azlin_run_program::git), and one is the scheme of an address
@@ -14,6 +18,8 @@
 3 iso/crates/azctl/src/ctl/tools.rs | the names of the tools that azctl looks for
 1 iso/crates/azlin-proto/src/pins/gate/kit/committed.rs | our own checkout, in a gate
 1 libs/azproxy/src/package/history.rs | it says no to every setting of the repository that starts a program
+1 libs/cloud-kit/src/bucket.rs | a part of the sync, which has decided about the file (sync/repositories.rs)
+2 libs/cloud-kit/src/sync/drive_store.rs | a part of the sync, which has decided about the file (sync/repositories.rs)
 4 libs/codeindex/src/command.rs | a command that the person starts in a terminal, like a build
 1 libs/forge/src/gitrepo.rs | after `Before::around` has looked at the settings
 1 libs/forge/src/remote_url.rs | the scheme of an address

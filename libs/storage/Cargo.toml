@@ -38,6 +38,8 @@ azlin-contract = { path = "../contract" }
 azlin-beneath = { path = "../beneath" }
 # Runs `git index-pack` and the keychain tool of macOS: a time limit, caps, and the end of what they started.
 azlin-run-program = { path = "../run-program" }
+# What of a git repository on a drive comes to this computer: its data, and never the settings and hooks that git obeys.
+azlin-foreign-folder = { path = "../foreign-folder" }
 # The one crypto crate: the member wrap of the drive key is sealed to a member's suite 3 key with it
 # (`seal_to`, `open`), and the version 1 files of before are read through its `compat` reader. Plain Rust,
 # no libazul; already in the tree through azlin-drop.

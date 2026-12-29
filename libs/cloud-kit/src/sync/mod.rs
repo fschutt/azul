@@ -2625,7 +2625,7 @@ fn local_moves<'a>(
     if leaving.is_empty() {
         return out;
     }
-    let repositories = repositories::Repositories::of(&present_here(scan), remote);
+    let repositories = repositories::of(&present_here(scan), remote);
     for action in actions {
         let Action::Download { key } = action else {
             continue;
