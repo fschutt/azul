@@ -12,7 +12,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    io::Write,
+    io::{self, Write},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -32,7 +32,7 @@ use crate::{
     cap::{Allowance, AppGroup, Caps, End, Narrowed, Place},
     child::{self, Spawned},
     compiled::Compiled,
-    dbdoor::DbDoor,
+    dbdoor::{Connections, DbDoor},
     engine::{self, Engine, Line, NoLine},
     gate::Gate,
     http,
@@ -320,10 +320,10 @@ impl Instance {
 
     /// [`Instance::start_as`] with `supervise` as the work of the supervisor.
     fn start_with(mut plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>, many: bool, supervise: impl Fn(Arc<Instance>) + Send + 'static) -> Result<Arc<Instance>, String> {
-        let mut doors = Vec::new();
+        let (mut doors, connections) = (Vec::new(), Connections::default());
         let ways = plan.relay.iter_mut().map(|relay| (&relay.socket, &mut relay.port)).chain(plan.outside.iter_mut().flat_map(Outside::doors).map(|door| (&door.socket, &mut door.port)));
         for (socket, port) in ways {
-            let door = DbDoor::open(&ctx.ports, socket)?;
+            let door = DbDoor::open(&ctx.ports, socket, &connections)?;
             *port = Some(door.port());
             doors.push(door);
         }
@@ -675,8 +675,12 @@ impl Instance {
     }
 
     /// The place for one more process of this version, with its memory cap.
-    pub(crate) fn place_of_a_process(&self, cap_mib: u64) -> Place {
-        self.ctx.caps.process(&mut self.app_group(), &self.allowance, cap_mib, &|refused| self.note(refused))
+    ///
+    /// # Errors
+    ///
+    /// What the system says when it refuses the place: no process starts then.
+    pub(crate) fn place_of_a_process(&self, cap_mib: u64) -> io::Result<Place> {
+        self.ctx.caps.process(&mut self.app_group(), &self.allowance, cap_mib)
     }
 
     fn app_group(&self) -> std::sync::MutexGuard<'_, Option<AppGroup>> {
@@ -943,7 +947,7 @@ impl Instance {
             let started = Instant::now();
             let spawned = line.and_then(|line| {
                 let place = self.place_of_a_process(self.allowance.start_cap);
-                child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes, place, &self.ctx.caps).map_err(|error| format!("the engine cannot be started: {error}"))
+                place.and_then(|place| child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes, place)).map_err(|error| format!("the engine cannot be started: {error}"))
             });
             let was_spawned = spawned.is_ok();
             let mut ordered = false;

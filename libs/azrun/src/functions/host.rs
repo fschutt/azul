@@ -249,7 +249,7 @@ fn start_host(start: impl Fn(Option<&Group>) -> io::Result<(Child, sys::Ear)> + 
                 *heard.borrow_mut() = Some(ear);
                 Ok(child)
             };
-            let (mut child, place) = match caps.functions(&say).start(&caps, start, &say) {
+            let (mut child, place) = match caps.functions().and_then(|place| place.start(start)) {
                 Ok(started) => started,
                 Err(error) => {
                     let _ = tell.send(Err(format!("the engine of the sandboxes cannot be started: {error}")));

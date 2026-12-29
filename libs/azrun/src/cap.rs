@@ -1,4 +1,4 @@
-//! The memory of an app: how much its processes may hold, and the hard caps that the kernel keeps.
+//! The memory and the threads of an app: how much its processes may hold, and the hard caps that the kernel keeps.
 //!
 //! The runner keeps the limits of a version gently. A process that holds more than `memory_mb` for ten seconds starts anew between two requests, and
 //! no process is added where the site or the server has no room for it. A program that takes memory faster than anybody looks, or in a place that
@@ -9,7 +9,7 @@
 //! A cap only acts where the others leave room for it. When the apps hold so much that the limit of the service is met before, the kernel chooses among
 //! all apps, and that may be another one: the state says so ([`Standing::LittleRoom`]), and so does the end of a process ([`End::AllAppsCap`]).
 //!
-//! The caps are control groups below the one of the service, which its unit hands to the runner (`Delegate=memory`):
+//! The caps are control groups below the one of the service, which its unit hands to the runner (`Delegate=memory pids`):
 //!
 //! | Group | Who is in it | Its cap |
 //! |---|---|---|
@@ -19,6 +19,13 @@
 //! | `job-N` | one job | [`Allowance::start_cap`] |
 //! | `functions-N` | nobody: it holds the groups of the hosts of sandboxes, one host for each package that sites chose | [`Caps::functions`] |
 //! | `functions-N/p-M` | a host and all its sandboxes; one of them ends, not all | the same |
+//! | `hand-N` | a process of azrun that works in the folders of one site ([`crate::hand`]) | [`HAND_MIB`] |
+//!
+//! The service has a number of threads for azrun and all apps together (`TasksMax`). Without a limit of its own one app could take all of them, and azrun
+//! could not start the thread for the next visitor of another site. So a version, a job and the server functions have a share of them ([`Tasks`]).
+//! Example: an app starts threads without an end. At its share the kernel refuses it the next one, and the other sites notice nothing.
+//!
+//! Where the caps are in force, nothing starts outside of them: a process whose group the system refuses does not start, and the log says why.
 //!
 //! A host compiles the program of its sandboxes before the first one is there. A sandbox has no group of its own: it sets limits for itself ([`crate::sys::split::limit_memory`]). They do not count a file in
 //! memory, but no file of such a process can grow at all ([`crate::sys::split::limit_files`]). Shared memory without a file counts for neither; the
@@ -47,6 +54,67 @@ pub(crate) static RUNNER: &str = "runner";
 static APP: &str = "app-";
 static JOB: &str = "job-";
 static FUNCTIONS: &str = "functions-";
+static HAND: &str = "hand-";
+
+/// What a process that works in the folders of a site may hold. It keeps at most the names of one folder and one buffer; a site that makes it need more
+/// ends it, and nobody else.
+pub const HAND_MIB: u64 = 128;
+/// It has one thread. The others are for a C library that starts one.
+const HAND_TASKS: u64 = 8;
+
+/// The threads and processes that the groups may have.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tasks {
+    /// The number for one version of an app, and for one job. The server functions of all sites together have [`Tasks::FUNCTIONS`] times as many.
+    Each(u64),
+    /// The system does not hand the control of the threads to the runner: the unit of an older release says `Delegate=memory`.
+    NotHandedOver,
+}
+
+impl Tasks {
+    /// The parts in which the number of the service is shared out: with the four versions that a runner has at first (`instances`), a job and the server
+    /// functions, more than an eighth stays for azrun.
+    const PARTS: u64 = 8;
+    /// An engine has two threads for each processor and some for its program. Below this number a small app on a large server would not start.
+    const LEAST: u64 = 512;
+    const FUNCTIONS: u64 = 2;
+
+    /// `service` is what the service may have (`TasksMax`), `None` for no limit.
+    pub fn of(service: Option<u64>) -> Tasks {
+        Tasks::Each(service.map_or(Tasks::LEAST, |all| (all / Tasks::PARTS).max(Tasks::LEAST)))
+    }
+
+    const fn for_functions(self) -> Tasks {
+        match self {
+            Tasks::Each(each) => Tasks::Each(each * Tasks::FUNCTIONS),
+            Tasks::NotHandedOver => Tasks::NotHandedOver,
+        }
+    }
+
+    const fn for_a_hand(self) -> Tasks {
+        match self {
+            Tasks::Each(_) => Tasks::Each(HAND_TASKS),
+            Tasks::NotHandedOver => Tasks::NotHandedOver,
+        }
+    }
+
+    /// Writes the number into the group `dir`.
+    fn set(self, dir: &Path) -> io::Result<()> {
+        match self {
+            Tasks::Each(most) => fs::write(dir.join("pids.max"), most.to_string()),
+            Tasks::NotHandedOver => Ok(()),
+        }
+    }
+
+    /// The controllers that a group hands on to the ones below it.
+    const fn controllers(self) -> &'static str {
+        match self {
+            Tasks::Each(_) => "+memory +pids",
+            Tasks::NotHandedOver => "+memory",
+        }
+    }
+}
 
 /// The MiB that a process may take at least until it has answered for the first time: the engine compiles the program inside it when no compiled one
 /// is there yet, with a thread for each processor. PHP took 828 MiB for that on 4 processors; for more of them it is not measured, so the room grows.
@@ -151,6 +219,7 @@ pub enum Narrowed {
 pub struct Caps {
     /// The group of the service, or why there are no caps.
     home: Result<PathBuf, Standing>,
+    tasks: Tasks,
     /// What all apps together may hold before the system slows them, and at most, in MiB.
     slows_mib: Option<u64>,
     most_mib: Option<u64>,
@@ -158,8 +227,6 @@ pub struct Caps {
     next: AtomicU64,
     /// What the server has free now, the swap with it, in MiB.
     free_mib: fn() -> Option<u64>,
-    /// The processes that run without a group although the caps are in force.
-    without: Arc<AtomicU64>,
     /// The groups of processes that are there, by folder.
     there: Arc<Mutex<BTreeMap<PathBuf, Entry>>>,
     /// The group of the server functions, from the first host on.
@@ -181,12 +248,14 @@ struct Numbers {
     cap_mib: u64,
     /// What it may have in the swap besides.
     swap_mib: u64,
+    /// The threads of all of them together.
+    tasks: Tasks,
 }
 
 impl Default for Caps {
     /// The one of a runner that a person started.
     fn default() -> Caps {
-        Caps::new(Err(Standing::ByHand), room::Service { slows_mib: None, most_mib: None })
+        Caps::new(Err(Standing::ByHand), Tasks::NotHandedOver, room::Service { slows_mib: None, most_mib: None, tasks: None })
     }
 }
 
@@ -225,10 +294,12 @@ enum Ends {
     OneOfThem,
 }
 
-/// Makes a group with a cap for a process and what it starts, which may have `swap_mib` in the swap besides.
-fn group_of_a_process(dir: PathBuf, cap_mib: u64, swap_mib: u64, ends: Ends, above: Vec<Above>) -> io::Result<Group> {
+/// Makes a group with a cap for a process and what it starts, which may have `swap_mib` in the swap besides. `tasks` is `None` where the group above it has
+/// the number for all.
+fn group_of_a_process(dir: PathBuf, cap_mib: u64, swap_mib: u64, tasks: Option<Tasks>, ends: Ends, above: Vec<Above>) -> io::Result<Group> {
     fs::create_dir(&dir)?;
     let set = || -> io::Result<File> {
+        tasks.map_or(Ok(()), |tasks| tasks.set(&dir))?;
         fs::write(dir.join("memory.max"), (cap_mib << 20).to_string())?;
         fs::write(dir.join("memory.oom.group"), if ends == Ends::Together { "1" } else { "0" })?;
         // A kernel without swap has no such file.
@@ -252,45 +323,18 @@ pub enum Place {
     /// The caps are not in force on this server ([`Caps::standing`] says why).
     NoCaps,
     Capped(Group),
-    /// The system refused a group: the process runs, and the state says that some run without.
-    Without(Without),
-}
-
-/// Counts for as long as a process runs without a group although the caps are in force.
-#[derive(Debug)]
-pub struct Without(Arc<AtomicU64>);
-
-impl Without {
-    fn begins(count: &Arc<AtomicU64>) -> Without {
-        count.fetch_add(1, Ordering::SeqCst);
-        Without(Arc::clone(count))
-    }
-}
-
-impl Drop for Without {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
 }
 
 impl Place {
-    /// Starts a process in this place with `start`. When the system refuses that, it runs without its memory cap, and `say` hears it.
+    /// Starts a process in this place with `start`.
     ///
     /// # Errors
     ///
-    /// The error of the system when the program cannot be started.
-    pub fn start(self, caps: &Caps, start: impl Fn(Option<&Group>) -> io::Result<Child>, say: &dyn Fn(&str)) -> io::Result<(Child, Place)> {
+    /// The error of the system when the program cannot be started, or cannot be put into its group. It does not run without one then.
+    pub fn start(self, start: impl FnOnce(Option<&Group>) -> io::Result<Child>) -> io::Result<(Child, Place)> {
         match self {
-            Place::Capped(group) => match start(Some(&group)) {
-                Ok(child) => Ok((child, Place::Capped(group))),
-                // The system does not say whether it refused the group or the program. A program that cannot start fails a second time.
-                Err(refused) => {
-                    let child = start(None)?;
-                    say(&format!("process {} runs without its memory cap: {refused}", child.id()));
-                    Ok((child, caps.without()))
-                }
-            },
-            place @ (Place::NoCaps | Place::Without(_)) => Ok((start(None)?, place)),
+            Place::Capped(group) => Ok((start(Some(&group))?, Place::Capped(group))),
+            Place::NoCaps => Ok((start(None)?, Place::NoCaps)),
         }
     }
 
@@ -298,7 +342,7 @@ impl Place {
     pub fn one_ended_for_memory(&self) -> Option<End> {
         match self {
             Place::Capped(group) => group.one_ended_for_memory(),
-            Place::NoCaps | Place::Without(_) => None,
+            Place::NoCaps => None,
         }
     }
 
@@ -306,7 +350,7 @@ impl Place {
     pub fn how(&self, status: Option<ExitStatus>) -> End {
         match self {
             Place::Capped(group) => group.how(status),
-            Place::NoCaps | Place::Without(_) => status.map_or(End::NotKnown, End::Status),
+            Place::NoCaps => status.map_or(End::NotKnown, End::Status),
         }
     }
 
@@ -315,7 +359,7 @@ impl Place {
     pub fn cap_mib(&self) -> Option<u64> {
         match self {
             Place::Capped(group) => Some(group.cap_mib.load(Ordering::SeqCst)),
-            Place::NoCaps | Place::Without(_) => None,
+            Place::NoCaps => None,
         }
     }
 
@@ -327,7 +371,7 @@ impl Place {
     pub fn narrow(&self, cap_mib: u64) -> io::Result<Narrowed> {
         match self {
             Place::Capped(group) => group.narrow(cap_mib),
-            Place::NoCaps | Place::Without(_) => Ok(Narrowed::Done),
+            Place::NoCaps => Ok(Narrowed::Done),
         }
     }
 
@@ -335,15 +379,15 @@ impl Place {
     pub fn is_there(&self) {
         match self {
             Place::Capped(group) => group.is_there(),
-            Place::NoCaps | Place::Without(_) => {}
+            Place::NoCaps => {}
         }
     }
 }
 
 impl Caps {
-    fn new(home: Result<PathBuf, Standing>, service: room::Service) -> Caps {
+    fn new(home: Result<PathBuf, Standing>, tasks: Tasks, service: room::Service) -> Caps {
         let processors = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) as u64;
-        Caps { home, slows_mib: service.slows_mib, most_mib: service.most_mib, processors, next: AtomicU64::new(0), free_mib: room::free_with_swap_mib, without: Arc::default(), there: Arc::default(), functions: Mutex::default() }
+        Caps { home, tasks, slows_mib: service.slows_mib, most_mib: service.most_mib, processors, next: AtomicU64::new(0), free_mib: room::free_with_swap_mib, there: Arc::default(), functions: Mutex::default() }
     }
 
     /// Takes the group that the unit of this service hands to the runner: the runner itself goes into a group below it, because a group that holds
@@ -351,28 +395,31 @@ impl Caps {
     pub fn take(var: &dyn Fn(&str) -> Option<String>) -> (Caps, Option<io::Error>) {
         let service = room::service();
         match unit::began(var) {
-            unit::Began::ByHand => return (Caps::new(Err(Standing::ByHand), service), None),
+            unit::Began::ByHand => return (Caps::new(Err(Standing::ByHand), Tasks::NotHandedOver, service), None),
             unit::Began::Service => {}
         }
-        let Some(own) = room::own_group() else { return (Caps::new(Err(Standing::NoGroups), service), None) };
-        match prepare(&own) {
-            Ok(()) => (Caps::new(Ok(own), service), None),
-            Err((standing, error)) => (Caps::new(Err(standing), service), error),
+        let Some(own) = room::own_group() else { return (Caps::new(Err(Standing::NoGroups), Tasks::NotHandedOver, service), None) };
+        match prepare(&own, Tasks::of(service.tasks)) {
+            Ok(tasks) => (Caps::new(Ok(own), tasks, service), None),
+            Err((standing, error)) => (Caps::new(Err(standing), Tasks::NotHandedOver, service), error),
         }
     }
 
     /// Groups in the folder `home`, for a test: no kernel looks at them.
     #[cfg(test)]
     pub(crate) fn at(home: PathBuf, service_mib: u64) -> Caps {
-        Caps { processors: 4, free_mib: || Some(100_000), ..Caps::new(Ok(home), room::Service { slows_mib: Some(service_mib), most_mib: Some(service_mib) }) }
+        Caps { processors: 4, free_mib: || Some(100_000), ..Caps::new(Ok(home), Tasks::Each(700), room::Service { slows_mib: Some(service_mib), most_mib: Some(service_mib), tasks: None }) }
     }
 
     /// How the caps stand now.
     pub fn standing(&self) -> Standing {
         match &self.home {
             Err(standing) => *standing,
-            Ok(_) if self.without.load(Ordering::SeqCst) > 0 => Standing::SomeWithout,
-            Ok(home) => self.has_room(home),
+            Ok(home) => match self.tasks {
+                // Said before the question of the room: it does not go away by itself.
+                Tasks::NotHandedOver => Standing::MemoryOnly,
+                Tasks::Each(_) => self.has_room(home),
+            },
         }
     }
 
@@ -450,39 +497,59 @@ impl Caps {
             // Several hosts have no more of the swap together than one.
             fs::write(all.dir.join("memory.swap.max"), (numbers.swap_mib << 20).to_string())?;
         }
-        fs::write(all.dir.join("cgroup.subtree_control"), "+memory")?;
+        numbers.tasks.set(&all.dir)?;
+        fs::write(all.dir.join("cgroup.subtree_control"), numbers.tasks.controllers())?;
         Ok(all)
     }
 
     /// The place for one more process in the group `all`, which is made when it is not there.
-    fn one_more(&self, all: &mut Option<AppGroup>, kind: &str, numbers: &Numbers, ends: Ends, say: &dyn Fn(&str)) -> Place {
-        let Ok(home) = &self.home else { return Place::NoCaps };
-        let made = || -> io::Result<Group> {
-            if all.is_none() {
-                *all = Some(self.group_of_all(home, kind, numbers, ends)?);
-            }
-            let Some(all) = all.as_ref() else { return Err(io::ErrorKind::NotFound.into()) };
-            let whose = match ends {
-                Ends::Together => Whose::App,
-                Ends::OneOfThem => Whose::Functions,
-            };
-            let above = all.cap_mib.map(|cap_mib| Above::of(&all.dir, whose, cap_mib)).into_iter().chain(self.above_all(home)).collect();
-            group_of_a_process(all.dir.join(format!("p-{}", all.next.fetch_add(1, Ordering::SeqCst))), numbers.cap_mib, numbers.swap_mib, ends, above)
+    fn one_more(&self, all: &mut Option<AppGroup>, kind: &str, numbers: &Numbers, ends: Ends) -> io::Result<Place> {
+        let Ok(home) = &self.home else { return Ok(Place::NoCaps) };
+        if all.is_none() {
+            *all = Some(self.group_of_all(home, kind, numbers, ends)?);
+        }
+        let Some(all) = all.as_ref() else { return Err(io::ErrorKind::NotFound.into()) };
+        let whose = match ends {
+            Ends::Together => Whose::App,
+            Ends::OneOfThem => Whose::Functions,
         };
-        self.place(made, say)
+        let above = all.cap_mib.map(|cap_mib| Above::of(&all.dir, whose, cap_mib)).into_iter().chain(self.above_all(home)).collect();
+        let dir = all.dir.join(format!("p-{}", all.next.fetch_add(1, Ordering::SeqCst)));
+        Ok(self.listed(group_of_a_process(dir, numbers.cap_mib, numbers.swap_mib, None, ends, above)?))
     }
 
-    /// The place for one more process of a version. Its group `app` is made when it is not there. `say` hears what the system refused.
-    #[must_use]
-    pub fn process(&self, app: &mut Option<AppGroup>, allowance: &Allowance, cap_mib: u64, say: &dyn Fn(&str)) -> Place {
-        self.one_more(app, APP, &Numbers { all_mib: allowance.app_cap, cap_mib, swap_mib: allowance.process }, Ends::Together, say)
+    /// The place for one more process of a version. Its group `app` is made when it is not there.
+    ///
+    /// # Errors
+    ///
+    /// What the system says when it refuses the group: the process does not start then.
+    pub fn process(&self, app: &mut Option<AppGroup>, allowance: &Allowance, cap_mib: u64) -> io::Result<Place> {
+        self.one_more(app, APP, &Numbers { all_mib: allowance.app_cap, cap_mib, swap_mib: allowance.process, tasks: self.tasks }, Ends::Together)
     }
 
     /// The place of a job. It has its own group beside the app: a job that takes too much ends no page.
-    #[must_use]
-    pub fn job(&self, allowance: &Allowance, say: &dyn Fn(&str)) -> Place {
-        let Ok(home) = &self.home else { return Place::NoCaps };
-        self.place(|| group_of_a_process(home.join(self.name(home, JOB)), allowance.start_cap, allowance.process, Ends::Together, self.above_all(home).into_iter().collect()), say)
+    ///
+    /// # Errors
+    ///
+    /// As [`Caps::process`].
+    pub fn job(&self, allowance: &Allowance) -> io::Result<Place> {
+        self.alone(JOB, allowance.start_cap, allowance.process, self.tasks)
+    }
+
+    /// The place of a process that works in the folders of a site.
+    ///
+    /// # Errors
+    ///
+    /// As [`Caps::process`].
+    pub fn hand(&self) -> io::Result<Place> {
+        self.alone(HAND, HAND_MIB, 0, self.tasks.for_a_hand())
+    }
+
+    /// A group with one process, right below the one of the service.
+    fn alone(&self, kind: &str, cap_mib: u64, swap_mib: u64, tasks: Tasks) -> io::Result<Place> {
+        let Ok(home) = &self.home else { return Ok(Place::NoCaps) };
+        let group = group_of_a_process(home.join(self.name(home, kind)), cap_mib, swap_mib, Some(tasks), Ends::Together, self.above_all(home).into_iter().collect())?;
+        Ok(self.listed(group))
     }
 
     /// What the server functions of all sites may hold together, in MiB: half of what the service gives, so that the apps keep the other half, and at
@@ -494,43 +561,35 @@ impl Caps {
 
     /// The place for a host of sandboxes: it compiles their program and splits them off, all in this group. The hosts have one cap together. When it is
     /// met, the system ends one process, a sandbox before its host.
-    #[must_use]
-    pub fn functions(&self, say: &dyn Fn(&str)) -> Place {
+    ///
+    /// # Errors
+    ///
+    /// As [`Caps::process`].
+    pub fn functions(&self) -> io::Result<Place> {
         let cap = self.functions_mib();
         let mut all = self.functions.lock().unwrap_or_else(PoisonError::into_inner);
-        self.one_more(&mut all, FUNCTIONS, &Numbers { all_mib: Some(cap), cap_mib: cap, swap_mib: cap }, Ends::OneOfThem, say)
+        self.one_more(&mut all, FUNCTIONS, &Numbers { all_mib: Some(cap), cap_mib: cap, swap_mib: cap, tasks: self.tasks.for_functions() }, Ends::OneOfThem)
     }
 
-    fn place(&self, make: impl FnOnce() -> io::Result<Group>, say: &dyn Fn(&str)) -> Place {
-        match make() {
-            Ok(mut group) => {
-                group._listed = Some(self.list(&group));
-                Place::Capped(group)
-            }
-            Err(error) => {
-                say(&format!("the next process runs without its memory cap: {error}"));
-                self.without()
-            }
-        }
-    }
-
-    /// The place of a process that runs without a cap although the caps are in force.
-    #[must_use]
-    pub fn without(&self) -> Place {
-        Place::Without(Without::begins(&self.without))
+    /// The place in `group`, which counts for the room from now on.
+    fn listed(&self, mut group: Group) -> Place {
+        group._listed = Some(self.list(&group));
+        Place::Capped(group)
     }
 }
 
-/// Makes the group of the service ready for the ones of the apps.
-fn prepare(home: &Path) -> Result<(), (Standing, Option<io::Error>)> {
+/// Makes the group of the service ready for the ones of the apps. Returns `tasks`, or that the system does not hand the control of the threads over.
+fn prepare(home: &Path, tasks: Tasks) -> Result<Tasks, (Standing, Option<io::Error>)> {
     let offered = fs::read_to_string(home.join("cgroup.controllers")).map_err(|error| (Standing::NoGroups, Some(error)))?;
-    if !offered.split_whitespace().any(|name| name == "memory") {
+    let offers = |controller: &str| offered.split_whitespace().any(|name| name == controller);
+    if !offers("memory") {
         return Err((Standing::NoController, None));
     }
+    let tasks = if offers("pids") { tasks } else { Tasks::NotHandedOver };
     let refused = |error: io::Error| (Standing::Refused, Some(error));
     for left in fs::read_dir(home).map_err(refused)?.flatten() {
         let name = left.file_name();
-        if name.to_str().is_some_and(|name| [APP, JOB, FUNCTIONS].iter().any(|kind| name.starts_with(kind))) {
+        if name.to_str().is_some_and(|name| [APP, JOB, FUNCTIONS, HAND].iter().any(|kind| name.starts_with(kind))) {
             remove(&left.path());
         }
     }
@@ -540,9 +599,9 @@ fn prepare(home: &Path) -> Result<(), (Standing, Option<io::Error>)> {
     }
     // 0 is the process that writes it.
     fs::write(runner.join("cgroup.procs"), "0").map_err(refused)?;
-    fs::write(home.join("cgroup.subtree_control"), "+memory").map_err(refused)?;
+    fs::write(home.join("cgroup.subtree_control"), tasks.controllers()).map_err(refused)?;
     // One for a try: what an app would be refused is known before the first one starts.
-    group_of_a_process(home.join(format!("{JOB}try")), start_mib(1), 0, Ends::Together, Vec::new()).map(drop).map_err(refused)
+    group_of_a_process(home.join(format!("{JOB}try")), start_mib(1), 0, Some(tasks), Ends::Together, Vec::new()).map(|_| tasks).map_err(refused)
 }
 
 /// The entry of a group that is there ([`Caps::list`]).

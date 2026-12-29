@@ -36,7 +36,7 @@ fn a_runner_that_a_person_started_has_no_caps() {
         let set: Vec<(String, String)> = set.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
         let (caps, refused) = Caps::take(&|name| set.iter().find(|(known, _)| known == name).map(|(_, value)| value.clone()));
         let mut app = None;
-        let place = caps.process(&mut app, &caps.allowance(&limits(64, None)), 96, &|why| panic!("{why}"));
+        let place = caps.process(&mut app, &caps.allowance(&limits(64, None)), 96).unwrap();
         assert!(refused.is_none() && app.is_none() && matches!(place, Place::NoCaps));
         caps.standing()
     };
@@ -47,16 +47,23 @@ fn a_runner_that_a_person_started_has_no_caps() {
 fn the_group_of_the_service_is_made_ready_and_what_an_earlier_run_left_is_gone() {
     let scratch = Scratch::new("cap");
     let home = scratch.path();
-    assert_eq!(prepare(home).unwrap_err().0, Standing::NoGroups);
+    assert_eq!(prepare(home, Tasks::Each(700)).unwrap_err().0, Standing::NoGroups);
     fs::write(home.join("cgroup.controllers"), "cpu pids\n").unwrap();
-    assert_eq!(prepare(home).unwrap_err().0, Standing::NoController);
+    assert_eq!(prepare(home, Tasks::Each(700)).unwrap_err().0, Standing::NoController);
     fs::write(home.join("cgroup.controllers"), "cpu memory pids\n").unwrap();
     for left in ["app-3/p-1", "app-3/p-2", "job-4", "functions-5", "other"] {
         fs::create_dir_all(home.join(left)).unwrap();
     }
-    prepare(home).unwrap();
+    assert_eq!(prepare(home, Tasks::Each(700)).unwrap(), Tasks::Each(700));
     assert!(!home.join("app-3").exists() && !home.join("job-4").exists() && !home.join("functions-5").exists() && home.join("other").exists());
-    assert_eq!((fs::read_to_string(home.join("runner/cgroup.procs")).unwrap(), fs::read_to_string(home.join("cgroup.subtree_control")).unwrap()), ("0".to_string(), "+memory".to_string()));
+    assert_eq!((fs::read_to_string(home.join("runner/cgroup.procs")).unwrap(), fs::read_to_string(home.join("cgroup.subtree_control")).unwrap()), ("0".to_string(), "+memory +pids".to_string()));
+    // The unit of an older release hands over the control of the memory only: the apps start, and the state says what is missing.
+    fs::write(home.join("cgroup.controllers"), "cpu memory\n").unwrap();
+    assert_eq!(prepare(home, Tasks::Each(700)).unwrap(), Tasks::NotHandedOver);
+    assert_eq!(fs::read_to_string(home.join("cgroup.subtree_control")).unwrap(), "+memory");
+    let mut caps = Caps::at(home.to_path_buf(), 4096);
+    caps.tasks = Tasks::NotHandedOver;
+    assert_eq!(caps.standing(), Standing::MemoryOnly);
 }
 
 #[cfg(unix)]
@@ -69,10 +76,10 @@ fn the_reason_of_an_end_is_the_limit_that_was_met() {
     let caps = Caps::at(scratch.path().to_path_buf(), 4096);
     let allowance = caps.allowance(&limits(1024, None));
     let mut app = None;
-    drop(caps.process(&mut app, &allowance, 1536, &|why| panic!("{why}")));
+    drop(caps.process(&mut app, &allowance, 1536).unwrap());
     write("memory.events.local", "oom 7\n");
     write("app-0/memory.events.local", "low 0\noom 2\noom_kill 0\n");
-    let process = caps.process(&mut app, &allowance, 1536, &|why| panic!("{why}"));
+    let process = caps.process(&mut app, &allowance, 1536).unwrap();
     assert_eq!([read("app-0/memory.max"), read("app-0/p-1/memory.max"), read("app-0/p-1/memory.oom.group")], [(4096_u64 << 20).to_string(), (1536_u64 << 20).to_string(), "1".to_string()]);
     let killed = Some(ExitStatus::from_raw(9));
     let signal = End::Status(ExitStatus::from_raw(9));
@@ -96,27 +103,38 @@ fn the_reason_of_an_end_is_the_limit_that_was_met() {
     write("app-0/memory.events.local", "oom 4\n");
     process.is_there();
     assert_eq!(process.how(killed), End::AppCap { cap_mib: 4096 }, "the system has ended it already: nothing is noted any more");
-    let job = caps.job(&caps.allowance(&limits(64, None)), &|why| panic!("{why}"));
+    let job = caps.job(&caps.allowance(&limits(64, None))).unwrap();
     let of_the_job = fs::read_dir(scratch.path()).unwrap().flatten().find(|entry| entry.file_name().to_str().unwrap().starts_with(JOB)).unwrap().path();
     fs::write(of_the_job.join("memory.events"), "oom 1\noom_kill 2\n").unwrap();
     assert_eq!(job.how(killed), End::OwnCap { cap_mib: 1536 });
 }
 
+/// Such a process ran without a cap before, and one app could take the memory and the threads of all others.
 #[test]
-fn a_process_that_the_system_refuses_a_group_runs_and_the_state_says_so_until_it_ends() {
+fn nothing_starts_where_the_system_refuses_a_group_and_the_next_start_tries_again() {
     let scratch = Scratch::new("cap");
     let caps = Caps::at(scratch.path().join("nowhere"), 4096);
     let allowance = caps.allowance(&limits(64, None));
-    let refused = Mutex::new(Vec::new());
     let mut app = None;
-    let place = caps.process(&mut app, &allowance, 96, &|why| refused.lock().unwrap().push(why.to_string()));
-    assert!(matches!(place, Place::Without(_)) && refused.lock().unwrap()[0].starts_with("the next process runs without its memory cap: "));
-    assert_eq!((caps.standing(), place.cap_mib()), (Standing::SomeWithout, None));
-    drop(place);
-    assert_eq!(caps.standing(), Standing::InForce);
-    // The next start tries again.
+    assert!(caps.process(&mut app, &allowance, 96).is_err() && caps.job(&allowance).is_err() && caps.functions().is_err() && caps.hand().is_err());
     fs::create_dir(scratch.path().join("nowhere")).unwrap();
-    assert_eq!(caps.process(&mut app, &allowance, 96, &|why| panic!("{why}")).cap_mib(), Some(96));
+    assert_eq!(caps.process(&mut app, &allowance, 96).unwrap().cap_mib(), Some(96));
+}
+
+#[test]
+fn an_app_a_job_the_functions_and_a_hand_have_their_share_of_the_threads() {
+    let scratch = Scratch::new("cap");
+    let read = |file: &str| fs::read_to_string(scratch.path().join(file)).unwrap();
+    let caps = Caps::at(scratch.path().to_path_buf(), 4096);
+    let allowance = caps.allowance(&limits(64, None));
+    let mut app = None;
+    let places = [caps.process(&mut app, &allowance, 96).unwrap(), caps.job(&allowance).unwrap(), caps.functions().unwrap(), caps.hand().unwrap()];
+    assert_eq!((read("app-0/pids.max"), read("app-0/cgroup.subtree_control")), ("700".to_string(), "+memory +pids".to_string()));
+    assert!(!scratch.path().join("app-0/p-0/pids.max").exists(), "the version has one number for all of its processes");
+    assert_eq!((read("job-1/pids.max"), read("functions-2/pids.max"), read("hand-3/pids.max")), ("700".to_string(), "1400".to_string(), "8".to_string()));
+    assert_eq!(read("hand-3/memory.max"), (HAND_MIB << 20).to_string());
+    drop(places);
+    assert_eq!([None, Some(4096), Some(16_384)].map(Tasks::of), [Tasks::Each(512), Tasks::Each(512), Tasks::Each(2048)]);
 }
 
 #[test]
@@ -127,7 +145,7 @@ fn the_state_says_when_a_process_could_not_go_up_to_its_cap() {
     fs::create_dir(scratch.path().join("app-0")).unwrap();
     let (allowance, mut app) = (caps.allowance(&limits(1024, None)), None);
     let holds = |dir: &str, mib: u64| fs::write(scratch.path().join(dir).join("memory.stat"), format!("anon {}\n", mib << 20)).unwrap();
-    let one = |caps: &Caps, app: &mut Option<AppGroup>| caps.process(app, &allowance, 1536, &|why| panic!("{why}"));
+    let one = |caps: &Caps, app: &mut Option<AppGroup>| caps.process(app, &allowance, 1536).unwrap();
     assert_eq!(caps.standing(), Standing::InForce, "no app is there");
     let first = one(&caps, &mut app);
     assert!(app.as_ref().unwrap().dir.ends_with("app-1"), "a number that is taken is passed over");
@@ -165,11 +183,11 @@ fn the_server_functions_have_one_cap_that_ends_one_sandbox_and_each_end_is_told_
     let read = |file: &str| fs::read_to_string(scratch.path().join(file)).unwrap();
     assert_eq!(Caps::at(scratch.path().to_path_buf(), 2048).functions_mib(), 1536, "the compiler needs more than half of a small service");
     let caps = Caps::at(scratch.path().to_path_buf(), 8192);
-    let place = caps.functions(&|why| panic!("{why}"));
+    let place = caps.functions().unwrap();
     write("functions-0/memory.events.local", "oom 0\n");
     write("memory.events.local", "oom 1\n");
     // The host of another package is in the same group, below the same cap.
-    let other = caps.functions(&|why| panic!("{why}"));
+    let other = caps.functions().unwrap();
     assert_eq!((place.cap_mib(), read("functions-0/memory.max"), read("functions-0/p-1/memory.oom.group")), (Some(4096), (4096_u64 << 20).to_string(), "0".to_string()));
     write("functions-0/p-1/memory.events", "oom 0\noom_kill 0\n");
     other.is_there();
@@ -191,7 +209,7 @@ fn the_server_functions_have_one_cap_that_ends_one_sandbox_and_each_end_is_told_
 #[test]
 fn the_cap_of_the_start_goes_down_when_the_process_holds_less_than_the_usual_one() {
     let scratch = Scratch::new("cap");
-    let group = Place::Capped(group_of_a_process(scratch.path().join("p"), 1536, 512, Ends::Together, Vec::new()).unwrap());
+    let group = Place::Capped(group_of_a_process(scratch.path().join("p"), 1536, 512, None, Ends::Together, Vec::new()).unwrap());
     fs::write(scratch.path().join("p/memory.stat"), format!("anon {}\nfile 5000000000\n", 800_u64 << 20)).unwrap();
     assert_eq!((group.narrow(768).unwrap(), group.cap_mib()), (Narrowed::HoldsMore, Some(1536)));
     assert_eq!((group.narrow(1024).unwrap(), group.cap_mib()), (Narrowed::Done, Some(1024)));

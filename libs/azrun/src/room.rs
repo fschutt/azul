@@ -87,18 +87,20 @@ pub fn of_the_service() -> Option<(u64, u64)> {
     Some((held(&fs::read_to_string(own.join("memory.stat")).ok()?), most))
 }
 
-/// What the service of the runner may hold, in MiB: from the first number on the system slows its programs, at the second it ends one. `None` for a
-/// runner without a limit.
+/// What the service of the runner may hold, in MiB: from the first number on the system slows its programs, at the second it ends one. The third is how many
+/// threads and processes it may have. `None` for a runner without a limit.
 #[derive(Clone, Copy, Debug)]
 pub struct Service {
     pub slows_mib: Option<u64>,
     pub most_mib: Option<u64>,
+    pub tasks: Option<u64>,
 }
 
 #[must_use]
 pub fn service() -> Service {
     let own = own_group();
-    Service { slows_mib: own.as_deref().and_then(limit_of), most_mib: own.and_then(|own| limit(&fs::read_to_string(own.join("memory.max")).ok()?)) }
+    let read = |name: &str| fs::read_to_string(own.as_ref()?.join(name)).ok();
+    Service { slows_mib: own.as_deref().and_then(limit_of), most_mib: read("memory.max").and_then(|text| limit(&text)), tasks: read("pids.max").and_then(|text| text.trim().parse().ok()) }
 }
 
 /// The time that all processors were idle, and all of their time, in ticks: the first line of `/proc/stat`. A processor that waits for a disk

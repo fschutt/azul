@@ -206,8 +206,8 @@ pub enum Standing {
     LittleRoom,
     /// In force, and what the apps hold, or the server has left, cannot be read.
     NotMeasured,
-    /// In force, and the system refused a group to a process that runs now.
-    SomeWithout,
+    /// In force for the memory. The system does not hand the control of the threads to the runner, and one app can take all that the service may have.
+    MemoryOnly,
     /// A person started the runner, not the service manager.
     ByHand,
     /// The kernel has no control groups of version 2.
@@ -219,7 +219,7 @@ pub enum Standing {
 }
 
 impl Standing {
-    pub const ALL: [Standing; 8] = [Standing::InForce, Standing::LittleRoom, Standing::NotMeasured, Standing::SomeWithout, Standing::ByHand, Standing::NoGroups, Standing::NoController, Standing::Refused];
+    pub const ALL: [Standing; 8] = [Standing::InForce, Standing::LittleRoom, Standing::NotMeasured, Standing::MemoryOnly, Standing::ByHand, Standing::NoGroups, Standing::NoController, Standing::Refused];
 
     /// The word in the state of the runner.
     #[must_use]
@@ -228,7 +228,7 @@ impl Standing {
             Standing::InForce => "in-force",
             Standing::LittleRoom => "little-room",
             Standing::NotMeasured => "not-measured",
-            Standing::SomeWithout => "some-without",
+            Standing::MemoryOnly => "memory-only",
             Standing::ByHand => "by-hand",
             Standing::NoGroups => "no-groups",
             Standing::NoController => "no-controller",
@@ -248,10 +248,10 @@ impl Standing {
             Standing::InForce => "in force: an app that takes too much ends alone",
             Standing::LittleRoom => "in force, with little room: there is so little memory left that an app that takes too much can slow or end another one, too",
             Standing::NotMeasured => "in force: whether there is memory enough for an app that takes too much to end alone cannot be read",
-            Standing::SomeWithout => "NOT in force for some processes: the system refused them a control group, and the log of their site says why",
+            Standing::MemoryOnly => "in force for the memory, and NOT for the threads: one app can take so many that the others get none. The unit of the app runner is of an older release (it needs Delegate=memory pids)",
             Standing::ByHand => "not in force: a person started the app runner, not its service",
             Standing::NoGroups => "NOT in force: this system has no control groups of version 2",
-            Standing::NoController => "NOT in force: the system does not hand the control of memory to the app runner (Delegate=memory)",
+            Standing::NoController => "NOT in force: the system does not hand the control of memory to the app runner (Delegate=memory pids)",
             Standing::Refused => "NOT in force: the system refused a control group to the app runner",
         }
     }

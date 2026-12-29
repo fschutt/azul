@@ -110,9 +110,8 @@ pub fn run_with(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cance
     let secrets = instance.plan.secret_values();
     // A job before a switch works for a version that has answered nobody yet.
     let databases = (job.when != When::BeforeSwitch).then(|| mounts::databases(instance.mounts()));
-    let caps = &instance.ctx.caps;
-    let place = caps.job(&instance.allowance, &|refused| logs.line("job", &format!("{name}: {refused}")));
-    let mut spawned = match child::spawn_with(&line, logs, &secrets, 8192, place, caps, talk) {
+    let place = instance.ctx.caps.job(&instance.allowance);
+    let mut spawned = match place.and_then(|place| child::spawn_with(&line, logs, &secrets, 8192, place, talk)) {
         Ok(spawned) => spawned.noted_in(instance.run_dir()),
         Err(error) => {
             logs.line("job", &format!("{name}: the engine cannot be started: {error}"));

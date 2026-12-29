@@ -577,7 +577,7 @@ impl Instance {
         };
         // The program is compiled by now: the first process has answered.
         let place = self.place_of_a_process(self.allowance.process_cap);
-        let mut spawned = match child::spawn(&line, &self.site.logs, &plan.secret_values(), limits.log_line_bytes, place, &self.ctx.caps) {
+        let mut spawned = match place.and_then(|place| child::spawn(&line, &self.site.logs, &plan.secret_values(), limits.log_line_bytes, place)) {
             Ok(spawned) => spawned.noted_in(&self.run_dir),
             Err(error) => {
                 self.note(&format!("worker {id}: the engine cannot be started: {error}"));

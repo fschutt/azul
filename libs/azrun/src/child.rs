@@ -14,7 +14,7 @@ use std::{
 use azlin_contain::Wall;
 
 use crate::{
-    cap::{Caps, Group, Place},
+    cap::{Group, Place},
     engine::Line,
     host_panic::Watch,
     leftover::Note,
@@ -76,14 +76,13 @@ fn pump(stream: impl Read, logs: &Arc<Logs>, kind: &'static str, secrets: &[Stri
 }
 
 /// Starts the process of `line`. Its standard output and error go to `logs` as the kinds `app` and `app-err`. When the line is the
-/// engine's (it has a panic tag), its error output is also looked at for the host panic of the engine ([`Spawned::host_panic`]). It begins in `place`;
-/// when the system refuses that, it runs without its memory cap, and the log and the state of the runner say so.
+/// engine's (it has a panic tag), its error output is also looked at for the host panic of the engine ([`Spawned::host_panic`]). It begins in `place`.
 ///
 /// # Errors
 ///
-/// The error of the system when the program cannot be started, or when its walls cannot be set by a kernel that has them.
-pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usize, place: Place, caps: &Caps) -> io::Result<Spawned> {
-    spawn_with(line, logs, secrets, line_bytes, place, caps, None)
+/// The error of the system when the program cannot be started, or cannot be put into its place, or when its walls cannot be set by a kernel that has them.
+pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usize, place: Place) -> io::Result<Spawned> {
+    spawn_with(line, logs, secrets, line_bytes, place, None)
 }
 
 /// [`spawn`] for a process that is told something on its standard input and says a sentence back. What it is told is in no argument, no
@@ -92,7 +91,7 @@ pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usiz
 /// # Errors
 ///
 /// As [`spawn`].
-pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usize, place: Place, caps: &Caps, talk: Option<&Talk>) -> io::Result<Spawned> {
+pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usize, place: Place, talk: Option<&Talk>) -> io::Result<Spawned> {
     let (program, args) = line.argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "an empty command"))?;
     let heard: RefCell<Option<sys::Ear>> = RefCell::new(None);
     let start = |group: Option<&Group>| -> io::Result<Child> {
@@ -113,7 +112,7 @@ pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes:
         *heard.borrow_mut() = ear;
         Ok(child)
     };
-    let (mut child, place) = place.start(caps, start, &|refused| logs.line("runner", refused))?;
+    let (mut child, place) = place.start(start)?;
     let refused = match heard.take().map(|ear| ear.count(child.id(), refusals_of(logs))) {
         None => None,
         Some(Ok(watching)) => Some(watching),

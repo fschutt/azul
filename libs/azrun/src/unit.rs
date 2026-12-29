@@ -200,7 +200,7 @@ LimitCORE=0
 # All apps together. The proxy and the system keep the rest.
 {memory}
 # The runner makes a control group for each app below the one of the service, and
-# one for each process of it, with a hard cap on its memory. It starts in a group
+# one for each process of it, with a hard cap on its memory and its threads. It starts in a group
 # of its own (a systemd before 254 leaves that line out, and the runner goes there).
 Delegate=memory pids
 DelegateSubgroup=runner
@@ -210,8 +210,9 @@ OOMPolicy=continue
 # each one), then the runner, and the proxy last.
 OOMScoreAdjust=200
 # The threads of the runner, one for each open request, and the ones of the engine in
-# each process of an app, which grow with the processors of the server.
-TasksMax=4096
+# each process of an app, which grow with the processors of the server. The runner gives
+# one app an eighth of them at most.
+TasksMax=16384
 KillMode=control-group
 TimeoutStopSec=30
 Restart=on-failure

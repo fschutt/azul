@@ -8,7 +8,7 @@ use std::{
 
 use super::*;
 use crate::{
-    cap::{Caps, Place},
+    cap::Place,
     child,
     engine::Line,
     limits::Limits,
@@ -43,7 +43,7 @@ fn runs(pid: u32) -> bool {
 #[test]
 fn runner_that_is_killed_entry() {
     let Ok(dir) = std::env::var("AZRUN_KILLED_RUNNER_DIR") else { return };
-    let app = child::spawn(&sh("sleep 300"), &logs(), &[], 4096, Place::NoCaps, &Caps::default()).unwrap();
+    let app = child::spawn(&sh("sleep 300"), &logs(), &[], 4096, Place::NoCaps).unwrap();
     fs::write(Path::new(&dir).join("app.part"), app.pid().to_string()).unwrap();
     fs::rename(Path::new(&dir).join("app.part"), Path::new(&dir).join("app")).unwrap();
     thread::sleep(Duration::from_secs(300));
@@ -61,7 +61,7 @@ fn an_app_ends_when_its_runner_is_killed() {
         panic_tag: None,
         walls: None,
     };
-    let mut runner = child::spawn(&line, &logs(), &[], 4096, Place::NoCaps, &Caps::default()).unwrap();
+    let mut runner = child::spawn(&line, &logs(), &[], 4096, Place::NoCaps).unwrap();
     let file = scratch.path().join("app");
     wait_until("the app was started", || file.exists());
     let app: u32 = fs::read_to_string(&file).unwrap().parse().unwrap();
@@ -112,7 +112,7 @@ fn an_app_gets_no_file_that_its_runner_was_started_with() {
     let plain = Command::new("/bin/sh").args(["-c", &script]).status().unwrap();
     assert!(plain.success());
     assert_eq!(fs::read_to_string(&out).unwrap(), "open\n", "a program that is started without care has it");
-    child::spawn(&sh(&script), &logs(), &[], 4096, Place::NoCaps, &Caps::default()).unwrap().wait_for(Duration::from_secs(10), Duration::from_secs(1)).unwrap();
+    child::spawn(&sh(&script), &logs(), &[], 4096, Place::NoCaps).unwrap().wait_for(Duration::from_secs(10), Duration::from_secs(1)).unwrap();
     assert_eq!(fs::read_to_string(&out).unwrap(), "closed\n");
 }
 

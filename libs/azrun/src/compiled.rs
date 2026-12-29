@@ -73,7 +73,7 @@ fn compile(ctx: &Context, line: &Line, store: &Path, logs: &Logs) -> Stand {
     let began = Instant::now();
     // What the program says belongs to no site; it is told when something went wrong.
     let said = Logs::open(None, &ctx.limits);
-    let ended = make_private_dir(&store.join("tmp")).and_then(|()| child::spawn(line, &said, &[], ctx.limits.log_line_bytes, Place::NoCaps, &ctx.caps)).map_err(|error| error.to_string()).and_then(|mut process| match process.wait_for(LONGEST, Duration::from_secs(1)) {
+    let ended = make_private_dir(&store.join("tmp")).and_then(|()| child::spawn(line, &said, &[], ctx.limits.log_line_bytes, Place::NoCaps)).map_err(|error| error.to_string()).and_then(|mut process| match process.wait_for(LONGEST, Duration::from_secs(1)) {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(format!("{status}: {}", said.tail(3).join(" "))),
         Err(_) => Err(format!("not ready after {} seconds", LONGEST.as_secs())),

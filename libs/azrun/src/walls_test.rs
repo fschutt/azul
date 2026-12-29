@@ -6,7 +6,7 @@ use std::{fs, path::Path, process::Command, time::Duration};
 
 use super::*;
 use crate::{
-    cap::{Caps, Place},
+    cap::Place,
     child::spawn,
     engine::Line,
     limits::Limits,
@@ -19,7 +19,7 @@ use crate::{
 fn run(dir: &Path, walls: Walls, script: &str) -> String {
     let logs = Logs::open(None, &Limits::default());
     let line = Line { argv: ["/bin/sh", "-c", script].map(str::to_string).to_vec(), env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string())], cwd: Some(dir.join("run")), panic_tag: None, walls: Some(walls) };
-    let mut child = spawn(&line, &logs, &[], 4096, Place::NoCaps, &Caps::default()).unwrap();
+    let mut child = spawn(&line, &logs, &[], 4096, Place::NoCaps).unwrap();
     let _ = child.wait_for(Duration::from_secs(20), Duration::from_secs(1));
     logs.tail(100).join("\n")
 }
@@ -174,7 +174,7 @@ fn what_an_engine_never_needs_is_refused_counted_and_said() {
     let logs = Logs::open(None, &Limits::default());
     let argv = vec![own.display().to_string(), "the_engine_that_tries_calls".to_string(), "--nocapture".to_string()];
     let line = Line { argv, env: vec![(TRIES.to_string(), "1".to_string())], cwd: Some(dir.join("run")), panic_tag: None, walls: Some(walls) };
-    let mut child = spawn(&line, &logs, &[], 4096, Place::NoCaps, &Caps::default()).unwrap();
+    let mut child = spawn(&line, &logs, &[], 4096, Place::NoCaps).unwrap();
     let _ = child.wait_for(Duration::from_secs(20), Duration::from_secs(1));
     let said = logs.tail(100).join("\n");
     assert!(said.contains("tried refused refused refused refused"), "{said}");
