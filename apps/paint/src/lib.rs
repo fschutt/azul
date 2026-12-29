@@ -19,7 +19,7 @@ use azul::{
         StandardDialogEvent, Titlebar,
     },
 };
-use picture::Ground;
+use picture::{Ground, Imported};
 use std::sync::Arc;
 
 use azul_appkit::{
@@ -161,7 +161,7 @@ struct PenHud {
 #[derive(Clone)]
 struct Page {
     strokes: Vec<Stroke>,
-    picture: Option<Arc<RawImage>>,
+    picture: Option<Arc<Imported>>,
 }
 
 struct PaintState {
@@ -174,8 +174,8 @@ struct PaintState {
     hud: Option<PenHud>,
     device_line: Option<String>,
     metaball_mode: bool,
-    /// The picture under the strokes (straight RGBA8).
-    background: Option<Arc<RawImage>>,
+    /// The picture under the strokes.
+    background: Option<Arc<Imported>>,
     /// What an import or an export came to, in the header until the next stroke.
     notice: Option<String>,
     /// The canvas's size as last drawn (logical px): an export while the settings cover it.
@@ -199,6 +199,10 @@ struct PaintState {
     close_after_export: bool,
     /// A picture named on the command line, read once the window is up.
     picture_to_open: Option<std::path::PathBuf>,
+    /// There was one: the canvas is for it, and the drawing of the last time does not come back onto it.
+    started_with_picture: bool,
+    /// The drawing of the last time, and the file of the picture.
+    autosave: autosave::Autosave,
     /// The `edits` the last autosave holds: the app leaves the foreground without writing again while they are
     /// the drawing's.
     autosaved_edits: u64,
@@ -238,6 +242,8 @@ impl PaintState {
             asking_close: false,
             close_after_export: false,
             picture_to_open: None,
+            started_with_picture: false,
+            autosave: autosave::Autosave::default(),
             autosaved_edits: 0,
             autosaved_ms: 0,
             autosaving: false,
@@ -255,6 +261,7 @@ impl PaintState {
     fn discard(&mut self) {
         self.asking_close = false;
         self.strokes.clear();
+        self.background = None;
         self.edits += 1;
         self.exported_edits = self.edits;
     }
@@ -341,14 +348,20 @@ impl PaintState {
 
     /// A picture under the strokes: one History step. A picture on an empty canvas is no work to
     /// lose yet; under strokes it changes the drawing.
-    fn set_background(&mut self, img: RawImage) {
+    fn set_background(&mut self, picture: Imported) {
         self.commit_current();
         self.history.checkpoint("Picture", self.page());
         if !self.strokes.is_empty() || self.background.is_some() {
             self.edits += 1;
         }
-        self.background = Some(Arc::new(img));
+        self.background = Some(Arc::new(picture));
         self.rev += 1;
+    }
+
+    /// Where the file `key` of the data tree is on this computer.
+    fn path_of(&self, key: &str) -> String {
+        let root = self.kit.clone().downcast_ref::<kit::Kit>().map(|kit| kit.data_root.clone());
+        root.map_or_else(|| key.to_string(), |root| azul_appkit::data::local_path(&root, key).display().to_string())
     }
 
     /// Whether the drawing is due to be written while the app runs: a crash loses the last
@@ -1021,7 +1034,7 @@ fn render_canvas_inner(
     };
 
     let bg = canvas_bg();
-    let bg_ref = background.as_deref();
+    let bg_ref = background.as_deref().map(|picture| &picture.image);
 
     let gl = info.get_gl_context().into_option();
     let gl_usable = gl.as_ref().map_or(false, |g| g.is_gl_usable());
@@ -1482,17 +1495,18 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         kit::on_window_created(&s.kit, &mut info);
         say_strokes(&s);
         picture = s.picture_to_open.take();
+        s.started_with_picture = picture.is_some();
         root = s.kit.clone().downcast_ref::<kit::Kit>().map(|k| k.data_root.clone());
     }
     // The app's life: the drawing is written when the app leaves the foreground, and read back here.
     info.set_lifecycle_handler(data.clone(), on_lifecycle);
-    if let (Some(root), None) = (root, picture.as_ref()) {
+    if let Some(root) = root {
         kit::spawn_file_jobs(
             &mut info,
             &root,
             vec![FileJob::Get { key: autosave::key() }],
             data.clone(),
-            TAG_AUTOSAVE_READ,
+            TAG_AUTOSAVE,
             on_files_done,
         );
     }
@@ -1890,16 +1904,16 @@ extern "C" fn on_import_bytes(mut data: RefAny, _info: CallbackInfo, result: Ref
         return Update::DoNothing;
     };
     let picture = match read.result {
-        ResultU8VecFileError::Ok(bytes) => azul_appkit::picture::decode_upright(bytes.as_ref()),
+        ResultU8VecFileError::Ok(bytes) => Imported::of_file(bytes.as_ref().to_vec(), autosave::PictureId::new()),
         ResultU8VecFileError::Err(_) => None,
     };
     let Some(mut s) = data.downcast_mut::<PaintState>() else {
         return Update::DoNothing;
     };
     match picture {
-        Some((w, h, rgba)) => {
+        Some(picture) => {
             s.notice = None;
-            s.set_background(RawImage::create_rgba8(w, h, rgba, false));
+            s.set_background(picture);
         }
         None => s.notice = Some(t("azpaint-import-failed")),
     }
@@ -1908,9 +1922,8 @@ extern "C" fn on_import_bytes(mut data: RefAny, _info: CallbackInfo, result: Ref
 
 /// The tag of the export file jobs.
 const TAG_EXPORT: u64 = 1;
-/// The drawing written when the app left the foreground, and the one read back at start.
-const TAG_AUTOSAVE_WRITE: u64 = 2;
-const TAG_AUTOSAVE_READ: u64 = 3;
+/// The tag of the jobs around the drawing that is written while the app runs, and read back at start.
+const TAG_AUTOSAVE: u64 = 2;
 
 /// `paint/exports/<stem>-<unix seconds>-<n>.<ext>`: an export's key in the
 /// data tree (the counter keeps two exports of one second apart).
@@ -1951,6 +1964,9 @@ fn canvas_size(info: &mut CallbackInfo) -> Option<(u32, u32)> {
         .map(|size| (size.width.max(1.0) as u32, size.height.max(1.0) as u32))
 }
 
+/// The canvas (logical px) while nobody knows its size: the one of a new window.
+const NEW_CANVAS: (u32, u32) = (1024, 720);
+
 /// The size an export has: the canvas, and as much more as strokes reach over its edge (drawn in
 /// a larger window, or before the phone was turned). A picture is laid out on the canvas alone.
 fn export_size(canvas: (u32, u32), strokes: &[Stroke], picture: bool) -> (u32, u32) {
@@ -1981,7 +1997,7 @@ fn export_png(data: &RefAny, info: &mut CallbackInfo) {
         let Some(s) = data.downcast_ref::<PaintState>() else {
             return;
         };
-        let canvas = shown.or(s.canvas).unwrap_or((1024, 720));
+        let canvas = shown.or(s.canvas).unwrap_or(NEW_CANVAS);
         let (w, h) = export_size(canvas, &s.all_strokes(), s.background.is_some());
         let img = cpu_raster(
             &mut MetaballField::default(),
@@ -1989,7 +2005,7 @@ fn export_png(data: &RefAny, info: &mut CallbackInfo) {
             s.metaball_mode,
             w,
             h,
-            s.background.as_deref(),
+            s.background.as_deref().map(|picture| &picture.image),
         );
         (img.encode_png(), s.exports.len())
     };
@@ -2015,8 +2031,9 @@ extern "C" fn on_export_svg(mut data: RefAny, mut info: CallbackInfo) -> Update 
     let shown = canvas_size(&mut info);
     let (svg, n) = match data.downcast_ref::<PaintState>() {
         Some(s) => {
-            let canvas = shown.or(s.canvas).unwrap_or((1024, 720));
-            let svg = drawing_to_svg(&s.all_strokes(), s.metaball_mode, s.background.as_deref(), canvas);
+            let canvas = shown.or(s.canvas).unwrap_or(NEW_CANVAS);
+            let picture = s.background.as_deref().map(|picture| &picture.image);
+            let svg = drawing_to_svg(&s.all_strokes(), s.metaball_mode, picture, canvas);
             (svg, s.exports.len())
         }
         None => return Update::DoNothing,
@@ -2040,19 +2057,27 @@ fn autosave_now(data: &RefAny, info: &mut CallbackInfo) {
     let Some(root) = s.kit.clone().downcast_ref::<kit::Kit>().map(|k| k.data_root.clone()) else {
         return;
     };
-    let bytes = autosave::encode(&s.strokes).into_bytes();
-    s.autosaved_edits = s.edits;
+    let jobs = s.autosave_jobs();
     s.autosaved_ms = pointer::now_ms();
-    s.autosaving = true;
     drop(s);
-    kit::spawn_file_jobs(
-        info,
-        &root,
-        vec![FileJob::Put { key: autosave::key(), bytes }],
-        data.clone(),
-        TAG_AUTOSAVE_WRITE,
-        on_files_done,
-    );
+    kit::spawn_file_jobs(info, &root, jobs, data.clone(), TAG_AUTOSAVE, on_files_done);
+}
+
+/// The answers about the autosave, and what is to be done after them.
+fn on_autosave_done(data: &RefAny, info: &mut CallbackInfo, outcomes: Vec<FileOutcome>) -> Update {
+    let mut handle = data.clone();
+    let Some(mut s) = handle.downcast_mut::<PaintState>() else {
+        return Update::DoNothing;
+    };
+    let seen = (s.rev, s.notice.clone());
+    let jobs: Vec<FileJob> = outcomes.into_iter().flat_map(|outcome| s.autosave_answered(outcome)).collect();
+    let update = if seen == (s.rev, s.notice.clone()) { Update::DoNothing } else { Update::RefreshDom };
+    let root = s.kit.clone().downcast_ref::<kit::Kit>().map(|k| k.data_root.clone());
+    drop(s);
+    if let Some(root) = root {
+        kit::spawn_file_jobs(info, &root, jobs, data.clone(), TAG_AUTOSAVE, on_files_done);
+    }
+    update
 }
 
 /// The app's life (`CallbackInfo::set_lifecycle_handler`): a phone ends a background process without another word,
@@ -2085,33 +2110,24 @@ extern "C" fn on_files_done(mut data: RefAny, mut msg: RefAny, mut info: Callbac
     let Some(reply) = kit::take_reply(&mut msg) else {
         return Update::DoNothing;
     };
+    if reply.tag == TAG_AUTOSAVE {
+        return on_autosave_done(&data, &mut info, reply.outcomes);
+    }
     let Some(mut s) = data.downcast_mut::<PaintState>() else {
         return Update::DoNothing;
     };
     let mut refresh = false;
     for outcome in reply.outcomes {
         match outcome {
-            FileOutcome::Put { key, result } if key == autosave::key() => {
-                s.autosaving = false;
-                match result {
-                    Ok(()) => say(&format!("AZPAINT_AUTOSAVED {} strokes", s.strokes.len())),
-                    Err(e) => {
-                        // The write did not land: the next stroke or the app leaving the foreground writes again.
-                        s.autosaved_edits = s.edits.wrapping_sub(1);
-                        eprintln!("[azpaint] {key}: {e}");
-                    }
-                }
-            }
             FileOutcome::Put { key, result } => {
                 let size = s.export_answered(&key, result.is_ok()).unwrap_or(0);
                 refresh = true;
                 match result {
                     Ok(()) => {
                         say(&format!("AZPAINT_EXPORTED {key} {size}"));
-                        let root = s.kit.clone().downcast_ref::<kit::Kit>().map(|k| k.data_root.clone());
                         // A close waits for this export: no share sheet over a window that goes.
-                        if let (Some(root), false) = (root, s.close_after_export) {
-                            let path = azul_appkit::data::local_path(&root, &key).display().to_string();
+                        if !s.close_after_export {
+                            let path = s.path_of(&key);
                             s.notice = Some(share_out(&mut info, &path, &t("azpaint-drawing")));
                         }
                     }
@@ -2119,23 +2135,6 @@ extern "C" fn on_files_done(mut data: RefAny, mut msg: RefAny, mut info: Callbac
                         eprintln!("[azpaint] {key}: {e}");
                         s.notice = Some(t_args("azpaint-export-failed", &[("why", Arg::from(e))]));
                     }
-                }
-            }
-            // The drawing of the last run, back on a canvas nobody has drawn on yet.
-            FileOutcome::Got { key, result: Ok(Some(bytes)) } if key == autosave::key() => {
-                let drawn = !s.strokes.is_empty() || s.current.is_some();
-                let strokes = std::str::from_utf8(&bytes).ok().and_then(autosave::decode);
-                match strokes {
-                    Some(strokes) if !drawn && !strokes.is_empty() => {
-                        s.strokes = strokes;
-                        s.autosaved_edits = s.edits;
-                        s.rev += 1;
-                        say(&format!("AZPAINT_RESTORED {} strokes", s.strokes.len()));
-                        say_strokes(&s);
-                        refresh = true;
-                    }
-                    Some(_) => {}
-                    None => eprintln!("[azpaint] {key}: not a drawing: the canvas starts empty"),
                 }
             }
             _ => {}

@@ -97,7 +97,8 @@ fn down_saves_a_packed_file_and_a_segmented_one_of_an_encrypted_drive() {
         let file = dir.join(key.replace('/', "-"));
         let written = save_encrypted(&drive, key, &file, false)
             .unwrap_or_else(|e| panic!("azdrive cloud down {key}: {e:#}"));
-        assert_eq!(written, bytes.len() as u64, "{key}");
+        assert_eq!(written.bytes, bytes.len() as u64, "{key}");
+        assert_eq!(written.blake3, hash_file(&file).unwrap(), "{key}");
         assert!(std::fs::read(&file).unwrap() == *bytes, "{key}: other bytes");
     }
     assert!(
@@ -120,16 +121,50 @@ fn a_download_never_goes_over_a_file_unless_it_is_told_to() {
     refuse_a_file_that_is_there(&dir.join("new.pdf"), false).unwrap();
     assert!(refuse_a_file_that_is_there(&dir, true).is_err(), "a folder is no file");
     // Made by another program while the download ran, after that look.
-    let part = dir.join(".report.pdf.azcloud-part");
-    std::fs::write(&part, b"the drive's").unwrap();
-    let late = put_in_place(&part, &mine, false).unwrap_err();
-    assert_eq!(late.kind(), std::io::ErrorKind::AlreadyExists);
+    let drive = drive_with_a_report(&dir.join("bucket"));
+    let late = save_encrypted(&drive, "report.pdf", &mine, false).unwrap_err().to_string();
+    assert!(late.contains("there already"), "{late}");
     assert_eq!(std::fs::read(&mine).unwrap(), b"my changes");
-    put_in_place(&part, &dir.join("new.pdf"), false).unwrap();
+    save_encrypted(&drive, "report.pdf", &dir.join("new.pdf"), false).unwrap();
     assert_eq!(std::fs::read(dir.join("new.pdf")).unwrap(), b"the drive's");
-    assert!(!part.exists());
-    std::fs::write(&part, b"the drive's").unwrap();
-    put_in_place(&part, &mine, true).unwrap();
+    save_encrypted(&drive, "report.pdf", &mine, true).unwrap();
     assert_eq!(std::fs::read(&mine).unwrap(), b"the drive's");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An encrypted drive in the folder `bucket` with one file, `report.pdf`.
+fn drive_with_a_report(bucket: &std::path::Path) -> azul_storage::encrypted::EncryptedDrive<azul_storage::LocalDrive> {
+    use azul_storage::{
+        crypto::DriveKey,
+        encrypted::{EncryptedDrive, Expect, MemoryIndex},
+        LocalDrive,
+    };
+    std::fs::create_dir_all(bucket).unwrap();
+    let drive = EncryptedDrive::new(LocalDrive::new(bucket), DriveKey::generate().unwrap(), Arc::new(MemoryIndex::new()));
+    drive.write("report.pdf", b"the drive's", Expect::Any).unwrap();
+    drive
+}
+
+/// Root downloads into a folder of ada. She put links at the name that the unfinished file always had and at the name
+/// of the file itself, and both led to a file that only root may write (S0042).
+#[cfg(unix)]
+#[test]
+fn a_download_writes_through_no_link_that_lies_in_the_folder() {
+    use std::os::unix::fs::symlink;
+    let tmp = azul_storage::testing::TempDir::new("azcloud-down-link");
+    let (theirs, secret) = (tmp.path().join("ada"), tmp.path().join("shadow"));
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(&secret, b"root only").unwrap();
+    let drive = drive_with_a_report(&tmp.path().join("bucket"));
+    let file = theirs.join("report.pdf");
+    symlink(&secret, theirs.join(".report.pdf.azcloud-part")).unwrap();
+    save_encrypted(&drive, "report.pdf", &file, false).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"the drive's");
+
+    std::fs::remove_file(&file).unwrap();
+    symlink(&secret, &file).unwrap();
+    save_encrypted(&drive, "report.pdf", &file, false).unwrap_err();
+    save_encrypted(&drive, "report.pdf", &file, true).unwrap();
+    assert!(std::fs::symlink_metadata(&file).unwrap().is_file(), "the file took the place of the link");
+    assert_eq!(std::fs::read(&secret).unwrap(), b"root only");
 }

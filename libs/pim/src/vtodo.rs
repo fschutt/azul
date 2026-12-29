@@ -15,11 +15,14 @@
 //! `COMPLETED`, `CATEGORIES`, `RRULE` when a to-do's repeat can hold it. What cannot be read
 //! is said, one sentence each; the rest of the file is still read.
 
+use std::collections::HashSet;
+
 use azul_storage::file_name::FileName;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
 use crate::{
     content_line::{escape_text, fold, parse_line, unfold, ContentLine},
+    dates::in_the_calendar,
     repeat::Repeat,
     rrule::Rule,
     task::{Priority, Task},
@@ -27,6 +30,64 @@ use crate::{
 
 /// The `PRODID` AzTasks writes.
 pub const PRODID: &str = "-//Azlin//AzTasks//EN";
+
+/// How much of a file of to-dos is read. What is over a number is left out, and [`Imported::problems`] says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TodoLimits {
+    /// To-dos of one file. Each becomes a file of its own. The largest list we know has a few hundred.
+    pub todos: usize,
+    /// Tags of one to-do. Each is a chip in the window. A person gives a to-do about five.
+    pub tags: usize,
+    /// Characters of a title. It is one line of the list. A long one has about a hundred.
+    pub title_chars: usize,
+    /// Sentences about what could not be read. They are shown in the window; a file can have a mistake in each of its lines.
+    pub problems: usize,
+    /// Characters of the file that such a sentence repeats.
+    pub said_chars: usize,
+}
+
+impl TodoLimits {
+    /// The numbers AzTasks reads with.
+    #[must_use]
+    pub const fn standard() -> TodoLimits {
+        TodoLimits {
+            todos: 5_000,
+            tags: 100,
+            title_chars: 1_000,
+            problems: 20,
+            said_chars: 80,
+        }
+    }
+
+    /// `text` as a sentence repeats it: its first characters, in quotes.
+    fn said(&self, text: &str) -> String {
+        format!("{:?}", text.chars().take(self.said_chars).collect::<String>())
+    }
+}
+
+/// The sentences about what could not be read, up to a number of them, and then how many more there are.
+struct Problems<'a> {
+    limits: &'a TodoLimits,
+    said: Vec<String>,
+    more: usize,
+}
+
+impl Problems<'_> {
+    fn push(&mut self, problem: String) {
+        if self.said.len() < self.limits.problems {
+            self.said.push(problem);
+        } else {
+            self.more += 1;
+        }
+    }
+
+    fn into_sentences(mut self) -> Vec<String> {
+        if self.more > 0 {
+            self.said.push(format!("{} more entries could not be read as they are.", self.more));
+        }
+        self.said
+    }
+}
 
 /// What an import read.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -146,7 +207,10 @@ fn moment(
         .is_some_and(|value| value.eq_ignore_ascii_case("DATE"))
         || v.len() == 8;
     if date_only {
-        return NaiveDate::parse_from_str(v, "%Y%m%d").ok().map(|d| (d, None));
+        return NaiveDate::parse_from_str(v, "%Y%m%d")
+            .ok()
+            .and_then(in_the_calendar)
+            .map(|d| (d, None));
     }
     let (body, utc) = match v.strip_suffix(['Z', 'z']) {
         Some(body) => (body, true),
@@ -154,7 +218,7 @@ fn moment(
     };
     let at = NaiveDateTime::parse_from_str(body, "%Y%m%dT%H%M%S").ok()?;
     let at = if utc { to_local(at) } else { at };
-    Some((at.date(), Some(at.time())))
+    in_the_calendar(at.date()).map(|day| (day, Some(at.time())))
 }
 
 /// One VTODO's lines as a task of `list` (`None`, and why in `problems`, without a title).
@@ -164,18 +228,24 @@ fn to_task(
     now: NaiveDateTime,
     new_id: &mut dyn FnMut() -> String,
     to_local: &dyn Fn(NaiveDateTime) -> NaiveDateTime,
-    problems: &mut Vec<String>,
+    problems: &mut Problems,
 ) -> Option<Task> {
+    let limits = problems.limits;
     let get = |name: &str| lines.iter().find(|l| l.name == name);
     let title = get("SUMMARY")
         .map(|l| l.text().trim().to_string())
         .unwrap_or_default();
     if title.is_empty() {
-        let uid = get("UID").map(|l| format!(" ({})", l.text())).unwrap_or_default();
+        let uid = get("UID").map(|l| format!(" ({})", limits.said(&l.text()))).unwrap_or_default();
         problems.push(format!("A to-do with no title{uid} was left out."));
         return None;
     }
-    let mut t = Task::new(new_id(), list.to_string(), title, now);
+    let said = limits.said(&title);
+    let cut: String = title.chars().take(limits.title_chars).collect();
+    if cut.len() < title.len() {
+        problems.push(format!("{said}: the title is too long; it was cut."));
+    }
+    let mut t = Task::new(new_id(), list.to_string(), cut, now);
     t.notes = get("DESCRIPTION").map(ContentLine::text).unwrap_or_default();
     if let Some(l) = get("DUE").or_else(|| get("DTSTART")) {
         match moment(l, to_local) {
@@ -184,21 +254,25 @@ fn to_task(
                 t.due_time = time;
             }
             None => problems.push(format!(
-                "{:?}: the date {:?} could not be read; it was imported without a date.",
-                t.title, l.value
+                "{said}: the date {} could not be read; it was imported without a date.",
+                limits.said(&l.value)
             )),
         }
     }
     if let Some(l) = get("PRIORITY") {
         t.priority = priority_of(&l.value);
     }
-    for l in lines.iter().filter(|l| l.name == "CATEGORIES") {
-        for tag in l.list() {
-            let tag = tag.trim_start_matches('#').trim().to_string();
-            if !tag.is_empty() && !t.tags.iter().any(|x| x.eq_ignore_ascii_case(&tag)) {
-                t.tags.push(tag);
-            }
+    let mut seen = HashSet::new();
+    for tag in lines.iter().filter(|l| l.name == "CATEGORIES").flat_map(ContentLine::list) {
+        let tag = tag.trim_start_matches('#').trim();
+        if tag.is_empty() || !seen.insert(tag.to_ascii_lowercase()) {
+            continue;
         }
+        if t.tags.len() == limits.tags {
+            problems.push(format!("{said} has more than {} tags; the others were left out.", limits.tags));
+            break;
+        }
+        t.tags.push(tag.to_string());
     }
     let status_done =
         get("STATUS").is_some_and(|l| l.value.trim().eq_ignore_ascii_case("COMPLETED"));
@@ -214,8 +288,7 @@ fn to_task(
     if let Some(l) = get("RRULE") {
         match t.due {
             None => problems.push(format!(
-                "{:?} repeats but has no date; it was imported without its repeat.",
-                t.title
+                "{said} repeats but has no date; it was imported without its repeat."
             )),
             Some(due) => match Rule::parse(&l.value)
                 .ok()
@@ -223,9 +296,9 @@ fn to_task(
             {
                 Some(repeat) => t.repeat = Some(repeat),
                 None => problems.push(format!(
-                    "{:?} repeats in a way a to-do cannot ({}); it was imported without its \
+                    "{said} repeats in a way a to-do cannot ({}); it was imported without its \
                      repeat.",
-                    t.title, l.value
+                    l.value.chars().take(limits.said_chars).collect::<String>()
                 )),
             },
         }
@@ -234,7 +307,7 @@ fn to_task(
 }
 
 /// The VTODOs of `text` as new tasks of the list `list`, each with an id from `new_id`, made
-/// `now`; `to_local` turns a UTC moment (`...Z`) into local time.
+/// `now`; `to_local` turns a UTC moment (`...Z`) into local time. Reads up to [`TodoLimits::standard`].
 pub fn read(
     text: &str,
     list: &str,
@@ -242,7 +315,24 @@ pub fn read(
     new_id: &mut dyn FnMut() -> String,
     to_local: &dyn Fn(NaiveDateTime) -> NaiveDateTime,
 ) -> Imported {
-    let mut out = Imported::default();
+    read_within(text, list, now, new_id, to_local, &TodoLimits::standard())
+}
+
+/// [`read`] with other numbers.
+pub fn read_within(
+    text: &str,
+    list: &str,
+    now: NaiveDateTime,
+    new_id: &mut dyn FnMut() -> String,
+    to_local: &dyn Fn(NaiveDateTime) -> NaiveDateTime,
+    limits: &TodoLimits,
+) -> Imported {
+    let mut tasks: Vec<Task> = Vec::new();
+    let mut problems = Problems {
+        limits,
+        said: Vec::new(),
+        more: 0,
+    };
     // The lines of the VTODO being read, and how deep inside it a component (a VALARM) is.
     let mut current: Option<Vec<ContentLine>> = None;
     let mut nested = 0usize;
@@ -251,8 +341,8 @@ pub fn read(
         let line = match parse_line(&raw) {
             Ok(line) => line,
             Err(e) => {
-                out.problems
-                    .push(format!("A line could not be read ({e}); it was left out."));
+                let why: String = e.to_string().chars().take(limits.said_chars).collect();
+                problems.push(format!("A line could not be read ({why}); it was left out."));
                 continue;
             }
         };
@@ -268,13 +358,17 @@ pub fn read(
             "BEGIN" if open => nested += 1,
             "END" if open && nested > 0 => nested -= 1,
             "END" if open && value == "VTODO" => {
-                if let Some(lines) = current.take() {
-                    if let Some(task) =
-                        to_task(&lines, list, now, new_id, to_local, &mut out.problems)
-                    {
-                        out.tasks.push(task);
-                    }
+                let Some(lines) = current.take() else {
+                    continue;
+                };
+                if tasks.len() == limits.todos {
+                    problems.said.insert(
+                        0,
+                        format!("The file has more than {} to-dos; the others were left out.", limits.todos),
+                    );
+                    break;
                 }
+                tasks.extend(to_task(&lines, list, now, new_id, to_local, &mut problems));
             }
             _ if open && nested == 0 => {
                 if let Some(lines) = current.as_mut() {
@@ -285,10 +379,12 @@ pub fn read(
         }
     }
     if seen == 0 {
-        out.problems
-            .push(String::from("There are no to-dos (VTODO) in the file."));
+        problems.push(String::from("There are no to-dos (VTODO) in the file."));
     }
-    out
+    Imported {
+        tasks,
+        problems: problems.into_sentences(),
+    }
 }
 
 /// The file name of an export of the list `name`: `Work.ics`.
@@ -296,6 +392,10 @@ pub fn read(
 pub fn file_name_for(name: &str) -> String {
     FileName::of_title(name, "Tasks", "ics").into()
 }
+
+#[cfg(test)]
+#[path = "vtodo_limits_test.rs"]
+mod limits_test;
 
 #[cfg(test)]
 mod tests {

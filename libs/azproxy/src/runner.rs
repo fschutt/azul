@@ -156,6 +156,8 @@ impl Runner<'_> {
     #[must_use]
     pub fn step(&self, now: u64) -> Pass {
         let pass = self.look(now);
+        // drop: without the file only a tab that is open over the next start of the proxy goes on with the files of the live version
+        let _ = crate::webclient::before::keep(self.store, &self.shared.desk.before());
         self.mark_expired(pass, now)
     }
 
