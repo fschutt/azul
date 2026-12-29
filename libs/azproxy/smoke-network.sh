@@ -135,8 +135,8 @@ has 'the first proxy' "$base/taken.log"
 test "$(sed -n 's/^bridge-public //p' "$AZPROXY_HOME/proxies/one")" = "$one_key" || { echo "FAIL: the record of the first proxy changed"; exit 1; }
 
 echo "== a network of the two"
-"$azproxy" network create main one two 2>&1 | tee "$base/network.log"
-has 'network main: made, epoch 0, 2 proxies: one, two' "$base/network.log"
+"$azproxy" network add main two 2>&1 | tee "$base/network.log"
+has 'network main: added two. 2 proxies now, epoch 0.' "$base/network.log"
 "$azproxy" network list | tee "$base/network-list.log"
 has 'epoch 0  2 proxies: one, two' "$base/network-list.log"
 "$azproxy" network show main | tee "$base/network-show.log"

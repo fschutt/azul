@@ -204,7 +204,7 @@ fn while_the_first_process_is_exchanged_a_worker_answers() {
     soon("the exchange", || instance.port() != Some(first_port));
     assert_eq!(instance.stands(), crate::stands::Stands::Started, "nobody waits for a start while a worker is there");
     let (_place, reached) = request(&instance).unwrap();
-    assert!(instance.admit().is_ok());
+    assert!(instance.enter().is_ok());
     assert_ne!(reached.port(), first_port);
     drop((_place, reached));
     stop(&instance);
@@ -315,7 +315,7 @@ fn who_waits_for_one_version_starts_no_process_of_another() {
 fn a_version_that_drains_starts_no_more_processes() {
     let rig = rig(limits());
     let instance = start(&rig, true);
-    let (in_flight, held) = (instance.admit().unwrap_or_else(|refusal| panic!("{}", refusal.text)), request(&instance).unwrap());
+    let (in_flight, held) = (instance.enter().unwrap_or_else(|refusal| panic!("{}", refusal.text)), request(&instance).unwrap());
     instance.drain(20);
     let other = ask(&instance);
     soon("the other request in the queue", || instance.gate().waiting() == 1);
@@ -335,7 +335,7 @@ fn a_version_that_drains_starts_no_more_processes() {
 fn who_waits_for_a_version_without_workers_gets_no_answer_of_it_after_the_switch() {
     let rig = rig(limits());
     let instance = start(&rig, false);
-    let (in_flight, held) = (instance.admit().unwrap_or_else(|refusal| panic!("{}", refusal.text)), request(&instance).unwrap());
+    let (in_flight, held) = (instance.enter().unwrap_or_else(|refusal| panic!("{}", refusal.text)), request(&instance).unwrap());
     let waits = Arc::clone(&instance);
     let other = thread::spawn(move || request(&waits).is_some());
     soon("the other request in the queue", || instance.gate().waiting() == 1);
@@ -350,7 +350,7 @@ fn who_waits_for_a_version_without_workers_gets_no_answer_of_it_after_the_switch
 fn a_version_that_drains_sends_nobody_to_a_process_that_does_not_answer_yet() {
     let rig = rig(limits());
     let instance = start_version(&rig, 1, true, "memory_mb = 1024", "AZRUN_FAKE_APP_START_DELAY_MS = \"1500\"\n");
-    let in_flight = instance.admit().unwrap_or_else(|refusal| panic!("{}", refusal.text));
+    let in_flight = instance.enter().unwrap_or_else(|refusal| panic!("{}", refusal.text));
     let before = instance.view()["pid"].clone();
     instance.restart(Wish::Ordered);
     soon("the new process", || instance.view()["pid"].is_number() && instance.view()["pid"] != before);

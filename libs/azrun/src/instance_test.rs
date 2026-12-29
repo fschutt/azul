@@ -50,16 +50,16 @@ fn an_app_starts_becomes_ready_and_gets_its_environment_without_the_parents() {
 fn a_request_is_admitted_while_ready_only_and_a_refusal_says_when_to_come_back() {
     let rig = rig(test_limits());
     let instance = start(&rig, plan(&rig, 1, "memory_mb = 64", "AZRUN_FAKE_APP_START_DELAY_MS = \"1500\""));
-    let refusal = instance.admit().err().unwrap();
+    let refusal = instance.enter().err().unwrap();
     assert_eq!((refusal.status, refusal.retry_after), (503, Some(5)), "{refusal:?}");
     instance.wait_ready(Duration::from_secs(30)).unwrap();
-    let held = instance.admit().unwrap();
+    let held = instance.enter().unwrap();
     assert_eq!(instance.in_flight(), 1);
     drop(held);
     assert_eq!(instance.in_flight(), 0);
     instance.stop();
     assert!(instance.wait_ended(Duration::from_secs(10)));
-    assert_eq!(instance.admit().err().unwrap().status, 503);
+    assert_eq!(instance.enter().err().unwrap().status, 503);
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn an_app_that_never_gets_healthy_is_set_to_failed_after_its_tries_and_says_why(
     let error = instance.wait_ready(Duration::from_secs(60)).unwrap_err();
     assert!(error.contains("ended 3 times") && error.contains("did not answer"), "{error}");
     assert!(matches!(instance.state(), State::Failed(_)));
-    let refusal = instance.admit().err().unwrap();
+    let refusal = instance.enter().err().unwrap();
     assert_eq!((refusal.status, refusal.retry_after), (503, Some(30)));
     assert!(refusal.text.contains("failed to start"), "{refusal:?}");
     assert_eq!(rig.ctx.ports.leased(), 0);
@@ -176,10 +176,10 @@ fn a_draining_instance_admits_nothing_new_and_stops_when_the_requests_in_flight_
     let instance = start(&rig, plan(&rig, 1, "memory_mb = 64", ""));
     instance.wait_ready(Duration::from_secs(30)).unwrap();
     let pid = instance.view()["pid"].as_u64().unwrap() as u32;
-    let held = instance.admit().unwrap();
+    let held = instance.enter().unwrap();
     instance.drain(30);
     assert_eq!(instance.state(), State::Draining);
-    assert_eq!(instance.admit().err().unwrap().status, 503);
+    assert_eq!(instance.enter().err().unwrap().status, 503);
     assert!(!instance.wait_ended(Duration::from_millis(300)), "the request in flight holds the instance");
     drop(held);
     assert!(instance.wait_ended(Duration::from_secs(10)));
@@ -192,7 +192,7 @@ fn a_draining_instance_is_ended_when_the_drain_time_runs_out() {
     let rig = rig(test_limits());
     let instance = start(&rig, plan(&rig, 1, "memory_mb = 64", ""));
     instance.wait_ready(Duration::from_secs(30)).unwrap();
-    let _held = instance.admit().unwrap();
+    let _held = instance.enter().unwrap();
     let started = Instant::now();
     instance.drain(1);
     assert!(instance.wait_ended(Duration::from_secs(15)));

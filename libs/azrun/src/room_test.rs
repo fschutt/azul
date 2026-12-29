@@ -30,10 +30,22 @@ fn a_process_can_be_marked_as_the_first_to_end() {
         fs::read_to_string(format!("/proc/{}/oom_score_adj", child.id())).unwrap()
     };
     let marks = (mark(Mark::OfAnApp), mark(Mark::OneOfSeveral));
+    let ours = child_ends_first(child.id(), std::process::id(), Mark::OfAnApp);
+    // What a host of sandboxes that somebody broke into would name: a process that it has not started, such as the runner.
+    let theirs = child_ends_first(std::process::id(), child.id(), Mark::OneOfSeveral).unwrap_err();
     let _ = child.kill();
     let _ = child.wait();
+    ours.unwrap();
+    assert_eq!(theirs.kind(), io::ErrorKind::PermissionDenied);
     assert_eq!((marks.0.trim(), marks.1.trim()), ("800", "1000"), "one of several ends before the only one of another app");
     assert!(free_mib().unwrap() <= total_mib().unwrap());
+}
+
+#[test]
+fn the_parent_of_a_process_is_read_behind_its_name() {
+    assert_eq!(parent_of("4711 (sleep) S 4700 4711 4700 0"), Some(4700));
+    assert_eq!(parent_of("4711 (a) S 1) S 4700 4711"), Some(4700), "a name that looks like the fields behind it");
+    assert_eq!((parent_of("4711 (sleep"), parent_of("")), (None, None));
 }
 
 #[test]

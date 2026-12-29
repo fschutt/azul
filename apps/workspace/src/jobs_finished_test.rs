@@ -13,6 +13,13 @@ fn manager() -> Manager {
     Manager::for_test(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), UpdatesSection::default())
 }
 
+/// A window with an address to download the apps from. The install of the apps is only offered with such an address (`install_way`).
+fn manager_that_fetches() -> Manager {
+    let mut m = manager();
+    m.updates = azul_appkit::azlin_config::AzlinConfig::parse(r#"{"updates": {"allow_unsigned": true, "manifest_url": "https://example.org/updates.json"}}"#).0.updates;
+    m
+}
+
 /// A window whose install runs: the job is work, so the buttons wait.
 fn installing() -> Manager {
     let mut m = manager();
@@ -64,7 +71,7 @@ fn the_button_in_updates_shows_a_running_install_again_and_waits_for_other_work(
 #[test]
 fn a_second_install_starts_with_the_channel_that_the_first_one_chose() {
     let _words = crate::l10n::in_english();
-    let mut m = manager();
+    let mut m = manager_that_fetches();
     crate::wizard::open(&mut m);
     assert_eq!((m.wizard.channel(), m.wizard.autoupdate()), (Channel::Stable, true), "nothing was chosen yet");
     m.updates.set_channel(None, Channel::Beta);

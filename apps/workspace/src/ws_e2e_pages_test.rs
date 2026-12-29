@@ -91,7 +91,7 @@ fn the_empty_scene_has_no_page_and_the_limited_scene_is_a_member_who_acts() {
     assert_eq!(state(&ws)["pages"], 0);
     let mut ws = window();
     scene(&mut ws, "pages-limited").expect("a scene");
-    assert!(state(&ws)["actor"].as_str().is_some_and(|actor| actor.starts_with("clara@")));
+    assert_eq!(state(&ws)["actor"], ws.workspace.key_of("clara@example.org").as_str());
     assert!(!ws.may_change_pages());
 }
 

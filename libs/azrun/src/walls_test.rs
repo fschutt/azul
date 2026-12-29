@@ -102,12 +102,83 @@ fn a_process_opens_no_unix_socket_and_may_have_a_pair() {
     assert!(said.contains("pair True refused 97 tcp ring -1 38 end"), "{said}");
 }
 
+/// The variable that makes this test program a process of an app that has got a socket after all.
+static ASKS: &str = "AZRUN_ASKS_THE_RUNNER";
+
+#[test]
+fn the_app_that_asks_the_runner() {
+    use std::io::{Read, Write};
+    let Ok(socket) = std::env::var(ASKS) else { return };
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let _ = stream.write_all(b"GET /v1/state HTTP/1.1\r\nhost: azrun\r\nconnection: close\r\n\r\n");
+    let mut said = Vec::new();
+    let _ = stream.read_to_end(&mut said);
+    println!("the runner said {} bytes", said.len());
+}
+
+/// The second wall: the filter of this process lets the connection through (it is the one of a host), and the runner hangs up without an answer.
+#[test]
+fn a_process_of_an_app_gets_no_answer_from_the_runner() {
+    let running = crate::testkit::running(Limits::default());
+    assert_eq!(crate::client::get(&running.socket, "/v1/state").unwrap().status, 200, "who starts both by hand is answered");
+    let ask = |walls: bool| {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["the_app_that_asks_the_runner", "--nocapture"]).env(ASKS, &running.socket).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let ear = walls.then(|| {
+            let (rules, ear) = sys::rules(&Walls { run: vec![std::env::current_exe().unwrap()], read: vec!["/proc".into()], ..Walls::default() }, azlin_syscalls::Who::Host).unwrap();
+            sys::own_group(&mut command, Some(rules));
+            ear
+        });
+        let done = command.spawn().unwrap().wait_with_output().unwrap();
+        drop(ear);
+        String::from_utf8_lossy(&done.stdout).into_owned()
+    };
+    let free = ask(false);
+    assert!(free.contains("the runner said ") && !free.contains("said 0 bytes"), "{free}");
+    let kept = ask(true);
+    assert!(kept.contains("the runner said 0 bytes"), "{kept}");
+}
+
+/// The variable that makes this test program the engine of [`what_an_engine_never_needs_is_refused_counted_and_said`].
+static TRIES: &str = "AZRUN_TRIES_CALLS";
+
+#[test]
+#[allow(unsafe_code)]
+fn the_engine_that_tries_calls() {
+    if std::env::var(TRIES).is_err() {
+        return;
+    }
+    // SAFETY: two calls that are refused before they do anything.
+    let errors = unsafe { [libc::syscall(libc::SYS_ptrace, 0, 0, 0, 0), libc::syscall(libc::SYS_socket, libc::AF_ALG, 5, 0), libc::syscall(libc::SYS_socket, libc::AF_ALG, 5, 0)] }.map(|done| if done < 0 { "refused" } else { "OPEN" });
+    println!("tried {}", errors.join(" "));
+}
+
+#[test]
+fn what_an_engine_never_needs_is_refused_counted_and_said() {
+    let dir = Scratch::new("walls-calls");
+    let dir = dir.path();
+    fs::create_dir(dir.join("run")).unwrap();
+    let own = std::env::current_exe().unwrap();
+    let walls = Walls { run: vec![own.clone()], read: vec![], write: vec![dir.join("run")], bind: vec![], connect: vec![] };
+    let logs = Logs::open(None, &Limits::default());
+    let argv = vec![own.display().to_string(), "the_engine_that_tries_calls".to_string(), "--nocapture".to_string()];
+    let line = Line { argv, env: vec![(TRIES.to_string(), "1".to_string())], cwd: Some(dir.join("run")), panic_tag: None, walls: Some(walls) };
+    let mut child = spawn(&line, &logs, &[], 4096, Place::NoCaps, &Caps::default()).unwrap();
+    let _ = child.wait_for(Duration::from_secs(20), Duration::from_secs(1));
+    let said = logs.tail(100).join("\n");
+    assert!(said.contains("tried refused refused refused"), "{said}");
+    assert_eq!(said.matches("a socket of the family 38").count(), 1, "each kind is said once: {said}");
+    let view = logs.refusals.view();
+    assert_eq!(view["all"], 3, "{view}");
+    assert!(view["kinds"].as_array().unwrap().iter().any(|kind| kind["name"] == "ptrace" && kind["times"] == 1), "{view}");
+}
+
 #[test]
 fn an_app_folder_that_is_not_there_is_an_error_and_starts_nothing() {
     if sys::landlock_version() == 0 {
-        assert!(sys::rules(&Walls::default()).unwrap().is_some(), "the filter of the calls stands without Landlock too");
+        assert!(sys::rules(&Walls::default(), azlin_syscalls::Who::Engine).is_ok(), "the filter of the calls stands without Landlock too");
         return;
     }
-    let why = sys::rules(&Walls { read: vec!["/nonexistent/tree".into()], ..Walls::default() }).unwrap_err().to_string();
+    let why = sys::rules(&Walls { read: vec!["/nonexistent/tree".into()], ..Walls::default() }, azlin_syscalls::Who::Engine).unwrap_err().to_string();
     assert!(why.contains("/nonexistent/tree") && why.contains("the walls of the app"), "{why}");
 }

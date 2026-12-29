@@ -57,10 +57,10 @@ fn the_card_after_the_inputs_shows_them_the_four_steps_and_the_buttons() {
     let mut ws = window();
     save(&mut ws);
     let dom = card_of(&ws, &app());
-    for id in ["workspace-drive-summary", "workspace-drive-step-deliver", "workspace-drive-step-names", "workspace-drive-step-drive", "workspace-drive-step-sync-rule", "workspace-drive-run", "workspace-drive-change", "workspace-drive-remove"] {
+    for id in ["workspace-drive-title", "workspace-drive-summary", "workspace-drive-step-deliver", "workspace-drive-step-names", "workspace-drive-step-drive", "workspace-drive-step-sync-rule", "workspace-drive-run", "workspace-drive-change", "workspace-drive-remove"] {
         assert!(has_id(&dom, id), "{id}");
     }
-    for id in ["workspace-drive-title", "workspace-drive-waiting", "workspace-drive-open-names"] {
+    for id in ["workspace-drive-waiting", "workspace-drive-open-names"] {
         assert!(!has_id(&dom, id), "{id}");
     }
 }

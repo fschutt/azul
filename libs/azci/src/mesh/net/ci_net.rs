@@ -88,6 +88,8 @@ fn report_of(pong: &Value) -> NodeReport {
     let cores = pong["cores"].as_u64().unwrap_or(1).clamp(1, 4096) as u32;
     let mut report = NodeReport::new("", os, plan::arch_of(&word(&pong["arch"])).unwrap_or(Arch::Unknown), cores);
     report.memory_mb = pong["ci"]["memory_mb"].as_u64().unwrap_or(0);
+    report.emulators = super::cli::emulators_of(pong);
+    report.full = word(&pong["full"]).chars().take(200).collect();
     report.kvm = pong["kvm"].as_bool().unwrap_or(false);
     report.kvm_why = word(&pong["kvm_why"]).chars().take(200).collect();
     report.native_linux = crate::native_linux::names_of_facts(&word(&pong["ci"]["native_linux"]));

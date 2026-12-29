@@ -494,52 +494,54 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
             let ports: Vec<SocketAddr> = [Some(started.addr), started.https_addr, started.redirect_addr].into_iter().flatten().collect();
             scope.spawn(move || {
                 let mut seen = u64::MAX;
-                watched.run(&flag, &mut || {
+                crate::fault::again("the word to systemd", &|| flag.load(Ordering::SeqCst), &mut || watched.run(&flag, &mut || {
                     let turn = turns.load(Ordering::SeqCst);
                     std::mem::replace(&mut seen, turn) != turn && ports.iter().all(|port| watchdog::answers(*port, Duration::from_secs(10)))
-                });
+                }));
             });
         }
         // The pull of the control link: one thread for the proxy, whatever the number of sites.
         scope.spawn({
             let (flag, restart, tx) = (Arc::clone(&control_stop), Arc::clone(&restart), tx.clone());
-            move || {
+            move || crate::fault::again("the control link", &|| flag.load(Ordering::SeqCst), &mut || {
                 Puller { store, limits, transport }.run(clock, &flag, &restart, &mut |line| {
                     let _ = tx.send(format!("control: {line}"));
                 });
-            }
+            })
         });
         // The signed proxy lists of the networks of this server: one thread asks the peers of each list for a newer one.
         scope.spawn({
             let (flag, tx, uploads, hub) = (Arc::clone(&control_stop), tx.clone(), Arc::clone(started.fleet.sites.uploads()), started.fleet.sites.hub().cloned());
-            move || {
+            move || crate::fault::again("the lists of the networks", &|| flag.load(Ordering::SeqCst), &mut || {
                 let transport = crate::proxylist::peer_transport();
                 let puller = ListPuller { store, limits, transport: &transport };
                 let mut say = |line: &str| {
                     // drop: nobody reads the log only when the program ends
                     let _ = tx.send(format!("list: {line}"));
                 };
-                if let Some(hub) = hub {
+                if let Some(hub) = &hub {
                     let look = puller.first_look(clock());
                     look.lines.iter().for_each(|line| say(line));
                     hub.open_door(look.asked, look.answered);
                 }
                 puller.run_and_tell(clock, &flag, &mut |sites, log| uploads.heard(sites).into_iter().for_each(|line| log(&line)), &mut say);
-            }
+            })
         });
         // The pages of the apps: made again when their time is up, one thread for the proxy.
         scope.spawn({
             let flag = Arc::clone(&control_stop);
             let around = Arc::new(crate::app::Here::new(store, config));
-            let renderer = crate::kept::run::Renderer::new(Arc::clone(&started.fleet.sites), around, Arc::clone(clock));
-            move || renderer.run(&flag)
+            let mut renderer = crate::kept::run::Renderer::new(Arc::clone(&started.fleet.sites), around, Arc::clone(clock));
+            move || crate::fault::again("the pages of the apps", &|| flag.load(Ordering::SeqCst), &mut || renderer.run(&flag))
         });
         // The other servers of the networks: how they stand, and the apps they run for this one.
         if let Some(hub) = started.fleet.sites.hub().cloned() {
             let (flag, tx) = (Arc::clone(&control_stop), tx.clone());
             scope.spawn(move || {
-                hub.run(&flag, &mut |line| {
-                    let _ = tx.send(format!("network: {line}"));
+                crate::fault::again("the watch of the network", &|| flag.load(Ordering::SeqCst), &mut || {
+                    hub.run(&flag, &mut |line| {
+                        let _ = tx.send(format!("network: {line}"));
+                    });
                 });
             });
         }
@@ -547,8 +549,10 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
         if let Some(hub) = started.fleet.sites.hub().cloned() {
             let (flag, tx, sites) = (Arc::clone(&control_stop), tx.clone(), Arc::clone(&started.fleet.sites));
             scope.spawn(move || {
-                crate::numbers::sync::run(&sites, &hub, &flag, &mut |line| {
-                    let _ = tx.send(format!("network: {line}"));
+                crate::fault::again("the numbers of the other servers", &|| flag.load(Ordering::SeqCst), &mut || {
+                    crate::numbers::sync::run(&sites, &hub, &flag, &mut |line| {
+                        let _ = tx.send(format!("network: {line}"));
+                    });
                 });
             });
         }
@@ -556,8 +560,10 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
         scope.spawn({
             let (flag, tx, sites, runtime) = (Arc::clone(&control_stop), tx.clone(), Arc::clone(&started.fleet.sites), config.runtime.clone());
             move || {
-                crate::numbers::keep::run(store, &sites, runtime.as_deref(), clock, &flag, &mut |line| {
-                    let _ = tx.send(line.to_string());
+                crate::fault::again("the numbers of the visitors", &|| flag.load(Ordering::SeqCst), &mut || {
+                    crate::numbers::keep::run(store, &sites, runtime.as_deref(), clock, &flag, &mut |line| {
+                        let _ = tx.send(line.to_string());
+                    });
                 });
             }
         });
@@ -569,8 +575,10 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                 move || {
                     let connect = move |directory: &str, now: u64| acme_serve::connect_real(directory, now, roots.as_deref());
                     let sleep = |seconds: u64| thread::sleep(Duration::from_secs(seconds));
-                    Renewer { proxy: store, limits, connect: &connect, sleep: &sleep }.run(clock, &flag, &mut |line| {
-                        let _ = tx.send(format!("acme: {line}"));
+                    crate::fault::again("the renewal of the certificates", &|| flag.load(Ordering::SeqCst), &mut || {
+                        Renewer { proxy: store, limits, connect: &connect, sleep: &sleep }.run(clock, &flag, &mut |line| {
+                            let _ = tx.send(format!("acme: {line}"));
+                        });
                     });
                 }
             });

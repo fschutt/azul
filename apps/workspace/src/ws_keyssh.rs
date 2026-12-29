@@ -12,7 +12,7 @@ use std::{
 
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    ssh::{HostKey, OpenSsh, Output, PolicySsh, SshTransport, Target},
+    ssh::{HostKey, KeyKind, OpenSsh, Output, PolicySsh, SshTransport, Target},
     words::{Outcome, Words},
 };
 
@@ -90,6 +90,14 @@ impl SshTransport for KeySsh {
             StoreSsh::scanner().scan_host_key(host, port).map(|key| vec![key])
         } else {
             OpenSsh::default().scan_host_keys(host, port)
+        }
+    }
+
+    fn scan_host_keys_of(&self, host: &str, port: u16, kinds: &[KeyKind]) -> Outcome<Vec<HostKey>> {
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            self.scan_host_keys(host, port)
+        } else {
+            OpenSsh::default().scan_host_keys_of(host, port, kinds)
         }
     }
 
