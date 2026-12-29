@@ -2,9 +2,13 @@
 //!
 //! The file is `meet/<room>/recording/<n>.wav` in the person's own data folder (a direct call has no room: `meet/_direct-calls/`), and
 //! `<n>.json` beside it says when it began, who was in it from when to when, and how much of whom is missing. The page of the room says the
-//! last of these, and so does the sound file itself when the recording was ended (not when the program was killed). AzMeet sends neither file to anybody.
+//! last of these, and so does the sound file itself. A recording whose program was killed gets both when the page lists it next
+//! ([`end_cut_ones`]). AzMeet sends neither file to anybody.
 
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration as Span, SystemTime},
+};
 
 use azul::dialog::{ShareRequest, ShareStatus};
 
@@ -12,7 +16,7 @@ use super::*;
 use crate::{
     call_ui::About,
     record::{decode, encode, Answer, Own, Stays, Word},
-    record_tape::{add_note, write, End, Tape},
+    record_tape::{add_note, finish, write, End, Tape},
 };
 
 /// The folder of the direct calls: no room has this name (a room's begins with a letter or a digit).
@@ -21,6 +25,8 @@ const DIRECT: &str = "_direct-calls";
 const SILENT_FOR_MS: u64 = 5_000;
 /// How long a question stands before a yes counts, ms: a click that was meant for the one before it says nothing about this one.
 const QUESTION_STANDS_MS: u64 = 500;
+/// A recording without an end whose sound stood still for this long is written by nobody any more: its writer gives it a turn every 20 ms.
+const STANDS_STILL: Span = Span::from_secs(10);
 /// The longest name in the strip at the top.
 const NAME_AT_MOST: usize = 40;
 
@@ -197,13 +203,59 @@ pub(crate) fn kept_in(dir: &std::path::Path) -> Vec<Kept> {
     found.into_iter().map(|(_, kept)| kept).collect()
 }
 
+/// Ends the recordings in `dir` whose program was killed: the sound file gets its length and its note, the file beside it the end and
+/// how long the last voices were in it. `running` is the one that this program writes.
+fn end_cut_ones(dir: &Path, running: Option<&Path>, now: SystemTime) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let sound = entry.path();
+        if sound.extension().is_none_or(|kind| kind != "wav") || running == Some(sound.as_path()) {
+            continue;
+        }
+        if let Err(e) = end_if_cut(&sound, now) {
+            eprintln!("[azmeet] {}: the end of the recording is not written: {e}", sound.display());
+        }
+    }
+}
+
+fn end_if_cut(sound: &Path, now: SystemTime) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(sound.with_extension("json")) {
+        Ok(text) => text,
+        // drop: without the file beside it nothing is known of the recording, and the page says so
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut about: serde_json::Value = serde_json::from_str(&text)?;
+    if about["format"] != 1 || !about["ended_unix_ms"].is_null() {
+        return Ok(());
+    }
+    // (a time in the future is one that another computer's clock wrote just now)
+    let stood = now.duration_since(std::fs::metadata(sound)?.modified()?).unwrap_or_default();
+    if stood < STANDS_STILL {
+        return Ok(());
+    }
+    let length = finish(sound, &note(&about))?;
+    for voice in about["voices"].as_array_mut().into_iter().flatten() {
+        for span in voice.get_mut("in").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
+            if let Some(end) = span.get_mut(1).filter(|end| end.is_null()) {
+                *end = length.into();
+            }
+        }
+    }
+    about["ended_unix_ms"] = about["started_unix_ms"].as_u64().unwrap_or(0).saturating_add(length).into();
+    write_beside(sound, &Mutex::new(as_text(&about)), &mut String::new())
+}
+
 /// Reads the recordings when another room's page, or the page of the direct calls, was opened. True when the window changes.
 pub(crate) fn look(s: &mut MeetState) -> bool {
     let shown = if ui_screen(s) == ui::UiScreen::Direct { Some(String::from(DIRECT)) } else { s.open_room.clone() };
     if s.shelf.room == shown {
         return false;
     }
-    let mut kept = shown.as_deref().and_then(folder).map(|dir| kept_in(&dir)).unwrap_or_default();
+    let dir = shown.as_deref().and_then(folder);
+    if let Some(dir) = dir.as_deref() {
+        end_cut_ones(dir, s.writing.as_ref().map(|writing| writing.file.as_path()), SystemTime::now());
+    }
+    let mut kept = dir.map(|dir| kept_in(&dir)).unwrap_or_default();
     // the one that is being written is listed when it is finished
     kept.retain(|kept| s.writing.as_ref().is_none_or(|writing| writing.file != kept.path));
     let changed = kept != s.shelf.kept || s.shelf.to_delete.is_some();
