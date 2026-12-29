@@ -259,6 +259,16 @@ fn every_line_is_listed_and_the_key_of_this_computer_is_not() {
 }
 
 #[test]
+fn a_key_of_two_accounts_names_both_also_when_its_line_is_long() {
+    let line = format!("ssh-ed25519 {CLARA} {}\n", "c".repeat(60));
+    let bed = Bed::as_root("shell-two", &line);
+    std::fs::write(bed.dir.path().join(".ssh/authorized_keys"), format!("{KEEP}\n{line}")).unwrap();
+    let seen = bed.access().look().unwrap();
+    let entry = seen.entries.iter().find(|entry| entry.item.id == print_of(CLARA)).unwrap();
+    assert!(entry.item.label.starts_with("deploy, u: ssh-ed25519 ccc"), "{entry:?}");
+}
+
+#[test]
 fn a_key_goes_and_the_rest_of_the_file_stays_as_it_was() {
     let rest = format!("# a note\n{KEEP}\nrestrict,command=\"backup\" ssh-ed25519 {BEN} ben");
     let bed = Bed::new("shell-take", &format!("{rest}\nssh-ed25519 {CLARA} one\nfrom=\"10.0.0.1\" ssh-ed25519 {CLARA} two\n"));

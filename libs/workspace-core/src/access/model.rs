@@ -243,6 +243,15 @@ impl Ref {
         Ref { kind, id: id.into(), label: crate::mesh::clean_text(&label, 80) }
     }
 
+    /// The same key opens one more account of the server: `clara: ssh-ed25519 clara@laptop` becomes `clara, deploy: ssh-ed25519 clara@laptop`.
+    /// The accounts stand in front, because a long label loses its end, and who takes the key away has to read all of them.
+    pub(crate) fn opens_too(&mut self, account: &str) {
+        // without `: ` the accounts alone fill the label, and its end says that there are more
+        if let Some((accounts, key)) = self.label.split_once(": ").filter(|(accounts, _)| !accounts.split(", ").any(|known| known == account)) {
+            *self = Ref::new(self.kind, self.id.as_str(), format!("{accounts}, {account}: {key}"));
+        }
+    }
+
     /// The same thing, whatever its label says now.
     #[must_use]
     pub fn same(&self, other: &Ref) -> bool {
