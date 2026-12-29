@@ -33,6 +33,10 @@ pub use signals::{signal_name, signal_text};
 /// Tells the service the number of the process above it. The service takes it out of its environment at once, so no program that it starts gets it.
 pub const VARIABLE: &str = "AZLIN_SERVICE_PARENT";
 
+/// The time zone for the engine process of azci and azrun, which runs jobs and sites. V8 takes its zone from this process, so with UTC
+/// `new Date().getHours()` gives the same hour on a server in Berlin and on one in New York. A job can still set `TZ` for its own programs.
+pub const GUEST_ZONE: (&str, &str) = ("TZ", "UTC");
+
 /// The code of a service that finds the process above it gone before it began.
 pub const PARENT_GONE: i32 = 71;
 

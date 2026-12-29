@@ -67,6 +67,7 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o400);
     assert!(line.env.iter().all(|(_, value)| !value.contains("the-secret-value")));
     assert!(line.env.iter().any(|(name, _)| name == "WASMER_CACHE_DIR"));
+    assert!(line.env.contains(&("TZ".to_string(), "UTC".to_string())), "the engine runs in UTC on every server");
     assert!(line.env.iter().all(|(name, _)| !name.starts_with("AZPROXY")), "no variable of the runner's own environment is passed on");
 }
 
