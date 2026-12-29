@@ -370,10 +370,10 @@ fn an_update_that_the_owner_takes_back_later_is_a_note_and_so_are_its_unit_and_t
         sentences(&looks(watch, at, 1))
     };
     let (mut watch, _) = server.begin(NOW);
-    announce(Comes::As { digest: crate::digest(b"program two") }, NOW);
+    announce(Comes::As { digest: crate::digest(b"the next program") }, NOW);
     // the watch looks between the program and its unit
-    assert_eq!(put(&mut watch, program, "program two", NOW), ["note changed"]);
-    assert_eq!(put(&mut watch, unit, "unit of program two", NOW + 2_000), ["note changed"]);
+    assert_eq!(put(&mut watch, program, "the next program", NOW), ["note changed"]);
+    assert_eq!(put(&mut watch, unit, "unit of the next program", NOW + 2_000), ["note changed"]);
     drop(watch);
     let (mut watch, alerts) = server.begin(NOW + 4_000);
     assert_eq!(sentences(&alerts), ["note began-again"]);
@@ -383,8 +383,8 @@ fn an_update_that_the_owner_takes_back_later_is_a_note_and_so_are_its_unit_and_t
     assert_eq!(put(&mut watch, program, "program one", later), ["note changed"]);
     assert_eq!(put(&mut watch, unit, "unit of program one", later + 2_000), ["note changed"]);
     // the program of before does not run any more, so the server puts the newer one back, and the owner tries again
-    assert_eq!(put(&mut watch, program, "program two", later + 4_000), ["note changed"]);
-    assert_eq!(put(&mut watch, unit, "unit of program two", later + 6_000), ["note changed"]);
+    assert_eq!(put(&mut watch, program, "the next program", later + 4_000), ["note changed"]);
+    assert_eq!(put(&mut watch, unit, "unit of the next program", later + 6_000), ["note changed"]);
     assert_eq!(put(&mut watch, program, "program one", later + 8_000), ["note changed"]);
     assert_eq!(put(&mut watch, unit, "unit of program one", later + 10_000), ["note changed"]);
     drop(watch);
