@@ -295,6 +295,12 @@ fn app_claims() -> CredentialClaims {
     c
 }
 
+/// The app's credential, the one of the row `credential_app_wire`.
+pub fn app_credential() -> Credential {
+    let f = fixture();
+    signed_credential(&f.cred, &f.cert, app_claims())
+}
+
 fn credential_rows() -> Vec<Row> {
     let f = fixture();
     let mut rows = Vec::new();
