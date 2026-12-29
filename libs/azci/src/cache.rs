@@ -549,8 +549,8 @@ impl LocalStore {
     pub fn open(dir: &Path, limit_bytes: u64) -> Result<LocalStore, String> {
         let root = dir.join(format!("v{FORMAT}"));
         for old in UNCHECKED.map(|name| root.join(name)) {
-            // several azci may start at once: whoever comes second finds the folder gone
             if old.is_dir() {
+                // drop: azci reads these folders no more, and what stays goes with the next start
                 let _ = fs::remove_dir_all(&old);
             }
         }
