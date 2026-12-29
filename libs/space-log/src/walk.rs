@@ -72,6 +72,15 @@ impl Remembered {
         &self.entry
     }
 
+    /// How often the storage had been set back to a copy when the entry was made.
+    ///
+    /// A higher number of the storage does not say that the entry was lost: whatever is in the copy keeps the number that it has. It was
+    /// lost when the restore named an entry before it, or none at all.
+    #[must_use]
+    pub const fn restore_epoch(&self) -> RestoreEpoch {
+        self.restore_epoch
+    }
+
     /// The note as bytes, for a file of the device.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
