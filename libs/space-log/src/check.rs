@@ -845,11 +845,15 @@ const fn claim_of<'a>(body: &'a Body, entry: &EntryRef) -> Claim<'a> {
 }
 
 /// An entry that does not count is an answer. That nobody can say it now is none.
-fn answer(counts: Result<(), NotTaken>) -> Result<Result<(), Refusal>, Unknown> {
+///
+/// The same goes for an entry after a restore of which this device has no notice. The notice can come late, and then the entry is a good
+/// one.
+fn answer(counts: Result<(), NotTaken>) -> Result<Result<(), Refusal>, NotTaken> {
     match counts {
         Ok(()) => Ok(Ok(())),
+        Err(NotTaken::Refused(why @ Refusal::NotAnnounced { .. })) => Err(why.into()),
         Err(NotTaken::Refused(why)) => Ok(Err(why)),
-        Err(NotTaken::NotKnown(why)) => Err(why),
+        Err(NotTaken::NotKnown(why)) => Err(why.into()),
     }
 }
 

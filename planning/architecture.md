@@ -4123,10 +4123,13 @@ and a duplicate is recognized by its index.
   - A false entry can name one that was never stored, or rubbish. What only a false entry names is checked like a
     stranger's entry, with its signature, and is passed over when nobody can judge it. Otherwise one member who leaves
     could stop every device that took an entry of his. The search waits only where the same question can have another
-    answer in a moment: the storage gives no answer, a key is not there yet, a new device is in its waiting time.
+    answer in a moment: the storage gives no answer, a key that the member list names is not there yet, a new device
+    is in its waiting time.
   - A server can hide a good entry in the same way. So the device names what it has passed over, with the reason, and
     the person hears of it. Until then the program takes no file away, neither on the device nor in the storage. Only
     when the bytes have the right hash and are no entry of this space, nothing is missing.
+  - The common entry can then be older than the newest one that both had. So a deletion of the device is only what is
+    gone since the entry that fell, and not what is gone since the common one.
 - **A device that was shown another history before the restore**: a hacked server has shown one computer false entries
   91 to 97, and the operator sets the storage back to the true entry 95. The computer had an entry 95 too, another one.
   Its note says so: one of its hashes up to the end of the copy is not in the storage's history, or the end of the copy

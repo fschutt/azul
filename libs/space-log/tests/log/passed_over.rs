@@ -2,7 +2,7 @@
 //! that took it.
 
 use azlin_known::{Read, Why};
-use azlin_seams::{Hash48, SpaceId, UnixTime};
+use azlin_seams::{Hash48, RestoreEpoch, SpaceId, UnixTime};
 use azlin_space_log::testkit::{at, Log, Person};
 use azlin_space_log::walk::KEPT_IN_A_ROW;
 use azlin_space_log::{
@@ -222,6 +222,38 @@ fn an_entry_that_nobody_can_judge_stops_nobody_and_is_named() {
     case.world.people.read_only_to(at(20, 0));
     let not_there = Unknown::Members(Why::NoAnswer);
     assert_eq!(case.goes_on(case.part()), case.not_shown(not_there));
+}
+
+/// Anna has written entry 3, and Bob names it as a 4. The bytes have the hash that he names, and still it is no rubbish: `b.txt` is in it.
+#[test]
+fn a_good_entry_under_a_wrong_number_is_named() {
+    let case = Case::new(|world| {
+        let third = world.anna_writes(1);
+        let bytes = world.log.bytes(&third).unwrap().to_vec();
+        world.log.add_bytes(number(4), bytes).unwrap()
+    });
+    let another_number = Refusal::Contradiction(Contradiction::Number {
+        head: number(4),
+        entry: number(3),
+    });
+    let passed_over = case.goes_on(case.part());
+    assert_eq!(passed_over, case.not_shown(another_number));
+}
+
+/// Anna has written entry 5 after a restore, and the server has not told this computer of that restore. Without its notice the entry only
+/// seems to leave out numbers.
+#[test]
+fn an_entry_after_a_restore_without_a_notice_is_named() {
+    let restore = RestoreEpoch::new(1);
+    let case = Case::new(|world| {
+        world.anna_writes_with(|body| {
+            body.number = number(5);
+            body.restore_epoch = restore;
+        })
+    });
+    let no_notice = Refusal::NotAnnounced { epoch: restore };
+    let passed_over = case.goes_on(case.part());
+    assert_eq!(passed_over, case.not_shown(no_notice));
 }
 
 /// The device of the author waits until noon.

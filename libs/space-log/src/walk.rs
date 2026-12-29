@@ -156,8 +156,13 @@ pub enum Step<A> {
 pub trait Entries {
     /// The opened bytes of an entry. Nothing about them is believed.
     ///
-    /// [`Why::Unreadable`](azlin_known::Why::Unreadable) is for a seal that does not open with the key that belongs to it. When this device
-    /// does not have that key yet, the reason is another one, because the same question has another answer once the key is there.
+    /// [`Why::Unreadable`](azlin_known::Why::Unreadable) is for a seal that this device will never open. It does not open with the key that
+    /// belongs to it, it asks for a key that the signed member list of the space does not name, or for an old one that this device does
+    /// not get.
+    ///
+    /// There is one case to wait for: the list names the key, and this device will still get it. Then the reason is another one, because
+    /// the same question has another answer once the key is there. The number of the key stands beside the seal, and nobody has signed it
+    /// there. Example: Bob stores an object with key 4,000,000,000 and leaves. A program that waited for this key would wait for ever.
     fn opened(&self, entry: &EntryRef) -> Read<Vec<u8>>;
 }
 
