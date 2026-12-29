@@ -354,7 +354,7 @@ pub(super) fn stop(server: Server<'_>, person: &Person, units: &[Unit]) {
             return;
         }
         for process in theirs {
-            // drop: as above
+            // drop: the next round, and then the look afterwards, finds one that is still there
             let _ = server.system.end(server.proc, process, signal);
         }
         server.system.wait(Duration::from_secs(1));
