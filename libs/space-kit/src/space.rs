@@ -157,6 +157,8 @@ pub struct SpaceMember {
 pub(crate) struct KeyNote {
     epoch: u32,
     key: String,
+    /// The number and the hash of the newest signed entry of the space that the inviting device has seen.
+    pub(crate) newest: (u64, String),
 }
 
 impl KeyNote {
@@ -1549,7 +1551,11 @@ impl Space {
             return Ok(None);
         }
         let ready = self.ready()?;
-        Ok(Some(KeyNote { epoch: ready.epoch, key: hex(ready.key.as_bytes()) }))
+        let newest = {
+            let live = self.lock();
+            (live.chain.next - 1, hex(live.chain.head.as_bytes()))
+        };
+        Ok(Some(KeyNote { epoch: ready.epoch, key: hex(ready.key.as_bytes()), newest }))
     }
 
     /// Seals the key to every device that should have it and does not, with the key from the recovery

@@ -247,18 +247,58 @@ fn nobody_takes_over_the_code_of_another_member() {
         assert!(anna.inner.append(&what, None).is_err());
         assert_eq!(std::fs::read_dir(dir.path().join("people")).unwrap().count(), first);
     }
-    // A package with another name key, sealed to the code: whoever reads the log can make one.
+    // Another package, sealed to the public keys that the log names for the code: every member can make one, with the right key for
+    // names in it. It does not open: what the code opens is made with the code.
     let id = owner.invitations().unwrap()[0].id.clone();
     let at = format!("people/i/{id}.box");
     let keys = invite_keys(&owner, &id);
     let drive = ServiceFolder::new(dir.path());
     let real = drive.get(&at).unwrap();
-    let package = format!("{{\"names\":\"{}\",\"spaces\":{{}}}}", "11".repeat(32));
+    let package = format!("{{\"names\":\"{}\",\"spaces\":{{}}}}", hex(anna.inner.me.names.as_slice()));
     drive.put(&at, &keys.seal("x", at.as_bytes(), package.as_bytes()).unwrap()).unwrap();
     let ben = Computer::new(dir.path(), "ben");
     assert!(matches!(ben.join(&code), Err(DriveError::Corrupt { .. })));
     drive.put(&at, &real).unwrap();
     assert_eq!(ben.join(&code).unwrap().info().unwrap().member, "ben");
+}
+
+/// Whoever writes to the drive puts an older list of a space back before a new device looks at it for the first time. Bob is a
+/// member again in that list: what the new device writes would be sealed for him too.
+#[test]
+fn a_new_device_refuses_a_list_that_is_older_than_its_invitation() {
+    let dir = folder();
+    let owner = Computer::new(dir.path(), "owner").connect().unwrap();
+    let bob = member(&dir, &owner, "bob");
+    let space = owner.space("books", true).unwrap();
+    space.grant("bob", Role::Editor).unwrap();
+    bob.space("books", false).unwrap().drive().unwrap();
+    space.drive().unwrap().put("a.txt", b"a").unwrap();
+    let list = dir.path().join("s").join(hex_id(&space)).join("c");
+    let older = folder();
+    copy_tree(&list, older.path());
+    space.revoke("bob").unwrap();
+    let code = owner.invite_device().unwrap();
+    let phone = Computer::new(dir.path(), "phone");
+    let honest = folder();
+    copy_tree(dir.path(), honest.path());
+
+    // Every entry that came after the copy is gone again, on a drive that nobody else looks at in the meantime.
+    for entry in std::fs::read_dir(&list).unwrap() {
+        let path = entry.unwrap().path();
+        if !older.path().join(path.file_name().unwrap()).exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let joined = phone.join(&code).unwrap();
+    let refused = joined.space("books", false);
+    assert!(matches!(&refused, Err(DriveError::Corrupt { .. })), "{:?}", refused.map(|_| "the older list was taken"));
+
+    // The same code on the drive as it was: the device is in, reads, and Bob is not among the members.
+    let phone = Computer { service: phone.service.clone(), ..Computer::new(honest.path(), "phone") };
+    let joined = phone.join(&code).unwrap();
+    let theirs = joined.space("books", false).unwrap();
+    assert_eq!(theirs.drive().unwrap().get("a.txt").unwrap(), b"a");
+    assert!(theirs.members().unwrap().iter().all(|member| member.name != "bob"));
 }
 
 #[test]

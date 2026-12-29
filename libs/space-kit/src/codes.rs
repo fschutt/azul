@@ -13,7 +13,7 @@ use crate::{
     keys::{id16, SecretKeys},
     people::{InviteState, People},
     places::Kept,
-    service::{check_empty, opened_code, Host, Service},
+    service::{check_empty, opened_code, Code, Host, Service},
     util::{b64, corrupt, hex, invalid, missing, now, of_the_drive, read, unb64, Result},
 };
 
@@ -107,7 +107,7 @@ impl Service {
     /// `InvalidConfig` for a text that is no code, `NotFound` when there is no account in this place, `NotArrived` when only a part of one is there yet, and what
     /// the drive says.
     pub fn code_state(host: &Host, code: &str) -> Result<CodeState> {
-        let (account, invite) = opened_code(code)?;
+        let Code { account, keys: invite, .. } = opened_code(code)?;
         let Some(people) = People::load(host.drive.as_ref(), Kept::default())? else {
             check_empty(host.drive.as_ref())?;
             return Err(missing("the account"));
