@@ -208,3 +208,22 @@ fn a_link_that_an_earlier_step_made_takes_no_file_and_loses_none() {
         assert!(why.contains("gen") && why.contains("link"), "{why}");
     }
 }
+
+/// A step wrote a file into the folder `gen` of the checkout and left a program running. Between the look at the folder and the copy the program puts a link
+/// in the place of `gen`.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_becomes_a_link_after_the_look_gives_no_file_of_this_machine_to_the_next_step() {
+    let (_base, [copy, merged, outside]) = place_with_a_folder_outside("apply-late-link");
+    for root in [&copy, &merged] {
+        fs::create_dir(root.join("gen")).unwrap();
+    }
+    let before = scan(&copy);
+    fs::write(copy.join("gen/theirs.txt"), "of the step").unwrap();
+    let seen = changes(&before, &scan(&copy));
+    fs::rename(copy.join("gen"), copy.join("old")).unwrap();
+    std::os::unix::fs::symlink(&outside, copy.join("gen")).unwrap();
+    let why = apply(&seen, &copy, &merged).unwrap_err();
+    assert!(why.contains("gen") && why.contains("link"), "{why}");
+    assert_eq!(fs::read_dir(merged.join("gen")).unwrap().count(), 0, "a file from outside of the folder of the step is in the result");
+}
