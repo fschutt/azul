@@ -310,7 +310,7 @@ impl Tree {
     }
 
     /// Follows a link as a system does, over the other links of the commit: `y -> x/..` leads somewhere else when `x` is a link too. One that leads in a
-    /// circle leads nowhere and stays inside.
+    /// circle leads nowhere and stays inside. So does a long row of links, when only names are left: each link of the commit is judged on its own.
     fn stays_inside(&self, path: &str, target: &str, is_windows: bool) -> bool {
         let parts = |text: &str| -> Option<Vec<String>> {
             let is_whole = text.starts_with('/') || text.contains('\0') || (is_windows && (text.starts_with('\\') || text.contains(':')));
@@ -337,7 +337,7 @@ impl Tree {
             if let Some(What::Link(next)) = self.0.get(&at.join("/")) {
                 hops += 1;
                 if hops > MOST_HOPS {
-                    return true;
+                    return !rest.iter().any(|part| part == "..");
                 }
                 at.pop();
                 let Some(more) = parts(next) else { return false };

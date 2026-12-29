@@ -119,6 +119,22 @@ fn a_link_goes_up_only_out_of_a_folder_that_the_commit_spells_so() {
     }
 }
 
+/// The system stops after 32 or 40 links. A program that follows them itself goes on.
+#[test]
+fn a_long_row_of_links_hides_no_way_out() {
+    let bed = Bed::new("tree-row");
+    let objects = empty(&bed);
+    let below = folder(&objects, &[("100644", b"f", blob(&objects, b"x"))]);
+    let row = |target: &str| {
+        let links: Vec<(String, Id)> = (0..=MOST_HOPS).map(|n| (format!("l{n}"), blob(&objects, if n == MOST_HOPS { "folder".to_string() } else { format!("l{}", n + 1) }.as_bytes()))).collect();
+        let mut entries: Vec<(&str, &[u8], Id)> = links.iter().map(|(name, id)| ("120000", name.as_bytes(), *id)).collect();
+        entries.extend([("40000", b"folder".as_slice(), below), ("120000", b"x", blob(&objects, target.as_bytes()))]);
+        read(&objects, folder(&objects, &entries))
+    };
+    assert_eq!(row("l0/../../secret"), Err(Refused::LinkOut { path: "x".to_string(), target: "l0/../../secret".to_string() }));
+    assert!(row("l0/f").is_ok());
+}
+
 #[test]
 fn a_commit_over_a_limit_is_refused() {
     let bed = Bed::new("tree-limits");
