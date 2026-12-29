@@ -138,6 +138,7 @@ kit-data-note = Plain files in this folder, one folder per app.
 
 ## The settings file
 kit-settings-read-partly = The settings file could not be read fully ({ $problem }).
+kit-settings-kept-beside = The settings file was damaged and is kept as { $name }.
 kit-settings-unreadable = The settings file could not be read: { $detail }
 kit-config-broken = The shared settings file cannot be read ({ $problem }). Until it is repaired, the app makes no connections. The file was not changed.
 kit-settings-not-saved = The settings could not be saved: { $detail }

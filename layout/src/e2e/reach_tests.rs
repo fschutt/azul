@@ -1,11 +1,15 @@
 //! A project of a stranger brings a test, and the person runs it in `AzBuilder`. Each step here is one that tries to get at something else
 //! of the person, through the real dispatcher on a headless window.
 
-use std::path::{Path, PathBuf};
+use std::{
+    ops::Deref,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{json, Value};
 
 use azul_css::env::MapEnv;
+use azul_testroom::Room;
 
 use super::{reach_of_check, AskedBy, Files, May};
 use crate::{
@@ -13,14 +17,27 @@ use crate::{
     settings::{LayoutSettings, Scenarios},
 };
 
-/// A fresh folder of this test, canonical, with `home/.zshrc` in it: the file of the person that nothing may touch.
-fn home(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("azul-reach-{name}-{}", std::process::id()));
-    drop(std::fs::remove_dir_all(&dir));
-    std::fs::create_dir_all(dir.join("home")).expect("a folder for the test");
-    let dir = dir.canonicalize().expect("it is there");
+/// A folder of this test with `home/.zshrc` in it: the file of the person that nothing may touch.
+struct Home {
+    _room: Room,
+    /// The room's folder, without a link in its path.
+    dir: PathBuf,
+}
+
+impl Deref for Home {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.dir
+    }
+}
+
+fn home(name: &str) -> Home {
+    let room = Room::new(name);
+    std::fs::create_dir(room.join("home")).expect("a folder for the test");
+    let dir = room.canonicalize().expect("it is there");
     std::fs::write(dir.join("home/.zshrc"), "alias ll='ls -l'\n").expect("a file of the person");
-    dir
+    Home { _room: room, dir }
 }
 
 /// Runs the scenario `test` for a person whose home folder is `dir/home`.

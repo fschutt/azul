@@ -131,8 +131,8 @@ pub enum Outcome {
         text: String,
         generation: u64,
         modified: u64,
-        /// The file had a text written elsewhere, which is a version of the note now.
-        other_kept: bool,
+        /// The texts written elsewhere that the save found in the place of the one it knew. Each is a version of the note now.
+        elsewhere: Vec<String>,
         /// The file has `text`, whatever failed after it was written (its version, the old file of a move).
         written: bool,
         result: Result<(), String>,
@@ -450,8 +450,10 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
         Job::Save(save) => {
             let save = with_new_mark(drive, save);
             let result = save_note(drive, &save);
-            let other_kept = matches!(result, Ok(true));
-            let result = result.map(|_| ());
+            let (elsewhere, result) = match result {
+                Ok(elsewhere) => (elsewhere, Ok(())),
+                Err(e) => (Vec::new(), Err(e)),
+            };
             let modified = drive.head(&save.key).ok().and_then(|i| i.modified).unwrap_or(0);
             let written = result.is_ok() || drive.get(&save.key).is_ok_and(|bytes| bytes == save.text.as_bytes());
             Outcome::Saved {
@@ -460,7 +462,7 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                 text: save.text,
                 generation: save.generation,
                 modified,
-                other_kept,
+                elsewhere,
                 written,
                 result,
             }
@@ -636,16 +638,16 @@ const ROUNDS: usize = 16;
 
 /// Writes a note: the file, then (when it moved) the old file away and its
 /// images along, then its version.
-/// Whether a text written elsewhere was kept as a version (see [`SaveJob::base`]).
-fn save_note(drive: &dyn Drive, save: &SaveJob) -> Result<bool, String> {
+/// The texts written elsewhere that were kept as versions (see [`SaveJob::base`]).
+fn save_note(drive: &dyn Drive, save: &SaveJob) -> Result<Vec<String>, String> {
     let text = save.text.as_bytes();
     let old = save.old_key.as_deref().filter(|old| *old != save.key);
     // A page that moves has no file at its new place, unless another device moved it there too.
     let base = old.is_none().then_some(save.base.as_str());
-    let mut other_kept = false;
+    let mut elsewhere = Vec::new();
     let mut written = false;
     for _ in 0..ROUNDS {
-        if replace(drive, &save.key, base, &save.id, Some(text), &mut other_kept)? {
+        if replace(drive, &save.key, base, &save.id, Some(text), &mut elsewhere)? {
             written = true;
             break;
         }
@@ -656,7 +658,7 @@ fn save_note(drive: &dyn Drive, save: &SaveJob) -> Result<bool, String> {
     if let Some(old) = old {
         let mut gone = false;
         for _ in 0..ROUNDS {
-            if replace(drive, old, Some(&save.base), &save.id, None, &mut other_kept)? {
+            if replace(drive, old, Some(&save.base), &save.id, None, &mut elsewhere)? {
                 gone = true;
                 break;
             }
@@ -680,7 +682,7 @@ fn save_note(drive: &dyn Drive, save: &SaveJob) -> Result<bool, String> {
         let time = model::history_time(version).ok_or_else(|| format!("{version} names no version"))?;
         put_version(drive, &save.id, time, text)?;
     }
-    Ok(other_kept)
+    Ok(elsewhere)
 }
 
 /// Writes `text` to the note file `key` if that has the text `base`.
@@ -717,7 +719,7 @@ fn replace(
     base: Option<&str>,
     id: &str,
     text: Option<&[u8]>,
-    other_kept: &mut bool,
+    elsewhere: &mut Vec<String>,
 ) -> Result<bool, String> {
     let err = |e: DriveError| e.to_string();
     let info = match drive.head(key) {
@@ -737,7 +739,7 @@ fn replace(
         if !known && Some(bytes.as_slice()) != text {
             let time = info.as_ref().and_then(|i| i.modified).unwrap_or_else(azul_storage::time::now_unix);
             put_version(drive, id, time, bytes)?;
-            *other_kept = true;
+            elsewhere.push(String::from_utf8_lossy(bytes).into_owned());
         }
     }
     let tag = info.and_then(|i| i.etag);

@@ -282,9 +282,8 @@ fn the_program_named_is_used_when_it_can_be_run_and_else_the_first_found_with_a_
 #[test]
 fn the_pieces_of_an_export_go_through_no_link_of_the_recording() {
     use std::os::unix::fs::symlink;
-    let base = std::env::temp_dir().join(format!("azreview-job-links-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
-    let (session, theirs) = (base.join("session"), base.join("theirs"));
+    let base = azul_storage::testing::TempDir::new("job-links");
+    let (session, theirs) = (base.path().join("session"), base.path().join("theirs"));
     fs::create_dir_all(session.join(EXPORT_DIR)).unwrap();
     fs::create_dir_all(&theirs).unwrap();
     fs::write(theirs.join("seg_a.mp4"), "the person's own").unwrap();
@@ -302,5 +301,4 @@ fn the_pieces_of_an_export_go_through_no_link_of_the_recording() {
     symlink(&theirs, session.join(EXPORT_DIR)).unwrap();
     assert!(work_folder(&session).is_err());
     assert_eq!(fs::read_dir(&theirs).unwrap().count(), 1);
-    let _ = fs::remove_dir_all(&base);
 }
