@@ -254,10 +254,10 @@ fn size_of(path: &Path) -> u64 {
 
 /// Copies what stands in the folder of a job to a place of azci's own that is not there yet, a folder with everything in it, links as links. An
 /// error when it is more than `room`. `deep`: how many folders are above it. The disk of the cache can take two names of the job for one: the second one would
-/// go through a link that the first one is, so a place that is taken ends the copy.
+/// go through a link that the first one is, so it ends the copy.
 fn copy_into(from: Stands, to: &Path, room: &mut u64, deep: usize) -> Result<(), String> {
     let failed = |e: std::io::Error| crate::fsio::io_error(to, &e);
-    crate::disk_names::check_new(to)?;
+    crate::disk_names::check_beside(to)?;
     match from {
         // it went while its folder was read
         Stands::Nothing => Ok(()),

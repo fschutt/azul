@@ -1275,6 +1275,8 @@ impl Git for RealGit {
             fs::create_dir_all(&files).map_err(|e| format!("{}: {e}", files.display()))?;
             listed.split('\0').filter_map(|path| path.strip_prefix(within.as_str())).filter(|name| !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')).take(MOST_FILES).try_for_each(|name| {
                 let text = self.git(&["show", &format!("{sha}:{within}{name}")])?;
+                // two workflows that are one on this disk: one of them would never start, and nobody would hear of it
+                crate::disk_names::check_beside(&files.join(name))?;
                 fs::write(files.join(name), text).map_err(|e| format!("{name}: {e}"))
             })
         });

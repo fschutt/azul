@@ -292,9 +292,12 @@ fn a_folder_is_not_kept_behind_a_link_in_the_place_where_it_goes() {
         fs::create_dir(bed.join(folder)).unwrap();
     }
     put(&bed, "job/x/deep/file", "of the job");
-    // a link of the job that came first, on a disk that takes its name for the one of the folder
-    std::os::unix::fs::symlink("../home", bed.join("cache/x")).unwrap();
-    let why = copy_into(step_read::below(&bed.join("job"), "x").unwrap(), &bed.join("cache/x"), &mut 1000, 0).unwrap_err();
-    assert!(why.contains("cannot both be here"), "{why}");
+    for link in ["x", "X"] {
+        // the second one is in the way only on a disk that takes the two names for one
+        std::os::unix::fs::symlink("../home", bed.join("cache").join(link)).unwrap();
+        let copied = copy_into(step_read::below(&bed.join("job"), "x").unwrap(), &bed.join("cache/x"), &mut 1000, 0);
+        assert_eq!(copied.is_ok(), fs::symlink_metadata(bed.join("cache/x")).unwrap().is_dir(), "{copied:?}");
+        fs::remove_file(bed.join("cache").join(link)).unwrap();
+    }
     assert_eq!(fs::read_dir(bed.join("home")).unwrap().count(), 0);
 }

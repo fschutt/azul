@@ -58,19 +58,22 @@ fn parts_of(name: &str) -> impl Iterator<Item = &str> {
     name.match_indices('/').map(move |(at, _)| &name[..at]).chain([name])
 }
 
-/// For a folder that azci has made and fills with the names of another one: a place that is taken there belongs to a second name of the same folder.
-pub fn check_new(place: &Path) -> Result<(), String> {
+/// For one file or folder that comes to the others: whether this disk takes its name for the one of another that is there. What has the very same name does
+/// not count.
+pub fn check_beside(place: &Path) -> Result<(), String> {
     let failed = |e: io::Error| crate::fsio::io_error(place, &e);
     let Some(there) = here(place).map_err(failed)? else { return Ok(()) };
-    let mut other = None;
+    let name = place.file_name().unwrap_or_default();
     for entry in fs::read_dir(place.parent().unwrap_or(Path::new("."))).map_err(failed)? {
-        let entry = entry.map_err(failed)?;
-        if here(&entry.path()).map_err(failed)?.is_some_and(|found| found.thing == there.thing) {
-            other = Some(entry.file_name());
+        let other = entry.map_err(failed)?;
+        if other.file_name() == name {
+            return Ok(());
+        }
+        if here(&other.path()).map_err(failed)?.is_some_and(|found| found.thing == there.thing) {
+            return Err(both(&other.file_name().to_string_lossy(), &name.to_string_lossy()));
         }
     }
-    let name = |name: Option<&std::ffi::OsStr>| name.unwrap_or_default().to_string_lossy().into_owned();
-    Err(both(&name(other.as_deref()), &name(place.file_name())))
+    Ok(())
 }
 
 /// The names of a list that were put into a folder, and which thing of the disk each one is.

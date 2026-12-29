@@ -108,12 +108,13 @@ fn a_link_does_not_take_the_place_of_a_folder_with_files_of_the_list() {
 }
 
 #[test]
-fn a_place_of_a_new_folder_that_is_taken_belongs_to_another_name() {
+fn a_file_that_comes_to_others_is_told_the_one_whose_place_it_would_take() {
     for (number, (first, second)) in PAIRS.into_iter().enumerate() {
         let (bed, to) = bed(&format!("disk-names-new-{number}"));
-        check_new(&to.join(first)).unwrap();
+        check_beside(&to.join(first)).unwrap();
         fs::write(to.join(first), "first").unwrap();
-        let checked = check_new(&to.join(second));
+        check_beside(&to.join(first)).unwrap();
+        let checked = check_beside(&to.join(second));
         if are_one(&bed, first, second) {
             names_both(&checked.unwrap_err(), first, second);
         } else {
