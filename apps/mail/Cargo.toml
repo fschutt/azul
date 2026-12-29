@@ -100,6 +100,8 @@ ctor = "1.0"
 # (`azlin_keyring()`): a map of the process, never the owner's system keychain (X-TESTFIX-AZUL2-4).
 # Dev only: azlin-srcgate's memory_keyring_gate refuses the name in any other table.
 azlin-storage = { path = "../../libs/storage", features = ["testing"] }
+# A folder and a closed port of each test alone.
+azlin-testroom = { path = "../../libs/testroom" }
 azlin-storage-azul = { path = "../../libs/storage-azul", default-features = false, features = ["memory-keyring"] }
 # A keyring whose locks are in a folder of the test's own (SharedKeyring::with_lock_root): the sync thread's job is
 # built by a test (sync_drive_tests.rs), never with the locks in the user's folder.

@@ -4,6 +4,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+use azul_testroom::CLOSED_PORT;
 use serde_json::json;
 
 use super::super::{bed::*, plan::{Plan, Who as Allowed}, Most, Rates, Times};
@@ -125,9 +126,8 @@ fn a_connection_goes_where_the_file_says_and_both_ends_can_end_it() {
 #[test]
 fn what_the_file_does_not_name_is_refused_without_a_reason() {
     let port = far(|_| {});
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut bed = tcp(port);
-    bed.plan.tcp.extend([target("mine", port, Allowed::User), target("shut", closed, Allowed::Anyone)]);
+    bed.plan.tcp.extend([target("mine", port, Allowed::User), target("shut", CLOSED_PORT, Allowed::Anyone)]);
     let running = bed.start();
     let mut page = Page::new(&running, None);
     let cases = [
@@ -441,13 +441,12 @@ fn a_line_on_which_nothing_happens_costs_nothing() {
         stream.shutdown(Shutdown::Write).unwrap();
         thread::sleep(seconds(30));
     });
-    let nobody = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let functions: super::super::Functions = Arc::new(|_, _, _, _, _| {
         thread::sleep(seconds(5));
         Ok(b"{}".to_vec())
     });
     let mut bed = tcp(port);
-    bed.plan.udp = vec![target("nobody", nobody, Allowed::Anyone)];
+    bed.plan.udp = vec![target("nobody", CLOSED_PORT, Allowed::Anyone)];
     let running = Bed { functions: Some(functions), ..bed }.start();
     let mut page = Page::new(&running, None);
     page.gives_credit = false;

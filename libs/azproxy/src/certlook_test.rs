@@ -94,7 +94,7 @@ fn no_certificate_no_tls_and_no_server_are_told_apart() {
         }
     });
     assert_eq!(shown(HOST, plain, browser_roots(), WAIT).unwrap(), None);
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let closed = azul_testroom::closed_address();
     assert_eq!(shown(HOST, closed, browser_roots(), WAIT).unwrap_err().code, "no-answer");
     assert_eq!(shown("not a host", closed, browser_roots(), WAIT).unwrap_err().exit, 64);
 }

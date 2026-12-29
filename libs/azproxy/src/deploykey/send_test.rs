@@ -46,31 +46,44 @@ fn served(proxies: &[&Store], run: &dyn Fn(&[SocketAddr])) {
     let stop = AtomicBool::new(false);
     let clock: Clock = Arc::new(|| NOW);
     std::thread::scope(|scope| {
-        let mut addresses = Vec::new();
+        let (mut addresses, mut servers) = (Vec::new(), Vec::new());
         for proxy in proxies {
-            // A port that is free: the listener of the test before it is gone.
-            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-            let config = Config { root: proxy.root().to_path_buf(), port, ..Config::default() };
             let (stop, clock) = (&stop, &clock);
-            let root = (*proxy).clone();
-            scope.spawn(move || {
-                let transport = crate::proxylist::peer_transport();
-                let log = Mutex::new(Vec::new());
-                crate::serve::serve(&root, &config, &Limits::default(), &NoOpener, &transport, clock, stop, &mut |line| log.lock().unwrap().push(line.to_string())).unwrap();
+            let (address, server) = azul_testroom::on_free_port(|port| {
+                let config = Config { root: proxy.root().to_path_buf(), port, ..Config::default() };
+                let root = (*proxy).clone();
+                let server = scope.spawn(move || {
+                    let transport = crate::proxylist::peer_transport();
+                    let log = Mutex::new(Vec::new());
+                    crate::serve::serve(&root, &config, &Limits::default(), &NoOpener, &transport, clock, stop, &mut |line| log.lock().unwrap().push(line.to_string()))
+                });
+                let address = SocketAddr::from(([127, 0, 0, 1], port));
+                let until = std::time::Instant::now() + Duration::from_secs(20);
+                // It ends by itself when another test has the port by now: then the next port is tried.
+                while !server.is_finished() {
+                    if TcpStream::connect(address).is_ok() && get(address, "/", "").0 == 200 {
+                        return Ok((address, server));
+                    }
+                    if std::time::Instant::now() > until {
+                        // The scope waits for its threads: without this word the test would hang here and not fail.
+                        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                        panic!("the proxy does not answer");
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(format!("the proxy ended on port {port}: {:?}", server.join().unwrap().err()))
             });
-            addresses.push(SocketAddr::from(([127, 0, 0, 1], port)));
-        }
-        for address in &addresses {
-            let until = std::time::Instant::now() + Duration::from_secs(20);
-            while TcpStream::connect(address).is_err() || get(*address, "/", "").0 != 200 {
-                assert!(std::time::Instant::now() < until, "the proxy does not answer");
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            addresses.push(address);
+            servers.push(server);
         }
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&addresses)));
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let ends: Vec<_> = servers.into_iter().map(|server| server.join().unwrap()).collect();
         if let Err(panic) = outcome {
             std::panic::resume_unwind(panic);
+        }
+        for end in ends {
+            end.unwrap();
         }
     });
 }
