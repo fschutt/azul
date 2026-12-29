@@ -2,8 +2,11 @@
 """Drive REAL input through ydotoold's socket: press, hold, drag, release.
 
 ydotoold (started by scripts/ydotool_start.sh) replays every
-`struct input_event` a client writes to /tmp/.ydotool_socket through its
-uinput device. The 0.1.x `ydotool` CLI only knows click = press+release, so
+`struct input_event` a client writes to its socket through its uinput device.
+The socket is $YDOTOOL_SOCKET, or without it the one that the script makes:
+$XDG_RUNTIME_DIR/azul-ydotool/socket, in a folder that only this user can open.
+There is none in /tmp: another account could lay a socket of its own there and
+read what is typed. The 0.1.x `ydotool` CLI only knows click = press+release, so
 it cannot hold a button while moving - i.e. it cannot drag, select text,
 move a slider or a scrollbar thumb. This speaks the socket directly.
 
@@ -30,9 +33,8 @@ Usage:  ydotool_input.py <cmd> [args...] ...   (executed in order)
 Example - a fast drag-select that leaves the line band:
   ydotool_input.py moveto 700 460 down path 700 460 900 520 3 up
 """
-import socket, struct, sys, time
+import os, socket, struct, sys, time
 
-SOCK = "/tmp/.ydotool_socket"
 EV_SYN, EV_KEY, EV_REL = 0, 1, 2
 REL_X, REL_Y, REL_WHEEL = 0, 1, 8
 BTN = {"left": 0x110, "right": 0x111, "middle": 0x112}
@@ -48,10 +50,19 @@ KEYS = {
 CHARS = {" ": "space", ".": "dot", ",": "comma", "-": "minus", "=": "equal", "/": "slash", ";": "semicolon", "\n": "enter"}
 
 
+def socket_path(env):
+    """Where the daemon listens. The folder of the user is the only place that is tried without a name."""
+    if named := env.get("YDOTOOL_SOCKET"):
+        return named
+    if runtime := env.get("XDG_RUNTIME_DIR"):
+        return os.path.join(runtime, "azul-ydotool", "socket")
+    sys.exit("neither YDOTOOL_SOCKET nor XDG_RUNTIME_DIR is set: start scripts/ydotool_start.sh in your own session")
+
+
 class Dev:
     def __init__(self):
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.s.connect(SOCK)
+        self.s.connect(socket_path(os.environ))
 
     def emit(self, typ, code, val):
         self.s.sendall(struct.pack("<qqHHi", 0, 0, typ, code, val))

@@ -109,6 +109,8 @@ use azul_layout::e2e::{
 };
 use azul_layout::e2e::CALLBACK_API_OPS;
 
+use crate::api_key::{self, KeyFrom};
+
 /// Relative path of the file that DEFINES the e2e schema. Single source of truth.
 // MUST be the copy that `azul-doc e2e` actually EXECUTES (azul_layout::e2e), not
 // the DLL's. The server was ported into azul-layout and the two copies have
@@ -176,17 +178,24 @@ const MIN_REVIEW_CHARS: usize = 200;
 // Options
 // ===========================================================================
 
-#[derive(Clone)]
+/// Who writes the tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asks {
+    /// The program `claude`, with the login that it has.
+    ClaudeProgram,
+    /// `https://api.anthropic.com/v1/messages` with a key (`--claude-api-key-file <file>`, or `-`
+    /// for the standard input).
+    Api(KeyFrom),
+}
+
+#[derive(Debug, Clone)]
 pub struct GenE2eOptions {
     pub txt: PathBuf,
     pub out_dir: PathBuf,
     pub jobs: usize,
     pub model: String,
     pub effort: String,
-    /// Optional Anthropic Messages API key (`--claude-api-key <key>`).
-    /// When set, requests go directly to `https://api.anthropic.com/v1/messages`
-    /// instead of spawning the `claude` CLI.
-    pub claude_api_key: Option<String>,
+    pub asks: Asks,
     pub dry_run: bool,
     /// Print the prompt the first outstanding line would be sent with, and
     /// send nothing.
@@ -212,32 +221,6 @@ pub struct GenE2eOptions {
     pub layout: azul_layout::settings::LayoutSettings,
 }
 
-impl std::fmt::Debug for GenE2eOptions {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GenE2eOptions")
-            .field("txt", &self.txt)
-            .field("out_dir", &self.out_dir)
-            .field("jobs", &self.jobs)
-            .field("model", &self.model)
-            .field("effort", &self.effort)
-            .field(
-                "claude_api_key",
-                &self.claude_api_key.as_ref().map(|_| "<redacted>"),
-            )
-            .field("dry_run", &self.dry_run)
-            .field("show_prompt", &self.show_prompt)
-            .field("redo", &self.redo)
-            .field("limit", &self.limit)
-            .field("filter", &self.filter)
-            .field("prune", &self.prune)
-            .field("review_batch", &self.review_batch)
-            .field("review_model", &self.review_model)
-            .field("review_effort", &self.review_effort)
-            .field("layout", &self.layout)
-            .finish()
-    }
-}
-
 impl GenE2eOptions {
     pub fn parse(args: &[&str]) -> Result<Self> {
         let mut positional: Vec<&str> = Vec::new();
@@ -247,7 +230,7 @@ impl GenE2eOptions {
             jobs: 6,
             model: MODEL.to_string(),
             effort: EFFORT.to_string(),
-            claude_api_key: None,
+            asks: Asks::ClaudeProgram,
             dry_run: false,
             show_prompt: false,
             redo: false,
@@ -269,19 +252,12 @@ impl GenE2eOptions {
                 }
                 "--model" => opts.model = next(args, &mut i, "--model")?.to_string(),
                 "--effort" => opts.effort = next(args, &mut i, "--effort")?.to_string(),
-                "--claude-api-key" => {
-                    let key = next(args, &mut i, "--claude-api-key")?;
-                    if key.trim().is_empty() {
-                        bail!("gen-e2e: --claude-api-key must not be empty");
-                    }
-                    opts.claude_api_key = Some(key.to_string());
+                api_key::FLAG => {
+                    let word = next(args, &mut i, api_key::FLAG)?;
+                    opts.asks = Asks::Api(KeyFrom::named(word).context("gen-e2e")?);
                 }
-                val if val.starts_with("--claude-api-key=") => {
-                    let key = &val["--claude-api-key=".len()..];
-                    if key.trim().is_empty() {
-                        bail!("gen-e2e: --claude-api-key must not be empty");
-                    }
-                    opts.claude_api_key = Some(key.to_string());
+                old if old == "--claude-api-key" || old.starts_with("--claude-api-key=") => {
+                    bail!("gen-e2e: {}", api_key::NOT_ON_THE_COMMAND_LINE)
                 }
                 "--limit" => opts.limit = Some(next(args, &mut i, "--limit")?.parse()?),
                 "--filter" => opts.filter = Some(next(args, &mut i, "--filter")?.to_string()),
@@ -302,7 +278,11 @@ impl GenE2eOptions {
                 "--review-effort" => {
                     opts.review_effort = next(args, &mut i, "--review-effort")?.to_string();
                 }
-                other if other.starts_with("--") => bail!("gen-e2e: unknown flag '{other}'"),
+                other if other.starts_with("--") => {
+                    // Without what stands behind `=`: a misspelled flag could have a key there.
+                    let flag = other.split('=').next().unwrap_or(other);
+                    bail!("gen-e2e: unknown flag '{flag}'")
+                }
                 other => positional.push(other),
             }
             i += 1;
@@ -341,7 +321,7 @@ impl GenE2eOptions {
 
 /// One usage string, shared by the parse error and `main`'s help.
 pub const USAGE: &str = "usage: azul-doc gen-e2e <txt-file> <out-dir> [--jobs N] [--model M] \
-                         [--effort E] [--claude-api-key <key>] [--limit N] [--filter <tag>] \
+                         [--effort E] [--claude-api-key-file <file>|-] [--limit N] [--filter <tag>] \
                          [--dry-run] [--show-prompt] [--redo] [--prune] [--review-batch N \
                          [--review-model M] [--review-effort E]]";
 
@@ -3158,10 +3138,9 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
         opts.limit,
     );
 
-    let backend_name = if opts.claude_api_key.is_some() {
-        "claude-api"
-    } else {
-        "claude-cli"
+    let backend_name = match opts.asks {
+        Asks::Api(_) => "claude-api",
+        Asks::ClaudeProgram => "claude-cli",
     };
     println!(
         "[gen-e2e] corpus={} total={} already-done={} to-generate={} (of {} outstanding, {} \
@@ -3327,8 +3306,10 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
     }
     let work = p.todo;
 
-    let backend = match opts.claude_api_key.as_deref() {
-        Some(api_key) => {
+    let key;
+    let backend = match &opts.asks {
+        Asks::Api(from) => {
+            key = from.read().context("gen-e2e")?;
             // Validate effort eagerly before fanning out across workers.
             let _ = normalize_api_effort(&opts.effort)?;
             if opts.review_batch.is_some() {
@@ -3336,10 +3317,10 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
             }
             ClaudeBackend::Api {
                 agent: make_anthropic_agent(),
-                api_key,
+                api_key: key.as_str(),
             }
         }
-        None => {
+        Asks::ClaudeProgram => {
             which_claude()?;
             ClaudeBackend::Cli
         }
@@ -8204,27 +8185,36 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
     }
 
     #[test]
-    fn claude_api_key_flag_parses_and_redacts_debug() {
-        assert_eq!(parse(&["corpus.txt", "out"]).unwrap().claude_api_key, None);
+    fn the_api_key_comes_from_a_file_or_the_standard_input() {
+        let asks = |more: &[&str]| parse(&[&["corpus.txt", "out"][..], more].concat()).map(|o| o.asks);
+        assert_eq!(asks(&[]).unwrap(), Asks::ClaudeProgram);
+        assert_eq!(
+            asks(&["--claude-api-key-file", "key.txt"]).unwrap(),
+            Asks::Api(KeyFrom::File("key.txt".into()))
+        );
+        assert_eq!(
+            asks(&["--claude-api-key-file", "-"]).unwrap(),
+            Asks::Api(KeyFrom::StandardInput)
+        );
+        assert!(asks(&["--claude-api-key-file"]).is_err());
+    }
 
-        let opts = parse(&[
-            "corpus.txt",
-            "out",
-            "--claude-api-key",
-            "sk-ant-test-secret",
-        ])
-        .unwrap();
-        assert_eq!(opts.claude_api_key.as_deref(), Some("sk-ant-test-secret"));
-        let dbg = format!("{opts:?}");
-        assert!(!dbg.contains("sk-ant-test-secret"), "key leaked in Debug: {dbg}");
-        assert!(dbg.contains("<redacted>"), "{dbg}");
-
-        let eq_opts = parse(&["--claude-api-key=sk-ant-eq", "corpus.txt", "out"]).unwrap();
-        assert_eq!(eq_opts.claude_api_key.as_deref(), Some("sk-ant-eq"));
-
-        assert!(parse(&["corpus.txt", "out", "--claude-api-key"]).is_err());
-        assert!(parse(&["corpus.txt", "out", "--claude-api-key", "   "]).is_err());
-        assert!(parse(&["corpus.txt", "out", "--claude-api-key="]).is_err());
+    #[test]
+    fn a_key_on_the_command_line_is_refused_with_the_new_way() {
+        for words in [
+            &["--claude-api-key", "sk-ant-test-secret"][..],
+            &["--claude-api-key=sk-ant-test-secret"],
+            &["--claude-api-key"],
+            &["--claude-api-key-file", "sk-ant-test-secret"],
+        ] {
+            let error = parse(&[&["corpus.txt", "out"][..], words].concat()).unwrap_err();
+            let error = format!("{error:#}");
+            assert!(error.contains("--claude-api-key-file FILE"), "{words:?}: {error}");
+            assert!(!error.contains("secret"), "the key stands in the message: {error}");
+        }
+        let misspelled = parse(&["corpus.txt", "out", "--claude-key=sk-ant-test-secret"]);
+        let error = misspelled.unwrap_err().to_string();
+        assert!(error.contains("'--claude-key'") && !error.contains("secret"), "{error}");
     }
 
     #[test]
