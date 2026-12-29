@@ -20,3 +20,7 @@ path = "src/lib.rs"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# a folder for each test alone
+azlin-testroom = { path = "../testroom" }

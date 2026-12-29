@@ -6,6 +6,8 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
 };
 
+use azul_testroom::Room;
+
 use super::*;
 
 /// How a child ended.
@@ -136,10 +138,9 @@ fn a_thread_that_starts_later_has_the_filter_too() {
 /// What the two programs do all day still works: files, threads, TCP, UDP, waiting.
 #[test]
 fn what_the_list_names_goes_on() {
-    let place = std::env::temp_dir().join(format!("azlin-node-{}", std::process::id()));
-    std::fs::create_dir_all(&place).unwrap();
+    let room = Room::new("node");
     for node in Node::ALL {
-        let place = place.clone();
+        let place = room.path().to_path_buf();
         let (end, said) = child(move || {
             // logship opens no port, so this one is there before
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -170,7 +171,6 @@ fn what_the_list_names_goes_on() {
             Node::Logs => assert_eq!(refused, ["listen"], "{said}"),
         }
     }
-    std::fs::remove_dir(&place).unwrap();
 }
 
 /// A second thread would stay outside of the filter.
