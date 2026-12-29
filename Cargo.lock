@@ -3035,13 +3035,17 @@ name = "azlin-wire"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
+ "azlin-chain",
  "azlin-content",
  "azlin-contract",
  "azlin-creds",
  "azlin-known",
+ "azlin-links",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-spaces",
  "azlin-sync-node",
+ "azlin-teamlog",
  "thiserror 2.0.21",
 ]
 
