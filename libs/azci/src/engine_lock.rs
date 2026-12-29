@@ -22,6 +22,8 @@
 //! - **File rules (Landlock).** It reads the system libraries and what `read` lists, writes what `write` lists, and can execute one file: the engine.
 //!   Opening `node.key` ends with `EACCES`. Each folder is opened once: azci looks where the open folder really lies, refuses one that leads to its keys
 //!   ([`Kept`]), and makes the rule for that same open folder, so a link that a step puts there in between opens nothing more.
+//! - **One file by name.** A job can name a file outside of its folders, for example with `--use ./tool.webc`. It gets that file only when it is a package
+//!   of Wasmer, so `--use ~/.netrc` starts no engine.
 //! - **A system call filter (seccomp)**, `azlin_syscalls::Who::CiEngine`. `fork`, `ptrace`, `unshare` or an `AF_PACKET` socket end with an error, and
 //!   the log of the job has a line such as "the engine was refused the system call ptrace".
 //! - **Signals to itself only.** Landlock keeps them inside from Linux 6.12 on; an older kernel gets a second filter for `tgkill`.
@@ -59,12 +61,13 @@
 //! each job say so.
 
 use std::{
-    io,
+    fs::File,
+    io::{self, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Output},
 };
 
-use crate::{job::Store, mesh::settings};
+use crate::{atoms, job::Store, mesh::settings};
 
 #[cfg(target_os = "linux")]
 #[path = "engine_lock_linux.rs"]
@@ -188,7 +191,7 @@ pub struct Reach {
     pub lock: Lock,
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
-    /// Files to read that the job names itself, for example with `--use file:./tool.webc`.
+    /// What the job names itself, for example with `--use file:./tool.webc`: a package of Wasmer, or something in a folder of `write`.
     pub named: Vec<PathBuf>,
     /// Where none of these paths may lead.
     pub kept: Kept,
@@ -211,13 +214,19 @@ impl Reach {
     /// Refuses a path that leads to a kept place, before any work is done for the job. The lock looks again when it makes its rules: a step that still
     /// runs can put another folder at the path in between.
     pub fn check(&self) -> Result<(), String> {
-        let kept = self.kept.real();
+        let bounds = self.bounds()?;
+        let lies_at = |path: &Path| path.canonicalize().map_err(|e| crate::fsio::io_error(path, &e));
         let of_azci = self.read.iter().chain(&self.write).chain(&self.loopback).chain(&self.cache).map(|path| (path, By::Azci));
         for (path, by) in of_azci.chain(self.named.iter().map(|path| (path, By::TheJob))) {
-            let real = path.canonicalize().map_err(|e| crate::fsio::io_error(path, &e))?;
-            kept.judge(path, &real, by)?;
+            let real = lies_at(path)?;
+            bounds.judge(path, &real, by, &real)?;
         }
         Ok(())
+    }
+
+    /// The places that decide about each path of this start.
+    fn bounds(&self) -> Result<Bounds, String> {
+        Ok(Bounds { kept: all_lie(self.kept.from_all.iter())?, jobs: all_lie(self.kept.jobs.iter())?, own: all_lie(self.write.iter().chain(&self.cache))? })
     }
 }
 
@@ -232,45 +241,86 @@ enum By {
 /// `~/.azci/node/node.key` in the list, a job gets neither that file nor `~/.azci`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
-    /// From every engine: the keys and lists of this node, and its settings.
+    /// The keys and lists of this node, and its settings.
     pub from_all: Vec<PathBuf>,
-    /// From the files that a job names, besides: folders of the person such as `~/.ssh`, and those of the jobs.
-    pub from_names: Vec<PathBuf>,
+    /// The folder of all jobs. A job names files in its own folders there, and in no other.
+    pub jobs: Option<PathBuf>,
 }
 
 impl Kept {
     /// The places of this machine.
-    pub fn here(store: &Store) -> Kept {
-        Kept::of(store, crate::nodehome::node_dir().ok().as_deref(), crate::nodehome::home_folder().as_deref())
+    pub fn here(store: &Store) -> Result<Kept, String> {
+        Kept::of(store, &crate::nodehome::node_dir()?)
     }
 
-    pub fn of(store: &Store, node: Option<&Path>, home: Option<&Path>) -> Kept {
-        let mut from_all = vec![settings::file(store)];
-        if let Some(node) = node {
-            from_all.extend(crate::landlock::machine_keys_beside(&node.join("node.key")));
-            from_all.push(node.join("sign"));
+    pub fn of(store: &Store, node: &Path) -> Result<Kept, String> {
+        let keys = crate::landlock::machine_keys_beside(&node.join("node.key")).map_err(|e| format!("AzCI keeps its keys from the jobs and cannot see which there are: {}", crate::fsio::io_error(node, &e)))?;
+        Ok(Kept { from_all: [settings::file(store), node.join("sign")].into_iter().chain(keys).collect(), jobs: Some(store.root.join("jobs")) })
+    }
+}
+
+/// Where a place really lies, links followed; `None` when it is not there. Every other error ends the start: a folder that azci may not enter can have a
+/// key in it, and a job that comes later must not get that key because azci did not see it.
+fn lies(place: &Path) -> Result<Option<PathBuf>, String> {
+    match place.canonicalize() {
+        Ok(real) => Ok(Some(real)),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(why) => Err(format!("the lock of the engine: AzCI cannot see where {} lies: {why}", place.display())),
+    }
+}
+
+fn all_lie<'a>(places: impl Iterator<Item = &'a PathBuf>) -> Result<Vec<PathBuf>, String> {
+    places.filter_map(|place| lies(place).transpose()).collect()
+}
+
+/// The places of a [`Reach`] that decide about its paths, by where they really lie.
+struct Bounds {
+    kept: Vec<PathBuf>,
+    jobs: Vec<PathBuf>,
+    /// The folders that the engine of this job writes.
+    own: Vec<PathBuf>,
+}
+
+impl Bounds {
+    /// Whether the engine may have `real`, the place where `path` leads. `open_at` opens the thing that the lock makes its rule for: on Linux the name of
+    /// the open file, for example `/proc/self/fd/7`.
+    ///
+    /// A path of azci may lead anywhere but to a kept place. One that the job names has to lie in a folder of the job, or be a file that begins like a
+    /// package of Wasmer. So `--use ~/tools/grep.webc` works, and `--use ~/.npmrc`, `--use ~/Documents` and a link to one of them end the start.
+    fn judge(&self, path: &Path, real: &Path, by: By, open_at: &Path) -> Result<(), String> {
+        if let Some(kept) = self.kept.iter().find(|kept| kept.starts_with(real) || real.starts_with(kept)) {
+            return Err(format!("the job may not have {}: AzCI keeps {} from its jobs", path.display(), kept.display()));
         }
-        let of_home = home.into_iter().flat_map(|home| [".ssh", ".config", ".gnupg", ".aws", ".docker", ".kube"].map(|name| home.join(name)));
-        Kept { from_all, from_names: of_home.chain([store.root.join("jobs")]).collect() }
-    }
-
-    /// The same places by where they really lie, links followed. One that is not there is left out.
-    fn real(&self) -> Kept {
-        let real = |places: &[PathBuf]| places.iter().filter_map(|place| place.canonicalize().ok()).collect();
-        Kept { from_all: real(&self.from_all), from_names: real(&self.from_names) }
-    }
-
-    /// Whether the engine may have `real`, the place where `path` leads. Asked of the list that [`Kept::real`] gives.
-    fn judge(&self, path: &Path, real: &Path, by: By) -> Result<(), String> {
-        let names: &[PathBuf] = match by {
-            By::Azci => &[],
-            By::TheJob => &self.from_names,
-        };
-        match self.from_all.iter().chain(names).find(|kept| kept.starts_with(real) || real.starts_with(kept)) {
-            Some(kept) => Err(format!("the job may not have {}: AzCI keeps {} from its jobs", path.display(), kept.display())),
-            None => Ok(()),
+        if by == By::Azci || self.own.iter().any(|own| real.starts_with(own)) {
+            return Ok(());
+        }
+        if self.jobs.iter().any(|jobs| real.starts_with(jobs)) {
+            return Err(format!("the job may not have {}: it lies in the folder of another job", path.display()));
+        }
+        match what_is(open_at).map_err(|e| crate::fsio::io_error(path, &e))? {
+            Named::Package => Ok(()),
+            Named::Other => Err(format!("the job may not have {}: outside of its own folders a job can name one file, and that has to be a package of Wasmer (.webc)", path.display())),
         }
     }
+}
+
+/// What a path of a job leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Named {
+    /// A plain file that begins like a package of Wasmer.
+    Package,
+    /// A folder, a pipe, a file with other content.
+    Other,
+}
+
+fn what_is(at: &Path) -> io::Result<Named> {
+    // before it is opened: a pipe can keep azci waiting for its other end, and some devices do something when they are opened
+    if !std::fs::metadata(at)?.is_file() {
+        return Ok(Named::Other);
+    }
+    let mut begins = Vec::new();
+    File::open(at)?.take(atoms::MAGIC.len() as u64).read_to_end(&mut begins)?;
+    Ok(if begins == atoms::MAGIC { Named::Package } else { Named::Other })
 }
 
 /// An engine that is ready to start behind its lock.

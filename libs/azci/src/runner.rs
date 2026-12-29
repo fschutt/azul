@@ -369,7 +369,7 @@ struct Asks<'a> {
 /// What of this machine the engine needs for a run: the folders that [`wasmer_args`] mounts, the files that it names, and where the job may connect to.
 fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
     let Asks { lock, spec, base, work, via, own, shared } = *asks;
-    let mut reach = Reach { cache: Some(own.to_path_buf()), kept: Kept::here(store), ..Reach::nothing(lock) };
+    let mut reach = Reach { cache: Some(own.to_path_buf()), kept: Kept::here(store)?, ..Reach::nothing(lock) };
     reach.read.extend(shared.filter(|shared| shared.exists()).map(Path::to_path_buf));
     reach.read.extend(base.map(|base| base.folder.clone()));
     let mut from_registry = base.is_none();
