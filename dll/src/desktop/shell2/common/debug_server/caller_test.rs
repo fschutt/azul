@@ -69,11 +69,12 @@ fn a_table_that_could_not_be_read_is_no_empty_table() {
 
 #[test]
 fn a_missing_table_and_one_that_could_not_be_read_are_two_answers() {
-    let folder = std::env::temp_dir();
+    // the test only reads, so it needs no folder of its own
+    let folder = std::path::Path::new("/");
     assert_eq!(read(&folder.join("azul-there-is-no-such-table")), Table::NotShown);
     // A folder is there and has no text. (Windows says that it may not be opened.)
     if cfg!(unix) {
-        assert_eq!(read(&folder), Table::NotRead);
+        assert_eq!(read(folder), Table::NotRead);
     }
 }
 
