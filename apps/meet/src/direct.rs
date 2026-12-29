@@ -154,7 +154,8 @@ pub enum AddressForm {
     /// but it shows this computer's IP addresses to whoever has it.
     #[default]
     WithAddresses,
-    /// The bare endpoint id: found through the relay, it shows no IP address.
+    /// The bare endpoint id: it holds no IP address and no relay, so the other side finds this computer by
+    /// looking on the local network, and only there.
     IdOnly,
 }
 
