@@ -562,6 +562,10 @@ fn emit_byref_twin(
 }
 
 #[cfg(test)]
+#[path = "../../../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::super::super::ir::{EnumVariantDef, FieldDef, FunctionKind, TypeCategory};
     use super::*;
@@ -867,12 +871,12 @@ pub(crate) mod tests {
         assert_eq!(brace_balance("fn f() void {\n}}"), -1);
     }
 
-    /// The real check, when a Zig toolchain is on PATH: the emitted file must parse.
+    /// The real check: Zig itself parses the emitted file.
     #[test]
-    fn azul_zig_passes_zig_ast_check_when_zig_is_installed() {
+    fn azul_zig_passes_zig_ast_check() {
         let probe = std::process::Command::new("zig").arg("version").output();
         if !probe.map(|o| o.status.success()).unwrap_or(false) {
-            eprintln!("zig not found on PATH; skipping ast-check");
+            super::leave_out::leave_out(super::leave_out::Needs::Zig, "`zig ast-check` reads the emitted file");
             return;
         }
         let z = super::super::generate(&fixture_ir(), &CodegenConfig::c_header()).unwrap();
