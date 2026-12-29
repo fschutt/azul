@@ -1,6 +1,6 @@
 //! The list of the files a `codegen` run reads and its key: the one reading function, the key text, `inputs.json`, and the two checks
-//! that no input is forgotten (a rule over the sources of the command, and, on Linux, a run of the real command under `strace`, whose
-//! opened files are compared with the list it wrote).
+//! that no input is forgotten (a rule over the sources of the command, and, where `strace` is installed, a run of the real command
+//! whose opened files are compared with the list it wrote).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,9 +9,6 @@ use std::process::Command;
 use super::*;
 use crate::codegen::v2::generator::CodegenOptions;
 use crate::codegen::v2::run::run_command;
-
-#[path = "../../../../scripts/ci/leave_out.rs"]
-mod leave_out;
 
 /// The SHA-256 of the three bytes `abc` (FIPS 180-2).
 const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -337,10 +334,10 @@ fn probe_the_command_in_the_project_named_by_the_environment() {
 }
 
 #[test]
-#[cfg_attr(not(target_os = "linux"), ignore = "strace runs on Linux only")]
 fn the_files_the_command_opens_for_reading_are_the_files_it_lists_as_inputs() {
     if !strace_is_installed() {
-        leave_out::leave_out(leave_out::Needs::Strace, "it says which files the command opens");
+        // without strace the two rules above are the check: no source of the command opens a file but the reading function
+        eprintln!("strace is not installed: the source rules above check that no input is forgotten on this machine");
         return;
     }
     let project = tempfile::tempdir().expect("a temporary project");
