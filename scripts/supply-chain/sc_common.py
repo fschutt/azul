@@ -23,11 +23,16 @@ correctly. The subset is a constraint on what we WRITE, not on what is valid.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Iterator
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -123,10 +128,11 @@ _VERSIONED_DIR_RE = re.compile(r'^(?P<name>.+)-(?P<version>\d+\.\d+\.\d+(?:[-+].
 class VendoredCrate:
     """One `name-version/` directory produced by `cargo vendor --versioned-dirs`."""
 
-    __slots__ = ("name", "version", "path")
+    __slots__ = ("name", "version", "path", "facts")
 
     def __init__(self, name: str, version: str, path: Path):
         self.name, self.version, self.path = name, version, path
+        self.facts: dict | None = None
 
     @property
     def id(self) -> str:
@@ -184,36 +190,89 @@ def walk_vendor(vendor_dir: Path) -> list[VendoredCrate]:
 
 
 def manifest_facts(crate: VendoredCrate) -> dict:
-    """`build` / `links` / `proc-macro` straight out of the vendored Cargo.toml.
+    """What cargo itself reads out of the vendored Cargo.toml:
 
-    Regex rather than a TOML parse: vendored manifests are cargo-normalised
-    output, and we only need four scalars out of them. `build` is the subtle
-    one — `build = false` means "no build script EVEN IF build.rs exists on
-    disk", and `build = "custom.rs"` means the script is not called build.rs.
-    Both shapes appear in the wild, and both are ways to make a naive
-    `ls build.rs` scan report the wrong answer.
-    """
-    text = (crate.path / "Cargo.toml").read_text(encoding="utf-8", errors="replace") \
-        if (crate.path / "Cargo.toml").is_file() else ""
-    facts = {"build": None, "build_disabled": False, "links": None, "proc_macro": False}
+        build       the files that run before the crate is compiled, [] when there is none
+        proc_macro  whether the crate runs inside rustc
+        lib         the first file of its library, None without one
+        links       the native library that it says it links
 
-    if (bm := re.search(r'(?m)^\s*build\s*=\s*(?:"([^"]+)"|(false)|(true))', text)):
-        if bm.group(2):
-            facts["build_disabled"] = True
-        elif bm.group(1):
-            facts["build"] = bm.group(1)
-    if (lm := re.search(r'(?m)^\s*links\s*=\s*"([^"]+)"', text)):
-        facts["links"] = lm.group(1)
-    if re.search(r'(?m)^\s*proc-macro\s*=\s*true', text):
-        facts["proc_macro"] = True
+    This was a text search once, and a crate could write its manifest so that the search saw no build script while cargo ran one: `"build" =
+    "setup.rs"`, `package.build = "setup.rs"`, a `build = false` in a table that means something else before the real one, or
+    `lib = { proc-macro = true }`. So cargo is asked, and a manifest that it cannot read stops the gate. Nothing of the crate runs for this."""
+    if crate.facts is None:
+        read_facts([crate])
+    return crate.facts
+
+
+def _cargo_program() -> str:
+    """The cargo that `cargo` starts here. The `cargo` of rustup is a program that looks for it each time, which takes longer than the question."""
+    if shutil.which("rustup"):
+        found = subprocess.run(["rustup", "which", "cargo"], cwd=ROOT, capture_output=True, text=True)
+        if found.returncode == 0:
+            return found.stdout.strip()
+    return "cargo"
+
+
+def read_facts(crates: list[VendoredCrate]) -> list[VendoredCrate]:
+    """Fills `facts` of every crate, several at a time (about 20 ms of cargo for each)."""
+    cargo = _cargo_program()
+    with tempfile.TemporaryDirectory(prefix="sc-facts-") as tmp:
+        # cargo looks in the folders above a manifest for a workspace, and would find the one of this repository. A link in an empty folder has none above.
+        def ask(numbered: tuple[int, VendoredCrate]) -> dict:
+            number, crate = numbered
+            link = Path(tmp) / str(number)
+            link.symlink_to(crate.path.resolve(), target_is_directory=True)
+            return _ask_cargo(cargo, crate, link)
+
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+            for crate, facts in zip(crates, pool.map(ask, enumerate(crates))):
+                crate.facts = facts
+    return crates
+
+
+def _ask_cargo(cargo: str, crate: VendoredCrate, folder: Path) -> dict:
+    manifest = folder / "Cargo.toml"
+    out = subprocess.run([cargo, "metadata", "--no-deps", "--offline", "--format-version=1", "--manifest-path", str(manifest)],
+                         cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    if out.returncode != 0:
+        raise SystemExit(f"error: cargo cannot read the manifest of {crate.id} ({crate.path}), so nobody knows whether it has a build script:\n{out.stderr[-2000:]}")
+    own = [p for p in json.loads(out.stdout)["packages"] if Path(p["manifest_path"]) == manifest]
+    if len(own) != 1:
+        raise SystemExit(f"error: cargo names no package for {crate.path}/Cargo.toml")
+    facts = {"build": [], "proc_macro": False, "lib": None, "links": own[0].get("links")}
+    for target in own[0]["targets"]:
+        src = Path(os.path.normpath(crate.path / os.path.relpath(target["src_path"], folder)))
+        if "custom-build" in target["kind"]:
+            facts["build"].append(src)
+        elif "proc-macro" in target["kind"]:
+            facts["proc_macro"], facts["lib"] = True, src
+        elif any(kind.endswith("lib") for kind in target["kind"]):
+            facts["lib"] = src
     return facts
 
 
 # `mod name;`, optionally preceded by `#[path = "..."]`, and `include!("...")`.
+_LITERAL = r'(?:"(?:[^"\\]|\\.)*"|r(?P<fence>#*)".*?"(?P=fence))'
 _MOD_RE = re.compile(
     r'(?:#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]\s*)?'
-    r'(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;')
-_INCLUDE_RE = re.compile(r'include(?:_str|_bytes)?!\s*\(\s*"([^"]+)"\s*\)')
+    r'(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?:r#)?([^\W\d]\w*)\s*;')
+# `path = "..."` in any attribute: other attributes may stand between it and its `mod`, and `cfg_attr` may hold it
+_PATH_RE = re.compile(r'#\s*\[[^\]"]*\bpath\s*=\s*(?P<text>' + _LITERAL + ')', re.S)
+_INCLUDE_RE = re.compile(r'include(_str|_bytes)?\s*!\s*[(\[{]\s*(?P<text>' + _LITERAL + r')\s*,?\s*[)\]}]', re.S)
+_ESCAPE_RE = re.compile(r'\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F_]+)\}|\n\s*|(.))', re.S)
+
+
+def _text_of(literal: str) -> str:
+    """The text that a string literal of Rust stands for: `"\\x61.rs"` and `r#"a.rs"#` both name a.rs."""
+    if literal.startswith("r"):
+        return literal[1:].strip("#")[1:-1]
+    def one(m: "re.Match[str]") -> str:
+        number = m.group(1) or (m.group(2) or "").replace("_", "")
+        if number:
+            return chr(min(int(number, 16), 0x10FFFF))
+        return {"n": "\n", "t": "\t", "r": "\r", "0": "\0", None: ""}.get(m.group(3), m.group(3))
+    return _ESCAPE_RE.sub(one, literal[1:-1])
 
 
 def _module_candidates(from_file: Path, path_attr: str | None, name: str) -> list[Path]:
@@ -233,7 +292,7 @@ def _module_candidates(from_file: Path, path_attr: str | None, name: str) -> lis
             stem_dir / f"{name}.rs", stem_dir / name / "mod.rs"]
 
 
-def _follow_includes(crate_root: Path, seeds: list[Path]) -> tuple[list[Path], list[str]]:
+def _follow_includes(crate_root: Path, seeds: list[Path], data: bool = True) -> tuple[list[Path], list[str]]:
     """Transitive closure of `mod`/`#[path]`/`include!` from the seed files.
 
     A build script that is one file today can become two in the next release —
@@ -246,6 +305,7 @@ def _follow_includes(crate_root: Path, seeds: list[Path]) -> tuple[list[Path], l
     Returns (files, escapes) where `escapes` names any reference resolving
     OUTSIDE the crate directory — which a vendored crate has no legitimate
     reason to do, and which the caller should surface rather than silently drop.
+    Without `data` the files of `include_str!` and `include_bytes!` are left out, which are no code.
     """
     seen: set[Path] = set()
     escapes: list[str] = []
@@ -266,18 +326,22 @@ def _follow_includes(crate_root: Path, seeds: list[Path]) -> tuple[list[Path], l
         except OSError:
             continue
         refs: list[Path] = []
-        for path_attr, name in _MOD_RE.findall(text):
-            refs.extend(_module_candidates(f, path_attr or None, name))
-        for inc in _INCLUDE_RE.findall(text):
-            if "$" in inc or "concat!" in inc:   # OUT_DIR-relative, generated
-                continue
-            refs.append(f.parent / inc)
+        # As it is, and once more without its comments: `mod /* */ payload;` declares a module too.
+        for source in (text, strip_comments(text)):
+            for path_attr, name in _MOD_RE.findall(source):
+                refs.extend(_module_candidates(f, path_attr or None, name))
+            for m in _PATH_RE.finditer(source):
+                refs.extend(_module_candidates(f, _text_of(m.group("text")), ""))
+            for m in _INCLUDE_RE.finditer(source):
+                if not data and m.group(1):
+                    continue
+                refs.append(f.parent / _text_of(m.group("text")))
         for r in refs:
             try:
                 rr = r.resolve()
-            except OSError:
-                continue
-            if not rr.is_file():
+                if not rr.is_file():
+                    continue
+            except (OSError, ValueError):   # a text that is no path, for example one with a zero byte
                 continue
             try:
                 rr.relative_to(crate_root.resolve())
@@ -286,6 +350,11 @@ def _follow_includes(crate_root: Path, seeds: list[Path]) -> tuple[list[Path], l
                 continue
             stack.append(rr)
     return sorted(seen), sorted(set(escapes))
+
+
+def _own_build_scripts(crate: VendoredCrate) -> list[Path]:
+    """The build scripts of the manifest that are files of this crate. `build_script_escapes` names the others."""
+    return [p for p in manifest_facts(crate)["build"] if p.is_file() and crate.path in p.parents]
 
 
 def build_script_paths(crate: VendoredCrate) -> list[Path]:
@@ -299,17 +368,7 @@ def build_script_paths(crate: VendoredCrate) -> list[Path]:
     pin green — which is not hypothetical: 16 of the 141 build scripts in
     azul's tree already span more than one file.
     """
-    facts = manifest_facts(crate)
-    if facts["build_disabled"]:
-        return []
-    paths: list[Path] = []
-    declared = facts["build"]
-    if declared:
-        p = crate.path / declared
-        if p.is_file():
-            paths.append(p)
-    elif (crate.path / "build.rs").is_file():
-        paths.append(crate.path / "build.rs")
+    paths = _own_build_scripts(crate)
     if not paths:
         return []
     build_dir = crate.path / "build"
@@ -320,18 +379,9 @@ def build_script_paths(crate: VendoredCrate) -> list[Path]:
 
 
 def build_script_escapes(crate: VendoredCrate) -> list[str]:
-    """References from build-time code that resolve outside the crate directory."""
-    facts = manifest_facts(crate)
-    if facts["build_disabled"]:
-        return []
-    seeds = []
-    if facts["build"] and (crate.path / facts["build"]).is_file():
-        seeds.append(crate.path / facts["build"])
-    elif (crate.path / "build.rs").is_file():
-        seeds.append(crate.path / "build.rs")
-    if not seeds:
-        return []
-    return _follow_includes(crate.path, seeds)[1]
+    """References from build-time code that resolve outside the crate directory, and build scripts that the manifest names and that are not there."""
+    seeds = _own_build_scripts(crate)
+    return [str(p) for p in manifest_facts(crate)["build"] if p not in seeds] + _follow_includes(crate.path, seeds)[1]
 
 
 def proc_macro_paths(crate: VendoredCrate) -> list[Path]:
@@ -347,27 +397,13 @@ def proc_macro_paths(crate: VendoredCrate) -> list[Path]:
     """
     src = crate.path / "src"
     paths = set(src.rglob("*.rs")) if src.is_dir() else set()
-    lib = _lib_path(crate)
+    lib = manifest_facts(crate)["lib"]
     if lib is not None and lib.is_file() and src not in lib.parents:
         followed, _escapes = _follow_includes(crate.path, [lib])
         paths |= set(followed)
-    return sorted(paths)
-
-
-_LIB_SECTION_RE = re.compile(r'(?ms)^\[lib\]\s*$(.*?)(?=^\[|\Z)')
-_LIB_PATH_RE = re.compile(r'(?m)^\s*path\s*=\s*"([^"]+)"')
-
-
-def _lib_path(crate: VendoredCrate) -> Path | None:
-    """The file the manifest's `[lib] path` names, if it names one."""
-    mani = crate.path / "Cargo.toml"
-    if not mani.is_file():
-        return None
-    section = _LIB_SECTION_RE.search(mani.read_text(encoding="utf-8", errors="replace"))
-    if section is None:
-        return None
-    pm = _LIB_PATH_RE.search(section.group(1))
-    return (crate.path / pm.group(1)).resolve() if pm else None
+    # code beside src/ that a file in it takes in: `#[path = "../more.rs"] mod more;`
+    followed, _escapes = _follow_includes(crate.path, sorted(paths), data=False)
+    return sorted(paths | set(followed))
 
 
 def digest_files(root: Path, paths: list[Path]) -> str:
@@ -516,7 +552,6 @@ def merge_metadata(docs: list[dict]) -> dict:
 def load_metadata(paths: "Path | list[Path] | None" = None) -> dict:
     """`cargo metadata` output of every workspace that has a tracked lock: from the files given, else by invoking
     cargo for the manifest next to each tracked Cargo.lock."""
-    import json
     if isinstance(paths, Path):
         paths = [paths]
     files = [p for p in (paths or []) if p.is_file()]
@@ -538,59 +573,136 @@ def load_metadata(paths: "Path | list[Path] | None" = None) -> dict:
 # Source normalisation
 # --------------------------------------------------------------------------
 
-_COMMENT_LINE_RE = re.compile(r'//[^\n]*')
-_COMMENT_BLOCK_RE = re.compile(r'/\*.*?\*/', re.S)
+# Comments and strings have to be read together: `"https://x"` holds no comment, and `// "` opens no string. One of these three characters begins each.
+_TOKEN_BEGIN = re.compile(r"""[/"']""")
+_BLOCK_EDGE = re.compile(r'/\*|\*/')
+_RUST_STRING = re.compile(r'"(?:[^"\\]|\\.)*"', re.S)
+_RUST_CHAR = re.compile(r"'(?:[^'\\\n]|\\(?:u\{[0-9a-fA-F_]*\}|x[0-9a-fA-F]{2}|[^\n]))'")
+_RUST_RAW = re.compile(r'(?<!\w)[bc]?r(#*)\Z')
+_C_LINE = re.compile(r'//(?:\\\r?\n|[^\n])*')
+_C_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"', re.S)
+_C_CHAR = re.compile(r"'(?:[^'\\\n]|\\.)+'", re.S)
+_C_RAW = re.compile(r'R"([^()\\\s]{0,16})\(')
+
+
+def _tokens(text: str, rust: bool) -> "Iterator[tuple[str, int, int]]":
+    """(kind, start, end) of every comment, string and character. What has no end stays code, so that a scan sees it."""
+    at = 0
+    while (begin := _TOKEN_BEGIN.search(text, at)):
+        start, at = begin.start(), begin.end()
+        kind, end = _token(text, start, rust)
+        if end > start:
+            yield kind, start, end
+            at = end
+
+
+def _token(text: str, start: int, rust: bool) -> tuple[str, int]:
+    """The token that begins at `start`, and its end. The end is `start` when none begins there: a division, a lifetime, a string without an end."""
+    if text[start] == "/":
+        if text.startswith("//", start):
+            if not rust:
+                return "comment", _C_LINE.match(text, start).end()
+            end = text.find("\n", start)
+            return "comment", len(text) if end < 0 else end
+        if text.startswith("/*", start):
+            depth = 0
+            for edge in _BLOCK_EDGE.finditer(text, start):
+                if edge.group() == "*/":
+                    depth -= 1
+                elif rust or depth == 0:    # the comments of Rust nest, the ones of C do not
+                    depth += 1
+                if depth == 0:
+                    return "comment", edge.end()
+        return "", start
+    if text[start] == "'":
+        m = (_RUST_CHAR if rust else _C_CHAR).match(text, start)
+        return "char", m.end() if m else start
+    if rust and (raw := _RUST_RAW.search(text, max(0, start - 260), start)):    # rustc allows 255 signs
+        fence = '"' + raw.group(1)
+        end = text.find(fence, start + 1)
+        return "string", start if end < 0 else end + len(fence)
+    if not rust and start and (raw := _C_RAW.match(text, start - 1)):
+        fence = f'){raw.group(1)}"'
+        end = text.find(fence, start + 1)
+        return "string", start if end < 0 else end + len(fence)
+    m = (_RUST_STRING if rust else _C_STRING).match(text, start)
+    return "string", m.end() if m else start
+
+
+def _blank(text: str) -> str:
+    return re.sub(r'[^\n]', " ", text)
+
+
+def strip_comments(text: str, rust: bool = True) -> str:
+    """The text with spaces in the place of its comments: every other character stays where it was."""
+    out, last = [], 0
+    for kind, start, end in _tokens(text, rust):
+        if kind == "comment":
+            out += [text[last:start], _blank(text[start:end])]
+            last = end
+    return "".join(out) + text[last:]
+
+
+def _only_code(text: str) -> str:
+    """The same for the strings and characters: a brace that is left is a brace of the program."""
+    out, last = [], 0
+    for kind, start, end in _tokens(text, True):
+        if kind in ("comment", "string", "char"):
+            out += [text[last:start], _blank(text[start:end])]
+            last = end
+    return "".join(out) + text[last:]
+
+
+# The attributes under which rustc compiles an item for `--test` only. `cfg(not(test))`, `cfg(any(test, unix))` and `cfg_attr(test, …)` are not among
+# them: what stands under those is part of a normal build.
 _TEST_ATTR_RE = re.compile(
-    r'#\s*\[\s*(?:'
-    r'test'
-    r'|cfg\s*\(\s*test\s*\)'
-    r'|cfg\s*\([^)]*\btest\b[^)]*\)'
-    r'|cfg_attr\s*\(\s*test\s*,[^)]*\)'
-    r'|(?:tokio|async_std|rstest|proptest|quickcheck)\s*::\s*\w+'
-    r'|bench'
-    r')\s*\]')
+    r'#\s*\[\s*(?:test|bench|(?:tokio|async_std)\s*::\s*test|cfg\s*\(\s*(?:test|all\s*\(\s*test\s*(?:,[^()]*)?\))\s*\))\s*\]')
+_ATTR_RE = re.compile(r'\s*#\s*\[')
+_ITEM_RE = re.compile(r'\s*(?:pub\b\s*(?:\([^)]*\)\s*)?)?(?:fn|mod|impl|struct|enum|union|trait|use|const|static|type|unsafe|async|extern|macro_rules|let)\b')
+_CLOSED_BY = {"(": ")", "[": "]", "{": "}"}
 
 
-def _skip_to_item_body(text: str, start: int) -> int:
-    """From just past an attribute, find the `{` opening the item it applies to,
-    or the `;` ending it. Returns the index one past the item."""
-    i = start
-    n = len(text)
-    while i < n:
-        c = text[i]
-        if c == "#":                       # another attribute — keep scanning
-            i += 1
-            continue
-        if c == ";":                       # `#[test] fn f();` — item has no body
-            return i + 1
-        if c == "{":
-            break
-        i += 1
-    if i >= n:
-        return n
-    depth, in_str, in_chr, esc = 0, False, False, False
-    while i < n:
-        c = text[i]
-        if esc:
-            esc = False
-        elif c == "\\" and (in_str or in_chr):
-            esc = True
-        elif in_str:
-            if c == '"':
-                in_str = False
-        elif in_chr:
-            if c == "'":
-                in_chr = False
-        elif c == '"':
-            in_str = True
-        elif c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
+def _closing(code: str, start: int) -> int:
+    """The index after the bracket that closes the one at `start`."""
+    open_ = []
+    for i in range(start, len(code)):
+        c = code[i]
+        if c in _CLOSED_BY:
+            open_.append(_CLOSED_BY[c])
+        elif c in ")]}":
+            if c != open_.pop():
+                return start
+            if not open_:
                 return i + 1
+    return start
+
+
+def _end_of_item(code: str, start: int) -> int:
+    """From just past an attribute to the end of the one thing it applies to. In doubt the end is early: then more is read, never less."""
+    while (m := _ATTR_RE.match(code, start)):
+        end = _closing(code, m.end() - 1)
+        if end == m.end() - 1:
+            return start
+        start = end
+    item = _ITEM_RE.match(code, start) is not None
+    i = start
+    while i < len(code):
+        c = code[i]
+        if c in "([":
+            end = _closing(code, i)
+            if end == i:
+                return start
+            i = end
+            continue
+        if c == "{":
+            end = _closing(code, i)
+            return start if end == i else end
+        if c == ";":
+            return i + 1
+        if c in ")]}" or (c == "," and not item):   # a field, a variant or an argument
+            return i
         i += 1
-    return n
+    return start
 
 
 def strip_test_items(text: str) -> str:
@@ -605,19 +717,29 @@ def strip_test_items(text: str) -> str:
 
     Skipping them is safe in the other direction too: a payload hidden behind
     `#[cfg(test)]` genuinely does not execute during a dependency's build.
+    What is skipped is that one item and no character after it: the brackets are
+    counted in the code without its strings, characters and comments.
     """
+    if not _TEST_ATTR_RE.search(text):
+        return text
+    code = _only_code(text)
     out, last = [], 0
-    for m in _TEST_ATTR_RE.finditer(text):
+    for m in _TEST_ATTR_RE.finditer(code):
         if m.start() < last:
             continue
-        end = _skip_to_item_body(text, m.end())
+        end = _end_of_item(code, m.end())
         out.append(text[last:m.start()])
         last = end
     out.append(text[last:])
     return "".join(out)
 
 
-def normalise_source(text: str) -> str:
-    """Comments out, test items out — what is left is what runs at build time."""
-    text = _COMMENT_BLOCK_RE.sub("", _COMMENT_LINE_RE.sub("", text))
-    return strip_test_items(text)
+def normalise_source(text: str, suffix: str = ".rs") -> str:
+    """What runs at build time of a file with this ending: without comments, and in Rust without test items. A file of another language (a script in
+    Python or for a shell) is given back as it is."""
+    if suffix == ".rs":
+        return strip_test_items(strip_comments(text))
+    return strip_comments(text, rust=False) if suffix in C_SUFFIXES else text
+
+
+C_SUFFIXES = {".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".m", ".mm"}

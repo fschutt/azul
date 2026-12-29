@@ -936,7 +936,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["2.0.1:72791aecbc2d9a995618972a8625819c644e401474ee9f808cc7997946d0bb34"]
+reviewed = ["2.0.1:7dc696187cb54a1fbbe117afeddb64007c5caba55b024636b3ccb771457aa43a"]
 
 [crate."slab"]  # build-dependency
 allow = true
