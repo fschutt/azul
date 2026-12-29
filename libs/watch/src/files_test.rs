@@ -45,6 +45,12 @@ fn a_place_that_is_not_there_has_no_items() {
     assert_eq!(stamp(&folder.0.join("nothing")), None);
 }
 
+#[test]
+fn a_file_is_fresh_for_a_second_after_its_change() {
+    let stamp = (1, 5_000 * 1_000_000, 11);
+    assert_eq!([4_000, 5_000, 5_999, 6_000].map(|now| is_fresh(&stamp, now)), [true, true, true, false], "one from the future is fresh too");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_is_a_link_but_a_program_is_what_runs() {
