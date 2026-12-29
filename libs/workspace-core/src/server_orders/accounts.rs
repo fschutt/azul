@@ -119,7 +119,7 @@ fn seen_of(found: &Accounts, keep: &KeyPrint) -> Seen {
         for item in account.keys.iter().map(|key| item_of(&account.login, key)).filter(|item| item.id != keep.as_str()) {
             // one key for two accounts of the server is one thing with two names
             match entries.iter_mut().find(|entry| entry.item.id == item.id) {
-                Some(known) => known.item = Ref::new(RefKind::SshKey, item.id, format!("{}, {}", known.item.label, item.label)),
+                Some(known) => known.item.opens_too(account.login.as_str()),
                 None => entries.push(Entry { item, person: None, made_at: None }),
             }
         }

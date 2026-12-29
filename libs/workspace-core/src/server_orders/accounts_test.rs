@@ -102,8 +102,8 @@ fn a_look_lists_every_line_but_the_key_of_this_computer() {
     let seen = look(all()).unwrap();
     let [clara, ben, line] = &seen.entries[..] else { panic!("{seen:?}") };
     assert_eq!((clara.item.id.as_str(), ben.item.id.as_str()), (print(CLARA).as_str(), print(BEN).as_str()));
-    // one key of two accounts is one thing with two names
-    assert!(clara.item.label.contains("clara: ") && clara.item.label.contains("deploy: "), "{clara:?}");
+    // one key of two accounts is one thing with two names, and both can be read
+    assert!(clara.item.label.starts_with("clara, deploy: ssh-ed25519 "), "{clara:?}");
     assert!(line.item.id.starts_with("line-") && line.item.label.contains("nobody"), "{line:?}");
     assert_eq!((seen.cut, seen.passwords, seen.partial), (false, Passwords::KeysOnly, false));
     assert_eq!(seen.sessions, Sessions::Of(vec![print(CLARA).as_str().to_string(), "by-password".into(), "-".into()]));

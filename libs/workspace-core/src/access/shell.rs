@@ -715,7 +715,7 @@ impl ShellAccess<'_> {
         for line in read.lines.iter().filter(|l| l.print != keep) {
             // one key for two users of the server is one thing with two names
             match entries.iter_mut().find(|e| e.item.id == line.print) {
-                Some(known) => known.item = Ref::new(RefKind::SshKey, line.print.as_str(), format!("{}, {}", known.item.label, line.label)),
+                Some(known) => known.item.opens_too(&line.user),
                 None => entries.push(Entry { item: Ref::new(RefKind::SshKey, line.print.as_str(), line.label.as_str()), person: None, made_at: None }),
             }
         }
