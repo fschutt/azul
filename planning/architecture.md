@@ -1180,29 +1180,42 @@ flowchart TB
 
 ### 2.11 The map in detail
 
-**Contents** (`azlin-proto/src/placement/map.rs`): a tree **provider > datacenter > server > disk**, plus:
-- `cluster` (one map per cluster, `eu1`), `epoch` (strictly increasing), `prev` (BLAKE3[^blake3] of the previous epoch's
-  canonical bytes[^canonical-bytes], so nobody can fork the chain quietly[^hash-chain]) and `created_at`;
+**Contents** (`libs/cluster-map/src/map.rs`, a crate of its own, so that the apps check a map with the same code as the servers):
+a tree **datacenter > server > disk**, plus:
+- **the number of the form**, which stands before everything else. A program reads it before the fields and gives two different
+  answers: "this map is newer than this program, update it" and "broken, or not ours". The first one it gives only after the signature
+  was checked, or anybody could stop a program with a high number. The form is number 1. A field more is a new form; no program reads
+  an older one, and a field that the form does not have is refused;
+- `cluster` (one map per cluster, `eu1`), `epoch` (strictly increasing), `prev` (SHA-384 of the previous epoch's signed text,
+  so nobody can fork the chain quietly[^hash-chain]) and `created_at`;
+- `operator` (who runs the cluster, as an app shows it) and `root` (the hash of the root key, the same one that stands in an `azlin://`
+  text; it never changes along the chain);
 - `pg_bits` (14: 16,384 placement groups[^placement-group]), the storage classes with their rules (2.10),
   `meta_eligible` and the voter count (2.4);
 - `cluster_version` (the formats nodes may write, raised only by a finalize, 2.20) and `placement_version` (which
   placement function readers and writers use; it changes only with a planned map change);
-- the metadata groups' identity keys (2.4);
-- servers: id, datacenter, node key, WireGuard[^wireguard] key, addresses;
-- disks: id (never reused), server, serial (ties the map to the physical disk and the disk ledger), capacity,
-  `weight_milli` (1000 = a full share for its capacity; lower for an old or suspect disk);
-- `overrides`: explicit `(pg, position) -> disk` pins for balancing, empty until the balancer exists.
+- the metadata groups' identity keys (2.4), the payments keys, and the seeds (2.3);
+- servers: id, datacenter, signing key, the hash of its key for links and `azlin/1`, addresses (between the servers, and over UDP
+  for apps), and whether it was removed. A removed server stays listed: it never becomes a server again, and its key joins under no
+  other number;
+- disks: id (never reused), server, a tag that only the node can tell the serial from, capacity, `weight_milli` (1000 = a full share
+  for its capacity; lower for an old or suspect disk).
+
+A later form brings what has no use yet: `overrides` (explicit `(pg, position) -> disk` pins) comes with the balancer, the provider as
+a level above the datacenter with the first class that counts by it, and the anchors of a second region (2.10) with that region.
 
 A disk's weight is `capacity × weight_milli / 1000` while the disk is `In`, and 0 otherwise. A server's weight is the
 sum of its disks' weights, and a datacenter's weight is the sum of its servers' weights. A map of 3 datacenters × 3
 servers × 12 disks is about 15 KB and always travels whole.
 
 **Epochs and distribution**:
-- The map key (Ed25519[^ed25519], in AzCtl's Keychain[^keychain]) signs the canonical bytes under the domain
-  `azlin-map-v1`[^domain-string]. The offline root that signs releases vouches for each map-key generation. The payments
-  key never signs maps, so a stolen payments key cannot add a server.
+- The map key (suite 3: Ed25519[^ed25519] and ML-DSA-87, and both signatures must hold; in AzCtl's Keychain[^keychain]) signs the
+  text of the map, byte for byte as it travels, under the domain `azlin-map-v1`[^domain-string]. The root key vouches for each map-key
+  generation itself, so a stolen map key cannot name its successor. The payments key never signs maps, so a stolen payments key cannot
+  add a server.
 - Every reader checks the signature, that the epoch is higher than the last accepted one, and that `prev` matches. A map
-  that fails is ignored.
+  that fails is ignored. A node keeps the highest epoch and its hash on its own disks, not in the database that delivers the maps, so a
+  database restored from an old backup brings no old map back. "The database lists no map" and "the map cannot be read" are two answers.
 - AzCtl writes each signed epoch into the `ctl` database (4.1). Nodes read it there and cache the newest good map on
   their first data disk.
 - Every request and every node-to-node message carries the sender's epoch. A message with an older epoch gets
@@ -6713,9 +6726,6 @@ this design.
 
 [^canary-rollout]: A canary rollout releases a new version to a small share of the machines first and watches for
     errors before it goes to all of them. If the canary machines show problems, the rollout stops.
-
-[^canonical-bytes]: Canonical bytes are the one agreed byte representation of a data structure. When a signature or a
-    hash is computed over the canonical bytes, every party computes it over exactly the same bytes.
 
 [^capability]: In security, a capability is a token, or a signed statement, that gives whoever holds it one specific
     right, for example to read one object. Access is granted by handing out the capability instead of listing the

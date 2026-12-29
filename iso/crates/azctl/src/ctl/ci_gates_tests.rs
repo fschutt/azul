@@ -318,11 +318,6 @@ const ALL_UNCHECKED: &[(&str, &str, &str)] = &[
         "a list of names (X-DELTA-TESTFIX-10)",
     ),
     (
-        "iso/crates/azlin-proto/src/placement/map.rs",
-        "[(&str,Rule);6]",
-        "named struct constants (X-DELTA-TESTFIX-10)",
-    ),
-    (
         "iso/crates/azinit/src/s3d/state.rs",
         "StateFile",
         "the macro writes the enum and its ALL from one table: complete by construction (X-DELTA-TESTFIX-10)",

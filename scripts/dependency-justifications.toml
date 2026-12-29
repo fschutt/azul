@@ -977,6 +977,7 @@ azlin-creds = "azul's own crate (workspace member): credentials, certificates, m
 azlin-session = "azul's own crate (workspace member): the client's session: spend the token once, persist before use, retry the lost answer."
 azlin-wire = "azul's own crate (workspace member): the fields of every question and answer of the storage protocol azlin/1, for the server and the client."
 azlin-client = "azul's own crate (workspace member): the one client of an Azlin storage server over azlin/1, for the apps and azctl."
+azlin-cluster-map = "azul's own crate (workspace member): the signed map of a storage cluster, for the servers, azctl, the Workers and the apps."
 azlin-fn = "azul's own crate (workspace member): the side of a site in a server function that is a WebAssembly program of its own."
 azlin-doc-sync = "azul's own crate (workspace member): the merge core for documents several people edit; takes the hash role of azlin-crypto and nothing else."
 azlin-merkle = "azul's own crate (workspace member): the RFC 9162 Merkle tree and its inclusion and consistency proofs."

@@ -167,7 +167,7 @@ impl Placer {
         disks.sort_by_key(|k| k.id);
         disks.dedup_by_key(|k| k.id);
         let mut p = Placer {
-            rule: map.rule,
+            rule: map.rule(),
             dcs,
             servers,
             disks,

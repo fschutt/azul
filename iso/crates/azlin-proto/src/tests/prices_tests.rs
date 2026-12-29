@@ -2,9 +2,9 @@
 //! customer keeps the price of the version they bought until a change with notice moves it, and
 //! big tiers are sold only while the capacity covers their full quota.
 
-use crate::master::Trust;
+use crate::placement::fixture::{map_key, map_key_of, root, vouched};
 use crate::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
-use crate::placement::sign::{key_trust, MapKey, Refusal};
+use crate::placement::sign::{key_trust, MapKey, MapTrust, Refusal};
 use crate::prices::*;
 
 const T0: i64 = 1_791_255_600; // 2026-10-06T03:00:00Z
@@ -12,8 +12,8 @@ const DAY: i64 = 86_400;
 const TB: u64 = 1_000_000_000_000;
 const GB: u64 = 1_000_000_000;
 
-fn anchored(key: &MapKey) -> Trust {
-    key_trust(&[key.pin(0)], &[], &[key.root_row(T0)], false)
+fn anchored(key: &MapKey) -> MapTrust {
+    key_trust(Some(&root().id()), &[], &[vouched(key, T0)])
 }
 
 /// The user's ladder as version `version`, sold from `from`.
@@ -41,7 +41,7 @@ fn eur(l: &Ladder, tier: &str) -> TierPrice {
 
 /// One server of `n` 16 TB disks in `state`.
 fn one_server(n: u32, state: DiskState) -> ClusterMap {
-    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, T0);
+    let mut m = crate::placement::fixture::first("eu1", Rule::ONE_SERVER, T0);
     m.dcs.push(Dc {
         id: 1,
         name: "ams1".into(),
@@ -52,9 +52,8 @@ fn one_server(n: u32, state: DiskState) -> ClusterMap {
         dc: 1,
         name: "ams1-s1".into(),
         sign_pubkey: "c2lnbg==".into(),
-        state: Default::default(),
         cluster_addr: "10.0.0.1:7000".into(),
-        public_url: "https://b1.example".into(),
+        ..crate::placement::fixture::server(1, 1)
     });
     for id in 1..=n {
         m.disks.push(Disk {
@@ -194,7 +193,7 @@ fn a_tier_is_found_by_its_id_as_people_type_it_and_priced_by_months() {
 
 #[test]
 fn a_ladder_signed_by_the_operator_key_verifies() {
-    let key = MapKey::generate(0);
+    let key = map_key(0);
     let l = decided(1, T0);
     let row = sign_ladder(&key, &l, T0).expect("signs");
     assert_eq!(row.version, 1);
@@ -205,7 +204,7 @@ fn a_ladder_signed_by_the_operator_key_verifies() {
 
 #[test]
 fn an_unsigned_ladder_row_is_refused() {
-    let key = MapKey::generate(0);
+    let key = map_key(0);
     let mut row = sign_ladder(&key, &decided(1, T0), T0).expect("signs");
     row.sig = None;
     row.key_gen = None;
@@ -215,13 +214,13 @@ fn an_unsigned_ladder_row_is_refused() {
     );
     // without a trusted operator key nothing counts, signed or not
     let row = sign_ladder(&key, &decided(1, T0), T0).expect("signs");
-    let nobody = key_trust(&[], &[], &[], false);
+    let nobody = key_trust(None, &[], &[]);
     assert_eq!(verify_ladder(&nobody, &row, T0), Err(Refusal::NoTrustedKey));
 }
 
 #[test]
 fn a_ladder_whose_prices_a_turso_writer_changed_does_not_verify() {
-    let key = MapKey::generate(0);
+    let key = map_key(0);
     let trust = anchored(&key);
     let row = sign_ladder(&key, &decided(1, T0), T0).expect("signs");
     // a cheaper 20 TB tier written over the signed body
@@ -249,14 +248,14 @@ fn a_ladder_whose_prices_a_turso_writer_changed_does_not_verify() {
 
 #[test]
 fn a_ladder_signed_by_a_key_the_server_does_not_trust_is_refused() {
-    let key = MapKey::generate(0);
-    let other = MapKey::generate(0);
+    let key = map_key(0);
+    let other = map_key_of(&root(), 0, 9);
     let row = sign_ladder(&other, &decided(1, T0), T0).expect("signs");
     assert_eq!(
         verify_ladder(&anchored(&key), &row, T0),
         Err(Refusal::BadSignature { key_gen: 0 })
     );
-    let later = MapKey::generate(1);
+    let later = map_key(1);
     let row = sign_ladder(&later, &decided(1, T0), T0).expect("signs");
     assert_eq!(
         verify_ladder(&anchored(&key), &row, T0),
@@ -295,7 +294,7 @@ fn a_zero_price_a_missing_currency_or_a_duplicate_tier_is_invalid() {
     let mut window = ok.clone();
     window.active_until = Some(T0 - 1);
     assert!(window.validate().is_err(), "until before from");
-    let key = MapKey::generate(0);
+    let key = map_key(0);
     let bad = with_price(ok, "1TB", 0, 5999);
     assert!(
         sign_ladder(&key, &bad, T0).is_err(),
@@ -340,7 +339,7 @@ fn signed_book(key: &MapKey, ladders: &[Ladder], changes: &[PriceChange]) -> Boo
 
 #[test]
 fn the_active_ladder_is_the_newest_signed_one_that_has_started() {
-    let key = MapKey::generate(0);
+    let key = map_key(0);
     let mut v3 = decided(3, T0 + 20 * DAY);
     v3.active_until = Some(T0 + 25 * DAY);
     let book = signed_book(&key, &[decided(1, T0), decided(2, T0 + 10 * DAY), v3], &[]);
@@ -358,8 +357,8 @@ fn the_active_ladder_is_the_newest_signed_one_that_has_started() {
 
 #[test]
 fn a_refused_newest_row_falls_back_to_the_last_good_version() {
-    let key = MapKey::generate(0);
-    let other = MapKey::generate(0);
+    let key = map_key(0);
+    let other = map_key_of(&root(), 0, 9);
     let good = sign_ladder(&key, &decided(1, T0), T0).expect("signs");
     let mut unsigned = sign_ladder(&key, &decided(2, T0), T0).expect("signs");
     unsigned.sig = None;
@@ -374,7 +373,7 @@ fn a_refused_newest_row_falls_back_to_the_last_good_version() {
 
 #[test]
 fn a_tier_id_is_its_size_so_no_signed_version_can_change_a_quota() {
-    let key = MapKey::generate(0);
+    let key = map_key(0);
     let mut v2 = decided(2, T0 + DAY);
     v2.tiers[7].quota_bytes = 40 * TB as i64;
     assert!(v2.validate().is_err(), "20TB with 40 TB");
@@ -424,7 +423,7 @@ fn a_price_increase_for_existing_customers_needs_the_notice_period() {
 
 #[test]
 fn a_lock_keeps_its_price_until_a_scheduled_change_takes_effect() {
-    let key = MapKey::generate(0);
+    let key = map_key(0);
     let v2 = with_price(decided(2, T0 + DAY), "1TB", 699, 6999);
     let effective = T0 + 5 * DAY + NOTICE_DAYS.to_i64() * DAY;
     let book = signed_book(
@@ -450,7 +449,7 @@ fn a_lock_keeps_its_price_until_a_scheduled_change_takes_effect() {
 
 #[test]
 fn a_lock_gets_the_current_price_when_that_is_lower() {
-    let key = MapKey::generate(0);
+    let key = map_key(0);
     let v2 = with_price(decided(2, T0 + DAY), "1TB", 499, 4999);
     let book = signed_book(&key, &[decided(1, T0), v2], &[]);
     let l = book.locked(1, "1TB", "EUR", T0 + 2 * DAY).expect("held");
@@ -460,7 +459,7 @@ fn a_lock_gets_the_current_price_when_that_is_lower() {
 
 #[test]
 fn a_lock_of_a_tier_a_later_ladder_dropped_renews_until_a_change_ends_it() {
-    let key = MapKey::generate(0);
+    let key = map_key(0);
     let mut v2 = decided(2, T0 + DAY);
     v2.tiers.retain(|t| t.id != "20TB");
     let effective = T0 + NOTICE_DAYS.to_i64() * DAY;
@@ -589,7 +588,7 @@ fn the_fill_alert_fires_when_a_big_tier_trends_toward_full() {
 
 #[test]
 fn a_competitor_table_counts_only_as_the_operator_signed_it() {
-    let key = MapKey::generate(0);
+    let key = map_key(0);
     let table = crate::ladder::seed_competitors();
     let row = sign_competitors(&key, &table, T0).expect("signs");
     assert_eq!(
@@ -751,7 +750,7 @@ fn a_frozen_row_without_its_rate_or_outside_its_converted_range_is_invalid() {
 
 #[test]
 fn the_rates_are_signed_with_the_prices() {
-    let key = MapKey::generate(0);
+    let key = map_key(0);
     let l = frozen(&decided(1, T0), &["PLN", "CHF"]);
     let row = sign_ladder(&key, &l, T0).expect("signs");
     assert_eq!(verify_ladder(&anchored(&key), &row, T0), Ok(l.clone()));
@@ -774,7 +773,7 @@ fn the_rates_are_signed_with_the_prices() {
 
 #[test]
 fn a_renewal_in_zloty_keeps_its_zloty_price_and_gets_todays_when_lower() {
-    let key = MapKey::generate(0);
+    let key = map_key(0);
     let v1 = frozen(&decided(1, T0), &["PLN"]);
     let conv = CurrencyConverter::default()
         .with_rate("PLN", 4_100_000, "2026-11-02", "the operator")
