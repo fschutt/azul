@@ -564,6 +564,40 @@ internal object AzulLibrary {
 }
 "#;
 
+/// The constant `LIBAZUL` of `azul.jl`, which every `ccall` names.
+pub fn julia_library(b: &mut CodeBuilder) {
+    emit(b, &JULIA.replace("{MACOS}", &quoted(&MACOS_LIB_DIRS, '"', ", ")));
+}
+
+const JULIA: &str = r#"# The libazul that `ccall` opens at the first call: the file that AZUL_LIB names,
+# the one in the folder that AZ_LIB_DIR names, the one next to this file, or the
+# one of the system. The current folder is not looked into: a file that lies there
+# by chance would run with the rights of the person. (Windows and macOS would look
+# there for a name without a folder.)
+function _az_library()
+    named = get(ENV, "AZUL_LIB", "")
+    isempty(named) || return named
+    file = Sys.iswindows() ? "azul.dll" : Sys.isapple() ? "libazul.dylib" : "libazul.so"
+    dirs = String[@__DIR__]
+    dir = get(ENV, "AZ_LIB_DIR", "")
+    isempty(dir) || pushfirst!(dirs, abspath(dir))
+    if Sys.isapple()
+        append!(dirs, split(get(ENV, "DYLD_LIBRARY_PATH", ""), ':'; keepempty = false))
+        append!(dirs, [{MACOS}])
+    elseif Sys.iswindows()
+        append!(dirs, filter(isabspath, split(get(ENV, "PATH", ""), ';'; keepempty = false)))
+    end
+    for dir in dirs
+        path = joinpath(dir, file)
+        isfile(path) && return path
+    end
+    # Not there: the error of the first call then names the place next to this file.
+    (Sys.iswindows() || Sys.isapple()) && return joinpath(@__DIR__, file)
+    return file
+end
+const LIBAZUL = _az_library()
+"#;
+
 #[cfg(test)]
 #[path = "library_search_test.rs"]
 mod library_search_test;
