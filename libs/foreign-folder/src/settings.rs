@@ -3,7 +3,10 @@
 //!
 //! An `include.path` is not followed: it can name any file of the machine.
 
-use std::{fmt, ops::Deref, sync::Arc};
+use std::{collections::HashMap, fmt, ops::Deref, sync::Arc};
+
+/// The longest name of a section and of a part. A part can be a path or an address. Names are compared at every look for a setting.
+const LONGEST_NAME: usize = 4_096;
 
 /// What stands above settings: `remote` or `origin` of `[remote "origin"]`. All settings below one line have the same text and not a copy each, because a file
 /// of 1 MB can have one name of 500 KB with 260,000 short lines below it.
@@ -75,6 +78,7 @@ pub struct Fault {
 pub enum Wrong {
     /// `[` without a name or without its end.
     Section,
+    LongName,
     /// A line outside of a section, or one that begins with no letter.
     Name,
     /// A quote without its end, or `\` before a sign that has no meaning there.
@@ -85,6 +89,7 @@ impl fmt::Display for Fault {
     fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
         let what = match self.what {
             Wrong::Section => "no name of a section",
+            Wrong::LongName => "the name of a section is too long",
             Wrong::Name => "no name of a setting",
             Wrong::Value => "a value that does not end or is no text",
         };
@@ -215,6 +220,9 @@ impl Settings {
                 '#' | ';' => signs.to_the_end_of_the_line(),
                 '[' => {
                     let (section, part) = signs.section()?;
+                    if section.len().max(part.as_ref().map_or(0, String::len)) > LONGEST_NAME {
+                        return Err(signs.fault(Wrong::LongName));
+                    }
                     at = Some((section.into(), part.map(Shared::from)));
                 }
                 sign if sign.is_ascii_alphabetic() => {
@@ -280,11 +288,21 @@ impl Settings {
 
     /// The names of the parts of a section, each once, in their order: the remotes for `remote`.
     pub fn parts(&self, section: &str) -> Vec<&str> {
-        let mut found: Vec<&str> = Vec::new();
-        for part in self.0.iter().filter(|one| one.section == section).filter_map(|one| one.part.as_deref()) {
-            if !found.contains(&part) {
-                found.push(part);
+        self.by_part(section).into_iter().map(|(part, _)| part).collect()
+    }
+
+    /// The same, each with its settings. For whoever needs something of every part: [`Settings::all`] goes through the whole list for each, and a file of 4 MB
+    /// can have 260,000 parts.
+    pub fn by_part(&self, section: &str) -> Vec<(&str, Vec<&Setting>)> {
+        let mut found: Vec<(&str, Vec<&Setting>)> = Vec::new();
+        let mut places = HashMap::new();
+        for one in self.0.iter().filter(|one| one.section == section) {
+            let Some(part) = one.part.as_deref() else { continue };
+            let place = *places.entry(part).or_insert(found.len());
+            if place == found.len() {
+                found.push((part, Vec::new()));
             }
+            found[place].1.push(one);
         }
         found
     }

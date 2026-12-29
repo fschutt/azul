@@ -23,7 +23,7 @@ use std::{
     time::Duration,
 };
 
-use crate::git_config::{Fault, Settings};
+use crate::git_config::{Fault, Setting, Settings};
 
 /// For `git status` and `git diff`: a submodule is judged by the commit it is at, and no git looks into its files.
 pub static NOT_IN_SUBMODULES: &str = "--ignore-submodules=dirty";
@@ -394,8 +394,8 @@ fn of_the_person(folder: &Path, real: &Settings) -> Result<Settings, Trouble> {
 fn question_of_the_person(folder: &Path, real: &Settings) -> Result<(Shadow, Command), Trouble> {
     let shadow = Shadow::new()?;
     let mut known = Settings::default();
-    for remote in real.parts("remote") {
-        real.all("remote", Some(remote), "url").into_iter().filter_map(|one| one.value.as_deref()).for_each(|url| known.put("remote", Some(remote), "url", url));
+    for (remote, all) in real.by_part("remote") {
+        all.iter().filter(|one| one.name == "url").filter_map(|one| one.value.as_deref()).for_each(|url| known.put("remote", Some(remote), "url", url));
     }
     shadow.filled(&known, None, "ref: refs/heads/main\n")?;
     let refs = shadow.0.join("refs");
@@ -407,8 +407,11 @@ fn question_of_the_person(folder: &Path, real: &Settings) -> Result<(Shadow, Com
 
 /// The rules of settings that say one address for another: `[url "git@github.com:"] insteadOf = gh:`.
 fn rules(settings: &Settings) -> Vec<(&str, &str)> {
-    let of = |base| settings.all("url", Some(base), "insteadof").into_iter().filter_map(move |one| one.value.as_deref().map(|start| (start, base)));
-    settings.parts("url").into_iter().flat_map(of).collect()
+    let mut found = Vec::new();
+    for (base, all) in settings.by_part("url") {
+        found.extend(all.into_iter().filter(|one| one.name == "insteadof").filter_map(|one| one.value.as_deref()).map(|start| (start, base)));
+    }
+    found
 }
 
 /// An address by these rules: the one with the longest start counts, as for git.
@@ -964,18 +967,18 @@ fn settings_for_git(real: &Settings, person: &Settings, files: Files, whose: Who
     }
     // The part of a remote that says where it is. No program of it (`uploadpack`, `vcs`) and no proxy.
     let (own_rules, more) = (rules(real), rules(person));
-    for remote in real.parts("remote") {
+    for (remote, all) in real.by_part("remote") {
         for name in ["url", "pushurl"] {
-            for url in real.all("remote", Some(remote), name).into_iter().filter_map(|one| one.value.as_deref()) {
+            for url in all.iter().filter(|one| one.name == name).filter_map(|one| one.value.as_deref()) {
                 let short = || is_short(url).then(|| by_rules(url, &more)).flatten();
                 own.put("remote", Some(remote), name, &by_rules(url, &own_rules).or_else(short).unwrap_or_else(|| url.to_string()));
             }
         }
-        real.all("remote", Some(remote), "fetch").into_iter().filter_map(|one| one.value.as_deref()).for_each(|rule| own.put("remote", Some(remote), "fetch", rule));
+        all.iter().filter(|one| one.name == "fetch").filter_map(|one| one.value.as_deref()).for_each(|rule| own.put("remote", Some(remote), "fetch", rule));
     }
-    for branch in real.parts("branch") {
+    for (branch, all) in real.by_part("branch") {
         for name in ["remote", "merge"] {
-            real.all("branch", Some(branch), name).into_iter().filter_map(|one| one.value.as_deref()).for_each(|value| own.put("branch", Some(branch), name, value));
+            all.iter().filter(|one| one.name == name).filter_map(|one| one.value.as_deref()).for_each(|value| own.put("branch", Some(branch), name, value));
         }
     }
     if whose == Whose::Person {
@@ -1175,7 +1178,7 @@ impl LeftOut {
     }
 
     /// A setting for logins of the repository, by its name. The address in it can hold one too.
-    fn in_repository(one: &crate::git_config::Setting) -> LeftOut {
+    fn in_repository(one: &Setting) -> LeftOut {
         let plain = |part: &str| match part.split_once("://") {
             Some((way, rest)) => {
                 let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));

@@ -429,23 +429,22 @@ pub struct Module {
 /// The submodules of a commit that are fetched with it. One with `update = none` is not among them, and neither is one that `.gitmodules` does not name:
 /// git and cargo leave them out too. `from` is the address of the repository, for an address like `../napi.git`.
 pub fn modules(objects: &Objects, tree: &Tree, from: &Address) -> Result<Vec<Module>, Refused> {
-    let commits: Vec<(&String, Id)> = tree.0.iter().filter_map(|(path, what)| if let What::Module(id) = what { Some((path, *id)) } else { None }).collect();
     let id = match tree.0.get(".gitmodules") {
-        Some(What::File(id) | What::Program(id)) if !commits.is_empty() => *id,
+        Some(What::File(id) | What::Program(id)) if tree.0.values().any(|what| matches!(what, What::Module(_))) => *id,
         Some(_) | None => return Ok(Vec::new()),
     };
     let text = objects.read(id, ObjectKind::Blob, LARGEST_MODULES, ".gitmodules")?;
     let settings = Settings::read(&String::from_utf8_lossy(&text)).map_err(|fault| Refused::Modules(fault.to_string()))?;
     let mut found = Vec::new();
-    for name in settings.parts("submodule") {
-        let of = |what: &str| settings.last("submodule", Some(name), what);
-        let Some((path, commit)) = of("path").and_then(|path| commits.iter().find(|(at, _)| at.as_str() == path)) else { continue };
+    for (_, all) in settings.by_part("submodule") {
+        let of = |what: &str| all.iter().rev().find(|one| one.name == what).and_then(|one| one.value.as_deref());
+        let Some((path, What::Module(commit))) = of("path").and_then(|path| tree.0.get_key_value(path)) else { continue };
         if of("update") == Some("none") {
             continue;
         }
         let address = of("url").ok_or_else(|| Refused::Modules(format!("{path} has no address")))?;
         let address = from.join(address).map_err(|why: Fetching| Refused::Modules(format!("{path}: {why}")))?;
-        found.push(Module { path: (*path).clone(), address, commit: *commit });
+        found.push(Module { path: path.clone(), address, commit: *commit });
     }
     Ok(found)
 }
