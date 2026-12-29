@@ -17,6 +17,7 @@ use super::{
         },
         common::compose::{ComposeAction, ComposeSequencer},
     },
+    clipboard::SourceId,
     defines,
     defines::*,
     WaylandWindow,
@@ -2659,22 +2660,22 @@ unsafe fn destroy_primary_offer_raw(
 /// The compositor (on behalf of the pasting client) pulls our selected text.
 extern "C" fn primary_selection_source_send(
     _data: *mut c_void,
-    _source: *mut zwp_primary_selection_source_v1,
+    source: *mut zwp_primary_selection_source_v1,
     _mime: *const c_char,
     fd: i32,
 ) {
-    let text = super::clipboard::native_primary_text().unwrap_or_default();
+    let text = super::clipboard::native_primary_text_of(SourceId::of(source)).unwrap_or_default();
     write_all_then_close(fd, text.as_bytes());
 }
 
-/// Another client claimed the primary selection: stop serving, and release our
-/// source (both halves, like every destructor here).
+/// Another client or another window of ours claimed the primary selection: stop serving what this
+/// source offered, and release it (both halves, like every destructor here).
 extern "C" fn primary_selection_source_cancelled(
     data: *mut c_void,
     source: *mut zwp_primary_selection_source_v1,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    super::clipboard::clear_native_primary();
+    super::clipboard::primary_cancelled(SourceId::of(source));
     if window.primary_selection_source == source {
         window.primary_selection_source = std::ptr::null_mut();
     }
@@ -2698,7 +2699,7 @@ extern "C" fn data_source_target(
 /// The compositor (on behalf of the pasting client) pulls our copy text.
 extern "C" fn data_source_send(
     _data: *mut c_void,
-    _source: *mut wl_data_source,
+    source: *mut wl_data_source,
     mime: *const c_char,
     fd: i32,
 ) {
@@ -2708,7 +2709,8 @@ extern "C" fn data_source_send(
     } else {
         unsafe { CStr::from_ptr(mime).to_str().unwrap_or_default().to_owned() }
     };
-    let bytes = super::clipboard::native_copy_bytes(&requested).unwrap_or_default();
+    let bytes =
+        super::clipboard::native_copy_bytes(SourceId::of(source), &requested).unwrap_or_default();
     // Log empty serves because clipboard managers (e.g., klipper) may reclaim the selection.
     crate::plog_info!(
         "[wl-clipboard] send: peer asked for '{}', serving {} byte(s)",
@@ -2742,10 +2744,10 @@ fn write_all_then_close(fd: i32, bytes: &[u8]) {
     unsafe { libc::close(fd) };
 }
 
-/// Clears local selection ownership when another client claims the clipboard.
+/// Another client or another window of ours claimed the clipboard: what this source offered is over.
 extern "C" fn data_source_cancelled(data: *mut c_void, source: *mut wl_data_source) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    super::clipboard::clear_native_copy();
+    super::clipboard::copy_cancelled(SourceId::of(source));
     if window.clipboard_source == source {
         window.clipboard_source = std::ptr::null_mut();
     }

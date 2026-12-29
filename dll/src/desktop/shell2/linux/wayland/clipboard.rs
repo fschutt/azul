@@ -8,10 +8,12 @@
 //! Because each window opens its own `wl_display` connection, [`route_selection`] resolves the
 //! originating window's seat, data device, and input serial.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use rich_clipboard::{ClipboardItem, ClipboardPayload, Flavor, Platform};
 
 use super::super::super::common::{
-    clipboard::{bytes_offered_as, offered_names, ClipboardCopy, Published, Secrecy},
+    clipboard::{bytes_offered_as, ClipboardCopy, Published, Secrecy},
     debug_server::LogCategory,
 };
 use crate::{
@@ -25,48 +27,119 @@ pub fn get_clipboard_content(asking: Option<LinuxWindowId>) -> Option<String> {
 
 // Native wl_data_device clipboard
 
-/// Payload currently offered on the native Wayland selection (`Some` while we own it).
+/// The object that offers one copy to the compositor: a `wl_data_source` or a `zwp_primary_selection_source_v1`.
+///
+/// Every copy makes a new one. libwayland delivers messages only for objects that still exist, and no two of them have the
+/// same address, whichever window they belong to: so the address names the copy that a message is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SourceId(usize);
+
+impl SourceId {
+    /// The object behind a pointer that libwayland gave out. A null pointer is the name of no copy.
+    pub(super) fn of<T>(source: *mut T) -> Self {
+        Self(source as usize)
+    }
+}
+
+/// What became of the attempt to take a selection.
+#[must_use = "what nobody offers must not stay here for the next paste"]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Claim {
+    /// The compositor was asked, and this object offers the copy.
+    Taken(SourceId),
+    /// The window has no data device or no input serial yet, or the object could not be made.
+    NotTaken,
+}
+
+/// What one source offers.
+struct Offered<T> {
+    by: SourceId,
+    what: T,
+}
+
+/// The copy that this process offers, for the programs that will ask for it. All windows share it, and each window hears from the
+/// compositor on a connection of its own.
+///
+/// A copy is kept only together with the source that offers it, and a message about a source reaches only the copy of that
+/// source. Example: a person copies in window A and then cuts in window B. Now the compositor tells A that its source is
+/// `cancelled`. That is about the text of A, and the text of B, which is nowhere else any more, stays.
+struct Parked<T>(Mutex<Option<Offered<T>>>);
+
+impl<T> Parked<T> {
+    const fn empty() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// The lock also after a panic elsewhere: the value is replaced as a whole and is never half written.
+    fn lock(&self) -> MutexGuard<'_, Option<Offered<T>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `what` is offered by `by` from now on. The copy from before is gone, and with it what its source could still say.
+    fn put(&self, by: SourceId, what: T) {
+        *self.lock() = Some(Offered { by, what });
+    }
+
+    /// Nobody offers a copy any more.
+    fn forget(&self) {
+        *self.lock() = None;
+    }
+
+    /// The compositor cancelled `source`. A copy of another source stays.
+    fn cancelled(&self, source: SourceId) {
+        let mut held = self.lock();
+        if held.as_ref().is_some_and(|offered| offered.by == source) {
+            *held = None;
+        }
+    }
+
+    /// Looks at the copy, for a paste inside this process.
+    fn read<R>(&self, look: impl FnOnce(&T) -> Option<R>) -> Option<R> {
+        self.lock().as_ref().and_then(|offered| look(&offered.what))
+    }
+
+    /// Looks at the copy for a program that asks `source` for it. `None` when `source` offers another copy than the one that is
+    /// here now.
+    fn read_from<R>(&self, source: SourceId, look: impl FnOnce(&T) -> Option<R>) -> Option<R> {
+        self.lock()
+            .as_ref()
+            .filter(|offered| offered.by == source)
+            .and_then(|offered| look(&offered.what))
+    }
+
+    /// The source that offers the copy.
+    fn source(&self) -> Option<SourceId> {
+        self.lock().as_ref().map(|offered| offered.by)
+    }
+}
+
+/// The copy on the native Wayland selection, `Some` while we own it.
 ///
 /// Stores the full multi-flavor [`ClipboardPayload`] (unlike X11's single-target fallback) so
 /// `wl_data_source.offer` can advertise rich formats (`text/rtf`, `text/html`, `text/plain`) and
-/// `events::data_source_send` serves whichever MIME type the peer selects; cleared on cancellation.
-static NATIVE_COPY: std::sync::Mutex<Option<ClipboardPayload>> = std::sync::Mutex::new(None);
+/// `events::data_source_send` serves whichever MIME type the peer selects.
+static NATIVE_COPY: Parked<ClipboardPayload> = Parked::empty();
 
-/// Bytes to serve for `mime` while owning the selection ([`bytes_offered_as`]).
-pub(super) fn native_copy_bytes(mime: &str) -> Option<Vec<u8>> {
-    let guard = NATIVE_COPY.lock().ok()?;
-    let payload = guard.as_ref()?;
-    bytes_offered_as(payload, mime).map(<[u8]>::to_vec)
-}
-
-/// Every mime type to advertise for the selection we are about to take ([`offered_names`]).
-pub(super) fn native_copy_mimes() -> Vec<String> {
-    let Ok(guard) = NATIVE_COPY.lock() else {
-        return Vec::new();
-    };
-    guard.as_ref().map(offered_names).unwrap_or_default()
+/// Bytes for a program that asks `source` for `mime` ([`bytes_offered_as`]).
+pub(super) fn native_copy_bytes(source: SourceId, mime: &str) -> Option<Vec<u8>> {
+    NATIVE_COPY.read_from(source, |payload| {
+        bytes_offered_as(payload, mime).map(<[u8]>::to_vec)
+    })
 }
 
 /// Plain-text view of [`NATIVE_COPY`] served to callers requesting a string.
 pub(super) fn native_copy_text() -> Option<String> {
-    let guard = NATIVE_COPY.lock().ok()?;
-    let payload = guard.as_ref()?;
-    rich_clipboard::decode_payload(payload)
-        .ok()?
-        .plain_text()
-        .map(str::to_owned)
+    NATIVE_COPY.read(|payload| {
+        rich_clipboard::decode_payload(payload)
+            .ok()?
+            .plain_text()
+            .map(str::to_owned)
+    })
 }
 
-/// Do we still hold a payload for a selection we took?
-pub(super) fn owns_native_copy() -> bool {
-    NATIVE_COPY.lock().is_ok_and(|g| g.is_some())
-}
-
-/// Clears [`NATIVE_COPY`] after selection ownership loss (source cancelled).
-pub(super) fn clear_native_copy() {
-    if let Ok(mut g) = NATIVE_COPY.lock() {
-        *g = None;
-    }
+/// The compositor cancelled `source`: the copy it offered is over, and no other one.
+pub(super) fn copy_cancelled(source: SourceId) {
+    NATIVE_COPY.cancelled(source);
 }
 
 // --- Which window's seat a clipboard request belongs to ---
@@ -81,6 +154,8 @@ pub(super) struct SeatWindow {
     pub focused: bool,
     /// The most recent pointer-button / key-press serial this window saw.
     pub last_input_serial: u32,
+    /// The source with which this window last offered a copy.
+    pub source: SourceId,
 }
 
 /// Select the window whose seat owns a clipboard request, avoiding unstable `HashMap` iteration order:
@@ -127,6 +202,7 @@ fn seat_windows(skip: Option<LinuxWindowId>) -> Vec<SeatWindow> {
                 id,
                 focused: w.common.current_window_state().window_focused,
                 last_input_serial: w.last_input_serial,
+                source: SourceId::of(w.clipboard_source),
             });
         }
     }
@@ -152,34 +228,36 @@ fn with_wayland_window<R>(
 
 /// Puts `copy` on the Wayland selection with every flavour, or on the X11 clipboard when the compositor gives no selection.
 pub(crate) fn write_copy(asking: Option<LinuxWindowId>, copy: &ClipboardCopy) -> Published {
-    publish(copy, || {
-        with_wayland_window(asking, |w| w.wayland_set_selection()) == Some(true)
+    publish(copy, |payload| {
+        with_wayland_window(asking, |w| w.wayland_set_selection(payload)).unwrap_or(Claim::NotTaken)
     })
 }
 
 /// Like [`write_copy`], acting directly on `window` to avoid a second `&mut` borrow through the registry.
 pub(crate) fn write_copy_on(window: &mut super::WaylandWindow, copy: &ClipboardCopy) -> Published {
-    publish(copy, || window.wayland_set_selection())
+    publish(copy, |payload| window.wayland_set_selection(payload))
 }
 
-/// Parks `copy` for the peers that will ask for it (`data_source_send`) and claims the selection with `claim`.
+/// Claims the selection with `claim` and keeps `copy` for the programs that will ask its source for it (`data_source_send`).
 ///
 /// The mark of a secret is one of the flavours, so it is offered with the others.
-fn publish(copy: &ClipboardCopy, claim: impl FnOnce() -> bool) -> Published {
-    if let Ok(mut parked) = NATIVE_COPY.lock() {
-        *parked = Some(copy.payload().clone());
+fn publish(copy: &ClipboardCopy, claim: impl FnOnce(&ClipboardPayload) -> Claim) -> Published {
+    match claim(copy.payload()) {
+        Claim::Taken(source) => {
+            NATIVE_COPY.put(source, copy.payload().clone());
+            log_debug!(
+                LogCategory::Resources,
+                "[Wayland Clipboard] native wl_data_source selection taken: {:?}",
+                copy
+            );
+            Published::Done
+        }
+        Claim::NotTaken => {
+            // The new copy goes another way. A paste must not be answered with the one from before.
+            NATIVE_COPY.forget();
+            xwayland_write_fallback(copy)
+        }
     }
-    if claim() {
-        log_debug!(
-            LogCategory::Resources,
-            "[Wayland Clipboard] native wl_data_source selection taken: {:?}",
-            copy
-        );
-        return Published::Done;
-    }
-    // Not ours: a paste must not be answered with it, and a secret must not lie here.
-    clear_native_copy();
-    xwayland_write_fallback(copy)
 }
 
 /// XWayland write fallback delegated to `x11/clipboard.rs` worker to avoid UI-thread X round trips.
@@ -202,10 +280,8 @@ fn xwayland_write_fallback(copy: &ClipboardCopy) -> Published {
 /// Read all clipboard flavors, answering locally when we own the selection to avoid blocking the
 /// single-threaded event loop in `receive()`.
 pub(crate) fn read_payload(asking: Option<LinuxWindowId>) -> Option<ClipboardPayload> {
-    if let Ok(guard) = NATIVE_COPY.lock() {
-        if let Some(payload) = guard.as_ref() {
-            return Some(payload.clone());
-        }
+    if let Some(payload) = NATIVE_COPY.read(|payload| Some(payload.clone())) {
+        return Some(payload);
     }
     if let Some(Some(payload)) = with_wayland_window(asking, |w| w.read_wayland_selection_payload())
     {
@@ -218,10 +294,8 @@ pub(crate) fn read_payload(asking: Option<LinuxWindowId>) -> Option<ClipboardPay
 /// The same as [`read_payload`], on a window the caller already holds. See
 /// [`write_copy_on`] for why that matters.
 pub(crate) fn read_payload_on(window: &mut super::WaylandWindow) -> Option<ClipboardPayload> {
-    if let Ok(guard) = NATIVE_COPY.lock() {
-        if let Some(payload) = guard.as_ref() {
-            return Some(payload.clone());
-        }
+    if let Some(payload) = NATIVE_COPY.read(|payload| Some(payload.clone())) {
+        return Some(payload);
     }
     if let Some(payload) = window.read_wayland_selection_payload() {
         return Some(payload);
@@ -326,7 +400,15 @@ pub(super) fn note_global(interface: &str) {
     }
 }
 
+/// Whether a window that stays open offers the copy itself.
+fn is_offered_by_one_of(source: SourceId, windows: &[SeatWindow]) -> bool {
+    windows.iter().any(|w| w.source == source)
+}
+
 /// Hand clipboard ownership to a surviving Wayland window when the owning window closes.
+///
+/// The copy of a window that stays open is left alone: a claim for it with the older serial of a third window may be cancelled at
+/// once, and the copy would go with it.
 ///
 /// Each window holds an independent `wl_display` connection; when the last window closes, logs
 /// whether a data-control clipboard manager can persist the selection (Wayland has no ICCCM
@@ -334,10 +416,13 @@ pub(super) fn note_global(interface: &str) {
 pub(super) fn hand_off_selection(closing: LinuxWindowId) {
     use crate::desktop::shell2::linux::{registry, LinuxWindow};
 
-    if !owns_native_copy() {
+    let Some(source) = NATIVE_COPY.source() else {
+        return;
+    };
+    let candidates = seat_windows(Some(closing));
+    if is_offered_by_one_of(source, &candidates) {
         return;
     }
-    let candidates = seat_windows(Some(closing));
     let Some(heir) = route_selection(None, &candidates) else {
         // Last window closing: persistence past process exit depends on an external clipboard manager.
         if DATA_CONTROL_SEEN.lock().is_ok_and(|g| *g) {
@@ -355,38 +440,49 @@ pub(super) fn hand_off_selection(closing: LinuxWindowId) {
                  makes a copy outlive the app."
             );
         }
-        clear_native_copy();
+        NATIVE_COPY.forget();
         return;
     };
-    let took = unsafe { registry::get_window(heir) }
+    let Some(payload) = NATIVE_COPY.read(|payload| Some(payload.clone())) else {
+        return;
+    };
+    let claim = unsafe { registry::get_window(heir) }
         .map(|ptr| match unsafe { &mut *ptr } {
-            LinuxWindow::Wayland(w) => w.wayland_set_selection(),
-            LinuxWindow::X11(_) => false,
+            LinuxWindow::Wayland(w) => w.wayland_set_selection(&payload),
+            LinuxWindow::X11(_) => Claim::NotTaken,
         })
-        .unwrap_or(false);
+        .unwrap_or(Claim::NotTaken);
+    match claim {
+        Claim::Taken(source) => NATIVE_COPY.put(source, payload),
+        // Other programs cannot have it any more. A paste inside this process still can.
+        Claim::NotTaken => {}
+    }
     plog_info!(
-        "[wl-clipboard] selection handed from closing window {} to window {}: {}",
+        "[wl-clipboard] selection handed from closing window {} to window {}: {:?}",
         closing,
         heir,
-        took
+        claim
     );
 }
 
 // --- Native primary selection (middle-click paste) ---
 
-/// Text offered on the native Wayland primary selection while owned by this process.
-static NATIVE_PRIMARY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The text on the native Wayland primary selection, `Some` while we own it. Kept like [`NATIVE_COPY`].
+static NATIVE_PRIMARY: Parked<String> = Parked::empty();
 
-/// The text served to pasting clients while we own the primary selection.
+/// The selected text, for a middle click inside this process.
 pub(super) fn native_primary_text() -> Option<String> {
-    NATIVE_PRIMARY.lock().ok().and_then(|g| g.clone())
+    NATIVE_PRIMARY.read(|text| Some(text.clone()))
 }
 
-/// Primary-selection ownership lost.
-pub(super) fn clear_native_primary() {
-    if let Ok(mut g) = NATIVE_PRIMARY.lock() {
-        *g = None;
-    }
+/// The selected text for a program that asks `source` for it.
+pub(super) fn native_primary_text_of(source: SourceId) -> Option<String> {
+    NATIVE_PRIMARY.read_from(source, |text| Some(text.clone()))
+}
+
+/// The compositor cancelled `source`: the selected text it offered is over, and no other one.
+pub(super) fn primary_cancelled(source: SourceId) {
+    NATIVE_PRIMARY.cancelled(source);
 }
 
 /// Claim the primary selection (`PRIMARY`) without modifying `CLIPBOARD`.
@@ -397,17 +493,19 @@ pub(super) fn write_to_primary(
     window: &mut super::WaylandWindow,
     text: &str,
 ) -> Result<(), ClipboardError> {
-    if let Ok(mut g) = NATIVE_PRIMARY.lock() {
-        *g = Some(text.to_owned());
+    match window.wayland_set_primary_selection() {
+        Claim::Taken(source) => {
+            NATIVE_PRIMARY.put(source, text.to_owned());
+            Ok(())
+        }
+        Claim::NotTaken => {
+            // The new text goes another way. A middle click must not be answered with the one from before.
+            NATIVE_PRIMARY.forget();
+            // Compositor lacks `zwp_primary_selection_v1` (GNOME < 42): fall back to XWayland via the X11 worker.
+            super::super::x11::clipboard::write_to_primary(text)
+                .map_err(|_| ClipboardError::WriteFailed)
+        }
     }
-    if window.wayland_set_primary_selection() {
-        return Ok(());
-    }
-    // Clear cached text if claiming failed so future middle-clicks do not serve stale local data.
-    clear_native_primary();
-
-    // Compositor lacks `zwp_primary_selection_v1` (GNOME < 42): fall back to XWayland via the X11 worker.
-    super::super::x11::clipboard::write_to_primary(text).map_err(|_| ClipboardError::WriteFailed)
 }
 
 /// Read the primary selection (middle-click paste), answering locally when owned to avoid
@@ -432,7 +530,80 @@ mod tests {
             id,
             focused,
             last_input_serial,
+            source: SourceId(0),
         }
+    }
+
+    fn copy_of(text: &str) -> ClipboardCopy {
+        let content = azul_layout::managers::selection::ClipboardContent {
+            plain_text: text.into(),
+            ..Default::default()
+        };
+        ClipboardCopy::of(&content).expect("a text can be encoded")
+    }
+
+    /// Two windows of one app. A person copies in A and then cuts in B, and only now the message arrives that the source of A is
+    /// cancelled. It took the text of B with it, which was deleted from its document and was nowhere else any more.
+    #[test]
+    fn an_old_cancelled_of_window_a_leaves_the_text_that_window_b_cut() {
+        let (a, b) = (SourceId(0xa0), SourceId(0xb0));
+        let plain = "text/plain;charset=utf-8";
+
+        assert_eq!(
+            publish(&copy_of("copied in A"), |_| Claim::Taken(a)),
+            Published::Done
+        );
+        assert_eq!(
+            native_copy_bytes(a, plain).as_deref(),
+            Some(&b"copied in A"[..])
+        );
+
+        assert_eq!(
+            publish(&copy_of("cut in B"), |_| Claim::Taken(b)),
+            Published::Done
+        );
+        copy_cancelled(a);
+        assert_eq!(native_copy_text().as_deref(), Some("cut in B"));
+        assert_eq!(
+            native_copy_bytes(b, plain).as_deref(),
+            Some(&b"cut in B"[..])
+        );
+        // Who still asks the source of A does not get what was copied after it, which may be a password.
+        assert_eq!(native_copy_bytes(a, plain), None);
+
+        // Another program copied: now it is about the text of B.
+        copy_cancelled(b);
+        assert_eq!(native_copy_text(), None);
+        assert_eq!(native_copy_bytes(b, plain), None);
+    }
+
+    /// The same for selected text and the middle click.
+    #[test]
+    fn an_old_cancelled_of_window_a_leaves_the_text_selected_in_window_b() {
+        let (a, b) = (SourceId(0xa1), SourceId(0xb1));
+        let primary: Parked<String> = Parked::empty();
+        primary.put(a, "selected in A".to_owned());
+        primary.put(b, "selected in B".to_owned());
+
+        primary.cancelled(a);
+        assert_eq!(
+            primary.read(|text| Some(text.clone())).as_deref(),
+            Some("selected in B")
+        );
+        assert_eq!(primary.read_from(a, |text| Some(text.clone())), None);
+
+        primary.cancelled(b);
+        assert_eq!(primary.read(|text| Some(text.clone())), None);
+    }
+
+    /// Closing a third window does not touch the copy of a window that stays open.
+    #[test]
+    fn a_copy_changes_hands_only_when_its_own_window_closes() {
+        let mut owner = win(10, false, 7);
+        owner.source = SourceId(0xb2);
+        let other = win(20, true, 9);
+        assert!(is_offered_by_one_of(owner.source, &[other, owner]));
+        assert!(!is_offered_by_one_of(owner.source, &[other]));
     }
 
     /// An explicit `asking` window takes priority over focused or most-recently-active windows.
