@@ -7169,18 +7169,7 @@ impl CallbackInfo {
         let Some(target) = settings_url(capability, SettingsPlatform::current()) else {
             return SettingsOpened::Unsupported;
         };
-        // The scheme is what is before the first colon of every target.
-        let scheme = target.split(':').next().unwrap_or_default();
-        let url = azul_core::url::Url {
-            href: AzString::from(target),
-            scheme: AzString::from(scheme),
-            host: AzString::default(),
-            port: 0,
-            path: AzString::default(),
-            query: AzString::default(),
-            fragment: AzString::default(),
-        };
-        if url.open() {
+        if azul_core::opener::open_settings(target).is_ok() {
             SettingsOpened::Opened
         } else {
             SettingsOpened::Unsupported

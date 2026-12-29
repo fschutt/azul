@@ -341,7 +341,7 @@ fn a_server_without_a_runner_has_the_other_one_answer_and_the_visitor_sees_no_di
     start(&mut [&mut a, &mut b]);
     let page = get(&a, "/hello?x=1");
     assert!(page.starts_with("HTTP/1.1 200 OK\r\n") && page.ends_with("b 0"), "{page}");
-    assert_eq!(b.seen(), ["GET /hello?x=1 for=127.0.0.1 proto=http body=0 cookie=login=me forged=-"]);
+    assert_eq!(b.seen(), ["GET /hello?x=1 for=0.0.0.0 proto=http body=0 cookie=login=me forged=-"]);
     let moved = get(&a, "/moved");
     assert!(moved.starts_with("HTTP/1.1 302") && moved.contains("Location: /there\r\n") && moved.contains("Set-Cookie: a=1\r\n") && moved.contains("Set-Cookie: b=2\r\n"), "{moved}");
     let big = get(&a, "/big");

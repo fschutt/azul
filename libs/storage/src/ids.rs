@@ -9,27 +9,8 @@
 //! tests) takes [`new_uuid`]: the same kind of id, 128 random bits from two
 //! seeds.
 
-use std::{
-    collections::hash_map::RandomState,
-    hash::{BuildHasher, Hasher},
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-/// 64 random bits for `azul::uuid::Uuid::from_seed`: the keys of a new std
-/// `RandomState` (seeded from the OS, and different for every one made), over
-/// the time and the process id - distinct between two calls, two processes
-/// and two machines. No counter: nothing here is kept between two calls.
-#[must_use]
-pub fn random_seed() -> u64 {
-    let mut h = RandomState::new().build_hasher();
-    h.write_u128(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
-    );
-    h.write_u32(std::process::id());
-    h.finish()
-}
+/// 64 random bits for `azul::uuid::Uuid::from_seed`: distinct between two calls, two processes and two machines.
+pub use azlin_beneath::random_seed;
 
 /// A new random id for a record file (`contacts/<id>.vcf`): a version 4 UUID
 /// in its usual 8-4-4-4-12 lowercase form, from two [`random_seed`]s. For

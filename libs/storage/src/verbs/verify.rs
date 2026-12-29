@@ -3,16 +3,18 @@
 //!
 //! The name check is what catches an older backup put under today's name: the set and the time
 //! in the envelope are sealed with the key, so a writer of the bucket cannot change them.
-
-use std::io;
+//!
+//! What was checked is read again later, for example by `pg_restore`. The storage can answer that
+//! second read with another object. So a good backup comes with a [`Checked`], and the second read
+//! goes through it.
 
 use azlin_drop::{stream::StreamMeta, DropSecret};
 use serde::Serialize;
 
 use super::{
     retention::parse_name,
-    stream::get_stream,
-    Control, OpsError, OpsErrorKind,
+    stream::{check_stream, Checked},
+    Control, OpsError,
 };
 use crate::{key::last_segment, Drive};
 
@@ -40,25 +42,41 @@ pub struct VerifyReport {
     pub problems: Vec<String>,
 }
 
+/// What came out of a check in which every chunk opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verified {
+    /// It is the backup that its name says. `checked` reads it again.
+    Sound { report: VerifyReport, checked: Box<Checked> },
+    /// It is another backup than its name says, and `report` says how. There is no way from here to a
+    /// second read.
+    WrongName { report: VerifyReport },
+}
+
+impl Verified {
+    /// What was found, also when the name is wrong.
+    #[must_use]
+    pub fn report(&self) -> &VerifyReport {
+        match self {
+            Verified::Sound { report, .. } | Verified::WrongName { report } => report,
+        }
+    }
+}
+
 /// Reads and checks the sealed object under `key`.
 ///
 /// # Errors
 ///
-/// `NotFound`, `Denied` (the secret does not open it), `Integrity` for a stream that does not check
-/// out, `Usage` for an object that is not a sealed stream, `Cancelled`, and what the drive answers.
+/// `NotFound`, `Denied` (the secret does not open it), `Integrity` for an object that is not sealed
+/// and for a stream that does not check out, `Cancelled`, and what the drive answers.
 pub fn verify(
     drive: &dyn Drive,
     key: &str,
     secret: &DropSecret,
     control: &Control<'_>,
-) -> Result<VerifyReport, OpsError> {
-    let report = get_stream(drive, key, &mut io::sink(), Some(secret), false, &[], control)?;
-    let (Some(meta), Some(sha256), Some(key_id)) = (report.meta, report.sha256, report.key_id) else {
-        return Err(OpsError::new(
-            OpsErrorKind::Usage,
-            format!("verify: \"{key}\" is not a sealed backup stream"),
-        ));
-    };
+) -> Result<Verified, OpsError> {
+    let checked = check_stream(drive, key, secret, control)?;
+    let opened = checked.opened();
+    let meta = opened.meta.clone();
     let mut problems = Vec::new();
     let name_matches = parse_name(key).map(|name| {
         let same_set = last_segment(&name.set) == meta.set;
@@ -78,15 +96,20 @@ pub fn verify(
         }
         same_set && same_time
     });
-    Ok(VerifyReport {
+    let report = VerifyReport {
         path: key.to_string(),
         ok: problems.is_empty(),
-        bytes: report.bytes,
-        stored: report.stored,
-        sha256,
-        key_id,
+        bytes: opened.bytes,
+        stored: opened.stored,
+        sha256: opened.sha256.clone(),
+        key_id: opened.key_id.clone(),
         meta,
         name_matches,
         problems,
-    })
+    };
+    if report.ok {
+        Ok(Verified::Sound { report, checked: Box::new(checked) })
+    } else {
+        Ok(Verified::WrongName { report })
+    }
 }

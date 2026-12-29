@@ -125,7 +125,9 @@ mod sync_journal;
 mod sync_loops;
 /// The operations log.
 mod sync_oplog;
-/// Quarantine marks on files from share participants.
+/// What spares a file the mark "from the internet".
+mod sync_made_here;
+/// The system's mark "from the internet".
 mod sync_quarantine;
 /// "Up to date" only when every file is on the drive ([`crate::sync::standing`]).
 mod sync_standing;

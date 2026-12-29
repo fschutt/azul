@@ -167,7 +167,10 @@ pub struct Entry {
     pub changed: bool,
     #[serde(rename = "e", default, skip_serializing_if = "String::is_empty")]
     pub error: String,
-    /// The inode and the time of the last change of the inode: only in the index of this computer.
+    /// Which file it is ([`Entry::identity`]), and the time of the last change of the inode: only in the index of this
+    /// computer. Linux can give a disk another number after a restart. Then the content is compared once, and not the times.
+    #[serde(rename = "d", default, skip_serializing_if = "zero64")]
+    pub disk: u64,
     #[serde(rename = "i", default, skip_serializing_if = "zero64")]
     pub inode: u64,
     #[serde(rename = "ct", default, skip_serializing_if = "zero_i64")]
@@ -202,6 +205,7 @@ impl Entry {
             link: None,
             changed: false,
             error: String::new(),
+            disk: 0,
             inode: 0,
             ctime: 0,
             ctime_nanos: 0,
@@ -209,6 +213,13 @@ impl Entry {
             shared: false,
             was_folder: false,
         }
+    }
+
+    /// Which file it is: the disk and the inode, as [`super::dir_scan::identity`]. The inode alone does not say it: each disk
+    /// counts its own files, and two disks can have a file with the same number.
+    #[must_use]
+    pub fn identity(&self) -> (u64, u64) {
+        (self.disk, self.inode)
     }
 
     /// Whether it went away after its folder was read.
@@ -360,7 +371,7 @@ impl<'a> ListText<'a> {
                 return Some(serde_json::to_vec(&LineRef::Entry(entry)));
             }
             let mut bare = entry.clone();
-            (bare.inode, bare.ctime, bare.ctime_nanos) = (0, 0, 0);
+            (bare.disk, bare.inode, bare.ctime, bare.ctime_nanos) = (0, 0, 0, 0);
             return Some(serde_json::to_vec(&LineRef::Entry(&bare)));
         }
     }

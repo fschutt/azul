@@ -33,6 +33,7 @@ use std::{
 };
 
 use azul_crypto::{hash::HashRole, sig::VerifyKeys};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     cache::{self, valid_id},
@@ -49,8 +50,8 @@ use crate::{
 const KEY_LABEL: &str = "azci-step 1";
 /// The first line of an entry.
 const ENTRY_LABEL: &str = "azci-step-entry 1";
-/// The first line of a record.
-const RECORD_LABEL: &str = "azci-step-record 1";
+/// The folder of the notes that a `restore` leaves for its `save`, in the cache folder of this machine.
+static NOTES: &str = "step-notes";
 /// The first bytes of an archive.
 const MAGIC: &[u8; 4] = b"AZS1";
 /// The size of a frame of an archive, in plain bytes.
@@ -215,7 +216,8 @@ fn short(id: &str) -> &str {
 // The step as the yml writes it
 
 /// What a `restore` line declares.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StepSpec {
     pub name: String,
     /// Files, folders, globs and `cargo:PACKAGE`, relative to the checkout.
@@ -242,15 +244,10 @@ impl StepSpec {
                 at += 1;
                 let value = args.get(at).ok_or_else(|| format!("--{flag} needs a value"))?;
                 match flag {
-                    "deps" => spec.deps.push(clean_pattern(value)?),
-                    "outputs" => spec.outputs.push(clean_relative(value, false)?),
-                    "volatile" => spec.volatile.push(clean_relative(value, true)?),
-                    "bust" => {
-                        if value.chars().any(char::is_control) || value.len() > MOST_PATH_BYTES {
-                            return Err("--bust is one short line of text".to_string());
-                        }
-                        spec.bust = value.clone();
-                    }
+                    "deps" => spec.deps.push(value.clone()),
+                    "outputs" => spec.outputs.push(value.clone()),
+                    "volatile" => spec.volatile.push(value.clone()),
+                    "bust" => spec.bust = value.clone(),
                     "max-mb" => {
                         let mb: u64 = value.parse().map_err(|_| format!("--max-mb {value:?} is no number of mebibytes"))?;
                         let most = DEFAULT_MAX_BYTES >> 20;
@@ -262,27 +259,40 @@ impl StepSpec {
                     other => return Err(format!("--{other}: not a flag of azci cache step restore")),
                 }
             } else if spec.name.is_empty() {
-                if !valid_name(arg) {
-                    return Err(format!("{arg:?} is no step name (letters, digits, dash, underscore and dot, at most 64)"));
-                }
                 spec.name = arg.to_string();
             } else {
                 return Err(format!("one step name, and {arg:?} is a second word"));
             }
             at += 1;
         }
-        if spec.name.is_empty() {
+        spec.checked()
+    }
+
+    /// The declaration with its paths in their plain form, or what does not fit. The words of a command line and the note of a restore go through it.
+    fn checked(mut self) -> Result<StepSpec, String> {
+        if self.name.is_empty() {
             return Err("azci cache step restore: which step? Give its name".to_string());
         }
-        if spec.deps.is_empty() {
-            return Err(format!("step {}: --deps names the files the step reads", spec.name));
+        if !valid_name(&self.name) {
+            return Err(format!("{:?} is no step name (letters, digits, dash, underscore and dot, at most 64)", self.name));
         }
-        if spec.outputs.is_empty() {
-            return Err(format!("step {}: --outputs names the files the step writes", spec.name));
+        let clean = |paths: &[String], how: &dyn Fn(&str) -> Result<String, String>| paths.iter().map(|path| how(path)).collect::<Result<Vec<_>, _>>();
+        self.deps = clean(&self.deps, &clean_pattern)?;
+        self.outputs = clean(&self.outputs, &|path| clean_relative(path, false))?;
+        self.volatile = clean(&self.volatile, &|path| clean_relative(path, true))?;
+        if self.bust.chars().any(char::is_control) || self.bust.len() > MOST_PATH_BYTES {
+            return Err("--bust is one short line of text".to_string());
         }
-        spec.outputs.sort();
-        spec.outputs.dedup();
-        Ok(spec)
+        if self.deps.is_empty() {
+            return Err(format!("step {}: --deps names the files the step reads", self.name));
+        }
+        if self.outputs.is_empty() {
+            return Err(format!("step {}: --outputs names the files the step writes", self.name));
+        }
+        self.outputs.sort();
+        self.outputs.dedup();
+        self.max_bytes = self.max_bytes.min(DEFAULT_MAX_BYTES);
+        Ok(self)
     }
 }
 
@@ -498,7 +508,7 @@ fn list_files(root: &Path) -> Result<Vec<String>, String> {
     }
     let mut files = Vec::new();
     for name in names {
-        if name.starts_with(".azci-step-") || name.chars().any(char::is_control) {
+        if name.chars().any(char::is_control) {
             continue;
         }
         // a file that git lists and the work copy deleted, and a folder of a submodule, are no dependency
@@ -691,133 +701,53 @@ fn key_for(spec: &StepSpec, run: &StepRun, scope: Scope, deps: &[(String, String
 // ---------------------------------------------------------------------------------------------------------------------------
 // The record: what restore knew, for save
 
-/// What `restore` leaves for `save`: the declaration of the step and the dependencies as they were when the job began.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What `restore` leaves for `save`: the declaration of the step and the dependencies as they were when the job began. The repository, the scope and the key
+/// are not in it: `save` signs an entry, and it takes the three from its own run and never from a note that a step in between can change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Record {
-    pub name: String,
-    pub repo: String,
-    pub scope: Scope,
-    pub platform: String,
-    pub bust: String,
-    pub key: String,
-    pub patterns: Vec<String>,
-    pub outputs: Vec<String>,
-    pub volatile: Vec<String>,
-    pub max_bytes: u64,
-    pub deps: Vec<(String, String)>,
+    pub spec: StepSpec,
+    /// Path and hash of each file; `None` when the restore could not hash them and made no key.
+    pub deps: Option<Vec<(String, String)>>,
     /// The restore was a miss because the run said `--bust-cache`: save replaces the entry.
     pub busted: bool,
 }
 
 impl Record {
-    fn new(spec: &StepSpec, run: &StepRun) -> Record {
-        Record {
-            name: spec.name.clone(),
-            repo: run.repo_in(run.scope),
-            scope: run.scope,
-            platform: run.platform.clone(),
-            bust: spec.bust.clone(),
-            key: String::new(),
-            patterns: spec.deps.clone(),
-            outputs: spec.outputs.clone(),
-            volatile: spec.volatile.clone(),
-            max_bytes: spec.max_bytes,
-            deps: Vec::new(),
-            busted: false,
-        }
+    fn new(spec: &StepSpec) -> Record {
+        Record { spec: spec.clone(), deps: None, busted: false }
     }
 
-    pub fn file_name(name: &str) -> String {
-        format!(".azci-step-{name}")
+    /// Where the note of a step lies: in `dir`, the cache folder of this machine, under the checkout `root` and the name. A checkout is the work of somebody
+    /// else. Its author can commit the link `.azci-step-build -> ../../.zshrc`, and a note in the checkout would be written over the settings of the shell.
+    fn file(dir: &Path, root: &Path, name: &str) -> Result<PathBuf, String> {
+        if !valid_name(name) {
+            return Err(format!("{name:?} is no step name (letters, digits, dash, underscore and dot, at most 64)"));
+        }
+        let root = root.canonicalize().map_err(|e| io_err(root, e))?;
+        let place = cache::id_of(HashRole::Id, &[root.as_os_str().as_encoded_bytes()]);
+        Ok(dir.join(NOTES).join(format!("{place}-{name}")))
     }
 
-    pub fn to_text(&self) -> String {
-        let mut text = format!(
-            "{RECORD_LABEL}\nname {}\nrepo {}\nscope {}\nplatform {}\nbust {}\nkey {}\nmax_bytes {}\nbusted {}\n",
-            self.name,
-            self.repo,
-            self.scope.as_str(),
-            self.platform,
-            self.bust,
-            self.key,
-            self.max_bytes,
-            u8::from(self.busted)
-        );
-        for p in &self.patterns {
-            text.push_str(&format!("pattern {p}\n"));
-        }
-        for o in &self.outputs {
-            text.push_str(&format!("output {o}\n"));
-        }
-        for v in &self.volatile {
-            text.push_str(&format!("volatile {v}\n"));
-        }
-        for (path, hash) in &self.deps {
-            text.push_str(&format!("dep {hash} {path}\n"));
-        }
-        text
+    pub fn write(&self, dir: &Path, root: &Path) -> Result<(), String> {
+        let file = Record::file(dir, root, &self.spec.name)?;
+        crate::private::make_folder(&dir.join(NOTES)).map_err(|e| io_err(&dir.join(NOTES), e))?;
+        crate::fsio::write_whole(&file, serde_json::json!(self).to_string())
     }
 
-    pub fn parse(text: &str) -> Result<Record, String> {
-        let mut lines = text.lines();
-        if lines.next() != Some(RECORD_LABEL) {
-            return Err("the record is of another version".to_string());
+    /// Reads the note of the step `name` and takes it away: it is for one save.
+    pub fn take(dir: &Path, root: &Path, name: &str) -> Result<Record, String> {
+        let file = Record::file(dir, root, name)?;
+        if !file.exists() {
+            return Err(format!("no record of step {name} for {}: restore it before it is saved", root.display()));
         }
-        let mut record = Record {
-            name: String::new(),
-            repo: String::new(),
-            scope: Scope::Pr,
-            platform: String::new(),
-            bust: String::new(),
-            key: String::new(),
-            patterns: Vec::new(),
-            outputs: Vec::new(),
-            volatile: Vec::new(),
-            max_bytes: DEFAULT_MAX_BYTES,
-            deps: Vec::new(),
-            busted: false,
-        };
-        for line in lines {
-            let (field, value) = line.split_once(' ').unwrap_or((line, ""));
-            match field {
-                "name" => record.name = value.to_string(),
-                "repo" => record.repo = value.to_string(),
-                "scope" => record.scope = Scope::parse(value)?,
-                "platform" => record.platform = value.to_string(),
-                "bust" => record.bust = value.to_string(),
-                "key" => record.key = value.to_string(),
-                "max_bytes" => record.max_bytes = value.parse().map_err(|_| "max_bytes is no number".to_string())?,
-                "busted" => record.busted = value == "1",
-                "pattern" => record.patterns.push(value.to_string()),
-                "output" => record.outputs.push(value.to_string()),
-                "volatile" => record.volatile.push(value.to_string()),
-                "dep" => {
-                    let (hash, path) = value.split_once(' ').ok_or("a dep line has a hash and a path")?;
-                    record.deps.push((path.to_string(), hash.to_string()));
-                }
-                _ => {}
-            }
+        let text = crate::fsio::read_text_capped(&file, MOST_ENTRY_BYTES)?;
+        fs::remove_file(&file).map_err(|e| io_err(&file, e))?;
+        let record: Record = serde_json::from_str(&text).map_err(|e| io_err(&file, e))?;
+        if record.spec.name != name {
+            return Err(format!("{}: the record is of step {:?}", file.display(), record.spec.name));
         }
-        if !valid_name(&record.name) || (!record.key.is_empty() && !valid_id(&record.key)) {
-            return Err("the record holds no valid step name or key".to_string());
-        }
-        if record.outputs.iter().any(|o| !safe_relative(o)) {
-            return Err("the record names an output that is no path below the checkout".to_string());
-        }
-        Ok(record)
-    }
-
-    /// Writes the record as `.azci-step-NAME` in `dir`.
-    pub fn write(&self, dir: &Path) -> Result<PathBuf, String> {
-        let path = dir.join(Record::file_name(&self.name));
-        fs::write(&path, self.to_text()).map_err(|e| io_err(&path, e))?;
-        Ok(path)
-    }
-
-    pub fn read(dir: &Path, name: &str) -> Result<Record, String> {
-        let path = dir.join(Record::file_name(name));
-        let text = fs::read_to_string(&path).map_err(|_| format!("no record of step {name} in {}: restore it before it is saved", dir.display()))?;
-        Record::parse(&text).map_err(|why| io_err(&path, why))
+        Ok(Record { spec: record.spec.checked().map_err(|why| io_err(&file, why))?, ..record })
     }
 }
 
@@ -1463,7 +1393,7 @@ pub struct Restored {
 
 impl Restored {
     pub fn outputs(&self) -> &[String] {
-        &self.record.outputs
+        &self.record.spec.outputs
     }
 }
 
@@ -1635,17 +1565,17 @@ fn bring(entry: &StepEntry, scope: Scope, store: &dyn StepStore, into: &Path) ->
 /// A miss is a result: the step runs. The record in the result is what `save` needs.
 pub fn restore(spec: &StepSpec, run: &StepRun, store: &dyn StepStore, trust: &dyn StepTrust, into: &Path) -> Restored {
     let started = Instant::now();
-    let mut record = Record::new(spec, run);
+    let mut record = Record::new(spec);
     let missed = |record: Record, reason: String| {
         let line = miss_line(&spec.name, &reason);
-        Restored { hit: false, key: record.key.clone(), scope: run.scope, reason, files: Vec::new(), record, line }
+        let key = record.deps.as_ref().map_or_else(String::new, |deps| key_for(spec, run, run.scope, deps));
+        Restored { hit: false, key, scope: run.scope, reason, files: Vec::new(), record, line }
     };
     let deps = match dep_hashes(&run.root, &spec.deps, &spec.outputs) {
         Ok(deps) => deps,
         Err(why) => return missed(record, why),
     };
-    record.key = key_for(spec, run, run.scope, &deps);
-    record.deps = deps.clone();
+    record.deps = Some(deps.clone());
     if run.busts(&spec.name) {
         record.busted = true;
         return missed(record, "busted by --bust-cache".to_string());
@@ -1701,8 +1631,8 @@ pub struct SaveReport {
     pub line: String,
 }
 
-fn refused(record: &Record, why: &str) -> SaveReport {
-    SaveReport { saved: false, key: record.key.clone(), bytes: 0, line: format!("azci step-cache: {}: not saved: {why}", record.name) }
+fn refused(name: &str, key: &str, why: &str) -> SaveReport {
+    SaveReport { saved: false, key: key.to_string(), bytes: 0, line: format!("azci step-cache: {name}: not saved: {why}") }
 }
 
 /// The files under the output paths, with their hashes. Errors name the file.
@@ -1768,86 +1698,89 @@ fn first_difference(old: &[FileInfo], new: &[FileInfo], volatile: &[String]) -> 
     before.keys().find(|p| !now.contains_key(*p)).map(|p| (*p).to_string())
 }
 
-/// Collects the output files after the job and keeps them as the entry of the key restore found. The reasons not to save are
+/// Collects the output files after the job and keeps them as the entry of the step in the repository and the scope of `run`. The reasons not to save are
 /// results (a line), and the job goes on after its cache said why.
 pub fn save(record: &Record, run: &StepRun, store: &dyn StepStore, signer: Option<&dyn StepSigner>) -> Result<SaveReport, String> {
     let started = Instant::now();
-    if record.key.is_empty() {
-        return Ok(refused(record, "the restore of this step made no key (its line says why), so the step ran without the cache"));
-    }
+    let Record { spec, deps, busted } = record;
+    let Some(deps) = deps else {
+        return Ok(refused(&spec.name, "", "the restore of this step made no key (its line says why), so the step ran without the cache"));
+    };
+    let key = key_for(spec, run, run.scope, deps);
+    let refused = |why: &str| refused(&spec.name, &key, why);
     let Some(signer) = signer else {
-        return Ok(refused(record, "this machine has no cache signing key to sign with (azci cache pool-key --create makes one)"));
+        return Ok(refused("this machine has no cache signing key to sign with (azci cache pool-key --create makes one)"));
     };
-    let now = match dep_hashes(&run.root, &record.patterns, &record.outputs) {
+    let now = match dep_hashes(&run.root, &spec.deps, &spec.outputs) {
         Ok(now) => now,
-        Err(why) => return Ok(refused(record, &why)),
+        Err(why) => return Ok(refused(&why)),
     };
-    if let Some(first) = changes(&record.deps, &now).first() {
-        return Ok(refused(record, &format!("{first} while the job ran")));
+    if let Some(first) = changes(deps, &now).first() {
+        return Ok(refused(&format!("{first} while the job ran")));
     }
-    let files = match collect_outputs(&run.root, &record.outputs) {
+    let files = match collect_outputs(&run.root, &spec.outputs) {
         Ok(files) => files,
-        Err(why) => return Ok(refused(record, &why)),
+        Err(why) => return Ok(refused(&why)),
     };
     if files.is_empty() {
-        return Ok(refused(record, "the outputs hold no file"));
+        return Ok(refused("the outputs hold no file"));
     }
     if let Some(f) = files.iter().find(|f| credential_name(&f.path)) {
-        return Ok(refused(record, &format!("{} has the name of a key or credential file", f.path)));
+        return Ok(refused(&format!("{} has the name of a key or credential file", f.path)));
     }
     let plain: u64 = files.iter().map(|f| f.size).sum();
     if plain > MOST_PLAIN_BYTES {
-        return Ok(refused(record, &format!("the outputs hold {}, more than any entry", crate::textfmt::size(plain))));
+        return Ok(refused(&format!("the outputs hold {}, more than any entry", crate::textfmt::size(plain))));
     }
     for f in &files {
         if file_holds(&run.root, &f.path, &run.secrets)? {
-            return Ok(refused(record, &format!("{} holds the value of a secret variable", f.path)));
+            return Ok(refused(&format!("{} holds the value of a secret variable", f.path)));
         }
     }
     // an entry of this key that is already there: a repeat run is compared with it
-    if !record.busted {
-        if let Some(old) = store.entry(record.scope, &record.key)?.filter(|old| !old.bad) {
-            return Ok(match first_difference(&old.files, &files, &record.volatile) {
+    if !busted {
+        if let Some(old) = store.entry(run.scope, &key)?.filter(|old| !old.bad) {
+            return Ok(match first_difference(&old.files, &files, &spec.volatile) {
                 None => {
-                    store.mark(record.scope, &record.key, 1, false)?;
+                    store.mark(run.scope, &key, 1, false)?;
                     SaveReport {
                         saved: false,
-                        key: record.key.clone(),
+                        key: key.clone(),
                         bytes: old.archive_bytes,
-                        line: format!("azci step-cache: {}: the entry of this key is there, and this run made the same files (verified {})", record.name, old.verified + 1),
+                        line: format!("azci step-cache: {}: the entry of this key is there, and this run made the same files (verified {})", spec.name, old.verified + 1),
                     }
                 }
                 Some(path) => {
-                    store.mark(record.scope, &record.key, 0, true)?;
-                    refused(record, &format!("not reproducible: {path} differs on a repeat run, and the entry is not used again"))
+                    store.mark(run.scope, &key, 0, true)?;
+                    refused(&format!("not reproducible: {path} differs on a repeat run, and the entry is not used again"))
                 }
             });
         }
     }
     let scratch = store.scratch();
     fs::create_dir_all(&scratch).map_err(|e| io_err(&scratch, e))?;
-    let archive = scratch.join(format!("save-{}-{}.azs", std::process::id(), short(&record.key)));
+    let archive = scratch.join(format!("save-{}-{}.azs", std::process::id(), short(&key)));
     write_archive(&run.root, &files, &archive)?;
     let bytes = fs::metadata(&archive).map_err(|e| io_err(&archive, e))?.len();
-    if bytes > record.max_bytes {
+    if bytes > spec.max_bytes {
         let biggest = files.iter().max_by_key(|f| f.size).map(|f| format!("{}, {}", f.path, crate::textfmt::size(f.size))).unwrap_or_default();
         let _ = fs::remove_file(&archive);
-        return Ok(refused(record, &format!("the entry is {} as stored, the limit is {} (the biggest file is {biggest})", crate::textfmt::size(bytes), crate::textfmt::size(record.max_bytes))));
+        return Ok(refused(&format!("the entry is {} as stored, the limit is {} (the biggest file is {biggest})", crate::textfmt::size(bytes), crate::textfmt::size(spec.max_bytes))));
     }
     let id = cache::file_id(HashRole::Content, &archive).map_err(|e| io_err(&archive, e))?;
     let mut entry = StepEntry {
-        name: record.name.clone(),
-        repo: record.repo.clone(),
-        scope: record.scope,
-        platform: record.platform.clone(),
-        bust: record.bust.clone(),
-        key: record.key.clone(),
+        name: spec.name.clone(),
+        repo: run.repo.clone(),
+        scope: run.scope,
+        platform: run.platform.clone(),
+        bust: spec.bust.clone(),
+        key: key.clone(),
         saved_s: run.now_s,
         signer: signer.key_id(),
-        outputs: record.outputs.clone(),
+        outputs: spec.outputs.clone(),
         archive: id,
         archive_bytes: bytes,
-        deps: record.deps.clone(),
+        deps: deps.clone(),
         files,
         verified: 0,
         bad: false,
@@ -1858,12 +1791,12 @@ pub fn save(record: &Record, run: &StepRun, store: &dyn StepStore, signer: Optio
     let _ = fs::remove_file(&archive);
     Ok(SaveReport {
         saved: true,
-        key: record.key.clone(),
+        key: key.clone(),
         bytes,
         line: format!(
             "azci step-cache: {}: saved (scope {}, {} stored, {} files, in {:.1} s)",
-            record.name,
-            record.scope.as_str(),
+            spec.name,
+            run.scope.as_str(),
             crate::textfmt::size(bytes),
             entry.files.len(),
             started.elapsed().as_secs_f64()
@@ -1925,13 +1858,13 @@ pub fn command(dir: &Path, env: &[(String, String)], args: &[String]) -> Result<
             let run = StepRun::from_env(&root, &get, env);
             let trust = ListTrust::from_env(&get, dir);
             let restored = restore(&spec, &run, &store, &trust, &root);
-            restored.record.write(&root)?;
+            restored.record.write(dir, &root)?;
             println!("{}", restored.line);
             Ok(0)
         }
         "save" => {
             let [name] = rest else { return Err("azci cache step save takes the name of the step".to_string()) };
-            let record = Record::read(&root, name)?;
+            let record = Record::take(dir, &root, name)?;
             let run = StepRun::from_env(&root, &get, env);
             let signer = NodeSigner::from_env(&get)?;
             let report = save(&record, &run, &store, signer.as_ref().map(|s| s as &dyn StepSigner))?;

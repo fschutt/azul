@@ -1,0 +1,62 @@
+# Features of a Cargo.toml that no build of this repository turns on, for tests/left_behind_gate.rs. `1 FOLDER/Cargo.toml#FEATURE`.
+# A line without a reason is still to go: turn the feature on somewhere, or take it out together with its code.
+1 apps/bridge/Cargo.toml#tray
+1 apps/review/Cargo.toml#real-claude-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 apps/review/Cargo.toml#real-keychain-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 apps/workspace/Cargo.toml#real-runner-bed | tests that a person starts: they need a machine, an account or a program that no job has
+1 core/Cargo.toml#font_parsing
+1 dll/Cargo.toml#__memtest_no_export
+1 dll/Cargo.toml#allocator_jemalloc | for people who build the crate themselves; the library that ships does not have it
+1 dll/Cargo.toml#allocator_mimalloc | for people who build the crate themselves; the library that ships does not have it
+1 dll/Cargo.toml#dds | for people who build the crate themselves; the library that ships does not have it
+1 dll/Cargo.toml#fern_logger | for people who build the crate themselves; the library that ships does not have it
+1 dll/Cargo.toml#ff | for people who build the crate themselves; the library that ships does not have it
+1 dll/Cargo.toml#http-cookies | for people who build the crate themselves; the library that ships does not have it
+1 dll/Cargo.toml#icu_chrono | for people who build the crate themselves; the library that ships does not have it
+1 dll/Cargo.toml#png-zlib-rs | for people who build the crate themselves; the library that ships does not have it
+1 dll/Cargo.toml#real-machine-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 dll/Cargo.toml#web-transpiler-static | part of the lifter of the web build, which stays as it is
+1 dll/Cargo.toml#zip-deflate64 | for people who build the crate themselves; the library that ships does not have it
+1 iso/crates/azctl/Cargo.toml#eric | waits for the review of the crate eric-sdk
+1 layout/Cargo.toml#allocator_jemalloc | for people who build the crate themselves; the library that ships does not have it
+1 layout/Cargo.toml#allocator_mimalloc | for people who build the crate themselves; the library that ships does not have it
+1 layout/Cargo.toml#dds | for people who build the crate themselves; the library that ships does not have it
+1 layout/Cargo.toml#ff | for people who build the crate themselves; the library that ships does not have it
+1 layout/Cargo.toml#font_parsing
+1 layout/Cargo.toml#http-cookies | for people who build the crate themselves; the library that ships does not have it
+1 layout/Cargo.toml#png-zlib-rs | for people who build the crate themselves; the library that ships does not have it
+1 layout/Cargo.toml#store_app | for people who build the crate themselves; the library that ships does not have it
+1 layout/Cargo.toml#text3-suite-wip
+1 layout/Cargo.toml#zip-deflate64 | for people who build the crate themselves; the library that ships does not have it
+1 libs/azci/Cargo.toml#real-gh-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/azci/Cargo.toml#real-keychain | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/azci/Cargo.toml#real-node-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/azproxy/Cargo.toml#real-bench | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/azproxy/Cargo.toml#real-network | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/azproxy/Cargo.toml#real-relay-database | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/azrun/Cargo.toml#real-engine-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/compress/Cargo.toml#real-corpus-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/doc-sync/Cargo.toml#tests-by-hand | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/erp-glue/Cargo.toml#lane-l2 | switches the tests on that wait for a part of AzERP that is not built yet; the owner keeps them
+1 libs/erp-glue/Cargo.toml#lane-l3a | switches the tests on that wait for a part of AzERP that is not built yet; the owner keeps them
+1 libs/erp-glue/Cargo.toml#lane-l3b | switches the tests on that wait for a part of AzERP that is not built yet; the owner keeps them
+1 libs/erp-glue/Cargo.toml#lane-l3c | switches the tests on that wait for a part of AzERP that is not built yet; the owner keeps them
+1 libs/erp-sync/Cargo.toml#lane-l4 | switches the tests on that wait for a part of AzERP that is not built yet; the owner keeps them
+1 libs/forge/Cargo.toml#real-forgejo-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/forge/Cargo.toml#real-github-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/mail-crypt/Cargo.toml#gnupg | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/mail-crypt/Cargo.toml#tests-by-hand | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/office-core/Cargo.toml#real-documents | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/office-core/Cargo.toml#slow-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/sdt/Cargo.toml#slow-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/storage/Cargo.toml#release-gate | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/workspace-core/Cargo.toml#real-pam-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/workspace-core/Cargo.toml#real-sshd-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/workspace-core/Cargo.toml#real-stalwart-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/workspace-testbeds/Cargo.toml#mailcopy
+1 webrender/api/Cargo.toml#deserialize
+1 webrender/api/Cargo.toml#display_list_stats
+1 webrender/api/Cargo.toml#serialize
+1 webrender/build/Cargo.toml#serialize_program
+1 webrender/glyph/Cargo.toml#dynamic_freetype
+1 webrender/glyph/Cargo.toml#static_freetype

@@ -426,14 +426,17 @@ mod windows_impl {
     use super::*;
 
     pub unsafe fn load_library(name: &str) -> Option<HINSTANCE> {
-        use winapi::um::libloaderapi::LoadLibraryW;
-        let mut dll_name = encode_wide(name);
-        let dll = LoadLibraryW(dll_name.as_mut_ptr());
-        if dll.is_null() {
-            None
-        } else {
-            Some(dll as HINSTANCE)
-        }
+        azul_core::system_dll::load(name).ok().map(|dll| dll.as_ptr() as HINSTANCE)
+    }
+
+    /// Loads the library with this full path. What it needs is looked for in its own folder and in that of Windows.
+    pub unsafe fn load_library_at(path: &std::path::Path) -> Option<HINSTANCE> {
+        use std::os::windows::ffi::OsStrExt;
+        use winapi::um::libloaderapi::LoadLibraryExW;
+        const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x8;
+        let path = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let dll = LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
+        (!dll.is_null()).then_some(dll as HINSTANCE)
     }
 
     pub unsafe fn get_proc_address(dll: HINSTANCE, name: &str) -> Option<*mut std::ffi::c_void> {
@@ -469,6 +472,10 @@ mod windows_impl {
         None
     }
 
+    pub unsafe fn load_library_at(_path: &std::path::Path) -> Option<HINSTANCE> {
+        None
+    }
+
     pub unsafe fn get_proc_address(_dll: HINSTANCE, _name: &str) -> Option<*mut std::ffi::c_void> {
         None
     }
@@ -494,8 +501,7 @@ impl DynamicLibraryTrait for DynamicLibrary {
                     name: name.to_string(),
                     tried: vec![name.to_string()],
                     suggestion: format!(
-                        "LoadLibraryW failed for '{}'. The DLL may be missing or architecturally \
-                         incompatible.",
+                        "Windows has no '{}' in its system folder.",
                         name
                     ),
                 }),
@@ -536,6 +542,23 @@ impl DynamicLibrary {
     /// call sites readable (`DynamicLibrary::load("user32.dll")`).
     pub fn load(name: &str) -> Result<Self, DlError> {
         <Self as DynamicLibraryTrait>::load(name)
+    }
+
+    /// Loads the library `name` that the app ships in `folder` next to the program, for example `webview2\WebView2Loader.dll`.
+    ///
+    /// It is not looked for beside the program itself: a web page can save a file into the Downloads folder, where a program may have been
+    /// started, and it cannot make a folder there.
+    pub fn load_shipped(folder: &str, name: &str) -> Result<Self, DlError> {
+        let not_found = |tried: String| DlError::LibraryNotFound {
+            name: name.to_string(),
+            tried: vec![tried],
+            suggestion: format!("The app ships it in the folder '{folder}' next to the program."),
+        };
+        let program = std::env::current_exe().map_err(|why| not_found(why.to_string()))?;
+        let path = program.with_file_name(folder).join(name);
+        // SAFETY: a full path; the library is one that the app ships.
+        let handle = unsafe { windows_impl::load_library_at(&path) }.ok_or_else(|| not_found(path.display().to_string()))?;
+        Ok(Self { handle: Some(handle), name: name.to_string() })
     }
 
     /// Get the DLL handle
@@ -1347,7 +1370,7 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "windows")]
-    #[cfg_attr(miri, ignore = "Miri does not support LoadLibraryW")]
+    #[cfg_attr(miri, ignore = "Miri does not load libraries")]
     fn test_load_user32() {
         let lib = DynamicLibrary::load("user32.dll").unwrap();
         assert!(lib.handle().is_some());

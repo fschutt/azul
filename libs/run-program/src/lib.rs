@@ -31,11 +31,14 @@
 //! - On Windows no console window opens.
 //! - A program that cannot be started is an answer of its own ([`Why`]).
 //!
+//! For git in a folder that a stranger can have written there is [`git::in_a_folder_of_anyone`].
+//!
 //! A program that runs beside this one is started with [`Run::start`]. One that belongs to the person and lives on, for example the browser, is
 //! started with [`Run::leave`].
 
 mod env;
 mod find;
+pub mod git;
 #[cfg(windows)]
 pub mod job;
 mod pipes;

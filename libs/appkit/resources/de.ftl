@@ -32,6 +32,7 @@ kit-open-too-big = Diese Datei ist { $size } MiB groß. Mehr als { $cap } MiB ö
 kit-copy-saved = Kopie als { $name } gespeichert.
 kit-copy-failed = Die Kopie ließ sich nicht speichern: { $why }
 kit-copy-no-answer = das System hat nicht geantwortet
+kit-received-no-mark = Als { $name } gespeichert. Dieser Datenträger kann empfangene Dateien nicht kennzeichnen. Ihr Computer fragt deshalb nicht nach, bevor er sie ausführt.
 kit-share-failed = Die Datei wurde unter { $path } gespeichert, konnte aber nicht geteilt werden: { $why }
 kit-open-failed = { $name } ließ sich nicht öffnen: { $why }
 
@@ -324,6 +325,11 @@ kit-task-sort-created = Erstellt
 kit-repeat-weekdays = Werktags
 kit-repeat-month-day = { $day }.
 kit-repeat-after-completion = { $rule } nach Erledigung
+
+## Links und Dateien, die sich nicht öffnen ließen (files::open_link, files::open_file)
+kit-link-refused = „{ $address }“ wurde nicht geöffnet: Nur Web-, E-Mail- und Telefonlinks werden geöffnet.
+kit-link-no-program = Auf diesem Computer öffnet kein Programm „{ $address }“.
+kit-file-not-opened = „{ $path }“ ließ sich nicht öffnen.
 
 ## Der Update-Hinweis (update::app)
 kit-update-banner = Eine neue Version von { $app } ist verfügbar ({ $version }). Jetzt aktualisieren?

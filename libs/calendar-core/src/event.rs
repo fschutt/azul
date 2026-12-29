@@ -55,8 +55,8 @@
 //!   calendar.
 //! - `repeat`: the repeat rule as iCalendar RRULE text (`rrule.rs`); `except`: the days a
 //!   repeating event skips (EXDATE).
-//! - `uid`: the iCalendar UID of an imported event, so importing the same file again updates it
-//!   instead of adding it twice. Events made here are `<id>@azcalendar`.
+//! - `uid`: the iCalendar UID of an imported event, so importing the same file again does not add
+//!   it twice (`opened.rs`). Events made here are `<id>@azcalendar`.
 //!
 //! Times are wall-clock times on the event's day (no time zones in the event itself); an event
 //! with times ends on the day it starts. `meeting.starts_at` / `ends_at` are the times the

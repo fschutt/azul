@@ -5,11 +5,14 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::git_repo::{AheadBehind, Changes, Head, RepoInfo};
+use crate::git_repo::{Changes, RepoInfo};
 
-fn info(ahead_behind: Option<AheadBehind>) -> RepoInfo {
+fn info(ahead_behind: Option<Apart>) -> RepoInfo {
     RepoInfo {
-        head: Head::Branch(String::from("main")),
+        head: Head::Branch {
+            name: String::from("main"),
+            commit: "a".repeat(40),
+        },
         work_dir: Some(PathBuf::from("/work")),
         git_dir: PathBuf::from("/work/.git"),
         common_dir: PathBuf::from("/work/.git"),
@@ -45,7 +48,7 @@ fn icons_of(counts: &Dom) -> Vec<&'static str> {
 
 #[test]
 fn the_counts_of_a_chip_are_arrow_icons_and_hold_no_u2191_or_u2193() {
-    let counts = chip_counts(&info(Some(AheadBehind { ahead: 1, behind: 2, capped: false }))).expect("counts");
+    let counts = chip_counts(&info(Some(Apart { ahead: 1, behind: 2, capped: false }))).expect("counts");
     assert_eq!(icons_of(&counts), ["arrow_upward", "arrow_downward"]);
     let mut all = Vec::new();
     kinds(&counts, &mut all);
@@ -59,7 +62,7 @@ fn the_counts_of_a_chip_are_arrow_icons_and_hold_no_u2191_or_u2193() {
     let drawn = all.join(" ");
     assert!(drawn.contains('1') && drawn.contains('2'), "{drawn}");
     // A cap says "at least".
-    let capped = chip_counts(&info(Some(AheadBehind { ahead: 1, behind: 3, capped: true }))).expect("counts");
+    let capped = chip_counts(&info(Some(Apart { ahead: 1, behind: 3, capped: true }))).expect("counts");
     assert_eq!(icons_of(&capped), ["arrow_upward", "arrow_downward"]);
     let mut all = Vec::new();
     kinds(&capped, &mut all);
@@ -68,14 +71,14 @@ fn the_counts_of_a_chip_are_arrow_icons_and_hold_no_u2191_or_u2193() {
 
 #[test]
 fn only_the_side_that_is_apart_has_an_arrow() {
-    let ahead = chip_counts(&info(Some(AheadBehind { ahead: 4, behind: 0, capped: false }))).expect("counts");
+    let ahead = chip_counts(&info(Some(Apart { ahead: 4, behind: 0, capped: false }))).expect("counts");
     assert_eq!(icons_of(&ahead), ["arrow_upward"]);
-    let behind = chip_counts(&info(Some(AheadBehind { ahead: 0, behind: 5, capped: false }))).expect("counts");
+    let behind = chip_counts(&info(Some(Apart { ahead: 0, behind: 5, capped: false }))).expect("counts");
     assert_eq!(icons_of(&behind), ["arrow_downward"]);
 }
 
 #[test]
 fn a_chip_with_nothing_apart_or_no_upstream_has_no_counts() {
     assert!(chip_counts(&info(None)).is_none());
-    assert!(chip_counts(&info(Some(AheadBehind { ahead: 0, behind: 0, capped: false }))).is_none());
+    assert!(chip_counts(&info(Some(Apart { ahead: 0, behind: 0, capped: false }))).is_none());
 }

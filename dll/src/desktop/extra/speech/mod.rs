@@ -992,7 +992,7 @@ impl SpeechSession {
 
     /// Registers and loads the built-in recognizer engine and model from disk paths.
     ///
-    /// - Empty paths search next to the executable, its `speech` folder, and bundle `Resources` (or use a statically linked engine).
+    /// - Empty paths search the `speech` folder next to the executable, and in a macOS app the folder of the executable and `Resources` (or use a statically linked engine).
     /// - Loading takes a few tens of milliseconds; call at startup rather than during an active listen call, as it waits for ongoing recognition to finish.
     /// - Check `SpeechSession::recognizers` for diagnostic details if the returned status is not `Ready`.
     ///

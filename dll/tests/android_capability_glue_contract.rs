@@ -165,32 +165,29 @@ fn the_retained_frame_goes_on_a_new_surface_before_the_layout() {
     assert!(gpu < gate && gate < post && post < layout, "the frame is posted before the layout is requested");
 }
 
-/// `Url::open` and `CallbackInfo::open_app_settings` route Android URLs through `opener_command` ->
-/// `azul_android_open_url` (`desktop::extra::url_opener`) -> `AzulUrl.open` (supporting `azul-settings:app`
-/// and `android-settings:app-details`; AN-15), while skipping launches in headless/test runs.
+/// A link and a settings page on Android go from `azul_core::opener` through `azul_android_open_url`
+/// (`desktop::extra::url_opener`) to `AzulUrl.open`, which knows `azul-settings:app` and `android-settings:app-details` (AN-15).
 ///
-/// Mutation: removing the `"android"` arm from `opener_command`.
+/// Mutation: removing `"android"` from `opener`.
 #[test]
 fn a_url_opens_on_android_and_the_app_can_open_its_settings() {
-    let core = rust_code("core/src/url.rs");
+    let core = rust_code("core/src/opener.rs");
     assert!(
-        core.contains("\"android\"if!is_path=>Some((ANDROID_OPEN_PROGRAM,alloc::vec![target])),"),
+        core.contains("(\"ios\"|\"android\",Target::Address(_))=>Some(Opener::Phone),"),
         "core: a link on Android goes to the shell's hook, a path has no opener"
     );
-    assert!(core.contains("constANDROID_OPEN_PROGRAM:&str=\"android:open-url\";"));
     assert!(
         core.contains("#[cfg(all(feature=\"std\",target_os=\"android\"))]extern\"Rust\"{fnazul_android_open_url(url:&str)->bool;}"),
         "core declares the hook the shell defines"
     );
-    let spawn = body(&core, "fnspawn_opener(target:&str,is_path:bool)->bool{");
-    let hook = spawn.find("program==ANDROID_OPEN_PROGRAM").expect("spawn_opener names the Android program");
-    let call = spawn.find("azul_android_open_url(url)").expect("and calls the shell's hook");
-    let process = spawn.find("std::process::Command::new(program)").expect("a process for the others");
-    assert!(hook < call && call < process, "the hook is asked before a process is spawned");
+    assert!(
+        core.contains("#[cfg(all(feature=\"std\",target_os=\"android\"))]fnrun_phone(target:&str)->bool{"),
+        "and calls it on Android"
+    );
 
     let api = read("api.json");
     let doc = api
-        .find("\"Opens this URL in the system's default browser")
+        .find("\"Opens this address in the person's browser")
         .expect("api.json: Url.open");
     let body_at = doc + api[doc..].find("\"fn_body\"").expect("its body");
     let line = &api[body_at..body_at + api[body_at..].find('\n').unwrap()];

@@ -480,10 +480,13 @@ extern "C" fn on_sources(mut app: RefAny, _info: CallbackInfo) -> Update {
         .downcast_ref::<MapState>()
         .and_then(|s| s.transit.reply.as_ref().map(|r| r.credit_url))
         .unwrap_or(azul_routing::transit::transitous::SOURCES);
-    if let Ok(link) = azul::url::Url::parse(url).into_result() {
-        let _opened = link.open();
+    let Err(why) = azul_appkit::files::open_link(url) else {
+        return Update::DoNothing;
+    };
+    if let Some(mut s) = app.downcast_mut::<MapState>() {
+        s.notice = why;
     }
-    Update::DoNothing
+    Update::RefreshDom
 }
 
 #[cfg(test)]

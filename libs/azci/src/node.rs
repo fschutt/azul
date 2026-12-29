@@ -362,16 +362,20 @@ fn forward_to_stderr(node: &Node, args: &[String]) -> Result<u8, String> {
     Ok(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1))
 }
 
-/// The variables of a job as they go over stdin: `NAME\0value\0...`, the form of the secrets.
-pub(crate) fn pack_variables(variables: &[(String, String)]) -> Vec<u8> {
+/// The variables of a job as they go over stdin: `NAME\0value\0...`, the form of the secrets. YAML can write a zero byte into a value (`"a\0B\0c"`), and it would
+/// be the end of the value and the begin of another variable: no environment holds one, so it is an error.
+pub(crate) fn pack_variables(variables: &[(String, String)]) -> Result<Vec<u8>, String> {
     let mut packed = Vec::new();
     for (name, value) in variables {
+        if name.contains('\0') || value.contains('\0') {
+            return Err(format!("the variable {name:?} holds a zero byte"));
+        }
         for part in [name.as_str(), value.as_str()] {
             packed.extend_from_slice(part.as_bytes());
             packed.push(0);
         }
     }
-    packed
+    Ok(packed)
 }
 
 /// The variables that [`pack_variables`] packed; an error names what is wrong with the bytes.
@@ -400,8 +404,8 @@ pub(crate) fn receive_args(spec: &Spec, secret_bytes: usize, variable_bytes: usi
         "--engine".to_string(),
         spec.engine.name().to_string(),
     ];
-    for package in &spec.packages {
-        args.extend(["--use".to_string(), package.clone()]);
+    if let Some(mb) = spec.memory_mb {
+        args.extend(["--memory-mb".to_string(), mb.to_string()]);
     }
     for used in &spec.tools {
         args.extend(["--tool-file".to_string(), used.to_text()]);
@@ -442,7 +446,7 @@ pub fn send(
     files: &[String],
 ) -> Result<String, String> {
     node.check_cli_key()?;
-    let variables = pack_variables(&spec.variables);
+    let variables = pack_variables(&spec.variables)?;
     let args = receive_args(spec, secrets.len(), variables.len());
 
     let mut tar = Command::new("tar")
@@ -553,6 +557,7 @@ pub fn cancel(node: &Node, job: &str) {
 /// Keeps why a node was lost, for `node ls`.
 pub fn note_lost(store: &Store, name: &str, why: &str) {
     let folder = store.root.join("node-status");
+    let why = crate::textfmt::one_line(why, 300);
     let _ = fs::create_dir_all(&folder)
         .and_then(|()| fs::write(folder.join(name), format!("{}\t{why}\n", now_ms())));
 }
@@ -760,6 +765,14 @@ impl AddArgs {
     }
 }
 
+/// The file of a node has one line for each value, so a line break in the path of the key would be a second value, such as `kex=classical`.
+pub(crate) fn key_path_fits(key: &Path) -> Result<(), String> {
+    if key.to_string_lossy().contains(char::is_control) {
+        return Err(format!("the path of the key {key:?} has a control character: give the file another name"));
+    }
+    Ok(())
+}
+
 /// Installs AzCI on the machine, runs a smoke job there and keeps the node; says nothing about it on stdout.
 pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     let told = AddArgs::parse(args)?;
@@ -782,6 +795,7 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     if !key.is_file() {
         return Err(format!("there is no key file {}", key.display()));
     }
+    key_path_fits(&key)?;
     let name = told
         .name
         .or(found)

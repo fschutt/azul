@@ -91,3 +91,26 @@ fn a_site_that_runs_on_the_server_needs_no_split() {
     let halves = look(&dir).unwrap();
     assert_eq!((halves.own.len(), dir.path().join(".azproxy").exists()), (1, false));
 }
+
+/// The half for the browser is made anew at each run. What a link leads to is neither removed nor written.
+#[cfg(unix)]
+#[test]
+fn the_half_for_the_browser_is_never_written_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let (dir, ann) = (TempDir::new("functions-link"), TempDir::new("functions-link-ann"));
+    shop(&dir);
+    fs::create_dir(ann.path().join("browser")).unwrap();
+    fs::write(ann.path().join("browser/photo"), "of Ann").unwrap();
+    let is_whole = || fs::read_to_string(ann.path().join("browser/photo")).unwrap() == "of Ann" && fs::read_dir(ann.path().join("browser")).unwrap().count() == 1;
+    let out = dir.path().join(".azproxy");
+    symlink(ann.path(), &out).unwrap();
+    let failure = look(&dir).unwrap_err();
+    assert!(failure.code == "folder-link" && failure.message.contains(&out.display().to_string()), "{}", failure.message);
+    assert!(is_whole());
+    fs::remove_file(&out).unwrap();
+    fs::create_dir(&out).unwrap();
+    symlink(ann.path().join("browser"), out.join("browser")).unwrap();
+    look(&dir).unwrap();
+    assert!(is_whole() && out.join("browser/index.php").is_file());
+    assert!(fs::symlink_metadata(out.join("browser")).unwrap().is_dir(), "the link gave its place to a folder");
+}

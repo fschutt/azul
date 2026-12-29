@@ -1,0 +1,29 @@
+[package]
+name = "azlin-foreign-folder"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Looks at a folder that somebody else wrote, a checkout for example, and starts no program that the folder names: its git repository
+    (branch, changes, remotes), and the text of a file through a formatter.
+"""
+publish = false
+
+[lib]
+name = "azlin_foreign_folder"
+path = "src/lib.rs"
+
+[features]
+# What changed in a checkout, the times of its branches, how far two branches are apart: with the library gix. Without it: the branch, the remotes and
+# the settings.
+changes = ["dep:gix"]
+# The hostile folders of the tests (`hostile`), for the tests of the apps that look at folders.
+testing = []
+
+[dependencies]
+azlin-run-program = { path = "../run-program" }
+gix = { version = "=0.91.0", default-features = false, features = ["sha1", "status"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }

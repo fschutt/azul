@@ -27691,43 +27691,11 @@ fn serve_debug_event(
         }
 
         DebugEvent::OpenFile { file, line } => {
-            // Best-effort: open file in the user's default editor
-            // Use platform-native "open" command (not "code") to respect user's preference
-            let result = {
-                #[cfg(target_os = "macos")]
-                {
-                    // macOS `open` takes no line number: the file opens in its default app
-                    // (`line` is only informative here, as on the other desktops).
-                    std::process::Command::new("open")
-                        .arg(file.as_str())
-                        .spawn()
-                }
-                #[cfg(target_os = "linux")]
-                {
-                    std::process::Command::new("xdg-open")
-                        .arg(file.as_str())
-                        .spawn()
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    std::process::Command::new("cmd")
-                        .args(&["/C", "start", "", file.as_str()])
-                        .spawn()
-                }
-                // Mobile targets have no "open in default editor" — debug
-                // server is desktop-only anyway. Return a synthesized Err so
-                // the match arms below still type-check.
-                #[cfg(any(target_os = "android", target_os = "ios"))]
-                {
-                    Err::<std::process::Child, std::io::Error>(std::io::Error::new(
-                        std::io::ErrorKind::Unsupported,
-                        "OpenFile not supported on mobile",
-                    ))
-                }
-            };
-            match result {
-                Ok(_) => send_ok(request, None, None),
-                Err(e) => send_err(request, format!("Failed to open {file}: {e}")),
+            // The file opens in its default app, which is told no line number.
+            let whole = std::path::absolute(file.as_str()).unwrap_or_else(|_| file.as_str().into());
+            match azul_core::opener::open_file(&whole.to_string_lossy()) {
+                Ok(()) => send_ok(request, None, None),
+                Err(why) => send_err(request, why.to_string()),
             }
         }
 

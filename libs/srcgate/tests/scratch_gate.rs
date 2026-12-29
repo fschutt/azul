@@ -206,8 +206,8 @@ const ALLOWED: &[Allow] = &[
         "libs/cloud-kit/src/sync/mod.rs",
         COPY_PIECE,
         1,
-        "fetch_one: a file the sync writes into the synced folder from another person's device \
-         carries the mark (AZ-W20); it is a file of the user's folder, no copy handed to an app \
+        "mark_from_elsewhere: a file the sync writes into the synced folder or its trash, and that \
+         this device did not make, carries the mark (AZ-W20); it is a file of the user's folder, no copy handed to an app \
          (the decrypted copy of an encrypted pairing is session.rs's `decrypt`, which asks \
          Scratch::open_copy)",
     ),

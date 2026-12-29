@@ -36,13 +36,7 @@ pub const BOOKKEEPING: &str = ".azlin";
 /// file, and what a name from the drive writes into `.git/hooks` runs as the user at the next
 /// `git commit`.
 pub const VCS_FOLDERS: [&str; 3] = [".git", ".hg", ".svn"];
-/// The bookkeeping folder of a synced folder, from its root: the root marker, the trash and the
-/// spool live in it.
-pub const SYNC_DIR: &str = ".azlin/sync";
-/// Where a delete here moves the file, in it.
-pub const TRASH_DIR: &str = ".azlin/sync/trash";
-/// Where big downloads are spooled on the folder's own disk, in it.
-pub const SPOOL_DIR: &str = ".azlin/sync/tmp";
+pub use azlin_beneath::{SPOOL_DIR, SYNC_DIR, TRASH_DIR};
 /// The sync's record of a folder synced under a drive's prefix, in the drive: a file of the drive
 /// (sealed, kept in its history) that no listing shows.
 pub const RECORD_FILE: &str = ".azlin/sync/record.json";
@@ -797,6 +791,23 @@ impl Admitted {
     #[must_use]
     pub fn purpose(&self) -> Purpose {
         self.purpose
+    }
+}
+
+/// The two keys that [`crate::beneath`] walks by. No other type of the workspace implements these (`names_gate`).
+impl azlin_beneath::keys::MayMake for Admitted {
+    fn key(&self) -> &str {
+        &self.key
+    }
+
+    fn makes_folders(&self) -> bool {
+        self.purpose.makes_folders()
+    }
+}
+
+impl azlin_beneath::keys::KnownHere for OnDisk {
+    fn key(&self) -> &str {
+        &self.0
     }
 }
 

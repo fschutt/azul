@@ -53,6 +53,9 @@ pub struct Kept {
     pub was: String,
 }
 
+/// The form of [`Replica::saved_steps`].
+const STEPS_FORMAT: u64 = 2;
+
 /// A change a peer sent.
 #[derive(Clone, Debug)]
 struct Live {
@@ -86,6 +89,7 @@ pub struct Replica {
     now: u64,
     /// The snapshot the settled state goes back to, if it was not read from the first line on.
     origin: Option<Digest>,
+    known: Known,
     /// Own changes from the journal that do not fit yet: the log has to be read first.
     held: Vec<Change>,
     done: Vec<Vec<(u64, u64)>>,
@@ -97,6 +101,26 @@ pub struct Replica {
     /// How often it went on from a snapshot, and did own steps again.
     #[cfg(test)]
     pub(crate) counts: [u64; 2],
+}
+
+/// How this copy knows what the settled state has under the own session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Known {
+    /// It made these steps itself, or read their lines.
+    Itself,
+    /// A snapshot says so, which somebody else made. Example: Ben makes a snapshot in which Anna wrote "I quit". Anna's device never writes such words into
+    /// a line of its own.
+    FromSnapshot,
+}
+
+/// What became of the own steps when the log was read once more.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Own {
+    /// Those that were in the log are in it.
+    Stand,
+    /// Some lines of this device do not count any more. Their steps are done again and wait for a new line.
+    DoneAgain,
 }
 
 /// What a copy of the document holds that the document has not ([`Replica::unsent`]).
@@ -145,6 +169,7 @@ impl Replica {
             ahead: Vec::new(),
             now: 0,
             origin: None,
+            known: Known::Itself,
             held: Vec::new(),
             done: Vec::new(),
             undone: Vec::new(),
@@ -176,7 +201,7 @@ impl Replica {
         }
         let Some(bytes) = steps else { return Ok(out) };
         let mut r = Reader::new(bytes);
-        if r.num()? != 1 {
+        if r.num()? != STEPS_FORMAT {
             return Err(Bad::Form);
         }
         let actor = r.actor()?;
@@ -188,6 +213,11 @@ impl Replica {
         if r.num()? == 1 {
             out.origin = Some(get_digest(&mut r)?);
         }
+        out.known = match r.num()? {
+            0 => Known::Itself,
+            1 => Known::FromSnapshot,
+            _ => return Err(Bad::Form),
+        };
         let mut changes = || (0..r.count()?).map(|_| Change::decode(r.bytes()?)).collect::<Result<Vec<_>, Bad>>();
         let (live, own) = (changes()?, changes()?);
         r.end()?;
@@ -310,6 +340,11 @@ impl Replica {
     #[must_use]
     pub fn is_saved(&self) -> bool {
         self.pending.changes.is_empty() && self.held.is_empty()
+    }
+
+    /// The first own step that is not in the log.
+    pub(crate) fn first_waiting(&self) -> Option<Id> {
+        self.pending.changes.first().map(|change| Id { actor: change.actor, n: change.start })
     }
 
     /// Why the log is not read on, if it is not.
@@ -836,6 +871,11 @@ impl Replica {
     /// Does the own steps that are not in the log again, under a new session. `base` is the settled state
     /// the screen was made of.
     fn carry_over(&mut self, base: &State) {
+        self.do_again(base, Own::Stand);
+    }
+
+    /// The same. With [`Own::DoneAgain`] also those that were in the log and are not in it any more ([`State::unland`]).
+    fn do_again(&mut self, base: &State, own: Own) {
         // What peers built on the old session's steps goes with them: they do it again on the new ones.
         let mut screen = self.settled.clone();
         let live = std::mem::take(&mut self.live);
@@ -852,8 +892,8 @@ impl Replica {
                 mine.land(change, base.line);
             }
         }
-        let now = self.pending.changes.iter().map(|c| c.stamp).max().unwrap_or(0);
-        let had = !std::mem::take(&mut self.pending).changes.is_empty();
+        let now = self.pending.changes.iter().map(|c| c.stamp).max().unwrap_or(mine.clock);
+        let had = !std::mem::take(&mut self.pending).changes.is_empty() || own == Own::DoneAgain;
         let old = self.me;
         self.renew();
         if had {
@@ -875,6 +915,7 @@ impl Replica {
             self.seed = self.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(0x6a09_e667_f3bc_c909);
         }
         self.me.session = self.seed;
+        self.known = Known::Itself;
         (self.told, self.done, self.undone, self.new_step) = (0, Vec::new(), Vec::new(), true);
         self.told_at.clear();
     }
@@ -886,14 +927,22 @@ impl Replica {
 
     /// Goes on from a snapshot that is further than what was read.
     pub(crate) fn adopt(&mut self, state: State, origin: Digest) -> bool {
-        state.line > self.settled.line && self.start_from(state, Some(origin))
+        let is_further = state.line > self.settled.line;
+        if is_further {
+            let (Own::Stand | Own::DoneAgain) = self.start_from(state, Some(origin));
+        }
+        is_further
     }
 
     /// Goes on from another settled state: a snapshot, or the log read from the start because the snapshot
     /// this copy went back to was not what the log says. The own steps go along.
-    pub(crate) fn start_from(&mut self, state: State, origin: Option<Digest>) -> bool {
+    ///
+    /// Example: the list of members has another history now, and the line in which this device wrote "hello" does not count by it. The word goes from the
+    /// document everywhere, also here. But this device knows that it wrote the word itself, so it does that step again, and "hello" waits for a new line.
+    pub(crate) fn start_from(&mut self, state: State, origin: Option<Digest>) -> Own {
         self.origin = origin;
         let before = std::mem::replace(&mut self.settled, state);
+        let there = self.settled.next.get(&self.me).copied().unwrap_or(0);
         self.stopped = None;
         self.tail.clear();
         self.jumped = true;
@@ -906,9 +955,24 @@ impl Replica {
                 self.screen.land(&change, before.line);
             }
         }
-        self.rebase(&before, |_| true);
+        // What a snapshot of somebody else has under this session, or lacks, is not written again: the log says it in the end.
+        let is_missing = before.next.get(&self.me).is_some_and(|next| *next > there);
+        let own = if is_missing && self.origin.is_none() && self.known == Known::Itself && self.screen.unland(self.me, there) > 0 {
+            Own::DoneAgain
+        } else {
+            Own::Stand
+        };
+        if is_missing {
+            // Under a new session: the numbers of these steps are in lines, and are never given to other ones.
+            let base = self.settled.clone();
+            self.do_again(&base, own);
+        } else {
+            self.rebase(&before, |_| true);
+        }
+        let is_told = self.origin.is_some() && self.settled.next.contains_key(&self.me);
+        self.known = if is_told { Known::FromSnapshot } else { Known::Itself };
         self.look_at_waiting();
-        true
+        own
     }
 
     /// The log was read to its end: own steps from the journal that still do not fit find their place now.
@@ -992,7 +1056,7 @@ impl Replica {
     #[must_use]
     pub fn saved_steps(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.num(1);
+        w.num(STEPS_FORMAT);
         w.actor(self.me);
         w.size(self.tail.len());
         for e in &self.tail {
@@ -1005,6 +1069,10 @@ impl Replica {
         if let Some(digest) = &self.origin {
             put_digest(&mut w, digest);
         }
+        w.num(match self.known {
+            Known::Itself => 0,
+            Known::FromSnapshot => 1,
+        });
         // The peers' steps are for the own ones that build on them.
         let live = if self.pending.changes.is_empty() { &[] } else { self.live.as_slice() };
         w.size(live.len());

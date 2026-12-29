@@ -6,7 +6,7 @@ use geojson::{Feature, FeatureCollection};
 use log::{trace, warn};
 use mvt_reader::{error::ParserError, feature::Feature as MvtFeature, Reader as TileReader};
 use proj4rs::Proj;
-use serde_json::{Number, Value as JsonValue};
+use serde_json::Value as JsonValue;
 
 /// Placeholder logging macros when the `logging` feature is disabled
 #[cfg(not(feature = "log"))]
@@ -335,16 +335,16 @@ fn convert_mvt_feature_to_geojson(
     })
 }
 
-/// Translates an `mvt_reader::feature::Value` to a `serde_json::Value`.
+/// Translates an `mvt_reader::feature::Value` to a `serde_json::Value`. JSON has no "not a number" and no infinity: such a value of a tile
+/// becomes `null`, and the tile is drawn as if it did not have it.
 fn translate_mvt_value_to_json(m: &mvt_reader::feature::Value) -> JsonValue {
     use mvt_reader::feature::Value;
     match m {
         Value::String(s) => JsonValue::String(s.clone()),
-        Value::Float(s) => JsonValue::Number(Number::from_f64(*s as f64).unwrap()),
-        Value::Double(s) => JsonValue::Number(Number::from_f64(*s).unwrap()),
-        Value::Int(s) => JsonValue::Number(Number::from_i128((*s).into()).unwrap()),
-        Value::UInt(s) => JsonValue::Number(Number::from_u128((*s).into()).unwrap()),
-        Value::SInt(s) => JsonValue::Number(Number::from_i128((*s).into()).unwrap()),
+        Value::Float(s) => JsonValue::from(f64::from(*s)),
+        Value::Double(s) => JsonValue::from(*s),
+        Value::Int(s) | Value::SInt(s) => JsonValue::from(*s),
+        Value::UInt(s) => JsonValue::from(*s),
         Value::Bool(s) => JsonValue::Bool(*s),
         Value::Null => JsonValue::Null,
     }
@@ -538,6 +538,30 @@ mod geometry_conversion_tests {
             Coord { x: 0.0, y: 100.0 },
             Coord { x: 0.0, y: 0.0 },
         ])
+    }
+
+    /// A tile server sends a property that is no number, or infinity (it ended the app, and the app ended again at each start, because the
+    /// tile was already in the folder of tiles). The feature is drawn without this value, and with all its others.
+    ///
+    /// Mutation: `unwrap` on the number.
+    #[test]
+    fn a_value_that_is_no_number_is_left_out_and_the_feature_is_drawn() {
+        use mvt_reader::feature::Value;
+        let values = [
+            ("not a number", Value::Double(f64::NAN)),
+            ("without end", Value::Float(f32::NEG_INFINITY)),
+            ("height", Value::Float(12.5)),
+            ("least", Value::SInt(i64::MIN)),
+            ("most", Value::UInt(u64::MAX)),
+        ];
+        let feature = MvtFeature {
+            geometry: Geometry::Point(Point::new(1.0, 2.0)),
+            id: Some(7),
+            properties: Some(values.into_iter().map(|(name, value)| (name.to_string(), value)).collect()),
+        };
+        let drawn = convert_mvt_feature_to_geojson(&feature, &tc()).expect("a feature").properties.expect("its values");
+        assert_eq!((&drawn["not a number"], &drawn["without end"]), (&JsonValue::Null, &JsonValue::Null));
+        assert_eq!((drawn["height"].as_f64(), drawn["least"].as_i64(), drawn["most"].as_u64()), (Some(12.5), Some(i64::MIN), Some(u64::MAX)));
     }
 
     #[test]

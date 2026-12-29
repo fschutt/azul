@@ -67,7 +67,6 @@ pub mod complete;
 pub mod diagnostics;
 pub mod e2e_ops;
 pub mod explorer;
-pub mod filter;
 pub mod find_in_files;
 pub mod format;
 pub mod git;

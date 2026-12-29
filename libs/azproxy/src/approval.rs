@@ -340,6 +340,13 @@ pub fn remember_ended(home: &Home, host: &str, publisher: &[u8; 32]) -> Result<(
     }
 }
 
+/// Whether a site may have the versions that `publisher` signs, by what this computer knows: it is the `own` key of the owner, or the one of the build
+/// that he `approved` for the site. What a server says about a publisher is no such knowledge.
+#[must_use]
+pub fn is_ours(publisher: &[u8; 32], own: Option<&[u8; 32]>, approved: Option<&ApprovedBuild>) -> bool {
+    own == Some(publisher) || approved.is_some_and(|build| build.publisher == *publisher)
+}
+
 /// What this computer approved for `host` last. A file that cannot be read is none: whoever asks then leaves the site out.
 #[must_use]
 pub fn remembered(home: &Home, host: &str) -> Option<ApprovedBuild> {

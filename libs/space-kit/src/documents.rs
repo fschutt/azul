@@ -4,8 +4,8 @@
 //!
 //! | file | what |
 //! |---|---|
-//! | `k/<number>.json` | a key of the document: signed by a member's device, sealed for the space and for each link |
-//! | `k/<number>-<link>.box` | the same key for a link that was made later |
+//! | `k/<key>.json` | a key of the document for the guests: signed by a member's device, sealed for each link, with the older keys behind it |
+//! | `k/<key>-<link>.box` | the same key for a link that was made later |
 //! | `l/<number>.rec` | a line of the log: sealed, signed, naming the line before it |
 //! | `n/<lines>-<digest>` | a snapshot of the document after so many lines, sealed |
 //! | `h/<device>` | "I have it open and can be reached here": signed, sealed, for some minutes |
@@ -26,8 +26,8 @@
 //! hash of both ends, so nobody names a state that is not there. Whoever reads the log looks up what
 //! the writer might do in that state ([`Said::right`]). A line of somebody who may not even comment, one that does
 //! not hold, and bytes that are no line are **passed over**: they have a number and say nothing. Every reader comes
-//! to the same answer, wherever and whenever they begin. That is why a line that names a state or a key that is not
-//! there is not judged at all: it could be there tomorrow. A member's device takes the place of what it names, and
+//! to the same answer, wherever and whenever they begin. That is why a line that names a state that is not there is not
+//! judged at all: it could be there tomorrow. A member's device takes the place of what it names, and
 //! from then on it is passed over by everybody. The state that lines name must not go back along a log, or somebody who
 //! was put out could go on in the name of yesterday: the merge above this keeps that rule (`State::chain` is its
 //! number of the rights), and whoever puts somebody out adds a line at once.
@@ -37,9 +37,27 @@
 //!
 //! # Keys
 //!
-//! When somebody's right to read ends (a link is stopped, a member goes, the space gets a new key), the document
-//! gets a new key before the next line is written. A member's device makes it; a guest waits for that. What
-//! somebody has read stays read.
+//! The key of a document is **worked out, and it is in no entry**: from the key of the space, the folder of the document, and the entry with which the last
+//! link to it ended ([`KeyName`]). Every device that has the key of the space comes to the same one by itself. A line names what its key was worked out
+//! from, and that has to be what the list says of the state that the line names. So nobody can write under a key that somebody has who was put out, and there
+//! is nothing about a key that one member says and another one has to believe.
+//!
+//! When somebody's right to read ends, what comes after is under another key:
+//!
+//! - A member goes. The space gets a new key ([`Space`]), and with it each document. Whoever went cannot work it out, because they never had the new key of
+//!   the space. Until a manager's device has made that key nobody adds a line.
+//! - A link is stopped, or its maker shares here no more. The entry that says so changes the key of this one document. The guest has the key of before, and
+//!   does not come from there to the new one.
+//!
+//! What somebody has read stays read. Whoever joins later reads what was written before: they get the older keys of the space.
+//!
+//! A **guest** has no key of the space, so a member's device puts the key of the document into a file for them, sealed for each link. The file is named after the
+//! key: when two devices make it at the same time, both write the same key under the same name. A device that shares here looks once whether the file
+//! says what it has worked out itself, and puts the right one there if it does not.
+//!
+//! Two histories of the list can meet, and one gives way ([`Space::strays`]). Example: Anna and Ben each put somebody out without a network, and each wrote a
+//! line. The line of the history that gave way names a key of the space that the list does not know. It is read all the same when that key is found, and until
+//! then the device looks for it again and again ([`Lists`] keeps what is still looked for).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -49,21 +67,24 @@ use std::{
 
 use azlin_seams::{hash32, DeviceId, Domain, Hash32, MemberId, SpaceId};
 use azlin_spaces::SpaceRole;
-use azul_crypto::{hash::blake3_256, kdf::blake3_derive_key};
+use azul_crypto::{
+    hash::blake3_256,
+    kdf::{blake3_derive_key, blake3_keyed},
+};
 use azul_storage::{crypto::DriveKey, meta::Certainty, ops::list_all, Drive, DriveError, Limit};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
-    chain::{shares, Chain, ChainOp, LOOKS, LOOK_AGAIN},
-    keys::{id16, SecretKeys},
+    chain::{Chain, ChainOp, Outside, LOOKS, LOOK_AGAIN},
+    keys::{id16, PublicKeys, SecretKeys},
     names::Named,
-    older::{not_arrived, KeyOf, Older},
+    older::not_arrived,
     people::{People, PeopleOp},
     places::{Kept, LOOKED_AT_MAX},
     service::Inner,
-    space::{Ready, Space},
-    util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, now, random, read, seal, unb64, unseal, Result},
+    space::{commitment, Ready, Space},
+    util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, now, random, read, seal, unb64, unhex, unseal, Result},
 };
 
 /// The longest text of a line, in bytes.
@@ -86,24 +107,30 @@ pub const DOCUMENT_NAME_MAX: usize = 1024;
 pub const DOCUMENT_LINKS_MAX: usize = 1_000;
 
 const LINE_LIMIT: Limit = Limit::new("a line of a document", LINE_FILE_MAX);
-const KEY_LIMIT: Limit = Limit::new("a key of a document", 4 << 20);
+const GUESTS_LIMIT: Limit = Limit::new("a key of a document for guests", 4 << 20);
 const BOX_LIMIT: Limit = Limit::new("a key of a document for a link", 16 * 1024);
 const SNAPSHOT_LIMIT: Limit = Limit::new("a snapshot of a document", SNAPSHOT_MAX);
 const NOTE_LIMIT: Limit = Limit::new("the word of a device", NOTE_FILE_MAX);
 
 const LINE_DOMAIN: Domain = Domain::new("azlin-space-kit-document-line-v1");
-const KEY_DOMAIN: Domain = Domain::new("azlin-space-kit-document-key-v1");
+const GUESTS_DOMAIN: Domain = Domain::new("azlin-space-kit-document-guests-v1");
 const NOTE_DOMAIN: Domain = Domain::new("azlin-space-kit-document-here-v1");
 const PROOF_DOMAIN: Domain = Domain::new("azlin-space-kit-document-proof-v1");
 const FILE_HASH: &str = "azlin-space-kit document file v1";
 const STATE_HASH: &str = "azlin-space-kit document state v1";
 const COMMITMENT: &str = "azlin-space-kit document key: commitment v1";
-const SPACE_BOX: &str = "azlin-space-kit space key: document keys v1";
+const KEY_ID: &str = "azlin-space-kit document key: id v1";
+const DOCUMENT_KEYS: &str = "azlin-space-kit space key: the keys of its documents v1";
 const LINES_KEY: &str = "azlin-space-kit document key: lines v1";
 const SNAPSHOTS_KEY: &str = "azlin-space-kit document key: snapshots v1";
 const NOTES_KEY: &str = "azlin-space-kit document key: here v1";
 const FRAMES_KEY: &str = "azlin-space-kit document key: frames v1";
-const OLDER_KEY: &str = "azlin-space-kit document key: older key v1";
+const OLDER_KEY: &str = "azlin-space-kit document key: older keys v1";
+/// The version of the lines, and of the file for guests.
+const FORMAT: u32 = 2;
+/// The most keys of a history that gave way which are looked for, and how long between two looks.
+const LACKS_MAX: usize = 16;
+const SEARCH_AGAIN: Duration = Duration::from_secs(60);
 /// How many files are fetched at once when a reader is behind.
 const TOGETHER: u64 = 8;
 /// How long what was read of the lists is good for one more line.
@@ -164,31 +191,103 @@ pub struct State {
     pub chain: u64,
 }
 
+/// The number of a key of a document: a hash of what the key is worked out from. Two devices that work out the same key come to the same number.
+pub type KeyId = [u8; 16];
+
+/// What a key of a document is worked out from. Everybody may read it: without the key of the space it leads nowhere.
+///
+/// Example: Anna stops a link to "letter". From that entry on `ended` is the hash of this entry, and "letter" has another key. Ben's device reads the same
+/// entry and comes to the same key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "KeyText", into = "KeyText")]
+pub(crate) struct KeyName {
+    /// What the signed entry of the space's key says of that key.
+    pub(crate) space_key: [u8; 32],
+    /// The hash of the entry with which the last link to the document ended; zeros before the first one has.
+    pub(crate) ended: [u8; 32],
+}
+
+/// The same in a file.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyText {
+    space_key: String,
+    ended: String,
+}
+
+impl From<KeyName> for KeyText {
+    fn from(name: KeyName) -> KeyText {
+        KeyText { space_key: hex(&name.space_key), ended: hex(&name.ended) }
+    }
+}
+
+impl TryFrom<KeyText> for KeyName {
+    type Error = DriveError;
+
+    fn try_from(text: KeyText) -> Result<KeyName> {
+        let what = "the name of a key";
+        Ok(KeyName { space_key: unhex(what, &text.space_key)?, ended: unhex(what, &text.ended)? })
+    }
+}
+
+impl KeyName {
+    const LEN: usize = 64;
+
+    fn bytes(&self) -> Vec<u8> {
+        [self.space_key, self.ended].concat()
+    }
+
+    fn of_bytes(bytes: &[u8]) -> Option<KeyName> {
+        let (space_key, ended) = bytes.split_first_chunk::<32>()?;
+        Some(KeyName { space_key: *space_key, ended: ended.try_into().ok()? })
+    }
+
+    /// The number of this key for the document in the folder `folder` of `space`.
+    fn id(&self, space: &[u8; 16], folder: &[u8; 16]) -> KeyId {
+        let hash = hash32(KEY_ID, &[space, folder, &self.space_key, &self.ended]);
+        hash.as_bytes().first_chunk::<16>().copied().unwrap_or_default()
+    }
+}
+
+/// The number of the key in a file for guests of the document in the folder `folder` of `space`.
+pub(crate) fn key_in(space: &[u8; 16], folder: &[u8; 16], file: &[u8]) -> Option<KeyId> {
+    let (raw, _) = parts(file)?;
+    Some(serde_json::from_slice::<GuestsBody>(raw).ok()?.key.id(space, folder))
+}
+
 /// The two signed lists as somebody read them: how many entries, and the newest one of each. A device keeps it beside what it made of
 /// the document's lines, to see the next time whether the lists are still those.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lists {
     state: State,
     people: Hash32,
     chain: Hash32,
+    /// The keys that lines name and that were not found: these lines are read again when their key comes.
+    lacks: BTreeSet<KeyName>,
 }
 
 impl Lists {
-    pub const LEN: usize = 80;
-
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let numbers = [self.state.people.to_le_bytes(), self.state.chain.to_le_bytes()];
-        [numbers.as_flattened(), self.people.as_bytes(), self.chain.as_bytes()].concat()
+        let mut out = [numbers.as_flattened(), self.people.as_bytes(), self.chain.as_bytes()].concat();
+        out.push(u8::try_from(self.lacks.len()).unwrap_or(u8::MAX));
+        out.extend(self.lacks.iter().take(usize::from(u8::MAX)).flat_map(KeyName::bytes));
+        out
     }
 
+    /// The lists at the beginning of `bytes`, and what comes behind them.
     #[must_use]
-    pub fn decode(bytes: &[u8]) -> Option<Lists> {
+    pub fn decode(bytes: &[u8]) -> Option<(Lists, &[u8])> {
         let (people, rest) = bytes.split_first_chunk::<8>()?;
         let (chain, rest) = rest.split_first_chunk::<8>()?;
         let (people_head, rest) = rest.split_first_chunk::<32>()?;
+        let (chain_head, rest) = rest.split_first_chunk::<32>()?;
+        let (count, rest) = rest.split_first()?;
+        let (names, rest) = rest.split_at_checked(usize::from(*count) * KeyName::LEN)?;
         let state = State { people: u64::from_le_bytes(*people), chain: u64::from_le_bytes(*chain) };
-        Some(Lists { state, people: Hash32::from_bytes(*people_head), chain: Hash32::from_bytes(<[u8; 32]>::try_from(rest).ok()?) })
+        let lacks = names.chunks(KeyName::LEN).map(KeyName::of_bytes).collect::<Option<_>>()?;
+        Some((Lists { state, people: Hash32::from_bytes(*people_head), chain: Hash32::from_bytes(*chain_head), lacks }, rest))
     }
 }
 
@@ -228,27 +327,34 @@ struct LineBody {
     state: State,
     /// The hash of the ends of the two logs in that state.
     ends: String,
-    epoch: u32,
+    key: KeyName,
     text: String,
 }
 
+/// The version of a line, whatever else is in it.
+#[derive(Deserialize)]
+struct Version {
+    v: u32,
+    by: Writer,
+}
+
+/// The file with a key for the guests.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct KeyBody {
+struct GuestsBody {
     v: u32,
     space: String,
     doc: String,
-    number: u32,
     by: Writer,
+    /// The state its maker signed it in, as in a line. The key is the one of that state.
     state: State,
     ends: String,
+    key: KeyName,
     /// What the key is, without telling it.
-    key: String,
-    /// The key before, sealed under this one.
+    hash: String,
+    /// The keys before, each with its name, sealed under this one.
     older: String,
-    /// The epoch of the space key it is sealed under, and the box.
-    space_epoch: u32,
-    space_box: String,
+    /// The key, sealed for each link.
     links: BTreeMap<String, String>,
 }
 
@@ -310,13 +416,19 @@ pub struct DocumentLinkInfo {
 enum Missing {
     People,
     Chain,
-    Key,
 }
 
 enum Judged {
     Line(DocumentLine),
     /// It cannot be said yet.
     Ahead(Missing),
+}
+
+/// What became of the look for the key that a line names.
+enum Found {
+    Here(DocKey),
+    /// The list does not know such a key, and it is not in any box for this device. It is looked for again.
+    Nowhere,
 }
 
 /// One key of a document. The keys for each use are made of it.
@@ -326,6 +438,12 @@ struct DocKey {
 }
 
 impl DocKey {
+    /// The key of the document in the folder `folder` of `space`, for whoever has the key `under` of the space.
+    fn work_out(under: &DriveKey, space: &SpaceId, folder: &[u8; 16], name: &KeyName) -> DocKey {
+        let from = [&space.as_bytes()[..], folder, &name.ended].concat();
+        DocKey { bytes: Zeroizing::new(blake3_keyed(&blake3_derive_key(DOCUMENT_KEYS, under.as_bytes()), &from)) }
+    }
+
     fn commitment(&self) -> [u8; 32] {
         *blake3_derive_key(COMMITMENT, &*self.bytes)
     }
@@ -338,14 +456,15 @@ impl DocKey {
 /// The keys of what the devices that have the document open send each other. A copy for another thread.
 #[derive(Clone, Default)]
 pub struct FrameKeys {
-    newest: u32,
-    keys: BTreeMap<u32, Zeroizing<[u8; 32]>>,
+    /// `None`: this device has no key yet.
+    newest: Option<KeyId>,
+    keys: BTreeMap<KeyId, Zeroizing<[u8; 32]>>,
     doc: [u8; 16],
 }
 
 impl std::fmt::Debug for FrameKeys {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "FrameKeys({})", self.newest)
+        write!(f, "FrameKeys({})", self.newest.map(|id| hex(&id)).unwrap_or_default())
     }
 }
 
@@ -356,14 +475,14 @@ impl FrameKeys {
         self.doc
     }
 
-    /// The number of the newest key.
+    /// The number of the newest key; `None`: this device has no key yet.
     #[must_use]
-    pub fn newest(&self) -> u32 {
+    pub fn newest(&self) -> Option<KeyId> {
         self.newest
     }
 
-    fn context(&self, epoch: u32, from: &[u8; 32]) -> Vec<u8> {
-        [&self.doc[..], &epoch.to_le_bytes(), from].concat()
+    fn context(&self, id: &KeyId, from: &[u8; 32]) -> Vec<u8> {
+        [&self.doc[..], id, from].concat()
     }
 
     /// `bytes` for everybody who has the document open, from the device whose connection is `from`.
@@ -372,25 +491,22 @@ impl FrameKeys {
     ///
     /// There is no key yet.
     pub fn seal(&self, from: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>> {
-        let key = self.keys.get(&self.newest).ok_or_else(|| denied("the document has no key here yet"))?;
-        let sealed = seal("a frame", key, &self.context(self.newest, from), bytes)?;
-        Ok([&self.newest.to_le_bytes()[..], &sealed].concat())
+        let newest = self.newest.and_then(|id| Some((id, self.keys.get(&id)?)));
+        let (id, key) = newest.ok_or_else(|| denied("the document has no key here yet"))?;
+        let sealed = seal("a frame", key, &self.context(&id, from), bytes)?;
+        Ok([&id[..], &sealed].concat())
     }
 
-    /// What `from` sealed. Only the newest key and the one before count: a frame on its way while the key
+    /// What `from` sealed. Only the newest key and the one before are here: a frame on its way while the key
     /// changed is heard, somebody who was put out is not.
     ///
     /// # Errors
     ///
     /// The key is not known here (yet), or it is not what was sent.
     pub fn open(&self, from: &[u8; 32], bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-        let (epoch, sealed) = bytes.split_first_chunk::<4>().ok_or_else(|| corrupt("a frame", "it is too short"))?;
-        let epoch = u32::from_le_bytes(*epoch);
-        if epoch.saturating_add(1) < self.newest {
-            return Err(denied("a frame under a key that is over"));
-        }
-        let key = self.keys.get(&epoch).ok_or_else(|| denied("a frame under a key that is not known here"))?;
-        unseal("a frame", key, &self.context(epoch, from), sealed)
+        let (id, sealed) = bytes.split_first_chunk::<16>().ok_or_else(|| corrupt("a frame", "it is too short"))?;
+        let key = self.keys.get(id).ok_or_else(|| denied("a frame under a key that is not known here"))?;
+        unseal("a frame", key, &self.context(id, from), sealed)
     }
 }
 
@@ -426,11 +542,15 @@ pub struct Document {
     me: Me,
     people: People,
     chain: Chain,
-    keys: BTreeMap<u32, DocKey>,
-    /// How many files of keys were read.
-    key_files: u32,
-    /// The links that have a box of their own for a key.
-    boxed: BTreeSet<(u32, String)>,
+    /// What the key is worked out from, by the entries of the chain ([`Chain::keys_of_document`]). The last one is the newest.
+    names: Vec<(u64, KeyName)>,
+    /// The keys that are here.
+    keys: BTreeMap<KeyId, (KeyName, DocKey)>,
+    /// The keys that lines name and that were not found, and when they were looked for last.
+    lacks: BTreeSet<KeyName>,
+    searched: Option<Instant>,
+    /// What the file for guests was compared with last.
+    handed: Option<Handed>,
     /// When the lists and the keys were read last.
     refreshed: Option<Instant>,
     /// This call has waited for a state to appear.
@@ -439,15 +559,11 @@ pub struct Document {
     whole: bool,
     /// The last [`Document::read`] ended before a line that waits.
     cut_short: bool,
-    /// The state the newest key was made in.
-    key_state: State,
     /// The ends of the two logs in the states that lines named.
     ends: BTreeMap<State, Hash32>,
     /// The number of the line that was judged last, and the state that the lines up to it have reached.
     reached: Option<(u64, State)>,
-    /// The two logs have another history than when the keys were read.
-    other_history: bool,
-    /// How often that was so.
+    /// How often what was read by the lists of before is to be read again ([`Document::histories`]).
     histories: u64,
     /// The hashes of the last files of lines that were read.
     files: BTreeMap<u64, Hash32>,
@@ -478,18 +594,20 @@ fn parts(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     rest.split_at_checked(u32::from_le_bytes(*len) as usize)
 }
 
-/// What a file of keys is.
-enum KeyFile {
-    /// No key, or one of somebody who may make none.
-    None,
-    Key(Box<KeyBody>),
-    /// It names a state that is not there; the hash of the file.
-    Ahead(Missing, String),
+/// What the file for guests has to hold: the newest key, how many keys are here, and the links that stand.
+#[derive(PartialEq, Eq)]
+struct Handed {
+    key: KeyId,
+    keys: usize,
+    links: BTreeSet<String>,
 }
 
-/// What an entry `never` names when it is about the key a line says it is sealed under, and not about its state.
-fn about_its_key(bytes: &[u8]) -> Vec<u8> {
-    [bytes, b"\0its key"].concat()
+/// `done`, without the errors that say that a key or a right is not there yet: it can still come, and what does not need it goes on.
+fn unless_waiting(done: Result<()>) -> Result<()> {
+    match done {
+        Err(DriveError::NotArrived { .. } | DriveError::Locked { .. } | DriveError::Denied { .. } | DriveError::Conflict { .. }) => Ok(()),
+        done => done,
+    }
 }
 
 /// The number of a guest and the link as one: the person a guest is for all others.
@@ -529,26 +647,19 @@ impl Space {
         doc.refresh()?;
         Ok(doc)
     }
-
-    fn document_keys(&self) -> Result<SpaceKeys> {
-        Ok(SpaceKeys::of(&self.ready()?))
-    }
 }
 
-/// The keys of the space, as a document needs them: its own keys are sealed under them.
+/// The keys of the space that this device has, each by what a signed entry says of it ([`KeyName::space_key`]).
 struct SpaceKeys {
-    epoch: u32,
-    key: DriveKey,
-    older: Older,
+    all: BTreeMap<[u8; 32], DriveKey>,
+    /// The file with the older ones, while it is still on its way.
+    late: Option<String>,
 }
 
 impl SpaceKeys {
     fn of(ready: &Ready) -> SpaceKeys {
-        SpaceKeys { epoch: ready.epoch, key: ready.key.clone(), older: ready.older.clone() }
-    }
-
-    fn key_of(&self, epoch: u32) -> KeyOf<'_> {
-        self.older.key_of((self.epoch, &self.key), epoch)
+        let all = std::iter::once(&ready.key).chain(ready.older.known()).map(|key| (commitment(key), key.clone())).collect();
+        SpaceKeys { all, late: ready.older.missing_file().map(String::from) }
     }
 }
 
@@ -568,8 +679,9 @@ impl Document {
         if *doc.people.account.as_bytes() != ticket.account {
             return Err(corrupt("a link", "the place it leads to holds another account"));
         }
+        doc.check_right()?;
         // (The two lists were read just now.)
-        doc.read_keys()?;
+        doc.read_guests_file()?;
         doc.refreshed = Some(Instant::now());
         Ok(doc)
     }
@@ -579,6 +691,7 @@ impl Document {
         let mut people = People::load(drive.as_ref(), Kept::default())?.ok_or_else(gone)?;
         let first = people.spaces.get(&space).map(|record| record.first).ok_or_else(gone)?;
         let chain = Chain::load(drive.as_ref(), &mut people, space, &first)?.ok_or_else(gone)?;
+        let names = chain.keys_of_document(&hex(&folder));
         Ok(Document {
             drive,
             space,
@@ -586,17 +699,17 @@ impl Document {
             me,
             people,
             chain,
+            names,
             keys: BTreeMap::new(),
-            key_files: 0,
-            boxed: BTreeSet::new(),
+            lacks: BTreeSet::new(),
+            searched: None,
+            handed: None,
             refreshed: None,
             waited: false,
             whole: false,
             cut_short: false,
-            key_state: State { people: 0, chain: 0 },
             ends: BTreeMap::new(),
             reached: None,
-            other_history: false,
             histories: 0,
             files: BTreeMap::new(),
             unclear: None,
@@ -633,6 +746,10 @@ impl Document {
         format!("s/{}/d/{}/{name}", hex(self.space.as_bytes()), hex(&self.folder))
     }
 
+    fn id_of(&self, name: &KeyName) -> KeyId {
+        name.id(self.space.as_bytes(), &self.folder)
+    }
+
     fn context(&self, what: &str, number: u64) -> Vec<u8> {
         format!("space/{}/document/{}/{what}/{number}", hex(self.space.as_bytes()), hex(&self.folder)).into_bytes()
     }
@@ -643,17 +760,23 @@ impl Document {
     #[must_use]
     pub fn lists(&self) -> Option<Lists> {
         let state = self.state();
-        Some(Lists { state, people: self.people.head_as_of(state.people)?, chain: self.chain.head_as_of(state.chain)? })
+        let (people, chain) = (self.people.head_as_of(state.people)?, self.chain.head_as_of(state.chain)?);
+        Some(Lists { state, people, chain, lacks: self.lacks.clone() })
     }
 
-    /// Whether the lists are those of `lists`, with what was added since. `false`: one of them was exchanged for another history, and the
-    /// numbers in what was read then mean something else.
+    /// Whether the lists are those of `lists`, with what was added since: then the keys that were looked for are looked for on. `false`: one of them was
+    /// exchanged for another history, and the numbers in what was read then mean something else.
     #[must_use]
-    pub fn goes_on_from(&self, lists: &Lists) -> bool {
-        self.people.head_as_of(lists.state.people) == Some(lists.people) && self.chain.head_as_of(lists.state.chain) == Some(lists.chain)
+    pub fn goes_on_from(&mut self, lists: &Lists) -> bool {
+        let goes_on = self.people.head_as_of(lists.state.people) == Some(lists.people) && self.chain.head_as_of(lists.state.chain) == Some(lists.chain);
+        if goes_on {
+            self.lacks.extend(&lists.lacks);
+        }
+        goes_on
     }
 
-    /// How often one of the lists was exchanged for another history while the document was open.
+    /// Another number than before: the lines are to be read again from the first one. One of the lists was exchanged for another history, or the key of
+    /// lines that had been passed over is here now.
     #[must_use]
     pub fn histories(&self) -> u64 {
         self.histories
@@ -739,39 +862,57 @@ impl Document {
         Some(hash)
     }
 
-    /// Reads what came to the two logs, and the newest key. Makes a new key when somebody's right to read
-    /// ended, on a member's device that writes. `true` when the state or the key is another one.
+    /// Whether this is the device of a member who writes: it does what the document needs from somebody who shares it.
+    fn is_sharing(&self) -> bool {
+        matches!(self.me, Me::Member(..)) && self.my_right() >= Some(Right::Edit)
+    }
+
+    fn check_right(&self) -> Result<()> {
+        match self.right_of(&self.me.writer(), self.state()) {
+            Some(_) => Ok(()),
+            None => Err(denied("the document is not open to this device any more")),
+        }
+    }
+
+    /// Reads what came to the two logs, and the keys. When somebody's right to read has ended, a member's device that writes sees to the new key.
+    /// `true` when the state or the key is another one.
     ///
     /// # Errors
     ///
-    /// The drive cannot be read, or a log does not hold.
+    /// The drive cannot be read, or a log does not hold. `Denied` when the document is not open to this device any more.
     pub fn refresh(&mut self) -> Result<bool> {
-        if matches!(self.me, Me::Guest { .. }) && self.is_all_read()? {
+        let searches = !self.lacks.is_empty() && self.is_search_due();
+        if matches!(self.me, Me::Guest { .. }) && !searches && self.is_all_read()? {
             self.refreshed = Some(Instant::now());
             return Ok(false);
         }
-        let before = (self.state(), self.newest_key());
+        let before = (self.state(), self.newest_key(), self.histories);
         self.read_lists()?;
-        self.read_keys()?;
-        if self.key_due() && matches!(self.me, Me::Member(..)) && self.my_right() >= Some(Right::Edit) {
-            self.end_dated_links()?;
-            self.make_key(false)?;
+        if self.is_sharing() && self.is_new_key_due() {
+            // Reading goes on without it. Whoever writes hears what it waits for.
+            unless_waiting(self.renew())?;
         }
-        if matches!(self.me, Me::Member(..)) && self.my_right() >= Some(Right::Edit) {
-            self.box_missing()?;
+        self.check_right()?;
+        // The same: a line whose key is on its way says so when it is read.
+        unless_waiting(self.read_keys())?;
+        if searches || (!self.lacks.is_empty() && self.state() != before.0) {
+            self.histories += u64::from(!self.search()?.is_empty());
+        }
+        if self.is_sharing() && !self.links().is_empty() {
+            unless_waiting(self.hand_out())?;
         }
         self.refreshed = Some(Instant::now());
-        Ok(before != (self.state(), self.newest_key()))
+        Ok(before != (self.state(), self.newest_key(), self.histories))
     }
 
-    /// Whether nothing stands behind the last entries and the last key that were read: three questions at once, and not
+    /// Whether nothing stands behind the last entries that were read: two questions at once, and not
     /// one after the other. (For a guest, each goes to somebody's device and back.)
     fn is_all_read(&self) -> Result<bool> {
         let (Some(people), Some(chain)) = (self.people.next_key(), self.chain.next_key()) else { return Ok(false) };
-        if self.keys.is_empty() {
+        if self.newest_key().is_none() {
             return Ok(false);
         }
-        let next = [people, chain, self.at(&format!("k/{:08}.json", self.key_files + 1))];
+        let next = [people, chain];
         let is_missing = |key: &str| match self.drive.head(key) {
             Ok(_) => Ok(false),
             Err(DriveError::NotFound { .. }) => Ok(true),
@@ -826,17 +967,20 @@ impl Document {
     }
 
     /// Does something that may read the two logs. When one of them has another history then than before (`places`), what was
-    /// known by the old one is looked at anew.
+    /// known by the old one is looked at anew. (The keys stay: each is named by what it was worked out from.)
     fn with_lists(&mut self, act: impl FnOnce(&mut Document) -> Result<()>) -> Result<()> {
         let before = self.state();
         let heads = |doc: &Document| (doc.people.head_as_of(before.people), doc.chain.head_as_of(before.chain));
         let were = heads(self);
         let done = act(self);
-        if heads(self) != were {
+        let is_other = heads(self) != were;
+        if is_other {
             self.ends.clear();
             self.reached = None;
-            self.other_history = true;
             self.histories += 1;
+        }
+        if is_other || self.state() != before {
+            self.names = self.chain.keys_of_document(&hex(&self.folder));
         }
         done
     }
@@ -867,17 +1011,17 @@ impl Document {
     pub fn make_link(&mut self, right: Right, until: u64) -> Result<DocumentLink> {
         let word = right.word().ok_or_else(|| invalid("a link does not manage a document"))?;
         self.refresh()?;
-        if self.keys.is_empty() {
-            self.make_key(false)?;
+        if !self.is_sharing() {
+            return Err(denied("only a member who writes here makes a link"));
         }
+        self.begin()?;
         let secret = Zeroizing::new(random::<32>()?);
         let keys = SecretKeys::of_secret(&secret)?;
         let link = random::<16>()?;
         // The key first: a link that is in the list opens the document.
-        let newest = self.newest_key();
-        let key = self.keys.get(&newest).ok_or_else(|| denied("the document has no key yet"))?;
-        let sealed = keys.public.seal("a key of a document", &self.context("link", u64::from(newest)), &*key.bytes)?;
-        self.drive.put(&self.at(&format!("k/{newest:08}-{}.box", hex(&link))), &sealed)?;
+        let (name, key) = self.key_to_write()?;
+        self.hand_out()?;
+        self.put_box(&self.id_of(&name), &key, &hex(&link), &keys.public)?;
         self.append(&ChainOp::Link {
             link: hex(&link),
             doc: hex(&self.folder),
@@ -886,9 +1030,10 @@ impl Document {
             until,
         })?;
         // The key was changed in between, before the link was in the list.
-        self.read_keys()?;
-        if self.newest_key() != newest {
-            self.box_for(&hex(&link))?;
+        let (now, key) = self.key_to_write()?;
+        if now != name {
+            self.hand_out()?;
+            self.put_box(&self.id_of(&now), &key, &hex(&link), &keys.public)?;
         }
         let ticket = Ticket {
             account: *self.people.account.as_bytes(),
@@ -898,33 +1043,6 @@ impl Document {
             secret,
         };
         Ok(DocumentLink { id: hex(&link), right, until, secret: ticket.text() })
-    }
-
-    /// Seals the newest key for links that were made after it, or at the same moment on another device: whoever made
-    /// the key did not know of them. Every device that writes looks, each link and key once.
-    fn box_missing(&mut self) -> Result<()> {
-        let newest = self.newest_key();
-        let after = |id: &String| self.chain.doors.get(id).is_some_and(|door| door.seq >= self.key_state.chain);
-        let late: Vec<String> = self.links().into_iter().map(|l| l.id).filter(|id| after(id)).collect();
-        for link in late.into_iter().filter(|_| newest > 0) {
-            if self.boxed.contains(&(newest, link.clone())) {
-                continue;
-            }
-            match self.drive.head(&self.at(&format!("k/{newest:08}-{link}.box"))) {
-                Ok(_) => {}
-                Err(DriveError::NotFound { .. }) => self.box_for(&link)?,
-                Err(e) => return Err(e),
-            }
-            self.boxed.insert((newest, link));
-        }
-        Ok(())
-    }
-
-    fn box_for(&self, link: &str) -> Result<()> {
-        let (newest, key) = self.keys.last_key_value().ok_or_else(|| denied("the document has no key yet"))?;
-        let door = self.chain.doors.get(link).ok_or_else(|| denied("there is no such link"))?;
-        let sealed = door.keys.seal("a key of a document", &self.context("link", u64::from(*newest)), &*key.bytes)?;
-        self.drive.put(&self.at(&format!("k/{newest:08}-{link}.box")), &sealed)
     }
 
     /// Ends a link: from now on it writes nothing, and what is written from now on it does not read.
@@ -939,37 +1057,44 @@ impl Document {
 
     // ==== keys ====
 
-    /// The number of the newest key; 0: none yet.
+    /// The number of the key that is written under now; `None`: it is not here yet.
     #[must_use]
-    pub fn newest_key(&self) -> u32 {
-        self.keys.last_key_value().map_or(0, |(n, _)| *n)
+    pub fn newest_key(&self) -> Option<KeyId> {
+        let id = self.id_of(&self.names.last()?.1);
+        self.keys.contains_key(&id).then_some(id)
+    }
+
+    /// This key, and what it was worked out from.
+    fn newest(&self) -> Result<(KeyName, &DocKey)> {
+        let newest = self.names.last().and_then(|(_, name)| Some((*name, &self.keys.get(&self.id_of(name))?.1)));
+        newest.ok_or_else(|| self.on_its_way())
     }
 
     /// The keys of the frames, for the thread that sends them.
     #[must_use]
     pub fn frame_keys(&self) -> FrameKeys {
-        let keys = self.keys.iter().rev().take(2).map(|(n, key)| (*n, key.of(FRAMES_KEY))).collect();
+        let two = self.names.iter().rev().take(2).map(|(_, name)| self.id_of(name));
+        let keys = two.filter_map(|id| Some((id, self.keys.get(&id)?.1.of(FRAMES_KEY)))).collect();
         FrameKeys { newest: self.newest_key(), keys, doc: self.folder }
     }
 
-    /// Whether somebody could read before who must not any more, since the newest key was made.
-    fn key_due(&self) -> bool {
-        if self.keys.is_empty() {
-            return true;
+    /// What the key is worked out from in a state with so many entries of the chain.
+    fn name_at(&self, chain: u64) -> Option<KeyName> {
+        self.names.iter().rev().find(|(from, _)| *from <= chain).map(|(_, name)| *name)
+    }
+
+    /// Whether somebody has the newest key who must not read any more.
+    fn is_new_key_due(&self) -> bool {
+        self.is_somebody_gone() || self.links_over()
+    }
+
+    /// Whether a member or a device is gone that has the key of the space. (A join code that nobody used, or a recovery code that was replaced, keeps nobody
+    /// from writing: a manager's device changes the key when it opens the space the next time.)
+    fn is_somebody_gone(&self) -> bool {
+        match self.chain.known_outside(&self.people) {
+            Some(Outside::Gone) => true,
+            Some(Outside::UnusedCode | Outside::OldCode) | None => false,
         }
-        let from = self.key_state.chain;
-        let taken = self.chain.done.iter().filter(|done| done.seq >= from).any(|done| match &done.what {
-            ChainOp::LinkEnd { link, .. } => self.chain.doors.get(link).is_some_and(|door| door.doc == hex(&self.folder)),
-            ChainOp::Revoke { .. } | ChainOp::Rekey { .. } | ChainOp::Seen => true,
-            // Somebody who shared here shares no more: the links they made are over, too.
-            ChainOp::Grant { member, role } => {
-                role == SpaceRole::Uploader.as_str()
-                    || (!role.parse().is_ok_and(shares)
-                        && self.chain.doors.values().any(|door| door.doc == hex(&self.folder) && hex(door.by.as_bytes()) == *member))
-            }
-            _ => false,
-        });
-        taken || self.links_over()
     }
 
     fn links_over(&self) -> bool {
@@ -977,117 +1102,320 @@ impl Document {
         self.links().iter().any(|l| l.until > 0 && l.until < now)
     }
 
-    /// Reads the keys that came since the newest one here. A file that is no key, or one of somebody who may make
-    /// none, is passed over: it has a number and says nothing.
-    ///
-    /// One that names a state that is not there is neither: it could be there tomorrow. The keys end before it until somebody
-    /// who shares here has said that this state never was, as with the lines ([`Document::judge`]).
-    fn read_keys(&mut self) -> Result<()> {
-        if std::mem::take(&mut self.other_history) {
-            self.keys.clear();
-            (self.key_files, self.key_state) = (0, State { people: 0, chain: 0 });
-        }
-        let before = (self.key_files, self.key_state);
-        let read = self.read_new_keys();
-        if read.is_err() {
-            // What was read so far is read again the next time. Example: the first key file was read, and the connection broke at the second one. Or the
-            // box for a link comes a moment later than the link.
-            (self.key_files, self.key_state) = before;
-        }
-        read
-    }
-
-    /// Opens the keys in the files from `key_files` on. After an error the caller goes back to where it began.
-    fn read_new_keys(&mut self) -> Result<()> {
-        let mut found: Vec<KeyBody> = Vec::new();
-        let mut before = self.key_state;
-        let mut settled = 0;
-        while let Some(bytes) = read_or_big(self.drive.as_ref(), &self.at(&format!("k/{:08}.json", self.key_files + 1)), KEY_LIMIT)? {
-            let number = self.key_files + 1;
-            match bytes.map_or(Ok(KeyFile::None), |bytes| self.signed_key(number, &bytes, before))? {
-                KeyFile::None => {}
-                KeyFile::Key(body) => {
-                    before = body.state;
-                    found.push(*body);
-                }
-                KeyFile::Ahead(missing, file) => {
-                    settled += 1;
-                    if settled > 4 || !matches!(self.me, Me::Member(..)) || self.my_right() < Some(Right::Edit) {
-                        break;
-                    }
-                    self.say_never(missing, vec![file])?;
-                    continue;
-                }
-            }
-            self.key_files = number;
-        }
-        let mut opened: BTreeMap<u32, DocKey> = BTreeMap::new();
-        // Each key opens the one before it: a guest whose link was made late opens only the newest.
-        let mut after: Option<(DocKey, String)> = None;
-        for body in found.into_iter().rev() {
-            let what = format!("the key {} of a document", body.number);
-            let from_after = match &after {
-                Some((key, older)) if !older.is_empty() => {
-                    let sealed = unb64(&what, older)?;
-                    unseal(&what, &key.of(OLDER_KEY), &self.context("older", u64::from(body.number)), &sealed).ok()
-                }
-                _ => None,
-            };
-            let key = match from_after {
-                Some(bytes) => Some(bytes),
-                None => self.open_box(&body)?,
-            };
-            let key = key.and_then(|key| key32(&what, &key).ok()).map(|bytes| DocKey { bytes });
-            let Some(key) = key.filter(|key| hex(&key.commitment()) == body.key) else {
-                return Err(denied("the document's key is not for this device"));
-            };
-            after = Some((key.clone(), body.older));
-            opened.insert(body.number, key);
-        }
-        self.key_state = before;
-        let is_new = !opened.is_empty();
-        self.keys.append(&mut opened);
-        if is_new {
-            // An entry may have said before that a line was sealed under a key that is not there. Whoever knows
-            // the key knows that, too.
+    /// Sees to the new key that is due: ends the links whose date is over, and lets the space get a new key when somebody is gone. A manager's device makes
+    /// that one here. Anybody else hears that the space waits for a manager.
+    fn renew(&mut self) -> Result<()> {
+        let svc = match &self.me {
+            Me::Member(svc, _) if self.is_sharing() => Arc::clone(svc),
+            Me::Member(..) | Me::Guest { .. } => return Err(denied("the document waits for a member to give it a new key")),
+        };
+        self.end_dated_links()?;
+        if self.is_somebody_gone() {
+            let space = Space::open_id(&crate::Service { inner: svc }, self.space)?.ok_or_else(|| denied("the space is not there any more"))?;
+            let ready = space.ready_to_write("a viewer makes no key")?;
+            self.take_space_keys(SpaceKeys::of(&ready));
             self.read_lists()?;
+        }
+        if self.is_new_key_due() {
+            return Err(conflict("the document (who may read it kept changing)"));
         }
         Ok(())
     }
 
-    /// The key in `bytes`, if somebody made it who may, in a state that is not before `since`.
-    fn signed_key(&mut self, number: u32, bytes: &[u8], since: State) -> Result<KeyFile> {
-        let Some((raw, sig)) = parts(bytes) else { return Ok(KeyFile::None) };
-        let Ok(mut body) = serde_json::from_slice::<KeyBody>(raw) else { return Ok(KeyFile::None) };
-        if body.v != 1 || body.space != hex(self.space.as_bytes()) || body.doc != hex(&self.folder) || body.number != number {
-            return Ok(KeyFile::None);
+    /// The space has the document in its list from its first line or its first link on.
+    fn begin(&mut self) -> Result<()> {
+        let folder = hex(&self.folder);
+        let Me::Member(svc, _) = &self.me else { return Ok(()) };
+        if self.chain.log_begun(&folder).is_some() {
+            return Ok(());
         }
-        let state = body.state;
-        let Writer::Device(device) = body.by else { return Ok(KeyFile::None) };
+        let svc = Arc::clone(svc);
+        self.with_lists(|doc| {
+            doc.chain.append(doc.drive.as_ref(), &mut doc.people, &svc.me.keys, |chain, _| {
+                Ok(chain.log_begun(&folder).is_none().then(|| ChainOp::Logs { folders: vec![folder.clone()] }))
+            })
+        })
+    }
+
+    fn take_space_keys(&mut self, new: SpaceKeys) {
+        if let Me::Member(_, keys) = &mut self.me {
+            let old = std::mem::replace(keys, new);
+            keys.all.extend(old.all);
+        }
+    }
+
+    /// Works the key `name` out, when the key of the space is here. Answers whether it is here now.
+    fn work_out(&mut self, name: &KeyName) -> bool {
+        let id = self.id_of(name);
+        if let (Me::Member(_, keys), false) = (&self.me, self.keys.contains_key(&id)) {
+            let key = keys.all.get(&name.space_key).map(|under| DocKey::work_out(under, &self.space, &self.folder, name));
+            self.keys.extend(key.map(|key| (id, (*name, key))));
+        }
+        self.keys.contains_key(&id)
+    }
+
+    /// Gets the keys that the list names. A member's device works them out, a guest reads them in the file.
+    fn read_keys(&mut self) -> Result<()> {
+        let svc = match &self.me {
+            Me::Guest { .. } => return self.read_guests_file(),
+            Me::Member(svc, _) => Arc::clone(svc),
+        };
+        let names: Vec<KeyName> = self.names.iter().map(|(_, name)| *name).collect();
+        let lacking = |doc: &mut Document| names.iter().filter(|name| !doc.work_out(name)).count();
+        if lacking(self) > 0 {
+            // The space got a new key, or the file with the older ones was still on its way.
+            if let Some(space) = Space::open_id(&crate::Service { inner: svc }, self.space)? {
+                self.take_space_keys(SpaceKeys::of(&space.ready()?));
+                lacking(self);
+            }
+        }
+        Ok(())
+    }
+
+    /// What somebody hears for whom a key has not come yet.
+    fn on_its_way(&self) -> DriveError {
+        let key = match &self.me {
+            Me::Member(_, SpaceKeys { late: Some(file), .. }) => return not_arrived(file),
+            Me::Member(..) => self.at(""),
+            Me::Guest { .. } => self.names.last().map(|(_, name)| self.guests_at(&self.id_of(name))).unwrap_or_default(),
+        };
+        DriveError::NotArrived { key, what: "the key of this document" }
+    }
+
+    /// The key that a line names.
+    ///
+    /// Example: Anna's computer has read that the space has a new key, and the file with the older ones is still on its way. A line under the first key is not
+    /// passed over then. The log ends before it, for now, and [`Document::read`] says what is missing.
+    fn key_of_line(&mut self, name: &KeyName) -> Result<Found> {
+        let is_listed = match &self.me {
+            Me::Member(..) => self.names.iter().any(|(_, listed)| listed.space_key == name.space_key),
+            Me::Guest { .. } => self.names.iter().any(|(_, listed)| listed == name),
+        };
+        if !self.work_out(name) && is_listed {
+            self.read_keys()?;
+            if !self.work_out(name) {
+                return Err(self.on_its_way());
+            }
+        }
+        if !self.work_out(name) {
+            let was_passed_over = self.lacks.contains(name);
+            if self.lacks.len() < LACKS_MAX {
+                self.lacks.insert(*name);
+            }
+            if self.is_search_due() {
+                let found = self.search()?;
+                let is_for_others = was_passed_over || found.iter().any(|other| other != name);
+                self.histories += u64::from(is_for_others && !found.is_empty());
+            }
+        }
+        Ok(self.keys.get(&self.id_of(name)).map_or(Found::Nowhere, |(_, key)| Found::Here(key.clone())))
+    }
+
+    fn is_search_due(&self) -> bool {
+        self.searched.is_none_or(|at| at.elapsed() >= SEARCH_AGAIN)
+    }
+
+    /// Looks for the keys of a history that gave way ([`Space::strays`]). Answers those that lines have named and that are here now.
+    fn search(&mut self) -> Result<Vec<KeyName>> {
+        self.searched = Some(Instant::now());
+        let absent: Vec<KeyName> = self.lacks.iter().copied().filter(|name| !self.keys.contains_key(&self.id_of(name))).collect();
+        unless_waiting(match &self.me {
+            Me::Guest { .. } => self.read_guests_file(),
+            Me::Member(svc, _) => {
+                let service = crate::Service { inner: Arc::clone(svc) };
+                self.look_for_strays(&service, &absent)
+            }
+        })?;
+        let found: Vec<KeyName> = absent.into_iter().filter(|name| self.work_out(name)).collect();
+        for name in &found {
+            self.lacks.remove(name);
+        }
+        Ok(found)
+    }
+
+    fn look_for_strays(&mut self, service: &crate::Service, names: &[KeyName]) -> Result<()> {
+        let Some(space) = Space::open_id(service, self.space)? else { return Ok(()) };
+        let strays: BTreeMap<[u8; 32], DriveKey> = space.strays()?.into_iter().map(|key| (commitment(&key), key)).collect();
+        for key in names.iter().filter_map(|name| strays.get(&name.space_key)) {
+            // drop: a drive can take no file from a viewer, and then the device of somebody who writes does it
+            let _ = space.share_stray(key);
+        }
+        if let Me::Member(_, keys) = &mut self.me {
+            keys.all.extend(strays);
+        }
+        Ok(())
+    }
+
+    /// The key for what is written now.
+    fn key_to_write(&mut self) -> Result<(KeyName, DocKey)> {
+        if self.is_new_key_due() {
+            self.renew()?;
+        }
+        if self.newest_key().is_none() {
+            self.read_keys()?;
+        }
+        self.newest().map(|(name, key)| (name, key.clone()))
+    }
+
+    // ==== the file for guests ====
+
+    fn guests_at(&self, id: &KeyId) -> String {
+        self.at(&format!("k/{}.json", hex(id)))
+    }
+
+    fn box_at(&self, id: &KeyId, link: &str) -> String {
+        self.at(&format!("k/{}-{link}.box", hex(id)))
+    }
+
+    fn key_context(&self, what: &str, id: &KeyId) -> Vec<u8> {
+        self.context(&format!("{what}/{}", hex(id)), 0)
+    }
+
+    fn put_box(&self, id: &KeyId, key: &DocKey, link: &str, to: &PublicKeys) -> Result<()> {
+        let sealed = to.seal("a key of a document", &self.key_context("link", id), &*key.bytes)?;
+        self.drive.put(&self.box_at(id, link), &sealed)
+    }
+
+    /// The file with the key `id` for guests, when somebody signed it who might write in the state that it names, and that is the key of that state.
+    /// `None`: it is not there, or it is another one, and a member's device puts the right one there.
+    fn guests_file(&mut self, id: &KeyId) -> Result<Option<GuestsBody>> {
+        let Some(Ok(bytes)) = read_or_big(self.drive.as_ref(), &self.guests_at(id), GUESTS_LIMIT)? else { return Ok(None) };
+        let Some((raw, sig)) = parts(&bytes) else { return Ok(None) };
+        let Ok(body) = serde_json::from_slice::<GuestsBody>(raw) else { return Ok(None) };
+        let ours = body.v == FORMAT && body.space == hex(self.space.as_bytes()) && body.doc == hex(&self.folder) && self.id_of(&body.key) == *id;
+        let is_known = |doc: &Document| match body.by {
+            Writer::Device(device) => doc.people.devices.contains_key(&DeviceId::from_bytes(device)),
+            // A guest makes no key.
+            Writer::Link { .. } => false,
+        };
         // (As with a line: the signature first, and nobody waits for what anybody can write.)
-        let is_known = |doc: &Document| doc.people.devices.contains_key(&DeviceId::from_bytes(device));
-        if is_known(self) && !self.verify(&body.by, KEY_DOMAIN, raw, sig) {
-            return Ok(KeyFile::None);
+        if !ours || (is_known(self) && !self.verify(&body.by, GUESTS_DOMAIN, raw, sig)) {
+            return Ok(None);
         }
-        if self.is_ahead(state) {
-            self.reach(state)?;
+        if self.is_ahead(body.state) {
+            self.reach(body.state)?;
         }
-        if self.people.never_was(bytes, state.people) || self.chain.never_was(bytes, state.chain) {
-            return Ok(KeyFile::None);
+        let is_named = self.ends(body.state).is_some_and(|ends| hex(ends.as_bytes()) == body.ends) && self.name_at(body.state.chain) == Some(body.key);
+        let holds = is_known(self) && is_named && self.right_of(&body.by, body.state) >= Some(Right::Edit) && self.verify(&body.by, GUESTS_DOMAIN, raw, sig);
+        Ok(holds.then_some(body))
+    }
+
+    /// The keys in the box `sealed` that lies under `key`.
+    fn open_older(&self, id: &KeyId, key: &DocKey, sealed: &str) -> Option<BTreeMap<KeyName, DocKey>> {
+        let what = "the older keys of a document";
+        let plain = unseal(what, &key.of(OLDER_KEY), &self.key_context("older", id), &unb64(what, sealed).ok()?).ok()?;
+        let one = |bytes: &[u8]| {
+            let (name, key) = bytes.split_at_checked(KeyName::LEN)?;
+            Some((KeyName::of_bytes(name)?, DocKey { bytes: key32(what, key).ok()? }))
+        };
+        plain.chunks(KeyName::LEN + 32).map(one).collect()
+    }
+
+    /// Reads the newest key in the file for guests, and the older ones behind it.
+    ///
+    /// A guest believes whoever signed this file, and cannot work the keys out to compare. Example: Ben's program puts a false key into it. The guest does
+    /// not read Anna's lines with that key, and they are passed over. Anna's computer finds that the file does not say what it has worked out, and puts the
+    /// right one there. With that the guest reads the lines once more, from the first one on.
+    fn read_guests_file(&mut self) -> Result<()> {
+        let Some(name) = self.names.last().map(|(_, name)| *name) else { return Err(self.on_its_way()) };
+        let id = self.id_of(&name);
+        let Some(body) = self.guests_file(&id)? else { return Err(self.on_its_way()) };
+        let Me::Guest { keys, link, .. } = &self.me else { return Ok(()) };
+        let what = "a key of a document";
+        let sealed = match body.links.get(&hex(link)) {
+            Some(text) => unb64(what, text).ok(),
+            None => read(self.drive.as_ref(), &self.box_at(&id, &hex(link)), BOX_LIMIT)?,
+        };
+        let key = sealed.and_then(|sealed| keys.open(what, &self.key_context("link", &id), &sealed).ok());
+        let key = key.and_then(|key| key32(what, &key).ok()).map(|bytes| DocKey { bytes });
+        let Some(key) = key.filter(|key| hex(&key.commitment()) == body.hash) else { return Err(self.on_its_way()) };
+        let mut all = self.open_older(&id, &key, &body.older).unwrap_or_default();
+        all.insert(name, key);
+        let mut has_other_keys = false;
+        for (name, key) in all {
+            let bytes = key.bytes.clone();
+            if self.keys.insert(self.id_of(&name), (name, key)).is_some_and(|(_, before)| before.bytes != bytes) {
+                self.lacks.remove(&name);
+                has_other_keys = true;
+            }
         }
-        if self.is_ahead(state) {
-            return Ok(KeyFile::Ahead(self.missing(state), crate::places::file_hash(bytes)));
+        self.histories += u64::from(has_other_keys);
+        Ok(())
+    }
+
+    /// Sees to the file for guests, once for each key, link and older key: it has to say what this device has worked out. Otherwise the right one is
+    /// put there.
+    ///
+    /// Example: Ben makes a link on his phone while Anna's computer puts Cleo out. Ben has sealed the key of before for the guest. Anna's computer finds the
+    /// link in the list and seals the new key for it.
+    fn hand_out(&mut self) -> Result<()> {
+        let Ok((name, key)) = self.newest().map(|(name, key)| (name, key.clone())) else { return Ok(()) };
+        let id = self.id_of(&name);
+        let links: BTreeSet<String> = self.links().into_iter().map(|link| link.id).collect();
+        let now = Handed { key: id, keys: self.keys.len(), links };
+        if self.handed.as_ref() == Some(&now) {
+            return Ok(());
         }
-        if self.ends(state).is_none_or(|ends| hex(ends.as_bytes()) != body.ends) {
-            // (As with a line: it is judged as of the key before it.)
-            body.state = if since.chain > 0 { since } else { self.begun() };
+        let mut older: BTreeMap<KeyName, DocKey> = self.keys.values().filter(|(older, _)| *older != name).cloned().collect();
+        let mine = older.len();
+        let there = self.guests_file(&id)?.filter(|body| body.hash == hex(&key.commitment()));
+        let there = there.and_then(|body| Some((self.open_older(&id, &key, &body.older)?, body.links)));
+        let is_right = there.as_ref().is_some_and(|(keys, _)| older.iter().all(|(name, key)| keys.get(name).is_some_and(|there| there.bytes == key.bytes)));
+        match there {
+            Some((_, in_file)) if is_right => {
+                for link in now.links.iter().filter(|link| !in_file.contains_key(*link)) {
+                    match self.drive.head(&self.box_at(&id, link)) {
+                        Ok(_) => {}
+                        Err(DriveError::NotFound { .. }) => {
+                            let door = self.chain.doors.get(link).ok_or_else(|| denied("there is no such link"))?;
+                            self.put_box(&id, &key, link, &door.keys)?;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            Some((others, _)) => {
+                // Another device had some keys that are not here: they stay in the file.
+                for (name, key) in others.into_iter().take(mine + LACKS_MAX) {
+                    older.entry(name).or_insert(key);
+                }
+                self.put_guests_file((name, &key), &older, &now.links)?;
+            }
+            None => self.put_guests_file((name, &key), &older, &now.links)?,
         }
-        let state = body.state;
-        if state.people < since.people || state.chain < since.chain {
-            return Ok(KeyFile::None);
+        self.handed = Some(now);
+        Ok(())
+    }
+
+    fn put_guests_file(&mut self, (name, key): (KeyName, &DocKey), older: &BTreeMap<KeyName, DocKey>, links: &BTreeSet<String>) -> Result<()> {
+        let (what, id) = ("a key of a document", self.id_of(&name));
+        let mut plain = Zeroizing::new(Vec::with_capacity(older.len() * (KeyName::LEN + 32)));
+        for (name, key) in older {
+            plain.extend_from_slice(&name.bytes());
+            plain.extend_from_slice(&*key.bytes);
         }
-        let may = self.right_of(&body.by, state) >= Some(Right::Edit);
-        Ok(if may && self.verify(&body.by, KEY_DOMAIN, raw, sig) { KeyFile::Key(Box::new(body)) } else { KeyFile::None })
+        let mut boxes = BTreeMap::new();
+        for link in links {
+            if let Some(door) = self.chain.doors.get(link) {
+                boxes.insert(link.clone(), b64(&door.keys.seal(what, &self.key_context("link", &id), &*key.bytes)?));
+            }
+        }
+        let state = self.state();
+        let ends = self.ends(state).ok_or_else(|| corrupt("a space", "its logs have no end"))?;
+        let body = GuestsBody {
+            v: FORMAT,
+            space: hex(self.space.as_bytes()),
+            doc: hex(&self.folder),
+            by: self.me.writer(),
+            state,
+            ends: hex(ends.as_bytes()),
+            key: name,
+            hash: hex(&key.commitment()),
+            older: b64(&seal(what, &key.of(OLDER_KEY), &self.key_context("older", &id), &plain)?),
+            links: boxes,
+        };
+        let bytes = signed(self.me.keys(), GUESTS_DOMAIN, &body)?;
+        self.drive.put(&self.guests_at(&id), &bytes)
     }
 
     /// Which of the two logs does not reach `state`.
@@ -1107,128 +1435,16 @@ impl Document {
         self.read_lists()
     }
 
-    /// The keys of the space, read again: it gets a new one when somebody goes.
-    fn space_keys(&mut self) -> Result<()> {
-        let Me::Member(svc, _) = &self.me else { return Ok(()) };
-        let svc = Arc::clone(svc);
-        // (Somebody who has no role in the space any more has no newer keys.)
-        if let Some(space) = Space::open_id(&crate::Service { inner: Arc::clone(&svc) }, self.space)? {
-            self.me = Me::Member(svc, space.document_keys()?);
-        }
-        Ok(())
-    }
-
-    fn open_box(&mut self, body: &KeyBody) -> Result<Option<Zeroizing<Vec<u8>>>> {
-        let what = "a key of a document";
-        let number = u64::from(body.number);
-        if matches!(&self.me, Me::Member(_, keys) if !matches!(keys.key_of(body.space_epoch), KeyOf::Is(_))) {
-            self.space_keys()?;
-        }
-        match &self.me {
-            Me::Member(_, keys) => {
-                let key = match keys.key_of(body.space_epoch) {
-                    KeyOf::Is(key) => blake3_derive_key(SPACE_BOX, key.as_bytes()),
-                    KeyOf::NotArrived { file } => return Err(not_arrived(file)),
-                    KeyOf::Unknown => return Ok(None),
-                };
-                Ok(unseal(what, &key, &self.context("key", number), &unb64(what, &body.space_box)?).ok())
-            }
-            Me::Guest { keys, link, .. } => {
-                let sealed = match body.links.get(&hex(link)) {
-                    Some(text) => Some(unb64(what, text)?),
-                    None => {
-                        let at = self.at(&format!("k/{:08}-{}.box", body.number, hex(link)));
-                        read(self.drive.as_ref(), &at, BOX_LIMIT)?
-                    }
-                };
-                Ok(sealed.and_then(|sealed| keys.open(what, &self.context("link", number), &sealed).ok()))
-            }
-        }
-    }
-
-    /// Makes the next key, for the members as they are now and the links that stand, if one is due or `anyway`.
-    fn make_key(&mut self, anyway: bool) -> Result<()> {
-        let files_before = self.key_files;
-        for _ in 0..8 {
-            let Me::Member(svc, _) = &self.me else { return Err(denied("the document waits for a member to give it a new key")) };
-            let svc = Arc::clone(svc);
-            // The key of the space as it is now: it was changed if a member went.
-            let space = Space::open_id(&crate::Service { inner: Arc::clone(&svc) }, self.space)?
-                .ok_or_else(|| denied("the space is not there any more"))?;
-            space.ready_to_write("a viewer makes no key")?;
-            let mine = space.document_keys()?;
-            let (space_epoch, space_key) = (mine.epoch, mine.key.clone());
-            self.me = Me::Member(Arc::clone(&svc), mine);
-            self.read_lists()?;
-            self.read_keys()?;
-            if !self.key_due() && (!anyway || self.key_files > files_before) {
-                // Another device has made it meanwhile.
-                return Ok(());
-            }
-            if self.chain.log_begun(&hex(&self.folder)).is_none() {
-                // The document begins: the space has it in its list.
-                self.append(&ChainOp::Logs { folders: vec![hex(&self.folder)] })?;
-            }
-            let number = self.key_files + 1;
-            let n = u64::from(number);
-            let what = "a new key of a document";
-            let key = DocKey { bytes: Zeroizing::new(random::<32>()?) };
-            let older = match self.keys.last_key_value() {
-                Some((before, old)) => {
-                    b64(&seal(what, &key.of(OLDER_KEY), &self.context("older", u64::from(*before)), &*old.bytes)?)
-                }
-                None => String::new(),
-            };
-            let sealed = seal(what, &blake3_derive_key(SPACE_BOX, space_key.as_bytes()), &self.context("key", n), &*key.bytes)?;
-            let mut links = BTreeMap::new();
-            for link in self.links() {
-                if let Some(door) = self.chain.doors.get(&link.id) {
-                    links.insert(link.id, b64(&door.keys.seal(what, &self.context("link", n), &*key.bytes)?));
-                }
-            }
-            let state = self.state();
-            let ends = self.ends(state).ok_or_else(|| corrupt("a space", "its logs have no end"))?;
-            let body = KeyBody {
-                v: 1,
-                space: hex(self.space.as_bytes()),
-                doc: hex(&self.folder),
-                number,
-                by: self.me.writer(),
-                state,
-                ends: hex(ends.as_bytes()),
-                key: hex(&key.commitment()),
-                older,
-                space_epoch,
-                space_box: b64(&sealed),
-                links,
-            };
-            let bytes = signed(&svc.me.keys, KEY_DOMAIN, &body)?;
-            let was_first = create(self.drive.as_ref(), &self.at(&format!("k/{number:08}.json")), &bytes)?;
-            if was_first {
-                self.key_files = number;
-                self.keys.insert(number, key);
-                self.key_state = state;
-                return Ok(());
-            }
-            // Another device was first. Its key does as well, if nobody went since.
-            self.read_keys()?;
-            if !self.key_due() && (!anyway || self.key_files > files_before) {
-                return Ok(());
-            }
-        }
-        Err(conflict("the key of the document (it kept changing)"))
-    }
-
     // ==== the log ====
 
     /// What the file of the line `number` says, the same for everybody; `prev` is the hash of the file before it.
     ///
-    /// Everybody has to come to the same answer whenever they read. So a line that names a state or a key that is
+    /// Everybody has to come to the same answer whenever they read. So a line that names a state that is
     /// not there is neither taken nor passed over: it could be there tomorrow. The log ends before it until
     /// that is settled ([`Document::settle`]).
     ///
     /// A line that names a state of a history that was lost since is judged by what the lines before it have reached, as in
-    /// the logs of a space. It counts no more than one that names an older state, and no less.
+    /// the logs of a space. It counts no more than one that names an older state, and no less. Its key is one of that history.
     fn judge(&mut self, number: u64, prev: Hash32, bytes: &std::result::Result<Vec<u8>, ()>) -> Result<Judged> {
         let before = self.reached.filter(|(last, _)| last + 1 == number).map(|(_, state)| state);
         let judged = self.judge_after(before, number, prev, bytes)?;
@@ -1249,7 +1465,7 @@ impl Document {
             let Some(Ok(bytes)) = read_or_big(self.drive.as_ref(), &self.line_at(number), LINE_LIMIT)? else { continue };
             let Some((raw, sig)) = parts(&bytes) else { continue };
             let Ok(body) = serde_json::from_slice::<LineBody>(raw) else { continue };
-            let ours = body.v == 1 && body.space == hex(self.space.as_bytes()) && body.doc == hex(&self.folder) && body.number == number;
+            let ours = body.v == FORMAT && body.space == hex(self.space.as_bytes()) && body.doc == hex(&self.folder) && body.number == number;
             let named = self.ends(body.state).is_some_and(|ends| hex(ends.as_bytes()) == body.ends);
             if ours && named && self.verify(&body.by, LINE_DOMAIN, raw, sig) {
                 return Ok(body.state);
@@ -1258,14 +1474,23 @@ impl Document {
         Ok(self.begun())
     }
 
+    /// Whether the document begins with a line that an older version of the program wrote.
+    fn is_of_an_older_version(&self, number: u64, raw: &[u8], sig: &[u8]) -> bool {
+        let line = serde_json::from_slice::<Version>(raw).ok();
+        number == 1 && line.is_some_and(|line| line.v < FORMAT && self.verify(&line.by, LINE_DOMAIN, raw, sig))
+    }
+
     fn judge_after(&mut self, before: Option<State>, number: u64, prev: Hash32, bytes: &std::result::Result<Vec<u8>, ()>) -> Result<Judged> {
         let mut line = DocumentLine { number, at: 0, said: None };
         let over = |line: DocumentLine| Ok(Judged::Line(line));
         let Ok(bytes) = bytes else { return over(line) };
         let Some((raw, sig)) = parts(bytes) else { return over(line) };
+        if self.is_of_an_older_version(number, raw, sig) {
+            return Err(denied("this document was made by an older version of the program and does not open here: make a new one and copy the text there"));
+        }
         let Ok(body) = serde_json::from_slice::<LineBody>(raw) else { return over(line) };
         line.at = body.at;
-        if body.v != 1
+        if body.v != FORMAT
             || body.space != hex(self.space.as_bytes())
             || body.doc != hex(&self.folder)
             || body.number != number
@@ -1294,7 +1519,11 @@ impl Document {
         if !is_known(self) || !self.verify(&body.by, LINE_DOMAIN, raw, sig) {
             return over(line);
         }
-        let state = if self.ends(state).is_some_and(|ends| hex(ends.as_bytes()) == body.ends) {
+        let is_of_this_history = self.ends(state).is_some_and(|ends| hex(ends.as_bytes()) == body.ends);
+        if is_of_this_history && self.name_at(state.chain) != Some(body.key) {
+            return over(line);
+        }
+        let state = if is_of_this_history {
             state
         } else {
             match before {
@@ -1305,20 +1534,16 @@ impl Document {
         self.reached = Some((number, state));
         let right = self.right_of(&body.by, state).filter(|right| *right >= Right::Comment);
         let (Some(right), Some(person)) = (right, self.person_of(&body.by)) else { return over(line) };
-        if body.epoch > self.newest_key() {
-            self.read_keys()?;
-        }
-        if self.chain.never_was(&about_its_key(bytes), u64::MAX) {
-            return over(line);
-        }
-        if body.epoch > self.key_files {
-            return Ok(Judged::Ahead(Missing::Key));
-        }
-        let Some(key) = self.keys.get(&body.epoch) else { return over(line) };
-        let key = key.of(LINES_KEY);
+        let Found::Here(key) = self.key_of_line(&body.key)? else { return over(line) };
         let what = "a line of a document";
-        let text = unb64(what, &body.text).and_then(|sealed| unseal(what, &key, &self.context("line", number), &sealed));
-        let Ok(text) = text else { return over(line) };
+        let text = unb64(what, &body.text).and_then(|sealed| unseal(what, &key.of(LINES_KEY), &self.context("line", number), &sealed));
+        let Ok(text) = text else {
+            if matches!(self.me, Me::Guest { .. }) && self.lacks.len() < LACKS_MAX {
+                // The file for guests can hold a false key: it is read again now and then.
+                self.lacks.insert(body.key);
+            }
+            return over(line);
+        };
         line.said = Some(Said { by: body.by, person, state, right, text: text.to_vec() });
         over(line)
     }
@@ -1335,19 +1560,10 @@ impl Document {
         if !matches!(self.me, Me::Member(..)) || self.my_right() < Some(Right::Edit) {
             return Err(waits());
         }
-        if missing == Missing::Key {
-            // The next key is made now: then nobody makes one with that number while the word about it is on its way.
-            self.make_key(true)?;
-        }
         let mut files = Vec::new();
         while files.len() < LOOKED_AT_MAX {
             let at = self.line_at(number + files.len() as u64);
             let Some(Ok(bytes)) = read_or_big(self.drive.as_ref(), &at, LINE_LIMIT)? else { break };
-            if missing == Missing::Key {
-                // This one, and what is said of it is about its key.
-                files.push(crate::places::file_hash(&about_its_key(&bytes)));
-                break;
-            }
             files.push(crate::places::file_hash(&bytes));
         }
         self.say_never(missing, files)
@@ -1393,8 +1609,8 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// The drive cannot be read; there is no line before `from`; a line is missing in the middle; and `Denied` while
-    /// the next line waits for a member ([`Document::settle`]).
+    /// The drive cannot be read; there is no line before `from`; a line is missing in the middle; `Conflict` while
+    /// the next line waits for a member ([`Document::settle`]); `NotArrived` while its key is still on its way.
     pub fn read(&mut self, from: u64, most: usize) -> Result<Vec<DocumentLine>> {
         let from = from.max(1);
         (self.waited, self.cut_short) = (false, false);
@@ -1465,7 +1681,7 @@ impl Document {
     fn is_signed_line(&self, number: u64, bytes: &[u8]) -> bool {
         let Some((raw, sig)) = parts(bytes) else { return false };
         let Ok(body) = serde_json::from_slice::<LineBody>(raw) else { return false };
-        let ours = body.v == 1 && body.space == hex(self.space.as_bytes()) && body.doc == hex(&self.folder) && body.number == number;
+        let ours = body.v == FORMAT && body.space == hex(self.space.as_bytes()) && body.doc == hex(&self.folder) && body.number == number;
         ours && self.right_now(&body.by) >= Some(Right::Comment) && self.verify(&body.by, LINE_DOMAIN, raw, sig)
     }
 
@@ -1512,8 +1728,8 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// `Denied` for somebody who may not comment, and while the document waits for a new key; what the drive
-    /// says. A line whose answer was lost may be there all the same: the next [`Document::read`] knows.
+    /// `Denied` for somebody who may not comment, and while the document waits for a new key; `NotArrived` while that key is still on its way; what the
+    /// drive says. A line whose answer was lost may be there all the same: the next [`Document::read`] knows.
     pub fn add(&mut self, known: u64, text: &[u8]) -> Result<u64> {
         if text.len() > DOCUMENT_LINE_MAX {
             return Err(invalid(format!("a line has at most {DOCUMENT_LINE_MAX} bytes, this one has {}", text.len())));
@@ -1531,9 +1747,9 @@ impl Document {
             if self.my_right() < Some(Right::Comment) {
                 return Err(denied("this document can only be read here"));
             }
-            if self.key_due() {
-                return Err(denied("the document waits for a member to give it a new key"));
-            }
+            self.begin()?;
+            // A new key that is due comes first.
+            self.key_to_write()?;
             let mut prev = self.hash_of_line(known)?.ok_or_else(|| corrupt("a document", "its last lines are gone"))?;
             // (Two at once: that also shows a hole. While many write, the one who asks least often gets the place.)
             loop {
@@ -1548,6 +1764,10 @@ impl Document {
                 if !more {
                     break;
                 }
+            }
+            if self.is_new_key_due() || self.newest_key().is_none() {
+                // The lists were read on for one of these lines, and somebody went in between.
+                continue;
             }
             let number = known + 1;
             let bytes = self.line_file(number, prev, text)?;
@@ -1576,13 +1796,12 @@ impl Document {
     }
 
     fn line_file(&mut self, number: u64, prev: Hash32, text: &[u8]) -> Result<Vec<u8>> {
-        let (epoch, key) = self.keys.last_key_value().ok_or_else(|| denied("the document has no key yet"))?;
-        let (epoch, key) = (*epoch, key.of(LINES_KEY));
-        let sealed = seal("a line of a document", &key, &self.context("line", number), text)?;
+        let (name, key) = self.newest()?;
+        let sealed = seal("a line of a document", &key.of(LINES_KEY), &self.context("line", number), text)?;
         let state = self.state();
         let ends = self.ends(state).ok_or_else(|| corrupt("a space", "its logs have no end"))?;
         let body = LineBody {
-            v: 1,
+            v: FORMAT,
             space: hex(self.space.as_bytes()),
             doc: hex(&self.folder),
             number,
@@ -1591,7 +1810,7 @@ impl Document {
             by: self.me.writer(),
             state,
             ends: hex(ends.as_bytes()),
-            epoch,
+            key: name,
             text: b64(&sealed),
         };
         signed(self.me.keys(), LINE_DOMAIN, &body)
@@ -1651,8 +1870,8 @@ impl Document {
         let Some(Ok(bytes)) = read_or_big(self.drive.as_ref(), &self.at(&format!("n/{name}")), SNAPSHOT_LIMIT)? else {
             return Ok(None);
         };
-        let Some((epoch, sealed)) = bytes.split_first_chunk::<4>() else { return Ok(None) };
-        let Some(key) = self.keys.get(&u32::from_le_bytes(*epoch)) else { return Ok(None) };
+        let Some((id, sealed)) = bytes.split_first_chunk::<16>() else { return Ok(None) };
+        let Some((_, key)) = self.keys.get(id) else { return Ok(None) };
         let context = [&self.context("snapshot", 0)[..], name.as_bytes()].concat();
         Ok(unseal("a snapshot", &key.of(SNAPSHOTS_KEY), &context, sealed).ok().map(|bytes| bytes.to_vec()))
     }
@@ -1666,10 +1885,10 @@ impl Document {
         if !is_snapshot_name(name) || bytes.len() as u64 + 1024 > SNAPSHOT_MAX {
             return Err(invalid("a snapshot of another name or size than snapshots have"));
         }
-        let (epoch, key) = self.keys.last_key_value().ok_or_else(|| denied("the document has no key yet"))?;
+        let (from, key) = self.newest()?;
         let context = [&self.context("snapshot", 0)[..], name.as_bytes()].concat();
         let sealed = seal("a snapshot", &key.of(SNAPSHOTS_KEY), &context, bytes)?;
-        self.drive.put(&self.at(&format!("n/{name}")), &[&epoch.to_le_bytes()[..], &sealed].concat())
+        self.drive.put(&self.at(&format!("n/{name}")), &[&self.id_of(&from)[..], &sealed].concat())
     }
 
     /// Lets a snapshot go.
@@ -1705,10 +1924,10 @@ impl Document {
             word: word.to_string(),
         };
         let bytes = signed(self.me.keys(), NOTE_DOMAIN, &body)?;
-        let (epoch, key) = self.keys.last_key_value().ok_or_else(|| denied("the document has no key yet"))?;
+        let (from, key) = self.newest()?;
         let name = note_name(device);
         let sealed = seal("the word of a device", &key.of(NOTES_KEY), &self.context(&name, 0), &bytes)?;
-        self.drive.put(&self.at(&format!("h/{name}")), &[&epoch.to_le_bytes()[..], &sealed].concat())
+        self.drive.put(&self.at(&format!("h/{name}")), &[&self.id_of(&from)[..], &sealed].concat())
     }
 
     /// Takes the word of this device back.
@@ -1755,8 +1974,8 @@ impl Document {
     }
 
     fn open_note(&self, name: &str, bytes: &[u8]) -> Option<Here> {
-        let (epoch, sealed) = bytes.split_first_chunk::<4>()?;
-        let key = self.keys.get(&u32::from_le_bytes(*epoch))?;
+        let (id, sealed) = bytes.split_first_chunk::<16>()?;
+        let (_, key) = self.keys.get(id)?;
         let bytes = unseal("the word of a device", &key.of(NOTES_KEY), &self.context(name, 0), sealed).ok()?;
         let (raw, sig) = parts(&bytes)?;
         let body: NoteBody = serde_json::from_slice(raw).ok()?;

@@ -96,8 +96,8 @@ fn shell() -> Option<&'static Shell> {
     static SHELL: OnceLock<Option<Shell>> = OnceLock::new();
     SHELL
         .get_or_init(|| unsafe {
-            let shell32 = libloading::Library::new("shell32.dll").ok()?;
-            let user32 = libloading::Library::new("user32.dll").ok()?;
+            let shell32 = crate::desktop::system_library("shell32.dll").ok()?;
+            let user32 = crate::desktop::system_library("user32.dll").ok()?;
             let notify: ShellNotifyIconW = *shell32.get::<ShellNotifyIconW>(b"Shell_NotifyIconW\0").ok()?;
             let load_icon: LoadIconW = *user32.get::<LoadIconW>(b"LoadIconW\0").ok()?;
             let load_image: LoadImageW = *user32.get::<LoadImageW>(b"LoadImageW\0").ok()?;
@@ -595,7 +595,7 @@ pub(super) mod toast {
     fn advapi32() -> Result<&'static Advapi32, String> {
         static LIB: OnceLock<Result<Advapi32, String>> = OnceLock::new();
         LIB.get_or_init(|| unsafe {
-            let lib = libloading::Library::new("advapi32.dll")
+            let lib = crate::desktop::system_library("advapi32.dll")
                 .map_err(|e| format!("advapi32.dll could not be loaded: {e}"))?;
             let create: RegCreateKeyExW = *lib
                 .get::<RegCreateKeyExW>(b"RegCreateKeyExW\0")

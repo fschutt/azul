@@ -307,20 +307,13 @@ impl ScreenCaptureWidget {
     }
 }
 
-/// The backend request for a config: `source` -> display index / display id / window id, `fps`, the
-/// cursor, and this app's own windows excluded unless the config wants them in (the feedback-loop fix).
+/// The backend request for a config: the `source` as it is, `fps`, the cursor, and this app's own
+/// windows excluded unless the config wants them in (the feedback-loop fix).
 const fn capture_request(config: &ScreenCaptureConfig) -> CaptureRequest {
-    let (index, window, display_id) = match config.source {
-        ScreenCaptureSource::PrimaryDisplay => (0, 0, 0),
-        ScreenCaptureSource::Display(i) => (i, 0, 0),
-        ScreenCaptureSource::Window(id) => (0, id, 0),
-        ScreenCaptureSource::DisplayId(id) => (0, 0, id),
-    };
     CaptureRequest {
-        index,
+        index: 0,
         facing: azul_core::camera::CameraFacing::External,
-        display_id,
-        window,
+        source: config.source,
         width: 0,
         height: 0,
         fps: config.fps,
@@ -1338,15 +1331,21 @@ mod autotest_generated {
             ..ScreenCaptureConfig::default()
         };
         let r = capture_request(&cfg);
-        assert_eq!((r.index, r.window, r.fps), (2, 0, 15));
+        assert_eq!((r.source, r.fps), (ScreenCaptureSource::Display(2), 15));
         assert!(
             r.exclude_self,
             "a share never shows the sharing app to itself"
         );
-        cfg.source = ScreenCaptureSource::Window(0xABCD);
-        assert_eq!(capture_request(&cfg).window, 0xABCD);
-        cfg.source = ScreenCaptureSource::PrimaryDisplay;
-        assert_eq!(capture_request(&cfg).index, 0);
+        // no source is another one on its way: the first display by its index, the main display, a number 0
+        for source in [
+            ScreenCaptureSource::Window(0xABCD),
+            ScreenCaptureSource::PrimaryDisplay,
+            ScreenCaptureSource::Display(0),
+            ScreenCaptureSource::DisplayId(0),
+        ] {
+            cfg.source = source;
+            assert_eq!(capture_request(&cfg).source, source);
+        }
         assert_eq!(
             capture_floor(false),
             None,
@@ -1371,11 +1370,10 @@ mod autotest_generated {
             ..ScreenCaptureConfig::default()
         };
         let r = capture_request(&by_id);
-        assert_eq!((r.index, r.display_id, r.window), (0, 69_733_382, 0));
+        assert_eq!(r.source, ScreenCaptureSource::DisplayId(69_733_382));
         assert!(!r.show_cursor && !r.exclude_self, "no cursor, the app's own windows in the picture");
         let plain = capture_request(&ScreenCaptureConfig::default());
-        assert!(plain.show_cursor && plain.exclude_self && plain.display_id == 0, "the defaults: cursor shown, own windows left out");
-        assert_eq!(capture_request(&ScreenCaptureConfig::new(ScreenCaptureSource::Display(3))).display_id, 0);
+        assert!(plain.show_cursor && plain.exclude_self && plain.source == ScreenCaptureSource::PrimaryDisplay, "the defaults: cursor shown, own windows left out");
     }
 
     /// The apps a widget leaves out of its picture reach the request the worker opens the capture with,

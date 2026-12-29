@@ -136,24 +136,6 @@ impl Fixture {
 }
 
 #[test]
-fn wasmer_keeps_its_cache_where_the_variables_say_and_else_in_the_home_folder() {
-    let with = |pairs: &[(&str, &str)]| {
-        cache_dir(&|name| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string()))
-    };
-    let both = [("WASMER_CACHE_DIR", "/c"), ("WASMER_DIR", "/w"), ("HOME", "/h")];
-    assert_eq!(with(&both), Some(PathBuf::from("/c")));
-    assert_eq!(with(&both[1..]), Some(PathBuf::from("/w/cache")));
-    assert_eq!(with(&both[2..]), Some(PathBuf::from("/h/.wasmer/cache")));
-    // a variable that is empty is not set
-    assert_eq!(with(&[("WASMER_CACHE_DIR", ""), ("HOME", "/h")]), Some(PathBuf::from("/h/.wasmer/cache")));
-    assert_eq!(with(&[]), None);
-    // with AZCI_HOME set, below the node folder, unless a variable of Wasmer says
-    assert_eq!(with(&[("AZCI_HOME", "/a"), ("HOME", "/h")]), Some(std::path::absolute("/a").unwrap().join("node").join("wasmer-cache")));
-    assert_eq!(with(&[("AZCI_HOME", "/a"), ("WASMER_DIR", "/w"), ("HOME", "/h")]), Some(PathBuf::from("/w/cache")));
-    assert_eq!(with(&[("AZCI_HOME", "/a"), ("WASMER_CACHE_DIR", "/c"), ("HOME", "/h")]), Some(PathBuf::from("/c")));
-}
-
-#[test]
 fn the_file_of_the_engine_is_named_by_the_sha256_of_the_module_in_upper_case() {
     let file = module_file(Path::new("/c"), &MODULE_SHA256.to_ascii_lowercase());
     assert_eq!(file, PathBuf::from(format!("/c/compiled/cranelift-opts-unwind644e69365d6edcac-rkyv-v27/{MODULE_SHA256}.bin")));

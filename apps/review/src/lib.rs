@@ -2751,7 +2751,7 @@ pub extern "C" fn on_menu_pointer_log(mut data: RefAny, _: CallbackInfo) -> Upda
     match written {
         Ok(()) => {
             println!("AZREVIEW_POINTER_LOG {}", path.display());
-            if let Err(e) = azul_appkit::files::open_external(&dir.to_string_lossy()) {
+            if let Err(e) = azul_appkit::files::open_file(&dir) {
                 s.problem = Some(e);
                 return Update::RefreshDom;
             }
@@ -2771,7 +2771,7 @@ pub extern "C" fn on_menu_reveal(mut data: RefAny, _: CallbackInfo) -> Update {
     // The sessions' folder in the data tree (it exists after the first save), opened by the
     // apps' one opener; what went wrong (no folder yet) is told over the pages.
     let dir = s.data_root.join(ABOUT.app_folder);
-    match azul_appkit::files::open_external(&dir.to_string_lossy()) {
+    match azul_appkit::files::open_file(&dir) {
         Ok(()) => Update::DoNothing,
         Err(e) => {
             s.problem = Some(e);

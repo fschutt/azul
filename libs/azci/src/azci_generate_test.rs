@@ -151,6 +151,19 @@ fn the_file_is_written_after_a_yes_and_never_over_another() {
     assert_eq!(fs::read_to_string(root.join("azci.json")).unwrap(), written);
 }
 
+/// A repository with the link `azci.json -> ../zshrc`.
+#[cfg(unix)]
+#[test]
+fn the_file_is_not_written_through_a_link_of_the_repository() {
+    let root = repository("link", &[(".github/workflows/build.yml", &flow("      - run: go build ./...\n")), ("theirs", "export A=1\n")]);
+    std::os::unix::fs::symlink(root.join("theirs"), root.join("azci.json")).unwrap();
+    for words in [&["--yes"][..], &["--check"], &[]] {
+        let why = command(&root, words, &mut |_| Some(true)).unwrap_err();
+        assert!(why.contains("azci.json is a link to") && why.contains("theirs") && !why.contains("export"), "{why}");
+    }
+    assert_eq!(fs::read_to_string(root.join("theirs")).unwrap(), "export A=1\n");
+}
+
 #[test]
 fn a_secret_goes_to_no_host_that_the_command_only_mentions() {
     let steps = concat!(
@@ -211,7 +224,49 @@ fn a_lock_file_and_the_origin_say_hosts_too() {
     let root = repository("locks", &[(".github/workflows/build.yml", &flow(steps)), ("build.py", "import subprocess\nsubprocess.run(['cargo', 'build'])\n"), ("sub/Cargo.lock", "version = 4\nsource = \"git+https://github.com/acme/x#1\"\n")]);
     let found = read_files(&root, &workflow::find(&root), Some("git.example.com/acme/site")).unwrap();
     assert_eq!(hosts(&found), ["git.example.com", "github.com", "index.crates.io", "static.crates.io", "static.rust-lang.org"]);
-    assert_eq!(found.hosts["index.crates.io"].iter().collect::<Vec<_>>(), ["sub/Cargo.lock"]);
+    assert_eq!(found.hosts["index.crates.io"].iter().collect::<Vec<_>>(), ["python3 build.py in build.yml:6: build.py names cargo (sub/Cargo.lock)"]);
+}
+
+/// A repository with lock files of cargo, Go and npm. Each step gets the hosts of the package manager that it starts.
+#[test]
+fn a_lock_file_opens_its_hosts_only_to_a_job_that_starts_its_program() {
+    let of = |name: &str, run: &str| {
+        let files = [
+            (".github/workflows/build.yml", flow(&format!("      - run: {run}\n"))),
+            ("Cargo.lock", "version = 4\n".to_string()),
+            ("go/go.sum", String::new()),
+            ("web/package-lock.json", "{\n  \"resolved\": \"https://registry.npmjs.org/a.tgz\"\n}\n".to_string()),
+            ("web/package.json", "{\n  \"scripts\": { \"build\": \"vite && go build\" },\n  \"dependencies\": { \"yarn\": \"1\" }\n}\n".to_string()),
+            ("check.mjs", "// let it go on, whatever cargo says\nconsole.log('ready')\n".to_string()),
+            ("tools/build.py", "import subprocess\nsubprocess.run(['cargo', 'build'])\n".to_string()),
+            ("Makefile", "all:\n\t@go build ./...\ncargo:\n\techo no\n".to_string()),
+        ];
+        let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
+        let root = repository(name, &files);
+        read(&root).unwrap().hosts.into_keys().collect::<Vec<_>>()
+    };
+    let (cargo, go) = (["index.crates.io", "static.crates.io"], ["proxy.golang.org", "sum.golang.org"]);
+    assert!(of("job-node", "node check.mjs").is_empty());
+    assert!(of("job-echo", "echo cargo").is_empty());
+    assert_eq!(of("job-cargo", "cargo test"), cargo);
+    assert_eq!(of("job-python", "python3 build.py\n        working-directory: tools"), cargo);
+    assert_eq!(of("job-top", "python3 $GITHUB_WORKSPACE/tools/build.py"), cargo);
+    assert_eq!(of("job-make", "make all"), go);
+    assert_eq!(of("job-run", "npm run build\n        working-directory: web"), go);
+    assert_eq!(of("job-ci", "npm ci\n        working-directory: web"), ["registry.npmjs.org"]);
+}
+
+/// rustup fetches the toolchain that `rust-toolchain.toml` names when cargo starts in its folder or below it.
+#[test]
+fn a_toolchain_file_opens_its_host_to_a_cargo_that_starts_below_it() {
+    let of = |name: &str, run: &str| {
+        let root = repository(name, &[(".github/workflows/build.yml", &flow(&format!("      - run: {run}\n"))), ("iso/rust-toolchain.toml", "[toolchain]\nchannel = \"nightly\"\n"), ("iso/kernel/main.rs", "")]);
+        read(&root).unwrap().hosts.contains_key("static.rust-lang.org")
+    };
+    assert!(!of("chain-top", "cargo build"));
+    assert!(of("chain-in", "cargo build\n        working-directory: iso/kernel"));
+    assert!(of("chain-cd", "cd iso && cargo build"));
+    assert!(!of("chain-other", "cd isolated && cargo build"));
 }
 
 #[test]

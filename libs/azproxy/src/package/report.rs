@@ -1,7 +1,12 @@
 //! What `azproxy package <repo>` says: the report (`.azproxy/report.txt`, and its short form on the terminal), the migration list of
 //! the SQL sites (`.azproxy/relay/migration.md`), and the modes (`.azproxy/relay/mode.toml`). No finding shows a secret's value.
+//!
+//! The names and the lines of the repository in a report are written by its authors, who can be strangers: a character that a terminal would
+//! take for a command is shown as text ([`visible_lines`]).
 
 use std::fmt::Write as _;
+
+use azlin_sdt::text::{visible_line, visible_lines};
 
 use super::{
     phpscan::Class,
@@ -86,7 +91,7 @@ pub fn text(outcome: &Outcome) -> String {
                 (SecretClass::Public, _) => "public ",
                 (SecretClass::Listed, _) => "listed ",
             };
-            let _ = writeln!(out, "  {class} {} {} ({})", finding.place(), finding.kind, source_of(finding));
+            let _ = writeln!(out, "  {class} {} {} ({})", visible_line(&finding.place()), finding.kind, visible_line(&source_of(finding)));
         }
     }
     if let Some(stats) = &outcome.history {
@@ -161,7 +166,7 @@ pub fn text(outcome: &Outcome) -> String {
             let _ = writeln!(out, "  {warning}");
         }
     }
-    out
+    visible_lines(&out)
 }
 
 /// What the build changed of old PHP, and the places to look at.
@@ -227,7 +232,7 @@ pub fn migration(outcome: &Outcome) -> String {
             }
         }
     }
-    out
+    visible_lines(&out)
 }
 
 /// `mode.toml`: the modes of DESIGN 3A for this build.

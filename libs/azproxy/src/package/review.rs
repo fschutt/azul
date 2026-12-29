@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use azlin_sdt::text::visible_lines;
+
 use super::{
     facts::{find, is_call, Facts, Old, LONG_ARRAYS, SHIMS},
     htaccess::Rules,
@@ -553,7 +555,7 @@ pub fn text(review: &Review) -> String {
             out.push_str(&format!("- and {} more\n", count - listed));
         }
     }
-    out
+    visible_lines(&out)
 }
 
 fn upper(text: &str) -> String {

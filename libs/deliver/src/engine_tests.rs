@@ -1145,7 +1145,7 @@ fn a_pipe_or_a_link_in_place_of_a_note_is_not_waited_for() {
     h.deliver(b"Subject: x\r\n\r\nx\r\n");
     h.pass();
     let name = h.sealed_names().remove(0);
-    let spool = crate::spool::Spool::new(&h.paths.spool);
+    let spool = crate::spool::Spool::open(&h.paths.spool).unwrap();
     let made = std::process::Command::new("mkfifo").args([h.paths.spool.join(format!("{name}.err")), h.paths.spool.join(format!("{name}.ack"))]).status().unwrap();
     assert!(made.success());
     assert_eq!(spool.note_code(&name), None);

@@ -308,14 +308,14 @@ impl Bounds {
 
 /// What a path of a job leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Named {
+pub(crate) enum Named {
     /// A plain file that begins like a package of Wasmer.
     Package,
     /// A folder, a pipe, a file with other content.
     Other,
 }
 
-fn what_is(at: &Path) -> io::Result<Named> {
+pub(crate) fn what_is(at: &Path) -> io::Result<Named> {
     // before it is opened: a pipe can keep azci waiting for its other end, and some devices do something when they are opened
     if !std::fs::metadata(at)?.is_file() {
         return Ok(Named::Other);

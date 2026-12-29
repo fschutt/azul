@@ -17,7 +17,7 @@
 //!   reads a repository's own folders.
 //! - **`parent-of-call`**, **`walk-local-call`**, **`local-key-call`**, **`purpose-local`**,
 //!   **`policy-walk-call`**, **`root-dir-with-flag`**, **`dir-child-with-flag`** and
-//!   **`admitted-call`** hold at ZERO, everywhere - `names.rs` and `beneath.rs` included - since the
+//!   **`admitted-call`** hold at ZERO, everywhere - `names.rs` and `libs/beneath` included - since the
 //!   deleting commits of ARCH29 C6c: `Root::parent_of(&LocalKey, create)`, `names::walk_local(root,
 //!   key, create)`, `names::local_key`, `Purpose::Local`, `Policy::walk(root, key, purpose, create)`,
 //!   `Root::dir(rel, create)`, `Dir::child(name, create)` and the interim `Policy::admitted` took a
@@ -83,8 +83,13 @@ const DIR_NEW: &str = "dir-new-call";
 const OWN_DIR: &str = "own-dir-call";
 const TRASH_DIR_CALL: &str = "trash-dir-call";
 const MAKE_CHILD: &str = "make-child-call";
+const KEY_OF: &str = "key-of-a-walk";
 
 const ROOTS: &[Root] = &[
+    Root {
+        dir: "libs/beneath/src",
+        min_files: 8,
+    },
     Root {
         dir: "libs/storage/src",
         min_files: 80,
@@ -540,6 +545,16 @@ fn rules() -> Vec<Rule> {
                 "pub(crate) fn make_child(&self, name: &str) {}",
             ],
         ),
+        // The walks of libs/beneath take any type that implements one of the two traits. Only the two types that `Policy` makes do.
+        Rule::new(
+            KEY_OF,
+            |t| {
+                let is = |at: usize, name: &str| t.get(at).is_some_and(|x| x.tok.is_ident(name));
+                (0..t.len()).filter(|at| (is(*at, "MayMake") || is(*at, "KnownHere")) && is(at + 1, "for")).map(|at| t[at].line).collect()
+            },
+            &["impl MayMake for Name {}", "impl azlin_beneath::keys::KnownHere for String {}"],
+            &["fn walk(key: &impl MayMake) {}", "use azlin_beneath::keys::{KnownHere, MayMake};"],
+        ),
     ]
 }
 
@@ -555,8 +570,22 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "libs/storage/src/names.rs",
         BOOKKEEPING_NAME,
-        5,
-        "the one place: BOOKKEEPING, SYNC_DIR, TRASH_DIR, SPOOL_DIR, RECORD_FILE",
+        2,
+        "BOOKKEEPING, RECORD_FILE",
+    ),
+    Allow::exactly(
+        "libs/beneath/src/root.rs",
+        BOOKKEEPING_NAME,
+        3,
+        "SYNC_DIR, TRASH_DIR, SPOOL_DIR: `Root::trash_dir` makes its folders below the second one",
+    ),
+    Allow::exactly("libs/beneath/src/rel.rs", VCS_NAME, 1, "`is_git`: the spellings of `.git` that a path from somebody else must not hold"),
+    Allow::exactly("libs/beneath/src/foreign.rs", VCS_NAME, 1, "`is_git_of`: an open folder is compared with the `.git` beside it, whatever name it was opened by"),
+    Allow::exactly(
+        "libs/storage/src/names.rs",
+        KEY_OF,
+        2,
+        "`Admitted` and `OnDisk`, the two keys that `Policy` makes",
     ),
     Allow::exactly(
         "libs/storage/src/names.rs",
@@ -617,7 +646,7 @@ const ALLOWED: &[Allow] = &[
          `Admitted` key) made its parents (ARCH29 C6c)",
     ),
     Allow::exactly(
-        "libs/storage/src/beneath.rs",
+        "libs/beneath/src/root.rs",
         MAKE_CHILD,
         4,
         "the four walks that make - `Root::dir_new` and `parent_of_new` (an `Admitted` key), `own_dir` \
@@ -749,13 +778,6 @@ const ALLOWED: &[Allow] = &[
         "the scan exclusions `.git/`, `.hg/`, `.svn/`: they keep the files out of uploads and \
          give the report its reason, while Protected (through admit) refuses a name from the \
          drive in any spelling",
-    ),
-    Allow::exactly(
-        "apps/drive/src/git_repo.rs",
-        VCS_NAME,
-        1,
-        "the branch chip looks for a repository's own `.git` folder: it reads a repository on \
-         this computer, it does not make a path from a drive's name",
     ),
     Allow::exactly(
         "apps/drive/src/ui_git.rs",
@@ -1295,16 +1317,17 @@ fn a_planted_use_of_the_deleted_walks_is_caught_and_the_makers_are_counted() {
 
 /// The crates the allowances above are written for. azlin-appkit-config is the part of azlin-appkit that holds the
 /// config file and the data layout.
-const OWNERS: &[&str] = &["storage", "cloud-kit", "drive", "appkit", "appkit-config"];
+const OWNERS: &[&str] = &["beneath", "storage", "cloud-kit", "drive", "appkit", "appkit-config"];
 
-/// Whether the manifest `text` names azlin-storage as a dependency of any table (`azlin-storage = ..`,
+/// Whether the manifest `text` names azlin-storage or azlin-beneath as a dependency of any table (`azlin-storage = ..`,
 /// `azlin-storage.workspace = true`, `[dependencies.azlin-storage]`).
 fn depends_on_storage(text: &str) -> bool {
     text.lines().any(|line| {
         let line = line.trim();
-        line.strip_prefix("azlin-storage")
-            .is_some_and(|rest| rest.trim_start().starts_with(['=', '.']))
-            || (line.starts_with('[') && line.ends_with("dependencies.azlin-storage]"))
+        ["azlin-storage", "azlin-beneath"].into_iter().any(|name| {
+            line.strip_prefix(name).is_some_and(|rest| rest.trim_start().starts_with(['=', '.']))
+                || (line.starts_with('[') && line.ends_with(&format!("dependencies.{name}]")))
+        })
     })
 }
 

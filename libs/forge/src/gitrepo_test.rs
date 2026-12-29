@@ -20,7 +20,7 @@ const REF: &str = "refs/azlin/meta/issues/ab";
 fn scripted() -> (GitRepo, Arc<ScriptedSpawner>) {
     let spawner = Arc::new(ScriptedSpawner::new());
     let dynamic: Arc<dyn Spawner> = spawner.clone();
-    let repo = GitRepo::new("/work/repo", dynamic).with_fixed_time(1_700_000_000);
+    let repo = GitRepo::told("/work/repo", dynamic, Before::default()).with_fixed_time(1_700_000_000);
     (repo, spawner)
 }
 
@@ -110,11 +110,11 @@ fn a_password_in_a_url_never_reaches_a_message() {
 
 #[test]
 fn an_identity_has_no_angle_brackets_or_line_breaks() {
-    let repo = GitRepo::new("/x", Arc::new(ScriptedSpawner::new()))
+    let repo = GitRepo::told("/x", Arc::new(ScriptedSpawner::new()), Before::default())
         .with_identity("Eve <evil>\nHEAD", "a@b\n>");
     assert_eq!(repo.name, "Eve evilHEAD");
     assert_eq!(repo.email, "a@b");
-    let blank = GitRepo::new("/x", Arc::new(ScriptedSpawner::new())).with_identity("\n", "<>");
+    let blank = GitRepo::told("/x", Arc::new(ScriptedSpawner::new()), Before::default()).with_identity("\n", "<>");
     assert_eq!(
         (blank.name.as_str(), blank.email.as_str()),
         ("azlin", "azlin")
@@ -701,7 +701,7 @@ fn bare(name: &str) -> Option<(Room, GitRepo)> {
         "{:?}",
         String::from_utf8_lossy(&init.stderr)
     );
-    let repo = GitRepo::new(&dir.display().to_string(), real()).with_fixed_time(1_700_000_000);
+    let repo = GitRepo::open(&dir.display().to_string(), real()).expect("the new repository").with_fixed_time(1_700_000_000);
     Some((dir, repo))
 }
 
@@ -817,9 +817,27 @@ fn real_git_makes_the_same_commit_from_the_same_input_on_two_machines() {
     assert_eq!(a, b);
 }
 
+/// The folder of the copy can lie in a shared drive, and its settings can name programs.
+#[cfg(unix)]
+#[test]
+fn a_repository_whose_settings_name_a_program_is_not_opened() {
+    use azlin_foreign_folder::hostile;
+    let bed = hostile::Bed::new();
+    for act in hostile::repositories(&bed) {
+        act.set();
+        if let Ok(repo) = GitRepo::open(&act.folder.display().to_string(), real()) {
+            let _ = repo.list_refs("refs/heads/");
+            if let Ok(Some(tip)) = repo.ref_tip("refs/heads/main") {
+                let _ = repo.list(&tip);
+            }
+        }
+        assert!(!act.started(), "{}", act.name);
+    }
+}
+
 #[test]
 fn real_git_without_the_program_says_so() {
-    let repo = GitRepo::new("/nowhere", real()).with_program("azlin-no-such-git-program");
+    let repo = GitRepo::told("/nowhere", real(), Before::default()).with_program("azlin-no-such-git-program");
     match repo.ref_tip(REF) {
         Err(StoreError::Backend(why)) => assert!(why.contains("not installed"), "{why}"),
         other => panic!("{other:?}"),

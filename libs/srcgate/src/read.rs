@@ -189,6 +189,80 @@ fn crates_of(dir: &Path) -> Result<Vec<(PathBuf, Vec<PathBuf>)>, String> {
         .collect())
 }
 
+/// The programs and libraries of ours outside the engine, for a gate that goes through all of them.
+pub static PROGRAMS: &[Root] = &[
+    Root { dir: "apps", min_files: 500 },
+    Root { dir: "doc/aztest", min_files: 1 },
+    Root { dir: "iso/azworker", min_files: 2 },
+    Root { dir: "iso/crates", min_files: 50 },
+    Root { dir: "libs", min_files: 500 },
+    Root { dir: "libs/azci-tools", min_files: 1 },
+    Root { dir: "scripts/ci/ssh_phone_proof", min_files: 1 },
+    Root { dir: "webrender/api", min_files: 8 },
+    Root { dir: "webrender/build", min_files: 3 },
+    Root { dir: "webrender/core", min_files: 40 },
+    Root { dir: "webrender/glyph", min_files: 3 },
+];
+
+/// The engine and the program that makes its bindings and the site.
+pub static ENGINE: &[Root] = &[
+    Root { dir: "core/src", min_files: 20 },
+    Root { dir: "css/src", min_files: 5 },
+    Root { dir: "dll/src", min_files: 100 },
+    Root { dir: "doc/src", min_files: 5 },
+    Root { dir: "layout/src", min_files: 50 },
+];
+
+/// Every file below `base`, from `base` and in the order of the alphabet. Folders that a build makes (cargo marks them with a file
+/// `CACHEDIR.TAG`), `node_modules` and hidden folders are left out, but `.github` is read. A link is not followed, it can lead out
+/// of the tree.
+///
+/// # Errors
+///
+/// A folder that cannot be listed.
+pub fn tree(base: &Path) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    let mut folders = vec![base.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let wrong = |e: std::io::Error| format!("{}: {e}", folder.display());
+        for entry in std::fs::read_dir(&folder).map_err(wrong)? {
+            let entry = entry.map_err(wrong)?;
+            let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+            let kind = entry.file_type().map_err(wrong)?;
+            if kind.is_dir() {
+                let hidden = name.starts_with('.') && name != ".github";
+                if !hidden && name != "node_modules" && name != "target" && !path.join("CACHEDIR.TAG").is_file() {
+                    folders.push(path);
+                }
+            } else if kind.is_file() {
+                found.push(path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// The folder of every package below `base`, from `base`: `libs/dns`, `iso/crates/azctl`. A folder is one when its
+/// `Cargo.toml` has a `[package]`. A gate for the whole tree compares this list with the files it read, so that a new
+/// package is not left out in silence.
+///
+/// # Errors
+///
+/// A folder that cannot be listed.
+pub fn packages(base: &Path) -> Result<Vec<String>, String> {
+    let is_package = |manifest: &str| {
+        std::fs::read_to_string(base.join(manifest)).is_ok_and(|text| text.lines().any(|line| line.trim() == "[package]"))
+    };
+    let mut found: Vec<String> = tree(base)?
+        .iter()
+        .filter_map(|file| file.strip_suffix("/Cargo.toml").filter(|_| is_package(file)))
+        .map(str::to_string)
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
 /// Every `.rs` file under `dir` (a crate's `src`).
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else {

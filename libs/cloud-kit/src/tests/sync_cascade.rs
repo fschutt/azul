@@ -21,7 +21,6 @@ use crate::{
         local::path_of,
         names,
         problems::Code,
-        quarantine::OwnDevices,
         remote::{index_key, RemoteIndex},
         session::{Resolution, SyncSession, SyncSetup},
         sync_to, LocalRoot, RunHooks, SyncOptions, SyncReport, Target,
@@ -51,11 +50,7 @@ impl Node {
     }
 
     fn engine(&self) -> Engine {
-        Engine::new(
-            self.state.path(),
-            self.folder.path(),
-            Box::new(OwnDevices(vec![self.name.to_string()])),
-        )
+        Engine::new(self.state.path(), self.folder.path())
     }
 
     /// One pass; what it did and what the engine published.
@@ -526,4 +521,50 @@ fn an_answer_to_a_conflict_is_never_frozen_out_by_the_bound_on_unattended_copies
         "{:?}",
         b.session.problems().problems
     );
+}
+
+/// Somebody who writes to a shared drive puts a repository on it under the name `design`. It would name programs that git starts on every computer.
+#[test]
+fn a_repository_under_another_name_reaches_no_other_device() {
+    let store = S3Bucket::new();
+    let (a, b) = (Node::new("A"), Node::new("B"));
+    let parts = ["design/HEAD", "design/config", "design/objects/x", "design/refs/heads/main"];
+    for key in parts.iter().chain(&["design.txt"]) {
+        a.write(key, b"of A");
+    }
+    a.pass(&store);
+    // twice: a pass after the first one does not take the files for deleted ones
+    for _ in 0..2 {
+        let (report, summary) = b.pass(&store);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(b.tree().into_keys().collect::<Vec<_>>(), ["design.txt"]);
+        let told: Vec<_> = summary.problems.problems.iter().map(|p| (p.code, p.key.as_str())).collect();
+        assert_eq!(told, [(Code::Other, "design")]);
+        assert!(!path_of(b.folder.path(), "design/objects").exists());
+    }
+    assert!(parts.iter().all(|key| drive_index(&store).files.contains_key(*key)), "it stays on the drive");
+    // the change of A goes up, and one of B does not come into it
+    a.write("design/config", b"changed by A");
+    a.pass(&store);
+    b.write("design/config", b"of B");
+    b.pass(&store);
+    a.pass(&store);
+    assert_eq!(a.read("design/config").as_deref(), Some(&b"changed by A"[..]));
+}
+
+/// The folder has nearly all of a repository, and the drive renames the last part of it.
+#[test]
+fn a_folder_that_the_drive_renames_completes_no_repository() {
+    let store = S3Bucket::new();
+    let (a, b) = (Node::new("A"), Node::new("B"));
+    for key in ["design/HEAD", "design/objects/x", "design/refs_/y"] {
+        a.write(key, b"of A");
+    }
+    a.pass(&store);
+    b.pass(&store);
+    assert_eq!(b.tree().len(), 3);
+    fs::rename(path_of(a.folder.path(), "design/refs_"), path_of(a.folder.path(), "design/refs")).unwrap();
+    a.pass(&store);
+    b.pass(&store);
+    assert!(!path_of(b.folder.path(), "design/refs").exists(), "{:?}", b.tree().keys());
 }

@@ -1,11 +1,16 @@
 //! The answer to a request for a host that no site of this server serves, or for the bare address of the server: a short page that
-//! says what this server is and how a name comes to be served here, with a self-check of public facts only (what the name resolves
-//! to, how the request came in, the next step). It never names a site that the server holds.
+//! says what this server is and how a name comes to be served here, with a self-check: whether the name points to this server, how the
+//! request came in, the next step. It never names a site that the server holds.
+//!
+//! The server asks the DNS of its own network, which knows more than the one of a visitor. Example: a stranger asks for
+//! `Host: db.internal.example`, and the name server of the provider says 10.0.0.5. The page says "it does not point to this server", as for
+//! a name that does not exist. So the page says yes or no, and holds no address: neither one that DNS gave, nor the one of this server,
+//! which can be an address behind the router that the visitor did not use.
 //!
 //! The self-check asks DNS for the name of the request. That costs the server a lookup for a request that costs a client nothing,
 //! so it is capped: only a name that is a host name, never an address; at most [`CHECKS_PER_MINUTE`] for one client address (an IPv6
 //! client by its /64); at most [`MOST_IN_FLIGHT`] lookups at once, each stopped after [`LOOKUP_SECONDS`]; and an answer is kept for
-//! [`CACHE_SECONDS`]. Past a cap the page is the same, without the check.
+//! [`CACHE_SECONDS`]. Past a cap the page is the same, without the check. A name without an answer is a no as well, after the same words.
 
 use std::{
     collections::HashMap,
@@ -18,7 +23,7 @@ use std::{
     time::Duration,
 };
 
-use crate::http;
+use crate::{http, lan::is_lan_address};
 
 /// Checks that one client address may start in a minute.
 pub const CHECKS_PER_MINUTE: u32 = 10;
@@ -53,7 +58,8 @@ pub fn system_lookup() -> Lookup {
 /// The state of the self-check of one listener set: the cache, the counts per client, the lookups that run.
 pub struct HostCheck {
     lookup: Lookup,
-    cache: Mutex<HashMap<String, (u64, Result<Vec<IpAddr>, String>)>>,
+    /// When DNS was asked for a name, and the addresses it gave: none for a name that it does not know, or that it said nothing about.
+    cache: Mutex<HashMap<String, (u64, Vec<IpAddr>)>>,
     asked: Mutex<HashMap<IpAddr, (u64, u32)>>,
     in_flight: Arc<AtomicUsize>,
 }
@@ -75,15 +81,15 @@ impl Default for HostCheck {
     }
 }
 
-/// What DNS said about the name, for the page.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Dns {
-    /// The addresses of the name (none: the name has no address).
-    Found(Vec<IpAddr>),
-    /// DNS did not answer (in time).
-    NoAnswer(String),
-    /// Not asked: a cap was reached.
-    Skipped,
+/// What the page says of the name. It carries no address and no reason, so that no line of the page can.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Points {
+    Here,
+    /// The name points elsewhere, or to nothing, or DNS did not answer.
+    NotHere,
+    /// Not asked: a cap was reached, the request names no host, or this server has an address behind a router: a public name never points to that
+    /// one, and which address the router has is not known here.
+    NotAsked,
 }
 
 impl HostCheck {
@@ -92,22 +98,29 @@ impl HostCheck {
         HostCheck { lookup, cache: Mutex::new(HashMap::new()), asked: Mutex::new(HashMap::new()), in_flight: Arc::new(AtomicUsize::new(0)) }
     }
 
-    /// What DNS says about `host` for the client `client`, within the caps.
-    pub fn dns(&self, host: &str, client: Option<IpAddr>, now: u64) -> Dns {
-        if let Some((at, answer)) = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(host) {
+    /// Whether `host` points to the address `here` of this server, for the client `client`, within the caps.
+    pub fn points(&self, host: &str, here: Option<IpAddr>, client: Option<IpAddr>, now: u64) -> Points {
+        let Some(here) = here.filter(|here| !is_lan_address(*here)) else { return Points::NotAsked };
+        match self.addresses(host, client, now) {
+            Some(found) if found.contains(&here) => Points::Here,
+            Some(_) => Points::NotHere,
+            None => Points::NotAsked,
+        }
+    }
+
+    /// The addresses that DNS gives for `host`; `None` when a cap was reached.
+    fn addresses(&self, host: &str, client: Option<IpAddr>, now: u64) -> Option<Vec<IpAddr>> {
+        if let Some((at, found)) = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(host) {
             if now.saturating_sub(*at) < CACHE_SECONDS {
-                return match answer {
-                    Ok(found) => Dns::Found(found.clone()),
-                    Err(why) => Dns::NoAnswer(why.clone()),
-                };
+                return Some(found.clone());
             }
         }
         if !self.may_ask(client, now) {
-            return Dns::Skipped;
+            return None;
         }
         if self.in_flight.fetch_add(1, Ordering::SeqCst) >= MOST_IN_FLIGHT {
             self.in_flight.fetch_sub(1, Ordering::SeqCst);
-            return Dns::Skipped;
+            return None;
         }
         let (send, receive) = mpsc::channel();
         let (lookup, name, in_flight) = (Arc::clone(&self.lookup), host.to_string(), Arc::clone(&self.in_flight));
@@ -124,16 +137,14 @@ impl HostCheck {
         });
         if started.is_err() {
             self.in_flight.fetch_sub(1, Ordering::SeqCst);
-            return Dns::Skipped;
+            return None;
         }
-        let answer = receive.recv_timeout(Duration::from_secs(LOOKUP_SECONDS)).unwrap_or_else(|_| Err(format!("no answer in {LOOKUP_SECONDS} seconds")));
+        // An error, and no answer in time, are an answer without an address: the page does not tell them apart.
+        let found = receive.recv_timeout(Duration::from_secs(LOOKUP_SECONDS)).ok().and_then(Result::ok).unwrap_or_default();
         let mut cache = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         trim(&mut cache, |(at, _)| *at);
-        cache.insert(host.to_string(), (now, answer.clone()));
-        match answer {
-            Ok(found) => Dns::Found(found),
-            Err(why) => Dns::NoAnswer(why),
-        }
+        cache.insert(host.to_string(), (now, found.clone()));
+        Some(found)
     }
 
     /// Counts a check for the client; false past [`CHECKS_PER_MINUTE`] in its minute.
@@ -180,7 +191,7 @@ pub struct Asked<'a> {
     /// The `Host` of the request (lower case, no port), if it had one.
     pub host: Option<&'a str>,
     pub reached: Reached,
-    /// The address of this server that the client connected to.
+    /// The address of this server that the client connected to. It is compared, never shown.
     pub local: Option<IpAddr>,
     pub client: Option<IpAddr>,
     pub now: u64,
@@ -209,13 +220,12 @@ fn escape(text: &str) -> String {
 
 /// The lines of the page, as text (the plain answer) and as the source of the HTML: title, then paragraphs; a paragraph that
 /// starts with `$ ` is a command.
-fn lines(asked: &Asked<'_>, dns: &Dns) -> (String, Vec<String>) {
+fn lines(asked: &Asked<'_>, points: Points) -> (String, Vec<String>) {
     let name = asked.host.filter(|host| is_name(host));
     let Some(host) = name else {
-        let at = asked.local.map_or_else(String::new, |ip| format!(" ({ip})"));
         let mut body = vec![
             "This server runs azproxy, the web server of Azlin pages. No site on it answers to this address.".to_string(),
-            format!("If a name is yours: point its DNS at this server{at}, then run"),
+            "If a name is yours: point its DNS at this server, then run".to_string(),
             "$ azproxy deploy --site NAME".to_string(),
         ];
         body.push(format!("Reached by: {}", reached_words(asked.reached)));
@@ -227,24 +237,15 @@ fn lines(asked: &Asked<'_>, dns: &Dns) -> (String, Vec<String>) {
         format!("If {host} is yours: point its DNS at this server, then run"),
         format!("$ azproxy deploy --site {host}"),
     ];
-    let here = asked.local;
-    let points_here = matches!(dns, Dns::Found(found) if here.is_some_and(|ip| found.contains(&ip)));
-    match dns {
-        Dns::Skipped => {}
-        Dns::Found(found) => {
-            let shown = if found.is_empty() { "no address".to_string() } else { found.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ") };
-            let verdict = match (points_here, here) {
-                (true, _) => "ok: it includes this server".to_string(),
-                (false, Some(ip)) => format!("not ok: set the record {} {host} {ip}", if ip.is_ipv4() { "A" } else { "AAAA" }),
-                (false, None) => "not ok: it does not include this server".to_string(),
-            };
-            body.push(format!("Check, DNS: {host} resolves to {shown}; {verdict}"));
-        }
-        Dns::NoAnswer(why) => body.push(format!("Check, DNS: {host} could not be resolved ({why})")),
-    }
-    if *dns != Dns::Skipped {
+    let (says, next) = match points {
+        Points::Here => (Some("yes"), format!("azproxy deploy --site {host}")),
+        Points::NotHere => (Some("no"), format!("set the record A (or AAAA) of {host} to the address of this server, then azproxy deploy --site {host}")),
+        Points::NotAsked => (None, String::new()),
+    };
+    if let Some(says) = says {
+        body.push(format!("Check, DNS: {host} points to this server: {says}"));
         body.push(format!("Check, reached by: {}", reached_words(asked.reached)));
-        body.push(if points_here { format!("Check, next step: azproxy deploy --site {host}") } else { format!("Check, next step: set the record, then azproxy deploy --site {host}") });
+        body.push(format!("Check, next step: {next}"));
     }
     body.push(format!("About azproxy: {ABOUT}"));
     (format!("No site for {host} on this server"), body)
@@ -262,8 +263,8 @@ fn reached_words(reached: Reached) -> String {
 /// that no site here has.
 pub fn page(check: &HostCheck, asked: &Asked<'_>) -> http::Response {
     let host = asked.host.filter(|host| is_name(host));
-    let dns = host.map_or(Dns::Skipped, |host| check.dns(host, asked.client, asked.now));
-    let (title, body) = lines(asked, &dns);
+    let points = host.map_or(Points::NotAsked, |host| check.points(host, asked.local, asked.client, asked.now));
+    let (title, body) = lines(asked, points);
     let mut html = format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>{t}</title>\n<style>body{{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem;color:#222}}code{{background:#f2f2f2;padding:.2rem .4rem;border-radius:4px}}li{{margin:.3rem 0}}</style></head><body>\n<h1>{t}</h1>\n",
         t = escape(&title)
@@ -292,7 +293,7 @@ pub fn page(check: &HostCheck, asked: &Asked<'_>) -> http::Response {
 /// The answer over HTTPS: 421 in plain text, with the same words and no lookup (the handshake has said which name it wanted).
 #[must_use]
 pub fn tls_text(asked: &Asked<'_>) -> http::Response {
-    let (title, body) = lines(asked, &Dns::Skipped);
+    let (title, body) = lines(asked, Points::NotAsked);
     let text = std::iter::once(title).chain(body.iter().map(|line| line.strip_prefix("$ ").map_or_else(|| line.clone(), |command| format!("  {command}")))).collect::<Vec<_>>().join("\n");
     http::plain(421, &text, asked.now)
 }

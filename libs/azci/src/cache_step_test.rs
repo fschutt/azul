@@ -157,7 +157,7 @@ fn a_miss_is_followed_by_a_save_and_the_next_restore_puts_back_the_same_files() 
     let later = StepRun { now_s: 11_800, ..run.clone() };
     let second = restore(&spec, &later, &store, &trust, &root);
     assert!(second.hit, "{}", second.line);
-    assert_eq!(second.key, first.record.key);
+    assert_eq!(second.key, first.key);
     assert_eq!(second.scope, Scope::Push);
     assert!(second.line.starts_with("azci step-cache: codegen: hit (scope push, ") && second.line.contains("saved 3 h ago"), "{}", second.line);
     assert_eq!(second.files, ["gen/api.txt", "gen/sub/deep.bin", "gen/tool.sh"]);
@@ -236,7 +236,7 @@ fn files_under_an_output_path_are_left_out_of_the_dependencies_at_restore_and_at
     let saved = save(&restored.record, &run, &store, Some(&signer)).unwrap();
     assert!(saved.saved, "{}", saved.line);
     let with_output = dep_hashes(&root, &spec.deps, &spec.outputs).unwrap();
-    assert_eq!(with_output, restored.record.deps, "the files of doc/gen are not in the key");
+    assert_eq!(Some(&with_output), restored.record.deps.as_ref(), "the files of doc/gen are not in the key");
     assert!(with_output.iter().all(|(path, _)| !path.starts_with("doc/gen")));
 
     // a changed output file leaves the key as it was, and the restore puts the saved file back
@@ -311,8 +311,7 @@ fn a_pr_entry_is_not_used_by_a_push_run_and_a_push_entry_is_used_by_a_pr_run_tha
     fs::remove_dir_all(root.join("gen")).unwrap();
     let used = restore(&spec, &pr, &store, &trust, &root);
     assert!(used.hit && used.scope == Scope::Push, "{}", used.line);
-    // the record of a pr run says pr: its save writes a pr entry and only a pr entry
-    assert_eq!(used.record.scope, Scope::Pr);
+    // the save of a pr run writes a pr entry and only a pr entry
     let busted = StepRun { busted: vec!["all".to_string()], ..pr.clone() };
     let (miss, saved) = job(&spec, &busted, &store, &trust, &signer);
     assert!(!miss.hit && miss.record.busted && saved.unwrap().saved);
@@ -804,8 +803,10 @@ fn an_entry_text_reads_back_as_it_was_written_and_a_forged_path_is_refused() {
     let forged = entry.to_text().replace("gen/api.txt", "../api.txt");
     assert!(StepEntry::parse(&forged).unwrap_err().contains("no path below the checkout"));
     assert!(StepEntry::parse("azci-step-entry 2\n").is_err());
-    let record = Record::parse(&Record::new(&codegen(), &run).to_text()).unwrap();
-    assert_eq!(record, Record::new(&codegen(), &run));
+    let record = Record { deps: Some(vec![("api.json".to_string(), "h1".to_string())]), ..Record::new(&codegen()) };
+    record.write(&cache, &root).unwrap();
+    assert_eq!(Record::take(&cache, &root, "codegen").unwrap(), record);
+    assert!(Record::take(&cache, &root, "codegen").unwrap_err().contains("no record of step codegen"), "a record is for one save");
 }
 
 #[test]
@@ -889,11 +890,11 @@ fn a_second_node_restores_from_a_peer_and_keeps_the_entry_on_its_own_machine() {
     let trust_b = ListTrust::new(Some(own_b.verify_keys()), Ok(list));
     let chain = ChainStepStore::open(&cache_b, vec![Box::new(Peer { inner: LocalStepStore::open(&cache_a) })]);
     let run_b = run_in(&root_b, Scope::Push, 2_000);
-    assert!(!chain.keeps(Scope::Push, &restored.record.key));
+    assert!(!chain.keeps(Scope::Push, &restored.key));
     let used = restore(&spec, &run_b, &chain, &trust_b, &root_b);
     assert!(used.hit, "{}", used.line);
     assert_eq!(snapshot(&root_b, "gen"), snapshot(&root_a, "gen"));
-    assert!(chain.keeps(Scope::Push, &restored.record.key), "the entry is on the machine of B after the restore");
+    assert!(chain.keeps(Scope::Push, &restored.key), "the entry is on the machine of B after the restore");
     // the peer is gone: B still restores
     fs::remove_dir_all(root_b.join("gen")).unwrap();
     let alone = ChainStepStore::open(&cache_b, Vec::new());
@@ -916,8 +917,6 @@ fn the_command_restores_saves_lists_and_drops_for_a_terminal() {
     let root_text = root.display().to_string();
     let restore_args = args(&["restore", "codegen", "--deps", "api.json", "--deps", "doc", "--outputs", "gen", "--root", root_text.as_str()]);
     assert_eq!(command(&cache, &env, &restore_args).unwrap(), 0);
-    let record = Record::read(&root, "codegen").unwrap();
-    assert_eq!((record.scope, record.busted), (Scope::Push, false));
     long_step(&root);
     assert_eq!(command(&cache, &env, &args(&["save", "codegen", "--root", root_text.as_str()])).unwrap(), 0);
     let store = LocalStepStore::open(&cache);
@@ -940,6 +939,49 @@ fn the_command_restores_saves_lists_and_drops_for_a_terminal() {
     long_step(&root);
     assert_eq!(command(&cache, &bare, &args(&["save", "codegen", "--root", root_text.as_str()])).unwrap(), 0);
     assert!(store.list().unwrap().is_empty());
+}
+
+/// A pull request commits the link `.azci-step-codegen -> ../.zshrc`, and the person types the two commands in that checkout.
+#[cfg(unix)]
+#[test]
+fn the_step_command_writes_no_note_through_a_link_of_the_checkout() {
+    let (root, cache, home) = (checkout("note-root"), folder("note-cache"), folder("note-home"));
+    let theirs = home.join("zshrc");
+    fs::write(&theirs, "export A=1\n").unwrap();
+    std::os::unix::fs::symlink(&theirs, root.join(".azci-step-codegen")).unwrap();
+    let root_text = root.display().to_string();
+    let restore_args = args(&["restore", "codegen", "--deps", "api.json", "--outputs", "gen", "--root", root_text.as_str()]);
+    let _ = command(&cache, &[], &restore_args);
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), "export A=1\n");
+}
+
+/// The build between `restore` and `save` runs as the same user and can write the note anew: `save` signs an entry for the repository of its own run.
+#[test]
+fn a_changed_note_gives_no_entry_for_another_repository() {
+    let (root, cache, home) = (checkout("forged-root"), folder("forged-cache"), folder("forged-home"));
+    cache_trust::create_sign_key(&home.join("sign").join("cache-sign.key")).unwrap();
+    let env: Vec<(String, String)> = [("GITHUB_REPOSITORY", "acme/widgets".to_string()), ("GITHUB_EVENT_NAME", "pull_request".to_string()), ("AZCI_MESH_HOME", home.display().to_string())]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect();
+    let root_text = root.display().to_string();
+    let save_args = args(&["save", "codegen", "--root", root_text.as_str()]);
+    assert_eq!(command(&cache, &env, &args(&["restore", "codegen", "--deps", "api.json", "--outputs", "gen", "--root", root_text.as_str()])).unwrap(), 0);
+    long_step(&root);
+    let note = Record::file(&cache, &root, "codegen").unwrap();
+    let text = fs::read_to_string(&note).unwrap();
+    for (what, with) in [("{", "{\"repo\":\"other/project\","), ("{", "{\"scope\":\"push\","), ("\"bust\":\"\"", "\"bust\":\"x\\nscope push\""), ("\"gen\"", "\"../gen\"")] {
+        let changed = text.replacen(what, with, 1);
+        assert_ne!(changed, text, "{what}");
+        fs::write(&note, &changed).unwrap();
+        assert!(command(&cache, &env, &save_args).is_err(), "{changed}");
+    }
+    let store = LocalStepStore::open(&cache);
+    assert!(store.list().unwrap().is_empty());
+    fs::write(&note, &text).unwrap();
+    assert_eq!(command(&cache, &env, &save_args).unwrap(), 0);
+    let entries = store.list().unwrap();
+    assert_eq!(entries.iter().map(|e| (e.repo.as_str(), e.scope)).collect::<Vec<_>>(), [("acme/widgets", Scope::Pr)]);
 }
 
 #[test]

@@ -18,8 +18,8 @@ use crate::{
 
 /// The number of the protocol of the `__` commands (`__receive`, `__wait`, `__outputs`, `__state`, `__has-tool`, ...). It
 /// goes up when one of them stops working with the program of an older node (2: a job is named by its code, not by a number; 3: `__receive`
-/// takes `--var-bytes`).
-pub const PROTO: u32 = 3;
+/// takes `--var-bytes`; 4: it takes `--memory-mb`, and no package by `--use`).
+pub const PROTO: u32 = 4;
 /// The oldest protocol this program speaks with. 0: every node is spoken with, also one that reports nothing.
 pub const PROTO_MIN: u32 = 0;
 

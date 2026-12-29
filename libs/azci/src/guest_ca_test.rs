@@ -117,7 +117,7 @@ fn the_programs_with_a_list_of_their_own_are_told_as_well() {
     // both nodes: the variable once
     assert_eq!(after(&job(&["node", "node-quickjs"], &[], ro.clone()), "--env").len(), 3);
     // a package of the registry of Wasmer may be any of them
-    let spec = Spec { packages: vec!["python/python".to_string()], trust: Some(ro), ..Spec::default() };
+    let spec = Spec { packages: vec![crate::package::Package::Registry("python/python".to_string())], trust: Some(ro), ..Spec::default() };
     let args = wasmer_args(None, &spec, None);
     assert_eq!(after(&args, "--env").len(), 4);
     assert_eq!(after(&args, "--volume-ro").len(), 3);
@@ -207,7 +207,7 @@ fn a_guest_that_could_write_to_the_folder_gets_a_copy() {
 fn the_folder_of_this_machine_is_not_in_the_text_of_a_job() {
     let spec = Spec { trust: Some(shared(true, false)), ..Spec::default() };
     assert!(!spec.to_text().contains("/s/ca"));
-    assert_eq!(Spec::parse(&spec.to_text()).trust, None);
+    assert_eq!(Spec::parse(&spec.to_text()).unwrap().trust, None);
 }
 
 /// A store with a file of authorities for each version; the file says its version.

@@ -5,17 +5,18 @@
 //! `com.apple.quarantine` on macOS (Gatekeeper), the `Zone.Identifier` stream ("Mark of the Web") on
 //! Windows (SmartScreen). Linux has no such check, so nothing is set there.
 //!
-//! Three callers: the folder sync marks the files other people's devices wrote (azlin-cloud-kit,
+//! Four callers: the folder sync marks the files other people's devices wrote (azlin-cloud-kit,
 //! `sync::quarantine`), and so does the opening of a file that stayed in the cloud (`fetch_file`);
 //! AzDrive's own copies mark what they bring to this disk ([`mark_downloaded`], called by
 //! [`crate::transfer::copy_object_when`] for a Download, a Paste and the rescue copy of a read-only
 //! drive, and by AzDrive's Open for its copy of a file) - an `.exe`, a `.js` or a `.lnk` of a
-//! shared drive opened from AzDrive was run without the system's second look.
+//! shared drive opened from AzDrive was run without the system's second look. The fourth is
+//! [`save_received`]: AzMail and AzChat save what somebody sent with it.
 //!
 //! The mark goes on after the file is in place. A file that cannot be marked (a disk without
 //! extended attributes or streams) is still there; the sync lists that once as a warning.
 
-use std::path::Path;
+use std::{io::Write, path::Path};
 
 /// The agent named in the mark (macOS shows it: "downloaded by AzDrive").
 pub const AGENT: &str = "AzDrive";
@@ -33,7 +34,7 @@ pub fn supported() -> bool {
 ///
 /// When the system has marks and this one could not be set.
 pub fn mark(path: &Path, now: i64) -> std::io::Result<bool> {
-    imp::mark(path, now)
+    imp::mark(path, now, AGENT)
 }
 
 /// Whether the file at `path` carries the mark (`false` on a system without marks).
@@ -46,7 +47,12 @@ pub fn is_marked(path: &Path) -> bool {
 /// system's own), the time in hex seconds, the agent, an event id.
 #[must_use]
 pub fn macos_value(now: i64, event: &str) -> String {
-    format!("0081;{:08x};{AGENT};{event}", now.max(0))
+    macos_value_by(AGENT, now, event)
+}
+
+/// [`macos_value`] with the program that brought the file: macOS asks "AzMail downloaded this file today. Open it?".
+fn macos_value_by(agent: &str, now: i64, event: &str) -> String {
+    format!("0081;{:08x};{agent};{event}", now.max(0))
 }
 
 /// The text of Windows's `Zone.Identifier` stream: zone 3 is "the Internet".
@@ -63,10 +69,10 @@ mod imp {
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "a NUL in the path"))
     }
 
-    pub fn mark(path: &Path, now: i64) -> std::io::Result<bool> {
+    pub fn mark(path: &Path, now: i64, agent: &str) -> std::io::Result<bool> {
         let c = c_path(path)?;
         let event = crate::checked::blake3_hex(path.as_os_str().as_bytes());
-        let value = super::macos_value(now, &event[..32]);
+        let value = super::macos_value_by(agent, now, &event[..32]);
         // SAFETY: both strings are NUL-terminated and live across the call; the value is
         // `value.len()` bytes. XATTR_NOFOLLOW: a link swapped in is never marked through.
         let rc = unsafe {
@@ -115,7 +121,7 @@ mod imp {
         s.into()
     }
 
-    pub fn mark(path: &Path, _now: i64) -> std::io::Result<bool> {
+    pub fn mark(path: &Path, _now: i64, _agent: &str) -> std::io::Result<bool> {
         std::fs::write(stream(path), super::ZONE_IDENTIFIER)?;
         Ok(true)
     }
@@ -129,7 +135,7 @@ mod imp {
 mod imp {
     use std::path::Path;
 
-    pub fn mark(_path: &Path, _now: i64) -> std::io::Result<bool> {
+    pub fn mark(_path: &Path, _now: i64, _agent: &str) -> std::io::Result<bool> {
         Ok(false)
     }
 
@@ -150,3 +156,67 @@ pub fn mark_downloaded(path: &Path) {
         i64::try_from(crate::time::now_unix()).unwrap_or(i64::MAX),
     );
 }
+
+/// The mark on a file that [`save_received`] saved.
+#[must_use]
+#[derive(Debug)]
+pub enum MarkOnReceived {
+    /// The system asks the person before it runs the file.
+    Set,
+    /// This system has no such mark: Linux.
+    SystemHasNone,
+    /// The system has the mark and the disk did not take it, for example a USB stick with FAT on Windows. The system runs the file
+    /// without a question, so the person hears it.
+    NotSet(std::io::Error),
+}
+
+fn mark_on_received(set: std::io::Result<bool>) -> MarkOnReceived {
+    match set {
+        Ok(true) => MarkOnReceived::Set,
+        Ok(false) => MarkOnReceived::SystemHasNone,
+        Err(why) => MarkOnReceived::NotSet(why),
+    }
+}
+
+/// Saves what somebody sent - the attachment of a mail, the file of a chat - at the place the person chose, with the mark on it.
+/// `agent` is the program's name, for example `AzMail`.
+///
+/// The mark is set while the file is still empty, so the content never lies there without it. The file is written in place: a program
+/// may write the one name the person chose, and macOS asks before the same program makes a second file beside it in Downloads. When the
+/// write breaks off, for example on a full disk, the half file is removed.
+///
+/// # Errors
+/// The file cannot be made or written; the error says it when a half file stayed. A disk that keeps no marks is no error: the file is
+/// saved there, and the answer is [`MarkOnReceived::NotSet`].
+pub fn save_received(path: &Path, bytes: &[u8], agent: &str) -> std::io::Result<MarkOnReceived> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    // the name may be a link, and the mark belongs on the file behind it
+    let place = path.canonicalize()?;
+    let now = i64::try_from(crate::time::now_unix()).unwrap_or(i64::MAX);
+    let mark = mark_on_received(imp::mark(&place, now, agent));
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    match written {
+        Ok(()) => Ok(mark),
+        Err(why) => Err(half_file_removed(why, std::fs::remove_file(&place))),
+    }
+}
+
+/// Why the write broke off, and also that a half file is still there when it could not be removed.
+fn half_file_removed(why: std::io::Error, removed: std::io::Result<()>) -> std::io::Error {
+    match removed {
+        Ok(()) => why,
+        Err(stays) => std::io::Error::new(
+            why.kind(),
+            format!("{why}. A part of the file is still there: {stays}"),
+        ),
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/save_received.rs"]
+mod tests;

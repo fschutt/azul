@@ -26,17 +26,24 @@
 //! `tests/names_gate.rs` (the engine's own names are spelled in `names.rs`) today; a later work
 //! order adds its own next to them.
 //!
+//! A rule that many files still break starts with a [`Register`]: a text file with the number of places for each file. The
+//! number only falls.
+//!
 //! [`copy`] reads a Fluent catalog instead of Rust: the rules of the apps' words (written out there),
 //! which `tests/copy_gate.rs` runs over every `resources/en.ftl` and `resources/de.ftl`.
 
 pub mod copy;
+pub mod env;
 pub mod find;
 pub mod gate;
 pub mod lex;
+pub mod manifest;
 pub mod read;
+pub mod register;
 pub mod tree;
 
 pub use find::{calls, idents, locate, macro_calls, method_calls, strings, Located};
 pub use gate::{hits, self_test, workspace, Allow, Budget, Gate, Hit, Rule};
 pub use lex::{code, lex, lex_spans, Spanned, Tok};
-pub use read::{files, Code, Orphans, Root};
+pub use read::{files, packages, tree, Code, Orphans, Root, ENGINE, PROGRAMS};
+pub use register::{Kept, Register};

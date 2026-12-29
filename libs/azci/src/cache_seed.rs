@@ -485,7 +485,7 @@ pub fn parse_go_sum(text: &str) -> Parsed {
             }
         };
         if !h1_valid(hash) {
-            parsed.note(format!("go.sum line {}: {hash:?} is no h1: hash", at + 1));
+            parsed.note(format!("go.sum line {}: the third word is no h1: hash", at + 1));
             continue;
         }
         let (version, table) = match version.strip_suffix("/go.mod") {
@@ -493,7 +493,7 @@ pub fn parse_go_sum(text: &str) -> Parsed {
             None => (version, &mut zips),
         };
         if !valid_module_path(module) || !valid_go_version(version) {
-            parsed.note(format!("go.sum line {}: {module} {version} is a module path or version this command leaves to the go command", at + 1));
+            parsed.note(format!("go.sum line {}: a module path or version that this command leaves to the go command", at + 1));
             continue;
         }
         table.insert((module.to_string(), version.to_string()), hash.to_string());
@@ -568,7 +568,7 @@ pub fn parse_requirements(text: &str) -> Parsed {
             if let Some(value) = value {
                 match value.strip_prefix("sha256:") {
                     Some(digest) if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) => hashes.push(digest.to_ascii_lowercase()),
-                    _ => parsed.note(format!("requirements line {number}: {value:?} is no sha256 pin and is skipped")),
+                    _ => parsed.note(format!("requirements line {number}: a hash that is no sha256 pin is skipped")),
                 }
             }
             at += 1;
@@ -576,7 +576,7 @@ pub fn parse_requirements(text: &str) -> Parsed {
         let spec = spec.join(" ");
         let spec = spec.split(';').next().unwrap_or("").trim();
         let Some((name, version)) = spec.split_once("==") else {
-            parsed.note(format!("requirements line {number}: {spec:?} names its version with a sign other than =="));
+            parsed.note(format!("requirements line {number}: the version is named with a sign other than =="));
             continue;
         };
         let name = normalize_project(name.split('[').next().unwrap_or(""));
@@ -584,7 +584,7 @@ pub fn parse_requirements(text: &str) -> Parsed {
         let name_ok = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
         let version_ok = !version.is_empty() && version.len() <= 128 && version.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+!-".contains(&b));
         if !name_ok || !version_ok {
-            parsed.note(format!("requirements line {number}: {spec:?} is a name or version this command leaves to pip"));
+            parsed.note(format!("requirements line {number}: a name or version that this command leaves to pip"));
             continue;
         }
         if hashes.is_empty() {
@@ -914,29 +914,28 @@ pub struct Report {
     pub env: Vec<String>,
 }
 
-/// The lock files at the top of a project folder: go.sum, `requirements*.txt` (at most 64) and package-lock.json.
-pub fn lock_files(project: &Path) -> Vec<(Kind, PathBuf)> {
-    let mut found = Vec::new();
-    if project.join("go.sum").is_file() {
-        found.push((Kind::GoMod, project.join("go.sum")));
-    }
-    let mut requirements: Vec<PathBuf> = fs::read_dir(project)
-        .map(|dir| {
-            dir.flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    name.starts_with("requirements") && name.ends_with(".txt") && p.is_file()
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+/// The names of the lock files at the top of a project folder: go.sum, `requirements*.txt` (at most 64) and package-lock.json. A link counts too:
+/// whether it may be read is decided when it is opened ([`lock_text`]).
+pub fn lock_files(project: &Path) -> Vec<(Kind, String)> {
+    let there = |name: &str| fs::symlink_metadata(project.join(name)).is_ok_and(|meta| !meta.is_dir());
+    let mut requirements: Vec<String> = fs::read_dir(project)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with("requirements") && name.ends_with(".txt") && there(name))
+        .collect();
     requirements.sort();
-    found.extend(requirements.into_iter().take(MOST_REQUIREMENTS_FILES).map(|p| (Kind::Pip, p)));
-    if project.join("package-lock.json").is_file() {
-        found.push((Kind::Npm, project.join("package-lock.json")));
-    }
-    found
+    let one = |kind: Kind, name: &str| there(name).then(|| (kind, name.to_string()));
+    let pip = requirements.into_iter().take(MOST_REQUIREMENTS_FILES).map(|name| (Kind::Pip, name));
+    one(Kind::GoMod, "go.sum").into_iter().chain(pip).chain(one(Kind::Npm, "package-lock.json")).collect()
+}
+
+/// The text of a lock file of the project. Whoever wrote the project chose its links: with `go.sum -> /home/me/.netrc` the lines of that file would
+/// stand in the log of the job, as lines that are no go.sum. So a link is followed only to another file of the project.
+fn lock_text(project: &Path, name: &str) -> Result<String, String> {
+    crate::step_read::text_inside(project, name, MOST_LOCK_BYTES)
+        .ok_or_else(|| format!("{name}: not read. It leads out of the project, is larger than {}, or is no text", crate::textfmt::size(MOST_LOCK_BYTES)))
 }
 
 /// The environment lines that point a tool at the folders `materialize` wrote under `out` (an absolute path).
@@ -1009,9 +1008,9 @@ pub fn materialize(project: &Path, out: &Path, scope: &str, chain_for: &dyn Fn(K
     let mut report = Report::default();
     let mut chains: BTreeMap<Kind, ChainStore> = BTreeMap::new();
     let mut go_lists: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (kind, path) in lock_files(project) {
-        let text = match read_capped(&path, MOST_LOCK_BYTES) {
-            Ok(data) => String::from_utf8_lossy(&data).into_owned(),
+    for (kind, name) in lock_files(project) {
+        let text = match lock_text(project, &name) {
+            Ok(text) => text,
             Err(why) => {
                 line(&mut report.lines, why);
                 continue;
@@ -1022,7 +1021,7 @@ pub fn materialize(project: &Path, out: &Path, scope: &str, chain_for: &dyn Fn(K
         }
         let parsed = parse(kind, &text);
         for note in parsed.notes {
-            line(&mut report.lines, format!("{}: {note}", path.display()));
+            line(&mut report.lines, format!("{name}: {note}"));
         }
         if parsed.pins.is_empty() {
             continue;

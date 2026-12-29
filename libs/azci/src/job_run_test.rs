@@ -766,7 +766,7 @@ jobs:
     let workflow = of(flow);
     let plan = plan(&workflow, &workflow.jobs[0], Unknown::Skip, Path::new("/there-is-none")).unwrap();
     assert_eq!(packages_wanted(&plan, &[], &[]), vec![("python/python", 2)]);
-    assert!(packages_wanted(&plan, &["python/python".to_string()], &[]).is_empty());
+    assert!(packages_wanted(&plan, &[Package::Registry("python/python".to_string())], &[]).is_empty());
     // the python of the tool store stands for the package
     assert!(packages_wanted(&plan, &[], &["python".to_string()]).is_empty());
     let plain = of("jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: cargo build\n");
@@ -1255,23 +1255,23 @@ fn a_native_step_gets_the_variables_of_the_list_and_not_the_rest() {
     let var = |name: &str| (name.to_string(), "x".to_string());
     let vars: Vec<_> = [
         "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CI", "GITHUB_REPOSITORY", "RUNNER_OS", "AZCI_STEP_RUNNING", "Path", "RUSTUP_TOOLCHAIN", "ANTHROPIC_API_KEY",
-        "SSH_AUTH_SOCK", "AWS_ACCESS_KEY_ID", "DATABASE_URL", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "NPM_AUTH", "AZCI_TURSO_TOKEN",
+        "SSH_AUTH_SOCK", "AWS_ACCESS_KEY_ID", "DATABASE_URL", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "NPM_AUTH", "AZCI_TURSO_TOKEN", "GITHUB_SHA", "GITHUB_PAT", "RUNNER_LOGIN", "AZCI_SOMETHING_KEY",
     ]
     .iter()
     .map(|name| var(name))
     .collect();
     let (kept, left) = step_environment(vars.clone(), None, None);
     let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CI", "GITHUB_REPOSITORY", "RUNNER_OS", "AZCI_STEP_RUNNING", "Path", "RUSTUP_TOOLCHAIN"]);
+    assert_eq!(names, ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CI", "GITHUB_REPOSITORY", "RUNNER_OS", "AZCI_STEP_RUNNING", "Path", "RUSTUP_TOOLCHAIN", "GITHUB_SHA"]);
     assert_eq!(
         left,
-        ["ACTIONS_RUNTIME_TOKEN", "ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AZCI_TURSO_TOKEN", "DATABASE_URL", "GITHUB_TOKEN", "NPM_AUTH", "SSH_AUTH_SOCK"]
+        ["ACTIONS_RUNTIME_TOKEN", "ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AZCI_SOMETHING_KEY", "AZCI_TURSO_TOKEN", "DATABASE_URL", "GITHUB_PAT", "GITHUB_TOKEN", "NPM_AUTH", "RUNNER_LOGIN", "SSH_AUTH_SOCK"]
     );
     // this machine names more variables: the case of a name is free, and a name that looks like a secret may be named too
     let (kept, left) = step_environment(vars, Some("ssh_auth_sock, AZCI_TURSO_TOKEN,,"), None);
     let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
     assert!(names.contains(&"SSH_AUTH_SOCK") && names.contains(&"AZCI_TURSO_TOKEN"), "{names:?}");
-    assert_eq!(left.len(), 6);
+    assert_eq!(left.len(), 9);
     assert!(!left.contains(&"SSH_AUTH_SOCK".to_string()) && left.contains(&"GITHUB_TOKEN".to_string()));
     let text = left_out_text(&vec!["A".to_string(); 3]);
     assert!(text.contains("left out: A, A, A.") && text.contains(KEEP_VARIABLE), "{text}");
@@ -1280,7 +1280,7 @@ fn a_native_step_gets_the_variables_of_the_list_and_not_the_rest() {
 
 #[test]
 fn an_address_with_a_login_reaches_no_step_unless_the_machine_names_its_variable() {
-    let vars = [("AZCI_CACHE_REMOTE", "https://me:word@cache.example/a"), ("AZCI_TURSO_URL", "libsql://db.example"), ("GITHUB_SERVER_URL", "https://github.com")];
+    let vars = [("AZCI_CACHE_REMOTE", "https://me:word@cache.example/a"), ("AZCI_CACHE_PEERS", "http://10.0.0.2:4422"), ("GITHUB_SERVER_URL", "https://github.com")];
     let vars = || vars.map(|(name, value)| (name.to_string(), value.to_string())).to_vec();
     assert_eq!(step_environment(vars(), None, None), (vars()[1..].to_vec(), vec!["AZCI_CACHE_REMOTE".to_string()]));
     assert_eq!(step_environment(vars(), Some("azci_cache_remote"), None), (vars(), Vec::new()));

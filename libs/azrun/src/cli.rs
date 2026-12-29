@@ -126,8 +126,8 @@ flags
   --cache DIR           the compiled code of the runtimes, which the apps read; HOME/engine-cache by default. Each
                         processor has a folder of its own in it, so a disk that moves to another machine brings no code that does not run
   --set NAME=VALUE      one setting: instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes,
-                        read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds, sandboxes,
-                        sandboxes-per-site, sandboxes-ahead, function-connections, function-queue,
+                        read-seconds, memory-body-bytes, spool-mb, spool-mb-of-a-site, failed-starts,
+                        memory-grace-seconds, kill-after-seconds, sandboxes, sandboxes-per-site, sandboxes-ahead, function-connections, function-queue,
                         function-queue-seconds
   --exit-when-stdin-closes  ends the runner when its standard input closes, for a proxy that starts it as a child
   --no-sandbox-for-tests    starts the commands as programs of this machine, without Wasmer; for tests only
@@ -303,7 +303,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let _ = writeln!(out, "azrun: memory cap of the apps: {}{}", caps.standing().sentence(), refused.map_or_else(String::new, |error| format!(": {error}")));
     let ports = PortPool::new(limits.port_first, limits.port_last);
     let callers = Callers::find(&(limits.port_first..=limits.port_last)).ok_or("azrun serve: no row of free ports to call the apps from: other programs listen between 10000 and 32767")?;
-    let context = Arc::new(Context { home: home.clone(), engine, limits, ports, callers, compiled: Default::default(), crews: Default::default(), caps: Arc::new(caps) });
+    let context = Arc::new(Context { home: home.clone(), engine, limits, ports, callers, compiled: Default::default(), crews: Default::default(), caps: Arc::new(caps), on_disk: Default::default() });
     let runner = Runner::start(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
     let server = Arc::new(server::Server::spawn(Arc::clone(&runner), listener, socket.clone(), crate::unit::began(&|name| std::env::var(name).ok())));
     if let Some(watched) = crate::watchdog::Watched::of(&|name| std::env::var(name).ok(), std::process::id()) {

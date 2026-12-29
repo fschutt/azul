@@ -986,8 +986,7 @@ pub struct SyncSession {
     file_settle: Duration,
     /// The drive's newest restore announcement ([`SyncSession::with_restore`]).
     restore: Option<super::RestoreNotice>,
-    /// The user's own devices (this one and the account's others): a download written by any
-    /// other device - a share participant's - gets the system's quarantine mark.
+    /// The names of the user's own devices, this one and the account's others ([`super::SyncOptions::own_devices`]).
     own_devices: Vec<String>,
     /// Hears every named point of a pass (`after-scan`, `before-trash`, ...): an app's test
     /// commands stop or crash a pass there ([`super::engine::Observer::point`]).
@@ -1105,8 +1104,8 @@ impl SyncSession {
         self
     }
 
-    /// The account's other devices, whose files need no quarantine mark (this one is always
-    /// among them).
+    /// The names of the account's other devices (this one is always among them). A name spares no file the mark "from the
+    /// internet" ([`super::made_here`]).
     #[must_use]
     pub fn with_own_devices(mut self, devices: &[String]) -> SyncSession {
         for device in devices {
@@ -1127,12 +1126,8 @@ impl SyncSession {
     /// The pairing's engine: its journal, operations log, loop memory and problem list live
     /// in the pairing's state folder.
     fn engine(&self) -> super::engine::Engine {
-        let engine = super::engine::Engine::new(
-            &self.dir,
-            &self.setup.folder,
-            Box::new(super::quarantine::OwnDevices(self.own_devices.clone())),
-        )
-        .with_clock(self.clock_offset);
+        let engine = super::engine::Engine::new(&self.dir, &self.setup.folder)
+            .with_clock(self.clock_offset);
         match &self.points {
             Some(points) => {
                 let points = Arc::clone(points);
@@ -2306,6 +2301,10 @@ impl SyncSession {
             .with_mtime(std::time::UNIX_EPOCH + Duration::from_nanos(st.mtime_ns));
         durable::publish(&trash, &target, &mut file, publish)
             .map_err(|e| blame(BeneathError::from(e)))?;
+        // "Restore" gives this copy back, so it keeps the mark "from the internet" of the file.
+        if super::quarantine::is_marked(&super::local::path_of(&self.setup.folder, key)) {
+            super::mark_from_elsewhere(&super::local::path_of(&self.setup.folder, &rel));
+        }
         // The log only describes what the folders show ([`super::trash`]); a line that cannot be
         // written costs the description, not the copy.
         let _ = super::oplog::OpLog::new(&self.dir).record(&super::oplog::Op {

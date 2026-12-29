@@ -27,7 +27,7 @@ use azlin_sdt::sitemeta_run::When;
 use serde_json::json;
 
 use crate::{
-    bodies::Bodies,
+    bodies::{Bodies, OnDisk},
     callers::{Callers, Listens},
     cap::{Allowance, AppGroup, Caps, End, Narrowed, Place},
     child::{self, Spawned},
@@ -65,6 +65,8 @@ pub struct Context {
     pub crews: Crews,
     /// The hard caps on the memory of the apps.
     pub caps: Arc<Caps>,
+    /// The bodies of the visitors of all sites that lie on the disk.
+    pub on_disk: Arc<OnDisk>,
 }
 
 /// What every version of one site shares: its log, its gate and the memory of the site.

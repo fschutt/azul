@@ -398,7 +398,7 @@ fn port_of_url(url: &str) -> Option<u16> {
 }
 
 /// The host of an `https://host[:port]/path` URL.
-fn host_of_url(url: &str) -> Option<String> {
+pub(crate) fn host_of_url(url: &str) -> Option<String> {
     let rest = url.split_once("://")?.1;
     let authority = rest.split(['/', '?', '#']).next()?;
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
@@ -869,6 +869,8 @@ pub struct AccountForm {
     /// What discovery found for an address (`autoconfig`): the empty fields stand for these servers while
     /// `email` is still that address. Not typed.
     pub discovered: Option<(String, crate::autoconfig::Found)>,
+    /// The hosts of [`AccountForm::hosts_to_ask`] that the person said yes to.
+    pub approved: Vec<String>,
 }
 
 impl Account {
@@ -930,6 +932,8 @@ pub enum FormError {
     },
     /// An unencrypted connection to anything but this computer.
     PlainNotLocal(String),
+    /// Only DNS names these hosts, and they lie outside of the address's domain: the person has to say yes first.
+    OtherHosts(Vec<String>),
     /// An Azlin account without a token server (none typed, none configured).
     NoTokenServer,
     /// A token server that cannot be one (the sentence says why).
@@ -951,6 +955,11 @@ impl std::fmt::Display for FormError {
                 f,
                 "An unencrypted connection is only allowed to a test server on this computer, \
                  not to {host}: your password would cross the network in the clear."
+            ),
+            FormError::OtherHosts(hosts) => write!(
+                f,
+                "Only the name server of this network says that your mail is at {}. Confirm it before your password goes there.",
+                hosts.join(", ")
             ),
             FormError::NoTokenServer => write!(
                 f,
@@ -1107,9 +1116,43 @@ impl AccountForm {
         }
     }
 
-    /// The account the form describes: typed values, else the defaults.
+    /// Takes what discovery found for `email`. A yes belongs to the answer it was given to, so a new answer is asked about again.
+    pub fn set_discovered(&mut self, email: &str, found: crate::autoconfig::Found) {
+        self.approved.clear();
+        self.discovered = Some((email.to_string(), found));
+    }
+
+    /// The hosts that the account would send the password to and that need a yes of the person first: only DNS names them, and they lie outside of the
+    /// address's domain ([`crate::autoconfig::Found::only_dns`]). A host that the person typed is a yes already.
+    #[must_use]
+    pub fn hosts_to_ask(&self) -> Vec<String> {
+        let Some((email, found)) = &self.discovered else {
+            return Vec::new();
+        };
+        if !email.trim().eq_ignore_ascii_case(self.email.trim()) {
+            return Vec::new();
+        }
+        let defaults = self.defaults();
+        // an Azlin drive has no incoming server
+        let incoming = (!self.azlin && self.imap_host.trim().is_empty()).then_some(defaults.imap_host);
+        let outgoing = self.smtp_host.trim().is_empty().then_some(defaults.smtp_host);
+        let mut ask: Vec<String> = Vec::new();
+        for host in incoming.into_iter().chain(outgoing) {
+            if found.only_dns.contains(&host) && !self.approved.contains(&host) && !ask.contains(&host) {
+                ask.push(host);
+            }
+        }
+        ask
+    }
+
+    /// The account the form describes: typed values, else the defaults. No account names a host of [`AccountForm::hosts_to_ask`], so nothing signs
+    /// in there before the person said yes.
     pub fn to_account(&self) -> Result<Account, FormError> {
         let id = account_id(&self.email).ok_or(FormError::BadEmail)?;
+        let ask = self.hosts_to_ask();
+        if !ask.is_empty() {
+            return Err(FormError::OtherHosts(ask));
+        }
         let defaults = self.defaults();
         let pick = |typed: &str, default: &str| {
             let typed = typed.trim();
@@ -1365,6 +1408,7 @@ mod tests {
             source: Source::Autoconfig,
             pop3: Some((Server { host: String::from("pop.example.org"), port: 110 }, Security::StartTls)),
             jmap: None,
+            only_dns: Vec::new(),
         };
         let mut form = AccountForm {
             email: String::from("ada@example.org"),
@@ -1399,6 +1443,7 @@ mod tests {
             source: Source::Autoconfig,
             pop3: Some((Server { host: String::from("pop.example.org"), port: 110 }, Security::StartTls)),
             jmap: Some(String::from("https://jmap.example.net:8443/.well-known/jmap")),
+            only_dns: Vec::new(),
         };
         let form = |incoming| AccountForm {
             email: String::from("ada@example.org"),

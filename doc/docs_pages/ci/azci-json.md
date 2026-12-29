@@ -8,7 +8,7 @@
 
 Every connection of a job ends at azci on your machine. azci looks the name up, checks the request against the file, and passes it on over https. A host that the file leaves out gets the answer 403. The end of the run names it with its job and its step, and with the line that opens it.
 
-Without the file azci reads the hosts from your workflows at the start of each run: what the steps, the scripts that they start and the lock files name is open, and nothing else. The run says how many hosts that are. A job that needs another one fails, so write the file when that happens. For a job that holds a secret only the hosts of azci.json are open. For a pull request the workflows of the branch it goes to are read.
+Without the file azci reads the hosts from your workflows at the start of each run: the hosts that the steps and the scripts they start need are open, and nothing else. A lock file opens its registry when a step starts the package manager: `Cargo.lock` for `cargo`, `go.sum` for `go`. The run says how many hosts that are. A job that needs another one fails, so write the file when that happens. For a job that holds a secret only the hosts of azci.json are open. For a pull request the workflows of the branch it goes to are read.
 
 A secret stays outside of the job. The job holds a stand-in of the same shape, and azci puts the value into the login header of a request to a host of `may_go_to`. A request that carries the stand-in to another host is stopped, and the step fails with the name of the secret and of the host.
 

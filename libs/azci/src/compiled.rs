@@ -71,22 +71,6 @@ impl Modules {
     }
 }
 
-/// The cache folder of Wasmer: `WASMER_CACHE_DIR`, else `cache` in `WASMER_DIR`, else `wasmer-cache` in the node folder when
-/// `AZCI_HOME` is set, else `~/.wasmer/cache`.
-pub(crate) fn cache_dir(var: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let set = |name: &str| var(name).filter(|value| !value.is_empty());
-    if let Some(folder) = set("WASMER_CACHE_DIR") {
-        return Some(PathBuf::from(folder));
-    }
-    if let Some(folder) = set("WASMER_DIR") {
-        return Some(PathBuf::from(folder).join("cache"));
-    }
-    if let Some(folder) = crate::nodehome::wasmer_cache_in(var) {
-        return Some(folder);
-    }
-    set("HOME").map(|home| PathBuf::from(home).join(".wasmer").join("cache"))
-}
-
 /// The file of the engine for the module with this sha256 (64 hex digits).
 fn module_file(cache: &Path, sha256: &str) -> PathBuf {
     cache.join("compiled").join(CACHE_SUBDIR).join(format!("{}.bin", sha256.to_ascii_uppercase()))
@@ -266,10 +250,7 @@ pub fn put(store: &Store, runtime: &dyn Runtime, engine: Engine, used: &Used, mo
         ));
         return Ok(());
     };
-    let Some(cache) = runtime.cache_dir().or_else(|| cache_dir(&|name| std::env::var(name).ok())) else {
-        say(format!("{}: no compiled module is looked up: there is no cache folder of Wasmer (set WASMER_CACHE_DIR)", used.name));
-        return Ok(());
-    };
+    let cache = crate::engine_cache::shared(store, runtime)?;
     let Some(machine) = Machine::here() else {
         say(format!("{}: no compiled module is looked up: this system has none", used.name));
         return Ok(());

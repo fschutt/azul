@@ -83,3 +83,12 @@ fn a_walk_ends_at_its_cap_of_folders_and_has_the_files_of_the_top() {
     let exact = walk(dir.path(), WalkLimits { max_folders: 7, ..DEFAULT_WALK }).unwrap();
     assert!(!exact.capped, "the cap is the most that are listed");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_name_with_a_control_character_is_left_out_and_shown() {
+    let dir = fixture("pkg-walk-control", &[("a.php", "a"), ("b\n\u{1b}[2J.php", "b"), ("c\u{7}/d.php", "d")]);
+    let tree = walk(dir.path(), DEFAULT_WALK).unwrap();
+    assert_eq!(tree.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["a.php"]);
+    assert_eq!(tree.skipped, [("b\\u{a}\\u{1b}[2J.php".to_string(), "a control character in the name"), ("c\\u{7}".to_string(), "a control character in the name")]);
+}
