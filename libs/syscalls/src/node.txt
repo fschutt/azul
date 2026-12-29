@@ -7,7 +7,9 @@
 #   pairs L:VALUES .. for two arguments: the first is L, and the next one of the values behind it
 #   kinds F:T:P ..    for the three arguments of a socket: family, type, protocols. SOCK_CLOEXEC and SOCK_NONBLOCK are open with each
 #   pointer WHY       the choice stands in the memory of the program, where a filter cannot look; and what bounds it instead
-# `quiet` at the end: refused without a line in the log. Several lines for one call count together. A call with a choice that has no line fails the test.
+# `quiet` at the end: refused without a line in the log, by the kernel itself. The calls that begin a process answer that way too. The C libraries block every signal
+# around them, a refusal that is said comes as a signal, and the kernel ends a program that has this signal blocked.
+# Several lines for one call count together. A call with a choice that has no line fails the test.
 #
 # Seen on 29 December 2026: the tests of azinit under strace (those of s3d and logship, 1,306 of them), with glibc on Linux 6.12, x86-64. Read in the source, and
 # not seen: what musl does in another way (the image is built with it), what ARM64 does in another way, and the sockets of noq. What only the tests themselves do
@@ -74,8 +76,8 @@ mremap both 3 bits 0x1
 munmap both
 # Threads and time. A thread as the two C libraries make it: CLONE_VM, FS, FILES, SIGHAND and THREAD have to be there, so no process comes out of it; besides
 # SYSVSEM, SETTLS, PARENT_SETTID, CHILD_CLEARTID, DETACHED.
-clone both 0 with 0x10F00
-clone both 0 bits 0x7D0F00
+clone both 0 with 0x10F00 quiet
+clone both 0 bits 0x7D0F00 quiet
 # the time of the day and since the start, exact or rough, and what this process and this thread have used
 clock_getres both 0 among 0-7
 clock_gettime both 0 among 0-7
@@ -182,6 +184,10 @@ socket store 0 kinds 2:1:0,6 10:1:0,6 2:2:0,17 10:2:0,17 16:2:0 16:3:0
 [quiet]
 # glibc makes a thread with it, and with `clone` after this answer
 clone3
+# how musl starts a program: the pipe comes first, and `fork` on x86-64 (see `quiet` above)
+pipe2
+fork
+vfork
 # the standard library copies a file with these two, and byte by byte after this answer
 copy_file_range
 sendfile

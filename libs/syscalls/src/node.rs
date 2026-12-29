@@ -1,6 +1,6 @@
 //! The filter that a program of our own puts on itself, before it reads the first byte from outside: the programs of a storage node ([`Node`]). `node.txt` has
 //! the calls of each program and what each may be asked for. Everything else is refused with an error, and [`shut`] has the program write the number of the
-//! call into its log.
+//! call into its log. The error comes with a signal ([`TRAP`]); a thread that has this signal blocked ends with its program instead.
 //!
 //! The lists of [`crate::Who`] are for the programs of other people. Those have to allow what many programs may want; here every call was seen in our own.
 
@@ -15,6 +15,7 @@ use crate::{
 static LIST: &str = include_str!("node.txt");
 
 /// `SECCOMP_RET_TRAP`: the kernel sends the thread the signal SIGSYS instead of making the call. The low 16 bits are the error that the call answers.
+/// A thread that has SIGSYS blocked cannot answer, and the kernel ends the program. That is why the calls around which a C library blocks its signals are `quiet`.
 pub const TRAP: u32 = 0x0003_0000;
 
 /// A program of a storage node.

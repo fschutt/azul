@@ -197,9 +197,9 @@ fn a_reading_that_failed_is_not_reported_healthy() {
 /// from init's readings.
 #[test]
 fn a_local_vm_s_virtual_disks_are_judged_as_process_mode_directories() {
-    assert!(HealthFiles::choose(Platform::of(true, true)).process_mode());
-    assert!(!HealthFiles::choose(Platform::of(true, false)).process_mode());
-    assert!(HealthFiles::choose(Platform::of(false, false)).process_mode());
+    assert!(HealthFiles::choose(Platform::Vm).process_mode());
+    assert!(!HealthFiles::choose(Platform::Hardware).process_mode());
+    assert!(HealthFiles::choose(Platform::Process).process_mode());
 }
 
 /// init answers a rescan with the blank list carrying the request's token; a list from boot or

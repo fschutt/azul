@@ -1952,8 +1952,14 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
         locks,
         // the sockets of the door for `azlin/1`, and the line to init: both stay open while the node runs
         handed: _handed,
-        init: _init,
+        init,
     } = started;
+    // A release build takes none of `[dev]`: no extra release keys, no short
+    // retention, overlap or intervals, no clock offset
+    let (knobs, dropped) = dev_knobs_as_built(std::mem::take(&mut cfg.dev));
+    cfg.dev = knobs;
+    // where this node runs, decided once from the knobs this build kept, before anything asks
+    platform::Platform::decide(platform::Platform::of(&init, cfg.dev.virtual_disks));
     let _ = NODE_TOML_PATH.set(a.node_toml.display().to_string());
     let name = format!("n{}", cfg.node_id);
     crate::util::logging::init(
@@ -1970,16 +1976,10 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
             log::warn!(target: "azlin::limits", "{e}: under many connections the server may run short of files (its disks are not failed for it)")
         }
     }
-    // A release build takes none of `[dev]`: no extra release keys, no short
-    // retention, overlap or intervals, no clock offset
-    let (knobs, dropped) = dev_knobs_as_built(std::mem::take(&mut cfg.dev));
     if dropped {
         log::warn!("node.toml [dev] ignored: this is a release build");
     }
-    cfg.dev = knobs;
-    // where this node runs, decided once from the knobs this build kept (`start` asks the same);
     // the kernel log joins the ring under init only
-    platform::Platform::init(cfg.dev.virtual_disks);
     crate::util::logging::tail_kmsg();
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
     let node = start(cfg, a).await?;
@@ -2134,8 +2134,9 @@ fn purge_point(read: Read<u64>) -> anyhow::Result<Option<u64>> {
 
 /// Builds and starts every part of the node. Used by `main` and by the in-process test clusters.
 pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
-    // where this node runs, decided once for the whole run (ARCH27 RF7)
-    let platform = platform::Platform::init(cfg.dev.virtual_disks);
+    // where this node runs, decided once for the whole run (ARCH27 RF7) by `main_with`; the nodes of a
+    // test cluster inside one process are plain processes
+    let platform = platform::Platform::current();
     log::info!(target: "azlin::platform", "platform: {platform:?}");
     let dirs = require_data_dirs(data_dirs_at_start(&cfg, &a, platform.is_process()))?;
     let node_id = cfg.node_id;

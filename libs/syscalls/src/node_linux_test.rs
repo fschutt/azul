@@ -101,7 +101,24 @@ fn without_the_filter_the_same_calls_are_made() {
     assert_eq!(end, End::Exit(0), "{said}");
 }
 
-/// A program cannot be started, a thread can, and the thread has the same filter.
+/// A program inherits the blocked signals of the one that starts it. Without the step in `listen` this child ends with SIGSYS.
+#[test]
+fn a_call_is_refused_also_when_all_signals_were_blocked_at_the_start() {
+    let (end, said) = child(|| {
+        // SAFETY: the set is new, and the calls write into it alone.
+        unsafe {
+            let mut all: libc::sigset_t = std::mem::zeroed();
+            libc::sigfillset(&raw mut all);
+            assert_eq!(libc::sigprocmask(libc::SIG_BLOCK, &raw const all, std::ptr::null_mut()), 0);
+        }
+        shut(Node::Logs).unwrap();
+        assert_eq!(ask(libc::SYS_ptrace, [0; 3]), Some(libc::ENOSYS));
+    });
+    assert_eq!(end, End::Exit(0), "{said}");
+}
+
+/// A program cannot be started, a thread can, and the thread has the same filter. The C library blocks all signals while it starts a program, so the refusal is an
+/// error and no signal, which would end this child.
 #[test]
 fn a_thread_that_starts_later_has_the_filter_too() {
     let (end, said) = child(|| {

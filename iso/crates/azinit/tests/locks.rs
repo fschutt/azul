@@ -166,8 +166,15 @@ mod linux {
         }
     }
 
+    /// glibc gets as far as `clone`, and musl as far as `pipe2`, which is not there for it.
     fn no_program_starts() {
-        refused("a program", Command::new("/bin/true").status());
+        use std::io::ErrorKind::{PermissionDenied, Unsupported};
+        let done = Command::new("/bin/true").status();
+        let why = done.expect_err("a program started");
+        assert!(
+            matches!(why.kind(), PermissionDenied | Unsupported),
+            "{why}"
+        );
     }
 
     fn object() -> PathBuf {

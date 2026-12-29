@@ -336,6 +336,9 @@ fn a_refusal_names_its_error_and_is_said_unless_it_is_a_habit() {
             ("sendto", vec![3, 0, 1, 1], TRAP | 1),
             // glibc tries it for each thread, and goes on with `clone`
             ("clone3", vec![], NOT_THERE),
+            // a program is started with all signals blocked, so no signal can answer
+            ("clone", vec![0x4111], REFUSED),
+            ("pipe2", vec![], NOT_THERE),
             // a library for cryptography asks whether the kernel looks at the number
             ("madvise", vec![0, 0, 0xFFFF_FFFF], NO_SUCH_SETTING),
         ] {
@@ -343,7 +346,7 @@ fn a_refusal_names_its_error_and_is_said_unless_it_is_a_habit() {
         }
     }
     let quiet: Vec<&str> = open(Node::Store).into_iter().filter(|(_, lines)| lines.iter().flatten().any(|line| line.heard == Heard::Quiet)).map(|(name, _)| name).collect();
-    assert_eq!(quiet, ["madvise", "prctl"]);
+    assert_eq!(quiet, ["clone", "madvise", "prctl"]);
 }
 
 #[test]

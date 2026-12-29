@@ -19,7 +19,7 @@ pub enum Step {
     Threads,
     /// No program that this one starts gets more rights (`PR_SET_NO_NEW_PRIVS`): the kernel asks for it before a filter.
     NoNewRights,
-    /// The function that answers a refused call.
+    /// The function that answers a refused call, and its signal.
     Answer,
     Filter,
 }
@@ -50,7 +50,8 @@ impl std::fmt::Display for NotShut {
 impl std::error::Error for NotShut {}
 
 /// Puts the filter of `node` on this process, for good. Call it in the first lines of `main`, while the process has one thread. Afterwards a call that is not on
-/// the list answers with an error, and its number is written to the standard error, each number once.
+/// the list answers with an error, and its number is written to the standard error, each number once. The signal for it (SIGSYS) is let through here, also when the
+/// program that started this one had it blocked. A thread that blocks it later ends the program with its first refused call.
 ///
 /// # Errors
 ///
@@ -100,13 +101,20 @@ fn forget(call: u64) {
 }
 
 fn listen() -> io::Result<()> {
-    // SAFETY: the struct is plain numbers, for which zero is a value; the function has the form that `SA_SIGINFO` asks for and lives as long as the program.
+    // SAFETY: both structs are plain numbers, for which zero is a value; the function has the form that `SA_SIGINFO` asks for and lives as long as the program.
     let done = unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = refused as extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void) as libc::sighandler_t;
         // on the stack of the thread: the other one, for a stack that ran full, is too small on some processors for this function and the state of the thread
         action.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
-        libc::sigaction(libc::SIGSYS, &raw const action, std::ptr::null_mut())
+        if libc::sigaction(libc::SIGSYS, &raw const action, std::ptr::null_mut()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // a program inherits the blocked signals of the one that starts it
+        let mut this_one: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut this_one);
+        libc::sigaddset(&raw mut this_one, libc::SIGSYS);
+        libc::sigprocmask(libc::SIG_UNBLOCK, &raw const this_one, std::ptr::null_mut())
     };
     if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
