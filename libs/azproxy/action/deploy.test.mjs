@@ -65,10 +65,10 @@ async function step(answer, more = {}, status = 0, stderr = "") {
 }
 
 test("a preview has outputs and one comment, which the next run changes", async () => {
-  const first = await step(PREVIEW, { DEPLOY_MINUTES: "60", DEPLOY_AT: "203.0.113.7 203.0.113.8" });
+  const first = await step(PREVIEW, { DEPLOY_MINUTES: "60", DEPLOY_PUBLIC_CODE: "0a1b2c3d", DEPLOY_AT: "203.0.113.7 203.0.113.8" });
   assert.equal(first.code, 0, first.out);
   assert.equal(first.outputs, "did=preview\nversion=14\nlink=https://docs.example.org/?azp-preview=0a1b2c\n");
-  assert.deepEqual(first.seen.args, ["deploy", join(dir, "public"), "--key-env", "AZPAGES_KEY", "--json", "--preview", "--commit", "0123456789abcdef", "--minutes", "60", "--at", "203.0.113.7", "--at", "203.0.113.8"]);
+  assert.deepEqual(first.seen.args, ["deploy", join(dir, "public"), "--key-env", "AZPAGES_KEY", "--json", "--preview", "--commit", "0123456789abcdef", "--minutes", "60", "--public-code", "0a1b2c3d", "--at", "203.0.113.7", "--at", "203.0.113.8"]);
   assert.deepEqual(Object.keys(first.seen.env).filter((name) => /TOKEN|INPUT/.test(name) || first.seen.env[name] === "run-token"), [], "the program does not get the token of the forge");
   assert.ok(!first.out.includes("azlin-deploy-1") && !first.out.includes("run-token"));
   assert.equal(comments.length, 1);

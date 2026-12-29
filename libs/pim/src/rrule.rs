@@ -20,6 +20,11 @@
 //! give a date back (RFC 5545, 3.8.5.1). A day a rule names that does not exist (the 31st in a
 //! 30-day month, 29 February in a common year) is skipped, not moved.
 
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+};
+
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 
 use crate::{
@@ -111,6 +116,27 @@ impl std::fmt::Display for RuleError {
 /// No rule looks further than this many of its periods (a daily rule from the year 1 asked
 /// about the year 9999), so a nonsense rule cannot hang the view.
 const MAX_PERIODS: i64 = 200_000;
+
+/// The most periods of a rule with a `COUNT` whose dates have to be counted one by one from the first: fifty years of every day.
+const COUNTED_PERIODS_MAX: i64 = 20_000;
+
+/// The most characters of a rule's part that an error repeats: it is said in the window.
+const PART_SAID_MAX: usize = 80;
+
+/// The entries of a list of a rule (`MO,WE`), each once, in their order; `None` when one of them is not read. An entry that stands
+/// there twice says nothing new, and a list with two million times the first of the month would be gone through for each day that a
+/// calendar shows.
+fn each_once<T: Copy + Eq + Hash>(list: &str, read: impl Fn(&str) -> Option<T>) -> Option<Vec<T>> {
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    for entry in list.split(',') {
+        let entry = read(entry)?;
+        if seen.insert(entry) {
+            entries.push(entry);
+        }
+    }
+    Some(entries)
+}
 
 /// `2TU`, `-1FR`, `MO`.
 fn parse_by_day(text: &str) -> Option<ByDay> {
@@ -229,7 +255,8 @@ impl Rule {
         let mut count = None;
         let mut until = None;
         for part in text.split(';').map(str::trim).filter(|p| !p.is_empty()) {
-            let bad = || RuleError::BadPart(part.to_string());
+            let said = || part.chars().take(PART_SAID_MAX).collect::<String>();
+            let bad = || RuleError::BadPart(said());
             let (name, value) = part.split_once('=').ok_or_else(bad)?;
             let value = value.trim();
             match name.trim().to_ascii_uppercase().as_str() {
@@ -240,7 +267,7 @@ impl Rule {
                         "MONTHLY" => Freq::Monthly,
                         "YEARLY" => Freq::Yearly,
                         "SECONDLY" | "MINUTELY" | "HOURLY" => {
-                            return Err(RuleError::Unsupported(part.to_string()))
+                            return Err(RuleError::Unsupported(said()))
                         }
                         _ => return Err(bad()),
                     });
@@ -262,40 +289,28 @@ impl Rule {
                     );
                 }
                 "UNTIL" => until = Some(parse_basic_date(value).ok_or_else(bad)?),
-                "BYDAY" => {
-                    rule.by_day = value
-                        .split(',')
-                        .map(parse_by_day)
-                        .collect::<Option<Vec<_>>>()
-                        .ok_or_else(bad)?;
-                }
+                "BYDAY" => rule.by_day = each_once(value, parse_by_day).ok_or_else(bad)?,
                 "BYMONTHDAY" => {
-                    rule.by_month_day = value
-                        .split(',')
-                        .map(|d| {
-                            d.trim()
-                                .trim_start_matches('+')
-                                .parse::<i8>()
-                                .ok()
-                                .filter(|d| *d != 0 && (-31..=31).contains(d))
-                        })
-                        .collect::<Option<Vec<_>>>()
-                        .ok_or_else(bad)?;
+                    rule.by_month_day = each_once(value, |d| {
+                        d.trim()
+                            .trim_start_matches('+')
+                            .parse::<i8>()
+                            .ok()
+                            .filter(|d| *d != 0 && (-31..=31).contains(d))
+                    })
+                    .ok_or_else(bad)?;
                 }
                 "BYMONTH" => {
-                    rule.by_month = value
-                        .split(',')
-                        .map(|m| {
-                            m.trim()
-                                .parse::<u32>()
-                                .ok()
-                                .filter(|m| (1..=12).contains(m))
-                        })
-                        .collect::<Option<Vec<_>>>()
-                        .ok_or_else(bad)?;
+                    rule.by_month = each_once(value, |m| {
+                        m.trim()
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|m| (1..=12).contains(m))
+                    })
+                    .ok_or_else(bad)?;
                 }
                 "WKST" => rule.week_start = weekday_from_code(value).ok_or_else(bad)?,
-                _ => return Err(RuleError::Unsupported(part.to_string())),
+                _ => return Err(RuleError::Unsupported(said())),
             }
         }
         rule.freq = freq.ok_or(RuleError::NoFreq)?;
@@ -416,6 +431,28 @@ impl Rule {
         (units / interval - 1).max(0)
     }
 
+    /// Whether `BYMONTHDAY` names the day of the month that `day` is, from the start (5) or from the end (-1).
+    fn names_month_day(&self, day: NaiveDate) -> bool {
+        let from_start = i64::from(day.day());
+        let from_end = from_start - i64::from(days_in_month(day.year(), day.month())) - 1;
+        self.by_month_day.iter().any(|named| i64::from(*named) == from_start || i64::from(*named) == from_end)
+    }
+
+    /// The days from `from` to `to` that `BYDAY` names, the period being the month or the year they stand for.
+    fn weekdays_named(&self, from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
+        // the Mondays of a year are looked for once, however many of them the rule names
+        let mut found: HashMap<Weekday, Vec<NaiveDate>> = HashMap::new();
+        let mut days = Vec::new();
+        for named in &self.by_day {
+            let all = found.entry(named.weekday).or_insert_with(|| weekdays_between(from, to, named.weekday));
+            match named.nth {
+                0 => days.extend_from_slice(all),
+                n => days.extend(pick_nth(all, n)),
+            }
+        }
+        days
+    }
+
     /// The days of month `(year, month)` this rule names, in order.
     fn month_days(&self, first: NaiveDate, year: i32, month: u32) -> Vec<NaiveDate> {
         let dim = days_in_month(year, month);
@@ -444,16 +481,7 @@ impl Rule {
             ) else {
                 return Vec::new();
             };
-            self.by_day
-                .iter()
-                .flat_map(|b| {
-                    let all = weekdays_between(from, to, b.weekday);
-                    match b.nth {
-                        0 => all,
-                        n => pick_nth(&all, n).into_iter().collect(),
-                    }
-                })
-                .collect()
+            self.weekdays_named(from, to)
         } else {
             NaiveDate::from_ymd_opt(year, month, first.day())
                 .into_iter()
@@ -475,8 +503,7 @@ impl Rule {
             Freq::Daily => {
                 let day_ok = |d: &NaiveDate| {
                     (self.by_day.is_empty() || self.by_day.iter().any(|b| b.weekday == d.weekday()))
-                        && (self.by_month_day.is_empty()
-                            || self.month_days(first, d.year(), d.month()).contains(d))
+                        && (self.by_month_day.is_empty() || self.names_month_day(*d))
                 };
                 Some(start).into_iter().filter(day_ok).collect()
             }
@@ -505,16 +532,7 @@ impl Rule {
                     ) else {
                         return Vec::new();
                     };
-                    self.by_day
-                        .iter()
-                        .flat_map(|b| {
-                            let all = weekdays_between(from, to, b.weekday);
-                            match b.nth {
-                                0 => all,
-                                n => pick_nth(&all, n).into_iter().collect(),
-                            }
-                        })
-                        .collect()
+                    self.weekdays_named(from, to)
                 } else {
                     let months = if self.by_month.is_empty() {
                         vec![first.month()]
@@ -546,50 +564,102 @@ impl Rule {
         to: NaiveDate,
     ) -> Vec<NaiveDate> {
         let mut out = Vec::new();
-        if to < from || to < first {
-            return out;
+        self.follow(first, from, to, |day| out.push(day));
+        if !out.is_empty() && !except.is_empty() {
+            let gone: HashSet<NaiveDate> = except.iter().copied().filter(|day| *day >= from && *day <= to).collect();
+            out.retain(|day| !gone.contains(day));
         }
-        let (count, until) = match self.end {
-            RepeatEnd::Never => (None, None),
-            RepeatEnd::Count(n) => (Some(n.max(1)), None),
-            RepeatEnd::Until(d) => (None, Some(d)),
-        };
-        let keep = |d: NaiveDate, out: &mut Vec<NaiveDate>| {
-            if d >= from && d <= to && !except.contains(&d) {
-                out.push(d);
+        out
+    }
+
+    /// Follows the rule of an event that starts on `first` and hands each date from `from` to `to` (both included) to `found`, in
+    /// order. Returns how many of its periods it looked at.
+    fn follow(&self, first: NaiveDate, from: NaiveDate, to: NaiveDate, mut found: impl FnMut(NaiveDate)) -> i64 {
+        if to < from || to < first {
+            return 0;
+        }
+        let mut keep = |day: NaiveDate| {
+            if day >= from && day <= to {
+                found(day);
             }
         };
-        keep(first, &mut out);
-        let mut made: u32 = 1;
-        let skip = if count.is_some() {
-            0
-        } else {
-            self.periods_before(first, from)
+        let (count, until) = match self.end {
+            RepeatEnd::Never => (None, None),
+            RepeatEnd::Count(n) => (Some(i64::from(n.max(1))), None),
+            RepeatEnd::Until(d) => (None, Some(d)),
         };
-        let mut k = skip;
-        while k - skip < MAX_PERIODS {
+        keep(first);
+        let before = self.periods_before(first, from);
+        // `made`: how many dates there are before the period that is looked at first, `first` among them
+        let (skip, mut made, most) = match count {
+            None => (before, 1, MAX_PERIODS),
+            Some(_) => match self.dates_in(first, before) {
+                Some(made) => (before, made, MAX_PERIODS),
+                None => (0, 1, COUNTED_PERIODS_MAX),
+            },
+        };
+        let mut looked = 0;
+        while looked < most {
+            let k = skip + looked;
             let Some(start) = self.period_start(first, k) else {
                 break;
             };
             if start > to || until.is_some_and(|u| start > u) {
                 break;
             }
+            looked += 1;
             for day in self.candidates(first, k) {
                 if day <= first {
                     continue;
                 }
-                if day > to || until.is_some_and(|u| day > u) {
-                    return out;
-                }
-                if count.is_some_and(|n| made >= n) {
-                    return out;
+                if day > to || until.is_some_and(|u| day > u) || count.is_some_and(|n| made >= n) {
+                    return looked;
                 }
                 made += 1;
-                keep(day, &mut out);
+                keep(day);
             }
-            k += 1;
         }
-        out
+        looked
+    }
+
+    /// How many dates the rule makes in its first `periods` periods, `first` among them, when all of them after the first period
+    /// have the same number: "every day" and "every week on Monday and Friday". `None` for a rule whose dates have to be counted one
+    /// by one.
+    fn dates_in(&self, first: NaiveDate, periods: i64) -> Option<i64> {
+        if !self.by_month.is_empty() || !self.by_month_day.is_empty() {
+            return None;
+        }
+        if periods <= 0 {
+            return Some(1);
+        }
+        match self.freq {
+            Freq::Daily if self.by_day.is_empty() => Some(periods),
+            Freq::Weekly => {
+                let first_week = 1 + self.candidates(first, 0).iter().filter(|day| **day > first).count();
+                let a_week = i64::try_from(self.candidates(first, 1).len()).ok()?;
+                Some(i64::try_from(first_week).ok()? + (periods - 1) * a_week)
+            }
+            _ => None,
+        }
+    }
+
+    /// How much work it is to find the dates of this rule for six weeks of a calendar, for an event of `days` days (0: one day) that
+    /// starts on `first`: 1 for each part of the rule in each period that is looked at, and 20 for each date. Taken at the first
+    /// date and again in the year 2100, where a rule with a `COUNT` was counted all the way; the larger one of the two.
+    ///
+    /// Examples: every week on two days is about 300, every workday 1,000 times is about 9,000. A stranger can write one of a million.
+    #[must_use]
+    pub fn work(&self, first: NaiveDate, days: i64) -> u64 {
+        let parts = 1 + self.by_day.len() + self.by_month_day.len() + self.by_month.len();
+        let look = Duration::days(days.clamp(0, 1_000_000) + 42);
+        let work_at = |from: NaiveDate| {
+            let to = from.checked_add_signed(look).unwrap_or(from);
+            let mut dates = 0_u64;
+            let periods = self.follow(first, from, to, |_| dates += 1);
+            u64::try_from(periods).unwrap_or(0) * parts as u64 + 20 * dates
+        };
+        let late = NaiveDate::from_ymd_opt(2100, 1, 1).map_or(first, |late| late.max(first));
+        work_at(first).max(work_at(late))
     }
 
     /// Whether the rule makes any date after `first` at all (an `UNTIL` before the second date,
@@ -717,6 +787,10 @@ fn is_weekdays(days: &[ByDay]) -> bool {
     weekdays.sort_unstable();
     days.len() == 5 && weekdays == [0, 1, 2, 3, 4]
 }
+
+#[cfg(test)]
+#[path = "rrule_limits_test.rs"]
+mod limits_test;
 
 #[cfg(test)]
 mod tests {

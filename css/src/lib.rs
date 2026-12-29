@@ -89,6 +89,8 @@ pub mod corety;
 pub mod shared_bytes;
 /// Input text character filtering and replacement rules.
 pub mod input_chars;
+/// How much of a page, a mail or a stylesheet is read and drawn.
+pub mod limits;
 /// Stylesheet types: rules, selectors, declarations, and specificity.
 ///
 pub mod css;

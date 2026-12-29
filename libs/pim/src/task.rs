@@ -46,13 +46,13 @@
 //! A file with a higher `version` was written by a newer app and is left alone, never
 //! guessed at; fields this version does not know are ignored.
 
-use std::fmt;
+use std::{collections::HashSet, fmt};
 
 use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    dates::{weekday_from_key, weekday_key},
+    dates::{in_the_calendar, weekday_from_key, weekday_key},
     repeat::{self, Repeat, Unit},
 };
 
@@ -336,7 +336,7 @@ impl Task {
     /// The task a completed repeating task leaves behind: the next occurrence
     /// ([`repeat::next_occurrence`]) under `new_id`, open, its steps not done, its reminder
     /// moved by as many days as the due date, no attachments (they stay with the completed
-    /// task's files). `None` for a task that does not repeat.
+    /// task's files). `None` for a task that does not repeat, or whose next date would be after the year 9999.
     #[must_use]
     pub fn spawn_next(
         &self,
@@ -348,7 +348,7 @@ impl Task {
         let repeat = self.repeat.as_ref()?;
         let due = self.due.unwrap_or(completed_on);
         let rule = repeat.clone().anchored(due);
-        let next_due = repeat::next_occurrence(&rule, due, completed_on, today);
+        let next_due = repeat::next_occurrence(&rule, due, completed_on, today)?;
         let shift = next_due - due;
         let mut next = self.clone();
         next.id = new_id;
@@ -357,9 +357,13 @@ impl Task {
         next.completed = None;
         next.started = None;
         next.reminded = None;
-        next.reminder = self.reminder.map(|r| match r {
-            Reminder::At(at) => Reminder::At(at + shift),
-            before => before,
+        next.reminder = self.reminder.and_then(|r| match r {
+            // a moment after the year 9999 cannot be written: that reminder is left out
+            Reminder::At(at) => at
+                .checked_add_signed(shift)
+                .filter(|at| in_the_calendar(at.date()).is_some())
+                .map(Reminder::At),
+            before => Some(before),
         });
         for step in &mut next.subtasks {
             step.done = false;
@@ -940,7 +944,9 @@ pub fn format_stamp(stamp: NaiveDateTime) -> String {
 
 pub(crate) fn parse_date(field: &str, text: &str) -> Result<NaiveDate, FileError> {
     NaiveDate::parse_from_str(text, DATE_FORMAT)
-        .map_err(|_| FileError::Malformed(format!("{field} \"{text}\" is not a YYYY-MM-DD date")))
+        .ok()
+        .and_then(in_the_calendar)
+        .ok_or_else(|| FileError::Malformed(format!("{field} \"{text}\" is not a YYYY-MM-DD date")))
 }
 
 pub(crate) fn parse_time(field: &str, text: &str) -> Result<NaiveTime, FileError> {
@@ -949,11 +955,14 @@ pub(crate) fn parse_time(field: &str, text: &str) -> Result<NaiveTime, FileError
 }
 
 pub(crate) fn parse_stamp(field: &str, text: &str) -> Result<NaiveDateTime, FileError> {
-    NaiveDateTime::parse_from_str(text, STAMP_FORMAT).map_err(|_| {
-        FileError::Malformed(format!(
-            "{field} \"{text}\" is not a YYYY-MM-DDTHH:MM:SS moment"
-        ))
-    })
+    NaiveDateTime::parse_from_str(text, STAMP_FORMAT)
+        .ok()
+        .filter(|at| in_the_calendar(at.date()).is_some())
+        .ok_or_else(|| {
+            FileError::Malformed(format!(
+                "{field} \"{text}\" is not a YYYY-MM-DDTHH:MM:SS moment"
+            ))
+        })
 }
 
 /// Checks `format` and `version` of a parsed file.
@@ -1155,8 +1164,13 @@ pub fn task_from_json(json: &str) -> Result<Task, FileError> {
             .transpose()?,
         kept: f.kept,
     };
+    // each once; a set, because a file of somebody else can hold a hundred thousand of them
+    let mut seen = HashSet::new();
     for tag in &f.tags {
-        task.add_tag(tag);
+        let tag = normalize_tag(tag);
+        if !tag.is_empty() && seen.insert(tag.to_lowercase()) {
+            task.tags.push(tag);
+        }
     }
     Ok(task)
 }
@@ -1255,10 +1269,12 @@ pub fn settings_from_json(json: &str) -> Result<Settings, FileError> {
     })
 }
 
-/// The moment `minutes` before `at`.
+/// The moment `minutes` before `at`; `at` itself when there is no such moment. A shared list can hold any number of minutes.
 #[must_use]
 pub fn minutes_before(at: NaiveDateTime, minutes: i64) -> NaiveDateTime {
-    at - Duration::minutes(minutes)
+    Duration::try_minutes(minutes)
+        .and_then(|before| at.checked_sub_signed(before))
+        .unwrap_or(at)
 }
 
 // ==== Order ====

@@ -422,6 +422,7 @@ fn of_team(act: &TeamAct) -> Wants {
         TeamAct::AddComputer => touches(),
         TeamAct::OpenShare
         | TeamAct::OpenJoin
+        | TeamAct::JoinAgain
         | TeamAct::JoinNext
         | TeamAct::JoinBack
         | TeamAct::AddPerson

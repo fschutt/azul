@@ -559,6 +559,9 @@ const DESTRUCTIVE: &[(&str, &str, &str)] = &[
     // purge before it (`finish_purging` proves the lease with `own` before `/admin/purge-moved`)
     // (X-DELTA-OPS-CMD-31)
     ("iso/crates/azctl/src/ctl/fleet.rs", "delete_all", "Owned"),
+    // it also takes the servers' word that the bucket is at another place too, so the only copy is
+    // never deleted (S0574)
+    ("iso/crates/azctl/src/ctl/fleet.rs", "delete_all", "Apart"),
     (
         "iso/crates/azctl/src/ctl/fleet.rs",
         "finish_purging",
