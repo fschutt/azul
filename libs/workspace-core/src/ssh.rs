@@ -243,8 +243,7 @@ pub trait SshTransport: Send + Sync {
 
     /// Starts one of the constant commands of `azlin-orders`, writes `input` to its standard input and returns what it printed. The answer says
     /// whether the command was started: only then can an order that has no answer have been carried out.
-    fn start(&self, target: &Target, command: Command, input: Zeroizing<Vec<u8>>, timeout: Duration) -> Reached<Words> {
-        let _ = (target, command, input, timeout);
+    fn start(&self, _target: &Target, _command: Command, _input: Zeroizing<Vec<u8>>, _timeout: Duration) -> Reached<Words> {
         Reached::NotStarted(Words::new("azworkspace-ssh-orders-unsupported"))
     }
 

@@ -135,8 +135,8 @@ pub fn keep_only(rights: &[Right]) -> io::Result<()> {
 /// Always: only Linux has rights that can be given up one by one.
 #[cfg(not(target_os = "linux"))]
 pub fn keep_only(rights: &[Right]) -> io::Result<()> {
-    let _ = mask(rights);
-    Err(io::ErrorKind::Unsupported.into())
+    let wanted = mask(rights);
+    Err(io::Error::new(io::ErrorKind::Unsupported, format!("only Linux can keep the rights {wanted:#x} and give up the others")))
 }
 
 #[cfg(target_os = "linux")]

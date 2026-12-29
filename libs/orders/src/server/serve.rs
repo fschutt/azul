@@ -395,8 +395,7 @@ fn take_claim(home: &Home, machine: &dyn Machine, rng: &mut dyn Rng, input: &mut
                 Read::Known(content) => Digest::of(&content.bytes),
                 Read::NotThere | Read::NotKnown(_) => return Err(ClaimNo::NotPlaced.into()),
             };
-            // drop: a second copy of the program does no harm, and the next one replaces it
-            let _ = home.place().remove(&home.new_program());
+            forget_copy(home);
             return Ok(Claimed::Already { server: owner.server, program });
         }
         Ok(_) => return Err(ClaimNo::OtherOwner.into()),
@@ -409,9 +408,14 @@ fn take_claim(home: &Home, machine: &dyn Machine, rng: &mut dyn Rng, input: &mut
     home.set_record(&Record { number: Number::NONE, last: LastOrder::None })?;
     // the owner comes last: without it the machine counts as new, and the claim can be sent again
     home.set_owner(&Owner { server, key: claim.owner })?;
-    // drop: as above
-    let _ = home.place().remove(&home.new_program());
+    forget_copy(home);
     Ok(Claimed::New { server })
+}
+
+/// Takes the file away that the app copied. The program has a place of its own now.
+fn forget_copy(home: &Home) {
+    // drop: a second copy of the program does no harm, and the next one replaces it
+    let _ = home.place().remove(&home.new_program());
 }
 
 /// What the timer starts: puts old settings back when their time has come.
