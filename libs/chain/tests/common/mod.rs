@@ -1,14 +1,14 @@
 //! Helpers the test files share: a small chain entry that hashes its fields with SHA-384, seeded
 //! chains, and fake signers and verifiers of heads and restore records over `FakeScheme`.
 //!
-//! The signed bytes of a head and of a restore record are the TEST's own (a fixed layout under a test
-//! domain, the restore epoch included: it is part of what a head signature covers): the real ones
-//! are the glue's (azlin-cbor, `signing_input`), and the crate under test never builds them.
+//! The signed bytes of a head are the TEST's own (a fixed layout under a test domain, the restore epoch
+//! included: it is part of what a head signature covers): the real ones are the glue's (azlin-cbor,
+//! `signing_input`). What is signed of a restore comes out of the crate.
 #![allow(dead_code)]
 
 use azlin_chain::{
-    ChainEntry, ChainId, Head, HeadVerifier, RestoreRecord, RestoreSig, RestoreSigVerifier,
-    RestoreSigner, SignedHead,
+    ChainEntry, ChainId, Head, HeadVerifier, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows,
+    RestoreSig, RestoreSigVerifier, RestoreSigner, SignedHead, RESTORE_RECORD_V1,
 };
 use azlin_seams::sim::Rng;
 use azlin_seams::{
@@ -18,7 +18,6 @@ use azlin_seams::{
 
 pub const ENTRY_DOMAIN: &str = "azlin-chain-test-entry-v1";
 pub const HEAD_DOMAIN: Domain = Domain::new("azlin-chain-test-head-v1");
-pub const RESTORE_DOMAIN: Domain = Domain::new("azlin-chain-test-restore-v1");
 
 pub fn at(secs: u64) -> Stamp {
     UnixTime::from_secs(secs)
@@ -42,6 +41,11 @@ pub fn space(fill: u8) -> ChainId {
 
 pub fn key(fill: u8) -> KeyId {
     KeyId::from_bytes([fill; 32])
+}
+
+/// The name of a key: the hash of its public part.
+pub fn name_of(key: &KeyId) -> Hash48 {
+    hash48("azlin-chain-test-key", &[key.as_bytes()])
 }
 
 /// A hash that is nobody's: `fill` repeated.
@@ -266,7 +270,7 @@ pub fn sign_head_in(
         head,
         epoch,
         signed_at,
-        signer,
+        signer: name_of(&signer),
         sig,
     }
 }
@@ -340,12 +344,10 @@ impl FakeHeadVerifier {
 
 impl HeadVerifier for FakeHeadVerifier {
     fn verify_head(&self, h: &SignedHead) -> Result<(), VerifyError> {
-        if !self.trusted.contains(&h.signer) {
-            return Err(VerifyError::BadKey);
-        }
+        let named = self.trusted.iter().find(|key| name_of(key) == h.signer);
         FakeScheme.verify(
             SigAlg::Ed25519,
-            &FakeScheme::public_key(&h.signer),
+            &FakeScheme::public_key(named.ok_or(VerifyError::BadKey)?),
             &head_preimage(&h.head, h.epoch, h.signed_at),
             &h.sig,
         )
@@ -365,74 +367,74 @@ impl HeadVerifier for UnsupportedHeadVerifier {
 // Restore records
 // ---------------------------------------------------------------------------------------------
 
-/// The bytes a test restore signature covers: epoch, stamp, count and the positions (the
-/// signatures themselves are not covered).
-pub fn restore_bytes(rec: &RestoreRecord) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&rec.epoch.get().to_be_bytes());
-    out.extend_from_slice(&rec.at.as_secs().to_be_bytes());
-    out.extend_from_slice(&(rec.positions.len() as u32).to_be_bytes());
-    for head in &rec.positions {
-        out.extend_from_slice(&head_bytes(head, RestoreEpoch::ZERO, at(0)));
-    }
-    out
-}
-
 pub fn restore_preimage(rec: &RestoreRecord) -> Vec<u8> {
-    signing_input(&RESTORE_DOMAIN, &restore_bytes(rec))
+    signing_input(&RESTORE_RECORD_V1, &rec.signed_bytes())
 }
 
 /// A signature of `rec` as it is now, by the fake key `key`, claimed for the role `by`.
 pub fn restore_sig(rec: &RestoreRecord, by: RestoreSigner, key: KeyId) -> RestoreSig {
     RestoreSig {
         by,
-        key,
-        alg: SigAlg::Ed25519,
+        key: name_of(&key),
         sig: FakeScheme::sign(&key, &restore_preimage(rec)),
     }
 }
 
-/// A restore record of `positions` at the restore epoch `number`, stamped `5_000 + number`, with no
-/// signature yet.
-pub fn restore_record(number: u64, positions: Vec<Head>) -> RestoreRecord {
-    restore_record_at(number, 5_000 + number, positions)
+/// The tree over these heads.
+pub fn chain_rows(positions: Vec<Head>) -> RestoreRows {
+    RestoreRows::new(positions.into_iter().map(RestoreRow::Chain)).expect("a row for each chain")
 }
 
-/// A restore record of `positions` at the restore epoch `number`, stamped `at_secs`, with no
+/// The restore `number` with these heads, every one of them shown, stamped `5_000 + number`, with no
 /// signature yet.
-pub fn restore_record_at(number: u64, at_secs: u64, positions: Vec<Head>) -> RestoreRecord {
-    RestoreRecord {
-        epoch: RestoreEpoch::new(number),
-        at: at(at_secs),
-        positions,
-        signatures: Vec::new(),
+pub fn restore_notice(number: u64, positions: Vec<Head>) -> RestoreNotice {
+    restore_notice_at(number, 5_000 + number, positions)
+}
+
+/// The restore `number` with these heads, every one of them shown, stamped `at_secs`, with no
+/// signature yet.
+pub fn restore_notice_at(number: u64, at_secs: u64, positions: Vec<Head>) -> RestoreNotice {
+    let rows = chain_rows(positions);
+    RestoreNotice {
+        record: rows
+            .record(RestoreEpoch::new(number), at(at_secs))
+            .expect("the root of a tree in memory"),
+        rows: rows.show(|_| true).expect("the proofs of a tree in memory"),
     }
 }
 
-/// A record signed by the map key (and optionally the group).
-pub fn map_signed(number: u64, positions: Vec<Head>, also_group: bool) -> RestoreRecord {
-    sign_record(restore_record(number, positions), also_group)
+/// A restore signed by the map key (and optionally the group).
+pub fn map_signed(number: u64, positions: Vec<Head>, also_group: bool) -> RestoreNotice {
+    let mut notice = restore_notice(number, positions);
+    sign_record(&mut notice.record, also_group);
+    notice
 }
 
-/// A record stamped `at_secs`, signed by the map key.
-pub fn map_signed_at(number: u64, at_secs: u64, positions: Vec<Head>) -> RestoreRecord {
-    sign_record(restore_record_at(number, at_secs, positions), false)
+/// A restore stamped `at_secs`, signed by the map key.
+pub fn map_signed_at(number: u64, at_secs: u64, positions: Vec<Head>) -> RestoreNotice {
+    let mut notice = restore_notice_at(number, at_secs, positions);
+    sign_record(&mut notice.record, false);
+    notice
 }
 
-fn sign_record(mut rec: RestoreRecord, also_group: bool) -> RestoreRecord {
-    let mut signatures = vec![restore_sig(&rec, RestoreSigner::MapKey, map_key())];
+/// Puts the signature of the map key (and optionally the group's) under a record.
+pub fn sign_record(rec: &mut RestoreRecord, also_group: bool) {
+    let mut signatures = vec![restore_sig(rec, RestoreSigner::MapKey, map_key())];
     if also_group {
-        signatures.push(restore_sig(&rec, RestoreSigner::Group, group_key()));
+        signatures.push(restore_sig(rec, RestoreSigner::Group, group_key()));
     }
     rec.signatures = signatures;
-    rec
 }
 
-/// A record signed by the group alone.
-pub fn group_signed(number: u64, positions: Vec<Head>) -> RestoreRecord {
-    let mut rec = restore_record(number, positions);
-    rec.signatures = vec![restore_sig(&rec, RestoreSigner::Group, group_key())];
-    rec
+/// A restore signed by the group alone.
+pub fn group_signed(number: u64, positions: Vec<Head>) -> RestoreNotice {
+    let mut notice = restore_notice(number, positions);
+    notice.record.signatures = vec![restore_sig(
+        &notice.record,
+        RestoreSigner::Group,
+        group_key(),
+    )];
+    notice
 }
 
 /// The signature verifier of restore records over `FakeScheme`: the group key signs as `Group`, the
@@ -445,12 +447,12 @@ impl RestoreSigVerifier for FakeRestoreVerifier {
             RestoreSigner::Group => group_key(),
             RestoreSigner::MapKey => map_key(),
         };
-        if sig.key != expected {
+        if sig.key != name_of(&expected) {
             return Err(VerifyError::BadKey);
         }
         FakeScheme.verify(
-            sig.alg,
-            &FakeScheme::public_key(&sig.key),
+            SigAlg::Ed25519,
+            &FakeScheme::public_key(&expected),
             &restore_preimage(rec),
             &sig.sig,
         )

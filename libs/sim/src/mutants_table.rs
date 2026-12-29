@@ -253,6 +253,10 @@ pub const MUTANT_TABLE: &[MutantRow] = &[
 /// Caller: tests/mutation.rs, tests/x08.
 pub const WAIVERS: &[(&str, &str)] = &[
     (
+        "chain_restore_row_unproved",
+        "no attack of the harness changes a row of a signed restore; azlin-chain's a_row_that_the_signed_record_does_not_hold_is_refused kills it",
+    ),
+    (
         "chain_genesis_prev_zero",
         "only an EMPTY chain meets a genesis, and every copy of the world starts with its genesis and only a restart or a wipe empties one, behind the pin rule of glue rule G18; azlin-chain's genesis_must_be_seq_zero_with_zero_prev kills it",
     ),

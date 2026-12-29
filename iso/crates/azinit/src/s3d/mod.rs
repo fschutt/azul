@@ -20,6 +20,7 @@ pub mod leader_jobs;
 pub mod map;
 pub mod memory;
 pub mod meta;
+pub mod native;
 pub mod netops;
 pub mod node_token;
 pub mod offsite;
@@ -1062,7 +1063,9 @@ impl Node {
             max_keys,
         };
         let reply: rpc::ListReply = self
-            .at_leader("/rpc/meta/list", &req, || async {
+            // A page has the version of each object. A server of a release without it answers under another
+            // path, so its pages are never read as these: it says that it does not know this one.
+            .at_leader("/rpc/meta/objects", &req, || async {
                 self.local_meta_list(&req).await
             })
             .await?;
@@ -1594,7 +1597,7 @@ impl Node {
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
             }
-            ("POST", "/rpc/meta/list") => {
+            ("POST", "/rpc/meta/objects") => {
                 let req: rpc::MetaList = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
                     Ok(()) => Some(self.local_meta_list(&req).await.map_err(internal)?),
@@ -1950,8 +1953,8 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     let Started {
         settings: StoreSettings { node: mut cfg, .. },
         locks,
-        // the sockets of the door for `azlin/1`, and the line to init: both stay open while the node runs
-        handed: _handed,
+        handed,
+        // the line to init stays open while the node runs
         init,
     } = started;
     // A release build takes none of `[dev]`: no extra release keys, no short
@@ -1982,7 +1985,19 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     // the kernel log joins the ring under init only
     crate::util::logging::tail_kmsg();
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
+    // before anything starts: a key in node.toml that is none is a fault of the configuration
+    let judge = match &cfg.native {
+        Some(native) => Some(
+            native::credential::Judge::new(&native.anchors)
+                .map_err(|e| Fault::config(format!("{}: {e}", a.node_toml.display())))?,
+        ),
+        None => None,
+    };
     let node = start(cfg, a).await?;
+    let native = match judge {
+        Some(judge) => native_door(handed.native, judge, &node)?,
+        None => None,
+    };
     disks::resume(&node);
     #[cfg(feature = "dev")]
     if let Some(what) = node
@@ -2015,7 +2030,13 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     tokio::time::sleep(Duration::from_millis(500)).await;
     // the requests already taken get their answers before Raft stops: a proposal after it would
     // answer 500 "raft stopped" (new writes are refused while draining)
-    if !node.stats.settle(SHUTDOWN_SETTLE).await {
+    let native = async {
+        if let Some(native) = native {
+            native.close(SHUTDOWN_SETTLE).await;
+        }
+    };
+    let (settled, ()) = tokio::join!(node.stats.settle(SHUTDOWN_SETTLE), native);
+    if !settled {
         log::warn!(
             "shutting down with {} S3 requests still being answered after {} s",
             node.stats.in_flight(),
@@ -2028,7 +2049,62 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     Ok(0)
 }
 
-/// How long a node that shuts down waits for the S3 requests it is answering.
+/// The door for `azlin/1` and what stands behind it.
+struct NativeDoor {
+    door: native::door::Door,
+    verbs: native::verbs::Verbs<native::store::NodeStore>,
+}
+
+impl NativeDoor {
+    /// Ends the connections, then gives up the uploads that nobody has committed. Raft has to run for that. What
+    /// takes longer than `within` stays, and the metadata group ends it a week later.
+    async fn close(self, within: Duration) {
+        let all = async {
+            // the questions that were taken get most of the time
+            self.door.close(within.mul_f32(0.8)).await;
+            self.verbs.close().await;
+        };
+        if tokio::time::timeout(within, all).await.is_err() {
+            log::warn!(target: "azlin::native", "azlin/1: shutting down with uploads that were not given up");
+        }
+    }
+}
+
+/// Opens the door for `azlin/1` on the sockets that init opened. None: it opened none.
+fn native_door(
+    sockets: Vec<std::net::UdpSocket>,
+    judge: native::credential::Judge,
+    node: &Arc<Node>,
+) -> anyhow::Result<Option<NativeDoor>> {
+    if sockets.is_empty() {
+        return Ok(None);
+    }
+    let memory = azlin_proto::units::ByteSize::new(s3::limits::mem_total());
+    let settings = native::settings::Settings {
+        sockets,
+        limits: native::settings::Limits::for_memory(memory),
+    };
+    let tls = native::door::Tls {
+        provider: Arc::new(cluster::tls::hybrid_provider()),
+        exporter: azlin_mesh::proof::CLIENT_EXPORTER,
+    };
+    let prover = native::keys::OwnKeys::new(Arc::clone(node.net.me()));
+    // the same ones that S3 takes from: an account has one share of the node and not one for each door
+    let shares = native::store::Shares {
+        writes: s3::limits::writes(),
+        reads: s3::limits::reads(),
+        questions: &s3::limits::BUCKET_REQUESTS,
+        rates: s3::limits::rates(),
+    };
+    let store = native::store::NodeStore::new(Arc::clone(node), shares);
+    let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
+    let door = native::door::open(settings, tls, prover, verbs.clone())
+        .map_err(|e| anyhow::anyhow!("the door for azlin/1: {e}"))?;
+    tokio::spawn(verbs.clone().clear_away());
+    Ok(Some(NativeDoor { door, verbs }))
+}
+
+/// How long a node that shuts down waits for the requests it is answering.
 const SHUTDOWN_SETTLE: Duration = Duration::from_secs(10);
 
 async fn wait_for_shutdown() {
@@ -2242,9 +2318,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     )
     .with_trust(anchors, pins, overlap)
     .allow_tofu_as_built()
-    .with_map(Arc::new(map::MapState::load_as_built(
+    .with_map(Arc::new(map::MapState::load(
         &cfg.map.cluster,
-        map::anchors(&cfg.map.keys),
+        cfg.map.root,
+        kind(),
         Some(home.dir().to_path_buf()),
     )));
     // K5-6: a state file that exists but does not read is never taken as empty (forgotten
@@ -2491,8 +2568,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
             control.map().cloned().unwrap_or_else(|| {
                 Arc::new(map::MapState::load(
                     &cfg.map.cluster,
-                    Vec::new(),
-                    false,
+                    None,
+                    BuildKind::Release,
                     None,
                 ))
             }),

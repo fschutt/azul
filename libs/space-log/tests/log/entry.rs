@@ -6,11 +6,13 @@ use azlin_seams::{Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, VerifyError};
 use azlin_space_log::testkit::{at, Log, Person};
 use azlin_space_log::{
     check, Before, Contradiction, EntryRef, Next, NotTaken, Place, Refusal, ShownHead, Taken,
-    Unknown,
+    Unknown, UpTo,
 };
 
 use crate::forms::{with_signatures, Parts};
-use crate::world::{number, refused, restore, World, NOTHING, SPACE};
+use crate::world::{
+    number, refused, restored_to, restored_to_the_beginning, World, NOTHING, SPACE,
+};
 
 #[test]
 fn an_entry_of_a_member_is_taken_with_what_it_says() {
@@ -278,12 +280,12 @@ fn a_restored_head_points_to_an_old_entry_and_needs_the_announcement() {
         }
     );
     // An announcement for another space is none.
-    world.restores.push(restore(SPACE + 1, 1));
+    world.restores.push(restored_to(SPACE + 1, 1, &old));
     assert!(matches!(
         refused(world.look_at(&head)),
         Refusal::NotAnnounced { .. }
     ));
-    world.restores.push(restore(SPACE, 1));
+    world.restores.push(restored_to(SPACE, 1, &old));
     let taken = world.look_at(&head).unwrap();
     assert!(matches!(
         &taken,
@@ -302,11 +304,82 @@ fn a_restored_head_points_to_an_old_entry_and_needs_the_announcement() {
     assert!(matches!(world.look_at(&head), Ok(Taken::Newest(_))));
 }
 
+/// The operator has set the storage back to entry 3 and signed that. The server could now show entry 2, in which a file is missing, and say
+/// that this is what the copy had. The same goes for entry 4, which is not in the copy.
+#[test]
+fn after_a_true_restore_only_the_entry_that_it_names_is_taken() {
+    let mut world = World::new();
+    let entries: Vec<EntryRef> = (0..4).map(|_| world.anna_writes(1)).collect();
+    world.restores.push(restored_to(SPACE, 1, &entries[2]));
+    let head = |entry: &EntryRef| world.head(5, 1, entry);
+    assert!(matches!(
+        world.look_at(&head(&entries[2])),
+        Ok(Taken::Restored { .. })
+    ));
+    for other in [&entries[1], &entries[3]] {
+        assert_eq!(
+            refused(world.look_at(&head(other))),
+            Refusal::NotTheRestored {
+                epoch: RestoreEpoch::new(1),
+                set_back_to: UpTo::Entry(entries[2].point),
+                shown: other.number(),
+            }
+        );
+    }
+    // Another entry with the number that the restore names.
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let named = world.anna_writes(1);
+    world.log.go_back_to(&first);
+    let beside = world.bob_writes_with(|_| {});
+    world.restores.push(restored_to(SPACE, 1, &named));
+    assert!(matches!(
+        refused(world.look_at(&world.head(3, 1, &beside))),
+        Refusal::NotTheRestored { .. }
+    ));
+    // The copy was made before the first entry.
+    world.restores = vec![restored_to_the_beginning(SPACE, 1)];
+    assert!(matches!(
+        refused(world.look_at(&world.head(3, 1, &first))),
+        Refusal::NotTheRestored {
+            set_back_to: UpTo::Nothing,
+            ..
+        }
+    ));
+    // A restore counts for a space only with the row of its log. Then the higher number is nothing but the word of the server.
+    world.restores = vec![restored_to(SPACE + 1, 1, &named)];
+    assert!(matches!(
+        refused(world.look_at(&world.head(3, 1, &named))),
+        Refusal::NotAnnounced { .. }
+    ));
+}
+
+#[test]
+fn a_space_made_after_a_restore_is_not_refused() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let second = world.anna_writes(1);
+    // The storage was set back twice. The rows of both restores are about other spaces, because this one was not there yet.
+    world.restores = vec![
+        restored_to(SPACE + 1, 1, &first),
+        restored_to(SPACE + 1, 2, &second),
+    ];
+    let next = world.look(&second).unwrap().next().unwrap();
+    assert_eq!(next.restore_epoch, RestoreEpoch::ZERO);
+    // How often the whole storage was set back is another number, and a head of this space that carries it is refused.
+    assert_eq!(
+        refused(world.look_at(&world.head(3, 2, &second))),
+        Refusal::NotAnnounced {
+            epoch: RestoreEpoch::new(2)
+        }
+    );
+}
+
 #[test]
 fn a_state_from_before_an_announced_restore_is_refused() {
     let mut world = World::new();
     let entry = world.anna_writes(1);
-    world.restores.push(restore(SPACE, 2));
+    world.restores.push(restored_to(SPACE, 2, &entry));
     assert_eq!(
         refused(world.look(&entry)),
         Refusal::BeforeTheRestore {
@@ -342,7 +415,7 @@ fn a_gap_in_the_numbers_needs_the_announcement() {
             epoch: RestoreEpoch::new(1)
         }
     );
-    world.restores.push(restore(SPACE, 1));
+    world.restores.push(restored_to_the_beginning(SPACE, 1));
     assert!(matches!(world.look_at(&head), Ok(Taken::Newest(_))));
 }
 

@@ -546,6 +546,7 @@ dependencies = [
  "azlin-proto",
  "azlin-regbase",
  "azlin-run-program",
+ "azlin-space-log",
  "azlin-tax",
  "azlin-token",
  "azlin-wire",
@@ -1002,6 +1003,7 @@ dependencies = [
 name = "azlin-proto"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-contract",
  "azlin-crypto",
  "azlin-pair",

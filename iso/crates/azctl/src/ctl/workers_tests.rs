@@ -11,14 +11,14 @@ compatibility_date = "2026-09-01"
 
 [vars]
 BASE_URL = "https://token.example.net"
-MAP_KEYS = ""
+MAP_ROOT = ""
 
 [triggers]
 crons = ["*/5 * * * *"]
 
 [env.trial]
 name = "azlin-token-trial"
-vars = { BASE_URL = "https://token-trial.example.net", MAP_KEYS = "" }
+vars = { BASE_URL = "https://token-trial.example.net", MAP_ROOT = "" }
 routes = [{ pattern = "token-trial.example.net", custom_domain = true }, { pattern = "x.example.net/*", zone_name = "example.net" }]
 "#;
 

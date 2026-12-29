@@ -3,19 +3,20 @@
 //! section 5.9 "every entry is signed by a device whose role allows it", section 2.4 "the group's
 //! identity key certifies a credential key", section 12 E4 "a restore is signed by the map key").
 //!
-//! The harness signs with TEST domains `azlin-sim-*` over its own preimages (rule H5, drift row
-//! X-DELTA-W1SIM-9: the real byte-exact preimages of a head and a restore record are S5's and
-//! CHAIN-GLUE's): they are never in the domain list of any crate and never used by production
-//! code. The signature scheme is `azlin_seams::FakeScheme` (a keyed hash) or real Ed25519.
+//! The harness signs with TEST domains `azlin-sim-*` (rule H5, drift row X-DELTA-W1SIM-9), a head over
+//! its own preimage and a restore over the bytes that `azlin_chain` gives out: these domains are never
+//! in the domain list of any crate and never used by production code. The signature scheme is
+//! `azlin_seams::FakeScheme` (a keyed hash) or real Ed25519.
 
 use azlin_chain::{
-    Head, HeadVerifier, RestoreRecord, RestoreSig, RestoreSigVerifier, RestoreSigner, SignedHead,
+    Head, HeadVerifier, RestoreRecord, RestoreRefusal, RestoreSig, RestoreSigVerifier,
+    RestoreSigner, RestoreTrust, SignedHead,
 };
 use azlin_keys::sign::sign_preimage;
 use azlin_keys::{Domain, Secret, SignKeypair};
 use azlin_seams::{
-    hash32, hash48, signing_input, Ed25519Verifier, FakeScheme, KeyId, RestoreEpoch, SigAlg,
-    SignatureVerifier, Stamp, VerifyError,
+    hash32, hash48, signing_input, Ed25519Verifier, FakeScheme, Hash48, KeyId, RestoreEpoch,
+    SigAlg, SignatureVerifier, Stamp, VerifyError,
 };
 
 use crate::config::Scheme;
@@ -54,7 +55,7 @@ pub const HARNESS_DOMAINS: [Domain; 3] = [HEAD_DOMAIN, RESTORE_DOMAIN, ENTRY_DOM
 
 /// The bytes a head's signature covers: kind, id, position, hash, restore epoch, signing stamp.
 ///
-/// Implements planning/architecture.md section 6.10 V3 (a restore epoch the metadata group signs).
+/// Implements planning/architecture.md section 6.10 V3 (a restore is announced).
 ///
 /// Caller: `Keyring::sign_head`, `SimHeadVerifier`, `adversary`.
 pub fn head_bytes(head: &Head, epoch: RestoreEpoch, signed_at: Stamp) -> Vec<u8> {
@@ -67,35 +68,19 @@ pub fn head_bytes(head: &Head, epoch: RestoreEpoch, signed_at: Stamp) -> Vec<u8>
     out
 }
 
-/// The bytes a restore signature covers: epoch, stamp, count and the positions (the signatures
-/// themselves are not covered).
-///
-/// Implements planning/architecture.md section 2.17 (the restore record lists the positions that
-/// survived).
-///
-/// Caller: `Keyring::restore_sig`, `SimRestoreVerifier`, `leader`.
-pub fn restore_bytes(rec: &RestoreRecord) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&rec.epoch.get().to_be_bytes());
-    out.extend_from_slice(&rec.at.as_secs().to_be_bytes());
-    out.extend_from_slice(&(rec.positions.len() as u64).to_be_bytes());
-    for head in &rec.positions {
-        out.push(head.chain.kind as u8);
-        out.extend_from_slice(&head.chain.id);
-        out.extend_from_slice(&head.seq.get().to_be_bytes());
-        out.extend_from_slice(head.hash.as_bytes());
-    }
-    out
-}
-
 /// A restore record's identity: the hash of its signed bytes (two records with the same bytes are
 /// one record, whoever signed them).
 ///
 /// Implements planning/architecture.md section 2.17 (a restore record).
 ///
 /// Caller: `invariants` (the set of records the operator signed), `leader`.
-pub fn record_id(rec: &RestoreRecord) -> azlin_seams::Hash48 {
-    hash48("azlin-sim-record-id-v1", &[&restore_bytes(rec)])
+pub fn record_id(rec: &RestoreRecord) -> Hash48 {
+    hash48("azlin-sim-record-id-v1", &[&rec.signed_bytes()])
+}
+
+/// The name of a public key, as a signed head and a restore record have it.
+fn name_of(key: &KeyId) -> Hash48 {
+    hash48("azlin-sim-key-name-v1", &[key.as_bytes()])
 }
 
 /// One signing key: the keypair of a real scheme, or the key id of the fake one.
@@ -205,7 +190,7 @@ impl Keyring {
             head,
             epoch,
             signed_at,
-            signer: self.group.key_id(),
+            signer: name_of(&self.group.key_id()),
             sig,
         }
     }
@@ -218,9 +203,8 @@ impl Keyring {
         };
         RestoreSig {
             by,
-            key: signer.key_id(),
-            alg: SigAlg::Ed25519,
-            sig: signer.sign(&signing_input(&RESTORE_DOMAIN, &restore_bytes(rec))),
+            key: name_of(&signer.key_id()),
+            sig: signer.sign(&signing_input(&RESTORE_DOMAIN, &rec.signed_bytes())),
         }
     }
 
@@ -281,11 +265,12 @@ impl HeadVerifier for SimHeadVerifier<'_> {
         if self.accept_all {
             return Ok(());
         }
-        if h.signer != self.keys.group_key() {
+        let group = self.keys.group_key();
+        if h.signer != name_of(&group) {
             return Err(VerifyError::BadKey);
         }
         self.keys.verify(
-            &h.signer,
+            &group,
             &signing_input(&HEAD_DOMAIN, &head_bytes(&h.head, h.epoch, h.signed_at)),
             &h.sig,
         )
@@ -315,16 +300,45 @@ impl RestoreSigVerifier for SimRestoreVerifier<'_> {
             RestoreSigner::Group => self.keys.group_key(),
             RestoreSigner::MapKey => self.keys.map_key(),
         };
-        if sig.key != expected {
+        if sig.key != name_of(&expected) {
             return Err(VerifyError::BadKey);
         }
-        if sig.alg != SigAlg::Ed25519 {
-            return Err(VerifyError::Unsupported(sig.alg));
-        }
         self.keys.verify(
-            &sig.key,
-            &signing_input(&RESTORE_DOMAIN, &restore_bytes(rec)),
+            &expected,
+            &signing_input(&RESTORE_DOMAIN, &rec.signed_bytes()),
             &sig.sig,
         )
+    }
+}
+
+/// A trust with a fault: it follows a restore that any key has signed, the group's too. The product has
+/// no such trust. The simulation gives it to its devices to see that the invariants notice
+/// ([`Defect::GroupAloneTrust`](crate::config::Defect::GroupAloneTrust)).
+///
+/// Implements planning/architecture.md section 12 E4 (the attack: "an announcement signed by the group
+/// alone").
+///
+/// Caller: `device`.
+pub(crate) struct GroupAloneTrust<'a> {
+    verifier: &'a dyn RestoreSigVerifier,
+}
+
+impl<'a> GroupAloneTrust<'a> {
+    /// The faulty trust over a signature verifier.
+    pub(crate) fn new(verifier: &'a dyn RestoreSigVerifier) -> GroupAloneTrust<'a> {
+        GroupAloneTrust { verifier }
+    }
+}
+
+impl RestoreTrust for GroupAloneTrust<'_> {
+    fn check(&self, rec: &RestoreRecord) -> Result<(), RestoreRefusal> {
+        let mut why = RestoreRefusal::Unsigned;
+        for sig in &rec.signatures {
+            match self.verifier.verify_signature(rec, sig) {
+                Ok(()) => return Ok(()),
+                Err(error) => why = RestoreRefusal::BadSignature(error),
+            }
+        }
+        Err(why)
     }
 }

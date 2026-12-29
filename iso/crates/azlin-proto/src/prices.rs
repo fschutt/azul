@@ -32,11 +32,9 @@ use serde::{Deserialize, Serialize};
 use azul_pay_methods::currency::{convert_minor, CurrencyConverter, MICRO};
 use azul_pay_methods::Amount;
 
-use crate::keys::ed;
 use crate::ladder::{self, Competitors, LadderParams, GB};
-use crate::master::Trust;
 use crate::placement::map::ClusterMap;
-use crate::placement::sign::{MapKey, Refusal, KEY_OVERLAP_SECS};
+use crate::placement::sign::{check_signature, MapKey, MapTrust, Purpose, Refusal};
 use crate::rowsig::Msg;
 
 /// The payment methods a tier may name; an empty list on a tier means every one.
@@ -490,15 +488,24 @@ pub type LadderRow = SignedRow;
 pub type ChangeRow = SignedRow;
 pub type CompetitorRow = SignedRow;
 
-fn sign_row(key: &MapKey, version: u64, body: String, bytes: &[u8], now: i64) -> SignedRow {
-    SignedRow {
+fn sign_row(
+    key: &MapKey,
+    version: u64,
+    body: String,
+    bytes: &[u8],
+    now: i64,
+) -> Result<SignedRow, PriceError> {
+    let sig = key
+        .sign_document(bytes)
+        .map_err(|e| PriceError::Invalid(format!("it cannot be signed: {e}")))?;
+    Ok(SignedRow {
         version,
         body,
         hash: crate::hex(blake3::hash(bytes).as_bytes()),
         key_gen: Some(key.gen),
-        sig: Some(key.sign_bytes(bytes)),
+        sig: Some(sig),
         created_at: now,
-    }
+    })
 }
 
 fn to_json<T: Serialize>(doc: &T) -> Result<String, PriceError> {
@@ -516,14 +523,14 @@ fn parse_json<T: DeserializeOwned>(body: &str) -> Result<T, PriceError> {
 /// trusted, a signature, a body that parses, the right row, the hash, a trusted and current key,
 /// a signature that verifies.
 fn verify_signed<T>(
-    trust: &Trust,
+    trust: &MapTrust,
     row: &SignedRow,
     now: i64,
     parse: impl Fn(&str) -> Result<T, PriceError>,
     canonical: impl Fn(&T) -> Vec<u8>,
     version: impl Fn(&T) -> u64,
 ) -> Result<T, Refusal> {
-    if trust.trusted.is_empty() {
+    if trust.trusted().is_empty() {
         return Err(Refusal::NoTrustedKey);
     }
     let sig = row.sig.as_deref().filter(|s| !s.trim().is_empty());
@@ -541,15 +548,7 @@ fn verify_signed<T>(
     if !crate::ct_eq(hash.as_bytes(), row.hash.trim().as_bytes()) {
         return Err(Refusal::HashMismatch);
     }
-    let Some(pin) = trust.pin(gen) else {
-        return Err(Refusal::UntrustedKey { key_gen: gen });
-    };
-    if ed::verify_b64(&pin.pubkey, &bytes, sig.trim()).is_err() {
-        return Err(Refusal::BadSignature { key_gen: gen });
-    }
-    if !trust.accepts(gen, now, KEY_OVERLAP_SECS.to_i64()) {
-        return Err(Refusal::RetiredKey { key_gen: gen });
-    }
+    check_signature(trust, Purpose::Document, gen, &bytes, sig, now)?;
     Ok(doc)
 }
 
@@ -568,11 +567,11 @@ pub fn sign_ladder(key: &MapKey, l: &Ladder, now: i64) -> Result<LadderRow, Pric
     if l.version == 0 || l.active_from.is_none() {
         return invalid("a signed ladder has a version from 1 and a start");
     }
-    Ok(sign_row(key, l.version, to_json(l)?, &canonical(l), now))
+    sign_row(key, l.version, to_json(l)?, &canonical(l), now)
 }
 
 /// A ladder row's ladder, if the operator's key signed exactly it.
-pub fn verify_ladder(trust: &Trust, row: &LadderRow, now: i64) -> Result<Ladder, Refusal> {
+pub fn verify_ladder(trust: &MapTrust, row: &LadderRow, now: i64) -> Result<Ladder, Refusal> {
     verify_signed(
         trust,
         row,
@@ -644,17 +643,11 @@ pub fn sign_competitors(
     if c.version == 0 {
         return invalid("a signed competitor table has a version from 1");
     }
-    Ok(sign_row(
-        key,
-        c.version,
-        to_json(c)?,
-        &competitors_canonical(c),
-        now,
-    ))
+    sign_row(key, c.version, to_json(c)?, &competitors_canonical(c), now)
 }
 
 pub fn verify_competitors(
-    trust: &Trust,
+    trust: &MapTrust,
     row: &CompetitorRow,
     now: i64,
 ) -> Result<Competitors, Refusal> {
@@ -778,10 +771,10 @@ pub fn change_canonical(c: &PriceChange) -> Vec<u8> {
 
 pub fn sign_change(key: &MapKey, c: &PriceChange, now: i64) -> Result<ChangeRow, PriceError> {
     c.validate()?;
-    Ok(sign_row(key, c.id, to_json(c)?, &change_canonical(c), now))
+    sign_row(key, c.id, to_json(c)?, &change_canonical(c), now)
 }
 
-pub fn verify_change(trust: &Trust, row: &ChangeRow, now: i64) -> Result<PriceChange, Refusal> {
+pub fn verify_change(trust: &MapTrust, row: &ChangeRow, now: i64) -> Result<PriceChange, Refusal> {
     verify_signed(
         trust,
         row,
@@ -845,7 +838,7 @@ impl Book {
     /// against its versions ([`check_change`]). What fails is left out and reported; the versions
     /// before it stay, so a bad newest row falls back to the last good one.
     pub fn from_rows(
-        trust: &Trust,
+        trust: &MapTrust,
         ladders: &[LadderRow],
         changes: &[ChangeRow],
         now: i64,
@@ -1041,7 +1034,7 @@ pub fn capacity_of(map: &ClusterMap) -> Capacity {
     Capacity {
         cluster: map.cluster.clone(),
         epoch: map.epoch,
-        stage: map.rule.name().to_string(),
+        stage: map.rule().name().to_string(),
         in_disks: disks,
         raw_bytes: u64::try_from(raw).unwrap_or(u64::MAX),
         usable_bytes: u64::try_from(usable).unwrap_or(u64::MAX),

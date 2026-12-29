@@ -141,6 +141,20 @@ fn every_change_reads_as_a_sentence() {
             cluster: "eu1".into(),
             rule: RuleChoice::OneServer,
         },
+        Change::Operator {
+            from: "Azlin".into(),
+            to: "Example Storage".into(),
+        },
+        Change::Voters {
+            servers: vec!["s1".into()],
+        },
+        Change::Voters {
+            servers: vec!["s1".into(), "s2".into(), "s3".into()],
+        },
+        Change::Seeds {
+            servers: vec!["s1".into(), "s2".into()],
+        },
+        Change::ServerMoves { name: "s2".into() },
         Change::DcJoins {
             name: "dc2".into(),
             metro: String::new(),

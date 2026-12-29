@@ -23,7 +23,7 @@ const NOW: i64 = 4_000_000_000;
 const CHUNK: usize = 10_240;
 
 pub(crate) fn map12() -> ClusterMap {
-    let mut m = ClusterMap::first("t", Rule::ONE_SERVER, 0);
+    let mut m = azlin_proto::placement::fixture::first("t", Rule::ONE_SERVER, 0);
     m.dcs.push(Dc {
         id: 1,
         name: "dc1".into(),
@@ -33,10 +33,7 @@ pub(crate) fn map12() -> ClusterMap {
         id: 1,
         dc: 1,
         name: "s1".into(),
-        sign_pubkey: String::new(),
-        state: Default::default(),
-        cluster_addr: String::new(),
-        public_url: String::new(),
+        ..azlin_proto::placement::fixture::server(1, 1)
     });
     for id in 1..=12 {
         m.disks.push(Disk {
@@ -2236,8 +2233,8 @@ fn k1_rf6_the_engine_and_the_writers_merge_the_groups_liveness_by_one_rule() {
     let writers = crate::s3d::placed::MapCache::new(
         Arc::new(crate::s3d::map::MapState::load(
             "eu1",
-            Vec::new(),
-            false,
+            None,
+            crate::s3d::BuildKind::Release,
             None,
         )),
         None,

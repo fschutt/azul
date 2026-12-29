@@ -11,6 +11,7 @@
 //! | the hash, the number or the restore epoch of the head is not that of the entry | [`Refusal::Contradiction`] |
 //! | it belongs to another space | [`Refusal::OtherSpace`] |
 //! | the head stands in a restore epoch that nobody announced, or in one before the last restore | [`Refusal::NotAnnounced`], [`Refusal::BeforeTheRestore`] |
+//! | the storage was set back, and it shows another entry than the one that the signed restore names | [`Refusal::NotTheRestored`] |
 //! | it brings two entries together on a storage that lets nobody write at the same time | [`Refusal::MergedHere`] |
 //! | its number leaves a gap and nothing was restored | [`Refusal::Numbers`] |
 //! | the signed member list names a newer entry, or another one with this number | [`Refusal::Behind`], [`Refusal::OtherHistory`] |
@@ -84,11 +85,10 @@ pub enum Taken {
     /// The head stands under the number of its entry, as after every write.
     Newest(Checked),
     /// The storage was set back to a copy, and the restore was announced with the signature that counts. The head points to an entry from
-    /// before, under a new and higher number. What only this device has is not in there; it stays on the device and is offered again.
-    ///
-    /// The announcement says that the space was set back, and not to which entry. That it is this one is the word of the server.
+    /// before, under a new and higher number, and the signed restore names this very entry. What only this device has is not in there; it
+    /// stays on the device and is offered again.
     Restored {
-        /// The entry that was the newest one in the copy, or an older one.
+        /// The entry that was the newest one in the copy.
         entry: Checked,
         /// The number under which the head stands now. The next entry gets the one after it.
         number: EntryNumber,
@@ -182,6 +182,17 @@ pub enum Refusal {
         head: RestoreEpoch,
         /// The epoch of the newest announcement.
         announced: RestoreEpoch,
+    },
+    /// The storage was set back, and shows another entry than the one that the signed restore names: an older one, or one that came later
+    /// and is not in the copy.
+    #[error("the announced restore {epoch} set the space back to {set_back_to}, and the storage shows entry {shown}")]
+    NotTheRestored {
+        /// The restore epoch.
+        epoch: RestoreEpoch,
+        /// What the signed restore says.
+        set_back_to: UpTo,
+        /// The number of the entry that was shown.
+        shown: EntryNumber,
     },
     /// It brings two entries together, and on this storage no two can stand side by side.
     #[error("the entry brings two states together, and on this storage there is only ever one")]
@@ -457,16 +468,30 @@ fn compare(head: &ShownHead, body: &Body, space: &Space<'_>) -> Result<Stands, R
         (_, Ordering::Equal) | (Ordering::Less, Ordering::Greater) => return Err(numbers.into()),
         (Ordering::Equal, _) | (_, Ordering::Less) => return Err(epochs.into()),
     };
-    let announced = space.newest_restore();
-    match head.restore_epoch.cmp(&announced) {
-        Ordering::Equal => Ok(stands),
-        Ordering::Greater => Err(Refusal::NotAnnounced {
-            epoch: head.restore_epoch,
-        }),
-        Ordering::Less => Err(Refusal::BeforeTheRestore {
-            head: head.restore_epoch,
-            announced,
-        }),
+    let epoch = head.restore_epoch;
+    let (announced, set_back_to) = match space.set_back() {
+        Some((announced, set_back_to)) => (announced, Some(set_back_to)),
+        None => (RestoreEpoch::ZERO, None),
+    };
+    match epoch.cmp(&announced) {
+        Ordering::Equal => {}
+        Ordering::Greater => return Err(Refusal::NotAnnounced { epoch }),
+        Ordering::Less => {
+            return Err(Refusal::BeforeTheRestore {
+                head: epoch,
+                announced,
+            });
+        }
+    }
+    match (stands, set_back_to) {
+        (Stands::SetBack, Some(set_back_to)) if set_back_to != UpTo::Entry(head.entry.point) => {
+            Err(Refusal::NotTheRestored {
+                epoch,
+                set_back_to,
+                shown: body.number,
+            })
+        }
+        (Stands::SetBack | Stands::AtItsEntry, _) => Ok(stands),
     }
 }
 

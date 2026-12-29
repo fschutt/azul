@@ -626,7 +626,9 @@ The app then fetches the prices from that storage (`prices`, signed) and shows t
   the client, which also keeps its cached map and node addresses.
 - **First contact**: a stranger's `map` returns the seed list signed with the map key. The client verifies it, and the
   node's own key, against its anchors **before it sends any token or claim**. Otherwise a spoofed resolver could
-  take a first refresh[^refresh-token] or a signup claim.
+  take a first refresh[^refresh-token] or a signup claim. The list is made from the map and signed together with it
+  (`libs/cluster-map/src/seeds.rs`): who runs the cluster, and the key and the addresses of each seed. It names its map, so a client
+  that has seen map 7 takes no list of map 6.
 - **The full map goes only to credentialed callers.** A paying attacker still learns it; nothing in section 3 relies on
   it being secret.
 - **Who a node is.** The key of the TLS connection (a raw public key[^raw-public-key-tls]) proves nothing. The node proves
@@ -1197,29 +1199,42 @@ flowchart TB
 
 ### 2.11 The map in detail
 
-**Contents** (`azlin-proto/src/placement/map.rs`): a tree **provider > datacenter > server > disk**, plus:
-- `cluster` (one map per cluster, `eu1`), `epoch` (strictly increasing), `prev` (BLAKE3[^blake3] of the previous epoch's
-  canonical bytes[^canonical-bytes], so nobody can fork the chain quietly[^hash-chain]) and `created_at`;
+**Contents** (`libs/cluster-map/src/map.rs`, a crate of its own, so that the apps check a map with the same code as the servers):
+a tree **datacenter > server > disk**, plus:
+- **the number of the form**, which stands before everything else. A program reads it before the fields and gives two different
+  answers: "this map is newer than this program, update it" and "broken, or not ours". The first one it gives only after the signature
+  was checked, or anybody could stop a program with a high number. The form is number 1. A field more is a new form; no program reads
+  an older one, and a field that the form does not have is refused;
+- `cluster` (one map per cluster, `eu1`), `epoch` (strictly increasing), `prev` (SHA-384 of the previous epoch's signed text,
+  so nobody can fork the chain quietly[^hash-chain]) and `created_at`;
+- `operator` (who runs the cluster, as an app shows it) and `root` (the hash of the root key, the same one that stands in an `azlin://`
+  text; it never changes along the chain);
 - `pg_bits` (14: 16,384 placement groups[^placement-group]), the storage classes with their rules (2.10),
   `meta_eligible` and the voter count (2.4);
 - `cluster_version` (the formats nodes may write, raised only by a finalize, 2.20) and `placement_version` (which
   placement function readers and writers use; it changes only with a planned map change);
-- the metadata groups' identity keys (2.4);
-- servers: id, datacenter, node key, WireGuard[^wireguard] key, addresses;
-- disks: id (never reused), server, serial (ties the map to the physical disk and the disk ledger), capacity,
-  `weight_milli` (1000 = a full share for its capacity; lower for an old or suspect disk);
-- `overrides`: explicit `(pg, position) -> disk` pins for balancing, empty until the balancer exists.
+- the metadata groups' identity keys (2.4), the payments keys, and the seeds (2.3);
+- servers: id, datacenter, signing key, the hash of its key for links and `azlin/1`, addresses (between the servers, and over UDP
+  for apps), and whether it was removed. A removed server stays listed: it never becomes a server again, and its key joins under no
+  other number;
+- disks: id (never reused), server, a tag that only the node can tell the serial from, capacity, `weight_milli` (1000 = a full share
+  for its capacity; lower for an old or suspect disk).
+
+A later form brings what has no use yet: `overrides` (explicit `(pg, position) -> disk` pins) comes with the balancer, the provider as
+a level above the datacenter with the first class that counts by it, and the anchors of a second region (2.10) with that region.
 
 A disk's weight is `capacity × weight_milli / 1000` while the disk is `In`, and 0 otherwise. A server's weight is the
 sum of its disks' weights, and a datacenter's weight is the sum of its servers' weights. A map of 3 datacenters × 3
 servers × 12 disks is about 15 KB and always travels whole.
 
 **Epochs and distribution**:
-- The map key (Ed25519[^ed25519], in AzCtl's Keychain[^keychain]) signs the canonical bytes under the domain
-  `azlin-map-v1`[^domain-string]. The offline root that signs releases vouches for each map-key generation. The payments
-  key never signs maps, so a stolen payments key cannot add a server.
+- The map key (suite 3: Ed25519[^ed25519] and ML-DSA-87, and both signatures must hold; in AzCtl's Keychain[^keychain]) signs the
+  text of the map, byte for byte as it travels, under the domain `azlin-map-v1`[^domain-string]. The root key vouches for each map-key
+  generation itself, so a stolen map key cannot name its successor. The payments key never signs maps, so a stolen payments key cannot
+  add a server.
 - Every reader checks the signature, that the epoch is higher than the last accepted one, and that `prev` matches. A map
-  that fails is ignored.
+  that fails is ignored. A node keeps the highest epoch and its hash on its own disks, not in the database that delivers the maps, so a
+  database restored from an old backup brings no old map back. "The database lists no map" and "the map cannot be read" are two answers.
 - AzCtl writes each signed epoch into the `ctl` database (4.1). Nodes read it there and cache the newest good map on
   their first data disk.
 - Every request and every node-to-node message carries the sender's epoch. A message with an older epoch gets
@@ -1831,9 +1846,19 @@ against growing one box further.
   the objects through the normal write path. The Storage Boxes set the pace (~1 Gbit/s per box): about 3 days at 100
   users, 10 days for a full server; several boxes in parallel may approach 10 Gbit/s (to measure).
 - **What a restore re-anchors**: a restore moves back more than space heads.
-  - The metadata group signs a **restore record** that lists, per account, the positions that survived: space heads,
-    team-log and space-chain positions, append-log[^append-log] sequence numbers, the event cursors' group epoch[^epoch]
-    (5.13), key epochs and rekey wraps, and the entitlement[^entitlement].
+  - The metadata group writes a **restore record** of the positions that survived: the last entry of the log of every
+    space, team-log and space-chain positions, append-log[^append-log] sequence numbers, the event cursors' group
+    epoch[^epoch] (5.13), key epochs and rekey wraps, and the entitlement[^entitlement].
+  - **The operator signs it with the map key.** The group's own signature counts for nothing here (E4): whoever holds the
+    servers has that key too, and could take back whatever he likes.
+  - Signed are the number of the restore, the time, the number of rows and the root of a Merkle tree[^merkle-tree] over the
+    rows (SHA-384). A row is the head of a chain, or the number and the hash of the last entry of a space's log. A device
+    gets the record and only the rows that it may see, each with the proof that it stands in the tree. So a guest does not
+    learn which other spaces there are. A row that is missing means that this restore does not cover the chain or the
+    space, and the device goes on refusing what is older than its own.
+  - The head of a space carries the number of the newest restore that has a row for the log of this space, and 0 when
+    there is none. So a space that somebody makes after the restore begins with 0. The signed head of a team log or a
+    space chain carries the number of the metadata group's newest restore.
   - Devices re-anchor every one of them and send again whatever they hold beyond them (V3), so chat never reuses a
     sequence number and no fork appears.
   - The payments service submits again every entitlement it issued after the snapshot's time.
@@ -3801,6 +3826,10 @@ The link options, by group; each option names its values and its strength (full 
 **External members**: an external member is a `reg_grant` row with a member of another account. The share caps and
 payer rule apply. "Share by handle" waits for a directory service (open question). Until then, contact keys travel out
 of band (through another channel; exists: `azlin-contact:`).
+- **What stays open for guests**: a guest writes with the devices of his own account, and only that account's team log
+  says which devices it has. When the guest's account removes a device, entries that this device signs under an older
+  place of that team log still count in the space. That ends when another entry of the same account names a newer place,
+  or when the owner of the space ends the guest's grant.
 
 ### 5.13 Sync: events, watch, push, append logs, peers
 
@@ -3921,8 +3950,15 @@ and a duplicate is recognized by its index.
     (5.11), and the serving device checks it against the space's chain.
   - Peers are found through `peer_online` and the iroh ids devices publish (`p2p_id`, 5.3).
 - **A head never goes backwards.** A device refuses a space head older than the newest it has seen. The only way back
-  is a restore (`restore_as_of`), which the metadata group announces signed; devices heal from that announcement only.
-  A restore from the off-site copy re-anchors every position at once through its signed restore record (2.17).
+  is an announced restore (`restore_as_of` for one space, the off-site copy for a server). The metadata group writes the
+  record of it and the operator signs it with the map key; devices heal from that announcement only. A restore from the
+  off-site copy re-anchors every position at once through its restore record (2.17), and the head of a space may then
+  point only to the entry that the record names. An owner who sets one space back to yesterday needs none of this: he
+  writes an ordinary new entry with yesterday's files.
+- **What a device cannot notice**: a device that remembers nothing, on its first day for example, takes an older entry
+  with its own old number, because the entry is real and only a newer one would prove that it is old. It knows of a newer
+  one as far as the signed head of the space's chain says so, which is at most ten minutes old (5.9). A device that has
+  taken an entry before refuses every older one.
 
 ### 5.14 Audit
 
@@ -4947,8 +4983,8 @@ every client:
     victim's own work still syncs.
 - **S15. A malicious server.**
   - Bytes that do not match the hash and short bodies are refused and the old version stays.
-  - A space head older than the last one seen is refused, unless the metadata group's signed restore announcement raised
-    the restore epoch (V3).
+  - A space head older than the last one seen is refused, unless a restore that the operator announced with the map key
+    raised the restore epoch and names the entry that the head points to (V3).
 - **S16. Ignore-file changes by others are shown:** files that stop syncing because someone changed the shared ignore
   file are listed, never quietly left behind.
 - **S17. The engine's own bookkeeping** (`.azlin/` at the root: the marker, the trash) cannot be named by a remote key,
@@ -4972,8 +5008,8 @@ them from the client's side.
   2.12); the client retries until its commit lands.
 - **V2. A partition[^network-partition] between datacenters** (2.10) makes writes wait and retry; the client never sees
   a delete.
-- **V3. A restore from the off-site copy is announced** (a restore epoch the metadata group signs) and heals from the
-  clients.
+- **V3. A restore from the off-site copy is announced** (a record with the next restore epoch, which the metadata group
+  writes and the operator signs with the map key, 2.17) and heals from the clients.
   - Files committed during the copy's lag are sent again by the devices that hold them, never deleted.
   - An unannounced older head is still refused (S15).
 - **V4. A restore onto a replacement** (`azctl server approve --replaces`, the restore drill), point-in-time
@@ -6744,9 +6780,6 @@ this design.
 
 [^canary-rollout]: A canary rollout releases a new version to a small share of the machines first and watches for
     errors before it goes to all of them. If the canary machines show problems, the rollout stops.
-
-[^canonical-bytes]: Canonical bytes are the one agreed byte representation of a data structure. When a signature or a
-    hash is computed over the canonical bytes, every party computes it over exactly the same bytes.
 
 [^capability]: In security, a capability is a token, or a signed statement, that gives whoever holds it one specific
     right, for example to read one object. Access is granted by handing out the capability instead of listing the

@@ -3,8 +3,8 @@
 //! typed counter of restores, X-DELTA-W1S17A-3).
 //!
 //! Implements planning/architecture.md section 5.3 (`reg_account.kind`, `reg_member.kind`,
-//! `reg_member.role`), section 5.11 (`policy_epoch`) and section 6.10 V3 (a restore epoch the
-//! metadata group signs).
+//! `reg_member.role`), section 5.11 (`policy_epoch`) and section 6.10 V3 (a restore is
+//! announced).
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;

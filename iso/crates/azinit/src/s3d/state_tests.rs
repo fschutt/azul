@@ -748,8 +748,7 @@ const STICKY: &str = crate::s3d::control::STICKY_FILE;
 
 // ---- REVIEW28 B1-1: the node's memory of signed rows is merged, not replaced ----------------------
 
-/// The generation rows of `gens`, as the node writes them (`master-generations.json`, and the map
-/// keys' `map-keys.json`).
+/// The generation rows of `gens`, as the node writes them (`master-generations.json`).
 fn rows(gens: &[u32]) -> Vec<u8> {
     let rows: Vec<azlin_proto::master::GenerationRow> = gens
         .iter()
@@ -764,17 +763,30 @@ fn rows(gens: &[u32]) -> Vec<u8> {
     serde_json::to_vec_pretty(&rows).unwrap()
 }
 
+/// The rows of the map keys `gens`, as the node writes them (`map-keys.json`).
+fn key_rows(gens: &[u32]) -> Vec<u8> {
+    let rows: Vec<azlin_proto::placement::sign::KeyRow> = gens
+        .iter()
+        .map(|g| azlin_proto::placement::sign::KeyRow {
+            gen: *g,
+            pubkey: format!("key of {g}"),
+            vouch: "the root's word".into(),
+            activated_at: 10,
+        })
+        .collect();
+    serde_json::to_vec_pretty(&rows).unwrap()
+}
+
 /// The generations a rows file in `dir` holds.
-fn gens_in(dir: &Path, f: StateFile) -> Option<Vec<u32>> {
+fn gens_in(dir: &Path, f: StateFile) -> Option<Vec<u64>> {
     let bytes = std::fs::read(dir.join(f.name())).ok()?;
-    let rows: Vec<azlin_proto::master::GenerationRow> = serde_json::from_slice(&bytes).unwrap();
-    Some(rows.iter().map(|r| r.gen).collect())
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap();
+    Some(rows.iter().map(|r| r["gen"].as_u64().unwrap()).collect())
 }
 
 /// A map file of `cluster` at `epoch`, stamped with where it came from.
 fn map_file(cluster: &str, epoch: u64, from: &str) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
-        "v": 1,
         "memory": { "cluster": cluster, "epoch": epoch, "hash": format!("h{epoch}") },
         "row": { "from": from },
     }))
@@ -829,7 +841,7 @@ fn round3_a_home_flipping_back_keeps_the_older_copy_s_generations() {
         rows(&[1]),
     )
     .unwrap();
-    std::fs::write(ssd.path().join(StateFile::MapKeys.name()), rows(&[5])).unwrap();
+    std::fs::write(ssd.path().join(StateFile::MapKeys.name()), key_rows(&[5])).unwrap();
     put(
         d1.path(),
         StateFile::EventsUnsent,
@@ -911,8 +923,12 @@ fn round3_a_home_flipping_back_unites_the_map_key_rows() {
     let d1 = tempfile::tempdir().unwrap();
     mark(ssd.path(), 100);
     mark(d1.path(), 200);
-    std::fs::write(ssd.path().join(StateFile::MapKeys.name()), rows(&[1, 3])).unwrap();
-    std::fs::write(d1.path().join(StateFile::MapKeys.name()), rows(&[2, 3])).unwrap();
+    std::fs::write(
+        ssd.path().join(StateFile::MapKeys.name()),
+        key_rows(&[1, 3]),
+    )
+    .unwrap();
+    std::fs::write(d1.path().join(StateFile::MapKeys.name()), key_rows(&[2, 3])).unwrap();
     let s = settle(
         &StateHome::at(ssd.path()),
         &[d1.path().to_path_buf()],

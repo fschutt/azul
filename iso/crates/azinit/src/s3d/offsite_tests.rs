@@ -3156,9 +3156,9 @@ fn twelve_disks() -> TwelveDisks {
     use crate::s3d::store::shard::reader::ReadConfig;
     use crate::s3d::store::shard::{BurnInGate, DiskSpec, ShardConfig, ShardStore};
     use azlin_proto::placement::liveness::OutSet;
-    use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
+    use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
     let key = ed25519_dalek::SigningKey::from_bytes(&[1; 32]);
-    let mut m = ClusterMap::first("test", Rule::ONE_SERVER, 0);
+    let mut m = azlin_proto::placement::fixture::first("test", Rule::ONE_SERVER, 0);
     m.epoch = 1;
     m.dcs.push(Dc {
         id: 1,
@@ -3170,9 +3170,8 @@ fn twelve_disks() -> TwelveDisks {
         dc: 1,
         name: "s1".into(),
         sign_pubkey: azlin_proto::b64(key.verifying_key().as_bytes()),
-        state: Default::default(),
         cluster_addr: "127.0.0.1:1".into(),
-        public_url: String::new(),
+        ..azlin_proto::placement::fixture::server(1, 1)
     });
     for id in 1..=12 {
         m.disks.push(Disk {
@@ -3184,7 +3183,7 @@ fn twelve_disks() -> TwelveDisks {
             weight_milli: 1000,
         });
     }
-    m.meta_voters = vec![1];
+    m.meta_eligible = vec![1];
     let dir = tempfile::tempdir().unwrap();
     let specs = (1..=12)
         .map(|id| DiskSpec {

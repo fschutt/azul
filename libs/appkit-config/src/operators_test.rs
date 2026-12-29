@@ -5,6 +5,9 @@ use azul_crypto::{
 
 use super::*;
 
+/// A public key of suite 3 with one byte all over: nothing is signed with it.
+const PRICE_KEY: [u8; 32 + 2592] = [7; 32 + 2592];
+
 fn keys() -> SigningKeys {
     sig_keygen(SUITE_STRONG_1024, &mut OsRng).unwrap().1
 }
@@ -19,8 +22,8 @@ fn body(name: &str, serial: u64) -> CardBody {
         test: false,
         price_keys: vec![PriceKeyText {
             generation: 1,
-            alg: "ed25519".into(),
-            key: STANDARD.encode([7u8; 32]),
+            suite: 3,
+            key: STANDARD.encode(PRICE_KEY),
         }],
     }
 }
@@ -48,10 +51,7 @@ fn a_card_is_read_as_it_was_signed() {
     assert!(is_operator_id(nord.id()));
     assert_eq!(
         nord.trust().price_keys(),
-        &[PriceKey {
-            generation: 1,
-            ed25519: [7; 32]
-        }]
+        &[PriceKey::read(1, &STANDARD.encode(PRICE_KEY)).unwrap()]
     );
     assert!(nord
         .trust()
@@ -174,7 +174,8 @@ fn a_signed_card_still_may_not_say_everything() {
         &|b| b.serial = MAX_SERIAL + 1,
         &|b| b.contact = "a\nb".into(),
         &|b| b.price_keys.push(b.price_keys[0].clone()),
-        &|b| b.price_keys[0].key = STANDARD.encode([7u8; 31]),
+        // the Ed25519 half alone, which a quantum computer can forge
+        &|b| b.price_keys[0].key = STANDARD.encode([7u8; 32]),
         &|b| b.test = true,
     ];
     for (at, change) in refused.into_iter().enumerate() {
@@ -187,7 +188,7 @@ fn a_signed_card_still_may_not_say_everything() {
     let later = sign(&|b| {
         b.price_keys.push(PriceKeyText {
             generation: 2,
-            alg: "ml-dsa-87".into(),
+            suite: 9,
             key: "x".into(),
         })
     });
@@ -199,6 +200,28 @@ fn a_signed_card_still_may_not_say_everything() {
             .len(),
         1
     );
+}
+
+/// The largest card an operator can write is one that an app reads: as many price keys and hosts as it may name.
+#[test]
+fn a_card_with_everything_in_it_is_short_enough() {
+    let keys = keys();
+    let mut full = body(&"N".repeat(MAX_NAME_CHARS), 3);
+    full.contact = "c".repeat(MAX_CONTACT_BYTES);
+    full.hosts = (0..16)
+        .map(|at| format!(".{}.nordlicht{at}.example", "s".repeat(63)))
+        .collect();
+    let one = full.price_keys[0].clone();
+    full.price_keys = (0..MAX_PRICE_KEYS)
+        .map(|at| PriceKeyText {
+            generation: at as u32,
+            ..one.clone()
+        })
+        .collect();
+    let read = Operator::read(&sign_card(&keys, &full, &mut OsRng).unwrap()).unwrap();
+    assert_eq!(read.trust().price_keys().len(), MAX_PRICE_KEYS);
+    full.price_keys.push(one);
+    assert!(sign_card(&keys, &full, &mut OsRng).is_err());
 }
 
 #[test]
@@ -423,7 +446,19 @@ fn a_name_that_only_a_computer_can_tell_apart_is_refused() {
     ] {
         assert!(named(name).is_err(), "{name:?}");
     }
-    for name in ["Nordlicht", "Süd & Co. 24", "Møller Łódź", "Straße 9", "Žižkov", "Север", "Βορράς", "さくら Cloud", "北京云 1", "서울 저장소", "ストレージ"] {
+    for name in [
+        "Nordlicht",
+        "Süd & Co. 24",
+        "Møller Łódź",
+        "Straße 9",
+        "Žižkov",
+        "Север",
+        "Βορράς",
+        "さくら Cloud",
+        "北京云 1",
+        "서울 저장소",
+        "ストレージ",
+    ] {
         assert_eq!(named(name), Ok(()), "{name:?}");
     }
 }
@@ -432,7 +467,10 @@ fn a_name_that_only_a_computer_can_tell_apart_is_refused() {
 fn another_card_under_the_same_number_is_not_the_card_that_was_confirmed() {
     let ours = keys();
     let nord = card(&ours, "Nordlicht", 3);
-    let pins = Pins { version: 1, pins: vec![Pin::of(&nord)] };
+    let pins = Pins {
+        version: 1,
+        pins: vec![Pin::of(&nord)],
+    };
     // Signed once more, word for word: the signature is another one, the card is the same.
     let again = card(&ours, "Nordlicht", 3);
     assert_eq!(judge(&again, &pins), Ok(Adding::Same));
@@ -456,8 +494,17 @@ fn a_link_is_written_from_what_was_read_and_holds_nothing_for_a_shell() {
     let id = "a".repeat(64);
     let link = OperatorLink::read(&format!(" {LINK_PREFIX}Token.Nord.Example:8443#{id} ")).unwrap();
     assert_eq!(OperatorLink::read(&link.text()).unwrap(), link);
-    for host in ["[::1]';echo${IFS}x;'", "nord.example';x;'", "$(x).example", "nord.example`x`", "a b.example"] {
-        assert!(OperatorLink::read(&format!("{LINK_PREFIX}{host}#{id}")).is_err(), "{host}");
+    for host in [
+        "[::1]';echo${IFS}x;'",
+        "nord.example';x;'",
+        "$(x).example",
+        "nord.example`x`",
+        "a b.example",
+    ] {
+        assert!(
+            OperatorLink::read(&format!("{LINK_PREFIX}{host}#{id}")).is_err(),
+            "{host}"
+        );
     }
     let here = OperatorLink::read(&format!("{LINK_PREFIX}[::1]:8081#{id}")).unwrap();
     assert_eq!(here.text(), format!("{LINK_PREFIX}[::1]:8081#{id}"));

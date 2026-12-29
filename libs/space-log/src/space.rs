@@ -1,6 +1,6 @@
 //! What the check has to know of a space.
 
-use azlin_chain::{ChainId, VerifiedRestore};
+use azlin_chain::VerifiedRestore;
 use azlin_known::Read;
 use azlin_regbase::SignerPublic;
 use azlin_seams::{Epoch, RestoreEpoch, SpaceId};
@@ -17,25 +17,25 @@ pub struct Space<'a> {
     pub place: Place,
     /// Who may write there.
     pub members: &'a dyn Members,
-    /// The announced restores that this device holds, each with the signature that counts. The check looks for those that cover this space.
+    /// The announced restores that this device holds, each with the signature that counts. The check looks for those that have a row for the
+    /// log of this space ([`VerifiedRestore::log`]).
     pub restores: &'a [&'a VerifiedRestore],
 }
 
 impl Space<'_> {
-    /// The epoch of the newest announced restore that covers this space; 0 when it was never set back.
-    pub(crate) fn newest_restore(&self) -> RestoreEpoch {
-        self.covering()
-            .map(VerifiedRestore::epoch)
-            .max()
-            .unwrap_or(RestoreEpoch::ZERO)
-    }
-
-    fn covering(&self) -> impl Iterator<Item = &VerifiedRestore> {
-        let chain = ChainId::space(self.id);
+    /// The newest announced restore that covers the log of this space, and the entry to which it set the log back; `None` when it was
+    /// never set back.
+    pub(crate) fn set_back(&self) -> Option<(RestoreEpoch, UpTo)> {
         self.restores
             .iter()
-            .copied()
-            .filter(move |restore| restore.covers(&chain))
+            .filter_map(|restore| Some((restore.epoch(), restore.log(&self.id)?.into())))
+            .max_by_key(|(epoch, _)| *epoch)
+    }
+
+    /// The epoch of that restore; 0 when there is none.
+    pub(crate) fn newest_restore(&self) -> RestoreEpoch {
+        self.set_back()
+            .map_or(RestoreEpoch::ZERO, |(epoch, _)| epoch)
     }
 }
 

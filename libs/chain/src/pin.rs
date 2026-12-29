@@ -1,8 +1,8 @@
 //! The head a device pins and never lets go backwards (planning/architecture.md section 5.9 "each
 //! device remembers the newest head it has seen and refuses an older one, so history cannot be
 //! rolled back"; section 5.13 "A head never goes backwards. A device refuses a space head older than
-//! the newest it has seen. The only way back is a restore"; section 6.10 S15 and V3 "a restore epoch
-//! the metadata group signs"; build unit S17, lane W1-S17a).
+//! the newest it has seen. The only way back is a restore"; section 6.10 S15 and V3 "a restore is
+//! announced"; build unit S17, lane W1-S17a).
 //!
 //! [`HeadPin`] is a device's memory of the chains it follows: per chain, the newest validly signed
 //! head it was offered, and the newest restore epoch it accepted (the FLOOR). [`HeadPin::offer`] is
@@ -29,12 +29,13 @@
 //! restore starts at the current epoch ([`HeadPin::starting_at`]) so that an old announcement
 //! never excuses a later unannounced rollback.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::{mutant, ChainSeq, RestoreEpoch};
 
 use crate::entry::{Alarm, ChainId, Head, HeadVerifier, SignedHead};
 use crate::link::RefusalClass;
+use crate::restore::RestoreRecord;
 
 /// The most chains one pin follows unless it is given another bound (a device follows its
 /// account's team log and its spaces: the limit of watched spaces is 20,000).
@@ -62,9 +63,29 @@ impl Pinned {
     }
 }
 
+/// The restore that raised the floor to where it is, and the chains whose row the pin has had since.
+/// The rows of a restore can come one after the other, and each of them counts once.
+#[derive(Clone, Debug)]
+pub(crate) struct Followed {
+    record: RestoreRecord,
+    chains: BTreeSet<ChainId>,
+}
+
+impl Followed {
+    /// The record of the restore.
+    pub(crate) fn record(&self) -> &RestoreRecord {
+        &self.record
+    }
+
+    /// Whether the row of `chain` was there already.
+    pub(crate) fn has(&self, chain: &ChainId) -> bool {
+        self.chains.contains(chain)
+    }
+}
+
 /// Why a head is refused on grounds other than its signature and its position.
 ///
-/// Implements planning/architecture.md section 6.10 V3 (a restore epoch the metadata group signs)
+/// Implements planning/architecture.md section 6.10 V3 (a restore is announced)
 /// and section 5.13 (the only way back is a restore).
 ///
 /// Caller: `PinVerdict::Refused`; the sync client reacts to its class.
@@ -103,7 +124,7 @@ impl HeadRefusal {
 /// What the pin decided about an offered head.
 ///
 /// Implements planning/architecture.md section 5.9 and section 5.13 (a head never goes backwards;
-/// a fork is refused and alarmed) and section 6.10 V3 (a restore epoch the metadata group signs).
+/// a fork is refused and alarmed) and section 6.10 V3 (a restore is announced).
 ///
 /// Caller: `HeadPin::offer`; S16a's head guard and the sync client react to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -148,13 +169,15 @@ impl PinVerdict {
 ///
 /// Implements planning/architecture.md section 5.9 ("each device remembers the newest head it has
 /// seen and refuses an older one"), section 5.13 (a head never goes backwards) and section 6.10 V3
-/// (a restore epoch the metadata group signs).
+/// (a restore is announced).
 ///
 /// Caller: the device's sync and team-log clients (CHAIN-GLUE), `compare_peer`, `reanchor`.
 #[derive(Clone, Debug)]
 pub struct HeadPin {
     pinned: BTreeMap<ChainId, Pinned>,
     restore_epoch: RestoreEpoch,
+    /// None before the first restore, and for a device that was born after the newest one.
+    followed: Option<Followed>,
     max_chains: usize,
 }
 
@@ -175,6 +198,7 @@ impl HeadPin {
         HeadPin {
             pinned: BTreeMap::new(),
             restore_epoch: RestoreEpoch::ZERO,
+            followed: None,
             max_chains,
         }
     }
@@ -293,8 +317,27 @@ impl HeadPin {
         self.pinned.insert(head.chain, Pinned::Anchored(head));
     }
 
-    /// Raises the floor to the restore epoch a verified record announced.
-    pub(crate) fn set_restore_epoch(&mut self, epoch: RestoreEpoch) {
-        self.restore_epoch = epoch;
+    /// The restore that raised the floor to where it is.
+    pub(crate) fn followed(&self) -> Option<&Followed> {
+        self.followed.as_ref()
+    }
+
+    /// Raises the floor to the number of a verified restore, and notes that the rows of these chains
+    /// were there.
+    pub(crate) fn follow(
+        &mut self,
+        record: &RestoreRecord,
+        chains: impl IntoIterator<Item = ChainId>,
+    ) {
+        let mut all = match self.followed.take() {
+            Some(followed) if followed.record.epoch == record.epoch => followed.chains,
+            Some(_) | None => BTreeSet::new(),
+        };
+        all.extend(chains);
+        self.restore_epoch = record.epoch;
+        self.followed = Some(Followed {
+            record: record.clone(),
+            chains: all,
+        });
     }
 }

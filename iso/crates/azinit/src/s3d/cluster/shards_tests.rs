@@ -23,8 +23,8 @@ struct TestMap {
 }
 
 impl MapView for TestMap {
-    fn current(&self) -> Option<(u64, [u8; 32])> {
-        (!self.empty).then_some((5, [5; 32]))
+    fn current(&self) -> Option<(u64, MapHash)> {
+        (!self.empty).then_some((5, MapHash::from_bytes([5; 48])))
     }
     fn pg_of(&self, chunk: &[u8; 16]) -> u32 {
         u32::from(chunk[0])
@@ -203,7 +203,7 @@ async fn a_put_under_another_map_epoch_is_answered_with_what_the_server_knows() 
         stale,
         PutReply::StaleMap {
             epoch: 5,
-            hash: [5; 32]
+            hash: MapHash::from_bytes([5; 48])
         }
     );
     let mut new = put_req(3, 1, 9, 0, &bytes);

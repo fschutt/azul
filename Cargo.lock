@@ -1326,6 +1326,7 @@ dependencies = [
  "azlin-regbase",
  "azlin-seams",
  "azlin-space-log",
+ "azlin-srcgate",
  "azlin-sync-node",
  "azlin-testroom",
  "azlin-tls",

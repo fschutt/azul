@@ -277,11 +277,11 @@ pub fn check(inv: &Inventory, cx: &Context<'_>) -> Vec<Row> {
     if let Some(map) = cx.map {
         let placer = Placer::new(map);
         out.push(match placer.relax() {
-            Ok(0) => row("rule", Level::Green, format!("the rule {} holds with {} disks taking shards", map.rule.name(), placer.live_disks()), "Every placement group finds its disks under the rule as written.", ""),
+            Ok(0) => row("rule", Level::Green, format!("the rule {} holds with {} disks taking shards", map.rule().name(), placer.live_disks()), "Every placement group finds its disks under the rule as written.", ""),
             Ok(r) => row(
                 "rule",
                 Level::Amber,
-                format!("the rule {} needs {r} loosening steps", map.rule.name()),
+                format!("the rule {} needs {r} loosening steps", map.rule().name()),
                 "Some placement groups put more shards on one server or datacenter than the rule allows.",
                 "Add servers or datacenters, or sign a rule that fits the hardware.",
             ),

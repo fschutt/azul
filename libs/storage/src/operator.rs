@@ -11,21 +11,41 @@
 
 use std::fmt;
 
+use azul_crypto::{registry::SUITE_STRONG_1024, sig::VerifyKeys};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+
 use crate::trust::{host_of_url, https_only, is_azlin_host, is_https};
 
 /// The most host rules of one card.
 pub const MAX_OPERATOR_HOSTS: usize = 16;
-/// The most price keys of one card: the current one, the next, and a few before.
-pub const MAX_PRICE_KEYS: usize = 8;
+/// The most price keys of one card: the current one, the next, and the one before. One is 2,624 bytes long.
+pub const MAX_PRICE_KEYS: usize = 3;
 /// The hex digits of an operator's id.
 pub const OPERATOR_ID_HEX: usize = 64;
 
-/// A public key an operator signs its price ladder with (Ed25519, as the ladder's rows are signed today).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A public key an operator signs its price ladder with: of suite 3, Ed25519 and ML-DSA-87, and a ladder counts only when both
+/// signed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PriceKey {
     /// The key's generation: a signed ladder names it.
     pub generation: u32,
-    pub ed25519: [u8; 32],
+    pub key: VerifyKeys,
+}
+
+impl PriceKey {
+    /// The key of `generation` with the public half `text`, base64.
+    ///
+    /// # Errors
+    ///
+    /// The text is no public key of suite 3.
+    pub fn read(generation: u32, text: &str) -> Result<PriceKey, String> {
+        let bytes = STANDARD
+            .decode(text.trim())
+            .map_err(|_| format!("the price key {generation} is no base64"))?;
+        let key = VerifyKeys::from_bytes(SUITE_STRONG_1024, &bytes)
+            .map_err(|_| format!("the price key {generation} has the wrong length"))?;
+        Ok(PriceKey { generation, key })
+    }
 }
 
 /// Where the requests of one operator's drives may go, and whose prices are its own.
