@@ -22,17 +22,11 @@ fn production() -> NodeToml {
     node("[tls]\nenabled = true\n")
 }
 
-fn shape_of(n: &NodeToml, args: &[&str], env: &[(&str, &str)]) -> Vec<&'static str> {
+fn shape_of(n: &NodeToml, args: &[&str]) -> Vec<&'static str> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let env: Vec<(String, String)> = env
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    let lookup = move |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
     active(&Probe {
         node: n,
         args: &args,
-        env: &lookup,
     })
     .into_iter()
     .map(|o| o.id)
@@ -104,7 +98,7 @@ fn every_dev_field_is_registered() {
     // each field set to a sentinel reads as active, and the default Dev reads as none
     let mut n = production();
     n.dev = dev.clone();
-    let reported = shape_of(&n, &[], &[]);
+    let reported = shape_of(&n, &[]);
     for o in OVERRIDES {
         if let Source::Dev(key) = o.source {
             assert!(
@@ -114,11 +108,11 @@ fn every_dev_field_is_registered() {
         }
     }
     assert_eq!(reported.len(), fields.len(), "{reported:?}");
-    assert!(shape_of(&production(), &[], &[]).is_empty());
+    assert!(shape_of(&production(), &[]).is_empty());
 }
 
 /// Every key outside `[dev]` that a row names is one `active` can read, and each is reported when
-/// it is set; a flag and a variable likewise. Production's shape is empty.
+/// it is set; a flag likewise. Production's shape is empty.
 #[test]
 fn an_override_is_active_when_it_is_set_and_not_before() {
     for o in OVERRIDES {
@@ -126,7 +120,7 @@ fn an_override_is_active_when_it_is_set_and_not_before() {
             assert!(toml_path_is_probed(path), "{}: {path} is not probed", o.id);
         }
     }
-    assert_eq!(shape_of(&production(), &[], &[]), Vec::<&str>::new());
+    assert_eq!(shape_of(&production(), &[]), Vec::<&str>::new());
     let cases: [(&str, &str); 7] = [
         ("ntp-off", "ntp = [\"off\"]\n[tls]\nenabled = true\n"),
         ("bind", "bind = \"127.0.0.1\"\n[tls]\nenabled = true\n"),
@@ -146,19 +140,18 @@ fn an_override_is_active_when_it_is_set_and_not_before() {
         ("tls-off", "[tls]\nenabled = false\n"),
     ];
     for (id, toml) in cases {
-        assert_eq!(shape_of(&node(toml), &[], &[]), vec![id], "{id}");
+        assert_eq!(shape_of(&node(toml), &[]), vec![id], "{id}");
     }
     assert_eq!(
-        shape_of(&production(), &["--fast-raft"], &[]),
+        shape_of(&production(), &["--fast-raft"]),
         vec!["arg-fast-raft"]
     );
     assert_eq!(
         shape_of(
             &production(),
-            &["--max-volume-bytes", "4096"],
-            &[("AZLIN_RELEASE_OVERRIDE", "9.9")]
+            &["--release", "9.9", "--max-volume-bytes", "4096"]
         ),
-        vec!["arg-max-volume-bytes", "env-release-override"],
+        vec!["arg-max-volume-bytes", "arg-release"],
         "in the table's order"
     );
     // the stack's own rows are not a node's to report
@@ -166,7 +159,7 @@ fn an_override_is_active_when_it_is_set_and_not_before() {
         .iter()
         .filter(|o| matches!(o.source, Source::Stack(_)))
     {
-        assert!(!shape_of(&production(), &[], &[]).contains(&o.id));
+        assert!(!shape_of(&production(), &[]).contains(&o.id));
     }
 }
 

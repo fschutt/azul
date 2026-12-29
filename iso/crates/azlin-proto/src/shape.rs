@@ -43,8 +43,6 @@ pub enum Source {
     Toml(&'static str),
     /// A command-line flag of s3d.
     Arg(&'static str),
-    /// An environment variable of the s3d process.
-    Env(&'static str),
     /// The stack itself, not the node (what the dev stack runs); no node can say it is set.
     Stack(&'static str),
 }
@@ -78,7 +76,7 @@ const fn o(
     }
 }
 
-/// Every knob that makes a node differ from production. A new `[dev]` field, flag, variable or
+/// Every knob that makes a node differ from production. A new `[dev]` field, flag or
 /// node.toml key that tests set and production does not is a row here in the commit that adds it.
 pub const OVERRIDES: &[Override] = &[
     // ---- node.toml [dev] ----
@@ -109,21 +107,19 @@ pub const OVERRIDES: &[Override] = &[
     o("firewall-off", Dim::Security, Source::Toml("firewall.enabled"), "on (a release build keeps it on)", "the local stack and the process-mode suites have no netfilter"),
     o("tls-off", Dim::Transport, Source::Toml("tls.enabled"), "on: S3 over TLS with the block's certificate", "the local stack serves plain HTTP on the S3 port"),
     o("acme-mock-root", Dim::Security, Source::Toml("tls.extra_roots"), "none: only the public roots and the compiled-in ones", "the local stack trusts its mock ACME CA's root, so a node checks its own certificate against it"),
-    // ---- s3d's command line and environment ----
+    // ---- s3d's command line ----
     o("arg-fast-raft", Dim::Timing, Source::Arg("--fast-raft"), "the production election timeouts", "short Raft election timeouts so a failover test finishes in seconds (a release binary drops the flag)"),
     o("arg-max-volume-bytes", Dim::Storage, Source::Arg("--max-volume-bytes"), "the production volume size", "small volumes so rotation is reached by a test's few objects (a release binary drops the flag)"),
-    o("env-release-override", Dim::Topology, Source::Env("AZLIN_RELEASE_OVERRIDE"), "unset", "the node re-executes itself with the version it was told to run (dev up, upgrade scenarios)"),
+    o("arg-release", Dim::Topology, Source::Arg("--release"), "the binary's own version", "after an update the keeper of the local environment starts a node as the release it was told to run (upgrade scenarios; a release binary drops the flag)"),
     // ---- the stack, not the node ----
     o("intervals-dev", Dim::Timing, Source::Stack("azinit s3d::Intervals: the dev numbers"), "the production loop intervals", "a dev build looks at liveness, upgrades and maintenance in seconds, not minutes"),
     o("control-plane-engine", Dim::Topology, Source::Stack("sqld in the dev stack, Turso in production"), "Turso", "the local stack runs the control database in sqld: per-verb grants and Turso's limits are not exercised"),
 ];
 
-/// What a probe of the node can see: its node.toml, the flags s3d was started with, and the
-/// environment (a function, so the module has no process state and tests pass their own).
+/// What a probe of the node can see: its node.toml and the flags s3d was started with.
 pub struct Probe<'a> {
     pub node: &'a NodeToml,
     pub args: &'a [String],
-    pub env: &'a dyn Fn(&str) -> Option<String>,
 }
 
 /// Whether node.toml's `[dev]` field `key` is not at its default.
@@ -172,7 +168,6 @@ pub fn active(p: &Probe<'_>) -> Vec<&'static Override> {
             Source::Dev(key) => dev_key_set(&p.node.dev, key),
             Source::Toml(path) => toml_key_set(Some(p.node), path).unwrap_or(false),
             Source::Arg(flag) => p.args.iter().any(|a| a == flag),
-            Source::Env(name) => (p.env)(name).is_some(),
             Source::Stack(_) => false,
         })
         .collect()

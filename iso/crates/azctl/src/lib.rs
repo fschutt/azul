@@ -126,7 +126,7 @@ pub use ctl::api;
 /// their process ends, so they run only in a process of their own ([`Io::owns_process`]). They
 /// are dispatched before the ctl commands, so none may take a command's name (`lb` is the
 /// operator's Cloudflare command; the local balancer is `dev-lb`).
-const SERVER_ROLES: [&str; 8] = [
+const SERVER_ROLES: [&str; 9] = [
     "token",
     "dev-lb",
     "proxy",
@@ -134,6 +134,7 @@ const SERVER_ROLES: [&str; 8] = [
     "pay-sandbox",
     "local-db",
     "mock-host",
+    "node-keeper",
     "s3d",
 ];
 
@@ -235,6 +236,15 @@ fn dispatch(args: Vec<String>) -> i32 {
         // the watcher's test webhook and its tick (`dev up` and the stack start it)
         #[cfg(feature = "local")]
         Some("mock-host") => ctx::block_on(mocks::host_main(tail(&args))),
+        // starts a node of the local environment again as the release it ended for (`dev up` starts it)
+        #[cfg(feature = "local")]
+        Some(ctl::keeper::ROLE) => match ctl::keeper::main(&tail(&args)) {
+            Ok(code) => code,
+            Err(e) => {
+                errln!("error: {e:#}");
+                2
+            }
+        },
         #[cfg(feature = "local")]
         Some("s3d") => node(&tail(&args)),
         Some("version") | Some("--version") | Some("-V") => {
@@ -250,7 +260,7 @@ fn dispatch(args: Vec<String>) -> i32 {
                 azlin_proto::version(),
                 flavour(),
                 if cfg!(feature = "local") {
-                    "|dev-lb|proxy|acme-mock|pay-sandbox|local-db|mock-host|s3d"
+                    "|dev-lb|proxy|acme-mock|pay-sandbox|local-db|mock-host|node-keeper|s3d"
                 } else {
                     ""
                 }

@@ -328,26 +328,14 @@ pub(crate) fn mark_layout(layout: Option<Layout>) -> Result<Layout, ProposeError
 }
 
 /// The overrides of production a node runs with (ARCH28 RF29, REVIEW28 X-AR4-10): the ids of the
-/// rows of [`azlin_proto::shape::OVERRIDES`] its node.toml (as this build keeps it), its flags
-/// (`flags`, from [`Args::shape_flags`]) and its environment set, and `intervals-dev` when the loop
+/// rows of [`azlin_proto::shape::OVERRIDES`] its node.toml (as this build keeps it) and its flags
+/// (`flags`, from [`Args::shape_flags`]) set, and `intervals-dev` when the loop
 /// intervals are a dev build's: a node that is not in production shape says so, instead of every
 /// result of a suite resting on a shape nobody recorded.
 pub fn node_shape(cfg: &NodeToml, flags: &[String]) -> Vec<String> {
-    node_shape_in(cfg, flags, &|name| {
-        std::env::var(name).ok().filter(|v| !v.is_empty())
-    })
-}
-
-/// [`node_shape`] over an environment `env` of the caller's (a test passes its own).
-fn node_shape_in(
-    cfg: &NodeToml,
-    flags: &[String],
-    env: &dyn Fn(&str) -> Option<String>,
-) -> Vec<String> {
     let probe = azlin_proto::shape::Probe {
         node: cfg,
         args: flags,
-        env,
     };
     let mut ids: Vec<String> = azlin_proto::shape::active(&probe)
         .into_iter()
@@ -1667,11 +1655,14 @@ pub struct Args {
     pub fast_raft: bool,
     /// `--max-volume-bytes`: where volumes rotate (tests use small ones).
     pub max_volume_bytes: u64,
+    /// `--release`: the version this node reports instead of the program's own. The keeper of the local
+    /// environment starts a node with it after an update ([`upgrade::NEXT_RELEASE`]).
+    pub release: Option<String>,
 }
 
 impl Args {
     /// The flags that make a node differ from production, as [`azlin_proto::shape`] reads them:
-    /// `--fast-raft`, and `--max-volume-bytes` when it is not the default.
+    /// `--fast-raft`, `--max-volume-bytes` when it is not the default, and `--release`.
     pub fn shape_flags(&self) -> Vec<String> {
         let mut flags = Vec::new();
         if self.fast_raft {
@@ -1680,6 +1671,9 @@ impl Args {
         if self.max_volume_bytes != store::DEFAULT_MAX_VOLUME {
             flags.push("--max-volume-bytes".to_string());
         }
+        if self.release.is_some() {
+            flags.push("--release".to_string());
+        }
         flags
     }
 }
@@ -1687,7 +1681,7 @@ impl Args {
 /// The flags only a dev build takes (REVIEW28 X-AR4-11): a release binary took them as well, so a
 /// node of production could be started with the tests' Raft timing or tiny volumes.
 #[cfg(any(test, feature = "local"))]
-const TEST_FLAGS: [&str; 2] = ["--fast-raft", "--max-volume-bytes"];
+const TEST_FLAGS: [&str; 3] = ["--fast-raft", "--max-volume-bytes", "--release"];
 
 /// The command line as this process takes it ([`kind`]).
 #[cfg(test)]
@@ -1705,6 +1699,7 @@ fn parse_args_for(args: &[String], kind: BuildKind) -> anyhow::Result<Args> {
         data_dirs: vec![],
         fast_raft: false,
         max_volume_bytes: store::DEFAULT_MAX_VOLUME,
+        release: None,
     };
     let mut i = 0;
     while let Some(arg) = args.get(i) {
@@ -1732,6 +1727,16 @@ fn parse_args_for(args: &[String], kind: BuildKind) -> anyhow::Result<Args> {
                     .get(i + 1)
                     .and_then(|s| s.parse().ok())
                     .ok_or_else(|| anyhow::anyhow!("--max-volume-bytes needs a number"))?;
+                i += 1;
+            }
+            "--release" => {
+                let version = args
+                    .get(i + 1)
+                    .ok_or_else(|| anyhow::anyhow!("--release needs a version"))?;
+                out.release = Some(
+                    upgrade::next_release_of(version)
+                        .map_err(|_| anyhow::anyhow!("--release: {version:?} is no version"))?,
+                );
                 i += 1;
             }
             other => anyhow::bail!("unknown argument {other}"),
@@ -1860,6 +1865,8 @@ fn read_local(args: &[String], which: LocalNodes) -> anyhow::Result<(Args, NodeT
 #[cfg(feature = "local")]
 pub fn begin_local(args: &[String], which: LocalNodes) -> anyhow::Result<LocalNode> {
     let (a, cfg) = read_local(args, which)?;
+    // what an earlier run left for the keeper no longer counts: this start is the answer to it
+    upgrade::forget_next_release(&a.node_toml)?;
     let native = match &cfg.native {
         None => Vec::new(),
         Some(native) => crate::util::native_sockets::open(native).map_err(|e| {
@@ -1933,6 +1940,7 @@ pub async fn main(started: Started<StoreSettings>) -> anyhow::Result<i32> {
         data_dirs: started.settings.data_dirs.clone(),
         fast_raft: false,
         max_volume_bytes: store::DEFAULT_MAX_VOLUME,
+        release: None,
     };
     main_with(a, started).await
 }
@@ -2080,8 +2088,8 @@ fn usable_data_dirs(dirs: Vec<PathBuf>) -> anyhow::Result<Vec<PathBuf>> {
 }
 
 /// The data directories a node starts with: `--data-dir`'s, else node.toml's. In process mode
-/// a disk added at runtime is a directory next to them (`disk rescan`), and a restart or an
-/// upgrade's re-exec, which start from that list, keep it (CHAOSSTORE28
+/// a disk added at runtime is a directory next to them (`disk rescan`), and a restart or the start
+/// after an upgrade, which begin with that list, keep it (CHAOSSTORE28
 /// upgrade-during-backfill: the re-exec left the new azlin-data12 behind, and its groups were
 /// rebuilt elsewhere).
 fn data_dirs_at_start(cfg: &NodeToml, a: &Args, process_mode: bool) -> Vec<PathBuf> {
@@ -2113,7 +2121,7 @@ fn require_data_dirs(dirs: Vec<PathBuf>) -> anyhow::Result<Vec<PathBuf>> {
 
 /// The raft log's purge point as the start takes it: a purge point that does not read is the
 /// disk's, an environment fault - not "never purged", which would keep a meta.db behind it, and not
-/// the release's, which a rollback would not mend.
+/// the release's, which a rollback would not fix.
 fn purge_point(read: Read<u64>) -> anyhow::Result<Option<u64>> {
     match read {
         Read::Found(i) => Ok(Some(i)),
@@ -2174,17 +2182,12 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // first step has its budget too (the control plane's first polls)
     status::start_step(status::FIRST_START_STEP);
     let watch = StartWatch::begin(start_step_budget(&cfg.dev));
-    // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
+    // dev builds: node.toml's override, or the release the keeper started this node as after a test upgrade
     let release = cfg
         .dev
         .release_override
         .clone()
-        .or_else(|| {
-            dev_build()
-                .then(|| std::env::var("AZLIN_RELEASE_OVERRIDE").ok())
-                .flatten()
-                .filter(|s| !s.is_empty())
-        })
+        .or_else(|| a.release.clone().filter(|_| dev_build()))
         .unwrap_or_else(|| azlin_proto::version().to_string());
 
     // control plane: the compiled-in URL (a release build always has one); node.toml's `control_url`
@@ -2570,7 +2573,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(pg::compact::schedule_loop(node.clone()));
     // the delete queues: the shards of chunks nobody references leave the disks (M31)
     tokio::spawn(gc::gc_loop(node.clone()));
-    // what the previous run could not send (an upgrade's re-exec, a stop): queued again first
+    // what the previous run could not send (an upgrade, a stop): queued again first
     let carried = status::load_unsent(&status::unsent_path(&node));
     if carried > 0 {
         log::info!(target: "azlin::heartbeat", "{carried} event(s) the previous run did not send are queued again");
@@ -2779,7 +2782,7 @@ fn settle_disks(
             "meta_corrupt",
             "the node does not start: its slot audit's mark does not read ({e}); whether a newcomer's first audit is owed is not known. Write {{\"newcomer\":true}} to it to audit the slot before serving"
         );
-        // the disk's or the operator's to mend, not the release's (X-DELTA-NODE-INIT-14)
+        // the disk's or the operator's to fix, not the release's (X-DELTA-NODE-INIT-14)
         Fault::environment(format!(
             "{}: the newcomer's audit mark: {e}",
             audit_path.display()
@@ -4117,7 +4120,11 @@ mod tests {
     #[test]
     fn x_ar4_11_a_release_binary_takes_no_test_flag() {
         let words = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        for flags in [vec!["--fast-raft"], vec!["--max-volume-bytes", "4096"]] {
+        for flags in [
+            vec!["--fast-raft"],
+            vec!["--max-volume-bytes", "4096"],
+            vec!["--release", "9.9"],
+        ] {
             let refused = parse_args_for(&words(&flags), BuildKind::Release)
                 .err()
                 .map(|e| e.to_string())
@@ -4142,6 +4149,13 @@ mod tests {
         .unwrap();
         assert!(dev.fast_raft && dev.max_volume_bytes == 4096);
         assert_eq!(dev.shape_flags(), ["--fast-raft", "--max-volume-bytes"]);
+        let keeper = parse_args_for(&words(&["--release", "v-chaos-7"]), BuildKind::Dev).unwrap();
+        assert_eq!(keeper.release.as_deref(), Some("v-chaos-7"));
+        assert_eq!(keeper.shape_flags(), ["--release"]);
+        for wrong in ["", "two words", "../9"] {
+            let args = words(&["--release", wrong]);
+            assert!(parse_args_for(&args, BuildKind::Dev).is_err(), "{wrong:?}");
+        }
         // a flag nobody knows is refused in both
         for kind in [BuildKind::Release, BuildKind::Dev] {
             assert!(parse_args_for(&words(&["--turbo"]), kind).is_err());
@@ -4150,7 +4164,7 @@ mod tests {
 
     /// REVIEW28 X-AR4-10 (ARCH28 RF29): the node says which overrides of production it runs with.
     /// A node as production has it reports none (and `intervals-dev` only in a dev build, whose loop
-    /// intervals are the dev numbers); a flag or a variable it was started with, a dev knob in
+    /// intervals are the dev numbers); a flag it was started with, a dev knob in
     /// node.toml, is named by its row.
     #[test]
     fn x_ar4_10_the_node_reports_the_overrides_it_runs_with() {
@@ -4161,9 +4175,8 @@ mod tests {
             ))
             .unwrap()
         };
-        let no_env = |_: &str| None;
         let production = node("[tls]\nenabled = true\n");
-        let said = node_shape_in(&production, &[], &no_env);
+        let said = node_shape(&production, &[]);
         let dev_intervals = ["intervals-dev".to_string()];
         let expected: &[String] = if cfg!(feature = "dev") {
             &dev_intervals
@@ -4171,19 +4184,18 @@ mod tests {
             &[]
         };
         assert_eq!(said, expected, "a node as production has it");
-        // flags, a variable and dev knobs: each named by its row, the table's order kept
-        let env = |name: &str| (name == "AZLIN_RELEASE_OVERRIDE").then(|| "1".to_string());
-        let flagged = node_shape_in(
+        // flags and dev knobs: each named by its row, the table's order kept
+        let flags = ["--fast-raft", "--max-volume-bytes", "--release"].map(String::from);
+        let flagged = node_shape(
             &node("[dev]\npoll_interval_secs = 2\ndisk_total_bytes = 1\n[tls]\nenabled = true\n"),
-            &["--fast-raft".to_string(), "--max-volume-bytes".to_string()],
-            &env,
+            &flags,
         );
         let want = [
             "dev-poll-interval",
             "dev-disk-total",
             "arg-fast-raft",
             "arg-max-volume-bytes",
-            "env-release-override",
+            "arg-release",
         ];
         let said: Vec<&str> = flagged
             .iter()
@@ -4291,7 +4303,7 @@ mod tests {
 
     /// CHAOSSTORE28 upgrade-during-backfill: a disk `disk rescan` took in at runtime
     /// (azlin-data2 next to node.toml's two) is a disk of the next start in process mode, so an
-    /// upgrade's re-exec does not leave it behind; a directory a disk was moved aside to is not
+    /// upgrade does not leave it behind; a directory a disk was moved aside to is not
     /// one, and the image's list stays init's.
     #[test]
     fn chaosstore28_a_start_keeps_the_disk_added_at_runtime() {
@@ -4371,6 +4383,7 @@ mod tests {
             data_dirs: vec![d.clone()],
             fast_raft: true,
             max_volume_bytes: 1 << 20,
+            release: None,
         };
         let refused = |r: anyhow::Result<Arc<Node>>| match r {
             Ok(_) => panic!("the start went on"),
@@ -4432,6 +4445,7 @@ mod tests {
             data_dirs: vec![foreign.clone()],
             fast_raft: true,
             max_volume_bytes: 1 << 20,
+            release: None,
         };
         // start_cfg is node 3's
         let err = match start(start_cfg(), args).await {

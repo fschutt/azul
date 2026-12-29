@@ -302,7 +302,7 @@ fn ordered_tag(tag: &str) -> anyhow::Result<()> {
 /// A dev-channel image for the upgrade tests, live in the dev control database: a dummy kernel
 /// for this machine's arch covering the VM profile of its arch (the profile the dev nodes run as),
 /// signed with this run's key (ctl/relkey.rs) or, with `bad_signature`, with a key nobody trusts.
-/// The process-mode nodes check its manifest and re-execute themselves; nothing boots it.
+/// The process-mode nodes check its manifest and end, and the keeper starts them as the new release; nothing boots it.
 pub async fn publish_test_image(
     ctl: &Ctl,
     version: &str,

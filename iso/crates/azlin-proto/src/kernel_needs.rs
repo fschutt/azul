@@ -94,6 +94,9 @@ pub const NEEDS: &[Need] = &[
     on("EFIVAR_FS", Consumer::Mount("efivarfs (init/config.rs: the ESP the firmware booted)"), "BootCurrent and the boot entry name the booted partition when several volumes are labelled AZLINESP (WO-11)"),
     // system calls and devices
     on("FILE_LOCKING", Consumer::Syscall("fcntl record locks: SQLite locks raft.db and meta.db"), "without them every s3d start ends in \"database is locked\""),
+    on("SECCOMP", Consumer::Syscall("seccomp (libs/syscalls, init/locks.rs)"), "s3d and logship keep the system calls on their list only; without it they do not start"),
+    on("SECURITY", Consumer::Syscall("landlock_restrict_self (libs/syscalls, init/locks.rs)"), "Landlock is a security module"),
+    on("SECURITY_LANDLOCK", Consumer::Syscall("landlock_restrict_self (libs/syscalls, init/locks.rs)"), "s3d and logship keep the folders and ports they name only; without it they do not start"),
     on("EPOLL", Consumer::Syscall("epoll_wait (tokio)"), "the runtime polls with epoll"),
     on("EVENTFD", Consumer::Syscall("eventfd2 (tokio)"), "the runtime wakes with eventfd"),
     on("FUTEX", Consumer::Syscall("futex (every thread)"), "locks and parking"),
