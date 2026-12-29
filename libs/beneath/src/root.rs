@@ -2121,7 +2121,7 @@ pub(crate) mod sys {
         pub fn over(dir: OwnedFd) -> io::Result<List> {
             // SAFETY: the descriptor is open; the stream owns it when there is one.
             let stream = std::ptr::NonNull::new(unsafe { libc::fdopendir(dir.as_raw_fd()) }).ok_or_else(io::Error::last_os_error)?;
-            // it is closed with the stream
+            // drop: only the number of the handle, which is closed with the stream
             let _: libc::c_int = dir.into_raw_fd();
             // SAFETY: a valid stream.
             unsafe { libc::rewinddir(stream.as_ptr()) };
