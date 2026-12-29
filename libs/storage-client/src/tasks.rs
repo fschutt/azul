@@ -50,8 +50,9 @@ impl Tasks {
 
     /// Does work on a thread that is there for it: what waits for the disk, and what checks or makes a
     /// signature or a key. In a debug build a signature of ML-DSA-87 needs 130 KiB of stack for its
-    /// check and 350 KiB to be made, and the thread that waits for the client may not have that. The
-    /// stop waits for such work: a file is written whole or not begun.
+    /// check and 350 KiB to be made, and the thread that waits for the client may not have that. One
+    /// check does not come here: `azlin-space-log` checks the signature of a log entry on the thread
+    /// that waits. The stop waits for such work: a file is written whole or not begun.
     pub(crate) async fn blocking<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,

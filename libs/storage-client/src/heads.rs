@@ -53,7 +53,7 @@ use crate::{
 /// What came of one `head_set`.
 enum Sent {
     /// It is the head now.
-    Yes(Base),
+    Yes(Box<Base>),
     /// Another head is there.
     Other(Looked),
     /// The entry is sealed with a key that does not count any more. This one does.
@@ -64,7 +64,17 @@ enum Sent {
 /// A head that this device takes, or why it does not.
 type Looked = Result<Box<Accepted>, Halt>;
 /// The same before anything is written down, with the note as it is to be from then on.
-type Measured = Result<(Memory, Box<Accepted>), Halt>;
+type Measured = Result<(Box<Memory>, Box<Accepted>), Halt>;
+
+/// Makes a large value and puts it into a box.
+///
+/// In a debug build every line that makes or copies a value has a place of its own for it on the stack
+/// of its function, and the function keeps all of them while it waits. An answer for the caller has
+/// 2 KiB, so ten lines with `return` were 20 KiB below everything that is waited for. Here the value lies
+/// on the stack of this function, which ends at once.
+fn boxed<T>(make: impl FnOnce() -> T) -> Box<T> {
+    Box::new(make())
+}
 
 /// What one node says about the head of a space.
 struct Voice {
@@ -144,9 +154,9 @@ impl Client {
                     if settled == memory {
                         return Ok(());
                     }
-                    self.remember(space, settled).await
+                    self.remember(space, &settled).await
                 }
-                Read::NotThere => self.remember(space, Memory::fresh(restore, space)).await,
+                Read::NotThere => self.remember(space, &Memory::fresh(restore, space)).await,
                 Read::NotKnown(why) => Err(NotDone::Disk(Trouble::NotReadable(why))),
             }
         }))
@@ -184,17 +194,19 @@ impl Client {
             restores: restore.as_slice(),
             history,
         };
-        self.until_stopped(Box::pin(async {
+        let looking = Box::pin(async {
             let _turn = self.heads.take(space).await;
             let ours = match Box::pin(history.ours()).await {
                 Read::Known(ours) => Some(ours),
                 Read::NotThere => None,
-                Read::NotKnown(why) => return Ok(HeadStep::NotKnown(Unsure::Ours(why))),
+                Read::NotKnown(why) => {
+                    return Ok(boxed(|| HeadStep::NotKnown(Unsure::Ours(why))));
+                }
             };
             let looked = Box::pin(self.look_at(beside, ours.as_ref(), Whom::Anybody)).await?;
             Box::pin(self.step(space, looked)).await
-        }))
-        .await
+        });
+        self.until_stopped(looking).await.map(|step| *step)
     }
 
     /// Puts a new head in the place of `base`: the one that names `new`, the entry that this device
@@ -224,7 +236,8 @@ impl Client {
             history,
         };
         let moving = self.moving(beside, base, new);
-        self.until_stopped(Box::pin(moving)).await
+        let moved = self.until_stopped(Box::pin(moving)).await;
+        moved.map(|moved| *moved)
     }
 
     /// The caller has made good a restore: whatever only this device had is offered to the storage
@@ -245,7 +258,7 @@ impl Client {
     async fn heal(&self, space: SpaceId, epoch: RestoreEpoch) -> Result<(), NotDone> {
         match self.memory(space).await? {
             Read::Known(memory) if memory.open() == Some(epoch) => {
-                self.remember(space, memory.healed(epoch)).await
+                self.remember(space, &memory.healed(epoch)).await
             }
             Read::Known(_) | Read::NotThere => Ok(()),
             Read::NotKnown(why) => Err(NotDone::Disk(Trouble::NotReadable(why))),
@@ -259,7 +272,7 @@ impl Client {
         Ok(read.and_then(|bytes| Memory::from_bytes(&bytes)))
     }
 
-    async fn remember(&self, space: SpaceId, memory: Memory) -> Result<(), NotDone> {
+    async fn remember(&self, space: SpaceId, memory: &Memory) -> Result<(), NotDone> {
         let bytes = memory.to_bytes().map_err(Trouble::NotReadable)?;
         self.on_disk(move |folder| folder.write(Name::Seen(space), &bytes))
             .await??;
@@ -267,9 +280,9 @@ impl Client {
     }
 
     /// The note of a space, or the word for the caller when there is none.
-    async fn known(&self, space: SpaceId) -> Result<Result<Memory, Halt>, NotDone> {
+    async fn known(&self, space: SpaceId) -> Result<Result<Box<Memory>, Halt>, NotDone> {
         Ok(match self.memory(space).await? {
-            Read::Known(memory) => Ok(memory),
+            Read::Known(memory) => Ok(Box::new(memory)),
             Read::NotThere => Err(Halt::Unsure(Unsure::NeverJoined)),
             Read::NotKnown(why) => Err(Halt::Unsure(Unsure::Memory(why))),
         })
@@ -320,7 +333,7 @@ impl Client {
                 }
                 (Ok(_), Some((_, Seen::Leader))) if !is_good_once => is_good_once = true,
                 (Ok((after, accepted)), _) => {
-                    self.keep(beside.space, &memory, after).await?;
+                    self.keep(beside.space, &memory, &after).await?;
                     return Ok(Ok(accepted));
                 }
                 (Err(halt @ Halt::Unsure(_)), None | Some((_, Seen::MaybeOld))) => {
@@ -364,15 +377,15 @@ impl Client {
         let measured = Box::pin(self.measured(beside, memory, shown, ours)).await?;
         Ok(match measured {
             Ok((after, accepted)) => {
-                self.keep(beside.space, memory, after).await?;
+                self.keep(beside.space, memory, &after).await?;
                 Ok(accepted)
             }
             Err(halt) => Err(halt),
         })
     }
 
-    async fn keep(&self, space: SpaceId, before: &Memory, after: Memory) -> Result<(), NotDone> {
-        if after == *before {
+    async fn keep(&self, space: SpaceId, before: &Memory, after: &Memory) -> Result<(), NotDone> {
+        if after == before {
             return Ok(());
         }
         self.remember(space, after).await
@@ -456,23 +469,12 @@ impl Client {
         mine: &Mine,
     ) -> Result<Sent, NotDone> {
         let space = beside.space;
-        let known = match self.known(space).await? {
-            Ok(memory) => memory,
+        let Tries { before, now } = match Box::pin(self.noted(space, base, mine)).await? {
+            Ok(tries) => tries,
             Err(halt) => return Ok(Sent::Other(Err(halt))),
         };
-        if known.has_tried(mine.note.entry()) {
+        if before.has_tried(mine.note.entry()) {
             attempts.sent_before();
-        }
-        // First the note, then the question: a crash in between costs a look, and the other way
-        // round nobody would know that this entry may have arrived.
-        let tried = Tried {
-            entry: mine.note.clone(),
-            root: *mine.entry.root(),
-            told: Told::Nothing,
-        };
-        let memory = known.trying(base.entry(), tried);
-        if memory != known {
-            self.remember(space, memory.clone()).await?;
         }
         let expected = match base.head() {
             None => Expected::Never,
@@ -500,7 +502,7 @@ impl Client {
                     hash: answer.said.hash,
                     restores: answer.said.restores,
                 };
-                Box::pin(self.has_landed(attempts, &memory, beside, said, &value, mine)).await
+                Box::pin(self.has_landed(attempts, &now, beside, said, &value, mine)).await
             }
             Err(Unanswered::Refused(
                 Refused::Conflict(Conflict {
@@ -509,7 +511,7 @@ impl Client {
                 body,
             )) => {
                 let shown = shown(head, body)?;
-                let looked = Box::pin(self.accept(beside, &memory, &shown, Some(&mine.ours)));
+                let looked = Box::pin(self.accept(beside, &now, &shown, Some(&mine.ours)));
                 let looked = looked.await.map_err(|why| after_lost(attempts, why))?;
                 Ok(Sent::Other(looked))
             }
@@ -519,21 +521,47 @@ impl Client {
                 }),
                 _,
             )) => {
-                self.take_back(attempts, space, known).await;
+                self.take_back(attempts, space, &before).await;
                 Ok(Sent::OldKey(epoch))
             }
             Err(Unanswered::Look(lost)) => Ok(Sent::Lost(lost)),
             Err(why) => {
-                self.take_back(attempts, space, known).await;
+                self.take_back(attempts, space, &before).await;
                 Err(why.into_not_done())
             }
         }
     }
 
+    /// Writes down that this entry is sent. First the note, then the question: a crash in between costs
+    /// a look, and the other way round nobody would know that this entry may have arrived.
+    async fn noted(
+        &self,
+        space: SpaceId,
+        base: &Base,
+        mine: &Mine,
+    ) -> Result<Result<Tries, Halt>, NotDone> {
+        let before = match self.known(space).await? {
+            Ok(memory) => memory,
+            Err(halt) => return Ok(Err(halt)),
+        };
+        let now = boxed(|| {
+            let tried = Tried {
+                entry: mine.note.clone(),
+                root: *mine.entry.root(),
+                told: Told::Nothing,
+            };
+            before.trying(base.entry(), tried)
+        });
+        if now != before {
+            self.remember(space, &now).await?;
+        }
+        Ok(Ok(Tries { before, now }))
+    }
+
     /// The node has said no, or the question never left. When no other attempt got lost, nothing of
     /// the entry is on its way, and the note becomes again what it was before. When that cannot be
     /// written, a later look asks for an entry that is nowhere, and that does no harm.
-    async fn take_back(&self, attempts: &Attempts, space: SpaceId, before: Memory) {
+    async fn take_back(&self, attempts: &Attempts, space: SpaceId, before: &Memory) {
         if attempts.lost().is_none() {
             let _ = self.remember(space, before).await;
         }
@@ -574,9 +602,9 @@ impl Client {
         };
         let after = memory.after(weighed, Some(head.clone()));
         let after = after.told(mine.note.entry());
-        self.remember(beside.space, after).await?;
+        self.remember(beside.space, &after).await?;
         let next = Taken::Newest(mine.entry.clone()).next();
-        Ok(Sent::Yes(Base::at(beside.space, head, next)))
+        Ok(Sent::Yes(boxed(|| Base::at(beside.space, head, next))))
     }
 
     async fn moving<H: History>(
@@ -584,67 +612,63 @@ impl Client {
         beside: Beside<'_, H>,
         base: &Base,
         new: &EntryRef,
-    ) -> Result<Moved, NotDone> {
+    ) -> Result<Box<Moved>, NotDone> {
         let Beside { space, history, .. } = beside;
         let mine = match Box::pin(prepared(beside, base, new)).await {
             Ok(mine) => mine,
-            Err(moved) => return Ok(*moved),
+            Err(moved) => return Ok(moved),
         };
         match Box::pin(history.ours()).await {
             Read::Known(known) if known.is_work(base.entry(), mine.entry.root()) => {}
-            Read::Known(_) | Read::NotThere => return Ok(Moved::NotSent(NotReady::NotOurs)),
-            Read::NotKnown(why) => return Ok(Moved::No(HeadStep::NotKnown(Unsure::Ours(why)))),
+            Read::Known(_) | Read::NotThere => {
+                return Ok(boxed(|| Moved::NotSent(NotReady::NotOurs)));
+            }
+            Read::NotKnown(why) => {
+                return Ok(boxed(|| Moved::No(HeadStep::NotKnown(Unsure::Ours(why)))));
+            }
         }
-        let look_again = || Box::pin(self.look_at(beside, Some(&mine.ours), Whom::Leader));
         let mut attempts = Attempts::new(&self.limits);
         loop {
             let _turn = self.heads.take(space).await;
             let sent = Box::pin(self.head_set(&mut attempts, beside, base, &mine)).await?;
             let (looked, not_yet) = match sent {
-                Sent::Yes(base) => return Ok(Moved::Yes(base)),
+                Sent::Yes(base) => return Ok(boxed(|| Moved::Yes(*base))),
                 Sent::OldKey(now) if attempts.lost().is_none() => {
-                    return Ok(Moved::OldKey { now });
+                    return Ok(boxed(|| Moved::OldKey { now }));
                 }
                 // The entry may have arrived with an earlier attempt, before the key changed.
-                Sent::OldKey(now) => {
-                    let looked = look_again().await;
-                    (looked, NotYet::OldKey(now))
-                }
+                Sent::OldKey(now) => (None, NotYet::OldKey(now)),
                 // It is not the head, and the one that is there is refused. The look asks for it
                 // once more before a person hears of it.
-                Sent::Other(Err(Halt::Refused(_))) => {
-                    let looked = look_again().await;
-                    (looked, NotYet::OtherHead)
-                }
-                Sent::Other(looked) => (Ok(looked), NotYet::OtherHead),
+                Sent::Other(Err(Halt::Refused(_))) => (None, NotYet::OtherHead),
+                Sent::Other(looked) => (Some(looked), NotYet::OtherHead),
                 // Nobody knows whether it was done. The head says it.
-                Sent::Lost(lost) => {
-                    let looked = look_again().await;
-                    (looked, NotYet::Lost(lost))
+                Sent::Lost(lost) => (None, NotYet::Lost(lost)),
+            };
+            let looked = match looked {
+                Some(looked) => looked,
+                None => {
+                    let look = self.look_at(beside, Some(&mine.ours), Whom::Leader);
+                    let looked = Box::pin(look).await;
+                    looked.map_err(|why| after_lost(&attempts, why))?
                 }
             };
-            let accepted = match looked.map_err(|why| after_lost(&attempts, why))? {
+            let accepted = match looked {
                 Ok(accepted) => accepted,
                 Err(halt) => {
-                    let step = halt.into();
-                    return Ok(match attempts.lost() {
-                        Some(_) => Moved::NotKnown(step),
-                        None => Moved::No(step),
-                    });
+                    return Ok(boxed(|| match attempts.lost() {
+                        Some(_) => Moved::NotKnown(halt.into()),
+                        None => Moved::No(halt.into()),
+                    }));
                 }
             };
             // A restore that is still open does not change where the entry is, so this comes before
             // the step.
             if accepted.arrived == Some(*new) {
-                let Accepted { base, theirs, .. } = *accepted;
-                return match theirs {
-                    Some(theirs) if theirs.entry().point == new.point => Ok(Moved::Yes(base)),
-                    Some(entry) => Ok(Moved::Under(Theirs { entry, base })),
-                    None => Err(NotDone::Unknown(Lost::Odd)),
-                };
+                return is_there(accepted, new);
             }
             match not_yet {
-                NotYet::OldKey(now) => return Ok(Moved::OldKey { now }),
+                NotYet::OldKey(now) => return Ok(boxed(|| Moved::OldKey { now })),
                 // The head has not moved. The entry may still be on its way, and then the storage
                 // takes the first of the two only: both expect the same head.
                 NotYet::Lost(lost) if accepted.base.is_same_head(base) => {
@@ -656,24 +680,42 @@ impl Client {
                 }
                 NotYet::Lost(_) | NotYet::OtherHead => {
                     let step = Box::pin(self.step(space, Ok(accepted))).await?;
-                    return Ok(Moved::No(step));
+                    return Ok(boxed(|| Moved::No(*step)));
                 }
             }
         }
     }
 
     /// The step for the caller, out of what came of a look. The caller has the turn of the space.
-    async fn step(&self, space: SpaceId, looked: Looked) -> Result<HeadStep, NotDone> {
+    async fn step(&self, space: SpaceId, looked: Looked) -> Result<Box<HeadStep>, NotDone> {
         let accepted = match looked {
             Ok(accepted) => accepted,
-            Err(halt) => return Ok(halt.into()),
+            Err(halt) => return Ok(boxed(|| halt.into())),
         };
         if let (None, Some(epoch)) = (&accepted.ours, accepted.open) {
             // A device that has nothing in this space has nothing to make good.
             self.heal(space, epoch).await?;
         }
-        Ok(step(*accepted))
+        Ok(boxed(|| step(*accepted)))
     }
+}
+
+/// The entry has arrived: it is in the history of this head.
+fn is_there(accepted: Box<Accepted>, new: &EntryRef) -> Result<Box<Moved>, NotDone> {
+    let Accepted { base, theirs, .. } = *accepted;
+    match theirs {
+        Some(theirs) if theirs.entry().point == new.point => Ok(boxed(|| Moved::Yes(base))),
+        Some(entry) => Ok(boxed(|| Moved::Under(Theirs { entry, base }))),
+        None => Err(NotDone::Unknown(Lost::Odd)),
+    }
+}
+
+/// The note of a space around one `head_set`.
+struct Tries {
+    /// Before the entry is sent.
+    before: Box<Memory>,
+    /// With the entry.
+    now: Box<Memory>,
 }
 
 /// Why an entry of this device is not the head after a `head_set`, as far as the answer goes.
@@ -698,10 +740,11 @@ async fn fetched<H: History>(
     beside: Beside<'_, H>,
     entry: &EntryRef,
     head: Result<ShownHead, log::Unknown>,
-) -> Result<Taken, Halt> {
+) -> Result<Box<Taken>, Halt> {
     let head = head.map_err(|why| Halt::of(entry, why.into()))?;
     let opened = beside.opened(entry).await;
     check(opened.as_ref().map(Vec::as_slice), &beside.log(), &head)
+        .map(Box::new)
         .map_err(|why| Halt::of(entry, why))
 }
 
@@ -810,21 +853,25 @@ async fn walked<H: History>(
     }
 }
 
-/// Where the history of this device and that of the storage part, and the note about the newer entry.
+/// Where the history of this device and that of the storage part.
+struct Parted {
+    part: Part,
+    /// The note about the newer entry.
+    note: Remembered,
+}
+
+/// Finds out where the history of this device and that of the storage part.
 async fn parted<H: History>(
     beside: Beside<'_, H>,
     ours: &Remembered,
     theirs: &Checked,
-) -> Result<(Part, Remembered), Halt> {
-    let mut parting = Parting::new(beside.log(), ours, theirs);
+) -> Result<Box<Parted>, Halt> {
+    let space = beside.log();
+    let mut parting = boxed(|| Parting::new(space, ours, theirs));
     let mut last = *theirs.entry();
     loop {
-        match parting.step() {
-            log::Step::Done(answer) => {
-                let part = answer.map_err(|why| Halt::of(&last, why))?;
-                let note = parting.remember().unwrap_or_else(|| theirs.remember());
-                return Ok((part, note));
-            }
+        match next_of(&mut parting, &last, theirs) {
+            log::Step::Done(parted) => return parted,
             log::Step::Open(entry) => {
                 last = entry;
                 let opened = beside.opened(&entry).await;
@@ -832,6 +879,22 @@ async fn parted<H: History>(
             }
         }
     }
+}
+
+/// The next entry that the search needs, or its end. `last` is the one that it has read last.
+fn next_of(
+    parting: &mut Parting<'_>,
+    last: &EntryRef,
+    theirs: &Checked,
+) -> log::Step<Result<Box<Parted>, Halt>> {
+    log::Step::Done(match parting.step() {
+        log::Step::Open(entry) => return log::Step::Open(entry),
+        log::Step::Done(Ok(part)) => {
+            let note = parting.remember().unwrap_or_else(|| theirs.remember());
+            Ok(Box::new(Parted { part, note }))
+        }
+        log::Step::Done(Err(why)) => Err(Halt::of(last, why)),
+    })
 }
 
 /// How a newer entry stands to one that this device has taken.
@@ -871,17 +934,24 @@ async fn came_from<H: History>(
     beside: Beside<'_, H>,
     ours: &Remembered,
     theirs: &Checked,
-) -> Result<Came, Halt> {
+) -> Result<Box<Came>, Halt> {
     let missing = match Box::pin(walked(beside, ours, theirs)).await? {
         Walked::Yes(note) => {
-            return Ok(Came {
+            return Ok(boxed(|| Came {
                 note,
                 ours: Became::There,
-            });
+            }));
         }
         Walked::Not(missing) => missing,
     };
-    let (Part { common, ours: left }, note) = Box::pin(parted(beside, ours, theirs)).await?;
+    let parted = Box::pin(parted(beside, ours, theirs)).await?;
+    became(parted, missing)
+}
+
+/// What an entry of this device is that is not in the history of the storage.
+fn became(parted: Box<Parted>, missing: Missing) -> Result<Box<Came>, Halt> {
+    let Parted { part, note } = *parted;
+    let Part { common, ours: left } = part;
     let ours = match (left, missing) {
         (log::Ours::Lost { epoch, deletions }, _) => Became::Lost {
             epoch,
@@ -906,7 +976,7 @@ async fn came_from<H: History>(
             return Err(Halt::Refused(Refusal::OtherHistory));
         }
     };
-    Ok(Came { note, ours })
+    Ok(Box::new(Came { note, ours }))
 }
 
 /// The note of a device that has none, because it is new in the space or its folder was lost. It names
@@ -919,7 +989,7 @@ async fn looked_back<H: History>(
     beside: Beside<'_, H>,
     newest: &Checked,
     patience: Duration,
-) -> Remembered {
+) -> Box<Remembered> {
     let mut look = LookBack::new(beside.log(), newest);
     let end = tokio::time::Instant::now() + patience;
     while let log::Step::Open(entry) = look.step() {
@@ -929,7 +999,7 @@ async fn looked_back<H: History>(
             Err(_) => break,
         }
     }
-    look.remember()
+    boxed(|| look.remember())
 }
 
 /// The restore to a copy without any entry of this space, when the files of this device stand on an
@@ -966,8 +1036,14 @@ fn needs_earlier_restores(
     entries.any(|entry| entry.restore_epoch() < newest.epoch() && entry.entry() != head.entry())
 }
 
-/// An entry that this device has sent for its work and that is in the history of `theirs`, and what
-/// the device has when that is so.
+/// An entry that this device has sent for its work and that is in the history of the storage.
+struct Arrived {
+    entry: EntryRef,
+    /// What the device has when that is so.
+    ours: Ours,
+}
+
+/// Whether an entry that this device has sent for its work is in the history of `theirs`.
 ///
 /// Example: Anna adds `2.txt` after entry 1, and the answer to her entry 2 gets lost. Her program goes
 /// on by entry 1. She deletes `2.txt`, and then the storage shows entry 2. Measured from entry 1 that
@@ -988,7 +1064,7 @@ async fn arrived<H: History>(
     memory: &Memory,
     ours: Option<&Ours>,
     theirs: &Checked,
-) -> Result<Option<(EntryRef, Ours)>, Halt> {
+) -> Result<Option<Box<Arrived>>, Halt> {
     let Some(Ours::Unsent { after, root }) = ours else {
         return Ok(None);
     };
@@ -999,15 +1075,17 @@ async fn arrived<H: History>(
             continue;
         }
         if let Walked::Yes(_) = Box::pin(walked(beside, entry, theirs)).await? {
-            let ours = if is_the_same_work {
-                Ours::At(entry.clone())
-            } else {
-                Ours::Unsent {
-                    after: Some(entry.clone()),
-                    root: *root,
-                }
-            };
-            return Ok(Some((*entry.entry(), ours)));
+            return Ok(Some(boxed(|| Arrived {
+                entry: *entry.entry(),
+                ours: if is_the_same_work {
+                    Ours::At(entry.clone())
+                } else {
+                    Ours::Unsent {
+                        after: Some(entry.clone()),
+                        root: *root,
+                    }
+                },
+            })));
         }
     }
     Ok(None)
@@ -1015,6 +1093,9 @@ async fn arrived<H: History>(
 
 /// Measures what a node shows, and changes nothing: the note as it is to be from now on, and what
 /// the head is for this device. `patience` is for the entries that a new device only notes.
+///
+/// It only fetches and compares. What comes out is put together by [`no_head`] and [`Measure::result`],
+/// which wait for nothing.
 async fn weigh<H: History>(
     beside: Beside<'_, H>,
     memory: &Memory,
@@ -1023,7 +1104,7 @@ async fn weigh<H: History>(
     patience: Duration,
 ) -> Measured {
     let Beside { space, restore, .. } = beside;
-    let memory = &memory.settled(ours);
+    let memory = &*boxed(|| memory.settled(ours));
     let mut weighed = memory.weigh(shown, restore, space);
     let Shown::Head {
         number,
@@ -1032,125 +1113,169 @@ async fn weigh<H: History>(
         ..
     } = *shown
     else {
-        let mut weighed = weighed?;
-        if let Some(epoch) = lost_with_all(beside, ours) {
-            weighed.open = Some(epoch);
-        }
-        let accepted = Accepted {
-            base: Base::empty(space, weighed.epoch),
-            theirs: None,
-            open: weighed.open,
-            stands: Stands::Sound(Common::Nothing),
-            ours: ours.cloned(),
-            arrived: None,
-            under_way: memory.under_way(ours),
-        };
-        return Ok((memory.after(weighed, None), Box::new(accepted)));
+        return Ok(no_head(beside, memory, weighed?, ours));
     };
     // When the note and the entry are both against it, the note is the better reason: it is what
     // this device knows by itself.
-    let because = |halt, weighed: &Result<Weighed, BadHead>| match weighed {
-        Err(why) => Halt::from(*why),
+    let because = |halt| match weighed {
+        Err(why) => Halt::from(why),
         Ok(_) => halt,
     };
     let named = match head {
         Ok(head) => *head.entry(),
         Err(why) => {
             let number = EntryNumber::new(number.get()).unwrap_or(EntryNumber::FIRST);
-            return Err(because(
-                Halt::Unsure(Unsure::Entry { number, why }),
-                &weighed,
-            ));
+            return Err(because(Halt::Unsure(Unsure::Entry { number, why })));
         }
     };
-    let taken = Box::pin(fetched(beside, &named, head))
-        .await
-        .map_err(|halt| because(halt, &weighed))?;
+    let taken = Box::pin(fetched(beside, &named, head)).await;
+    let taken = taken.map_err(because)?;
     let theirs = taken.entry();
 
     // After an announced restore too. The head alone does not show whether the history goes on from
     // the copy, or leaves out what is in there.
     let newest = memory.newest();
-    let came = match newest {
+    let newest_is = match newest {
         Some(newest) => {
             let came = Box::pin(came_from(beside, &newest.entry, theirs)).await;
-            Some(came.map_err(|halt| because(halt, &weighed))?)
+            Some(came.map_err(because)?)
         }
         None => None,
     };
-    let (mut note, newest_is) = came.map(|came| (came.note, came.ours)).unzip();
-    if let Some(Became::False(_)) = &newest_is {
+    let became = newest_is.as_ref().map(|came| &came.ours);
+    if let Some(Became::False(_)) = became {
         // The number of a head whose entry does not count is no number to hold on to: honest people
         // may have written another entry with the same one. That of an entry that was lost still
         // counts, because after a restore the storage goes on above it.
         weighed = memory.without_newest().weigh(shown, restore, space);
     }
     let mut weighed = weighed?;
-    if let Some(Became::Lost { epoch, .. } | Became::Misled(Misled { epoch, .. })) = &newest_is {
+    if let Some(Became::Lost { epoch, .. } | Became::Misled(Misled { epoch, .. })) = became {
         weighed.open = weighed.open.max(Some(*epoch));
     }
 
-    let (arrived, ours) = match Box::pin(arrived(beside, memory, ours, theirs)).await? {
-        Some((entry, ours)) => (Some(entry), Some(ours)),
-        None => (None, ours.cloned()),
-    };
-    let on = ours.as_ref().and_then(Ours::on);
-    let on_is = match (on, newest) {
-        (None, _) => None,
-        (Some(on), Some(newest)) if on.entry() == newest.entry.entry() => newest_is,
+    let arrived = Box::pin(arrived(beside, memory, ours, theirs)).await?;
+    let ours = arrived.as_ref().map(|arrived| &arrived.ours).or(ours);
+    let on = ours.and_then(Ours::on);
+    let is_newest = |on: &Remembered| newest.is_some_and(|it| it.entry.entry() == on.entry());
+    let older_is = match on {
         // The files of this device are older than its note, after a crash between the two. Or the
         // note was lost with the folder, and then what the program has written down stands for it.
-        (Some(on), _) => {
-            let came = Box::pin(came_from(beside, on, theirs)).await?;
-            note.get_or_insert(came.note);
-            Some(came.ours)
-        }
+        Some(on) if !is_newest(on) => Some(Box::pin(came_from(beside, on, theirs)).await?),
+        Some(_) | None => None,
     };
-    // The note may know of a restore already, and the files are from before it. So what the storage
-    // lost was not offered again yet.
-    let stands = match on_is {
-        None => Stands::Sound(Common::Nothing),
-        Some(Became::There) => Stands::Sound(Common::Ours),
-        Some(Became::False(fell)) => Stands::Fell(fell),
-        Some(Became::Lost {
-            epoch,
-            common,
-            deletions,
-        }) => {
-            weighed.open = weighed.open.max(Some(epoch));
-            Stands::Sound(match common {
-                Some(entry) => Common::Entry { entry, deletions },
-                None => Common::Nothing,
-            })
-        }
-        Some(Became::Misled(misled)) => {
-            weighed.open = weighed.open.max(Some(misled.epoch));
-            Stands::Misled(misled)
-        }
-    };
-    let entry = match note {
-        Some(note) => note,
+    let note = match newest_is.as_ref().or(older_is.as_ref()) {
+        Some(came) => boxed(|| came.note.clone()),
         None => Box::pin(looked_back(beside, theirs, patience)).await,
     };
-    let at = At {
+    let measure = Measure {
+        space,
         number,
         value,
-        entry,
-    };
-    let accepted = Accepted {
-        base: Base::at(space, at.clone(), taken.next()),
-        theirs: Some(theirs.clone()),
-        open: weighed.open,
-        stands,
-        under_way: memory.under_way(ours.as_ref()),
+        taken: &taken,
+        note,
+        weighed,
+        on_is: on.and(older_is.or(newest_is)),
         ours,
-        arrived,
+        arrived: arrived.as_ref().map(|arrived| arrived.entry),
     };
-    let mut after = memory.after(weighed, Some(at));
-    if let (Some(entry), Some(Ours::At(_))) = (&accepted.arrived, &accepted.ours) {
-        after = after.told(entry);
+    Ok(measure.result(memory))
+}
+
+/// What it is for this device that the space has no head.
+fn no_head<H>(
+    beside: Beside<'_, H>,
+    memory: &Memory,
+    mut weighed: Weighed,
+    ours: Option<&Ours>,
+) -> (Box<Memory>, Box<Accepted>) {
+    if let Some(epoch) = lost_with_all(beside, ours) {
+        weighed.open = Some(epoch);
     }
-    Ok((after, Box::new(accepted)))
+    let accepted = Accepted {
+        base: Base::empty(beside.space, weighed.epoch),
+        theirs: None,
+        open: weighed.open,
+        stands: Stands::Sound(Common::Nothing),
+        ours: ours.cloned(),
+        arrived: None,
+        under_way: memory.under_way(ours),
+    };
+    let after = memory.after(weighed, None);
+    (Box::new(after), Box::new(accepted))
+}
+
+/// All that was found out about a head that this device takes.
+struct Measure<'a> {
+    space: SpaceId,
+    number: Version,
+    value: Hash48,
+    taken: &'a Taken,
+    /// What this device writes down about its entry.
+    note: Box<Remembered>,
+    weighed: Weighed,
+    /// The entry on which the files of this device stand. None: they stand on none.
+    on_is: Option<Box<Came>>,
+    ours: Option<&'a Ours>,
+    arrived: Option<EntryRef>,
+}
+
+impl Measure<'_> {
+    /// The note as it is to be from now on, and what the head is for this device.
+    fn result(self, memory: &Memory) -> (Box<Memory>, Box<Accepted>) {
+        let Measure {
+            space,
+            number,
+            value,
+            taken,
+            note,
+            mut weighed,
+            on_is,
+            ours,
+            arrived,
+        } = self;
+        // The note may know of a restore already, and the files are from before it. So what the
+        // storage lost was not offered again yet.
+        let stands = match on_is.map(|came| came.ours) {
+            None => Stands::Sound(Common::Nothing),
+            Some(Became::There) => Stands::Sound(Common::Ours),
+            Some(Became::False(fell)) => Stands::Fell(fell),
+            Some(Became::Lost {
+                epoch,
+                common,
+                deletions,
+            }) => {
+                weighed.open = weighed.open.max(Some(epoch));
+                Stands::Sound(match common {
+                    Some(entry) => Common::Entry { entry, deletions },
+                    None => Common::Nothing,
+                })
+            }
+            Some(Became::Misled(misled)) => {
+                weighed.open = weighed.open.max(Some(misled.epoch));
+                Stands::Misled(misled)
+            }
+        };
+        let at = At {
+            number,
+            value,
+            entry: *note,
+        };
+        let mut after = memory.after(weighed, Some(at.clone()));
+        if let (Some(entry), Some(Ours::At(_))) = (&arrived, ours) {
+            after = after.told(entry);
+        }
+        let accepted = Accepted {
+            base: Base::at(space, at, taken.next()),
+            theirs: Some(taken.entry().clone()),
+            open: weighed.open,
+            stands,
+            ours: ours.cloned(),
+            arrived,
+            under_way: memory.under_way(ours),
+        };
+        (Box::new(after), Box::new(accepted))
+    }
 }
 
 /// Whether this device is the reason, and not the storage.

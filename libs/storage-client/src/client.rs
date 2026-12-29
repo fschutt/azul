@@ -45,8 +45,9 @@ use crate::{
 /// its tasks in an `Arc`.
 ///
 /// A call needs less than 256 KiB of the stack of the thread that waits for it, also in a debug build.
-/// That is half of what a second thread has on macOS and iOS. The threads of the runtime need their
-/// ordinary size: they check and make the signatures.
+/// That is half of what a second thread has on macOS and iOS. About 130 KiB of it is the check of one
+/// signature: that of a log entry is checked on the thread that waits, in a release build too. The
+/// threads of the runtime need their ordinary size: they check the other signatures and make them.
 pub struct Client {
     pub(crate) limits: Limits,
     pub(crate) tasks: Arc<Tasks>,
