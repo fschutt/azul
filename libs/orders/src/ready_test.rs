@@ -6,6 +6,7 @@ use super::*;
 use crate::{
     frame::Facts,
     send::Login,
+    server::Fails,
     testing::keys,
     testkit::{wire, Line, Program, Toy, Wire},
     ClaimNo, Unsure,
@@ -102,6 +103,13 @@ fn an_older_version_with_the_same_orders_is_replaced_too() {
     let (known, came) = takes(run(&wire, &keys, Some(known)));
     assert_eq!((came, wire.used()), (Came::Older { version: older }, ["order", "-sm"].map(str::to_string).to_vec()));
 
+    // the machine does not take it, because it does not start there
+    put("an old program");
+    *wire.bed.machine.says.borrow_mut() = Err(Fails::NotStarted);
+    let (known, came) = takes(run(&wire, &keys, Some(known)));
+    assert_eq!((came, wire.used()), (Came::Older { version: older }, ["order", "-sm", "order"].map(str::to_string).to_vec()));
+    assert_eq!(wire.bed.text("/usr/local/bin/toy"), "an old program");
+
     // the source cannot be reached
     put("an old program");
     let sender = Sender { way: &wire, login: Login::Root, keys: &keys };
@@ -118,6 +126,8 @@ fn an_older_version_with_the_same_orders_is_replaced_too() {
     // with other orders the old one cannot go on
     wire.version.set(Toy::VERSION - 1);
     assert_eq!(ready::<Toy, _, _>(&sender, Some(known), &none, &mut OsRng), Ready::NoFile("no network"));
+    *wire.bed.machine.says.borrow_mut() = Err(Fails::NotStarted);
+    assert_eq!(run(&wire, &keys, Some(known)), Ready::NotReplaced(Sent::Ended(Ended::No(frame::No::ProgramFails))));
 }
 
 /// Somebody who signs in as another user than root starts the program through `sudo`, and `sudo` ends with 1 when there is none.

@@ -255,6 +255,28 @@ fn a_port_that_the_kernel_still_has_open_is_not_called_closed() {
     assert_eq!(around(&bed).firewall, Firewall::On { open: ports(&[22]) });
 }
 
+/// The program was replaced by a version that writes the same rules in other words.
+#[test]
+fn a_firewall_from_an_older_version_still_takes_orders() {
+    let bed = Bed::new("root-older-rules");
+    bed.listen(&[("sshd", "00000000", 22), ("azproxy", "00000000", 443)]);
+    let Ended::Done(Done::LockedDown { .. }) = lock_down(&bed, &[]) else { panic!() };
+    keep(&bed, bed.owned.now());
+    let text = firewall::of_another_version(&Rules { ssh: BTreeSet::from([22]), open: BTreeSet::new() });
+    bed.owned.bed.put(RULES, &text);
+    *bed.server.kernel.borrow_mut() = Some(text.clone());
+    assert_eq!(around(&bed).firewall, Firewall::Differs { open: ports(&[22]) });
+    // a lock down that nobody confirms brings the older file back, and the kernel takes it
+    let Ended::Done(Done::LockedDown { .. }) = lock_down(&bed, &[443]) else { panic!() };
+    let of = bed.owned.now();
+    bed.owned.bed.later(LIMIT);
+    assert_eq!(bed.owned.timer(), Ok(Undo::CameBack { of }));
+    assert_eq!((bed.owned.bed.text(RULES), bed.server.kernel.borrow().clone()), (text.clone(), Some(text)));
+    // the next change writes it anew
+    assert_eq!(bed.owned.own(Order::OpenPort { port: tcp(443) }), Ended::Done(Done::PortOpen { others: BTreeSet::new() }));
+    assert_eq!(around(&bed).firewall, Firewall::On { open: ports(&[22, 443]) });
+}
+
 #[test]
 fn rules_that_somebody_changed_or_cleared_are_seen() {
     let bed = Bed::new("root-hand");
