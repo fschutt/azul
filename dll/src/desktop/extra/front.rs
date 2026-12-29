@@ -9,7 +9,7 @@
 //!   there it is always this one.
 //! - A run of tests has no desktop: the focus that its script gives and takes.
 
-use azul_layout::{desktop::file_picker, managers::away::{ForeignDialog, InFront}};
+use azul_layout::managers::away::{ForeignDialog, InFront};
 
 /// What the system says now. On the thread of the event loop.
 #[must_use]
@@ -21,9 +21,17 @@ pub fn ask() -> InFront {
 }
 
 /// Whether a file dialog of another program is open for this one.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[must_use]
 pub fn dialog() -> ForeignDialog {
-    if file_picker::is_open() { ForeignDialog::Open } else { ForeignDialog::None }
+    if azul_layout::desktop::file_picker::is_open() { ForeignDialog::Open } else { ForeignDialog::None }
+}
+
+/// A phone has no file dialog of ours (`azul_layout::desktop::file_picker` is left out there).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[must_use]
+pub const fn dialog() -> ForeignDialog {
+    ForeignDialog::None
 }
 
 #[cfg(target_os = "macos")]
