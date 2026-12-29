@@ -1,4 +1,4 @@
-//! What this computer remembers of the servers' rows.
+//! What this computer remembers of the rows of the servers and the clusters.
 //!
 //! A signature has no end. Example: server n3 is replaced and its row is deleted. Whoever can write
 //! the control database kept a copy of the row and puts it back: the signature on it is still good,
@@ -9,6 +9,11 @@
 //! removal from the signed word in the database (`node_removed:3`), or because it made the removal
 //! itself. The memory is a file in the configuration folder of this computer, where a writer of the
 //! database cannot change it.
+//!
+//! A row can also be deleted and never come back. Example: the row of a cluster is gone, and the next
+//! `azctl lb sync` would delete the load balancer of that cluster, since none of ours needs it. So
+//! azctl also remembers which servers and clusters there were, and a step that needs all of them stops when one
+//! is missing.
 //!
 //! A computer that sees an environment for the first time takes every row with a good signature: it
 //! has seen no newer one yet.
@@ -28,7 +33,7 @@ use super::env::Env;
 use super::file_lock::{FileLock, NotTaken};
 use super::signed::NotOurs;
 
-/// The servers this computer has seen.
+/// The servers and clusters this computer has seen.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Seen {
@@ -36,6 +41,12 @@ pub struct Seen {
     versions: BTreeMap<i64, i64>,
     /// The numbers of the servers that were removed. A number is never given twice.
     removed: BTreeSet<i64>,
+    /// The numbers of the clusters. azctl has no command that removes one.
+    #[serde(default)]
+    clusters: BTreeSet<i64>,
+    /// The numbers of clusters whose rows are gone with the owner's word. They are not given again.
+    #[serde(default)]
+    forgotten: BTreeSet<i64>,
     /// For every line of images the lowest version that a signed image still allows.
     #[serde(default)]
     floors: BTreeMap<String, String>,
@@ -78,6 +89,49 @@ impl Seen {
             .filter(|id| !there.contains(id) && !self.removed.contains(id))
             .copied()
             .collect()
+    }
+
+    /// Takes in the row of cluster `id`, which has a good signature.
+    pub fn cluster(&mut self, id: i64) {
+        self.forgotten.remove(&id);
+        self.clusters.insert(id);
+    }
+
+    /// Whether a row of cluster `id` counted here before.
+    #[must_use]
+    pub fn knows_cluster(&self, id: i64) -> bool {
+        self.clusters.contains(&id)
+    }
+
+    /// The clusters this computer has seen that are not in `there`: somebody deleted their rows.
+    #[must_use]
+    pub fn gone_clusters(&self, there: &[i64]) -> Vec<i64> {
+        self.clusters
+            .iter()
+            .filter(|id| !there.contains(id))
+            .copied()
+            .collect()
+    }
+
+    /// Cluster `id` is not missed any more: the owner set the database back to a state without it.
+    pub fn forget_cluster(&mut self, id: i64) {
+        self.clusters.remove(&id);
+        self.forgotten.insert(id);
+    }
+
+    /// The highest number a server had that this computer knows of, the removed ones included; 0
+    /// when it knows none.
+    #[must_use]
+    pub fn highest_server(&self) -> i64 {
+        let seen = self.versions.last_key_value().map(|(id, _)| *id);
+        seen.max(self.removed.last().copied()).unwrap_or(0)
+    }
+
+    /// The highest number a cluster had that this computer knows of; 0 when it knows none.
+    #[must_use]
+    pub fn highest_cluster(&self) -> i64 {
+        let seen = self.clusters.last().copied();
+        seen.max(self.forgotten.last().copied()).unwrap_or(0)
     }
 
     /// Takes in the lowest version that a signed manifest of the image line `slug` names; the

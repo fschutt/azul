@@ -139,7 +139,11 @@ fn a_changed_row_is_none_of_ours() {
 fn a_name_or_an_address_that_is_none_is_refused_at_the_read() {
     let dir = tempfile::tempdir().expect("a folder");
     with_two_servers(dir.path(), |ctl| async move {
-        for (id, name) in [(3, "../../live/token"), (4, "$(reboot)"), (5, "-oProxyCommand")] {
+        for (id, name) in [
+            (3, "../../live/token"),
+            (4, "$(reboot)"),
+            (5, "-oProxyCommand"),
+        ] {
             let node = Node {
                 name: name.to_string(),
                 ..server(id)
@@ -211,6 +215,89 @@ fn a_deleted_row_stops_what_needs_every_server() {
         let e = ctl.all_nodes(None).await.expect_err("n2 is missing");
         assert_eq!(out::kind_of(&e), out::REFUSED);
         assert!(format!("{e:#}").contains("server number 2"), "{e:#}");
+        // for one cluster too: its free places and its map are read off the list
+        assert_eq!(kind(ctl.all_nodes(Some(1)).await), out::REFUSED);
+    });
+}
+
+/// He deletes the row of a cluster. The step that matches the load balancers with the clusters would
+/// delete the load balancer and the DNS records of the one that is missing.
+#[test]
+fn a_deleted_cluster_stops_what_needs_every_cluster() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        assert_eq!(ctl.all_blocks().await.expect("b1").len(), 1);
+        write(&ctl, "delete from blocks where id = 1").await;
+        let e = ctl.all_blocks().await.expect_err("b1 is missing");
+        assert_eq!(out::kind_of(&e), out::REFUSED);
+        assert!(format!("{e:#}").contains("cluster number 1"), "{e:#}");
+        // its number is not given to the next one
+        assert_eq!(ctl.next_block_id().await.expect("a number"), 2);
+        // the owner set the database back himself, to a state without the cluster
+        let answer = strangers::run(&ctl, Step::TakeBack, true, true)
+            .await
+            .expect("a plan");
+        assert!(
+            answer.text().contains("cluster 1 (no row)"),
+            "{}",
+            answer.text()
+        );
+        assert_eq!(
+            kind(ctl.all_blocks().await),
+            out::REFUSED,
+            "a plan changes nothing"
+        );
+        strangers::run(&ctl, Step::TakeBack, false, true)
+            .await
+            .expect("taken back");
+        assert!(ctl.all_blocks().await.expect("no cluster").is_empty());
+        assert_eq!(ctl.next_block_id().await.expect("a number"), 2);
+    });
+}
+
+/// He plants rows before a backup is made: an old version of n2, and a server that never was. The
+/// owner restores the backup. Neither row may change what this computer remembers.
+#[test]
+fn a_planted_row_in_a_backup_changes_no_memory() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        write(&ctl, "delete from nodes").await;
+        put(&ctl, &master(), &server(1), 20).await;
+        put(&ctl, &master(), &server(2), 20).await;
+        assert_eq!(names(&ctl).await, ["n1", "n2"]);
+        // what the restore wrote: n1 as it was before, and the two planted rows
+        write(&ctl, "delete from nodes").await;
+        put(&ctl, &master(), &server(1), 10).await;
+        put(&ctl, &MasterKey::new(0, [9; 32]), &server(2), 1).await;
+        put(&ctl, &MasterKey::new(0, [9; 32]), &server(77), 1).await;
+        ctl.take_restored()
+            .await
+            .expect("the memory follows the backup");
+        assert_eq!(names(&ctl).await, ["n1"], "the restored row of n1 counts");
+        // an old row of n2 with our signature counts no more than before
+        write(&ctl, "delete from nodes where id in (2, 77)").await;
+        put(&ctl, &master(), &server(2), 10).await;
+        assert_eq!(why(&ctl, 2).await, Some(NotOurs::Older));
+        // and nobody misses the server that never was
+        write(&ctl, "delete from nodes where id = 2").await;
+        put(&ctl, &master(), &server(2), 20).await;
+        assert_eq!(ctl.all_nodes(None).await.expect("n1 and n2").len(), 2);
+    });
+}
+
+/// He deletes the last row and empties the table in which SQLite counts the numbers it gave. A new
+/// server with the number of an old one would be taken for it.
+#[test]
+fn a_number_is_given_once_although_the_database_forgot_it() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        assert_eq!(names(&ctl).await, ["n1", "n2"]);
+        write(&ctl, "delete from nodes").await;
+        write(&ctl, "delete from sqlite_sequence").await;
+        assert_eq!(ctl.next_node_id().await.expect("a number"), 3);
+        // the number of a server that was removed is not free either
+        ctl.seen.change(|seen| seen.remove(9)).await.expect("kept");
+        assert_eq!(ctl.next_node_id().await.expect("a number"), 10);
     });
 }
 
@@ -227,7 +314,11 @@ fn an_emptied_table_of_generations_makes_no_row_ours_and_signs_none() {
         assert_eq!(kind(ctl.row_signers().await), out::REFUSED);
         assert_eq!(kind(ctl.signer().await), out::REFUSED);
         assert_eq!(kind(ctl.ensure_generations(&master()).await), out::REFUSED);
-        assert_eq!(names(&ctl).await, ["n1", "n2"], "the keychain says who counts");
+        assert_eq!(
+            names(&ctl).await,
+            ["n1", "n2"],
+            "the keychain says who counts"
+        );
         assert_eq!(why(&ctl, 8).await, Some(NotOurs::Signature));
         // and with his own key in the place of ours
         let his = GenerationRow::root(&MasterKey::new(0, [9; 32]), 1);
@@ -249,7 +340,11 @@ fn without_a_token_master_no_row_counts() {
     let dir = tempfile::tempdir().expect("a folder");
     with_db_vars(dir.path(), "trial", &[], |ctl| async move {
         ctl.apply_schema().await.expect("the schema");
-        assert!(ctl.nodes(None).await.expect("no rows, no question").is_empty());
+        assert!(ctl
+            .nodes(None)
+            .await
+            .expect("no rows, no question")
+            .is_empty());
         put(&ctl, &master(), &server(1), 1).await;
         assert_eq!(kind(ctl.nodes(None).await), out::NOT_CONFIGURED);
         assert_eq!(kind(ctl.node_by_name("n1").await), out::NOT_CONFIGURED);
@@ -265,12 +360,24 @@ fn removing_the_strangers_leaves_our_own_servers_alone() {
         assert_eq!(names(&ctl).await, ["n1", "n2"]);
         put(&ctl, &MasterKey::new(0, [9; 32]), &server(9), 1).await;
         write(&ctl, "update nodes set box_pubkey = 'his' where id = 2").await;
-        let answer = strangers::run(&ctl, Step::Remove, true, true).await.expect("a plan");
+        let answer = strangers::run(&ctl, Step::Remove, true, true)
+            .await
+            .expect("a plan");
         assert!(answer.text().contains("9 n9"), "{}", answer.text());
-        assert_eq!(why(&ctl, 9).await, Some(NotOurs::Signature), "a plan deletes no row");
-        strangers::run(&ctl, Step::Remove, false, true).await.expect("removed");
+        assert_eq!(
+            why(&ctl, 9).await,
+            Some(NotOurs::Signature),
+            "a plan deletes no row"
+        );
+        strangers::run(&ctl, Step::Remove, false, true)
+            .await
+            .expect("removed");
         assert_eq!(why(&ctl, 9).await, None);
-        assert_eq!(why(&ctl, 2).await, Some(NotOurs::Signature), "n2's row is still there");
+        assert_eq!(
+            why(&ctl, 2).await,
+            Some(NotOurs::Signature),
+            "n2's row is still there"
+        );
         assert_eq!(names(&ctl).await, ["n1"]);
     });
 }
@@ -287,7 +394,9 @@ fn the_owner_who_set_the_database_back_takes_the_older_rows() {
         write(&ctl, "delete from nodes").await;
         put(&ctl, &master(), &server(1), 10).await;
         assert!(names(&ctl).await.is_empty());
-        strangers::run(&ctl, Step::TakeBack, false, true).await.expect("taken back");
+        strangers::run(&ctl, Step::TakeBack, false, true)
+            .await
+            .expect("taken back");
         assert_eq!(names(&ctl).await, ["n1"]);
         assert_eq!(ctl.all_nodes(None).await.expect("n2 is forgotten").len(), 1);
     });

@@ -31,6 +31,7 @@ use super::config::secret_name;
 use super::control::Ctl;
 use super::keychain;
 use super::out;
+use super::seen::Seen;
 
 /// A row of the control database that carries a signature of this keychain's token master, or of the
 /// next one of a rotation that was cut off.
@@ -115,6 +116,31 @@ pub struct Stranger {
 pub struct Found<T> {
     pub ours: Vec<Signed<T>>,
     pub strangers: Vec<Stranger>,
+}
+
+impl<T: Kept> Found<T> {
+    /// The numbers of all its rows, whoever wrote them.
+    fn numbers(&self) -> Vec<i64> {
+        let ours = self.ours.iter().map(|row| row.id());
+        ours.chain(self.strangers.iter().map(|s| s.id)).collect()
+    }
+}
+
+/// Which table a row is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Of {
+    Server,
+    Cluster,
+}
+
+/// A row that is not as azctl left it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Odd {
+    /// It is there and none of ours.
+    Stranger(Of, Stranger),
+    /// The row with this number is gone.
+    Gone(Of, i64),
 }
 
 /// What the name of a server or of a cluster looks like: `n1`, `block-eu-2`. The names stand in
@@ -275,6 +301,17 @@ impl Ctl {
         Ok(found)
     }
 
+    /// The clusters of one statement: each row checked, and kept in this computer's memory.
+    async fn clusters(&self, sql: &str, args: Vec<Value>) -> anyhow::Result<Found<Block>> {
+        let found = self.found::<Block>(sql, args).await?;
+        if !found.ours.is_empty() {
+            self.seen
+                .change(|seen| found.ours.iter().for_each(|b| seen.cluster(b.id)))
+                .await?;
+        }
+        Ok(found)
+    }
+
     /// The servers of one statement: each row checked, and asked of this computer's memory.
     async fn servers(&self, sql: &str, args: Vec<Value>) -> anyhow::Result<Found<Node>> {
         let Found {
@@ -373,26 +410,29 @@ impl Ctl {
 
     /// Our clusters, in the order they were made.
     pub async fn blocks(&self) -> anyhow::Result<Vec<Signed<Block>>> {
-        Ok(self.told(
-            self.found("select * from blocks order by id", vec![])
-                .await?,
-        ))
+        Ok(self.told(self.found_blocks().await?))
+    }
+
+    async fn found_blocks(&self) -> anyhow::Result<Found<Block>> {
+        self.clusters("select * from blocks order by id", vec![])
+            .await
     }
 
     /// [`Ctl::blocks`] for a step that takes the list for all clusters there are: it deletes the
-    /// load balancer of every other one.
+    /// load balancer of every other one. A row that is none of ours stops it, and so does a row that
+    /// is gone.
     pub async fn all_blocks(&self) -> anyhow::Result<Vec<Signed<Block>>> {
-        Ctl::whole(
-            self.found("select * from blocks order by id", vec![])
-                .await?,
-        )
+        let blocks = Ctl::whole(self.found_blocks().await?)?;
+        let there: Vec<i64> = blocks.iter().map(|b| b.id).collect();
+        none_gone::<Block>(&self.seen.read(|seen| seen.gone_clusters(&there))?)?;
+        Ok(blocks)
     }
 
     /// The cluster named `name`, if there is one. A read that failed is the error: a step that makes
     /// the cluster when there is none must not make it then (X-DELTA-OPS-CMD-6).
     pub async fn block_row(&self, name: &str) -> anyhow::Result<Option<Signed<Block>>> {
         Ctl::one(
-            self.found("select * from blocks where name = ?", args![name])
+            self.clusters("select * from blocks where name = ?", args![name])
                 .await?,
         )
     }
@@ -407,7 +447,7 @@ impl Ctl {
     /// The cluster with the number `id`: what a bucket or a drive names.
     pub async fn block_by_id(&self, id: i64) -> anyhow::Result<Signed<Block>> {
         Ctl::one(
-            self.found("select * from blocks where id = ?", args![id])
+            self.clusters("select * from blocks where id = ?", args![id])
                 .await?,
         )?
         .ok_or_else(|| out::err(out::NOT_FOUND, format!("no block {id}")))
@@ -439,32 +479,57 @@ impl Ctl {
     /// that is none of ours stops it, since a server of ours whose row somebody spoiled would be
     /// missing in the list. So does a row that is gone: this computer saw the server, and no signed
     /// word says that it was removed.
+    ///
+    /// The whole table is read for one cluster too: whether a deleted row was of this cluster
+    /// is not known, since the memory has only the server's number.
     pub async fn all_nodes(&self, block_id: Option<i64>) -> anyhow::Result<Vec<Signed<Node>>> {
-        let nodes = Ctl::whole(self.found_nodes(block_id).await?)?;
-        if block_id.is_none() {
-            let there: Vec<i64> = nodes.iter().map(|n| n.id).collect();
-            let gone = self.seen.read(|seen| seen.gone(&there))?;
-            if let Some(id) = gone.first() {
-                return Err(out::err(
-                    out::REFUSED,
-                    format!(
-                        "the row of server number {id} is gone from the control database, and it was not removed with azctl. This step needs to know every server, so it changes nothing. Put the row back from a backup (`azctl backup restore`), or, when the server is really gone: `azctl node strangers --take-back`"
-                    ),
-                ));
-            }
+        let mut nodes = Ctl::whole(self.found_nodes(None).await?)?;
+        let there: Vec<i64> = nodes.iter().map(|n| n.id).collect();
+        none_gone::<Node>(&self.seen.read(|seen| seen.gone(&there))?)?;
+        if let Some(block) = block_id {
+            nodes.retain(|n| n.block_id == block);
         }
         Ok(nodes)
     }
 
-    /// The rows of servers that are none of ours, and the numbers of the servers this computer saw
-    /// whose rows are gone although nobody removed them with azctl: what `azctl node strangers`
-    /// shows.
-    pub(super) async fn strange_servers(&self) -> anyhow::Result<(Vec<Stranger>, Vec<i64>)> {
-        let found = self.found_nodes(None).await?;
-        let ours = found.ours.iter().map(|n| n.id);
-        let there: Vec<i64> = ours.chain(found.strangers.iter().map(|s| s.id)).collect();
-        let gone = self.seen.read(|seen| seen.gone(&there))?;
-        Ok((found.strangers, gone))
+    /// The rows of servers and clusters that are none of ours, and those that are gone although this
+    /// computer saw them and azctl did not remove them: what `azctl node strangers` shows.
+    pub(super) async fn odd_rows(&self) -> anyhow::Result<Vec<Odd>> {
+        let nodes = self.found_nodes(None).await?;
+        let blocks = self.found_blocks().await?;
+        let (servers, clusters) = (nodes.numbers(), blocks.numbers());
+        let (gone_servers, gone_clusters) = self
+            .seen
+            .read(|seen| (seen.gone(&servers), seen.gone_clusters(&clusters)))?;
+        let mut odd = Vec::new();
+        for (of, strangers, gone) in [
+            (Of::Server, nodes.strangers, gone_servers),
+            (Of::Cluster, blocks.strangers, gone_clusters),
+        ] {
+            odd.extend(strangers.into_iter().map(|s| Odd::Stranger(of, s)));
+            odd.extend(gone.into_iter().map(|id| Odd::Gone(of, id)));
+        }
+        Ok(odd)
+    }
+
+    /// The control database was just written from a backup, so its rows are as old as the backup.
+    /// This computer saw newer ones, and takes these from now on. Only the rows that carry our
+    /// signature say which: somebody may have planted a row before the backup was made.
+    pub(super) async fn take_restored(&self) -> anyhow::Result<()> {
+        let nodes = self
+            .found::<Node>("select * from nodes", vec![])
+            .await?
+            .ours;
+        let blocks = self
+            .found::<Block>("select * from blocks", vec![])
+            .await?
+            .ours;
+        self.seen
+            .change(|seen| {
+                nodes.iter().for_each(|n| seen.restored(n.id, n.version));
+                blocks.iter().for_each(|b| seen.cluster(b.id));
+            })
+            .await
     }
 
     /// The server named `name`, if there is one; a read that failed is the error, as in
@@ -495,16 +560,9 @@ impl Ctl {
     /// The servers with the numbers `ids`, and beside them the rows that are none of ours: they get
     /// no key.
     pub async fn nodes_by_id(&self, ids: &[i64]) -> anyhow::Result<Found<Node>> {
-        let list = ids
-            .iter()
-            .map(i64::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        self.servers(
-            &format!("select * from nodes where id in ({list})"),
-            vec![],
-        )
-        .await
+        let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        self.servers(&format!("select * from nodes where id in ({list})"), vec![])
+            .await
     }
 
     /// The servers that hold the key of `block`: its own, and those of the other clusters it was
@@ -518,7 +576,9 @@ impl Ctl {
     }
 
     /// The number of the next server. A number is never given twice, the number of a server that is
-    /// gone included: its status, its reports and its place in the map are filed under it.
+    /// gone included: its status, its reports and its place in the map are filed under it. The
+    /// database can forget a number, when somebody deletes the last row and empties
+    /// `sqlite_sequence`; this computer knows it still.
     pub(super) async fn next_node_id(&self) -> anyhow::Result<i64> {
         let highest = self
             .number("select coalesce(max(id), 0) as n from nodes")
@@ -530,15 +590,16 @@ impl Ctl {
             Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => 0,
             Err(e) => return Err(e.into()),
         };
-        next_after(highest.max(given))
+        let known = self.seen.read(Seen::highest_server)?;
+        next_after(highest.max(given).max(known))
     }
 
-    /// The number of the next cluster.
+    /// The number of the next cluster, also one that no cluster had before.
     pub(super) async fn next_block_id(&self) -> anyhow::Result<i64> {
-        next_after(
-            self.number("select coalesce(max(id), 0) as n from blocks")
-                .await?,
-        )
+        let highest = self
+            .number("select coalesce(max(id), 0) as n from blocks")
+            .await?;
+        next_after(highest.max(self.seen.read(Seen::highest_cluster)?))
     }
 
     async fn number(&self, sql: &str) -> anyhow::Result<i64> {
@@ -565,6 +626,23 @@ fn next_after(highest: i64) -> anyhow::Result<i64> {
             format!("a row of the control database has the number {highest}, after which none is left: somebody else wrote it. Remove it first"),
         ))
     }
+}
+
+/// Whether every row this computer saw is still there: `gone` are the numbers of those that are not.
+///
+/// # Errors
+/// One is gone: somebody deleted it without azctl.
+fn none_gone<T: Kept>(gone: &[i64]) -> anyhow::Result<()> {
+    let Some(id) = gone.first() else {
+        return Ok(());
+    };
+    let what = T::WHAT;
+    Err(out::err(
+        out::REFUSED,
+        format!(
+            "the row of {what} number {id} is gone from the control database, and azctl did not remove it. This step needs to know every {what}, so it changes nothing. Put the row back from a backup (`azctl backup restore`), or, when the {what} is really gone: `azctl node strangers --take-back`"
+        ),
+    ))
 }
 
 /// What the operator reads about a row azctl leaves out.

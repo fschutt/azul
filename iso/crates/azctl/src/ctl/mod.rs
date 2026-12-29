@@ -3310,8 +3310,8 @@ pub enum NodeCmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// The rows of servers in the control database that azctl leaves out, because somebody else wrote
-    /// them or put them back; and the servers whose rows are gone.
+    /// The rows of servers and clusters in the control database that azctl leaves out, because somebody
+    /// else wrote them or put them back; and the servers and clusters whose rows are gone.
     Strangers {
         /// Delete the rows that somebody else wrote. No server is cancelled or erased.
         #[arg(long, conflicts_with = "take_back")]

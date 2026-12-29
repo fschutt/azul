@@ -401,7 +401,7 @@ Commands:
   move              Move a node to another server keeping its identity (§7.14); --keep-data keeps the moved disks' contents
   set-site          Record which site a node stands at, which image it boots and which datacenter (building) it stands in (as the provider names the building; the failure domain of `block placement`)
   sync-datacenters  Every node's datacenter from the server providers' lists, by IPv4
-  strangers         The rows of servers in the control database that azctl leaves out, because somebody else wrote them or put them back; and the servers whose rows are gone
+  strangers         The rows of servers and clusters in the control database that azctl leaves out, because somebody else wrote them or put them back; and the servers and clusters whose rows are gone
   reset             A reset at the node's provider, by node name (software, `--hard` for hardware)
   rescue            Boot a node into the rescue system for manual work
   replace           Provision a new server into a dead node's slot and change the membership
@@ -607,7 +607,7 @@ Options:
 
 #### `azctl node strangers`
 
-The rows of servers in the control database that azctl leaves out, because somebody else wrote them or put them back; and the servers whose rows are gone
+The rows of servers and clusters in the control database that azctl leaves out, because somebody else wrote them or put them back; and the servers and clusters whose rows are gone
 
 ```
 azctl node strangers [OPTIONS]

@@ -1,17 +1,19 @@
-//! `azctl node strangers`: the rows of `nodes` that azctl leaves out, and what the operator does
-//! about them.
+//! `azctl node strangers`: the rows of servers and clusters that azctl leaves out, and what the
+//! operator does about them.
 //!
 //! Example: somebody wrote a row with his own server into the control database. Every command leaves
 //! the row out and says so, until the operator deletes it here with `--remove`. The other way round,
 //! `--take-back` is for a database that the owner himself set back to an older state: then this
 //! computer remembers newer rows than there are, and would leave its own servers out.
 
+use azlin_proto::args;
+use azlin_proto::hrana::Stmt;
 use serde::Serialize;
 
 use super::config;
 use super::control::Ctl;
 use super::out;
-use super::signed::{NotOurs, Stranger};
+use super::signed::{NotOurs, Odd, Of, Stranger};
 
 /// What to do with the rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,14 +22,15 @@ pub enum Step {
     List,
     /// Delete the rows that somebody else wrote.
     Remove,
-    /// Take the older rows of our servers, and forget the servers whose rows are gone.
+    /// Take the older rows of our servers, and forget the servers and clusters whose rows are gone.
     TakeBack,
 }
 
 /// One row in the answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Shown {
-    /// The server's number.
+    what: Of,
+    /// The number of the server or the cluster.
     id: i64,
     /// The name in the row; none where the row is gone.
     name: Option<String>,
@@ -40,22 +43,63 @@ pub struct Shown {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Answer {
     dry_run: bool,
-    servers: Vec<Shown>,
+    rows: Vec<Shown>,
+}
+
+impl Shown {
+    fn of(odd: &Odd, done: bool) -> Shown {
+        match odd {
+            Odd::Stranger(what, s) => Shown {
+                what: *what,
+                id: s.id,
+                name: Some(s.name.clone()),
+                why: s.why.to_string(),
+                done,
+            },
+            Odd::Gone(what, id) => Shown {
+                what: *what,
+                id: *id,
+                name: None,
+                why: format!(
+                    "this computer saw the {}, and its row was deleted without azctl",
+                    word(*what)
+                ),
+                done,
+            },
+        }
+    }
+
+    /// How the question calls it.
+    fn named(&self) -> String {
+        let what = word(self.what);
+        match &self.name {
+            Some(name) => format!("{what} {name:?} (number {})", self.id),
+            None => format!("{what} number {}", self.id),
+        }
+    }
+}
+
+fn word(of: Of) -> &'static str {
+    match of {
+        Of::Server => "server",
+        Of::Cluster => "cluster",
+    }
 }
 
 impl Answer {
     /// The answer as text.
     #[must_use]
     pub fn text(&self) -> String {
-        if self.servers.is_empty() {
-            return "every server's row is ours\n".to_string();
+        if self.rows.is_empty() {
+            return "every row of a server or a cluster is ours\n".to_string();
         }
-        self.servers
+        self.rows
             .iter()
             .map(|s| {
                 format!(
-                    "{}{} {}: {}\n",
+                    "{}{} {} {}: {}\n",
                     if s.done { "done: " } else { "" },
+                    word(s.what),
                     s.id,
                     s.name.as_deref().unwrap_or("(no row)"),
                     s.why
@@ -65,7 +109,7 @@ impl Answer {
     }
 }
 
-/// Whether `step` is for the row `s`, of a server this computer `knows` or does not.
+/// Whether `step` is for the row `s`, of a server or cluster this computer `knows` or does not.
 fn takes(step: Step, s: &Stranger, knows: bool) -> bool {
     match (step, s.why) {
         (Step::List, _) => false,
@@ -81,87 +125,87 @@ fn takes(step: Step, s: &Stranger, knows: bool) -> bool {
 
 /// The question before `step`, naming every row.
 fn question(step: Step, env: &str, rows: &[Shown]) -> String {
-    let named = rows
-        .iter()
-        .map(|s| match &s.name {
-            Some(name) => format!("{name:?} (number {})", s.id),
-            None => format!("number {}", s.id),
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+    let named = rows.iter().map(Shown::named).collect::<Vec<_>>().join(", ");
     match step {
         Step::List | Step::Remove => format!(
-            "Delete these rows of servers from the control database of {env}: {named}? No server is cancelled or erased"
+            "Delete these rows from the control database of {env}: {named}? No server is cancelled or erased"
         ),
         Step::TakeBack => format!(
-            "Did you set the control database of {env} back yourself? If so, azctl takes these servers as the database now has them: {named}. If not, somebody put old rows back or deleted rows, and a server that you removed would get keys again"
+            "Did you set the control database of {env} back yourself? If so, azctl takes these as the database now has them: {named}. If not, somebody put old rows back or deleted rows, and a server that you removed would get keys again"
         ),
     }
 }
 
-/// Shows the rows that are none of ours and the servers whose rows are gone, and does `step` with
-/// them after a question.
+/// Shows the rows that are none of ours and the servers and clusters whose rows are gone, and does
+/// `step` with them after a question.
 ///
 /// # Errors
 /// The database, the keychain or this computer's memory could not be read or written; under
 /// `--json` the question, unless `yes` answers it.
 pub async fn run(ctl: &Ctl, step: Step, dry_run: bool, yes: bool) -> anyhow::Result<Answer> {
-    let (strangers, gone) = ctl.strange_servers().await?;
-    let known: Vec<bool> = ctl
-        .seen
-        .read(|seen| strangers.iter().map(|s| seen.knows(s.id)).collect())?;
-    let picked: Vec<bool> = strangers
+    let odd = ctl.odd_rows().await?;
+    let picked: Vec<bool> = ctl.seen.read(|seen| {
+        odd.iter()
+            .map(|row| match row {
+                Odd::Stranger(Of::Server, s) => takes(step, s, seen.knows(s.id)),
+                Odd::Stranger(Of::Cluster, s) => takes(step, s, seen.knows_cluster(s.id)),
+                Odd::Gone(..) => step == Step::TakeBack,
+            })
+            .collect()
+    })?;
+    let to_do: Vec<&Odd> = odd
         .iter()
-        .zip(known)
-        .map(|(s, knows)| takes(step, s, knows))
+        .zip(&picked)
+        .filter_map(|(row, picked)| picked.then_some(row))
         .collect();
-    let shown = |done: bool| -> Vec<Shown> {
-        let rows = strangers.iter().zip(&picked).map(|(s, picked)| Shown {
-            id: s.id,
-            name: Some(s.name.clone()),
-            why: s.why.to_string(),
-            done: done && *picked,
-        });
-        let missing = gone.iter().map(|id| Shown {
-            id: *id,
-            name: None,
-            why: "this computer saw the server, and its row was deleted without azctl".to_string(),
-            done: done && step == Step::TakeBack,
-        });
-        rows.chain(missing).collect()
-    };
-    let to_do: Vec<Shown> = shown(true).into_iter().filter(|s| s.done).collect();
-    if to_do.is_empty() || dry_run {
+    let plan: Vec<Shown> = to_do.iter().map(|row| Shown::of(row, false)).collect();
+    if plan.is_empty() || dry_run {
         return Ok(Answer {
             dry_run,
-            servers: shown(false),
+            rows: odd.iter().map(|row| Shown::of(row, false)).collect(),
         });
     }
-    if !config::confirm(&question(step, &ctl.env, &to_do), yes)? {
+    if !config::confirm(&question(step, &ctl.env, &plan), yes)? {
         return Err(out::err(out::REFUSED, "nothing is changed".to_string()));
     }
-    let rows = strangers.iter().zip(&picked).filter(|(_, p)| **p);
     match step {
         Step::List => {}
         Step::Remove => {
-            let stmts: Vec<_> = rows
-                .flat_map(|(s, _)| super::fleet::remove_node_stmts(s.id))
+            let stmts: Vec<Stmt> = to_do
+                .iter()
+                .flat_map(|row| match row {
+                    Odd::Stranger(Of::Server, s) => super::fleet::remove_node_stmts(s.id),
+                    Odd::Stranger(Of::Cluster, s) => {
+                        vec![Stmt::new("delete from blocks where id = ?", args![s.id])]
+                    }
+                    Odd::Gone(..) => Vec::new(),
+                })
                 .collect();
             ctl.client.transaction(&stmts).await?;
         }
         Step::TakeBack => {
-            let rows: Vec<(i64, i64)> = rows.map(|(s, _)| (s.id, s.version)).collect();
             ctl.seen
                 .change(|seen| {
-                    rows.iter().for_each(|(id, v)| seen.take_back(*id, *v));
-                    gone.iter().for_each(|id| seen.remove(*id));
+                    for row in &to_do {
+                        match row {
+                            Odd::Stranger(Of::Server, s) => seen.take_back(s.id, s.version),
+                            // the memory holds no version of a cluster's row
+                            Odd::Stranger(Of::Cluster, _) => {}
+                            Odd::Gone(Of::Server, id) => seen.remove(*id),
+                            Odd::Gone(Of::Cluster, id) => seen.forget_cluster(*id),
+                        }
+                    }
                 })
                 .await?;
         }
     }
     Ok(Answer {
         dry_run,
-        servers: shown(true),
+        rows: odd
+            .iter()
+            .zip(&picked)
+            .map(|(row, picked)| Shown::of(row, *picked))
+            .collect(),
     })
 }
 

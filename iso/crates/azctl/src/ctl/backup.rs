@@ -504,12 +504,7 @@ pub async fn restore_recorded_held(
 ) -> anyhow::Result<(u64, Option<String>)> {
     let written =
         restore_into_with(&ctl.client, e, force, &|| super::operation::checkpoint(op)).await?;
-    // the rows of the servers are as old as the backup: this computer saw newer ones, and takes
-    // these from now on
-    let rows = node_versions(e);
-    ctl.seen
-        .change(|seen| rows.iter().for_each(|(id, v)| seen.restored(*id, *v)))
-        .await?;
+    ctl.take_restored().await?;
     let warning = if super::env::Env::of(&ctl.env).is_live() {
         ctl.log_done("ctl", "live backup restore", Some(detail))
             .await
@@ -517,27 +512,6 @@ pub async fn restore_recorded_held(
         None
     };
     Ok((written, warning))
-}
-
-/// The number and the version of each server's row in the export.
-fn node_versions(e: &Export) -> Vec<(i64, i64)> {
-    let Some(nodes) = e.tables.iter().find(|t| t.name == "nodes") else {
-        return Vec::new();
-    };
-    let column = |name: &str| nodes.cols.iter().position(|c| c == name);
-    let number = |row: &[serde_json::Value], at: Option<usize>| match row.get(at?) {
-        Some(cell) => match Value::try_from_json(cell) {
-            Some(Value::Integer(n)) => Some(n),
-            _ => None,
-        },
-        None => None,
-    };
-    let (id, version) = (column("id"), column("version"));
-    nodes
-        .rows
-        .iter()
-        .filter_map(|row| Some((number(row, id)?, number(row, version)?)))
-        .collect()
 }
 
 /// How many rows of the export's tables `db` holds, the [`SETUP_TABLES`] left out: the one count

@@ -878,10 +878,7 @@ async fn drive_of(
     raw_drive(ctl, id, bucket, status, period_until).await;
     let rows = ctl
         .client
-        .query(
-            &format!("select * from drives where id = '{id}'"),
-            vec![],
-        )
+        .query(&format!("select * from drives where id = '{id}'"), vec![])
         .await
         .unwrap();
     let fields = rowsig::DriveRow::of(&rows.first().unwrap()).unwrap().fields;
@@ -1799,6 +1796,35 @@ fn m9_bucket_move_plans_under_dry_run_and_names_what_the_run_refuses() {
         assert!(format!("{e:#}").contains("already on b1"), "{e:#}");
         // a block that does not exist is an error, plan or run
         assert!(fleet(&ctl, "d-x", "b9", false, false).await.is_err());
+    });
+}
+
+/// Two blocks of one cluster, and somebody deletes the rows of their servers from the control database.
+/// Read as "no server, so no common cluster", the bucket was copied onto itself, and deleting the old
+/// copy deleted the only one.
+#[test]
+fn a_move_whose_servers_somebody_deleted_is_refused() {
+    with_db(|mut ctl| async move {
+        let (_b1, _b2, _on_b1, _on_b2) = two_blocks_with_a_bucket(&ctl, true).await;
+        exec(&ctl, "delete from nodes where name = 'n2'").await;
+        let refused = |e: anyhow::Error| {
+            assert_eq!(
+                super::super::out::kind_of(&e),
+                super::super::out::REFUSED,
+                "{e:#}"
+            );
+            format!("{e:#}")
+        };
+        let e = super::super::fleet::bucket_move_action(&ctl, "d-x", "b2", true)
+            .await
+            .expect_err("this computer saw n2");
+        assert!(refused(e).contains("is gone from the control database"));
+        // a computer that never saw it
+        ctl.seen = super::super::seen::Memory::this_run();
+        let e = super::super::fleet::bucket_move_action(&ctl, "d-x", "b2", true)
+            .await
+            .expect_err("no server says which cluster b2 is in");
+        assert!(refused(e).contains("names no server of block b2"));
     });
 }
 
