@@ -673,6 +673,17 @@ mod tests {
         );
     }
 
+    /// pstore is in a menu of its own in the kernel's options. Without `MISC_FILESYSTEMS` its two options
+    /// have no effect: image/build.sh stops then, so no image could be built, and a kernel's crash would
+    /// leave no record.
+    #[test]
+    fn the_crash_record_has_the_menu_it_is_in() {
+        let set = options(COMMON_CONFIG);
+        for option in ["MISC_FILESYSTEMS", "PSTORE", "EFI_VARS_PSTORE"] {
+            assert!(set.iter().any(|(k, v)| k == option && v == "y"), "{option}");
+        }
+    }
+
     #[test]
     fn two_fragments_that_set_one_option_two_ways_are_refused() {
         let same = [
