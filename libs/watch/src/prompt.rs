@@ -61,15 +61,20 @@ const fn task(what: &What) -> &'static str {
         What::NotLooked { .. } => "Nobody broke in: a list of advisories does not answer. Find out whether its address or its form changed, and fix our side.",
         What::Left { .. } | What::LeftNoMore { .. } | What::LeftNotRead { .. } => "Nobody broke in: an update did not end well. Find out why neither way worked, fix our update, and write down for the owner how the part comes back.",
         What::Weak { .. } => "Nobody broke in: the server itself is not in order. Write down for the owner which update and which restart it needs, and what stops working meanwhile.",
+        What::SignInNotRead { .. } => {
+            "Somebody signed in, and the watch did not know the processes of the session. Find out which words that version of ssh, or that other service, gives its processes, and teach them to our side. Ask the owner whether he knows the sign-in."
+        }
         What::UnknownStart { .. }
         | What::Added { .. }
         | What::Changed { .. }
+        | What::PortsOfJob { .. }
         | What::Removed { .. }
         | What::Back { .. }
         | What::Touched { .. }
         | What::SignIn { .. }
         | What::BeganAgain { .. }
         | What::Ends
+        | What::NotAll { .. }
         | What::LeftOut { .. }
         | What::OtherBaseline { .. }
         | What::NotKnown => "Find out whether one of our programs has a hole through which this could happen, or whether a person or an update made the change. If there is a hole, fix it.",
@@ -100,6 +105,7 @@ pub(crate) fn text(kept: &Kept, others: &[Kept], mark: Option<&str>) -> String {
         What::Changed { was, is, .. } => data.extend([format!("was: {}", was.line()), format!("is: {}", is.line())]),
         What::Removed { was, .. } => data.push(format!("was: {}", was.line())),
         What::Back { .. }
+        | What::PortsOfJob { .. }
         | What::Child { .. }
         | What::Refused { .. }
         | What::Hole { .. }
@@ -111,8 +117,10 @@ pub(crate) fn text(kept: &Kept, others: &[Kept], mark: Option<&str>) -> String {
         | What::Touched { .. }
         | What::Connected { .. }
         | What::SignIn { .. }
+        | What::SignInNotRead { .. }
         | What::BeganAgain { .. }
         | What::Ends
+        | What::NotAll { .. }
         | What::LeftOut { .. }
         | What::Silent { .. }
         | What::HeardAgain { .. }
@@ -135,7 +143,7 @@ kind: {kind}
 seen by server: {server}
 about server: {about}
 seen at: {at} ms since 1970; reached this computer at {came}
-happened: {times} times
+happened: {times}
 version that runs there: {version} (the part after +g is the commit)
 
 WHAT YOU MAY DO
@@ -163,7 +171,7 @@ The rest of the evidence lies on the server in the folder of the watch, in own/k
         about = plain(alert.what.about().unwrap_or(&alert.server), 96),
         at = alert.at_ms,
         came = kept.came_ms,
-        times = alert.times,
+        times = kept.line.as_ref().map_or_else(|| format!("{}x", alert.times), crate::numbers::Line::words),
         version = version(&alert.version),
     )
 }

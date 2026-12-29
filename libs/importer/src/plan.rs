@@ -24,7 +24,7 @@ use azul_pim::{
     task::{self, ListColor, TaskList},
     task_store,
 };
-use azul_storage::{cap::Cap, names, ops, Drive, DriveError};
+use azul_storage::{cap::Cap, names, ops, xfer::repositories::heads, Drive, DriveError};
 
 use crate::{
     archive::Bundle,
@@ -615,7 +615,7 @@ fn notes(plan: &mut Plan, found: Vec<NoteItem>, bundle: &mut Bundle, places: &Pl
 fn task_content(task: &task::Task) -> String {
     let mut task = task.clone();
     let day = chrono::NaiveDateTime::default();
-    (task.id, task.order, task.created, task.modified, task.reminded) = (String::new(), 0, day, day, None);
+    (task.id, task.order, task.created, task.changed, task.reminded) = (String::new(), 0, day, None, None);
     task.completed = task.completed.map(|_| day);
     task.started = task.started.map(|_| day);
     for (n, step) in task.subtasks.iter_mut().enumerate() {
@@ -651,7 +651,7 @@ fn tasks(plan: &mut Plan, found: Vec<TaskItem>, bundle: &mut Bundle, places: &Pl
         exported: None,
         doubt: 0,
         content: format!("{}\n{}\n{:?}", item.list_id, task_content(&item.task), item.assets.iter().map(|a| (&a.name, crc_of_body(bundle, &a.body, None))).collect::<Vec<_>>()),
-        modified: u64::try_from(item.task.modified.and_utc().timestamp()).ok(),
+        modified: item.task.changed.and_then(|at| u64::try_from(at.timestamp()).ok()),
         files: item.assets.len(),
         title: item.task.title.clone(),
     })?;
@@ -975,6 +975,20 @@ fn is_year(folder: &str) -> bool {
     words.len() >= 2 && words.last().is_some_and(|w| w.len() == 4 && w.bytes().all(|b| b.is_ascii_digit()) && (w.starts_with("19") || w.starts_with("20")))
 }
 
+/// The folder of a file and its name there, as the export has them.
+fn place_of(file: &FileItem) -> (String, String) {
+    let mut parts: Vec<String> = vec![file.service.label().to_string()];
+    parts.extend(file.folders.iter().filter(|f| !f.trim().is_empty()).map(|f| file_name(f).into()));
+    (parts.join("/"), file_name(&file.name).into())
+}
+
+/// The files that git takes for the `HEAD` of a repository. An export can hold a folder that somebody else shared, with a `config` that names a program, and
+/// git starts it when the person opens the folder. All files of such a folder come, and its `HEAD` gets another name, as in the copy of an archived drive.
+fn heads_of(found: &[FileItem]) -> HashSet<String> {
+    let ways: Vec<String> = found.iter().filter(|file| !file.picture).map(place_of).map(|(dir, name)| format!("{dir}/{name}")).collect();
+    heads(ways.iter().map(String::as_str)).into_iter().map(str::to_string).collect()
+}
+
 fn files(plan: &mut Plan, mut found: Vec<FileItem>, bundle: &mut Bundle, places: &Places, token: &Token) -> Result<(), Failed> {
     // the albums first: a picture that is in one is not needed in its year
     found.sort_by_key(|f| f.service == Service::GooglePhotos && f.folders.last().is_some_and(|d| is_year(d)));
@@ -985,6 +999,7 @@ fn files(plan: &mut Plan, mut found: Vec<FileItem>, bundle: &mut Bundle, places:
     let mut ticker = token.ticker(64);
     let mut room: HashMap<Root, u64> = HashMap::new();
     let mut no_room = 0;
+    let heads = heads_of(&found);
     let volume = names::Volume { case_insensitive: true, norm_insensitive: true, ..names::Volume::default() };
     for file in found {
         ticker.tick()?;
@@ -1010,10 +1025,9 @@ fn files(plan: &mut Plan, mut found: Vec<FileItem>, bundle: &mut Bundle, places:
                 in_albums.insert((size, c));
             }
         }
-        let mut parts: Vec<String> = vec![file.service.label().to_string()];
-        parts.extend(file.folders.iter().filter(|f| !f.trim().is_empty()).map(|f| file_name(f).into()));
-        let dir = parts.join("/");
-        let name = file_name(&file.name);
+        let (dir, name) = place_of(&file);
+        let is_head = root == Root::Documents && heads.contains(&format!("{dir}/{name}"));
+        let name = if is_head { format!("_{name}") } else { name };
         let mut state = State::New;
         let mut key = format!("{dir}/{name}");
         let mut again = false;
@@ -1041,7 +1055,7 @@ fn files(plan: &mut Plan, mut found: Vec<FileItem>, bundle: &mut Bundle, places:
             };
             match taken {
                 None | Some(true) => break,
-                Some(false) => key = format!("{dir}/{}", numbered(name.as_str(), n)),
+                Some(false) => key = format!("{dir}/{}", numbered(&name, n)),
             }
         }
         if again {
@@ -1070,6 +1084,9 @@ fn files(plan: &mut Plan, mut found: Vec<FileItem>, bundle: &mut Bundle, places:
                 continue;
             }
             *free -= size;
+            if is_head {
+                plan.left.push(Left::one(names::escaped(&dir), Why::GitHead));
+            }
         }
         planned.insert((root, names::fold(&key, &volume)), (size, crc));
         plan.items.push(Item {

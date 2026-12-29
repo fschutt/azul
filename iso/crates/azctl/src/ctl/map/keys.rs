@@ -133,7 +133,8 @@ pub fn own_root(env: &str) -> anyhow::Result<RootId> {
         out::err(
             out::NOT_CONFIGURED,
             format!(
-                "this computer's keychain has no map key of {env}, so whether a map of the cluster or a price list is ours cannot be checked. The computer that made the key has it (`azctl map key show`); a new cluster gets one with `azctl map key init`"
+                "this computer's keychain has no map key of {env}, so whether a map of the cluster or a price list is ours cannot be checked: copy `{}` from the keychain of the computer that made it. A new cluster gets one with `azctl map key init`",
+                key_name(env)
             ),
         )
     })

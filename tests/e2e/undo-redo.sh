@@ -26,6 +26,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+. "$ROOT/scripts/debug_key.sh"
 PORT=8801
 HELLO_BIN="$ROOT/target/release/hello-world-undo"
 TEST_JSON="$ROOT/tests/e2e/undo_redo.json"
@@ -55,7 +56,7 @@ trap cleanup EXIT
 echo "  -> Waiting for debug server on port $PORT..."
 READY=0
 for i in $(seq 1 30); do
-    if curl -s -o /dev/null "http://localhost:$PORT/" 2>/dev/null; then
+    if debug_curl -s -o /dev/null "http://localhost:$PORT/" 2>/dev/null; then
         echo "  -> Server ready (attempt $i)"
         READY=1
         break
@@ -70,7 +71,7 @@ fi
 echo ""
 echo "=== Step 3: Run the undo/redo E2E suite ==="
 TESTS=$(cat "$TEST_JSON")
-RESPONSE=$(curl -s -X POST "http://localhost:$PORT/" \
+RESPONSE=$(debug_curl -s -X POST "http://localhost:$PORT/" \
     -H 'Content-Type: application/json' \
     -d "{\"op\":\"run_e2e_tests\",\"tests\":$TESTS}")
 echo "$RESPONSE" | python3 -m json.tool 2>/dev/null || echo "$RESPONSE"

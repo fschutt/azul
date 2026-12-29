@@ -3,8 +3,8 @@
 use std::cell::Cell;
 
 use azlin_orders::{
-    send::{Command, Login, Reached},
-    Number, OsRng, Zeroizing,
+    send::{Command, Input, Login, Reached},
+    Number, OsRng,
 };
 
 use super::*;
@@ -30,7 +30,7 @@ enum Line {
 impl Way for Wire<'_> {
     type Error = &'static str;
 
-    fn start(&self, command: Command, input: Zeroizing<Vec<u8>>) -> Reached<&'static str> {
+    fn start(&self, command: Command, input: Input<'_>) -> Reached<&'static str> {
         assert_eq!(command.text(), "/usr/local/bin/azlin-root order");
         self.made.set(self.made.get() + 1);
         let line = (self.works)(self.made.get());
@@ -38,7 +38,7 @@ impl Way for Wire<'_> {
             return Reached::NotStarted("no way in");
         }
         self.bed.owned.bed.later(Duration::from_secs(1));
-        let printed = self.bed.owned.take(&input).line().unwrap().into_bytes();
+        let printed = self.bed.owned.take(&input.whole().unwrap()).line().unwrap().into_bytes();
         if line == Line::LosesTheAnswer { Reached::Broke("cut") } else { Reached::Ran { code: 0, printed } }
     }
 }

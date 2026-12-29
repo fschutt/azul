@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// The sources of the widgets, and of the two parts of a window the engine draws itself.
+/// The sources of the widgets, and of the parts of a window the engine draws itself.
 fn widget_sources() -> Vec<(String, String)> {
     fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
         let mut entries: Vec<_> = std::fs::read_dir(dir).expect("a folder of sources").flatten().map(|e| e.path()).collect();
@@ -22,7 +22,7 @@ fn widget_sources() -> Vec<(String, String)> {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut out = Vec::new();
     walk(&src.join("widgets"), &mut out);
-    for file in ["managers/a11y_snapshot.rs", "transient_overlay.rs", "view_bar.rs"] {
+    for file in ["managers/a11y_snapshot.rs", "transient_overlay.rs", "view_bar.rs", "e2e/close_question.rs"] {
         out.push((file.to_string(), std::fs::read_to_string(src.join(file)).expect("a source file")));
     }
     out

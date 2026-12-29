@@ -34,6 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import azlin_e2e as e2e  # noqa: E402
 import azlin_mock_stack  # noqa: E402
+import debug_key  # noqa: E402
 from azlin_e2e import Failure  # noqa: E402
 from azdrive_e2e import Drive, I, item_names, open_item, select_item  # noqa: E402
 
@@ -60,7 +61,7 @@ class Picker(Drive):
         self.err_path = os.path.join(logs, "%s.stderr" % tag)
         self.capped = False
         env = dict(os.environ)
-        env.update({"AZ_BACKEND": "headless", "AZ_DEBUG": str(port)})
+        env.update({"AZ_BACKEND": "headless", **debug_key.env(port)})
         env.update(extra_env or {})
         self.process = subprocess.Popen(
             [binary] + list(args) + ["--pick"], env=env, stdin=subprocess.PIPE,

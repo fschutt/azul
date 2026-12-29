@@ -20,12 +20,15 @@ use std::{
     thread,
 };
 
+use azlin_local_account::signs::written_out;
 use azlin_secrets::{
     check_name, Access, JobScope, Keyring, Scope, Secrets, SecretsError, StoreEntry, StoreKind,
     Zeroizing, DEFAULT_KEY_ID, LOCAL_STORE, SECRETS_PER_JOB,
 };
 
 use crate::{
+    azci_approve::Files,
+    branches::Stands,
     keychain::{self, Dialogs},
     refusal::Refusal,
     rights::Standing,
@@ -131,6 +134,11 @@ fn words(error: SecretsError) -> String {
                  machine. If somebody deleted it on another machine, `azci secret delete NAME` \
                  says so here; `azci secret set NAME` saves it again"
             )
+        }
+        SecretsError::OldLetters => {
+            "this value was saved for the repository in capital letters, and no job gets it: \
+             nothing was changed. With the same --repo, `azci secret set NAME` saves the value \
+             that jobs get, and `azci secret delete NAME` deletes this one"
         }
         SecretsError::ActiveStore => {
             "that store is the active one: switch first, with `azci secret store use local`"
@@ -311,6 +319,32 @@ pub struct Wanted {
     pub given: Given,
     /// Whose yes the values need.
     pub needs: Needs,
+    /// What the values are for. The person reads it before the yes.
+    pub purpose: For,
+}
+
+/// What a run is, as a question to a person says it. Every program of this user can ask for a secret at the moment in which the person waits for the
+/// question of another run: with the name of the secret alone the two look the same.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum For {
+    /// Nobody said it, and the question says so.
+    #[default]
+    NotSaid,
+    /// A command, in this folder.
+    Command { line: String, folder: PathBuf },
+    /// The workflow files of a repository, as they were asked for: `ci:push`, or their names.
+    Workflow { what: String, repository: String },
+}
+
+impl std::fmt::Display for For {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            For::NotSaid => f.write_str("a run that does not say what it is"),
+            // in quotes, with every sign that a terminal obeys or a dialog draws in its own way as its number
+            For::Command { line, folder } => write!(f, "a command in {}: {}", written_out(&folder.display().to_string()), written_out(&format!("{line:?}"))),
+            For::Workflow { what, repository } => write!(f, "{} of {}", written_out(what), written_out(repository)),
+        }
+    }
 }
 
 /// Whose yes comes before the secrets of a job are read.
@@ -323,6 +357,50 @@ pub enum Needs {
     TheApproval,
     /// The service of the watcher reads its own token.
     Nobody,
+}
+
+/// Whether the command line of a run changes what its jobs do with a secret, or which one they get.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// The run is the workflow of the commit as it stands there.
+    AsCommitted,
+    /// `--secret`, `--store`, `--repo` or `--env`: another secret than the approved one. `--input`: the workflow can put it into its commands. `--manifest`:
+    /// the programs of the jobs come from a list of the caller.
+    More,
+}
+
+impl Typed {
+    pub fn of(wanted: &Wanted, inputs: &[String], manifests: &[String]) -> Typed {
+        let names_a_secret = !wanted.names.is_empty() || wanted.store.is_some() || wanted.repository.is_some() || wanted.environment.is_some();
+        if names_a_secret || !inputs.is_empty() || !manifests.is_empty() { Typed::More } else { Typed::AsCommitted }
+    }
+}
+
+impl Needs {
+    /// For a run of workflow files. The approval speaks for the secrets that the approved azci.json names, in files that azci took out of their commit
+    /// itself. Every program of this user can start such a run, and it gets nothing out of it that the workflow does not do anyway. What is typed beside it
+    /// ([`Typed::More`]) nobody approved. And into the files of a folder another program can write while the run goes on: a script of a job there could send
+    /// the secret away. Both need a person.
+    pub fn of_a_run(stands: &Stands, files: &Files, typed: Typed) -> Needs {
+        match files {
+            Files::Of(_) if stands.gives_secrets() && typed == Typed::AsCommitted => Needs::TheApproval,
+            Files::Of(_) | Files::InFolder(_) | Files::Other => Needs::APerson,
+        }
+    }
+}
+
+/// The repository whose secrets a run of `repository` (`github.com/alice/shop`) reads, as the stores name it. The short name `alice/shop` is the one on
+/// GitHub. One on another server has its server in the name, `gitlab.com/alice/shop`: whoever calls his repository there like yours gets nothing of yours.
+/// One that lies only on this computer has none, and so has one with a sign that no store takes.
+pub fn scope_of_repository(repository: &str) -> Option<String> {
+    let is_word = |word: &str| !word.is_empty() && !word.starts_with('-') && word.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    let (server, path) = repository.split_once('/').filter(|(server, path)| is_word(server) && path.split('/').all(is_word))?;
+    match server {
+        "github.com" => Some(path.to_string()),
+        // no owner on GitHub has a dot in the name, so this is never the short name of another repository
+        _ if server.contains('.') => Some(repository.to_string()),
+        _ => None,
+    }
 }
 
 impl Wanted {
@@ -622,19 +700,34 @@ pub fn for_job_with(root: &Path, keyring: Box<dyn Keyring>, wanted: &Wanted, run
     for_job_in(root, keyring, wanted, runner)
 }
 
+/// The names that a run asks for, and where they are looked for: `GH_TOKEN, NPM_TOKEN (repository alice/shop)`.
+pub(crate) fn asked_for(wanted: &Wanted, more: &[String]) -> String {
+    let names: Vec<&str> = wanted.names.iter().chain(more).map(String::as_str).collect();
+    let names = if names.is_empty() { "the secrets its tools read".to_string() } else { names.join(", ") };
+    // a workflow says its repository itself
+    let is_said = |name: &str| matches!(&wanted.purpose, For::Workflow { repository, .. } if scope_of_repository(repository).as_deref() == Some(name));
+    let repository = wanted.repository.as_ref().filter(|name| !is_said(name));
+    let places: Vec<String> = [("repository", repository), ("environment", wanted.environment.as_ref()), ("store", wanted.store.as_ref())]
+        .into_iter()
+        .filter_map(|(kind, name)| name.map(|name| format!("{kind} {name}")))
+        .collect();
+    written_out(&if places.is_empty() { names } else { format!("{names} ({})", places.join(", ")) })
+}
+
 /// The check before a job takes secrets from the keyring: a person confirms it, whoever started the run (`person.rs`).
 fn person_is_here(agent: bool, wanted: &Wanted, more: &[String], ask: crate::person::Ask) -> Result<(), String> {
     use crate::person::{Answer, Question};
     if names_none(wanted) && more.is_empty() {
         return Ok(());
     }
-    let names: Vec<&str> = wanted.names.iter().chain(more).map(String::as_str).collect();
-    let names = if names.is_empty() { "the secrets its tools read".to_string() } else { names.join(", ") };
+    let asked = asked_for(wanted, more);
     let who = if agent { "An agent started this run. It" } else { "This run" };
-    match ask(&Question::new(format!("{who} asks for {names}."), &format!("give a job {names}"))) {
+    let by_agent = if agent { ". An agent started this run" } else { "" };
+    match ask(&Question::new(format!("{who} asks for {asked}. It is {}.", wanted.purpose), &format!("give {asked} to {}{by_agent}", wanted.purpose)).or("name fewer secrets at once, or put a long command into a script")) {
         Answer::Yes => Ok(()),
         Answer::No => Err("secrets: the answer was not yes, the job gets none".to_string()),
         Answer::Nobody(why) => Err(format!("secrets: {why}: the job gets none until a person says yes")),
+        Answer::TooLong(why) => Err(format!("secrets: {why}")),
     }
 }
 
@@ -653,6 +746,15 @@ pub(crate) fn ask_y_or_n(question: &str) -> Option<bool> {
 static TERMINAL: (&str, &str) = ("/dev/tty", "/dev/tty");
 #[cfg(not(unix))]
 static TERMINAL: (&str, &str) = ("CONOUT$", "CONIN$");
+
+/// Writes a question to the terminal of the user, when the run has one. The answer comes from a dialog, which shows all of the question too.
+pub(crate) fn show_on_the_terminal(text: &str) {
+    let written = fs::OpenOptions::new().write(true).open(TERMINAL.0).and_then(|mut out| {
+        writeln!(out, "{}", crate::terminal::plain(text))?;
+        out.flush()
+    });
+    let _not_shown = written; // drop: a run without a terminal has the pages of the dialog
+}
 
 fn typed_on_the_terminal(question: &str) -> Option<String> {
     let open = |name: &str| fs::OpenOptions::new().read(true).write(true).open(name).ok();
@@ -1164,8 +1266,17 @@ fn seen_by_a_person(reason: &str) -> Result<(), String> {
     match asks(&Question::new(format!("AzCI is asked to {reason}."), reason)) {
         Answer::Yes => Ok(()),
         Answer::No => Err("not confirmed".to_string()),
-        Answer::Nobody(why) => Err(why),
+        Answer::Nobody(why) | Answer::TooLong(why) => Err(why),
     }
+}
+
+/// The answer to a deletion in letters under which there is no value while there is one in small letters: another entry than the one that was named is not
+/// deleted. `None`: the entry that was named is the one that is meant, whether it has a value or not.
+fn other_letters(name: &str, typed: &Scope, there: &azlin_secrets::Versions) -> Option<String> {
+    let known = &there.scope;
+    (known != typed && !there.all.is_empty()).then(|| {
+        format!("nothing was deleted: {name} is not there for the {}. The value that a job gets is saved in small letters. To delete that one:\n  azci secret delete {name} --{} {}", place(typed), known.kind(), known.target())
+    })
 }
 
 fn delete(name: &str, rest: &[&str]) -> Result<(), String> {
@@ -1174,12 +1285,12 @@ fn delete(name: &str, rest: &[&str]) -> Result<(), String> {
     let (name, scope) = one_secret(name, &rest)?;
     let secrets = open(Dialogs::Allowed)?;
     let store = active(&secrets)?;
-    let versions = match secrets.versions(&store, &scope, name) {
-        Ok(versions) => versions.len(),
-        // deleted on another machine: this one can have it in its memory
-        Err(SecretsError::NotFound) => 0,
-        Err(why) => return Err(words(why)),
-    };
+    let there = secrets.versions(&store, &scope, name).map_err(words)?;
+    if let Some(why) = other_letters(name, &scope, &there) {
+        return Err(why);
+    }
+    // none: it was deleted on another machine, and this one can have it in its memory
+    let versions = there.all.len();
     if !yes {
         if !io::stdin().is_terminal() {
             return Err("nothing was deleted: confirm in a terminal, or add --yes".to_string());

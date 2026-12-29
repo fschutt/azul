@@ -348,7 +348,18 @@ fn a_ping_url_gets_its_suffix_and_never_shows_in_a_message() {
 fn sh() -> SystemRunner {
     SystemRunner {
         path: Some("/bin:/usr/bin".to_string()),
+        path_of_children: None,
     }
+}
+
+/// A dump script calls `gzip` by its name: it has to be the one of the folders that are left.
+#[cfg(unix)]
+#[test]
+fn a_child_searches_in_the_folders_that_the_run_keeps_to() {
+    let mut runner = sh();
+    runner.keep_to("/usr/bin:/bin");
+    let out = runner.capture(&ProcSpec::new("/bin/sh", &["-c", "printf %s \"$PATH\""])).unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "/usr/bin:/bin");
 }
 
 #[cfg(unix)]

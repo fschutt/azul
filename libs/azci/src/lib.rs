@@ -134,6 +134,7 @@ mod docker_cli;
 mod docker_image;
 mod docker_run;
 mod disk_guard;
+mod disk_names;
 mod ci_ask;
 mod ci_box;
 mod ci_cache;
@@ -204,6 +205,8 @@ mod nodes;
 mod offload;
 mod compile_room;
 mod own_box;
+mod own_box_access;
+mod own_box_program;
 mod own_box_setup;
 mod own_commit;
 mod own_end;
@@ -213,6 +216,7 @@ mod own_leave;
 mod own_limits;
 mod own_size;
 mod own_sources;
+mod owner;
 mod pack;
 mod package;
 mod landlock;
@@ -425,7 +429,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         Some(own_jail::WORD) => return own_jail::enter(&args[1..]),
         Some(own_jail::STEP) => return own_jail::step(&args[1..]),
-        Some(own_box::TRY) => return own_jail::try_it(),
+        Some(own_box::TRY) => return own_box::try_here(),
         // `azci __lock-acts` runs inside a job's box and tries to get out of it, for example by opening a key of the person
         Some(lock_acts::WORD) => return lock_acts::command(&args[1..]),
         _ => {}
@@ -434,8 +438,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     if args.first().map(String::as_str) == Some(service::TASK) {
         return service::run_task(&args[1..]);
     }
-    if let Some((way, program)) = own_box_setup::asked(args) {
-        return own_box_setup::command(way, program);
+    if let Some(way) = own_box_setup::asked(args) {
+        return own_box_setup::command(way);
     }
     let given = &secrets::Given::take(args);
     let store = open_folders()?;
@@ -802,8 +806,10 @@ fn hidden_in(packs: &[Zeroizing<Vec<u8>>]) -> Vec<String> {
     hidden
 }
 
-/// The secrets of a job on this machine, or on the `machine` it goes to, ready to be handed to it.
-fn secrets_of(wanted: &secrets::Wanted, machine: Option<&str>) -> Result<Zeroizing<Vec<u8>>, String> {
+/// The secrets of a job on this machine, or on the `machine` it goes to, ready to be handed to it. `line` is the command that gets them, as a person reads it.
+fn secrets_of(wanted: &secrets::Wanted, line: &str, machine: Option<&str>) -> Result<Zeroizing<Vec<u8>>, String> {
+    let folder = std::env::current_dir().map_err(|e| format!("the folder of this run: {e}"))?;
+    let wanted = &secrets::Wanted { purpose: secrets::For::Command { line: line.to_string(), folder }, ..wanted.clone() };
     let values = machine.map_or_else(|| secrets::for_here(wanted), |machine| secrets::for_machine(wanted, machine))?;
     Ok(Zeroizing::new(secrets::pack(&values)))
 }
@@ -896,7 +902,7 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
         run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
     }
     // a job on another machine is the runner of that name; its secrets travel sealed to a key made for this one job
-    let secrets = secrets_of(&run.wanted, node)?;
+    let secrets = secrets_of(&run.wanted, &run.spec.command, node)?;
     let copy = |work: &Path| runner::copy_checkout(&checkout, work);
     let job = match goes {
         None if run.native => {
@@ -1104,16 +1110,12 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
     }
     let mut nodes = vec![here];
     for (name, report) in plan::members_of(store) {
-        let Some(mut report) = report else {
+        let Some(report) = report else {
             eprintln!("AzCI: {} does not answer", terminal::plain(&name));
             continue;
         };
-        if let (plan::State::Open, Err(why)) = (&report.state, member_takes(&name, &report, &run)) {
-            report.state = plan::State::Refuses(why.to_string());
-        } else if report.state == plan::State::Open && !report.full.is_empty() {
-            report.state = plan::State::Refuses(report.full.clone());
-        }
-        nodes.push(report);
+        let takes = member_takes(&name, &report, &run);
+        nodes.push(for_the_command(report, takes, run.native));
     }
     let (at, why) = plan::best(&job, &nodes).map_err(|why| format!("no machine takes the job:\n  {}", terminal::plain(&why.join("\n  "))))?;
     eprintln!("AzCI: on {}: {}", terminal::plain(&nodes[at].name), terminal::plain(&why));
@@ -1125,6 +1127,21 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
     nodes.remove(0);
     let next = plan::best(&job, &nodes).ok().map(|(next, _)| nodes[next].name.as_str());
     crate::run(store, args, Some(remote::Goes { node: &node, next }), given)
+}
+
+/// A member as the command of one `azci run --node any` sees it. `takes`: what the member says to this command. Its yes to a native command holds
+/// for this command only. The report of a member never says `native` by itself: the plan of a workflow reads it too, and a yes to a single command
+/// is none to the native steps of a workflow job.
+pub(crate) fn for_the_command(mut report: plan::NodeReport, takes: Result<(), refusal::Refusal>, native: bool) -> plan::NodeReport {
+    if report.state != plan::State::Open {
+        return report;
+    }
+    match takes {
+        Err(why) => report.state = plan::State::Refuses(why.to_string()),
+        Ok(()) if !report.full.is_empty() => report.state = plan::State::Refuses(report.full.clone()),
+        Ok(()) => report.native = native,
+    }
+    report
 }
 
 /// Whether a member takes the command with its secrets, as far as this machine knows: the member decides again.
@@ -1145,7 +1162,7 @@ fn on_node(store: &Store, node: &node::Node, args: &[String], given: &secrets::G
             }
             run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
             // unsealed here: the node needs no key. Before anything is sent: a node that may not see them gets no job
-            let secrets = secrets_of(&run.wanted, Some(&node.name))?;
+            let secrets = secrets_of(&run.wanted, &run.spec.command, Some(&node.name))?;
             update::refresh(store, node);
             tool_use::give(node, store, &run.spec.tools)?;
             let code = node::run(node, &run.spec, &secrets).map_err(|why| update::after_failure(store, &node.name, why))?;
@@ -1372,10 +1389,10 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
     // the secrets of each runner are asked for once; the numbers of the run must not hold any of them
     let mut packs = Vec::new();
     if names.is_empty() {
-        packs.push(secrets_of(&wanted, None)?);
+        packs.push(secrets_of(&wanted, &format!("azci split {file}"), None)?);
     }
     for node in &nodes {
-        packs.push(secrets_of(&wanted, Some(&node.name))?);
+        packs.push(secrets_of(&wanted, &format!("azci split {file}"), Some(&node.name))?);
     }
     let recorder = metrics_cmd::start(store, Some(&checkout), metrics_to.as_deref(), hidden_in(&packs))?;
     // the number of a step is its place in the file; the native steps are not measured
@@ -1631,7 +1648,7 @@ fn split_steps(store: &Store, args: &[String], given: &secrets::Given) -> Result
         let passed = speculate::run(store, &checkout, &steps, &like, at_once)?;
         return Ok(u8::from(!passed));
     }
-    let secrets = secrets_of(&wanted, None)?;
+    let secrets = secrets_of(&wanted, &format!("azci split {file}"), None)?;
     let recorder = metrics_cmd::start(store, Some(&checkout), metrics_to.as_deref(), hidden_in(std::slice::from_ref(&secrets)))?;
     if let Some(recorder) = &recorder {
         recorder.queued(steps.len());

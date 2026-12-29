@@ -11,9 +11,6 @@ use super::*;
 use crate::local::StartChoice;
 use crate::model::{self, Body, Parsed};
 
-fn en() {
-}
-
 fn v(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
 }
@@ -49,6 +46,7 @@ fn the_checkboxes_follow_local_testing_until_the_person_changes_one() {
 
 #[test]
 fn the_start_carries_the_pages_shape_and_the_changes_against_local_testing() {
+    let _words = crate::l10n::in_english();
     let cfg = LocalConfig::default();
     let chosen = BTreeMap::from([
         (Component::Relay, true),
@@ -151,7 +149,7 @@ fn each_button_is_a_command_line_the_library_answers() {
 
 #[test]
 fn wipe_goes_ahead_only_with_the_word_typed() {
-    en();
+    let _words = crate::l10n::in_english();
     assert!(wipe_ready("wipe"));
     assert!(wipe_ready(" WIPE "), "case and spaces aside");
     assert!(!wipe_ready("wip"));
@@ -160,7 +158,7 @@ fn wipe_goes_ahead_only_with_the_word_typed() {
 
 #[test]
 fn a_button_that_cannot_act_says_why() {
-    en();
+    let _words = crate::l10n::in_english();
     assert!(start_blocked(StackState::Running, None).is_some());
     assert!(start_blocked(StackState::Starting, None).is_some());
     assert_eq!(start_blocked(StackState::Stopped, None), None);
@@ -180,7 +178,7 @@ fn a_button_that_cannot_act_says_why() {
 
 #[test]
 fn the_check_reads_in_plain_words() {
-    en();
+    let _words = crate::l10n::in_english();
     let step = |name: &str, ok: bool, detail: &str| CheckStep {
         name: name.into(),
         ok,
@@ -217,7 +215,7 @@ fn the_check_reads_in_plain_words() {
 
 #[test]
 fn every_part_and_every_state_has_its_words() {
-    en();
+    let _words = crate::l10n::in_english();
     let names: Vec<String> = Component::ALL.iter().map(|c| part_name(*c)).collect();
     for (c, n) in Component::ALL.iter().zip(&names) {
         assert!(!n.is_empty() && !n.starts_with("azctl-"), "{c:?}: {n}");
@@ -300,12 +298,12 @@ fn the_status_document_reads_into_the_card() {
 /// names the stack's parts in words when one is down.
 #[test]
 fn the_cards_start_and_stop_light_the_status_as_a_start_and_a_stop_do() {
+    let _words = crate::l10n::in_english();
     assert!(crate::local::is_start("dev stack up"));
     assert!(crate::local::is_stop("dev stack down") && crate::local::is_stop("dev stack wipe"));
     assert!(
         !crate::local::is_start("dev stack status") && !crate::local::is_stop("dev stack check")
     );
-    en();
     assert_eq!(
         crate::local::service_title("apps-db"),
         part_name(Component::AppsDb)

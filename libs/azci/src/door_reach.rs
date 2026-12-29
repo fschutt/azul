@@ -4,7 +4,7 @@
 //! else from one that publishes: the first runs here, because azci answers it.
 
 use crate::{
-    azci_json::{self, Ask, Rules},
+    azci_json::{self, Ask, Rules, Who},
     shell::{program_base, Command},
 };
 
@@ -109,10 +109,12 @@ pub fn is_github_call(command: &Command, own: &dyn Fn() -> Option<String>) -> bo
     }
 }
 
-/// What the jobs of a checkout reach.
+/// What the jobs of one workflow file reach, each by its own lines of azci.json.
 #[derive(Clone, Debug, Default)]
 pub struct Reach {
     rules: Rules,
+    /// The name of the file in azci.json.
+    file: String,
     /// The jobs have no door.
     shut: bool,
     /// The run brings its pages somewhere itself (`ci_pages.rs`).
@@ -122,14 +124,15 @@ pub struct Reach {
 }
 
 impl Reach {
-    /// What azci.json opens, as far as the owner of this machine approved it.
-    pub fn new(rules: Rules) -> Reach {
-        Reach { rules, shut: false, pages: false, services: false }
+    /// What azci.json opens, as far as the owner of this machine approved it. `file`: the workflow, by the name that azci.json has for it
+    /// ([`azci_json::name_of_workflow`]).
+    pub fn new(rules: Rules, file: String) -> Reach {
+        Reach { rules, file, shut: false, pages: false, services: false }
     }
 
     /// Of a machine whose jobs have no door: every command that goes out is one too many.
     pub fn none() -> Reach {
-        Reach { rules: Rules::default(), shut: true, pages: false, services: false }
+        Reach { rules: Rules::default(), file: String::new(), shut: true, pages: false, services: false }
     }
 
     pub fn with_pages(mut self, pages: bool) -> Reach {
@@ -156,34 +159,37 @@ impl Reach {
         !self.shut
     }
 
-    fn opens(&self, host: &str) -> bool {
+    /// Whether the job `job` of the file reaches this host.
+    fn opens(&self, job: &str, host: &str) -> bool {
+        let is_it = |who: &Who| matches!(who, Who::Job { file, job: own } if *file == self.file && own == job);
         API.contains(&host)
-            || self.rules.derived.contains(host)
+            || self.rules.derived.iter().any(|(who, named)| named == host && is_it(who))
             || self.rules.asks.iter().any(|ask| match ask {
                 // the door closes it again for a job that holds a secret, and the report says so
-                Ask::Open => true,
-                Ask::Allow { host: pattern, .. } | Ask::MayGo { host: pattern, .. } => azci_json::fits(pattern, host),
-                Ask::Redirect { from, .. } => from == host,
-                _ => false,
+                Ask::Open { who } => is_it(who),
+                Ask::Allow { who, host: pattern, .. } => azci_json::fits(pattern, host) && is_it(who),
+                // of a job that has the secret: the door knows which one that is
+                Ask::MayGo { host: pattern, .. } => azci_json::fits(pattern, host),
+                Ask::Redirect { .. } | Ask::Github(_) | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => false,
             })
     }
 
-    /// Whether everything that the command reaches is open. An address that is a variable is known when the step runs: the door decides then, and the
-    /// report names what it refused.
-    pub fn serves(&self, command: &Command) -> bool {
+    /// Whether everything that the command reaches is open for the job `job`. An address that is a variable is known when the step runs: the door decides
+    /// then, and the report names what it refused.
+    pub fn serves(&self, job: &str, command: &Command) -> bool {
         if !self.shut && matches!(program_base(&command.program), "curl" | "wget") {
-            return command.args.iter().all(|word| host_in(word).is_none_or(|host| if host.is_empty() { is_variable(word) } else { self.opens(&host) }));
+            return command.args.iter().all(|word| host_in(word).is_none_or(|host| if host.is_empty() { is_variable(word) } else { self.opens(job, &host) }));
         }
-        !self.shut && (is_github_call(command, &|| None) || hosts_of(command).is_some_and(|hosts| hosts.iter().all(|host| self.opens(host))))
+        !self.shut && (is_github_call(command, &|| None) || hosts_of(command).is_some_and(|hosts| hosts.iter().all(|host| self.opens(job, host))))
     }
 
-    /// The hosts of a command that are not open, for the line that says what to add.
-    pub fn closed(&self, command: &Command) -> Vec<String> {
+    /// The hosts of a command that are not open for the job `job`, for the line that says what to add.
+    pub fn closed(&self, job: &str, command: &Command) -> Vec<String> {
         if self.shut {
             // no line in azci.json would help
             return Vec::new();
         }
-        hosts_of(command).unwrap_or_default().into_iter().filter(|host| !self.opens(host)).collect()
+        hosts_of(command).unwrap_or_default().into_iter().filter(|host| !self.opens(job, host)).collect()
     }
 }
 

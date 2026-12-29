@@ -138,6 +138,36 @@ pub(crate) fn fail_once(needle: &'static str) -> Fail {
     })
 }
 
+/// A [`Fail`] that counts and fails only once `on` is set: the set-up of a test sends the same
+/// statements as the step it is about.
+pub(crate) fn armed(on: &Arc<std::sync::atomic::AtomicBool>, fail: Fail) -> Fail {
+    let on = on.clone();
+    Arc::new(move |body: &str| on.load(std::sync::atomic::Ordering::SeqCst) && fail(body))
+}
+
+/// Gives each row of `drives` that a test wrote with SQL the MAC with which the token server writes
+/// it. A database requires it from its first cluster on.
+pub(crate) async fn sign_drives(ctl: &Ctl) {
+    use azlin_proto::rowsig::{drive_msg, row_mac, DriveRow};
+    let master = ctl.token_master().expect("the test's token master");
+    let rows = ctl
+        .client
+        .query("select * from drives where mac is null", vec![])
+        .await
+        .expect("the drives");
+    for r in rows.iter() {
+        let drive = DriveRow::of(&r).expect("a drive").fields;
+        let mac = row_mac(&master, &drive_msg(&drive, 1));
+        ctl.client
+            .execute(
+                "update drives set version = 1, mac = ? where id = ?",
+                azlin_proto::args![mac, drive.id],
+            )
+            .await
+            .expect("the drive's MAC");
+    }
+}
+
 /// Signs the rows a test wrote with SQL, as azctl signs the ones it writes, and names the first
 /// generation of the token master when the database names none.
 pub(crate) async fn sign_rows(ctl: &Ctl) {

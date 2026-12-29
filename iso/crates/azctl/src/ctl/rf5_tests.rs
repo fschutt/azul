@@ -793,16 +793,12 @@ fn an_operators_freeze_set_during_a_move_survives_its_switch() {
 fn a_trimmed_lesser_hold_is_not_believed() {
     with_db(|ctl| async move {
         bucket(&ctl).await;
-        exec(
-            &ctl,
-            "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at, status, period_until) values('d_x', 'd-x', 1, '1TB', 1, 1, 'read_only', 1)",
-        )
-        .await;
+        let master = master();
+        drive_of(&ctl, &master, "d_x", "d-x", "read_only", 1).await;
         ctl.bucket_set("d-x", Some(true), None, None, None)
             .await
             .unwrap();
         // the token server's unpaid hold beside the operator's freeze
-        let master = master();
         rowsig::update_bucket(&ctl.client, &master, "d-x", |_, holds| {
             holds.hold(ReadOnlyWhy::Unpaid)
         })
@@ -838,7 +834,8 @@ fn a_trimmed_lesser_hold_is_not_believed() {
             "the lift signed an unpaid bucket writable"
         );
         // paid: the operator's lift leaves nothing holding it
-        exec(&ctl, "update drives set status = 'active' where id = 'd_x'").await;
+        exec(&ctl, "delete from drives where id = 'd_x'").await;
+        drive_of(&ctl, &master, "d_x", "d-x", "active", 1).await;
         rowsig::update_bucket(&ctl.client, &master, "d-x", |_, holds| {
             holds.lift(ReadOnlyWhy::Unpaid)
         })
@@ -890,6 +887,13 @@ async fn drive_of(
     .await;
 }
 
+/// Takes the knob away that requires the MACs, as a writer of the database can. The first cluster of
+/// a new database sets it.
+async fn delete_the_knob(ctl: &Ctl) {
+    let key = rowsig::DRIVE_MAC_REQUIRED_KEY;
+    exec(ctl, &format!("delete from node_config where key = '{key}'")).await;
+}
+
 /// `d_x`'s row as the database holds it.
 async fn drive_row(ctl: &Ctl) -> rowsig::DriveRow {
     let rows = ctl
@@ -909,6 +913,7 @@ async fn drive_row(ctl: &Ctl) -> rowsig::DriveRow {
 fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
     with_db(|ctl| async move {
         bucket(&ctl).await;
+        delete_the_knob(&ctl).await;
         let m = master();
         let held = vec![m.clone()];
         drive_of(&ctl, &m, "d_x", "d-x", "active", 9_000_000_000).await;
@@ -941,14 +946,7 @@ fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
         // row as easily, which is why the token server holds its own requirement outside the database, `DriveMacs`,
         // X-DELTA-SCHEMA-MONEY2-1: azctl reads the knob's row alone and a deleted row is "not required" to it)
         exec(&ctl, "update drives set period_until = 1 where id = 'd_x'").await;
-        exec(
-            &ctl,
-            &format!(
-                "delete from node_config where key = '{}'",
-                rowsig::DRIVE_MAC_REQUIRED_KEY
-            ),
-        )
-        .await;
+        delete_the_knob(&ctl).await;
         let out = ctl.sign_rows(&held, &m).await.unwrap();
         assert_eq!(
             (
@@ -2887,9 +2885,9 @@ async fn block_signed(ctl: &Ctl, id: i64) -> bool {
 /// TESTREVIEW27 (control.rs:399, 4780aa4a had no test): `block create` keeps the new block's
 /// box secret (pending) before its row names the public half. A run whose keychain refuses the
 /// box secret after the row went in keeps the pending secret; the run again finishes it - the
-/// same block, the same key, the secret promoted, and the row signed. Before, the run again
-/// answered the row a run stopped before `sign_block` left: unsigned, refused by every node. A
-/// run again naming other settings is refused and signs nothing.
+/// same block, the same key, the secret promoted. The row carries its signature from the start: one
+/// statement writes both, so a stop leaves no row that every node refuses. A run again naming other
+/// settings is refused and changes nothing.
 #[test]
 fn k3_5_a_block_create_stopped_after_its_row_is_finished_signed() {
     use azlin_proto::keys::BoxKey;
@@ -2914,16 +2912,17 @@ fn k3_5_a_block_create_stopped_after_its_row_is_finished_signed() {
             "the row names the kept key"
         );
         assert!(
-            !block_signed(&ctl, row.id).await,
-            "stopped before its signature"
+            block_signed(&ctl, row.id).await,
+            "the row went in with its signature"
         );
-        // a run again naming other settings: refused, nothing signed
+        // a run again naming other settings: refused, nothing changed
         *store.refuse.lock().unwrap() = None;
         let other = ctl
             .block_create("b1", "http://elsewhere.test", 2, 1, "local")
             .await;
         assert!(other.is_err(), "another block's settings");
-        assert!(!block_signed(&ctl, row.id).await, "signed nothing");
+        let still = ctl.block_by_name("b1").await.expect("the row");
+        assert_eq!(still, row, "changed nothing");
         // the run again: finished, signed
         let (block, key) = ctl
             .block_create("b1", "http://b1.test", 2, 1, "local")
@@ -3163,7 +3162,7 @@ fn deployed(ctl: Ctl, setting: &str) -> Ctl {
 
 /// X-DELTA-MONEY11-4. Property (planning/architecture.md section 2.4, the account plane: entitlements): the operator's tool reads a
 /// drive row's MAC against the requirement the token server is DEPLOYED with, not against a knob row a writer can delete. A writer
-/// deletes the knob's row (it is not there here) and plants an unsigned `active` row on a lapsed drive; `bucket set --read-only
+/// deletes the knob's row and plants an unsigned `active` row on a lapsed drive; `bucket set --read-only
 /// false` read the row as believed - the knob alone says "not required" - and signed the bucket writable without the unpaid hold.
 /// With the deployed flag at 1 the row is no payment and the unpaid hold stays: the one the token server's tick would put back.
 #[test]
@@ -3171,6 +3170,7 @@ fn x_delta_money11_4_a_lift_with_the_knob_deleted_keeps_the_unpaid_hold_when_the
 ) {
     with_db(|ctl| async move {
         bucket(&ctl).await;
+        delete_the_knob(&ctl).await;
         // the plant: unsigned (version 0, no MAC), `active`, a far period - and no knob row
         raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
         let knob = ctl
@@ -3225,6 +3225,7 @@ fn x_delta_money11_4_the_archive_facts_refuse_a_row_without_its_mac_when_the_ser
 ) {
     with_db(|ctl| async move {
         bucket(&ctl).await;
+        delete_the_knob(&ctl).await;
         raw_drive(&ctl, "d_x", "d-x", "archived", 100).await;
         let facts = super::super::archive::facts(&ctl, "d_x").await.unwrap();
         assert_eq!(

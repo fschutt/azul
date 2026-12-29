@@ -18,7 +18,7 @@ fn window(dir: &TempDir) -> Tasks {
 }
 
 fn look(s: &mut Tasks) -> News {
-    let scan = read(&*s.drive, &s.task_files.stamps(), now()).expect("a scan");
+    let scan = read(&*s.drive, &s.task_files.stamps(), Utc::now()).expect("a scan");
     s.take_scan(scan, now(), "Tasks")
 }
 
@@ -28,7 +28,7 @@ fn save(s: &mut Tasks) -> News {
     };
     let saved = store::save(&*s.drive, s.task_files.checked(batch, &s.queue), merge_file);
     s.queue.finish(saved.failed.clone());
-    s.take_saved(&saved, now())
+    s.take_saved(&saved)
 }
 
 /// Two windows on one folder that show the task `t1`, selected in both.

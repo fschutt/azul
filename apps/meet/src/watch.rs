@@ -597,7 +597,7 @@ fn look_at(s: &mut MeetState, server: &str, id: &str, fresh: bool) -> bool {
             s.watch.view_dials = (session, LateDials::default());
         }
         let plan = s.watch.view_dials.1.plan(&node, &listed, &connected);
-        dial(s, &plan);
+        relays::dial_listed(s, &plan, " for the chat");
     }
     false
 }
@@ -637,17 +637,7 @@ fn dial_viewers(s: &mut MeetState, listed: &[PeerRecord]) {
     let viewers: Vec<PeerRecord> = listed.iter().filter(|p| p.node_id < node).cloned().collect();
     let connected = connected_nodes(s);
     let plan = s.watch.call_dials.plan(&node, &viewers, &connected);
-    dial(s, &plan);
-}
-
-fn dial(s: &MeetState, plan: &[PeerRecord]) {
-    let Some(endpoint) = s.endpoint.as_ref() else {
-        return;
-    };
-    for p in plan {
-        eprintln!("[azmeet] {}: dialing {} for the chat ({})", s.name, p.name, short_id(&p.node_id));
-        let _dialing = endpoint.connect(p.ticket.as_str());
-    }
+    relays::dial_listed(s, &plan, " for the chat");
 }
 
 /// The devices of a list of participants that asked for something in the last minutes.

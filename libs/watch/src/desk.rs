@@ -27,7 +27,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
     alert::{Alert, Weight, What},
-    numbers::{At, How, More, Numbers, Order, Short, Turn},
+    numbers::{At, How, Line, More, Numbers, Order, Short, Turn},
+    room::Room,
     signed::{Ask, Baseline, Beat, Expected, NotTaken, Signed, MOST_AHEAD_MS},
 };
 
@@ -60,6 +61,8 @@ pub struct State {
     /// Whether all folders were looked through since the start.
     pub is_whole: bool,
     pub items: crate::item::Items,
+    /// What found no place among the items.
+    pub left_out: Vec<crate::alert::LeftOut>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +101,13 @@ pub struct Kept {
     pub order: Order,
     pub alert: Alert,
     pub is_seen: bool,
+    /// The alerts that this one stands for, when it is one of a line.
+    pub line: Option<Line>,
+}
+
+/// What the numbers need of an alert.
+fn short_of(alert: &Alert, came_ms: u64) -> Short {
+    Short { at: At { boot: alert.boot, number: alert.number }, room: Room::of(&alert.what), weight: alert.weight(), came_ms, line: alert.line(), maker: alert.what.maker() }
 }
 
 /// Who is in the network now: the id of each server and its name.
@@ -369,7 +379,7 @@ impl Desk {
                 return Err(NotTaken::Old);
             }
         };
-        let (how, out) = numbers.take(Short { at, weight: alert.weight(), came_ms: now_ms }, &|at| self.is_seen(&name_at(&id, at)));
+        let (how, out) = numbers.take(short_of(&alert, now_ms), &|at| self.is_seen(&name_at(&id, at)));
         // the number is written last: a program that ends in between takes the alert once more, and loses none
         if how == How::Kept {
             write_json(&self.alert_file(&name), &Came { came_ms: now_ms, order, signed: signed.clone() }).map_err(|_| NotTaken::Disk)?;
@@ -417,14 +427,14 @@ impl Desk {
     /// What is written down about the alerts of a server. Without a file that can be read it is made from the alerts that are here.
     fn numbers(&self, server: &str) -> Numbers {
         read_json(&self.numbers_file(server)).unwrap_or_else(|| {
-            let mut here: Vec<Kept> = self.alerts().into_iter().filter(|kept| kept.alert.server == server).collect();
+            let mut here: Vec<Kept> = self.alerts_with(&BTreeMap::new()).into_iter().filter(|kept| kept.alert.server == server).collect();
             here.reverse();
             let mut numbers = Numbers::default();
             for kept in here {
                 let at = At { boot: kept.alert.boot, number: kept.alert.number };
                 if matches!(numbers.turn(at), Turn::New | Turn::Late) {
                     // drop: there are never more files than there is room for
-                    let _ = numbers.take(Short { at, weight: kept.alert.weight(), came_ms: kept.came_ms }, &|_| false);
+                    let _ = numbers.take(short_of(&kept.alert, kept.came_ms), &|_| false);
                 }
             }
             numbers
@@ -440,14 +450,32 @@ impl Desk {
     /// The alerts that were only counted, by the id of their server.
     #[must_use]
     pub fn more(&self) -> Vec<(String, More)> {
-        names(&self.folder.join("numbers")).into_iter().filter_map(|server| Some((server.clone(), self.numbers(&server).more()?))).collect()
+        names(&self.folder.join("numbers")).into_iter().flat_map(|server| self.numbers(&server).more().iter().map(|more| (server.clone(), *more)).collect::<Vec<_>>()).collect()
+    }
+
+    /// The lines of these servers, by the name of the alert that stands for each.
+    fn lines(&self, servers: &[String]) -> BTreeMap<String, Line> {
+        let mut out = BTreeMap::new();
+        for server in servers {
+            let numbers: Numbers = read_json(&self.numbers_file(server)).unwrap_or_default();
+            out.extend(numbers.lines().map(|(at, line)| (name_at(server, at), line.clone())));
+        }
+        out
     }
 
     /// An alert by its name.
     #[must_use]
     pub fn alert(&self, id: &str) -> Option<Kept> {
+        let kept = self.alert_with(id, &BTreeMap::new())?;
+        let held = kept.line.is_some().then(|| self.lines(std::slice::from_ref(&kept.alert.server)).remove(id)).flatten();
+        Some(Kept { line: held.or(kept.line), ..kept })
+    }
+
+    fn alert_with(&self, id: &str, lines: &BTreeMap<String, Line>) -> Option<Kept> {
         let came: Came = is_name(id).then(|| read_json(&self.alert_file(id)))??;
-        Some(Kept { id: id.to_string(), came_ms: came.came_ms, order: came.order, alert: came.signed.read()?, is_seen: self.is_seen(id) })
+        let alert: Alert = came.signed.read()?;
+        let line = lines.get(id).cloned().or_else(|| alert.line());
+        Some(Kept { id: id.to_string(), came_ms: came.came_ms, order: came.order, alert, is_seen: self.is_seen(id), line })
     }
 
     /// An alert as its server signed it, to hand it on.
@@ -477,12 +505,16 @@ impl Desk {
     /// All alerts that are here, the newest first.
     #[must_use]
     pub fn alerts(&self) -> Vec<Kept> {
-        let mut out: Vec<Kept> = names(&self.folder.join("alerts")).iter().filter_map(|name| self.alert(name)).collect();
+        self.alerts_with(&self.lines(&names(&self.folder.join("numbers"))))
+    }
+
+    fn alerts_with(&self, lines: &BTreeMap<String, Line>) -> Vec<Kept> {
+        let mut out: Vec<Kept> = names(&self.folder.join("alerts")).iter().filter_map(|name| self.alert_with(name, lines)).collect();
         out.sort_by(|one, other| (other.came_ms, &other.id).cmp(&(one.came_ms, &one.id)));
         out
     }
 
-    /// A person has looked at it. With the last alert of a server that rang, the count of the ones that were not kept goes too.
+    /// A person has looked at it. With the last one of a server, the count of the ones that were not kept goes too ([`Numbers::see_more`]).
     ///
     /// # Errors
     ///
@@ -490,7 +522,7 @@ impl Desk {
     pub fn see(&self, kept: &Kept) -> std::io::Result<()> {
         write(&self.folder.join("seen").join(&kept.id), b"")?;
         let server = &kept.alert.server;
-        self.see_more(server, |numbers| numbers.are_all_seen(&|at| self.is_seen(&name_at(server, at))))
+        self.see_more(server, &|at| self.is_seen(&name_at(server, at)))
     }
 
     /// A person has looked at all of them. How many were open, and how many had only been counted.
@@ -502,14 +534,14 @@ impl Desk {
         let more = self.more();
         let open: Vec<Kept> = self.alerts().into_iter().filter(|kept| !kept.is_seen).collect();
         open.iter().try_for_each(|kept| write(&self.folder.join("seen").join(&kept.id), b""))?;
-        more.iter().try_for_each(|(server, _)| self.see_more(server, |_| true))?;
+        more.iter().try_for_each(|(server, _)| self.see_more(server, &|_| true))?;
         Ok((open.len(), more.iter().map(|(_, more)| more.count).fold(0, u64::saturating_add)))
     }
 
-    fn see_more(&self, server: &str, when: impl FnOnce(&Numbers) -> bool) -> std::io::Result<()> {
+    fn see_more(&self, server: &str, is_seen: &dyn Fn(At) -> bool) -> std::io::Result<()> {
         let _lock = self.lock_numbers(server)?;
         let mut numbers = self.numbers(server);
-        if numbers.more().is_some() && when(&numbers) && numbers.see_more() {
+        if numbers.see_more(is_seen) {
             write_json(&self.numbers_file(server), &numbers)?;
         }
         Ok(())

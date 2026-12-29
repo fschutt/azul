@@ -141,6 +141,7 @@ fn wizard_forms() -> Forms {
 
 #[test]
 fn register_plans_server_add_with_the_details_and_the_costs() {
+    let _words = crate::l10n::in_english();
     let r = add_request(&wizard_forms()).expect("the form checks out");
     assert_eq!(r.kind, ActionKind::ServerAdd);
     let a = r.plan_args();
@@ -170,6 +171,7 @@ fn register_plans_server_add_with_the_details_and_the_costs() {
 /// `server add` needs the server's hardware profile: it decides which image the server boots.
 #[test]
 fn register_names_the_hardware_profile_picked_and_refuses_without_one() {
+    let _words = crate::l10n::in_english();
     let mut f = wizard_forms();
     let a = add_request(&f).expect("the form checks out").plan_args();
     assert!(
@@ -233,6 +235,7 @@ fn the_ipmi_password_goes_to_azctl_as_a_variable_of_the_run_never_as_an_argument
 
 #[test]
 fn drain_remove_replace_and_apply_are_planned_before_they_run() {
+    let _words = crate::l10n::in_english();
     assert_eq!(
         drain_request(4).plan_args(),
         ["server", "drain", "4", "--dry-run"]
@@ -336,6 +339,7 @@ fn the_page_fetches_the_disks_life_with_the_map() {
 
 #[test]
 fn a_burn_in_runs_only_with_the_disks_serial_typed() {
+    let _words = crate::l10n::in_english();
     assert!(burnin_request("ams1-s2", "azlin-data2", "  ").is_err());
     let r = burnin_request("ams1-s2", "azlin-data2", " ZL2ABC14 ").unwrap();
     assert_eq!(r.kind, ActionKind::DiskBurnin);

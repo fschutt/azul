@@ -45,6 +45,7 @@ import tempfile
 import time
 
 import azlin_e2e as e2e
+import debug_key
 from azlin_e2e import Failure
 
 # Every app, and the options it starts with on top of the shared `--data-dir <dir> --size
@@ -490,7 +491,7 @@ class RealWindowApp(e2e.App):
         self.capped = False
         env = dict(os.environ)
         env.pop("AZ_BACKEND", None)
-        env["AZ_DEBUG"] = str(port)
+        env.update(debug_key.env(port))
         env.setdefault("AZMEET_WORKER", "off")  # a check of the window asks the live meetings service nothing
         self.process = subprocess.Popen([binary] + list(args), env=env, stdin=subprocess.DEVNULL,
                                         stdout=open(self.out_path, "wb"),

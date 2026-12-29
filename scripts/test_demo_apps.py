@@ -843,18 +843,19 @@ class EditorProofTest(unittest.TestCase):
         self.assertIn("name: demoproof-${{ matrix.app }}-linux", body)
         self.assertRegex(text, r"(?m)^    needs: \[plan,[^\]]*\beditor_proof\b[^\]]*\]\n    if: \$\{\{ !cancelled\(\) \}\}")
 
-    def test_the_address_line_is_found_with_its_port_and_key(self):
-        line = "AzBuilder editor: http://127.0.0.1:41873/?key=0123456789abcdef0123456789abcdef\n"
+    def test_the_address_line_is_found_with_its_port_and_word(self):
+        line = "AzBuilder editor: http://127.0.0.1:41873/?enter=0123456789abcdef0123456789abcdef\n"
         found = azbuilder_proof.ADDRESS.search("noise\n" + line)
         self.assertEqual((found.group(2), found.group(3)), ("41873", "0123456789abcdef0123456789abcdef"))
         self.assertIsNone(azbuilder_proof.ADDRESS.search("AzBuilder editor: http://localhost:8765/\n"))
-        self.assertIsNone(azbuilder_proof.ADDRESS.search("AzBuilder editor: http://127.0.0.1:41873/?key=short\n"))
+        self.assertIsNone(azbuilder_proof.ADDRESS.search("AzBuilder editor: http://127.0.0.1:41873/?enter=short\n"))
+        self.assertIsNone(azbuilder_proof.ADDRESS.search(line.replace("enter", "key")), "the key of the run stands in no address")
 
     def test_the_cookie_the_browser_sends_back_is_the_one_of_this_port(self):
         key = "0123456789abcdef0123456789abcdef"
-        self.assertEqual(azbuilder_proof.cookie_of({"set-cookie": f"azul_key_41873={key}; Path=/; HttpOnly"}, 41873, key), f"azul_key_41873={key}")
-        self.assertEqual(azbuilder_proof.cookie_of({"set-cookie": f"azul_key_41874={key}; Path=/"}, 41873, key), "")
-        self.assertEqual(azbuilder_proof.cookie_of({}, 41873, key), "")
+        self.assertEqual(azbuilder_proof.key_of({"set-cookie": f"azul_key_41873={key}; Path=/; HttpOnly"}, 41873), key)
+        self.assertEqual(azbuilder_proof.key_of({"set-cookie": f"azul_key_41874={key}; Path=/"}, 41873), "")
+        self.assertEqual(azbuilder_proof.key_of({}, 41873), "")
 
     def test_a_proof_downloaded_flat_is_found_by_the_names_in_the_file(self):
         # the first demos run (47869303632): one artifact matched `demoproof-*`, the action put its files straight into demo-proof/ and the

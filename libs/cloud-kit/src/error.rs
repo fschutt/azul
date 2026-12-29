@@ -130,6 +130,16 @@ impl From<azul_storage::beneath::BeneathError> for CloudError {
     }
 }
 
+impl From<crate::sync::names::NoPlace> for CloudError {
+    fn from(why: crate::sync::names::NoPlace) -> Self {
+        use crate::sync::names::NoPlace;
+        match why {
+            NoPlace::Disk(why) => why.into(),
+            NoPlace::OneFolder(_) | NoPlace::Repository(_) => CloudError::Failed(why.to_string()),
+        }
+    }
+}
+
 /// What was being done, in front of the error of any result whose error is a [`CloudError`] or
 /// turns into one.
 pub trait Context<T> {

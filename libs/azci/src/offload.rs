@@ -16,9 +16,8 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 use crate::{
@@ -310,8 +309,8 @@ pub fn remote_of(addresses: &[String], repo: &str) -> Option<String> {
 fn addresses_of(repository: &Repository) -> Result<Vec<String>, Trouble> {
     let mut found = Vec::new();
     // one without an address is nothing to push to
-    let has = |remote: &&str| ["url", "pushurl"].iter().any(|name| !repository.settings.all("remote", Some(remote), name).is_empty());
-    for remote in repository.remotes().into_iter().filter(has) {
+    let remotes = repository.settings.by_part("remote").into_iter().filter(|(_, all)| all.iter().any(|one| ["url", "pushurl"].contains(&one.name.as_str())));
+    for (remote, _) in remotes {
         found.extend(repository.line(&["remote", "get-url", "--push", "--all", "--", remote])?.lines().map(str::to_string));
     }
     Ok(found)
@@ -357,18 +356,15 @@ fn is_behind_a_link(top: &Path, name: &[u8]) -> bool {
     })
 }
 
+/// What a git printed, without the blanks at the end, or the first line of why there is no answer.
 fn run_git(command: &mut Command, stdin: Option<&[u8]>) -> Result<String, String> {
-    command.stderr(Stdio::piped()).stdout(Stdio::piped()).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
-    let mut child = command.spawn().map_err(|e| format!("git: {e}"))?;
-    if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
-        pipe.write_all(bytes).map_err(|e| format!("git: {e}"))?;
-    }
-    let output = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string())
-    } else {
-        let said = String::from_utf8_lossy(&output.stderr);
-        Err(format!("git {}: {}", crate::git::word_of(command), said.lines().next().unwrap_or("failed")))
+    let said = match stdin {
+        Some(input) => crate::git::fed(command, input),
+        None => crate::git::out(command),
+    };
+    match said {
+        Ok(said) => Ok(String::from_utf8_lossy(&said).trim_end().to_string()),
+        Err(trouble) => Err(trouble.to_string().lines().next().unwrap_or("git failed").to_string()),
     }
 }
 

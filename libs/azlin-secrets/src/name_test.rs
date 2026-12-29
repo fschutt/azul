@@ -43,8 +43,11 @@ fn a_job_looks_in_the_narrowest_scope_first() {
 #[test]
 fn targets() {
     let caps = Caps::default();
-    assert_eq!(Scope::Repo("owner/name".into()).check(&caps), Ok(()));
-    assert_eq!(Scope::Env("prod.eu-1".into()).check(&caps), Ok(()));
+    let repo = |name: &str| Scope::Repo(name.into());
+    assert_eq!(repo("owner/name").known(&caps), Ok(repo("owner/name")));
+    assert_eq!(repo("Owner/Name").known(&caps), Ok(repo("owner/name")), "the servers of repositories make no difference between the two");
+    assert_eq!(repo("gitlab.com/Group/Owner/name").known(&caps), Ok(repo("gitlab.com/group/owner/name")));
+    assert_eq!(Scope::Env("Prod.eu-1".into()).known(&caps), Ok(Scope::Env("Prod.eu-1".into())), "an environment keeps its letters");
     for bad in [
         Scope::Env("a/b".into()),
         Scope::Repo("..".into()),
@@ -54,6 +57,6 @@ fn targets() {
         Scope::Env("a b".into()),
         Scope::Env("a".repeat(101)),
     ] {
-        assert_eq!(bad.check(&caps), Err(SecretsError::BadName), "{bad:?}");
+        assert_eq!(bad.known(&caps), Err(SecretsError::BadName), "{bad:?}");
     }
 }

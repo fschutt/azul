@@ -2,7 +2,7 @@ use std::fs;
 
 use super::*;
 use crate::{
-    azci_json::Ask,
+    azci_json::{tests::build, Ask},
     mesh::net::{
         keys::Owner,
         members::{Member, Network},
@@ -15,7 +15,7 @@ use crate::{
 static SITE: &str = "github.com/acme/site";
 
 fn approval(repository: &str, host: &str) -> Approval {
-    let text = json!({"version": 1, "network": {"allow": [host]}}).to_string();
+    let text = json!({"version": 1, "network": {"jobs": {"ci.yml": {"build": [host]}}}}).to_string();
     Approval::of(repository, "main", &"a".repeat(40), Some(&text)).unwrap()
 }
 
@@ -171,7 +171,7 @@ fn two_windows_that_save_one_after_the_other_change_only_what_each_of_them_shows
 fn a_record_that_would_be_too_large_is_not_saved_and_nothing_is_cut_off() {
     let net = net("large");
     let large = |repository: &str| {
-        let asks = (0..2500).map(|n| Ask::Allow { host: format!("host-{n}.example.com"), classical: false }).collect();
+        let asks = (0..1500).map(|n| Ask::Allow { who: build(), host: format!("host-{n}.example.com"), classical: false }).collect();
         Approval { asks, ..approval(repository, "a.example") }
     };
     let one = large(SITE);
@@ -193,5 +193,12 @@ fn a_record_with_a_line_that_is_not_known_is_not_read_at_all() {
     more[0]["until"] = json!(1);
     assert!(matches!(rights::approvals_in(&more), Err(Fault::Later(_))));
     assert!(matches!(rights::approvals_in(&json!([known[0], known[0]])), Err(Fault::Damaged(_))), "one repository twice");
+    // a host that was open for every job is open for none, and nobody is told to update azci for it
+    for line in [json!({"ask": "allow", "of": {"host": "a.example", "classical": false}}), json!({"ask": "open"})] {
+        let mut older = known.clone();
+        older[0]["asks"][0] = line;
+        let Err(Fault::Damaged(why)) = rights::approvals_in(&older) else { panic!("it was read") };
+        assert!(why.contains(SITE) && why.contains("all jobs together"), "{why}");
+    }
     assert!(matches!(rights::approvals_in(&Value::Null), Err(Fault::Damaged(_))));
 }

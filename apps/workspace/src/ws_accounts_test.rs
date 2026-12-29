@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     has_id,
     ws_e2e::press,
-    ws_lock::Why,
+    ws_lock::{Locked, Why},
     ws_login::LATE,
     ws_mac_test::{arrives, begin as begins, page, texts, AtDialog, Mac, Person},
 };
@@ -263,6 +263,27 @@ fn a_removal_wants_the_login_anew_and_a_refusal_changes_nothing() {
     assert!(two.ws.login.shown() && !two.ws.services.gate.is_open() && !two.has_anna() && two.has_berta());
     assert_eq!(two.ws.login.file.as_ref().map(AccountFile::key_id), Some(berta.as_str()));
     assert!(!two.home.path().join(account::ACCOUNT_FILE).exists());
+}
+
+/// Berta shows on the page that signs in that her account is hers, so that it goes from this computer. That is no sign-in: the window and its
+/// timers get nothing from the keychain, and whoever sits down before the click finds it closed.
+#[test]
+fn a_removal_opens_the_keychain_for_itself_alone() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-remove-gate");
+    let berta = two.berta.clone();
+    let is_shut = |ws: &Ws| {
+        assert!(ws.login.shown() && !ws.services.gate.is_open());
+        for keyring in [&ws.services.keyring, &ws.services.timer_keyring] {
+            assert_eq!(keyring.get(ACCOUNT_KEY_NAME), Err(KeyringError::Deferred));
+        }
+    };
+    login(&mut two.ws, LoginAct::Forget(berta));
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::None));
+    is_shut(&two.ws);
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert!(!two.has_berta() && two.has_anna());
+    is_shut(&two.ws);
 }
 
 /// Berta's line is chosen, and under her entry lies the key of somebody else, or something that is no key: nobody showed that the account is his,
@@ -533,6 +554,40 @@ fn a_recovery_code_can_be_made_before_an_account_goes() {
     assert_eq!(two.ws.login.signed_in_id(), Some(anna.as_str()));
 }
 
+/// Somebody found Anna's recovery code on a note, and sits at the locked window. The code says whose account it is, and not who they are: the
+/// computer asks, and nothing goes. Where it cannot ask, the code is the login.
+#[test]
+fn a_found_recovery_code_removes_no_account() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-found-code");
+    let anna = two.anna.clone();
+    login(&mut two.ws, LoginAct::Choose(anna.clone()));
+    login(&mut two.ws, LoginAct::Forget(anna.clone()));
+    login(&mut two.ws, LoginAct::ForgetCodeFirst);
+    let code = two.ws.recovery.code.as_ref().expect("a code").to_string();
+    two.ws.drafts.recovery_code = code.clone();
+    press(&mut two.ws, Act::Recovery(RecoveryAct::Save));
+    press(&mut two.ws, Act::CloseSheet);
+    assert!(two.ws.person_left(Why::Away) == Locked::Now);
+    let by_code = |two: &mut Two| {
+        login(&mut two.ws, LoginAct::Forget(anna.clone()));
+        login(&mut two.ws, LoginAct::ForgetWithCode);
+        two.ws.drafts.recovery_code = code.clone();
+        login(&mut two.ws, LoginAct::Recover);
+    };
+    for (does, words) in [(AtDialog::Closes, "azworkspace-login-closed"), (AtDialog::IsAnother, "azworkspace-login-wrong-password")] {
+        two.mac.at_dialog(does);
+        by_code(&mut two);
+        assert_eq!(refusal(&two.ws), words, "{does:?}");
+        login(&mut two.ws, LoginAct::ForgetNow);
+        assert!(two.has_anna() && two.has_berta(), "{does:?}");
+        login(&mut two.ws, LoginAct::Cancel);
+    }
+    two.mac.at_dialog(AtDialog::CannotBeAsked);
+    by_code(&mut two);
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::Works));
+}
+
 /// The only account goes: the page is the one of a first start.
 #[test]
 fn after_the_last_account_the_page_is_a_first_start() {
@@ -548,8 +603,66 @@ fn after_the_last_account_the_page_is_a_first_start() {
     assert!(mac.peek(ACCOUNT_KEY_NAME).is_none() && home.path().join("azlin.json").exists(), "the settings of the programs stay");
     let (dom, said) = page(&ws);
     assert!(has_id(&dom, "workspace-login-create") && !has_id(&dom, "workspace-login-account") && !has_id(&dom, "workspace-login-code"), "{said:?}");
+    // the logins of the servers are still in the keychain: the next account is not made without a question
+    let before = mac.dialogs();
     login(&mut ws, LoginAct::Create);
     assert!(ws.login.signed_in() && ws.dir == home.path());
+    assert_eq!(mac.dialogs(), before + 1);
+}
+
+/// Ben deletes the folder `~/.azlin`, and from the keychain the note that somebody was here and the keys of the accounts: the system asks nobody before
+/// an entry is deleted. The key that controls the servers is still there, and he wants to use it: so the computer asks who sits there.
+#[test]
+fn whoever_deletes_the_notes_too_is_asked_as_long_as_there_is_a_key_to_get() {
+    let mut two = two("accounts-notes-gone");
+    login(&mut two.ws, LoginAct::SignOut);
+    let pages = two.mac.of(azproxy::keychain::OWNER_SERVICE);
+    pages.put(azproxy::keychain::CONTROL_ITEM, "controls the servers");
+    for entry in [SOMEBODY.to_string(), ACCOUNT_KEY_NAME.to_string(), own_entry(&two.anna), own_entry(&two.berta)] {
+        two.mac.drop_entry(&entry);
+    }
+    let empty = TempDir::new("accounts-notes-gone-2");
+    let mut ws = two.mac.start(&empty);
+    two.mac.at_dialog(AtDialog::IsAnother);
+    login(&mut ws, LoginAct::Create);
+    assert!(ws.login.shown() && ws.login.refusal().is_some(), "{:?}", ws.login.step);
+    assert_eq!(ws.services.owner_keyring.get(azproxy::keychain::CONTROL_ITEM), Err(KeyringError::Deferred));
+    assert!(two.mac.peek(ACCOUNT_KEY_NAME).is_none(), "no account was made");
+
+    // without that key there is nothing left to get, and the first account of a computer is made without a question
+    pages.drop_entry(azproxy::keychain::CONTROL_ITEM);
+    let before = two.mac.dialogs();
+    login(&mut ws, LoginAct::Create);
+    assert!(ws.login.signed_in() && two.mac.dialogs() == before);
+}
+
+/// Anna took her account off the computer and Berta signed out, and the computer is not locked. Ben deletes the folder `~/.azlin`, so that the program
+/// finds no account, and presses "Create new account". The login of Berta's server is still in the keychain. The computer asks who sits there, and
+/// Ben has neither her finger nor her password: no account is made, and the keychain stays closed.
+#[test]
+fn whoever_deletes_the_files_is_asked_who_they_are() {
+    const LOGIN_OF_WEB: &str = "azlin-workspace-ssh-web-1";
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-files-gone");
+    two.mac.put(LOGIN_OF_WEB, "login of web");
+    login(&mut two.ws, LoginAct::Forget(two.anna.clone()));
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert!(two.has_berta() && two.mac.peek(ACCOUNT_KEY_NAME).is_none());
+
+    let empty = TempDir::new("accounts-files-gone-2");
+    let mut ws = two.mac.start(&empty);
+    for does in [AtDialog::IsAnother, AtDialog::Closes, AtDialog::CannotBeAsked] {
+        two.mac.at_dialog(does);
+        login(&mut ws, LoginAct::Create);
+        assert!(ws.login.shown() && ws.login.refusal().is_some(), "{does:?}: {:?}", ws.login.step);
+        assert_eq!(ws.services.keyring.get(LOGIN_OF_WEB), Err(KeyringError::Deferred), "{does:?}");
+        assert!(AccountsHere::load(empty.path()).all().next().is_none() && two.mac.peek(ACCOUNT_KEY_NAME).is_none(), "{does:?}: none was made");
+    }
+
+    // Berta can: it is her finger
+    two.mac.at_dialog(AtDialog::ShowsHimself);
+    login(&mut ws, LoginAct::Create);
+    assert!(ws.login.signed_in());
 }
 
 /// The system reports an error, and the key is gone all the same: the account goes, and nobody is told that nothing was changed.
@@ -659,16 +772,16 @@ fn the_question_before_a_removal_does_not_outlast_a_sleep() {
     let mut two = two("accounts-slept");
     login(&mut two.ws, LoginAct::Forget(two.berta.clone()));
     assert_eq!(stage(&two.ws), Stage::Sure(WayBack::None));
-    assert!(two.ws.person_left(Why::Suspended));
+    assert!(two.ws.person_left(Why::Suspended) == Locked::Now);
     assert!(two.ws.accounts_ui.removal.is_none() && !two.ws.services.gate.is_open());
     login(&mut two.ws, LoginAct::ForgetNow);
-    assert!(two.has_berta() && !two.ws.person_left(Why::Suspended));
+    assert!(two.has_berta() && two.ws.person_left(Why::Suspended) == Locked::AsBefore);
 
     // the same when the computer confirmed the person, because there is no login any more
     two.mac.drop_entry(&own_entry(&two.berta));
     login(&mut two.ws, LoginAct::Forget(two.berta.clone()));
     assert_eq!(stage(&two.ws), Stage::SureWithoutKey);
-    assert!(two.ws.person_left(Why::Suspended) && two.ws.accounts_ui.removal.is_none());
+    assert!(two.ws.person_left(Why::Suspended) == Locked::Now && two.ws.accounts_ui.removal.is_none());
     login(&mut two.ws, LoginAct::ForgetNow);
     assert!(two.has_berta_without_key());
 }
@@ -756,8 +869,8 @@ fn a_typed_code_goes_with_cancel_and_with_a_sleep() {
     login(&mut two.ws, LoginAct::Cancel);
     assert!(two.ws.drafts.recovery_code.is_empty());
     two.ws.drafts.recovery_code = "1234".to_string();
-    assert!(two.ws.person_left(Why::Suspended), "the page is drawn anew");
-    assert!(two.ws.drafts.recovery_code.is_empty() && !two.ws.person_left(Why::Suspended), "once");
+    assert!(two.ws.person_left(Why::Suspended) == Locked::Now, "the page is drawn anew");
+    assert!(two.ws.drafts.recovery_code.is_empty() && two.ws.person_left(Why::Suspended) == Locked::AsBefore, "once");
 }
 
 /// The computer slept while the work with the code ran. "Again" would send an empty one, and the page would call it no recovery code.
@@ -768,7 +881,7 @@ fn a_sleep_ends_the_work_that_needs_the_typed_code_again() {
     login(&mut two.ws, LoginAct::AskCode);
     two.ws.drafts.recovery_code = "1234".to_string();
     let work = begins(&mut two.ws, Act::Login(LoginAct::Recover)).expect("a job");
-    assert!(two.ws.person_left(Why::Suspended));
+    assert!(two.ws.person_left(Why::Suspended) == Locked::Now);
     assert_eq!((two.ws.login.is_busy(), two.ws.running), (false, 0));
     assert!(arrives(&mut two.ws, work).is_none() && two.ws.login.shown());
 
@@ -778,7 +891,7 @@ fn a_sleep_ends_the_work_that_needs_the_typed_code_again() {
     login(&mut two.ws, LoginAct::ForgetWithCode);
     two.ws.drafts.recovery_code = "1234".to_string();
     let work = begins(&mut two.ws, Act::Login(LoginAct::Recover)).expect("a job");
-    assert!(two.ws.person_left(Why::Suspended));
+    assert!(two.ws.person_left(Why::Suspended) == Locked::Now);
     assert!(two.ws.accounts_ui.removal.is_none() && two.ws.running == 0);
     assert!(arrives(&mut two.ws, work).is_none() && two.has_berta());
 
@@ -789,5 +902,5 @@ fn a_sleep_ends_the_work_that_needs_the_typed_code_again() {
     two.ws.drafts.recovery_code = "1234".to_string();
     login(&mut two.ws, LoginAct::Recover);
     assert!(matches!(stage(&two.ws), Stage::Refused(_)));
-    assert!(two.ws.person_left(Why::Suspended) && two.ws.accounts_ui.removal.is_none());
+    assert!(two.ws.person_left(Why::Suspended) == Locked::Now && two.ws.accounts_ui.removal.is_none());
 }

@@ -212,9 +212,11 @@ pub(super) fn tasks(r: &mut Reader<'_>, index: usize) -> Result<(), Stop> {
                     add_line(&mut notes, &format!("\u{2191} {above}"));
                 }
             }
-            let made = clean::rfc3339(str_of(item, "created")).or_else(|| clean::rfc3339(str_of(item, "updated"))).and_then(clean::local).unwrap_or(r.now);
+            let updated = clean::rfc3339(str_of(item, "updated"));
+            let created = clean::rfc3339(str_of(item, "created")).or(updated);
+            let made = created.and_then(clean::local).unwrap_or(r.now);
             let mut task = Task::new(String::new(), String::new(), title, made);
-            task.modified = clean::rfc3339(str_of(item, "updated")).and_then(clean::local).unwrap_or(made);
+            task.changed = updated.or(created).and_then(clean::moment);
             task.order = i64::try_from(order).unwrap_or(0) * 1024;
             // the due date is a day at 00:00 UTC, whatever the zone
             task.due = str_of(item, "due").get(..10).and_then(|d| d.parse().ok());
@@ -232,7 +234,7 @@ pub(super) fn tasks(r: &mut Reader<'_>, index: usize) -> Result<(), Stop> {
                 series += 1;
             }
             if str_of(item, "status") == "completed" {
-                task.completed = Some(clean::rfc3339(str_of(item, "completed")).and_then(clean::local).unwrap_or(task.modified));
+                task.completed = Some(clean::rfc3339(str_of(item, "completed")).or(updated).and_then(clean::local).unwrap_or(made));
             }
             if !id.is_empty() {
                 for step in under.get(id).into_iter().flatten().filter_map(|n| items.get(*n)).filter(|s| !flag(s, "deleted") && is_step(s)) {

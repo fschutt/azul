@@ -15,7 +15,7 @@ use crate::{
     now_ms,
     numbers::Order,
     prompt::{plain, prompt},
-    signed::{Ask, Baseline, Expected, Signed, MOST_AHEAD_MS},
+    signed::{Ask, Baseline, Comes, Expected, Signed, MOST_AHEAD_MS},
 };
 
 /// The usages, without the name of the program.
@@ -99,6 +99,7 @@ pub fn run(program: &dyn Program, words: &[String]) -> Result<Vec<String>, Strin
         ["state"] => {
             let state = own_state(program)?;
             let mut out: Vec<String> = state.items.0.iter().map(|(item, mark)| line_of(" ", item, mark)).collect();
+            out.extend(left_out(&state));
             out.push(summary(&state));
             Ok(out)
         }
@@ -144,14 +145,17 @@ fn show(kept: &Kept) -> Vec<String> {
         Order::InTurn => {}
         Order::Late => out.push("came late: an alert of this server with a higher number was here before".to_string()),
     }
-    if alert.times > 1 {
-        out.push(format!("{} times", alert.times));
+    match &kept.line {
+        Some(line) if line.times > 1 => out.push(line.words()),
+        None if alert.times > 1 => out.push(format!("{}x", alert.times)),
+        Some(_) | None => {}
     }
     let (was, is) = match &alert.what {
         What::Added { is, .. } => (None, Some(is)),
         What::Changed { was, is, .. } => (Some(was), Some(is)),
         What::Removed { was, .. } => (Some(was), None),
         What::Back { .. }
+        | What::PortsOfJob { .. }
         | What::Child { .. }
         | What::Refused { .. }
         | What::Hole { .. }
@@ -163,8 +167,10 @@ fn show(kept: &Kept) -> Vec<String> {
         | What::Touched { .. }
         | What::Connected { .. }
         | What::SignIn { .. }
+        | What::SignInNotRead { .. }
         | What::BeganAgain { .. }
         | What::Ends
+        | What::NotAll { .. }
         | What::LeftOut { .. }
         | What::Silent { .. }
         | What::HeardAgain { .. }
@@ -182,6 +188,11 @@ fn show(kept: &Kept) -> Vec<String> {
 
 fn line_of(sign: &str, item: &Item, mark: &Mark) -> String {
     format!("{sign} {:<14} {}  {}", item.kind.word(), plain(&item.name, 300), plain(&mark.line(), 300))
+}
+
+/// What is missing in the state, one line each.
+fn left_out(state: &State) -> impl Iterator<Item = String> + '_ {
+    state.left_out.iter().map(|left| format!("! {}", plain(&left.sentence(), 400)))
 }
 
 fn summary(state: &State) -> String {
@@ -235,14 +246,30 @@ fn state_of(program: &dyn Program, server: &str, keys: &SigningKeys) -> Result<S
 ///
 /// Why the server refused the announcement. The update can still go on; the watch then reports it as an unexplained change.
 pub fn expect_programs(program: &dyn Program, name: &str, files: &[(&str, &Path)]) -> Result<usize, String> {
+    let coming = files.iter().map(|(bin, file)| Ok((*bin, Comes::As { digest: program_digest(file)? }))).collect::<Result<Vec<_>, String>>()?;
+    announce(program, name, &coming)
+}
+
+/// Tells the server that an update is taken back, so that it is no alarm: each of these programs may become the one that its last signed change
+/// replaced. The watch there keeps in mind which one that was. One that was switched on after that change does not know it and reports the way back. How
+/// many were announced.
+///
+/// # Errors
+///
+/// Why the server refused the announcement. The way back can still go on.
+pub fn expect_way_back(program: &dyn Program, name: &str, bins: &[&str]) -> Result<usize, String> {
+    announce(program, name, &bins.iter().map(|bin| (*bin, Comes::Before)).collect::<Vec<_>>())
+}
+
+/// Signs what the programs with these names become, wherever the server has them.
+fn announce(program: &dyn Program, name: &str, coming: &[(&str, Comes)]) -> Result<usize, String> {
     let server = server_of(program.desk(), name)?;
     let keys = program.owner()?;
     let state = state_of(program, &server, &keys)?;
     let mut items = Vec::new();
-    for (bin, file) in files {
-        let digest = program_digest(file)?;
+    for (bin, comes) in coming {
         let there = state.items.0.keys().filter(|item| item.kind == Kind::Program && Path::new(&item.name).file_name().is_some_and(|name| name == *bin));
-        items.extend(there.map(|item| (item.clone(), digest.clone())));
+        items.extend(there.map(|item| (item.clone(), comes.clone())));
     }
     if items.is_empty() {
         return Ok(0);
@@ -273,6 +300,7 @@ fn approve(program: &dyn Program, name: &str, shown: Option<&str>) -> Result<Vec
             out.extend(was.map(|mark| line_of("-", item, mark)));
             out.extend(is.map(|mark| line_of("+", item, mark)));
         }
+        out.extend(left_out(&state));
         out.push(summary(&state));
         if state.is_whole {
             out.push(format!("to sign it: {} alert approve {} --state {}", program.name(), plain(name, 80), cut(&digest, 16)));
@@ -317,7 +345,7 @@ fn expect(program: &dyn Program, name: &str, words: &[&str]) -> Result<Vec<Strin
     let server = server_of(desk, name)?;
     let digest = program_digest(Path::new(file))?;
     let now = now_ms();
-    let expected = Expected { server: server.clone(), network: desk.network().to_string(), number: now, from_ms: now, until_ms: now + ahead, items: vec![(Item::new(Kind::Program, path), digest.clone())] };
+    let expected = Expected { server: server.clone(), network: desk.network().to_string(), number: now, from_ms: now, until_ms: now + ahead, items: vec![(Item::new(Kind::Program, path), Comes::As { digest: digest.clone() })] };
     let owner = program.owner()?;
     let signed = Signed::sign(&expected, &owner).map_err(|why| why.to_string())?;
     give(program, &server, &Question::Expected { signed })?;

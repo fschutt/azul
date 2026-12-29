@@ -13,6 +13,7 @@
 //! not even a temporary one.
 
 use std::{
+    borrow::Cow,
     path::Path,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -20,6 +21,7 @@ use std::{
 
 use azul_storage::{
     keyring::{KeyringError, KeyringStore, Protection, Remake},
+    keyring_places::{account_key, entry_of},
     lock::HeldLock,
 };
 use azworkspace_core::{
@@ -84,53 +86,114 @@ fn failed(name: &str) -> Words {
     Words::new("azworkspace-key-store-failed").arg("name", name)
 }
 
-/// A keyring in which the key of the account is the one of one account: the workspace asks for "the key of the account" and gets the one of
-/// its entry. So does the note about that account's newest recovery code. Every other name is the same for all accounts of this computer.
+/// Whose keyring it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Owner {
+    /// The entry of the key of the account.
+    pub(crate) entry: String,
+    /// The id of the account. `None`: nobody knows it yet, because the account is made or brought back by the work that is given the keyring.
+    pub(crate) id: Option<String>,
+}
+
+impl Owner {
+    /// Nobody has an account here yet: the first one will have the first entry.
+    pub(crate) fn not_yet() -> Owner {
+        Owner { entry: ACCOUNT_KEY_NAME.to_string(), id: None }
+    }
+}
+
+/// The keyring of one account. The workspace asks for "the key of the account", "the SSH key vps1", "the access to Cloudflare", and gets the ones of
+/// this account: `azlin-workspace-ssh-vps1-…` is read from `account/<id>/azlin-workspace-ssh-vps1-…`. Ben's workspace never gets Anna's key,
+/// whatever its file names. What the whole computer shares keeps its name ([`azul_storage::keyring_places`]).
+///
+/// An earlier version kept these keys without an account. As long as such an entry lies there, it is not used, and nobody is told that there is no key:
+/// the answer is [`KeyringError::NotAsked`], so that no second key is made in its place. `ws_old_keys` gives it to its account.
 pub(crate) struct OfAccount {
     below: Arc<dyn KeyringStore>,
-    entry: String,
+    /// The same entries, asking the person nothing: whether an entry of an earlier version is there. `None`: it does not matter.
+    quiet: Option<Arc<dyn KeyringStore>>,
+    owner: Owner,
     newest: String,
 }
 
 impl OfAccount {
-    /// The keyring of the account whose key is `entry`.
-    pub(crate) fn new(below: Arc<dyn KeyringStore>, entry: &str) -> Arc<dyn KeyringStore> {
-        let newest = entry.strip_prefix(ACCOUNT_KEY_NAME).map_or_else(|| NEWEST.to_string(), |own| format!("{NEWEST}{own}"));
-        Arc::new(OfAccount { below, entry: entry.to_string(), newest })
+    /// The keyring of `owner` over `below`; `quiet` has the same entries and asks the person nothing.
+    pub(crate) fn new(below: Arc<dyn KeyringStore>, quiet: Arc<dyn KeyringStore>, owner: &Owner) -> Arc<dyn KeyringStore> {
+        OfAccount::over(below, Some(quiet), owner)
     }
 
-    fn entry<'a>(&'a self, key: &'a str) -> &'a str {
-        match key {
-            ACCOUNT_KEY_NAME => &self.entry,
-            NEWEST => &self.newest,
-            key => key,
+    /// The keyring in which the keys of a recovery file come back: they are the ones of the account `id`, which the file names. What an earlier version
+    /// left is not in their way.
+    pub(crate) fn coming_back(below: Arc<dyn KeyringStore>, id: &str) -> Arc<dyn KeyringStore> {
+        OfAccount::over(below, None, &Owner { id: Some(id.to_string()), ..Owner::not_yet() })
+    }
+
+    fn over(below: Arc<dyn KeyringStore>, quiet: Option<Arc<dyn KeyringStore>>, owner: &Owner) -> Arc<dyn KeyringStore> {
+        let newest = owner.entry.strip_prefix(ACCOUNT_KEY_NAME).map_or_else(|| NEWEST.to_string(), |own| format!("{NEWEST}{own}"));
+        Arc::new(OfAccount { below, quiet, owner: owner.clone(), newest })
+    }
+
+    /// The entry of `key`.
+    ///
+    /// # Errors
+    ///
+    /// Each account has its own, and nobody is signed in.
+    fn entry<'a>(&'a self, key: &'a str) -> Result<Cow<'a, str>, KeyringError> {
+        match (key, account_key(key), &self.owner.id) {
+            (ACCOUNT_KEY_NAME, _, _) => Ok(Cow::Borrowed(self.owner.entry.as_str())),
+            (NEWEST, _, _) => Ok(Cow::Borrowed(self.newest.as_str())),
+            (key, None, _) => Ok(Cow::Borrowed(key)),
+            (key, Some(_), Some(id)) => Ok(Cow::Owned(entry_of(id, key))),
+            (_, Some(_), None) => Err(KeyringError::Deferred),
+        }
+    }
+
+    /// Goes on when no entry `key` of an earlier version waits for its account.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyringError::NotAsked`] when one does, and what the keyring said when it does not know.
+    fn none_waits(&self, key: &str) -> Result<(), KeyringError> {
+        let Some(quiet) = self.quiet.as_ref().filter(|_| account_key(key).is_some()) else { return Ok(()) };
+        match quiet.get(key).map(|old| old.map(Secret::from_string)) {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(KeyringError::NotAsked),
+            Err(error) => Err(error),
         }
     }
 }
 
 impl KeyringStore for OfAccount {
     fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        self.below.get(self.entry(key))
+        let found = self.below.get(&self.entry(key)?)?;
+        if found.is_none() {
+            self.none_waits(key)?;
+        }
+        Ok(found)
     }
 
     fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
-        self.below.set(self.entry(key), secret)
+        self.below.set(&self.entry(key)?, secret)
     }
 
+    /// Also an error when an entry of an earlier version is left: the key is not gone then.
     fn delete(&self, key: &str) -> Result<(), KeyringError> {
-        self.below.delete(self.entry(key))
+        self.below.delete(&self.entry(key)?)?;
+        self.none_waits(key)
     }
 
     fn called(&self, key: &str, name: &str, reason: &str) {
-        self.below.called(self.entry(key), name, reason);
+        if let Ok(entry) = self.entry(key) {
+            self.below.called(&entry, name, reason);
+        }
     }
 
     fn remake(&self, key: &str, secret: &str, how: Remake) -> Result<(), KeyringError> {
-        self.below.remake(self.entry(key), secret, how)
+        self.below.remake(&self.entry(key)?, secret, how)
     }
 
     fn could_be_bound(&self, key: &str) -> bool {
-        self.below.could_be_bound(self.entry(key))
+        self.entry(key).is_ok_and(|entry| self.below.could_be_bound(&entry))
     }
 
     fn protection(&self) -> Protection {
@@ -138,7 +201,7 @@ impl KeyringStore for OfAccount {
     }
 
     fn hold(&self, key: &str) -> Result<HeldLock, KeyringError> {
-        self.below.hold(self.entry(key))
+        self.below.hold(&self.entry(key)?)
     }
 }
 

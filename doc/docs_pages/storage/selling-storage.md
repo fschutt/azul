@@ -10,7 +10,7 @@ The apps know Azlin's own service. You introduce yours with an operator card: a 
 
 Prices live in a price ladder. You draft a ladder, check it with a plan, and sign it with your cluster map key. A signed ladder applies to new customers from the date you give. Apps read the signed ladder and check the signature themselves. A price you did not sign is not shown.
 
-Every sold size reserves its full space. The sellable capacity is the usable space of the disks that are in the map: with 4+2 coding, four sixths of the raw size. Sold space never goes above it. A size that no longer fits shows "temporarily unavailable" with a waiting list. The cluster stops selling at 100% and opens the size again when space is added.
+Every sold size reserves its full space. The sellable capacity is the usable space of the disks that are in the map: with 4+2 coding, four sixths of the raw size. Sold space never goes above it. A size that no longer fits is shown as temporarily unavailable, with a waiting list. The cluster stops selling at 100% and opens the size again when space is added.
 
 A drive that is not paid stays writable for 14 days after its period, then read-only for 90 days, then locked on day 104. The app warns its owner 30, 7 and 1 days before each step and copies the files to the owner's computer meanwhile. A locked drive is archived to an offline disk, and its files stay.
 

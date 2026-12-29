@@ -137,7 +137,8 @@ fn a_task_ticked_off_beside_a_copy_keeps_what_only_the_copy_holds() {
     y.drive.put(COPY, &y.drive.get(FILE).unwrap()).unwrap();
     y.drive.put(FILE, &lineage::made_from(task_to_json(&from_x).as_bytes(), &was.line)).unwrap();
     let mut mail = before.clone();
-    mail.complete(mail.next_id(), noon() + Duration::hours(5));
+    let ticked = noon() + Duration::hours(5);
+    mail.complete(mail.next_id(), ticked.naive_utc(), ticked);
     let write = Write::Put { key: mail.key(), bytes: task_to_json(&mail).into_bytes() };
     let base = Base::Bytes(task_to_json(&before).into_bytes());
     assert!(save(&y.drive, vec![Checked::alone(write, base)], merge_file).failed.is_empty());
@@ -516,7 +517,8 @@ fn ticked_off_in_mail(saves: usize, moved: bool) -> Task {
         x.save();
     }
     let mut mail = before.clone();
-    mail.complete(mail.next_id(), noon() + Duration::hours(5));
+    let ticked = noon() + Duration::hours(5);
+    mail.complete(mail.next_id(), ticked.naive_utc(), ticked);
     let write = Write::Put { key: key_now(&x.drive, &mail.key()), bytes: task_to_json(&mail).into_bytes() };
     let base = Base::Bytes(task_to_json(&before).into_bytes());
     let saved = save(&x.drive, vec![Checked::alone(write, base)], merge_file);

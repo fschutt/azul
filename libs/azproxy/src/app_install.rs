@@ -39,8 +39,7 @@ use crate::{
     unit::{Instance, Mode},
 };
 
-/// Where the engine goes on the server: a folder that only root writes, so the app cannot change the program that starts it.
-pub static ENGINE_PATH: &str = "/usr/local/lib/azrun/wasmer";
+pub use azrun::unit::ENGINE_PATH;
 
 /// The most packages one install puts in the tools folder.
 pub const TOOLS_MAX: usize = 16;

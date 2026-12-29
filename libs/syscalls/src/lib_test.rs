@@ -173,6 +173,8 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
             for family in (0..60).filter(|family| ![1, 2, 10].contains(family)) {
                 assert_eq!(engine(machine, who, "socket", [family, 1, 9]), (TELL, NO_SUCH_SOCKET), "{family}");
             }
+            // PostgreSQL shares memory between its processes, and the engine makes it with this one flag (MFD_CLOEXEC). The others are for seals, huge pages and the right to execute
+            assert_eq!([1, 0, 2, 3, 4, 5, 8, 9, 16, 17, 1 | 21 << 26].map(|flags| engine(machine, who, "memfd_create", [0, flags, 0]) == (OPEN, OPEN)), [true, false, false, false, false, false, false, false, false, false, false]);
             // The one that a look-up of a name asks for is refused as well, and an engine that does it raises no alarm.
             let told = if who == Who::Engine { NO_SUCH_SOCKET } else { TELL };
             assert_eq!(engine(machine, who, "socket", [16, 3, 0]), (told, NO_SUCH_SOCKET));
@@ -330,6 +332,8 @@ fn a_sandbox_loses_what_only_its_host_needed() {
         for name in ["execve", "landlock_create_ruleset", "seccomp", "kill"] {
             assert_eq!(run(&filter, machine.way(), number(machine, name), [0; 6]), NOT_THERE, "{name}");
         }
+        // With the flag that is open to the host. A function that asks for shared memory gets an error and goes on; a file in memory would end its sandbox.
+        assert_eq!(run(&filter, machine.way(), number(machine, "memfd_create"), [0, 1, 0, 0, 0, 0]), NOT_THERE);
         // `setpriority(PRIO_USER, 0, 19)` slows every process of the user down, azrun and the apps of all sites. The limits of `setrlimit` are its own.
         for (name, number) in list("host", Who::Host, machine) {
             let right = if name == "setrlimit" { OPEN } else { NOT_THERE };

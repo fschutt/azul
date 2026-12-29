@@ -87,18 +87,20 @@ pub(super) fn board(r: &mut Reader<'_>, index: usize) -> Result<(), Stop> {
             empty += 1;
             continue;
         }
-        let used = clean::rfc3339(str_of(card, "dateLastActivity")).and_then(clean::local);
+        let used = clean::rfc3339(str_of(card, "dateLastActivity"));
         // the first eight hex digits of an id are the second it was made in
-        let made = id.get(..8).and_then(|h| u64::from_str_radix(h, 16).ok()).and_then(clean::plausible).and_then(clean::local).or(used).unwrap_or(r.now);
+        let born = id.get(..8).and_then(|h| u64::from_str_radix(h, 16).ok()).and_then(clean::plausible);
+        let made = born.or(used).and_then(clean::local).unwrap_or(r.now);
+        let last = used.max(born);
         let mut task = Task::new(String::new(), String::new(), title, made);
-        task.modified = used.unwrap_or(made).max(made);
+        task.changed = last.and_then(clean::moment);
         task.order = i64::try_from(n).unwrap_or(0) * 1024;
         if let Some(due) = clean::rfc3339(str_of(card, "due")).and_then(clean::local) {
             task.due = Some(due.date());
             task.due_time = Some(due.time());
         }
         if flag(card, "dueComplete") {
-            task.completed = Some(task.modified);
+            task.completed = Some(last.and_then(clean::local).unwrap_or(made));
         }
         for label in list(card, "labels") {
             let word = match str_of(label, "name").trim() {

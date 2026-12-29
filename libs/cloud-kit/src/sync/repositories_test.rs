@@ -186,15 +186,23 @@ fn folders_come_with_the_data_and_no_others() {
     assert_eq!((files, stay, rows), (Vec::new(), vec![make("b")], told(Code::RepositoryHeld, "b")));
 }
 
+/// Somebody writes to the drive while a pass runs, or this disk takes another name for the one of the repository: what lies in the folder now counts, and not
+/// what the scan found.
 #[test]
-fn a_renamed_folder_does_not_complete_a_repository_and_comes_into_none() {
-    let here = keys(&["t/HEAD", "t/objects/x", "t/refs_", "t/refs_/y", "own/HEAD", "own/objects/x", "own/refs/y", "own", "notes", "notes/post-update"]);
-    let one = |from: &str, to: &str| [(from.to_string(), to.to_string())];
-    assert!(appear(&here, &one("t/refs_", "t/refs")));
-    assert!(appear(&here, &one("notes", "own/hooks")));
-    assert!(!appear(&here, &one("t/refs_", "t/notes")));
-    assert!(!appear(&here, &one("notes", "t/hooks")));
-    assert!(!appear(&here, &one("own", "mine")));
+fn a_repository_gets_no_head_beside_what_came_since_the_scan() {
+    let object = format!("p/objects/ab/{}", &COMMIT[..38]);
+    for late in ["hooks/pre-receive", "commondir", "config.worktree", "info/attributes", "objects/info/alternates", "HEAD"] {
+        let bed = Bed::new(&["p"], &["p/HEAD", "p/config", object.as_str(), "p/refs/heads/main"]).knows(&[object.as_str(), "p/refs/heads/main"]);
+        let path = bed.folder.path().join("p").join(late);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "of somebody else").unwrap();
+        let tree = Root::open(bed.folder.path()).unwrap();
+        let fetch = |_: &str, _: &RemoteFile| Ok(bed.config.as_bytes().to_vec());
+        let mut places = Places::new(&tree, bed.here.clone(), &bed.there, &fetch);
+        let opened = places.open_one("p/HEAD", &names::Policy::here(names::Volume::default()), &bed.base);
+        assert!(opened.is_err(), "{late}");
+        assert!(!bed.folder.path().join("p/refs").exists() && !bed.folder.path().join("p/config").exists(), "{late}: nothing was begun");
+    }
 }
 
 /// A branch without its objects, and a `HEAD` without its branches, wait for the next pass.

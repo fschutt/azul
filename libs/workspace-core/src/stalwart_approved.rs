@@ -15,12 +15,14 @@
 //! tool v2.0.1
 //! file server x86_64-unknown-linux-musl <sha256> <size> <https address> [<https address>...]
 //! file tool x86_64-unknown-linux-musl <sha256> <size> <https address>
+//! source <sha256> <size> <https address>
 //! hole GHSA-qx64-f4gw-9jmj high - 1.3.2
 //! ```
 //!
 //! More than one `file server` line for one CPU are builds of the same version with different bytes (the project's own, then ours):
 //! they are tried in the order of the list, each with its own hash. A `hole` line names the first version with the hole (`-`: all
-//! before) and the first without it. A line with another first word is left out, so a later list may say more.
+//! before) and the first without it. The `source` line names the source of our own build; the app does not need it, the check of our
+//! store does. A line with another first word is left out, so a later list may say more.
 
 use crate::{
     stalwart_files::{self, Program, ReleaseFile},

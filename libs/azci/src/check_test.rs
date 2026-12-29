@@ -282,6 +282,15 @@ fn a_local_action_that_is_not_there_is_missing_or_unsure() {
 }
 
 #[test]
+fn a_script_is_read_behind_the_options_of_its_shell() {
+    let root = scripts("options", &[("scripts/a.sh", "jq .x\n")]);
+    for line in ["bash -o pipefail scripts/a.sh", "bash -euo pipefail scripts/a.sh", "bash -O globstar scripts/a.sh", "bash --rcfile f scripts/a.sh", "bash < scripts/a.sh"] {
+        let report = with_root(&format!("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: {line}\n"), Some(&root));
+        assert_eq!(finding(&report, "jq").via.as_deref(), Some("scripts/a.sh"), "{line}");
+    }
+}
+
+#[test]
 fn a_script_is_read_and_so_are_the_scripts_it_calls() {
     let root = scripts(
         "chain",

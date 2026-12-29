@@ -207,7 +207,7 @@ def clean():
     faults()
     for n in NODES:
         if os.path.exists(os.path.join(HOME, "proxies", n)):
-            say(az("remove", n, "--uninstall", "--yes", may_fail=True)[1].strip()[-200:])
+            say(az("remove", n, "--yes", may_fail=True)[1].strip()[-200:])
         must(n, f"systemctl --user stop {UNIT} 2>/dev/null; systemctl --user reset-failed {UNIT} 2>/dev/null; bash wipe.sh proxy")
     must("n3", "bash wipe.sh owner")
 

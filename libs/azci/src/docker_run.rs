@@ -12,7 +12,7 @@ use crate::{
     docker_cli::{self, Asked, Does, Run, Verb},
     docker_image::{self, Image, Row, Table},
     job_run::plain_relative,
-    shell::{self, Command, Shell},
+    shell::{self, Command, Script, Shell},
     step_read,
 };
 
@@ -55,18 +55,9 @@ pub fn is_docker(command: &Command) -> bool {
 
 /// Whether a script, or a script of the checkout that it starts, calls `docker`.
 pub fn calls_docker(root: &Path, script: &str, kind: Shell) -> bool {
-    calls_at(root, script, kind, 0)
-}
-
-fn calls_at(root: &Path, script: &str, kind: Shell, depth: usize) -> bool {
-    shell::commands(script, kind).iter().any(|command| {
-        if is_docker(command) || command.wrappers.iter().any(|wrapper| NAMES.contains(&wrapper.as_str())) {
-            return true;
-        }
-        let word = if matches!(command.program.as_str(), "bash" | "sh" | "source" | ".") { command.args.iter().find(|word| !word.starts_with('-')) } else { Some(&command.program) };
-        let Some(file) = word.map(|word| shell::unquote(word)).filter(|word| depth < DEEPEST_SCRIPT && word.contains(['/', '.']) && plain_relative(word)) else { return false };
-        step_read::text_inside(root, &file, LARGEST_SCRIPT).is_some_and(|text| calls_at(root, &text, kind, depth + 1))
-    })
+    let read = |file: &str| if plain_relative(file) { step_read::text_inside(root, file, LARGEST_SCRIPT) } else { None };
+    let is = |command: &Command| is_docker(command) || command.wrappers.iter().any(|wrapper| NAMES.contains(&wrapper.as_str()));
+    shell::any_command(script, kind, DEEPEST_SCRIPT, &read, &is)
 }
 
 /// What a `docker` command of a script needs, before it runs.
@@ -146,12 +137,8 @@ pub fn needs(table: &Table, command: &Command) -> Result<Needs, String> {
     // `bash -c 'TEXT'`: what the text starts
     let inner: Vec<Command> = commands
         .iter()
-        .filter(|command| matches!(shell::program_base(&command.program), "bash" | "sh"))
-        .filter_map(|command| {
-            let at = command.args.iter().position(|word| word.len() > 1 && word.starts_with('-') && !word.starts_with("--") && word.ends_with('c'))?;
-            command.args.get(at + 1)
-        })
-        .flat_map(|text| shell::commands(shell::unquote(text), Shell::Bash))
+        .filter_map(|command| if let Script::Text(text) = command.script() { Some(text) } else { None })
+        .flat_map(|text| shell::commands(&text, Shell::Bash))
         .collect();
     commands.extend(inner);
     Ok(Needs { tools: row.tools.clone(), commands, note, open: None })

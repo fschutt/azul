@@ -43,6 +43,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import * as debugKey from '../../../scripts/debug_key.mjs';
 
 const { values: opts } = parseArgs({
   options: {
@@ -212,7 +213,7 @@ async function getJson(url, init) {
 
 /** One op on an app's debug server (AZ_DEBUG); it answers once the app has processed it. */
 async function debugOp(debugPort, op) {
-  const res = await fetch(`http://127.0.0.1:${debugPort}/`, {
+  const res = await debugKey.ask(debugPort, '/', {
     method: 'POST',
     body: JSON.stringify(typeof op === 'string' ? { op } : op),
     signal: AbortSignal.timeout(10000),
@@ -348,7 +349,7 @@ try {
   // AZMEET_NAME / AZMEET_RELAY are for the AzMeet that "Join meeting" starts (it inherits them).
   const calApp = start('azcalendar', calBin, ['--screen', 'week'], {
     AZ_BACKEND: 'headless',
-    AZ_DEBUG: String(debugCal),
+    ...debugKey.env(debugCal),
     AZCAL_DATA: data,
     AZMEET_WORKER: worker,
     AZMEET_BIN: meetBin,
@@ -456,7 +457,7 @@ try {
   // A second AzMeet joins with the shared link.
   const ben = start('ben', meetBin, [], {
     AZ_BACKEND: 'headless',
-    AZ_DEBUG: String(debugMeet),
+    ...debugKey.env(debugMeet),
     AZMEET_WORKER: worker,
     AZMEET_NAME: 'Ben',
     AZMEET_RELAY: 'off',

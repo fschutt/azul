@@ -11,8 +11,7 @@
 
 use std::time::Duration;
 
-pub use azlin_orders::send::{bring, Brought, Known, Login, Sender, Sent, Way};
-use azlin_run_program::Zeroizing;
+pub use azlin_orders::send::{bring, Brought, Input, Known, Login, Sender, Sent, Way};
 
 use crate::{
     ssh::{Command, Reached, SshTransport, Target},
@@ -30,8 +29,11 @@ pub struct ToServer<'a> {
 impl Way for ToServer<'_> {
     type Error = Words;
 
-    fn start(&self, command: Command, input: Zeroizing<Vec<u8>>) -> Reached<Words> {
-        self.ssh.start(self.target, command, input, self.limit)
+    fn start(&self, command: Command, input: Input<'_>) -> Reached<Words> {
+        match input.whole() {
+            Ok(input) => self.ssh.start(self.target, command, input, self.limit),
+            Err(_) => Reached::NotStarted(Words::new("azworkspace-ssh-copy-failed").arg("host", &self.target.host)),
+        }
     }
 }
 

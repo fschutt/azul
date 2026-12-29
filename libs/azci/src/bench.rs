@@ -221,6 +221,9 @@ fn time(store: &crate::job::Store, args: &[String]) -> Result<u8, String> {
     let name = name.unwrap_or_else(|| Path::new(program).file_name().map_or_else(|| "command".to_string(), |n| n.to_string_lossy().into_owned()));
     let command = std::iter::once(program).chain(rest).map(|word| if word.chars().all(|c| c.is_ascii_alphanumeric() || "_./=:+,@%-".contains(c)) { word.clone() } else { crate::shell::quote(word) }).collect::<Vec<_>>().join(" ");
     crate::rights::admit(crate::rights::Asked::By(crate::rights::Origin::Here), &command)?;
+    if let Some(file) = &out {
+        make_place(file)?;
+    }
     let mut seconds = Vec::new();
     for round in 1..=runs {
         let began = Instant::now();
@@ -256,11 +259,18 @@ fn time(store: &crate::job::Store, args: &[String]) -> Result<u8, String> {
 
 fn write_json(file: &Path, value: &Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    if let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) {
-        step_place::named_here(parent)?;
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
+    make_place(file)?;
     step_place::write_to(file, &(text + "\n"))
+}
+
+/// Makes the folder of a result. Asked before the first run too: a result that has no place to go is lost with all its runs.
+fn make_place(file: &Path) -> Result<(), String> {
+    if file.is_dir() {
+        return Err(format!("--out {}: this is a folder, name the file in it", file.display()));
+    }
+    let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) else { return Ok(()) };
+    step_place::named_here(parent).map_err(|why| format!("--out {why}"))?;
+    fs::create_dir_all(parent).map_err(|e| format!("--out {}: {e}", parent.display()))
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -42,14 +42,42 @@ fn manifest(serial: &str, program: &[u8]) -> String {
     format!("azlin-install-manifest 1\nprogram azci\nversion 0.2.0\nserial {serial}\nissued 1\nfile x86_64-linux azci-x86_64-linux {sha256} {}\n", program.len())
 }
 
+/// The files of our own build of the mail server, by the target of their rows.
+static MAIL_FILES: [(&str, &[u8]); 3] =
+    [("server-x86_64-unknown-linux-musl", b"our server"), ("tool-x86_64-unknown-linux-musl", b"the tool"), ("source", b"the source of our server")];
+
+/// The list of the mail server as `libs/azci-tools/stalwart/make-list.sh` writes it, with the lines for one CPU. The server is there twice:
+/// the download of the Stalwart project, then our own build.
+fn mail_list(serial: &str) -> String {
+    let named = |data: &[u8]| format!("{} {}", encode_hex(&azul_crypto::hash::sha256_parts(&[data])), data.len());
+    let [(_, server), (_, tool), (_, source)] = MAIL_FILES;
+    let (project, store) = ("https://github.com/stalwartlabs", "https://tools.azlin.io/install/stalwart/stalwart");
+    let lines = [
+        format!("azlin-mail-server 1\nprogram stalwart\nserial {serial}\nissued 1\nversion v1.4.0\ntool v2.0.1"),
+        format!("file server {TARGET} {} {project}/stalwart/releases/download/v1.4.0/x.tar.gz", named(b"the server of the project")),
+        format!("file server {TARGET} {} {store}-server-x86_64-linux", named(server)),
+        format!("file tool {TARGET} {} {project}/cli/releases/download/v2.0.1/x.tar.xz {store}-tool-x86_64-linux", named(tool)),
+        format!("source {} {store}-source", named(source)),
+        "hole GHSA-aaaa-bbbb-cccc high - 1.4.1\n".to_string(),
+    ];
+    lines.join("\n")
+}
+
 impl Release {
     fn new(manifest: &str) -> Release {
+        Release::of("azci", &[(TARGET, PROGRAM)], manifest)
+    }
+
+    fn of(program: &str, files: &[(&str, &[u8])], manifest: &str) -> Release {
         let key = Signing::generate().unwrap();
         let signature = cache_trust::seal_pool_list(key.signing_keys(), manifest.as_bytes()).unwrap();
         let mut made = Release { store: Memory(BTreeMap::new()), rows: Vec::new(), key };
-        made.add("azci", TARGET, PROGRAM);
-        made.add("azci-install", "manifest", manifest.as_bytes());
-        made.add("azci-install", "manifest.sig", &signature);
+        for (target, data) in files {
+            made.add(program, target, data);
+        }
+        let install = format!("{program}-install");
+        made.add(&install, "manifest", manifest.as_bytes());
+        made.add(&install, "manifest.sig", &signature);
         made
     }
 
@@ -110,6 +138,36 @@ fn a_manifest_of_another_file_or_another_serial_stops_the_list() {
     assert!(why.contains("azci 9 (x86_64-unknown-linux-musl): the signed manifest of this version names other files"), "{why}");
     let why = Release::new(&manifest("8", PROGRAM)).judge().unwrap_err();
     assert!(why.contains("it is not the manifest of serial 9"), "{why}");
+}
+
+#[test]
+fn our_own_build_of_the_mail_server_gets_no_line_because_its_signed_list_names_each_file() {
+    let mut release = Release::of("stalwart", &MAIL_FILES, &mail_list("9"));
+    let files: BTreeSet<Key> = release.rows.iter().filter(|row| field(row, "name") == "stalwart").map(key).collect();
+    assert_eq!(files.len(), MAIL_FILES.len());
+    release.add("bash", "wasm32-wasix", b"a tool");
+    let released = release.judge().unwrap();
+    assert_eq!(released, Released { files, without_manifest: BTreeSet::new() });
+    let list = tools_list::build(&release.rows, &[], &released.files, 7, 100).unwrap();
+    assert_eq!(list.tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["bash"]);
+}
+
+#[test]
+fn a_file_that_the_list_of_the_mail_server_does_not_name_stops_the_list() {
+    let without_source: String = mail_list("9").lines().filter(|line| !line.starts_with("source ")).map(|line| format!("{line}\n")).collect();
+    let why = Release::of("stalwart", &MAIL_FILES, &without_source).judge().unwrap_err();
+    assert_eq!(why, "stalwart 9 (source): the signed manifest of this version names other files");
+    let why = Release::of("stalwart", &MAIL_FILES, &mail_list("8")).judge().unwrap_err();
+    assert_eq!(why, "the manifest of stalwart 9: it is not the manifest of serial 9");
+}
+
+#[test]
+fn a_line_that_cannot_be_read_and_a_text_of_another_kind_stop_the_list() {
+    let judge = |text: String| Release::of("stalwart", &MAIL_FILES, &text).judge().unwrap_err();
+    assert_eq!(judge(mail_list("9") + "source abc\n"), "the manifest of stalwart 9: this line cannot be read: source abc");
+    assert_eq!(judge(mail_list("9") + "file server abc\n"), "the manifest of stalwart 9: this line cannot be read: file server abc");
+    let why = judge(mail_list("9").replace("azlin-mail-server 1", "azlin-mail-server 2"));
+    assert_eq!(why, "the manifest of stalwart 9: its first line is not azlin-install-manifest 1 or 2 or azlin-mail-server 1");
 }
 
 #[test]

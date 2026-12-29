@@ -41,7 +41,7 @@ use crate::{
 pub use crate::{
     approval::{Approval, HasFile, Holds},
     azci_approve::{propose_there, Proposal, Switch, Waits},
-    azci_json::{Answer, Ask, How},
+    azci_json::{name_of_workflow, reached, Answer, Ask, Callers, How, Reached, Ways},
     github::written_name,
     verdict::Cause,
     workflow::Os,
@@ -447,7 +447,7 @@ fn reach_of(path: &Path, root: &Path) -> Result<Reach, String> {
         opened.rules.derived = crate::azci_derive::of_run(&store.root, root, &[path.to_path_buf()], None).hosts;
     }
     let pages = opened.rules.deploy().is_some();
-    Ok(Reach::new(opened.rules).with_services(door_guest::machine_has(&store, Feature::Loopback, false).in_a_run()).with_pages(pages))
+    Ok(Reach::new(opened.rules, name_of_workflow(root, path)).with_services(door_guest::machine_has(&store, Feature::Loopback, false).in_a_run()).with_pages(pages))
 }
 
 /// The list of the tools: the one of the store, else the copy that this computer keeps, else the one in this program.

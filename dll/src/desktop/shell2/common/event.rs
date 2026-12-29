@@ -153,8 +153,8 @@ const MAX_FOLLOWED_STEPS: u32 = 36_000;
 
 // Clipboard helpers delegate OS dispatch and typed `ClipboardPayload` conversion to `super::clipboard`.
 use super::clipboard::{
-    clipboard_content_to_payload, get_system_clipboard, payload_to_clipboard_content,
-    set_system_clipboard,
+    get_system_clipboard, payload_to_clipboard_content, set_system_clipboard, ClipboardCopy,
+    Published,
 };
 
 // Focus Restyle Helper
@@ -3179,16 +3179,42 @@ pub trait PlatformWindow {
     /// Get mutable access to the layout window
     fn get_layout_window_mut(&mut self) -> Option<&mut LayoutWindow>;
 
-    /// Writes a clipboard payload via this window (overridden by backends such as Wayland
-    /// that route through the window rather than a process-wide registry).
-    fn write_clipboard_payload(
-        &mut self,
-        payload: &crate::desktop::shell2::common::clipboard::ClipboardPayload,
-    ) -> bool {
-        set_system_clipboard(self.registry_window_id(), payload)
+    /// Puts a copy on the clipboard via this window (overridden by backends such as Wayland
+    /// that route through the window rather than a process-wide registry). [`Self::publish_copy`] is the door to it.
+    fn write_clipboard_copy(&mut self, copy: &ClipboardCopy) -> Published {
+        set_system_clipboard(self.registry_window_id(), copy)
     }
 
-    /// Reads the system clipboard via this window (see [`Self::write_clipboard_payload`]).
+    /// Every copy and every cut of the engine: puts `content` on the clipboard, and tells the person when it is not there,
+    /// with the system's sound for a refused action: whoever pastes next would get what they copied before. The answer is for
+    /// a cut, which keeps its text then.
+    fn publish_copy(
+        &mut self,
+        content: &azul_layout::managers::selection::ClipboardContent,
+    ) -> Published {
+        let published = ClipboardCopy::of(content)
+            .map_or(Published::Refused, |copy| self.write_clipboard_copy(&copy));
+        match published {
+            Published::Done | Published::NotKnown => {}
+            // Only the log: the copy is where the person wants it, and a sound would say that it is not.
+            Published::Unmarked => log_warn!(
+                super::debug_server::LogCategory::Resources,
+                "[copy] a secret is on the clipboard without a mark: a clipboard history on this system may keep it"
+            ),
+            Published::Refused => {
+                log_warn!(
+                    super::debug_server::LogCategory::Resources,
+                    "[copy] the clipboard did not take the copy"
+                );
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.sound_manager.play(azul_core::sound::SystemSound::Error);
+                }
+            }
+        }
+        published
+    }
+
+    /// Reads the system clipboard via this window (see [`Self::write_clipboard_copy`]).
     fn read_clipboard_payload(&mut self) -> Option<crate::desktop::shell2::common::clipboard::ClipboardPayload> {
         get_system_clipboard(self.registry_window_id())
     }
@@ -3961,7 +3987,10 @@ pub trait PlatformWindow {
         } else {
             self.apply_system_change(action)
         };
-        self.finish_text_input(result)
+        let result = self.finish_text_input(result);
+        // A copy that was refused is heard now, not with whatever the person does next.
+        self.drain_system_sounds();
+        result
     }
 
     /// The end of a text that came in beside the event pass (an input method's commit on macOS): the app
@@ -6518,9 +6547,8 @@ pub trait PlatformWindow {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.clipboard_manager.set_copy_content(content.clone());
                 }
-                if let Some(payload) = clipboard_content_to_payload(content) {
-                    self.write_clipboard_payload(&payload);
-                }
+                // drop: publish_copy has told the person, and no step of a copy waits for the answer
+                let _ = self.publish_copy(content);
                 ProcessEventResult::DoNothing
             }
 
@@ -6531,9 +6559,8 @@ pub trait PlatformWindow {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.clipboard_manager.set_copy_content(content.clone());
                 }
-                if let Some(payload) = clipboard_content_to_payload(content) {
-                    self.write_clipboard_payload(&payload);
-                }
+                // drop: publish_copy has told the person, and no step of a copy waits for the answer
+                let _ = self.publish_copy(content);
                 ProcessEventResult::DoNothing
             }
 
@@ -7459,18 +7486,8 @@ pub trait PlatformWindow {
                         clipboard_content.is_some()
                     );
                     if let Some(clipboard_content) = clipboard_content {
-                        match clipboard_content_to_payload(&clipboard_content) {
-                            Some(payload) => {
-                                self.write_clipboard_payload(&payload);
-                            }
-                            None => {
-                                log_debug!(
-                                    super::debug_server::LogCategory::Resources,
-                                    "[copy] extracted content produced NO payload — nothing \
-                                     written to the OS clipboard"
-                                );
-                            }
-                        }
+                        // drop: publish_copy has told the person, and no step of a copy waits for the answer
+                        let _ = self.publish_copy(&clipboard_content);
                     }
                 }
                 ProcessEventResult::DoNothing
@@ -7478,19 +7495,17 @@ pub trait PlatformWindow {
 
             SystemChange::CutToClipboard { target } => {
                 let mut affected = false;
-                // Extract clipboard payload before mutably borrowing the window to write it (Wayland routes via window).
-                let payload = self.get_layout_window_mut().and_then(|layout_window| {
+                // Take the content out before mutably borrowing the window to write it (Wayland routes via window).
+                let content = self.get_layout_window_mut().and_then(|layout_window| {
                     // Cut from the active editing DOM (see `CopyToClipboard` above).
                     let dom_id = layout_window
                         .text_edit_manager
                         .get_editing_dom_id()
                         .unwrap_or(DomId { inner: 0 });
-                    layout_window
-                        .get_selected_content_for_clipboard(&dom_id)
-                        .as_ref()
-                        .and_then(clipboard_content_to_payload)
+                    layout_window.get_selected_content_for_clipboard(&dom_id)
                 });
-                let committed = payload.is_some_and(|p| self.write_clipboard_payload(&p));
+                let committed =
+                    content.is_some_and(|content| self.publish_copy(&content).lets_a_cut_delete());
                 if committed {
                     if let Some(layout_window) = self.get_layout_window_mut() {
                         // Cross-block cut: the copy above already joined the
@@ -7606,15 +7621,13 @@ pub trait PlatformWindow {
                     }
                     KeyboardShortcut::Copy | KeyboardShortcut::Cut => {
                         // Extract formatted seat selection before publishing via `self`.
-                        let payload = self
+                        let content = self
                             .get_layout_window_mut()
-                            .and_then(|lw| lw.seat_selected_content_for_clipboard(*seat_id))
-                            .as_ref()
-                            .and_then(clipboard_content_to_payload);
-                        let Some(payload) = payload else {
+                            .and_then(|lw| lw.seat_selected_content_for_clipboard(*seat_id));
+                        let Some(content) = content else {
                             return ProcessEventResult::DoNothing;
                         };
-                        let committed = self.write_clipboard_payload(&payload);
+                        let committed = self.publish_copy(&content).lets_a_cut_delete();
                         if !committed || matches!(shortcut, KeyboardShortcut::Copy) {
                             return ProcessEventResult::DoNothing;
                         }

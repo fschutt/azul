@@ -1175,7 +1175,7 @@ fn git_finds_no_repository_in_a_rescue_copy() {
     let tmp = TempDir::new("rescue-by-content");
     let mut files: Vec<(String, &[u8])> = vec![(String::from("notes/HEAD"), b"a file of that name")];
     for folder in ["proj/.git", "design"] {
-        for name in ["HEAD", "config", "objects/x", "refs/heads/main"] {
+        for name in ["HEAD", "config", "objects/x", "refs/heads/main", "logs/HEAD", "logs/refs/heads/main"] {
             files.push((format!("{folder}/{name}"), b"x"));
         }
     }
@@ -1186,7 +1186,43 @@ fn git_finds_no_repository_in_a_rescue_copy() {
     let there = |key: &str| folder.join(key).exists();
     assert!(there("design/_HEAD") && !there("design/HEAD"));
     assert!(there("proj/_.git/_HEAD") && !there("proj/_.git/HEAD"));
-    assert!(there("design/config") && there("notes/HEAD"));
+    assert!(there("design/config") && there("design/logs/HEAD") && there("notes/HEAD"));
+}
+
+/// After `git clone --bare` or `git gc` all branches are in one file, and the folder `refs` has none. A file that is missing would start the copy again and again.
+#[test]
+fn a_repository_whose_branches_are_in_one_file_is_in_a_rescue_copy_as_a_whole() {
+    let tmp = TempDir::new("rescue-packed-refs");
+    let names = ["HEAD", "config", "description", "hooks/pre-commit", "info/exclude", "objects/pack/pack-1.pack", "packed-refs"];
+    let files: Vec<(String, &[u8])> = names.iter().map(|name| (format!("plans.git/{name}"), b"x".as_slice())).collect();
+    let files: Vec<(&str, &[u8])> = files.iter().map(|(key, bytes)| (key.as_str(), *bytes)).collect();
+    let (folder, state) = (tmp.path().join("copy"), tmp.path().join("d_x.rescue.json"));
+    for _ in 0..2 {
+        let report = run_rescue(&Tagged::with(&files), &folder, NO_PROBE, Some(&state), &mut |_, _| {});
+        assert!(report.missing.is_empty() && report.copied == names.len(), "{report:?}");
+        assert!(folder.join("plans.git/_HEAD").exists() && !folder.join("plans.git/HEAD").exists());
+        assert!(folder.join("plans.git/hooks/pre-commit").exists());
+    }
+}
+
+/// The drive has two folders, and none of them is a repository. A Mac takes both for one, and then it would be one with the hooks of the first.
+#[test]
+fn the_head_of_another_folder_makes_no_repository_in_a_rescue_copy() {
+    let tmp = TempDir::new("rescue-letters");
+    let second = "de\u{17f}ign/HEAD";
+    let files: [(&str, &[u8]); 5] = [
+        ("design/config", b"x"),
+        ("design/hooks/post-update", b"x"),
+        ("design/objects/x", b"x"),
+        ("design/refs/heads/main", b"x"),
+        (second, b"ref: refs/heads/main\n"),
+    ];
+    let folder = tmp.path().join("copy");
+    let report = run_rescue(&Tagged::with(&files), &folder, NO_PROBE, None, &mut |_, _| {});
+    assert!(folder.join("design/hooks/post-update").exists(), "{report:?}");
+    assert!(!folder.join("design/HEAD").exists(), "{report:?}");
+    let is_one = folder.join("de\u{17f}ign/config").exists();
+    assert_eq!(report.missing, if is_one { vec![second.to_string()] } else { Vec::new() }, "the copy says what it does not have");
 }
 
 /// X-DELTA-AZDRIVE-FILES-33: the rescue copy that begins because the disk would not say its room

@@ -40,6 +40,8 @@ pub(crate) enum Place {
     Backup,
     /// The recovery code of the account that is signed in.
     Recovery(CodeNeed),
+    /// The keys that an earlier version kept without an account: the sheet that asks whose they are.
+    OldKeys,
 }
 
 /// Why a recovery code has to be made.
@@ -82,7 +84,7 @@ impl Place {
             Place::People => Section::People,
             Place::Runners => Section::Runners,
             Place::Fleet => Section::Updates,
-            Place::Recovery(_) => Section::Settings,
+            Place::Recovery(_) | Place::OldKeys => Section::Settings,
         }
     }
 
@@ -90,7 +92,7 @@ impl Place {
     pub(crate) fn is_of_mail(&self) -> bool {
         match self {
             Place::Server(_) | Place::Programs(_) | Place::Domain(_) | Place::Mail => true,
-            Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Backup | Place::Recovery(_) => false,
+            Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Backup | Place::Recovery(_) | Place::OldKeys => false,
         }
     }
 }
@@ -125,6 +127,7 @@ impl Line {
             Place::Network(_) => "azworkspace-open-network",
             Place::Backup => "azworkspace-copy-save",
             Place::Recovery(need) => need.button(),
+            Place::OldKeys => "azworkspace-access-assign",
         })
     }
 

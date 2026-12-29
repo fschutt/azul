@@ -12,7 +12,8 @@
 #          bytes 18432000
 #          sha384 <96 hex digits>
 #        The signature covers the exact bytes of FILE.release (suite 3, the domain of the install manifests).
-#        --with RELEASE_SIGN signs with the release key: RELEASE_SIGN is tools/release_sign.sh of the machine that holds the key,
+#        --with RELEASE_SIGN signs with the release key, and no build for tests (scripts/check_no_test_hooks.py): one of them, and nothing
+#          is signed. RELEASE_SIGN is tools/release_sign.sh of the machine that holds the key,
 #          called as `RELEASE_SIGN FILE.release FILE.release.sig`. The secret of the release key stays in the keychain of that
 #          machine and this script only calls the signer. The release step of a build:
 #            bash libs/azci/release-record.sh sign --with tools/release_sign.sh OUT/azci-x86_64-unknown-linux-musl OUT/azci-aarch64-apple-darwin
@@ -138,6 +139,10 @@ sign_files() {
     [ -x "$with" ] || die "$with is the signer of the release key (tools/release_sign.sh) and has to be a program"
   fi
   local file where os arch bytes sha record sig
+  if [ -n "$with" ]; then
+    # before the first record: a record of the release key lets a program on to every node
+    python3 -B -I "$HERE/../../scripts/check_no_test_hooks.py" "${files[@]}" > /dev/null || die "the line above names a file that the release key does not sign: nothing was signed"
+  fi
   for file in "${files[@]}"; do
     [ -f "$file" ] || die "$file is a file that has to be there"
     where="$(platform_of "$file" "$platform")"

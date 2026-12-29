@@ -221,6 +221,18 @@ class CheckToolsListSignedTest(unittest.TestCase):
         key = "ab" * 2624
         self.assertEqual(release_check.checked_key(key + "\n", want=release_check.key_id(key)), key)
 
+    def test_a_signature_does_not_make_a_test_build_right(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            base = pathlib.Path(folder)
+            (base / "program").write_bytes(b"\x7fELF" + b"x" * 100)
+            (base / "sig").write_bytes(b"signature")
+            with mock.patch.object(release_check, "verify") as verify:
+                release_check.signed_file("key", base / "program", base / "sig")
+                verify.assert_called_once_with("key", (base / "program").read_bytes(), b"signature")
+                (base / "program").write_bytes(b"\x7fELF" + b"x" * 100 + b"AZLIN-BUILD-MARKER:trial:why")
+                with self.assertRaisesRegex(release_check.Refused, "is a test build .*trial"):
+                    release_check.signed_file("key", base / "program", base / "sig")
+
     def test_a_check_program_that_lies_here_has_to_be_the_pinned_one(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             other = pathlib.Path(folder) / "other"

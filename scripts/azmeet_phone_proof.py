@@ -41,6 +41,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci"))
 import azmeet_call_proof as proof  # noqa: E402
 import azmeet_e2e as m  # noqa: E402
+import debug_key  # noqa: E402
 import meet_standin  # noqa: E402
 from azlin_e2e import Failure  # noqa: E402
 
@@ -222,8 +223,11 @@ class AndroidPhone(Device):
         self.serial = args.serial or ""
         self.activity = None
 
+    def adb_command(self):
+        return ["adb"] + (["-s", self.serial] if self.serial else [])
+
     def adb(self, *a, timeout=90, binary=False):
-        cmd = ["adb"] + (["-s", self.serial] if self.serial else []) + list(a)
+        cmd = self.adb_command() + list(a)
         try:
             p = subprocess.run(cmd, capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -260,6 +264,7 @@ class AndroidPhone(Device):
         return self.activity
 
     def launch(self):
+        debug_key.give_to_phone(self.adb_command())
         self.sh("setprop debug.az.env 'AZ_DEBUG=%d;AZ_LOG=info'" % PHONE_PORT)
         return self.sh("am start -W -S -n %s/%s" % (self.package, self.resolve_activity()), timeout=120)
 
@@ -336,7 +341,7 @@ class IosPhone(Device):
     def launch(self):
         self.launched += 1
         env = dict(os.environ)
-        env.update({"SIMCTL_CHILD_AZ_DEBUG": str(PHONE_PORT), "SIMCTL_CHILD_AZ_LOG": "info", "SIMCTL_CHILD_RUST_BACKTRACE": "1"})
+        env.update({**debug_key.simulator_env(PHONE_PORT), "SIMCTL_CHILD_AZ_LOG": "info", "SIMCTL_CHILD_RUST_BACKTRACE": "1"})
         self.out_file = os.path.join(self.logs, "phone-console-%d.out" % self.launched)
         self.err_file = os.path.join(self.logs, "phone-console-%d.err" % self.launched)
         proc = subprocess.Popen(["xcrun", "simctl", "launch", "--terminate-running-process", "--stdout=%s" % self.out_file,

@@ -77,8 +77,15 @@ pub(super) async fn price_rows(
 
 /// The signed ladders and price changes as the token server sees them, verified with the
 /// operator's own key chain ([`map::own_trust`]), and the rows that did not verify.
+///
+/// The map key is asked for only when there is a row to check: in a new environment nobody has
+/// signed a price and nobody has made the key yet (the first `prices apply` of the dev environment
+/// makes it).
+///
+/// # Errors
+/// The database did not answer or lacks a table, or there are rows and this computer has no key to
+/// check them with (`not_configured`).
 pub async fn book(ctl: &Ctl, env: &str) -> anyhow::Result<(Book, Vec<RowRefusal>)> {
-    let trust = map::own_trust(ctl, env).await?;
     let max = i64::try_from(prices::MAX_ROWS).unwrap_or(256);
     let ladders = price_rows(
         ctl,
@@ -94,6 +101,10 @@ pub async fn book(ctl: &Ctl, env: &str) -> anyhow::Result<(Book, Vec<RowRefusal>
     .await?;
     let ladders: Vec<SignedRow> = ladders.iter().map(|r| signed_row(&r, "version")).collect();
     let changes: Vec<SignedRow> = changes.iter().map(|r| signed_row(&r, "id")).collect();
+    if ladders.is_empty() && changes.is_empty() {
+        return Ok((Book::default(), Vec::new()));
+    }
+    let trust = map::own_trust(ctl, env).await?;
     Ok(Book::from_rows(&trust, &ladders, &changes, now()))
 }
 
@@ -147,12 +158,12 @@ pub async fn ladder_tier_ids(ctl: &Ctl, env: &str) -> anyhow::Result<Vec<String>
     Ok(by_size(ids))
 }
 
-/// The signed competitor tables, newest first, verified with the operator's key chain.
+/// The signed competitor tables, newest first, verified with the operator's key chain. As in
+/// [`book`], a table without a row asks for no key.
 pub async fn competitor_tables(
     ctl: &Ctl,
     env: &str,
 ) -> anyhow::Result<(Vec<Competitors>, Vec<RowRefusal>)> {
-    let trust = map::own_trust(ctl, env).await?;
     let rows = price_rows(
         ctl,
         "select version, body, hash, key_gen, sig, created_at from competitor_tables order by version desc limit 32",
@@ -160,6 +171,10 @@ pub async fn competitor_tables(
     )
     .await?;
     let (mut good, mut refused) = (Vec::new(), Vec::new());
+    if rows.is_empty() {
+        return Ok((good, refused));
+    }
+    let trust = map::own_trust(ctl, env).await?;
     for r in rows.iter().map(|r| signed_row(&r, "version")) {
         match prices::verify_competitors(&trust, &r, now()) {
             Ok(c) => good.push(c),
@@ -180,23 +195,38 @@ async fn sold(ctl: &Ctl) -> anyhow::Result<Sold> {
     Ok(azlin_token::tiers::sold_from(&drives, &pool).0)
 }
 
-/// The usable capacity of the newest signed map of the cluster; none while there is no map. A map that
-/// cannot be read is an error: taken for none, it would show every tier open.
-async fn capacity(ctl: &Ctl, env: &str) -> anyhow::Result<Option<Capacity>> {
-    let map = map::published(ctl, env, map::DEFAULT_CLUSTER).await?;
-    Ok(map.map(|(_, m)| prices::capacity_of(&m)))
+/// What the newest signed map of the cluster says about its room.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MapCapacity {
+    /// The usable capacity by that map.
+    Known(Capacity),
+    /// No map is published.
+    NoMap,
+    /// There may be a map: it could not be read, or this computer cannot check it. The reason.
+    NotChecked(String),
+}
+
+/// The usable capacity of the newest signed map of the cluster.
+async fn capacity(ctl: &Ctl, env: &str) -> MapCapacity {
+    match map::published(ctl, env, map::DEFAULT_CLUSTER).await {
+        Ok(Some((_, m))) => MapCapacity::Known(prices::capacity_of(&m)),
+        Ok(None) => MapCapacity::NoMap,
+        Err(why) => MapCapacity::NotChecked(format!("{why:#}")),
+    }
 }
 
 /// The tiers whose issuer key for `year` the token server has served (`issuer_keys`).
-async fn served_keys(ctl: &Ctl, year: i64) -> BTreeSet<String> {
-    price_rows(
+///
+/// # Errors
+/// The table could not be read: that is not "no key is served", which every tier would look like.
+async fn served_keys(ctl: &Ctl, year: i64) -> anyhow::Result<BTreeSet<String>> {
+    let rows = price_rows(
         ctl,
         "select tier from issuer_keys where year = ?",
         args![year],
     )
-    .await
-    .map(|r| r.iter().map(|r| r.str("tier")).collect())
-    .unwrap_or_default()
+    .await?;
+    Ok(rows.iter().map(|r| r.str("tier")).collect())
 }
 
 fn this_year() -> i64 {
@@ -500,7 +530,8 @@ pub async fn draft_compute(
     draft_name_ok(name)?;
     let mut p = load_params(params)?;
     flags.apply(&mut p)?;
-    let (c, signed) = pick_competitors(ctl, env, competitors).await?;
+    let picked = pick_competitors(ctl, env, competitors).await?;
+    let c = picked.table;
     let frozen = ladder::freeze(&p, &c).map_err(|e| out::err(out::REFUSED, e.to_string()))?;
     let l = ladder_from_prices(name, &frozen, &p, c.version);
     let mut a = Action::new(
@@ -516,12 +547,13 @@ pub async fn draft_compute(
             money(r.year_cents)
         ));
     }
-    if !signed {
+    if !picked.signed {
         a.warnings.push(
             "no competitor table is signed: computed against the seed table (`azctl prices competitors seed`)"
                 .to_string(),
         );
     }
+    a.warnings.extend(picked.warning);
     a.details = json!({ "ladder": l, "params": p, "competitors_version": c.version });
     if dry_run {
         return Ok(a);
@@ -632,24 +664,65 @@ fn load_params(file: Option<&Path>) -> anyhow::Result<LadderParams> {
     Ok(p)
 }
 
+/// The competitor table that prices are computed with.
+struct Picked {
+    table: Competitors,
+    /// Whether it is a signed version, else it is the seed table.
+    signed: bool,
+    /// Says that a newer table does not pass the check, so that this one is an older one.
+    warning: Option<String>,
+}
+
 /// The competitor table to compute with: the signed `version`, else the newest signed one, else
 /// the seed table (unsigned: the answer says so).
-async fn pick_competitors(
-    ctl: &Ctl,
-    env: &str,
-    version: Option<u64>,
-) -> anyhow::Result<(Competitors, bool)> {
-    let (tables, _) = competitor_tables(ctl, env).await.unwrap_or_default();
-    match version {
-        Some(v) => tables
-            .into_iter()
-            .find(|c| c.version == v)
-            .map(|c| (c, true))
-            .ok_or_else(|| out::err(out::REFUSED, format!("no signed competitor table {v}"))),
-        None => Ok(match tables.into_iter().next() {
-            Some(c) => (c, true),
-            None => (ladder::seed_competitors(), false),
-        }),
+///
+/// # Errors
+/// There is no signed `version`, or the tables could not be read or checked, or none of them passes
+/// the check: that is not "none is signed", and prices computed from the seed would follow it.
+async fn pick_competitors(ctl: &Ctl, env: &str, version: Option<u64>) -> anyhow::Result<Picked> {
+    let (tables, refused) = competitor_tables(ctl, env).await?;
+    let good = match version {
+        Some(v) => tables.into_iter().find(|c| c.version == v),
+        None => tables.into_iter().next(),
+    };
+    let asked = |r: &&RowRefusal| version.is_none_or(|v| r.id == v);
+    let newest_refused = refused.iter().filter(asked).max_by_key(|r| r.id);
+    if let Some(table) = good {
+        let newer = newest_refused.filter(|row| row.id > table.version);
+        let warning = newer.map(|row| {
+            format!(
+                "competitor table {} does not verify with this environment's key chain ({}): the older table {} is used",
+                row.id, row.refusal, table.version
+            )
+        });
+        return Ok(Picked {
+            table,
+            signed: true,
+            warning,
+        });
+    }
+    match (newest_refused, version) {
+        (Some(row), _) => Err(out::err(
+            out::REFUSED,
+            format!(
+                "competitor table {} does not verify with this environment's key chain: {}. No prices are computed from the seed table instead: check the operator key chain of {env}",
+                row.id, row.refusal
+            ),
+        )),
+        (None, Some(v)) => Err(out::err(
+            out::REFUSED,
+            format!("no signed competitor table {v}"),
+        )),
+        (None, None) => Ok(seed_table()),
+    }
+}
+
+/// The table that comes with azctl.
+fn seed_table() -> Picked {
+    Picked {
+        table: ladder::seed_competitors(),
+        signed: false,
+        warning: None,
     }
 }
 
@@ -864,13 +937,17 @@ pub fn plan_doc(
     d: &Draft,
     book: &Book,
     refused: &[RowRefusal],
-    cap: Option<&Capacity>,
+    room: &MapCapacity,
     sold: &Sold,
     keys: &BTreeSet<String>,
     year: i64,
     from: i64,
     now: i64,
 ) -> PlanDoc {
+    let cap = match room {
+        MapCapacity::Known(cap) => Some(cap),
+        MapCapacity::NoMap | MapCapacity::NotChecked(_) => None,
+    };
     let mut l = d.ladder.clone();
     let newest = book.newest().map(|l| l.version);
     let version = next_number(newest, ListKind::Ladder.table(), refused);
@@ -947,11 +1024,15 @@ pub fn plan_doc(
                 .collect()
         })
         .unwrap_or_default();
-    if cap.is_none() {
-        warnings.push(
+    match room {
+        MapCapacity::Known(_) => {}
+        MapCapacity::NoMap => warnings.push(
             "no signed cluster map: the token server would sell nothing until one is published"
                 .to_string(),
-        );
+        ),
+        MapCapacity::NotChecked(why) => warnings.push(format!(
+            "the cluster map could not be read or checked, so this plan takes the costs of stage 0 and does not say which tiers would be closed: {why}"
+        )),
     }
     if !closed.is_empty() {
         warnings.push(format!(
@@ -1312,23 +1393,12 @@ async fn plan_of(
         Some(f) => when(f, t)?,
         None => t,
     };
-    let cap = capacity(ctl, env).await?;
+    let cap = capacity(ctl, env).await;
     // a capacity gate from sales that did not read would show every tier open (K5)
     let sold = sold(ctl).await?;
     let year = this_year();
-    let keys = served_keys(ctl, year).await;
-    let p = plan_doc(
-        name,
-        d,
-        &b,
-        &refused,
-        cap.as_ref(),
-        &sold,
-        &keys,
-        year,
-        from,
-        t,
-    );
+    let keys = served_keys(ctl, year).await?;
+    let p = plan_doc(name, d, &b, &refused, &cap, &sold, &keys, year, from, t);
     Ok(frozen_plan(p, &conv, &currencies))
 }
 
@@ -1693,13 +1763,23 @@ pub async fn competitors_show(ctl: &Ctl, env: &str) -> anyhow::Result<Competitor
 }
 
 pub fn competitors_text(d: &CompetitorsDoc) -> String {
+    let mut out: String = d
+        .refused
+        .iter()
+        .map(|r| format!("REFUSED {} {}: {}\n", r.table, r.id, r.refusal))
+        .collect();
     let Some(c) = d.newest.as_ref() else {
-        return "no competitor table is signed (`azctl prices competitors seed`)\n".to_string();
+        out.push_str(if d.refused.is_empty() {
+            "no competitor table is signed (`azctl prices competitors seed`)\n"
+        } else {
+            "no competitor table passes the check: look at the operator key chain\n"
+        });
+        return out;
     };
-    let mut out = format!(
+    out.push_str(&format!(
         "competitor table version {} (read {})\n",
         c.version, c.read_on
-    );
+    ));
     for p in &c.plans {
         out.push_str(&format!(
             "  {:<13} {:<20} {:>6} GB  {:>9} a month  {:>9} a year\n",
@@ -1864,6 +1944,8 @@ pub struct ComputeDoc {
     pub competitors: Competitors,
     /// Whether the table is a signed version (else the seed).
     pub competitors_signed: bool,
+    /// What to know about these numbers: a newer competitor table was left out.
+    pub warnings: Vec<String>,
     /// Every 50 GB step: the curve.
     pub rows: Vec<Price>,
     /// The fixed tiers it would freeze.
@@ -1926,6 +2008,7 @@ pub fn compute_doc(
         params: p.clone(),
         competitors: competitors.clone(),
         competitors_signed: signed,
+        warnings: Vec::new(),
         rows,
         tiers,
         margins,
@@ -1948,11 +2031,13 @@ pub async fn compute(
 ) -> anyhow::Result<ComputeDoc> {
     let mut p = load_params(params)?;
     flags.apply(&mut p)?;
-    let (c, signed) = match ctl {
+    let picked = match ctl {
         Some(ctl) => pick_competitors(ctl, env, competitors).await?,
-        None => (ladder::seed_competitors(), false),
+        None => seed_table(),
     };
-    compute_doc(&p, &c, signed, s)
+    let mut doc = compute_doc(&p, &picked.table, picked.signed, s)?;
+    doc.warnings.extend(picked.warning);
+    Ok(doc)
 }
 
 pub fn compute_text(d: &ComputeDoc) -> String {
@@ -1966,6 +2051,9 @@ pub fn compute_text(d: &ComputeDoc) -> String {
             " (the seed, not signed)"
         }
     );
+    for w in &d.warnings {
+        out.push_str(&format!("  warning: {w}\n"));
+    }
     for r in &d.tiers {
         let near = r.competitor_month.as_ref().map_or("-".to_string(), |c| {
             format!("{} {} {}", c.provider, c.plan, money(c.cents))
@@ -2074,7 +2162,7 @@ pub async fn show(ctl: &Ctl, env: &str) -> anyhow::Result<ShowDoc> {
         .and_then(|r| serde_json::from_str::<Value>(&r.str("body")).ok());
     let capacity_at = status.first().map(|r| r.i64("at"));
     let year = this_year();
-    let keys = served_keys(ctl, year).await;
+    let keys = served_keys(ctl, year).await?;
     let missing_issuer_keys = active
         .as_ref()
         .map(|a| {
@@ -2132,6 +2220,9 @@ pub fn show_text(d: &ShowDoc) -> String {
                     ));
                 }
             }
+        }
+        None if d.versions.is_empty() && d.refused.is_empty() => {
+            out.push_str("no price is set: nothing is sold (`azctl prices apply <draft>`)\n")
         }
         None => out.push_str(
             "no signed ladder is active: nothing is sold (`azctl prices apply <draft>`)\n",

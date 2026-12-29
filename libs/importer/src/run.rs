@@ -27,6 +27,7 @@ use azul_storage::{
     names, ops,
     scratch::Scratch,
     time::{amz_date, now_unix},
+    transfer::{put_new, NotPut},
     BatchDelete, Drive, DriveError, Limit, Precondition,
 };
 use serde::{Deserialize, Serialize};
@@ -191,6 +192,8 @@ enum Missed {
     Taken,
     /// The archive could not give it.
     Unread(Why),
+    /// git would read it as a setting of a repository.
+    Git,
     /// The disk could not take it.
     Failed(Why),
 }
@@ -210,12 +213,13 @@ fn write(places: &Places, bundle: &mut Bundle, w: &Write) -> Result<(u64, String
         Body::Entry { index, .. } => {
             let sent = bundle.with_reader(*index, |reader| {
                 let mut hashing = hash::Hashing::new(reader);
-                let sent = drive.put_from_if(&w.key, &mut hashing, &Precondition::Absent);
+                let sent = put_new(&**drive, &w.key, &mut hashing);
                 match (sent, hashing.failed()) {
-                    (Ok(_), _) => Ok(hashing.done()),
+                    (Ok(()), _) => Ok(hashing.done()),
+                    (Err(NotPut::Git), _) => Err(Missed::Git),
                     // a damaged entry: the disk is fine, the next item may be too
-                    (Err(_), Some(said)) => Err(Missed::Unread(Why::Unreadable(said.to_string()))),
-                    (Err(e), None) => Err(missed(e)),
+                    (Err(NotPut::Drive(_)), Some(said)) => Err(Missed::Unread(Why::Unreadable(said.to_string()))),
+                    (Err(NotPut::Drive(e)), None) => Err(missed(e)),
                 }
             });
             sent.map_err(Missed::Unread)??
@@ -352,7 +356,7 @@ pub fn apply(plan: &Plan, bundle: &mut Bundle, places: &Places, app: &str, copie
                 }
                 // the list came to be since the plan was made (another device): it is used, and it is not this import's
                 Err(Missed::Taken) => true,
-                Err(Missed::Unread(_) | Missed::Failed(_)) => false,
+                Err(Missed::Unread(_) | Missed::Git | Missed::Failed(_)) => false,
             });
         }
         for (n, item) in (0u32..).zip(batch) {
@@ -397,6 +401,7 @@ pub fn apply(plan: &Plan, bundle: &mut Bundle, places: &Places, app: &str, copie
                         Missed::Taken => Why::NotWritten(String::from("the name is taken")),
                         // one damaged file says nothing about the next: only the disk's failures count
                         Missed::Unread(why) => why,
+                        Missed::Git => Why::GitSettings,
                         Missed::Failed(why) => {
                             failures += 1;
                             why

@@ -5,7 +5,7 @@
 //! - `meet/settings.json`: azlin-appkit's settings file, which the kit (`azul_appkit::ui::Kit`)
 //!   reads at start and writes - the app theme and mode, and AzMeet's values ([`Prefs`]): the
 //!   meeting server (`server`), the name others see (`name`), the video quality (`quality`), the
-//!   devices (`microphone`, `speaker`, `camera`), `mirror`, `join_muted`, `join_camera_off`, `notifications`;
+//!   devices (`microphone`, `speaker`, `camera`), `mirror`, `join_muted`, `join_camera_off`, `notifications`, `relays_only`;
 //! - `meet/rooms.json`: the rooms this device is in (`roomlist.rs`);
 //! - `meet/<meeting>/meeting.json`: the meeting - its key, link, meeting server, when this side
 //!   joined, who was there;
@@ -63,6 +63,8 @@ pub const JOIN_CAMERA_OFF: &str = "join_camera_off";
 pub const NOTIFICATIONS: &str = "notifications";
 /// The recent direct calls, as JSON (`direct.rs`): kept on this device's data, never sent.
 pub const DIRECT_CALLS: &str = "direct_calls";
+/// "Without IP addresses" was chosen on the direct-call screen: this computer is connected through relays only.
+pub const RELAYS_ONLY: &str = "relays_only";
 /// The longest meeting folder name.
 const MAX_FOLDER: usize = 64;
 /// The video qualities as the settings file names them, in the settings' order (automatic up to
@@ -100,6 +102,8 @@ pub struct Prefs {
     pub notifications: bool,
     /// The recent direct calls, as `direct::recents_to_text` writes them; `None`: none yet.
     pub direct_calls: Option<String>,
+    /// "Without IP addresses" (`direct::AddressForm`): every connection goes through relays.
+    pub relays_only: bool,
     /// The others may transcribe this side's voice (the setting "Let others transcribe my voice").
     pub transcribe_me: bool,
     /// The rooms in which the question was asked with the answer in front (`+room`, `-room`), oldest first.
@@ -123,6 +127,7 @@ impl Default for Prefs {
             join_camera_off: false,
             notifications: true,
             direct_calls: None,
+            relays_only: false,
             transcribe_me: false,
             transcribe_asked: Vec::new(),
         }
@@ -162,6 +167,7 @@ impl Prefs {
             join_camera_off: settings.get_bool(JOIN_CAMERA_OFF, defaults.join_camera_off),
             notifications: settings.get_bool(NOTIFICATIONS, defaults.notifications),
             direct_calls: text(DIRECT_CALLS),
+            relays_only: settings.get_bool(RELAYS_ONLY, defaults.relays_only),
             transcribe_me: settings.get_bool(TRANSCRIBE_ME, defaults.transcribe_me),
             transcribe_asked: asked_rooms(settings.get(TRANSCRIBE_ASKED).unwrap_or("")),
         }
@@ -190,6 +196,7 @@ impl Prefs {
         settings.set_bool(JOIN_MUTED, self.join_muted);
         settings.set_bool(JOIN_CAMERA_OFF, self.join_camera_off);
         settings.set_bool(NOTIFICATIONS, self.notifications);
+        settings.set_bool(RELAYS_ONLY, self.relays_only);
         settings.set_bool(TRANSCRIBE_ME, self.transcribe_me);
         let asked: Vec<&String> = self.transcribe_asked.iter().rev().take(MAX_ASKED).collect::<Vec<_>>().into_iter().rev().collect();
         if asked.is_empty() {
@@ -1205,6 +1212,7 @@ mod tests {
             join_muted: true,
             join_camera_off: true,
             notifications: false,
+            relays_only: true,
             ..Prefs::default()
         };
         let mut settings = AppSettings::default();

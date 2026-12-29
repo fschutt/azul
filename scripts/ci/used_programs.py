@@ -44,7 +44,11 @@ def main() -> int:
         ("PHP", tool("php"), "php/php-src"),
     ]
     programs = [{"program": name, "version": version, "list": {"at": "github", "project": project}} for name, version, project in github]
-    programs.append({"program": "Node", "version": tools["node22"]["version"].lstrip("v"), "list": {"at": "node"}})
+    # each major version of Node that jobs can take has a row: `node22`, `node24`
+    nodes = sorted(row["version"].lstrip("v") for name, row in tools.items() if re.fullmatch(r"node[0-9]+", name))
+    if not nodes:
+        sys.exit("no version of Node is found in tools.json")
+    programs += [{"program": "Node", "version": version, "list": {"at": "node"}} for version in nodes]
     crates = sorted({(package["name"], package["version"]) for package in packages if package.get("source") == REGISTRY})
     known = sorted(one if isinstance(one, str) else one["id"] for one in advisories.get("ignore", []))
     out = {"programs": programs, "packages": [{"ecosystem": "crates.io", "name": name, "version": version} for name, version in crates], "known": known}

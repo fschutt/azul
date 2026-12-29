@@ -5,6 +5,10 @@
 //! The programs name an entry as they always did (`azul-storage/s3/<drive>`, `azlin-workspace-account`);
 //! [`place_of`] says which service it is in. An entry is read, written and removed there and nowhere else: what an earlier
 //! version left in another service stays as it is, and nothing asks the person about it.
+//!
+//! Two accounts can share one computer. What belongs to one of them has its id in the name of the entry: Anna's SSH key is
+//! `account/<her id>/azlin-workspace-ssh-vps1-…`, and the workspace of Ben asks for `account/<his id>/…` and finds none
+//! ([`entry_of`]). Everything else is the computer's: the drives, the mailboxes of AzMail, the keys that azproxy uses.
 
 use crate::keyring::KeyringError;
 
@@ -73,6 +77,39 @@ pub struct Place {
 const ACCOUNT_KEY: &str = "azlin-workspace-account";
 const ACCOUNT_KEY_OF: &str = "azlin-workspace-account-";
 
+/// What the entry of an account begins with: `account/<id of the account>/<name>`.
+const OF_ACCOUNT: &str = "account/";
+/// What stands before the name of a key that lies beside a newer one of the same account: `account/<id>/older/<name>`.
+const OLDER: &str = "older/";
+
+/// What belongs to one account of a computer, for a window that names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountKey {
+    /// Signs the settings of the servers.
+    Signing,
+    Ssh,
+    /// The key in the private link of a page.
+    PageLink,
+    MailRelay,
+    /// Access to the DNS of one domain.
+    ZoneToken,
+    Cloudflare,
+    /// Access to Cloudflare that also buys domains.
+    Registrar,
+    Provider,
+    /// Access to the servers at a provider.
+    Servers,
+    Support,
+}
+
+/// Whose an entry is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whose {
+    /// Every account of the computer uses the same one, or its name says already which account it is of.
+    Computer,
+    Account(AccountKey),
+}
+
 /// How the name of an entry is recognised.
 enum Name {
     Is(&'static str),
@@ -86,10 +123,11 @@ struct Row {
     label: &'static str,
     steady: bool,
     never_twice: bool,
+    whose: Whose,
 }
 
 const fn row(name: Name, purpose: Purpose, label: &'static str) -> Row {
-    Row { name, purpose, label, steady: false, never_twice: false }
+    Row { name, purpose, label, steady: false, never_twice: false, whose: Whose::Computer }
 }
 
 impl Row {
@@ -103,6 +141,11 @@ impl Row {
         self
     }
 
+    const fn of_an_account(mut self, key: AccountKey) -> Row {
+        self.whose = Whose::Account(key);
+        self
+    }
+
     /// What follows the start of the name of this row in `entry`; `None`: it is another one's.
     fn rest<'a>(&self, entry: &'a str) -> Option<&'a str> {
         match self.name {
@@ -113,21 +156,22 @@ impl Row {
 }
 
 /// The entries, the longer name before the shorter one it starts with.
-static ROWS: [Row; 28] = [
+static ROWS: [Row; 29] = [
     row(Name::Is(ACCOUNT_KEY), Purpose::Workspace, "Azlin: account key").steady().never_twice(),
     row(Name::Starts(ACCOUNT_KEY_OF), Purpose::Workspace, "Azlin: account key {id}").steady().never_twice(),
     row(Name::Is("azworkspace.recovery.newest"), Purpose::Workspace, "Azlin: date of your recovery code"),
     row(Name::Starts("azworkspace.recovery.newest-"), Purpose::Workspace, "Azlin: date of the recovery code of account {id}"),
-    row(Name::Is("azlin-workspace-runner-settings-signing"), Purpose::Workspace, "Azlin: key that signs the settings of your servers").steady().never_twice(),
-    row(Name::Starts("azlin-workspace-ssh-"), Purpose::Ssh, "Azlin: SSH key {key}").steady(),
-    row(Name::Starts("azlin-workspace-page-"), Purpose::Hosting, "Azlin: key of the private link of a page"),
-    row(Name::Starts("azworkspace.relay."), Purpose::Mail, "Azlin: password for sending mail of {}"),
-    row(Name::Starts("azworkspace.cloudflare.zone-token."), Purpose::Hosting, "Azlin: access to the DNS of {}"),
-    row(Name::Starts("azworkspace.cloudflare."), Purpose::Hosting, "Azlin: access to Cloudflare"),
-    row(Name::Is("azworkspace.registrar.cloudflare"), Purpose::Hosting, "Azlin: access to Cloudflare, to buy domains"),
-    row(Name::Starts("azworkspace.provider."), Purpose::Hosting, "Azlin: access to {}"),
-    row(Name::Starts("azworkspace/vm-token/"), Purpose::Hosting, "Azlin: access to the servers at {}"),
-    row(Name::Starts("azworkspace/ticket-key/"), Purpose::Hosting, "Azlin: access to the support of {}"),
+    row(Name::Is("azworkspace.somebody"), Purpose::Workspace, "Azlin: somebody signed in on this computer"),
+    row(Name::Is("azlin-workspace-runner-settings-signing"), Purpose::Workspace, "Azlin: key that signs the settings of your servers").steady().never_twice().of_an_account(AccountKey::Signing),
+    row(Name::Starts("azlin-workspace-ssh-"), Purpose::Ssh, "Azlin: SSH key {key}").steady().of_an_account(AccountKey::Ssh),
+    row(Name::Starts("azlin-workspace-page-"), Purpose::Hosting, "Azlin: key of the private link of a page").of_an_account(AccountKey::PageLink),
+    row(Name::Starts("azworkspace.relay."), Purpose::Mail, "Azlin: password for sending mail of {}").of_an_account(AccountKey::MailRelay),
+    row(Name::Starts("azworkspace.cloudflare.zone-token."), Purpose::Hosting, "Azlin: access to the DNS of {}").of_an_account(AccountKey::ZoneToken),
+    row(Name::Starts("azworkspace.cloudflare."), Purpose::Hosting, "Azlin: access to Cloudflare").of_an_account(AccountKey::Cloudflare),
+    row(Name::Is("azworkspace.registrar.cloudflare"), Purpose::Hosting, "Azlin: access to Cloudflare, to buy domains").of_an_account(AccountKey::Registrar),
+    row(Name::Starts("azworkspace.provider."), Purpose::Hosting, "Azlin: access to {}").of_an_account(AccountKey::Provider),
+    row(Name::Starts("azworkspace/vm-token/"), Purpose::Hosting, "Azlin: access to the servers at {}").of_an_account(AccountKey::Servers),
+    row(Name::Starts("azworkspace/ticket-key/"), Purpose::Hosting, "Azlin: access to the support of {}").of_an_account(AccountKey::Support),
     row(Name::Starts("AzMail/"), Purpose::Mail, "Azlin: mailbox {mail}"),
     row(Name::Is("AzulBridge/password"), Purpose::Mail, "Azlin: password for mail programs on this computer"),
     row(Name::Starts("azlin-dav/"), Purpose::Mail, "Azlin: password of a calendar and contacts account"),
@@ -145,13 +189,94 @@ static ROWS: [Row; 28] = [
     row(Name::Starts("azcloud/"), Purpose::Storage, "Azlin: key of the saved sign-ins of your drives"),
 ];
 
+/// Which of the keys of one name an account has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Age {
+    /// The one that is used.
+    Newest,
+    /// One that lies beside it.
+    Older,
+}
+
+/// The name of an entry, taken apart.
+struct Parts<'a> {
+    row: &'static Row,
+    /// What follows the start of the name.
+    rest: &'a str,
+    /// The id of the account the entry is of.
+    of: Option<(&'a str, Age)>,
+}
+
+/// The row of the name `name`, which has no account in front.
+fn row_of(name: &str) -> Option<(&'static Row, &str)> {
+    ROWS.iter().find_map(|row| Some((row, row.rest(name)?)))
+}
+
+fn parts(entry: &str) -> Option<Parts<'_>> {
+    let Some(of_account) = entry.strip_prefix(OF_ACCOUNT) else {
+        let (row, rest) = row_of(entry)?;
+        return Some(Parts { row, rest, of: None });
+    };
+    let (id, name) = of_account.split_once('/').filter(|(id, _)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let (name, age) = name.strip_prefix(OLDER).map_or((name, Age::Newest), |name| (name, Age::Older));
+    let (row, rest) = row_of(name)?;
+    match row.whose {
+        Whose::Account(_) => Some(Parts { row, rest, of: Some((id, age)) }),
+        // `account/<id>/azcloud/checkouts`: no program writes one
+        Whose::Computer => None,
+    }
+}
+
 /// The place of the entry `entry`; `None` for a name the list does not know: it is in [`OTHERS`].
 #[must_use]
 pub fn place_of(entry: &str) -> Option<Place> {
-    ROWS.iter().find_map(|row| {
-        let rest = row.rest(entry)?;
-        Some(Place { service: row.purpose.service(), label: words(row.label, rest), steady: row.steady, never_twice: row.never_twice })
-    })
+    let Parts { row, rest, of } = parts(entry)?;
+    let mut label = words(row.label, rest);
+    if let Some((id, age)) = of {
+        label.push_str(&words(", account {id}", id));
+        match age {
+            Age::Newest => {}
+            Age::Older => label.push_str(", older"),
+        }
+    }
+    Some(Place { service: row.purpose.service(), label, steady: row.steady, never_twice: row.never_twice })
+}
+
+/// What `name` is when each account of a computer has its own, and the part of the name a person can read (`vps1` of the SSH key
+/// `azlin-workspace-ssh-vps1-…`). `None`: all accounts share it, or `name` says already whose it is.
+#[must_use]
+pub fn account_key(name: &str) -> Option<(AccountKey, String)> {
+    let (row, rest) = row_of(name)?;
+    match row.whose {
+        Whose::Account(key) => {
+            let mark = row.label.find('{').map_or("", |from| &row.label[from..]);
+            let mark = mark.find('}').map_or("", |to| &mark[..=to]);
+            Some((key, if mark.is_empty() { String::new() } else { words(mark, rest) }))
+        }
+        Whose::Computer => None,
+    }
+}
+
+/// The entry in which the account with the id `account` has its `name`. A name that all accounts share stays as it is.
+#[must_use]
+pub fn entry_of(account: &str, name: &str) -> String {
+    match account_key(name) {
+        Some(_) => format!("{OF_ACCOUNT}{account}/{name}"),
+        None => name.to_string(),
+    }
+}
+
+/// The id of the account in the name of the entry `entry`; `None`: no account is in front of it.
+#[must_use]
+pub fn account_of(entry: &str) -> Option<&str> {
+    entry.strip_prefix(OF_ACCOUNT)?.split_once('/').map(|(id, _)| id)
+}
+
+/// The entry for an older key that comes to the account `account` when its [`entry_of`] holds a newer one of the same name. No program reads it:
+/// it is there so that the key is not lost.
+#[must_use]
+pub fn older_entry_of(account: &str, name: &str) -> String {
+    format!("{OF_ACCOUNT}{account}/{OLDER}{name}")
 }
 
 /// The label of the entry `entry` of `service`, for a service whose entries are not in the list of the Azlin programs.
@@ -169,7 +294,7 @@ pub fn label_in(service: &str, entry: &str) -> String {
 /// Whether what the entry `entry` holds never changes while a program runs ([`Place::steady`]).
 #[must_use]
 pub fn is_steady(entry: &str) -> bool {
-    ROWS.iter().find(|row| row.rest(entry).is_some()).is_some_and(|row| row.steady)
+    parts(entry).is_some_and(|parts| parts.row.steady)
 }
 
 /// Whether `entry` is the key of an account, or the copy of one that a rebuild left when it was cut off: whoever holds it is signed in.

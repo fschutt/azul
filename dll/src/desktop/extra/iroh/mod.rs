@@ -211,6 +211,64 @@ impl IrohEndpoint {
         AzString::from_const_str("")
     }
 
+    /// Dialing string with this endpoint's id and its relay, without its IP addresses. Empty when not bound, and while the endpoint has no relay. Who connects can still see the IP addresses, unless the endpoint is `relay_only`.
+    ///
+    /// # Returns
+    ///
+    /// The ticket string, or an empty string.
+    pub fn relay_ticket(&self) -> AzString {
+        #[cfg(az_iroh_engine)]
+        if let Some(engine) = self.engine() {
+            return AzString::from_string(engine.relay_ticket());
+        }
+        AzString::from_const_str("")
+    }
+
+    /// Endpoint ID that `ticket` names, as lowercase hex; an endpoint ID names itself. Empty when `ticket` is neither. The connection that `connect` makes comes from this ID.
+    ///
+    /// # Arguments
+    ///
+    /// * `ticket` - Ticket string or endpoint ID.
+    ///
+    /// # Returns
+    ///
+    /// The endpoint ID, or an empty string.
+    pub fn id_in_ticket(&self, ticket: AzString) -> AzString {
+        #[cfg(az_iroh_engine)]
+        let id = AzString::from_string(engine::id_in_ticket(ticket.as_str()));
+        #[cfg(not(az_iroh_engine))]
+        let id = {
+            let _ = ticket;
+            AzString::from_const_str("")
+        };
+        id
+    }
+
+    /// The relays that `ticket` names, except iroh's public ones and those in `known`: `https://host:port/path/` each, without a user name. `connect` reaches every relay that a ticket names, and whoever runs it sees the IP address of this endpoint; an app that wants to ask first asks here. This connects to nobody. Empty when the ticket names no other relay, and for a text that is no ticket.
+    ///
+    /// # Arguments
+    ///
+    /// * `ticket` - Ticket string or endpoint ID.
+    /// * `known` - URLs of the relays that need no question. A text that is no URL counts for nothing.
+    ///
+    /// # Returns
+    ///
+    /// The URLs of the relays that are not known.
+    pub fn unknown_relays_in_ticket(&self, ticket: AzString, known: StringVec) -> StringVec {
+        #[cfg(az_iroh_engine)]
+        let relays: Vec<AzString> = engine::unknown_relays_in_ticket(ticket.as_str(), known.as_ref())
+            .into_iter()
+            .map(AzString::from_string)
+            .collect();
+        #[cfg(not(az_iroh_engine))]
+        let relays: Vec<AzString> = {
+            // drop: a build without the engine cannot connect, so it reaches no relay.
+            let _ = (ticket, known);
+            Vec::new()
+        };
+        StringVec::from_vec(relays)
+    }
+
     /// Dials the peer identified by `ticket` or endpoint ID; queues `PeerConnected` or `Error` events and returns `false` if dialing cannot start.
     ///
     /// # Arguments

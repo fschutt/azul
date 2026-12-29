@@ -786,7 +786,7 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             } else {
                 crate::say(&format!("native jobs of other machines: {value}"));
                 if says == OfMembers::Taken {
-                    crate::say("They run when the owner of the network switched them on for this machine too, and only for a repository whose line native is approved. A sender can read what jobs of that repository compiled and fetched here.");
+                    crate::say("They run when the owner of the network switched them on for this machine too, and only for a repository whose line native is approved. The jobs of each sender have folders of their own: they read nothing that your jobs compiled or fetched.");
                 }
             }
             Ok(0)
@@ -1020,11 +1020,15 @@ fn update_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     if rollback {
         // the file and not a link to it: the old one lies beside the file
         let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(s)?;
+        let watch = alert_net::before_rollback(store, &exe);
         let prev = release::rollback(&exe)?;
         if json_out {
-            crate::say_json(&json!({"v": 1, "ok": true, "rolled_back": true, "file": exe.display().to_string(), "previous": prev.display().to_string()}));
+            crate::say_json(&json!({"v": 1, "ok": true, "rolled_back": true, "file": exe.display().to_string(), "previous": prev.display().to_string(), "watch": watch}));
         } else {
             crate::say(&format!("went back: {} is the file that was {}; the one that ran is {} now", exe.display(), prev.display(), prev.display()));
+            if let Some(line) = watch {
+                crate::say(&line);
+            }
         }
         return Ok(0);
     }

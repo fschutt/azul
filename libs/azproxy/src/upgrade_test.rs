@@ -448,6 +448,18 @@ fn a_program_that_two_proxies_share_is_not_changed() {
     assert_eq!(server.files(), before);
 }
 
+/// The unit of the watch lies beside the one of the proxy. It is no second proxy that shares the program.
+#[test]
+fn a_server_with_the_watch_on_is_updated_and_goes_back() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    for unit in [Instance::default().service(), Instance::default().watch_service()] {
+        fs::write(server.at(&unit), "").unwrap();
+    }
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(200, 200)));
+    assert_eq!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(site(200, 200)));
+}
+
 /// Finding 7: the server knows the serial it was updated to, whatever computer offers the older one.
 #[test]
 fn a_server_refuses_a_release_that_is_older_than_the_one_it_had() {
@@ -644,6 +656,17 @@ fn a_look_that_fails_after_the_update_does_not_change_its_outcome() {
     assert_eq!(ssh.copies().len(), 1);
     let sent = ssh.scripts().into_iter().find(|text| text.contains("TASK=upgrade")).unwrap();
     assert!(sent.contains(&format!("WANT_PROXY='{}'", world.new)) && sent.contains("SERIAL=9\n"));
+}
+
+#[test]
+fn a_way_back_asks_for_the_watch_first_and_starts_it_again_at_the_end() {
+    let done = || output(0, "AZ-RESULT=done\nAZ-SITE=x 200 200\n", "");
+    let ssh = Scripted::new(7).answering(vec![output(0, "", ""), no_watch(), done(), output(0, "", ""), output(0, "", ""), look_of(OLD_SHA)]);
+    let world = World::new(&ssh);
+    assert!(matches!(roll_back(&ssh, &world.home, "a", &mut OsRng).unwrap(), Outcome::Done(_)));
+    let scripts = ssh.scripts();
+    let at = |word: &str| scripts.iter().position(|text| text.contains(word)).unwrap_or_else(|| panic!("{word}: {scripts:?}"));
+    assert!(at("alert") < at("TASK=back") && at("TASK=back") < at("try-restart alert-azproxy"), "{scripts:?}");
 }
 
 /// Finding 8: the hash that the server checks is the one of the signed release, not the one of a file on this disk.
@@ -894,7 +917,7 @@ fn an_update_with_json_is_one_object_with_a_row_for_each_server() {
 
 #[test]
 fn a_rollback_of_a_server_that_keeps_nothing_says_so_and_ends_with_its_status() {
-    let ssh = Scripted::new(7).answering(vec![output(0, "", ""), output(48, "", "AZ-ERROR=nothing-kept\n"), output(0, "", "")]);
+    let ssh = Scripted::new(7).answering(vec![output(0, "", ""), no_watch(), output(48, "", "AZ-ERROR=nothing-kept\n"), output(0, "", "")]);
     let world = World::new(&ssh);
     let (status, out, _) = told(&world, &ssh, &["a"], Wish::Back, false);
     assert_eq!(status.unwrap(), exit::REFUSED);

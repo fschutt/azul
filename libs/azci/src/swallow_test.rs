@@ -30,6 +30,7 @@ fn a_failure_that_the_script_lets_pass_is_on_purpose() {
         "again() { cargo test && return 0; sleep 1; cargo test; }; again",
         "timeout 60 cargo test || true",
         "bash -c 'cargo test || true'",
+        "bash -O globstar -euo pipefail -c 'cargo test || true'",
         "x=$(cargo test || true); echo \"$x\"",
         "run() { cargo test; }\nrun || true",
         "code=0\ncargo test || code=$?\necho \"exit $code\"",

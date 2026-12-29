@@ -105,6 +105,7 @@ fn every_entry_of_the_programs_has_a_place_and_a_name_a_person_understands() {
         (String::from(ACCOUNT), "io.azlin.workspace", "Azlin: account key"),
         (format!("{ACCOUNT}-{id}"), "io.azlin.workspace", "Azlin: account key 2f55"),
         (format!("azworkspace.recovery.newest-{id}"), "io.azlin.workspace", "Azlin: date of the recovery code of account 2f55"),
+        (String::from("azworkspace.somebody"), "io.azlin.workspace", "Azlin: somebody signed in on this computer"),
         (format!("azlin-workspace-ssh-vps1-{id}"), "io.azlin.ssh", "Azlin: SSH key vps1"),
         (String::from("AzMail/anna@example.org/imap"), "io.azlin.mail", "Azlin: mailbox anna@example.org"),
         (String::from("azlin-dav/7"), "io.azlin.mail", "Azlin: password of a calendar and contacts account"),
@@ -130,6 +131,52 @@ fn every_entry_of_the_programs_has_a_place_and_a_name_a_person_understands() {
     services.dedup();
     assert_eq!(services.len(), Purpose::ALL.len());
     assert!(!services.contains(&OTHERS));
+}
+
+const ANNA: &str = "2f55aabbccddeeff00112233445566aa";
+const BEN: &str = "77aa00112233445566778899aabbccdd";
+
+/// Anna and Ben share a computer. What the system asks about names the account, and no two of their entries are the same one.
+#[test]
+fn what_belongs_to_an_account_says_whose_it_is() {
+    let ssh = format!("azlin-workspace-ssh-vps1-{BEN}");
+    let table = [
+        ("azlin-workspace-runner-settings-signing", AccountKey::Signing, "", "io.azlin.workspace", "Azlin: key that signs the settings of your servers, account 2f55"),
+        (ssh.as_str(), AccountKey::Ssh, "vps1", "io.azlin.ssh", "Azlin: SSH key vps1, account 2f55"),
+        ("azlin-workspace-page-p1", AccountKey::PageLink, "", "io.azlin.hosting", "Azlin: key of the private link of a page, account 2f55"),
+        ("azworkspace.relay.example.org", AccountKey::MailRelay, "example.org", "io.azlin.mail", "Azlin: password for sending mail of example.org, account 2f55"),
+        ("azworkspace.cloudflare.zone-token.example.org", AccountKey::ZoneToken, "example.org", "io.azlin.hosting", "Azlin: access to the DNS of example.org, account 2f55"),
+        ("azworkspace.cloudflare.oauth", AccountKey::Cloudflare, "", "io.azlin.hosting", "Azlin: access to Cloudflare, account 2f55"),
+        ("azworkspace.registrar.cloudflare", AccountKey::Registrar, "", "io.azlin.hosting", "Azlin: access to Cloudflare, to buy domains, account 2f55"),
+        ("azworkspace.provider.hetzner", AccountKey::Provider, "hetzner", "io.azlin.hosting", "Azlin: access to hetzner, account 2f55"),
+        ("azworkspace/vm-token/hetzner", AccountKey::Servers, "hetzner", "io.azlin.hosting", "Azlin: access to the servers at hetzner, account 2f55"),
+        ("azworkspace/ticket-key/hetzner", AccountKey::Support, "hetzner", "io.azlin.hosting", "Azlin: access to the support of hetzner, account 2f55"),
+    ];
+    for (name, key, readable, service, label) in table {
+        assert_eq!(account_key(name), Some((key, readable.to_string())), "{name}");
+        let (anna, ben) = (entry_of(ANNA, name), entry_of(BEN, name));
+        assert!(anna != ben && anna != name, "{name}");
+        let (place, alone) = (place_of(&anna).expect("a place"), place_of(name).expect("a place"));
+        assert_eq!((place.service, place.label.as_str()), (service, label), "{name}");
+        assert_eq!((place.steady, place.never_twice), (alone.steady, alone.never_twice), "{name}");
+        assert_eq!(is_steady(&anna), is_steady(name), "{name}");
+        let older = older_entry_of(ANNA, name);
+        assert_eq!(place_of(&older).map(|place| (place.service, place.label)), Some((service, format!("{label}, older"))), "{name}");
+        assert_eq!((account_of(&anna), account_of(&older), account_of(name)), (Some(ANNA), Some(ANNA), None), "{name}");
+        // a name that says whose it is stays as it is
+        assert_eq!((entry_of(BEN, &anna), account_key(&anna)), (anna.clone(), None), "{name}");
+    }
+}
+
+#[test]
+fn what_the_accounts_of_a_computer_share_has_one_name() {
+    let recovery = format!("azworkspace.recovery.newest-{ANNA}");
+    for name in [ACCOUNT, "azworkspace.recovery.newest", recovery.as_str(), "azworkspace.somebody", "AzMail/anna@example.org/imap", DRIVE, "azcloud/checkouts", "something/else"] {
+        assert_eq!((account_key(name), entry_of(ANNA, name).as_str()), (None, name), "{name}");
+        assert_eq!(place_of(&format!("account/{ANNA}/{name}")), None, "{name}");
+    }
+    assert_eq!(place_of("account//azworkspace.cloudflare.oauth"), None);
+    assert_eq!(place_of("account/../azworkspace.cloudflare.oauth"), None);
 }
 
 #[test]
@@ -211,7 +258,7 @@ fn a_copy_of_the_key_of_an_account_is_one() {
     for key in [String::from(ACCOUNT), format!("{ACCOUNT}.copy"), format!("{ACCOUNT}-2f55"), format!("{ACCOUNT}-2f55.copy")] {
         assert!(is_account_key(&key), "{key}");
     }
-    for other in ["azlin-workspace-accounts", "azlin-workspace-ssh-vps1-00", "azworkspace.recovery.newest-2f55"] {
+    for other in ["azlin-workspace-accounts", "azlin-workspace-ssh-vps1-00", "azworkspace.recovery.newest-2f55", "azworkspace.somebody"] {
         assert!(!is_account_key(other), "{other}");
     }
 }

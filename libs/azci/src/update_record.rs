@@ -96,14 +96,19 @@ pub fn sha384_in(program: &Path, release: &VerifyKeys) -> Option<String> {
 /// [`check`] with the release key named: a key that is an error ends the check with that error. A program of a release that was fetched
 /// (`program_source`) has the signed manifest of the release beside it in place of a record of its own.
 pub fn check_with(program: &Program, release: Result<VerifyKeys, String>) -> Result<(), String> {
-    let release = release?;
-    let (record, signature) = files_of(&program.file);
-    if !record.exists() && program.file.with_file_name("manifest.sig").is_file() {
-        return crate::program_source::names(program, &release, crate::clock::now_ms() / 1000);
+    check_beside(&program.file, program, &release?)
+}
+
+/// The same for a copy of a program: the signed files are those beside `original`.
+pub fn check_beside(original: &Path, program: &Program, release: &VerifyKeys) -> Result<(), String> {
+    let (record, signature) = files_of(original);
+    if !record.exists() && original.with_file_name("manifest.sig").is_file() {
+        let folder = original.parent().ok_or("the program has no folder")?;
+        return crate::program_source::names(folder, program, release, crate::clock::now_ms() / 1000);
     }
     let text = read_part(&record, "signed record", MOST_RECORD_BYTES)?;
     let sig = read_part(&signature, "signature of the record", cache_trust::MOST_SIG_BYTES)?;
-    verify(&text, &sig, &release, program)
+    verify(&text, &sig, release, program)
 }
 
 /// Whether the program may go to a node: its record verifies under the release key of this build.

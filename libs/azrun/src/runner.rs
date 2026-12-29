@@ -115,6 +115,8 @@ pub struct Runner {
     wake: Condvar,
     /// When the runner started: right after that the proxy has not told it every site yet.
     began: Instant,
+    /// The same by the clock, in milliseconds since 1970: the state says it.
+    began_ms: u64,
     /// The requests that wait for an app that starts.
     waiting: AtomicUsize,
 }
@@ -159,7 +161,7 @@ impl Runner {
     /// files the proxy has checked, `Author` for a folder that is not packaged.
     #[must_use]
     pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
-        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), refusals: Arc::default(), pools: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), waiting: AtomicUsize::new(0) });
+        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), refusals: Arc::default(), pools: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), began_ms: crate::logs::now_ms(), waiting: AtomicUsize::new(0) });
         let housekeeping = Arc::clone(&runner);
         crate::fault::begun("azrun", "the housekeeping", thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || crate::fault::again("azrun", "the housekeeping", &|| *locked(&housekeeping.stopped), &mut || housekeeping.housekeeping())));
         runner
@@ -633,6 +635,8 @@ impl Runner {
         }
         Ok(json!({
             "program": "azrun",
+            // All counts below begin with the runner. The watch of azproxy adds up what was refused, and knows a new runner by this.
+            "began_ms": self.began_ms,
             // The proxy asks before it sends an app with a database here: a runner that does not say it starts the app without one.
             "relay_links": true,
             // The same for server functions: the calls /v1/functions and /v1/call.

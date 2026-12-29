@@ -1,8 +1,10 @@
 //! The work behind the orders.
 
+mod accounts;
 #[cfg(test)]
 pub(crate) mod bed;
 mod firewall;
+pub mod mail;
 mod packages;
 mod sshd;
 pub mod system;
@@ -20,12 +22,12 @@ use azlin_orders::{
         sockets::{self, Use},
         Again, Carried, CarriedBy, Desk, NoUndo, NotAgain, NotChanged, Place, Right, Work,
     },
-    Left,
+    Left, OsRng,
 };
 use serde::{Deserialize, Serialize};
 
 use self::{
-    firewall::{Rules, RULES},
+    firewall::{Rules, Written, RULES},
     sshd::ADDITION,
     system::System,
     updates::NotOn,
@@ -35,9 +37,10 @@ use crate::{Around, Done, FirewallNo, Listener, No, Order, Port, Protocol, Seen,
 /// How long the owner has for the yes to new rules. The timer looks once a minute.
 const LIMIT: Duration = Duration::from_secs(5 * 60);
 
-/// The program. A test gives it another system and another `/proc`.
+/// The program. A test gives it another system, another `/proc` and another mail server.
 pub struct Root {
     pub system: Box<dyn System>,
+    pub mail: Box<dyn mail::MailServer>,
     pub proc: PathBuf,
 }
 
@@ -45,7 +48,8 @@ impl Root {
     /// On the server that this process runs on.
     #[must_use]
     pub fn here() -> Root {
-        Root { system: Box::new(system::Real), proc: PathBuf::from("/proc") }
+        let proc = PathBuf::from("/proc");
+        Root { system: Box::new(system::Real), mail: Box::new(mail::Real { proc: proc.clone() }), proc }
     }
 }
 
@@ -169,17 +173,15 @@ impl Root {
         Ok(Done::LockedDown { shut_out: listens.into_iter().filter(|listener| !open.contains(&listener.port)).collect(), open })
     }
 
-    /// Writes other rules. When the kernel does not take them, the old ones are back before the answer.
-    fn change_rules(&self, place: &Place, old: &Rules, new: &Rules) -> Result<(), CarriedBy<Root>> {
-        let (file, before) = match (new.file(), old.file()) {
-            (Ok(file), Ok(before)) => (file, before),
-            (Err(no), _) | (_, Err(no)) => return Err(Carried::No(no.into())),
-        };
+    /// Writes other rules. When the kernel does not take them, the old file is back before the answer, also one from an older version of this program:
+    /// what this version writes was just refused.
+    fn change_rules(&self, place: &Place, old: &Written, new: &Rules) -> Result<(), CarriedBy<Root>> {
+        let file = new.file().map_err(|no| Carried::No(no.into()))?;
         if place.put(Path::new(RULES), &file).is_err() {
             return Err(Carried::No(FirewallNo::NotWritten.into()));
         }
         let Err(why) = firewall::load(&*self.system, place) else { return Ok(()) };
-        let back = place.put(Path::new(RULES), &before).map_err(|_| FirewallNo::NotWritten).and_then(|()| firewall::load(&*self.system, place));
+        let back = place.put(Path::new(RULES), &old.file()).map_err(|_| FirewallNo::NotWritten).and_then(|()| firewall::load(&*self.system, place));
         let left = match back {
             Ok(()) => Left::AsBefore,
             Err(_) => Left::NotKnown,
@@ -187,9 +189,9 @@ impl Root {
         Err(Carried::Stopped { why: why.into(), left })
     }
 
-    fn rules(place: &Place) -> Result<Rules, No> {
+    fn rules(place: &Place) -> Result<Written, No> {
         match firewall::rules(place) {
-            Read::Known(rules) => rules.map_err(No::Firewall),
+            Read::Known(written) => written.map_err(No::Firewall),
             Read::NotThere => Err(No::NotLockedDown),
             Read::NotKnown(_) => Err(FirewallNo::NotWritten.into()),
         }
@@ -197,7 +199,7 @@ impl Root {
 
     fn open_port(&self, port: Port, place: &Place) -> CarriedBy<Root> {
         let old = match Root::rules(place) {
-            Ok(rules) => rules,
+            Ok(written) => written,
             Err(no) => return Carried::No(no),
         };
         match listeners(&self.proc) {
@@ -205,7 +207,7 @@ impl Root {
             Read::Known(_) => return Carried::No(No::NobodyListens),
             Read::NotThere | Read::NotKnown(_) => return Carried::No(No::ListenersNotKnown),
         }
-        let mut new = old.clone();
+        let mut new = old.rules.clone();
         new.open.insert(port);
         match (self.change_rules(place, &old, &new), firewall::others(&*self.system, place)) {
             (Err(carried), _) => carried,
@@ -217,13 +219,13 @@ impl Root {
 
     fn close_port(&self, port: Port, place: &Place) -> CarriedBy<Root> {
         let old = match Root::rules(place) {
-            Ok(rules) => rules,
+            Ok(written) => written,
             Err(no) => return Carried::No(no),
         };
-        if port.protocol == Protocol::Tcp && old.ssh.contains(&port.number) {
+        if port.protocol == Protocol::Tcp && old.rules.ssh.contains(&port.number) {
             return Carried::No(No::IsSsh);
         }
-        let mut new = old.clone();
+        let mut new = old.rules.clone();
         new.open.remove(&port);
         match self.change_rules(place, &old, &new) {
             Ok(()) => Carried::Done(Done::PortClosed),
@@ -243,6 +245,8 @@ impl Work for Root {
             Order::LookAround | Order::LockDown { .. } | Order::OpenPort { .. } => &[Right::Network, Right::LookIntoOthers],
             Order::ClosePort { .. } => &[Right::Network],
             Order::SecurityUpdates => &[],
+            Order::Mail(order) => mail::rights(order),
+            Order::Accounts(order) => accounts::rights(order),
         }
     }
 
@@ -257,6 +261,18 @@ impl Work for Root {
                 Ok(()) => Carried::Done(Done::UpdatesOn),
                 Err(NotOn { why, left: Left::AsBefore }) => Carried::No(why.into()),
                 Err(NotOn { why, left }) => Carried::Stopped { why: why.into(), left },
+            },
+            Order::Mail(order) => match mail::carry_out(order, &*self.mail, &*self.system, desk.place(), &mut OsRng) {
+                Carried::Done(done) => Carried::Done(Done::Mail(done)),
+                Carried::No(no) => Carried::No(No::Mail(no)),
+                Carried::Stopped { why, left } => Carried::Stopped { why: No::Mail(why), left },
+                Carried::NotSeen => Carried::NotSeen,
+            },
+            Order::Accounts(order) => match accounts::carry_out(order, self, desk) {
+                Carried::Done(done) => Carried::Done(Done::Accounts(done)),
+                Carried::No(no) => Carried::No(No::Accounts(no)),
+                Carried::Stopped { why, left } => Carried::Stopped { why: No::Accounts(why), left },
+                Carried::NotSeen => Carried::NotSeen,
             },
         }
     }

@@ -17,7 +17,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -845,7 +845,7 @@ fn download_once(program: &str, url: &str, partial: &Path, most: u64, left: u64,
     drop(body);
     let status = child.wait().map_err(|e| (format!("{program}: {e}"), false));
     let mut said = String::new();
-    if let Some(mut errors) = child.stderr.take() {
+    if let Some(errors) = child.stderr.take() {
         let _ = errors.take(4096).read_to_string(&mut said);
     }
     drop(file);

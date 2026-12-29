@@ -217,3 +217,14 @@ fn a_step_runs_in_the_zone_of_every_guest_and_not_in_that_of_this_machine() {
     assert_eq!(in_guest_zone(of(&[("TZ", "Europe/Berlin"), ("LANG", "C")])), of(&[("LANG", "C"), ("TZ", "UTC")]));
     assert_eq!(in_guest_zone(Vec::new()), of(&[("TZ", "UTC")]));
 }
+
+/// Other programs in the place of azci: `ls` finds no file with this name and says so, `yes` never ends.
+#[cfg(unix)]
+#[test]
+fn a_trial_of_a_box_that_hangs_is_ended_and_one_that_fails_is_heard() {
+    let refused = tried_by(Path::new("/bin/ls"), TRY_WAIT).unwrap();
+    assert!(!refused.went_well() && why_not(&refused).contains(TRY), "{refused:?}");
+    let hangs = tried_by(Path::new("/usr/bin/yes"), Duration::from_millis(200)).unwrap();
+    assert_eq!(why_not(&hangs), "the trial of a box did not end within 200ms and was stopped");
+    assert!(tried_by(Path::new("/no/such/azci"), TRY_WAIT).unwrap_err().contains("/no/such/azci"));
+}

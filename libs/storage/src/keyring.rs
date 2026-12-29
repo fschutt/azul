@@ -206,6 +206,10 @@ pub trait KeyringStore: Send + Sync {
 /// ([`GatedKeyring::of_this_session`]) go on, and give out everything but the key of the account, until [`KeyringGate::work_is_over`].
 /// For everybody else the gate is closed.
 ///
+/// An app that asks who the person is before it opens anything uses [`KeyringGate::open_for_proof`] at the press: until
+/// [`KeyringGate::proven`] only the keyrings behind [`KeyringGate::for_proof`] go through, which are those of the question. Example: at a
+/// locked window somebody presses "Log in" and does not know the password of the computer. Nothing but the question has read the keyring.
+///
 /// The system is asked once for an entry whose content never changes while a program runs
 /// ([`crate::keyring_places::is_steady`]: the account key, an SSH key): its question comes once, not at each use. What it gave
 /// is kept in the memory of this program until the gate closes.
@@ -216,6 +220,26 @@ pub trait KeyringStore: Send + Sync {
 #[derive(Clone, Debug)]
 pub struct KeyringGate {
     state: Arc<GateState>,
+    serves: Serves,
+}
+
+/// Whom the keyrings behind a [`KeyringGate`] serve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Serves {
+    /// The person who opened the gate.
+    Person,
+    /// The question who that is ([`KeyringGate::for_proof`]).
+    Proof,
+}
+
+/// What became of the question who the person is ([`KeyringGate::proven`]).
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterProof {
+    /// The gate is open.
+    Opened,
+    /// The gate was closed since the question was put: the answer comes too late, and the gate stays closed.
+    TooLate,
 }
 
 #[derive(Debug, Default)]
@@ -237,14 +261,24 @@ impl fmt::Debug for Known {
     }
 }
 
+/// How far a gate is open.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Stands {
+    #[default]
+    Shut,
+    /// This action needs to know who the person is, and there is no answer yet.
+    ForProof(&'static str),
+    /// This action opened it.
+    Open(&'static str),
+}
+
 /// What decides an operation, read and changed as one.
 #[derive(Debug, Default)]
 struct Door {
-    /// The action that opened the gate; `None` while it is closed.
-    opened_by: Option<&'static str>,
+    stands: Stands,
     /// Raised by every close.
     session: u64,
-    /// The last change was a close: only [`KeyringGate::open`] opens the gate again.
+    /// The last change was a close: only [`KeyringGate::open`] or [`KeyringGate::proven`] opens the gate again.
     ended: bool,
     /// The sessions whose person left while his work ran.
     at_work: Vec<u64>,
@@ -270,6 +304,7 @@ impl KeyringGate {
     pub fn closed() -> KeyringGate {
         KeyringGate {
             state: Arc::new(GateState::default()),
+            serves: Serves::Person,
         }
     }
 
@@ -284,23 +319,73 @@ impl KeyringGate {
 
     /// Opens the gate, from the person's action `why` (a short name for diagnostics: "unlock",
     /// "add drive"). Answers `true` for the call that opened it and `false` for every later one:
-    /// the caller that sees `true` starts the background work that waited.
+    /// the caller that sees `true` starts the background work that waited. While the person is asked who
+    /// they are ([`KeyringGate::open_for_proof`]) it opens nothing: only their answer does.
     pub fn open(&self, why: &'static str) -> bool {
         let mut door = self.door();
-        if door.opened_by.is_some() {
-            return false;
+        match door.stands {
+            Stands::ForProof(_) | Stands::Open(_) => false,
+            Stands::Shut => {
+                door.stands = Stands::Open(why);
+                door.ended = false;
+                true
+            }
         }
-        door.opened_by = Some(why);
-        door.ended = false;
-        true
     }
 
-    /// Opens the gate for an operation that opens it by itself: not after a close.
+    /// The person's action `why` needs to know who they are: until [`KeyringGate::proven`] only the keyrings behind
+    /// [`KeyringGate::for_proof`] go through, and for all others the gate is as closed as before. An open gate stays open.
+    pub fn open_for_proof(&self, why: &'static str) {
+        let mut door = self.door();
+        match door.stands {
+            Stands::Shut | Stands::ForProof(_) => door.stands = Stands::ForProof(why),
+            Stands::Open(_) => {}
+        }
+    }
+
+    /// This gate for the keyrings of the work that finds out who the person is. They never open it.
+    #[must_use]
+    pub fn for_proof(&self) -> KeyringGate {
+        KeyringGate {
+            state: self.state.clone(),
+            serves: Serves::Proof,
+        }
+    }
+
+    /// The person showed who they are: the gate opens for everything, unless it was closed since the question was put.
+    pub fn proven(&self) -> AfterProof {
+        let mut door = self.door();
+        match door.stands {
+            Stands::Shut => AfterProof::TooLate,
+            Stands::Open(_) => AfterProof::Opened,
+            Stands::ForProof(why) => {
+                door.stands = Stands::Open(why);
+                door.ended = false;
+                AfterProof::Opened
+            }
+        }
+    }
+
+    /// Opens the gate for an operation that opens it by itself: not after a close, and not while the person is asked who they are.
     fn open_unless_ended(&self, why: &'static str) {
         let mut door = self.door();
-        if door.opened_by.is_none() && !door.ended {
-            door.opened_by = Some(why);
+        if door.stands == Stands::Shut && !door.ended && self.serves == Serves::Person {
+            door.stands = Stands::Open(why);
         }
+    }
+
+    /// Whether the keyrings behind this gate go through while it stands as `door` says.
+    fn lets(&self, door: &Door) -> bool {
+        match (door.stands, self.serves) {
+            (Stands::Open(_), Serves::Person | Serves::Proof) | (Stands::ForProof(_), Serves::Proof) => true,
+            (Stands::Shut, Serves::Person | Serves::Proof) | (Stands::ForProof(_), Serves::Person) => false,
+        }
+    }
+
+    /// The same, as it stands now.
+    fn lets_now(&self) -> bool {
+        let door = self.door();
+        self.lets(&door)
     }
 
     fn door(&self) -> std::sync::MutexGuard<'_, Door> {
@@ -331,7 +416,10 @@ impl KeyringGate {
 
     fn end(&self, works_on: bool) -> bool {
         let mut door = self.door();
-        let was_open = door.opened_by.take().is_some();
+        let was_open = match std::mem::take(&mut door.stands) {
+            Stands::Open(_) => true,
+            Stands::Shut | Stands::ForProof(_) => false,
+        };
         if works_on && was_open {
             let session = door.session;
             door.at_work.push(session);
@@ -347,7 +435,7 @@ impl KeyringGate {
     fn pass(&self, session: GateSession, key: &str) -> Pass {
         let door = self.door();
         if door.session == session.0 {
-            return if door.opened_by.is_some() { Pass::Person } else { Pass::No };
+            return if self.lets(&door) { Pass::Person } else { Pass::No };
         }
         if door.at_work.contains(&session.0) && !crate::keyring_places::is_account_key(key) { Pass::Work } else { Pass::No }
     }
@@ -395,16 +483,19 @@ impl KeyringGate {
         })
     }
 
-    /// Whether the gate is open.
+    /// Whether the gate is open. While the person is asked who they are it is not.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        self.door().opened_by.is_some()
+        self.opened_by().is_some()
     }
 
     /// The action that opened the gate (`None` while it is closed).
     #[must_use]
     pub fn opened_by(&self) -> Option<&'static str> {
-        self.door().opened_by
+        match self.door().stands {
+            Stands::Open(why) => Some(why),
+            Stands::Shut | Stands::ForProof(_) => None,
+        }
     }
 
     /// How many operations the closed gate turned away.
@@ -425,7 +516,7 @@ impl KeyringGate {
     ///
     /// [`KeyringError::Deferred`] while the gate is closed.
     pub fn admit(&self, op: &str) -> Result<(), KeyringError> {
-        if self.is_open() {
+        if self.lets_now() {
             self.state.admitted.fetch_add(1, Ordering::SeqCst);
             return Ok(());
         }
@@ -599,7 +690,7 @@ impl<K: KeyringStore> KeyringStore for GatedKeyring<K> {
     }
 
     fn could_be_bound(&self, key: &str) -> bool {
-        self.gate.is_open() && self.still("get", key).is_ok() && self.inner.could_be_bound(key)
+        self.gate.lets_now() && self.still("get", key).is_ok() && self.inner.could_be_bound(key)
     }
 
     fn protection(&self) -> Protection {

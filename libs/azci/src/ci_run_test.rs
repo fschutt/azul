@@ -1052,7 +1052,7 @@ fn no_two_job_ids_share_a_file_on_a_disk_that_does_not_tell_capitals_apart() {
 
 #[test]
 fn a_job_does_not_get_the_name_of_a_file_of_the_run_or_of_a_device() {
-    for id in ["run", "event", "watch", "inputs", "con", "nul", "aux.x", "com1", "lpt9", "deploy."] {
+    for id in ["run", "event", "watch", "dispatch", "about", "outputs", "inputs", "started-by", "con", "nul", "aux.x", "com1", "lpt9", "deploy."] {
         assert_ne!(slug(id), id);
     }
     assert_eq!([slug("console"), slug("com10"), slug("runs")], ["console", "com10", "runs"]);

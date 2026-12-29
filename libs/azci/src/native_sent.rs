@@ -38,7 +38,7 @@ use serde_json::{json, Value};
 use crate::{
     approval::{Approval, Loaded, Shut},
     azci_approve::{self, native_lane, Find, NotTaken, Sent},
-    azci_json,
+    azci_json::{self, JobRules, Who},
     ci_ask,
     door_guest::{Keeper, Opening, Work},
     fsio::io_error,
@@ -149,7 +149,7 @@ pub fn question(store: &Store, of: &Admitted, arch: Arch, command: &str) -> Resu
     own_lane::in_its_box(&of.repo, &loaded.rules).map_err(|why| why.to_string())?;
     let below = name_in_git(of.below.to_str().ok_or("the name of this folder is no text")?);
     let file = azci_json::text_of(&of.top)?.as_deref().map(azci_json::digest_of);
-    let sent = Sent { repository: format!("{HOST}{}", of.repo), commit: own_lane::head_of(&of.top)?, file, known: loaded.known, asks: loaded.rules.asks, by_person: BTreeSet::new() };
+    let sent = Sent { repository: format!("{HOST}{}", of.repo), commit: own_lane::head_of(&of.top)?, file, known: loaded.known, asks: loaded.rules.of_job(&Who::Command).asks.clone(), by_person: BTreeSet::new() };
     Ask::parse(&Ask { arch, below, command: command.to_string(), sent }.to_command())
 }
 
@@ -172,8 +172,8 @@ pub trait Here {
     /// What the owner of the network and the person at this machine say now. An error for a `sender` that is no member of the network any more.
     fn applied(&self, sender: &str) -> Result<(Applied, OfMembers), Refusal>;
     fn approval(&self, repository: &str) -> Result<Option<Approval>, Shut>;
-    /// The rules of the files in `root`, as the approval of this machine counts them.
-    fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded, NotTaken>;
+    /// The rules of the files in `root` for a command, as the approval of this machine counts them.
+    fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded<JobRules>, NotTaken>;
     fn boxes(&self) -> &dyn own_box::Boxes;
 }
 
@@ -191,8 +191,8 @@ impl Here for ThisMachine<'_> {
         azci_approve::recorded(repository)
     }
 
-    fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded, NotTaken> {
-        azci_approve::for_sent_with(&self.store.root, root, sent, &[], &|repository| self.approval(repository))
+    fn loaded(&self, root: &Path, sent: &Sent) -> Result<Loaded<JobRules>, NotTaken> {
+        azci_approve::for_sent_with(&self.store.root, root, sent, &Who::Command, &[], &|repository| self.approval(repository))
     }
 
     fn boxes(&self) -> &dyn own_box::Boxes {
@@ -202,7 +202,7 @@ impl Here for ThisMachine<'_> {
 
 /// What holds for a sent command at one moment.
 struct Look {
-    loaded: Loaded,
+    loaded: Loaded<JobRules>,
     limits: Limits,
     /// The processors that it may emulate. The azci.json of the files is the word of the sender, so its list counts only when it is the approved file.
     emulate: BTreeSet<Arch>,
@@ -337,7 +337,7 @@ fn is_same(one: &Path, other: &Path) -> bool {
     if a.is_symlink() && b.is_symlink() {
         return matches!((fs::read_link(one), fs::read_link(other)), (Ok(a), Ok(b)) if a == b);
     }
-    a.is_file() && b.is_file() && a.len() == b.len() && runs(&a) == runs(&b) && same_bytes(one, other).unwrap_or(false)
+    a.is_file() && b.is_file() && a.len() == b.len() && runs(&a) == runs(&b) && crate::fsio::same_bytes(one, other).unwrap_or(false)
 }
 
 #[cfg(unix)]
@@ -348,25 +348,6 @@ fn runs(meta: &fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn runs(_: &fs::Metadata) -> bool {
     false
-}
-
-fn same_bytes(one: &Path, other: &Path) -> std::io::Result<bool> {
-    use std::io::Read;
-    let (mut a, mut b) = (fs::File::open(one)?, fs::File::open(other)?);
-    let (mut left, mut right) = (vec![0u8; 64 << 10], vec![0u8; 64 << 10]);
-    loop {
-        let read = a.read(&mut left)?;
-        if read == 0 {
-            return Ok(b.read(&mut right[..1])? == 0);
-        }
-        // the second one may have become shorter meanwhile: that is another file
-        match b.read_exact(&mut right[..read]) {
-            Ok(()) if left[..read] == right[..read] => {}
-            Ok(()) => return Ok(false),
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
-            Err(e) => return Err(e),
-        }
-    }
 }
 
 /// Whether the place has the folder `below`. Two links can lead out of a place together although the text of each stays inside: the sender sends `sub`, which

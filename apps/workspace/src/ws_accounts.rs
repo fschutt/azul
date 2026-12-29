@@ -33,7 +33,7 @@ use azul_storage::{
 use azworkspace_core::{
     account::{self, Account, AccountFile, ACCOUNT_KEY_NAME},
     account_remove,
-    accounts_here::{AccountsHere, Known, Removal as Mark, Told},
+    accounts_here::{AccountsHere, Known, OldKeys, Removal as Mark, Told, SOMEBODY},
     checks::Level,
     limits::Limits,
     secret_stores::Zeroizing,
@@ -47,8 +47,10 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_host_login::leave_work,
     ws_jobs::{Next, WsJob},
+    ws_keystore::Owner,
     ws_login::{Doing, Job as LoginJob, LoginAct, Open, Person, Refusal, Step, Stop, Wait},
     ws_login_log as log,
+    ws_lock::Locked,
     ws_person::{Guard, How, Question, Said, SystemCheck},
     ws_look::{button, controls, danger, dot, field, muted, plain, primary, say},
     ws_recovery::{CodeFile, RecoveryAct, WayBack, NEWEST},
@@ -404,8 +406,9 @@ pub(crate) const fn late_words() -> &'static str {
     if cfg!(target_os = "macos") { "azworkspace-login-late-mac" } else { "azworkspace-login-late" }
 }
 
-/// The account `signed` proved its key: this computer knows it from now on, and the label of the key says its name. Blocking.
-pub(crate) fn signed_in(job: &LoginJob, signed: &Account, limits: &Limits) -> AccountsHere {
+/// The account `signed` proved its key: this computer knows it from now on, and the label of the key says its name. `whose`: what this sign-in says of
+/// the keys that an earlier version kept without an account. Blocking.
+pub(crate) fn signed_in(job: &LoginJob, signed: &Account, whose: OldKeys, limits: &Limits) -> AccountsHere {
     let before = AccountsHere::load(&job.home);
     let name = before.get(&signed.key_id).and_then(|known| known.name.clone());
     let is_named = before.get(&signed.key_id).is_none_or(|known| known.labelled == name);
@@ -425,6 +428,10 @@ pub(crate) fn signed_in(job: &LoginJob, signed: &Account, limits: &Limits) -> Ac
     // The list as it is now, and written at once: another window may have marked an account in between, or taken a mark back.
     let mut here = AccountsHere::load(&job.home);
     here.know(&signed.file, &job.entry, signed.made, job.dir != job.home);
+    match whose {
+        OldKeys::OfTheOnlyAccount => {}
+        OldKeys::NeedAnAnswer => here.asks_whose_the_old_keys_are(),
+    }
     if !job.stop.is_set() {
         here.used(&signed.key_id, job.now);
     }
@@ -433,7 +440,21 @@ pub(crate) fn signed_in(job: &LoginJob, signed: &Account, limits: &Limits) -> Ac
     }
     // a list that is not written only means that the next start knows less of the account
     let _unwritten = here.save(&job.home, limits);
+    note_somebody(job, keyring.as_ref(), &signed.key_id);
     here
+}
+
+/// The keyring says from now on that somebody signed in on this computer ([`SOMEBODY`]). The note is written once, and the person is asked nothing
+/// for it: when the keyring would have to ask, the note waits for the next sign-in, and the log has the reason.
+fn note_somebody(job: &LoginJob, keyring: &dyn KeyringStore, id: &str) {
+    let noted = match job.quiet.get(SOMEBODY) {
+        Ok(Some(_)) => return,
+        Ok(None) => keyring.set(SOMEBODY, "yes"),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = noted {
+        log::note(&job.home, "sign in", id, &format!("the keyring did not note that somebody is here: {error}"));
+    }
 }
 
 // ---- the work ----
@@ -572,10 +593,7 @@ pub(crate) fn run(job: &Job, limits: &Limits) -> Answer {
     let (what, came) = match &job.what {
         What::Relabel => ("name", relabel(job, limits)),
         What::Prove => ("remove", prove(job)),
-        What::ProveByCode(code) => ("remove", match crate::ws_recovery::proves(&job.dir, &job.account, code) {
-            Ok(()) => is_his(job),
-            Err(words) => Came::Refused(Stays::NoLogin(Refusal::Code(words))),
-        }),
+        What::ProveByCode(code) => ("remove", prove_by_code(job, code)),
         What::Confirm => ("remove", confirm(job)),
         What::Remove(by) => ("remove", remove(job, |known| whose(job, known, *by), limits)),
         What::RemoveWithoutKey => ("remove", remove(job, |_| nobodys(job), limits)),
@@ -644,6 +662,29 @@ fn prove(job: &Job) -> Came {
         Holds::Damaged => refused(Refusal::KeyDamaged),
         Holds::NotKnown(error) if !is_asked => Came::HasToAsk(Guard::of(error)),
         Holds::NotKnown(error) => refused(Refusal::of(error, Doing::LogIn)),
+    }
+}
+
+/// The code says whose account it is, and not who sits at the computer: whoever found it on a note is asked too, as at a login with it. On a
+/// computer that cannot ask, the code is the login.
+fn prove_by_code(job: &Job, code: &str) -> Came {
+    if let Err(words) = crate::ws_recovery::proves(&job.dir, &job.account, code) {
+        return Came::Refused(Stays::NoLogin(Refusal::Code(words)));
+    }
+    if !job.question.is_said() && !matches!(job.question, Question::NotNeeded) {
+        return Came::HasToAsk(Guard::Nobody);
+    }
+    std::thread::sleep(job.pause);
+    if job.stop.is_set() {
+        return Came::Stopped;
+    }
+    let said = job.question.wait();
+    if job.stop.is_set() {
+        return Came::Stopped;
+    }
+    match said {
+        Said::Yes | Said::No(Refusal::NotAsked | Refusal::NobodyAsks) => is_his(job),
+        Said::No(refusal) => Came::Refused(Stays::NoLogin(refusal)),
     }
 }
 
@@ -954,14 +995,15 @@ fn by_code(ws: &mut Ws, out: &mut Vec<Effect>) {
 /// The job for the account that is being removed.
 fn job(ws: &Ws, what: What, question: Question, stop: Stop) -> Option<Job> {
     let known = ws.login.accounts.get(&ws.accounts_ui.removal.as_ref()?.id)?;
-    let _opened = ws.services.gate.open("remove an account");
+    // the keyring is there for the removal alone: the window gets nothing of it, also after the person showed that the account is theirs
+    ws.services.gate.open_for_proof("remove an account");
     match what {
         // what this program remembers of the key is no proof, and does not say whether it is there: the system is asked again
         What::Prove | What::Confirm | What::RemoveWithoutKey => ws.services.gate.forget(&known.entry),
         What::Relabel | What::ProveByCode(_) | What::Remove(_) => {}
     }
     let dir = known.dir_in(&ws.home);
-    let services = ws.services.at(&dir, &known.entry);
+    let services = ws.services.for_proof(&dir, &Owner { entry: known.entry.clone(), id: Some(known.id().to_string()) });
     introduce(services.keyring.as_ref(), &ws.login.accounts, known.id(), &ws.system_language);
     let question = if ws.services.is_real() { question } else { Question::NotNeeded };
     Some(Job { what, pause: crate::ws_host_login::pause_before(&question), question, account: known.account.clone(), entry: known.entry.clone(), home: ws.home.clone(), dir, stop, keyring: services.keyring, quiet: services.timer_keyring })
@@ -1019,8 +1061,8 @@ fn leave(ws: &mut Ws) {
 }
 
 /// The computer slept behind the page that signs in: whoever sits here now did not show that an account to remove is his, and did not type the
-/// recovery code that is on the page. The code goes, and with it the work that would need it once more. Answers whether something went.
-pub(crate) fn slept(ws: &mut Ws) -> bool {
+/// recovery code that is on the page. The code goes, and with it the work that would need it once more.
+pub(crate) fn slept(ws: &mut Ws) -> Locked {
     let is_code_there = !ws.drafts.recovery_code.is_empty();
     // the field stays: who types into it now has to know the password
     let was_typed = !ws.drafts.local_password.is_empty();
@@ -1039,7 +1081,7 @@ pub(crate) fn slept(ws: &mut Ws) -> bool {
     if goes {
         closed(ws);
     }
-    goes || is_his_way_back || is_code_there || was_typed
+    if goes || is_his_way_back || is_code_there || was_typed { Locked::Now } else { Locked::AsBefore }
 }
 
 /// A step of the timer: whether the sentence about an answer that does not come is due.
@@ -1123,9 +1165,11 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     };
     let stage = match answer.came {
         Came::HasToAsk(guard) => {
-            // the proof with the key, or the look whose key goes
+            // the proof with the code or with the key, or the look whose key goes
+            let is_by_code = ws.accounts_ui.removal.as_ref().is_some_and(|removal| removal.is_by_code);
             let what = match during {
                 During::Going => What::Remove(By::Code),
+                During::Proving | During::Asking if is_by_code => What::ProveByCode(Zeroizing::new(ws.drafts.recovery_code.to_string())),
                 During::Proving | During::Asking => What::Prove,
             };
             match asks(ws, &answer.id, &guard, what) {
@@ -1177,7 +1221,7 @@ fn gone(ws: &mut Ws, id: &str, left: Left) -> Next {
         crate::ws_host_login::cancel(ws);
     }
     if was_here || !(ws.login.signed_in() || ws.login.is_busy()) {
-        // the keyring was open for the removal only
+        // the keyring was there for the removal only
         ws.lock();
     }
     if was_here {

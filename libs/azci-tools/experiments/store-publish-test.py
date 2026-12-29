@@ -385,6 +385,8 @@ def main():
         shutil.copy(HERE / name, dlib / "experiments" / name)
     for name in ("upload.py", "tools.json", "store-encoding.json", "store-exclusions.json", "store-rekey.json"):
         shutil.copy(HERE.parent / name, dlib / name)
+    (dtree / "scripts").mkdir()
+    shutil.copy(HERE.parents[2] / "scripts" / "check_no_test_hooks.py", dtree / "scripts")  # upload.py asks it
     held_row = lambda n, v, d: {"key": ["tools", n, v, "wasm32-wasix"], "label": "%s %s" % (n, v), "target": "wasm32-wasix", "digest": "sha384:" + d * 96, "size": 5, "stored": 5, "encoding": "identity"}
     (dlib / "store-held.json").write_text(json.dumps({"format": 1, "upload_run": "49", "objects": [held_row("grep", "3.12.0", "1"), held_row("older", "1", "2")]}))
     contents = {"grep.webc": b"a module that compresses well " * 3000, "sed.wasm": os.urandom(70_000), "rustc.wasmu": b"compiled code of a function " * 4000}

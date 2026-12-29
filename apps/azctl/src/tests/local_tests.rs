@@ -16,17 +16,13 @@ fn quick(text: &str) -> DevStatusDoc {
     }
 }
 
-/// The words in English: a test thread has no window.
-fn en() {
-}
-
 fn v(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
 }
 
 #[test]
 fn a_running_environment_lights_green_with_its_node_count() {
-    en();
+    let _words = crate::l10n::in_english();
     let d = quick(include_str!("../../fixtures/dev-status-quick.json"));
     let l = light(Some(&d), None, false, false);
     assert_eq!(l.state, LocalState::Running);
@@ -37,7 +33,7 @@ fn a_running_environment_lights_green_with_its_node_count() {
 
 #[test]
 fn a_stopped_environment_offers_start_and_an_older_azctls_error_reads_as_stopped() {
-    en();
+    let _words = crate::l10n::in_english();
     let d = quick(include_str!("../../fixtures/dev-status-stopped.json"));
     let l = light(Some(&d), None, false, false);
     assert_eq!(l.state, LocalState::Stopped);
@@ -53,7 +49,7 @@ fn a_stopped_environment_offers_start_and_an_older_azctls_error_reads_as_stopped
 
 #[test]
 fn a_start_or_a_stop_that_runs_wins_over_what_azctl_said_last() {
-    en();
+    let _words = crate::l10n::in_english();
     let d = quick(include_str!("../../fixtures/dev-status-stopped.json"));
     let starting = light(Some(&d), None, true, false);
     assert_eq!(starting.state, LocalState::Starting);
@@ -67,7 +63,7 @@ fn a_start_or_a_stop_that_runs_wins_over_what_azctl_said_last() {
 
 #[test]
 fn a_failed_start_says_why_and_a_down_process_is_named() {
-    en();
+    let _words = crate::l10n::in_english();
     let mut d = quick(include_str!("../../fixtures/dev-status-stopped.json"));
     d.state = "failed".to_string();
     d.failure = Some("sqld did not come up".to_string());
@@ -90,7 +86,7 @@ fn a_failed_start_says_why_and_a_down_process_is_named() {
 /// says so and offers Start (it comes back with its data) and Delete…, never a Stop.
 #[test]
 fn a_kept_environment_that_does_not_run_is_down_and_offers_start_and_delete() {
-    en();
+    let _words = crate::l10n::in_english();
     let mut d = quick(include_str!("../../fixtures/dev-status-quick.json"));
     d.state = "down".to_string();
     d.nodes_up = 0;
@@ -132,7 +128,7 @@ fn each_state_offers_its_own_buttons() {
 /// only unknown, and its words never show a shell command.
 #[test]
 fn before_its_first_answer_the_light_is_unknown_and_names_no_command() {
-    en();
+    let _words = crate::l10n::in_english();
     let l = light(None, None, false, false);
     assert_eq!(l.state, LocalState::Unknown);
     let words = format!("{} {}", l.text, l.detail.unwrap_or_default());
@@ -141,7 +137,7 @@ fn before_its_first_answer_the_light_is_unknown_and_names_no_command() {
 
 #[test]
 fn an_azctl_from_before_the_light_still_lights_by_its_nodes() {
-    en();
+    let _words = crate::l10n::in_english();
     let d = DevStatusDoc {
         nodes_up: 0,
         nodes_total: 0,
@@ -160,7 +156,7 @@ fn an_azctl_from_before_the_light_still_lights_by_its_nodes() {
 
 #[test]
 fn start_checks_the_node_count_against_the_layout() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         up_args(false, "3", "2+1").expect("valid"),
         v(&["dev", "up", "--processes", "--nodes", "3", "--layout", "2+1"])
@@ -181,7 +177,7 @@ fn start_checks_the_node_count_against_the_layout() {
 
 #[test]
 fn a_test_drive_needs_a_tier_and_a_name() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         drive_create_args(" 100GB ", " Test drive ").expect("valid"),
         v(&["dev", "drive", "create", "--tier", "100GB", "--name", "Test drive"])
@@ -192,7 +188,7 @@ fn a_test_drive_needs_a_tier_and_a_name() {
 
 #[test]
 fn the_start_and_the_stop_are_known_by_their_labels() {
-    en();
+    let _words = crate::l10n::in_english();
     assert!(is_start("dev up --processes --nodes 3 --layout 2+1"));
     assert!(!is_start("dev upgrade"));
     assert!(is_stop("dev down") && is_stop("dev down --wipe --yes"));
@@ -201,7 +197,7 @@ fn the_start_and_the_stop_are_known_by_their_labels() {
 
 #[test]
 fn local_everywhere_is_azctl_on_dev_and_the_apps_on_the_local_environment() {
-    en();
+    let _words = crate::l10n::in_english();
     let mut d = quick(include_str!("../../fixtures/dev-status-quick.json"));
     assert!(everywhere(Some("dev"), Some(&d)), "the fixture's config names local");
     assert!(!everywhere(Some("trial"), Some(&d)), "AzCtl itself is on trial");
@@ -224,7 +220,7 @@ fn local_everywhere_is_azctl_on_dev_and_the_apps_on_the_local_environment() {
 
 #[test]
 fn the_sidebars_light_says_its_state_in_a_few_words_and_the_status_bar_says_all() {
-    en();
+    let _words = crate::l10n::in_english();
     let running = quick(include_str!("../../fixtures/dev-status-quick.json"));
     let l = light(Some(&running), None, false, false);
     assert_eq!(l.short, "Running, 3 of 3 nodes");
@@ -259,7 +255,7 @@ fn running_quick(mode: &str, store: &str, hotplug: bool) -> DevStatusDoc {
 
 #[test]
 fn the_start_offers_three_presets_and_custom_and_greys_out_what_the_machine_cannot_hold() {
-    en();
+    let _words = crate::l10n::in_english();
     let o = start_options(&LocalConfig::default(), true, Some(8192));
     let choices: Vec<StartChoice> = o.iter().map(|x| x.choice).collect();
     assert_eq!(choices, StartChoice::ALL.to_vec());
@@ -278,7 +274,7 @@ fn the_start_offers_three_presets_and_custom_and_greys_out_what_the_machine_cann
 
 #[test]
 fn a_preset_starts_as_the_typed_call_with_its_preset_and_the_mode() {
-    en();
+    let _words = crate::l10n::in_english();
     let call = start_call(&LocalConfig::default(), StartChoice::Preset(Preset::Stage0), true, "", "", Some(8192))
         .expect("stage 0 fits 8 GB");
     assert_eq!(
@@ -297,7 +293,7 @@ fn a_preset_starts_as_the_typed_call_with_its_preset_and_the_mode() {
 
 #[test]
 fn a_custom_start_checks_its_fields_as_before() {
-    en();
+    let _words = crate::l10n::in_english();
     let call = start_call(&LocalConfig::default(), StartChoice::Custom, false, "3", "2+1", Some(8192)).expect("valid");
     assert_eq!(
         call.args(),
@@ -320,7 +316,7 @@ fn the_choices_keep_their_place_in_the_form() {
 
 #[test]
 fn add_disk_is_offered_unless_a_vm_cannot_take_one_or_an_add_runs() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(disk_add_blocked(&running_quick("processes", "block", false), false), None);
     assert_eq!(disk_add_blocked(&running_quick("vms", "v1", true), false), None);
     assert_eq!(
@@ -335,7 +331,7 @@ fn add_disk_is_offered_unless_a_vm_cannot_take_one_or_an_add_runs() {
 
 #[test]
 fn add_node_is_offered_on_the_v1_store_when_one_more_server_fits() {
-    en();
+    let _words = crate::l10n::in_english();
     let why = node_add_blocked(&running_quick("processes", "block", false), false, Some(8192))
         .expect("the block store keeps its nodes");
     assert!(why.contains("One server with many disks"), "names the start that adds servers: {why}");
@@ -350,6 +346,7 @@ fn add_node_is_offered_on_the_v1_store_when_one_more_server_fits() {
 
 #[test]
 fn add_disk_names_the_node_and_a_vms_size() {
+    let _words = crate::l10n::in_english();
     assert_eq!(
         disk_add_call("n1", false, "4GiB"),
         Ok(Call::DevDiskAdd { node: "n1".into(), size: None }),
@@ -371,7 +368,7 @@ fn add_disk_names_the_node_and_a_vms_size() {
 /// how much of the space holds data; nothing while they do not read.
 #[test]
 fn customs_fields_say_what_the_layout_survives_and_keeps() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         custom_preview("3", "2+1").as_deref(),
         Some("3 servers: 1 server may fail without losing data, 67 % of the disk space holds data")

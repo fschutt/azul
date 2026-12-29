@@ -194,6 +194,8 @@ static REQUESTS: [u32; 5] = [0x5401, 0x5413, 0x541B, 0x5421, 0x5451];
 /// `F_GETPIPE_SZ`). Closed are for example `F_SETLEASE`, which makes others wait up to 45 seconds when they open the file, and `F_SETOWN`, which has the
 /// kernel send a signal to any process.
 static COMMANDS: [u32; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 36, 37, 38, 1030, 1031, 1032];
+/// `MFD_CLOEXEC`, all that an engine asks `memfd_create` for: a file in memory without a name, closed when another program starts.
+const CLOSED_AT_EXEC: u32 = 1;
 /// The bits of the flags of `open` that say how: 0 reads, 1 writes, 2 does both. 3 does neither: the handle is good for `fchmod` and for leases, and Landlock
 /// asks for no right on the file.
 const ACCESS: u32 = 3;
@@ -439,6 +441,12 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
             out.push(answer(OPEN));
         }
         "fallocate" => out.push(answer(NOT_ON_THIS_DISK)),
+        // The memory that the processes of a guest share. Pages of 2 MB and more, which the whole machine has few of, are a flag too, and stay closed.
+        "memfd_create" => {
+            out.push(argument(1));
+            out.extend(when(CLOSED_AT_EXEC, &[answer(OPEN)]));
+            out.push(answer(refused(NOT_THERE)));
+        }
         "personality" => {
             out.push(argument(0));
             PERSONALITIES.iter().for_each(|kind| out.extend(when(*kind, &[answer(OPEN)])));

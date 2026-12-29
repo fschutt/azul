@@ -13,7 +13,7 @@ fn the_snippet_writes_the_file_for_azlin_deliver_with_mode_0600_and_does_nothing
     assert!(snippet.starts_with("if id -u azlin-deliver >/dev/null 2>&1; then\n"), "{snippet}");
     assert!(snippet.contains("install -m 0600 -o azlin-deliver -g azlin-deliver /dev/stdin '/etc/azlin/mailboxes/anna@example.org.secret'"), "{snippet}");
     assert!(snippet.contains("install -d -m 0755 -o root -g root /etc/azlin"));
-    assert!(snippet.contains("install -d -m 0700 -o azlin-deliver -g azlin-deliver /etc/azlin/mailboxes"));
+    assert!(snippet.contains("install -d -m 0711 -o root -g root /etc/azlin/mailboxes"));
     assert!(snippet.trim_end().ends_with("fi"));
     assert!(snippet.contains("printf '%s' \"$PASSWORD\""), "no newline, and the password comes from the variable");
     assert_eq!(mailbox_secret_path("anna@example.org"), "/etc/azlin/mailboxes/anna@example.org.secret");

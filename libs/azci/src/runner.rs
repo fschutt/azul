@@ -18,6 +18,7 @@ use azlin_secrets::Zeroizing;
 
 use crate::{
     cgroup, compiled,
+    disk_names::Fill,
     end::Full,
     engine::Runtime,
     engine_cache::{self, Prepared},
@@ -31,7 +32,9 @@ use crate::{
     package::{FromRegistry, Package},
     profile::{self, Back},
     rights::{self, Asked, Origin},
+    safe_tar::{self, NotPacked, Odd},
     secrets::{self, Copied},
+    step_place::{Time, Whose},
     step_read::{self, Stands},
     tool_use::{self, Used},
 };
@@ -410,40 +413,67 @@ pub fn checkout_root() -> Result<PathBuf, String> {
 /// The files git knows (`git ls-files`) that are on disk now.
 pub fn checkout_files(top: &Path) -> Result<Vec<String>, String> {
     let list = crate::git::out_in(top, &["ls-files", "-z"])?;
-    let mut files = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    // the folder of the last name: no part of it is a link
+    let mut real = "";
     for name in list.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-        let name = std::str::from_utf8(name).map_err(|_| "a file name is not UTF-8")?;
-        // not a file deleted but not yet committed, and not a submodule
-        if fs::symlink_metadata(top.join(name)).is_ok_and(|m| !m.is_dir()) {
-            files.push(name.to_string());
+        let name = crate::git::file_name(name)?;
+        // a file that a merge left with conflicts is in the list once for each side
+        if files.last().is_some_and(|last| last == name) {
+            continue;
+        }
+        let folder = name.rsplit_once('/').map_or("", |(folder, _)| folder);
+        if folder != real {
+            if let Some(link) = crate::step_place::link_on_the_way(top, folder) {
+                return Err(behind_a_link(name, link.strip_prefix(top).unwrap_or(&link)));
+            }
+            real = folder;
+        }
+        match fs::symlink_metadata(top.join(name)) {
+            // a submodule, or a folder in the place of a file that the person deleted. On a Mac also the folder `Ab` in the place of the link `AB`: the
+            // job would go without the link, and nobody would know
+            Ok(meta) if meta.is_dir() => crate::disk_names::check_beside(&top.join(name)).map_err(|why| format!("{name}: {why}"))?,
+            Ok(_) => files.push(name.to_string()),
+            // deleted and not yet committed
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+            Err(e) => return Err(format!("{name}: {e}")),
         }
     }
     Ok(files)
 }
+
+/// Git writes no file behind a link, but a disk can take two names of a commit for one, for example on a Mac the link `AB` and the folder `Ab`. The file
+/// `Ab/x` is then the one that the link leads to: any file of the person.
+fn behind_a_link(name: &str, link: &Path) -> String {
+    format!("git has the file {name:?}, and {link:?} is a link here. What is behind a link can be any file of this computer, so no job gets it.\nNext: git status shows what differs from the commit. If the commit has two names that this disk takes for one, rename one of them there")
+}
+
+/// The time of a file that was copied for a job: on a Mac that of its source, as a copy that shares its blocks has it.
+const TIME_OF_A_COPY: Time = if cfg!(target_os = "macos") { Time::OfSource } else { Time::Now };
 
 /// Copies the checkout's files into a job's work folder.
 pub fn copy_checkout(from: &Path, to: &Path) -> Result<(), String> {
     copy_files(from, to, &checkout_files(from)?)
 }
 
-/// Copies the files `names` below `from` into `to`; a link stays a link.
+/// Copies the files `names` below `from` into the folder `to`; a link stays a link. The names are those of a commit that anybody can have written, so neither a
+/// file behind a link of the checkout is read nor one behind a link of the copy written, and two names that are one on this disk end the copy.
 pub fn copy_files(from: &Path, to: &Path, names: &[String]) -> Result<(), String> {
+    // the person may have a link to the checkout itself
+    let from = from.canonicalize().map_err(|e| crate::fsio::io_error(from, &e))?;
+    let mut fill = Fill::new(to, Whose::Azci);
     for name in names {
-        let source = from.join(name);
-        let target = to.join(name);
-        let failed = |e: std::io::Error| format!("copying {name}: {e}");
-        if let Some(folder) = target.parent() {
-            fs::create_dir_all(folder).map_err(failed)?;
-        }
-        if fs::symlink_metadata(&source).map_err(failed)?.file_type().is_symlink() {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(fs::read_link(&source).map_err(failed)?, &target).map_err(failed)?;
+        let failed = |why: String| format!("copying {name}: {why}");
+        let what = match step_read::below(&from, name).map_err(failed)? {
             // the copy would carry the file it leads to, which can be any file of this computer
-            #[cfg(not(unix))]
-            crate::say(&format!("{name} is a link and was left out: on this system the files of a job have no links"));
-            continue;
-        }
-        fs::copy(&source, &target).map_err(failed)?;
+            Stands::Link(_) if cfg!(not(unix)) => {
+                crate::say(&format!("{name} is a link and was left out: on this system the files of a job have no links"));
+                continue;
+            }
+            Stands::Folder(_) => return Err(failed("git has a file of this name, and a folder is there".to_string())),
+            what @ (Stands::File(_) | Stands::Link(_) | Stands::Other(_) | Stands::Nothing) => what,
+        };
+        fill.put(name, what, TIME_OF_A_COPY).map_err(failed)?;
     }
     Ok(())
 }
@@ -470,7 +500,7 @@ fn wrote(job: &Job, back: &Back) -> Result<Vec<String>, String> {
 /// Copies the files a job wrote into the folder `to`. Links are left out. Where `to` has a link and the job made a folder of that name, the folder takes the
 /// place of the link. A `.git` stays out: native steps run in this folder afterwards.
 pub fn copy_outputs(job: &Job, to: &Path, back: &Back) -> Result<(), String> {
-    use crate::step_place::{git_left_out, names_git, put_open, Time, Whose};
+    use crate::step_place::{git_left_out, names_git, put_open};
     let work = job.work();
     let (of_git, names): (Vec<String>, Vec<String>) = wrote(job, back)?.into_iter().partition(|name| names_git(name));
     match of_git.iter().filter(|name| !work.join(name).is_dir()).count() {
@@ -491,26 +521,11 @@ pub fn copy_outputs(job: &Job, to: &Path, back: &Back) -> Result<(), String> {
 
 /// The files a job wrote, as a tar stream on stdout.
 pub fn pack_outputs(job: &Job, back: &Back) -> Result<(), String> {
-    let names: String = wrote(job, back)?
-        .iter()
-        .map(|name| format!("{name}\0"))
-        .collect();
-    let list = job.dir.join("outputs-back");
-    fs::write(&list, names).map_err(|e| format!("{}: {e}", list.display()))?;
-    let status = Command::new("tar")
-        .arg("-C")
-        .arg(job.work())
-        .args(crate::node::tar_create_flags())
-        .args(["--no-recursion", "--null", "-T"])
-        .arg(&list)
-        .args(["-cf", "-"])
-        .status()
-        .map_err(|e| format!("tar: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("packing the outputs of job {} failed: tar ended with {status}", job.code))
-    }
+    // a program of the job can still run: what is looked at is held open, and that is what is packed
+    safe_tar::pack(&job.work(), &wrote(job, back)?, Odd::LeftOut, std::io::stdout().lock()).map_err(|why| {
+        let (NotPacked::File(why) | NotPacked::Stream(why)) = why;
+        format!("packing the outputs of job {} failed: {why}", job.code)
+    })
 }
 
 /// The first `count` bytes of stdin, and not one more: `tar` reads the rest.

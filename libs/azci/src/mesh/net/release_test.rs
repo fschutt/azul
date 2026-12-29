@@ -139,6 +139,7 @@ fn a_file_of_a_package_manager_is_not_replaced() {
     assert_eq!(owned_by(Path::new("/opt/homebrew/bin/azci")), Some("Homebrew"));
     assert_eq!(owned_by(Path::new("/nix/store/abc-azci/bin/azci")), Some("Nix"));
     assert_eq!(owned_by(Path::new("/snap/azci/current/azci")), Some("snap"));
+    assert_eq!(owned_by(Path::new(crate::own_box_program::PROGRAM)), Some("`sudo azci native box --from PATH`"));
     assert_eq!(owned_by(Path::new("/home/me/.local/bin/azci")), None);
     assert_eq!(owned_by(Path::new("/usr/local/bin/azci-not-a-link")), None);
 }
@@ -290,7 +291,7 @@ mod swap {
         let exe = program(&dir, "azci", "0.1.0");
         let new = program(&dir, "downloaded", "0.1.1");
         let prev = swap_in(&new, &exe, "0.1.1").unwrap();
-        assert_eq!(prev, dir.join("azci.prev"));
+        assert_eq!((&prev, previous(&exe)), (&dir.join("azci.prev"), dir.join("azci.prev")));
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
         assert!(fs::read_to_string(&prev).unwrap().contains("0.1.0"));
         assert!(!dir.join("azci.new").exists(), "the copy beside it is gone");

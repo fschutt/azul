@@ -188,7 +188,9 @@ want_user() {{
 want_user {deliver}
 want_user {sync}
 want_dir 0755 root root /etc/azlin /var/lib/azlin
-want_dir 0700 {deliver} {deliver} /etc/azlin/mailboxes /var/lib/azlin/state
+# {deliver} reads its files in there, and nobody but root puts one there or lists them
+want_dir 0711 root root /etc/azlin/mailboxes
+want_dir 0700 {deliver} {deliver} /var/lib/azlin/state
 want_dir 2770 {deliver} {group} /var/lib/azlin/spool
 want_dir 0700 {sync} {sync} /var/lib/azlin/sync
 "#,
@@ -575,7 +577,7 @@ pub fn mailbox_secret_snippet(address: &str) -> Option<String> {
     }
     let path = sh_quote(&mailbox_secret_path(address));
     Some(format!(
-        "if id -u {DELIVER_USER} >/dev/null 2>&1; then\n  $SUDO install -d -m 0755 -o root -g root {ETC_DIR}\n  $SUDO install -d -m 0700 -o {DELIVER_USER} -g {DELIVER_USER} {ETC_DIR}/mailboxes\n  printf '%s' \"$PASSWORD\" | $SUDO install -m 0600 -o {DELIVER_USER} -g {DELIVER_USER} /dev/stdin {path}\nfi\n"
+        "if id -u {DELIVER_USER} >/dev/null 2>&1; then\n  $SUDO install -d -m 0755 -o root -g root {ETC_DIR}\n  $SUDO install -d -m 0711 -o root -g root {ETC_DIR}/mailboxes\n  printf '%s' \"$PASSWORD\" | $SUDO install -m 0600 -o {DELIVER_USER} -g {DELIVER_USER} /dev/stdin {path}\nfi\n"
     ))
 }
 

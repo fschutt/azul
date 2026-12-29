@@ -28,6 +28,8 @@ const LEAST_MIB: u64 = 1024;
 /// The folder of the engine, which only root writes. The share that a person chose (`azproxy install --runner-memory`) lies there as a number:
 /// each update of the program writes the unit anew, and it keeps the choice.
 static SHARE_DIR: &str = "/usr/local/lib/azrun";
+/// Where the engine goes on the server: a folder that only root writes, so the app cannot change the program that starts it.
+pub static ENGINE_PATH: &str = "/usr/local/lib/azrun/wasmer";
 
 /// Reads the share that a person chose: a whole number from 10 to 90.
 ///

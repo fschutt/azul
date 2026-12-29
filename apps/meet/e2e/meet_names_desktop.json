@@ -1,0 +1,326 @@
+[
+ {
+  "name": "azmeet_names_desktop",
+  "description": "Who is called like somebody else in a direct call stands with a part of their id: on the tiles, in the list of people, in the strip of a recording and in the recent calls. Then the question about a relay that is not known here.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flat"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_direct",
+    "people": [
+     "Carl",
+     "C\u0430rl",
+     "Carl\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800x",
+     "Zo\u00eb"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_tile_carl__8139770ea8__camera"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_tile_c_rl__ed4928c628__camera"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_tile_zo__camera"
+   },
+   {
+    "op": "print",
+    "text": "picture: names, desktop: three whose names look like Carl with their ids, and Zo\u00eb without one"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_panel",
+    "panel": "people"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_codes"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "(8139770ea8)"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: names, desktop: the people with the safety words between them and this side"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_demo_direct",
+    "people": [
+     "Carl",
+     "C\u0430rl",
+     "Carl\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800x",
+     "Zo\u00eb"
+    ],
+    "recording": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_record_mark"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "(8139770ea8)"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: names, desktop: all four record"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "resize",
+    "width": 680,
+    "height": 720
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: names, desktop: all four record, the window narrow"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_direct"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_direct_recent_0"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_direct_recent_1"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_direct_recent_2"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_direct_recent_3"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "(ed4928c628)"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: names, desktop: the recent calls with the same ids"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_demo_direct",
+    "relay": "https://relay.example.com"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_direct_accept"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "relay.example.com"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: relay, desktop: one question that names the relay, Connect once and Cancel"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   }
+  ]
+ }
+]

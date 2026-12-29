@@ -33,7 +33,7 @@ use serde_json::{json, Map, Value};
 
 use crate::{
     access::{
-        model::{outside_name, Entry, Ref, RefKind, Seen, MAX_OUTSIDE, MAX_REFS},
+        model::{outside_names, Entry, Ref, RefKind, Seen, MAX_REFS},
         seam::{Off, Taken},
     },
     limits::Limits,
@@ -369,12 +369,7 @@ impl MailAccess<'_> {
                 }
             }
         }
-        if out.len() > MAX_OUTSIDE {
-            let more = out.len() - MAX_OUTSIDE;
-            out.truncate(MAX_OUTSIDE);
-            out.push(format!("+{more}"));
-        }
-        Ok(out.iter().map(|line| outside_name(line)).collect())
+        Ok(outside_names(out))
     }
 
     /// Locks the mailboxes among `items` (with `whole` also the one of `address`, for a person who has one), takes the other

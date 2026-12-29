@@ -61,6 +61,8 @@ pub mod accessibility {
 }
 #[cfg(target_os = "linux")]
 pub mod clipboard;
+#[cfg(target_os = "linux")]
+mod secret_owner;
 /// X11 on a macOS host: the selections through XQuartz's pasteboard bridge
 /// instead of the `x11-clipboard` transport - the file says why.
 #[cfg(not(target_os = "linux"))]

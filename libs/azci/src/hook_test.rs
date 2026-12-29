@@ -135,8 +135,11 @@ fn a_command_gets_the_message_on_stdin_and_the_job_in_its_environment() {
 fn a_command_that_fails_or_never_answers_is_an_error_and_one_that_ignores_its_input_is_not() {
     let why = ask("cat > /dev/null; exit 3", "{}", &c(1).to_string(), "failed", Duration::from_secs(20)).unwrap_err();
     assert!(why.contains("ended with"), "{why}");
-    let why = ask("exec sleep 30", "{}", &c(1).to_string(), "failed", Duration::from_millis(300)).unwrap_err();
-    assert!(why.contains("gave no answer"), "{why}");
+    // the second message is longer than what a pipe holds
+    for message in ["{}", "x".repeat(200_000).as_str()] {
+        let why = ask("exec sleep 30", message, &c(1).to_string(), "failed", Duration::from_millis(300)).unwrap_err();
+        assert!(why.contains("gave no answer"), "{why}");
+    }
     assert_eq!(ask("echo '{\"say\":\"ok\"}'", "x".repeat(200_000).as_str(), &c(1).to_string(), "failed", Duration::from_secs(20)).unwrap(), "{\"say\":\"ok\"}\n");
     assert!(ask("/no/such/program/anywhere", "{}", &c(1).to_string(), "failed", Duration::from_secs(20)).is_err());
 }

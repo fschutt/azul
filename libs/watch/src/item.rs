@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// The most items of one server, and the most bytes of a name.
-pub const MOST_ITEMS: usize = 8_000;
+use crate::share::Whose;
+
+/// The most bytes of a name.
 pub const MOST_NAME: usize = 1_024;
 
 /// What an item is.
@@ -116,6 +117,16 @@ impl Item {
         let name: String = name.into();
         Item { kind, name: crate::cut(&name, MOST_NAME).to_string() }
     }
+
+    /// Whose it is, for the limits. Every account can open ports and make setuid files of its own. Everything else is a thing of root, or of the account of
+    /// the watch.
+    #[must_use]
+    pub const fn whose(&self, mark: &Mark) -> Whose {
+        match (self.kind, mark) {
+            (Kind::Port, Mark::Open { by: owner }) | (Kind::Setuid, Mark::File { owner, .. } | Mark::Closed { owner, .. }) => Whose::of(*owner),
+            (Kind::Program | Kind::Service | Kind::Timer | Kind::Port | Kind::User | Kind::Group | Kind::Key | Kind::Sshd | Kind::Sudo | Kind::Cron | Kind::Login | Kind::Setuid | Kind::NotKnown, _) => Whose::Root,
+        }
+    }
 }
 
 /// All items of a server.
@@ -136,11 +147,9 @@ impl From<Items> for Vec<(Item, Mark)> {
 }
 
 impl Items {
-    /// Adds an item, unless there are [`MOST_ITEMS`] already.
+    /// Adds an item. The limits are where a list is made ([`crate::share`]): an account that has too much there takes no place from another one here.
     pub fn put(&mut self, item: Item, mark: Mark) {
-        if self.0.len() < MOST_ITEMS || self.0.contains_key(&item) {
-            self.0.insert(item, mark);
-        }
+        self.0.insert(item, mark);
     }
 
     /// What differs from `wanted`: the item, how it was meant to be, and how it is.

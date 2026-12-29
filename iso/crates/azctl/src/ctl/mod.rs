@@ -1678,6 +1678,11 @@ pub enum BackupCmd {
         /// it. The refusal without it names the key.
         #[arg(long, value_name = "KEY")]
         maker: Option<String>,
+        /// Restore although the token master in this computer's keychain signed none of the servers
+        /// in the backup, because the one that did is lost. azctl leaves these servers and clusters
+        /// out afterwards.
+        #[arg(long)]
+        token_master_lost: bool,
     },
 }
 
@@ -7683,6 +7688,7 @@ async fn run(
                     into_env,
                     force,
                     maker,
+                    token_master_lost,
                 } => {
                     let into_env = checked_env(into_env)?;
                     // asked in live; the audit row comes after the restore (X-DELTA-OPS-CMD-7)
@@ -7695,11 +7701,22 @@ async fn run(
                     // yet, which the plain gate would refuse
                     let ctl = ctl_for_apply(&cfg, &into_env).await?;
                     let detail = backup::restore_detail(&from, &ex);
+                    let old_master = if token_master_lost {
+                        backup::OldMaster::Lost
+                    } else {
+                        backup::OldMaster::Needed
+                    };
                     // under the lease its row names in the database it goes into, taken by the
                     // admission before this arm ran (none while that database has no schema)
-                    let (written, warning) =
-                        backup::restore_recorded_held(&ctl, &ex, force, &detail, admitted.op())
-                            .await?;
+                    let (written, warning) = backup::restore_recorded_held(
+                        &ctl,
+                        &ex,
+                        force,
+                        old_master,
+                        &detail,
+                        admitted.op(),
+                    )
+                    .await?;
                     if let Some(w) = &warning {
                         errln!("warning: {w}");
                     }

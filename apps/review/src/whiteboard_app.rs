@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use crate::{
+    closing::Kept,
     whiteboard::{kept_lines, lines_hash, Board, BoardData, CutoutDraft, CutoutImage, ImageSlot, Item, ItemId, Limits, Notice, Source},
     whiteboard_azboard::{self as azboard, Meta},
     whiteboard_boards::{self as boards, BoardIndex, BoardsError},
@@ -862,6 +863,25 @@ impl Whiteboard {
     #[must_use]
     pub fn needs_save(&self) -> bool {
         self.board.needs_save() || self.history_revision != self.saved_history_revision
+    }
+
+    /// Whether the board's file has all that is on it.
+    #[must_use]
+    pub fn kept(&self) -> Kept {
+        if self.gate.is_busy() {
+            return Kept::OnItsWay;
+        }
+        match &self.status {
+            Status::SaveFailed(why) if self.needs_save() => Kept::No(why.clone()),
+            // (the file of a newer version is never written, and the panel has said so since it was read)
+            Status::New
+            | Status::Loaded { .. }
+            | Status::Repaired { .. }
+            | Status::Unreadable { .. }
+            | Status::TooNew { .. }
+            | Status::SaveFailed(_)
+            | Status::Saved(_) => Kept::Yes,
+        }
     }
 
     /// What a snapshot taken now would say: what it follows, what changed since, the code as it is.

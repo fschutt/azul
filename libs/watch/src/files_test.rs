@@ -1,6 +1,12 @@
 use super::*;
 use crate::help::Folder;
 
+fn look(place: &Place) -> Items {
+    let (items, left) = super::look(place).both();
+    assert!(left.is_empty(), "{left:?}");
+    items
+}
+
 #[test]
 fn a_key_line_is_an_item_and_a_comment_is_none() {
     let folder = Folder::new();
@@ -34,6 +40,32 @@ fn units_are_found_one_folder_down_and_timers_are_timers() {
     folder.write("units/readme.txt", "no unit");
     let found = look(&Place { path: folder.0.join("units"), holds: Holds::Units });
     assert_eq!(found.0.keys().map(|item| item.kind).collect::<Vec<_>>(), vec![Kind::Service, Kind::Timer]);
+}
+
+#[test]
+fn a_file_with_too_many_keys_says_that_some_were_left_out() {
+    let folder = Folder::new();
+    let whose = Whose::of(crate::help::owner_of(&folder.0));
+    let most = PLACE.of(whose);
+    let text: String = (0..most + 3).map(|number| format!("ssh-ed25519 KEY{number}\n")).collect();
+    let place = Place { path: folder.write("authorized_keys", text), holds: Holds::Keys };
+    let (items, left) = super::look(&place).both();
+    assert_eq!((items.0.len(), left), (most, crate::share::Left::from([(whose, 3)])));
+    assert!(items.0.keys().all(|item| place.is_of_here(item)));
+    assert!(!place.is_of_here(&Item::new(Kind::Port, "tcp 0.0.0.0:22")));
+}
+
+#[test]
+fn a_file_that_is_too_long_is_one_item_that_changes_and_says_that_its_lines_are_missing() {
+    let folder = Folder::new();
+    let mut text = vec![b'#'; usize::try_from(MOST_FILE).unwrap()];
+    let place = Place { path: folder.write("authorized_keys", &text), holds: Holds::Keys };
+    assert_eq!(look(&place), Items::default(), "one long comment, and all of it was read");
+    text.extend(b"\nssh-ed25519 EVIL x\n");
+    folder.write("authorized_keys", &text);
+    let (items, left) = super::look(&place).both();
+    assert!(matches!(items.0.values().collect::<Vec<_>>()[..], [Mark::Closed { size, .. }] if *size == text.len() as u64), "{items:?}");
+    assert_eq!(left, crate::share::Left::from([(Whose::of(crate::help::owner_of(&folder.0)), 1)]));
 }
 
 #[test]

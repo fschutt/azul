@@ -127,6 +127,7 @@ pub fn approve(shelf: &Path, named: &Named, source: &dyn Source, agent: bool, as
         Answer::Yes => {}
         Answer::No => return Err("the tag stays held".to_string()),
         Answer::Nobody(why) => return nobody(&why),
+        Answer::TooLong(why) => return Err(format!("{why}\n{text}")),
     }
     with_note(shelf, named, |file, name| {
         // what was shown is what counts

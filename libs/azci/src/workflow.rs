@@ -1482,7 +1482,7 @@ fn both(a: Tri, b: Tri) -> Tri {
 }
 
 /// How deep workflows may call workflows.
-const DEEPEST_CALLED: usize = 3;
+pub const DEEPEST_CALLED: usize = 3;
 
 impl Workflow {
     /// Puts the jobs of the workflows that jobs of this one call (`uses: ./.github/workflows/x.yml`)

@@ -164,7 +164,7 @@ fn what_azproxy_says_beside_a_good_deploy_is_kept() {
 fn the_reason_of_a_failed_deploy_stands_before_the_notes() {
     let long = "x".repeat(MOST_SAID + 50);
     let said = reason(&format!("azproxy: {long}\nazproxy: line 3 has no equal\nazproxy: main has no server\n  give one with --at\n"));
-    assert!(said.starts_with("main has no server   give one with --at; xxx") && said.ends_with("; line 3 has no equal"), "{said}");
+    assert!(said.starts_with("main has no server give one with --at; xxx") && said.ends_with("; line 3 has no equal"), "{said}");
     // a word in the middle of a line is no start
     assert_eq!(reason("azproxy: the program azproxy: is old\n"), "the program azproxy: is old");
     assert_eq!(reason("killed\n"), "killed");

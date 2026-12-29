@@ -24,7 +24,7 @@ use crate::{
     ws_cloudflare::{self, Cf},
     ws_dns,
     ws_jobs::{self, WsJob},
-    ws_lock::Why,
+    ws_lock::{Locked, Why},
     ws_look,
     ws_nav::Section,
     ws_people::Whose,
@@ -66,9 +66,6 @@ pub(crate) enum Act {
     Ask(Box<Act>),
     /// The person said yes to the question.
     Sure(Box<Act>),
-    /// "Read the saved keys": the person asks for the keys of the system's keyring. This opens the
-    /// keyring's gate; the looks that waited for it start with the next step of the timer.
-    ReadKeys,
     /// Opens what the line with this id is about, or runs its fix.
     Fix(String),
     /// Takes away the last notice.
@@ -89,6 +86,7 @@ pub(crate) enum Act {
     /// "Yes, it is mine": a workspace of an earlier version belongs to the account that is signed in, as the owner with this address.
     Own(Option<String>),
     Recovery(crate::ws_recovery::RecoveryAct),
+    OldKeys(crate::ws_old_keys::OldKeysAct),
     Team(crate::ws_team::TeamAct),
     CopyRow(String, usize),
     CopyAll(String),
@@ -884,6 +882,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         crate::ws_lines::Place::People => ws.open_section(Section::People),
         crate::ws_lines::Place::Backup => crate::ws_recovery::to_backup(ws, out),
         crate::ws_lines::Place::Recovery(_) => out.extend(reduce(ws, Act::Recovery(crate::ws_recovery::RecoveryAct::Open))),
+        crate::ws_lines::Place::OldKeys => out.extend(reduce(ws, Act::OldKeys(crate::ws_old_keys::OldKeysAct::Open))),
     }
 }
 
@@ -1030,10 +1029,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Dismiss => {}
         Act::Own(address) => ws.own(address.as_deref(), &mut out),
         Act::Recovery(act) => crate::ws_recovery::reduce(ws, act, &mut out),
+        Act::OldKeys(act) => crate::ws_old_keys::reduce(ws, act, &mut out),
         Act::Team(act) => crate::ws_team::reduce(ws, act, &mut out),
-        Act::ReadKeys => {
-            let _opened = ws.services.gate.open("read the saved keys");
-        }
         Act::Sync(act) => crate::ws_sync::reduce(ws, act, &mut out),
         Act::Mail(act) => crate::ws_mail_work::reduce(ws, act, &mut out),
         Act::Drive(act) => crate::ws_drive::reduce(ws, act, &mut out),
@@ -1634,12 +1631,13 @@ pub(crate) fn run_timed(app: &mut RefAny, info: &mut CallbackInfo, act: Act) -> 
 /// Whether the window locked just now, because the person was not at it. The timer asks at every step, and every action before it is carried
 /// out: a press in the first seconds after the computer woke up is not the person's who left it. The window hears of most of it by itself
 /// (`azul_appkit::suspend`, `azul_appkit::away`); this finds the rest, also a sign-in that came through while another program was in front.
-fn locked_by_time(ws: &mut Ws, info: &CallbackInfo) -> bool {
+fn locked_by_time(ws: &mut Ws, info: &CallbackInfo) -> Locked {
     let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    if ws.watch.step(wall, ws.started.elapsed(), crate::ws_suspend::RUNS_ON) {
-        return ws.person_left(Why::Suspended);
+    match ws.watch.step(wall, ws.started.elapsed(), crate::ws_suspend::RUNS_ON) {
+        crate::ws_suspend::Since::Slept => ws.person_left(Why::Suspended),
+        crate::ws_suspend::Since::Ran if azul_appkit::away::is_away(info, crate::ws_suspend::MOST_AWAY.as_secs()) => ws.person_left(Why::Away),
+        crate::ws_suspend::Since::Ran => Locked::AsBefore,
     }
-    azul_appkit::away::is_away(info, crate::ws_suspend::MOST_AWAY.as_secs()) && ws.person_left(Why::Away)
 }
 
 /// An action of the timer. What was said to the person stays: a look that starts by itself takes no words away and moves no button.
@@ -1683,7 +1681,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
         return Update::DoNothing;
     };
     let ws = &mut guard.ws;
-    if locked_by_time(ws, info) {
+    if locked_by_time(ws, info) == Locked::Now {
         let (save, limits) = (crate::ws_team::save_untold(ws), ws.limits.clone());
         drop(guard);
         if let Some(job) = save {
@@ -1760,7 +1758,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
             // But nobody sat before one that stood there for so long, and whoever closed it shows who he is.
             // A clock that was set back does not say how long.
             let is_short = opened.elapsed().is_ok_and(|stood| stood <= crate::ws_person::PATIENCE);
-            if !is_short && m.ws.person_left(Why::Away) {
+            if !is_short && m.ws.person_left(Why::Away) == Locked::Now {
                 let (untold, limits) = (crate::ws_team::save_untold(&mut m.ws), m.ws.limits.clone());
                 drop(m);
                 if let Some(job) = untold {
@@ -1853,7 +1851,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
         return TimerCallbackReturn::terminate_unchanged();
     };
     let ws = &mut guard.ws;
-    if locked_by_time(ws, &info.callback_info) {
+    if locked_by_time(ws, &info.callback_info) == Locked::Now {
         let (save, limits) = (crate::ws_team::save_untold(ws), ws.limits.clone());
         drop(guard);
         if let Some(job) = save {

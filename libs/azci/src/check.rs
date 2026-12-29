@@ -34,7 +34,7 @@ use crate::{
     lanes::Reason,
     native_linux, python_reads,
     ready::{self, Ask, Demand, Readiness, Scope},
-    shell::{self, program_base, Command, Kind, Shell},
+    shell::{self, program_base, Command, Kind, Script, Shell},
     step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
     cargo_git,
     rust_target::{self, Checked, Work},
@@ -1142,8 +1142,8 @@ impl Checker<'_> {
         if command.kind == Kind::Program && self.commands.len() < MOST_FINDINGS && self.keeps(site, size_of_command(command)) {
             self.commands.push(Ran { job: site.job.clone(), step: site.step, via: site.via.clone(), command: command.clone() });
         }
-        if let Some(what) = ready::network_of(command).filter(|_| !self.reach.serves(command)) {
-            let closed = self.reach.closed(command);
+        if let Some(what) = ready::network_of(command).filter(|_| !self.reach.serves(&site.job, command)) {
+            let closed = self.reach.closed(&site.job, command);
             let what = if closed.is_empty() { what } else { format!("{what} ({}{}", closed.join(", "), crate::door_reach::NOT_OPEN) };
             self.push_demand(Demand { job: site.job.clone(), step: site.step, kind: Ask::Network, what });
         }
@@ -1161,8 +1161,8 @@ impl Checker<'_> {
             ),
             Kind::Builtin => {
                 // `source x.sh` and `. x.sh` read another script
-                if matches!(command.program.as_str(), "source" | ".") {
-                    if let Some(file) = command.args.first().filter(|a| !a.contains('$')) {
+                if let Script::File(file) = command.script() {
+                    if !file.contains('$') {
                         self.script(site, file, depth, seen);
                     }
                 }
@@ -1218,15 +1218,9 @@ impl Checker<'_> {
                 if matches!(name, "python" | "python3") {
                     self.python(site, command);
                 }
-                if matches!(name, "bash" | "sh") {
-                    let file = command
-                        .args
-                        .iter()
-                        .find(|a| !a.starts_with('-'))
-                        .filter(|a| (a.ends_with(".sh") || a.contains('/')) && !a.contains('$'));
-                    if let Some(file) = file {
-                        let file = file.clone();
-                        self.script(site, &file, depth, seen);
+                if let Script::File(file) = command.script() {
+                    if (file.ends_with(".sh") || file.contains('/')) && !file.contains('$') {
+                        self.script(site, file, depth, seen);
                     }
                 }
             }
@@ -2388,7 +2382,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     // the package indexes of the call: read at the first file that installs packages, shared by the files after it
     let mut library: Option<apt_library::Library> = None;
     // what the workflows of a checkout without an azci.json name, read once
-    let mut derived: BTreeMap<std::path::PathBuf, BTreeSet<String>> = BTreeMap::new();
+    let mut derived: BTreeMap<std::path::PathBuf, BTreeSet<(crate::azci_json::Who, String)>> = BTreeMap::new();
     for file in &files {
         let (workflow, root) = read_for(file, event.as_ref(), at.as_ref(), options.called)?;
         let reach = match (&store, &root) {
@@ -2404,7 +2398,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                         notes.push(line);
                     }
                 }
-                if doors { Reach::new(opened.rules).with_services(loopback) } else { Reach::none() }
+                if doors { Reach::new(opened.rules, crate::azci_json::name_of_workflow(root, file)).with_services(loopback) } else { Reach::none() }
             }
             _ => Reach::none(),
         };

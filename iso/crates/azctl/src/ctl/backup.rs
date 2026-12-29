@@ -26,7 +26,7 @@ use super::command_spec;
 use super::control::Ctl;
 use super::daily::{self, ScheduleFiles};
 use super::operation::Operation;
-use super::signed::Signed;
+use super::signed::{Signed, SignedBy};
 
 // the format and the reading of the tables are shared with the server's own daily export
 pub use azlin_proto::backup::{
@@ -242,6 +242,70 @@ pub fn open(file: &[u8]) -> anyhow::Result<Opened> {
     })
 }
 
+/// Who made a backup that this computer did not make. Its text is what a person reads before he
+/// says that he means this backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherMaker {
+    /// The short name of the key that signed the backup: a restore takes the backup when it is
+    /// given this name.
+    pub key: String,
+    /// The environment of the backup, as the backup says it. A restore may write it into another one.
+    env: String,
+    who: Who,
+}
+
+/// What this computer can say about the key that signed a backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Who {
+    /// It is the key of our server of this name: our token master signed the server's row.
+    OurServer(String, Since),
+    /// The backup gives it to a server of this name, and nothing proves that.
+    NamedOnly(String),
+    /// No server in the backup has it.
+    Nobody,
+}
+
+/// What this computer remembers of a server of ours since its row was signed. A server that was thrown
+/// out still has its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Since {
+    /// No removal.
+    NotRemoved,
+    Removed,
+    /// The memory could not be read.
+    NotKnown,
+}
+
+impl std::fmt::Display for OtherMaker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "this computer did not make the backup of {}: it is signed by ",
+            self.env
+        )?;
+        match &self.who {
+            Who::OurServer(name, Since::NotRemoved) => write!(
+                f,
+                "the server {name}, whose row in the backup has our signature"
+            )?,
+            Who::OurServer(name, Since::Removed) => write!(
+                f,
+                "the server {name}, which was removed since, so whoever has its key may have made the backup"
+            )?,
+            Who::OurServer(name, Since::NotKnown) => write!(
+                f,
+                "the server {name}, whose row in the backup has our signature, but whether it was removed since is not known, because this computer's memory of the servers does not read"
+            )?,
+            Who::NamedOnly(name) => write!(
+                f,
+                "a key that the backup gives to a server {name}, but no token master of this computer signed that row, so anybody may have made the backup"
+            )?,
+            Who::Nobody => write!(f, "a key that this computer does not know")?,
+        }
+        write!(f, " (key {}). A restore writes all of its rows.", self.key)
+    }
+}
+
 /// A backup that a restore may write: this computer made it, or the person named its maker.
 #[derive(Debug, Clone)]
 pub struct Restorable(Loadable);
@@ -255,35 +319,65 @@ impl std::ops::Deref for Restorable {
 }
 
 impl Opened {
-    /// The backup for a restore. One that this computer made needs no question. Every other one is
-    /// taken only when `named` is the short name of its maker's key: whoever holds the keys of the
-    /// off-site store can put a file there, and a restore writes its prices, drives and accounts.
+    /// Who made the backup, when it was not this computer.
     ///
     /// # Errors
-    /// Somebody else made it and was not named, or the keychain could not be read.
-    pub fn for_restore(self, named: Option<&str>) -> anyhow::Result<Restorable> {
+    /// The backup names no environment, or the keychain could not be read.
+    pub fn other_maker(&self) -> anyhow::Result<Option<OtherMaker>> {
         anyhow::ensure!(
             azlin_proto::backup::plain_env(&self.env),
             "the backup names no environment"
         );
         let own = super::audit::audit_key_held(&self.env)?;
-        let id = super::audit::key_id(&self.maker);
-        if own.is_some_and(|k| k.pubkey == self.maker) || named == Some(id.as_str()) {
-            return Ok(Restorable(self.export));
+        if own.is_some_and(|k| k.pubkey == self.maker) {
+            return Ok(None);
         }
-        let who = match self.server() {
-            Some(name) => format!("the server {name}, as the backup itself says"),
-            None => "a key that this computer does not know".to_string(),
-        };
-        Err(super::out::err(
-            super::out::REFUSED,
-            format!(
-                "this computer did not make the backup: it is signed by {who} (key {id}). A restore writes all of its rows. When this is the backup you mean: `azctl backup restore --maker {id}`"
-            ),
-        ))
+        Ok(Some(OtherMaker {
+            key: super::audit::key_id(&self.maker),
+            env: self.env.clone(),
+            who: self.who()?,
+        }))
     }
 
-    /// The name of the server whose row in the backup has the maker's key.
+    /// Whose key signed the backup. The backup names the server itself, and whoever wrote the file
+    /// wrote that too; the signature on the row of the server covers its name and its key.
+    fn who(&self) -> anyhow::Result<Who> {
+        let ours = super::signed::servers_of(&self.export)?;
+        if let Some(server) = ours.iter().find(|n| n.sign_pubkey == self.maker) {
+            let removed =
+                super::seen::Memory::of(&self.env).read(|seen| seen.was_removed(server.id));
+            // These are only words. A restore that needs the memory ends with the reason why it does
+            // not read (`Ctl::can_take`).
+            let since = match removed {
+                Ok(false) => Since::NotRemoved,
+                Ok(true) => Since::Removed,
+                Err(_) => Since::NotKnown,
+            };
+            return Ok(Who::OurServer(server.name.clone(), since));
+        }
+        Ok(self.server().map_or(Who::Nobody, Who::NamedOnly))
+    }
+
+    /// The backup for a restore. One that this computer made needs no question. Every other one is
+    /// taken only when `named` is the short name of its maker's key: whoever holds the keys of the
+    /// off-site store can put a file there, and a restore writes its prices, drives and accounts.
+    ///
+    /// # Errors
+    /// Somebody else made it and was not named, or [`Opened::other_maker`] could not tell.
+    pub fn for_restore(self, named: Option<&str>) -> anyhow::Result<Restorable> {
+        match self.other_maker()? {
+            Some(other) if named != Some(other.key.as_str()) => Err(super::out::err(
+                super::out::REFUSED,
+                format!(
+                    "{other} When this is the backup you mean: `azctl backup restore --maker {}`",
+                    other.key
+                ),
+            )),
+            Some(_) | None => Ok(Restorable(self.export)),
+        }
+    }
+
+    /// The name of the server whose row in the backup has the maker's key, whoever wrote the row.
     fn server(&self) -> Option<String> {
         let nodes = self.tables.iter().find(|t| t.name == "nodes")?;
         let column = |name: &str| nodes.cols.iter().position(|c| c == name);
@@ -485,7 +579,10 @@ pub async fn restore_recorded(
         "backup restore",
         RESTORE_LEASE_TARGET,
         false,
-        |admitted| async move { restore_recorded_held(ctl, e, force, detail, admitted.op()).await },
+        |admitted| async move {
+            let old_master = OldMaster::Needed;
+            restore_recorded_held(ctl, e, force, old_master, detail, admitted.op()).await
+        },
     )
     .await
 }
@@ -494,15 +591,49 @@ pub async fn restore_recorded(
 /// admission and [`restore_recorded`] both take the lease on.
 pub const RESTORE_LEASE_TARGET: &str = "database";
 
+/// What a person said about the token master that signed the servers and clusters of a backup, when it
+/// is not the one in this computer's keychain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OldMaster {
+    /// Nothing: the restore stops, and he copies the right one first.
+    Needed,
+    /// It is lost, for example with the only computer that had it. The restore goes on. azctl leaves
+    /// those servers and clusters out afterwards; the drives, accounts and orders are there again.
+    Lost,
+}
+
 /// [`restore_recorded`] under the lease of the run that calls it (`op`: none for a database that
 /// has no schema yet, which has no `leases` table to hold one in).
 pub async fn restore_recorded_held(
     ctl: &Ctl,
     e: &Restorable,
     force: bool,
+    old_master: OldMaster,
     detail: &str,
     op: Option<&Operation>,
 ) -> anyhow::Result<(u64, Option<String>)> {
+    // Without any token master the check below says to copy it from the computer that has it. Here the
+    // person has just said that there is none any more.
+    if old_master == OldMaster::Lost && ctl.pins()?.is_empty() {
+        return Err(super::out::err(
+            super::out::NOT_CONFIGURED,
+            format!(
+                "nothing was written: this computer's keychain holds no token master for {}, and azctl needs one after the restore, also when the old one is lost. Make a new one first: `azctl init`",
+                ctl.env
+            ),
+        ));
+    }
+    match (ctl.can_take(e)?, old_master) {
+        (SignedBy::ThisMaster, OldMaster::Needed | OldMaster::Lost)
+        | (SignedBy::AnotherMaster(_), OldMaster::Lost) => {}
+        (SignedBy::AnotherMaster(none), OldMaster::Needed) => {
+            return Err(super::out::err(
+                super::out::REFUSED,
+                format!("nothing was written: {none}: `azctl backup restore --token-master-lost`"),
+            ))
+        }
+    }
     let written =
         restore_into_with(&ctl.client, e, force, &|| super::operation::checkpoint(op)).await?;
     ctl.take_restored().await?;

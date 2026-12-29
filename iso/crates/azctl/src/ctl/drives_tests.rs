@@ -126,6 +126,17 @@ fn c6_9_the_grace_is_counted_from_the_confirmation() {
     );
 }
 
+/// Drive `d-x` on the cluster `b1`, whose servers answer nobody.
+async fn a_drive(ctl: &Ctl) {
+    let (block, _) = ctl
+        .block_create("b1", "http://127.0.0.1:1", 2, 1, "local")
+        .await
+        .unwrap();
+    let insert = "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at) \
+                  values('d-x', 'd-x-bucket', ?, '1TB', 1000000000000, 0)";
+    ctl.client.execute(insert, args![block.id]).await.unwrap();
+}
+
 /// REVIEW28 C6-9, through `ban` itself: a drive whose share manifests cannot be listed is not
 /// banned, and `--without-share-blocks` goes on to the plan.
 #[test]
@@ -135,10 +146,8 @@ fn c6_9_a_ban_whose_share_manifests_cannot_be_listed_changes_nothing() {
     let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
     super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
         ctl.apply_schema().await.unwrap();
-        // a drive whose block has no address: the listing cannot be made
-        let insert = "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at) \
-                      values('d-x', 'd-x-bucket', 1, '1TB', 1000000000000, 0)";
-        ctl.client.execute(insert, vec![]).await.unwrap();
+        // a drive on a cluster that does not answer: the listing cannot be made
+        a_drive(&ctl).await;
         let refused = ban(&ctl, "d-x", "abuse", 24, false, true, false)
             .await
             .expect_err("a failed listing stops the ban");
@@ -699,9 +708,7 @@ fn x_delta_ops_cmd_32_the_plans_of_a_ban_and_a_delete_name_the_drive() {
     let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
     super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
         ctl.apply_schema().await.unwrap();
-        let insert = "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at) \
-                      values('d-x', 'd-x-bucket', 1, '1TB', 1000000000000, 0)";
-        ctl.client.execute(insert, vec![]).await.unwrap();
+        a_drive(&ctl).await;
         let banned = ban(&ctl, "d-x", "abuse", 24, true, true, true)
             .await
             .expect("a plan");

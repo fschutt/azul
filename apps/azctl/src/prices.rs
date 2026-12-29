@@ -313,6 +313,7 @@ pub struct CompetitorTable {
 pub struct ComputeDoc {
     pub competitors: CompetitorTable,
     pub competitors_signed: bool,
+    pub warnings: Vec<String>,
     pub tiers: Vec<Price>,
     pub margins: Vec<TierMargins>,
     pub worst: Vec<StageWorst>,
@@ -921,6 +922,9 @@ fn compute(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     };
     if !d.competitors_signed {
         body.add_child(note(tr("azctl-prices-no-competitors"), Tone::Warn));
+    }
+    for w in &d.warnings {
+        body.add_child(note(w.clone(), Tone::Warn));
     }
     let mut charts = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PRICES_CHARTS));
     for (title, light, dark) in &s.price_charts.images {

@@ -219,7 +219,6 @@ pub fn user_id() -> u32 {
 pub type Run<'a> = &'a mut dyn FnMut(&[String]) -> Result<(), String>;
 
 /// How a command is asked: what it printed, or why it failed.
-#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
 pub type Ask<'a> = &'a mut dyn FnMut(&[String]) -> Result<String, String>;
 
 /// The environment of a unit: the folder of the jobs and the node folder, the same ones the person's own commands use, so a service
@@ -228,8 +227,8 @@ pub fn env_for(store: &crate::job::Store, node_dir: &Path) -> Vec<(String, Strin
     vec![("AZCI_HOME".to_string(), store.root.display().to_string()), ("AZCI_NODE_HOME".to_string(), node_dir.display().to_string())]
 }
 
-/// Whether the unit is there: its file, or for a scheduled task the answer of `schtasks /Query`.
-#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+/// Whether the unit is there: its file, or for a scheduled task the answer of `schtasks /Query`, because Windows keeps the task and the file only says what
+/// it runs.
 pub fn is_installed(manager: Manager, home: &Path, unit: &Unit, ask: Ask) -> bool {
     match manager {
         Manager::Schtasks => ask(&argv(&["schtasks", "/Query", "/TN", &unit.name])).is_ok(),

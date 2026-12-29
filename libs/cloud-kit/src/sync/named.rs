@@ -87,6 +87,9 @@ pub(super) struct NamedFiles<'d> {
     seen: Mutex<BTreeMap<String, String>>,
     /// The drive keys (without the prefix) this run moved away: their delete is done already.
     moved: Mutex<BTreeSet<String>>,
+    /// Whether this run moved a folder. An encrypted drive writes its record for that
+    /// ([`azul_storage::folder_record`]), so the version that the run read is not the last one.
+    moved_folders: AtomicBool,
     /// Whether an upload of this run reached the drive, and the first that failed by itself
     /// (no connection, a busy node): when none went through the run fails with it, as the
     /// index sync's does - the drive cannot be reached, which "files cannot sync" would hide.
@@ -198,6 +201,7 @@ impl<'d> NamedFiles<'d> {
             dirty: AtomicBool::new(false),
             seen: Mutex::new(BTreeMap::new()),
             moved: Mutex::new(BTreeSet::new()),
+            moved_folders: AtomicBool::new(false),
             sent_any: AtomicBool::new(false),
             transient: Mutex::new(None),
             record: Mutex::new((RemoteIndex::empty(), None)),
@@ -288,8 +292,11 @@ impl<'d> NamedFiles<'d> {
         }
         let key = self.full(record::RECORD_FILE);
         let (read, read_tag) = lock(&self.record).clone();
-        let mut current = read.clone();
-        let mut tag = read_tag;
+        let (mut current, mut tag) = if self.moved_folders.load(Ordering::SeqCst) {
+            self.read_record(&mut lock(&self.memo))?
+        } else {
+            (read.clone(), read_tag)
+        };
         for _ in 0..MAX_ATTEMPTS {
             let written = record::with_changes(&current, &read, before, next);
             let condition = match &tag {
@@ -577,6 +584,7 @@ impl<'d> NamedFiles<'d> {
             let source = format!("{}/", self.full(from));
             let target = format!("{}/", self.full(to));
             self.drive.rename(&source, &target)?;
+            self.moved_folders.store(true, Ordering::SeqCst);
             let one = [(from.clone(), to.clone())];
             let mut seen = lock(&self.seen);
             *seen = std::mem::take(&mut *seen)

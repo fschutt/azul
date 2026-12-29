@@ -1800,13 +1800,16 @@ mod revoke_tests {
     fn x_delta_offsite4_6_a_restore_read_that_fails_is_an_error_and_no_empty_list() {
         let dir = tempfile::tempdir().unwrap();
         let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+        let on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fail = super::super::faulty_db_tests::fail_from("from restore_requests", 0);
         super::super::faulty_db_tests::with_faulty_db(
             dir.path(),
             "trial",
             &vars,
-            super::super::faulty_db_tests::fail_from("from restore_requests", 0),
+            super::super::faulty_db_tests::armed(&on, fail),
             |ctl| async move {
                 seed(&ctl).await;
+                on.store(true, std::sync::atomic::Ordering::SeqCst);
                 let e = drive_doc(&ctl, "d_x")
                     .await
                     .expect_err("the restore requests did not read");

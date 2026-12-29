@@ -249,6 +249,25 @@ pub struct Pack {
     pub bytes: u64,
 }
 
+/// Whether the commands of `--pre` and `--post` did their part in a backup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Commands {
+    /// They ran, or the backup has none.
+    #[default]
+    Done,
+    /// They were refused, so the backup was made without them. A `--pre` can mount the disk or make a snapshot: the folder can have been
+    /// empty, or an older one.
+    Refused,
+}
+
+impl Commands {
+    /// The usual case has no word in the list.
+    fn is_done(&self) -> bool {
+        *self == Commands::Done
+    }
+}
+
 /// The first line.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Head {
@@ -266,6 +285,8 @@ pub struct Head {
     pub users: BTreeMap<u32, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<u32, String>,
+    #[serde(default, skip_serializing_if = "Commands::is_done")]
+    pub commands: Commands,
 }
 
 impl Head {

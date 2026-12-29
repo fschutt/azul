@@ -58,6 +58,8 @@ pub enum No {
     OwnFile,
     /// The new program does not start here, or says of itself that it is another one.
     ProgramFails,
+    /// The program from the order has a lower version than this one.
+    OlderProgram,
     /// The new program could not be put into its place.
     NotPlaced,
     Key(NoKey),

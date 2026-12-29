@@ -84,7 +84,7 @@ fn a_state_that_gitlab_has_already_is_no_failure() {
 fn an_answer_that_is_no_yes_is_told_apart() {
     let bed = Bed::start();
     let host = host(&bed, "github");
-    let mut ask = |code: u16, headers: Vec<(&'static str, &'static str)>, body: &str| {
+    let ask = |code: u16, headers: Vec<(&'static str, &'static str)>, body: &str| {
         bed.with(|inside| inside.next.push((code, headers, body.to_string())));
         host.send(SHA, &status(Mark::Pending, "x")).unwrap_err()
     };

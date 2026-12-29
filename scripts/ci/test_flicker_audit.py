@@ -219,6 +219,9 @@ class ScrollCheckTests(unittest.TestCase):
             self.calls.append(("sh", cmd))
             return ""
 
+        def open_debug_port(self, port):
+            self.calls.append(("open_debug_port", port))
+
         def launch(self, cold=True):
             self.calls.append(("launch", cold))
 
@@ -257,7 +260,7 @@ class ScrollCheckTests(unittest.TestCase):
         finally:
             mobile_e2e.Server = real
         self.assertTrue(entry["scroll"]["ok"], entry["scroll"])
-        self.assertIn(("adb", "forward", "tcp:8796", "tcp:8796"), dev.calls)
+        self.assertLess(dev.calls.index(("open_debug_port", 8796)), dev.calls.index(("launch", True)), "the app has the key when it starts")
         self.assertTrue(any(c[0] == "sh" and "AZ_DEBUG=8796" in c[1] for c in dev.calls))
         self.assertEqual(len(lines), 2)
         self.assertIn("PASS", lines[0])

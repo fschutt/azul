@@ -3163,6 +3163,10 @@ fn secrets_repo(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 
 fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) {
     col.add_child(quiet(t_args("azctl-keys-keychain", &[("path", Arg::from(&st.keychain))])));
+    if let Some(why) = &st.rows_error {
+        // the lists of the servers and the clusters below are empty because of it
+        col.add_child(ui::note(why.clone(), Tone::Warn));
+    }
     let mut master = vcol(
         "",
         vec![facts(vec![

@@ -10,10 +10,13 @@ Prints one JSON object with the numbers.
 """
 import json, os, re, statistics, subprocess, sys, time, urllib.request, base64, tempfile
 
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import debug_key  # noqa: E402
+
 
 def post(port, body, timeout=60):
     req = urllib.request.Request(f"http://127.0.0.1:{port}/", data=json.dumps(body).encode(), method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with debug_key.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
 
@@ -34,7 +37,7 @@ def main():
     moves = int(args[args.index("--moves") + 1]) if "--moves" in args else 120
     port = int(args[args.index("--port") + 1]) if "--port" in args else 8793
     extra = args[args.index("--extra") + 1:] if "--extra" in args else []
-    env = dict(os.environ, AZ_DEBUG=str(port), AZ_MODE="dark", AZ_LOG="debug")
+    env = dict(os.environ, **debug_key.env(port), AZ_MODE="dark", AZ_LOG="debug")
     if headless:
         env["AZ_BACKEND"] = "headless"
     log = tempfile.NamedTemporaryFile("w+", suffix=".log", delete=False)
@@ -43,7 +46,7 @@ def main():
     try:
         for _ in range(200):
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1).read()
+                debug_key.urlopen(f"http://127.0.0.1:{port}/health", timeout=1).read()
                 break
             except Exception:
                 time.sleep(0.1)

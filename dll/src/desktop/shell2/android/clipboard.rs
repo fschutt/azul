@@ -7,12 +7,20 @@
 //! - Reading is focus-gated on Android 10+ (`getPrimaryClip` returns `null` when unfocused;
 //!   Android 12+ shows a system toast).
 //! - Binder transactions are size-capped; oversized clips fail in `NativeTextBridge` and
-//!   return `false` so `CutToClipboard` does not delete selected text.
+//!   are [`Published::Refused`], so `CutToClipboard` does not delete selected text. So is a clip
+//!   that a rule of the phone forbids: `setClipboard` asks afterwards whether another clip is there.
 
 use rich_clipboard::{ClipboardPayload, Platform};
 
+use crate::desktop::shell2::common::clipboard::{ClipboardCopy, Published};
 #[cfg(all(target_os = "android", feature = "jni"))]
-use crate::{desktop::shell2::common::debug_server::LogCategory, log_debug};
+use crate::{
+    desktop::shell2::{
+        android_core::clip_answer,
+        common::{clipboard::Secrecy, debug_server::LogCategory},
+    },
+    log_debug,
+};
 
 /// `text/plain` -- MIME name mapped to `Flavor::PlainText` under `Platform::Unix`.
 const MIME_TEXT: &str = "text/plain";
@@ -38,37 +46,29 @@ pub fn read_payload() -> Option<ClipboardPayload> {
     Some(payload)
 }
 
-/// Publish a typed payload as the primary clip.
-///
-/// Returns whether the platform accepted it -- `CutToClipboard` gates the
-/// deletion of the selected text on this.
+/// Puts `copy` on the clipboard as the primary clip.
 #[cfg(all(target_os = "android", feature = "jni"))]
-pub fn write_payload(payload: &ClipboardPayload) -> bool {
+pub fn write_copy(copy: &ClipboardCopy) -> Published {
     use rclip_core::Flavor;
 
+    let payload = copy.payload();
     // Plain text is mandatory: clips with only HTML paste empty into plain-text fields.
     let Some(text) = payload
         .get(Flavor::PlainText)
         .and_then(|item| String::from_utf8(item.bytes.clone()).ok())
     else {
-        return false;
+        return Published::Refused;
     };
     let html = payload
         .get(Flavor::Html)
         .and_then(|item| String::from_utf8(item.bytes.clone()).ok());
-    set_clip(&text, html.as_deref())
+    set_clip(&text, html.as_deref(), copy.secrecy())
 }
 
 /// Plain text only -- caret-level paste path.
 #[cfg(all(target_os = "android", feature = "jni"))]
 pub fn get_clipboard_content() -> Option<String> {
     call_string("getClipboardText").filter(|t| !t.is_empty())
-}
-
-/// Plain text only -- caret-level copy path.
-#[cfg(all(target_os = "android", feature = "jni"))]
-pub fn write_to_clipboard(text: &str) -> bool {
-    set_clip(text, None)
 }
 
 /// Whether the clipboard holds anything pasteable.
@@ -140,17 +140,21 @@ fn call_string(method: &str) -> Option<String> {
     }
 }
 
-/// `NativeTextBridge.setClipboard(activity, text, htmlOrNull)`.
+/// `NativeTextBridge.setClipboard(activity, text, htmlOrNull, secret)`.
 #[cfg(all(target_os = "android", feature = "jni"))]
-fn set_clip(text: &str, html: Option<&str>) -> bool {
+fn set_clip(text: &str, html: Option<&str>, secrecy: Secrecy) -> Published {
     use jni::JavaVM;
 
     let vm_ptr = super::java_vm_ptr();
     let activity_ptr = super::activity_ptr();
     if vm_ptr.is_null() || activity_ptr.is_null() {
-        return false;
+        return Published::Refused;
     }
-    let result = (|| -> Result<bool, String> {
+    let secret = match secrecy {
+        Secrecy::Ordinary => jni::sys::JNI_FALSE,
+        Secrecy::Secret => jni::sys::JNI_TRUE,
+    };
+    let result = (|| -> Result<i32, String> {
         let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }
             .map_err(|e| format!("JavaVM::from_raw: {e:?}"))?;
         let mut env = vm
@@ -180,24 +184,26 @@ fn set_clip(text: &str, html: Option<&str>) -> bool {
         env.call_static_method(
             &class,
             "setClipboard",
-            "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)Z",
+            clip_answer::SET_CLIPBOARD_SIGNATURE,
             &[
                 jni::objects::JValue::Object(&activity),
                 jni::objects::JValue::Object(&j_text),
                 jni::objects::JValue::Object(&j_html),
+                jni::objects::JValue::Bool(secret),
             ],
         )
-        .and_then(|v| v.z())
+        .and_then(|v| v.i())
         .map_err(|e| {
+            // drop: the call has failed already, and its own error is what goes on
             let _ = env.exception_clear();
             format!("call setClipboard: {e:?}")
         })
     })();
     match result {
-        Ok(ok) => ok,
+        Ok(answer) => clip_answer::published(answer),
         Err(e) => {
             log_debug!(LogCategory::Input, "[Android] clipboard {e}");
-            false
+            Published::Refused
         }
     }
 }
@@ -210,18 +216,13 @@ pub fn read_payload() -> Option<ClipboardPayload> {
 }
 
 #[cfg(all(target_os = "android", not(feature = "jni")))]
-pub fn write_payload(_payload: &ClipboardPayload) -> bool {
-    false
+pub fn write_copy(_copy: &ClipboardCopy) -> Published {
+    Published::Refused
 }
 
 #[cfg(all(target_os = "android", not(feature = "jni")))]
 pub fn get_clipboard_content() -> Option<String> {
     None
-}
-
-#[cfg(all(target_os = "android", not(feature = "jni")))]
-pub fn write_to_clipboard(_text: &str) -> bool {
-    false
 }
 
 #[cfg(all(target_os = "android", not(feature = "jni")))]

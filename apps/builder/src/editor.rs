@@ -1,23 +1,34 @@
-//! The editor's address: opening it in the browser, or saying in a window why that did not happen.
+//! The editor's link: opening it in the browser, or saying in a window why that did not happen.
 //!
 //! The editor is the debug server's page. AzBuilder asks the engine for a server on a free port with a
-//! key made for this run (`RemoteControlConfig`), and the engine says where it listens
-//! (`RemoteControlConfig::running_address`). What can happen at the start, and what the user is told:
+//! key made for this run (`RemoteControlConfig`), and the engine makes a new link to it at each call
+//! (`RemoteControlConfig::running_address`). A link works once, and for a minute: the opener's arguments
+//! stand in the list of programs, and a terminal keeps what was printed. What can happen at the start, and
+//! what the user is told:
 //!
-//! * the browser was asked for the address: nothing to say, the editor appears in it;
-//! * the system has no browser to ask (a server without a desktop, a missing opener): a window shows
-//!   the address with a button that copies it;
+//! * the browser was asked for the link: nothing to say, the editor appears in it;
+//! * the system has no browser to ask (a server without a desktop, a missing opener): a window with a
+//!   button that copies a new link;
 //! * the library this AzBuilder links has no debug server, or it did not start (the port a developer named
 //!   is taken): a window says so. The downloaded AzBuilder is linked with one, so this is a build that was put
 //!   together by hand.
 
-/// What the start found.
+/// What the engine answers when it is asked for a link to the editor.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    /// A new link: it works once, and for a minute.
+    To(String),
+    /// No debug server runs.
+    NoServer,
+}
+
+/// What the start found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// The browser was asked for the editor at this address.
-    Opened(String),
-    /// The server runs and no browser could be asked: the address is for the user to copy.
-    NoBrowser(String),
+    /// The browser was asked for the editor.
+    Opened,
+    /// The server runs and no browser could be asked: the user copies a link.
+    NoBrowser,
     /// The library has no debug server, or it did not start.
     NoServer,
 }
@@ -38,44 +49,58 @@ pub struct Notice {
     pub title: &'static str,
     /// What happened and what to do about it.
     pub text: &'static str,
-    /// The address to copy; `None` when there is none to give.
-    pub address: Option<String>,
+    /// What the window offers besides closing it.
+    pub offer: Offer,
 }
 
-/// The start: `address` is what the engine says its debug server answers at (`None`: no server),
-/// `open` asks the system's browser to show an address and says whether it could.
-pub fn start(address: Option<String>, open: &dyn Fn(&str) -> bool) -> Outcome {
-    match address {
-        None => Outcome::NoServer,
-        Some(address) if open(&address) => Outcome::Opened(address),
-        Some(address) => Outcome::NoBrowser(address),
+/// The button of the window, besides the one that closes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offer {
+    /// Copies a new link to the editor.
+    CopyLink,
+    /// There is no editor to open.
+    Nothing,
+}
+
+/// The start: `link` is what the engine answered, `open` asks the system's browser to show an address
+/// and says whether it could.
+pub fn start(link: Link, open: &dyn Fn(&str) -> bool) -> Outcome {
+    match link {
+        Link::NoServer => Outcome::NoServer,
+        Link::To(address) if open(&address) => Outcome::Opened,
+        Link::To(_) => Outcome::NoBrowser,
+    }
+}
+
+/// The line a terminal shows, when there is an editor.
+pub fn line(link: &Link) -> Option<String> {
+    match link {
+        Link::To(address) => Some(format!("AzBuilder editor: {address}")),
+        Link::NoServer => None,
+    }
+}
+
+/// The words for an AzBuilder without an editor.
+pub fn no_editor() -> Notice {
+    Notice {
+        title: "Editor not available",
+        text: "The editor could not start, or this copy of AzBuilder was built without it. Download AzBuilder again from \
+               the releases page on azul.rs. A terminal shows why it could not start.",
+        offer: Offer::Nothing,
     }
 }
 
 impl Outcome {
     /// The window to show, when the user has to be told something.
-    pub fn notice(&self) -> Option<Notice> {
+    pub fn notice(self) -> Option<Notice> {
         match self {
-            Outcome::Opened(_) => None,
-            Outcome::NoBrowser(address) => Some(Notice {
+            Outcome::Opened => None,
+            Outcome::NoBrowser => Some(Notice {
                 title: "Open editor in your browser",
-                text: "AzBuilder could not open your browser. Copy this link into its address bar. The link works while AzBuilder runs.",
-                address: Some(address.clone()),
+                text: "AzBuilder could not open your browser. Copy the link into its address bar. A link works once, and for one minute.",
+                offer: Offer::CopyLink,
             }),
-            Outcome::NoServer => Some(Notice {
-                title: "Editor not available",
-                text: "The editor could not start, or this copy of AzBuilder was built without it. Download AzBuilder again from \
-                       the releases page on azul.rs. A terminal shows why it could not start.",
-                address: None,
-            }),
-        }
-    }
-
-    /// The line a terminal shows, when there is an address to show.
-    pub fn line(&self) -> Option<String> {
-        match self {
-            Outcome::Opened(address) | Outcome::NoBrowser(address) => Some(format!("AzBuilder editor: {address}")),
-            Outcome::NoServer => None,
+            Outcome::NoServer => Some(no_editor()),
         }
     }
 }

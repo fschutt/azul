@@ -21,6 +21,14 @@ pub enum Ended<D, N> {
     NotKnown(Unsure),
 }
 
+/// Something that was read on the machine, or could not be.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Seen<T> {
+    Known(T),
+    NotKnown,
+}
+
 /// What an order that stopped on the way left behind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -73,6 +81,10 @@ pub enum Refusal {
     OtherFile { found: Digest },
     /// The attached file is larger than a program takes, or there is no room for it.
     NoRoom,
+    /// The disk of the machine takes no writing, so there is no place for the attached file.
+    ReadOnly,
+    /// The disk of the machine answered with an error when the attached file was written.
+    DiskFailed,
     /// The files in which the program keeps its owner and the last number are damaged or were changed by others. It does nothing until a person has
     /// looked at them.
     State(StatePart),

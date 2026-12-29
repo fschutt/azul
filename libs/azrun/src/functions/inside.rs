@@ -20,7 +20,7 @@ use std::{
     num::NonZeroUsize,
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd},
-        unix::{net::UnixStream, process::ExitStatusExt},
+        unix::{fs::MetadataExt, net::UnixStream, process::ExitStatusExt},
     },
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
@@ -509,6 +509,17 @@ struct Children {
     by_id: HashMap<String, u32>,
 }
 
+/// The file that runs, as the kernel keeps it. It is there also when the file has another place by now.
+static RUNNING: &str = "/proc/self/exe";
+
+/// What the host starts itself again by. The kernel calls a process after the path that it was started by, and its sandboxes have the same name: by
+/// `/usr/local/bin/azrun` they are `azrun`, by `/proc/self/exe` they are `exe`, which looks like a foreign program. `path` counts only while the file
+/// there is the one that runs: an update puts the next version in its place, and this host has to go on with its own.
+fn again_by(path: Option<PathBuf>, running: &Path) -> PathBuf {
+    let file = |path: &Path| fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()));
+    path.filter(|path| file(path).is_some_and(|one| file(running) == Some(one))).unwrap_or_else(|| running.to_path_buf())
+}
+
 /// Runs the host until its standard input closes; then every sandbox is ended. Returns the exit code.
 ///
 /// # Errors
@@ -526,7 +537,8 @@ pub fn run(words: &[String]) -> Result<i32, String> {
     let Some(loaded) = load(&args)? else {
         // The program is compiled, and the threads that did it are still there: the same command line once more, with one thread.
         use std::os::unix::process::CommandExt;
-        let error = std::process::Command::new("/proc/self/exe").arg(super::host::HOST_COMMAND_WORD).args(words).exec();
+        let program = again_by(std::env::current_exe().ok(), Path::new(RUNNING));
+        let error = std::process::Command::new(program).arg(super::host::HOST_COMMAND_WORD).args(words).exec();
         return Err(format!("the host cannot start again: {error}"));
     };
     let signals = split::child_signals().map_err(|error| error.to_string())?;

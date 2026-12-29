@@ -369,10 +369,10 @@ fn the_window_hears_the_keys_the_pointer_leaving_and_the_button_let_go_anywhere(
 }
 
 #[test]
-fn the_window_being_asked_to_close_ends_the_review_session_and_does_not_hold_the_window_back() {
+fn the_window_being_asked_to_close_is_heard_once() {
     let body = with_window_listeners(Dom::create_body(), &RefAny::new(0u8));
     assert_eq!(
-        window_events(&body, crate::review_ctl::on_close_requested as usize),
+        window_events(&body, crate::closing::on_close_requested as usize),
         vec![EventFilter::Window(WindowEventFilter::CloseRequested)]
     );
 }

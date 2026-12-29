@@ -1,7 +1,10 @@
 use std::{cell::RefCell, fs};
 
 use super::*;
-use crate::{azci_json::File, branches::tests::{json, strings, Bed}};
+use crate::{
+    azci_json::{tests::build, File},
+    branches::tests::{json, strings, Bed, WORKFLOW},
+};
 
 fn hosts(asks: &BTreeSet<Ask>) -> Vec<&str> {
     asks.iter().map(|ask| if let Ask::Allow { host, .. } = ask { host.as_str() } else { "another line" }).collect()
@@ -49,7 +52,7 @@ fn whoever_adds_a_repository_approves_its_file_and_is_asked_again_only_for_more(
     let first = desk.propose();
     assert_eq!((first.waits(), first.main.as_str(), hosts(&first.new)), (Waits::New, "main", vec!["a.example", "b.example"]));
     let sheet = first.sheet();
-    assert!(sheet.contains("main branch main, for this machine") && sheet.contains("by Ann") && sheet.contains("  reach a.example"), "{sheet}");
+    assert!(sheet.contains("main branch main, for this machine") && sheet.contains("by Ann") && sheet.contains("  the job build of ci.yml: reach a.example, b.example"), "{sheet}");
     // before the yes nothing is open, and no commit gets a secret
     let (loaded, stands) = desk.run();
     assert_eq!((loaded.rules.asks.len(), loaded.rules.waiting.len(), loaded.shut.clone(), stands), (0, 2, Some(Shut::NoRecord), Stands::Shut(Shut::NoRecord)));
@@ -73,7 +76,7 @@ fn whoever_adds_a_repository_approves_its_file_and_is_asked_again_only_for_more(
     assert!(more.starts_with(&proposal.changed.unwrap().0));
     let (loaded, stands) = desk.run();
     assert_eq!((hosts(&loaded.rules.asks), stands), (vec!["a.example"], Stands::Main));
-    assert_eq!(loaded.notes, ["new, waits for approval: reach ziglang.example (azci config approve)"]);
+    assert_eq!(loaded.notes, ["new, waits for approval: the job build of ci.yml: reach ziglang.example (azci config approve)"]);
     desk.accept();
     assert_eq!(hosts(&desk.run().0.rules.asks), ["a.example", "ziglang.example"]);
 }
@@ -145,7 +148,7 @@ fn the_file_of_another_branch_opens_nothing_and_its_commits_get_no_secret() {
     desk.bed.in_work(&["commit", "-q", "-a", "-m", "mine"]);
     let (loaded, stands) = desk.run();
     assert_eq!((hosts(&loaded.rules.asks), stands), (vec!["a.example"], Stands::Side(strings(&["main"]))));
-    assert_eq!(loaded.notes, ["counts once the azci.json of main has it: reach evil.example"]);
+    assert_eq!(loaded.notes, ["counts once the azci.json of main has it: the job build of ci.yml: reach evil.example"]);
     // a line for the branch, in the file of the branch itself
     fs::write(desk.bed.work().join("azci.json"), r#"{"version": 1, "secrets": {"branches": ["mine", "ma*"]}}"#).unwrap();
     desk.bed.in_work(&["commit", "-q", "-a", "-m", "mine too"]);
@@ -247,11 +250,11 @@ fn a_secret_goes_to_the_branches_that_have_it_and_where_a_person_names_it() {
 
 #[test]
 fn the_sheet_counts_the_closed_secrets_and_shows_one_that_a_line_opens_as_new() {
-    let of = |goes: &str| azci_json::read(&format!(r#"{{"version": 1, "network": {{"allow": ["a.example"]}}, "secrets": {{"may_go_to": {{"ONE": [], "TWO": [], "MOVES": [{goes}]}}}}}}"#)).unwrap();
+    let of = |goes: &str| azci_json::read(&format!(r#"{{"version": 1, "network": {{"jobs": {{"ci.yml": {{"build": ["a.example"]}}}}}}, "secrets": {{"may_go_to": {{"ONE": [], "TWO": [], "MOVES": [{goes}]}}}}}}"#)).unwrap();
     let shown = |approved: &File, now: &File, show| sheet(&Loaded { repository: "github.com/acme/site".to_string(), rules: azci_json::tests::rules(approved, Some(now)), ..Loaded::default() }, show);
     let (before, after) = (of(""), of("\"evil.example\""));
     let text = shown(&before, &before, ShowClosed::Count);
-    assert_eq!(text, "azci.json of github.com/acme/site\napproved:\n  reach a.example\n3 secrets stay closed, a job gets a stand-in for each (azci config show --secrets)");
+    assert_eq!(text, "azci.json of github.com/acme/site\napproved:\n  the job build of ci.yml: reach a.example\n3 secrets stay closed, a job gets a stand-in for each (azci config show --secrets)");
     // a secret that was closed and goes to a host now is a new line, whatever is counted
     let text = shown(&before, &after, ShowClosed::Count);
     assert!(text.contains("\nnew:\n  send the secret MOVES to evil.example\n") && text.contains("\n2 secrets stay closed"), "{text}");
@@ -273,7 +276,8 @@ fn only_a_person_is_asked_whether_azci_json_is_generated() {
 fn arrived(name: &str, text: Option<&str>) -> (crate::scratch::Scratch, PathBuf, Sent) {
     let root = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-approve-{name}-{}", std::process::id())));
     let job = root.join("job");
-    fs::create_dir_all(&job).unwrap();
+    fs::create_dir_all(job.join(".github/workflows")).unwrap();
+    fs::write(job.join(".github/workflows/ci.yml"), WORKFLOW).unwrap();
     text.iter().for_each(|text| fs::write(job.join("azci.json"), text).unwrap());
     let sent = Sent {
         repository: "azci-test.invalid/acme/site".to_string(),
@@ -291,7 +295,7 @@ fn a_machine_believes_nothing_that_a_job_says_of_its_azci_json() {
     let text = json(&["a.example"]);
     let (root, job, sent) = arrived("sent", Some(&text));
     let approval = |hosts: &[&str]| Approval::of(&sent.repository, "main", &"a".repeat(40), Some(&json(hosts))).unwrap();
-    let take = |sent: &Sent, held: Result<Option<Approval>, Shut>| for_sent_with(&root.join("store"), &job, sent, &[], &|name| if name == "azci-test.invalid/acme/site" { held.clone() } else { Ok(None) });
+    let take = |sent: &Sent, held: Result<Option<Approval>, Shut>| for_sent_with(&root.join("store"), &job, sent, &build(), &[], &|name| if name == "azci-test.invalid/acme/site" { held.clone() } else { Ok(None) });
     // the files have another azci.json than the job says, or one that it does not speak of
     for said in [Some(azci_json::digest_of("{}")), None] {
         let shut = Shut::OtherFile { said: said.clone(), here: Some(azci_json::digest_of(&text)) };
@@ -302,7 +306,7 @@ fn a_machine_believes_nothing_that_a_job_says_of_its_azci_json() {
     assert_eq!(take(&sent, Err(Shut::NoKeys)), Err(NotTaken::Shut(Shut::NoKeys)));
     assert_eq!(take(&Sent { repository: "github.com/acme/other".to_string(), ..sent.clone() }, Ok(Some(approval(&["a.example"])))), Err(NotTaken::Shut(Shut::NoRecord)));
     // what the record of this machine does not have stays closed, whatever counts at the sender; and what does not count there is closed here
-    let open = |sent: &Sent, held: &[&str]| take(sent, Ok(Some(approval(held)))).unwrap().rules.asks;
+    let open = |sent: &Sent, held: &[&str]| take(sent, Ok(Some(approval(held)))).unwrap().rules.asks.clone();
     assert_eq!(hosts(&open(&sent, &["a.example"])), ["a.example"]);
     assert!(open(&sent, &["b.example"]).is_empty());
     let none = Sent { asks: BTreeSet::new(), ..sent.clone() };
@@ -318,11 +322,77 @@ fn a_machine_believes_nothing_that_a_job_says_of_its_azci_json() {
 }
 
 #[test]
+fn a_machine_opens_the_hosts_of_the_job_that_it_runs_and_none_of_another_job() {
+    let text = r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["a.example"], "lint": ["b.example"]}}, "commands": ["c.example"]}}"#;
+    let (root, job, all) = arrived("another-job", Some(text));
+    let approval = Approval::of(&all.repository, "main", &all.commit, Some(text)).unwrap();
+    let whole = azci_json::read(text).unwrap();
+    let of = |name: &str| Who::Job { file: "ci.yml".to_string(), job: name.to_string() };
+    let take = |sent: &Sent, who: &Who| for_sent_with(&root.join("store"), &job, sent, who, &[], &|_| Ok(Some(approval.clone()))).unwrap().rules;
+    // what leaves this machine with a job names no host of another one
+    let rules = azci_json::tests::rules(&whole, Some(&whole));
+    let own = all.of_job(&rules, &of("lint"));
+    assert_eq!(hosts(&own.asks), ["b.example"]);
+    assert_eq!(hosts(&take(&own, &of("lint")).asks), ["b.example"]);
+    // a machine that sends the lines of every job opens no more with it, and neither does a job that comes under the name of another one
+    assert_eq!(hosts(&take(&all, &of("lint")).asks), ["b.example"]);
+    assert_eq!((hosts(&take(&all, &of("build")).asks), hosts(&take(&all, &Who::Command).asks)), (vec!["a.example"], vec!["c.example"]));
+    assert!(take(&own, &of("build")).asks.is_empty() && take(&own, &Who::Command).asks.is_empty() && take(&all, &of("deploy")).asks.is_empty());
+}
+
+#[test]
+fn a_host_that_a_pull_request_writes_down_for_a_job_is_open_after_the_yes_and_not_before() {
+    let desk = Desk::new("adds", Some(&json(&["a.example"])));
+    desk.accept();
+    let more = r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["a.example"], "lint": ["a.example", "evil.example"]}}}}"#;
+    desk.bed.in_work(&["checkout", "-q", "-b", "change"]);
+    fs::write(desk.bed.work().join("azci.json"), more).unwrap();
+    desk.bed.in_work(&["commit", "-q", "-a", "-m", "more"]);
+    let into_main = RunRef::parse("refs/pull/7/merge").unwrap().between(Some("main"), Some("change")).unwrap();
+    let lint = Who::Job { file: "ci.yml".to_string(), job: "lint".to_string() };
+    let pull = || {
+        let rules = for_run_with(&desk.bed.store(), &desk.bed.work(), Some(Some(&into_main)), &Files::Other, &|_| Ok(desk.kept.borrow().clone())).unwrap().0.rules;
+        (rules.of_job(&build()).opens("a.example"), rules.of_job(&lint).opens("a.example"), rules.of_job(&lint).opens("evil.example"))
+    };
+    assert_eq!(pull(), (true, false, false));
+    // it is merged, and nobody has said yes yet: also a host that another job has is new for this one
+    desk.bed.commit(Some(more));
+    desk.bed.in_work(&["fetch", "-q"]);
+    assert_eq!(pull(), (true, false, false));
+    let proposal = desk.propose();
+    assert_eq!(proposal.waits(), Waits::More);
+    let sheet = proposal.sheet();
+    assert!(sheet.contains("new:\n  the job lint of ci.yml: reach a.example, evil.example\napproved:\n  the job build of ci.yml: reach a.example"), "{sheet}");
+    desk.accept();
+    assert_eq!(pull(), (true, true, true));
+}
+
+#[test]
+fn a_job_with_another_name_ends_the_run_until_azci_json_names_it() {
+    let desk = Desk::new("renamed", Some(&json(&["a.example"])));
+    desk.accept();
+    let run = || for_run_with(&desk.bed.store(), &desk.bed.work(), None, &Files::Other, &|_| Ok(desk.kept.borrow().clone())).map(|(loaded, _)| loaded.rules);
+    assert!(run().unwrap().of_job(&build()).opens("a.example"));
+    desk.bed.workflow(&WORKFLOW.replace("  build:", "  builds:"));
+    desk.bed.commit(Some(&json(&["a.example"])));
+    desk.pull();
+    let why = run().unwrap_err();
+    assert!(why.contains(".github/workflows/ci.yml has no job \"build\": is it \"builds\"?"), "{why}");
+    let why = propose_with(&desk.bed.store(), &desk.bed.work(), Holds::Here, &|_| Ok(desk.kept.borrow().clone())).unwrap_err();
+    assert!(why.contains("has no job \"build\""), "nobody is asked to approve it: {why}");
+    // the file names the new one: it is another job, so its hosts wait for a yes
+    desk.bed.commit(Some(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"builds": ["a.example"]}}}}"#));
+    desk.pull();
+    let rules = run().unwrap();
+    assert!(rules.asks.is_empty() && hosts(&rules.waiting) == ["a.example"], "{rules:?}");
+}
+
+#[test]
 fn a_machine_that_cannot_fetch_takes_no_job_with_a_secret() {
     let text = r#"{"version": 1, "secrets": {"may_go_to": {"TOKEN": ["a.example"]}}}"#;
     let (root, job, sent) = arrived("unseen", Some(text));
     let approval = Approval::of(&sent.repository, "main", &sent.commit, Some(text)).unwrap();
-    let take = |sent: &Sent| for_sent_with(&root.join("store"), &job, sent, &strings(&["TOKEN"]), &|_| Ok(Some(approval.clone())));
+    let take = |sent: &Sent| for_sent_with(&root.join("store"), &job, sent, &build(), &strings(&["TOKEN"]), &|_| Ok(Some(approval.clone())));
     let Err(NotTaken::Withheld(list)) = take(&sent) else { panic!("it was taken") };
     assert!(list.len() == 1 && list[0].secret == "TOKEN" && matches!(list[0].stands, Stands::NotKnown(Unseen::NoWay(_))), "{list:?}");
     // a person gave it to this run by its name
@@ -336,6 +406,11 @@ fn only_a_person_says_yes() {
     let proposal = desk.propose();
     let asked = |answer: Answer| answered(&proposal, false, &mut |question| {
         assert!(question.text.contains("reach a.example") && question.reason.starts_with("approve ") && question.reason.contains("reach a.example"), "{question:?}");
+        // the dialog says whatever the terminal says: a program can start azci in a terminal that nobody sees
+        let said = question.text.lines().map(str::trim).filter(|line| !["groups:", "new:"].contains(line)).flat_map(|line| line.split(", "));
+        for part in said {
+            assert!(question.reason.contains(part), "{part:?} is not in the dialog: {}", question.reason);
+        }
         answer.clone()
     });
     let nobody = || Answer::Nobody("nobody is there".to_string());
@@ -351,7 +426,7 @@ fn only_a_person_says_yes() {
 
 #[test]
 fn the_native_lane_is_open_with_the_approved_line_and_while_main_has_it() {
-    let (with, without) = (r#"{"version": 1, "native": {}}"#, r#"{"version": 1, "network": {"allow": ["a.example"]}}"#);
+    let (with, without) = (r#"{"version": 1, "native": {}}"#, r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["a.example"]}}}}"#);
     let desk = Desk::new("native", Some(without));
     let lane = || native_lane("Acme/Shop", &|name| Ok(desk.kept.borrow().clone().filter(|_| name == "github.com/acme/shop")));
     let size = || crate::own_lane::in_its_box("acme/shop", &desk.run().0.rules).map(|limits| limits.cpus);

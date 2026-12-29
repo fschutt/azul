@@ -4,8 +4,9 @@
 //! the web), it answers `None`, and so does a desktop library built without the `debug-server` feature:
 //! an app that needs the server finds out here, not by a connection that is refused.
 
-/// `http://127.0.0.1:<port>/` of the running debug server, with `?key=<key>` when the app's config
-/// asked for a key (`RemoteControlConfig::require_key`); `None` when no debug server runs.
+/// A link to the running debug server, `http://127.0.0.1:<port>/?enter=<word>`; `None` when no debug server
+/// runs. Each call makes a new one: it works once, and for one minute, so ask for it when the person opens
+/// or copies it.
 #[cfg(az_desktop)]
 #[must_use]
 pub fn running_address() -> azul_css::OptionString {

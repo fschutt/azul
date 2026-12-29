@@ -297,7 +297,7 @@ fn az_w7_the_short_names_and_other_spellings_of_a_protected_folder_are_refused_l
 #[test]
 fn c6c_the_syncs_one_create_makes_a_folder_only_for_a_name_the_full_rows_admit() {
     use crate::sync::{
-        names::{make_parent_of, walk_entry, walk_record, Policy},
+        names::{make_parent_of, walk_entry, walk_record, ways, NoPlace, Policy},
         root::unprobed_volume,
     };
     use azul_storage::{
@@ -323,9 +323,9 @@ fn c6c_the_syncs_one_create_makes_a_folder_only_for_a_name_the_full_rows_admit()
     for volume in [Volume::default(), unprobed_volume()] {
         let policy = Policy::here(volume);
         for key in refused {
-            let walked = make_parent_of(&tree, &policy, key);
+            let walked = make_parent_of(&ways(&tree), &policy, key, &|_, _| Ok(()));
             assert!(
-                matches!(walked, Err(BeneathError::BadName(_))),
+                matches!(walked, Err(NoPlace::Disk(BeneathError::BadName(_)))),
                 "{key:?} on {volume:?}"
             );
         }
@@ -335,8 +335,8 @@ fn c6c_the_syncs_one_create_makes_a_folder_only_for_a_name_the_full_rows_admit()
     for key in ["docs/CON", "a/nul.txt", "x/aux"] {
         assert!(
             matches!(
-                make_parent_of(&tree, &strict, key),
-                Err(BeneathError::BadName(_))
+                make_parent_of(&ways(&tree), &strict, key, &|_, _| Ok(())),
+                Err(NoPlace::Disk(BeneathError::BadName(_)))
             ),
             "{key:?}"
         );
@@ -348,7 +348,7 @@ fn c6c_the_syncs_one_create_makes_a_folder_only_for_a_name_the_full_rows_admit()
     );
     // A name the rows admit is made with its folders, and the name is the last one.
     let policy = Policy::here(Volume::default());
-    let (dir, name) = make_parent_of(&tree, &policy, "docs/2026/a.txt").unwrap();
+    let (dir, name) = make_parent_of(&ways(&tree), &policy, "docs/2026/a.txt", &|_, _| Ok(())).unwrap();
     assert_eq!(name, "a.txt");
     assert!(dir.path().ends_with("docs/2026"), "{:?}", dir.path());
     // What is on the disk is walked to, never made: a missing folder stays missing, whatever the

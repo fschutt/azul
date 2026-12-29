@@ -2,13 +2,9 @@
 
 use super::*;
 
-/// The words in English: a test thread has no window.
-fn en() {
-}
-
 #[test]
 fn sizes_read_in_decimal_units_with_one_decimal() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(bytes(0), "0 B");
     assert_eq!(bytes(999), "999 B");
     assert_eq!(bytes(1_000), "1.0 kB");
@@ -21,7 +17,7 @@ fn sizes_read_in_decimal_units_with_one_decimal() {
 
 #[test]
 fn a_rate_is_bytes_per_second() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(rate(46_153_846.1), "46.2 MB/s");
     assert_eq!(rate(0.0), "0 B/s");
     assert_eq!(rate(f64::NAN), "0 B/s", "no rate is no rate");
@@ -29,7 +25,7 @@ fn a_rate_is_bytes_per_second() {
 
 #[test]
 fn a_duration_reads_in_its_largest_two_units() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(duration(0), "0 s");
     assert_eq!(duration(4), "4 s");
     assert_eq!(duration(95), "1 min 35 s");
@@ -40,7 +36,7 @@ fn a_duration_reads_in_its_largest_two_units() {
 
 #[test]
 fn an_age_says_how_long_ago() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(ago(1_000, 1_004), "4 s ago");
     assert_eq!(ago(1_000, 1_000), "just now");
     assert_eq!(ago(1_000, 990), "just now", "a clock behind the answer is not the future");
@@ -49,7 +45,7 @@ fn an_age_says_how_long_ago() {
 
 #[test]
 fn utc_times_come_from_unix_seconds() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(civil_from_days(0), (1970, 1, 1));
     assert_eq!(civil_from_days(-1), (1969, 12, 31));
     assert_eq!(civil_from_days(19_723), (2024, 1, 1));
@@ -62,7 +58,7 @@ fn utc_times_come_from_unix_seconds() {
 
 #[test]
 fn shares_and_milliseconds() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(percent(0.012), "1.2 %");
     assert_eq!(percent(0.52), "52.0 %");
     assert_eq!(percent(f64::INFINITY), "-");
@@ -73,7 +69,7 @@ fn shares_and_milliseconds() {
 
 #[test]
 fn an_amount_is_euro_and_cents() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(eur(499), "EUR 4.99");
     assert_eq!(eur(0), "EUR 0.00");
     assert_eq!(eur(1_299), "EUR 12.99");

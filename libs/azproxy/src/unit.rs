@@ -7,6 +7,8 @@
 //! instance ([`Instance`]) and has names of its own, made from its name: the service, the user, the state folder and
 //! the settings file.
 
+use std::path::{Path, PathBuf};
+
 use azdrive_cli::tools::exit::Failure;
 use azlin_sdt::proxy::valid_instance;
 
@@ -99,6 +101,18 @@ impl Instance {
         }
     }
 
+    /// The instance that has this state folder on the server where this program runs: `/var/lib/azproxy-shop` is `shop`, and `/home/ada/.local/share/azproxy`
+    /// is the default one as a service of the user with the home `/home/ada`. `None` for a folder that no install makes, for example the one of a trial.
+    #[must_use]
+    pub fn of_root(root: &Path, home: Option<&Path>) -> Option<Instance> {
+        let name = match root.file_name()?.to_str()?.strip_prefix("azproxy")? {
+            "" => None,
+            rest => Some(rest.strip_prefix('-')?),
+        };
+        let instance = Instance::new(name).ok()?;
+        [Mode::System, Mode::User].into_iter().map(|mode| instance.clone().in_mode(mode)).find(|one| in_home(&one.root(), home).as_deref() == Some(root))
+    }
+
     /// The same instance installed in `mode`.
     #[must_use]
     pub fn in_mode(self, mode: Mode) -> Instance {
@@ -126,6 +140,14 @@ impl Instance {
     #[must_use]
     pub fn service(&self) -> String {
         format!("azproxy{}.service", self.suffix())
+    }
+
+    /// The name of the service of the watch (`azproxy alert on`): `alert-azproxy.service`, for the instance `shop` `alert-azproxy-shop.service`. Its unit
+    /// lies beside the one of the proxy. It begins with another word because the proxies of a server are found by the names `azproxy.service` and
+    /// `azproxy-NAME.service`: a watch with such a name counts as a second proxy, and an update stops when it finds two.
+    #[must_use]
+    pub fn watch_service(&self) -> String {
+        format!("alert-{}", self.service())
     }
 
     /// The user and the group of a service of the system. A service of the user runs as the user that signs in.
@@ -244,6 +266,15 @@ impl Instance {
             Mode::System => name,
             Mode::User => format!("{name} --mode user"),
         }
+    }
+}
+
+/// A path of an [`Instance`] on the server itself, where `$HOME` is the folder `home`. `None` for a path in a home that is not known.
+#[must_use]
+pub fn in_home(path: &str, home: Option<&Path>) -> Option<PathBuf> {
+    match path.strip_prefix("$HOME/") {
+        Some(rest) => Some(home?.join(rest)),
+        None => Some(PathBuf::from(path)),
     }
 }
 

@@ -19,16 +19,19 @@ everything checked holds.
 """
 import base64, json, os, re, subprocess, sys, tempfile, time, urllib.request
 
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import debug_key  # noqa: E402
+
 
 def post(port, body, timeout=60):
     req = urllib.request.Request(f"http://127.0.0.1:{port}/", data=json.dumps(body).encode(), method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with debug_key.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
 
 class Sim:
     def __init__(self, binary, zoom, port, window):
-        env = dict(os.environ, AZ_DEBUG=str(port), AZ_MODE="dark")
+        env = dict(os.environ, **debug_key.env(port), AZ_MODE="dark")
         if not window:
             env["AZ_BACKEND"] = "headless"
         self.port = port
@@ -37,7 +40,7 @@ class Sim:
         self.proc = subprocess.Popen([binary, "--zoom", zoom, "--trace"], env=env, stdout=self.log, stderr=subprocess.STDOUT)
         for _ in range(300):
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1).read()
+                debug_key.urlopen(f"http://127.0.0.1:{port}/health", timeout=1).read()
                 break
             except Exception:
                 time.sleep(0.1)

@@ -2,7 +2,7 @@
 # `azul-doc l10n sync-mirrors` writes this file. The English is not edited here: change its source and write the file again.
 
 app-calendar-s1-title = Week view at a glance
-app-calendar-s1-text-1 = Switch between Day, Work Week, Week, Month, Schedule, and List views. Click or drag on the grid to add an event.
+app-calendar-s1-text-1 = Switch between Day, Work Week, Week, Month, Timeline, and List views. Click or drag on the grid to add an event.
 app-calendar-s1-alt-1 = Weekly calendar view on a phone showing color-coded events.
 app-calendar-s1-alt-2 = Desktop Week view with date navigator and calendar list on the left.
 app-calendar-s2-title = Month view and calendars

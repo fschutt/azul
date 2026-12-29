@@ -13,6 +13,7 @@
 //! here say. The first two get [`NOT_IN_SUBMODULES`], a fetch gets [`FETCH`], and `git add` of a checkout is not used.
 
 use std::{
+    collections::BTreeSet,
     ffi::{OsStr, OsString},
     fmt, fs,
     io::{self, Read, Write},
@@ -22,7 +23,12 @@ use std::{
     time::Duration,
 };
 
-use crate::git_config::{Fault, Settings};
+use azlin_run_program::{Cap, End, Env, Input, Output, Program, Run, Time, Zeroizing};
+
+use crate::{
+    git_config::{Fault, Setting, Settings},
+    owner::{self, Account},
+};
 
 /// For `git status` and `git diff`: a submodule is judged by the commit it is at, and no git looks into its files.
 pub static NOT_IN_SUBMODULES: &str = "--ignore-submodules=dirty";
@@ -32,6 +38,8 @@ pub static FETCH: [&str; 4] = ["fetch", "--quiet", "--no-recurse-submodules", "-
 /// The most that is read of a settings file, and of the small files that name a folder or a commit.
 const LARGEST_SETTINGS: u64 = 4 << 20;
 const LARGEST_NAME: u64 = 16 << 10;
+/// The most addresses of the remotes of one repository. A rule of the settings can make a long one of each: `insteadOf`.
+const MOST_ADDRESSES: usize = 10_000;
 /// What another git left behind that was ended while it wrote a ref of azci.
 const STALE: Duration = Duration::from_secs(60);
 /// The parts of a split index that are taken along.
@@ -53,7 +61,9 @@ pub enum Trouble {
     /// The repository keeps its refs in a table, and this is not done there.
     RefTable { at: PathBuf, what: OfATable },
     /// It belongs to this other user of the machine. git does not open it either.
-    OfAnother { at: PathBuf, owner: u32 },
+    OfAnother { at: PathBuf, owner: Account },
+    /// The system does not say whom it belongs to, so it is taken for one of somebody else.
+    OwnerNotRead { at: PathBuf, why: String },
     /// The settings say that it is kept in a way that this file does not know.
     Newer { at: PathBuf, what: String },
     /// There is no git on this machine.
@@ -88,6 +98,9 @@ impl fmt::Display for Trouble {
             Trouble::RefTable { at, what: OfATable::Write } => write!(to, "{}: azci writes no ref into a repository whose refs are in a table (extensions.refStorage)", at.display()),
             Trouble::OfAnother { at, owner } => {
                 write!(to, "{} belongs to another user of this machine ({owner}). If you trust it: git config --global --add safe.directory '{}'", at.display(), at.display())
+            }
+            Trouble::OwnerNotRead { at, why } => {
+                write!(to, "whom {} belongs to cannot be read ({why}). If you trust it: git config --global --add safe.directory '{}'", at.display(), at.display())
             }
             Trouble::Newer { at, what } => write!(to, "{}: azci does not know this kind of repository ({what})", at.display()),
             Trouble::NoGit => write!(to, "this machine has no git"),
@@ -234,6 +247,45 @@ pub fn out(command: &mut Command) -> Result<Vec<u8>, Trouble> {
         return Ok(done.stdout);
     }
     Err(Trouble::Ended { word: word_of(command), code: done.status.code(), said: String::from_utf8_lossy(&done.stderr).trim().to_string() })
+}
+
+/// How long a git may work on a list or a text that it is given. It is there for one that would never end: in this time git reads and packs some 100 GB.
+const LONGEST: Duration = Duration::from_secs(30 * 60);
+/// The most that such a git prints: a list with a line for each file of a very large checkout is a tenth of it.
+const MOST_PRINTED: usize = 256 << 20;
+
+/// Runs a git of this file that reads `input`: what it printed.
+///
+/// git answers while it still reads. Whoever writes all of the input first and reads after that waits without end once both pipes are full, for example
+/// at `check-attr` with some thousand names of files. Here both go on at the same time.
+pub fn fed(command: &Command, input: &[u8]) -> Result<Vec<u8>, Trouble> {
+    fed_within(command, input, LONGEST)
+}
+
+fn fed_within(command: &Command, input: &[u8], longest: Duration) -> Result<Vec<u8>, Trouble> {
+    let env = Env::WholeOfThePerson { because: "`started` has taken out what git must not get, and that is taken out below" };
+    let mut run = Run::new(Program::named(&command.get_program().to_string_lossy()), command.get_args(), env, Time::AtMost(longest));
+    for (name, value) in command.get_envs() {
+        run = match value {
+            Some(value) => run.variable(name, value),
+            None => run.without(name),
+        };
+    }
+    if let Some(folder) = command.get_current_dir() {
+        run = run.folder(folder);
+    }
+    // half a list would be taken for all of it
+    let whole = Output::Kept(Cap::first(MOST_PRINTED).ends_over());
+    let ran = run.input(Input::Bytes(Zeroizing::new(input.to_vec()))).out(whole).run().map_err(|why| not_started(&why.into()))?;
+    let ended = |code, said| Trouble::Ended { word: word_of(command), code, said };
+    match ran.end {
+        End::Code(0) => match ran.out.whole() {
+            Ok(_) => Ok(ran.out.bytes),
+            Err(rest) => Err(ended(Some(0), format!("not all of its answer was read ({rest:?})"))),
+        },
+        End::Code(code) => Err(ended(Some(code), ran.err.text().trim().to_string())),
+        end @ (End::Signal(_) | End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_)) => Err(ended(None, format!("it {end}"))),
+    }
 }
 
 /// [`out`] as text without the blanks around it.
@@ -393,9 +445,9 @@ fn of_the_person(folder: &Path, real: &Settings) -> Result<Settings, Trouble> {
 fn question_of_the_person(folder: &Path, real: &Settings) -> Result<(Shadow, Command), Trouble> {
     let shadow = Shadow::new()?;
     let mut known = Settings::default();
-    for remote in real.parts("remote") {
-        real.all("remote", Some(remote), "url").into_iter().filter_map(|one| one.value.as_deref()).for_each(|url| known.put("remote", Some(remote), "url", url));
-    }
+    // git asks for the addresses of all remotes together, and prints the name of the remote before each
+    let urls = real.0.iter().filter(|one| one.section == "remote" && one.part.is_some() && one.name == "url").filter_map(|one| one.value.as_deref());
+    urls.for_each(|url| known.put("remote", Some("any"), "url", url));
     shadow.filled(&known, None, "ref: refs/heads/main\n")?;
     let refs = shadow.0.join("refs");
     fs::create_dir(&refs).map_err(broken(&refs))?;
@@ -406,8 +458,11 @@ fn question_of_the_person(folder: &Path, real: &Settings) -> Result<(Shadow, Com
 
 /// The rules of settings that say one address for another: `[url "git@github.com:"] insteadOf = gh:`.
 fn rules(settings: &Settings) -> Vec<(&str, &str)> {
-    let of = |base| settings.all("url", Some(base), "insteadof").into_iter().filter_map(move |one| one.value.as_deref().map(|start| (start, base)));
-    settings.parts("url").into_iter().flat_map(of).collect()
+    let mut found = Vec::new();
+    for (base, all) in settings.by_part("url") {
+        found.extend(all.into_iter().filter(|one| one.name == "insteadof").filter_map(|one| one.value.as_deref()).map(|start| (start, base)));
+    }
+    found
 }
 
 /// An address by these rules: the one with the longest start counts, as for git.
@@ -674,36 +729,45 @@ fn found(from: &Path) -> Result<Found, Trouble> {
     Err(Trouble::NoRepository(from.to_path_buf()))
 }
 
-/// Refuses a repository of another user of the machine, as git does: who made it says what it holds. One of root counts, and so does one that the settings
-/// of the person name (`safe.directory`).
-#[cfg(unix)]
+/// Refuses a repository of another user of the machine, as git does: who made it says what it holds. One of the system counts (root; on Windows the
+/// administrators too), and so does one that the settings of the person name (`safe.directory`).
 fn owned(found: &Found) -> Result<(), Trouble> {
-    use std::os::unix::fs::MetadataExt;
-    let owner = |at: &Path| fs::symlink_metadata(at).map(|meta| meta.uid()).map_err(broken(at));
-    // a folder made just now belongs to who asks
-    let me = owner(&Shadow::new()?.0)?;
-    let caller = std::env::var("SUDO_UID").ok().and_then(|text| text.parse::<u32>().ok()).filter(|_| me == 0);
-    let link = found.top.as_ref().map(|top| top.join(".git"));
-    for at in [found.top.as_ref(), link.as_ref(), Some(&found.folder), Some(&found.common)].into_iter().flatten() {
-        let owner = owner(at)?;
-        if ![Some(me), Some(0), caller].contains(&Some(owner)) {
-            let named = found.top.as_ref().unwrap_or(&found.folder);
-            let person = of_the_person(&found.folder, &Settings::default())?;
-            return if is_safe(&person, named) { Ok(()) } else { Err(Trouble::OfAnother { at: named.clone(), owner }) };
-        }
-    }
-    Ok(())
+    owned_by(found, &ours(found)?, &owner::of, &|named| Ok(is_safe(&of_the_person(&found.folder, &Settings::default())?, named)))
 }
 
-/// On Windows the owner of a folder is not looked at.
-#[cfg(not(unix))]
-fn owned(_found: &Found) -> Result<(), Trouble> {
+/// The accounts of who asks. Under `sudo` that is the user who typed it, too.
+#[cfg(not(windows))]
+fn ours(_found: &Found) -> Result<Vec<Account>, Trouble> {
+    // a folder made just now belongs to who asks
+    let new = Shadow::new()?;
+    let me = owner::of(&new.0).map_err(broken(&new.0))?;
+    let caller = std::env::var("SUDO_UID").ok().and_then(|text| text.parse::<u32>().ok()).filter(|_| me.is_of_the_system()).map(Account::user);
+    Ok(std::iter::once(me).chain(caller).collect())
+}
+
+#[cfg(windows)]
+fn ours(found: &Found) -> Result<Vec<Account>, Trouble> {
+    let not_read = |why: io::Error| Trouble::OwnerNotRead { at: found.top.as_ref().unwrap_or(&found.folder).clone(), why: format!("azci does not know who runs it: {why}") };
+    owner::me().map(|me| vec![me]).map_err(not_read)
+}
+
+/// The judgment of [`owned`]. An owner that cannot be read is nobody we know: it is refused like another user.
+fn owned_by(found: &Found, ours: &[Account], owner: &dyn Fn(&Path) -> io::Result<Account>, is_named_safe: &dyn Fn(&Path) -> Result<bool, Trouble>) -> Result<(), Trouble> {
+    let named = found.top.as_ref().unwrap_or(&found.folder);
+    let link = found.top.as_ref().map(|top| top.join(".git"));
+    for at in [found.top.as_ref(), link.as_ref(), Some(&found.folder), Some(&found.common)].into_iter().flatten() {
+        let trouble = match owner(at) {
+            Ok(owner) if owner.is_of_the_system() || ours.contains(&owner) => continue,
+            Ok(owner) => Trouble::OfAnother { at: named.clone(), owner },
+            Err(why) => Trouble::OwnerNotRead { at: named.clone(), why: format!("{}: {why}", at.display()) },
+        };
+        return if is_named_safe(named)? { Ok(()) } else { Err(trouble) };
+    }
     Ok(())
 }
 
 /// Whether the settings of the person say that a repository is safe: by its folder, by one above it (`/srv/*`) or all of them (`*`). An empty one takes
 /// back what stands before it.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn is_safe(person: &Settings, at: &Path) -> bool {
     let is_named = |name: &str| {
         let (name, is_above) = name.strip_suffix("/*").map_or((name, false), |name| (name, true));
@@ -832,7 +896,7 @@ impl Repository {
 
     /// Whether it was cloned without all of its files.
     pub fn is_partial(&self) -> bool {
-        self.settings.last("extensions", None, "partialclone").is_some() || self.remotes().iter().any(|remote| self.settings.is_on("remote", Some(remote), "promisor") == Some(true))
+        self.settings.last("extensions", None, "partialclone").is_some() || self.has_remote("promisor", |one| one.is_on() == Some(true))
     }
 
     /// Whether it was cloned without its whole history (`--depth`).
@@ -842,7 +906,12 @@ impl Repository {
 
     /// Whether it was cloned without the folders of its commits (`--filter=tree:0`).
     pub fn lacks_folders(&self) -> bool {
-        self.remotes().iter().any(|remote| self.settings.last("remote", Some(remote), "partialclonefilter").is_some_and(|filter| filter.starts_with("tree:")))
+        self.has_remote("partialclonefilter", |one| one.value.as_deref().is_some_and(|filter| filter.starts_with("tree:")))
+    }
+
+    /// Whether the setting `name` of some remote is such a one. Of several for one remote the last one counts.
+    fn has_remote(&self, name: &str, is_such: impl Fn(&Setting) -> bool) -> bool {
+        self.settings.by_part("remote").iter().any(|(_, all)| all.iter().rev().find(|one| one.name == name).is_some_and(|one| is_such(one)))
     }
 
     /// A failure of git here: in a clone that lacks files it says so.
@@ -906,6 +975,17 @@ pub fn out_in(folder: &Path, words: &[&str]) -> Result<Vec<u8>, Trouble> {
     Repository::at(folder)?.out(words)
 }
 
+/// The name of a file out of a list of git, or of a folder. One that is not UTF-8 is an error that shows its bytes. With a stand-in for what cannot be read, two
+/// files could have one name, and nobody would look at the second.
+pub fn file_name(bytes: &[u8]) -> Result<&str, String> {
+    std::str::from_utf8(bytes).map_err(|_| format!("the name of the file \"{}\" is not UTF-8.\nNext: rename the file", bytes.escape_ascii()))
+}
+
+/// The names in a list that git made with `-z`: a zero byte stands behind each.
+pub fn file_names(list: &[u8]) -> Result<Vec<&str>, String> {
+    list.split(|byte| *byte == 0).filter(|name| !name.is_empty()).map(file_name).collect()
+}
+
 /// [`out_in`] as text without the blanks around it.
 pub fn line_in(folder: &Path, words: &[&str]) -> Result<String, Trouble> {
     Repository::at(folder)?.line(words)
@@ -920,6 +1000,9 @@ fn settings_in(common: &Path, folder: &Path) -> Result<Settings, Trouble> {
     let mut settings = Settings(read(common.join("config"))?);
     if settings.is_on("extensions", None, "worktreeconfig") == Some(true) {
         settings.0.extend(read(folder.join("config.worktree"))?);
+    }
+    if settings.0.iter().filter(|one| one.section == "remote" && ["url", "pushurl"].contains(&one.name.as_str())).count() > MOST_ADDRESSES {
+        return Err(Trouble::Broken { at: common.join("config"), why: format!("the remotes have more than {MOST_ADDRESSES} addresses") });
     }
     Ok(settings)
 }
@@ -963,18 +1046,18 @@ fn settings_for_git(real: &Settings, person: &Settings, files: Files, whose: Who
     }
     // The part of a remote that says where it is. No program of it (`uploadpack`, `vcs`) and no proxy.
     let (own_rules, more) = (rules(real), rules(person));
-    for remote in real.parts("remote") {
+    for (remote, all) in real.by_part("remote") {
         for name in ["url", "pushurl"] {
-            for url in real.all("remote", Some(remote), name).into_iter().filter_map(|one| one.value.as_deref()) {
+            for url in all.iter().filter(|one| one.name == name).filter_map(|one| one.value.as_deref()) {
                 let short = || is_short(url).then(|| by_rules(url, &more)).flatten();
                 own.put("remote", Some(remote), name, &by_rules(url, &own_rules).or_else(short).unwrap_or_else(|| url.to_string()));
             }
         }
-        real.all("remote", Some(remote), "fetch").into_iter().filter_map(|one| one.value.as_deref()).for_each(|rule| own.put("remote", Some(remote), "fetch", rule));
+        all.iter().filter(|one| one.name == "fetch").filter_map(|one| one.value.as_deref()).for_each(|rule| own.put("remote", Some(remote), "fetch", rule));
     }
-    for branch in real.parts("branch") {
+    for (branch, all) in real.by_part("branch") {
         for name in ["remote", "merge"] {
-            real.all("branch", Some(branch), name).into_iter().filter_map(|one| one.value.as_deref()).for_each(|value| own.put("branch", Some(branch), name, value));
+            all.iter().filter(|one| one.name == name).filter_map(|one| one.value.as_deref()).for_each(|value| own.put("branch", Some(branch), name, value));
         }
     }
     if whose == Whose::Person {
@@ -1174,15 +1257,15 @@ impl LeftOut {
     }
 
     /// A setting for logins of the repository, by its name. The address in it can hold one too.
-    fn in_repository(one: &crate::git_config::Setting) -> LeftOut {
-        let plain = |part: &String| match part.split_once("://") {
+    fn in_repository(one: &Setting) -> LeftOut {
+        let plain = |part: &str| match part.split_once("://") {
             Some((way, rest)) => {
                 let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
                 format!("{way}://{}{path}", host.rsplit('@').next().unwrap_or(host))
             }
             None => part.rsplit('@').next().unwrap_or(part).to_string(),
         };
-        LeftOut::InRepository(one.part.as_ref().map(plain).map_or_else(|| format!("{}.{}", one.section, one.name), |part| format!("{}.{part}.{}", one.section, one.name)))
+        LeftOut::InRepository(one.part.as_deref().map(plain).map_or_else(|| format!("{}.{}", one.section, one.name), |part| format!("{}.{part}.{}", one.section, one.name)))
     }
 }
 
@@ -1232,8 +1315,9 @@ impl Repository {
         if has_ssh(&person) || has_ssh(&self.settings) {
             left_out.push(LeftOut::SshCommand);
         }
-        let logins = self.settings.0.iter().filter(|one| OF_A_SERVER.iter().any(|(of, names)| *of == one.section && (one.name == "helper" || names.contains(&one.name.as_str()))));
-        left_out.extend(logins.map(LeftOut::in_repository));
+        let logins = self.settings.0.iter().filter(|one| OF_A_SERVER.iter().any(|(of, names)| one.section == *of && (one.name == "helper" || names.contains(&one.name.as_str()))));
+        // each once from the start: a repository can say one long name many times
+        left_out.extend(logins.map(LeftOut::in_repository).collect::<BTreeSet<_>>());
         left_out.sort();
         left_out.dedup();
         Ok(Reached { repository: self, source: Source::Person(address.to_string()), left_out, of_the_person: own })

@@ -1,13 +1,19 @@
 //! Every member of a shared drive can write settings and hooks into a git repository on it, and git starts the programs that they name. These tests copy such
 //! a folder to this computer.
 
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
+
 use azlin_foreign_folder::carried::Layout;
 
 use super::{xfer_local::Versioned, TempDir};
 use crate::{
     ctl::Quiet,
+    transfer::{put_new, NotPut},
     xfer::{plan as make_plan, repositories::What, run, Item, Plan, Report},
-    Drive, LocalDrive,
+    ByteRange, Drive, DriveError, Limit, LocalDrive,
 };
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -102,6 +108,79 @@ fn head_comes_last_and_not_when_a_file_is_missing() {
     assert!(source.get("design/refs/heads/main").is_ok(), "a move takes nothing from a repository that did not come");
 }
 
+/// A drive on which something happens here while it gives a file.
+struct WhileItComes {
+    files: Versioned,
+    then: Box<dyn Fn() + Send + Sync>,
+}
+
+impl crate::DriveDelegate for WhileItComes {
+    fn below(&self) -> &dyn Drive {
+        &self.files
+    }
+    fn get_limited(&self, key: &str, limit: Limit) -> Result<Vec<u8>, DriveError> {
+        (self.then)();
+        self.files.get_limited(key, limit)
+    }
+    fn get_range(&self, key: &str, range: ByteRange) -> Result<Vec<u8>, DriveError> {
+        (self.then)();
+        let bytes = self.files.get(key)?;
+        let end = range.end.map_or(bytes.len(), |last| bytes.len().min(last as usize + 1));
+        Ok(bytes[range.start as usize..end].to_vec())
+    }
+}
+
+crate::delegate_drive!(WhileItComes);
+
+/// What a sync brings into `folder` besides the settings.
+fn bring_the_rest(folder: &Path) {
+    for way in ["HEAD", "objects/01/x", "refs/heads/main"] {
+        let path = folder.join(way);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "ref: refs/heads/main\n").unwrap();
+    }
+}
+
+/// A sync of the same folder brings the rest of the repository while a file is on its way. The question before the transfer knew nothing of it.
+#[test]
+fn a_setting_is_not_written_when_its_folder_became_a_repository_meanwhile() {
+    let large = crate::transfer::CHUNK as usize + 1;
+    for (name, size) in [("config", 20), ("hooks/post-update", 20), ("config", large)] {
+        let bed = Bed::new("xfer-repository-meanwhile");
+        let key = format!("design/{name}");
+        let top = bed.here.local_path("design").unwrap();
+        let folder_here = top.clone();
+        let then = move || bring_the_rest(&folder_here);
+        let source = WhileItComes { files: drive(&[(key.clone(), vec![b'x'; size])]), then: Box::new(then) };
+        let plan = make_plan(&source, &[folder("design/")], &bed.here, "", false, "Copy").unwrap();
+        assert!(!bed.has("design/HEAD"), "it comes with the file and not before");
+        let report = run(&plan, &source, &bed.here, false, &Quiet, &mut |_| {});
+        assert!(matches!(&report.failed[..], [(failed, DriveError::Unsupported(_))] if *failed == key), "{name}, {size}: {report:?}");
+        assert!(bed.has("design/HEAD") && !bed.has(&key), "{name}, {size}");
+        let left = std::fs::read_dir(&top).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let parts: Vec<String> = left.filter(|name| name.starts_with('.')).collect();
+        assert!(parts.is_empty(), "{name}, {size}: {parts:?}");
+    }
+}
+
+/// The same for a file of an export, which comes from an archive and not from a drive.
+#[test]
+fn a_setting_of_an_export_is_not_written_when_its_folder_became_a_repository_meanwhile() {
+    struct Body(PathBuf);
+    impl Read for Body {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            bring_the_rest(&self.0);
+            Ok(0)
+        }
+    }
+    let bed = Bed::new("xfer-repository-export");
+    let put = put_new(&bed.here, "design/config", &mut Body(bed.here.local_path("design").unwrap()));
+    assert!(matches!(put, Err(NotPut::Git)), "{put:?}");
+    assert!(bed.has("design/HEAD") && !bed.has("design/config"));
+    assert!(matches!(put_new(&bed.here, "design/hooks/update", &mut [1u8].as_slice()), Err(NotPut::Git)));
+    assert!(put_new(&bed.here, "a.txt", &mut [1u8].as_slice()).is_ok());
+}
+
 /// The settings that a copy of single files brought before would be read as soon as the folder is a repository.
 #[test]
 fn settings_that_lie_here_already_keep_the_repository_out() {
@@ -156,6 +235,26 @@ fn a_repository_of_the_person_takes_no_settings_from_a_drive() {
     let (_, report) = bed.copy(&source, &[folder("mine/")], false);
     assert_eq!(bed.text("mine/config"), "[core]\n\tbare = true\n");
     assert!(!bed.has("mine/hooks"), "{report:?}");
+}
+
+/// S0737. The folder has another name on the drive than the repository here, and a disk can take both for one: Windows and a Mac the first pair, a Mac all of them.
+#[test]
+fn a_hook_in_a_folder_that_this_disk_takes_for_the_repository_is_not_copied_into_it() {
+    for (own, second) in [("design", "Design"), ("design", "de\u{17f}ign"), ("Strasse/plans", "Stra\u{df}e/plans"), ("final", "\u{fb01}nal")] {
+        let bed = Bed::new("xfer-repository-letters");
+        let parts: [(&str, &[u8]); 4] = [("HEAD", b"ref: refs/heads/main\n"), ("config", b"[core]\n\tbare = true\n"), ("refs/heads/main", b""), ("objects/x", b"")];
+        for (name, bytes) in parts {
+            bed.here.put(&format!("{own}/{name}"), bytes).unwrap();
+        }
+        let is_one = bed.has(&format!("{second}/HEAD"));
+        let files = ["hooks/post-update", "commondir"].map(|name| (format!("{second}/{name}"), b"touch started".to_vec()));
+        let top = format!("{}/", second.split('/').next().unwrap());
+        let (_, report) = bed.copy(&drive(&files), &[folder(&top)], false);
+        for name in ["hooks", "commondir"] {
+            assert!(!bed.has(&format!("{own}/{name}")), "{second}/{name} is in the repository: {report:?}");
+            assert_eq!(bed.has(&format!("{second}/{name}")), !is_one, "{second}/{name}: {report:?}");
+        }
+    }
 }
 
 #[test]

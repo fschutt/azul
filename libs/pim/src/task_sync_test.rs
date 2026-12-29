@@ -13,9 +13,13 @@ use crate::{
     testing::TempDir,
 };
 
-pub(super) fn noon() -> NaiveDateTime {
-    NaiveDate::from_ymd_opt(2026, 12, 21).unwrap().and_hms_opt(12, 0, 0).unwrap()
+pub(super) fn noon() -> DateTime<Utc> {
+    NaiveDate::from_ymd_opt(2026, 12, 21).unwrap().and_hms_opt(12, 0, 0).unwrap().and_utc()
 }
+
+/// The tests date the changes of other devices by hours and leave the clock of the device that looks where it is. At its look those hours
+/// are over.
+const LOOKS_LATER: Duration = Duration::hours(26);
 
 /// AzTasks without its window: the lists and tasks one device shows, its queue and its clock.
 pub(super) struct Device {
@@ -26,18 +30,18 @@ pub(super) struct Device {
     pub(super) queue: WriteQueue,
     pub(super) files: TaskFiles,
     pub(super) typing: Option<String>,
-    pub(super) clock: NaiveDateTime,
+    pub(super) clock: DateTime<Utc>,
     /// The number of the window; the next start has the next one.
     window: u64,
 }
 
 impl Device {
-    pub(super) fn on(dir: &TempDir, clock: NaiveDateTime) -> Device {
+    pub(super) fn on(dir: &TempDir, clock: DateTime<Utc>) -> Device {
         Device::in_window(dir, clock, azul_storage::ids::random_seed() >> 1)
     }
 
     /// As [`Device::on`]; two devices with the same numbers do the same.
-    pub(super) fn in_window(dir: &TempDir, clock: NaiveDateTime, window: u64) -> Device {
+    pub(super) fn in_window(dir: &TempDir, clock: DateTime<Utc>, window: u64) -> Device {
         let mut d = Device {
             drive: LocalDrive::new(&dir.0),
             lists: Vec::new(),
@@ -55,7 +59,7 @@ impl Device {
         d
     }
 
-    pub(super) fn take(&mut self, f: impl FnOnce(&mut TaskFiles, &mut Book<'_>, NaiveDateTime) -> News) -> News {
+    pub(super) fn take(&mut self, f: impl FnOnce(&mut TaskFiles, &mut Book<'_>, DateTime<Utc>) -> News) -> News {
         let mut book = Book {
             lists: &mut self.lists,
             tasks: &mut self.tasks,
@@ -63,7 +67,7 @@ impl Device {
             queue: &mut self.queue,
             typing: self.typing.as_deref(),
         };
-        f(&mut self.files, &mut book, self.clock)
+        f(&mut self.files, &mut book, self.clock + LOOKS_LATER)
     }
 
     /// A scan, taken in.
@@ -116,7 +120,7 @@ impl Device {
     }
 
     pub(super) fn add(&mut self, id: &str, list: &str) {
-        self.tasks.push(Task::new(id.into(), list.into(), format!("task {id}"), self.clock));
+        self.tasks.push(Task::new(id.into(), list.into(), format!("task {id}"), self.clock.naive_utc()));
         self.edit(id, |_| {});
     }
 
@@ -375,14 +379,14 @@ fn an_attachment_the_sync_tool_renamed_is_listed() {
 fn both_devices_complete_a_repeating_task_and_one_next_occurrence_stays() {
     let (_dir, mut x, mut y) = two();
     x.edit("a", |t| {
-        t.due = Some(noon().date());
+        t.due = Some(noon().date_naive());
         t.repeat = Some(Repeat::daily());
     });
     x.save();
     y.look();
     for d in [&mut x, &mut y] {
         let mut next = None;
-        d.edit("a", |t| next = t.complete(t.next_id(), noon()));
+        d.edit("a", |t| next = t.complete(t.next_id(), noon().naive_utc(), noon()));
         let next = next.expect("the next occurrence");
         d.queue.put(next.key(), task_to_json(&next).into_bytes());
         d.tasks.push(next);
@@ -508,7 +512,7 @@ fn thousands_of_tasks_are_read_once_and_a_change_reads_one_file() {
     let mut x = Device::on(&dir, noon());
     x.list("home");
     for n in 0..5000 {
-        x.tasks.push(Task::new(format!("t{n}"), "home".into(), format!("task {n}"), noon()));
+        x.tasks.push(Task::new(format!("t{n}"), "home".into(), format!("task {n}"), noon().naive_utc()));
         let t = &x.tasks[n];
         // As a program that writes no manifest does: the folder is what is tested here.
         let path = dir.0.join(t.key());
@@ -850,7 +854,8 @@ fn a_task_ticked_off_in_a_to_do_bar_after_it_was_moved_and_cleared_stays_so() {
     x.save();
     x.look();
     let mut mail = mail_before.clone();
-    mail.complete(mail.next_id(), noon() + Duration::hours(5));
+    let ticked = noon() + Duration::hours(5);
+    mail.complete(mail.next_id(), ticked.naive_utc(), ticked);
     let saved = save(
         &x.drive,
         vec![Checked::alone(
@@ -877,7 +882,7 @@ fn many_kept_notes_do_not_push_out_a_title() {
     let mut b = base.clone();
     b.title = "Title B".into();
     b.touch(noon() + Duration::hours(1));
-    let (mut t, _) = crate::task_merge::merge_tasks(Some(&base), &a, &b, false, noon());
+    let (mut t, _) = crate::task_merge::merge_tasks(Some(&base), &a, &b, false, noon() + Duration::hours(3));
     assert!(t.kept.iter().any(|k| k.value == "Title B"));
     // Both devices type notes: each save finds the other one's.
     for n in 0..32 {
@@ -886,7 +891,7 @@ fn many_kept_notes_do_not_push_out_a_title() {
         mine.notes = format!("mine {n}");
         let mut theirs = was.clone();
         theirs.notes = format!("theirs {n}");
-        t = crate::task_merge::merge_tasks(Some(&was), &mine, &theirs, true, noon()).0;
+        t = crate::task_merge::merge_tasks(Some(&was), &mine, &theirs, true, noon() + Duration::hours(3)).0;
     }
     assert!(t.kept.iter().any(|k| k.value == "Title B"), "the other title is gone without a word");
 }

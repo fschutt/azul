@@ -34,7 +34,9 @@ azci secret ls
 azci run --secret GH_TOKEN -- 'gh run list'
 ```
 
-The computer asks you before the value leaves the keyring: a Mac with its login dialog, Linux with the password of your account. A run whose secrets you approved in [azci.json](/ci/docs/azci-json) does not ask.
+The computer asks you before the value leaves the keyring: a Mac with its login dialog, Linux with the password of your account. The question names the secrets and what gets them: the command with its folder, or the workflow with its repository. A long question has up to eight pages. You go through them with Next, No ends the question on every page, and the last page takes your yes. A question that needs more pages is refused.
+
+A run of a commit (`azci run ci:push --ref main`) does not ask for the secrets that you approved in [azci.json](/ci/docs/azci-json). It asks when it takes the files of your folder, and when you type `--secret`, `--store`, `--repo`, `--env`, `--input` or `--manifest`.
 
 ## Use it
 
@@ -84,21 +86,21 @@ A host that a secret may go to can take other data of the job too, and a value t
 
 ## In AzWorkspace
 
-Open Runners, then Stores, and choose New secret. Enter the name and the value, and pick what the secret applies to: the whole organization, a repository, an environment or a runner. AzWorkspace and `azci` use the same stores on this computer, so the next job can name the secret. Each secret in the list shows the `azci run` line for it. Show asks for Touch ID or the password of the computer and shows the value, Edit replaces it, New value makes a random one, and Delete removes the secret.
+Open CI, then Stores, and choose New secret. Enter the name and the value, and pick what the secret applies to: the whole organization, a repository, an environment or a runner. AzWorkspace and `azci` use the same stores on this computer, so the next job can name the secret. Each secret in the list shows the `azci run` line for it. Show asks for Touch ID or the password of the computer and shows the value, Edit replaces it, New value makes a random one, and Delete removes the secret.
 
-The keys of the stores are in the keyring of your system. An `azci` without a window asks AzWorkspace for the secrets a job names, and gets them for that job only.
+The keys of the stores are in the keyring of your system. An `azci` without a window asks AzWorkspace for the secrets a job names, and gets them for that job only. AzWorkspace asks you first and shows the command or the workflow. Update both programs together: they speak with each other when they are of the same release.
 
 ## On another machine
 
-On a computer with AzWorkspace, a job on another machine gets only the secrets that machine may see. Tick them there: open Runners, the runner, Secrets it may see. `azci` asks AzWorkspace when the run starts, for each machine. A job whose secret the machine may not see does not start there, and the message names the secret. In a workflow run the job goes to a machine that may see it.
+On a computer with AzWorkspace, a job on another machine gets only the secrets that machine may see. Choose them there: in the section CI open the runner, and switch them on under Secrets for its runs. `azci` asks AzWorkspace when the run starts, for each machine. A job whose secret the machine may not see does not start there, and the message names the secret. In a workflow run the job goes to a machine that may see it.
 
-When AzWorkspace has runners, a machine that is none of them gets no secret. Add it there under Runners.
+When AzWorkspace has runners, a machine that is none of them gets no secret. Add it there in the section CI.
 
 The list belongs to the folder `~/.azlin`. With `AZCI_HOME` or `AZCI_NODE_HOME` set to another folder, `azci` uses the stores and the list of that folder.
 
 ## Reference
 
-- `azci secret set NAME [--repo R | --env E | --runner R]`: with none of them, the secret belongs to the organization.
+- `azci secret set NAME [--repo R | --env E | --runner R]`: with none of them, the secret belongs to the organization. `--repo me/ci` is a repository on GitHub, `--repo gitlab.com/me/ci` one on another server.
 - `azci secret get NAME`: shows a secret, after checking that you are here.
 - `azci secret ls`, `azci secret rotate NAME`, `azci secret exchange NAME`, `azci secret delete NAME [--yes]`.
 - `azci secret store`: the stores; `*` marks the active one. `store use NAME`, `store delete NAME` (forgets the store and its token; its secrets stay).
@@ -107,7 +109,7 @@ The list belongs to the folder `~/.azlin`. With `AZCI_HOME` or `AZCI_NODE_HOME` 
 
 ## Limits
 
-- Every program that runs under your account can ask AzWorkspace for these secrets, as `azci run` does.
+- Every program that runs under your account can ask AzWorkspace for these secrets, as `azci run` does. The question names the program that asks, and what that program says the secrets are for. Read both before you say yes.
 - A step gets the secrets that it names, in its `env:`, its script or the `with:` of its action. The other steps of the job run without them.
 - `azci job --forge` leaves a job that names a secret where it is, and the message says which rule.
 

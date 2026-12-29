@@ -14,6 +14,7 @@
 //! with the reason; the result is then "blocked".
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -25,6 +26,7 @@ use serde_json::{json, Value};
 
 use crate::{
     action_context::Places,
+    disk_names::{self, DiskNames},
     docker_run,
     action_fetch, action_js, action_live, check, dircache,
     end::{self, Agreed, Basis, Cause, Full, Left, StepEnd, Verdict},
@@ -230,17 +232,13 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     pattern[at..].iter().all(|letter| *letter == b'*')
 }
 
-/// The first command of a script (or of a script of the checkout it starts) that sends data out.
-fn publisher_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<String> {
-    publishers_in(root, script, kind, depth).map(|sends| sends.why)
-}
-
 /// `owner/name` of the checkout, when its origin is on github.com.
 fn own_name(root: &Path) -> Option<String> {
     crate::github::origin(root)?.strip_prefix("github.com/").map(str::to_string)
 }
 
 /// What a script sends out.
+#[derive(Clone)]
 struct Sends {
     /// The first command that does.
     why: String,
@@ -269,8 +267,50 @@ fn script_below(root: &Path, path: &str) -> Option<String> {
     crate::step_read::text_inside(root, path, shell::LARGEST_SCRIPT as u64)
 }
 
-/// [`publisher_in`] with more about it.
-fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<Sends> {
+/// What the script does that a command starts.
+#[derive(Clone)]
+enum Started {
+    /// The command starts none, the checkout does not have it, or scripts start scripts too deep.
+    NoScript,
+    SendsNothing,
+    Sends(Sends),
+}
+
+/// Reads the script that a command starts: `bash -o pipefail x.sh`, `bash -c TEXT`, `./x.sh`. One that is read in (`. x.sh`) is left out: it can be a list of
+/// functions of which nobody calls the one that publishes.
+fn sent_by(root: &Path, command: &shell::Command, kind: Shell, depth: usize, known: &mut HashMap<shell::Reading, Started>) -> Started {
+    if command.kind != shell::Kind::Program || depth >= DEEPEST_SCRIPT {
+        return Started::NoScript;
+    }
+    let (file, shell) = match command.script() {
+        shell::Script::Text(text) => return sends_of(root, &text, Shell::Bash, depth + 1, known).map_or(Started::SendsNothing, Started::Sends),
+        shell::Script::File(file) => (file, Shell::Bash),
+        // a file `gh` of the checkout is not the program `gh`
+        shell::Script::NoShell if command.program.contains('/') => (command.program.as_str(), kind),
+        shell::Script::NoShell | shell::Script::Input => return Started::NoScript,
+    };
+    let reading = (file.to_string(), depth, shell);
+    if let Some(found) = known.get(&reading) {
+        return found.clone();
+    }
+    let text = if plain_relative(file) { script_below(root, file) } else { None };
+    let found = match text {
+        None => Started::NoScript,
+        Some(text) => match sends_of(root, &text, shell, depth + 1, known) {
+            None => Started::SendsNothing,
+            Some(sends) => Started::Sends(Sends { why: format!("{file}: {}", sends.why), ..sends }),
+        },
+    };
+    known.insert(reading, found.clone());
+    found
+}
+
+/// What a script sends out, with the scripts of the checkout that it starts.
+fn publishers_in(root: &Path, script: &str, kind: Shell) -> Option<Sends> {
+    sends_of(root, script, kind, 0, &mut HashMap::new())
+}
+
+fn sends_of(root: &Path, script: &str, kind: Shell, depth: usize, known: &mut HashMap<shell::Reading, Started>) -> Option<Sends> {
     let functions = step_class::functions_of(script);
     let path_state = |p: &str| if script_below(root, p).is_some() { PathState::Script } else { PathState::Missing };
     let read_text = |p: &str| script_below(root, p);
@@ -281,6 +321,21 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
     let (mut gh, mut more) = (false, false);
     for command in shell::commands(script, kind) {
         gh |= shell::program_base(&command.program) == "gh";
+        match sent_by(root, &command, kind, depth, known) {
+            Started::NoScript => {}
+            // it does something else
+            Started::SendsNothing => {
+                more = true;
+                continue;
+            }
+            Started::Sends(sends) => {
+                gh |= sends.gh;
+                more |= sends.more;
+                let first = if sends.github { &mut to_github } else { &mut elsewhere };
+                first.get_or_insert(sends.why);
+                continue;
+            }
+        }
         match step_class::judge(&command, &cx) {
             Some(judgement) if judgement.class == Some(Class::Publisher) => {
                 let why = format!("{}: {}", command.text(), judgement.why);
@@ -288,22 +343,7 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
                 first.get_or_insert(why);
             }
             Some(_) => more |= !step_class::is_shell_work(&command),
-            None => {
-                // `bash script.sh`, `./script.sh`
-                let word = if matches!(command.program.as_str(), "bash" | "sh") { command.args.iter().find(|a| !a.starts_with('-')) } else { Some(&command.program) };
-                let called = word.filter(|w| command.kind == shell::Kind::Program && depth < DEEPEST_SCRIPT && plain_relative(w)).and_then(|path| Some((path, script_below(root, path)?)));
-                match called.map(|(path, text)| (path, publishers_in(root, &text, kind, depth + 1))) {
-                    Some((path, Some(sends))) => {
-                        gh |= sends.gh;
-                        more |= sends.more;
-                        let first = if sends.github { &mut to_github } else { &mut elsewhere };
-                        first.get_or_insert(format!("{path}: {}", sends.why));
-                    }
-                    // a script that sends nothing does something else
-                    Some((_, None)) => more = true,
-                    None => more |= !functions.contains(&command.program) && !step_class::is_shell_work(&command),
-                }
-            }
+            None => more |= !functions.contains(&command.program) && !step_class::is_shell_work(&command),
         }
     }
     let github = elsewhere.is_none();
@@ -312,15 +352,12 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
 
 /// Whether a step of the plan calls GitHub, itself or in a script of the checkout that it starts.
 fn asks_github(root: &Path, plan: &Plan) -> bool {
-    plan.steps.iter().any(|step| matches!(step.act, Act::Asks(..)) || step.act.script().is_some_and(|(script, interpreter)| calls_github(root, script, kind_of(interpreter), 0)))
+    plan.steps.iter().any(|step| matches!(step.act, Act::Asks(..)) || step.act.script().is_some_and(|(script, interpreter)| calls_github(root, script, kind_of(interpreter))))
 }
 
-fn calls_github(root: &Path, script: &str, kind: Shell, depth: usize) -> bool {
-    shell::commands(script, kind).iter().any(|command| {
-        let word = if matches!(command.program.as_str(), "bash" | "sh") { command.args.iter().find(|a| !a.starts_with('-')) } else { Some(&command.program) };
-        let started = word.filter(|w| depth < DEEPEST_SCRIPT && plain_relative(w)).and_then(|path| crate::step_read::text_inside(root, path, 1 << 20));
-        crate::door_reach::is_github_call(command, &|| own_name(root)) || started.is_some_and(|text| calls_github(root, &text, kind, depth + 1))
-    })
+fn calls_github(root: &Path, script: &str, kind: Shell) -> bool {
+    let is = |command: &shell::Command| crate::door_reach::is_github_call(command, &|| own_name(root));
+    shell::any_command(script, kind, DEEPEST_SCRIPT, &|file| if plain_relative(file) { script_below(root, file) } else { None }, &is)
 }
 
 /// The shell command that installs the toolchain a `rust-toolchain` step names, or why it cannot be said.
@@ -600,7 +637,7 @@ pub(crate) fn act_of(step: &Step, root: &Path, listing: &dircache::Listing, _num
             Err(other) => Act::NoRun(format!("the shell {other} is not here")),
             Ok(interpreter) => {
                 let cache_line = if interpreter.starts_with("bash") || interpreter.starts_with("sh") { step_plan::read_line(script) } else { None };
-                match (cache_line, publishers_in(root, script, Shell::of(shell.as_deref(), false), 0)) {
+                match (cache_line, publishers_in(root, script, Shell::of(shell.as_deref(), false))) {
                     (Some(Ok(step_plan::Line::Restore(spec))), _) => Act::Restore { step: spec, id: step.id.clone() },
                     (Some(Ok(step_plan::Line::Save(name))), _) => Act::SaveStep { name },
                     (Some(Err(why)), _) => Act::NoRun(why),
@@ -1555,10 +1592,19 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String], hidden: Hidde
         return (StepEnd::CouldNotRun, format!("artifact {name} is larger than {MOST_ARTIFACT_BYTES} bytes"));
     }
     let mut room = MOST_ARTIFACT_BYTES;
-    for (file, place) in &chosen.files {
+    // only files come here, so there is no link to write through
+    let mut names = DiskNames::of(&target);
+    let mut take = |file: &Path, place: &str| -> Result<(), String> {
+        names.check(place, disk_names::Kind::Single)?;
         let to = target.join(place);
-        let made = to.parent().map_or(Ok(()), |folder| fs::create_dir_all(folder).map_err(|e| crate::fsio::io_error(folder, &e)));
-        if let Err(why) = made.and_then(|()| take_artifact(work, file, &to, &mut room)) {
+        if let Some(folder) = to.parent() {
+            fs::create_dir_all(folder).map_err(|e| crate::fsio::io_error(folder, &e))?;
+        }
+        take_artifact(work, file, &to, &mut room)?;
+        names.placed(place)
+    };
+    for (file, place) in &chosen.files {
+        if let Err(why) = take(file, place) {
             return (StepEnd::CouldNotRun, format!("copying {}: {why}", file.display()));
         }
     }
@@ -1830,6 +1876,11 @@ fn tools_wanted(workflow: &Workflow, job: &Job, root: &Path, named: &[String]) -
     };
     let report = check::check_here(workflow, &catalogue, Some(root));
     tools_besides(check::tools_of_cell(&report, &catalogue, &job.id), named)
+}
+
+/// What is printed for a tool of [`tools_wanted`].
+fn added_line(tool: &str, step: usize) -> String {
+    format!("tool {tool} added: step {step} needs it")
 }
 
 /// `needed` (steps from 0) without the base of every job and the tools that are `named`, with the steps from 1.
@@ -2844,7 +2895,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut tool_files: Vec<tool_use::Used> = Vec::new();
     let mut busted: Vec<String> = Vec::new();
     let mut secrets = azlin_secrets::Zeroizing::new(Vec::new());
-    let mut of_the_run: Option<crate::approval::Loaded> = None;
+    let mut of_the_run: Option<crate::approval::Loaded<crate::azci_json::JobRules>> = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -2958,7 +3009,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         None => {
             let at = crate::ci_ref::given(&|name| std::env::var(name).ok());
             let pull = crate::ci_run::is_pull(Some(options.facts.event_name()), at.as_ref());
-            crate::azci_approve::load(&store.root, &root, pull.then_some(at.as_ref()))?
+            crate::azci_approve::load(&store.root, &root, pull.then_some(at.as_ref()))?.of_job(&crate::azci_json::Who::job(&root, Path::new(&file), &job_name))
         }
     };
     let kept_for = loaded.kept_for.clone().or_side(options.facts.field("ref"));
@@ -3067,7 +3118,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let wasmer = runner::announced(store)?;
         if tool_files.is_empty() {
             for (tool, step) in tools_wanted(&workflow, job, &root, &tool_names) {
-                crate::say(&format!("tool {tool} added: step {step} needs it"));
+                crate::say(&added_line(&tool, step));
                 tool_names.push(tool);
             }
         } else {

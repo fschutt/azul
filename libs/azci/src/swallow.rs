@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::shell::{program_base, Shell};
+use crate::shell::{program_base, reads, Reads, Shell};
 
 /// Larger scripts are not read.
 const LARGEST: usize = 1 << 20;
@@ -960,16 +960,15 @@ impl Reader<'_> {
         }
         // `bash -c 'text'`, `timeout 5 bash -c 'text'`
         if let Some(shell) = called.iter().position(is_shell) {
-            let options = called[shell + 1..].iter().take_while(|word| word.text.starts_with(['-', '+']) || word.text == "pipefail").count();
-            let given = &called[shell + 1..][..options];
-            let on = given.iter().any(|word| word.text.starts_with('-') && !word.text.starts_with("--") && word.text.contains('e') || word.text == "errexit");
-            let mode = if on { Errexit::On } else { Errexit::Never };
-            let next = called.get(shell + 1 + options);
-            if given.iter().any(|word| !word.text.starts_with("--") && word.text.starts_with('-') && word.text.ends_with('c')) {
-                return next.map_or(Some(()), |text| self.text(&text.text, passes, mode, depth + 1));
-            }
-            if let Some(file) = next {
-                return self.file(&file.text, passes, mode, depth);
+            let given: Vec<&str> = called[shell + 1..].iter().map(|word| word.text.as_str()).collect();
+            let mode = |options: usize| {
+                let is_on = given[..options].iter().any(|word| word.starts_with('-') && !word.starts_with("--") && word.contains('e') || *word == "errexit");
+                if is_on { Errexit::On } else { Errexit::Never }
+            };
+            match reads(&given) {
+                Reads::Text(at) => return self.text(given[at], passes, mode(at), depth + 1),
+                Reads::File(at) => return self.file(given[at], passes, mode(at), depth),
+                Reads::Input => {}
             }
         }
         if matches!(name, "source" | ".") {

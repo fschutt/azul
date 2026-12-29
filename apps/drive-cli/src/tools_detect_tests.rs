@@ -70,6 +70,11 @@ fn the_shared_port_belongs_to_the_engine_that_has_a_tool() {
     assert!(!text.contains("\nmysql\n"), "{text}");
     assert!(text.contains("  backup     azdrive backup db mariadb DATABASE --user USER --password-file /etc/azdrive/db.pw\n"), "{text}");
     assert!(text.contains("  schedule   azdrive hook install mariadb-DATABASE --yes -- backup db mariadb DATABASE"), "no sudo and no --run-as for a user that is not known: {text}");
+
+    // root reads a line that hook install takes from root
+    w.parts.platform.account = crate::tools::platform::Account::Root;
+    let text = detect(&mut w, &[]).out();
+    assert!(text.contains("  schedule   azdrive hook install mariadb-DATABASE --run-as root --yes -- backup db mariadb DATABASE"), "{text}");
 }
 
 #[test]

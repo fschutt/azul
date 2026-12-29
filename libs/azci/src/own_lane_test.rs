@@ -178,6 +178,19 @@ fn a_job_names_its_place_and_a_name_that_leads_out_of_the_folder_is_refused() {
     }
 }
 
+/// With "build-other" as the name for the other branches, a job of the default branch with `AZCI_PLACE: build-other` began with what they left.
+#[test]
+fn no_job_of_the_default_branch_names_the_place_of_the_other_branches() {
+    let env = |name: &str| [(PLACE_VARIABLE.to_string(), name.to_string())];
+    let of = |name: &str, leaves: Leaves| place_in_run(&env(name), leaves);
+    assert_eq!((of("build", Leaves::ForTheNext).unwrap().as_str(), place_in_run(&[], Leaves::Nothing).unwrap().as_str()), ("build", "other+build"));
+    for name in ["build", "build-other", "other", "by"] {
+        let theirs = of(name, Leaves::Nothing).unwrap();
+        assert!(of(&theirs, Leaves::ForTheNext).is_err(), "{theirs} can be named");
+        assert_eq!(owner_of(Path::new(&theirs)), Owner::Person, "{theirs} is taken for the place of a member");
+    }
+}
+
 #[test]
 fn several_words_stay_the_words_of_one_program() {
     let line = |words: &[&str]| command_of(&words.iter().map(|word| (*word).to_string()).collect::<Vec<_>>());

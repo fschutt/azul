@@ -3,7 +3,7 @@
 //!
 //! 1. AzWorkspace writes the path of its program into `keeper` in the node folder ([`note`]), each time a secret is saved there.
 //! 2. `azci run --secret NAME` starts that program with [`VERB`], and gives it the names and the scopes on its stdin ([`ask`]).
-//! 3. AzWorkspace makes the same checks AzCI makes (an agent needs a person at the terminal), reads the values and writes them to
+//! 3. AzWorkspace asks the person at the computer, with the names and what they are for, reads the values and writes them to
 //!    its stdout, which is a pipe to AzCI ([`serve`]). They are on no command line, in no variable and in no file.
 //!
 //! A computer with a workspace gives no secret to a machine outside its network. So an AzCI with a window, which reads its own keyring for
@@ -17,6 +17,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+use azlin_local_account::signs::written_out;
 use azlin_secrets::{Keyring, Zeroizing};
 use serde_json::{json, Value};
 
@@ -24,6 +25,8 @@ use crate::{
     private,
     secrets::{self, Values, Wanted},
 };
+
+pub use crate::secrets::For;
 
 /// The verb of AzWorkspace that answers [`ask`].
 pub const VERB: &str = "ci-secrets";
@@ -34,6 +37,8 @@ const NOTE_FILE: &str = "keeper";
 pub static WORKSPACE_FILES: [&str; 3] = ["workspace.json", "workspace.json.broken", "team.json"];
 /// How AzWorkspace begins the line that says why it gave nothing.
 pub const SAYS: &str = "AzWorkspace: ";
+/// The version of the question. AzCI and AzWorkspace of one release speak the same one.
+const VERSION: u64 = 2;
 /// The most of what AzWorkspace says that is kept.
 const MOST_SAID_BYTES: u64 = 64 * 1024;
 /// The most of the note and of a request that is read, and the most entries of one list of a request.
@@ -99,8 +104,14 @@ fn program_in(root: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 fn request_of(wanted: &Wanted, runner: &str) -> Value {
+    let purpose = match &wanted.purpose {
+        For::NotSaid => Value::Null,
+        For::Command { line, folder } => json!({"command": line, "folder": folder.display().to_string()}),
+        For::Workflow { what, repository } => json!({"workflow": what, "repository": repository}),
+    };
     json!({
-        "v": 1,
+        "v": VERSION,
+        "for": purpose,
         "runner": runner,
         "names": wanted.names,
         "repository": wanted.repository,
@@ -111,7 +122,7 @@ fn request_of(wanted: &Wanted, runner: &str) -> Value {
 }
 
 fn wanted_of(request: &Value) -> Result<(Wanted, String), String> {
-    if request["v"] != 1 {
+    if request["v"] != VERSION {
         return Err("this question about secrets is not one this version answers: update AzWorkspace".to_string());
     }
     let list = |key: &str| request[key].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -119,6 +130,16 @@ fn wanted_of(request: &Value) -> Result<(Wanted, String), String> {
         return Err(format!("a job names at most {MOST_NAMES} secrets"));
     }
     let text = |key: &str| request[key].as_str().map(str::to_string);
+    let said = |key: &str| request["for"][key].as_str().map(str::to_string);
+    // the person reads them with the rest of the question. A command is shown in quotes, and written out there
+    let written = |key: &str| said(key).map(|text| written_out(&text));
+    let purpose = match (said("command"), written("folder"), written("workflow"), written("repository")) {
+        (Some(line), Some(folder), None, None) => For::Command { line, folder: PathBuf::from(folder) },
+        (None, None, Some(what), Some(repository)) => For::Workflow { what, repository },
+        (None, None, None, None) if request["for"].is_null() => For::NotSaid,
+        // half of it, or two of them at once
+        _ => return Err("this question about secrets does not say what they are for".to_string()),
+    };
     let pair = |entry: &Value| Some((entry[0].as_str()?.to_string(), entry[1].as_str()?.to_string()));
     let wanted = Wanted {
         names: list("names").iter().filter_map(Value::as_str).map(str::to_string).collect(),
@@ -126,6 +147,7 @@ fn wanted_of(request: &Value) -> Result<(Wanted, String), String> {
         environment: text("environment"),
         store: text("store"),
         read_by_tools: list("read_by_tools").iter().filter_map(pair).collect(),
+        purpose,
         ..Wanted::default()
     };
     Ok((wanted, text("runner").unwrap_or_default()))
@@ -174,6 +196,51 @@ pub fn ask(root: &Path, wanted: &Wanted, runner: &str) -> Result<Values, String>
     secrets::unpack(&packed)
 }
 
+/// The program that asks, as the system names it. What the secrets are for is its own word: every program of the account can write "ci:push" there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Asker {
+    Program(PathBuf),
+    /// The system does not say, or that process has ended.
+    NotKnown,
+}
+
+impl Asker {
+    /// The program that started this process.
+    pub fn of_this_process() -> Asker {
+        #[cfg(unix)]
+        return program_of(std::os::unix::process::parent_id()).map_or(Asker::NotKnown, Asker::Program);
+        #[cfg(not(unix))]
+        Asker::NotKnown
+    }
+}
+
+impl std::fmt::Display for Asker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Asker::Program(program) => f.write_str(&written_out(&program.display().to_string())),
+            Asker::NotKnown => f.write_str("a program that this computer does not name"),
+        }
+    }
+}
+
+/// The program that the process with this number runs.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn program_of(process: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{process}/exe")).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn program_of(process: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let process = i32::try_from(process).ok()?;
+    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the call writes at most as many bytes as it is told, and the buffer has them
+    let length = unsafe { libc::proc_pidpath(process, path.as_mut_ptr().cast(), path.len() as u32) };
+    path.truncate(usize::try_from(length).ok().filter(|length| *length > 0)?);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(path)))
+}
+
 /// The question of a run, as [`ask`] writes it.
 pub struct Question {
     wanted: Wanted,
@@ -196,6 +263,17 @@ impl Question {
     pub fn told(&self) -> Vec<String> {
         let tools = self.wanted.read_by_tools.iter().map(|(name, _)| name).filter(|_| self.wanted.store.is_some());
         self.wanted.names.iter().chain(tools).map(|name| crate::terminal::plain(name)).collect()
+    }
+
+    /// The names with the repository, the environment and the store that they are looked for in, on one line.
+    pub fn asked(&self) -> String {
+        let tools: Vec<String> = self.wanted.read_by_tools.iter().filter(|_| self.wanted.store.is_some()).map(|(name, _)| name.clone()).collect();
+        secrets::asked_for(&self.wanted, &tools)
+    }
+
+    /// What the secrets are for.
+    pub fn purpose(&self) -> &For {
+        &self.wanted.purpose
     }
 }
 

@@ -9,7 +9,7 @@ fn added(kind: Kind, name: &str, cause: Cause) -> What {
 fn what_nobody_announced_is_critical_and_what_is_explained_is_a_note() {
     assert_eq!(added(Kind::Port, "tcp 0.0.0.0:4444", Cause::NotSaid).weight(), Weight::Critical);
     assert_eq!(added(Kind::Port, "tcp 0.0.0.0:4444", Cause::NotKnown).weight(), Weight::Critical);
-    assert_eq!(added(Kind::Port, "tcp 0.0.0.0:4444", Cause::Job).weight(), Weight::Note);
+    assert_eq!(added(Kind::Port, "tcp 0.0.0.0:4444", Cause::Job { name: "12".into() }).weight(), Weight::Note);
     assert_eq!(added(Kind::Program, "/x", Cause::Release { version: "1".into() }).weight(), Weight::Note);
 }
 
@@ -35,4 +35,22 @@ fn the_evidence_is_cut_between_characters() {
     let alert = Alert { evidence: vec!["ä".repeat(1_000); 1_000], ..crate::help::alert(&keys, 1, What::Ends) }.capped();
     assert_eq!(alert.evidence.len(), MOST_LINES);
     assert!(alert.evidence.iter().all(|line| line.len() == MOST_LINE));
+}
+
+#[test]
+fn notes_about_the_same_thing_are_one_line_and_what_weighs_more_stands_alone() {
+    // one server: the alerts of another one are in lines of their own
+    let keys = crate::help::keys().1;
+    let line = |what: What| crate::help::alert(&keys, 1, what).line().map(|line| line.name);
+    let port = |name: &str| Item::new(Kind::Port, name);
+    let opened = |name: &str| line(What::Added { item: port(name), is: Mark::Open { by: 1_000 }, cause: Cause::NotSaid });
+    let here = "tcp 127.0.0.1:3000";
+    assert_eq!(opened(here), line(What::Removed { item: port(here), was: Mark::Open { by: 1_000 }, cause: Cause::NotSaid }));
+    assert!(opened(here).is_some() && opened(here) != opened("tcp 127.0.0.1:3001"));
+    assert_eq!(opened("tcp 0.0.0.0:3000"), None);
+    let job = |name: &str| line(What::PortsOfJob { name: name.into() });
+    assert!(job("12") == job("12") && job("12") != job("13"));
+    let sign_in = |has_shell: bool, address: &str| line(What::SignIn { user: "felix".into(), has_shell, from: Origin::Address { address: address.into() } });
+    assert!(sign_in(true, "203.0.113.5").is_some() && sign_in(true, "203.0.113.5") != sign_in(true, "203.0.113.6"));
+    assert_eq!(sign_in(false, "203.0.113.5"), None);
 }

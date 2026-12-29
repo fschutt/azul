@@ -586,7 +586,7 @@ pub struct WaylandWindow {
     /// Live outgoing clipboard `wl_data_source` (null when another client owns
     /// the selection), replaced on every copy.
     clipboard_source: *mut defines::wl_data_source,
-    /// Most recent pointer button or key press serial, required by `wl_data_device.set_selection`.
+    /// Most recent serial of a key, a button, the pen or a finger, required by `wl_data_device.set_selection`.
     last_input_serial: u32,
     // zwp_primary_selection_v1 — the Wayland select-to-copy / middle-click
     // paste idiom. Null when the compositor does not implement the protocol,
@@ -1339,14 +1339,14 @@ impl PlatformWindow for WaylandWindow {
 
     /// Publish clipboard content directly on `self` to avoid re-entrantly
     /// borrowing `&mut WaylandWindow` through the window registry.
-    fn write_clipboard_payload(
+    fn write_clipboard_copy(
         &mut self,
-        payload: &crate::desktop::shell2::common::clipboard::ClipboardPayload,
-    ) -> bool {
-        clipboard::write_payload_on(self, payload).is_ok()
+        copy: &crate::desktop::shell2::common::clipboard::ClipboardCopy,
+    ) -> crate::desktop::shell2::common::clipboard::Published {
+        clipboard::write_copy_on(self, copy)
     }
 
-    /// See [`Self::write_clipboard_payload`].
+    /// See [`Self::write_clipboard_copy`].
     fn read_clipboard_payload(&mut self) -> Option<crate::desktop::shell2::common::clipboard::ClipboardPayload> {
         clipboard::read_payload_on(self)
     }
@@ -5126,20 +5126,24 @@ impl WaylandWindow {
 
     // Native Wayland clipboard
 
-    /// Claim Wayland clipboard ownership with a `wl_data_source` backed by
-    /// `clipboard::NATIVE_COPY` (served via `events::data_source_send`); returns
-    /// `false` if prerequisites (`data_device` or input serial) are missing.
-    pub(super) fn wayland_set_selection(&mut self) -> bool {
+    /// Claim Wayland clipboard ownership with a new `wl_data_source` that offers every flavour of `payload`.
+    ///
+    /// The caller keeps the payload together with the source it gets back, for `events::data_source_send`. Without a
+    /// `data_device` or an input serial the selection is not taken.
+    fn wayland_set_selection(
+        &mut self,
+        payload: &rich_clipboard::ClipboardPayload,
+    ) -> clipboard::Claim {
         if self.data_device_manager.is_null() || self.data_device.is_null() {
             crate::plog_info!("[wl-clipboard] set_selection: no data_device — copy dropped");
-            return false;
+            return clipboard::Claim::NotTaken;
         }
         if self.last_input_serial == 0 {
             crate::plog_info!(
                 "[wl-clipboard] set_selection: no input serial yet — copy dropped (compositor \
                  ignores a serial-less selection)"
             );
-            return false;
+            return clipboard::Claim::NotTaken;
         }
         unsafe {
             // Destroy any previous outgoing source. destroy: opcode 1, "".
@@ -5168,24 +5172,24 @@ impl WaylandWindow {
                 std::ptr::null_mut(),
             );
             if src.is_null() {
-                return false;
+                return clipboard::Claim::NotTaken;
             }
 
-            // Advertise all parked MIME flavors plus legacy plain-text spellings via `offer` (opcode 0).
+            // Advertise all MIME flavors plus legacy plain-text spellings via `offer` (opcode 0).
             let offer: unsafe extern "C" fn(
                 *mut defines::wl_proxy,
                 u32,
                 *const std::os::raw::c_char,
             ) = std::mem::transmute(self.wayland.wl_proxy_marshal);
-            let mimes = clipboard::native_copy_mimes();
+            let mimes = super::super::common::clipboard::offered_names(payload);
             if mimes.is_empty() {
-                // No flavors parked to serve: destroy the source on both server and
+                // No flavors to serve: destroy the source on both server and
                 // client sides rather than taking ownership with an empty pipe.
                 let destroy: unsafe extern "C" fn(*mut defines::wl_proxy, u32) =
                     std::mem::transmute(self.wayland.wl_proxy_marshal);
                 destroy(src, 1);
                 (self.wayland.wl_proxy_destroy)(src);
-                return false;
+                return clipboard::Claim::NotTaken;
             }
             for mime in &mimes {
                 // A mime with an interior NUL cannot be marshalled; skipping
@@ -5224,7 +5228,7 @@ impl WaylandWindow {
             );
             self.clipboard_source = src as *mut defines::wl_data_source;
         }
-        true
+        clipboard::Claim::Taken(clipboard::SourceId::of(self.clipboard_source))
     }
 
     /// Read the current clipboard selection (another client's offer) as
@@ -5278,13 +5282,14 @@ impl WaylandWindow {
     // --- Primary selection (zwp_primary_selection_v1) ---
 
     /// Claim the Wayland primary selection for the current selection text without
-    /// modifying the clipboard; returns `false` if unsupported or missing an input serial.
-    pub(super) fn wayland_set_primary_selection(&mut self) -> bool {
+    /// modifying the clipboard. Not taken when unsupported or without an input serial. The caller keeps
+    /// the text together with the source it gets back.
+    fn wayland_set_primary_selection(&mut self) -> clipboard::Claim {
         if self.primary_selection_manager.is_null() || self.primary_selection_device.is_null() {
-            return false;
+            return clipboard::Claim::NotTaken;
         }
         if self.last_input_serial == 0 {
-            return false;
+            return clipboard::Claim::NotTaken;
         }
         unsafe {
             // Release any previous source. destroy: opcode 1, "". BOTH halves.
@@ -5314,7 +5319,7 @@ impl WaylandWindow {
                 std::ptr::null_mut(),
             );
             if src.is_null() {
-                return false;
+                return clipboard::Claim::NotTaken;
             }
 
             // offer(mime_type): opcode 0, "s".
@@ -5353,7 +5358,7 @@ impl WaylandWindow {
 
             self.primary_selection_source = src as *mut defines::zwp_primary_selection_source_v1;
         }
-        true
+        clipboard::Claim::Taken(clipboard::SourceId::of(self.primary_selection_source))
     }
 
     /// Read the current primary selection (another client's offer) as UTF-8.
