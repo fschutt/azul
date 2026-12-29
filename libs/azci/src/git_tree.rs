@@ -337,7 +337,7 @@ impl Tree {
             if let Some(What::Link(next)) = self.0.get(&at.join("/")) {
                 hops += 1;
                 if hops > MOST_HOPS {
-                    return !rest.iter().any(|part| part == "..");
+                    return !rest.iter().any(|part| part == ".." || is_repository(part));
                 }
                 at.pop();
                 let Some(more) = parts(next) else { return false };

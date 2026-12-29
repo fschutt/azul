@@ -131,7 +131,9 @@ fn a_long_row_of_links_hides_no_way_out() {
         entries.extend([("40000", b"folder".as_slice(), below), ("120000", b"x", blob(&objects, target.as_bytes()))]);
         read(&objects, folder(&objects, &entries))
     };
-    assert_eq!(row("l0/../../secret"), Err(Refused::LinkOut { path: "x".to_string(), target: "l0/../../secret".to_string() }));
+    for target in ["l0/../../secret", "l0/.git/config"] {
+        assert_eq!(row(target), Err(Refused::LinkOut { path: "x".to_string(), target: target.to_string() }));
+    }
     assert!(row("l0/f").is_ok());
 }
 
