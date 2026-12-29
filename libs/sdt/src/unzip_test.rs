@@ -5,7 +5,7 @@ use flate2::{write::DeflateEncoder, Compression, Crc};
 use super::*;
 
 /// A zip file as other programs write it: (name, content, deflated, the upper half of the attributes).
-fn zip(files: &[(&str, &[u8], bool, u32)]) -> Vec<u8> {
+pub(crate) fn zip(files: &[(&str, &[u8], bool, u32)]) -> Vec<u8> {
     let (mut out, mut list) = (Vec::new(), Vec::new());
     for (name, body, deflated, mode) in files {
         let mut crc = Crc::new();

@@ -16,7 +16,7 @@ default = ["gui", "metrics-db"]
 # The window, and with it the system keyring. A headless build (--no-default-features) has
 # the command line only, without azul: it runs jobs and gets their secrets from the machine
 # that sends them.
-gui = ["dep:azul", "dep:azlin-fonts-calmet", "dep:azlin-start-mode", "dep:azlin-storage", "dep:azlin-storage-azul"]
+gui = ["dep:azul", "dep:azlin-update-list", "dep:azlin-fonts-calmet", "dep:azlin-start-mode", "dep:azlin-storage", "dep:azlin-storage-azul"]
 # The database of a run's measurements (`--metrics-to`, `report`): an SQLite file. Without it the
 # command line still runs and measures; it cannot keep the numbers of a run in a file.
 metrics-db = ["dep:aegis"]
@@ -79,6 +79,10 @@ azlin-mesh-requests = { path = "../../libs/mesh-requests" }
 azlin-lan = { path = "../../libs/lan" }
 # The job codes (abc-defg-hij): the alphabet and the generator AzMeet makes its room codes with.
 azlin-readcode = { path = "../../libs/readcode" }
+# The order of an update (tested before, a copy, put in, tested after, back by itself), the same for everything that Azlin installs. serde only.
+azlin-update-flow = { path = "../../libs/update-flow" }
+# The cards of the updates in the window, shared with AzWorkspace.
+azlin-update-list = { path = "../../libs/update-list", optional = true }
 # A tool of the store may be kept compressed (`encoding` azc1 or zstd): the one decoder of the AZC1 container, and the
 # frames of zstd. The version of zstd is the one of azlin-compress, so that one crate is built. `tool pack` writes both.
 azlin-compress = { path = "../../libs/compress" }

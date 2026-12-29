@@ -402,6 +402,10 @@ pub(crate) static SCENES: &[&str] = &[
     "fleet-empty",
     "fleet",
     "fleet-keys",
+    "updates-everything",
+    "updates-everything-done",
+    "updates-waits",
+    "updates-went-back",
     "fleet-canary",
     "fleet-done",
     "fleet-back",
@@ -1420,7 +1424,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
 /// by that card.
 pub(crate) fn manager_scene(m: &mut Manager, name: &str) {
     match name {
-        "updates-installed" => {
+        "updates-installed" | "updates-everything" | "updates-everything-done" | "updates-waits" | "updates-went-back" => {
             m.apps = crate::model::sample_installed(azul_appkit::update::unix_now());
             m.sample_apps = true;
             m.notice.clear();

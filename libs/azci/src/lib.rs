@@ -3,6 +3,8 @@
 
 #[cfg(feature = "gui")]
 mod gui;
+#[cfg(feature = "gui")]
+mod gui_updates;
 // The keychain tests (window build) are the only users of this dev-dependency. The test build without the window names it here.
 #[cfg(all(test, not(feature = "gui")))]
 use azul_storage as _;
@@ -165,6 +167,8 @@ mod native_linux;
 mod native_policy;
 mod native_setup;
 pub mod node;
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+mod node_bring;
 mod ssh_kex;
 pub mod environment;
 mod args;
@@ -244,6 +248,8 @@ mod trace_cmd;
 mod tools;
 mod tools_list;
 pub mod update;
+#[cfg(feature = "mesh")]
+mod machine_update;
 #[cfg(feature = "mesh")]
 mod update_host;
 pub mod update_record;
@@ -456,6 +462,10 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "__cache" => cache_cmd::serve_stdio(rest)?,
         "__facts" => say(plan::facts_text().trim_end()),
         // how many jobs are preparing or running here: `node update` asks before it replaces the program
+        #[cfg(feature = "mesh")]
+        node_bring::COMMAND => return machine_update::take_new(&store, rest),
+        #[cfg(feature = "mesh")]
+        machine_update::TAKE_RELEASE => return machine_update::take_release(&store, rest),
         "__running" => say(&update::running_here(&store).to_string()),
         // what `run --node` calls on the node: on stdin the job's secrets, then its files
         // as a tar stream

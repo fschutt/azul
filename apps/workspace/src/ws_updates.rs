@@ -1,8 +1,9 @@
-//! Updates: the installed Azlin apps, a card each, with Check for updates and Update all over them (the Apps view),
-//! and the update settings (a page of Settings): auto-update and the channel for every app and per app, the install
+//! Updates: everything that can be updated, a card each, with Check for updates and Update all over them (the Apps view;
+//! `ws_update_cards` gathers machines, proxies, servers and sites, `azlin_update_list` draws), and the update settings (a page of Settings): auto-update and the channel for every app and per app, the install
 //! folder, the update source, the signature check, the rollout group and the background window. What the buttons do
 //! is `apps` and `settings`; this file draws them in the frame's look.
 
+use azlin_update_list::{Card, Look, Progress, Verdict};
 use azul::{
     callbacks::ButtonOnClickCallbackType,
     file::DiskSpace,
@@ -21,6 +22,7 @@ use crate::{
     apps,
     model::{self, Installed, Owner, Status},
     settings,
+    ws_update_cards::{self, Window},
     ws_look::{card, controls, frame_page, muted, plain},
     Manager,
 };
@@ -44,28 +46,9 @@ pub(crate) fn install_waits(m: &Manager) -> bool {
     m.busy && !crate::wizard::installs(&m.wizard)
 }
 
-/// The Apps view: the buttons for every app, then a card per installed app.
+/// The page of everything that can be updated: the buttons for all of it, then the cards.
 pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
-    let pending = apps::updatable_count(m);
-    let check_held = if m.busy {
-        t("azworkspace-busy")
-    } else if !model::has_source(&m.updates) && !m.sample_apps {
-        t("azworkspace-source-unset-reason")
-    } else {
-        String::new()
-    };
-    let all_held = if m.busy || pending == 0 { t("azworkspace-nothing-to-update") } else { String::new() };
-    let mut buttons = vec![
-        button(&t("azworkspace-check"), "workspace-check", app.clone(), apps::on_check, ButtonType::Default, &check_held),
-        button(
-            &t_args("azworkspace-update-all", &[("count", Arg::from(pending))]),
-            "workspace-update-all",
-            app.clone(),
-            apps::on_update_all,
-            ButtonType::Primary,
-            &all_held,
-        ),
-    ];
+    let host = Window { m, app };
     // more apps can be installed at any time; an empty list has the button in its card
     let way = crate::install_way(m);
     let held = match way {
@@ -73,15 +56,19 @@ pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
         crate::InstallWay::Open if install_waits(m) => t("azworkspace-busy"),
         crate::InstallWay::Open | crate::InstallWay::NotHere => String::new(),
     };
+    let mut more = Vec::new();
     if way != crate::InstallWay::NotHere && !m.apps.is_empty() {
-        buttons.push(button(&t("azworkspace-install-start"), "workspace-install-start", app.clone(), crate::ws_overview::on_install, ButtonType::Default, &held));
+        more.push(button(&t("azworkspace-install-start"), "workspace-install-start", app.clone(), crate::ws_overview::on_install, ButtonType::Default, &held));
     }
-    let mut children = vec![controls(buttons)];
+    let mut children = vec![azlin_update_list::buttons(&host, ws_update_cards::count_all(m), more)];
     if !model::has_source(&m.updates) && !m.sample_apps {
         children.push(muted(&t("azworkspace-source-none")).with_id(s("workspace-no-source")));
     }
     if !m.notice.is_empty() {
         children.push(plain(&m.notice).with_id(s("workspace-updates-notice")));
+    }
+    if let Some(Err(words)) = &m.ws.fleet_ui.sites {
+        children.push(muted(&crate::ws_look::say(words)).with_id(s("workspace-updates-sites-wrong")));
     }
     if m.apps.is_empty() {
         let mut empty = vec![plain(&t("azworkspace-no-apps"))];
@@ -90,7 +77,11 @@ pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
         }
         children.push(card("workspace-updates-empty", empty));
     }
-    children.extend(m.apps.iter().map(|a| app_card(m, a, app)));
+    let mut cards: Vec<Card> = m.apps.iter().map(|a| app_card(m, a, app)).collect();
+    cards.extend(ws_update_cards::elsewhere(&m.ws, app));
+    if !cards.is_empty() {
+        children.push(azlin_update_list::view(&host, Look { narrow: m.ws.phone, open: m.current_open }, cards));
+    }
     frame_page("workspace-page-updates", children)
 }
 
@@ -130,60 +121,49 @@ fn facts(a: &Installed) -> String {
     parts.join(" · ")
 }
 
-/// One installed app: its icon and name, its versions and facts, and its buttons.
-fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
+/// One installed app: its versions and facts, and the buttons that the list has not.
+fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Card {
     let key = a.entry.key;
     let name = if a.entry.is_runtime() { t("azworkspace-component-runtime") } else { a.entry.name.to_string() };
-    let busy = m.busy || matches!(a.status, Status::Working | Status::Checking);
-    let held = if busy { t("azworkspace-busy") } else { String::new() };
-    let mut buttons = Vec::new();
-    let mut lines = vec![plain(&versions(a)), muted(&facts(a))];
+    let mut card = Card::of(ws_update_cards::app_part(a, name));
+    card.icon = a.entry.icon.to_string();
+    card.versions = Some(versions(a));
+    card.facts = vec![facts(a)];
+    card.progress = match (&a.status, m.just_updated.get(key)) {
+        (Status::Working, _) => Progress::Runs(t("azworkspace-status-working")),
+        (_, Some(Ok(()))) => Progress::Ended { verdict: Verdict::Good, text: t("azworkspace-fleet-step-updated") },
+        (_, Some(Err(why))) => Progress::Ended { verdict: Verdict::Look, text: why.clone() },
+        (_, None) => Progress::Rests,
+    };
+    let held = if m.busy || matches!(a.status, Status::Checking) { t("azworkspace-busy") } else { String::new() };
     match &a.owner {
         Owner::Manager => {
-            if matches!(a.status, Status::Available(_) | Status::Staged(_) | Status::Skipped(_)) {
-                buttons.push(button(&t("azworkspace-update"), &format!("workspace-update-{key}"), apps::row_ref(app, key), apps::on_update, ButtonType::Primary, &held));
-            }
-            if let Some(previous) = a.previous.as_ref().filter(|_| !a.entry.is_retired()) {
-                let label = t_args("azworkspace-revert-to", &[("version", Arg::from(previous.as_str()))]);
-                buttons.push(button(&label, &format!("workspace-revert-{key}"), apps::row_ref(app, key), apps::on_revert, ButtonType::Default, &held));
+            // the newest version is the one that was taken back: it comes only when a person asks for it
+            if matches!(a.status, Status::Skipped(_)) {
+                card.buttons.push(button(&t("azworkspace-update"), &format!("workspace-update-{key}"), apps::row_ref(app, key), apps::on_update, ButtonType::Default, &held));
             }
             if !a.entry.is_runtime() {
-                buttons.push(button(&t("azworkspace-uninstall"), &format!("workspace-uninstall-{key}"), apps::row_ref(app, key), apps::on_ask_uninstall, ButtonType::Default, &held));
+                card.buttons.push(button(&t("azworkspace-uninstall"), &format!("workspace-uninstall-{key}"), apps::row_ref(app, key), apps::on_ask_uninstall, ButtonType::Default, &held));
             }
         }
         // nobody updates it any more, so there is no command to copy: it is removed where it came from
-        owner if a.entry.is_retired() => lines.push(muted(&match owner {
+        owner if a.entry.is_retired() => card.facts.push(match owner {
             Owner::Elsewhere => t("azworkspace-owner-elsewhere"),
             Owner::ReadOnly => t("azworkspace-owner-readonly"),
             other => t_args("azworkspace-uninstall-through", &[("manager", Arg::from(other.name()))]),
-        })),
+        }),
         owner => {
-            lines.push(muted(&match owner {
+            card.facts.push(match owner {
                 Owner::Elsewhere => t("azworkspace-owner-elsewhere"),
                 Owner::ReadOnly => t("azworkspace-owner-readonly"),
                 other => t_args("azworkspace-update-through", &[("manager", Arg::from(other.name()))]),
-            }));
+            });
             if !owner.update_command(a.entry).is_empty() {
-                buttons.push(button(&t("azworkspace-copy"), &format!("workspace-copy-{key}"), apps::row_ref(app, key), apps::on_copy_update_command, ButtonType::Default, ""));
+                card.buttons.push(button(&t("azworkspace-copy"), &format!("workspace-copy-{key}"), apps::row_ref(app, key), apps::on_copy_update_command, ButtonType::Default, ""));
             }
         }
     }
-    let head = pieces::flex_row(
-        "gap: 10px; align-items: center; min-width: 0px;",
-        vec![
-            Dom::create_icon(s(a.entry.icon)),
-            pieces::column(
-                "flex-grow: 1; min-width: 0px; gap: 2px;",
-                {
-                    let mut words = vec![pieces::block("font-weight: bold;", pieces::text(name))];
-                    words.extend(lines);
-                    words
-                },
-            ),
-            controls(buttons),
-        ],
-    );
-    card(&format!("workspace-row-{key}"), vec![head])
+    card
 }
 
 /// A fact and what it says beside it: its name, and its control.

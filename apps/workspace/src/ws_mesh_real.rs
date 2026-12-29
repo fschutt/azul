@@ -437,6 +437,11 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.starts_with(['.', '-']) && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
+/// An update that ended without the new version in good order, for example with a way back. `key` names the words.
+fn ended(key: &'static str, id: &str, why: &str) -> Words {
+    Words::new(key).arg("name", clean_text(id, NAME_CHARS)).arg("why", clean_text(why, WHY_CHARS))
+}
+
 fn no_machine(id: &str) -> MeshError {
     MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", clean_text(id, NAME_CHARS)))
 }
@@ -584,6 +589,8 @@ impl MeshBackend for AzciMesh {
         match update::update_node(&fleet, id, &programs, false) {
             UpdateOutcome::Updated(_) | UpdateOutcome::Current(_) | UpdateOutcome::Planned(_) => Ok(()),
             UpdateOutcome::Refused(why) | UpdateOutcome::Failed(why) => Err(MeshError::Failed(why)),
+            UpdateOutcome::WentBack(why) => Err(MeshError::WentBack(ended("azworkspace-mesh-update-went-back", id, &why))),
+            UpdateOutcome::Open(why) => Err(MeshError::NeedsLook(ended("azworkspace-mesh-update-open", id, &why))),
         }
     }
 

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use azworkspace_core::{admin_model::Workspace, connect::CertKind, connect_fake::FakeConnect, dns::Kind, fleet::Step, fleet_fake::FakeFleet, page_file::OnDisk, pages_backend_fake::FakePages, wants::{Want, Wants}, words::Words};
+use azworkspace_core::{admin_model::{Added, NewServer, ServerRole, Workspace}, connect::CertKind, connect_fake::FakeConnect, dns::Kind, fleet::Step, fleet_fake::{FakeFleet, SiteFails}, limits::Limits, page_file::OnDisk, pages_backend_fake::FakePages, wants::{Want, Wants}, upgrade::{parse_version, ServerFacts}, words::Words};
 
 use crate::{
     ws::{Field, Sheet, Ws},
@@ -12,6 +12,7 @@ use crate::{
     ws_connect::{ConnectAct, ConnectField},
     ws_e2e::reset,
     ws_fleet::FleetAct,
+    ws_nav::View,
     ws_newsite::{NewAct, NewField, Pick},
     ws_openfile::FileAct,
     ws_vm_picker::{SignIn, VmAct, VmField},
@@ -23,6 +24,10 @@ static SCENES: &[&str] = &[
     "fleet-empty",
     "fleet",
     "fleet-keys",
+    "updates-everything",
+    "updates-everything-done",
+    "updates-waits",
+    "updates-went-back",
     "fleet-canary",
     "fleet-done",
     "fleet-back",
@@ -78,6 +83,23 @@ fn imported(ws: &mut Ws, fleet: FakeFleet) {
     press(ws, Act::Fleet(FleetAct::Import(FOLDER.to_string())));
 }
 
+/// The site whose parts the pictures of the updates show.
+static SHOP: &str = "shop.example.net";
+
+/// The page of all updates: two servers with an older azproxy, a site with a plugin that has a hole, and a mail server whose packages wait.
+fn everything(ws: &mut Ws, fleet: FakeFleet) {
+    imported(ws, fleet.with_site(SHOP));
+    press(ws, Act::CloseSheet);
+    let mail = NewServer { name: "Mail server".to_string(), host: "203.0.113.7".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Mail] };
+    if let Ok(Added { id: server, .. }) = ws.workspace.add_server(mail, &Limits::default()) {
+        let facts = ServerFacts { stalwart: parse_version("0.15.4"), updates: Some(12), security: Some(3), restart_needed: true, ..ServerFacts::default() };
+        ws.versions.push(crate::ws::VersionsLook { server, at: azul_appkit::update::unix_now(), facts: Ok(facts) });
+    }
+    press(ws, Act::Fleet(FleetAct::Look));
+    ws.notice = None;
+    crate::ws_host_fleet::open_view(ws, View::Apps);
+}
+
 /// The world of "Connect" for the page of the file: its host answers with both servers, its zone is at a provider without an API,
 /// and both servers hold the self-signed certificate that a person made.
 fn connect_world(ws: &mut Ws) {
@@ -106,6 +128,18 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) {
         "fleet" => {
             imported(ws, FakeFleet::new());
             press(ws, Act::CloseSheet);
+            ws.notice = None;
+        }
+        "updates-everything" => everything(ws, FakeFleet::new()),
+        "updates-everything-done" => {
+            everything(ws, FakeFleet::new());
+            press(ws, Act::Fleet(FleetAct::Update(None)));
+            ws.notice = None;
+        }
+        "updates-waits" | "updates-went-back" => {
+            let how = if name == "updates-waits" { SiteFails::Waits } else { SiteFails::GoesBack };
+            everything(ws, FakeFleet::new().with_site_failing(how));
+            press(ws, Act::Fleet(FleetAct::UpdateSite { host: SHOP.to_string(), parts: vec![format!("framework@{SHOP}")] }));
             ws.notice = None;
         }
         "fleet-canary" => {

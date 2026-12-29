@@ -8,14 +8,16 @@ use azproxy::{
     Failure, app_install,
     fleet::{self, Address, Owner, Seen, Standing as Stands},
     home::Home,
-    home_import,
+    folders, home_import, parts_command,
     server_program::{newest, Part, Release, ServerSource, DEFAULT_SOURCE, RELEASE_KEY, SOURCE_VARIABLE},
     upgrade::{self, Fleet, Step as Went, Why, CANARY_WAIT},
 };
+use azlin_update_flow::{flow::Report, journal::Stage};
+use azproxy::{cli::{Env, OwnSsh}, site_parts::Choice};
 use azul_crypto::rng::OsRng;
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    fleet::{FleetBackend, FleetError, ListSent, Newest, Node, NodeSeen, Reach, ServerSeen, Standing, Step, TakeOver, Taken, TakenNetwork},
+    fleet::{FleetBackend, FleetError, ListSent, Newest, Node, NodeSeen, Reach, ServerSeen, SiteChoice, SiteParts, Standing, Step, TakeOver, Taken, TakenNetwork},
     networks::Learned,
     ssh::{pinned_fingerprints, SshTransport},
     words::Words,
@@ -68,6 +70,7 @@ fn why_words(why: &Why) -> Words {
     match why {
         Why::Service(name) => Words::new("azworkspace-fleet-why-service").arg("service", name),
         Why::Site(name) => Words::new("azworkspace-fleet-why-site").arg("site", name),
+        Why::Shorter { site, .. } => Words::new("azworkspace-fleet-why-shorter").arg("site", site),
         Why::Other(_) => Words::new("azworkspace-fleet-why-other"),
     }
 }
@@ -81,7 +84,7 @@ fn short(why: &str) -> String {
 fn step_of(step: &Went) -> Step {
     match step {
         Went::Updating => Step::Updating,
-        Went::Watching => Step::Watching,
+        Went::Watching(..) => Step::Watching,
         Went::Updated => Step::Updated,
         Went::Current => Step::Current,
         Went::RolledBack(why) => Step::RolledBack(why_words(why)),
@@ -143,6 +146,19 @@ impl AzproxyFleet {
     fn home(&self) -> Result<Home, FleetError> {
         let dir = self.home.clone().ok_or_else(|| FleetError::Failed("azproxy has no home folder".to_string()))?;
         Ok(Home::new(dir).with_keychain(self.keychain()).with_program(&format!("AzWorkspace {}", env!("CARGO_PKG_VERSION"))))
+    }
+
+    /// The commands of azproxy for the sites of this computer, with `ssh` as their way to the servers.
+    fn env(&self, ssh: Arc<dyn SshTransport>) -> Env {
+        Env { home: self.home.clone(), keychain: self.keychain(), now: azproxy::clock::now(), ssh: Some(OwnSsh(ssh)), ..Env::default() }
+    }
+
+    /// The same with the keys of the servers of the site `host` held until its update is over ([`AzproxyFleet::held`]).
+    fn env_of_site(&self, host: &str) -> Result<Env, FleetError> {
+        let home = self.home()?;
+        let binding = folders::read(&home, host).map_err(|failure| error_of(&failure))?.ok_or_else(|| FleetError::Refused(Words::new("azworkspace-site-parts-elsewhere").arg("site", host)))?;
+        let members = home.network(&binding.network).map_err(|failure| error_of(&failure))?.members;
+        Ok(self.env(self.held(&home, &members)?))
     }
 
     fn source(&self, home: &Home) -> ServerSource {
@@ -220,7 +236,7 @@ impl FleetBackend for AzproxyFleet {
             .map(|name| {
                 on(name, &Step::Updating);
                 let step = match upgrade::roll_back_now(ssh.as_ref(), &home, name) {
-                    Ok(upgrade::Outcome::Done(_)) => Step::TakenBack,
+                    Ok(upgrade::Outcome::Done(..)) => Step::TakenBack,
                     // the programs of before did not run, and what ran until now runs again
                     Ok(upgrade::Outcome::RolledBack { why, .. }) => Step::Failed(why.text()),
                     Ok(upgrade::Outcome::Broken { why }) => Step::Broken(why_words(&why)),
@@ -232,6 +248,23 @@ impl FleetBackend for AzproxyFleet {
                 (name.clone(), step)
             })
             .collect())
+    }
+
+    fn site_parts(&self) -> Result<Vec<SiteParts>, FleetError> {
+        let found = parts_command::sites(&self.env(self.ssh.clone())).map_err(|failure| error_of(&failure))?;
+        Ok(found.into_iter().map(|site| SiteParts { host: site.host, parts: site.parts, open: site.open }).collect())
+    }
+
+    fn update_site(&self, host: &str, parts: &[String], on: &mut dyn FnMut(Stage)) -> Result<Option<Report>, FleetError> {
+        parts_command::update_site(&self.env_of_site(host)?, host, parts, on).map_err(|failure| error_of(&failure))
+    }
+
+    fn choose_site(&self, host: &str, choice: SiteChoice, on: &mut dyn FnMut(Stage)) -> Result<Option<Report>, FleetError> {
+        let choice = match choice {
+            SiteChoice::Back => Choice::Back,
+            SiteChoice::Stay => Choice::Stay,
+        };
+        parts_command::choose_site(&self.env_of_site(host)?, host, choice, on).map_err(|failure| error_of(&failure))
     }
 
     fn add_runner(&self, proxy: &str) -> Result<(), FleetError> {

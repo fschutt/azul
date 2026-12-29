@@ -29,7 +29,7 @@ use crate::{
         verbs,
     },
     node::{self, Node},
-    private,
+    node_bring, private,
     program_source::{self, Source},
     replicate, update, update_record,
 };
@@ -46,6 +46,8 @@ pub const EXIT_CONFIG: i32 = 78;
 pub const SCRIPT_TIMEOUT: Duration = Duration::from_secs(300);
 /// Timeout for copying a binary over SSH.
 pub const COPY_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long one connection waits for a node that updates itself; after that its answer is asked for.
+const BRING_TIMEOUT: Duration = Duration::from_secs(1800);
 
 const THERE_DIR: &str = "\"$HOME\"/.local/bin";
 pub(crate) const THERE_BIN: &str = "\"$HOME\"/.local/bin/azci";
@@ -713,6 +715,14 @@ impl<'a> TransportFleet<'a> {
     }
 }
 
+impl TransportFleet<'_> {
+    /// What the script printed there, whatever its exit code was; none without a connection.
+    fn said(&self, name: &str, script: &str, time: Duration) -> Option<String> {
+        let target = self.target_for(name).ok()?;
+        self.ssh.run(&target, &format!("{script}\n"), time).ok().filter(|out| out.code != update::NO_CONNECTION).map(|out| out.stdout)
+    }
+}
+
 impl update::Fleet for TransportFleet<'_> {
     fn facts(&self, name: &str) -> Result<String, String> {
         let node = self.node(name)?;
@@ -784,8 +794,16 @@ impl update::Fleet for TransportFleet<'_> {
         update::hex_of(&out.stdout).ok_or_else(|| "the node answered no sha384".to_string())
     }
 
-    fn swap(&self, name: &str) -> Result<(), String> {
-        self.run_ok(name, &format!("{}\n", update::swap_script()), "replacing the program").map(|_| ())
+    fn bring(&self, name: &str, run: &str, sha384: &str) -> Option<String> {
+        self.said(name, &node_bring::begin_script(THERE_DIR, run, sha384), BRING_TIMEOUT)
+    }
+
+    fn answer(&self, name: &str) -> Option<String> {
+        self.said(name, &node_bring::answer_script(THERE_DIR), SCRIPT_TIMEOUT)
+    }
+
+    fn back(&self, name: &str) -> Result<(), String> {
+        self.run_ok(name, &format!("{}\n", node_bring::back_script(THERE_DIR)), "going back").map(|_| ())
     }
 
     fn unproven(&self, name: &str) -> bool {

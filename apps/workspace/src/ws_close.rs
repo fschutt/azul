@@ -134,7 +134,7 @@ pub(crate) fn held(m: &Manager) -> Held {
 
 /// Whether work on the servers runs that must not stop in the middle.
 pub(crate) fn works_on_servers(ws: &crate::ws::Ws) -> bool {
-    (ws.running > 0 && ws.holds) || ws.fleet_ui.run.as_ref().is_some_and(|run| run.running)
+    (ws.running > 0 && ws.holds) || ws.fleet_ui.running()
 }
 
 /// Whether work runs that a closed window would stop in the middle.

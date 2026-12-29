@@ -65,7 +65,7 @@ pub fn print_unit(root: &str, instance: &unit::Instance, out: &mut dyn Write) ->
     out.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error))
 }
 
-/// Asks the server on `host:port` for `path` and prints `AZ-HTTP=<status>`.
+/// Asks the server on `host:port` for `path` and prints `AZ-HTTP=<status>` and `AZ-BYTES=<length of the page>`.
 ///
 /// # Errors
 ///
@@ -84,8 +84,80 @@ pub const PROBE_WAIT_MAX: u64 = 120;
 ///
 /// As [`probe`], and a usage failure (64) for a site that is no host name.
 pub fn probe_site(host: &str, port: u16, path: &str, site: Option<&str>, wait: u64, out: &mut dyn Write) -> Result<(), Failure> {
-    let (code, _) = answer_at(host, port, path, site, wait)?;
-    say(out, &format!("AZ-HTTP={code}"))
+    let (mut stream, code, head) = asked(host, port, path, site, None, wait)?;
+    say(out, &format!("AZ-HTTP={code}"))?;
+    let page = head.windows(4).position(|four| four == b"\r\n\r\n").map_or(0, |at| head.len() - at - 4) as u64;
+    // a page that breaks off in the middle is as long as what came
+    let rest = std::io::copy(&mut (&mut stream).take(PAGE_MOST), &mut std::io::sink()).unwrap_or(0);
+    say(out, &format!("AZ-BYTES={}", page + rest))
+}
+
+/// The most that [`probe_site`] reads of a page.
+const PAGE_MOST: u64 = 16 << 20;
+/// How often [`probe_gap`] asks.
+const GAP_EVERY: Duration = Duration::from_millis(200);
+/// After the restart: so many good answers in a row end it, or so much time.
+const GAP_GOOD: u32 = 10;
+const GAP_AFTER: Duration = Duration::from_secs(60);
+/// It ends whatever happens after this time.
+const GAP_MOST: Duration = Duration::from_secs(300);
+
+/// What the visitors of `site` see of a restart: asks for its first page five times a second until `until` is a file and ten answers in a row were good.
+/// Prints `AZ-GAP=<asked> <failed> <longest time without a good answer, in ms>`. An error of the server (500 and up) is a failed one.
+///
+/// # Errors
+///
+/// A usage failure (64) for a site that is no host name.
+pub fn probe_gap(host: &str, port: u16, site: &str, until: &Path, out: &mut dyn Write) -> Result<(), Failure> {
+    let good = || match answer_at(host, port, "/", Some(site), 5) {
+        Ok((code, _)) => Ok(code < 500),
+        Err(failure) if failure.exit == exit::USAGE => Err(failure),
+        Err(_) => Ok(false),
+    };
+    let gap = gap_of(&mut || good(), &|| until.exists(), &mut std::thread::sleep, &mut std::time::Instant::now)?;
+    say(out, &format!("AZ-GAP={} {} {}", gap.asked, gap.failed, gap.longest.as_millis()))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Gap {
+    asked: u32,
+    failed: u32,
+    longest: Duration,
+}
+
+/// [`probe_gap`] with the question, the sign, the pause and the clock handed in.
+fn gap_of(good: &mut dyn FnMut() -> Result<bool, Failure>, restarted: &dyn Fn() -> bool, pause: &mut dyn FnMut(Duration), now: &mut dyn FnMut() -> std::time::Instant) -> Result<Gap, Failure> {
+    let mut gap = Gap::default();
+    let began = now();
+    let (mut row, mut silent, mut signed) = (0, None, None);
+    loop {
+        // read before the question: only answers from after the restart count for the end
+        let is_restarted = restarted();
+        let at = now();
+        if is_restarted && signed.is_none() {
+            (signed, row) = (Some(at), 0);
+        }
+        gap.asked += 1;
+        if good()? {
+            row += 1;
+            if let Some(since) = silent.take() {
+                gap.longest = gap.longest.max(now().duration_since(since));
+            }
+        } else {
+            row = 0;
+            gap.failed += 1;
+            silent.get_or_insert(at);
+        }
+        let time = now();
+        let is_over = signed.is_some_and(|since| row >= GAP_GOOD || time.duration_since(since) >= GAP_AFTER) || time.duration_since(began) >= GAP_MOST;
+        if is_over {
+            if let Some(since) = silent {
+                gap.longest = gap.longest.max(time.duration_since(since));
+            }
+            return Ok(gap);
+        }
+        pause(GAP_EVERY);
+    }
 }
 
 /// Asks as [`probe_site`] does: the status of the answer, and the first bytes of it.
@@ -94,6 +166,26 @@ pub fn probe_site(host: &str, port: u16, path: &str, site: Option<&str>, wait: u
 ///
 /// As [`probe_site`].
 pub fn answer_at(host: &str, port: u16, path: &str, site: Option<&str>, wait: u64) -> Result<(u16, String), Failure> {
+    asked(host, port, path, site, None, wait).map(|(_, code, head)| (code, String::from_utf8_lossy(&head).into_owned()))
+}
+
+/// A page of `site` from the server on `host:port`, as a browser with this cookie gets it: the status, and at most `most` bytes.
+///
+/// # Errors
+///
+/// As [`probe_site`]; a usage failure (64) for a cookie with a control character.
+pub fn page_at(host: &str, port: u16, path: &str, site: &str, cookie: Option<&str>, wait: u64, most: u64) -> Result<(u16, Vec<u8>), Failure> {
+    if cookie.is_some_and(|cookie| cookie.bytes().any(|b| b.is_ascii_control())) {
+        return Err(Failure::usage("a cookie holds no control character"));
+    }
+    let (stream, code, head) = asked(host, port, path, Some(site), cookie, wait)?;
+    let mut page = head.windows(4).position(|four| four == b"\r\n\r\n").map_or_else(Vec::new, |at| head[at + 4..].to_vec());
+    stream.take(most).read_to_end(&mut page).map_err(|error| Failure::new(exit::TRY_LATER, "no-answer", format!("the page {path} broke off: {error}")))?;
+    Ok((code, page))
+}
+
+/// The connection behind its first bytes, the status, and these bytes.
+fn asked(host: &str, port: u16, path: &str, site: Option<&str>, cookie: Option<&str>, wait: u64) -> Result<(TcpStream, u16, Vec<u8>), Failure> {
     if site.is_some_and(|name| !crate::store::valid_site_name(name)) {
         return Err(Failure::usage("probe: --site is a host name in lower case letters, digits, - and ."));
     }
@@ -104,12 +196,12 @@ pub fn answer_at(host: &str, port: u16, path: &str, site: Option<&str>, wait: u6
     let addr = (host, port).to_socket_addrs().map_err(|error| nothing(error.to_string()))?.next().ok_or_else(|| nothing("no address".to_string()))?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|error| nothing(error.to_string()))?;
     stream.set_read_timeout(Some(Duration::from_secs(wait.clamp(1, PROBE_WAIT_MAX)))).and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5)))).map_err(|error| nothing(error.to_string()))?;
-    stream.write_all(format!("GET {path} HTTP/1.0\r\nHost: {}\r\n\r\n", site.unwrap_or("probe")).as_bytes()).map_err(|error| nothing(error.to_string()))?;
+    stream.write_all(format!("GET {path} HTTP/1.0\r\nHost: {}\r\n{}\r\n", site.unwrap_or("probe"), cookie.map_or_else(String::new, |cookie| format!("Cookie: {cookie}\r\n"))).as_bytes()).map_err(|error| nothing(error.to_string()))?;
     let mut head = Vec::new();
     (&stream).take(4096).read_to_end(&mut head).map_err(|error| nothing(error.to_string()))?;
-    let text = String::from_utf8_lossy(&head).into_owned();
+    let text = String::from_utf8_lossy(&head);
     let code = text.lines().next().and_then(|line| line.strip_prefix("HTTP/1.").and_then(|rest| rest.get(2..5))).and_then(|code| code.parse::<u16>().ok()).ok_or_else(|| nothing("the answer is not HTTP".to_string()))?;
-    Ok((code, text))
+    Ok((stream, code, head))
 }
 
 /// Shakes hands with the HTTPS listener on `host:port` for `site`, as a visitor does, and prints `AZ-TLS=trusted` (a certificate that

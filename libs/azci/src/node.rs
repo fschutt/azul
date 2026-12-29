@@ -838,14 +838,19 @@ pub(crate) fn kvm_line(name: &str, facts: Option<&str>) -> String {
 
 /// The smoke job of an install and of an update, as a script for the node: it hands a file to the azci there and reads it back from the log.
 pub(crate) fn smoke_script() -> String {
+    smoke_script_for(THERE)
+}
+
+/// [`smoke_script`] with the azci that the shell word `program` names.
+pub(crate) fn smoke_script_for(program: &str) -> String {
     format!(
         "set -eu\n\
          SMOKE=$(mktemp -d /tmp/azci-smoke.XXXXXX)\n\
          trap 'rm -rf \"$SMOKE\"' EXIT\n\
          printf 'hello from AzCI\\n' > \"$SMOKE/hello.txt\"\n\
-         JOB=$(tar -C \"$SMOKE\" -cf - hello.txt | {THERE} __receive --engine wasmer:cranelift --own-base -- 'cat hello.txt')\n\
-         {THERE} wait \"$JOB\" >&2\n\
-         LOG=$({THERE} logs \"$JOB\")\n\
+         JOB=$(tar -C \"$SMOKE\" -cf - hello.txt | {program} __receive --engine wasmer:cranelift --own-base -- 'cat hello.txt')\n\
+         {program} wait \"$JOB\" >&2\n\
+         LOG=$({program} logs \"$JOB\")\n\
          printf '%s\\n' \"$LOG\"\n\
          case \"$LOG\" in\n\
            *'hello from AzCI'*) ;;\n\

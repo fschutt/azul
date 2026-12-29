@@ -58,6 +58,7 @@ pub mod signed;
 pub mod stats_net;
 pub mod stranger;
 pub mod talk;
+pub mod update_net;
 pub mod util;
 
 /// A fresh folder for a test, below the workspace's target folder.

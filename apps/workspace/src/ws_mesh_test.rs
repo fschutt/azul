@@ -35,7 +35,7 @@ fn join(id: &str, name: &str, at: u64) -> JoinRequest {
 
 /// An answer of a worker to a look, made by hand.
 fn found(requests: Vec<JoinRequest>, at: u64) -> Answer {
-    Answer { what: What::Look, result: Ok(()), question: None, found: None, machines: Ok(Machines::default()), requests: Ok(requests), rules: None, at }
+    Answer { what: What::Look, result: Ok(()), update: None, question: None, found: None, machines: Ok(Machines::default()), requests: Ok(requests), rules: None, at }
 }
 
 /// What a look at the stand-in mesh of the stage finds, as the answer of a worker at the time of the stage.
@@ -44,6 +44,7 @@ fn look_of(stage: &Stage) -> Answer {
     Answer {
         what: What::Look,
         result: Ok(()),
+        update: None,
         question: None,
         found: None,
         machines: backend.machines().map_err(|e| e.words()),
@@ -334,9 +335,11 @@ fn a_machine_is_brought_up_to_date_and_taken_out_after_a_question() {
     assert_eq!(shape(&cmds), ["quiet", "job"]);
     let (_busy, job) = job_of(cmds).expect("a job");
     let answer = run(job);
-    assert_eq!(answer.what, What::Updated("old-nuc".to_string()));
+    assert_eq!(answer.what, What::Updated(named("old-nuc")));
+    assert_eq!(answer.update.as_ref().map(|end| end.verdict), Some(Verdict::Good));
     let cmds = apply(&mut st, &model, &stage.facts(), None, answer);
     assert_eq!(said(&cmds).map(|w| w.key.as_str()), Some("azworkspace-mesh-done-updated"));
+    assert_eq!((st.updating.as_ref(), st.ended.get("old-nuc").map(|end| end.verdict)), (None, Some(Verdict::Good)));
     let nuc = st.machines.iter().find(|m| m.name == "old-nuc").expect("the machine");
     assert_eq!(nuc.update, UpdateState::Current);
     assert_ne!(nuc.state, MachineState::Silent(8));
@@ -359,7 +362,7 @@ fn a_host_key_that_nobody_confirmed_is_asked_about_and_the_update_goes_on_with_i
     let (mut st, _told) = after_a_look(&model, &stage);
     let question = MeshSheet::HostKey { machine: named("box1"), host: "192.0.2.55".to_string(), fingerprint: "SHA256:abc".to_string(), update: true };
     let answer = Answer {
-        what: What::Updated("box1".to_string()),
+        what: What::Updated(named("box1")),
         result: Err(MeshError::HostKey { host: "192.0.2.55".to_string(), fingerprint: "SHA256:abc".to_string() }.words()),
         question: Some(question.clone()),
         ..look_of(&stage)
@@ -461,4 +464,28 @@ fn the_sheets_have_names_for_the_state_op() {
     assert_eq!(name(&MeshSheet::Request { id: "r".into() }), "mesh-request");
     assert_eq!(name(&MeshSheet::Remove { machine: named("m"), kind: MachineKind::Ssh }), "mesh-remove");
     assert_eq!(name(&MeshSheet::HostKey { machine: named("m"), host: "h".into(), fingerprint: "f".into(), update: true }), "mesh-host-key");
+}
+
+#[test]
+fn how_the_update_of_a_machine_ended_stays_until_the_next_one() {
+    let (mut model, stage) = world();
+    let (mut st, _told) = after_a_look(&model, &stage);
+    let machine = named("old-nuc");
+    let end = |error: MeshError| UpdateEnd::of(&machine, &Err(error)).map(|end| end.verdict);
+    assert_eq!(end(MeshError::WentBack(Words::new("k"))), Some(Verdict::WentBack));
+    assert_eq!(end(MeshError::NeedsLook(Words::new("k"))), Some(Verdict::Look));
+    assert_eq!(end(MeshError::Failed("no".to_string())), Some(Verdict::Look));
+    assert_eq!(end(MeshError::HostKey { host: "h".to_string(), fingerprint: "f".to_string() }), None, "nothing was sent yet");
+
+    let back = MeshError::WentBack(Words::new("azworkspace-mesh-update-went-back").arg("name", "old-nuc").arg("why", "job"));
+    let answer = Answer { what: What::Updated(machine.clone()), update: UpdateEnd::of(&machine, &Err(back.clone())), result: Err(back.words()), ..look_of(&stage) };
+    let _cmds = apply(&mut st, &model, &stage.facts(), None, answer);
+    // a look does not take it away, the next update does
+    let _cmds = apply(&mut st, &model, &stage.facts(), None, look_of(&stage));
+    assert_eq!(st.ended.get(&machine.id).map(|end| end.verdict), Some(Verdict::WentBack));
+    let _cmds = press(&mut st, &mut model, &stage, MeshAct::Update(machine.clone()));
+    assert_eq!((st.ended.get(&machine.id), st.updating.as_ref()), (None, Some(&machine.id)));
+    // its work never came to run: the next look says that nothing runs
+    let _cmds = apply(&mut st, &model, &stage.facts(), None, look_of(&stage));
+    assert_eq!(st.updating, None);
 }

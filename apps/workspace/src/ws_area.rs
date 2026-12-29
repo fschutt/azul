@@ -13,7 +13,6 @@ use azul_appkit::{
 use azworkspace_core::checks::Level;
 
 use crate::{
-    apps,
     ws::Ws,
     ws_actions::Act,
     ws_lines::Line,
@@ -84,24 +83,19 @@ pub(crate) fn row(app: &RefAny, id: &str, name: &str, fact: Fact, act: Act, edge
 /// Updates: how many there are, the button that makes them, and the pages of the apps and the servers.
 pub(crate) fn updates(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let ws = &m.ws;
-    let pending = apps::updatable_count(m);
     let servers = crate::ws_fleet::outdated_servers(&ws.fleet_ui, &ws.workspace);
-    let all = pending + servers.unwrap_or(0);
+    let all = crate::ws_update_cards::count_all(m);
     let count = |n: usize| if n == 0 { t("azworkspace-tile-updates-none") } else { t_args("azworkspace-tile-updates", &[("count", Arg::from(n))]) };
     let level = if all == 0 { Level::Ok } else { Level::Warn };
     let mut state = vec![pieces::flex_row("gap: 10px;", vec![dot(level), pieces::block("font-weight: bold; font-size: 16px;", pieces::text(count(all)))])];
     // the page with what is to be updated has the button that does it
-    let next = match (pending, servers) {
-        (0, Some(late)) if late > 0 => Some(View::Fleet),
-        (0, _) => None,
-        _ => Some(View::Apps),
-    };
+    let next = (all > 0).then_some(View::Apps);
     if let Some(number) = next.and_then(|view| ws.views_of(Section::Updates).iter().position(|one| *one == view)) {
         state.push(controls(vec![primary(app, "azworkspace-area-see-updates", "workspace-area-go", Act::OpenView(Section::Updates, number))]));
     }
     let mut children = vec![card("workspace-area-state", state)];
     children.extend(ways(ws, app, lines, Section::Updates, |view| match view {
-        View::Apps if pending > 0 => Fact::Look(count(pending)),
+        View::Apps if all > 0 => Fact::Look(count(all)),
         View::Fleet => match servers {
             None => Fact::Text(t("azworkspace-fleet-not-looked")),
             Some(0) => Fact::Text(count(0)),

@@ -234,6 +234,8 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
             FleetAct::Look
             | FleetAct::Update(_)
             | FleetAct::UpdateThese { .. }
+            | FleetAct::UpdateSite { .. }
+            | FleetAct::ChooseSite { .. }
             | FleetAct::Runner { .. }
             | FleetAct::AskBack(_)
             | FleetAct::Back(_)

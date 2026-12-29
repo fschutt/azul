@@ -248,6 +248,11 @@ fn probe_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
         commands::probe_tls(parsed.value("host").unwrap_or("127.0.0.1"), port, site, wait, out)?;
         return Ok(exit::OK);
     }
+    if let Some(until) = parsed.value("gap") {
+        let site = parsed.value("site").ok_or_else(|| Failure::usage("probe: --gap needs --site HOST"))?;
+        commands::probe_gap(parsed.value("host").unwrap_or("127.0.0.1"), port, site, Path::new(until), out)?;
+        return Ok(exit::OK);
+    }
     commands::probe_site(parsed.value("host").unwrap_or("127.0.0.1"), port, parsed.value("path").unwrap_or("/"), parsed.value("site"), wait, out)?;
     Ok(exit::OK)
 }
@@ -4344,6 +4349,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "list" => list_command(&parsed, env, out),
         "remove" => remove_command(&parsed, env, &mut ask_on_terminal, out, err),
         "update" => update_command(&parsed, env, out, err),
+        "parts" => crate::parts_command::command(&parsed, env, out, err),
         "discover" => discover_command(&parsed, out),
         "announce" => announce_command(&parsed, env, out, err),
         "keygen" => {

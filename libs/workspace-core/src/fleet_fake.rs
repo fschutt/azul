@@ -2,8 +2,15 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use azlin_update_flow::{
+    check::Comparison,
+    flow::{Door, End, Loses, Record, Report, Why},
+    journal::Stage,
+    part::{Have, Kind, Newer, Offer, Part, Way, Weight, Where},
+};
+
 use crate::{
-    fleet::{FleetBackend, FleetError, ListSent, Newest, Node, NodeSeen, Reach, ServerSeen, Standing, Step, TakeOver, Taken, TakenNetwork},
+    fleet::{FleetBackend, FleetError, ListSent, Newest, Node, NodeSeen, Reach, ServerSeen, SiteChoice, SiteParts, Standing, Step, TakeOver, Taken, TakenNetwork},
     networks::{Learned, Sent},
     words::Words,
 };
@@ -33,8 +40,21 @@ struct State {
     no_engine: bool,
     /// The hosts that ran azproxy before this workspace knew them.
     runs: Vec<String>,
+    /// The parts of the sites of this computer.
+    sites: Vec<SiteParts>,
+    /// The next update of a site does not end well.
+    site_fails: Option<SiteFails>,
     calls: Vec<String>,
     serial: u64,
+}
+
+/// How the next update of a site of the stand-in ends, when not well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteFails {
+    /// By itself back to the version before.
+    GoesBack,
+    /// Going back could lose what was written: a person decides.
+    Waits,
 }
 
 /// Servers in memory.
@@ -59,6 +79,28 @@ impl FakeFleet {
         let fleet = FakeFleet::default();
         fleet.state().all_new = true;
         fleet
+    }
+
+    /// This computer deployed a site with a framework, a plugin with a hole and a theme.
+    #[must_use]
+    pub fn with_site(self, host: &str) -> FakeFleet {
+        let place = Where::Site(host.to_string());
+        let newer = |version: &str, weight: Weight, news: &str| Offer::Newer(Newer { version: version.to_string(), weight, news: news.to_string(), bytes: Some(4_200_000), away_seconds: Some(2) });
+        let part = |id: String, kind: Kind, name: &str, have: &str, offer: Offer| Part { id, kind, name: name.to_string(), place: place.clone(), have: Have::Version(have.to_string()), offer, way: Way::Flow, kept: None };
+        let parts = vec![
+            part(format!("framework@{host}"), Kind::Framework, "Shop system", "7.1.2", newer("7.2.0", Weight::Ordinary, "Faster start page")),
+            part(format!("plugin:forms@{host}"), Kind::Plugin, "Good Forms", "5.9.2", newer("5.9.3", Weight::Security { holes: vec!["CVE-2026-1234".to_string()] }, "")),
+            part(format!("theme:paper@{host}"), Kind::Theme, "Paper", "2.0", Offer::None),
+        ];
+        self.state().sites.push(SiteParts { host: host.to_string(), parts, open: None });
+        self
+    }
+
+    /// The next update of a site ends so.
+    #[must_use]
+    pub fn with_site_failing(self, how: SiteFails) -> FakeFleet {
+        self.state().site_fails = Some(how);
+        self
     }
 
     /// The update fails on `proxy`.
@@ -215,6 +257,68 @@ impl FleetBackend for FakeFleet {
                 (name.clone(), step)
             })
             .collect())
+    }
+
+    fn site_parts(&self) -> Result<Vec<SiteParts>, FleetError> {
+        Ok(self.state().sites.clone())
+    }
+
+    fn update_site(&self, host: &str, parts: &[String], on: &mut dyn FnMut(Stage)) -> Result<Option<Report>, FleetError> {
+        let mut state = self.state();
+        state.calls.push(format!("site {host} {}", parts.join(" ")));
+        let fails = state.site_fails.take();
+        let Some(site) = state.sites.iter_mut().find(|site| site.host == host) else { return Ok(None) };
+        let wanted: Vec<usize> = (0..site.parts.len()).filter(|at| parts.contains(&site.parts[*at].id) && site.parts[*at].newer().is_some()).collect();
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+        for stage in [Stage::Known, Stage::Closing, Stage::Keeping, Stage::PuttingIn, Stage::PutIn] {
+            on(stage);
+        }
+        let named = |new: bool, site: &SiteParts| {
+            let text = |part: &Part| match (&part.have, part.newer()) {
+                (_, Some(newer)) if new => format!("{} {}", part.name, newer.version),
+                (Have::Version(version), _) => format!("{} {version}", part.name),
+                (Have::NotInstalled | Have::NotKnown, _) => part.name.clone(),
+            };
+            wanted.iter().map(|at| text(&site.parts[*at])).collect::<Vec<_>>().join(", ")
+        };
+        let (from, to) = (named(false, site), named(true, site));
+        let why = Why::Decided("/shop/ answers with status 500".to_string());
+        let tests = Comparison { good: 5, ..Comparison::default() };
+        let end = match fails {
+            Some(SiteFails::GoesBack) => End::WentBack { why, tests },
+            Some(SiteFails::Waits) => {
+                site.open = Some((from.clone(), to.clone()));
+                End::Undecided { why, copy: "copy".to_string(), loses: Loses::Said("what was written since".into()), door: Door::Open, to_type: "azproxy parts go-on".to_string() }
+            }
+            None => {
+                for at in wanted {
+                    let version = site.parts[at].newer().map(|newer| newer.version.clone());
+                    site.parts[at].have = version.map_or(Have::NotKnown, Have::Version);
+                    site.parts[at].offer = Offer::None;
+                }
+                site.parts[0].kept = Some(from.clone());
+                End::Done { copy: "copy".to_string(), tests }
+            }
+        };
+        Ok(Some(Report { part: format!("the site {host}"), from, to, end, record: Record::Kept, took: Vec::new() }))
+    }
+
+    fn choose_site(&self, host: &str, choice: SiteChoice, on: &mut dyn FnMut(Stage)) -> Result<Option<Report>, FleetError> {
+        let mut state = self.state();
+        let word = match choice {
+            SiteChoice::Back => "back",
+            SiteChoice::Stay => "stay",
+        };
+        state.calls.push(format!("site {word} {host}"));
+        let Some(site) = state.sites.iter_mut().find(|site| site.host == host) else { return Ok(None) };
+        let open = site.open.take();
+        let kept = site.parts[0].kept.take();
+        let Some((from, to)) = open.or_else(|| kept.map(|kept| ("the new version".to_string(), kept))) else { return Ok(None) };
+        on(Stage::GoingBack);
+        let tests = Comparison { good: 5, ..Comparison::default() };
+        Ok(Some(Report { part: format!("the site {host}"), from, to, end: End::Done { copy: "copy".to_string(), tests }, record: Record::Kept, took: Vec::new() }))
     }
 
     fn add_runner(&self, proxy: &str) -> Result<(), FleetError> {

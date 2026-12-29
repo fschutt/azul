@@ -9,10 +9,13 @@ use std::{
     process::{Command, Stdio},
 };
 
+use azlin_update_flow::rollout::{self, AfterFault, Step, Turnout};
+
 use crate::{
     clock::now_ms,
     job::{Store},
     node::{self, Node},
+    node_bring::{self, Said},
     textfmt::id12,
 };
 
@@ -577,8 +580,16 @@ pub trait Fleet {
     fn digest(&self, name: &str) -> Option<String>;
     /// Writes the file to `azci.new` next to the program there and answers the sha384 the node made of it.
     fn send(&self, name: &str, file: &Path) -> Result<String, String>;
-    /// Keeps the old program as `azci.prev` and puts `azci.new` in its place, in one rename.
-    fn swap(&self, name: &str) -> Result<(), String>;
+    /// Lets the node put `azci.new` in, with its tests before and after, and back when something is worse. The output; none when the connection was lost.
+    fn bring(&self, name: &str, run: &str, sha384: &str) -> Option<String>;
+    /// What the node kept of its last update; none when it does not answer.
+    fn answer(&self, name: &str) -> Option<String>;
+    /// Lets some time go by before the node is asked again.
+    fn pause(&self) {
+        std::thread::sleep(node_bring::ASK_AGAIN);
+    }
+    /// The node puts the program back that it kept.
+    fn back(&self, name: &str) -> Result<(), String>;
     /// Puts `azci.prev` back.
     fn restore(&self, name: &str) -> Result<(), String>;
     /// Deletes `azci.new`.
@@ -606,7 +617,12 @@ pub enum Outcome {
     Current(String),
     /// A job runs there.
     Refused(String),
+    /// The node is as it was.
     Failed(String),
+    /// The new program failed its tests there, and the old one runs again.
+    WentBack(String),
+    /// A person has to look: both programs failed, or the node stopped answering.
+    Open(String),
     /// `--dry-run`: what would happen.
     Planned(Vec<String>),
 }
@@ -622,6 +638,8 @@ impl Outcome {
             Outcome::Updated(line) | Outcome::Current(line) => format!("{name}: {line}"),
             Outcome::Refused(why) => format!("{name}: refused, {why}"),
             Outcome::Failed(why) => format!("{name}: failed, {why}"),
+            Outcome::WentBack(why) => format!("{name}: the old azci runs again, the new one was not good: {why}"),
+            Outcome::Open(why) => format!("{name}: look at it, {why}"),
             Outcome::Planned(lines) => {
                 let mut text = format!("{name}: dry run, nothing was changed");
                 for line in lines {
@@ -642,8 +660,8 @@ fn refused(busy: usize, name: &str) -> Outcome {
 /// Replaces the program on one node. `programs` gives the program for a system (`linux` or `macos`) and a processor (`x86_64` or `aarch64`).
 ///
 /// Order: the node's facts, the jobs that run there (none), the program there against the file (same: done), the copy as
-/// `azci.new` with its sha384 made on the node, the jobs again right before the rename, the rename, the sha384 of what
-/// stands there now, the smoke job, the facts again. Whatever fails after the rename puts the old program back.
+/// `azci.new` with its sha384 made on the node, the jobs again, and then the node goes on alone: tests, the old program kept, the new one put in,
+/// tests, and back by itself when something is worse. After a lost connection its answer is asked for.
 pub fn update_node(
     fleet: &dyn Fleet,
     name: &str,
@@ -698,7 +716,7 @@ pub fn update_node(
             format!("the node runs {}, a {os} {arch} machine", shown(&before)),
             format!("send {} ({} bytes, sha384 {})", program.file.display(), program.bytes, id12(&program.sha384)),
             "check the sha384 on the node, ask again for running jobs, let the new program check the folders of the node, keep the old program as ~/.local/bin/azci.prev".to_string(),
-            "replace ~/.local/bin/azci in one rename, run a smoke job; the old program goes back if it fails".to_string(),
+            "test, replace ~/.local/bin/azci in one step, test again; the old program goes back if something is worse".to_string(),
         ]);
     }
     let sent = match fleet.send(name, &program.file) {
@@ -732,22 +750,34 @@ pub fn update_node(
         fleet.discard(name);
         return Outcome::Failed(format!("the folders of the node are refused by the new program, and the old program stays in place:\n{lines}"));
     }
-    if let Err(why) = fleet.swap(name) {
-        fleet.discard(name);
-        return Outcome::Failed(why);
-    }
-    if fleet.digest(name).as_deref() != Some(program.sha384.as_str()) {
-        return Outcome::Failed(put_back("the program there is not the one that was sent".to_string()));
-    }
-    if let Err(why) = fleet.smoke(name) {
-        return Outcome::Failed(put_back(smoke_failed(why)));
-    }
+    let run = match node_bring::new_run() {
+        Ok(run) => run,
+        Err(why) => {
+            fleet.discard(name);
+            return Outcome::Failed(why);
+        }
+    };
+    let first = fleet.bring(name, &run, &program.sha384).map_or(Said::Nothing, |text| node_bring::read(&run, &text));
+    let notes = match node_bring::settle(&run, first, &mut || fleet.answer(name), &mut || fleet.pause()) {
+        Said::Done { notes } => notes,
+        // a node is not asked for this: it was sent a program
+        Said::Current => Vec::new(),
+        Said::Stayed(why) | Said::NotBegun(why) => {
+            fleet.discard(name);
+            return Outcome::Failed(why);
+        }
+        Said::WentBack(why) => return Outcome::WentBack(why),
+        Said::Open(why) => return Outcome::Open(why),
+        Said::Running => return Outcome::Open(format!("its update still runs; azci node update {name} says later what came of it")),
+        Said::Nothing => return Outcome::Open(format!("the connection was lost, and the node does not say what came of it; azci node update {name} looks again")),
+    };
     fleet.proven(name);
     fleet.sent(name, &program.sha384);
     let after = fleet.facts(name).map(|text| parse_reported(&text)).unwrap_or_default();
     let now_runs = if after.azci.is_empty() { format!("sha384 {}", id12(&program.sha384)) } else { after.azci.clone() };
+    let notes: String = notes.iter().map(|note| format!("\n    {note}")).collect();
     Outcome::Updated(format!(
-        "{} -> {now_runs} ({}, {}, sha384 checked before and after the rename, old program kept as ~/.local/bin/azci.prev)",
+        "{} -> {now_runs} ({}, {}, tested before and after, old program kept as ~/.local/bin/azci.prev){notes}",
         shown(&before),
         if after.target.is_empty() { arch } else { after.target.as_str() },
         if after.cpu.is_empty() { "cpu not reported" } else { &after.cpu },
@@ -882,6 +912,19 @@ fn must(command: &mut Command, what: &str) -> Result<(), String> {
     Err(format!("{what} failed ({}){said}", out.status))
 }
 
+/// The exit code of ssh itself: no connection, or a lost one.
+pub(crate) const NO_CONNECTION: i32 = 255;
+
+impl SshFleet<'_> {
+    /// What the script printed there, whatever its exit code was; none without a connection.
+    fn said(&self, name: &str, script: &str) -> Option<String> {
+        let node = Node::load(self.store, name).ok()?;
+        node.check_cli_key().ok()?;
+        let out = node.ssh(script).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        (out.status.code() != Some(NO_CONNECTION) && out.status.code().is_some()).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+}
+
 impl Fleet for SshFleet<'_> {
     fn facts(&self, name: &str) -> Result<String, String> {
         let node = Node::load(self.store, name)?;
@@ -925,10 +968,18 @@ impl Fleet for SshFleet<'_> {
         }
     }
 
-    fn swap(&self, name: &str) -> Result<(), String> {
+    fn bring(&self, name: &str, run: &str, sha384: &str) -> Option<String> {
+        self.said(name, &node_bring::begin_script(THERE_DIR, run, sha384))
+    }
+
+    fn answer(&self, name: &str) -> Option<String> {
+        self.said(name, &node_bring::answer_script(THERE_DIR))
+    }
+
+    fn back(&self, name: &str) -> Result<(), String> {
         let node = Node::load(self.store, name)?;
         node.check_cli_key()?;
-        must(&mut node.ssh(&swap_script()), "replacing the program")
+        must(&mut node.ssh(&node_bring::back_script(THERE_DIR)), "going back")
     }
 
     fn restore(&self, name: &str) -> Result<(), String> {
@@ -1002,22 +1053,67 @@ pub fn update_command(store: &Store, args: &[String]) -> Result<(), String> {
         // a program goes to a node only when the release key signed for this very file
         node::program_for(store, binary.as_deref(), os, arch)
     };
-    let mut not_done = 0;
-    for name in &names {
-        if all && left_alone(store, name, &build(), now_ms())? {
+    let mut left = Vec::new();
+    let mut take = Vec::new();
+    for name in names {
+        if all && left_alone(store, &name, &build(), now_ms())? {
             crate::say(&format!("node {name}: left alone (azci node ignore-version {name} --clear ends it)"));
-            continue;
-        }
-        let outcome = update_node(&fleet, name, &programs, dry_run);
-        crate::say(&outcome.text(name));
-        if !outcome.is_ok() {
-            not_done += 1;
+            left.push(name);
+        } else {
+            take.push(name);
         }
     }
+    let mut nodes = Nodes { fleet: &fleet, programs: &programs, dry_run };
+    let ended = rollout::run(&mut nodes, &take, AfterFault::LeaveGood, &mut |name, step| match step {
+        Step::Skipped => crate::say(&format!("{name}: not begun, because another machine had a fault")),
+        // `Nodes` has said the outcome in its own words; what is new here is a fault after it
+        Step::Ended(Turnout::Old(why)) if why.starts_with(LATER) => crate::say(&format!("{name}: the old azci runs again, {why}")),
+        Step::Ended(Turnout::Broken(why)) if why.starts_with(LATER) => crate::say(&format!("{name}: look at it, {why}")),
+        Step::Updating | Step::Watching | Step::TakenBack | Step::Ended(_) => {}
+    });
+    let not_done = ended.iter().filter(|(_, step)| !step.is_good()).count();
     if not_done > 0 {
-        return Err(format!("{not_done} of {} nodes were not updated", names.len()));
+        return Err(format!("{not_done} of {} nodes were not updated", take.len() + left.len()));
     }
     Ok(())
+}
+
+/// How the reason of a fault begins that showed after a good update.
+const LATER: &str = "it was good and then failed: ";
+/// How long an updated node works before it is asked once more and the next one begins.
+const WATCH_ASKS: usize = 2;
+
+/// The nodes of an update, one after the other: the first one that goes back ends it for the others.
+struct Nodes<'a> {
+    fleet: &'a dyn Fleet,
+    programs: &'a dyn Fn(&str, &str) -> Result<Program, String>,
+    dry_run: bool,
+}
+
+impl rollout::Machines for Nodes<'_> {
+    fn update(&mut self, name: &str) -> Turnout {
+        let outcome = update_node(self.fleet, name, self.programs, self.dry_run);
+        crate::say(&outcome.text(name));
+        match outcome {
+            Outcome::Updated(_) => Turnout::Updated,
+            Outcome::Current(_) | Outcome::Planned(_) => Turnout::Current,
+            Outcome::Refused(why) | Outcome::Failed(why) => Turnout::NotTried(why),
+            Outcome::WentBack(why) => Turnout::Old(why),
+            Outcome::Open(why) => Turnout::Broken(why),
+        }
+    }
+
+    fn watch(&mut self, name: &str) -> Result<(), String> {
+        for _ in 0..WATCH_ASKS {
+            self.fleet.pause();
+            self.fleet.facts(name).map_err(|why| format!("{LATER}{why}"))?;
+        }
+        Ok(())
+    }
+
+    fn back(&mut self, name: &str) -> Result<(), String> {
+        self.fleet.back(name)
+    }
 }
 
 #[cfg(test)]

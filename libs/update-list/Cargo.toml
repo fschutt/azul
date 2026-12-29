@@ -1,0 +1,20 @@
+[package]
+name = "azlin-update-list"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The list of what can be updated, as a page of cards: security updates first, then what is newer, then what is up to date, folded, each grouped
+    by the place where it runs. The program that shows it brings the parts, the words and what a press does. AzWorkspace and AzCI show it.
+"""
+publish = false
+
+[lib]
+name = "azlin_update_list"
+path = "src/lib.rs"
+
+[dependencies]
+azlin-update-flow = { path = "../update-flow" }
+# No link mode here: the program that shows the list links azul its own way.
+azul = { path = "../../dll", package = "azul-dll", default-features = false }

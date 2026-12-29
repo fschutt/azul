@@ -126,6 +126,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::File(FileAct::Stamps | FileAct::Close) => Need::Person,
         Act::File(FileAct::Pick | FileAct::Open(_) | FileAct::Again(_) | FileAct::Host(_) | FileAct::Network(_) | FileAct::Push | FileAct::Enter) => servers(PAGES),
         Act::Fleet(FleetAct::Look | FleetAct::OpenApps | FleetAct::Close) => Need::Person,
+        Act::Fleet(FleetAct::UpdateSite { .. } | FleetAct::ChooseSite { .. }) => servers(PAGES),
         Act::Fleet(_) => servers(NETWORKS),
         Act::PageConnect(ConnectAct::Look { .. } | ConnectAct::Poll | ConnectAct::CopyRows | ConnectAct::CopyDcLink | ConnectAct::OpenUpdates) => Need::Person,
         Act::PageConnect(ConnectAct::UpdateServers) => servers(NETWORKS),

@@ -1,7 +1,9 @@
 use std::{fs, path::Path};
 
+use azlin_update_flow::flow::End;
+
 use super::*;
-use crate::{cache_trust, cache_trust::Signing, scratch::Scratch};
+use crate::{machine_update::tests::Made, cache_trust, cache_trust::Signing, scratch::Scratch};
 
 fn folder(name: &str) -> Scratch {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-update-host-{name}-{}", std::process::id()));
@@ -43,6 +45,15 @@ fn source<'a>(dir: &Path, store: &'a Path, signer: &Signing) -> Source<'a> {
     Source { base: dir.join("host").display().to_string(), store_root: store, release: Ok(signer.verify_keys()), now_s: crate::clock::now_s() }
 }
 
+fn apply(source: &Source, here: &Here) -> Result<Applied, Trouble> {
+    super::apply(source, here, &mut Made::default(), &mut |_| {})
+}
+
+/// Whether the new program runs.
+fn is_done(applied: &Result<Applied, Trouble>) -> bool {
+    matches!(applied, Ok(Applied::Ran(Report { end: End::Done { .. }, .. })))
+}
+
 fn text_of(file: &Path) -> String {
     fs::read_to_string(file).unwrap()
 }
@@ -50,7 +61,7 @@ fn text_of(file: &Path) -> String {
 /// That nothing beside the program was changed, and that it is the one of the start.
 fn untouched(here: &Here) {
     assert!(text_of(&here.program).contains("installed"));
-    for name in ["azci.new", "azci.prev"] {
+    for name in ["azci.next", "azci.prev"] {
         assert!(!here.program.with_file_name(name).exists(), "{name}");
     }
 }
@@ -62,8 +73,9 @@ fn a_newer_release_takes_the_place_with_the_best_level_and_leaves_its_serial() {
     publish(&dir, &signer, "0.2.0", 4, &[("x86_64-linux", "x86-64-v2", &says("0.2.0", "low")), ("x86_64-linux", "x86-64-v3", &says("0.2.0", "good")), ("x86_64-linux", "x86-64-v4", &says("0.2.0", "high"))]);
     let from = source(&dir, &store, &signer);
     assert_eq!(standing(&here, &program_source::look(&from).unwrap()).unwrap(), Standing::Behind);
-    let Applied::Updated { to, previous, serial } = apply(&from, &here).unwrap() else { panic!("it stayed") };
-    assert_eq!((to.as_str(), serial), ("0.2.0", SerialKept::Kept));
+    let done = apply(&from, &here);
+    assert!(is_done(&done), "{done:?}");
+    let previous = Files::of(&here.program).prev;
     assert!(text_of(&here.program).contains("good"));
     assert!(text_of(&previous).contains("installed"));
     assert_eq!(text_of(&here.serial_file()), "4\n");
@@ -117,7 +129,7 @@ fn a_level_that_the_processor_does_not_run_is_left_for_the_next_one() {
     let (store, signer, here) = (dir.join("store"), Signing::generate().unwrap(), here(&dir, "0.1.0"));
     let ill = "#!/bin/sh\nkill -ILL $$\n";
     publish(&dir, &signer, "0.2.0", 4, &[("x86_64-linux", "x86-64-v2", &says("0.2.0", "low")), ("x86_64-linux", "x86-64-v3", ill)]);
-    assert!(matches!(apply(&source(&dir, &store, &signer), &here), Ok(Applied::Updated { .. })));
+    assert!(is_done(&apply(&source(&dir, &store, &signer), &here)));
     assert!(text_of(&here.program).contains("low"));
 
     let dir = folder("no-level");
@@ -211,10 +223,10 @@ fn a_second_update_at_once_is_refused_and_one_after_a_rollback_is_taken() {
     assert_eq!(apply(&from, &here), Err(Trouble::Busy(lock)));
     untouched(&here);
     drop(held);
-    assert!(matches!(apply(&from, &here), Ok(Applied::Updated { .. })));
-    release::rollback(&here.program).unwrap();
+    assert!(is_done(&apply(&from, &here)));
+    fs::copy(Files::of(&here.program).prev, &here.program).unwrap();
     assert!(text_of(&here.program).contains("installed"));
-    assert!(matches!(apply(&from, &here), Ok(Applied::Updated { .. })));
+    assert!(is_done(&apply(&from, &here)));
     assert!(text_of(&here.program).contains("good"));
 }
 
@@ -232,4 +244,19 @@ fn the_answer_has_the_keys_of_an_update_from_a_network() {
     assert!(done["serial_not_written"].is_null());
     let again = answer("the host", &here, &apply(&from, &here).unwrap());
     assert_eq!((again["updated"].as_bool(), again["state"].as_str()), (Some(false), Some("current")));
+}
+
+#[test]
+fn a_release_that_does_not_work_goes_back_and_leaves_no_serial() {
+    let dir = folder("bad-release");
+    let (store, signer, here) = (dir.join("store"), Signing::generate().unwrap(), here(&dir, "0.1.0"));
+    publish(&dir, &signer, "0.2.0", 4, &[("x86_64-linux", "x86-64-v2", &says("0.2.0", "broken"))]);
+    let Ok(Applied::Ran(report)) = apply(&source(&dir, &store, &signer), &here) else { panic!("no update") };
+    assert!(matches!(report.end, End::WentBack { .. }), "{report:?}");
+    assert!(text_of(&here.program).contains("installed"));
+    assert!(!here.serial_file().exists() && !Files::of(&here.program).new_serial.exists());
+    // the next release is taken
+    publish(&dir, &signer, "0.2.1", 5, &[("x86_64-linux", "x86-64-v2", &says("0.2.1", "good"))]);
+    assert!(is_done(&apply(&source(&dir, &store, &signer), &here)));
+    assert_eq!(text_of(&here.serial_file()), "5\n");
 }

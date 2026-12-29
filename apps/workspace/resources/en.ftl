@@ -131,7 +131,7 @@ azworkspace-update-all = { $count ->
    *[other] Update all ({ $count })
 }
 azworkspace-busy = Another task is still running. Wait until it is done.
-azworkspace-nothing-to-update = All apps are already up to date.
+azworkspace-nothing-to-update = Everything is up to date.
 azworkspace-no-apps = No apps installed
 azworkspace-column-app = App
 azworkspace-column-installed = Installed
@@ -524,7 +524,7 @@ azworkspace-view-domains = Domains
 azworkspace-view-names = DNS records
 azworkspace-view-mailboxes = Mailboxes
 azworkspace-view-health = Health
-azworkspace-view-apps = Apps
+azworkspace-view-apps = All updates
 azworkspace-view-channel = Updates
 azworkspace-view-general = General
 azworkspace-view-storage = Storage
@@ -4475,6 +4475,8 @@ azworkspace-pages-memory-edit = Change memory
 azworkspace-save = Save
 
 # AzCI mesh machine actions
+azworkspace-mesh-update-went-back = { $name } runs its old version again: { $why }
+azworkspace-mesh-update-open = Check { $name }: { $why }
 azworkspace-mesh-update-pull-only = { $name } updates itself. Run `azci update --apply` on it.
 azworkspace-mesh-remove-founder = { $name } has the owner key and stays in the network. Run `azci leave` on it to end the network.
 azworkspace-mesh-remove-owner-only = Only the computer with the owner key can remove { $name } from the network.
@@ -5085,7 +5087,45 @@ azworkspace-fleet-step-unknown = Program unknown
 azworkspace-fleet-step-no-program = No matching program in the release
 azworkspace-fleet-why-service = Rolled back: { $service } did not stay up
 azworkspace-fleet-why-site = Rolled back: { $site } stopped answering
+azworkspace-fleet-why-shorter = Rolled back: the first page of { $site } was much shorter than before
 azworkspace-fleet-why-other = Rolled back
+azworkspace-part-security = Security updates
+azworkspace-part-up-to-date = Up to date ({ $count })
+azworkspace-part-not-installed = Not installed
+azworkspace-part-not-looked = not checked yet
+azworkspace-part-version-unknown = Version unknown
+azworkspace-part-no-answer = no answer
+azworkspace-part-away = { $count ->
+    [one] Offline for 1 second
+   *[other] Offline for { $count } seconds
+}
+azworkspace-part-current = Up to date
+azworkspace-part-packages = { $count ->
+    [one] 1 package
+   *[other] { $count } packages
+}
+azworkspace-part-security-count = { $count ->
+    [one] 1 security update
+   *[other] { $count } security updates
+}
+azworkspace-part-restart = Restart needed
+azworkspace-part-uploads-cut = Running uploads are cut off
+azworkspace-site-step-before = Checking the pages…
+azworkspace-site-step-copy = Making a copy…
+azworkspace-site-step-putting-in = Updating…
+azworkspace-site-step-after = Checking the pages again…
+azworkspace-site-step-back = Rolling back…
+azworkspace-site-update-done = Updated: { $count ->
+    [one] 1 page checked
+   *[other] { $count } pages checked
+}
+azworkspace-site-update-stayed = Not updated: { $from } stays
+azworkspace-site-update-back = Rolled back to { $from }: a page was worse than before
+azworkspace-site-update-waits = { $to } runs, and a page is worse than before. Going back to { $from } loses what was written since.
+azworkspace-site-update-broken = { $site } does not work and could not be rolled back. Check the site.
+azworkspace-site-go-back = Go back
+azworkspace-site-keep-new = Keep the new version
+azworkspace-site-parts-elsewhere = { $site } was published from another computer.
 azworkspace-fleet-done = Up to date: { $network }
 azworkspace-fleet-stopped = The update failed on { $server }. All servers run the previous version again.
 azworkspace-fleet-broken = { $server } does not answer after the rollback. Check the server.

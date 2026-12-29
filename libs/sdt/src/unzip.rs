@@ -117,4 +117,4 @@ pub fn each(bytes: &[u8], caps: Caps, take: &mut dyn FnMut(&str, Vec<u8>) -> Res
 
 #[cfg(test)]
 #[path = "unzip_test.rs"]
-mod tests;
+pub(crate) mod tests;

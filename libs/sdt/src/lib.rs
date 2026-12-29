@@ -73,6 +73,7 @@ pub mod tomlite;
 pub mod tree;
 pub mod treewalk;
 pub mod unzip;
+pub mod updates;
 pub mod workflow;
 pub mod writer;
 pub mod zip;

@@ -17,6 +17,7 @@ fn every_installed_app_is_a_card_and_an_app_with_a_newer_version_has_update() {
     let mut m = manager();
     m.apps = sample_installed(1_800_000_000);
     m.sample_apps = true;
+    m.current_open = true;
     let dom = apps_page(&m, &RefAny::new(0u8));
     for a in &m.apps {
         assert!(has_id(&dom, &format!("workspace-row-{}", a.entry.key)), "{}", a.entry.key);
@@ -90,6 +91,7 @@ fn a_retired_app_says_that_it_is_no_longer_updated_and_offers_only_uninstall() {
     one.previous = Some("0.1.0".to_string());
     m.apps = vec![one];
     m.sample_apps = true;
+    m.current_open = true;
     assert!(versions(&m.apps[0]).ends_with("no longer updated"), "{}", versions(&m.apps[0]));
     let dom = apps_page(&m, &RefAny::new(0u8));
     assert!(has_id(&dom, "workspace-uninstall-azpasswordmanager"));
