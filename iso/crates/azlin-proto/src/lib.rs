@@ -71,6 +71,7 @@ pub mod memory;
 pub mod mutants;
 pub mod needle;
 pub mod netops;
+pub mod node_json;
 pub mod node_toml;
 pub mod nodesig;
 pub mod order;

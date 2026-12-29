@@ -7,12 +7,13 @@ use std::{
     io::{self, Read, Seek as _, SeekFrom, Write as _},
 };
 
-use azlin_orders::Digest;
+use azlin_orders::{Digest, Zeroizing};
 use azul_crypto::hash::{HashAlg, Hasher};
 
 use super::{
     content::END,
     image::{Image, FIRST},
+    settings::Settings,
     system::{Source, System},
     table::Made,
 };
@@ -75,12 +76,13 @@ fn each_piece(
 
 /// Whether the disk has exactly `bytes` at this place.
 fn has(system: &dyn System, disk: &File, at: u64, bytes: &[u8]) -> Result<(), Unusable> {
-    let mut found = Vec::with_capacity(bytes.len());
+    // it can be the settings of a server, which hold a secret
+    let mut found = Zeroizing::new(Vec::with_capacity(bytes.len()));
     each_piece(system, disk, at, bytes.len() as u64, |piece| {
         found.extend_from_slice(piece)
     })
     .map_err(|_| Unusable::NotReadBack)?;
-    if found == bytes {
+    if found[..] == *bytes {
         Ok(())
     } else {
         Err(Unusable::Differs)
@@ -134,6 +136,20 @@ pub fn image(system: &dyn System, disk: &File, image: &Image<'_>) -> Result<(), 
         Ok(_) => Err(Unusable::Differs),
         Err(_) => Err(Unusable::NotReadBack),
     }
+}
+
+/// Writes the settings over the two files of the boot partition.
+///
+/// # Errors
+///
+/// [`Unusable`].
+pub fn settings(system: &dyn System, disk: &File, settings: &Settings) -> Result<(), Unusable> {
+    let pieces: Vec<(u64, &[u8])> = settings
+        .writes
+        .iter()
+        .map(|(at, bytes)| (*at, &bytes[..]))
+        .collect();
+    write_all(system, disk, &pieces)
 }
 
 /// Writes the partition table with its copy. `blank`: the ends of the data partition become zeros first.

@@ -8,7 +8,8 @@
 //! ClearDisk { disk, .. }           only when an old disk is to be used again
 //! (the person picks a disk)
 //! WriteImage { disk, image, .. }   checks everything, writes the signed image, reads it back, makes the partition table
-//! Restart { image }                only after the image was found on the disk as it should be
+//! FirstSettings { image, .. }      gives the server its settings and says where its messages are shown
+//! Restart { image }                only after the image was found on the disk as it should be, with its settings
 //! ```
 //!
 //! A disk that changed between the list and a later order is not touched: the order names all that the person was shown, and one difference is a refusal.
@@ -25,6 +26,7 @@ pub mod server;
 
 pub use azlin_orders::Seen;
 use azlin_orders::{Attached, Digest, OrderSet};
+pub use azlin_proto::node_json::NodeJson;
 use serde::{Deserialize, Serialize};
 
 /// The orders of this program. The ones that every program has are in [`azlin_orders::frame`].
@@ -51,6 +53,14 @@ pub enum Order {
         bytes: u64,
         rest: Rest,
     },
+    /// Writes the settings of this server into the image on the disk. `image` is the `sha384` of the order that wrote it. The settings hold a secret, so
+    /// no answer repeats them. An order that stopped in the middle can leave a boot menu that is not whole: then the image is written again.
+    FirstSettings {
+        image: Digest,
+        node: NodeJson,
+        /// Where the kernel shows its messages, one to four. The last one also shows the status line of the node.
+        consoles: Vec<Console>,
+    },
     /// Starts the server again, and with it the image. `image` is the `sha384` of the order that wrote it.
     Restart { image: Digest },
 }
@@ -75,6 +85,38 @@ pub enum Rest {
     Keep { id: String },
 }
 
+/// A place where somebody can read what the kernel says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Console {
+    /// The screen of the server, which most providers also show in the browser.
+    Screen,
+    Serial {
+        port: Port,
+        speed: Speed,
+    },
+}
+
+/// A serial port, counted from 0 to 7.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Port {
+    /// `ttyS0`: the ones of a PC, and of most servers.
+    Pc(u8),
+    /// `ttyAMA0`: those of servers with an ARM processor that have no port of a PC.
+    Arm(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Speed {
+    Baud9600,
+    Baud19200,
+    Baud38400,
+    Baud57600,
+    Baud115200,
+}
+
 /// Whether the data of an old storage node on the disk may go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -94,6 +136,8 @@ pub enum Done {
     Written {
         bytes: u64,
     },
+    /// The settings are on the disk, and were read back.
+    Settings,
     /// The server starts again in a moment.
     Restarts,
 }
@@ -248,6 +292,11 @@ pub enum No {
     NoNote,
     /// Writing began and did not end well. The disk does not start a server now, and what was on it is gone. The order can be given again.
     Unusable(Unusable),
+    /// No image was written since this rescue system started, or the last try did not end well.
+    NothingWritten,
+    /// Another image is on the disk.
+    OtherImage,
+    Settings(SettingsNo),
     Restart(RestartNo),
 }
 
@@ -304,13 +353,25 @@ pub enum Unusable {
     NotNoted,
 }
 
+/// Why the settings cannot be written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SettingsNo {
+    /// There is none, there are more than four, one is named twice, or the number of a port is above 7.
+    Consoles,
+    /// `node.json` would be longer than 4096 bytes.
+    TooLong,
+    /// The disk could not be read.
+    NotRead,
+    /// The image on the disk has no room for them: its boot partition does not have the two files, or not in their full length.
+    NoPlace,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RestartNo {
-    /// No image was written since this rescue system started, or the last try did not end well.
-    NothingWritten,
-    /// Another image is on the disk.
-    OtherImage,
+    /// The server would start without its settings. [`Order::FirstSettings`] comes first.
+    NoSettings,
     /// The rescue system has no systemd, or it did not take the order.
     NotStarted,
 }
@@ -326,6 +387,7 @@ impl OrderSet for Order {
             Order::ListDisks => "list-disks",
             Order::ClearDisk { .. } => "clear-disk",
             Order::WriteImage { .. } => "write-image",
+            Order::FirstSettings { .. } => "first-settings",
             Order::Restart { .. } => "restart",
         }
     }
@@ -336,7 +398,10 @@ impl OrderSet for Order {
                 sha384: *sha384,
                 bytes: *bytes,
             },
-            Order::ListDisks | Order::ClearDisk { .. } | Order::Restart { .. } => Attached::Nothing,
+            Order::ListDisks
+            | Order::ClearDisk { .. }
+            | Order::FirstSettings { .. }
+            | Order::Restart { .. } => Attached::Nothing,
         }
     }
 }

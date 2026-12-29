@@ -3,9 +3,10 @@
 use azlin_orders::{Ended, Part, Refusal};
 
 use super::{
-    bed::{image, pack, raid, xfs, Bed, LONG, MIB, NODE},
+    bed::{esp, image, pack, raid, settings, xfs, Bed, CODE, LONG, MIB, NODE},
     *,
 };
+use crate::SettingsNo;
 
 fn image_id() -> Digest {
     Digest::of(&pack(&image()))
@@ -27,8 +28,12 @@ fn clear(bed: &Bed, disk: &DiskId, old_node: OldNode, stop: &[Array]) -> Ended<D
     })
 }
 
+fn give(bed: &Bed) -> Ended<Done, No> {
+    bed.owned.own(bed.settings_for(image_id()))
+}
+
 fn nothing_written() -> Ended<Done, No> {
-    Ended::No(No::Restart(RestartNo::NothingWritten))
+    Ended::No(No::NothingWritten)
 }
 
 /// Two disks of one size, and the first one has an old system on it.
@@ -76,10 +81,12 @@ fn an_image_is_written_and_compared_and_then_the_server_starts() {
     );
     assert_eq!(now[2].holds, Content::Blank);
     let other = Digest::of(b"another image");
-    assert_eq!(
-        bed.owned.own(Order::Restart { image: other }),
-        Ended::No(No::Restart(RestartNo::OtherImage))
-    );
+    for order in [Order::Restart { image: other }, bed.settings_for(other)] {
+        assert_eq!(bed.owned.own(order), Ended::No(No::OtherImage));
+    }
+    assert_eq!(restart(&bed), Ended::No(No::Restart(RestartNo::NoSettings)));
+    assert_eq!(give(&bed), Ended::Done(Done::Settings));
+    assert_eq!(old(&bed), before, "the other disk is as it was");
     assert_eq!(restart(&bed), Ended::Done(Done::Restarts));
     bed.kernel.no_restart.set(true);
     assert_eq!(restart(&bed), Ended::No(No::Restart(RestartNo::NotStarted)));
@@ -294,6 +301,135 @@ fn a_disk_that_does_not_keep_what_was_written_starts_no_server() {
         matches!(bed.write_image(&bed.id("S2"), Rest::Unused), Ended::Done(_)),
         "the order can be given again"
     );
+    assert_eq!(give(&bed), Ended::Done(Done::Settings));
+    assert_eq!(restart(&bed), Ended::Done(Done::Restarts));
+}
+
+/// The bytes of a file on the boot partition of the second disk.
+fn on_the_disk(bed: &Bed, clusters: &[u32]) -> Vec<u8> {
+    let start = 2 * MIB;
+    clusters
+        .iter()
+        .flat_map(|cluster| bed.bytes("sdb", start + esp::Esp::at(*cluster) as u64, 512))
+        .collect()
+}
+
+#[test]
+fn the_settings_come_over_the_two_files_and_change_nothing_else() {
+    let bed = two("settings-good");
+    assert_eq!(give(&bed), nothing_written());
+    assert!(matches!(
+        bed.write_image(&bed.id("S2"), Rest::Unused),
+        Ended::Done(_)
+    ));
+    let before = bed.bytes("sdb", 0, 5 << 20);
+    assert_eq!(give(&bed), Ended::Done(Done::Settings));
+    assert_eq!(
+        azlin_proto::node_json::read(&on_the_disk(&bed, &esp::NODE)),
+        Ok(azlin_proto::node_json::Given::Here(settings()))
+    );
+    let menu = String::from_utf8(on_the_disk(&bed, &esp::MENU)).unwrap();
+    let line = "cmdline: console=tty0 console=ttyS1,115200 panic=10";
+    assert_eq!(menu.matches(line).count(), 2, "{menu}");
+    let files: Vec<usize> = [&esp::NODE[..], &esp::MENU]
+        .concat()
+        .iter()
+        .map(|cluster| (2 << 20) + esp::Esp::at(*cluster))
+        .collect();
+    let after = bed.bytes("sdb", 0, 5 << 20);
+    let changed = (0..before.len())
+        .step_by(512)
+        .filter(|at| before[*at..at + 512] != after[*at..at + 512])
+        .find(|at| !files.contains(at));
+    assert_eq!(changed, None);
+}
+
+/// The settings hold a code with which anybody can ask to join.
+#[test]
+fn the_join_code_is_in_no_answer_and_in_no_file_of_the_rescue_system() {
+    fn all(folder: &Path, into: &mut Vec<u8>) {
+        for entry in std::fs::read_dir(folder).unwrap().map(Result::unwrap) {
+            if entry.file_type().unwrap().is_dir() {
+                all(&entry.path(), into);
+            } else {
+                into.extend(std::fs::read(entry.path()).unwrap());
+            }
+        }
+    }
+    let bed = two("settings-secret");
+    let has_it = |bytes: &[u8]| {
+        bytes
+            .windows(CODE.len())
+            .any(|bytes| bytes == CODE.as_bytes())
+    };
+    let order = || bed.settings_for(image_id());
+    assert!(!format!("{:?}", order()).contains(CODE));
+    let send = || {
+        let bytes = bed.owned.bytes(&azlin_orders::Act::Own(order()));
+        assert!(has_it(&bytes), "the order itself has it");
+        bed.owned.take(&bytes).line().unwrap()
+    };
+    let refused = send();
+    assert!(matches!(
+        bed.write_image(&bed.id("S2"), Rest::Unused),
+        Ended::Done(_)
+    ));
+    let done = send();
+    assert_eq!(restart(&bed), Ended::Done(Done::Restarts));
+    assert!(!has_it(refused.as_bytes()) && !has_it(done.as_bytes()));
+    let mut files = Vec::new();
+    all(&bed.at("var"), &mut files);
+    assert!(!files.is_empty() && !has_it(&files));
+}
+
+#[test]
+fn settings_that_did_not_reach_the_disk_start_no_server() {
+    let bed = two("settings-unusable");
+    assert!(matches!(
+        bed.write_image(&bed.id("S2"), Rest::Unused),
+        Ended::Done(_)
+    ));
+    let no_settings = Ended::No(No::Restart(RestartNo::NoSettings));
+    let unusable = |why| Ended::Stopped {
+        why: No::Unusable(why),
+        left: Left::Changed,
+    };
+    assert_eq!(give(&bed), Ended::Done(Done::Settings));
+    // what was good before counts no more once the next try has begun
+    let node_at = 2 * MIB + esp::Esp::at(esp::NODE[0]) as u64;
+    bed.kernel.loses.set(Some(node_at + 9));
+    assert_eq!(give(&bed), unusable(Unusable::Differs));
+    assert_eq!(restart(&bed), no_settings);
+    bed.kernel.is_read_only.set(true);
+    assert_eq!(give(&bed), unusable(Unusable::NotWritten));
+    assert_eq!(restart(&bed), no_settings);
+    bed.kernel.is_read_only.set(false);
+
+    // from here on each is refused before the first byte
+    let before = bed.bytes("sdb", 0, 5 << 20);
+    let mut order = bed.settings_for(image_id());
+    if let Order::FirstSettings { consoles, .. } = &mut order {
+        consoles.clear();
+    }
+    assert_eq!(
+        bed.owned.own(order),
+        Ended::No(No::Settings(SettingsNo::Consoles))
+    );
+    bed.mounts(&["9:02 / /mnt rw - vfat /dev/sdb2 rw"]);
+    assert!(matches!(give(&bed), Ended::No(No::InUse(_))));
+    bed.mounts(&[]);
+    bed.kernel.busy.borrow_mut().insert("sdb".into());
+    assert_eq!(give(&bed), Ended::No(No::InUse(vec![])));
+    bed.kernel.busy.borrow_mut().clear();
+    // the disk is not the one that was written: somebody put another table there
+    bed.put("sdb", 512, &[0; 512]);
+    assert_eq!(give(&bed), Ended::No(No::Settings(SettingsNo::NoPlace)));
+    bed.put("sdb", 512, &before[512..1024]);
+    bed.is_untouched("sdb", &before);
+    bed.write("sys/block/sdb/serial", "S3");
+    assert_eq!(give(&bed), Ended::No(No::NoSuchDisk));
+    bed.write("sys/block/sdb/serial", "S2");
+    assert_eq!(give(&bed), Ended::Done(Done::Settings));
     assert_eq!(restart(&bed), Ended::Done(Done::Restarts));
 }
 

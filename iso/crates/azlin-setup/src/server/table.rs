@@ -30,6 +30,15 @@ pub struct Table {
     end: u64,
 }
 
+fn name_of(entry: &[u8]) -> String {
+    let units: Vec<u16> = entry[56..ENTRY]
+        .chunks_exact(2)
+        .map(|two| u16::from_le_bytes([two[0], two[1]]))
+        .take_while(|unit| *unit != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
 /// The table for one disk: two pieces, and where each belongs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Made {
@@ -106,6 +115,20 @@ impl Table {
             .max()
             .flatten()?;
         usual.then_some(Table { first, end })
+    }
+
+    /// The partition with this name, as `(start, bytes)`. `None` when there is none, or more than one.
+    #[must_use]
+    pub fn partition(&self, name: &str) -> Option<(u64, u64)> {
+        let mut same = self.first[2 * S..]
+            .chunks_exact(ENTRY)
+            .filter(|entry| name_of(entry) == name);
+        let (entry, None) = (same.next()?, same.next()) else {
+            return None;
+        };
+        let (start, end) = (long(entry, 32)?, long(entry, 40)?);
+        let sectors = end.checked_sub(start)?.checked_add(1)?;
+        Some((start.checked_mul(SECTOR)?, sectors.checked_mul(SECTOR)?))
     }
 
     /// The same table for a disk of `bytes`.

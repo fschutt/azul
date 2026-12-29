@@ -1,5 +1,7 @@
 //! A machine whose disks are files, and whose kernel is a folder with the files that this program reads.
 
+pub mod esp;
+
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
@@ -17,11 +19,15 @@ use azlin_proto::{
     relkey::{fixture, Purpose, ReleaseKey},
 };
 
+use self::esp::Esp;
 use super::{
     system::{Source, System},
     Setup,
 };
-use crate::{DiskId, Done, No, Order, Rest, RestartNo, Seen, SignedImage, Use};
+use crate::{
+    Console, DiskId, Done, No, NodeJson, Order, Port, Rest, RestartNo, Seen, SignedImage, Speed,
+    Use,
+};
 
 pub const MIB: u64 = 1 << 20;
 /// Long enough for a data partition behind the first GiB. The files have holes, so they take no room.
@@ -373,6 +379,19 @@ impl Bed {
         self.send(order, packed)
     }
 
+    /// The order for the settings, for a server with a screen and a second port.
+    pub fn settings_for(&self, image: Digest) -> Order {
+        let port = Console::Serial {
+            port: Port::Pc(1),
+            speed: Speed::Baud115200,
+        };
+        Order::FirstSettings {
+            image,
+            node: settings(),
+            consoles: vec![Console::Screen, port],
+        }
+    }
+
     pub fn send(&self, order: Order, file: &[u8]) -> Ended<Done, No> {
         let bytes = [&self.owned.bytes(&Act::Own(order))[..], file].concat();
         azlin_orders::testing::read(&self.owned.take(&bytes))
@@ -422,7 +441,17 @@ pub fn pack(image: &[u8]) -> Vec<u8> {
     zstd::encode_all(image, 3).unwrap()
 }
 
-/// An image of 5 MiB: a table with two partitions, and something in each MiB.
+/// The settings of a server. The code is a secret.
+pub const CODE: &str = "azlin-join-v1:a-secret-of-this-server";
+
+pub fn settings() -> NodeJson {
+    let text = format!(
+        r#"{{"v":1,"join_code":"{CODE}","net":[{{"iface":"eth0","addr":"203.0.113.7/24","gw":"203.0.113.1"}}]}}"#
+    );
+    serde_json::from_str(&text).unwrap()
+}
+
+/// An image of 5 MiB: a table with two partitions, the boot partition with its files, and something in each MiB.
 pub fn image() -> Vec<u8> {
     let mut image: Vec<u8> = (0..5 * MIB)
         .map(|at| u8::try_from((at / 4096 + at) % 251).unwrap())
@@ -463,6 +492,10 @@ pub fn image() -> Vec<u8> {
     head[16..20].copy_from_slice(&sum.to_le_bytes());
     image[512..512 + 92].copy_from_slice(&head);
     image[1024..1024 + entries.len()].copy_from_slice(&entries);
+    // the file system is short, and what lies behind its files stays as it was
+    let esp = Esp::new().0;
+    let used = Esp::at(64);
+    image[2 << 20..][..used].copy_from_slice(&esp[..used]);
     image
 }
 

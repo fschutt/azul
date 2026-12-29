@@ -4,7 +4,9 @@
 mod bed;
 mod content;
 mod disks;
+mod fat;
 mod image;
+mod settings;
 pub mod system;
 mod table;
 mod write;
@@ -30,12 +32,13 @@ use serde::{Deserialize, Serialize};
 use self::{
     disks::{Found, Machine},
     image::Image,
+    settings::Settings,
     system::System,
     table::{Data, NoTable, SECTOR},
 };
 use crate::{
-    Array, Content, DiskId, Done, Holds, Kind, No, OldNode, Order, Rest, RestNo, RestartNo, Seen,
-    Serial, SignedImage, Unusable, Use,
+    Array, Console, Content, DiskId, Done, Holds, Kind, No, NodeJson, OldNode, Order, Rest, RestNo,
+    RestartNo, Seen, Serial, SignedImage, Unusable, Use,
 };
 
 /// Which image is on the disk, whole and compared. It lies beside the record of the orders, and is gone with the rescue system.
@@ -94,6 +97,18 @@ impl Again for Setup {
 #[serde(deny_unknown_fields)]
 struct Note {
     image: Digest,
+    /// The disk that has it.
+    serial: Serial,
+    bytes: u64,
+    settings: Given,
+}
+
+/// Whether the image on the disk has the settings of this server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Given {
+    NotYet,
+    Here,
 }
 
 /// How an order ends that does not reach its end.
@@ -200,20 +215,29 @@ impl Setup {
         }
     }
 
-    /// The disk that an order names, as it is now. All of it has to be as the person was shown.
-    fn pick(&self, id: &DiskId) -> Result<Found, No> {
-        is_named(id)?;
+    /// The one disk with this serial number and this size.
+    fn find(&self, serial: &Serial, bytes: u64) -> Result<Found, No> {
         let mut same = match self.machine().list() {
-            Read::Known(disks) => disks.into_iter().filter(|found| {
-                (&found.disk.id.serial, found.disk.id.bytes) == (&id.serial, id.bytes)
-            }),
+            Read::Known(disks) => disks
+                .into_iter()
+                .filter(|found| (&found.disk.id.serial, found.disk.id.bytes) == (serial, bytes)),
             Read::NotThere | Read::NotKnown(_) => return Err(No::NotListed),
         };
         match (same.next(), same.next()) {
             (None, _) => Err(No::NoSuchDisk),
             (Some(_), Some(_)) => Err(No::TwoDisks),
-            (Some(found), None) if found.disk.id != *id => Err(No::Changed { now: found.disk.id }),
             (Some(found), None) => Ok(found),
+        }
+    }
+
+    /// The disk that an order names, as it is now. All of it has to be as the person was shown.
+    fn pick(&self, id: &DiskId) -> Result<Found, No> {
+        is_named(id)?;
+        let found = self.find(&id.serial, id.bytes)?;
+        if found.disk.id == *id {
+            Ok(found)
+        } else {
+            Err(No::Changed { now: found.disk.id })
         }
     }
 
@@ -381,36 +405,74 @@ impl Setup {
             Rest::Unused | Rest::Keep { .. } => &[],
         };
         write::table(&*self.system, &disk, &made, blank)?;
-        let note = serde_json::to_vec(&Note { image: sha384 }).map_err(|_| Unusable::NotNoted)?;
-        place
-            .put(
-                Path::new(NOTE),
-                &FileContent {
-                    bytes: Zeroizing::new(note),
-                    mode: 0o600,
-                },
-            )
-            .map_err(|_| Unusable::NotNoted)?;
+        let note = Note {
+            image: sha384,
+            serial: id.serial.clone(),
+            bytes: id.bytes,
+            settings: Given::NotYet,
+        };
+        note.put(place).map_err(|_| Unusable::NotNoted)?;
         // drop: the disk is as it should be. Without this, the list shows the partitions of before until the restart
         let _ = self.system.new_partitions(&disk);
         Ok(Done::Written { bytes: image.bytes })
     }
 
+    fn settings(
+        &self,
+        place: &Place,
+        image: Digest,
+        node: &NodeJson,
+        consoles: &[Console],
+    ) -> Result<Done, Ends> {
+        let mut note = Note::of(place, image)?;
+        let found = self.find(&note.serial, note.bytes)?;
+        is_free(&found)?;
+        let (disk, _) = self.open(&found.disk.id, &found.name)?;
+        let settings = Settings::find(&disk, node, consoles).map_err(No::Settings)?;
+        // no restart while only a part of them is on the disk
+        note.settings = Given::NotYet;
+        note.put(place)?;
+        write::settings(&*self.system, &disk, &settings)?;
+        note.settings = Given::Here;
+        note.put(place).map_err(|_| Unusable::NotNoted)?;
+        Ok(Done::Settings)
+    }
+
     fn restart(&self, place: &Place, image: Digest) -> Result<Done, Ends> {
-        let written = match place.read(Path::new(NOTE), 4096) {
-            Read::Known(note) => serde_json::from_slice::<Note>(&note.bytes)
-                .map_err(|_| No::Restart(RestartNo::NothingWritten))?,
-            Read::NotThere | Read::NotKnown(_) => {
-                return Err(No::Restart(RestartNo::NothingWritten).into())
-            }
-        };
-        if written.image != image {
-            return Err(No::Restart(RestartNo::OtherImage).into());
+        match Note::of(place, image)?.settings {
+            Given::NotYet => Err(No::Restart(RestartNo::NoSettings).into()),
+            Given::Here => self
+                .system
+                .restart()
+                .map(|()| Done::Restarts)
+                .map_err(|why| No::Restart(why).into()),
         }
-        self.system
-            .restart()
-            .map(|()| Done::Restarts)
-            .map_err(|why| No::Restart(why).into())
+    }
+}
+
+impl Note {
+    /// The note about this image.
+    fn of(place: &Place, image: Digest) -> Result<Note, No> {
+        let note = match place.read(Path::new(NOTE), 4096) {
+            Read::Known(note) => {
+                serde_json::from_slice::<Note>(&note.bytes).map_err(|_| No::NothingWritten)?
+            }
+            Read::NotThere | Read::NotKnown(_) => return Err(No::NothingWritten),
+        };
+        if note.image == image {
+            Ok(note)
+        } else {
+            Err(No::OtherImage)
+        }
+    }
+
+    fn put(&self, place: &Place) -> Result<(), No> {
+        let note = serde_json::to_vec(self).map_err(|_| No::NoNote)?;
+        let content = FileContent {
+            bytes: Zeroizing::new(note),
+            mode: 0o600,
+        };
+        place.put(Path::new(NOTE), &content).map_err(|_| No::NoNote)
     }
 }
 
@@ -428,7 +490,9 @@ impl Work for Setup {
     fn rights(order: &Order) -> &'static [Right] {
         match order {
             Order::ListDisks => &[],
-            Order::ClearDisk { .. } | Order::WriteImage { .. } => &[Right::Disks],
+            Order::ClearDisk { .. } | Order::WriteImage { .. } | Order::FirstSettings { .. } => {
+                &[Right::Disks]
+            }
             Order::Restart { .. } => &[Right::Restart],
         }
     }
@@ -457,6 +521,11 @@ impl Work for Setup {
                 FileOf::Here(file) => self.write(place, &disk, file, &image, sha384, &rest),
                 FileOf::Nothing => Err(No::Image(crate::ImageNo::OtherFile).into()),
             },
+            Order::FirstSettings {
+                image,
+                node,
+                consoles,
+            } => self.settings(place, image, &node, &consoles),
             Order::Restart { image } => self.restart(place, image),
         })
     }
