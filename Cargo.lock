@@ -2494,6 +2494,7 @@ dependencies = [
  "azlin-known",
  "azlin-orders",
  "azlin-run-program",
+ "azlin-testroom",
  "base64 0.22.1",
  "serde",
  "serde_json",

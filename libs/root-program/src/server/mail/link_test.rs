@@ -91,6 +91,5 @@ fn an_answer_that_is_not_whole_leaves_it_open_what_was_done() {
         got.join().unwrap();
     }
     // nobody listens
-    let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    assert_eq!(post(free, &held), Posted::No(No::NotUp));
+    assert_eq!(post(azul_testroom::closed_address(), &held), Posted::No(No::NotUp));
 }
