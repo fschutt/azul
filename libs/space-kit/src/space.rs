@@ -287,7 +287,7 @@ pub(crate) struct Moment {
 
 /// Whether a member writes lines in the logs of a space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Writer {
+pub(crate) enum MayWrite {
     Yes,
     No,
 }
@@ -609,10 +609,10 @@ impl Space {
     }
 
     /// Whether the role of this member lets it write lines. A member that was taken out of the space has no role.
-    pub(crate) fn writer(&self) -> Result<Writer> {
+    pub(crate) fn may_write(&self) -> Result<MayWrite> {
         Ok(match self.look(&mut self.lock())? {
-            Some(Role::Manager | Role::Editor) => Writer::Yes,
-            Some(Role::Viewer | Role::Uploader) | None => Writer::No,
+            Some(Role::Manager | Role::Editor) => MayWrite::Yes,
+            Some(Role::Viewer | Role::Uploader) | None => MayWrite::No,
         })
     }
 

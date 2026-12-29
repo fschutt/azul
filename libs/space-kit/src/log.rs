@@ -57,7 +57,7 @@ use crate::{
     people::{People, PeopleOp, Rank},
     places::{self, behind_a_gap, choose, damaged, file_hash, numbers, place, Choice, Heavy, Settles, Side, There, Unmended, Weighed, LOOKED_AT_MAX},
     service::Work,
-    space::{Moment, Ready, Role, Space, Writer},
+    space::{MayWrite, Moment, Ready, Role, Space},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, now, of_the_drive, seal, unb64, unhex, unseal, Result},
 };
 
@@ -750,9 +750,9 @@ impl Log<'_> {
                 Ok(()) => self.space.kept().forget(&key),
                 // Whether the line may be forgotten is up to the role of its writer. The refusal alone does not say it. Example: Anna writes in the space,
                 // and it waits for a new key because Ben was taken out. Her line is refused now, and it is written when the space has its key.
-                Err(why) => match self.space.writer() {
-                    Ok(Writer::No) => self.space.kept().forget(&key),
-                    Ok(Writer::Yes) | Err(_) => Err(why),
+                Err(why) => match self.space.may_write() {
+                    Ok(MayWrite::No) => self.space.kept().forget(&key),
+                    Ok(MayWrite::Yes) | Err(_) => Err(why),
                 },
             });
         }
