@@ -1,51 +1,17 @@
 # The files that start programs by themselves: `NUMBER FILE`, or `NUMBER FILE | why it stays`. program_gate.rs reads this list.
 # The number only falls. New code starts programs with libs/run-program.
 1 apps/azctl/src/runner.rs
-1 apps/bridge/src/cli.rs
-1 apps/bridge/src/single.rs
-2 apps/bridge/src/tray_main.rs
-1 apps/calendar/src/lib.rs
-1 apps/code/src/filter.rs
-1 apps/code/src/git.rs
-2 apps/code/src/procrun.rs
-1 apps/drive-cli/src/monitor/mod.rs
-1 apps/drive-cli/src/tools/proc.rs
-7 apps/drive/src/actions.rs
 2 apps/drive/src/e2e/a_files.rs
 13 apps/drive/src/e2e/a_volume.rs
 1 apps/drive/src/e2e/files.rs
-1 apps/drive/src/website_folder.rs
-2 apps/meet/src/lib.rs
 1 apps/review/build.rs
-2 apps/review/src/agent_process.rs
-1 apps/review/src/recorder_app.rs
-2 apps/review/src/recorder_export.rs
-1 apps/review/src/whiteboard_git.rs
 1 apps/selftest/src/lib.rs
 1 apps/selftest/src/probes/render.rs
-5 apps/workspace/src/model.rs
 1 core/src/url.rs | a published crate cannot use libs/run-program, which is not on crates.io
 2 dll/build.rs
 2 dll/src/web_package/restart.rs | it becomes the other program (exec), which keeps the number of the process
-1 doc/src/assemble_context.rs
-7 doc/src/bundle.rs
-2 doc/src/dllgen/build.rs
-3 doc/src/gene2e.rs
-1 doc/src/lint_examples.rs
-8 doc/src/main.rs
-2 doc/src/mobile/device.rs
-5 doc/src/mobile/toolchain.rs
-1 doc/src/patch/locatesource.rs
 22 doc/src/reftest/apply_midlevel.rs
 1 doc/src/reftest/autodebug.rs
-3 doc/src/reftest/autodoc.rs
-9 doc/src/reftest/autoreview.rs
-1 doc/src/reftest/comment_context.rs
-1 doc/src/reftest/debug.rs
-5 doc/src/reftest/mod.rs
-10 doc/src/reftest/regression.rs
-5 doc/src/reftest/rewrite_source.rs
-1 doc/src/spec/downloader.rs
 34 doc/src/spec/executor.rs
 2 iso/crates/azctl/src/ctl/inputs.rs
 1 iso/crates/azctl/src/ctx.rs

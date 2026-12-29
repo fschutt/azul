@@ -148,7 +148,8 @@ fn write(path: &PathBuf, text: &str) {
 
 fn remove(path: &PathBuf) {
     match fs::remove_file(path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => eprintln!("{}: {e}", path.display()),
-        Ok(()) | Err(_) => {}
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {} // drop: it was never written, for example when the agent did not start
+        Err(e) => eprintln!("{}: {e}", path.display()),
     }
 }

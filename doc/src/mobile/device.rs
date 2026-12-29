@@ -163,7 +163,8 @@ pub fn boot_emulator(
     while started.elapsed() < timeout {
         match ended.try_recv() {
             // on some systems it hands over to another process and ends well
-            Ok(End::Code(0)) | Err(_) => {}
+            Ok(End::Code(0)) => {}
+            Err(_) => {} // drop: no word yet means that it still runs
             Ok(end) => anyhow::bail!("{} {end}", emulator.display()),
         }
         if serial.is_none() {
