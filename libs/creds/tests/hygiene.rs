@@ -453,8 +453,65 @@ fn rust_files(dir: &Path) -> Vec<(String, String)> {
     out
 }
 
+/// The files of `src` without the test files.
 fn sources() -> Vec<(String, String)> {
-    rust_files(&root().join("src"))
+    without_test_files(rust_files(&root().join("src")))
+}
+
+/// A file `groups_test.rs` is a test file when `groups.rs` declares it under `#[cfg(test)]` and no file
+/// names it a second time. Every other file is code of the library, whatever it is called.
+fn without_test_files(files: Vec<(String, String)>) -> Vec<(String, String)> {
+    let is_test_file = |name: &str| {
+        let Some(stem) = name.strip_suffix("_test.rs") else {
+            return false;
+        };
+        let owner = format!("{stem}.rs");
+        let declared = format!("\n#[cfg(test)]\n#[path = \"{name}\"]\nmod {stem}_test;\n");
+        let named: usize = files
+            .iter()
+            .map(|(_, text)| text.matches(&format!("\"{name}\"")).count())
+            .sum();
+        named == 1
+            && files
+                .iter()
+                .any(|(file, text)| *file == owner && text.contains(&declared))
+    };
+    let tests: BTreeSet<String> = files
+        .iter()
+        .map(|(name, _)| name.clone())
+        .filter(|name| is_test_file(name))
+        .collect();
+    files
+        .into_iter()
+        .filter(|(name, _)| !tests.contains(name))
+        .collect()
+}
+
+/// Whoever calls a file of the library `x_test.rs` does not get it past the scans.
+#[test]
+fn a_file_is_a_test_file_only_when_its_owner_says_so_under_cfg_test() {
+    let left = |files: &[(&str, &str)]| -> Vec<String> {
+        without_test_files(
+            files
+                .iter()
+                .map(|(name, text)| (name.to_string(), text.to_string()))
+                .collect(),
+        )
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+    };
+    let declared = "fn f() {}\n\n#[cfg(test)]\n#[path = \"a_test.rs\"]\nmod a_test;\n";
+    let test = ("a_test.rs", "fn t() {}\n");
+    assert_eq!(left(&[("a.rs", declared), test]), ["a.rs"]);
+    // nobody declares it, or it is declared for the library itself
+    assert_eq!(left(&[("a.rs", "fn f() {}\n"), test]).len(), 2);
+    let without_cfg = declared.replace("#[cfg(test)]\n", "");
+    assert_eq!(left(&[("a.rs", without_cfg.as_str()), test]).len(), 2);
+    // another file declares it, or a second one takes it into the library
+    assert_eq!(left(&[("b.rs", declared), test]).len(), 2);
+    let second = ("b.rs", "#[path = \"a_test.rs\"]\nmod code;\n");
+    assert_eq!(left(&[("a.rs", declared), test, second]).len(), 3);
 }
 
 /// S9E-19: the library code has none of the forbidden constructs.
