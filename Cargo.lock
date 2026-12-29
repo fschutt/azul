@@ -17567,9 +17567,9 @@ checksum = "f18aa187839b2bdb1ad2fa35ead8c4c2976b64e4363c386d45ac0f7ee85c9233"
 
 [[package]]
 name = "tfd"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d974a520a8c470626f91d413605625b4fc814175e8b013ba7995b8f16863a78f"
+checksum = "45c1b39edc8e57d71b8fffe1b32cbee61e0a44e6922059d344caf8445b9a074e"
 dependencies = [
  "jni 0.21.1",
  "objc2 0.6.5",
