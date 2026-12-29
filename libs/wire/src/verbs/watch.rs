@@ -1,0 +1,203 @@
+//! `watch`: a node tells a device what changes in its spaces, as long as the stream is open.
+//!
+//! 1. The device says where it stopped the last time ([`Watch`]), and then in the body which spaces it wants to hear of ([`Wish`]).
+//! 2. The node answers, and its body is what happens ([`News`]). It sends [`News::Alive`] when nothing does, so a device notices a line that is dead.
+//! 3. When the node cannot say what happened since the last time, it says [`News::Resync`]. The device then compares its list of spaces with the
+//!    one of the node, by hashes over parts of it, until only the spaces are left that have changed.
+//!
+//! An event never says more than that something changed. What it is, the device reads itself, with its own rights.
+
+use azlin_contract::native::Verb;
+use azlin_links::PublicLinkId;
+use azlin_regbase::{
+    AccountId, DeviceId, FamilyId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, SmallText,
+    SpaceId, UserGroupId,
+};
+use azlin_seams::{ChainSeq, Epoch, PolicyEpoch};
+
+use crate::{
+    bad::Bad,
+    body::BodyLength,
+    head::Header,
+    ids::{Fingerprint, HeadNumber, ObjectName, PeerId, RequestId},
+    limits::{GROUPS_MOST, RANGES_MOST, WATCHED_MOST, WRITTEN_MOST},
+    question::{Answer, Ask},
+    values::{Amount, List, Seconds},
+};
+
+header! {
+    /// How far the log of one metadata group was told. An older `epoch` than the one of the group means a restore or a move, and the numbers begin
+    /// anew.
+    Position {
+        1 must group: MetaGroupId,
+        2 must epoch: MetaGroupEpoch,
+        3 must index: LogIndex,
+    }
+}
+
+header! {
+    /// Opens the stream. The body is a row of [`WatchWish`], and it goes on: the device says it when somebody opens another folder.
+    Watch {
+        /// One place for each metadata group that has spaces of this device, in the order of the groups. Without any the node begins with now.
+        1 must cursor: List<Position, 0, GROUPS_MOST>,
+    }
+}
+
+header! {
+    /// The body is a row of [`WatchNews`] without an end.
+    WatchAnswer {
+        /// The node says something at least this often.
+        1 must alive: Seconds,
+    }
+}
+
+words! {
+    /// How much a device wants to hear of a space. The words are those of `azlin_sync_node::Level`.
+    Level {
+        /// Nothing more.
+        1 Off,
+        /// Only what is for its owner, such as a new file in a file request.
+        2 Notify,
+        /// The space is on this device: at most one event every few seconds.
+        3 Sync,
+        /// The space is on the screen: every change at once.
+        4 Live,
+    }
+}
+
+header! {
+    WantedSpace {
+        1 must space: SpaceId,
+        2 must level: Level,
+    }
+}
+
+header! {
+    /// A part of the list of spaces, from one id to another, both with it, and a hash over it: the XOR of BLAKE3(space, number of its head).
+    SpaceRange {
+        1 must from: SpaceId,
+        2 must to: SpaceId,
+        3 must fingerprint: Fingerprint,
+    }
+}
+
+header! {
+    /// A part of the list of spaces that is not the same on both sides.
+    SpaceSpan {
+        1 must from: SpaceId,
+        2 must to: SpaceId,
+    }
+}
+
+choice! {
+    /// What a device says while it watches.
+    Wish {
+        /// What it wants to hear of these spaces from now on. The others stay as they are.
+        1 Spaces { wanted: List<WantedSpace, 1, WATCHED_MOST> },
+        /// Are these parts of the list the same? The answer is [`News::Differ`].
+        2 Compare { ranges: List<SpaceRange, 1, RANGES_MOST> },
+    }
+}
+
+header! {
+    /// One message of the device.
+    WatchWish {
+        1 must wish: Wish,
+    }
+}
+
+choice! {
+    /// Whom an entry of the team log is about.
+    #[derive(Copy)]
+    Subject {
+        1 Account,
+        2 Member { member: MemberId },
+        3 Device { device: DeviceId },
+    }
+}
+
+choice! {
+    /// What was taken back.
+    #[derive(Copy)]
+    Ended {
+        /// One sign-in: a row of tokens.
+        1 Family { family: FamilyId },
+        2 Device { device: DeviceId },
+        3 Member { member: MemberId },
+    }
+}
+
+choice! {
+    /// What has a new key.
+    #[derive(Copy)]
+    KeyOwner {
+        1 Space { space: SpaceId },
+        2 Group { group: UserGroupId },
+    }
+}
+
+choice! {
+    /// What a node says while a device watches. The cases 4, 5, 6 and 11 come to every device of the person, whatever it asked for, and none of them is
+    /// ever left out. When a device is slow, the cases 8, 9 and 10 are left out first.
+    News {
+        1 HeadChanged { space: SpaceId, number: HeadNumber },
+        /// The team log has a new entry. `op` is the name of what it does, such as `device_add`: it is to show, and the entry itself decides.
+        2 TeamLog { account: AccountId, seq: ChainSeq, op: SmallText, subject: Subject },
+        /// The chain of a space or one of its logs has a new entry.
+        3 SpaceLog { space: SpaceId },
+        4 Revoked { what: Ended },
+        5 KeyEpoch { of: KeyOwner, epoch: Epoch },
+        6 PolicyChanged { epoch: PolicyEpoch },
+        /// Files came in through a file request. `waiting` is how many lie there now.
+        7 InboxItem { request: RequestId, waiting: Amount },
+        /// Another device sent these, and has not committed them yet. This one can fetch them in advance.
+        8 ObjectsWritten { space: SpaceId, names: List<ObjectName, 1, WRITTEN_MOST> },
+        /// Another device of the same people is there, and answers directly.
+        9 PeerOnline { device: DeviceId, peer: PeerId },
+        10 LinkUsed { link: PublicLinkId, downloads: Amount },
+        /// This device was asked to delete what it has.
+        11 WipeRequested { device: DeviceId },
+        /// The node does not know what happened in this group since the place that the device named.
+        12 Resync,
+        /// The answer to [`Wish::Compare`]: the parts that are not the same. An empty list says that all of them are.
+        13 Differ { spans: List<SpaceSpan, 0, RANGES_MOST> },
+        14 Alive,
+    }
+}
+
+header! {
+    /// One message of the node.
+    WatchNews {
+        /// Everything up to this place was told. The device keeps it for its next [`Watch`].
+        1 must at: Position,
+        2 must news: News,
+    }
+}
+
+impl Ask for Watch {
+    const VERB: Verb = Verb::Watch;
+    type Answer = WatchAnswer;
+
+    fn body(&self) -> BodyLength {
+        BodyLength::Frames {
+            each: WatchWish::MOST,
+        }
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        let groups = self.cursor.as_slice();
+        if groups.is_sorted_by(|one, next| one.group < next.group) {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "cursor" })
+        }
+    }
+}
+
+impl Answer for WatchAnswer {
+    fn body(&self) -> BodyLength {
+        BodyLength::Frames {
+            each: WatchNews::MOST,
+        }
+    }
+}

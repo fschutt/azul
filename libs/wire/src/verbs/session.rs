@@ -1,4 +1,4 @@
-//! The session: `hello`, `ping`, `map`, `refresh`.
+//! The session: `hello`, `ping`, `map`, `prices`, `refresh`.
 
 use azlin_contract::native::{LimitId, LimitValue, Verb};
 use azlin_regbase::{Challenge, ClientVersion, Features, LeaderTime, LogIndex, SmallText};
@@ -6,8 +6,8 @@ use azlin_regbase::{Challenge, ClientVersion, Features, LeaderTime, LogIndex, Sm
 use crate::{
     body::BodyLength,
     head::Header,
-    ids::{HardwareSignature, MapEpoch, NodeId},
-    limits::{HELLO_BODY_MOST, MAP_MOST, REFRESH_ANSWER_MOST, REFRESH_BODY_MOST},
+    ids::{HardwareSignature, MapEpoch, NodeId, PricesNumber},
+    limits::{HELLO_BODY_MOST, MAP_MOST, PRICES_MOST, REFRESH_ANSWER_MOST, REFRESH_BODY_MOST},
     question::{Answer, Ask},
     values::{Amount, CredentialBytes, NodeTime, PublicKey, Signatures, Told, Uptime},
 };
@@ -273,6 +273,57 @@ impl Answer for MapAnswer {
         match self.body {
             MapBody::Same => BodyLength::None,
             MapBody::Map | MapBody::Seeds => BodyLength::UpTo(MAP_MOST),
+        }
+    }
+}
+
+// ---- prices ----
+
+header! {
+    /// Asks what an account costs here. Everybody may ask, before he has one.
+    Prices {}
+}
+
+words! {
+    /// How somebody gets an account on this cluster.
+    SignUp {
+        /// Whoever pays.
+        1 Paid,
+        /// Everybody.
+        2 Free,
+        /// Whoever has an invitation.
+        3 Invited,
+    }
+}
+
+choice! {
+    #[derive(Copy)]
+    PriceList {
+        /// The operator has not signed one. This is not "it costs nothing".
+        1 None,
+        /// The body is the list, signed by the operator.
+        2 Signed { number: PricesNumber },
+    }
+}
+
+header! {
+    PricesAnswer {
+        /// The signed settings of the cluster say the same. A client that is about to pay reads it there.
+        1 must sign_up: SignUp,
+        2 must list: PriceList,
+    }
+}
+
+impl Ask for Prices {
+    const VERB: Verb = Verb::Prices;
+    type Answer = PricesAnswer;
+}
+
+impl Answer for PricesAnswer {
+    fn body(&self) -> BodyLength {
+        match self.list {
+            PriceList::None => BodyLength::None,
+            PriceList::Signed { .. } => BodyLength::UpTo(PRICES_MOST),
         }
     }
 }

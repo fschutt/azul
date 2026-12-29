@@ -260,6 +260,7 @@ impl Renderer for FfmpegRenderer {
             }
         });
         // The pieces are gone after a run whichever way it ended; the folder they were made in goes too.
+        // drop: what stays here is cleared by `work_folder` before the next export, which says when it cannot
         let _ = fs::remove_dir_all(&work);
         match result {
             Ok(report) => {

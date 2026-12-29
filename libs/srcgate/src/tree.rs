@@ -50,7 +50,9 @@ fn walk(file: &Path, owns_dir: bool, tests: bool, out: &mut Tree) {
         )
     };
     // `mod name;` declarations at the file's level or inside inline modules (`mod a { mod b; }`
-    // looks for `a/b.rs`); the braces of any other item hide what is inside them.
+    // looks for `a/b.rs`); the braces of any other item hide what is inside them. Each with the
+    // folder it looks in. A `#[path]` starts beside the file, and inside an inline module in the
+    // folder of that module, as for the compiler: `mod a { #[path = "c.rs"] mod b; }` is `a/c.rs`.
     let mut decls: Vec<(PathBuf, String, Option<String>)> = Vec::new();
     let mut i = 0;
     let mut path_attr: Option<String> = None;
@@ -74,9 +76,10 @@ fn walk(file: &Path, owns_dir: bool, tests: bool, out: &mut Tree) {
                 (decl_toks.get(i + 1), decl_toks.get(i + 2))
             {
                 if after.is_punct(';') {
-                    let mut at = children_dir.clone();
+                    let path = path_attr.take();
+                    let mut at = if path.is_some() && open.is_empty() { dir.clone() } else { children_dir.clone() };
                     at.extend(open.iter().flatten());
-                    decls.push((at, name.clone(), path_attr.take()));
+                    decls.push((at, name.clone(), path));
                     i += 3;
                     continue;
                 }
@@ -103,7 +106,7 @@ fn walk(file: &Path, owns_dir: bool, tests: bool, out: &mut Tree) {
     for (at, name, attr) in decls {
         match attr {
             Some(p) => {
-                let f = dir.join(p);
+                let f = at.join(p);
                 let owns = f.file_name().is_some_and(|n| n == "mod.rs");
                 walk(&f, owns, tests, out);
             }
@@ -153,13 +156,16 @@ mod tests {
         let root = crate_of(
             "follow",
             &[
-                ("src/lib.rs", "mod a;\nmod b;\n#[path = \"odd/c.rs\"]\nmod c;\nmod inline { mod child; fn f() { } }\nfn g() { mod not_followed; }\n#[cfg(test)]\nmod tests;\n"),
-                ("src/a.rs", "mod deep;\n"),
+                ("src/lib.rs", "mod a;\nmod b;\n#[path = \"odd/c.rs\"]\nmod c;\nmod inline { mod child; #[path = \"named.rs\"]\nmod other; fn f() { } }\nfn g() { mod not_followed; }\n#[cfg(test)]\nmod tests;\n"),
+                ("src/a.rs", "mod deep;\n#[path = \"beside.rs\"]\nmod c;\nmod within { #[path = \"odd.rs\"]\nmod d; }\n"),
                 ("src/a/deep.rs", ""),
+                ("src/beside.rs", ""),
+                ("src/a/within/odd.rs", ""),
                 ("src/b/mod.rs", "mod inner;\n"),
                 ("src/b/inner.rs", ""),
                 ("src/odd/c.rs", ""),
                 ("src/inline/child.rs", ""),
+                ("src/inline/named.rs", ""),
                 ("src/tests.rs", "mod only_in_tests;\n"),
                 ("src/tests/only_in_tests.rs", ""),
             ],
@@ -172,10 +178,13 @@ mod tests {
                 "src/lib.rs",
                 "src/a.rs",
                 "src/a/deep.rs",
+                "src/beside.rs",
+                "src/a/within/odd.rs",
                 "src/b/mod.rs",
                 "src/b/inner.rs",
                 "src/odd/c.rs",
                 "src/inline/child.rs",
+                "src/inline/named.rs",
             ],
             "an inline module's `mod child;` is a file below it, one in a function is none, a test module is not shipped"
         );

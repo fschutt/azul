@@ -687,6 +687,7 @@ impl Server {
             if let Some(reply) = reply {
                 let _ = reply.send(outcome);
             }
+            // drop: a request that ended in the meantime is gone already, and one of the same name from another machine stays
             let _ = me.take(&handle, Which::Machine(&joiner));
         });
         Ok(format!("sent \"{}\" to {}, which holds the owner key: it shows the same code and fingerprint; its answer comes here", asking.about.name, founder.name))

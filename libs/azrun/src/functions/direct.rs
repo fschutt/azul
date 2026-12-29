@@ -12,14 +12,14 @@ use std::{
 };
 
 use super::{
-    pool::{Cell, Start},
-    set::{Function, FunctionSet},
+    pool::{Cell, NoStart, Start},
+    set::{Function, FunctionSet, Runtime},
 };
 use crate::{child, logs::Logs, sys};
 
 type Job = (Command, Sender<std::io::Result<Child>>);
 
-/// Starts the words of [`FunctionSet::command`], or `php` for a set without any.
+/// Starts the words of [`Runtime::FromTools`]. The file of [`Runtime::OfTheSite`] is a script for the shell here.
 pub struct Direct {
     // The system ends a process when the thread that started it is gone, so one thread that stays starts them all.
     jobs: Mutex<Sender<Job>>,
@@ -54,19 +54,26 @@ struct Program {
 }
 
 impl Start for Direct {
-    fn start(&self, set: &Arc<FunctionSet>, _logs: &Arc<Logs>) -> Result<Box<dyn Cell>, String> {
-        let (program, args) = set.command.split_first().ok_or("a program without a sandbox needs its command")?;
+    fn start(&self, set: &Arc<FunctionSet>, _logs: &Arc<Logs>) -> Result<Box<dyn Cell>, NoStart> {
+        let mut script = None;
+        let (program, args, env) = match &set.runtime {
+            Runtime::FromTools { command, .. } => {
+                let (program, args) = command.split_first().ok_or_else(|| "a program without a sandbox needs its command".to_string())?;
+                (program.clone(), args, set.variables()?)
+            }
+            Runtime::OfTheSite { module, .. } => ("/bin/sh".to_string(), script.insert([set.tree.join(module).display().to_string()]).as_slice(), Vec::new()),
+        };
         let (ours, theirs) = UnixStream::pair().map_err(|error| format!("no pair of sockets: {error}"))?;
         let fd = |stream: &UnixStream| -> Result<Stdio, String> { Ok(Stdio::from(OwnedFd::from(stream.try_clone().map_err(|error| error.to_string())?))) };
-        let mut command = Command::new(program);
-        command.args(args).env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin").envs(set.variables()?).stdin(fd(&theirs)?).stdout(fd(&theirs)?).stderr(Stdio::null());
+        let mut command = Command::new(&program);
+        command.args(args).env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin").envs(env).stdin(fd(&theirs)?).stdout(fd(&theirs)?).stderr(Stdio::null());
         if set.tree.is_dir() {
             command.current_dir(&set.tree);
         }
         sys::own_group(&mut command, None);
         let (answer, wait) = channel();
-        self.jobs.lock().unwrap_or_else(PoisonError::into_inner).send((command, answer)).map_err(|_| "no thread starts programs any more")?;
-        let child = wait.recv().map_err(|_| "no thread starts programs any more")?.map_err(|error| format!("{program}: {error}"))?;
+        self.jobs.lock().unwrap_or_else(PoisonError::into_inner).send((command, answer)).map_err(|_| "no thread starts programs any more".to_string())?;
+        let child = wait.recv().map_err(|_| "no thread starts programs any more".to_string())?.map_err(|error| format!("{program}: {error}"))?;
         Ok(Box::new(Program { child, stream: ours, settled_kib: 0, over: false }))
     }
 }

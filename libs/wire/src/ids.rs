@@ -4,8 +4,12 @@ use std::fmt;
 
 use azlin_cbor::Value;
 use azlin_content::{PackId, PackName};
-use azlin_regbase::{Challenge, SpaceId};
-use azlin_seams::{Epoch, Hash48, RestoreEpoch};
+use azlin_links::{PublicLinkId, Slug, ID_BITS, SLUG_MAX_LEN, SLUG_MIN_LEN};
+use azlin_regbase::{
+    AccountId, Challenge, DeviceId, FamilyId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId,
+    RegionId, SignerId, SpaceId, UserGroupId,
+};
+use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, PolicyEpoch, RestoreEpoch};
 
 use crate::{
     bad::Bad,
@@ -45,7 +49,85 @@ foreign_id! {
     PackId = 16,
     PackName = 32,
     Challenge = 16,
+    AccountId = 16,
+    MemberId = 16,
+    DeviceId = 16,
+    UserGroupId = 16,
+    FamilyId = 16,
+    KeyId = 32,
+    SignerId = 48,
     Hash48 = 48,
+}
+
+/// A number of another crate, made with `new`, read with `get`. All its numbers are allowed.
+macro_rules! foreign_number {
+    ($($(#[$about:meta])* $name:ident = $integer:ty,)+) => {
+        $($(#[$about])*
+        impl Worth for $name {
+            const KIND: Kind = Kind::Number { least: 0, most: <$integer>::MAX as u64 };
+
+            fn to_value(&self) -> Value {
+                Value::Uint(u64::from(self.get()))
+            }
+
+            fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+                <$integer>::try_from(number(value, field)?)
+                    .map($name::new)
+                    .map_err(|_| Bad::OverLimit { field })
+            }
+        })+
+    };
+}
+
+foreign_number! {
+    /// The number of an entry in the log of a metadata group; 0 is "no entry yet".
+    LogIndex = u64,
+    /// How often the metadata was brought back from a copy; 0 is "never".
+    RestoreEpoch = u64,
+    /// The place of an entry in the team log or in the chain of a space.
+    ChainSeq = u64,
+    /// Which metadata group.
+    MetaGroupId = u16,
+    /// It rises when an account moves to the group or when the group was brought back from a copy.
+    MetaGroupEpoch = u64,
+    /// Which region.
+    RegionId = u16,
+    /// Which policy of the account. A credential of an older one is not taken any more.
+    PolicyEpoch = u32,
+}
+
+/// The id of a link: twelve letters in its address, `drive.azlin.io/l/<id>`, and so a number of 60 bits.
+impl Worth for PublicLinkId {
+    const KIND: Kind = Kind::Number {
+        least: 0,
+        most: (1 << ID_BITS) - 1,
+    };
+
+    fn to_value(&self) -> Value {
+        Value::Uint(u64::from_be_bytes(*self.as_bytes()))
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        PublicLinkId::from_bytes(number(value, field)?.to_be_bytes())
+            .map_err(|_| Bad::OverLimit { field })
+    }
+}
+
+/// The readable name of a link, in the place of its id.
+impl Worth for Slug {
+    const KIND: Kind = Kind::Text {
+        least: SLUG_MIN_LEN as u32,
+        most: SLUG_MAX_LEN as u32,
+    };
+
+    fn to_value(&self) -> Value {
+        Value::Text(self.as_str().to_string())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        let text = value.as_text().ok_or(Bad::OtherKind { field })?;
+        Slug::parse(text).map_err(|_| Bad::NotAllowed { field })
+    }
 }
 
 /// The hash of a head, `azlin_sync_node::HeadValue::hash` of its bytes. The device remembers the same one, to notice a server that shows two heads
@@ -111,6 +193,20 @@ id! {
     DropId = 16,
     /// The name of a log inside a space, such as the log of one conversation. It is random and says nothing about it.
     LogName = 16,
+    /// A stripe, a part of an object of at most 4 MiB. The node draws it, so nobody chooses the disks on which it lies.
+    StripeId = 16,
+    /// The BLAKE3 hash of a stripe or of a shard.
+    ShardHash = 32,
+    /// A hash over a part of the list of spaces, see [`crate::verbs::SpaceRange`].
+    Fingerprint = 32,
+    /// The public key of a chip on P-256 as SEC1 writes it without compression: the byte 4 and the two coordinates.
+    ChipPublic = 65,
+    /// Where a device answers other devices of the same people directly: its iroh id.
+    PeerId = 32,
+    /// What a browser or an app keeps so that a link can count devices. It is random, and no address.
+    DeviceToken = 16,
+    /// One check of the password of a link, from its first message to its second.
+    LoginId = 16,
     /// The signature of a key in a chip, `azlin_regbase::HardwareSignature`: for P-256 the two numbers of the signature, 32 bytes each.
     HardwareSignature = 64,
 }
@@ -179,22 +275,10 @@ counter! {
     HeadNumber,
     /// The place of a record in its log.
     RecordNumber,
-}
-
-/// How often the metadata was brought back from a copy; 0 is "never".
-impl Worth for RestoreEpoch {
-    const KIND: Kind = Kind::Number {
-        least: 0,
-        most: u64::MAX,
-    };
-
-    fn to_value(&self) -> Value {
-        Value::Uint(self.get())
-    }
-
-    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
-        number(value, field).map(RestoreEpoch::new)
-    }
+    /// The number of a signed list of prices.
+    PricesNumber,
+    /// The number of an entitlement, the signed document that says what an account has paid for.
+    EntitlementNumber,
 }
 
 /// Which key of a space or of a group is meant. The first is 1, and each removal of a member makes the next one.

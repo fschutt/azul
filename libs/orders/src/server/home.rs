@@ -57,7 +57,9 @@ pub struct Record {
 }
 
 /// While it lives, no other order is carried out on this machine. The kernel frees the lock when the process ends, also when it crashes.
-pub struct Held(#[allow(dead_code)] File);
+pub struct Held {
+    _lock: File,
+}
 
 /// The file that came with an order. It goes when this value goes.
 pub struct Attachment<'a> {
@@ -219,7 +221,7 @@ impl Home {
         let until = Instant::now() + patience;
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Held(file)),
+                Ok(()) => return Ok(Held { _lock: file }),
                 Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
                 Err(TryLockError::WouldBlock) => return Err(Refusal::Busy),
                 Err(TryLockError::Error(_)) => return Err(Refusal::State(StatePart::Lock)),
