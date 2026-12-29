@@ -401,6 +401,17 @@ fn a_postgres_drive_takes_nothing_from_the_environment() {
     }
 }
 
+/// Somebody whose server has a certificate from an authority of their own learns that the drive has no
+/// setting for it, and nobody else hears of it.
+#[test]
+fn a_certificate_authority_in_the_environment_is_told_to_have_no_setting() {
+    for (name, told) in [("PGSSLROOTCERT", true), ("PGSSLCERT", false), ("PGOPTIONS", false)] {
+        let refused = only_the_drives_settings(&|asked| asked == name, "db.example");
+        let Err(DriveError::InvalidConfig(why)) = refused else { panic!("{name}: {refused:?}") };
+        assert_eq!(why.contains("no setting for a certificate authority of your own yet"), told, "{name}: {why}");
+    }
+}
+
 /// An address as the host of the drive is set over PGHOSTADDR; a name is not.
 #[test]
 fn an_address_in_the_environment_is_refused_for_a_name() {

@@ -261,8 +261,14 @@ pub(crate) fn only_the_drives_settings(is_set: &dyn Fn(&str) -> bool, host: &str
     if found.is_empty() {
         return Ok(());
     }
+    // Whoever has a certificate authority of their own hears that this way is closed for now.
+    let authority = if found.contains(&"PGSSLROOTCERT") {
+        ". A drive has no setting for a certificate authority of your own yet"
+    } else {
+        ""
+    };
     Err(DriveError::InvalidConfig(format!(
-        "the environment of this program sets {}, which would change the connection to {host}. A drive uses its own settings alone. Remove that from the environment, then start the program again",
+        "the environment of this program sets {}, which would change the connection to {host}. A drive uses its own settings alone. Remove that from the environment, then start the program again{authority}",
         found.join(", ")
     )))
 }
