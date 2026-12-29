@@ -213,7 +213,7 @@ impl Board {
     /// The alerts for a window with `most` places. The ones that a person has seen come last. Of the others, each room of each server gives its newest one,
     /// then each gives a second one, and so on: first the sign-ins, then the rooms that need more rights, then those that any program can fill.
     ///
-    /// Example: an app opens 50 ports and starts 52 programs, and somebody had signed in just before. The sign-in is the first row.
+    /// Example: an app fills the rooms of the ports and of the programs, and somebody had signed in just before. The sign-in is the first row.
     #[must_use]
     pub fn page(&self, most: usize) -> Page<'_> {
         let mut rows: Vec<(usize, &AlertRow)> = self.alerts.iter().enumerate().collect();

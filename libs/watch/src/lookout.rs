@@ -17,6 +17,7 @@ use crate::{
     alert::What,
     desk::{read_json, Desk},
     holes::{self, Hole, Package, Touches},
+    room::Room,
 };
 
 pub const EVERY_MS: u64 = 10 * 60_000;
@@ -33,6 +34,9 @@ const MOST_ENTRIES: usize = 20;
 /// More holes of one program in one round are one alert.
 const ONE_BY_ONE: usize = 5;
 static DATABASE: &str = "https://api.osv.dev/v1/";
+/// A hole is told once, so an alert that found no place would never come again. The first round can find so many for each list, for our own programs and in
+/// the database; the next round reads the entries of the database that were left.
+const _: () = assert!(Room::Hole.places() >= (MOST_LISTS + 1) * ONE_BY_ONE + 2 * MOST_ENTRIES, "the holes of two rounds have places");
 
 /// The list of the programs of others that are asked about, in the folder of the watch, and what the lookout remembers.
 pub static PROGRAMS: &str = "programs.json";

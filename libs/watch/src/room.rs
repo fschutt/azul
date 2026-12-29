@@ -54,10 +54,10 @@ macro_rules! rooms {
 }
 
 rooms! {
-    Child 52 AnyProgram,
+    Child 36 AnyProgram,
     Refused 20 AnyProgram,
-    Connected 45 AnyProgram,
-    PortOfAccount 50 AnyProgram,
+    Connected 29 AnyProgram,
+    PortOfAccount 35 AnyProgram,
     SetuidOfAccount 25 AnyProgram,
     // a flood of the ones above brings these three. An alert about programs or connections that found no place is in the first one
     NotAllOfAccount 8 AnyProgram,
@@ -83,7 +83,8 @@ rooms! {
     Ends 4 Rights,
     // also the one about sign-ins that found no place
     NotAllOfRoot 4 Rights,
-    Hole 38 Rights,
+    // the most that the first two rounds of the lookout find
+    Hole 85 Rights,
     NotLooked 4 Rights,
     Weak 4 Rights,
     Left 4 Rights,
