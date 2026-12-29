@@ -90,6 +90,8 @@ pub const REFUSED_KEY: &str = "Refused: this address opens only with a link of t
                                app with a key of its own in AZ_DEBUG_KEY (32 digits 0-9 a-f) and sends it as the header X-Azul-Key.";
 /// The words of a refusal for a link that a program of another account sends.
 pub const REFUSED_ACCOUNT: &str = "Refused: this link belongs to another account of this computer.";
+/// The words of a refusal while the system cannot be asked which account a program has.
+pub const REFUSED_NOT_READ: &str = "Refused: the account of the browser could not be read just now. Load this page again.";
 /// [`Opener::App`]'s page.
 pub const OPEN_AGAIN: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>AzBuilder</title></head>\n\
                               <body style=\"font-family: sans-serif; margin: 40px;\"><h1>This link does not work any more</h1>\n\
@@ -165,6 +167,7 @@ impl Guard {
                 match caller() {
                     // (the word is not spent: the browser it was made for may still be on its way)
                     Caller::OtherAccount => return Access::Refuse(REFUSED_ACCOUNT),
+                    Caller::NotRead => return Access::Refuse(REFUSED_NOT_READ),
                     Caller::OwnAccount | Caller::NotTold => {}
                 }
                 return match self.links.trade(word, now) {

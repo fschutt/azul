@@ -16,22 +16,46 @@ pub enum Caller {
     /// The system does not say. It is no Linux, or no program on this system holds the other end (a browser of Windows that asks a program
     /// in WSL).
     NotTold,
+    /// The system says it, and it could not be read just now. That is no [`Self::NotTold`]: another account can bring it about, for example
+    /// with so many connections that this app has no file handle left.
+    NotRead,
+}
+
+/// A table of the system, as it was read.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum Table {
+    Text(String),
+    /// The system has no such table (no IPv6), or shows it to no program like this one (a sandbox).
+    NotShown,
+    /// It is there and could not be read.
+    NotRead,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read(path: &std::path::Path) -> Table {
+    use std::io::ErrorKind;
+    match std::fs::read_to_string(path) {
+        Ok(text) => Table::Text(text),
+        Err(why) if matches!(why.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) => Table::NotShown,
+        Err(_) => Table::NotRead,
+    }
 }
 
 /// Who asks over `stream`.
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn of(stream: &TcpStream) -> Caller {
-    use std::net::SocketAddr;
-    let (Ok(SocketAddr::V4(theirs)), Ok(SocketAddr::V4(ours))) = (stream.peer_addr(), stream.local_addr()) else {
-        return Caller::NotTold;
-    };
-    let Ok(mut table) = std::fs::read_to_string("/proc/net/tcp") else {
-        return Caller::NotTold;
-    };
-    // (a program may ask over a socket of IPv6; a system without IPv6 has no such table)
-    table.push_str(&std::fs::read_to_string("/proc/net/tcp6").unwrap_or_default());
-    look_up(&table, theirs, ours)
+    use std::{net::SocketAddr, path::Path};
+    match (stream.peer_addr(), stream.local_addr()) {
+        (Ok(SocketAddr::V4(theirs)), Ok(SocketAddr::V4(ours))) => {
+            // (a program may ask 127.0.0.1 over a socket of IPv6, which stands in the second table)
+            in_tables([read(Path::new("/proc/net/tcp")), read(Path::new("/proc/net/tcp6"))], theirs, ours)
+        }
+        // the server listens on 127.0.0.1 only
+        (Ok(_), Ok(_)) => Caller::NotTold,
+        (Err(_), _) | (_, Err(_)) => Caller::NotRead,
+    }
 }
 
 /// Who asks over `stream`.
@@ -39,6 +63,20 @@ pub fn of(stream: &TcpStream) -> Caller {
 #[must_use]
 pub fn of(_stream: &TcpStream) -> Caller {
     Caller::NotTold
+}
+
+/// [`look_up`] in both tables. One that could not be read might have the line, so there is no answer without it.
+#[cfg(any(target_os = "linux", test))]
+fn in_tables(tables: [Table; 2], theirs: std::net::SocketAddrV4, ours: std::net::SocketAddrV4) -> Caller {
+    let mut lines = String::new();
+    for table in tables {
+        match table {
+            Table::Text(text) => lines.push_str(&text),
+            Table::NotShown => {}
+            Table::NotRead => return Caller::NotRead,
+        }
+    }
+    look_up(&lines, theirs, ours)
 }
 
 /// Who holds the end `theirs` of the connection to `ours`, in the text of the system's tables. A connection inside the computer has a line

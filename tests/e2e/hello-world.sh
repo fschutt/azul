@@ -133,6 +133,7 @@ echo "  PID: $APP_PID"
 cleanup() {
     echo ""
     echo -e "${YELLOW}Cleaning up...${NC}"
+    # drop: the app may be gone already or end before it answers, and the kill below ends one that did not
     debug_curl -s "http://localhost:$DEBUG_PORT/" -X POST -d '{"op":"close"}' --max-time 2 > /dev/null 2>&1 || true
     sleep 0.5
     kill $APP_PID 2>/dev/null || true

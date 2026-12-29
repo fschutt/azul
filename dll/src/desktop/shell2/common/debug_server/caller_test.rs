@@ -1,6 +1,6 @@
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 
-use super::{look_up, of, Caller};
+use super::{in_tables, look_up, of, read, Caller, Table};
 
 fn end(port: u16) -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)
@@ -52,6 +52,29 @@ fn a_socket_of_ipv6_is_found_too() {
     let table = table("01", 1001).replace(&format!("3: {} {}", written(50000), written(41000)), &format!("3: {mapped}{} {mapped}{}", written(50000), written(41000)));
     assert!(table.contains(&mapped));
     assert_eq!(look_up(&table, end(50000), end(41000)), Caller::OtherAccount);
+}
+
+/// Another account can make a read fail, for example with so many connections that the app has no file handle left. The table that is
+/// missing then could be the one with its line.
+#[test]
+fn a_table_that_could_not_be_read_is_no_empty_table() {
+    let who = |first: Table, second: Table| in_tables([first, second], end(50000), end(41000));
+    let full = || Table::Text(table("01", 1001));
+    let empty = || Table::Text(String::new());
+    assert_eq!(who(empty(), Table::NotRead), Caller::NotRead);
+    assert_eq!(who(Table::NotRead, full()), Caller::NotRead);
+    assert_eq!(who(full(), Table::NotShown), Caller::OtherAccount, "a system without IPv6");
+    assert_eq!(who(Table::NotShown, Table::NotShown), Caller::NotTold);
+}
+
+#[test]
+fn a_missing_table_and_one_that_could_not_be_read_are_two_answers() {
+    let folder = std::env::temp_dir();
+    assert_eq!(read(&folder.join("azul-there-is-no-such-table")), Table::NotShown);
+    // A folder is there and has no text. (Windows says that it may not be opened.)
+    if cfg!(unix) {
+        assert_eq!(read(&folder), Table::NotRead);
+    }
 }
 
 /// The real tables of this system: this test holds both ends itself.

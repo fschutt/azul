@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Instant};
 
 use azul_layout::e2e::links::{Links, Secret, LINK_LIFE};
 
-use super::{Access, Caller, Guard, Opener, OPEN_AGAIN, REFUSED_ACCOUNT, REFUSED_HOST, REFUSED_KEY, REFUSED_ORIGIN, START_AGAIN};
+use super::{Access, Caller, Guard, Opener, OPEN_AGAIN, REFUSED_ACCOUNT, REFUSED_HOST, REFUSED_KEY, REFUSED_NOT_READ, REFUSED_ORIGIN, START_AGAIN};
 
 const KEY: &str = "0123456789abcdef0123456789abcdef";
 /// The name of the folder of this run.
@@ -213,6 +213,17 @@ fn a_program_of_another_account_that_is_faster_than_the_browser_gets_nothing() {
     let ask = |who: Caller| guard.judge("GET", &target, &text, &|| who, Instant::now());
     assert_eq!(ask(Caller::OtherAccount), Access::Refuse(REFUSED_ACCOUNT));
     assert_eq!(ask(Caller::OwnAccount), enter("/"), "and the link still works for the browser");
+}
+
+/// The system could not be asked: nobody comes in, and the link still works when the person loads the page again.
+#[test]
+fn a_link_waits_while_the_account_cannot_be_read() {
+    let guard = guarded();
+    let target = link(&guard, 7);
+    let text = request(&format!("GET {target} HTTP/1.1"), &["Host: 127.0.0.1:41000"], "");
+    let ask = |who: Caller| guard.judge("GET", &target, &text, &|| who, Instant::now());
+    assert_eq!(ask(Caller::NotRead), Access::Refuse(REFUSED_NOT_READ));
+    assert_eq!(ask(Caller::OwnAccount), enter("/"));
 }
 
 /// A system that does not say who asks: the word alone decides.
