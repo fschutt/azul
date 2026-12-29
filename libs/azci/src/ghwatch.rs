@@ -34,7 +34,7 @@ use crate::{
     clock::now_ms,
     job::{Job, Spec, State, Status, Store},
     jobhook::{self, Clock, Flags, SystemClock},
-    ledger::{shown, Full, Ledger},
+    ledger::{shown as looks, Full, Ledger},
     textfmt::{cut, one_line},
 };
 
@@ -692,8 +692,8 @@ impl Begun {
             self.info.word(),
             show_seconds(self.info.look_every_s),
             agent::clock(self.info.next_ms.max(now)),
-            shown(&self.own_looks),
-            shown(&self.all_looks),
+            looks(&self.own_looks),
+            looks(&self.all_looks),
             self.cap
         )
     }
@@ -812,7 +812,7 @@ pub fn status_line(store: &Store, config: &Config, now: u64) -> Option<String> {
     if running == 0 && used == Ok(0) {
         return None;
     }
-    let mut line = format!("GitHub watches: {running} going on, {} of {} looks in the last hour, all together (watch_looks_per_hour)", shown(&used), config.watch_looks_per_hour);
+    let mut line = format!("GitHub watches: {running} going on, {} of {} looks in the last hour, all together (watch_looks_per_hour)", looks(&used), config.watch_looks_per_hour);
     if let Err((_, why)) = Quota::of(store).check(now) {
         line.push_str(&format!(". {why}"));
     }
