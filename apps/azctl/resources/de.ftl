@@ -959,6 +959,7 @@ azctl-mapedit-refused-state = Platte { $disk } ist „{ $from }“; von dort kan
 azctl-mapedit-refused-share = Der Anteil einer Platte darf höchstens das Zehnfache ihres vollen Anteils sein.
 azctl-mapedit-refused-rule = Ein Server darf höchstens so viele Teile halten wie sein Rechenzentrum, ein Rechenzentrum höchstens { $total }.
 azctl-mapedit-refused-holds-data = Server { $server } hält noch Daten: Entfernen lässt er sich, wenn er geleert ist und seine Daten umgezogen sind.
+azctl-mapedit-refused-only-voter = Nur Server { $server } darf abstimmen. Bestimmen Sie zuerst andere: azctl map voters 1 --among 2,3
 azctl-mapedit-refused-nothing-to-empty = Server { $server } hat keine Platte, die Daten aufnimmt; es gibt nichts zu leeren.
 azctl-mapedit-refused-nothing-to-undo = Es gibt keinen Schritt zum Rückgängigmachen.
 azctl-mapedit-refused-elsewhere = Die Änderungen wurden seit dem letzten Schritt anderswo bearbeitet (in den Schritten zum Hinzufügen eines Servers oder in einem anderen Fenster), daher lässt er sich nicht rückgängig machen; das Verwerfen aller Änderungen beginnt von vorn.

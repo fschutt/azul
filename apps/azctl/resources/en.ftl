@@ -961,6 +961,7 @@ azctl-mapedit-refused-state = Disk { $disk } is “{ $from }”; it cannot becom
 azctl-mapedit-refused-share = A disk's share can be at most ten times its full share.
 azctl-mapedit-refused-rule = A server may hold at most as many pieces as its datacenter, and a datacenter at most { $total }.
 azctl-mapedit-refused-holds-data = Server { $server } still holds data: it can be removed once it is emptied and its data has moved.
+azctl-mapedit-refused-only-voter = Server { $server } is the only one that may vote. Choose others first: azctl map voters 1 --among 2,3
 azctl-mapedit-refused-nothing-to-empty = Server { $server } has no disk that takes data, so there is nothing to empty.
 azctl-mapedit-refused-nothing-to-undo = There is no step to undo.
 azctl-mapedit-refused-elsewhere = The changes were edited elsewhere since the last step (in the Add-server steps or another window), so it cannot be undone; discarding all changes starts over.

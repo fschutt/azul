@@ -893,6 +893,10 @@ pub enum EditError {
     StillHoldsData {
         server: String,
     },
+    /// It is the only server that was chosen to vote.
+    OnlyVoter {
+        server: String,
+    },
     /// The server has no disk that takes data.
     NothingToEmpty {
         server: String,
@@ -1013,8 +1017,11 @@ pub fn apply_edit(
                 });
             }
             let name = server_name(m, *server);
-            map::remove_server(published, m, *server, *dead)
-                .map_err(|_| EditError::StillHoldsData { server: name })?;
+            map::remove_server(published, m, *server, *dead).map_err(|why| match why {
+                map::StaysIn::NotInTheMap { server } => EditError::NoServer { server },
+                map::StaysIn::HoldsShards { .. } => EditError::StillHoldsData { server: name },
+                map::StaysIn::OnlyVoter { .. } => EditError::OnlyVoter { server: name },
+            })?;
         }
         Edit::Discard | Edit::Undo => return Ok(false),
     }

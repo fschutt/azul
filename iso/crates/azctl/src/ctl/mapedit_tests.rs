@@ -460,6 +460,25 @@ fn a_disk_moves_only_the_ways_its_life_allows() {
     );
 }
 
+/// The window says why the only server that was chosen to vote stays, and not that it still holds data.
+#[test]
+fn the_only_chosen_voter_is_not_removed_in_the_window_either() {
+    let mut published = map_of(Rule::THREE_SERVERS, &[&[4, 4, 4, 4]]);
+    map::set_voters(&mut published, 1, &[4]).unwrap();
+    let mut d = draft_on(&published);
+    let dead = Edit::RemoveServer {
+        server: 4,
+        dead: true,
+    };
+    assert_eq!(
+        apply_edit(&mut d, Some(&published), &dead, "felix", T0),
+        Err(EditError::OnlyVoter {
+            server: "s4".into()
+        })
+    );
+    assert!(d.steps.is_empty(), "no step is recorded");
+}
+
 #[test]
 fn a_server_that_holds_data_can_be_removed_only_once_it_was_emptied_and_published() {
     let published = map_of(Rule::THREE_SERVERS, &[&[4, 4, 4, 4]]);

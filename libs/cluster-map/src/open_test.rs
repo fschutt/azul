@@ -183,7 +183,9 @@ fn a_later_form_asks_for_an_update_only_when_it_is_signed() {
     let judge = |s: SignedMap| why(&s.to_bytes().expect("bytes"), &anchors(), &Seen::Never);
     assert_eq!(
         judge(of(&map_key(0))),
-        Refused::NewerThanThisProgram { form: 2 }
+        Refused::NewerThanThisProgram {
+            raised: LaterRelease::Form(2)
+        }
     );
     assert_eq!(judge(of(&map_key_of(&root(), 0, 9))), Refused::NotSigned);
 }

@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::keys::{key_trust, KeyRow, Purpose};
-use crate::map::{ClusterMap, DiskState, MapError, ServerId};
+use crate::map::{ClusterMap, DiskState, LaterRelease, MapError, ServerId};
 use crate::names::{LinkId, MapHash, RootId};
 use crate::seeds::SeedList;
 use crate::sign::{MapRow, MAX_BODY};
@@ -147,7 +147,7 @@ pub enum Refused {
     Unreadable { why: String },
     /// Signed by the operator, and made by a later release: this program needs an update.
     #[error("the map is newer than this program, which needs an update")]
-    NewerThanThisProgram { form: u32 },
+    NewerThanThisProgram { raised: LaterRelease },
 }
 
 /// A map that counts.
@@ -306,7 +306,7 @@ fn not_older(seen: &Seen, offered: u64, hash: MapHash, key_gen: u32) -> Result<(
 impl From<MapError> for Refused {
     fn from(e: MapError) -> Refused {
         match e {
-            MapError::Newer { form } => Refused::NewerThanThisProgram { form },
+            MapError::Newer(raised) => Refused::NewerThanThisProgram { raised },
             MapError::Invalid(why) => Refused::Unreadable { why },
         }
     }

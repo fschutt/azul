@@ -400,23 +400,66 @@ pub fn drain_server(map: &mut ClusterMap, server: ServerId) -> anyhow::Result<us
     Ok(n)
 }
 
+/// Why [`remove_server`] leaves a server where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StaysIn {
+    NotInTheMap {
+        server: ServerId,
+    },
+    /// These disks take data in the published map: the shards on them need an epoch to move away first.
+    HoldsShards {
+        server: ServerId,
+        disks: Vec<DiskId>,
+    },
+    /// It is the only one that was chosen to vote. An empty list means that every server may vote, and the
+    /// group's keys are sealed to each one that may.
+    OnlyVoter {
+        server: ServerId,
+    },
+}
+
+impl From<StaysIn> for anyhow::Error {
+    fn from(why: StaysIn) -> anyhow::Error {
+        match why {
+            StaysIn::NotInTheMap { server } => {
+                out::err(out::NOT_FOUND, format!("no server {server} in the map"))
+            }
+            StaysIn::HoldsShards { server, disks } => out::err(
+                out::REFUSED,
+                format!(
+                    "server {server} still holds shards on disks {disks:?} in the published map: `server drain {server}`, `map apply`, wait for the moves, then remove (--force for a dead server)"
+                ),
+            ),
+            StaysIn::OnlyVoter { server } => out::err(
+                out::REFUSED,
+                format!(
+                    "server {server} is the only one that was chosen to vote, and without it every server could: `azctl map voters 1 --among <servers>` chooses others first"
+                ),
+            ),
+        }
+    }
+}
+
 /// `server remove`: the server's disks go `Out`. Without `force` only a server whose disks are
 /// already draining in the published map (so its shards had an epoch to move away) is taken:
 /// redundancy never drops by a removal. `force` is for a dead server whose shards are rebuilt.
+///
+/// # Errors
+/// Why the server stays; the map is as it was.
 pub fn remove_server(
     published: Option<&ClusterMap>,
     map: &mut ClusterMap,
     server: ServerId,
     force: bool,
-) -> anyhow::Result<usize> {
+) -> Result<usize, StaysIn> {
     if map.server(server).is_none() {
-        return Err(out::err(
-            out::NOT_FOUND,
-            format!("no server {server} in the map"),
-        ));
+        return Err(StaysIn::NotInTheMap { server });
+    }
+    if map.meta_eligible == [server] {
+        return Err(StaysIn::OnlyVoter { server });
     }
     if !force {
-        let still_in: Vec<DiskId> = published
+        let disks: Vec<DiskId> = published
             .map(|m| {
                 m.disks_of(server)
                     .filter(|k| k.state == DiskState::In)
@@ -424,13 +467,8 @@ pub fn remove_server(
                     .collect()
             })
             .unwrap_or_default();
-        if !still_in.is_empty() {
-            return Err(out::err(
-                out::REFUSED,
-                format!(
-                    "server {server} still holds shards on disks {still_in:?} in the published map: `server drain {server}`, `map apply`, wait for the moves, then remove (--force for a dead server)"
-                ),
-            ));
+        if !disks.is_empty() {
+            return Err(StaysIn::HoldsShards { server, disks });
         }
     }
     let mut n = 0;
@@ -450,6 +488,27 @@ pub fn remove_server(
     settle_voters(map);
     settle_seeds(map);
     Ok(n)
+}
+
+/// Puts `new` in the place of the lost server `old`, whose disks go out. When `old` was chosen to vote, `new`
+/// is chosen now. It joins before `old` goes, or five voters would become three on the way.
+///
+/// # Errors
+/// As [`put_server`]; `old` is not in the map.
+pub fn replace_server(
+    published: Option<&ClusterMap>,
+    map: &mut ClusterMap,
+    old: ServerId,
+    new: Server,
+) -> anyhow::Result<()> {
+    let id = new.id;
+    put_server(map, new)?;
+    if map.meta_eligible.contains(&old) && !map.meta_eligible.contains(&id) {
+        map.meta_eligible.push(id);
+        map.meta_eligible.sort_unstable();
+    }
+    remove_server(published, map, old, true)?;
+    Ok(())
 }
 
 /// What `server confirm` did with a server's reported disks.

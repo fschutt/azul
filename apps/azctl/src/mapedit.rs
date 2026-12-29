@@ -996,6 +996,9 @@ pub fn refused_words(e: &EditError) -> String {
         EditError::StillHoldsData { server } => {
             t_args("azctl-mapedit-refused-holds-data", &[("server", Arg::from(server))])
         }
+        EditError::OnlyVoter { server } => {
+            t_args("azctl-mapedit-refused-only-voter", &[("server", Arg::from(server))])
+        }
         EditError::NothingToEmpty { server } => {
             t_args("azctl-mapedit-refused-nothing-to-empty", &[("server", Arg::from(server))])
         }

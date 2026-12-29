@@ -4,7 +4,7 @@ use super::*;
 use azlin_proto::placement::fixture::{
     dc, disk, first, map_key, map_key_of, root, root_of, server, vouched, vouched_by,
 };
-use azlin_proto::placement::map::{DiskState, GroupNumbers, Rule, ServerState};
+use azlin_proto::placement::map::{DiskState, GroupNumbers, LaterRelease, Rule, ServerState};
 use azlin_proto::placement::open::{open, open_seeds, Anchors, Seen};
 use azlin_proto::placement::sign::{MapKey, Refusal, KEY_OVERLAP_SECS};
 
@@ -174,7 +174,9 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
         Refusal::UntrustedKey { key_gen: 4 },
         Refusal::BadSignature { key_gen: 0 },
         Refusal::RetiredKey { key_gen: 1 },
-        Refusal::NewerForm { form: 2 },
+        Refusal::NewerRelease {
+            raised: LaterRelease::ClusterVersion(2),
+        },
         Refusal::BadBody { why: "x".into() },
         Refusal::HashMismatch,
         Refusal::WrongRow { why: "x".into() },
@@ -225,7 +227,7 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
             | Refusal::Unsigned
             | Refusal::UntrustedKey { .. }
             | Refusal::RetiredKey { .. }
-            | Refusal::NewerForm { .. }
+            | Refusal::NewerRelease { .. }
             | Refusal::BadBody { .. }
             | Refusal::HashMismatch
             | Refusal::WrongRow { .. } => EventKind::Map,
@@ -237,6 +239,27 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
             "{r:?}: the watcher pages exactly the refusals that alert"
         );
     }
+}
+
+/// The disk was full when the node first saw generation 1 of the map key, so its file of the map keys was not written. The next
+/// poll offers the same two rows and writes it. An example of what follows when it does not: the node starts again, somebody has
+/// deleted the row of generation 1 from the database, and generation 0, which was replaced, counts once more.
+#[test]
+fn a_map_key_that_could_not_be_written_down_is_written_at_the_next_poll() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(MAP_KEYS_FILE);
+    let rows = [vouched(&map_key(0), T0), vouched(&map_key(1), T0 + 3_600)];
+    let s = node(dir.path());
+    std::fs::create_dir(&file).unwrap();
+    assert_eq!(s.trust(&rows).newest(), Some(1));
+    assert!(file.is_dir(), "setup: the file could not be written");
+    std::fs::remove_dir(&file).unwrap();
+    // the database shows less than before, and still nothing is forgotten
+    assert_eq!(s.trust(&rows[..1]).newest(), Some(1));
+
+    let again = node(dir.path());
+    assert_eq!(again.unreadable_state(), Vec::<String>::new());
+    assert_eq!(again.trust(&rows[..1]).newest(), Some(1));
 }
 
 /// X-DELTA-EDGE-10: a node whose clock is a year behind the end of a key generation does not take that

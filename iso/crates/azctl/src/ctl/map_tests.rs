@@ -322,6 +322,51 @@ fn three_servers_vote_as_soon_as_there_are_three() {
     assert_eq!(five.voting(), [7, 8, 9]);
 }
 
+/// The operator chose server 7 alone to vote. Without it nobody would be chosen, and that means that every server may vote and gets
+/// the keys of the metadata group. So it goes only after he has chosen others. A new machine in its place is chosen like it was.
+#[test]
+fn the_last_server_that_was_chosen_to_vote_is_not_removed() {
+    let mut chosen = draft_with_server(&Seed([3; 32])).map;
+    let dc = chosen.servers[0].dc;
+    for id in [8, 9, 10] {
+        map::put_server(&mut chosen, fixture::server(id, dc)).unwrap();
+    }
+    map::set_voters(&mut chosen, 1, &[7]).unwrap();
+
+    let mut next = chosen.clone();
+    assert_eq!(
+        map::remove_server(None, &mut next, 7, true),
+        Err(map::StaysIn::OnlyVoter { server: 7 })
+    );
+    assert_eq!(next, chosen, "a refusal changes nothing");
+    map::remove_server(None, &mut next, 8, true).unwrap();
+    assert_eq!(next.voting(), [7], "another one goes");
+    map::set_voters(&mut next, 1, &[9]).unwrap();
+    map::remove_server(None, &mut next, 7, true).unwrap();
+    assert_eq!((next.voting(), next.meta_eligible), (vec![9], vec![9]));
+
+    let mut replaced = chosen;
+    map::replace_server(None, &mut replaced, 7, fixture::server(11, dc)).unwrap();
+    assert_eq!(
+        (replaced.voting(), &replaced.meta_eligible),
+        (vec![11], &vec![11])
+    );
+    replaced.validate().expect("a map that can be published");
+}
+
+/// Five servers vote by the operator's word. One is lost and a new machine takes its place: five still vote.
+#[test]
+fn a_replaced_server_leaves_five_voters_five() {
+    let mut five = draft_with_server(&Seed([3; 32])).map;
+    let dc = five.servers[0].dc;
+    for id in [8, 9, 10, 11] {
+        map::put_server(&mut five, fixture::server(id, dc)).unwrap();
+    }
+    map::set_voters(&mut five, 5, &[]).unwrap();
+    map::replace_server(None, &mut five, 8, fixture::server(12, dc)).unwrap();
+    assert_eq!(five.voting(), [7, 9, 10, 11, 12]);
+}
+
 /// S0573: a server that was removed does not come back, and its number and its keys go to no other machine.
 #[test]
 fn a_removed_server_is_not_put_back() {
