@@ -26,3 +26,4 @@ package-includes | python3 scripts/check_package_includes.py
 tools-list | python3 -m unittest discover -s libs/azci-tools -p check_tools_list_signed_test.py && python3 libs/azci-tools/check_tools_list_signed.py --allow-missing-release-rows --key scripts/release_custody/release_public_key_suite3.hex
 lock-file | cargo metadata --locked --format-version 1 > /dev/null
 test-targets | python3 scripts/test_test_targets_gate.py && python3 scripts/ci/test_targets_gate.py
+tool-store-scripts | python3 -I libs/azci-tools/store/store-publish-test.py "$RUNNER_TEMP/store-publish-test" && python3 -I libs/azci-tools/store/store-status-test.py "$RUNNER_TEMP/store-status-test"

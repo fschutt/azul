@@ -30,7 +30,7 @@
 #                         job `write`, the ONLY step with the secrets AZCI_TURSO_URL and AZCI_TURSO_TOKEN. It compares GO with "the owner said go (T2)" first,
 #                         then runs upload.py (--migrate, --list azci-out/dry-run-list.json azci-out, --recompress). An upload compares every digest and size with the
 #                         list before the first byte goes. It does not run ingest.sh, no build, no foreign code, no `gh`.
-#   scripts/remote.sh run <branch> ubuntu-24.04 'ARTIFACT_RUN="<run of artifact-llvm.sh on x86> <the same on Arm>" INGEST_RUNS="<built_in_run x86> <built_in_run Arm>" bash libs/azci-tools/experiments/store-publish.sh dry-run' --lineage azci-exp
+#   scripts/remote.sh run <branch> ubuntu-24.04 'ARTIFACT_RUN="<run of artifact-llvm.sh on x86> <the same on Arm>" INGEST_RUNS="<built_in_run x86> <built_in_run Arm>" bash libs/azci-tools/store/store-publish.sh dry-run' --lineage azci-exp
 # A run id is typed by hand and used in a path: `set -f` stops the expansion of globs in the words below, and every id must be digits.
 set -uo pipefail
 set -f
@@ -42,7 +42,7 @@ GH_REPO="${AZCI_REPO:-fschutt/azul}"
 
 # The files that decide which bytes are written and how they are packed. The dry run records their blob ids, and an upload on another commit
 # of master is allowed only when every one of them is the same file (master moves every day; these files move rarely).
-DECIDING="libs/azci-tools/upload.py libs/azci-tools/store-encoding.json libs/azci-tools/tools.json libs/azci-tools/store-exclusions.json libs/azci-tools/store-rekey.json libs/azci-tools/experiments/store-join.py"
+DECIDING="libs/azci-tools/upload.py libs/azci-tools/store-encoding.json libs/azci-tools/tools.json libs/azci-tools/store-exclusions.json libs/azci-tools/store-rekey.json libs/azci-tools/store/store-join.py"
 
 # blob_ids: "<path> <blob id>" for every deciding file; `-` for a file that does not exist
 blob_ids() {
@@ -69,7 +69,7 @@ open(sys.argv[1], "w").write(json.dumps(meta, indent=1, sort_keys=True) + "\n")
 # store_status: for every object of the list NEW, REPLACED or UNCHANGED against the record of the store (store-held.json), and every tool that failed. It only
 # reads two files and prints; if it fails the dry run still stands, and the log says that the status is missing.
 store_status() {
-  python3 -I libs/azci-tools/experiments/store-status.py azci-out || echo "store-status.py failed: the list above is complete, the status of its rows is missing"
+  python3 -I libs/azci-tools/store/store-status.py azci-out || echo "store-status.py failed: the list above is complete, the status of its rows is missing"
 }
 
 # dry_run_hint: the line that tells the owner what to give to the mode upload
@@ -146,12 +146,12 @@ print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["ge
         echo "ingest of run $id: $(ls "$(dirname "$ing")"/files 2>/dev/null | wc -l) files"
       fi
     done
-    python3 -I libs/azci-tools/experiments/store-join.py azci-out --exclusions libs/azci-tools/store-exclusions.json --rekey libs/azci-tools/store-rekey.json || exit 1
+    python3 -I libs/azci-tools/store/store-join.py azci-out --exclusions libs/azci-tools/store-exclusions.json --rekey libs/azci-tools/store-rekey.json || exit 1
     [ "$MODE" = folder ] && exec bash "$HERE/store-folder.sh"
     [ "$MODE" = dry-run ] || exit 0
     env -u AZCI_TURSO_URL -u AZCI_TURSO_TOKEN python3 libs/azci-tools/upload.py --dry-run --list azci-out/dry-run-list.json azci-out
     write_meta
-    python3 -I libs/azci-tools/experiments/store-join.py azci-out --show
+    python3 -I libs/azci-tools/store/store-join.py azci-out --show
     store_status
     dry_run_hint
     ;;
@@ -163,7 +163,7 @@ print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["ge
     cd "$REPO" || exit 1
     python3 libs/azci-tools/upload.py --dry-run --list azci-out/dry-run-list.json azci-out
     write_meta
-    python3 -I libs/azci-tools/experiments/store-join.py azci-out --show
+    python3 -I libs/azci-tools/store/store-join.py azci-out --show
     store_status
     dry_run_hint
     ;;

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # store-proof.sh: the proof of the store commits, on a runner, on the exact commit that is checked out.
-#   scripts/remote.sh run <commit> ubuntu-24.04 'WORKER_SHA=<commit of ci-wip/tools-worker> bash libs/azci-tools/experiments/store-proof.sh'
+#   scripts/remote.sh run <commit> ubuntu-24.04 'WORKER_SHA=<commit of ci-wip/tools-worker> bash libs/azci-tools/store/store-proof.sh'
 # It prints the sha it checked out, runs check.py, the selftest of the regress suite, `bash -n` of every shell script of libs/azci-tools, upload-test.py (upload.py against a local SQLite
 # store: migrate of a store from before, upload, recompress, dry run), ingest-publisher-test.py (a package of a third party through ingest.sh with a fake engine), ingest-go-test.py (a program written in Go through ingest.sh with a fake Go), ingest-download-test.py (a failed download is tried again), store-publish-test.py (the checks of store-publish.sh without a network), store-status-test.py (the words of the status of a dry run), and then the Node test of the Worker of WORKER_SHA (fetched into a second
 # worktree) against a fake Turso over the store that upload-test.py made. Nothing is uploaded; no Turso, no Cloudflare.
@@ -31,11 +31,11 @@ python3 -I libs/azci-tools/ingest-go-test.py "$D/ingest-go-test" || fail=1
 echo "=================== ingest-download-test.py (a failed download is tried again and says why, other bytes than the pinned ones are not tried again)"
 python3 -I libs/azci-tools/ingest-download-test.py "$D/ingest-download-test" || fail=1
 echo "=================== store-publish-test.py (run ids are digits, a run must be a success, the exact go, the secrets only in the step write)"
-python3 -I libs/azci-tools/experiments/store-publish-test.py "$D/store-publish-test" || fail=1
+python3 -I libs/azci-tools/store/store-publish-test.py "$D/store-publish-test" || fail=1
 echo "=================== engine-glibc.py --selftest (the newest glibc of an ELF file, read from its version table)"
 python3 -I libs/azci-tools/experiments/engine-glibc.py --selftest || fail=1
 echo "=================== store-status-test.py (a dry run against the record of the store: new, replaced, unchanged, failed, kept)"
-python3 -I libs/azci-tools/experiments/store-status-test.py "$D/store-status-test" || fail=1
+python3 -I libs/azci-tools/store/store-status-test.py "$D/store-status-test" || fail=1
 if [ -n "${WORKER_SHA:-}" ]; then
   echo "=================== the Worker"
   # a shallow fetch only on a runner: in a clone with history it would make the repository shallow
