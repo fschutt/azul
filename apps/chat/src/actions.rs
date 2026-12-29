@@ -712,12 +712,11 @@ fn pin(s: &mut ChatApp, id: &str) {
 
 /// The conversations `ids` are read to their ends.
 fn read_all(s: &mut ChatApp, ids: &[String]) {
+    let now = s.now_ms();
     for id in ids {
-        let Some(end) = s.logs.get(id).map(Log::marker_at_end) else { continue };
+        let Some(end) = s.logs.get(id).map(|log| log.marker_at_end(now)) else { continue };
         if let Some(sp) = s.index.find_mut(id) {
-            if (end.ts, end.id.as_str()) > (sp.read.ts, sp.read.id.as_str()) {
-                sp.read = end;
-            }
+            let _ = sp.read_to(end, now); // drop: the list is written below either way
         }
     }
     if s.current.as_ref().is_some_and(|c| ids.contains(c)) {

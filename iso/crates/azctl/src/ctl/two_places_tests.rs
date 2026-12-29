@@ -3,12 +3,13 @@
 //! copy then, and no command may delete it.
 
 use azlin_proto::args;
-use azlin_proto::control::{bucket_move_value, Block};
+use azlin_proto::control::{bucket_freeze_key, bucket_freeze_value, bucket_move_value, Block};
 use azlin_proto::placement::map::ClusterMap;
 use azlin_proto::units::{ByteSize, Days, Secs};
 
 use super::super::control::Ctl;
 use super::super::fleet::stop_tests::{a_server, address_of, fill_with, stand_in, Shared};
+use super::super::operation::{OpKind, Operation};
 use super::super::signed::Signed;
 use super::super::{fleet, map, seen};
 use super::*;
@@ -235,6 +236,7 @@ fn a_server_of_the_bucket_s_own_cluster_is_not_told_to_purge_it() {
         fill_with(&live, "d-x", 3, &[1]);
         fill_with(&old, "d-x", 3, &[1]);
         old.lock().unwrap().moved_away.insert("d-x".into());
+        // the server of `b2` stands at the address of `b1`
         let m = moving(&ctl, [&live_url, &live_url], [&old_url, &live_url]).await;
         let long_ago = azinit::util::now() - Secs::hours(24 * 30).to_i64();
         ctl.node_config_set(
@@ -256,6 +258,86 @@ fn a_server_of_the_bucket_s_own_cluster_is_not_told_to_purge_it() {
         assert!(refused(&e).contains("lead to the same cluster"), "{e:#}");
         untouched(&live);
         untouched(&old);
+    });
+}
+
+/// The bucket has moved from `b2` to `b1`: three files are at `b1`, and `left` of them at the old copy.
+async fn moved_to_b1(ctl: &Ctl, left: usize) -> (Moving, Shared, Shared) {
+    let (live_url, live) = stand_in().await;
+    let (old_url, old) = stand_in().await;
+    fill_with(&live, "d-x", 3, &[1]);
+    fill_with(&old, "d-x", left, &[1]);
+    old.lock().unwrap().moved_away.insert("d-x".into());
+    let m = moving(ctl, [&live_url, &live_url], [&old_url, &old_url]).await;
+    (m, live, old)
+}
+
+/// The setting that says that the sweep of the move from `b2` is still to be done.
+fn sweep_of(m: &Moving) -> (String, String) {
+    (
+        bucket_freeze_key("d-x"),
+        bucket_freeze_value(m.b2.id, azinit::util::now()),
+    )
+}
+
+/// `bucket sweep d-x`, under its lease.
+async fn sweep(ctl: &Ctl) -> anyhow::Result<bool> {
+    let op = Operation::begin(ctl, OpKind::BucketMove, "d-x")
+        .await
+        .unwrap();
+    let swept = fleet::run_pending_sweep(ctl, "d-x", &op).await;
+    op.end().await;
+    swept
+}
+
+/// S0574: a sweep deletes at the new place what is not at the old one any more. The move is over and
+/// its old copy deleted, and somebody puts the setting of the sweep back, which has our signature. It
+/// looks as if the owner had deleted every file, and the sweep would do the same to the only copy.
+#[test]
+fn a_sweep_that_is_put_back_after_the_old_copy_is_gone_deletes_nothing() {
+    with_db(|ctl| async move {
+        let (m, live, _old) = moved_to_b1(&ctl, 0).await;
+        let (key, value) = sweep_of(&m);
+        ctl.node_config_set(&key, &value).await.unwrap();
+        let said = refused(&sweep(&ctl).await.expect_err("the only copy"));
+        assert!(said.contains("would delete every file"), "{said}");
+        untouched(&live);
+    });
+}
+
+/// S0574: somebody else writes the setting. azctl asks no server because of it.
+#[test]
+fn a_sweep_that_nobody_of_ours_ordered_is_refused() {
+    with_db(|ctl| async move {
+        let (m, live, old) = moved_to_b1(&ctl, 2).await;
+        let (key, value) = sweep_of(&m);
+        ctl.client
+            .execute(
+                "insert into node_config(key, value) values(?, ?)",
+                args![key, value],
+            )
+            .await
+            .unwrap();
+        let said = refused(&sweep(&ctl).await.expect_err("no signature of ours"));
+        assert!(said.contains("carries no signature of ours"), "{said}");
+        for s3 in [live, old] {
+            let s = s3.lock().unwrap();
+            assert!(s.log.is_empty(), "{:?}", s.log);
+        }
+    });
+}
+
+/// A sweep that was left over does its work: the owner deleted one file at the old place while the
+/// bucket moved, and it goes at the new place too.
+#[test]
+fn a_sweep_that_was_left_over_is_done() {
+    with_db(|ctl| async move {
+        let (m, live, _old) = moved_to_b1(&ctl, 2).await;
+        let (key, value) = sweep_of(&m);
+        ctl.node_config_set(&key, &value).await.unwrap();
+        assert!(sweep(&ctl).await.expect("a sweep of our own"));
+        assert_eq!(live.lock().unwrap().holds("d-x"), 2);
+        assert!(!sweep(&ctl).await.unwrap(), "nothing is left to sweep");
     });
 }
 

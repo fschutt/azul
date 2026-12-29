@@ -1,4 +1,5 @@
 use super::*;
+use crate::space::{Mark, Space, SpaceKind};
 use azul_room_core::entry::Entry;
 
 fn rec(id: &str, sender: &str, mut entry: Entry, ts: u64) -> Record {
@@ -132,8 +133,27 @@ fn unread_counts_the_messages_of_others_after_the_marker_and_their_mentions() {
     log.apply(&rec("d5", "ben", Entry::delete("m5", 0), 6));
     let marker = Marker { ts: 1, id: String::from("m1") };
     assert_eq!(log.unread(&marker, "ada"), Unread { count: 2, mentions: 1 });
-    assert_eq!(log.unread(&log.marker_at_end(), "ada"), Unread::default());
+    assert_eq!(log.unread(&log.marker_at_end(7), "ada"), Unread::default());
     assert_eq!(log.unread(&Marker::default(), "ben"), Unread { count: 2, mentions: 0 });
+}
+
+#[test]
+fn a_message_from_the_future_does_not_make_later_ones_read() {
+    let now = 1_760_000_000_000;
+    let mut log = Log::new();
+    log.apply(&msg("m1", "ben", "now", now));
+    // written by this device while its clock was ten years ahead
+    log.apply(&msg("m2", "ada", "from the future", now + 315_360_000_000));
+    let mut space = Space::new("r", SpaceKind::Group, "Harbour");
+    assert_eq!(space.read_to(log.marker_at_end(now), now), Mark::Moved);
+    assert_eq!(space.read, Marker { ts: now, id: String::from("m1") });
+    log.apply(&msg("m3", "ben", "a minute later", now + 60_000));
+    assert_eq!(log.unread(&space.read, "ada").count, 1);
+    // a marker that an earlier version left in the future comes back
+    space.read = Marker { ts: u64::MAX, id: String::from("m2") };
+    assert_eq!(space.read_to(log.marker_at_end(now + 60_000), now + 60_000), Mark::Moved);
+    assert_eq!(space.read.id, "m3");
+    assert_eq!(space.read_to(Marker::default(), now + 60_000), Mark::Stays, "never back otherwise");
 }
 
 #[test]

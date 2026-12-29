@@ -29,7 +29,7 @@ use azul_appkit::{
 
 use crate::{
     ids,
-    library::{Library, Track, LIBRARY_FILE},
+    library::{Found, Library, LibraryFile, Track, LIBRARY_FILE},
     page::{self, Catalog, Hover, Page, PageInput, SongSort, View},
     playlists::{Playlist, PLAYLISTS_DIR},
     queue::{PlayQueue, Previous, Repeat},
@@ -86,6 +86,7 @@ const TICK_MS: u64 = 250;
 const TAG_LOAD: u64 = 1;
 const TAG_SAVE: u64 = 2;
 const TAG_SESSION: u64 = 3;
+const TAG_KEPT: u64 = 4;
 
 // ==== State ====
 
@@ -95,6 +96,8 @@ pub struct Music {
     pub kit: RefAny,
     /// The library (one copy, shared by reference: a page reads it in place).
     pub library: RefAny,
+    /// Whether the library's file may be written over.
+    pub library_file: LibraryFile,
     /// The library's albums, artists and genres (made when the library changes).
     pub catalog: Catalog,
     /// The playlists, by name.
@@ -165,6 +168,7 @@ impl Music {
             library: RefAny::new(LibraryRef {
                 library: Library::default(),
             }),
+            library_file: LibraryFile::HoldsMore,
             catalog: Catalog::default(),
             playlists: Vec::new(),
             view,
@@ -221,6 +225,62 @@ impl Music {
         }
         self.selected = None;
         self.hover = Hover::None;
+    }
+
+    /// Takes what reading the library file gave: the library for the window, and what is to be written before anything else (a
+    /// damaged file goes beside; the answer is for [`Self::library_kept`]).
+    pub(crate) fn library_read(&mut self, found: Found) -> (Library, Vec<FileJob>) {
+        match found {
+            Found::New => {
+                self.library_file = LibraryFile::Ours;
+                (Library::default(), Vec::new())
+            }
+            Found::Whole(library) => {
+                self.library_file = LibraryFile::Ours;
+                (library, Vec::new())
+            }
+            Found::Damaged { bytes, why } => {
+                println!("AZMUSIC_ERROR {why}");
+                self.library_file = LibraryFile::HoldsMore;
+                self.status = azul_appkit::l10n::t("azmusic-library-unread");
+                let key = azul_appkit::data::app_key(ABOUT.app_folder, "library-damaged.json");
+                (Library::default(), vec![FileJob::PutNew { key, bytes }])
+            }
+            Found::NotRead(why) => {
+                println!("AZMUSIC_ERROR {why}");
+                self.library_file = LibraryFile::HoldsMore;
+                self.status = azul_appkit::l10n::t("azmusic-library-stays");
+                (Library::default(), Vec::new())
+            }
+        }
+    }
+
+    /// The damaged library file is beside its place now, or it could not be put there.
+    pub(crate) fn library_kept(&mut self, outcome: &FileOutcome) {
+        match outcome.error() {
+            None => self.library_file = LibraryFile::Ours,
+            Some(why) => self.not_saved(&why),
+        }
+    }
+
+    /// The library for its file. A file that holds more than the window stays as it is, and the person hears that.
+    pub(crate) fn library_jobs(&mut self) -> Vec<FileJob> {
+        match self.library_file {
+            LibraryFile::Ours => vec![FileJob::Put {
+                key: azul_appkit::data::app_key(ABOUT.app_folder, LIBRARY_FILE),
+                bytes: self.library().to_json().into_bytes(),
+            }],
+            LibraryFile::HoldsMore => {
+                let why = azul_appkit::l10n::t("azmusic-library-stays");
+                self.not_saved(&why);
+                Vec::new()
+            }
+        }
+    }
+
+    fn not_saved(&mut self, why: &str) {
+        self.status = azul_appkit::l10n::t_args("azmusic-not-saved", &[("why", azul_appkit::l10n::Arg::from(why.to_string()))]);
+        println!("AZMUSIC_ERROR {why}");
     }
 
     /// The data root and the app's key for `name`.
@@ -432,9 +492,14 @@ extern "C" fn on_files(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo
     if reply.tag == TAG_SAVE {
         for outcome in reply.outcomes {
             if let Some(why) = outcome.error() {
-                s.status = azul_appkit::l10n::t_args("azmusic-not-saved", &[("why", azul_appkit::l10n::Arg::from(why.to_string()))]);
-                println!("AZMUSIC_ERROR {why}");
+                s.not_saved(&why);
             }
+        }
+        return Update::RefreshDom;
+    }
+    if reply.tag == TAG_KEPT {
+        for outcome in &reply.outcomes {
+            s.library_kept(outcome);
         }
         return Update::RefreshDom;
     }
@@ -447,6 +512,7 @@ extern "C" fn on_files(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo
     let mut library = Library::default();
     let mut playlists = Vec::new();
     let mut last = Session::default();
+    let mut to_keep = Vec::new();
     for outcome in reply.outcomes {
         match outcome {
             FileOutcome::Got {
@@ -455,16 +521,9 @@ extern "C" fn on_files(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo
             } if key.ends_with(SESSION_FILE) => {
                 last = Session::from_json(&String::from_utf8_lossy(&bytes));
             }
-            FileOutcome::Got {
-                result: Ok(Some(bytes)),
-                ..
-            } => match Library::from_json(&String::from_utf8_lossy(&bytes)) {
-                Ok(l) => library = l,
-                Err(why) => {
-                    println!("AZMUSIC_ERROR {why}");
-                    s.status = azul_appkit::l10n::t("azmusic-library-unread");
-                }
-            },
+            FileOutcome::Got { key, result } if key.ends_with(LIBRARY_FILE) => {
+                (library, to_keep) = s.library_read(Found::of(result));
+            }
             FileOutcome::GotAll { files, .. } => {
                 for (_, bytes) in files {
                     if let Ok(p) = Playlist::from_json(&String::from_utf8_lossy(&bytes)) {
@@ -487,7 +546,11 @@ extern "C" fn on_files(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo
     s.loaded = true;
     resume(&mut s, last, &mut info, &app);
     let sample = s.args.sample;
+    let root = s.root_and_key("").map(|(root, _)| root);
     drop(s);
+    if let Some(root) = root {
+        kit::spawn_file_jobs(&mut info, &root, to_keep, app.clone(), TAG_KEPT, on_files as WriteBackCallbackType);
+    }
     if empty && sample {
         write_sample(&app, &mut info);
     }
@@ -540,14 +603,11 @@ fn save_session(app: &RefAny, s: &mut Music, info: &mut CallbackInfo) {
 }
 
 /// Saves the library (and `playlists`) into the data tree, on a Thread.
-fn save(app: &RefAny, s: &Music, info: &mut CallbackInfo, playlists: &[Playlist]) {
-    let Some((root, key)) = s.root_and_key(LIBRARY_FILE) else {
+fn save(app: &RefAny, s: &mut Music, info: &mut CallbackInfo, playlists: &[Playlist]) {
+    let Some((root, _)) = s.root_and_key("") else {
         return;
     };
-    let mut jobs = vec![FileJob::Put {
-        key,
-        bytes: s.library().to_json().into_bytes(),
-    }];
+    let mut jobs = s.library_jobs();
     for p in playlists {
         if let Some((_, key)) = s.root_and_key(&format!("{PLAYLISTS_DIR}/{}", p.file_name())) {
             jobs.push(FileJob::Put {
@@ -608,12 +668,7 @@ pub fn write_sample(app: &RefAny, info: &mut CallbackInfo) {
     s.set_library(library);
     s.loaded = true;
     s.status = azul_appkit::l10n::t("azmusic-sample-library");
-    if let Some((_, key)) = s.root_and_key(LIBRARY_FILE) {
-        jobs.push(FileJob::Put {
-            key,
-            bytes: s.library().to_json().into_bytes(),
-        });
-    }
+    jobs.extend(s.library_jobs());
     drop(s);
     kit::spawn_file_jobs(
         info,
@@ -791,7 +846,7 @@ extern "C" fn on_scanned(mut data: RefAny, mut msg: RefAny, mut info: CallbackIn
     }
     // The playlists keep their songs, also those the scan did not find: the pages show what is
     // there, and a song that comes back is in its place.
-    save(&app, &s, &mut info, &[]);
+    save(&app, &mut s, &mut info, &[]);
     Update::RefreshDom
 }
 
@@ -1441,7 +1496,7 @@ pub extern "C" fn on_new_playlist(mut data: RefAny, mut info: CallbackInfo) -> U
         ],
     );
     println!("AZMUSIC_PLAYLIST {} {}", playlist.tracks.len(), playlist.name);
-    save(&app, &s, &mut info, &[playlist]);
+    save(&app, &mut s, &mut info, &[playlist]);
     Update::RefreshDom
 }
 
@@ -1502,3 +1557,7 @@ pub fn remove_from_playlist(
     println!("AZMUSIC_PLAYLIST {} {}", saved.tracks.len(), saved.name);
     save(app, s, info, &[saved]);
 }
+
+#[cfg(test)]
+#[path = "app_test.rs"]
+mod app_test;

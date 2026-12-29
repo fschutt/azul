@@ -448,7 +448,9 @@ pub fn prepare(kept: &Kept, site: &Arc<Site>, setup: &Setup<'_>) -> Report {
                 let html = String::from_utf8_lossy(&copy.parts.plain).into_owned();
                 work.add(pick::links(&kept.host(), "/", &html).pages);
             }
-            work.add(work.sitemap().into_iter().map(|page| (By::Sitemap, page)));
+            let of_sitemap: Vec<(By, String)> = work.sitemap().into_iter().map(|page| (By::Sitemap, page)).collect();
+            kept.learn_links(&site.root, &of_sitemap);
+            work.add(of_sitemap);
         }
         // A page that this program has a fault with ends one of the hands; the pages that are left are made when somebody asks for them.
         let hand = || crate::fault::hold(&azlin_contain::Wall::new(), "a part of the pages made ahead", || work.work());

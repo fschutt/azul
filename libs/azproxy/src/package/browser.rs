@@ -340,7 +340,7 @@ struct Found {
 }
 
 /// The folder of the app's files as the app sees it (`/app`).
-fn tree_root(run: &Run) -> &str {
+pub(super) fn tree_root(run: &Run) -> &str {
     run.mounts.iter().find(|mount| mount.source == MountSource::Tree).map_or("/app", |mount| mount.guest.trim_end_matches('/'))
 }
 

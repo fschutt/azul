@@ -19,6 +19,10 @@
 
 /// The characters of a sealed field (a sealed name, a sealed copy of a room key).
 pub const SEALED_CHARS: usize = 4096;
+/// How far ahead of this device's clock a record may be dated (ms): five minutes, as far as two honest clocks are apart. The writer
+/// chooses the date. One that says the year 2100 would stay the newest message for ever, and all that others write later would stand
+/// above it and count as read.
+pub const AHEAD_MS: u64 = 5 * 60 * 1000;
 /// The members a room has at the most.
 pub const MEMBERS: usize = 100;
 /// The bytes of a request body: a member record, an admission, an announcement.

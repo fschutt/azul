@@ -588,7 +588,7 @@ fn load_with_budget_and_without_bodies_preserve_the_index() {
 /// A package from before the packer refused such files: they lie in it, and nobody gets them, whether we send the files or PHP does.
 #[test]
 fn the_settings_and_the_source_in_an_old_package_are_sent_to_nobody() {
-    let secret = [".env", ".env.production", ".git/config", ".htpasswd", "config.inc", "index.php.bak", "lib/.db.php.swp", "shop.p12"];
+    let secret = [".env", ".env.production", ".git/config", ".htpasswd", "lib/htpasswd", "lib/_htaccess", "config.inc", "index.php.bak", "lib/.db.php.swp", "shop.p12"];
     let files: Vec<&str> = secret.iter().copied().chain(["index.html", "a.css", ".well-known/security.txt"]).collect();
     for name in ["static", "php"] {
         let dir = TempDir::new("azproxy-site");

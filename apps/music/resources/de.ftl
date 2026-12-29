@@ -123,4 +123,5 @@ azmusic-files-unread = { $count ->
  }
 azmusic-not-played = { $title } konnte nicht abgespielt werden.
 azmusic-no-output = Dieser Computer hat keine Tonausgabe.
+azmusic-library-stays = Die Mediathek-Datei war nicht lesbar und bleibt, wie sie ist. Bitte starten Sie AzMusic neu.
 azmusic-library-unread = Die Mediathek-Datei war nicht lesbar. Durchsuchen Sie den Musikordner erneut.
