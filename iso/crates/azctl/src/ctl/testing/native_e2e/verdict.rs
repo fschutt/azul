@@ -20,7 +20,8 @@
 //! right one has to be there.
 //!
 //! A head names an entry of the log, and the entry is stored in pieces like a pack. So while a node is down a
-//! reader may see the number of the head and not get its entry. The number has to be right also then.
+//! reader may see the number of the head and not get its entry. The number has to be right also then. Other bytes
+//! than those of the entry are a loss at any time, also for an entry before the newest one.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -193,6 +194,7 @@ impl Ledger {
     ///
     /// # Errors
     /// [`Wrong::Story`]: a pack is confirmed that nobody sealed, or a head that nobody asked for.
+    /// [`Wrong::Lost`]: the storage gave other bytes for an entry of the log.
     pub fn hear(&mut self, told: &Told, kept: &Path) -> Result<(), Wrong> {
         match told {
             Told::Sealed { pack, id, .. } => {
@@ -217,6 +219,11 @@ impl Ledger {
                     return Err(Wrong::Story(format!("nobody asked for the head {head:?}")));
                 }
                 self.is_now(head.clone());
+            }
+            Told::EntryDamaged { number, why } => {
+                return Err(Wrong::Lost(format!(
+                    "the storage gives other bytes for the entry {number}: {why}"
+                )));
             }
             // what a reader found is judged by `judge_head` and `judge_pack`; a failure is no promise
             Told::HeadIs { .. }
