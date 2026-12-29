@@ -436,6 +436,26 @@ fn the_windows_store_tells_an_entry_that_is_not_there_from_a_read_that_failed() 
     assert!(windows_answer("trial/x", Ok(vec![0xff, 0xfe])).is_err());
 }
 
+/// In a sign-in over ssh with a key each call ends with error 1312 (azbuild-win1, Windows Server 2025).
+/// That is no missing entry, or azctl would make a new secret, and the error names the way out.
+#[test]
+fn a_sign_in_without_a_credential_manager_is_told_and_is_no_missing_entry() {
+    let why = "A specified logon session does not exist. It may already have been terminated. (os error 1312)";
+    let e = windows_answer("trial/x", Err((WINDOWS_NO_SESSION, why.to_string()))).unwrap_err();
+    assert!(
+        e.contains("trial/x") && e.contains("AZLIN_KEYCHAIN=file"),
+        "{e}"
+    );
+    assert_eq!(e.matches("1312").count(), 1, "{e}");
+    // no other error gets that advice
+    let e = windows_refused(
+        "store",
+        "trial/x",
+        (5, "Access is denied. (os error 5)".into()),
+    );
+    assert!(!e.contains("AZLIN_KEYCHAIN"), "{e}");
+}
+
 /// The name of a server or a cluster is part of a secret's name, and somebody who writes the control
 /// database chose it. The name was text inside a PowerShell script, where U+2019 ends a string as `'`
 /// does, and the rest of the name ran as a command. It is the name of an entry now, character for
