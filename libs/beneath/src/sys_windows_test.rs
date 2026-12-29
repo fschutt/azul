@@ -26,7 +26,7 @@ use super::{win, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_
 use crate::{
     test_folder::TempDir,
     theirs::{Folder, Refused, Step},
-    Foreign, Kind, Modes, Rel, Who,
+    Foreign, Kind, Modes, Rel, Walked, Who,
 };
 
 /// The folder `own` with the folder `sub` in it, and the folder `other`. Each has a file `a` that says whose it is.
@@ -362,4 +362,33 @@ fn a_job_does_not_lead_a_copy_out_of_its_folder() {
     job.clear(&rel("sub")).unwrap();
     assert!(!dir.path().join("own\\sub").exists());
     assert!(untouched(&dir));
+}
+
+/// A job can make such files with `\\?\` before the path. No call here makes one, a walk names each in one line, and they go away with their folder.
+#[test]
+fn a_file_with_a_name_that_windows_reads_otherwise_is_left_out_and_can_be_taken_away() {
+    let (dir, own) = two("win-names");
+    let sub = dir.path().join("own\\sub");
+    for name in ["end.", "NUL", "aux.txt"] {
+        fs::write(format!("\\\\?\\{}\\{name}", sub.display()), "x").unwrap();
+    }
+    let job = Foreign::open(&dir.path().join("own"), Who::Job).unwrap();
+    let (mut found, mut left_out) = (Vec::new(), Vec::new());
+    for step in job.walk(100, None).unwrap() {
+        match step {
+            Walked::Entry(at, _) => found.push(at.to_string()),
+            Walked::LeftOut(left) => left_out.push(left.at),
+            Walked::TooMany => panic!("fewer than 100"),
+        }
+    }
+    found.sort();
+    left_out.sort();
+    assert_eq!(found, ["sub", "sub/a"]);
+    assert_eq!(left_out.len(), 3, "{left_out:?}");
+    // one step below, a service reads and removes such a file from its open folder
+    let folder = own.folder(OsStr::new("sub")).unwrap();
+    assert_eq!(text(&folder, "end."), "x");
+    folder.remove_file(OsStr::new("end.")).unwrap();
+    job.clear(&Rel::parse("sub").unwrap()).unwrap();
+    assert!(!sub.exists());
 }

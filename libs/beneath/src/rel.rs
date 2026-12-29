@@ -55,18 +55,24 @@ pub struct NoRel {
     pub why: WhyNot,
 }
 
-impl fmt::Display for NoRel {
+impl fmt::Display for WhyNot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let why = match self.why {
+        f.write_str(match self {
             WhyNot::Empty => "it names no file or folder",
             WhyNot::Absolute => "it begins at the top of the disk and not in the folder",
             WhyNot::Climbs => "it leaves the folder (\"..\")",
             WhyNot::Git => "it leads into the .git of a repository, whose settings can name programs",
-            WhyNot::TooDeep => return write!(f, "{:?}: it has more than {MOST_NAMES} names", self.path),
+            WhyNot::TooDeep => return write!(f, "it has more than {MOST_NAMES} names"),
             WhyNot::NotOne => "it is more than one name",
             WhyNot::Name(problem) => problem.reason(),
-        };
-        write!(f, "{:?}: {why}", self.path)
+        })
+    }
+}
+
+/// One line, whatever the name holds: a line break or a colour code in it is written as `\n` or `\u{1b}`.
+impl fmt::Display for NoRel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}: {}", self.path, self.why)
     }
 }
 

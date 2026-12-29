@@ -207,6 +207,7 @@ pub fn age_record_to(folder: &Path, name: &str, time: std::time::SystemTime) {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
+        // drop: the test has said its result; what cannot be removed stays in the temporary folder of the system
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }

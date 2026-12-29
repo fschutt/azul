@@ -35,7 +35,7 @@ mod sys_windows;
 pub mod theirs;
 
 #[cfg(any(unix, windows))]
-pub use foreign::{Copied, Copying, Foreign, LeftOut, Modes, Over, Stopped, Time, Walk, Walked, Who};
+pub use foreign::{Copied, Copying, Foreign, LeftOut, Modes, NotWalked, Over, Stopped, Time, Walk, Walked, Who};
 #[cfg(any(unix, windows))]
 pub use rel::{NoRel, Rel, WhyGit, WhyNot, MOST_NAMES};
 pub use root::*;

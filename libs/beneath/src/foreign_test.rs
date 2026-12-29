@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use super::{Copied, Copying, Foreign, LeftOut, Modes, Over, Time, Walked, Who};
+use super::{Copied, Copying, Foreign, LeftOut, Modes, NotWalked, Over, Time, Walked, Who};
 use crate::{
     rel::{Rel, WhyGit, WhyNot},
     test_folder::TempDir,
@@ -167,7 +167,7 @@ fn a_git_folder_is_found_by_what_it_is_and_not_by_its_name() {
         for step in person.walk(100, git).unwrap() {
             match step {
                 Walked::Entry(at, _) => found.push(at.to_string()),
-                Walked::LeftOut(at, LeftOut::Name(WhyNot::Git)) => left_out.push(at),
+                Walked::LeftOut(NotWalked { at, why: LeftOut::Name(WhyNot::Git) }) => left_out.push(at),
                 other => panic!("{other:?}"),
             }
         }
@@ -179,6 +179,15 @@ fn a_git_folder_is_found_by_what_it_is_and_not_by_its_name() {
     assert_eq!(walked(None), (strings(&["own", "tree"]), strings(&[".git", "tree/.git", "tree/other"])));
     let all = strings(&[".git", ".git/config", "own", "tree", "tree/.git", "tree/other"]);
     assert_eq!(walked(Some(WhyGit::RepositoryOfTheJob)), (all, Vec::new()));
+}
+
+#[test]
+fn what_is_left_out_is_one_line_whatever_the_name_holds() {
+    let dir = world("line");
+    fs::create_dir_all(dir.path().join("job/x\n\u{1b}[31my/.git")).unwrap();
+    let job = Foreign::open(&dir.path().join("job"), Who::Job).unwrap();
+    let lines: Vec<String> = job.walk(100, None).unwrap().filter_map(|step| if let Walked::LeftOut(left) = step { Some(left.to_string()) } else { None }).collect();
+    assert_eq!(lines, [r#""x\n\u{1b}[31my/.git" is left out: it leads into the .git of a repository, whose settings can name programs"#]);
 }
 
 #[test]
