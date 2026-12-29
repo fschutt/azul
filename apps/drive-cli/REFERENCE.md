@@ -121,7 +121,7 @@ The backup goes back into a scratch copy. Every table of it is read, what came b
 | `postgres` | a new database `azdrive_test_<time>_<random>` on the server of `--host` | `pg_restore`, `psql`, `createdb`, `dropdb` |
 | `mysql`, `mariadb` | the same, one for each database of the dump | `mysql` or `mariadb` |
 | `mongodb` | the same | `mongorestore`, `mongosh` |
-| `sqlite` | a file in the state folder | `sqlite3`, 3.37 or later for an SQL dump |
+| `sqlite` | a file in the state folder | `sqlite3`, 3.37 or later |
 | `redis` | a server of its own on a socket in the state folder, without a port | `redis-server`, `redis-cli` (or the ones of Valkey) |
 | a folder | a folder in the state folder | room for the folder |
 

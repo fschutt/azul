@@ -541,12 +541,17 @@ fn archive_source(found: &[Collection], target: &str) -> Result<String, Failure>
     }
 }
 
-/// A restored sqlite file is asked whether it is whole, when `sqlite3` is installed.
+/// A restored sqlite file is asked whether it is whole, when `sqlite3` is installed. The file comes out of the backup, which
+/// somebody else can have made, so it is opened with `-safe` only.
 pub(super) fn integrity_check(cx: &Ctx<'_, '_>, plan: &RestorePlan, target: &str) -> Result<Option<String>, Failure> {
     if plan.engine != "sqlite" || cx.parts.runner.find("sqlite3").is_none() {
         return Ok(None);
     }
-    let spec = ProcSpec::new("sqlite3", &["-list", "-noheader", target, "PRAGMA integrity_check"]);
+    let version = tool_version(cx, &ProcSpec::new("sqlite3", &["--version"]))?;
+    if engines::is_before_safe_mode(&version) {
+        return Ok(Some(format!("nothing: sqlite3 {version} is older than 3.37 and was not asked")));
+    }
+    let spec = ProcSpec::new("sqlite3", &["-safe", "-list", "-noheader", target, "PRAGMA integrity_check"]);
     let captured = cx.parts.runner.capture(&spec).map_err(|e| tool_missing("sqlite3", &e))?;
     let said = String::from_utf8_lossy(&captured.stdout).trim().to_string();
     if captured.exit.success() && (said == "ok" || engines::only_rows_break_rules(&said)) {

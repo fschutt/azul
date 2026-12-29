@@ -28,7 +28,7 @@ use azul_storage::{
 
 use super::{
     backup::{self, read_password, tool_missing, tool_version, WorkDir},
-    dir_backup, dir_restore,
+    dir_backup, dir_restore, engines,
     exit::{self, from_ops, Failure},
     mongo_archive, perm,
     proc::{ProcSpec, CAPTURE_MAX},
@@ -298,6 +298,13 @@ fn sqlite(cx: &Ctx<'_, '_>, test: &Test<'_>, kind: &str, work: &Path) -> Result<
     let path = work.join("scratch.db").display().to_string();
     let plan = restore_plan::plan(&options(cx, "sqlite", kind, &path, work)?, &*cx.parts.runner)?;
     let tool = tool_version(cx, &ProcSpec::new("sqlite3", &["--version"]))?;
+    if engines::is_before_safe_mode(&tool) {
+        return Err(Failure::new(
+            exit::REFUSED,
+            "tool-too-old",
+            format!("{WHAT}: a restore test needs sqlite3 3.37 or later, and this one is {tool}. An older one has no `-safe`, which keeps a forged backup from starting programs"),
+        ));
+    }
     match &plan.sink {
         Sink::File => write_scratch(test, Path::new(&path))?,
         Sink::Tool(spec) => {
