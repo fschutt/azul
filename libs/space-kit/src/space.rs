@@ -1440,6 +1440,10 @@ impl Space {
     ///
     /// `false` when this device has no such copy, or something that the copy names is not there. The same when it does not know the key of the index: that can
     /// be a newer key, whose signed entry is still on its way.
+    ///
+    /// The same when this device has read a newer index than the one it wrote last. Example: Ben added a file, Anna's computer read that and wrote nothing
+    /// afterwards. Its copy lacks the file of Ben, and everybody who has not seen that file would take the copy for the newest index. Ben's computer has the
+    /// newest one, and puts that back.
     fn put_own_index_back(&self, key: &DriveKey, (older, foreign): (&Older, &[(u32, [u8; 32])]), (role, floor): (Role, u64)) -> Result<bool> {
         if !matches!(role, Role::Manager | Role::Editor) {
             return Ok(false);
@@ -1454,6 +1458,7 @@ impl Space {
             return Ok(false);
         }
         self.own_index.set_aside()?;
+        let floor = floor.max(self.seen_revision(key));
         for (_, own) in self.own_index.waiting().iter().filter(|(_, own)| is_sealed_by(own, key)) {
             if put_back(&bucket, own, key, floor, &version).map_err(of_meta)? {
                 return Ok(true);
