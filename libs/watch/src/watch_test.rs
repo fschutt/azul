@@ -143,6 +143,24 @@ fn a_sign_in_is_told_once_whenever_its_process_gets_its_name() {
 }
 
 #[test]
+fn one_account_from_two_addresses_in_the_same_minute_is_told_twice() {
+    let server = Server::new();
+    server.process_of(0, 800, "sshd", 1, "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups");
+    let (mut watch, _) = server.begin(NOW);
+    for (leader, address) in [(801, "203.0.113.5"), (811, "2001:db8::7"), (821, "203.0.113.5")] {
+        server.root.write(&format!("run/systemd/sessions/{leader}"), format!("UID=1000\nUSER=felix\nREMOTE_HOST={address}\nLEADER={leader}\n"));
+        for (id, account, parent, words) in [(leader, 0, 800, "sshd-session: felix [priv]"), (leader + 1, 1_000, leader, "sshd-session: felix@pts/0")] {
+            server.proc.write(&format!("{id}/cgroup"), format!("0::/user.slice/user-1000.slice/session-{leader}.scope\n"));
+            server.process_of(account, id, "sshd-session", parent, words);
+        }
+    }
+    let told: Vec<String> = looks(&mut watch, NOW, 1).iter().map(|alert| alert.what.sentence()).collect();
+    assert_eq!(told, ["sign-in: felix from 203.0.113.5", "sign-in: felix from 2001:db8::7"]);
+    let later = looks(&mut watch, NOW + 60_000, 2);
+    assert_eq!(later.iter().map(|alert| (alert.what.sentence(), alert.times)).collect::<Vec<_>>(), [("sign-in: felix from 203.0.113.5".to_string(), 1)]);
+}
+
+#[test]
 fn a_key_a_program_and_a_port_are_each_told_with_the_next_look() {
     let server = Server::new();
     let (mut watch, _) = server.begin(NOW);

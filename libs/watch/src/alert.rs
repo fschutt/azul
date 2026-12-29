@@ -6,6 +6,7 @@ use crate::{
     item::{Item, Kind, Mark},
     left::Left,
     machine::Finding,
+    numbers::Line,
     share::Whose,
 };
 
@@ -65,6 +66,27 @@ pub enum Ending {
     Killed,
     #[serde(other)]
     NotKnown,
+}
+
+/// Where a sign-in came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case")]
+pub enum Origin {
+    /// The address, or the name that the ssh service looked up for it.
+    Address { address: String },
+    /// Nobody wrote it down, for example on a server without systemd-logind.
+    #[serde(other)]
+    NotKnown,
+}
+
+impl Origin {
+    #[must_use]
+    pub fn words(&self) -> String {
+        match self {
+            Origin::Address { address } => format!("from {address}"),
+            Origin::NotKnown => "from an address that is not known".to_string(),
+        }
+    }
 }
 
 /// A sandbox around a program that is not trusted. It counts the system calls that it refused.
@@ -191,7 +213,7 @@ pub enum What {
     /// The folder of the updates holds this many files that could not be read.
     LeftNotRead { files: u64 },
     /// Somebody signed in over ssh. `has_shell`: the account is one for people.
-    SignIn { user: String, has_shell: bool },
+    SignIn { user: String, has_shell: bool, from: Origin },
     /// The watch was restarted while the server kept running.
     BeganAgain { ended: Ending, cause: Cause },
     /// The watch was asked to end.
@@ -293,8 +315,8 @@ impl What {
             What::LeftNotRead { files } => format!("an update left {files} files that cannot be read: a part may be closed"),
             What::Touched { canary } => format!("somebody opened a file that only looks like a key: {canary}"),
             What::Connected { service, address, port } => format!("{service} never connects to other servers, and is connected to {address}:{port}"),
-            What::SignIn { user, has_shell: true } => format!("sign-in: {user}"),
-            What::SignIn { user, has_shell: false } => format!("sign-in of an account that is not for people: {user}"),
+            What::SignIn { user, has_shell: true, from } => format!("sign-in: {user} {}", from.words()),
+            What::SignIn { user, has_shell: false, from } => format!("sign-in of an account that is not for people: {user} {}", from.words()),
             What::BeganAgain { ended, cause } => match ended {
                 Ending::Asked => format!("the watch was stopped and started again{}", of(cause)),
                 Ending::Killed | Ending::NotKnown => format!("the watch was killed and started again{}", of(cause)),
@@ -386,6 +408,15 @@ pub struct Alert {
 }
 
 impl Alert {
+    /// The line that the alert belongs to: the ordinary sign-ins of one account from one address are one line. A sign-in from another address begins a line
+    /// of its own, so somebody who uses a stolen key elsewhere is seen beside the owner of the account. Every other alert stands alone.
+    #[must_use]
+    pub fn line(&self) -> Option<Line> {
+        let What::SignIn { user, has_shell: true, from } = &self.what else { return None };
+        let name = crate::digest(&serde_json::to_vec(&(&self.server, user, from)).ok()?);
+        Some(Line { name, first_ms: self.at_ms, last_ms: self.at_ms, times: u64::from(self.times.max(1)) })
+    }
+
     /// Cuts the evidence to its caps.
     #[must_use]
     pub fn capped(mut self) -> Alert {

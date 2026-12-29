@@ -8,6 +8,7 @@ use std::{
 };
 
 use crate::{
+    alert::Origin,
     item::{Item, Kind},
     share::{Found, Shared, Shares, Whose},
 };
@@ -305,7 +306,7 @@ fn parse_address(text: &str) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Door {
     /// Somebody is in.
-    In { user: String },
+    In { user: String, from: Origin },
     /// A process of the ssh service, and nobody is in yet. It gets another name and a session when somebody comes in, so it is asked again.
     NotYet,
     /// Another process tells this sign-in, or it is no process of the ssh service.
@@ -317,6 +318,7 @@ struct Session {
     /// The process that opened it.
     leader: u32,
     account: u32,
+    from: Origin,
 }
 
 impl Proc {
@@ -329,10 +331,13 @@ impl Proc {
     pub fn door(&self, root: &Path, process: &Process, parent: Option<&Process>) -> Door {
         let rest = process.words.strip_prefix("sshd-session: ").or_else(|| process.words.strip_prefix("sshd: "));
         let Some(rest) = rest.filter(|_| parent.is_some_and(|parent| parent.account == 0 && parent.name.starts_with("sshd"))) else { return Door::Other };
-        let is_in = |user: &str| if user.is_empty() { Door::NotYet } else { Door::In { user: user.to_string() } };
+        // the process of root opened the session, and the one of the account is in it too
+        let session = || self.session(root, process.id).filter(|session| [process.id, process.parent].contains(&session.leader));
+        let of = |user: &str, from: Origin| if user.is_empty() { Door::NotYet } else { Door::In { user: user.to_string(), from } };
+        let is_in = |user: &str| of(user, session().map_or(Origin::NotKnown, |session| session.from));
         if let Some(user) = rest.strip_suffix(" [priv]").filter(|_| process.account == 0) {
-            return match self.session(root, process.id).filter(|session| session.leader == process.id) {
-                Some(Session { account: 0, .. }) => is_in(user),
+            return match session().filter(|session| session.leader == process.id) {
+                Some(Session { account: 0, from, .. }) => of(user, from),
                 Some(_) => Door::Other,
                 None => Door::NotYet,
             };
@@ -358,7 +363,9 @@ impl Proc {
         }
         let text = read(&root.join("run/systemd/sessions").join(number), 4_096)?;
         let field = |name: &str| text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
-        Some(Session { leader: field("LEADER")?.parse().ok()?, account: field("UID")?.parse().ok()? })
+        let is_address = |text: &&str| (1..=255).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".:-_%".contains(&byte));
+        let from = field("REMOTE_HOST").filter(is_address).map_or(Origin::NotKnown, |address| Origin::Address { address: address.to_string() });
+        Some(Session { leader: field("LEADER")?.parse().ok()?, account: field("UID")?.parse().ok()?, from })
     }
 }
 

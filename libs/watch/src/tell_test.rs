@@ -73,7 +73,7 @@ fn a_flood_that_any_program_can_cause_leaves_the_way_free_for_a_sign_in() {
     for number in 0..600 {
         tell.alert(&number.to_string(), NOW, &child, None);
     }
-    tell.alert("sign-in", NOW, &signed(601, What::SignIn { user: "web".into(), has_shell: false }), None);
+    tell.alert("sign-in", NOW, &signed(601, What::SignIn { user: "web".into(), has_shell: false, from: crate::alert::Origin::NotKnown }), None);
     let waiting: Vec<String> = tell.mails["slow"].lock().alerts.iter().map(|letter| letter.name.clone()).collect();
     assert_eq!((waiting.len(), waiting.last().map(String::as_str)), (MOST_WAITING / 2 + 1, Some("sign-in")));
     assert_eq!(tell.left_out(), 0, "it is told when the server takes again");

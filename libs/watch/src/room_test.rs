@@ -23,7 +23,7 @@ fn what_an_app_in_its_box_can_cause_is_of_any_program() {
     ];
     assert!(of_app.iter().all(|what| Room::of(what).by() == By::AnyProgram));
     let of_more = [
-        What::SignIn { user: "web".into(), has_shell: false },
+        What::SignIn { user: "web".into(), has_shell: false, from: crate::alert::Origin::NotKnown },
         added(Kind::Service, file(0)),
         added(Kind::Port, Mark::Open { by: 0 }),
         added(Kind::Setuid, file(0)),

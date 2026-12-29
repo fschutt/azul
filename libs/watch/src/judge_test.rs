@@ -162,7 +162,7 @@ fn a_program_with_another_name_each_time_is_told_by_name_a_few_times_and_then_as
     assert_eq!(quiet.over(NOW + 1), sum(3));
     // another service, and the sign-ins, have places of their own
     assert!(quiet.tell(Group::Child { service: "azci".into() }, "sh".into(), child(0), NOW + 2).is_some());
-    assert!(quiet.tell(Group::SignIn { has_shell: false }, "web".into(), What::SignIn { user: "web".into(), has_shell: false }, NOW + 2).is_some());
+    assert!(quiet.tell(Group::SignIn { has_shell: false }, "web".into(), What::SignIn { user: "web".into(), has_shell: false, from: crate::alert::Origin::NotKnown }, NOW + 2).is_some());
     for number in 100..200 {
         assert_eq!(quiet.tell(of.clone(), format!("n{number}"), child(number), NOW + 3), None);
     }

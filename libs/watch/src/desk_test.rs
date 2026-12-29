@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    alert::{Cause, Wall},
+    alert::{Cause, Origin, Wall},
     help::{alert, id, keys, Net, NET, NOW},
     item::{Item, Items, Kind, Mark},
     signed::Body,
@@ -119,7 +119,7 @@ fn a_flood_of_one_server_leaves_its_first_alerts_and_those_of_the_others() {
     // the record is filled up by hand: to sign hundreds of alerts shows the same and takes long
     let mut numbers = desk.numbers(&one);
     let (room, weight) = (Room::of(&What::Ends), What::Ends.weight());
-    while numbers.take(Short { at: At { boot: 0xabc, number: numbers.were_here(0xabc, 1_000) + 1 }, room, weight, came_ms: NOW }, &|_| false).0 == How::Kept {}
+    while numbers.take(Short { at: At { boot: 0xabc, number: numbers.were_here(0xabc, 1_000) + 1 }, room, weight, came_ms: NOW, line: None }, &|_| false).0 == How::Kept {}
     write_json(&desk.numbers_file(&one), &numbers).unwrap();
     let late = take(&net.one, 900);
     assert_eq!((late.how, desk.alert(&late.name)), (How::Counted, None));
@@ -133,6 +133,30 @@ fn a_flood_of_one_server_leaves_its_first_alerts_and_those_of_the_others() {
     assert_eq!((desk.more(), desk.see_all().unwrap()), (vec![], (0, 0)));
 }
 
+#[test]
+fn ordinary_sign_ins_of_an_account_from_one_address_are_one_alert_with_a_number() {
+    let net = Net::new();
+    let desk = net.desk_two();
+    let take = |number: u64, address: &str| {
+        let what = What::SignIn { user: "felix".into(), has_shell: true, from: Origin::Address { address: address.into() } };
+        let alert = Alert { at_ms: NOW + number * 60_000, ..alert(&net.one, number, what) };
+        desk.take_alert(&Signed::sign(&alert, &net.one).unwrap(), NOW + number * 60_000).unwrap()
+    };
+    let stranger = take(1, "203.0.113.5");
+    for number in 2..=4 {
+        assert_eq!(take(number, "198.51.100.7").how, How::Kept);
+    }
+    let alerts = desk.alerts();
+    let lines: Vec<String> = alerts.iter().map(|kept| kept.line.as_ref().unwrap().words()).collect();
+    assert_eq!(lines, ["3x, 2027-01-15 08:02 UTC - 2027-01-15 08:04 UTC", "1x, 2027-01-15 08:01 UTC - 2027-01-15 08:01 UTC"]);
+    assert_eq!((alerts[1].id.as_str(), desk.alert(&alerts[0].id).unwrap().line), (stranger.name.as_str(), alerts[0].line.clone()));
+    assert_eq!(desk.more(), vec![], "each of them is in its line");
+    // without the file of the numbers each alert that is here begins its line again
+    fs::remove_file(desk.numbers_file(&id(&net.one).to_string())).unwrap();
+    assert_eq!(take(5, "198.51.100.7").how, How::Kept);
+    assert_eq!(desk.alerts()[0].line.as_ref().map(|line| line.times), Some(2));
+}
+
 /// Somebody who broke out of an app makes 600 alerts on purpose and does the real thing after them.
 #[test]
 fn what_an_app_can_cause_600_times_does_not_hide_what_comes_after_it() {
@@ -142,7 +166,7 @@ fn what_an_app_can_cause_600_times_does_not_hide_what_comes_after_it() {
     let floods: [&dyn Fn(u16) -> What; 3] = [&refused, &connected, &child];
     let file = |digest: &str| Mark::File { digest: digest.into(), mode: 0o644, owner: 0 };
     let unit = What::Changed { item: Item::new(Kind::Service, "/etc/systemd/system/web.service"), was: file("a"), is: file("b"), cause: Cause::NotSaid };
-    let sign_in = What::SignIn { user: "web".into(), has_shell: false };
+    let sign_in = What::SignIn { user: "web".into(), has_shell: false, from: Origin::NotKnown };
     let net = Net::new();
     let (desk, one) = (net.desk_two(), id(&net.one).to_string());
     // the record is filled by hand: to sign 1800 alerts shows the same and takes long
@@ -151,7 +175,7 @@ fn what_an_app_can_cause_600_times_does_not_hide_what_comes_after_it() {
         let mut is_kept = |name: &u16| {
             let what = flood(*name);
             number += 1;
-            numbers.take(Short { at: At { boot: 0xabc, number }, room: Room::of(&what), weight: what.weight(), came_ms: NOW }, &|_| false).0 == How::Kept
+            numbers.take(Short { at: At { boot: 0xabc, number }, room: Room::of(&what), weight: what.weight(), came_ms: NOW, line: None }, &|_| false).0 == How::Kept
         };
         assert_eq!((1..=600).filter(|name| is_kept(name)).count(), Room::of(&flood(1)).places());
     }

@@ -8,7 +8,7 @@ use super::*;
 use crate::ws_site_backend::SampleSite;
 
 fn kept(from: Origin, id: &str, server: &str) -> Kept {
-    let alert = AlertRow { id: id.to_string(), server: server.to_string(), about: server.to_string(), at_ms: 1, came_ms: 2, weight: Weight::Critical, kind: "added".to_string(), room: Room::PortOfRoot, sentence: "a new port".to_string(), times: 1, is_seen: false, rings: true };
+    let alert = AlertRow { id: id.to_string(), server: server.to_string(), about: server.to_string(), at_ms: 1, came_ms: 2, weight: Weight::Critical, kind: "added".to_string(), room: Room::PortOfRoot, sentence: "a new port".to_string(), times: 1, line: None, is_seen: false, rings: true };
     let row = ServerRow { id: server.to_string(), name: server.to_string(), life: Life::Heard { ms_ago: 3 }, approved: Approved::NotYet };
     Kept { from, board: Board { v: FORM, network: "n".to_string(), servers: vec![row], alerts: vec![alert], more: Vec::new() } }
 }

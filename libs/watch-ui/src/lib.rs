@@ -80,7 +80,7 @@ const fn color(weight: Weight) -> &'static str {
     }
 }
 
-/// The alerts of a server that were only counted. The row goes when the other alerts of the server are seen.
+/// The alerts of a server that were only counted, all of one weight. The row goes when the other alerts of the server are seen.
 fn more_row(more: &MoreRow, say: &dyn Fn(Word) -> String) -> Dom {
     let head = format!("{}: {}", say(Word::of_weight(more.weight)), more.server);
     flex("column", &format!("gap: 2px; padding: 6px 8px; {}", color(more.weight)))
@@ -96,9 +96,8 @@ fn alert_row(alert: &AlertRow, say: &dyn Fn(Word) -> String, on: &dyn Fn(Wish) -
         button.set_on_click(data, click);
         button.dom()
     };
-    let times = if alert.times > 1 { format!(" ({}x)", alert.times) } else { String::new() };
-    let head = format!("{}: {}{times}", say(Word::of_weight(alert.weight)), alert.server);
-    let said = flex("column", "flex: 1 1 0px; gap: 2px;").with_child(text(&head, "font-weight: bold;")).with_child(text(&alert.sentence, ""));
+    let head = format!("{}: {}", say(Word::of_weight(alert.weight)), alert.server);
+    let said = flex("column", "flex: 1 1 0px; gap: 2px;").with_child(text(&head, "font-weight: bold;")).with_child(text(&format!("{}{}", alert.sentence, alert.often()), ""));
     let mut row = flex("row", &format!("gap: 8px; align-items: center; padding: 6px 8px; {color}")).with_child(said);
     row.add_child(button(Word::CopyPrompt, ButtonType::Default, Wish::CopyPrompt { alert: alert.id.clone() }));
     if !alert.is_seen {

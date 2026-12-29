@@ -137,7 +137,7 @@ kind: {kind}
 seen by server: {server}
 about server: {about}
 seen at: {at} ms since 1970; reached this computer at {came}
-happened: {times} times
+happened: {times}
 version that runs there: {version} (the part after +g is the commit)
 
 WHAT YOU MAY DO
@@ -165,7 +165,7 @@ The rest of the evidence lies on the server in the folder of the watch, in own/k
         about = plain(alert.what.about().unwrap_or(&alert.server), 96),
         at = alert.at_ms,
         came = kept.came_ms,
-        times = alert.times,
+        times = kept.line.as_ref().map_or_else(|| format!("{}x", alert.times), crate::numbers::Line::words),
         version = version(&alert.version),
     )
 }

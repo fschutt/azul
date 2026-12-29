@@ -811,9 +811,11 @@ impl Watch {
         for id in fresh {
             let Some(process) = self.processes.get(&id) else { continue };
             match self.proc.door(&self.setup.root, process, self.processes.get(&process.parent)) {
-                Door::In { user } => {
+                Door::In { user, from } => {
                     let has_shell = self.has_shell(&user);
-                    news.extend(self.quiet.tell(Group::SignIn { has_shell }, user.clone(), What::SignIn { user, has_shell }, now));
+                    // the same account from two addresses in one minute is told twice
+                    let name = format!("{user} {}", from.words());
+                    news.extend(self.quiet.tell(Group::SignIn { has_shell }, name, What::SignIn { user, has_shell, from }, now));
                     continue;
                 }
                 Door::NotYet => {
@@ -1168,8 +1170,10 @@ impl Watch {
             What::Connected { service, .. } => of_service(service),
             What::NotAll { left: LeftOut { list: List::Names { of: Group::Child { service } | Group::Connected { service }, .. }, .. } } => of_service(service),
             What::SignIn { user, .. } => {
-                let theirs = Door::In { user: user.clone() };
-                let is_theirs = |process: &&Process| self.proc.door(&self.setup.root, process, self.processes.get(&process.parent)) == theirs;
+                let is_theirs = |process: &&Process| match self.proc.door(&self.setup.root, process, self.processes.get(&process.parent)) {
+                    Door::In { user: who, .. } => who == *user,
+                    Door::NotYet | Door::Other => false,
+                };
                 self.processes.values().filter(is_theirs).map(|process| process.id).collect()
             }
             What::Added { item, is, .. } | What::Changed { item, is, .. } => self.holder(item, Some(is)).into_iter().collect(),

@@ -145,8 +145,10 @@ fn show(kept: &Kept) -> Vec<String> {
         Order::InTurn => {}
         Order::Late => out.push("came late: an alert of this server with a higher number was here before".to_string()),
     }
-    if alert.times > 1 {
-        out.push(format!("{} times", alert.times));
+    match &kept.line {
+        Some(line) if line.times > 1 => out.push(line.words()),
+        None if alert.times > 1 => out.push(format!("{}x", alert.times)),
+        Some(_) | None => {}
     }
     let (was, is) = match &alert.what {
         What::Added { is, .. } => (None, Some(is)),

@@ -24,7 +24,8 @@
 //!
 //! **What it does not see.** It finds changes. Somebody who changes no file that is looked at, opens no port and lives in a process that was there
 //! before is not seen; neither is a process that lives for less than [`watch::EVERY`]. Whoever is root on a server can stop the watch or
-//! make it lie: the others notice the silence, not the lie.
+//! make it lie: the others notice the silence, not the lie. Of a sign-in it knows the account and the address, not the key: only root can read which key it
+//! was. A stolen key that is used from the address of its owner makes the number of the line higher and no new line.
 //!
 //! **Whom to believe after a break-in.** A server signs its alerts with its own key. If a server is taken over, its own alerts can no longer be
 //! believed; those of the others can. Example: `web1` is taken over at 02:14. What `web1` said until then stands on `web2` and stays there. What it

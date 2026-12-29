@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     alert::Weight,
     desk::{rings, Desk},
-    numbers::clock,
+    numbers::{clock, Line},
     prompt::plain,
     room::{By, Room},
     silence::{Hearing, Silence},
@@ -66,12 +66,26 @@ pub struct AlertRow {
     /// One line, made safe to show.
     pub sentence: String,
     pub times: u32,
+    /// The alerts that this one stands for, when it is one of a line.
+    pub line: Option<Line>,
     pub is_seen: bool,
     /// A person should look at it now.
     pub rings: bool,
 }
 
-/// Alerts of a server that were only counted, because the first ones filled its room.
+impl AlertRow {
+    /// How often it happened, to stand behind the sentence: ` (3x)`, or for a line ` (37x, 2026-12-28 02:14 UTC - 2026-12-29 08:00 UTC)`.
+    #[must_use]
+    pub fn often(&self) -> String {
+        match &self.line {
+            Some(line) if line.times > 1 => format!(" ({})", line.words()),
+            None if self.times > 1 => format!(" ({}x)", self.times),
+            Some(_) | None => String::new(),
+        }
+    }
+}
+
+/// Alerts of a server that were only counted, because its room was full. One row for each weight.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoreRow {
     /// The id of the server, and its name.
@@ -80,7 +94,6 @@ pub struct MoreRow {
     pub count: u64,
     /// When the first one of them came.
     pub since_ms: u64,
-    /// The most that one of them weighs.
     pub weight: Weight,
 }
 
@@ -132,6 +145,7 @@ impl Board {
                 room: Room::of(&kept.alert.what),
                 sentence: plain(&sentence, MOST_SENTENCE),
                 times: kept.alert.times,
+                line: kept.line.clone(),
                 is_seen: kept.is_seen,
                 rings: rings(&kept),
                 id: kept.id,
@@ -145,7 +159,7 @@ impl Board {
     #[must_use]
     pub fn merged(boards: Vec<Board>) -> Board {
         let (mut servers, mut alerts): (BTreeMap<String, ServerRow>, BTreeMap<String, AlertRow>) = (BTreeMap::new(), BTreeMap::new());
-        let mut more: BTreeMap<String, MoreRow> = BTreeMap::new();
+        let mut more: BTreeMap<(String, std::cmp::Reverse<Weight>), MoreRow> = BTreeMap::new();
         let network = boards.first().map(|board| board.network.clone()).unwrap_or_default();
         let rank = |life: &Life| match life {
             Life::ThisServer => 0,
@@ -166,10 +180,11 @@ impl Board {
             }
             // each server counts the same alerts for itself: the highest count is the nearest one
             for row in board.more {
-                match more.get(&row.id) {
+                let key = (row.id.clone(), std::cmp::Reverse(row.weight));
+                match more.get(&key) {
                     Some(held) if held.count >= row.count => {}
                     Some(_) | None => {
-                        more.insert(row.id.clone(), row);
+                        more.insert(key, row);
                     }
                 }
             }
@@ -187,7 +202,7 @@ impl Board {
                 }
             }
         }
-        let mut alerts: Vec<AlertRow> = alerts.into_values().collect();
+        let mut alerts = one_of_each_line(alerts.into_values());
         alerts.sort_by_key(|alert| std::cmp::Reverse(alert.came_ms));
         Board { v: FORM, network, servers: servers.into_values().collect(), alerts, more: more.into_values().collect() }
     }
@@ -271,13 +286,35 @@ impl Board {
         if self.alerts.is_empty() {
             out.push("no alerts".to_string());
         }
-        out.extend(self.more.iter().map(|more| format!("* {:<8} {}: and {}", more.weight.word(), more.server, more.sentence("more since"))));
+        let mark = |rings: bool| if rings { "*" } else { " " };
+        out.extend(self.more.iter().map(|more| format!("{} {:<8} {}: and {}", mark(more.weight > Weight::Note), more.weight.word(), more.server, more.sentence("more since"))));
         for alert in &self.alerts {
-            let times = if alert.times > 1 { format!(" ({} times)", alert.times) } else { String::new() };
-            out.push(format!("{} {:<8} {:<28} {} ago  {}: {}{times}", if alert.rings { "*" } else { " " }, alert.weight.word(), alert.id, time(now_ms.saturating_sub(alert.came_ms)), alert.server, alert.sentence));
+            out.push(format!("{} {:<8} {:<28} {} ago  {}: {}{}", mark(alert.rings), alert.weight.word(), alert.id, time(now_ms.saturating_sub(alert.came_ms)), alert.server, alert.sentence, alert.often()));
         }
         out
     }
+}
+
+/// Two servers can have another alert for the same line, when one of them got the newest one and the other did not yet. The newer one stands for the line, with
+/// the earliest time and the highest number: each server counts the same alerts for itself.
+fn one_of_each_line(rows: impl Iterator<Item = AlertRow>) -> Vec<AlertRow> {
+    let (mut out, mut lines): (Vec<AlertRow>, BTreeMap<String, AlertRow>) = (Vec::new(), BTreeMap::new());
+    for row in rows {
+        let Some(line) = row.line.clone() else {
+            out.push(row);
+            continue;
+        };
+        let Some(held) = lines.remove(&line.name) else {
+            lines.insert(line.name, row);
+            continue;
+        };
+        let of_held = held.line.clone().unwrap_or_else(|| line.clone());
+        let joined = Line { name: line.name.clone(), first_ms: line.first_ms.min(of_held.first_ms), last_ms: line.last_ms.max(of_held.last_ms), times: line.times.max(of_held.times) };
+        let newer = if row.at_ms > held.at_ms { row } else { held };
+        lines.insert(line.name, AlertRow { line: Some(joined), ..newer });
+    }
+    out.extend(lines.into_values());
+    out
 }
 
 fn time(ms: u64) -> String {

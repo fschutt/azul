@@ -45,7 +45,7 @@ fn another_form_is_not_read() {
 /// The number of the row is the time at which it came.
 fn alert_in(server: &str, room: Room, came_ms: u64, is_seen: bool, rings: bool) -> AlertRow {
     let (id, server) = (format!("{server}-{came_ms}"), server.to_string());
-    AlertRow { id, about: server.clone(), server, at_ms: came_ms, came_ms, weight: Weight::Critical, kind: String::new(), room, sentence: String::new(), times: 1, is_seen, rings }
+    AlertRow { id, about: server.clone(), server, at_ms: came_ms, came_ms, weight: Weight::Critical, kind: String::new(), room, sentence: String::new(), times: 1, line: None, is_seen, rings }
 }
 
 fn board_of(mut alerts: Vec<AlertRow>) -> Board {
@@ -82,6 +82,29 @@ fn each_server_has_its_sign_in_there_and_what_was_seen_comes_last() {
 }
 
 #[test]
+fn a_line_that_two_servers_know_is_one_row_with_the_first_and_the_last_time() {
+    let row = |came_ms: u64, times: u64| {
+        let line = Line { name: "felix at home".into(), first_ms: NOW, last_ms: came_ms, times };
+        AlertRow { line: Some(line), sentence: "sign-in: felix from 203.0.113.5".into(), weight: Weight::Note, ..alert_in("web1", Room::SignIn, came_ms, false, false) }
+    };
+    let single = AlertRow { times: 3, ..alert_in("web1", Room::Child, NOW, false, true) };
+    let board = Board::merged(vec![board_of(vec![row(NOW + 3_600_000, 36), single]), board_of(vec![row(NOW + 7_200_000, 37)])]);
+    let often: Vec<String> = board.alerts.iter().map(AlertRow::often).collect();
+    assert_eq!(often, [" (37x, 2027-01-15 08:00 UTC - 2027-01-15 10:00 UTC)", " (3x)"]);
+}
+
+#[test]
+fn only_what_rings_has_the_mark_among_the_counted_ones() {
+    let more = |weight| MoreRow { id: "a".into(), server: "web1".into(), count: 12, since_ms: NOW, weight };
+    let one = Board { more: vec![more(Weight::Critical), more(Weight::Note)], ..board_of(Vec::new()) };
+    let board = Board::merged(vec![one.clone(), one]);
+    let lines = board.lines(NOW);
+    assert!(lines.contains(&"* critical web1: and 12 more since 2027-01-15 08:00 UTC".to_string()), "{lines:?}");
+    assert!(lines.contains(&"  note     web1: and 12 more since 2027-01-15 08:00 UTC".to_string()), "{lines:?}");
+    assert_eq!((board.more.len(), board.worst()), (2, Some(Weight::Critical)));
+}
+
+#[test]
 fn a_room_of_a_newer_version_is_read() {
     let text = board_of(vec![alert_in("web1", Room::SignIn, 1, false, true)]).to_json().replace("\"sign-in\"", "\"of-later\"");
     assert_eq!(Board::parse(&text).unwrap().alerts[0].room, Room::NotKnown);
@@ -90,7 +113,7 @@ fn a_room_of_a_newer_version_is_read() {
 #[test]
 fn boards_of_two_servers_make_one() {
     let row = |id: &str, life| ServerRow { id: id.into(), name: id.into(), life, approved: Approved::NotYet };
-    let alert = |id: &str, came_ms: u64, rings: bool| AlertRow { id: id.into(), server: "a".into(), about: "a".into(), at_ms: 1, came_ms, weight: Weight::Critical, kind: "added".into(), room: Room::PortOfRoot, sentence: String::new(), times: 1, is_seen: !rings, rings };
+    let alert = |id: &str, came_ms: u64, rings: bool| AlertRow { id: id.into(), server: "a".into(), about: "a".into(), at_ms: 1, came_ms, weight: Weight::Critical, kind: "added".into(), room: Room::PortOfRoot, sentence: String::new(), times: 1, line: None, is_seen: !rings, rings };
     let more = |count| MoreRow { id: "a".into(), server: "web1".into(), count, since_ms: NOW, weight: Weight::Critical };
     let one = Board { v: FORM, network: "n".into(), servers: vec![row("a", Life::ThisServer), row("b", Life::Heard { ms_ago: 1 })], alerts: vec![alert("1", 5, true), alert("2", 9, true)], more: vec![more(3)] };
     let two = Board { v: FORM, network: "n".into(), servers: vec![row("a", Life::Silent { since_ms: 1 }), row("b", Life::Off)], alerts: vec![alert("1", 4, false)], more: vec![more(312)] };
