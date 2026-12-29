@@ -1,0 +1,371 @@
+//! The client process: the client library as an app uses it, and nothing else.
+//!
+//! It reads its [`Orders`] once at its start, does the steps in their order, and says on its standard output
+//! what the storage told it. It knows nothing of the test: not that a node is killed, nor when.
+//!
+//! A step that got no answer is tried again, as an app does it. A refusal is an answer: the process ends with
+//! it. All calls of the library stand in this file.
+
+use std::path::Path;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use azlin_client::{
+    Account, Client, ClientSettings, Found, HeadStep, Limits, Moved, NoCredential, NoLink, NodeAt,
+    NodeId, NotDone, Survivor, Uploads,
+};
+use azlin_content::PackId;
+use azlin_regbase::{DocumentKey, SpaceId};
+use azlin_wire::{CredentialBytes, Signatures};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+
+use super::marks::{Marks, Newest};
+use super::orders::{
+    Device, Failure, FailureKind, KnownNode, Line, Orders, Pause, Signs, Step, Told, GAVE_UP, GO,
+};
+use super::pack;
+
+/// The pause between two tries of one step. The library waits by itself between its own repeats.
+const BETWEEN_TRIES: Duration = Duration::from_millis(500);
+
+/// The voice of the process: one line of JSON for each thing told, on standard output, at once.
+#[derive(Clone, Copy)]
+struct Voice {
+    began: Instant,
+}
+
+impl Voice {
+    fn say(self, told: Told) {
+        let at_ms = u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match serde_json::to_string(&Line { at_ms, told }) {
+            Ok(line) => crate::ctx::out_line(&line),
+            Err(e) => crate::ctx::err_line(&format!("a line cannot be written: {e}")),
+        }
+    }
+}
+
+/// Runs the orders in the file at `path`; the answer is the exit code.
+///
+/// # Errors
+/// The orders cannot be read, or say something that no client can do.
+pub async fn run(path: &Path) -> anyhow::Result<i32> {
+    let voice = Voice {
+        began: Instant::now(),
+    };
+    let orders: Orders = serde_json::from_slice(&std::fs::read(path)?)?;
+    let device = Process::start(orders, voice).await?;
+    let mut code = 0;
+    for step in &device.orders.steps {
+        if let Err(why) = device.does(step).await {
+            voice.say(Told::GaveUp { why });
+            code = GAVE_UP;
+            break;
+        }
+    }
+    device.client.stop().await;
+    Ok(code)
+}
+
+/// A client that has started.
+struct Process {
+    orders: Orders,
+    client: Client,
+    space: SpaceId,
+    newest: Newest,
+    voice: Voice,
+}
+
+/// How one try of a step ended.
+enum Try<T> {
+    Done(T),
+    /// Another try may help.
+    Again(Failure),
+    /// No other try will help.
+    Never(Failure),
+}
+
+impl Process {
+    async fn start(orders: Orders, voice: Voice) -> anyhow::Result<Process> {
+        let space = SpaceId::from_str(&orders.space).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let nodes = orders.nodes.iter().map(node_at).collect::<Result<_, _>>()?;
+        let settings = ClientSettings {
+            folder: orders.folder.join("client"),
+            nodes,
+            limits: Limits::STANDARD,
+            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+            uploads: Some(Arc::new(Steps {
+                voice,
+                pauses: pauses(&orders, space)?,
+            })),
+        };
+        let newest = Newest::open(orders.folder.join("newest")).map_err(anyhow::Error::msg)?;
+        let client = Client::start(settings).await?;
+        client.sign_in(Arc::new(Person::read(&orders.device)?));
+        Ok(Process {
+            orders,
+            client,
+            space,
+            newest,
+            voice,
+        })
+    }
+
+    /// Does one step, and tries it again while that may help and the patience lasts.
+    async fn does(&self, step: &Step) -> Result<(), Failure> {
+        let deadline = Instant::now() + Duration::from_secs(self.orders.patience_secs);
+        loop {
+            let tried = match step {
+                Step::Store {
+                    pack, bytes, kept, ..
+                } => self.store(*pack, *bytes, kept).await,
+                Step::MoveHead { mark } => self.move_head(*mark).await,
+                Step::ReadHead => self.read_head().await,
+                Step::Read { id, into } => self.read(id, into).await,
+            };
+            match tried {
+                Try::Done(()) => return Ok(()),
+                Try::Never(why) => return Err(why),
+                Try::Again(why) if Instant::now() >= deadline => return Err(why),
+                Try::Again(why) => self.voice.say(Told::TriesAgain { why }),
+            }
+            tokio::time::sleep(BETWEEN_TRIES).await;
+        }
+    }
+
+    async fn store(&self, number: u32, bytes: u64, kept: &Path) -> Try<()> {
+        let sealed = match pack::seal(self.space, number, bytes) {
+            Ok(sealed) => sealed,
+            Err(why) => return Try::Never(ours(why)),
+        };
+        // the copy is there before the first byte is sent, so the test can always compare
+        if let Err(e) = std::fs::write(kept, sealed.bytes()) {
+            return Try::Never(ours(format!("{}: {e}", kept.display())));
+        }
+        self.voice.say(Told::Sealed {
+            pack: number,
+            id: sealed.id().to_string(),
+            bytes: u64::from(sealed.len().get()),
+        });
+        match self.client.store(self.space, sealed).await {
+            Ok(()) => {
+                self.voice.say(Told::Committed { pack: number });
+                Try::Done(())
+            }
+            Err(why) => tried(&why),
+        }
+    }
+
+    async fn move_head(&self, mark: u32) -> Try<()> {
+        let step = match self.client.look(self.space, None, &self.newest).await {
+            Ok(step) => step,
+            Err(why) => return tried(&why),
+        };
+        // what the storage has, what this device has, and what the next head is made against
+        let (known, base) = match step {
+            HeadStep::NoneYet(base) => (self.newest.marks(), base),
+            HeadStep::Same(base) => {
+                let marks = self.newest.marks();
+                if let Some(marks) = marks.as_ref().filter(|marks| marks.0.contains(&mark)) {
+                    // the answer to an earlier try was lost, and the head was moved
+                    self.voice.say(Told::HeadMoved { head: marks.head() });
+                    return Try::Done(());
+                }
+                (marks, base)
+            }
+            HeadStep::Forward { theirs } => (Some(theirs.commit().clone()), *theirs.base()),
+            HeadStep::Ahead { ours, theirs } => (Some(ours), *theirs.base()),
+            HeadStep::Merge { ours, theirs } => (Some(theirs.commit().and(&ours)), *theirs.base()),
+            other @ (HeadStep::Restored { .. } | HeadStep::Refused(_) | HeadStep::NotKnown(_)) => {
+                return Try::Never(ours(format!("the head: {other:?}")));
+            }
+        };
+        let next = match known {
+            Some(marks) => marks.with(mark),
+            None => Marks(vec![mark]),
+        };
+        if let Err(why) = self.newest.is_now(&next) {
+            return Try::Never(ours(why));
+        }
+        self.voice.say(Told::HeadAsked { head: next.head() });
+        let moved = self
+            .client
+            .move_head(&base, &next.value(), None, &self.newest);
+        match moved.await {
+            Ok(Moved::Yes(_) | Moved::Under(_)) => {
+                self.voice.say(Told::HeadMoved { head: next.head() });
+                Try::Done(())
+            }
+            Ok(Moved::No(step)) => Try::Again(ours(format!("another head stands there: {step:?}"))),
+            Ok(Moved::NotOurs) => Try::Never(ours("the head is not our newest state".to_string())),
+            Err(why) => tried(&why),
+        }
+    }
+
+    async fn read_head(&self) -> Try<()> {
+        let step = match self.client.look(self.space, None, &self.newest).await {
+            Ok(step) => step,
+            Err(why) => return tried(&why),
+        };
+        let head = match step {
+            HeadStep::NoneYet(_) => None,
+            HeadStep::Same(_) => self.newest.marks(),
+            HeadStep::Forward { theirs }
+            | HeadStep::Ahead { theirs, .. }
+            | HeadStep::Merge { theirs, .. }
+            | HeadStep::Restored {
+                theirs: Survivor::Head(theirs),
+                ..
+            } => Some(theirs.commit().clone()),
+            other @ (HeadStep::Restored { .. } | HeadStep::Refused(_) | HeadStep::NotKnown(_)) => {
+                return Try::Never(ours(format!("the head: {other:?}")));
+            }
+        };
+        self.voice.say(Told::HeadIs {
+            head: head.map(|marks| marks.head()),
+        });
+        Try::Done(())
+    }
+
+    async fn read(&self, id: &str, into: &Path) -> Try<()> {
+        let Ok(pack) = PackId::from_str(id) else {
+            return Try::Never(ours(format!("{id} is no id of a pack")));
+        };
+        match self.client.pack(self.space, pack).await {
+            Ok(Found::Here(bytes)) => match std::fs::write(into, bytes) {
+                Ok(()) => {
+                    self.voice.say(Told::Read { id: id.to_string() });
+                    Try::Done(())
+                }
+                Err(e) => Try::Never(ours(format!("{}: {e}", into.display()))),
+            },
+            Ok(Found::NotThere) => {
+                self.voice.say(Told::NotThere { id: id.to_string() });
+                Try::Done(())
+            }
+            Err(why) => tried(&why),
+        }
+    }
+}
+
+/// A failure of this process, not of the storage.
+fn ours(text: String) -> Failure {
+    Failure {
+        kind: FailureKind::Other,
+        text,
+    }
+}
+
+/// What the library's answer means for the next try.
+fn tried<T>(why: &NotDone) -> Try<T> {
+    let failure = |kind| Failure {
+        kind,
+        text: why.to_string(),
+    };
+    match why {
+        NotDone::NoNode(NoLink::OtherNode | NoLink::NoProof(_)) => {
+            Try::Never(failure(FailureKind::OtherNode))
+        }
+        NotDone::NoNode(NoLink::TurnedAway(status)) if NotDone::Refused(*status).is_final() => {
+            Try::Never(failure(FailureKind::TurnedAway(status.name().to_string())))
+        }
+        NotDone::Refused(status) => {
+            Try::Never(failure(FailureKind::Refused(status.name().to_string())))
+        }
+        NotDone::NoNode(_) | NotDone::Later { .. } | NotDone::Unknown(_) => {
+            Try::Again(failure(FailureKind::NoAnswer))
+        }
+        NotDone::Stopped | NotDone::Disk(_) => Try::Never(failure(FailureKind::Other)),
+    }
+}
+
+fn node_at(node: &KnownNode) -> anyhow::Result<NodeAt> {
+    let id = NodeId::from_str(&node.id).map_err(|e| anyhow::anyhow!("{}: {e}", node.id))?;
+    Ok(NodeAt {
+        id,
+        address: node.address,
+    })
+}
+
+/// Says each step of an upload when the library has written it down, and waits where the orders say so.
+struct Steps {
+    voice: Voice,
+    /// The number of each pack that these orders store, and where its upload waits.
+    pauses: Vec<(PackId, u32, Pause)>,
+}
+
+/// The packs of the orders by their ids. The library names a pack by its id only.
+fn pauses(orders: &Orders, space: SpaceId) -> anyhow::Result<Vec<(PackId, u32, Pause)>> {
+    let mut known = Vec::new();
+    for step in &orders.steps {
+        if let Step::Store {
+            pack, bytes, pause, ..
+        } = step
+        {
+            let sealed = pack::seal(space, *pack, *bytes).map_err(anyhow::Error::msg)?;
+            known.push((sealed.id(), *pack, *pause));
+        }
+    }
+    Ok(known)
+}
+
+impl Uploads for Steps {
+    fn step(&self, _space: SpaceId, id: PackId, step: azlin_client::Step) {
+        let Some((_, pack, pause)) = self.pauses.iter().find(|(known, ..)| *known == id) else {
+            return;
+        };
+        let pack = *pack;
+        match step {
+            azlin_client::Step::Begun => {}
+            azlin_client::Step::Stored => {
+                self.voice.say(Told::Stored { pack });
+                if *pause == Pause::BeforeCommit {
+                    wait_for_the_word();
+                }
+            }
+            azlin_client::Step::Committed => self.voice.say(Told::Committed { pack }),
+        }
+    }
+}
+
+/// Blocks until the test says [`GO`], or is gone.
+fn wait_for_the_word() {
+    let mut line = String::new();
+    while let Ok(1..) = crate::ctx::read_line(&mut line) {
+        if line.trim() == GO {
+            return;
+        }
+        line.clear();
+    }
+}
+
+/// The credential and the key of the device, as they stand in the orders.
+struct Person {
+    credential: Vec<u8>,
+    key: DocumentKey,
+    signs: Signs,
+}
+
+impl Person {
+    fn read(device: &Device) -> anyhow::Result<Person> {
+        let key = BASE64.decode(&device.seed)?;
+        Ok(Person {
+            credential: BASE64.decode(&device.credential)?,
+            key: DocumentKey::from_secret(&key).map_err(|e| anyhow::anyhow!("the key: {e:?}"))?,
+            signs: device.signs,
+        })
+    }
+}
+
+impl Account for Person {
+    fn credential(&self) -> Result<CredentialBytes, NoCredential> {
+        CredentialBytes::new(self.credential.clone()).map_err(|_| NoCredential)
+    }
+
+    fn sign(&self, text: &[u8]) -> Result<Signatures, NoCredential> {
+        let signed = self.key.sign_text(text, &mut azlin_keys::OsEntropy);
+        let signed = signed.map_err(|_| NoCredential)?;
+        Signatures::new(signed.as_bytes().to_vec()).map_err(|_| NoCredential)
+    }
+}

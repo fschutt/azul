@@ -1,0 +1,245 @@
+//! The storage servers of the test: real `s3d` processes of a local cluster, which `azctl dev up` starts.
+//!
+//! The test speaks with a node over its admin port and reads its log, nothing more. In particular it reads
+//! there, after every start, whether the node has closed its locks as it does on a server:
+//!
+//! ```text
+//! [n1] ... azlin::locks: locks: closed (Landlock 6, the filter of system calls)
+//! [n1] ... azlin::native: azlin/1: open on 127.0.0.1:12611
+//! ```
+
+use std::collections::BTreeMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use azlin_proto::node_toml::AnchorsToml;
+use serde::Serialize;
+
+use crate::ctl::dev::{self, DevNode, NativeDoor, UpOpts};
+use crate::ctl::devsim::{Sizing, StoreKind};
+use crate::ctl::testing::dev_helpers::{self, DevView};
+use crate::localcfg;
+
+/// How long a node may take from its start until it serves. After a crash it reads its volumes again.
+const READY_WITHIN: Duration = Duration::from_secs(90);
+/// The most that is read of a log after one start.
+const LOG_MAX: u64 = 16 * 1024 * 1024;
+
+/// Whether a node stands behind its locks, by its own word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Locks {
+    /// Landlock of this version, and the filter of system calls.
+    Closed { landlock: u32 },
+    /// Not, and why.
+    Open(String),
+}
+
+/// What a node has said in its log since its last start.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Says {
+    pub locks: Option<Locks>,
+    /// The UDP address at which it answers `azlin/1`.
+    pub door: Option<SocketAddr>,
+}
+
+impl Says {
+    /// Reads the lines of one start.
+    pub fn read(log: &str) -> Says {
+        let mut says = Says::default();
+        for line in log.lines() {
+            if let Some((_, rest)) = line.split_once("locks: closed (Landlock ") {
+                let digits = rest.split(',').next().map(str::parse);
+                if let Some(Ok(landlock)) = digits {
+                    says.locks = Some(Locks::Closed { landlock });
+                }
+            } else if let Some((_, why)) = line.split_once("locks: OPEN: ") {
+                says.locks = Some(Locks::Open(why.trim().to_string()));
+            } else if let Some((_, at)) = line.split_once("azlin/1: open on ") {
+                says.door = at.trim().parse().ok();
+            }
+        }
+        says
+    }
+}
+
+/// The nodes of one run, from their start to [`Nodes::end`].
+pub struct Nodes {
+    pub view: DevView,
+    /// Where in the log of each node its last start begins. A log goes on over a restart.
+    started_at: BTreeMap<String, u64>,
+}
+
+impl Nodes {
+    /// Starts `servers` servers on the cluster map whose nodes take the credentials of `anchors`, and
+    /// waits until each serves and its door for `azlin/1` is open.
+    ///
+    /// # Errors
+    /// An environment runs already (the test never touches one that it did not start), or a node does not
+    /// come up.
+    pub async fn start(servers: u32, anchors: &AnchorsToml) -> anyhow::Result<Nodes> {
+        anyhow::ensure!(
+            dev::started_here(false)?,
+            "a local environment is there already: `azctl dev down --wipe` first, or another folder in AZLIN_DEV_STATE"
+        );
+        let (k, m) = localcfg::v1_layout();
+        let opts = UpOpts {
+            processes: true,
+            nodes: servers,
+            layout: format!("{k}+{m}"),
+            no_token: true,
+            // the times of a server, not shortened ones
+            fast_raft: false,
+            disks_per_node: localcfg::disks_for(servers),
+            extra_node_args: vec![],
+            fault_proxy: false,
+            canary_release: None,
+            target: None,
+            store: Some(StoreKind::V1),
+        };
+        let local = crate::ctl::localrun::settings();
+        dev::up_trusting(opts, &Sizing::default(), &local, anchors).await?;
+        let view = DevView::load()?;
+        let started_at = view.nodes.iter().map(|n| (n.name.clone(), 0)).collect();
+        let nodes = Nodes { view, started_at };
+        for node in &nodes.view.nodes {
+            nodes
+                .wait_open(&node.name)
+                .await
+                .map_err(anyhow::Error::msg)?;
+        }
+        Ok(nodes)
+    }
+
+    /// Stops every process of the cluster and deletes its folder.
+    ///
+    /// # Errors
+    /// [`dev::down`].
+    pub async fn end(self) -> anyhow::Result<()> {
+        dev::down(true).await
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.view.nodes.iter().map(|n| n.name.clone()).collect()
+    }
+
+    fn node(&self, name: &str) -> Result<&DevNode, String> {
+        self.view
+            .node(name)
+            .ok_or_else(|| format!("there is no node {name}"))
+    }
+
+    /// The UDP address and the key of a node, from dev.json.
+    ///
+    /// # Errors
+    /// No such node, or it has no door on this computer (a VM).
+    pub fn door(&self, name: &str) -> Result<&NativeDoor, String> {
+        self.node(name)?
+            .native
+            .as_ref()
+            .ok_or_else(|| format!("{name} has no port for azlin/1 on this computer"))
+    }
+
+    fn log(&self, name: &str) -> Result<PathBuf, String> {
+        Ok(PathBuf::from(&self.node(name)?.dir).join("s3d.log"))
+    }
+
+    /// What the node has said since its last start.
+    ///
+    /// # Errors
+    /// Its log cannot be read.
+    pub fn says(&self, name: &str) -> Result<Says, String> {
+        let path = self.log(name)?;
+        let from = *self
+            .started_at
+            .get(name)
+            .ok_or_else(|| format!("{name} was never started"))?;
+        let read = || {
+            let mut file = std::fs::File::open(&path)?;
+            file.seek(SeekFrom::Start(from))?;
+            let mut bytes = Vec::new();
+            file.take(LOG_MAX).read_to_end(&mut bytes)?;
+            Ok::<_, std::io::Error>(bytes)
+        };
+        let bytes = read().map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Says::read(&String::from_utf8_lossy(&bytes)))
+    }
+
+    /// SIGKILL, and the proof that the process is gone. It stays down until [`Nodes::start_again`].
+    ///
+    /// # Errors
+    /// It did not run, or it still runs.
+    pub fn kill(&self, name: &str) -> Result<String, String> {
+        dev_helpers::kill_node(self.node(name)?, true)
+    }
+
+    /// Starts a killed node again, with the same settings and the same port.
+    ///
+    /// # Errors
+    /// It cannot be started.
+    pub fn start_again(&mut self, name: &str) -> Result<(), String> {
+        let path = self.log(name)?;
+        let end = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.started_at.insert(name.to_string(), end.len());
+        let node = self.node(name)?;
+        dev_helpers::restart_node(&self.view, node).map_err(|e| format!("{name}: {e:#}"))
+    }
+
+    /// Waits until the node serves and its door is open; the answer is how long that took.
+    ///
+    /// # Errors
+    /// Not within [`READY_WITHIN`], or its door has another address than dev.json says.
+    pub async fn wait_open(&self, name: &str) -> Result<Duration, String> {
+        let node = self.node(name)?;
+        let door = self.door(name)?.address;
+        let started = Instant::now();
+        loop {
+            let ready = match dev_helpers::node_status(node).await {
+                Ok(status) if status.ready => Ok(()),
+                Ok(status) => Err(status.reason),
+                Err(why) => Err(why),
+            };
+            let says = self.says(name)?;
+            let missing = match (ready, says.door) {
+                (Ok(()), Some(open)) if open == door => return Ok(started.elapsed()),
+                (Ok(()), Some(open)) => {
+                    return Err(format!("{name} answers at {open}, not at {door}"));
+                }
+                (Ok(()), None) => "its log does not say that its door is open".to_string(),
+                (Err(why), _) => why,
+            };
+            if started.elapsed() > READY_WITHIN {
+                return Err(format!(
+                    "{name} does not serve after {} s: {missing}",
+                    READY_WITHIN.as_secs()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Whether all nodes stand behind their locks since their last start. On Linux each has to say so; no
+    /// other system has these locks, and a run there shows nothing about them.
+    ///
+    /// # Errors
+    /// On Linux: a node that stands open, or that said nothing.
+    pub fn behind_their_locks(&self) -> Result<Vec<(String, Locks)>, String> {
+        let mut seen = Vec::new();
+        for name in self.names() {
+            match self.says(&name)?.locks {
+                Some(Locks::Open(why)) if cfg!(target_os = "linux") => {
+                    return Err(format!("{name} runs without its locks: {why}"));
+                }
+                Some(locks) => seen.push((name, locks)),
+                None => return Err(format!("{name} did not say whether its locks are closed")),
+            }
+        }
+        Ok(seen)
+    }
+}
+
+#[cfg(test)]
+#[path = "nodes_tests.rs"]
+mod tests;

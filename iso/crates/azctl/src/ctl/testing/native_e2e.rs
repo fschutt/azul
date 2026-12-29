@@ -1,0 +1,567 @@
+//! `azctl test native`: real storage servers and the real client, each in a process of its own.
+//!
+//! Three tests, each `--rounds` times:
+//!
+//! 1. `a_pack_goes_in_and_comes_back`: a client stores a pack, commits it, moves the head and ends. A second
+//!    client on another device reads both. Every byte is the same.
+//! 2. `a_node_killed_in_the_middle_loses_nothing_that_was_acknowledged`: three servers, and one gets SIGKILL
+//!    in the middle of an upload, `--kills` times ([`kills`]). What the client was told is there afterwards, and
+//!    what it was not told is there whole or not at all.
+//! 3. `a_wrong_key_gets_nothing`: a server with another key than the client knows, and four kinds of
+//!    credential that must not work. Each is tried beside a right one that does work.
+//!
+//! ```text
+//! azctl test native --folder /tmp/native-1
+//! azctl test native --folder /tmp/native-2 --only a_node_killed_in_the_middle_loses_nothing_that_was_acknowledged --kills 50 --seed 7
+//! ```
+//!
+//! This process calls no function of the store and none of the client library. It starts processes, passes
+//! datagrams on ([`relay`]), kills, and compares files and the lines that the clients print. On Linux a run
+//! counts only when every node says that its locks are closed, as they are on a server.
+//!
+//! `--folder` holds what the run saw (`report.jsonl`) and the orders and error output of each client. When a
+//! test fails, the run ends there and the environment stays, stopped, with the logs of its nodes.
+
+pub mod client;
+pub mod device;
+pub mod keys;
+pub mod kills;
+pub mod marks;
+pub mod nodes;
+pub mod orders;
+pub mod pack;
+pub mod plan;
+pub mod relay;
+pub mod report;
+pub mod verdict;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use azlin_proto::outcome::Evidence;
+use azlin_regbase::SpaceId;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+
+use client::{Client, End};
+use keys::{Flaw, Keys};
+use nodes::{Locks, Nodes};
+use orders::{Device, FailureKind, KnownNode, Line, Orders, Pause, Step, Told};
+use relay::{Passed, Relay};
+use report::{Event, Files};
+use verdict::{kept_at, Found, Ledger, Outcome, Up};
+
+use super::Suite;
+use crate::ctl::dev;
+
+/// One of the three tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub enum Which {
+    APackGoesInAndComesBack,
+    ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged,
+    AWrongKeyGetsNothing,
+}
+
+impl Which {
+    const fn name(self) -> &'static str {
+        match self {
+            Which::APackGoesInAndComesBack => "a_pack_goes_in_and_comes_back",
+            Which::ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged => {
+                "a_node_killed_in_the_middle_loses_nothing_that_was_acknowledged"
+            }
+            Which::AWrongKeyGetsNothing => "a_wrong_key_gets_nothing",
+        }
+    }
+}
+
+/// What a run does.
+#[derive(Debug, Clone)]
+pub struct Args {
+    /// These tests only; empty: all three.
+    pub only: Vec<Which>,
+    pub rounds: u32,
+    /// Kills in each round of the second test.
+    pub kills: u32,
+    /// The number that the plan of the kills is made from.
+    pub seed: u64,
+    /// The folder of the run. It must not be there yet.
+    pub folder: PathBuf,
+}
+
+/// How long a client may take for its steps when nothing is in its way.
+const PATIENCE: Duration = Duration::from_secs(60);
+/// How long the process of a client may live longer than its patience: it seals packs and says goodbye.
+const TO_END: Duration = Duration::from_secs(60);
+/// About how long the pack of the first and the third test is.
+const PACK_BYTES: u64 = 2_500_000;
+
+/// Runs the tests of `args`.
+///
+/// # Errors
+/// The cluster cannot be started or stopped, or the folder of the run not be written. What a test finds is
+/// in the suite and no error.
+pub async fn run(args: &Args) -> anyhow::Result<Suite> {
+    let fault = anyhow::Error::msg;
+    let files = Files::new(&args.folder).map_err(fault)?;
+    let keys = Keys::make().map_err(fault)?;
+    let began = Event::Began {
+        seed: args.seed,
+        rounds: args.rounds,
+        kills: args.kills,
+        system: std::env::consts::OS,
+    };
+    files.say(&began).map_err(fault)?;
+    let mut suite = Suite::new("native");
+    let wanted = |which: Which| args.only.is_empty() || args.only.contains(&which);
+    let killed = Which::ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged;
+    let one: Vec<Which> = [Which::APackGoesInAndComesBack, Which::AWrongKeyGetsNothing]
+        .into_iter()
+        .filter(|which| wanted(*which))
+        .collect();
+    for (servers, tests) in [(1, one), (3, vec![killed])] {
+        if tests.is_empty() || !wanted(tests[0]) {
+            continue;
+        }
+        let mut bench = Bench {
+            keys: &keys,
+            files: &files,
+            nodes: Nodes::start(servers, &keys.for_the_nodes().map_err(fault)?).await?,
+        };
+        let green = bench.locks(&mut suite).await && bench.tests(&mut suite, &tests, args).await;
+        if !green {
+            say!(
+                "the environment stays for a look, with the logs of its nodes: `azctl dev down --wipe` deletes it. The run is in {}",
+                args.folder.display()
+            );
+            dev::down(false).await?;
+            break;
+        }
+        bench.nodes.end().await?;
+    }
+    Ok(suite)
+}
+
+/// What every test works with.
+pub struct Bench<'a> {
+    pub keys: &'a Keys,
+    pub files: &'a Files,
+    pub nodes: Nodes,
+}
+
+impl Bench<'_> {
+    /// Says how the locks of the nodes stand, and whether the tests may count.
+    async fn locks(&self, suite: &mut Suite) -> bool {
+        let servers = self.nodes.names().len();
+        let name = format!("{servers} server(s): every node runs behind its locks");
+        suite
+            .given(&name, || async {
+                let seen = self.nodes.behind_their_locks()?;
+                self.files.say(&Event::NodesOpen { nodes: &seen })?;
+                let closed = |(_, locks): &&(String, Locks)| matches!(locks, Locks::Closed { .. });
+                match seen.iter().filter(closed).count() {
+                    0 => Ok(Evidence::vacuous(
+                        "this system has neither Landlock nor a filter of system calls",
+                    )),
+                    n => Evidence::looked(n, "nodes", format!("{seen:?}")),
+                }
+            })
+            .await
+    }
+
+    /// Every round of `tests`. The answer is whether all of them were green; after a red one no other runs.
+    async fn tests(&mut self, suite: &mut Suite, tests: &[Which], args: &Args) -> bool {
+        for round in 1..=args.rounds {
+            for test in tests {
+                let started = Instant::now();
+                let result = match test {
+                    Which::APackGoesInAndComesBack => self.goes_in_and_comes_back(round).await,
+                    Which::AWrongKeyGetsNothing => self.wrong_key(round).await,
+                    Which::ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged => {
+                        kills::round(self, round, args).await
+                    }
+                };
+                let written = self.files.ended(test.name(), round, started.elapsed());
+                let result = result.and_then(|seen| written.map(|()| seen));
+                let green = result.is_ok();
+                suite.add_evidence(&format!("{} ({round})", test.name()), started, result);
+                if !green {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// The nodes with their own addresses, `first` before the others.
+    pub fn known(&self, first: &str) -> Result<Vec<KnownNode>, String> {
+        let mut names = self.nodes.names();
+        names.sort_by_key(|name| name != first);
+        let known = names.iter().map(|name| {
+            let door = self.nodes.door(name)?;
+            Ok(KnownNode {
+                id: door.node.clone(),
+                address: door.address,
+            })
+        });
+        known.collect()
+    }
+
+    /// Runs one client to its end and passes what it was told to `hear`.
+    pub async fn client(
+        &self,
+        name: &str,
+        orders: &Orders,
+        hear: impl FnMut(&Line) -> Result<(), String>,
+    ) -> Result<End, String> {
+        let client = Client::start(self.files.folder(), name, orders)?;
+        self.to_the_end(name, client, orders, hear).await
+    }
+
+    /// Hears a client that runs already to its end, and writes down each line.
+    pub async fn to_the_end(
+        &self,
+        name: &str,
+        client: Client,
+        orders: &Orders,
+        mut hear: impl FnMut(&Line) -> Result<(), String>,
+    ) -> Result<End, String> {
+        let steps = u32::try_from(orders.steps.len().max(1)).unwrap_or(u32::MAX);
+        let patience = Duration::from_secs(orders.patience_secs);
+        let limit = patience.saturating_mul(steps).saturating_add(TO_END);
+        let hear_and_write = |line: &Line| {
+            self.files.say(&Event::Told { client: name, line })?;
+            hear(line)
+        };
+        let end = client.hear_to_the_end(limit, hear_and_write).await;
+        if let Err(why) = &end {
+            self.files.say(&Event::Wrong { client: name, why })?;
+        }
+        end
+    }
+
+    /// The orders of a client that speaks with the nodes at their own addresses.
+    fn orders(
+        &self,
+        device: &Device,
+        folder: &str,
+        space: SpaceId,
+        steps: Vec<Step>,
+    ) -> Result<Orders, String> {
+        let first = self.nodes.names().into_iter().next();
+        Ok(Orders {
+            folder: self.files.device(folder)?,
+            nodes: self.known(&first.ok_or("the cluster has no node")?)?,
+            device: device.clone(),
+            space: space.to_string(),
+            patience_secs: PATIENCE.as_secs(),
+            steps,
+        })
+    }
+
+    /// Reads the head and the packs of `ledger` with a client of its own and judges what comes. The files
+    /// that are as they have to be are deleted; a wrong one stays for a look.
+    pub async fn look(
+        &self,
+        name: &str,
+        mut orders: Orders,
+        packs: &[(u32, String, PathBuf)],
+        ledger: &mut Ledger,
+        up: Up,
+    ) -> Result<Vec<Outcome>, String> {
+        let mut steps = vec![Step::ReadHead];
+        for (pack, id, _) in packs {
+            steps.push(Step::Read {
+                id: id.clone(),
+                into: self.files.read(name, *pack),
+            });
+        }
+        orders.steps = steps;
+        let mut told = Vec::new();
+        let end = self
+            .client(name, &orders, |line| {
+                told.push(line.told.clone());
+                Ok(())
+            })
+            .await?;
+        let wrong = |why: String| {
+            let said = self.files.say(&Event::Wrong {
+                client: name,
+                why: &why,
+            });
+            said.err().unwrap_or(why)
+        };
+        let head = told.iter().find_map(|told| match told {
+            Told::HeadIs { head } => Some(head.as_ref()),
+            _ => None,
+        });
+        let head = head.ok_or_else(|| wrong(format!("{name} could not read the head: {end:?}")))?;
+        self.files.say(&Event::HeadFound {
+            client: name,
+            up,
+            head,
+        })?;
+        let judged = ledger.judge_head(head);
+        judged.map_err(|why| wrong(format!("{name}: {why}")))?;
+        let mut outcomes = Vec::new();
+        for (pack, id, kept) in packs {
+            let into = self.files.read(name, *pack);
+            let found = found_of(&told, &end, id, kept, &into)?;
+            let outcome = ledger.judge_pack(*pack, &found, up);
+            let outcome = outcome.map_err(|why| wrong(format!("{name}: {why}")))?;
+            self.files.say(&Event::PackFound {
+                client: name,
+                up,
+                pack: *pack,
+                found: &found,
+                outcome,
+            })?;
+            if found == Found::Same {
+                std::fs::remove_file(&into).map_err(|e| format!("{}: {e}", into.display()))?;
+            }
+            outcomes.push(outcome);
+        }
+        Ok(outcomes)
+    }
+
+    /// The first test.
+    async fn goes_in_and_comes_back(&self, round: u32) -> Result<Evidence, String> {
+        let name = format!("pack-{round}");
+        let space = self.keys.space()?;
+        let kept = self.files.kept(&name)?;
+        let mut ledger = Ledger::default();
+        let store = Step::Store {
+            pack: round,
+            bytes: PACK_BYTES,
+            kept: kept_at(&kept, round),
+            pause: Pause::Nowhere,
+        };
+        let steps = vec![store, Step::MoveHead { mark: round }];
+        let device = self.keys.device(space, Flaw::None)?;
+        let writes = format!("{name}-writes");
+        let orders = self.orders(&device, &writes, space, steps)?;
+        let end = self
+            .client(&writes, &orders, |line| {
+                ledger
+                    .hear(&line.told, &kept)
+                    .map_err(|why| why.to_string())
+            })
+            .await?;
+        all_done(&writes, &end)?;
+        // another device, another process, and nothing in common with the first one but the space
+        let device = self.keys.device(space, Flaw::None)?;
+        let reads = format!("{name}-reads");
+        let orders = self.orders(&device, &reads, space, vec![])?;
+        let packs = ledger.packs();
+        let found = self
+            .look(&reads, orders, &packs, &mut ledger, Up::All)
+            .await?;
+        if found != [Outcome::Kept] || ledger.moves() != 1 {
+            return Err(format!(
+                "the first client ended well and was told less than it asked for: {found:?}, {} moves of the head",
+                ledger.moves()
+            ));
+        }
+        let bytes = std::fs::metadata(kept_at(&kept, round)).map_err(|e| e.to_string())?;
+        let bytes = usize::try_from(bytes.len()).map_err(|e| e.to_string())?;
+        Evidence::looked(bytes, "bytes", "one pack and the head came back the same")
+    }
+
+    /// The third test. Each wrong thing is tried beside the right one: without that, a node that refuses
+    /// everybody would pass.
+    async fn wrong_key(&self, round: u32) -> Result<Evidence, String> {
+        let name = format!("key-{round}");
+        let space = self.keys.space()?;
+        let kept = self.files.kept(&name)?;
+        let right = self.keys.device(space, Flaw::None)?;
+        let mut ledger = Ledger::default();
+        let store = |pack: u32| Step::Store {
+            pack,
+            bytes: PACK_BYTES,
+            kept: kept_at(&kept, pack),
+            pause: Pause::Nowhere,
+        };
+        let writes = format!("{name}-right");
+        let steps = vec![store(0), Step::MoveHead { mark: 0 }];
+        let orders = self.orders(&right, &writes, space, steps)?;
+        let hear = |line: &Line| {
+            ledger
+                .hear(&line.told, &kept)
+                .map_err(|why| why.to_string())
+        };
+        all_done(&writes, &self.client(&writes, &orders, hear).await?)?;
+        let packs = ledger.packs();
+        let (_, id, _) = packs.first().ok_or("the client sealed no pack")?;
+
+        self.other_node(&name, &right, space).await?;
+
+        let forbidden = || "forbidden".to_string();
+        let turned_away = FailureKind::TurnedAway(forbidden());
+        let other_space = self.keys.device(self.keys.space()?, Flaw::None)?;
+        let cases = [
+            ("other-space", other_space, FailureKind::Refused(forbidden())),
+            (
+                "other-key",
+                self.keys.device(space, Flaw::OtherKey)?,
+                turned_away.clone(),
+            ),
+            (
+                "other-connection",
+                self.keys.device(space, Flaw::OtherConnection)?,
+                turned_away.clone(),
+            ),
+            (
+                "ran-out",
+                self.keys.device(space, Flaw::RanOut)?,
+                turned_away,
+            ),
+        ];
+        let mut refused = 0;
+        for (number, (case, device, expected)) in (1..).zip(&cases) {
+            // each in a process of its own, since a refusal ends it
+            let into = self.files.read(&format!("{name}-{case}"), 0);
+            let steps = [
+                ("head", Step::ReadHead),
+                (
+                    "read",
+                    Step::Read {
+                        id: id.clone(),
+                        into: into.clone(),
+                    },
+                ),
+                ("store", store(number)),
+                ("move", Step::MoveHead { mark: number }),
+            ];
+            for (what, step) in steps {
+                let client = format!("{name}-{case}-{what}");
+                let orders = self.orders(device, &client, space, vec![step])?;
+                let mut told = Vec::new();
+                let end = self
+                    .client(&client, &orders, |line| {
+                        told.push(line.told.clone());
+                        ledger
+                            .hear(&line.told, &kept)
+                            .map_err(|why| why.to_string())
+                    })
+                    .await?;
+                match &end {
+                    End::GaveUp(why) if why.kind == *expected => refused += 1,
+                    other => {
+                        return Err(format!("{client}: {other:?}, and it must be {expected:?}"));
+                    }
+                }
+                if let Some(got) = told.iter().find(|told| is_an_answer(told)) {
+                    return Err(format!("{client} was refused and still got {got:?}"));
+                }
+            }
+            if crate::ctl::look::present(&into).map_err(|e| format!("{e:#}"))? {
+                return Err(format!("{name}-{case} has bytes of the pack"));
+            }
+        }
+        // and none of it has left a trace: the pack of the right device is there, theirs are not, and the
+        // head is where it was
+        let reads = format!("{name}-reads");
+        let orders = self.orders(&right, &reads, space, vec![])?;
+        let packs = ledger.packs();
+        let found = self
+            .look(&reads, orders, &packs, &mut ledger, Up::All)
+            .await?;
+        let mut expected = vec![Outcome::NotThere; packs.len()];
+        expected[0] = Outcome::Kept;
+        if found != expected || ledger.moves() != 1 {
+            return Err(format!(
+                "after the refusals: {found:?} instead of {expected:?}, {} moves of the head instead of 1",
+                ledger.moves()
+            ));
+        }
+        Evidence::looked(
+            refused,
+            "refusals",
+            "nothing went to another node, and nothing was given or taken",
+        )
+    }
+
+    /// A node with another key than the client knows gets nothing from it, not even the credential. How much
+    /// the client says is counted at the relay: a right node hears more than the length of the credential,
+    /// and this one less.
+    async fn other_node(&self, name: &str, right: &Device, space: SpaceId) -> Result<(), String> {
+        let first = self.nodes.names().into_iter().next();
+        let door = self.nodes.door(&first.ok_or("the cluster has no node")?)?;
+        let credential = BASE64.decode(&right.credential);
+        let credential = credential.map_err(|e| format!("the credential: {e}"))?.len();
+        let credential = u64::try_from(credential).unwrap_or(u64::MAX);
+        let ask = |case: &'static str, id: String| async move {
+            let relay = Relay::start(door.address)
+                .await
+                .map_err(|e| format!("the relay: {e}"))?;
+            let client = format!("{name}-{case}");
+            let mut orders = self.orders(right, &client, space, vec![Step::ReadHead])?;
+            orders.nodes = vec![KnownNode {
+                id,
+                address: relay.address(),
+            }];
+            let end = self.client(&client, &orders, |_| Ok(())).await?;
+            Ok::<(End, Passed), String>((end, relay.passed()))
+        };
+        let (end, heard) = ask("right-node", door.node.clone()).await?;
+        if end != End::Done || heard.to_node < credential {
+            return Err(format!(
+                "a client that knows the node: {end:?}, {heard:?}, and the credential alone has {credential} bytes"
+            ));
+        }
+        let (end, heard) = ask("other-node", Keys::another_node()?).await?;
+        let kind = match &end {
+            End::GaveUp(why) => Some(&why.kind),
+            End::Done => None,
+        };
+        if kind != Some(&FailureKind::OtherNode) || heard.to_node >= credential {
+            return Err(format!(
+                "a node with another key: {end:?}, {heard:?}, and the credential has {credential} bytes"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Whether a client got something from the storage with this line.
+fn is_an_answer(told: &Told) -> bool {
+    match told {
+        Told::Stored { .. }
+        | Told::Committed { .. }
+        | Told::HeadMoved { .. }
+        | Told::HeadIs { .. }
+        | Told::Read { .. }
+        | Told::NotThere { .. } => true,
+        Told::Sealed { .. }
+        | Told::HeadAsked { .. }
+        | Told::TriesAgain { .. }
+        | Told::GaveUp { .. } => false,
+    }
+}
+
+/// # Errors
+/// The client gave up one of its steps.
+fn all_done(name: &str, end: &End) -> Result<(), String> {
+    match end {
+        End::Done => Ok(()),
+        End::GaveUp(why) => Err(format!("{name} gave up: {why:?}")),
+    }
+}
+
+/// What a reader found for one pack: the bytes in its file, or what it was told instead.
+fn found_of(
+    told: &[Told],
+    end: &End,
+    pack: &str,
+    kept: &Path,
+    into: &Path,
+) -> Result<Found, String> {
+    for told in told {
+        match told {
+            Told::Read { id } if id == pack => return Found::compare(kept, into),
+            Told::NotThere { id } if id == pack => return Ok(Found::NotThere),
+            _ => {}
+        }
+    }
+    Ok(Found::Unreadable(format!("{end:?}")))
+}
