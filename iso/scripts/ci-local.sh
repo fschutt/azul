@@ -182,7 +182,7 @@ step "the node for x86_64-unknown-linux-gnu (azinit; init/ compiles only there)"
 if has_crate azinit || touches iso/image/; then
   if ! command -v cargo-zigbuild >/dev/null; then
     skip "zigbuild azinit x86_64-unknown-linux-gnu" "cargo-zigbuild is not installed"
-  elif ! rustup target list --installed 2>/dev/null | grep -qx x86_64-unknown-linux-gnu; then
+  elif ! grep -qx x86_64-unknown-linux-gnu <<< "$(rustup target list --installed 2>/dev/null)"; then
     skip "zigbuild azinit x86_64-unknown-linux-gnu" "the rust target x86_64-unknown-linux-gnu is not installed"
   else
     within "$ISO" "zigbuild check azinit x86_64-unknown-linux-gnu" "${CARGO[@]}" zigbuild check --target x86_64-unknown-linux-gnu -p azinit --features dev "${JOBS[@]}"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # install-proof.sh: the proof of the install scripts. It runs on a GitHub runner, never on a developer machine
-# (it installs a package and builds the check tool):
+# (it installs the package musl-tools when it is missing, and builds the check tool). On another test machine, where the package is
+# there already, INSTALL_PROOF_HERE=1 starts it; it installs no package there.
 #
 #   scripts/remote.sh run <branch> ubuntu-24.04 'bash libs/azci-tools/install/install-proof.sh' --lineage azci-install
 #   scripts/remote.sh run <branch> windows-2022 'bash libs/azci-tools/install/install-proof.sh' --lineage azci-install
@@ -22,15 +23,15 @@
 #   7. azlin_sign: keygen looks at both paths first and leaves no secret behind; sign refuses a secret key file that
 #      others can read (Linux; Windows has no such mode) and an existing signature file.
 #
-# The manifests of this proof are of format 1 (one file for each platform): its programs are not run by the script. The files of
-# format 2, one for each processor level, are the proof of baseline-test.sh.
+# The manifests of this proof are of format 1 (one file for each platform). The files of format 2, one for each processor level, are
+# the proof of baseline-test.sh. A network that breaks and a program that hangs are the proof of network-test.sh.
 #
 # Last line: RESULT | install proof | pass, or FAIL with the number of failed checks.
 set -uo pipefail
 export LC_ALL=C
 
-if [ -z "${GITHUB_ACTIONS:-}" ]; then
-  echo "install-proof.sh: this proof runs on a GitHub runner only" >&2
+if [ -z "${GITHUB_ACTIONS:-}" ] && [ "${INSTALL_PROOF_HERE:-}" != 1 ]; then
+  echo "install-proof.sh: this proof runs on a GitHub runner, or on a test machine with INSTALL_PROOF_HERE=1" >&2
   exit 2
 fi
 
@@ -134,7 +135,7 @@ note "runner: $PLATFORM ($(uname -sm)), work folder $WORK"
 
 # ---- 1. static checks ----
 section "static checks"
-SHELL_FILES=("$HERE/install.sh" "$HERE/fill.sh" "$HERE/make-manifest.sh" "$HERE/install-proof.sh")
+SHELL_FILES=("$HERE/install.sh" "$HERE/fill.sh" "$HERE/make-manifest.sh" "$HERE/install-proof.sh" "$HERE/baseline-test.sh" "$HERE/network-test.sh")
 for f in "${SHELL_FILES[@]}"; do
   if bash -n "$f" 2> "$WORK/syntax.log"; then ok "bash -n $(basename "$f")"; else bad "bash -n $(basename "$f")"; show "$WORK/syntax.log"; fi
 done
@@ -198,7 +199,13 @@ BUILD_ARGS=()
 BIN_DIR="$CARGO_TARGET_DIR/release/examples"
 if [ "$OS" = linux ]; then
   rustup target add "$TRIPLE" > "$WORK/rustup.log" 2>&1 || { bad "rustup target add $TRIPLE"; show "$WORK/rustup.log"; }
-  { sudo apt-get install -y musl-tools; } > "$WORK/apt.log" 2>&1 || { bad "apt-get install musl-tools"; show "$WORK/apt.log"; }
+  if ! command -v musl-gcc > /dev/null 2>&1; then
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+      sudo apt-get install -y musl-tools > "$WORK/apt.log" 2>&1 || { bad "apt-get install musl-tools"; show "$WORK/apt.log"; }
+    else
+      bad "musl-gcc is missing (the package musl-tools)"
+    fi
+  fi
   BUILD_ARGS=(--target "$TRIPLE")
   BIN_DIR="$CARGO_TARGET_DIR/$TRIPLE/release/examples"
 fi
@@ -239,7 +246,11 @@ if [ "$OS" = linux ]; then
   check "azlin_sign keygen makes the secret key file mode 600" test "$(stat -c %a "$WORK/test.secret")" = 600
 fi
 check "the public key is 5,248 hex digits (suite 3)" test "$(tr -d ' \r\n' < "$WORK/test.pub" | wc -c | tr -d ' ')" = 5248
-cp "$VERIFY" "$WORK/fake-program"
+# Two programs that answer --version, as azci and azproxy do: the install scripts run a program once before they install it.
+for name in fake other; do
+  printf 'fn main() {\n    println!("azci 0.0.0-proof, the %s program");\n}\n' "$name" > "$WORK/$name.rs"
+  rustc -O -o "$WORK/$name-program" "$WORK/$name.rs" > "$WORK/rustc.log" 2>&1 || { bad "rustc $name.rs"; show "$WORK/rustc.log"; }
+done
 mkdir -p "$WORK/empty"
 : > "$WORK/afile"
 
@@ -291,11 +302,11 @@ resign() { # resign FROM TO SED_SCRIPT: a copy of a source with its manifest edi
   "$SIGN" sign "$WORK/test.secret" "$WORK/src-$2/azci/manifest" "$WORK/src-$2/azci/manifest.sig" > "$WORK/resign.log" 2>&1 \
     || { bad "signing the source $2 again"; show "$WORK/resign.log"; }
 }
-make_source s4 4 "$SIGN"
+make_source s4 4 "$WORK/other-program"
 make_source s6 6 "$WORK/fake-program"
 make_source s7bad 7 "$WORK/fake-program"
 flip_first_byte "$WORK/src-s7bad/azci/azci-$PLATFORM$EXE"
-make_source s9 9 "$SIGN"
+make_source s9 9 "$WORK/other-program"
 make_source s10 10 "$WORK/fake-program"
 resign s6 noserial '/^serial /d'
 resign s6 badserial 's/^serial .*/serial x1/'
@@ -393,7 +404,7 @@ if [ "$OS" = linux ]; then
   check "the installed program is the one of the manifest" cmp -s "$WORK/fake-program" "$DEST/azci"
   check "the installed program is executable" test -x "$DEST/azci"
   check "the temporary file is gone" test ! -e "$DEST/.azci.new"
-  run_case "the installed program runs" 2 "usage: azlin_verify" "$DEST/azci"
+  run_case "the installed program runs" 0 "the fake program" "$DEST/azci"
   run_case "installs again over the first (an update)" 0 "Installed azci" env AZLIN_INSTALL_DIR="$DEST" bash "$SRC/install.sh"
   check "the temporary folder of the script is gone" bash -c 'ls "${TMPDIR:-/tmp}"/azlin-install.* > /dev/null 2>&1 && exit 1 || exit 0'
 
@@ -491,7 +502,7 @@ else
   psrun "installs from the folder next to the script" 0 "Installed azci 0.0.0-proof" "$SRC/install.ps1" AZLIN_INSTALL_DIR="$(native "$DEST")"
   check "the last line is the next command" last_line_is "Next: azci --help"
   check "the installed program is the one of the manifest" cmp -s "$WORK/fake-program" "$DEST/$PROGEXE"
-  run_case "the installed program runs" 2 "usage: azlin_verify" "$DEST/$PROGEXE"
+  run_case "the installed program runs" 0 "the fake program" "$DEST/$PROGEXE"
   psrun "installs again over the first (an update)" 0 "Installed azci" "$SRC/install.ps1" AZLIN_INSTALL_DIR="$(native "$DEST")"
   check "the temporary file is gone" test ! -e "$DEST/.azci.new"
   next_dest

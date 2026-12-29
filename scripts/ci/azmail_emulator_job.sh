@@ -22,7 +22,7 @@ az_sdk_install "$SDKM" "build-tools;34.0.0" "platforms;android-34" || { echo "SD
 mkdir -p demo-out/qa-azmail
 case "$source" in
   https://*)
-    curl -fL --retry 3 -o demo-out/AzMail.apk "$source" || { echo "the APK could not be downloaded: $source"; exit 3; }
+    curl -fL --retry 3 --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o demo-out/AzMail.apk "$source" || { echo "the APK could not be downloaded: $source"; exit 3; }
     apk="demo-out/AzMail.apk" ;;
   *) apk="$source" ;;
 esac

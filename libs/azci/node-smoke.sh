@@ -98,6 +98,6 @@ job=$("$azci" run --node here -- 'sleep 600')
 sleep 2
 "$azci" status --node here "$job"
 "$azci" cancel --node here "$job"
-"$azci" status --node here "$job" | grep -q cancelled
+grep -q cancelled <<< "$("$azci" status --node here "$job")"
 "$azci" status --node here
 echo "NODE SMOKE OK"

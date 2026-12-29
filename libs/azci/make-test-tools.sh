@@ -9,7 +9,7 @@ folder="$1"
 wasmer="$2"
 digest=42a2dd5452990c94a51036cfb5eb9574899beccb5ce8f83f75995f7ac5e0e1ca
 mkdir -p "$folder/blobs"
-curl -sSfL -o "$folder/grep.webc" "https://cdn.wasmer.io/webcimages/$digest.webc"
+curl -sSfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$folder/grep.webc" "https://cdn.wasmer.io/webcimages/$digest.webc"
 if command -v sha256sum > /dev/null; then
   echo "$digest  $folder/grep.webc" | sha256sum -c -
 else
@@ -41,7 +41,7 @@ tools_json="$(cd "$(dirname "$0")" && pwd)/../azci-tools/tools.json"
 "$wasmer" package unpack "$folder/grep.webc" --out-dir "$folder/unpacked"
 module=""
 while IFS= read -r file; do
-  if head -c 4 "$file" | grep -q asm; then module="$file"; break; fi
+  if grep -q asm <<< "$(head -c 4 "$file" | tr -d '\0')"; then module="$file"; break; fi
 done < <(find "$folder/unpacked" -type f)
 test -n "$module" || { echo "no wasm module in the package"; find "$folder/unpacked"; exit 1; }
 python3 - "$folder" "$module" "$wasmer" "$tools_json" <<'PY'

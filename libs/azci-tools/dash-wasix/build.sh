@@ -4,17 +4,15 @@
 # Installs dash/bin/dash and COPYING into $AZCI_STAGE; the row mounts the tree at /dash. No libedit. Needs: wasixcc on PATH with its
 # pinned toolchain, a host make.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../recipe-common.sh"; recipe dash-wasix
+needs wasixcc make
 : "${AZCI_STAGE:?}"
 export WASIXCC_WASM_EXCEPTIONS=no
 export WASIXCC_AUTOCONF_WORKAROUNDS=yes
 export CFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=."
-CC=wasixcc AR=wasixar RANLIB=wasixranlib ./configure --host=wasm32-wasmer-wasi --build="$(sh ./config.guess 2>/dev/null || echo x86_64-pc-linux-gnu)" \
-  --prefix=/dash --without-libedit --disable-memfd-create ac_cv_func_memfd_create=yes > configure.log 2>&1 \
-  || { tail -n 30 configure.log >&2; echo "dash-wasix: configure failed" >&2; exit 3; }
-make -k -j"${AZCI_JOBS:-2}" > make.log 2>&1 || true
-mkdir -p "$AZCI_STAGE/bin"
-if [ -f src/dash ] && [ "$(head -c 4 src/dash | od -An -tx1 | tr -d ' \n')" = 0061736d ]; then
-  cp src/dash "$AZCI_STAGE/bin/dash"; chmod 0755 "$AZCI_STAGE/bin/dash"
-else echo "dash-wasix: dash not built: $(grep -m3 -E 'error:|undefined|\*\*\*' make.log | cut -c1-300 | tr '\n' '|')" >&2; exit 4; fi
+CC=wasixcc AR=wasixar RANLIB=wasixranlib run configure ./configure "${HOST[@]}" \
+  --prefix=/dash --without-libedit --disable-memfd-create ac_cv_func_memfd_create=yes
+attempt make make -k -j"$J"
+program src/dash dash
 cp COPYING "$AZCI_STAGE/COPYING"
 echo "dash-wasix/build.sh: dash in $AZCI_STAGE/bin"

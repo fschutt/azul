@@ -39,7 +39,7 @@ if [[ "$SKIP_INSTALL" == false ]]; then
     echo "grcov already installed."
   fi
 
-  if ! rustup component list --installed | grep -q 'llvm-tools'; then
+  if ! grep -q 'llvm-tools' <<< "$(rustup component list --installed)"; then
     echo "Installing llvm-tools-preview..."
     rustup component add llvm-tools-preview
   else
