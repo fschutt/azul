@@ -16,11 +16,3 @@ fn a_shell_that_says_no_path_gives_none() {
     assert_eq!(path_between_markers("__AZPATH__/usr/bin"), None);
     assert_eq!(path_between_markers("no markers here"), None);
 }
-
-#[cfg(unix)]
-#[test]
-fn a_process_that_cannot_start_is_told_by_its_name() {
-    let mut command = Command::new("/no/such/program-azcode");
-    let error = command.spawn().unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-}

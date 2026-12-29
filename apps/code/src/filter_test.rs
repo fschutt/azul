@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use super::*;
 
 fn filter(program: &str, args: &[&str], input: &str) -> Filter {
