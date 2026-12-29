@@ -46,7 +46,7 @@ wait_for() {
     local name="$1" url="$2" tries="${3:-60}"
     printf 'waiting for %-16s' "$name"
     for _ in $(seq "$tries"); do
-        if curl -fsS -o /dev/null "$url" 2>/dev/null; then
+        if curl -fsS -m 5 -o /dev/null "$url" 2>/dev/null; then
             echo " ok"
             return 0
         fi
@@ -95,7 +95,7 @@ status)
         "Loki http://127.0.0.1:3100/ready" \
         "Grafana http://127.0.0.1:3000/api/health"; do
         set -- $probe
-        printf '%-16s %s\n' "$1" "$(curl -fsS -o /dev/null -w '%{http_code}' "$2" 2>/dev/null || echo unreachable)"
+        printf '%-16s %s\n' "$1" "$(curl -fsS -m 5 -o /dev/null -w '%{http_code}' "$2" 2>/dev/null || echo unreachable)"
     done
     ;;
 *)

@@ -781,7 +781,7 @@ lang_deps_install() {
       _choco_install sbcl=2.6.8
       # Bootstrap quicklisp if needed
       if command -v sbcl >/dev/null 2>&1 && [ ! -f "$HOME/quicklisp/setup.lisp" ]; then
-        curl -sO https://beta.quicklisp.org/quicklisp.lisp \
+        curl -sfO --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://beta.quicklisp.org/quicklisp.lisp \
           && sbcl --non-interactive \
                --load quicklisp.lisp \
                --eval '(quicklisp-quickstart:install)' 2>/dev/null || true
@@ -809,7 +809,7 @@ lang_deps_install() {
       # Install FFI::Platypus module
       cpanm --notest FFI::Platypus 2>/dev/null \
         || sudo cpanm --notest FFI::Platypus 2>/dev/null \
-        || curl -sL https://cpanmin.us | perl - --notest FFI::Platypus 2>/dev/null || true
+        || { curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o cpanm.pl https://cpanmin.us && perl cpanm.pl --notest FFI::Platypus 2>/dev/null; } || true
       ;;
     ruby)
       # Ruby FFI gem (ruby itself is preinstalled)

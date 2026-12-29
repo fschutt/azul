@@ -9,7 +9,7 @@ folder="$1"
 wasmer="$2"
 digest=42a2dd5452990c94a51036cfb5eb9574899beccb5ce8f83f75995f7ac5e0e1ca
 mkdir -p "$folder/blobs"
-curl -sSfL -o "$folder/grep.webc" "https://cdn.wasmer.io/webcimages/$digest.webc"
+curl -sSfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$folder/grep.webc" "https://cdn.wasmer.io/webcimages/$digest.webc"
 if command -v sha256sum > /dev/null; then
   echo "$digest  $folder/grep.webc" | sha256sum -c -
 else

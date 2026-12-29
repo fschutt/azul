@@ -158,8 +158,8 @@ fingerprint="$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print $
 login="$(id -un)@127.0.0.1"
 
 step "Pebble and its DNS, from the release v2.10.3, checked against the SHA-256 of the files"
-curl -fsSL -o "$base/pebble.tar.gz" https://github.com/letsencrypt/pebble/releases/download/v2.10.3/pebble-linux-amd64.tar.gz
-curl -fsSL -o "$base/challtestsrv.tar.gz" https://github.com/letsencrypt/pebble/releases/download/v2.10.3/pebble-challtestsrv-linux-amd64.tar.gz
+curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$base/pebble.tar.gz" https://github.com/letsencrypt/pebble/releases/download/v2.10.3/pebble-linux-amd64.tar.gz
+curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$base/challtestsrv.tar.gz" https://github.com/letsencrypt/pebble/releases/download/v2.10.3/pebble-challtestsrv-linux-amd64.tar.gz
 printf '%s  %s\n' 7e33cf3e426b67e9e647c44e8cc91683caa8ab331f7a99e5e27fcee291c4c7e2 "$base/pebble.tar.gz" 00b2c5ef525cd8ad56cda898a7cac6169a10b0fd3f2a7456fe0cec92e7b36cb6 "$base/challtestsrv.tar.gz" | sha256sum -c -
 tar -xzf "$base/pebble.tar.gz" -C "$base/pebble"
 tar -xzf "$base/challtestsrv.tar.gz" -C "$base/challtestsrv"

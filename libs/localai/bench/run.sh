@@ -14,7 +14,7 @@ llama_bins() {
   [ -x "$M/llama/llama-bench" ] && return 0
   mkdir -p "$M/llama" "$M/llama-x"
   TAG=b13099   # pinned: the build of 2026-12-09 (releases/latest points to a v1.x tag without binaries)
-  curl -sL -o "$M/llama.tgz" "https://github.com/ggml-org/llama.cpp/releases/download/$TAG/llama-$TAG-bin-ubuntu-x64.tar.gz" || return 1
+  curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$M/llama.tgz" "https://github.com/ggml-org/llama.cpp/releases/download/$TAG/llama-$TAG-bin-ubuntu-x64.tar.gz" || return 1
   echo "llama.cpp $TAG ubuntu-x64: $(sha256sum "$M/llama.tgz")" | tee -a "$OUT/fetched.jsonl"
   tar -xzf "$M/llama.tgz" -C "$M/llama-x" || return 1
   d=$(dirname "$(find "$M/llama-x" -name llama-bench -type f | head -1)"); cp -a "$d"/. "$M/llama/"; chmod +x "$M/llama/"*
@@ -217,7 +217,7 @@ kev-checks)
   if [ "${2:-}" = "exact-only" ]; then echo "ALL DONE"; exit 0; fi
   # LAI-10, the public part: the shipped file (Q4K) on real mail text of the Apache SpamAssassin public corpus (spam against ham; see the
   # top of py/corpus_eval.py for what it can and cannot say). The mail text stays under models/, which is not in the artifacts.
-  step corpus_fetch bash -c "curl -sfL -o '$M/corpus_spam.tar.bz2' https://spamassassin.apache.org/old/publiccorpus/20030228_spam_2.tar.bz2 && curl -sfL -o '$M/corpus_ham.tar.bz2' https://spamassassin.apache.org/old/publiccorpus/20030228_easy_ham_2.tar.bz2 && ls -l '$M'/corpus_*.tar.bz2"
+  step corpus_fetch bash -c "curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o '$M/corpus_spam.tar.bz2' https://spamassassin.apache.org/old/publiccorpus/20030228_spam_2.tar.bz2 && curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o '$M/corpus_ham.tar.bz2' https://spamassassin.apache.org/old/publiccorpus/20030228_easy_ham_2.tar.bz2 && ls -l '$M'/corpus_*.tar.bz2"
   step corpus_prep python3 -I "$B/py/corpus_eval.py" prep "$M/corpus_spam.tar.bz2" "$M/corpus_ham.tar.bz2" "$M/corpus.jsonl" 400
   step corpus_kev env RAYON_NUM_THREADS=4 "$CB" kev-mail "$M/kevgguf/kev-q4k.gguf" "$M/kevsrc/tokenizer.json" "$M/corpus.jsonl" "$RULES" "$OUT/kev_corpus_q4k.json"
   step corpus_eval python3 -I "$B/py/corpus_eval.py" eval "$M/corpus.jsonl" "$OUT/kev_corpus_q4k.json"

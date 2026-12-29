@@ -45,15 +45,15 @@ chmod 700 "$WORK"
 # --- the S3 server: versitygw, one Go binary over a folder, from the releases of github.com/versity/versitygw -
 # (MinIO no longer publishes binaries or images: the download page answers 410 since 2025.) ---------------------
 setup_s3() {
-  if ! curl -s -o /dev/null "$S3_URL/" 2>/dev/null; then
+  if ! curl -s -m 5 -o /dev/null "$S3_URL/" 2>/dev/null; then
     local url="${VERSITYGW_URL:-https://github.com/versity/versitygw/releases/download/v1.12.0/versitygw_v1.12.0_Linux_x86_64.tar.gz}"
     note "s3: $url"
-    curl -sfL "$url" | tar -xz --strip-components=1 -C "$WORK" || { fail "download of versitygw"; return 1; }
+    curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 "$url" | tar -xz --strip-components=1 -C "$WORK" || { fail "download of versitygw"; return 1; }
     mkdir -p "$WORK/s3data"
     ROOT_ACCESS_KEY=$S3_USER ROOT_SECRET_KEY=$S3_PASS nohup "$WORK/versitygw" --port 127.0.0.1:9000 posix "$WORK/s3data" >"$WORK/s3.log" 2>&1 &
-    for _ in $(seq 1 60); do curl -s -o /dev/null "$S3_URL/" 2>/dev/null && break; sleep 0.5; done
+    for _ in $(seq 1 60); do curl -s -m 5 -o /dev/null "$S3_URL/" 2>/dev/null && break; sleep 0.5; done
   fi
-  check "the S3 server answers" curl -s -o /dev/null "$S3_URL/"
+  check "the S3 server answers" curl -s -m 5 -o /dev/null "$S3_URL/"
   # The bucket is made with the AWS CLI (on the runners of GitHub; pip install awscli elsewhere).
   command -v aws >/dev/null || python3 -m pip install --quiet --user awscli >/dev/null 2>&1
   export AWS_ACCESS_KEY_ID=$S3_USER AWS_SECRET_ACCESS_KEY=$S3_PASS AWS_DEFAULT_REGION=us-east-1
@@ -234,7 +234,7 @@ bed_mariadb() {
 bed_mongodb() {
   command -v docker >/dev/null || { note "mongodb: no docker here, the bed is skipped"; return 0; }
   if ! command -v mongodump >/dev/null; then
-    curl -sfL -o "$WORK/mongotools.deb" https://fastdl.mongodb.org/tools/db/mongodb-database-tools-ubuntu2204-x86_64-100.9.4.deb && sudo dpkg -i "$WORK/mongotools.deb" >/dev/null 2>&1 || { fail "mongodb: install of the database tools"; return 0; }
+    curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$WORK/mongotools.deb" https://fastdl.mongodb.org/tools/db/mongodb-database-tools-ubuntu2204-x86_64-100.9.4.deb && sudo dpkg -i "$WORK/mongotools.deb" >/dev/null 2>&1 || { fail "mongodb: install of the database tools"; return 0; }
   fi
   docker rm -f azd-mongo >/dev/null 2>&1
   docker run -d --name azd-mongo -p 127.0.0.1:27017:27017 mongo:7 >/dev/null || { fail "mongodb: the container starts"; return 0; }
@@ -263,11 +263,13 @@ sqlite3 /tmp/c.db "create table t(a); insert into t values (1);"
 export AZDRIVE_CONFIG_DIR=/etc/azdrive
 azdrive login --system --from-link "$WORK/link.json" --credentials "$WORK/creds.json" --recipient "$WORK/keys/backups.pub" >/dev/null
 test ! -d /run/systemd/system && echo "PASS container: there is no systemd here"
+# shell: this script runs in the container with `set -eu`, without pipefail
 azdrive hook install nightly --yes -- backup db sqlite /tmp/c.db --set ctr 2>&1 | grep -q "cron (system)" && echo "PASS container: the scheduler found is cron"
 test -f /etc/cron.d/azdrive-nightly && echo "PASS container: /etc/cron.d/azdrive-nightly is there"
 line="$(grep -v '^#' /etc/cron.d/azdrive-nightly | grep 'backup run' | head -1)"
 command="$(echo "$line" | cut -d' ' -f7-)"
 env -i PATH=/usr/bin:/bin HOME=/root /bin/sh -c "$command" && echo "PASS container: the cron line runs the backup"
+# shell: this script runs in the container with `set -eu`, without pipefail
 azdrive backup list ctr | grep -q ctr && echo "PASS container: and the backup is on the drive"
 azdrive hook uninstall nightly --yes >/dev/null && test ! -e /etc/cron.d/azdrive-nightly && echo "PASS container: hook uninstall removes the file"
 INNER
