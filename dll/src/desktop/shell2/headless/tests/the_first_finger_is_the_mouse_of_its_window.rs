@@ -374,12 +374,13 @@ fn pointer_of_windows(window: &mut HeadlessWindow, phase: TouchPhase, at: (f32, 
     match phase {
         TouchPhase::Began => gestures.touch_down(0, at, now, window_position, at),
         TouchPhase::Moved => assert!(gestures.touch_move(0, at, now, at), "the finger is down"),
-        TouchPhase::Ended | TouchPhase::Cancelled => gestures.touch_up(0, at, now, at),
+        TouchPhase::Ended => gestures.touch_up(0, at, now, at),
+        TouchPhase::Cancelled => gestures.touch_cancel(0),
     }
     tell_the_page(window);
 }
 
-/// The mouse that Windows makes of the finger: `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`, `WM_LBUTTONUP`.
+/// The mouse that Windows makes of the finger: `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`, `WM_LBUTTONUP` (`record_mouse_sample`).
 fn mouse_of_windows(window: &mut HeadlessWindow, at: (f32, f32), down: bool) {
     let _ = azul_core::task::advance_test_clock_ms(10);
     window.snapshot_window_state_baseline("headless.test.wm_mouse");
@@ -389,7 +390,10 @@ fn mouse_of_windows(window: &mut HeadlessWindow, at: (f32, f32), down: bool) {
     mouse.cursor_position = CursorPosition::InWindow(at);
     mouse.left_down = down;
     window.update_hit_test_at(at);
-    record_headless_input(window, down && !was_down, was_down && !down);
+    let source = azul_core::events::PointerSource::Touchscreen;
+    if !first_finger::is_recorded_as_a_finger(source, true) {
+        record_headless_input(window, down && !was_down, was_down && !down);
+    }
     tell_the_page(window);
 }
 
@@ -400,7 +404,42 @@ fn drag_the_card_as_on_windows(window: &mut HeadlessWindow) {
     for step in 1..=10 {
         let at = (CARD.0, CARD.1 + (DAY.1 - CARD.1) * step as f32 / 10.0);
         pointer_of_windows(window, TouchPhase::Moved, at);
+        let lw = window.common.layout_window.as_ref().expect("layout window");
+        assert!(
+            lw.gesture_drag_manager.detect_rotation().is_none(),
+            "one finger turns nothing"
+        );
         mouse_of_windows(window, at, true);
+    }
+}
+
+/// One tap on a button of a Windows touch screen. The mouse of it can come while the finger is down, or all of it after the lift.
+fn tap_as_on_windows(window: &mut HeadlessWindow, mouse_after_the_lift: bool) {
+    pointer_of_windows(window, TouchPhase::Began, BUTTON);
+    if mouse_after_the_lift {
+        pointer_of_windows(window, TouchPhase::Ended, BUTTON);
+        mouse_of_windows(window, BUTTON, true);
+    } else {
+        mouse_of_windows(window, BUTTON, true);
+        pointer_of_windows(window, TouchPhase::Ended, BUTTON);
+    }
+    mouse_of_windows(window, BUTTON, false);
+}
+
+/// Windows tells a finger twice, as a finger and as a mouse. One tap is one click, and only the second tap makes a double click.
+///
+/// Mutation: the mouse of the finger recorded too (`is_recorded_as_a_finger` says no; so it was since July): the first tap is a
+/// double click already, and opens the folder or maximises the window.
+#[test]
+fn one_tap_on_windows_is_no_double_click() {
+    for mouse_after_the_lift in [false, true] {
+        let (heard, mut window) = settled_window();
+        tap_as_on_windows(&mut window, mouse_after_the_lift);
+        assert_eq!(heard.count("button clicked"), 1, "{:?}", heard.all());
+        assert_eq!(heard.count("button double-clicked"), 0);
+        tap_as_on_windows(&mut window, mouse_after_the_lift);
+        assert_eq!(heard.count("button clicked"), 2, "{:?}", heard.all());
+        assert_eq!(heard.count("button double-clicked"), 1);
     }
 }
 
@@ -431,19 +470,23 @@ fn a_finger_on_windows_drops_what_it_drags() {
 #[test]
 fn a_button_that_never_comes_up_ends_the_drag_once() {
     use azul_core::events::ProcessEventResult;
-    for finger_lifts_first in [true, false] {
+    for (finger_goes_first, how) in [
+        (true, TouchPhase::Ended),
+        (true, TouchPhase::Cancelled),
+        (false, TouchPhase::Ended),
+    ] {
         let (heard, mut window) = settled_window();
         drag_the_card_as_on_windows(&mut window);
-        if finger_lifts_first {
-            pointer_of_windows(&mut window, TouchPhase::Ended, DAY);
+        if finger_goes_first {
+            pointer_of_windows(&mut window, how, DAY);
         }
         let result = first_finger::the_button_is_lost(&mut window, "headless.test.lost");
         window.service_frame(result);
         assert_eq!(heard.count("card drag ends"), 1, "{:?}", heard.all());
         let again = first_finger::the_button_is_lost(&mut window, "headless.test.lost");
         assert_eq!(again, ProcessEventResult::DoNothing, "nothing is held");
-        if !finger_lifts_first {
-            pointer_of_windows(&mut window, TouchPhase::Ended, DAY);
+        if !finger_goes_first {
+            pointer_of_windows(&mut window, how, DAY);
         }
         nothing_is_left(&window);
 
@@ -452,9 +495,9 @@ fn a_button_that_never_comes_up_ends_the_drag_once() {
         assert_eq!(heard.count("dropped on the day"), 0);
         assert_eq!(heard.count("card clicked") + heard.count("day clicked"), 0);
 
-        mouse_of_windows(&mut window, BUTTON, true);
-        mouse_of_windows(&mut window, BUTTON, false);
+        tap_as_on_windows(&mut window, false);
         assert_eq!(heard.count("button clicked"), 1, "{:?}", heard.all());
+        assert_eq!(heard.count("button double-clicked"), 0);
     }
 }
 

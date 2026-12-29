@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azul_core::{
-    events::{MouseButton, ProcessEventResult},
+    events::{MouseButton, PointerSource, ProcessEventResult},
     geom::LogicalPosition,
     task::Instant,
     window::{
@@ -485,6 +485,14 @@ fn over_nothing<W: PlatformWindow>(window: &mut W, seat_id: u64) {
             azul_core::hit_test::FullHitTest::empty(None),
         );
     }
+}
+
+/// Whether the gestures have a mouse message already: the system made it of a finger (`source`), and told the finger as well
+/// (`tells_fingers`: Windows does, except for Windows 7, which has no `WM_POINTER`). Recorded once more as a mouse, one tap would
+/// be two presses at one place, and that is a double click.
+#[must_use]
+pub const fn is_recorded_as_a_finger(source: PointerSource, tells_fingers: bool) -> bool {
+    tells_fingers && matches!(source, PointerSource::Touchscreen)
 }
 
 /// A button is held, and its release will not come here: a dialog came up, another window took the mouse, the system called the

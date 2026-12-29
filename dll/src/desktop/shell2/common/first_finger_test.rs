@@ -401,6 +401,22 @@ fn what_touches_says_whether_it_presses() {
     assert_eq!(Toucher::from(TouchToolType::Palm), Toucher::PressesNothing);
 }
 
+/// Mutation: `false` for the mouse of a finger: one tap on a Windows touch screen is a double click.
+#[test]
+fn only_the_mouse_of_a_finger_that_is_told_too_is_recorded_already() {
+    assert!(is_recorded_as_a_finger(PointerSource::Touchscreen, true));
+    // Windows 7 has no `WM_POINTER`: the mouse is all there is of the finger.
+    assert!(!is_recorded_as_a_finger(PointerSource::Touchscreen, false));
+    for source in [
+        PointerSource::Unknown,
+        PointerSource::Mouse,
+        PointerSource::Touchpad,
+        PointerSource::Pen,
+    ] {
+        assert!(!is_recorded_as_a_finger(source, true), "{source:?}");
+    }
+}
+
 // Every platform goes through here.
 
 /// The code of `source` without its comments and without white space (rustfmt breaks calls over lines).
@@ -518,6 +534,13 @@ fn every_platform_with_a_touch_screen_tells_the_first_finger_here() {
                 );
             }
             assert!(code.contains("first_finger::the_button_is_lost("));
+            // One finger is one press for the gestures: every sample of the mouse goes through the method that asks.
+            assert!(code.contains("first_finger::is_recorded_as_a_finger("));
+            assert_eq!(
+                code.matches(".record_input_sample(").count(),
+                1,
+                "{place}: only `record_mouse_sample` records the mouse, or one tap is a double click"
+            );
             continue;
         }
         assert!(
