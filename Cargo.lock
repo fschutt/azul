@@ -2204,6 +2204,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-orders"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-run-program",
+ "azlin-testroom",
+ "libc",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-page-approval"
 version = "0.1.0"
 dependencies = [

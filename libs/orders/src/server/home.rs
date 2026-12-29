@@ -1,0 +1,257 @@
+//! What a program keeps on its machine: who its owner is, which order was the last one, and the old settings while a change waits for a yes.
+//!
+//! ```text
+//! /var/lib/azlin-root/owner   the key of the owner, and the random id of this machine
+//! /var/lib/azlin-root/last    the highest number, and the last order that was more than a look
+//! /var/lib/azlin-root/undo    the old settings, while a change waits for a yes
+//! /var/lib/azlin-root/lock    held while an order is carried out
+//! ```
+//!
+//! A file that is missing and one that cannot be read are two things. Without an owner the program takes a claim. With one that cannot be read it does
+//! nothing at all, because otherwise a damaged disk would be a way to a new owner.
+
+use std::{
+    fs::{File, TryLockError},
+    io::{self, Read as _, Write as _},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use azlin_known::Read;
+use azul_crypto::{
+    hash::{HashAlg, Hasher},
+    sig::VerifyKeys,
+};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use super::{
+    machine::program_path,
+    place::{Content, Place},
+};
+use crate::{frame::LastOrder, Digest, Number, OwnerKey, Part, Refusal, ServerId, StatePart};
+
+/// More than a file of the record ever has. The old settings can hold a few files of the system.
+const RECORD_MOST: u64 = 16 << 20;
+/// How long an order waits for the one before it.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// The folder of a program and its place in the system.
+pub struct Home {
+    place: Place,
+    name: &'static str,
+}
+
+/// Whose orders count here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Owner {
+    pub server: ServerId,
+    pub key: OwnerKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    /// The highest number that was here. It counts from the moment at which an order is taken, whatever comes of it.
+    pub number: Number,
+    pub last: LastOrder,
+}
+
+/// While it lives, no other order is carried out on this machine. The kernel frees the lock when the process ends, also when it crashes.
+pub struct Held(#[allow(dead_code)] File);
+
+/// The file that came with an order. It goes when this value goes.
+pub struct Attachment<'a> {
+    home: &'a Home,
+    path: PathBuf,
+}
+
+impl Attachment<'_> {
+    /// Where it lies: a file that only root can open, with the digest that the order names.
+    #[must_use]
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for Attachment<'_> {
+    fn drop(&mut self) {
+        // drop: the next attached file replaces what is left of this one
+        let _ = self.home.place.remove(&self.path);
+    }
+}
+
+impl Home {
+    /// `name` is the name of the program, [`crate::OrderSet::NAME`]. It becomes a part of paths and of the name of a systemd unit.
+    ///
+    /// # Panics
+    ///
+    /// When the name has other characters than small letters, digits and `-`. The name is a constant, so the first start of the program shows it.
+    #[must_use]
+    pub fn new(place: Place, name: &'static str) -> Home {
+        let fits = |letter: u8| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == b'-';
+        assert!(name.starts_with(|first: char| first.is_ascii_lowercase()) && name.bytes().all(fits), "{name:?}: small letters, digits and `-`");
+        Home { place, name }
+    }
+
+    #[must_use]
+    pub fn place(&self) -> &Place {
+        &self.place
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    #[must_use]
+    pub fn folder(&self) -> PathBuf {
+        PathBuf::from("/var/lib").join(self.name)
+    }
+
+    /// The program itself.
+    #[must_use]
+    pub fn program(&self) -> PathBuf {
+        PathBuf::from(program_path(self.name))
+    }
+
+    /// Where another file waits to become the program.
+    #[must_use]
+    pub fn new_program(&self) -> PathBuf {
+        PathBuf::from(format!("{}.new", program_path(self.name)))
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.folder().join(name)
+    }
+
+    fn load<T: DeserializeOwned>(&self, name: &str, part: StatePart) -> Result<Read<T>, Refusal> {
+        match self.place.read(&self.file(name), RECORD_MOST) {
+            Read::Known(content) => serde_json::from_slice(&content.bytes).map(Read::Known).map_err(|_| Refusal::State(part)),
+            Read::NotThere => Ok(Read::NotThere),
+            Read::NotKnown(_) => Err(Refusal::State(part)),
+        }
+    }
+
+    fn save<T: Serialize>(&self, name: &str, value: &T, part: StatePart) -> Result<(), Refusal> {
+        // the old settings can hold a secret, so the buffer is wiped
+        let bytes = serde_json::to_vec(value).map(Zeroizing::new).map_err(|_| Refusal::State(part))?;
+        if bytes.len() as u64 > RECORD_MOST {
+            return Err(Refusal::State(part));
+        }
+        self.place.put(&self.file(name), &Content { bytes, mode: 0o600 }).map_err(|_| Refusal::State(part))
+    }
+
+    /// Makes the folder of the program, for a claim.
+    ///
+    /// # Errors
+    ///
+    /// Something else is there, or somebody else than root can write in a folder above it.
+    pub fn make(&self) -> Result<(), Refusal> {
+        self.place.make_folder(&self.folder(), 0o700).map_err(|_| Refusal::State(StatePart::Folder))
+    }
+
+    /// # Errors
+    ///
+    /// [`Refusal::NotClaimed`], or the file cannot be read.
+    pub fn owner(&self) -> Result<(Owner, VerifyKeys), Refusal> {
+        match self.place.folder(&self.folder()) {
+            Read::Known(()) => {}
+            Read::NotThere => return Err(Refusal::NotClaimed),
+            Read::NotKnown(_) => return Err(Refusal::State(StatePart::Folder)),
+        }
+        match self.load::<Owner>("owner", StatePart::Owner)? {
+            Read::Known(owner) => match owner.key.read() {
+                Ok(keys) => Ok((owner, keys)),
+                Err(_) => Err(Refusal::State(StatePart::Owner)),
+            },
+            Read::NotThere => Err(Refusal::NotClaimed),
+            Read::NotKnown(_) => Err(Refusal::State(StatePart::Owner)),
+        }
+    }
+
+    pub(crate) fn set_owner(&self, owner: &Owner) -> Result<(), Refusal> {
+        self.save("owner", owner, StatePart::Owner)
+    }
+
+    /// # Errors
+    ///
+    /// The record is missing although the machine has an owner, or it cannot be read. An order from before could then be taken twice.
+    pub fn record(&self) -> Result<Record, Refusal> {
+        match self.load("last", StatePart::LastOrder)? {
+            Read::Known(record) => Ok(record),
+            Read::NotThere | Read::NotKnown(_) => Err(Refusal::State(StatePart::LastOrder)),
+        }
+    }
+
+    pub(crate) fn set_record(&self, record: &Record) -> Result<(), Refusal> {
+        self.save("last", record, StatePart::LastOrder)
+    }
+
+    pub(crate) fn load_undo<T: DeserializeOwned>(&self) -> Result<Read<T>, Refusal> {
+        self.load("undo", StatePart::Undo)
+    }
+
+    pub(crate) fn save_undo<T: Serialize>(&self, state: &T) -> Result<(), Refusal> {
+        self.save("undo", state, StatePart::Undo)
+    }
+
+    pub(crate) fn forget_undo(&self) -> Result<(), Refusal> {
+        self.place.remove(&self.file("undo")).map_err(|_| Refusal::State(StatePart::Undo))
+    }
+
+    /// Waits until no other order is carried out, for [`PATIENCE`] at the most.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Busy`], or there can be no lock here.
+    pub fn lock(&self) -> Result<Held, Refusal> {
+        self.lock_within(PATIENCE)
+    }
+
+    pub(crate) fn lock_within(&self, patience: Duration) -> Result<Held, Refusal> {
+        let file = self.place.lock_file(&self.file("lock")).map_err(|_| Refusal::State(StatePart::Lock))?;
+        let until = Instant::now() + patience;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Held(file)),
+                Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+                Err(TryLockError::WouldBlock) => return Err(Refusal::Busy),
+                Err(TryLockError::Error(_)) => return Err(Refusal::State(StatePart::Lock)),
+            }
+        }
+    }
+
+    /// Takes the file that follows an order. The caller gets it only when it is whole and the one that the owner signed.
+    ///
+    /// # Errors
+    ///
+    /// The connection broke, it is another file, or there is no room.
+    pub(crate) fn receive(&self, from: &mut dyn io::Read, sha384: Digest, bytes: u64) -> Result<Attachment<'_>, Refusal> {
+        let path = self.file("attached");
+        let mut file = self.place.new_file(&path).map_err(|_| Refusal::NoRoom)?;
+        // from here on the file goes again when something fails
+        let attachment = Attachment { home: self, path };
+        let (mut hasher, mut left, mut buffer) = (Hasher::new(HashAlg::Sha384), bytes, vec![0; 1 << 16]);
+        while left > 0 {
+            let piece = buffer.len().min(usize::try_from(left).unwrap_or(buffer.len()));
+            let read = match from.read(&mut buffer[..piece]) {
+                Ok(0) => return Err(Refusal::Unreadable(Part::Cut)),
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(Refusal::Unreadable(Part::Cut)),
+            };
+            hasher.update(&buffer[..read]);
+            file.write_all(&buffer[..read]).map_err(|_| Refusal::NoRoom)?;
+            left -= read as u64;
+        }
+        file.sync_all().map_err(|_| Refusal::NoRoom)?;
+        let found = <[u8; 48]>::try_from(hasher.finalize().bytes).map(Digest).map_err(|_| Refusal::Unreadable(Part::File))?;
+        if found == sha384 { Ok(attachment) } else { Err(Refusal::OtherFile { found }) }
+    }
+}
+
+#[cfg(test)]
+#[path = "home_test.rs"]
+mod home_test;

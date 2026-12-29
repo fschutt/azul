@@ -52,6 +52,10 @@ pub enum No {
     OldConnection,
     /// When this connection began could not be found out.
     ConnectionNotKnown,
+    /// The time is over, and the settings from before are being put back.
+    GoesBack,
+    /// The program cannot read its own file.
+    OwnFile,
     /// The new program does not start here, or says of itself that it is another one.
     ProgramFails,
     /// The new program could not be put into its place.
@@ -67,9 +71,17 @@ pub enum No {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Looked {
     pub program: Facts,
-    /// The order before this one.
-    pub last: Last,
+    /// The last order that was more than a look. Looks do not replace it, so an app whose connection broke in the middle can ask as often as it wants.
+    pub last: LastOrder,
     pub undo: Undo,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LastOrder {
+    /// None since the machine has this owner.
+    None,
+    Was(Last),
 }
 
 /// A program about itself.
@@ -116,6 +128,9 @@ pub enum Undo {
     Waits { of: Number },
     /// Nobody said yes, and the settings from before the order are back.
     CameBack { of: Number },
+    /// Nobody said yes, and the settings from before the order could not be put back completely. The program tries again once a minute. Until then it
+    /// takes only looks and another version of itself.
+    Fails { of: Number },
 }
 
 impl OrderSet for Order {
@@ -172,3 +187,7 @@ pub fn check_new_owner(server: ServerId, owner: &OwnerKey, proof: &HexBytes) -> 
         Verdict::Unverified(_) => Err(No::NoProof),
     }
 }
+
+#[cfg(test)]
+#[path = "frame_test.rs"]
+mod frame_test;

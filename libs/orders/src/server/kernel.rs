@@ -42,7 +42,7 @@ impl Right {
 
 /// These rights as the kernel counts them: one bit for each.
 pub(crate) fn mask(rights: &[Right]) -> u64 {
-    rights.iter().flat_map(|right| right.numbers()).fold(0, |mask, number| mask | 1 << number)
+    rights.iter().flat_map(|right| right.numbers()).fold(0_u64, |mask, number| mask | 1_u64 << number)
 }
 
 /// The user that this process acts as. 0 is root.
@@ -112,8 +112,8 @@ pub fn keep_only(rights: &[Right]) -> io::Result<()> {
     let sets = [word(0), word(0), 0, word(32), word(32), 0];
     // SAFETY: plain numbers; the two structs of `capset` have the layout of version 3 and live until it returns.
     unsafe {
-        for number in (0..64).filter(|number| keep & (1 << number) == 0) {
-            if libc::prctl(libc::PR_CAPBSET_DROP, number, 0, 0, 0) != 0 {
+        for number in (0..64_u32).filter(|number| keep & (1_u64 << *number) == 0) {
+            if libc::prctl(libc::PR_CAPBSET_DROP, libc::c_ulong::from(number), 0, 0, 0) != 0 {
                 let error = io::Error::last_os_error();
                 // the kernel knows no right with this number, and none after it
                 if error.raw_os_error() == Some(libc::EINVAL) && number > 30 {
