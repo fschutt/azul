@@ -147,7 +147,7 @@ fn place<'a>(folder: &Folder, path: &'a str, folders: Folders) -> Result<(theirs
     opened.map(|at| (at, name)).map_err(|refused| match refused {
         Refused::Missing => ApiError::new(404, "there is no such file"),
         Refused::Another => ApiError::new(409, "a part of the path is no folder here"),
-        Refused::Taken | Refused::NoName | Refused::Io(_) => ApiError::new(500, refused.to_string()),
+        Refused::Taken | Refused::NoName | Refused::Git | Refused::HeldOpen | Refused::NotPossible | Refused::Io(_) => ApiError::new(500, refused.to_string()),
     })
 }
 
