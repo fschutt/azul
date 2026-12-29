@@ -2303,7 +2303,7 @@ impl SyncSession {
             .map_err(|e| blame(BeneathError::from(e)))?;
         // "Restore" gives this copy back, so it keeps the mark "from the internet" of the file.
         if super::quarantine::is_marked(&super::local::path_of(&self.setup.folder, key)) {
-            super::quarantine::mark_downloaded(&super::local::path_of(&self.setup.folder, &rel));
+            super::mark_from_elsewhere(&super::local::path_of(&self.setup.folder, &rel));
         }
         // The log only describes what the folders show ([`super::trash`]); a line that cannot be
         // written costs the description, not the copy.
