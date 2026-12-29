@@ -40,5 +40,5 @@ pub use foreign::{Copied, Copying, Foreign, LeftOut, Modes, Over, Stopped, Time,
 pub use rel::{NoRel, Rel, WhyGit, WhyNot, MOST_NAMES};
 pub use root::*;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod test_folder;
