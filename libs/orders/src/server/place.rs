@@ -9,12 +9,14 @@
 use std::{
     fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions},
     io::{self, Read as _, Write as _},
-    os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
+    os::unix::fs::{fchown, DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
 };
 
 use azlin_known::{Read, Why};
 use zeroize::Zeroizing;
+
+use super::Account;
 
 /// The files of a machine as one user owns them.
 #[derive(Clone, Debug)]
@@ -203,6 +205,10 @@ impl Place {
     ///
     /// The old file is still there.
     pub fn put(&self, path: &Path, content: &Content) -> Result<(), Why> {
+        self.put_with(path, content, &|_| Ok(()))
+    }
+
+    fn put_with(&self, path: &Path, content: &Content, before_it_has_its_name: &dyn Fn(&File) -> io::Result<()>) -> Result<(), Why> {
         let mut name = std::ffi::OsString::from(".");
         name.push(path.file_name().ok_or(Why::Refused)?);
         // a program that reads all files of a folder, for example all `*.conf`, passes this name over
@@ -211,6 +217,7 @@ impl Place {
         let mut file = self.new_file(&new)?;
         let written = file
             .write_all(&content.bytes)
+            .and_then(|()| before_it_has_its_name(&file))
             .and_then(|()| file.set_permissions(Permissions::from_mode(content.mode)))
             .and_then(|()| file.sync_all())
             .map_err(|error| why(&error))
@@ -220,6 +227,16 @@ impl Place {
             let _ = fs::remove_file(self.at(&new));
         }
         written
+    }
+
+    /// As [`Place::put`], and the file belongs to another account, for example to a service that reads its password from it. Its folder has to be ours,
+    /// so that account can change what is in the file and cannot put something else in its place.
+    ///
+    /// # Errors
+    ///
+    /// The old file is still there.
+    pub fn put_for(&self, path: &Path, content: &Content, owner: Account) -> Result<(), Why> {
+        self.put_with(path, content, &|file| fchown(file, Some(owner.user), Some(owner.group)))
     }
 
     /// Gives a file another name in a folder that is only ours, and replaces the file of that name.
