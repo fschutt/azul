@@ -2807,7 +2807,7 @@ azdrive-git-switch-gone = The branch { $branch } no longer exists. Close the lis
 azdrive-git-switch-bare = A bare repository has no working tree, so there is nothing to switch.
 azdrive-git-switch-failed = The check before switching failed: { $detail }
 azdrive-git-show-changes = Show changes
-azdrive-git-show-changes-tip = Lists the changed files
+azdrive-git-show-changes-tip = List changed files
 azdrive-git-back = Back
 azdrive-git-back-tip = Back to branches
 
