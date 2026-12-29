@@ -23,6 +23,9 @@ pub mod win;
 
 #[cfg(any(unix, windows))]
 mod foreign;
+/// The text of a link that stays in its folder.
+#[cfg(any(unix, windows))]
+mod link;
 #[cfg(any(unix, windows))]
 mod rel;
 /// The two ways out of a [`Foreign`], for the crates that start a program in it.
@@ -36,6 +39,8 @@ pub mod theirs;
 
 #[cfg(any(unix, windows))]
 pub use foreign::{Copied, Copying, Foreign, LeftOut, Modes, Over, Stopped, Time, Walk, Walked, Who};
+#[cfg(any(unix, windows))]
+pub use link::{InnerLink, NoInnerLink, WhyOut, LONGEST_LINK};
 #[cfg(any(unix, windows))]
 pub use rel::{NoRel, Rel, WhyGit, WhyNot, MOST_NAMES};
 pub use root::*;

@@ -18,7 +18,6 @@ use crate::{
         faults,
         local::{hash_bytes, path_of, BaseEntry},
         problems::{from_report, Code, Problem, ProblemList, LISTED_PER_CODE},
-        quarantine::OwnDevices,
         remote::{blob_key, blobs_prefix},
         sync_to,
         verify::{verify, VerifyReport},
@@ -158,11 +157,7 @@ impl Side {
 
     /// One pass of the engine over `store`: the report, and the list it published.
     fn pass(&self, store: &dyn RemoteStore, opts: &SyncOptions) -> (SyncReport, PassSummary) {
-        let engine = Engine::new(
-            self.state.path(),
-            self.folder.path(),
-            Box::new(OwnDevices(vec![self.device.to_string()])),
-        );
+        let engine = Engine::new(self.state.path(), self.folder.path());
         let root = self.root();
         let index = self.index();
         let (result, summary) = engine.pass(RunHooks::default(), |hooks| {

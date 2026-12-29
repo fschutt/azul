@@ -34,6 +34,7 @@ use super::{
     journal::{Intent, Journal},
     load_cache,
     local::{entry_now, path_of, stat_now},
+    made_here::{MadeHere, Origin},
     named, names,
     oplog::{Op, OpKind, OpLog},
     problems::{Code, Problem, Severity, Tally},
@@ -262,6 +263,7 @@ fn run<R: SyncRemote + ?Sized>(
     let state_dir = index_path.parent().unwrap_or_else(|| Path::new("."));
     let log = OpLog::new(state_dir);
     let journal = Journal::new(state_dir);
+    let made_here = MadeHere::beside(index_path);
     let synced: Vec<(String, super::BaseEntry)> = index
         .files
         .iter()
@@ -305,6 +307,11 @@ fn run<R: SyncRemote + ?Sized>(
             _ => false,
         };
         if restored {
+            // It came down from the drive again, into a new file without the mark of the old one.
+            match made_here.origin(&entry.hash) {
+                Origin::ThisDevice => {}
+                Origin::Elsewhere => super::quarantine::mark_downloaded(&path_of(&root.path, &key)),
+            }
             report.restored.push(key.clone());
             if let Some(now) = entry_now(&root.path, &key, &entry.hash) {
                 index.files.insert(key.clone(), now);
