@@ -81,6 +81,10 @@ pub enum Refusal {
     OtherFile { found: Digest },
     /// The attached file is larger than a program takes, or there is no room for it.
     NoRoom,
+    /// The disk of the machine takes no writing, so there is no place for the attached file.
+    ReadOnly,
+    /// The disk of the machine answered with an error when the attached file was written.
+    DiskFailed,
     /// The files in which the program keeps its owner and the last number are damaged or were changed by others. It does nothing until a person has
     /// looked at them.
     State(StatePart),
