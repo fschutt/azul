@@ -606,6 +606,32 @@ fn a_repository_comes_to_another_computer_with_its_commits_and_without_its_progr
     assert!(marker.exists(), "the trap has to spring where the repository was made");
 }
 
+/// The first line of our `config` is in a file, so everybody can write it. First only this file is on the drive, and it comes as an ordinary one. Then the
+/// drive gets the rest of the repository.
+#[test]
+fn a_config_of_the_drive_with_our_first_line_is_not_taken_for_ours() {
+    let store = S3Bucket::new();
+    let (a, b) = (Node::new("A"), Node::new("B"));
+    let config = format!("{}\tfsmonitor = touch started\n", azlin_foreign_folder::carried::Layout::default().text());
+    a.write("design/config", config.as_bytes());
+    a.pass(&store);
+    b.pass(&store);
+    assert_eq!(b.read("design/config").as_deref(), Some(config.as_bytes()));
+
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    a.write("design/HEAD", b"ref: refs/heads/main\n");
+    a.write("design/refs/heads/main", format!("{commit}\n").as_bytes());
+    a.write(&format!("design/objects/01/{}", &commit[2..]), b"\x78\x01 and the rest of the object");
+    a.pass(&store);
+    assert!(drive_index(&store).files.contains_key("design/HEAD"));
+    for _ in 0..2 {
+        let (_, summary) = b.pass(&store);
+        let told: Vec<_> = summary.problems.problems.iter().map(|p| (p.code, p.key.as_str())).collect();
+        assert_eq!(told, [(Code::RepositoryHeld, "design")]);
+        assert_eq!(b.tree().into_keys().collect::<Vec<_>>(), ["design/config"]);
+    }
+}
+
 /// The folder has nearly all of a repository, and the drive renames the last part of it.
 #[test]
 fn a_folder_that_the_drive_renames_completes_no_repository() {
