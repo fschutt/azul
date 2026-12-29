@@ -857,7 +857,11 @@ impl Checker<'_> {
         // a job of another system does not run here at all
         let here = self.target.platform.as_ref().is_some_and(|platform| platform.os == Os::Linux);
         let Some(root) = self.root.filter(|_| here) else { return };
-        for from in cargo_git::needed(root, &self.folder, command, sub) {
+        let repositories = match cargo_git::needed(root, &self.folder, command, sub) {
+            Ok(repositories) => repositories,
+            Err(why) => return self.add(site, Need::Program, "cargo", Verdict::Unsure, format!("whether its packages come from git is not known: {why}")),
+        };
+        for from in repositories {
             let more = if from.packages > 1 { format!(" and {} more", from.packages - 1) } else { String::new() };
             let note = format!("{}{more} of Cargo.lock come from {}, and the cargo of the store takes packages from a registry only", from.package, from.address);
             self.add_apart(site, "cargo", note, Apart::Git(from));
