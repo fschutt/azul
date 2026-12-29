@@ -27,6 +27,14 @@ pub mod android;
 #[cfg(target_os = "ios")]
 pub mod apple;
 
+/// What the log says of an address another app opened this one with: its scheme.
+///
+/// The address of a sign-in has its code in it (`name://done?code=...`), the one of a file its name.
+#[cfg(any(target_os = "ios", all(target_os = "android", feature = "jni"), test))]
+fn told(address: &str) -> &str {
+    address.split_once(':').map_or("no scheme", |(scheme, _)| scheme)
+}
+
 /// Take the requests that wait for a handler and now have one. Event-loop thread.
 #[must_use]
 pub fn take_deliveries() -> Vec<OpenDelivery> {
@@ -73,3 +81,7 @@ pub fn pump<W: PlatformWindow>(window: &mut W) -> ProcessEventResult {
 pub fn has_held() -> bool {
     process_app::services().is_some_and(|services| services.open.held() > 0)
 }
+
+#[cfg(test)]
+#[path = "mod_test.rs"]
+mod tests;
