@@ -2541,6 +2541,17 @@ class AndroidIdentityTest(unittest.TestCase):
         self.assertEqual(asked.count("POST_NOTIFICATIONS"), 1)
         self.assertNotIn("USE_BIOMETRIC", asked)
 
+    def test_no_file_or_setting_of_an_app_goes_into_a_backup_or_to_a_new_phone(self):
+        root, _, _, files = self.render("AzMail")
+        space = "{http://schemas.android.com/apk/res/android}"
+        application = root.find("application")
+        self.assertEqual(application.get(space + "allowBackup"), "false")
+        self.assertEqual(application.get(space + "dataExtractionRules"), "@xml/azul_data_rules")
+        rules = ElementTree.fromstring(files["res/xml/azul_data_rules.xml"])
+        domains = {prefix + name for prefix in ("", "device_") for name in ("root", "file", "database", "sharedpref")} | {"external"}
+        for way in ("cloud-backup", "device-transfer"):
+            self.assertEqual({(e.tag, e.get("domain"), e.get("path")) for e in rules.find(way)}, {("exclude", name, ".") for name in domains}, way)
+
     def test_an_app_that_is_not_ours_keeps_the_permissions_of_the_template(self):
         root, asked, label, _ = self.render("AzCalculator", environment={"AZ_ANDROID_PERMISSIONS": "android.permission.CAMERA"})
         self.assertEqual((root.get("package"), label), ("org.example.none", "none"))
@@ -2842,7 +2853,7 @@ class PublishTest(unittest.TestCase):
                 names = t.getnames()
                 self.assertEqual(sorted({n.split("/")[0] for n in names}), ["Azlin Widgets.app", "README-macOS.txt", "unquarantine.sh"])
                 self.assertEqual(t.getmember("Azlin Widgets.app/Contents/MacOS/AzWidgets").mode, 0o755)
-                self.assertIn(b'exec open "./Azlin Widgets.app"', t.extractfile("unquarantine.sh").read())
+                self.assertIn(b"\napp='./Azlin Widgets.app'\n", t.extractfile("unquarantine.sh").read())
             with tarfile.open(out / "AzWidgets-linux.tar.gz") as t:
                 self.assertEqual(t.getmember("AzWidgets-linux").mode, 0o755)
                 entry = t.extractfile("share/applications/io.azlin.widgets.desktop").read().decode("utf-8")
@@ -2870,6 +2881,49 @@ class PublishTest(unittest.TestCase):
             (root / "demoapps-x" / "demos-out" / "AzWidgets-macos.app.tar.gz").unlink()
             with self.assertRaises(app_meta.MetaError):
                 demo_publish.assemble(root, pathlib.Path(d) / "release", "0.2.0", "abc")
+
+    def unquarantine(self, change):
+        """Unpacks the macOS download of AzWidgets beside a program of somebody else, lets `change` touch the folder, and starts unquarantine.sh.
+        Two small programs write down what `xattr` and `open` were asked for."""
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            demo_publish.assemble(self.run_dir(d, ["AzWidgets-macos"]), d / "release", "0.2.0", "abc")
+            downloads, programs = d / "Downloads", d / "programs"
+            (downloads / "Invoice.app").mkdir(parents=True)
+            (downloads / "Invoice.app" / "run").write_bytes(b"of a stranger")
+            with tarfile.open(d / "release" / "AzWidgets-macos.tar.gz") as t:
+                t.extractall(downloads, filter="tar")
+            programs.mkdir()
+            for name in ("xattr", "open"):
+                (programs / name).write_text(f"#!/bin/bash\nprintf '%s\\n' \"{name} $*\" >> '{d}/calls'\n")
+                (programs / name).chmod(0o755)
+            change(downloads)
+            done = subprocess.run(["bash", str(downloads / "unquarantine.sh")], env={"PATH": f"{programs}:{os.environ['PATH']}"},
+                                  capture_output=True, text=True, timeout=60)
+            calls = d / "calls"
+            return done.returncode, calls.read_text().splitlines() if calls.exists() else [], done.stderr
+
+    def test_the_mark_goes_from_the_app_of_the_download_and_from_no_other_file(self):
+        self.assertEqual(self.unquarantine(lambda downloads: None),
+                         (0, ["xattr -dr com.apple.quarantine ./Azlin Widgets.app", "open ./Azlin Widgets.app"], ""))
+
+    def test_an_app_that_somebody_changed_keeps_its_mark(self):
+        app = "Azlin Widgets.app/Contents"
+        def other_app(downloads):
+            (downloads / "Azlin Widgets.app").rename(downloads / "old")
+            (downloads / "Azlin Widgets.app").symlink_to("Invoice.app")
+        changes = {
+            "another program": lambda downloads: (downloads / app / "MacOS" / "AzWidgets").write_bytes(b"of a stranger"),
+            "one file more": lambda downloads: (downloads / app / "MacOS" / "more").write_bytes(b"of a stranger"),
+            "a link more": lambda downloads: (downloads / app / "MacOS" / "more").symlink_to("/bin/sh"),
+            "one file less": lambda downloads: (downloads / app / "Info.plist").unlink(),
+            "another app under the name": other_app,
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                code, calls, said = self.unquarantine(change)
+                self.assertEqual((code, calls), (1, []), said)
+                self.assertIn("Unpack the download again", said)
 
     def test_a_phone_file_is_shipped_as_it_is_and_the_listing_names_every_asset(self):
         with tempfile.TemporaryDirectory() as d:

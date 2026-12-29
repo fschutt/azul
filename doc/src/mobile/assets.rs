@@ -30,7 +30,7 @@ use crate::settings::ToolSettings;
 /// Bumped whenever an embedded file changes in a way that must invalidate an
 /// already-materialized cache. Cheap insurance: the directory name carries it,
 /// so a stale cache is never read, only orphaned.
-const ASSET_REVISION: &str = "2";
+const ASSET_REVISION: &str = "3";
 
 /// `(relative path, contents, executable)`
 const ASSETS: &[(&str, &str, bool)] = &[
@@ -77,6 +77,21 @@ const ASSETS: &[(&str, &str, bool)] = &[
     (
         "scripts/android/res/values-night-v31/azul_theme.xml",
         include_str!("../../../scripts/android/res/values-night-v31/azul_theme.xml"),
+        false,
+    ),
+    (
+        "scripts/android/res/values-v33/azul_theme.xml",
+        include_str!("../../../scripts/android/res/values-v33/azul_theme.xml"),
+        false,
+    ),
+    (
+        "scripts/android/res/values-night-v33/azul_theme.xml",
+        include_str!("../../../scripts/android/res/values-night-v33/azul_theme.xml"),
+        false,
+    ),
+    (
+        "scripts/android/res/xml/azul_data_rules.xml",
+        include_str!("../../../scripts/android/res/xml/azul_data_rules.xml"),
         false,
     ),
     (
