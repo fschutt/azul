@@ -1,12 +1,14 @@
 # scripts/workspace_test_members.txt — every workspace member, and who tests it.
 #
 # Read by scripts/workspace_test_coverage.sh, which FAILS if a member appears in
-# neither list. Cargo makes a path dependency of a member into a member too, so
+# no list. Cargo makes a path dependency of a member into a member too, so
 # this file catches crates nobody deliberately "added" (that is how the four
 # webrender crates arrived).
 #
-#   tested:   <name>   # the CI job that runs its tests
-#   no-tests: <name>   # why it has none — the script counts #[test] to check
+#   tested:    <name>   # the CI job that runs its tests
+#   no-tests:  <name>   # why it has none — the script counts #[test] to check
+#   kept-back: <name>   # an app that people do not get from us (`kept_back` in apps/offered.toml): it has to
+#                       # compile, and its tests may be in no job. For any other member the line is an error
 #
 # Written 2026-08-20, when azul-paint (3 tests), azul-writer (16) and webrender
 # (96) were in no job at all.
@@ -26,9 +28,9 @@ tested: azul-doc                # azul_doc_tests (`--bins`: azul-doc has NO lib 
 # ── demo apps that carry real assertions
 # "dll_tests" here names the three jobs that replaced the one oversized job:
 # dll_tests (the DLL + C-ABI + first apps), azlin_tests and app_tests.
-tested: azlin-paint              # dll_tests (reuses that job's azul-dll build)
+kept-back: azlin-paint              # dll_tests (reuses that job's azul-dll build)
 tested: azlin-selftest           # dll_tests (the QA self-test app: the report's numbered parts, the rendered rows; no window)
-tested: azlin-maps               # dll_tests (the arrow-button projection math, pan_tests)
+kept-back: azlin-maps               # dll_tests (the arrow-button projection math, pan_tests)
 tested: azlin-writer             # dll_tests (ditto)
 tested: azlin-review             # dll_tests (the WAV writer: header/sample-count and clipping)
 tested: azlin-companion          # dll_tests (the phone companion: layout numbers, the pad's gestures and scene, strings, the simulator's Mac; no window)
@@ -65,7 +67,7 @@ tested: azlin-workspace-testbeds # workspace_testbeds, app_tests (the simulators
 tested: azlin-workspace-signer # workspace_testbeds (the signing service of the Domain Connect links: RS256, the allow-list, the key records, the return page; no libazul)
 tested: azlin-bridge          # dll_tests (IMAP / SMTP / WebDAV sessions on an in-memory drive, the mail store, UIDs, MIME, the limits; no libazul)
 tested: azlin-appkit          # dll_tests (switches, data layout, settings file, shortcuts, file jobs)
-tested: azlin-calculator         # dll_tests (decimals, the expression engine, programmer ops, units, dates, history, the key model)
+kept-back: azlin-calculator         # dll_tests (decimals, the expression engine, programmer ops, units, dates, history, the key model)
 tested: azlin-contacts           # dll_tests (the photo, the window's ids)
 tested: azlin-contacts-core   # dll_tests (vCard 3.0 / 4.0, the contact model, sorting, duplicates and merge, the file layout; no libazul)
 tested: azlin-dav-core        # counted_tests (contacts and calendars from a server: the sync, vCard and iCalendar edits, discovery; no libazul)
@@ -80,9 +82,9 @@ tested: azlin-app-identity    # counted_tests (an app's id and icon, and the cer
 tested: azlin-password-core   # dll_tests (the vault container, key slots, the database on turso in memory, merge of two copies, device key and the keychain fake, the upgrade of the JSON file, hostile files; no libazul)
 tested: azlin-setup              # dll_tests (the steps, the components, the simulated copying, the command line)
 tested: azlin-notes              # dll_tests (the note model, Markdown round trip, front matter, storage jobs)
-tested: azlin-videocut           # dll_tests (edits + undo, compositor, export, decode plan, storage, switches)
+kept-back: azlin-videocut           # dll_tests (edits + undo, compositor, export, decode plan, storage, switches)
 tested: azlin-show               # dll_tests (the deck model: layouts, z-order, groups, the show, deck.json)
-tested: azlin-photo              # dll_tests (the raster core: blend modes, tiles, brush, selections, undo; the view, the tools, files, args)
+kept-back: azlin-photo              # dll_tests (the raster core: blend modes, tiles, brush, selections, undo; the view, the tools, files, args)
 tested: azlin-sheets             # dll_tests (the engine trait on a fake, the IronCalc adapter, the worker, the UI model)
 tested: azlin-tasks              # dll_tests (quick-add parser, repeat rules, smart lists, task files)
 tested: azlin-pim             # dll_tests (dates, RRULE, repeats, content lines, addresses, search, initials, the task store)
@@ -132,18 +134,18 @@ tested: azlin-webauthn        # app_tests
 tested: azlin-termkit         # dll_tests (the VT parser, panes, sessions, the sample screens)
 tested: azlin-builder            # dll_tests (its lib; its page is also tested by scripts/debugger-ui/builder-dnd-*.mjs)
 tested: azlin-widgets            # dll_tests (the video page's helpers)
-tested: azlin-dashboard          # dll_tests (the generated orders, their texts and values, edit validation, the table glue)
-tested: azlin-term               # dll_tests (VT state -> the view's screen, sessions and recordings, tabs, the data callback)
-tested: azlin-pdf                # dll_tests (zoom, the page strip, size labels, render widths, the page cache, search, recent documents)
-tested: azlin-clock              # dll_tests (alarm occurrences incl. DST, the timer state machine, laps, zones, the OS schedule, tones)
-tested: azlin-reader             # dll_tests (EPUB container / package / TOC, the content policy, pages and positions, the library files)
-tested: azlin-music              # dll_tests (the library, the play queue, playlists, the sample tones, the folder scan, the songs table)
-tested: azlin-player             # dll_tests (the history and resume positions, the picture / sound sync rule, the controls' auto-hide)
-tested: azlin-code               # dll_tests (the piece table, the incremental highlighter, find / replace, the workspace model)
-tested: azlin-password-manager               # dll_tests (the vault file crypto, TOTP vectors, import, generator, audit, the vault files on a drive)
-tested: azlin-monitor            # dll_tests (the history ring, rates, sorting, the filter, the sample machine, the tick plan)
-tested: azlin-news               # dll_tests (RSS / Atom / JSON Feed parsing incl. malformed feeds, OPML round trip, read state, refresh merge, the reader view)
-tested: azlin-erp                # dll_tests (money, depreciation schedules, record files, CSV mapping, the view-JSON interpreter, reports)
+kept-back: azlin-dashboard          # dll_tests (the generated orders, their texts and values, edit validation, the table glue)
+kept-back: azlin-term               # dll_tests (VT state -> the view's screen, sessions and recordings, tabs, the data callback)
+kept-back: azlin-pdf                # dll_tests (zoom, the page strip, size labels, render widths, the page cache, search, recent documents)
+kept-back: azlin-clock              # dll_tests (alarm occurrences incl. DST, the timer state machine, laps, zones, the OS schedule, tones)
+kept-back: azlin-reader             # dll_tests (EPUB container / package / TOC, the content policy, pages and positions, the library files)
+kept-back: azlin-music              # dll_tests (the library, the play queue, playlists, the sample tones, the folder scan, the songs table)
+kept-back: azlin-player             # dll_tests (the history and resume positions, the picture / sound sync rule, the controls' auto-hide)
+kept-back: azlin-code               # dll_tests (the piece table, the incremental highlighter, find / replace, the workspace model)
+kept-back: azlin-password-manager               # dll_tests (the vault file crypto, TOTP vectors, import, generator, audit, the vault files on a drive)
+kept-back: azlin-monitor            # dll_tests (the history ring, rates, sorting, the filter, the sample machine, the tick plan)
+kept-back: azlin-news               # dll_tests (RSS / Atom / JSON Feed parsing incl. malformed feeds, OPML round trip, read state, refresh merge, the reader view)
+kept-back: azlin-erp                # dll_tests (money, depreciation schedules, record files, CSV mapping, the view-JSON interpreter, reports)
 tested: azlin-erp-core        # azlin_tests (the registry, the database trait and its in-memory shell, the scene envelope, the limits; no libazul)
 tested: azlin-erp-glue        # azlin_tests (the tool context and registry, the ledger shells, the testkit; no libazul)
 tested: azlin-erp-sync        # azlin_tests (the hybrid logical clock, the change file and its envelope, the folder keys, the shells; no libazul)
