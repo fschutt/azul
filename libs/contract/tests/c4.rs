@@ -1231,6 +1231,7 @@ const NOT_SIGNED: &[(&str, &str)] = &[
         "azlin-space-entry-hash-v1",
         "hash: an entry of the log of a space",
     ),
+    ("azlin-space-version-v1", "hash: a version of a file"),
     ("azlin-spaces-capability-v1", "hash: a capability"),
     ("azlin-spaces-entry-v1", "hash: an entry of a space chain"),
     ("azlin-spaces-state-v1", "hash: the state of a space"),
