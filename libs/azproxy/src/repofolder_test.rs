@@ -117,3 +117,22 @@ fn a_folder_that_the_person_reached_by_a_link_of_their_own_is_fine() {
     RepoFolder::open(&dir.path().join("site")).unwrap().write("a", b"x", Readers::Everybody).unwrap();
     assert_eq!(names(&dir.path().join("repo")), ["a"]);
 }
+
+/// `azproxy package` works in folders that others filled. A call that takes a path would go through their links, so its code has none for writing;
+/// what is the person's own (the keys, the clean-up files) lies in the folder of azproxy and is written by `perm::write_file`.
+#[test]
+fn the_package_command_has_no_other_way_to_write() {
+    let calls = ["fs::write(", "fs::copy(", "fs::rename(", "create_dir", "remove_dir", "remove_file", "File::create", "OpenOptions"];
+    let mut found = Vec::new();
+    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/package")).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        if !name.ends_with(".rs") || name.ends_with("_test.rs") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let code = text.split("#[cfg(test)]").next().unwrap();
+        found.extend(code.lines().filter(|line| calls.iter().any(|call| line.contains(call)) && !line.contains("home.dir()")).map(|line| format!("{name}: {}", line.trim())));
+    }
+    assert!(found.is_empty(), "write through RepoFolder: {found:#?}");
+}
