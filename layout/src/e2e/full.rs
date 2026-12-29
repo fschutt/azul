@@ -11712,6 +11712,10 @@ fn e2e_hex_decode(text: &str) -> Option<Vec<u8>> {
 #[path = "passkey_mock_test.rs"]
 mod passkey_mock_test;
 
+#[cfg(test)]
+#[path = "colour_values_test.rs"]
+mod colour_values_test;
+
 /// Applies one `{"op": "mock", "set": {...}}` step to the request mock store.
 fn apply_mock_set(set: &serde_json::Value) -> Result<(), String> {
     use azul_layout::request::mock;
@@ -19946,14 +19950,14 @@ fn parse_json_to_default_value(
             serde_json::Value::String(text) => {
                 let hex = text.strip_prefix('#').unwrap_or(text.as_str());
                 if hex.len() >= 6 {
-                    let r = u8::from_str_radix(&hex[0..2], 16)
+                    let r = u8::from_str_radix(hex.get(0..2).unwrap_or_default(), 16)
                         .map_err(|_| format!("invalid color: {text}"))?;
-                    let g = u8::from_str_radix(&hex[2..4], 16)
+                    let g = u8::from_str_radix(hex.get(2..4).unwrap_or_default(), 16)
                         .map_err(|_| format!("invalid color: {text}"))?;
-                    let b = u8::from_str_radix(&hex[4..6], 16)
+                    let b = u8::from_str_radix(hex.get(4..6).unwrap_or_default(), 16)
                         .map_err(|_| format!("invalid color: {text}"))?;
                     let a = if hex.len() >= 8 {
-                        u8::from_str_radix(&hex[6..8], 16).unwrap_or(255)
+                        u8::from_str_radix(hex.get(6..8).unwrap_or_default(), 16).unwrap_or(255)
                     } else {
                         255
                     };
@@ -20335,14 +20339,14 @@ fn parse_default_value(
             // Accept #rrggbb or #rrggbbaa hex strings
             let hex = value.strip_prefix('#').unwrap_or(value);
             if hex.len() == 6 || hex.len() == 8 {
-                let r = u8::from_str_radix(&hex[0..2], 16)
+                let r = u8::from_str_radix(hex.get(0..2).unwrap_or_default(), 16)
                     .map_err(|e| format!("invalid color: {e}"))?;
-                let g = u8::from_str_radix(&hex[2..4], 16)
+                let g = u8::from_str_radix(hex.get(2..4).unwrap_or_default(), 16)
                     .map_err(|e| format!("invalid color: {e}"))?;
-                let b = u8::from_str_radix(&hex[4..6], 16)
+                let b = u8::from_str_radix(hex.get(4..6).unwrap_or_default(), 16)
                     .map_err(|e| format!("invalid color: {e}"))?;
                 let a = if hex.len() == 8 {
-                    u8::from_str_radix(&hex[6..8], 16)
+                    u8::from_str_radix(hex.get(6..8).unwrap_or_default(), 16)
                         .map_err(|e| format!("invalid color: {e}"))?
                 } else {
                     255
@@ -27510,11 +27514,11 @@ fn serve_debug_event(
                 .and_then(|bg_str| {
                     let hex = bg_str.strip_prefix('#').unwrap_or(bg_str);
                     if hex.len() >= 6 {
-                        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-                        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-                        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                        let r = u8::from_str_radix(hex.get(0..2).unwrap_or_default(), 16).ok()?;
+                        let g = u8::from_str_radix(hex.get(2..4).unwrap_or_default(), 16).ok()?;
+                        let b = u8::from_str_radix(hex.get(4..6).unwrap_or_default(), 16).ok()?;
                         let a = if hex.len() >= 8 {
-                            u8::from_str_radix(&hex[6..8], 16).unwrap_or(255)
+                            u8::from_str_radix(hex.get(6..8).unwrap_or_default(), 16).unwrap_or(255)
                         } else {
                             255
                         };
