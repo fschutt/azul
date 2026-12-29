@@ -154,7 +154,7 @@ fn a_job_gets_the_rules_of_the_run_and_guesses_none() {
 
 #[test]
 fn the_hosts_of_the_workflows_are_open_only_where_no_azci_json_was_ever_approved() {
-    let loaded = |file, known, shut| Loaded { file, known, shut, ..Loaded::default() }.takes_derived();
+    let loaded = |file, known, shut| Loaded { file, known, shut, ..Loaded::<Rules>::default() }.takes_derived();
     assert!(loaded(HasFile::No, HasFile::No, None) && loaded(HasFile::No, HasFile::No, Some(Shut::NoRecord)));
     // a job that takes the file away does not get another set of hosts for it
     assert!(!loaded(HasFile::No, HasFile::Yes, None) && !loaded(HasFile::Yes, HasFile::No, Some(Shut::NoRecord)));

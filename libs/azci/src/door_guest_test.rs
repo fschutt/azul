@@ -137,7 +137,7 @@ fn a_native_step_finds_the_door_in_its_variables() {
     let (store, mut facts) = (Store::open_at(root.join("store")).unwrap(), Facts::default());
     facts.set("repository", "acme/site".to_string());
     let ask = Opening { store: &store, root: &root, clone: &root, facts: &facts, workflow: "ci.yml", job: "build", work: Work::File("ci.yml"), permissions: crate::github_rights::Rights::Unsaid, no_login: false, has_engine: true, away: false, seconds: 60, native: true };
-    let (keeper, packed, names) = Keeper::with(&ask, &mut Values::new(), Loaded::default(), false).unwrap();
+    let (keeper, packed, names) = Keeper::with(&ask, &mut Values::new(), Loaded::<crate::azci_json::Rules>::default().of_job(&build()), false).unwrap();
     assert!(keeper.answers() && names == ["GITHUB_TOKEN"] && !packed.is_empty());
     let folder = root.join("job");
     fs::create_dir_all(&folder).unwrap();

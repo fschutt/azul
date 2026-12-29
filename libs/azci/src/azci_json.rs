@@ -1237,7 +1237,6 @@ impl Rules {
         self.asks.iter().find_map(|ask| if let Ask::Native(limits) = ask { Some(*limits) } else { None })
     }
 
-
     /// Who answers for GitHub.
     pub fn github(&self) -> Answer {
         self.asks.iter().find_map(|ask| if let Ask::Github(answer) = ask { Some(*answer) } else { None }).unwrap_or_default()

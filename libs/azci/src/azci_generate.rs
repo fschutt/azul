@@ -957,7 +957,7 @@ pub fn read_files(root: &Path, files: &[PathBuf], origin: Option<&str>) -> Resul
 impl Found {
     /// The jobs that azci.json has a line for, with their hosts.
     fn jobs(&self) -> impl Iterator<Item = (&str, &str, &Reasons)> {
-        self.hosts.iter().filter_map(|(who, hosts)| match who {
+        self.hosts.iter().filter_map(move |(who, hosts)| match who {
             Who::Job { file, job } if !self.called.contains(file) => Some((file.as_str(), job.as_str(), hosts)),
             Who::Job { .. } | Who::Command => None,
         })
