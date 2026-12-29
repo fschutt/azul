@@ -138,7 +138,8 @@
 //!   waiting room and print `AZMEET_LINK <link>` on stdout (`--screen call` does the same;
 //!   `--screen waiting` stops in the new meeting's waiting room, or in a preview of one when no
 //!   meeting server answers).
-//! - `--join <link>` (`AZMEET_JOIN`): join that meeting at start, without the waiting room.
+//! - `--join <link>` (`AZMEET_JOIN`): join that meeting at start, without the waiting room. When AzMeet is open already, its window
+//!   opens the meeting's waiting room (`wish.rs`).
 //! - `--waiting-room` (`AZMEET_WAITING_ROOM=1`): with `--join` / `--autocreate`, stop in the
 //!   waiting room (stdout `AZMEET_WAITING <link>`) until "Join now" / "Start meeting" is clicked.
 //! - `--relay <off|default|azlin|url>` (`AZMEET_RELAY`): this run's relay, over the one picked in
@@ -255,6 +256,7 @@ mod ui_record;
 mod ui_transcribe;
 mod video_wire;
 mod watch;
+mod wish;
 mod write_notes;
 // The app by concern (each reads the crate root with `use super::*`).
 mod call_audio;
@@ -3303,7 +3305,8 @@ fn start_rooms(worker: String, from: &str) {
         "AZMEET_TRANSPORT {}",
         rooms::transport_label(&relay, relay_only())
     );
-    let holder = files_root().and_then(|root| one_program::hold_or_end("AzMeet", root, "meet"));
+    let wish = wish::Wish::of_start(launch_args(), |var| std::env::var(var).ok());
+    let holder = files_root().and_then(|root| one_program::hold_or_hand_over("AzMeet", root, "meet", &wish.text()));
     let mut me = MeetState::new(&name, make_kit());
     me.holder = holder;
     let room = room_at_start(worker.clone(), relay.clone(), from);

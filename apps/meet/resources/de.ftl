@@ -36,6 +36,7 @@ azmeet-copy-link = Link kopieren
 azmeet-share-link = Link teilen
 azmeet-share-link-title = Einladung in meinen AzMeet-Raum
 azmeet-open-busy = Verlassen Sie zuerst diese Besprechung, um den Link eines anderen Raums zu öffnen.
+azmeet-open-other-server = Diese Besprechung ist auf { $server }. Beenden Sie AzMeet und treten Sie dann erneut bei.
 azmeet-your-safety-code = Ihr Sicherheitscode
 azmeet-compare-codes = Vergleichen Sie Ihren Code mit dem, den jedes Mitglied für Sie sieht, und umgekehrt. Stimmen beide überein, bestätigen Sie das Mitglied.
 azmeet-members-count = Mitglieder ({ $count })
