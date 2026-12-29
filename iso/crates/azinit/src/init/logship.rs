@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use azlin_proto::hrana::{HranaError, Stmt};
+use azlin_proto::Secret;
 
 use super::ring::{Level, Record};
 use crate::contract::started::{LogDatabase, LogSettings, Started};
@@ -60,20 +61,21 @@ pub fn settings_of(text: &str) -> Option<LogSettings> {
 }
 
 /// A token that is not empty.
-fn token(read: Option<String>) -> Option<azlin_proto::Secret<String>> {
-    let read = read?.trim().to_string();
-    (!read.is_empty()).then(|| read.into())
+fn token(read: Option<Secret<String>>) -> Option<Secret<String>> {
+    let read = read?;
+    let text = read.expose().trim();
+    (!text.is_empty()).then(|| text.into())
 }
 
 /// The values of node.toml that logship is made of, as far as they read.
 #[derive(Default)]
 struct Found {
     node_id: Option<i64>,
-    control_token: Option<String>,
+    control_token: Option<Secret<String>>,
     control_url: Option<String>,
     control_roots: Vec<String>,
     logs_address: Option<String>,
-    logs_token: Option<String>,
+    logs_token: Option<Secret<String>>,
 }
 
 impl Found {
@@ -84,13 +86,13 @@ impl Found {
         let logs = |key: &str| text(t.get("logs").and_then(|v| v.get(key)));
         Found {
             node_id: t.get("node_id").and_then(toml::Value::as_integer),
-            control_token: text(t.get("control_token")),
+            control_token: text(t.get("control_token")).map(Secret::new),
             control_url: text(t.get("control_url")),
             control_roots: roots
                 .map(|a| a.iter().filter_map(|r| text(Some(r))).collect())
                 .unwrap_or_default(),
             logs_address: logs("address"),
-            logs_token: logs("token"),
+            logs_token: logs("token").map(Secret::new),
         }
     }
 
@@ -113,10 +115,10 @@ impl Found {
             };
             match (heading, key.trim()) {
                 ("", "node_id") => found.node_id = value.parse().ok(),
-                ("", "control_token") => found.control_token = quoted(),
+                ("", "control_token") => found.control_token = quoted().map(Secret::new),
                 ("", "control_url") => found.control_url = quoted(),
                 ("[logs]", "address") => found.logs_address = quoted(),
-                ("[logs]", "token") => found.logs_token = quoted(),
+                ("[logs]", "token") => found.logs_token = quoted().map(Secret::new),
                 _ => {}
             }
         }
