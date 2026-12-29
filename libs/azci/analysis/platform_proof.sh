@@ -3,14 +3,14 @@
 # and line it prints is measured on the runner that printed it; each line starts with PLATPROOF.
 #   bash libs/azci/analysis/platform_proof.sh <headless|window>
 # headless: the program without a window (what a node is): the build, every test of the crate, the version and the report of the machine, the
-#           setup of its Wasmer, the end-to-end smoke of jobs in a guest (smoke.sh), one job of a workflow natively and one in a guest
+#           first job with its Wasmer, the end-to-end smoke of jobs in a guest (smoke.sh), one job of a workflow natively and one in a guest
 #           (job_smoke.sh), the regress cases (regress_run.sh, Linux and macOS arm64), a Mac as a node of its own sshd on the loopback (macOS
 #           only), the checks of demo_apps.py. On Windows only what has no
 #           Wasmer: the build, the tests and the static commands.
 # window:   the program with its window (azul linked in) and the mesh: the build, and the version.
 # Both phases put the file they built into azci-out/bin (azci-<triple> for the headless one, azci-window-<triple> for the window one),
 # with its version, size and sha384 printed; both are built with the feature mesh, so a Mac that runs one is a member of the mesh.
-# The output of each step is in azci-out/platform.
+# The output of each step is in azci-out/platform. The proof goes on after a step that failed, and ends with 1 then.
 set -u
 test -n "${CI:-}" || { echo "for CI runners only: it lets a key of its own in by ssh"; exit 1; }
 PHASE=${1:-headless}
@@ -18,6 +18,11 @@ HERE="$PWD"
 OUT="$HERE/azci-out/platform"
 mkdir -p "$OUT"
 note() { echo "PLATPROOF $*"; }
+bad=0
+ended() { # ended <what> <its exit code> [<more>]
+  note "$1 exit $2${3:+ $3}"
+  [ "$2" = 0 ] || bad=1
+}
 now() { date +%s; }
 cap() { local seconds=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout "$seconds" "$@"; else "$@"; fi; }
 export CARGO_TERM_COLOR=never
@@ -66,7 +71,7 @@ s=$(now)
 cargo test --profile $PROFILE -p azlin-azci --no-default-features --features metrics-db,mesh,test-hooks --no-fail-fast > "$OUT/test.txt" 2>&1
 code=$?
 passed=$(grep -h '^test result:' "$OUT/test.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
-note "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(grep -cE '^error(\[|: could not compile)' "$OUT/test.txt")"
+ended tests "$code" "seconds $(( $(now) - s )): $passed; compile errors $(grep -cE '^error(\[|: could not compile)' "$OUT/test.txt")"
 grep -E '^test .* FAILED$' "$OUT/test.txt" | head -n 40 | sed 's/^/PLATPROOF /'
 grep -E '^error' -A12 "$OUT/test.txt" | head -n 60
 
@@ -80,29 +85,28 @@ done
 
 if [ "$KIND" = Windows ]; then
   note "no Wasmer for Windows in the store of AzCI: the steps that need it did not run"
-  exit 0
+  exit "$bad"
 fi
 
-# Wasmer: its release for this system, or the message that says there is none
+# Wasmer: the first job of this azci brings the one it pins for this system from the tool store, or says that there is none
 W="${RUNNER_TEMP:-$HOME}/azci-platform"
-mkdir -p "$W/nomaster"
-echo '{"format":1,"tools":[],"tables":{}}' > "$W/nomaster/index.json"
-export AZCI_HOME="$W/home" AZLIN_CI_RUNS="$W/runs" AZCI_MASTER_URL="$W/nomaster"
+mkdir -p "$W/first"
+export AZCI_HOME="$W/home" AZLIN_CI_RUNS="$W/runs"
 s=$(now)
-cap 600 "$AZCI" setup > "$OUT/setup.txt" 2>&1
+( cd "$W/first" && git init -q && echo first > input.txt && git add input.txt && AZCI_ENGINE=binary cap 600 "$AZCI" run --attach -- true ) > "$OUT/first-job.txt" 2>&1
 code=$?
-note "setup exit $code seconds $(( $(now) - s )): $(tail -n 3 "$OUT/setup.txt" | tr '\n' ' ' | cut -c1-300)"
+ended "first job" "$code" "seconds $(( $(now) - s )): $(tail -n 3 "$OUT/first-job.txt" | tr '\n' ' ' | cut -c1-300)"
 if [ "$code" != 0 ]; then
-  note "no Wasmer here: the steps that need it did not run"
+  note "no job runs here: the steps that need one did not run"
 else
   cap 1500 bash libs/azci/smoke.sh "$AZCI" > "$OUT/smoke.txt" 2>&1
-  note "smoke.sh exit $? ($(grep -c '^==' "$OUT/smoke.txt") sections); last lines: $(tail -n 3 "$OUT/smoke.txt" | tr '\n' ' ' | cut -c1-300)"
+  ended smoke.sh $? "($(grep -c '^==' "$OUT/smoke.txt") sections); last lines: $(tail -n 3 "$OUT/smoke.txt" | tr '\n' ' ' | cut -c1-300)"
   cap 1500 bash libs/azci/analysis/job_smoke.sh "$AZCI" > "$OUT/job-smoke.txt" 2>&1
-  note "job_smoke.sh exit $?"
+  ended job_smoke.sh $?
   grep '^SMOKE' "$OUT/job-smoke.txt" | head -n 12 | sed 's/^/PLATPROOF /'
   cap 2400 bash libs/azci/analysis/regress_run.sh "$AZCI" > "$OUT/regress.txt" 2>&1
-  note "regress_run.sh exit $?"
-  grep -E '^RG (run exit|json exit|wasmer)' "$OUT/regress.txt" | sed 's/^/PLATPROOF /'
+  ended regress_run.sh $?
+  grep -E '^RG (first job exit|run exit|json exit|wasmer|no wasmer)' "$OUT/regress.txt" | sed 's/^/PLATPROOF /'
   grep -E '^RG run: ' "$OUT/regress.txt" | tail -n 8 | sed 's/^/PLATPROOF /'
   # a Mac as a node: an sshd of this runner on the loopback, the program of this build on it (the runner is thrown away after the run)
   if [ "$KIND" = Darwin ]; then
@@ -123,23 +127,24 @@ else
     printf '%s\n' "Port 2412" "ListenAddress 127.0.0.1" "HostKey $W/hostkey" "PidFile $W/sshd.pid" \
       "PasswordAuthentication no" "UsePAM no" "StrictModes no" > "$W/sshd_config"
     sudo -n /usr/sbin/sshd -f "$W/sshd_config" > "$OUT/mac-sshd.txt" 2>&1
-    note "sshd of the loopback exit $?"
+    ended "sshd of the loopback" $?
     cap 900 "$AZCIK" node add "$(id -un)@127.0.0.1:2412" --key "$W/key" --name mac --binary "$AZCIK" > "$OUT/mac-node-add.txt" 2>&1
-    note "node add of a Mac exit $?: $(tail -n 3 "$OUT/mac-node-add.txt" | tr '\n' ' ' | cut -c1-400)"
+    ended "node add of a Mac" $? ": $(tail -n 3 "$OUT/mac-node-add.txt" | tr '\n' ' ' | cut -c1-400)"
     cap 300 "$AZCIK" run --node mac -- 'echo hello from a Mac node' > "$OUT/mac-run.txt" 2>&1
-    note "run --node mac exit $?: $(tail -n 3 "$OUT/mac-run.txt" | tr '\n' ' ' | cut -c1-300)"
+    ended "run --node mac" $? ": $(tail -n 3 "$OUT/mac-run.txt" | tr '\n' ' ' | cut -c1-300)"
     cap 120 "$AZCIK" node ls > "$OUT/mac-node-ls.txt" 2>&1
-    note "node ls exit $?: $(tr '\n' ' ' < "$OUT/mac-node-ls.txt" | sed 's/  */ /g' | cut -c1-300)"
+    ended "node ls" $? ": $(tr '\n' ' ' < "$OUT/mac-node-ls.txt" | sed 's/  */ /g' | cut -c1-300)"
     cap 300 "$AZCIK" node update mac --dry-run > "$OUT/mac-node-update.txt" 2>&1
-    note "node update --dry-run exit $?: $(tr '\n' ' ' < "$OUT/mac-node-update.txt" | sed 's/  */ /g' | cut -c1-300)"
+    ended "node update --dry-run" $? ": $(tr '\n' ' ' < "$OUT/mac-node-update.txt" | sed 's/  */ /g' | cut -c1-300)"
   fi
 fi
 
 # the checks of the apps: a package of the workspace without a row in scripts/demo_apps.toml is an error of this script
 cap 300 python3 scripts/demo_apps.py check > "$OUT/demo-apps.txt" 2>&1
-note "demo_apps.py check exit $?: $(tail -n 3 "$OUT/demo-apps.txt" | tr '\n' ' ' | cut -c1-300)"
+ended "demo_apps.py check" $? ": $(tail -n 3 "$OUT/demo-apps.txt" | tr '\n' ' ' | cut -c1-300)"
 # the source gate
 s=$(now)
 cap 1800 cargo test --profile $PROFILE -p azlin-srcgate --no-fail-fast > "$OUT/srcgate.txt" 2>&1
-note "srcgate tests exit $? seconds $(( $(now) - s )): $(grep -h '^test result:' "$OUT/srcgate.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')"
+ended "srcgate tests" $? "seconds $(( $(now) - s )): $(grep -h '^test result:' "$OUT/srcgate.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')"
 note "done"
+exit "$bad"
