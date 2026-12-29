@@ -293,6 +293,10 @@ fn the_servers_of_a_site_hear_of_settings_and_sign_outs_in_a_round_and_nobody_el
     let question = catchup::Question { network: "blog".to_string(), key, what: catchup::What::Access { host: HOST.to_string() } };
     let path = catchup::peer_url(address(1), None, &question).split_once("/.well-known").map(|(_, rest)| format!("/.well-known{rest}")).unwrap();
     assert_eq!(catchup::answer(&a, &path, Some(address(3)), &mut OsRng, NOW).unwrap().status, 404);
+    // It does not even hear that the site is there, and b, which the settings name, gets the settings, and the version if its file is kept.
+    let heard = |network: &str, asker: &Store, last: u8| catchup::tests::live_text(&a, network, &asker.bridge_public().unwrap(), &address(last).to_string());
+    assert_eq!(heard("blog", &stranger, 3), "");
+    assert!(heard("main", &b, 2).starts_with(&format!("access {HOST} ")));
 }
 
 #[cfg(feature = "install")]
