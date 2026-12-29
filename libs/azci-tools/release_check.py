@@ -2,7 +2,7 @@
 """release_check.py: is this the release key, and did it sign this file?
 
   release_check.py [--key FILE] live            the live manifest of every program of install/hosts.json that has builds is signed by the key
-  release_check.py [--key FILE] file FILE SIG   FILE is signed by the key
+  release_check.py [--key FILE] file FILE SIG   FILE is signed by the key, and is no test build
   release_check.py --key FILE key               it is the release key, by its id; reads nothing from the network
 
 The key is 5,248 hex digits. Its id has to be the one in install/release-key-id, so an old key or a test key stops here. Without --key the key is
@@ -22,6 +22,9 @@ import tempfile
 import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "scripts"))
+import check_no_test_hooks  # noqa: E402
+
 TOOLS = "https://tools.azlin.io/install"
 INSTALL_SCRIPT = "https://ci.azlin.io/install.sh"
 MOST_BYTES = 64 << 20
@@ -29,7 +32,7 @@ USER_AGENT = "azci-tools-check/1"
 
 
 class Refused(Exception):
-    """The key is not the release key, or the signature is not good."""
+    """The key is not the release key, the signature is not good, or the file must not be in a release."""
 
 
 def fetch(url, timeout=30):
@@ -96,6 +99,14 @@ def verify(key, text, signature, tool=None):
         raise Refused(f"the signature is not good: {(run.stderr or run.stdout).strip()[:200]}")
 
 
+def signed_file(key, file, signature):
+    """Raises Refused when the key did not sign the file, or when the file is a build for tests: a good signature does not make that one right."""
+    marks = check_no_test_hooks.build_markers(file)
+    if marks:
+        raise Refused(f"{file} is a test build ({check_no_test_hooks.named(marks)})")
+    verify(key, pathlib.Path(file).read_bytes(), pathlib.Path(signature).read_bytes())
+
+
 def live(key):
     hosts = json.loads((HERE / "install" / "hosts.json").read_text())
     programs = sorted({p for p in hosts["hosts"].values() if hosts["builds"].get(p)})
@@ -120,7 +131,7 @@ def main(argv):
         elif argv == ["key"]:
             print(f"this is the release key {key_id(key)}")
         else:
-            verify(key, pathlib.Path(argv[1]).read_bytes(), pathlib.Path(argv[2]).read_bytes())
+            signed_file(key, argv[1], argv[2])
             print(f"{argv[1]} is signed by the release key {key_id(key)}")
     except Refused as why:
         print(f"release_check: {why}", file=sys.stderr)

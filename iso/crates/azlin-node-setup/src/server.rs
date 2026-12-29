@@ -10,6 +10,8 @@ mod look;
 mod settings;
 pub mod system;
 mod table;
+#[cfg(any(test, feature = "trial"))]
+pub mod trial;
 mod write;
 
 use std::{
@@ -45,6 +47,8 @@ use crate::{
 
 /// Which image is on which disk, whole and compared. It lies beside the record of the orders, and is gone with the rescue system.
 const NOTE: &str = "/var/lib/azlin-node-setup/written";
+/// The keys of the release, as this build got them: the value of the variable while it was compiled, with commas between the keys.
+const KEYS: Option<&str> = option_env!("AZLIN_RELEASE_PUBKEY");
 /// How often something is tried that a service of the rescue system can hold for a moment. [`System::wait`] is between, so this is ten seconds.
 const TRIES: usize = 40;
 
@@ -56,13 +60,29 @@ pub struct Least {
     pub data: u64,
 }
 
+/// Whose images are written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trust {
+    /// Images of a release, signed by one of these keys. Everything that ships has this one.
+    Release(Vec<String>),
+    /// Images for tests, signed by one of these test keys. Only the tests and a build for a trial in a virtual machine have this one.
+    Trial(Vec<String>),
+}
+
+impl Trust {
+    fn keys(&self) -> &[String] {
+        match self {
+            Trust::Release(keys) | Trust::Trial(keys) => keys,
+        }
+    }
+}
+
 /// The program. A test gives it another system, folders of its own and its own key.
 pub struct Setup {
     pub system: Box<dyn System>,
     /// `/` on a server.
     pub top: PathBuf,
-    /// The keys that sign a release.
-    pub keys: Vec<String>,
+    pub trust: Trust,
     pub least: Least,
 }
 
@@ -70,36 +90,24 @@ impl Setup {
     /// On the server that this process runs on, with the keys that this build holds.
     #[must_use]
     pub fn here() -> Setup {
-        let keys = option_env!("AZLIN_RELEASE_PUBKEY")
-            .unwrap_or("")
-            .split(',')
-            .map(|key| key.trim().to_string())
-            .filter(|key| !key.is_empty())
-            .collect();
-        let keys = if cfg!(feature = "trial") {
-            keys
-        } else {
-            azlin_proto::relkey::release_only(keys)
-        };
-        let least = if cfg!(feature = "trial") {
-            // a virtual machine for a trial has neither much memory nor long disks
-            Least {
-                memory: 512 << 20,
-                data: 64 << 20,
-            }
-        } else {
-            Least {
-                memory: MEMORY_LEAST,
-                data: DATA_LEAST,
-            }
-        };
         Setup {
             system: Box::new(system::Real),
             top: PathBuf::from("/"),
-            keys,
-            least,
+            trust: Trust::Release(azlin_proto::relkey::release_only(keys_of_this_build())),
+            least: Least {
+                memory: MEMORY_LEAST,
+                data: DATA_LEAST,
+            },
         }
     }
+}
+
+fn keys_of_this_build() -> Vec<String> {
+    KEYS.unwrap_or("")
+        .split(',')
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
+        .collect()
 }
 
 /// None of the orders waits for a yes, so nothing goes back by itself.
@@ -456,7 +464,7 @@ impl Setup {
         sha384: Digest,
         rest: &Rest,
     ) -> Result<Done, Ends> {
-        let list = image::list(signed, &self.keys).map_err(No::Image)?;
+        let list = image::list(signed, &self.trust).map_err(No::Image)?;
         let problems = self.machine().look(Ok(&list)).problems;
         // the disk that the order names says itself what keeps the image away
         let is_of_the_disks =
@@ -639,7 +647,7 @@ impl Work for Setup {
         let place = desk.place();
         carried(match order {
             Order::LookAtServer { image } => {
-                let list = image::list(&image, &self.keys);
+                let list = image::list(&image, &self.trust);
                 let list = list.as_ref().map_err(|why| *why);
                 Ok(Done::Server(self.machine().look(list)))
             }

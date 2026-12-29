@@ -18,6 +18,7 @@ use super::{
     disks::Bytes,
     settings,
     table::{Table, SECTOR},
+    Trust,
 };
 use crate::{ImageNo, SignedImage};
 
@@ -55,12 +56,13 @@ fn each_piece(
     }
 }
 
-/// The list of files of an image, when the release signed it and the image is for this kind of server.
+/// The list of files of an image, when the image is for this kind of server and a key signed it that `trust` names.
 ///
 /// # Errors
 ///
 /// [`ImageNo`].
-pub fn list(signed: &SignedImage, keys: &[String]) -> Result<ImageManifest, ImageNo> {
+pub fn list(signed: &SignedImage, trust: &Trust) -> Result<ImageManifest, ImageNo> {
+    let keys = trust.keys();
     if keys.is_empty() {
         return Err(ImageNo::NoKey);
     }
@@ -68,13 +70,13 @@ pub fn list(signed: &SignedImage, keys: &[String]) -> Result<ImageManifest, Imag
         .map_err(|_| ImageNo::NotSigned)?;
     let list =
         ImageManifest::parse(signed.manifest.as_bytes()).map_err(|_| ImageNo::ListUnreadable)?;
-    match (
-        list.channel,
-        is_test_id(&key),
-        cfg!(any(test, feature = "trial")),
-    ) {
-        (Channel::Release, false, _) | (Channel::Dev, true, true) => {}
-        (Channel::Release, true, _) | (Channel::Dev, _, _) => return Err(ImageNo::ForTests),
+    // the list says what the image is for, and so does the key: both have to fit
+    match (trust, list.channel, is_test_id(&key)) {
+        (Trust::Release(_), Channel::Release, false) | (Trust::Trial(_), Channel::Dev, true) => {}
+        (Trust::Release(_), Channel::Release, true)
+        | (Trust::Release(_), Channel::Dev, _)
+        | (Trust::Trial(_), Channel::Dev, false)
+        | (Trust::Trial(_), Channel::Release, _) => return Err(ImageNo::ForTests),
     }
     match (Arch::parse(&list.arch), Arch::of_this_build()) {
         (Some(image), Some(here)) if image == here => {}
