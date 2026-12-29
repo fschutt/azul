@@ -595,7 +595,8 @@ is computed (3.5). Without all three, every packet is dropped silently, and a po
     signatures[^digital-signature] (2.2).
   - **One node**: `azctl ping azlin://<ip>:12611/<key>` (the string from the status line, 2.2) or
     `azctl ping <ip> -p 12611 -k <key>` reaches one node. `--all` then pings every server in the map that node returns.
-  - **Anyone without operator credentials** gets only the seeds from a node, never the full map.
+  - **A stranger, and whoever comes only with a link,** gets the seeds from a node and never the full map. The devices
+    and apps of an account get the map, and so does the operator (see "The full map" below).
   - **The apps** use it to measure the round-trip time (RTT) for mode (b).
 
 **Choosing the storage in the apps.** AzDrive's "buy storage" screen, and every app's sign-in, starts with **where the
@@ -629,8 +630,10 @@ The app then fetches the prices from that storage (`price_list`, signed) and sho
   take a first refresh[^refresh-token] or a signup claim. The list is made from the map and signed together with it
   (`libs/cluster-map/src/seeds.rs`): who runs the cluster, and the key and the addresses of each seed. It names its map, so a client
   that has seen map 7 takes no list of map 6.
-- **The full map goes only to credentialed callers.** A paying attacker still learns it; nothing in section 3 relies on
-  it being secret.
+- **The full map goes only to the devices and apps of an account, and to the operator.** A stranger gets the seeds. So
+  does whoever comes only with a link, although a link gives a credential too: a link can be passed on to anybody. He
+  reads the file through a seed, which fetches its parts from the other servers, so he needs no other address. A paying
+  attacker still learns the map; nothing in section 3 relies on it being secret.
 - **Who a node is.** The key of the TLS connection (a raw public key[^raw-public-key-tls]) proves nothing. The node proves
   itself on its first stream[^quic] with a signature of suite 3 over the connection's exporter, a value that only the two
   ends of this connection know. Before this proof was checked against the id from the map or from the `azlin://` text, the
