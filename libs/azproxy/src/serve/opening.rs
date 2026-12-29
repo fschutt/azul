@@ -149,7 +149,7 @@ pub fn load_first(store: &Store, limits: &Limits, shared: &Shared, memory: Optio
         return;
     }
     // The ports are open meanwhile. A browser that asks as soon as the site is there must not hear for a moment that it was never started clean.
-    shared.desk.tell(crate::webclient::switch::load(store));
+    shared.desk.recall(store);
     match named(store) {
         Named::Held { .. } | Named::Shared => {
             if let Some(note) = take_plan(store, limits, shared, memory) {

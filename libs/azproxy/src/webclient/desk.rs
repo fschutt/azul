@@ -4,6 +4,7 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use super::{
+    before::{self, Before},
     is_file, is_said,
     switch::{Switch, Told},
     Client, Kept, LIST_DIR, START_PATH, VERSION_DIGITS, VERSION_PATH, WORKER_PATH,
@@ -13,6 +14,7 @@ use crate::{
     rollout::{self, Chosen, Visit},
     server::Shared,
     site::{Route, Site},
+    store::Store,
 };
 
 /// The worker, the page script, and the worker that takes everything away.
@@ -36,7 +38,9 @@ const FOREVER: &str = "public, max-age=31536000, immutable";
 /// The line of the worker for a visitor who gets the version `client`. Of the other versions that a tab may still show it says the second half of the
 /// hash only: a browser that has the list can check it, and nobody learns here the name by which the proxy gives out the files of an older version.
 fn named(shared: &Shared, client: &Client, clean: u64) -> String {
-    let mut before: Vec<String> = shared.released().iter().filter_map(|site| site.client()).filter(|other| other.digest != client.digest).map(|other| other.digest[VERSION_DIGITS..].to_string()).collect();
+    let held = shared.released();
+    let held = held.iter().filter_map(|site| site.client()).map(|other| other.digest.clone());
+    let mut before: Vec<String> = held.chain(shared.desk.before().digests().iter().cloned()).filter(|digest| *digest != client.digest).filter_map(|digest| digest.get(VERSION_DIGITS..).map(str::to_string)).collect();
     before.sort_unstable();
     before.dedup();
     format!("const SITE = {{ now: \"{}\", before: {}, clean: {clean} }};", client.digest, serde_json::json!(before))
@@ -54,11 +58,12 @@ pub struct Desk {
     made: RwLock<Vec<(String, Arc<Kept>)>>,
     off: Kept,
     told: RwLock<Told>,
+    before: RwLock<Before>,
 }
 
 impl Default for Desk {
     fn default() -> Desk {
-        Desk { made: RwLock::default(), off: Kept::new(OFF), told: RwLock::default() }
+        Desk { made: RwLock::default(), off: Kept::new(OFF), told: RwLock::default(), before: RwLock::default() }
     }
 }
 
@@ -70,6 +75,26 @@ impl Desk {
 
     pub fn tell(&self, told: Told) {
         *self.told.write().unwrap_or_else(PoisonError::into_inner) = told;
+        self.before.write().unwrap_or_else(PoisonError::into_inner).start_clean(told.clean);
+    }
+
+    /// The versions that a tab may still show besides the ones that are held.
+    #[must_use]
+    pub fn before(&self) -> Before {
+        self.before.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Visitors have, or had, this version.
+    pub fn was_shown(&self, site: &Site) {
+        if let Some(client) = site.client() {
+            self.before.write().unwrap_or_else(PoisonError::into_inner).add(&client.digest);
+        }
+    }
+
+    /// What the owner said to the browsers of the site, and which versions they may have, as it is in the state folder: for a site that is opened.
+    pub fn recall(&self, store: &Store) {
+        *self.before.write().unwrap_or_else(PoisonError::into_inner) = before::load(store);
+        self.tell(super::switch::load(store));
     }
 
     /// `script` with `line` in the place of `place`.
