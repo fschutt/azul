@@ -25,9 +25,12 @@ use std::sync::Arc;
 use azlin_proto::args;
 use azlin_proto::hrana::{HranaError, HttpPost, Rows, Stmt};
 use azlin_proto::ladder::{self, GB};
+use azlin_proto::placement::map::ClusterMap;
 use azlin_proto::placement::names::RootId;
 use azlin_proto::placement::rows;
-use azlin_proto::placement::sign::{self as mapsign, KeyRow, MapMemory, MapRow};
+use azlin_proto::placement::sign::{
+    self as mapsign, KeyRow, MapMemory, MapRefusal, MapRow, Refusal,
+};
 use azlin_proto::prices::{
     self, Book, Capacity, Closed, FillSample, FillTrend, Gate, Ladder, LadderTier, RowRefusal,
     SignedRow, Sold, SoldTier, TierState,
@@ -299,6 +302,36 @@ fn signed_row(r: &azlin_proto::hrana::Row, id: &str) -> SignedRow {
     }
 }
 
+/// The highest epoch of `cluster`'s map that this server ever took; 0 before the first. It is kept in `biz`, because the maps come from
+/// `ctl`: a restored `ctl` that ends with epoch 5 does not bring epoch 5 back once epoch 7 was taken, also not after a restart. The sale
+/// waits until `azctl map apply` has put the newer maps back.
+async fn highest_epoch<H: HttpPost>(svc: &Service<H>, cluster: &str) -> Result<u64, HranaError> {
+    let sql = "select value from credit_marks where name = ?";
+    let rows = rows_or_empty(&svc.dbs.biz, sql, args![epoch_mark(cluster)]).await?;
+    let epoch = rows.first().map_or(0, |r| r.i64("value"));
+    Ok(u64::try_from(epoch).unwrap_or(0))
+}
+
+/// The row of `credit_marks` for [`highest_epoch`].
+fn epoch_mark(cluster: &str) -> String {
+    format!("map_epoch:{cluster}")
+}
+
+/// Keeps `epoch` for [`highest_epoch`]. Two servers may write at the same time, so the number only rises.
+async fn keep_epoch<H: HttpPost>(
+    svc: &Service<H>,
+    cluster: &str,
+    epoch: u64,
+) -> Result<(), HranaError> {
+    let sql = "insert into credit_marks(name, value) values(?, ?) on conflict(name) do update set value = max(credit_marks.value, excluded.value)";
+    let value = i64::try_from(epoch).unwrap_or(i64::MAX);
+    svc.dbs
+        .biz
+        .execute(sql, args![epoch_mark(cluster), value])
+        .await
+        .map(|_| ())
+}
+
 /// Reads and verifies everything the view holds.
 async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, HranaError> {
     let cfg = svc.config();
@@ -329,6 +362,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     );
     let body_max = i64::try_from(mapsign::MAX_BODY).unwrap_or(i64::MAX);
     let maps = rows_or_empty(&svc.dbs.ctl, &maps_sql, args![body_max, cluster.clone()]).await?;
+    let highest = highest_epoch(svc, &cluster).await?;
     let (sold, slots) = sold_now(svc).await?;
     let like = format!("{}%", crate::tax::S3_PERMISSION_PREFIX);
     let permits = rows_or_empty(
@@ -377,9 +411,21 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     let mut signed = azlin_priceview::signed_rows(&book, &ladder_rows);
     let map_rows: Vec<MapRow> = maps.iter().map(rows::map_row).collect();
 
-    let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-    let held: Option<MapMemory> = st.map_memory.clone();
-    let outcome = mapsign::accept(&trust, held.as_ref(), &cluster, &map_rows, now);
+    let held = {
+        let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.map_memory.clone()
+    };
+    let mut outcome = mapsign::accept(&trust, held.as_ref(), &cluster, &map_rows, now);
+    if let Some((row, _)) = outcome.take.take_if(|(_, map)| map.epoch < highest) {
+        outcome.refused.push(MapRefusal {
+            epoch: row.epoch,
+            refusal: Refusal::Older { held: highest },
+        });
+    }
+    if let Some((_, map)) = outcome.take.as_ref().filter(|(_, m)| m.epoch > highest) {
+        // kept before the map counts: were it not kept, a restart could go back behind it
+        keep_epoch(svc, &cluster, map.epoch).await?;
+    }
     let map_refused: Vec<String> = outcome
         .refused
         .iter()
@@ -391,7 +437,10 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
             r.epoch, r.refusal
         ));
     }
-    if let Some((row, map)) = outcome.take {
+    let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+    // another read may have taken a newer map meanwhile
+    let newer = |m: &ClusterMap| st.map_memory.as_ref().is_none_or(|h| h.epoch <= m.epoch);
+    if let Some((row, map)) = outcome.take.filter(|(_, map)| newer(map)) {
         st.map_memory = Some(MapMemory::of(&row, &map));
         st.capacity = Some(prices::capacity_of(&map));
     }

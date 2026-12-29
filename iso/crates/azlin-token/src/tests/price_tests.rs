@@ -219,6 +219,48 @@ fn an_unsigned_ladder_row_sells_nothing() {
     assert_eq!(body["error"], "no_price_ladder", "{body}");
 }
 
+/// The control database was restored and ends with an older map than this server has taken before, and the server was started again: what it
+/// took is kept in the other database, so the older map does not count, and nothing is sold against it.
+#[test]
+fn an_older_map_is_refused_after_a_restart() {
+    let started = |highest: Option<u64>| {
+        let mut answers = priced_answers(&[(decided(1, 0), true)]);
+        if let Some(epoch) = highest {
+            answers.push(("from credit_marks", vec![vec![("value", json!(epoch))]]));
+        }
+        let (svc, sent) = priced(answers);
+        let view = ready(tiers::view(&svc, T0));
+        let sent = sent.lock().unwrap().clone();
+        let kept = sent.into_iter().find(|s| {
+            s["sql"]
+                .as_str()
+                .is_some_and(|q| q.contains("into credit_marks"))
+        });
+        (view, kept)
+    };
+    let epoch = one_server().epoch;
+
+    let (view, kept) = started(None);
+    assert_eq!(view.capacity().map(|c| c.epoch), Some(epoch));
+    let kept = kept.expect("the first map's epoch is kept");
+    assert!(kept["args"].to_string().contains("map_epoch:eu1"), "{kept}");
+
+    // the same map after a restart: it counts, and there is nothing to write
+    let (view, kept) = started(Some(epoch));
+    assert_eq!(view.capacity().map(|c| c.epoch), Some(epoch));
+    assert!(kept.is_none(), "{kept:?}");
+
+    let (view, kept) = started(Some(epoch + 1));
+    assert!(view.map.is_none() && view.capacity().is_none());
+    assert!(kept.is_none(), "{kept:?}");
+    let said = view.map_refused.join(" ");
+    assert!(
+        said.contains(&format!("older than epoch {}", epoch + 1)),
+        "{said}"
+    );
+    assert!(view.trusted, "the key is good: {:?}", view.problems);
+}
+
 /// Whose word counts is the setting's, not the database's: with another root key, and with one that does not read, a signed ladder and
 /// a signed map are worth nothing. A dev server without the setting believes the first key it sees; with a wrong one it does not.
 #[test]

@@ -680,8 +680,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   control data stay out of Raft.
 - **How the metadata group's Raft works** (openraft[^openraft]):
   - **Voters**: the map names the servers allowed to vote (`meta_eligible`, signed by the map key) and the number of
-    voters (1, 3 or 5). The group picks its voters among the eligible servers, in different datacenters. Every other
-    node is a learner[^learner] or not in the group.
+    voters (1, 3 or 5). The group picks its voters among the eligible servers, in different datacenters where there are
+    several. Every other node is a learner[^learner] or not in the group.
   - **A dead voter is replaced without the operator**: when a voter has been out for an hour (est.), the remaining
     majority promotes an eligible learner through a Raft membership change, which needs only that majority. The operator
     signs nothing; AzCtl reports it.
@@ -726,7 +726,11 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     a restore epoch tells devices to send again anything committed after its last entry (V3).
   - **At the start** one server is one voter, its own majority, so it writes (stage 0, once its off-site copy works,
     2.17). A second server joins as a learner, because with two voters every write would need both. The group grows to
-    three voters once three eligible servers stand in three places.
+    three voters as soon as the map names three servers that may vote, also when they stand in one datacenter (stage 1, 2.17):
+    three in one place already survive the loss of one. Five vote only when the operator says so (`azctl map voters 5`).
+  - **A server votes only when it is there.** The leader asks a new voter whether it answers, then sends it the log, and gives it
+    its vote once it holds an entry that was written after it was asked. Until then the voters stay as they are, so no write waits
+    for a server that is still being installed.
   - Snapshots[^snapshot] of `meta.db` cut the log short; they go into the off-site copy.
   - Non-voters read the registry from a voter, and cache it for the per-connection checks.
   - **Transport**: inside the WireGuard[^wireguard] tunnel `wg0`, as framed remote procedure calls (RPC)[^rpc] over TCP
