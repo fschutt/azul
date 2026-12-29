@@ -51,8 +51,6 @@ pub(crate) trait Backend {
     fn versions(&self, scope: &Scope, name: &str) -> Result<Vec<VersionInfo>>;
     /// The newest version and its value.
     fn read(&self, scope: &Scope, name: &str) -> Result<Option<(u64, Zeroizing<String>)>>;
-    /// The repositories that secrets were saved for and that differ from `repository` in the case of their letters only.
-    fn other_spellings(&self, repository: &str) -> Result<Vec<String>>;
     /// Saves `value` as the next version if the newest one is still `current` (0: there is
     /// none), in one step. `None`: it is not, and nothing was written.
     fn write(&self, scope: &Scope, name: &str, current: u64, value: &str) -> Result<Option<u64>>;
@@ -172,12 +170,13 @@ impl Secrets {
         self.backend_with(entry, token)
     }
 
-    fn check(&self, scope: &Scope, name: &str) -> Result<()> {
+    /// Checks a name and a scope, and gives the scope as the stores know it.
+    fn check(&self, scope: &Scope, name: &str) -> Result<Scope> {
         check_name(name)?;
         if name.len() > self.caps.name_chars {
             return Err(SecretsError::BadName);
         }
-        scope.check(&self.caps)
+        scope.known(&self.caps)
     }
 
     fn check_value(&self, value: &str) -> Result<()> {
@@ -199,7 +198,7 @@ impl Secrets {
 
     /// The versions of a secret, the newest first.
     pub fn versions(&self, store: &str, scope: &Scope, name: &str) -> Result<Vec<VersionInfo>> {
-        self.check(scope, name)?;
+        let scope = &self.check(scope, name)?;
         let versions = self.backend(store)?.versions(scope, name)?;
         if versions.is_empty() {
             return Err(SecretsError::NotFound);
@@ -209,7 +208,7 @@ impl Secrets {
 
     /// Creates a secret or saves a new version of it. Returns the version.
     pub fn put(&self, store: &str, scope: &Scope, name: &str, value: &str) -> Result<u64> {
-        self.check(scope, name)?;
+        let scope = &self.check(scope, name)?;
         self.check_value(value)?;
         let backend = self.backend(store)?;
         writing(&*backend, backend.prepare())?;
@@ -241,7 +240,7 @@ impl Secrets {
 
     /// The newest version and its value. The caller decides who may see it.
     pub fn get(&self, store: &str, scope: &Scope, name: &str) -> Result<(u64, Zeroizing<String>)> {
-        self.check(scope, name)?;
+        let scope = &self.check(scope, name)?;
         self.backend(store)?
             .read(scope, name)?
             .ok_or(SecretsError::NotFound)
@@ -258,7 +257,7 @@ impl Secrets {
         expected_version: u64,
         new_value: &str,
     ) -> Result<u64> {
-        self.check(scope, name)?;
+        let scope = &self.check(scope, name)?;
         self.check_value(new_value)?;
         let backend = self.backend(store)?;
         let newest = || -> Result<u64> {
@@ -299,27 +298,9 @@ impl Secrets {
     /// Removes every version of a secret in this scope and says how many there were. 0: it
     /// was deleted on another machine before, and this one takes that for right from now on.
     pub fn delete_secret(&self, store: &str, scope: &Scope, name: &str) -> Result<u64> {
-        self.check(scope, name)?;
+        let scope = &self.check(scope, name)?;
         let backend = self.backend(store)?;
         writing(&*backend, backend.delete(scope, name))
-    }
-
-    /// The value in one scope. The servers of repositories make no difference between `Alice/Shop` and `alice/shop`, so the secret of a repository is
-    /// found in the spelling that it was saved in. Else the job would get the value of the organization, and nobody would say so.
-    fn read_in(&self, backend: &dyn Backend, scope: &Scope, name: &str) -> Result<Option<(u64, Zeroizing<String>)>> {
-        self.check(scope, name)?;
-        let found = backend.read(scope, name)?;
-        if found.is_some() {
-            return Ok(found);
-        }
-        let Scope::Repo(repository) = scope else { return Ok(None) };
-        for other in backend.other_spellings(repository)? {
-            let found = backend.read(&Scope::Repo(other), name)?;
-            if found.is_some() {
-                return Ok(found);
-            }
-        }
-        Ok(None)
     }
 
     /// The values of the secrets a job names, each from the narrowest scope that has it.
@@ -339,7 +320,7 @@ impl Secrets {
         for name in names {
             let mut found = None;
             for scope in &scopes {
-                found = self.read_in(&*backend, scope, name)?;
+                found = backend.read(&self.check(scope, name)?, name)?;
                 if found.is_some() {
                     break;
                 }

@@ -146,10 +146,15 @@ impl Scope {
         Scope { kind: ScopeKind::Org, target: String::new() }
     }
 
-    /// A scope of `kind` that names `target` (cleared for the organization, trimmed for the rest).
+    /// A scope of `kind` that names `target` (cleared for the organization, trimmed for the rest). A repository is in small letters, as the stores have it:
+    /// `Alice/Shop` and `alice/shop` are one repository.
     #[must_use]
     pub fn of(kind: ScopeKind, target: &str) -> Scope {
-        let target = if kind.needs_target() { target.trim().to_string() } else { String::new() };
+        let target = match kind {
+            ScopeKind::Org => String::new(),
+            ScopeKind::Repo => target.trim().to_ascii_lowercase(),
+            ScopeKind::Env | ScopeKind::Runner => target.trim().to_string(),
+        };
         Scope { kind, target }
     }
 

@@ -303,8 +303,8 @@ pub(crate) struct Kept {
 
 impl Kept {
     fn scope(&self) -> Scope {
-        let target = self.repository.trim().to_string();
-        Scope { kind: if target.is_empty() { ScopeKind::Org } else { ScopeKind::Repo }, target }
+        let repository = self.repository.trim();
+        Scope::of(if repository.is_empty() { ScopeKind::Org } else { ScopeKind::Repo }, repository)
     }
 }
 
