@@ -132,33 +132,36 @@ impl Client {
             from: ReadBytes::new(from).ok_or_else(unwritable)?,
             much,
         };
-        // A server that is late does not have to know yet that an object is there: another device
-        // has committed it a moment ago, for example. So only the leading one can say "not there".
-        for whom in [Whom::Anybody, Whom::Leader] {
-            let answer = self
-                .ask(|_| Ok(question.clone()), Bytes::new(), length, whom)
-                .await;
-            let answer = match answer {
-                Ok(answer) => answer,
-                Err(Unanswered::Refused(Refusal::NotFound(why), _))
-                    if why.what == Missing::Object =>
-                {
-                    continue;
-                }
-                Err(why) => return Err(why.into_not_done()),
-            };
-            // As much as was asked for, by the length that the node itself names.
-            answer
-                .said
-                .answers(&question)
-                .map_err(|_| NotDone::Unknown(Lost::Odd))?;
-            return Ok(Found::Here(Part {
-                bytes: answer.body,
-                whole: answer.said.whole.get(),
-                version: answer.said.version,
-            }));
-        }
-        Ok(Found::NotThere)
+        // "Not there" is believed. A server that has not come as far as the others may not say it:
+        // it answers `lagging`, and the question goes on to the one that leads.
+        let answer = self
+            .ask(
+                |_| Ok(question.clone()),
+                Bytes::new(),
+                length,
+                Whom::Anybody,
+            )
+            .await;
+        let answer = match answer {
+            Ok(answer) => answer,
+            // A space that is not there is another answer, and one for a person.
+            Err(Unanswered::Refused(Refusal::NotFound(why), _))
+                if matches!(why.what, Missing::Object | Missing::Restore) =>
+            {
+                return Ok(Found::NotThere);
+            }
+            Err(why) => return Err(why.into_not_done()),
+        };
+        // As much as was asked for, by the length that the node itself names.
+        answer
+            .said
+            .answers(&question)
+            .map_err(|_| NotDone::Unknown(Lost::Odd))?;
+        Ok(Found::Here(Part {
+            bytes: answer.body,
+            whole: answer.said.whole.get(),
+            version: answer.said.version,
+        }))
     }
 
     /// Lists the objects of a space in the order of their names, at most 1,000 at a time. The next

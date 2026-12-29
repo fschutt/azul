@@ -13,11 +13,12 @@ use azlin_seams::SpaceId;
 use azlin_testroom::Room;
 use azlin_wire::{
     ids::ObjectName,
-    refuse::{Overloaded, RetryAfter, WhyWait},
-    values::{List, Wait},
+    refuse::{RetryAfter, WhyWait},
+    values::Wait,
     verbs::{After, Deleted, ObjectClass, Rest},
 };
 use common::{
+    damage,
     device::{place, settings},
     seal::sealed,
     storage::{Fate, Storage},
@@ -164,6 +165,24 @@ async fn an_upload_that_the_node_forgot_is_sent_again() {
     next.stop().await;
 }
 
+/// The disk has damaged the note of an upload. It says nothing any more, and the storage is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_note_costs_a_question_and_no_second_commit() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let client = client(&storage, &folder).await;
+    let pack = sealed(SPACE, b"a file");
+    let id = pack.id();
+    let stored = client.store(SPACE, pack.clone()).await.unwrap();
+    damage(folder.path(), "upload-");
+    assert_eq!(client.resume(SPACE).await.unwrap(), [Resumed::Missing(id)]);
+    assert_eq!(client.store(SPACE, pack).await.unwrap(), stored);
+    let state = storage.state();
+    assert_eq!((state.count(Verb::PackPut), state.commits.len()), (1, 1));
+    drop(state);
+    client.stop().await;
+}
+
 /// Four parts of a program store the same pack at the same moment.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_pack_at_the_same_time_goes_out_once() {
@@ -228,51 +247,6 @@ async fn a_pack_that_a_late_node_does_not_know_is_there() {
     assert_eq!(last_asked(&storage), storage.state().leader);
     let unknown = sealed(SPACE, b"another file").id();
     assert_eq!(client.pack(SPACE, unknown).await.unwrap(), Found::NotThere);
-    client.stop().await;
-}
-
-/// The same with a node that does not notice that it is late, and says "not there". Only the
-/// leading one is believed that.
-#[tokio::test(flavor = "multi_thread")]
-async fn only_the_leading_node_says_that_a_pack_is_not_there() {
-    let storage = Storage::start(3);
-    let folder = Room::new("client");
-    let pack = sealed(SPACE, b"a file");
-    let (id, bytes) = (pack.id(), pack.bytes().to_vec());
-    let client = client(&storage, &folder).await;
-    client.store(SPACE, pack).await.unwrap();
-    // The client hears who leads, from a node that is late.
-    let asked = last_asked(&storage);
-    {
-        let mut state = storage.state();
-        state.leader = (asked + 1) % 3;
-        state.late.insert(asked);
-    }
-    client.pack(SPACE, id).await.unwrap();
-    // Then the leading one has too much to do, and the client goes on with another.
-    storage.state().late.clear();
-    let busy = Overloaded {
-        others: List::new(Vec::new()).unwrap(),
-    };
-    storage
-        .state()
-        .fate(Verb::ObjectGet, Fate::Refused(busy.into()));
-    client.pack(SPACE, id).await.unwrap();
-    let (other, leader) = (last_asked(&storage), storage.state().leader);
-    assert_ne!(other, leader);
-
-    storage.state().unaware.insert(other);
-    assert_eq!(client.pack(SPACE, id).await.unwrap(), Found::Here(bytes));
-    let state = storage.state();
-    let nodes: Vec<usize> = state
-        .asked
-        .iter()
-        .rev()
-        .take(2)
-        .map(|(node, _)| *node)
-        .collect();
-    assert_eq!(nodes, [leader, other]);
-    drop(state);
     client.stop().await;
 }
 

@@ -51,6 +51,8 @@ tokio = { version = "1", default-features = false, features = ["io-util", "macro
 azlin-cluster-map = { path = "../cluster-map", features = ["fixtures"] }
 # People with keys and a log in memory.
 azlin-space-log = { path = "../space-log", features = ["testkit"] }
+# Reads the source of this crate, for the test in tests/source.rs.
+azlin-srcgate = { path = "../srcgate" }
 # A folder and a closed port of each test alone.
 azlin-testroom = { path = "../testroom" }
 # The provider that the apps hand in.

@@ -23,6 +23,17 @@ pub const LIMITS: Limits = Limits {
     ..Limits::STANDARD
 };
 
+/// Changes one bit in the one file of a folder whose name begins so.
+pub fn damage(folder: &Path, name: &str) {
+    let mut files = bytes_of_folder(folder);
+    files.retain(|file, _| file.starts_with(name));
+    assert_eq!(files.len(), 1, "one file of the name {name}");
+    for (file, mut bytes) in files {
+        *bytes.last_mut().expect("something in it") ^= 1;
+        std::fs::write(folder.join(file), bytes).expect("the damage");
+    }
+}
+
 /// Every file of a folder with its bytes. Two of these are the same when no byte is different.
 pub fn bytes_of_folder(path: &Path) -> BTreeMap<String, Vec<u8>> {
     std::fs::read_dir(path)
