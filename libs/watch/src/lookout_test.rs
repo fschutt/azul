@@ -42,7 +42,7 @@ fn a_hole_is_told_once_and_a_page_that_did_not_change_is_not_read_again() {
     assert_eq!(round(&mail("1.3.2"), &mut memory, &pages, NOW), vec![]);
     pages.pages.insert(MAIL.into(), TOUCHED.into());
     let said = round(&mail("1.3.2"), &mut memory, &pages, NOW);
-    assert!(matches!(&said[..], [(what @ What::Hole { is_sure: true, mended: Some(mended), .. }, _)] if mended == "1.4.0" && what.weight() == Weight::Warning), "{said:?}");
+    assert!(matches!(&said[..], [(what @ What::Hole { is_sure: true, fixed: Some(fixed), .. }, _)] if fixed == "1.4.0" && what.weight() == Weight::Warning), "{said:?}");
     assert_eq!(round(&mail("1.3.2"), &mut memory, &pages, NOW), vec![]);
     assert!(pages.asked.borrow().last().unwrap().1.is_some(), "asked with the mark");
     // our version went back: the same page counts again
@@ -66,7 +66,7 @@ fn one_hole_of_a_package_with_two_names_is_told_once() {
     pages.pages.insert(format!("{DATABASE}vulns/GHSA-x"), r#"{"id":"GHSA-x","aliases":["RUSTSEC-1","CVE-1"],"summary":"s","affected":[{"ranges":[{"events":[{"introduced":"0"},{"fixed":"1.2.0"}]}]}]}"#.into());
     let mut list = Programs { packages: vec![Package { ecosystem: "crates.io".into(), name: "x".into(), version: "1.0.0".into() }], ..Programs::default() };
     let said = round(&list, &mut memory, &pages, NOW);
-    assert!(matches!(&said[..], [(What::Hole { id, mended: Some(mended), .. }, _)] if id == "GHSA-x" && mended == "1.2.0"), "{said:?}");
+    assert!(matches!(&said[..], [(What::Hole { id, fixed: Some(fixed), .. }, _)] if id == "GHSA-x" && fixed == "1.2.0"), "{said:?}");
     assert_eq!(pages.asked.borrow().len(), 1);
     // a person looked at it under its other name
     list.known.insert("RUSTSEC-1".into());

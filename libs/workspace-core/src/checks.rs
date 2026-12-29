@@ -1,5 +1,5 @@
 //! The check list: the one model behind every health line the app shows (a server, a domain, the
-//! mail of a company). A check has an id, a level, plain words and, when the app can mend it, a
+//! mail of a company). A check has an id, a level, plain words and, when the app can fix it, a
 //! fix. The app draws one row per check; a Fix button runs the fix.
 
 use serde::{Deserialize, Serialize};

@@ -1,6 +1,6 @@
 //! What this device made itself: the one thing that spares a file that comes down the system's mark "from the internet".
 //!
-//! Every file of the drive that a pass, an opened cloud file or a mended copy puts on this disk gets the mark
+//! Every file of the drive that a pass, an opened cloud file or a fixed copy puts on this disk gets the mark
 //! ([`super::quarantine`]), so that the system looks at an `.exe` or a script before it runs. One case is different: this device
 //! wrote the very same content into the drive, for example a letter that "Free up space" took off this disk and that is opened again.
 //!

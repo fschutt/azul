@@ -33,7 +33,7 @@ fn an_ordinary_header_is_read_as_it_stands() {
         ]
         .map(|(n, v)| (n.to_string(), v.to_string()))
     );
-    assert!(matches!(head.whole(raw), Cow::Borrowed(same) if same == raw), "nothing to mend: no copy");
+    assert!(matches!(head.whole(raw), Cow::Borrowed(same) if same == raw), "nothing to fix: no copy");
 }
 
 #[test]

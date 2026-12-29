@@ -486,7 +486,7 @@ fn a_false_file_for_guests_is_replaced_by_the_right_one() {
     ben.put_guests_file((name, &false_key), &BTreeMap::new(), &BTreeSet::from([link.id.clone()])).unwrap();
     let mut guest = w.guest(&link, 1);
     assert_eq!((texts(&mut guest), guest.histories()), (vec![None], 0));
-    assert_eq!(texts(&mut w.doc(&w.anna)), [Some("one".to_string())], "opening it mends the file");
+    assert_eq!(texts(&mut w.doc(&w.anna)), [Some("one".to_string())], "opening it fixes the file");
     // The next look for the key is due after a minute.
     guest.searched = None;
     guest.refresh().unwrap();

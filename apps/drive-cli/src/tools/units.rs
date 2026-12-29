@@ -301,7 +301,7 @@ fn block_range(lines: &[&str], job: &str) -> Result<Option<(usize, usize)>, Fail
         .ok_or_else(|| {
             Failure::config(
                 "markers-broken",
-                format!("the crontab has a line \"{begin}\" and no \"{end}\" after it. Mend or remove the lines by hand: crontab -e"),
+                format!("the crontab has a line \"{begin}\" and no \"{end}\" after it. Fix or remove the lines by hand: crontab -e"),
             )
         })?;
     Ok(Some((from, to)))

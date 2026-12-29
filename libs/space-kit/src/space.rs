@@ -291,7 +291,7 @@ fn look(svc: &Inner, id: &SpaceId, live: &mut Live) -> Result<Option<Role>> {
         svc.remember_space(id, live.chain.next - 1, &live.chain.head)?;
     }
     if due {
-        svc.note(Work::MendSpace { space: hex(id.as_bytes()) }, &live.chain.is_mended());
+        svc.note(Work::FixSpace { space: hex(id.as_bytes()) }, &live.chain.is_fixed());
         live.checked = Some(Instant::now());
         live.look = true;
     }
@@ -544,7 +544,7 @@ impl Space {
             inner.note(Work::TakeBackSpace { space: at.clone() }, &chain.take_back(drive, &mut people, &keys.id));
             inner.note(Work::SayAgainSpace { space: at.clone() }, &chain.say_again(drive, &mut people, keys));
             inner.note(Work::SettleSpace { space: at.clone() }, &chain.settle_fork(drive, &mut people, keys));
-            inner.note(Work::MendSpace { space: at }, &chain.is_mended());
+            inner.note(Work::FixSpace { space: at }, &chain.is_fixed());
             (name, chain)
         };
         // A device that has copies has compared them.

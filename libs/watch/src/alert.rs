@@ -108,7 +108,7 @@ pub enum What {
     /// A service that should only talk to this server is connected to another one, for example `azrun` to 203.0.113.5:443.
     Connected { service: String, address: String, port: u16 },
     /// An advisory affects a third-party program that is used here. `is_sure` is false when its version range could not be read.
-    Hole { program: String, version: String, id: String, is_sure: bool, mended: Option<String> },
+    Hole { program: String, version: String, id: String, is_sure: bool, fixed: Option<String> },
     /// A list of advisories has been unreachable since then, so new advisories would be missed.
     NotLooked { source: String, since_ms: u64 },
     /// The server itself needs care, for example a kernel with known holes.
@@ -200,9 +200,9 @@ impl What {
             What::Back { item } => format!("{} is as signed again: {}", item.kind.word(), item.name),
             What::Child { service, program, process } => format!("{service} started a program it never starts: {program} (process {process})"),
             What::Refused { wall, count } => format!("{} refused {count} calls to the kernel", wall.word()),
-            What::Hole { program, version, id, is_sure, mended } => {
+            What::Hole { program, version, id, is_sure, fixed } => {
                 let touches = if *is_sure { "touches" } else { "may touch" };
-                format!("{id} {touches} {program} {version}{}", mended.as_ref().map_or_else(String::new, |mended| format!("; mended in {mended}")))
+                format!("{id} {touches} {program} {version}{}", fixed.as_ref().map_or_else(String::new, |fixed| format!("; fixed in {fixed}")))
             }
             What::NotLooked { source, .. } => format!("{source} does not answer: a new hole would not be known"),
             What::Weak { finding } => format!("the server is not in order: {}", finding.words()),

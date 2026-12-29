@@ -54,12 +54,12 @@ fn block(lines: &[String], mark: &str) -> String {
 const fn task(what: &What) -> &'static str {
     match what {
         What::Silent { .. } | What::HearsNobody { .. } | What::HeardAgain { .. } | What::AlertsMissing { .. } => {
-            "Find out why the signs of life of the server stopped: a fault of the line, a fault of our program, or somebody who stopped the watch. If it is a fault of our program, mend it."
+            "Find out why the signs of life of the server stopped: a fault of the line, a fault of our program, or somebody who stopped the watch. If it is a fault of our program, fix it."
         }
-        What::Refused { .. } | What::Child { .. } | What::Connected { .. } => "Find the hole in our program through which this could happen, and mend it. Look first at what reaches that program from outside.",
+        What::Refused { .. } | What::Child { .. } | What::Connected { .. } => "Find the hole in our program through which this could happen, and fix it. Look first at what reaches that program from outside.",
         What::Hole { .. } => "Nobody broke in yet: a program of others that is used here has a hole. Find every place where we install that program or build it in, write the change to the version without the hole, and run our tests against it. Say whether the hole can be reached in the way we use the program.",
-        What::NotLooked { .. } => "Nobody broke in: a list of advisories does not answer. Find out whether its address or its form changed, and mend our side.",
-        What::Left { .. } | What::LeftNoMore { .. } | What::LeftNotRead { .. } => "Nobody broke in: an update did not end well. Find out why neither way worked, mend our update, and write down for the owner how the part comes back.",
+        What::NotLooked { .. } => "Nobody broke in: a list of advisories does not answer. Find out whether its address or its form changed, and fix our side.",
+        What::Left { .. } | What::LeftNoMore { .. } | What::LeftNotRead { .. } => "Nobody broke in: an update did not end well. Find out why neither way worked, fix our update, and write down for the owner how the part comes back.",
         What::Weak { .. } => "Nobody broke in: the server itself is not in order. Write down for the owner which update and which restart it needs, and what stops working meanwhile.",
         What::UnknownStart { .. }
         | What::Added { .. }
@@ -72,7 +72,7 @@ const fn task(what: &What) -> &'static str {
         | What::Ends
         | What::LeftOut { .. }
         | What::OtherBaseline { .. }
-        | What::NotKnown => "Find out whether one of our programs has a hole through which this could happen, or whether a person or an update made the change. If there is a hole, mend it.",
+        | What::NotKnown => "Find out whether one of our programs has a hole through which this could happen, or whether a person or an update made the change. If there is a hole, fix it.",
     }
 }
 
@@ -140,12 +140,12 @@ version that runs there: {version} (the part after +g is the commit)
 
 WHAT YOU MAY DO
 - Read our source and its history. Check out the commit above into a new folder, on this computer and not on the server.
-- Change files in that folder, write a test that fails without the mend, build, run the tests, prepare the commit.
+- Change files in that folder, write a test that fails without the fix, build, run the tests, prepare the commit.
 - Say what you found, what you changed, how sure you are, and what a person has to do.
 
 WHAT YOU DO NOT DO
 - Do not sign in to the server and run nothing on it: it is evidence now, and whoever rules it sees what you do.
-- Do not sign, publish, upload, push, or send anything. A person reads the mend and signs it.
+- Do not sign, publish, upload, push, or send anything. A person reads the fix and signs it.
 - Do not look for keys or passwords and do not write them down.
 
 THE EVIDENCE

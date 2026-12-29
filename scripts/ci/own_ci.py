@@ -16,7 +16,7 @@ below them (from the resolver of cargo), the versions of the crates it takes, th
 elsewhere in the repository that the sources name. A package whose sources work out such a path (`.parent()`, `/../..` behind a variable) reads
 the whole commit. The memory is target/own-ci/passed.json. `--all` runs everything, as nightly.yml does on Sundays.
 
-scripts/ci/known_red.txt has the tests and gates that are red on master and known, each with who mends it. Any other red one makes the job red. A known
+scripts/ci/known_red.txt has the tests and gates that are red on master and known, each with who fixes it. Any other red one makes the job red. A known
 one that is green again is said, so that its line goes. Standard library only.
 """
 

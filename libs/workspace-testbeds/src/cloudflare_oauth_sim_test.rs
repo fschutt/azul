@@ -279,7 +279,7 @@ fn a_dead_link_or_a_service_that_is_down_keeps_the_sign_in() {
     let kept = saved(&w);
     w.net.break_host(HOST, "timed out");
     assert_eq!(w.setup.access_token(&w.keyring, &w.net).unwrap_err().key, "azworkspace-cfsign-unreachable");
-    w.net.mend_host(HOST);
+    w.net.fix_host(HOST);
     w.sim.token_endpoint_down(true);
     assert_eq!(w.setup.access_token(&w.keyring, &w.net).unwrap_err().key, "azworkspace-cfsign-unreachable");
     assert_eq!(saved(&w), kept, "nothing was lost");
@@ -339,7 +339,7 @@ fn a_sign_out_that_cannot_reach_cloudflare_keeps_the_record_and_the_next_try_wor
     w.net.break_host(HOST, "timed out");
     assert_eq!(w.setup.sign_out(&w.keyring, &w.net).unwrap_err().key, "azworkspace-cfsign-revoke-failed");
     assert!(CloudflareLogin::load(&w.keyring).unwrap().is_some());
-    w.net.mend_host(HOST);
+    w.net.fix_host(HOST);
     assert_eq!(w.setup.sign_out(&w.keyring, &w.net).unwrap(), SignedOut::Done);
     assert_eq!(w.sim.revoked(), 1);
 }

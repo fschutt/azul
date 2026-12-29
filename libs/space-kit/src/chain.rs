@@ -54,7 +54,7 @@ use crate::{
     keys::{id16, policy, PublicKeys, SecretKeys},
     names::{Carried, NameRule},
     people::{Device, People, PeopleOp, Rank},
-    places::{self, is_newer, Act, Added, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, Unmended, HEAVIEST},
+    places::{self, is_newer, Act, Added, Behind, Fork, Kept, Loose, Fixed, Places, Settles, Side, Step, Two, Unfixed, HEAVIEST},
     uploads::{name_of, BOXES},
     util::{b64, conflict, corrupt, denied, hex, invalid, now, of_the_drive, unb64, unhex, Result, RECORD_LIMIT},
 };
@@ -243,7 +243,7 @@ pub(crate) struct Chain {
     /// The place where the drive goes on with another history than this device has read. It adds nothing then.
     fork: Option<Fork>,
     /// What the drive did not take back when this device compared the chain with it. It adds nothing then, either.
-    unmended: Option<Unmended>,
+    unfixed: Option<Unfixed>,
     /// The file behind the last entry that made this device compare the whole chain with the drive.
     doubted: Option<String>,
     /// The copies of this device, and whether it had some.
@@ -535,7 +535,7 @@ impl Chain {
             refused: BTreeSet::new(),
             behind: None,
             fork: None,
-            unmended: None,
+            unfixed: None,
             doubted: None,
             kept: Kept::default(),
             was_known: false,
@@ -578,7 +578,7 @@ impl Chain {
             chain.back(passed);
             // When the list of people is another one than it was, some of it does not hold any more.
             places::forget_behind(&hex(space.as_bytes()), &chain, &people.kept)?;
-            chain.mend(drive, people)?;
+            chain.fix(drive, people)?;
             chain.refresh(drive, people)?;
         } else {
             if !there.is_some_and(|there| is_first(&there)) {
@@ -617,12 +617,12 @@ impl Chain {
     }
 
     /// `Ok` when the drive has what this device has read, as far as that was compared.
-    pub(crate) fn is_mended(&self) -> Result<()> {
-        places::is_mended(self.unmended.as_ref())
+    pub(crate) fn is_fixed(&self) -> Result<()> {
+        places::is_fixed(self.unfixed.as_ref())
     }
 
-    /// Compares what this device has read with the drive ([`places::mend`]).
-    fn mend(&mut self, drive: &dyn Drive, people: &mut People) -> Result<()> {
+    /// Compares what this device has read with the drive ([`places::fix`]).
+    fn fix(&mut self, drive: &dyn Drive, people: &mut People) -> Result<()> {
         let start = Chain { kept: self.kept.clone(), ..Chain::empty(self.space, people.account) };
         let people = std::cell::RefCell::new(people);
         let mut judge = |chain: &mut Chain, bytes: &[u8]| chain.judge(drive, &mut people.borrow_mut(), bytes);
@@ -635,13 +635,13 @@ impl Chain {
             }
             Chain::words(two, &people.borrow())
         };
-        let mended = places::mend(&of, (&start, self), drive, &self.kept, &mut judge, &says)?;
-        (self.fork, self.unmended) = (None, None);
-        match mended {
-            Mended::Whole => {}
-            Mended::Refused(left) => self.unmended = Some(left),
-            Mended::Theirs(chain) => *self = Chain { was_known: self.was_known, doubted: self.doubted.take(), ..chain },
-            Mended::Open(fork) => self.fork = Some(fork),
+        let fixed = places::fix(&of, (&start, self), drive, &self.kept, &mut judge, &says)?;
+        (self.fork, self.unfixed) = (None, None);
+        match fixed {
+            Fixed::Whole => {}
+            Fixed::Refused(left) => self.unfixed = Some(left),
+            Fixed::Theirs(chain) => *self = Chain { was_known: self.was_known, doubted: self.doubted.take(), ..chain },
+            Fixed::Open(fork) => self.fork = Some(fork),
         }
         Ok(())
     }
@@ -743,9 +743,9 @@ impl Chain {
     pub(crate) fn refresh(&mut self, drive: &dyn Drive, people: &mut People) -> Result<bool> {
         self.follow_other_windows(drive, people)?;
         let mut grew = false;
-        if self.unmended.as_ref().is_some_and(Unmended::is_due) {
+        if self.unfixed.as_ref().is_some_and(Unfixed::is_due) {
             let head = self.head;
-            self.mend(drive, people)?;
+            self.fix(drive, people)?;
             grew = self.head != head;
         }
         if let Some(fork) = &self.fork {
@@ -765,7 +765,7 @@ impl Chain {
         if doubted.is_some() && doubted != self.doubted {
             self.doubted = doubted;
             let next = self.next;
-            self.mend(drive, people)?;
+            self.fix(drive, people)?;
             if self.next != next {
                 grew |= self.read_on(drive, people)?;
             }
@@ -1238,15 +1238,15 @@ impl Chain {
                 return Err(places::cut_short(&self.key(self.next), &device));
             }
             if self.next > 0 {
-                if self.fork.is_some() || self.unmended.is_some() || !places::is_whole(self, drive, &self.kept)? {
+                if self.fork.is_some() || self.unfixed.is_some() || !places::is_whole(self, drive, &self.kept)? {
                     let next = self.next;
-                    self.mend(drive, people)?;
+                    self.fix(drive, people)?;
                     if self.next != next {
                         continue;
                     }
                 }
                 // Behind a hole nobody else would read it.
-                self.is_mended()?;
+                self.is_fixed()?;
                 let mine = people.devices.get(&keys.id).map_or(0, |device| self.weight(people, &device.member));
                 if let Some(fork) = self.fork.take() {
                     if !self.settles(&fork, people, keys) {
@@ -1256,8 +1256,8 @@ impl Chain {
                     }
                     // With what he adds now this history has the word of a manager, and the other one has none.
                     if let Some(left) = places::impose(self, fork.first, drive, &self.kept) {
-                        (self.fork, self.unmended) = (Some(fork), Some(left));
-                        return self.is_mended().map(|()| Added::Done);
+                        (self.fork, self.unfixed) = (Some(fork), Some(left));
+                        return self.is_fixed().map(|()| Added::Done);
                     }
                     self.read_on(drive, people)?;
                 }
@@ -1388,7 +1388,7 @@ impl Chain {
     /// index under a key of its own. When the two folders come together, the list of Anna holds, and the index that lies there can be the one of Ben.
     pub(crate) fn keys_that_gave_way(&self, people: &People) -> Vec<GaveWay> {
         // (While it is open which history holds, no entry is added, and so no index is taken over.)
-        if self.fork.is_some() || self.unmended.is_some() {
+        if self.fork.is_some() || self.unfixed.is_some() {
             return Vec::new();
         }
         let named = self.named_keys();
@@ -1410,7 +1410,7 @@ impl Chain {
     /// All keys that the histories of this list which gave way gave the space, whoever signed them, each with its epoch. An index under one of them is
     /// not the index of this space, unless it can be taken over ([`Chain::keys_that_gave_way`]).
     pub(crate) fn keys_of_other_histories(&self) -> Vec<(u32, [u8; 32])> {
-        if self.fork.is_some() || self.unmended.is_some() {
+        if self.fork.is_some() || self.unfixed.is_some() {
             return Vec::new();
         }
         let named = self.named_keys();
