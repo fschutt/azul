@@ -195,14 +195,15 @@ pub fn mark_of(path: &Path, kind: Kind) -> Option<Mark> {
     })
 }
 
+/// The whole text of a file; `None` when it cannot be read, or has more than [`MOST_FILE`] bytes.
 fn text_of(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
     let mut bytes = Vec::new();
-    file.take(MOST_FILE).read_to_end(&mut bytes).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    file.take(MOST_FILE + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MOST_FILE).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn is_unit(name: &str) -> bool {
@@ -328,7 +329,13 @@ fn read(place: &Place, meta: Option<&fs::Metadata>, out: &mut Out) {
     };
     match text_of(path) {
         Some(text) => lines(path, &text, out),
-        None => out.put(Item::new(kind_of(place.holds, ""), path.to_string_lossy()), closed(meta)),
+        None => {
+            out.put(Item::new(kind_of(place.holds, ""), path.to_string_lossy()), closed(meta));
+            // the ssh service reads a key behind 4 MB of comments, so its lines are not gone
+            if meta.len() > MOST_FILE {
+                out.list.leave(out.whose);
+            }
+        }
     }
 }
 

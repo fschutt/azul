@@ -12,13 +12,10 @@ use crate::{
     share::{Found, Shared, Shares, Whose},
 };
 
-/// The most processes that are kept.
-const MOST_PROCESSES: usize = 65_536;
-/// The ports that are kept.
+/// What is kept of the processes, of the ports, and of the connections of the one account that is asked for.
+static PROCESSES: Shares = Shares { root: 32_768, account: 16_384, accounts: 65_536 };
 static PORTS: Shares = Shares { root: 4_096, account: 512, accounts: 8_192 };
-const MOST_CONNECTIONS: usize = 65_536;
-/// The most bytes read of a table of connections: about 28 000 rows.
-const MOST_TABLE: u64 = 4 << 20;
+static CONNECTIONS: Shares = Shares { root: 16_384, account: 16_384, accounts: 16_384 };
 /// The most bytes read of the words of a process.
 const MOST_WORDS: u64 = 1_024;
 
@@ -67,16 +64,54 @@ fn owner(_: &Path) -> Option<u32> {
     None
 }
 
+/// Whether the rows after this one are wanted.
+enum Go {
+    On,
+    Enough,
+}
+
+/// Reads a table of the kernel row by row, without its head and without keeping it.
+fn rows(path: &Path, each: &mut dyn FnMut(&str) -> Go) {
+    let Ok(mut file) = fs::File::open(path) else { return };
+    let (mut held, mut piece, mut is_first) = (Vec::new(), [0u8; 16 << 10], true);
+    loop {
+        let count = match file.read(&mut piece) {
+            Ok(0) | Err(_) => return,
+            Ok(count) => count,
+        };
+        held.extend_from_slice(&piece[..count]);
+        while let Some(end) = held.iter().position(|byte| *byte == b'\n') {
+            let line = String::from_utf8_lossy(&held[..end]).into_owned();
+            held.drain(..=end);
+            if std::mem::take(&mut is_first) {
+                continue;
+            }
+            match each(&line) {
+                Go::On => {}
+                Go::Enough => return,
+            }
+        }
+        if held.len() > 4_096 {
+            return;
+        }
+    }
+}
+
 /// The folder `/proc`, or one that looks like it.
 #[derive(Clone, Debug)]
 pub struct Proc(pub PathBuf);
 
 impl Proc {
-    /// The numbers of all processes.
-    #[must_use]
-    pub fn ids(&self) -> BTreeSet<u32> {
-        let entries = fs::read_dir(&self.0).into_iter().flatten().flatten();
-        entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok()).take(MOST_PROCESSES).collect()
+    /// The numbers of the processes. `account` says whose a process is when that is known already.
+    pub fn ids(&self, account: &dyn Fn(u32) -> Option<u32>) -> Found<BTreeMap<u32, ()>> {
+        let mut out = Shared::new(PROCESSES);
+        for entry in fs::read_dir(&self.0).into_iter().flatten().flatten() {
+            let Some(id) = entry.file_name().to_str().and_then(|name| name.parse().ok()) else { continue };
+            // drop: a process that ended between the two calls
+            let Some(account) = account(id).or_else(|| owner(&entry.path())) else { continue };
+            out.put(Whose::of(account), id, || Some(()));
+        }
+        out.end()
     }
 
     /// A process; `None` when it has ended.
@@ -113,46 +148,41 @@ impl Proc {
         let mut out = Shared::new(PORTS);
         for (file, protocol) in [("tcp", Protocol::Tcp), ("tcp6", Protocol::Tcp), ("udp", Protocol::Udp), ("udp6", Protocol::Udp)] {
             // `net` is a link to the calling process; it is the same for each of them
-            self.table(&self.0.join("net").join(file), protocol, first_any, &mut out);
+            Proc::table(&self.0.join("net").join(file), protocol, first_any, &mut out);
         }
         out.end()
     }
 
     /// Reads a table. The kernel writes the listening TCP ports first, so a server with many connections is not read to its end.
-    fn table(&self, path: &Path, protocol: Protocol, first_any: u16, out: &mut Shared<Item, Port>) {
-        let Ok(mut file) = fs::File::open(path) else { return };
-        let (mut held, mut piece, mut is_first) = (Vec::new(), [0u8; 16 << 10], true);
-        loop {
-            let count = match file.read(&mut piece) {
-                Ok(0) | Err(_) => return,
-                Ok(count) => count,
-            };
-            held.extend_from_slice(&piece[..count]);
-            while let Some(end) = held.iter().position(|byte| *byte == b'\n') {
-                let line = String::from_utf8_lossy(&held[..end]).into_owned();
-                held.drain(..=end);
-                if std::mem::take(&mut is_first) {
-                    continue;
+    fn table(path: &Path, protocol: Protocol, first_any: u16, out: &mut Shared<Item, Port>) {
+        rows(path, &mut |line| match parse_socket(line, protocol) {
+            Row::Open(port) => {
+                if port.port < first_any || protocol == Protocol::Tcp && !is_here(&port.address) {
+                    out.put(Whose::of(port.account), port.item(), || Some(port));
                 }
-                match parse_socket(&line, protocol) {
-                    Row::Open(port) if port.port < first_any || protocol == Protocol::Tcp && !is_here(&port.address) => out.put(Whose::of(port.account), port.item(), || Some(port)),
-                    Row::Open(_) | Row::NotRead => {}
-                    Row::Connected if protocol == Protocol::Tcp => return,
-                    Row::Connected => {}
-                }
+                Go::On
             }
-            if held.len() > 4_096 {
-                return;
-            }
-        }
+            Row::NotRead => Go::On,
+            Row::Connected => match protocol {
+                Protocol::Tcp => Go::Enough,
+                Protocol::Udp => Go::On,
+            },
+        });
     }
 
-    /// The TCP connections to other servers that were made from here: not those to this server itself, and not those that came in at one of the
-    /// ports `listening`.
-    #[must_use]
-    pub fn connections(&self, listening: &BTreeSet<u16>) -> Vec<Connection> {
-        let tables = ["tcp", "tcp6"].into_iter().filter_map(|file| read(&self.0.join("net").join(file), MOST_TABLE));
-        tables.flat_map(|text| text.lines().skip(1).filter_map(parse_connection).filter(|row| !listening.contains(&row.from)).collect::<Vec<_>>()).take(MOST_CONNECTIONS).collect()
+    /// The TCP connections to other servers that `account` made from here, by socket: not those to this server itself, and not those that came in at one of
+    /// the ports `listening`. The table has the rows of all accounts, and those of the others take no place.
+    pub fn connections(&self, account: u32, listening: &BTreeSet<u16>) -> Found<BTreeMap<u64, Connection>> {
+        let mut out = Shared::new(CONNECTIONS);
+        for file in ["tcp", "tcp6"] {
+            rows(&self.0.join("net").join(file), &mut |line| {
+                if let Some(row) = parse_connection(line, account).filter(|row| !listening.contains(&row.from)) {
+                    out.put(Whose::of(account), row.socket, || Some(row));
+                }
+                Go::On
+            });
+        }
+        out.end()
     }
 
     /// The sockets that a process holds. None for a process of another account.
@@ -234,10 +264,10 @@ fn parse_socket(line: &str, protocol: Protocol) -> Row {
     read().map_or(Row::NotRead, Row::Open)
 }
 
-/// The same row for a connection that is there (01) or is being made (02).
-fn parse_connection(line: &str) -> Option<Connection> {
+/// The same row for a connection of `account` that is there (01) or is being made (02).
+fn parse_connection(line: &str, account: u32) -> Option<Connection> {
     let parts: Vec<&str> = line.split_whitespace().collect();
-    if !matches!(*parts.get(3)?, "01" | "02") {
+    if !matches!(*parts.get(3)?, "01" | "02") || parts.get(7)?.parse() != Ok(account) {
         return None;
     }
     let (address, port) = parts.get(2)?.split_once(':')?;

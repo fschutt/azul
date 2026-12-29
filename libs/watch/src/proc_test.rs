@@ -20,7 +20,7 @@ fn a_process_is_read() {
     let folder = Folder::new();
     stat(&folder, 12, "azci", 1, "/usr/bin/azci __serve");
     let proc = Proc(folder.0.clone());
-    assert_eq!(proc.ids().into_iter().collect::<Vec<_>>(), vec![12]);
+    assert_eq!(proc.ids(&|_| None).both().0.into_keys().collect::<Vec<_>>(), vec![12]);
     let process = proc.process(12).unwrap();
     assert_eq!((process.name.as_str(), process.parent, process.words.as_str()), ("azci", 1, "/usr/bin/azci __serve"));
     assert!(!process.line().contains("__serve"), "the words may hold a secret");
@@ -54,6 +54,36 @@ fn an_account_with_too_many_ports_hides_none_of_root() {
     assert_eq!(ports.len(), 513);
     assert_eq!(ports.get(&Item::new(Kind::Port, "tcp 0.0.0.0:4444")).map(|port| port.account), Some(0));
     assert_eq!(left, crate::share::Left::from([(Whose::Account { number: 1_001 }, 88)]));
+}
+
+#[test]
+fn an_account_with_too_many_processes_hides_none_of_root() {
+    let folder = Folder::new();
+    let most = u32::try_from(PROCESSES.account).unwrap();
+    (1..=most + 2).for_each(|id| fs::create_dir(folder.0.join(id.to_string())).unwrap());
+    let of_account = |id: u32| Some(if id > most { 0 } else { 1_001 });
+    assert!(proc_ids(&folder, &of_account).1.is_empty());
+    let of_account = |id: u32| Some(if id > most + 1 { 0 } else { 1_001 });
+    let (ids, left) = proc_ids(&folder, &of_account);
+    assert!(ids.contains_key(&(most + 2)) && !ids.contains_key(&(most + 1)));
+    assert_eq!(left, crate::share::Left::from([(Whose::Account { number: 1_001 }, 1)]));
+}
+
+fn proc_ids(folder: &Folder, account: &dyn Fn(u32) -> Option<u32>) -> (BTreeMap<u32, ()>, crate::share::Left) {
+    Proc(folder.0.clone()).ids(account).both()
+}
+
+#[cfg(target_endian = "little")]
+#[test]
+fn a_connection_is_found_behind_the_rows_of_all_the_visitors() {
+    let folder = Folder::new();
+    // 40 000 connections that came in at port 443, and one that the account 1000 made to 203.0.113.5:443
+    let row = |local: &str, account: u32, socket: u64| format!("   1: 0100000A:{local} 057100CB:01BB 01 00000000:00000000 00:00000000 00000000  {account}        0 {socket} 1\n");
+    let visitors: String = (0..40_000).map(|socket| row("01BB", 0, socket)).collect();
+    folder.write("net/tcp", format!("{HEAD}{visitors}{}{}", row("9C41", 1_000, 50_000), row("9C42", 33, 50_001)));
+    let (open, left) = Proc(folder.0.clone()).connections(1_000, &BTreeSet::from([443])).both();
+    assert_eq!(open.values().map(|row| (row.address.as_str(), row.port, row.socket)).collect::<Vec<_>>(), [("203.0.113.5", 443, 50_000)]);
+    assert!(left.is_empty());
 }
 
 #[test]

@@ -272,10 +272,8 @@ pub struct Watch {
     first_any_port: u16,
     places: Vec<Place>,
     found: Vec<Items>,
-    /// What found no place in the list of each place, in the list of the ports and in the one of the setuid programs.
-    found_left: Vec<NoPlace>,
-    ports_left: NoPlace,
-    setuid_left: NoPlace,
+    /// The lists that are too short at this moment, and what found no place in them.
+    short: BTreeMap<List, NoPlace>,
     not_all: BTreeMap<(List, Whose), NotAll>,
     read_ms: Vec<u64>,
     stamps: Vec<Option<files::Stamp>>,
@@ -339,6 +337,10 @@ struct Last {
     tables: u64,
 }
 
+fn entries_of(place: &Place) -> List {
+    List::Entries { path: place.path.to_string_lossy().into_owned() }
+}
+
 /// How long after one look at the tables the next one comes, when it took `cost`.
 fn tables_after(cost: Duration) -> u64 {
     match u64::try_from(cost.saturating_mul(TABLES_PART).as_millis()).map_or(TABLES_MS, |ms| ms.min(TABLES_MS)) {
@@ -363,14 +365,13 @@ impl Watch {
         let stamps: Vec<Option<files::Stamp>> = places.iter().map(|place| files::stamp(&place.path)).collect();
         let clock = crate::now_ms();
         let not_all: Vec<NotAll> = read_json(&own.join(NOT_ALL)).unwrap_or_default();
-        let (found, found_left) = places.iter().map(|place| files::look(place).both()).unzip();
+        let (found, left): (Vec<Items>, Vec<NoPlace>) = places.iter().map(|place| files::look(place).both()).unzip();
+        let short = places.iter().zip(left).filter(|(_, left)| !left.is_empty()).map(|(place, left)| (entries_of(place), left)).collect();
         let once_more = stamps.iter().enumerate().filter(|(_, stamp)| stamp.is_some_and(|stamp| files::is_fresh(&stamp, clock))).map(|(at, _)| at).collect();
         let mut watch = Watch {
             first_any_port: proc.first_any_port(),
             found,
-            found_left,
-            ports_left: NoPlace::new(),
-            setuid_left: NoPlace::new(),
+            short,
             not_all: not_all.into_iter().map(|told| ((told.left.list.clone(), told.left.whose), told)).collect(),
             read_ms: vec![now; places.len()],
             stamps,
@@ -570,9 +571,9 @@ impl Watch {
             self.dirty.remove(at);
             self.read_ms[*at] = now;
             let (items, left) = files::look(&self.places[*at]).both();
-            // an item that had no place and now has one, or is gone, is looked at again
-            self.has_changed |= items != self.found[*at] || left.keys().ne(self.found_left[*at].keys());
-            (self.found[*at], self.found_left[*at]) = (items, left);
+            self.has_changed |= items != self.found[*at];
+            self.found[*at] = items;
+            self.set_short(entries_of(&self.places[*at]), left);
             self.relisten.insert(*at);
         }
     }
@@ -631,27 +632,35 @@ impl Watch {
         self.keep("state.json", &State { at_ms: now, is_whole: self.is_whole, items: self.items(), left_out });
     }
 
+    /// Takes what a look left out of a list.
+    fn set_short(&mut self, list: List, left: NoPlace) {
+        let held = self.short.remove(&list).unwrap_or_default();
+        // an item that had no place and now has one, or is gone, is looked at again
+        self.has_changed |= left.keys().ne(held.keys());
+        if !left.is_empty() {
+            self.short.insert(list, left);
+        }
+    }
+
     /// What found no place in the lists of this moment.
     fn left_out(&self) -> BTreeMap<(List, Whose), u64> {
-        let of_places = self.places.iter().zip(&self.found_left).map(|(place, left)| (List::Entries { path: place.path.to_string_lossy().into_owned() }, left));
-        let lists = [(List::Ports, &self.ports_left), (List::Setuid, &self.setuid_left)].into_iter().chain(of_places);
-        lists.flat_map(|(list, left)| left.iter().map(move |(whose, count)| ((list.clone(), *whose), *count)).collect::<Vec<_>>()).collect()
+        self.short.iter().flat_map(|(list, left)| left.iter().map(|(whose, count)| ((list.clone(), *whose), *count))).collect()
     }
 
     /// Whether an item that is not in a list may be there and only found no place in it.
     fn may_be_there(&self, item: &Item, mark: &Mark) -> bool {
         match item.kind {
-            Kind::Port => is_left_out(&self.ports_left, item.whose(mark)),
-            Kind::Setuid => is_left_out(&self.setuid_left, item.whose(mark)),
+            Kind::Port => self.short.get(&List::Ports).is_some_and(|left| is_left_out(left, item.whose(mark))),
+            Kind::Setuid => self.short.get(&List::Setuid).is_some_and(|left| is_left_out(left, item.whose(mark))),
             Kind::Program | Kind::Service | Kind::Timer | Kind::User | Kind::Group | Kind::Key | Kind::Sshd | Kind::Sudo | Kind::Cron | Kind::Login | Kind::NotKnown => {
-                self.places.iter().zip(&self.found_left).any(|(place, left)| !left.is_empty() && place.is_of_here(item))
+                !self.short.is_empty() && self.places.iter().any(|place| place.is_of_here(item) && self.short.contains_key(&entries_of(place)))
             }
         }
     }
 
     /// Tells of each list that is too short, once for each account: again when twice as much found no place, and at most once in the quiet time.
     fn look_at_limits(&mut self, now: u64) -> Vec<News> {
-        if self.not_all.is_empty() && self.ports_left.is_empty() && self.setuid_left.is_empty() && self.found_left.iter().all(NoPlace::is_empty) {
+        if self.not_all.is_empty() && self.short.is_empty() {
             return Vec::new();
         }
         let (left_out, held) = (self.left_out(), self.not_all.len());
@@ -696,8 +705,9 @@ impl Watch {
             }
             Step::Round(found) => {
                 let (items, left) = found.both();
-                self.has_changed |= items != self.setuid || left.keys().ne(self.setuid_left.keys());
-                (self.setuid, self.setuid_left) = (items, left);
+                self.has_changed |= items != self.setuid;
+                self.setuid = items;
+                self.set_short(List::Setuid, left);
                 self.is_whole = true;
                 if !self.first.is_whole {
                     self.setuid.0.iter().for_each(|(item, mark)| self.first.items.put(item.clone(), mark.clone()));
@@ -749,8 +759,7 @@ impl Watch {
 
     fn look_at_ports(&mut self, now: u64) {
         let (open, left) = self.proc.ports(self.first_any_port).both();
-        self.has_changed |= left.keys().ne(self.ports_left.keys());
-        self.ports_left = left;
+        self.set_short(List::Ports, left);
         self.sockets = open.iter().map(|(item, port)| (item.clone(), port.socket)).collect();
         for (item, port) in &open {
             let mark = Mark::Open { by: port.account };
@@ -770,12 +779,13 @@ impl Watch {
     }
 
     fn look_at_processes(&mut self, now: u64) -> Vec<News> {
-        let ids = self.proc.ids();
-        self.processes.retain(|id, _| ids.contains(id));
-        self.services.retain(|id, _| ids.contains(id));
+        let (ids, left) = self.proc.ids(&|id| self.processes.get(&id).map(|process| process.account)).both();
+        self.set_short(List::Processes, left);
+        self.processes.retain(|id, _| ids.contains_key(id));
+        self.services.retain(|id, _| ids.contains_key(id));
         // One that was just made still has the name of its parent until it starts its own program, so those of our services are read again.
         let of_ours: Vec<u32> = self.processes.keys().copied().filter(|id| self.service_above(*id).is_some()).collect();
-        let new: Vec<u32> = ids.iter().copied().filter(|id| !self.processes.contains_key(id)).chain(of_ours).collect();
+        let new: Vec<u32> = ids.into_keys().filter(|id| !self.processes.contains_key(id)).chain(of_ours).collect();
         let mut fresh = Vec::new();
         for id in new {
             let Some(process) = self.proc.process(id) else { continue };
@@ -922,8 +932,10 @@ impl Watch {
             return Vec::new();
         }
         let listening = self.ports.keys().filter_map(|item| item.name.rsplit_once(':')?.1.parse().ok()).collect();
-        let open = self.proc.connections(&listening);
-        let new: Vec<_> = open.iter().filter(|row| !self.connections.contains(&row.socket)).collect();
+        // the sockets of a process can only be asked for when it has the account of the watch
+        let (open, left) = self.proc.connections(self.setup.account, &listening).both();
+        self.set_short(List::Connections, left);
+        let new: Vec<_> = open.values().filter(|row| !self.connections.contains(&row.socket)).collect();
         let mut news = Vec::new();
         if !new.is_empty() {
             for (id, service) in limited {
@@ -934,7 +946,7 @@ impl Watch {
                 }
             }
         }
-        self.connections = open.iter().map(|row| row.socket).collect();
+        self.connections = open.into_keys().collect();
         news
     }
 

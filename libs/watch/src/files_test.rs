@@ -56,6 +56,19 @@ fn a_file_with_too_many_keys_says_that_some_were_left_out() {
 }
 
 #[test]
+fn a_file_that_is_too_long_is_one_item_that_changes_and_says_that_its_lines_are_missing() {
+    let folder = Folder::new();
+    let mut text = vec![b'#'; usize::try_from(MOST_FILE).unwrap()];
+    let place = Place { path: folder.write("authorized_keys", &text), holds: Holds::Keys };
+    assert_eq!(look(&place), Items::default(), "one long comment, and all of it was read");
+    text.extend(b"\nssh-ed25519 EVIL x\n");
+    folder.write("authorized_keys", &text);
+    let (items, left) = super::look(&place).both();
+    assert!(matches!(items.0.values().collect::<Vec<_>>()[..], [Mark::Closed { size, .. }] if *size == text.len() as u64), "{items:?}");
+    assert_eq!(left, crate::share::Left::from([(Whose::of(crate::help::owner_of(&folder.0)), 1)]));
+}
+
+#[test]
 fn a_place_that_is_not_there_has_no_items() {
     let folder = Folder::new();
     for holds in [Holds::Files(Kind::Login), Holds::Units, Holds::Keys, Holds::Accounts, Holds::Groups] {

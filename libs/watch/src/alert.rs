@@ -96,6 +96,9 @@ impl Wall {
 pub enum List {
     Ports,
     Setuid,
+    Processes,
+    /// The connections that the account of the watch made to other servers.
+    Connections,
     /// The entries of a folder, or the lines of a file.
     Entries { path: String },
     /// The changes that are told one by one. `weight` is the one of the heaviest that was left out.
@@ -120,6 +123,8 @@ impl LeftOut {
         match &self.list {
             List::Ports => format!("{whose} has more open ports than are looked at: {count} are left out"),
             List::Setuid => format!("{whose} has more setuid programs than are looked at: {count} are left out"),
+            List::Processes => format!("{whose} has more processes than are looked at: {count} are left out"),
+            List::Connections => format!("{whose} has more connections to other servers than are looked at: {count} are left out"),
             List::Entries { path } => format!("{path} has more entries than are looked at: {count} or more are left out"),
             List::Changes { .. } => format!("{whose} changed more ports or programs than are told one by one: {count} more"),
             List::NotKnown => format!("{whose} has more than is looked at: {count} are left out"),
@@ -195,9 +200,11 @@ impl What {
             What::BeganAgain { cause, .. } => explained(cause).unwrap_or(Weight::Warning),
             What::NotAll { left } => match (&left.list, left.whose) {
                 (List::Changes { weight }, _) => *weight,
-                // only root can hide something there, and root can do more than that
-                (List::Ports | List::Setuid | List::Entries { .. } | List::NotKnown, Whose::Root) => Weight::Warning,
-                (List::Ports | List::Setuid | List::Entries { .. } | List::NotKnown, Whose::Account { .. } | Whose::HighNumbers | Whose::NotKnown) => Weight::Critical,
+                (List::Ports | List::Setuid | List::Processes | List::Connections | List::Entries { .. } | List::NotKnown, whose) => match whose {
+                    // only root can hide something there, and root can do more than that
+                    Whose::Root => Weight::Warning,
+                    Whose::Account { .. } | Whose::HighNumbers | Whose::NotKnown => Weight::Critical,
+                },
             },
             What::Hole { .. } | What::NotLooked { .. } | What::Weak { .. } | What::Left { .. } | What::LeftNotRead { .. } | What::Refused { wall: Wall::JobBox | Wall::NotKnown, .. } | What::Ends | What::LeftOut { .. } | What::HearsNobody { .. } | What::NotKnown => Weight::Warning,
             What::SignIn { has_shell: true, .. } | What::Back { .. } | What::LeftNoMore { .. } | What::HeardAgain { .. } => Weight::Note,
