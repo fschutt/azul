@@ -290835,6 +290835,37 @@
                                 },
                                 "fn_body": "object.id_in_ticket(ticket)"
                             },
+                            "unknown_relays_in_ticket": {
+                                "doc": [
+                                    "The relays that `ticket` names, except iroh's public ones and those in `known`: `https://host:port/path/` each, without a user name. `connect` reaches every relay that a ticket names, and whoever runs it sees the IP address of this endpoint; an app that wants to ask first asks here. This connects to nobody. Empty when the ticket names no other relay, and for a text that is no ticket."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "ticket": "String"
+                                    },
+                                    {
+                                        "known": "StringVec"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "ticket": [
+                                        "Ticket string or endpoint ID."
+                                    ],
+                                    "known": [
+                                        "URLs of the relays that need no question. A text that is no URL counts for nothing."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "StringVec",
+                                    "doc": [
+                                        "The URLs of the relays that are not known."
+                                    ]
+                                },
+                                "fn_body": "object.unknown_relays_in_ticket(ticket, known)"
+                            },
                             "connect": {
                                 "doc": [
                                     "Dials the peer identified by `ticket` or endpoint ID; queues `PeerConnected` or `Error` events and returns `false` if dialing cannot start."
