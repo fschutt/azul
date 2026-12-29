@@ -133,7 +133,9 @@ fn who_has_not_read_the_list_is_told_that_it_is_damaged() {
             let annas = office.annas_pc.connect().unwrap();
             let hers = annas.space("books", false).unwrap();
             hers.role().unwrap();
-            for role in [Role::Viewer, Role::Editor] {
+            // Ben writes in both of these roles, so the space keeps its key. (With a new key the index would lie under one that Anna's computer
+            // cannot know yet.)
+            for role in [Role::Editor, Role::Manager] {
                 office.owner.invite_member(&format!("{role:?}")).unwrap();
                 books.grant("ben", role).unwrap();
             }
@@ -406,7 +408,7 @@ fn the_last_entries_are_for_what_an_owner_does() {
         if n % 2 == 0 {
             PeopleOp::Rank { member: hex(office.anna.inner.me.member.as_bytes()), rank: if n % 4 == 0 { Rank::Administrator } else { Rank::Member } }
         } else {
-            PeopleOp::Space { space: member.clone(), tag: format!("{member}{member}"), name: String::new(), first: format!("{member}{member}") }
+            PeopleOp::Space { space: member.clone(), tag: format!("{member}{member}"), name: String::new(), first: member.repeat(3) }
         }
     };
     let mut n = 0;

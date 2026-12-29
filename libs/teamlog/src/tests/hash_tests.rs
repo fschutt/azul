@@ -43,6 +43,8 @@ fn state_hash_independent_of_insertion_order() {
         state.audit_pub = rich.audit_pub;
         state.seal_epoch = rich.seal_epoch;
         state.entitlement = rich.entitlement.clone();
+        // The past is a history. It has one order, that of the entries.
+        state.past = rich.past.clone();
     }
     let members: Vec<&Member> = rich.members.values().collect();
     let devices: Vec<&Device> = rich.devices.values().collect();

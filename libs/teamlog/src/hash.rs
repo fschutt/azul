@@ -4,12 +4,13 @@
 //! lane W1-S17c1).
 //!
 //! [`TeamState::state_hash`] is SHA-384 (`azlin_seams::hash48` under [`STATE_HASH_DOMAIN`]) of a
-//! canonical encoding of EVERY field of the state, written below in the order of the fields. It is
-//! independent of the order members, devices and groups were inserted in, because every collection of
-//! the state is ordered and the encoding walks it in that order. The encoding is self-delimiting (a
-//! count before every collection, a length before every byte string, a tag before every optional or
-//! variant), so two different states never encode to the same bytes. A field that is added to a
-//! structure of the state and is not written here does not compile: every encoder destructures its
+//! canonical encoding of EVERY field of the state but one, written below in the order of the fields. The
+//! one is `past`, which says how the team stood at earlier places: it follows from the same entries as the
+//! head, and the head is hashed. The encoding is independent of the order members, devices and groups were
+//! inserted in, because every collection of the state is ordered and the encoding walks it in that order.
+//! It is self-delimiting (a count before every collection, a length before every byte string, a tag before
+//! every optional or variant), so two different states never encode to the same bytes. A field that is added
+//! to a structure of the state and is not written here does not compile: every encoder destructures its
 //! structure with ALL its fields named.
 //!
 //! The device that verifies a chain from a checkpoint (planning/architecture.md section 5.9) fetches
