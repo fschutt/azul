@@ -126,8 +126,87 @@ pub struct Needs {
     pub emulation: crate::processor::Emulation,
 }
 
+/// Whose job it is.
+#[derive(Clone, Copy)]
+pub enum By<'a> {
+    /// The person's at this machine.
+    Person,
+    /// A command that another member of the network sends.
+    Member {
+        /// The processors that it may emulate: those that the approved azci.json names.
+        emulate: &'a BTreeSet<crate::workflow::Arch>,
+        /// Whether everything that lets the command run here still holds. It is asked when its box stands, directly before it starts.
+        still: &'a dyn Fn() -> Result<(), NotStarted>,
+    },
+}
+
+impl By<'_> {
+    /// How long a job of another member waits for memory.
+    const MEMBER_WAIT: Duration = Duration::from_secs(3600);
+
+    fn asks_for(self) -> own_limits::For {
+        match self {
+            By::Person => own_limits::For::Person,
+            By::Member { .. } => own_limits::For::Member { wait: By::MEMBER_WAIT },
+        }
+    }
+}
+
+/// What makes the box of a command. A test has one of its own.
+pub trait Boxes {
+    /// Whether this machine can make one, else why not.
+    fn possible(&self, store: &Path) -> Result<(), NoBox>;
+    /// Makes it and waits until it stands ([`Sealed::start`]).
+    fn start(&self, outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Box<dyn Stands>, NoBox>;
+}
+
+/// A box that stands, for one command.
+pub trait Stands {
+    fn seen(&self) -> &Path;
+    fn told(&self, name: &str, most: u64) -> String;
+    fn repositories(&self) -> &BTreeMap<PathBuf, crate::own_lane::Settings>;
+    /// Runs the script; what it prints goes into the log of the job.
+    fn command(&self, job: &crate::job::Job, script: &str, variables: &[(String, String)], limit: Duration) -> Result<BoxEnd, NotStarted>;
+}
+
+/// The boxes of this machine.
+pub struct OfThisMachine;
+
+impl Boxes for OfThisMachine {
+    fn possible(&self, store: &Path) -> Result<(), NoBox> {
+        possible(store)
+    }
+
+    fn start(&self, outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Box<dyn Stands>, NoBox> {
+        Ok(Box::new(Sealed::start(outside, needs, door, say)?))
+    }
+}
+
+impl Stands for Sealed {
+    fn seen(&self) -> &Path {
+        Sealed::seen(self)
+    }
+
+    fn told(&self, name: &str, most: u64) -> String {
+        Sealed::told(self, name, most)
+    }
+
+    fn repositories(&self) -> &BTreeMap<PathBuf, crate::own_lane::Settings> {
+        Sealed::repositories(self)
+    }
+
+    fn command(&self, job: &crate::job::Job, script: &str, variables: &[(String, String)], limit: Duration) -> Result<BoxEnd, NotStarted> {
+        let open = || private::append(&job.log_path()).map_err(|e| fsio::io_error(&job.log_path(), &e));
+        let mut step = self.step(script, variables);
+        step.command.stdout(open()?).stderr(open()?);
+        private::like_the_user(&mut step.command);
+        Ok(crate::own_lane::run_noted(job, self, step, limit))
+    }
+}
+
 /// The folders of a job outside.
 pub struct Outside<'a> {
+    pub by: By<'a>,
     pub store: &'a Path,
     pub job: &'a Path,
     /// The files of the job: a place of the lane, or the checkout of a command.
@@ -428,6 +507,8 @@ fn folder_of(label: &str) -> &'static str {
 
 /// The folder of the layers of the images, below that of the boxes.
 const LAYERS: &str = "layers";
+/// The end of the note with the bytes of a layer that holds packages of jobs.
+const PACKAGES_END: &str = "packages";
 /// How long a layer stays that no job used, in seconds.
 const LAYER_S: u64 = 8 * 86_400;
 /// What a box may take that installs packages.
@@ -593,8 +674,16 @@ fn image_for(folder: &Path, needs: &Needs, say: &mut dyn FnMut(&str)) -> Result<
     }
     let list = wanted.into_iter().collect::<Vec<_>>().join(" ");
     let script = format!("PACKAGES='{list}'\nset -e\nexport DEBIAN_FRONTEND=noninteractive\napt-get update -q\napt-get install -y -q $PACKAGES\n");
-    match scripted(folder, &key(&[&common_key, &list, &(now / 86_400).to_string()]), &below, &script) {
-        Ok(top) => Ok(std::iter::once(top).chain(below).collect()),
+    let own_key = key(&[&common_key, &list, &(now / 86_400).to_string()]);
+    match scripted(folder, &own_key, &below, &script) {
+        Ok(top) => {
+            // what it takes, for the sweep: it counts the layers of packages without a walk through each of them
+            let size = folder.join(LAYERS).join(format!("{own_key}.{PACKAGES_END}"));
+            if !size.is_file() {
+                private::write(&size, crate::own_lane::bytes_of(&top).to_string()).map_err(|e| fsio::io_error(&size, &e))?;
+            }
+            Ok(std::iter::once(top).chain(below).collect())
+        }
         Err(why) => {
             say(&format!("the packages of the job ({list}) are left to its step: {why}"));
             Ok(below)
@@ -698,11 +787,59 @@ fn sweep(folder: &Path) {
     for used in fs::read_dir(folder.join(LAYERS)).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| !stands && path.extension().is_some_and(|end| end == "used")) {
         let old = fs::metadata(&used).and_then(|meta| meta.modified()).ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age.as_secs() > LAYER_S);
         let free = old && fsio::lock_file(&used.with_extension("lock")).is_ok_and(|held| held.is_some());
-        if free && crate::own_lane::remove_tree(&used.with_extension("")).is_ok() {
-            // drop: a note without its layer names nothing, and the next sweep finds it again
-            let _ = fs::remove_file(&used);
+        if free {
+            drop_layer(&used.with_extension(""));
         }
     }
+    let most = folder.parent().map_or(u64::MAX, |store| crate::own_lane::Room::here(store).layers);
+    for layer in over_share(package_layers(folder), most).iter().filter(|_| !stands) {
+        if fsio::lock_file(&layer.with_extension("lock")).is_ok_and(|held| held.is_some()) {
+            drop_layer(layer);
+        }
+    }
+}
+
+/// Removes a layer with its notes. Its lock stays: another job can wait for it.
+fn drop_layer(layer: &Path) {
+    if crate::own_lane::remove_tree(layer).is_ok() {
+        // drop: a note without its layer names nothing, and the next sweep finds it again
+        let _ = fs::remove_file(layer.with_extension("used"));
+        // drop: the list of the packages of a layer that is gone; a new layer of the same name writes its own over it
+        let _ = fs::remove_file(layer.with_extension(PACKAGES_END));
+    }
+}
+
+/// The layers that hold the packages of jobs: when a job took each one last, and its bytes.
+fn package_layers(folder: &Path) -> Vec<(std::time::SystemTime, PathBuf, u64)> {
+    let notes = fs::read_dir(folder.join(LAYERS)).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|end| end == PACKAGES_END));
+    notes
+        .map(|note| {
+            let layer = note.with_extension("");
+            let used = fs::metadata(layer.with_extension("used")).and_then(|meta| meta.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            let bytes = fsio::read_text_capped(&note, 64).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(u64::MAX);
+            (used, layer, bytes)
+        })
+        .collect()
+}
+
+/// The layers that go so that the rest is within `most` bytes: those that no job took for the longest time.
+fn over_share(mut layers: Vec<(std::time::SystemTime, PathBuf, u64)>, most: u64) -> Vec<PathBuf> {
+    layers.sort();
+    let mut sum = layers.iter().fold(0u64, |sum, (_, _, bytes)| sum.saturating_add(*bytes));
+    let mut go = Vec::new();
+    for (_, layer, bytes) in layers {
+        if sum <= most {
+            break;
+        }
+        sum = sum.saturating_sub(bytes);
+        go.push(layer);
+    }
+    go
+}
+
+/// What the layers of packages take on the disk.
+pub fn package_bytes(store: &Path) -> u64 {
+    package_layers(&store.join(FOLDER)).iter().fold(0, |sum, (_, _, bytes)| sum.saturating_add(*bytes))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -840,7 +977,7 @@ impl Sealed {
         sweep(&folder);
         own_limits::disk_has_room(&folder, outside.limits, outside.files)?;
         let name = name_of(outside.job);
-        let room = own_limits::room(&folder.join("room"), &name, outside.limits, outside.stop, say)?;
+        let room = own_limits::room(&folder.join("room"), &name, outside.limits, outside.by.asks_for(), outside.stop, say)?;
         let began = Instant::now();
         let image = image_for(&folder, needs, say)?;
         // the packages of the job can have taken the room
@@ -991,7 +1128,7 @@ impl Sealed {
     /// The step that runs `script` in bash in the folder where the steps begin.
     pub fn step(&self, script: &str, variables: &[(String, String)]) -> Step {
         let memory = (crate::compile_room::VARIABLE.to_string(), self.limits.memory.to_string());
-        let variables = translated(variables, &self.names, self.node).into_iter().chain([memory]).collect();
+        let variables = in_guest_zone(translated(variables, &self.names, self.node)).into_iter().chain([memory]).collect();
         self.raised.step(own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables, folder: self.begin.clone(), most: most_printed(self.limits) })
     }
 
@@ -1019,6 +1156,13 @@ impl Sealed {
     pub fn seen(&self) -> &Path {
         &self.seen
     }
+}
+
+/// The variables of a step with the zone of every guest instead of the one of this machine. A `TZ` of the workflow comes later: the script of the step
+/// sets it.
+fn in_guest_zone(variables: Vec<(String, String)>) -> Vec<(String, String)> {
+    let (name, zone) = azlin_service_parent::GUEST_ZONE;
+    variables.into_iter().filter(|(there, _)| there != name).chain([(name.to_string(), zone.to_string())]).collect()
 }
 
 /// What one step may print before the rest is left out. The watch ends the job a little earlier, but it looks only now and then.

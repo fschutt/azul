@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::{
     mesh::{clean_text, same_code, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, Removed, UpdateState, NAME_CHARS},
-    runner_rules::{Follows, Hardware, Heavy, Rules, Runner, RunnerList},
+    runner_rules::{Follows, Hardware, Heavy, Native, Rules, Runner, RunnerList},
     words::Words,
 };
 
@@ -79,6 +79,7 @@ impl FakeMesh {
             follows: Follows::Version { version, since },
             heavy: Heavy::Taken,
             compute: Hardware::Missing,
+            native: Native::Off,
         }
     }
 

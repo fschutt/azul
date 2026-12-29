@@ -798,7 +798,7 @@ type Said = Result<Standing, Refusal>;
 
 fn member(secrets: Option<&[&str]>) -> Said {
     let secrets = secrets.map(|names| names.iter().map(ToString::to_string).collect());
-    Ok(Standing::Member(azci::rights::Applied { rule: azci::rights::Rule { secrets, ..azci::rights::Rule::default() }, version: 3, me: "a".to_string(), keeper: String::new(), agent: false }))
+    Ok(Standing::Member(azci::rights::Applied { rule: azci::rights::Rule { secrets, ..azci::rights::Rule::default() }, native: false, version: 3, me: "a".to_string(), keeper: String::new(), agent: false }))
 }
 
 fn refused(said: &Said, dir: &std::path::Path, runner: &str, name: &str) -> Option<String> {

@@ -1178,6 +1178,14 @@ pub(crate) fn step_environment(vars: Vec<(String, String)>, keep: Option<&str>, 
     (kept, left)
 }
 
+/// The variables of this machine that a command of another member gets: these names, and nothing else that stands in the environment here.
+static MEMBER_NAMES: [&str; 4] = ["LANG", "LANGUAGE", "TERM", "CI"];
+
+/// The environment of a command that another member sent. What this machine lets through to its own steps ([`KEEP_VARIABLE`]) is not for it.
+pub(crate) fn member_environment(vars: Vec<(String, String)>) -> Vec<(String, String)> {
+    vars.into_iter().filter(|(name, value)| MEMBER_NAMES.contains(&name.as_str()) && !crate::own_sources::names_a_login(value)).collect()
+}
+
 /// The line that tells which variables are left out of the steps, at most eight names.
 pub(crate) fn left_out_text(left: &[String]) -> String {
     let shown = left.iter().take(8).cloned().collect::<Vec<_>>().join(", ");

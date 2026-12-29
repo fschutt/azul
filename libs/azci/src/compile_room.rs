@@ -70,7 +70,7 @@ pub fn turn(args: &[String], bytes: Option<u64>) -> Option<Turn> {
     let noted = std::env::var_os("AZCI_CACHE_DIR").and_then(|cache| note_of(Path::new(&cache), args));
     let wants = wanted(noted.as_deref(), bytes.unwrap_or_else(|| sources(args)));
     let folder = Path::new(crate::own_box::SEEN).join("compiles");
-    let room = own_limits::room_in(memory.saturating_sub(BESIDE_MB).max(1), &folder, &std::process::id().to_string(), wants, Duration::from_millis(150), &|| false, &mut |_| {}).ok()?;
+    let room = own_limits::room_in(memory.saturating_sub(BESIDE_MB).max(1), &folder, &std::process::id().to_string(), wants, own_limits::For::Person, Duration::from_millis(150), &|| false, &mut |_| {}).ok()?;
     Some(Turn { noted, _room: room })
 }
 

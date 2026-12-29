@@ -15,19 +15,19 @@ use std::{
 
 use crate::{
     ci_ask, ci_box,
-    job::{Code, Job, Spec, Status, Store},
+    job::{Code, Job, Printed, Spec, Status, Store},
+    native_sent,
     refusal::Fault,
     runner,
     step_read::{self, Stands},
 };
 
-use super::util::plain_relative;
+use super::{talk::JobStatus, util::plain_relative};
 
 /// How a job ended, and where its files are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finished {
-    /// `passed`, `failed`, `cancelled` or `lost`.
-    pub status: String,
+    pub status: JobStatus,
     pub exit: Option<i32>,
     /// The folder of the job's files.
     pub work: PathBuf,
@@ -77,6 +77,10 @@ impl Executor for RunnerExecutor {
     }
 
     fn start_with(&self, spec: &Spec, secrets: &[u8], sender: &str, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
+        if native_sent::is_ask(&spec.command) {
+            let job = native_sent::start(&self.store, spec, secrets, sender, fill)?;
+            return Ok(Box::new(RunnerRunning { store: self.store.clone(), job }));
+        }
         runner::find_wasmer(&self.store).map_err(|why| format!("this machine cannot run jobs: {why}"))?;
         if ci_ask::is_ask(&spec.command) {
             let job = ci_box::start(&self.store, spec, secrets, sender, fill)?;
@@ -128,12 +132,16 @@ impl Running for RunnerRunning {
             ci_box::reap(&self.store, &self.job);
         }
         let work = if ci { ci_box::out_of(&self.job) } else { self.job.work() };
-        let (mut status, mut exit) = (state.status, state.exit);
-        // a job whose list of files was not written (a full disk) passed in part: its files would be missing without a word
-        if status == Status::Passed && !self.job.dir.join("outputs").is_file() {
-            (status, exit) = (Status::Partly, Some(i32::from(crate::end::LEFT_OUT_EXIT)));
+        let (mut status, mut exit) = (JobStatus::of(state.status), state.exit);
+        // the report of a workflow job says itself which of its steps did not start
+        if let (Status::Failed, Printed::NotStarted(_), false) = (state.status, &state.printed, ci) {
+            (status, exit) = (JobStatus::NotStarted, None);
         }
-        Some(Finished { status: status.name().to_string(), exit, outputs: written(&self.job, &work), work, seconds: state.duration_ms() / 1000 })
+        // a job whose list of files was not written (a full disk) passed in part: its files would be missing without a word
+        if status == JobStatus::Passed && !self.job.dir.join("outputs").is_file() {
+            (status, exit) = (JobStatus::Partly, Some(i32::from(crate::end::LEFT_OUT_EXIT)));
+        }
+        Some(Finished { status, exit, outputs: written(&self.job, &work), work, seconds: state.duration_ms() / 1000 })
     }
 
     fn cancel(&mut self) -> Result<(), Fault> {
