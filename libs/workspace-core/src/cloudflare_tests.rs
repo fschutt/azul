@@ -336,6 +336,8 @@ fn the_mail_exchanger_of_somebody_else_goes_only_with_a_move_of_the_mail_and_the
         let left = client(&stub).apply("z1", std::slice::from_ref(&mx), how).unwrap();
         assert_eq!((left.held, left.replaced.len()), (vec!["MX example.org".to_string()], 0), "{how:?}: the mail stays at Google");
     }
+    let agreed = client(&stub).apply("z1", std::slice::from_ref(&mx), InTheWay::LeaveAndMoveMail).unwrap();
+    assert_eq!((agreed.conflicts, agreed.held.len(), agreed.replaced.len()), (vec!["MX example.org".to_string()], 0, 0), "a record that a button replaces");
     assert!(stub.calls().iter().all(|c| c.method == Method::Get), "nothing was written, nothing was deleted");
     let replaced = client(&stub).apply("z1", &[mx], InTheWay::ReplaceAndMoveMail).unwrap();
     assert_eq!(replaced.replaced, vec!["MX example.org"]);
