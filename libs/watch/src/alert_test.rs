@@ -39,7 +39,9 @@ fn the_evidence_is_cut_between_characters() {
 
 #[test]
 fn notes_about_the_same_thing_are_one_line_and_what_weighs_more_stands_alone() {
-    let line = |what: What| crate::help::alert(&crate::help::keys().1, 1, what).line().map(|line| line.name);
+    // one server: the alerts of another one are in lines of their own
+    let keys = crate::help::keys().1;
+    let line = |what: What| crate::help::alert(&keys, 1, what).line().map(|line| line.name);
     let port = |name: &str| Item::new(Kind::Port, name);
     let opened = |name: &str| line(What::Added { item: port(name), is: Mark::Open { by: 1_000 }, cause: Cause::NotSaid });
     let here = "tcp 127.0.0.1:3000";
