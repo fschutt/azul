@@ -295,7 +295,7 @@ pub fn running(limits: Limits) -> Running {
     let runner = Runner::start(Arc::clone(&rig.ctx), SdtMode::Author);
     let socket = rig.scratch.path().join("s");
     let listener = crate::server::bind(&socket).unwrap();
-    let server = Server::spawn(Arc::clone(&runner), listener, socket.clone());
+    let server = Server::spawn(Arc::clone(&runner), listener, socket.clone(), crate::unit::Began::ByHand);
     Running { rig, runner, server, socket }
 }
 

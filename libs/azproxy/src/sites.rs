@@ -22,7 +22,7 @@ use std::{
     },
 };
 
-use crate::{kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, server::Shared, store::Store};
+use crate::{kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, server::Shared};
 
 /// The sites by host.
 pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;

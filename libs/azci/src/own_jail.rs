@@ -23,7 +23,7 @@
 //!     the four that are named here is closed: a handle or a folder of the machine that is left open is a way out (CVE-2024-21626).
 //!  9. The network of the box is a loopback.
 //! 10. No program gets new rights, and then all rights go, also those that a later program could get back. After the mounts, which need them.
-//! 11. The filter of system calls (`own_filter.rs`), last: it closes what the steps above used.
+//! 11. The filter of system calls (`libs/syscalls`), last: it closes what the steps above used.
 //! 12. The next program is the azci in the folder of the box, on a read-only mount: whatever a job does to `/proc/1/exe`, it is not the file of the machine
 //!     (CVE-2019-5736). It looks at the walls from inside before it says that the box stands ([`crate::own_box`]).
 //!

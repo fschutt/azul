@@ -7,7 +7,7 @@
 //! then 60 seconds; five failures within ten minutes set the state to failed, and it stays there until the runner starts the
 //! version again. A restart that a person ordered ([`Wish::Ordered`]) is no failure: the new process starts at once, however often.
 //!
-//! A request is admitted only while the state is ready. A draining instance admits none, waits for the requests in flight (at
+//! A request is let in only while the state is ready. A draining instance lets none in, waits for the requests in flight (at
 //! most the drain time of the site), then ends the process with TERM and, ten seconds later, KILL.
 
 use std::{
@@ -27,6 +27,7 @@ use azlin_sdt::sitemeta_run::When;
 use serde_json::json;
 
 use crate::{
+    bodies::Bodies,
     callers::{Callers, Listens},
     cap::{Allowance, AppGroup, Caps, End, Narrowed, Place},
     child::{self, Spawned},
@@ -72,19 +73,21 @@ pub struct SiteShared {
     pub gate: Arc<Gate>,
     /// The connections of its visitors that are open.
     connections: Arc<AtomicUsize>,
+    /// The bodies of its visitors that still come.
+    pub bodies: Arc<Bodies>,
     versions: Arc<Mutex<Vec<Weak<Instance>>>>,
 }
 
 impl SiteShared {
     #[must_use]
     pub fn new(logs: Arc<Logs>, gate: Arc<Gate>) -> SiteShared {
-        SiteShared { logs, gate, connections: Arc::default(), versions: Arc::default() }
+        SiteShared { logs, gate, connections: Arc::default(), bodies: Arc::default(), versions: Arc::default() }
     }
 
     /// The same site with another gate.
     #[must_use]
     pub fn with_gate(&self, gate: Arc<Gate>) -> SiteShared {
-        SiteShared { logs: Arc::clone(&self.logs), gate, connections: Arc::clone(&self.connections), versions: Arc::clone(&self.versions) }
+        SiteShared { logs: Arc::clone(&self.logs), gate, connections: Arc::clone(&self.connections), bodies: Arc::clone(&self.bodies), versions: Arc::clone(&self.versions) }
     }
 
     /// One more connection of a visitor; `None` when the site has `most` already.
@@ -243,12 +246,22 @@ impl Reached {
     }
 }
 
-/// A request that the instance has admitted; it counts as in flight until this is dropped.
-pub struct Inflight {
+/// A request that the instance has let in. It holds the version until this is dropped, for as long as the version waits for its last answers, and
+/// takes no place of the app: that comes when the body is there ([`crate::forward`]).
+#[must_use]
+pub struct Entered {
     instance: Arc<Instance>,
 }
 
-impl Drop for Inflight {
+impl Entered {
+    /// The instance that let it in.
+    #[must_use]
+    pub fn instance(&self) -> &Arc<Instance> {
+        &self.instance
+    }
+}
+
+impl Drop for Entered {
     fn drop(&mut self) {
         let mut count = self.instance.inflight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *count = count.saturating_sub(1);
@@ -469,7 +482,13 @@ impl Instance {
         self.site.connect(most)
     }
 
-    /// The time since the last request was admitted.
+    /// The bodies that come to its site.
+    #[must_use]
+    pub fn bodies(&self) -> &Arc<Bodies> {
+        &self.site.bodies
+    }
+
+    /// The time since the last request was let in.
     #[must_use]
     pub fn idle_for(&self) -> Duration {
         self.lock().last_request.elapsed()
@@ -511,12 +530,12 @@ impl Instance {
         }
     }
 
-    /// Takes a request, or says why not.
+    /// Lets a request in, or says why not. A request comes here through [`crate::runner::Runner::enter`].
     ///
     /// # Errors
     ///
     /// A [`Refusal`] with the status, the `Retry-After` and the sentence of the answer.
-    pub fn admit(self: &Arc<Instance>) -> Result<Inflight, Refusal> {
+    pub(crate) fn enter(self: &Arc<Instance>) -> Result<Entered, Refusal> {
         let others = self.many && self.workers.any_ready();
         let mut live = self.lock();
         match &live.state {
@@ -526,7 +545,7 @@ impl Instance {
                 live.last_request = Instant::now();
                 let mut count = self.inflight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 *count += 1;
-                Ok(Inflight { instance: Arc::clone(self) })
+                Ok(Entered { instance: Arc::clone(self) })
             }
             State::Unset => Err(Refusal { status: 503, retry_after: Some(30), text: "this site is not set up yet".to_string(), app: Stands::Unset }),
             State::Draining | State::Stopped => Err(Refusal { status: 503, retry_after: Some(5), text: "this version of the app is not serving".to_string(), app: Stands::Stopped }),
@@ -598,6 +617,7 @@ impl Instance {
         }
         let (this, before, text) = (Arc::clone(self), self.lock().restarts, why.to_string());
         let rest = move || {
+            crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the new start of one app", || {
             // The other workers go on while the first process is exchanged.
             let (first, permit) = if this.many { (this.workers.rest_first(wait), None) } else { (None, this.site.gate.acquire(usize::MAX, usize::MAX, wait).ok()) };
             // Somebody else may have had it started anew by now.
@@ -605,6 +625,7 @@ impl Instance {
                 this.start_anew(&text, crate::jobs::NEW_START);
             }
             drop((first, permit));
+            });
             this.waits_for_rest.store(false, Ordering::SeqCst);
         };
         if thread::Builder::new().name(format!("azrun-rest-v{}", self.plan.version)).spawn(rest).is_err() {
@@ -623,7 +644,7 @@ impl Instance {
         self.workers.shut();
     }
 
-    /// Stops admitting, waits for the requests in flight (at most `seconds`), then stops.
+    /// Lets nobody in any more, waits for the requests in flight (at most `seconds`), then stops.
     pub fn drain(self: &Arc<Instance>, seconds: u64) {
         {
             let mut live = self.lock();
@@ -637,6 +658,7 @@ impl Instance {
         self.site.logs.line("runner", &format!("v{} drains: no new requests, {} seconds for the ones in flight", self.plan.version, seconds));
         let this = Arc::clone(self);
         let _ = thread::Builder::new().name(format!("azrun-drain-v{}", self.plan.version)).spawn(move || {
+            crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the wait for the last answers of one version", || {
             let deadline = Instant::now() + Duration::from_secs(seconds);
             let mut count = this.inflight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             while *count > 0 {
@@ -644,6 +666,7 @@ impl Instance {
                 count = this.drained.wait_timeout(count, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
             }
             drop(count);
+            });
             this.stop();
         });
     }
@@ -677,8 +700,9 @@ impl Instance {
     ///
     /// # Errors
     ///
-    /// Those of [`engine::line`].
+    /// Those of [`engine::line`], and what the server lacks to keep an app to its files.
     pub(crate) fn line(&self, listens: Option<&Listens>, command: &[String]) -> Result<Line, NoLine> {
+        engine::may_start(engine::kept(&self.ctx.engine))?;
         self.linked.call_once(|| {
             if let Some((line, store)) = engine::compile_line(&self.ctx.engine, &self.plan) {
                 self.ctx.compiled.give(&self.ctx, &line, &store, &engine::code_folder(&self.run_dir), &self.site.logs);
@@ -1067,8 +1091,10 @@ impl Instance {
         let (ctx, host, path) = (Arc::clone(&self.ctx), self.plan.host.clone(), self.plan.health.path.clone());
         // drop: without a thread nobody tells, and `watch` takes that for no answer
         let _ = thread::Builder::new().name("azrun-health".to_string()).spawn(move || {
-            // drop: nobody listens any more when the process was ended first
-            let _ = tell.send(probe(&ctx.callers, port, &host, &path, limit));
+            crate::fault::hold("azrun", &azlin_contain::Wall::new(), "one question for the health of an app", || {
+                // drop: nobody listens any more when the process was ended first
+                let _ = tell.send(probe(&ctx.callers, port, &host, &path, limit));
+            });
         });
         answer
     }

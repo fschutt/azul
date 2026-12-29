@@ -10,6 +10,7 @@
 //! - `inside` (feature `sandbox`): that process itself.
 
 pub mod direct;
+pub mod doors;
 pub mod frame;
 #[cfg(test)]
 #[path = "guest_test.rs"]

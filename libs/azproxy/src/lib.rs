@@ -62,6 +62,7 @@ pub mod catchup;
 pub mod changes;
 pub mod check;
 pub mod certs;
+pub mod certshare;
 pub mod cli;
 pub mod clock;
 pub mod commands;
@@ -128,6 +129,8 @@ pub mod memory;
 pub mod folders;
 #[cfg(feature = "server")]
 pub mod localserve;
+#[cfg(feature = "install")]
+pub mod farewell;
 pub mod machines;
 pub mod mesh;
 pub mod networks;
@@ -194,6 +197,7 @@ pub mod streams;
 pub mod strict;
 #[cfg(feature = "server")]
 pub mod sync;
+pub mod takeaway;
 pub mod tickets;
 pub mod tls;
 pub mod traffic;

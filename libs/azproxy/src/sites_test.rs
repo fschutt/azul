@@ -1,7 +1,7 @@
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::site::Site;
+use crate::{site::Site, store::Store};
 
 fn proxy() -> (TempDir, Store) {
     let dir = TempDir::new("azproxy-sites");

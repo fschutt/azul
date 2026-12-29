@@ -40,7 +40,7 @@ n8 p1 d8 Inline @8,8 -x- ic=0/0
   dl8 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/empty-inline-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x40 ov=800x40 bl=29 ic=64/225.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x40 ov=800x48 bl=29 ic=64/225.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x32 ov=784x32 mt=16 mb=8 bl=13 ic=48/209.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=209.59375x16 bl=13 ic=48/209.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/158.40625
@@ -66,7 +66,7 @@ n10 p7 d12 Inline @8,48 -x- ic=0/0
   dl12 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/empty-inline-003-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x120 ov=800x120 bl=93 ic=83.203125/654.40625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x120 ov=800x128 bl=93 ic=83.203125/654.40625
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x112 ov=784x112 mt=16 mb=8 bl=77 ic=67.203125/638.40625 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=638.40625x16 bl=13 ic=67.203125/638.40625 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=67.203125/587.2031
@@ -92,7 +92,7 @@ n8 p7 d10 Inline @8,48 -x- ic=8/8
   dl14 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/empty-inline-003.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=83.203125/654.40625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=83.203125/654.40625
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=67.203125/638.40625 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=638.40625x16 bl=13 ic=67.203125/638.40625 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=67.203125/587.2031
@@ -129,8 +129,8 @@ n12 p11 d16 Inline @8,48 -x- ic=8/8
   dl21 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/fractional-line-height.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x32 ov=800x32 bl=29 ic=67.203125/227.20313
-n1 p0 d1 Block { establishes_new_context: false } @8,16 784x16 ov=784x16 mt=16 mb=16 bl=13 ic=51.203125/211.20313 rel=8,16
+n0 root d0 Block { establishes_new_context: true } @0,0 800x32 ov=800x154.5 bl=29 ic=67.203125/227.20313
+n1 p0 d1 Block { establishes_new_context: false } @8,16 784x16 ov=784x138.5 mt=16 mb=16 bl=13 ic=51.203125/211.20313 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=211.20313x16 bl=13 ic=51.203125/211.20313 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=51.203125/211.20313
 n4 p1 d5 Inline @8,48 50x106 ov=10x106 bl=100.25 ic=50/50 rel=0,32
@@ -177,7 +177,7 @@ n19 p16 d23 Inline @158,48 -x- ic=0/0
   dl21 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/inline-box-001-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x104 ov=800x104 bl=109 ic=208/1411.2031
+n0 root d0 Block { establishes_new_context: true } @0,0 800x104 ov=800x112 bl=109 ic=208/1411.2031
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x96 ov=784x96 mt=16 mb=8 bl=93 ic=192/1395.2031 rel=8,16
 n2 p1 d3 Inline @8,16 784x32 ov=776.7969x32 bl=29 ic=56/1395.2031 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=56/1395.2031
@@ -211,7 +211,7 @@ n11 p10 d15 Inline @8,98 -x- ic=32/60.40625
   dl19 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/inline-box-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x104 ov=800x104 bl=109 ic=208/1411.2031
+n0 root d0 Block { establishes_new_context: true } @0,0 800x104 ov=800x112 bl=109 ic=208/1411.2031
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x96 ov=784x96 mt=16 mb=8 bl=93 ic=192/1395.2031 rel=8,16
 n2 p1 d3 Inline @8,16 784x32 ov=776.7969x32 bl=29 ic=56/1395.2031 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=56/1395.2031
@@ -243,7 +243,7 @@ n11 p9 d11 Inline @8,96 -x- ic=0/0
   dl17 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/inline-formatting-context-001-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x58 ov=800x58 bl=62 ic=618/712.0156
+n0 root d0 Block { establishes_new_context: true } @0,0 800x58 ov=800x66 bl=62 ic=618/712.0156
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x50 ov=784x50 mt=16 mb=8 bl=46 ic=602/696.0156 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=696x16 bl=13 ic=67.203125/696.0156 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=67.203125/696.0156
@@ -261,7 +261,7 @@ n5 p4 d7 Inline @9,49 -x- ic=33.609375/216.8125
   dl9 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/inline-formatting-context-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x58 ov=800x58 bl=62 ic=618/712.0156
+n0 root d0 Block { establishes_new_context: true } @0,0 800x58 ov=800x66 bl=62 ic=618/712.0156
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x50 ov=784x50 mt=16 mb=8 bl=46 ic=602/696.0156 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=696x16 bl=13 ic=67.203125/696.0156 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=67.203125/696.0156
@@ -299,8 +299,8 @@ n14 p4 d16 Inline @9,49 -x- ic=0/0
   dl20 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/inline-formatting-context-002-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x32 ov=800x32 bl=29 ic=149.60938/496.01563
-n1 p0 d1 Block { establishes_new_context: false } @8,16 784x16 ov=784x16 mt=16 mb=16 bl=13 ic=133.60938/480.01563 rel=8,16
+n0 root d0 Block { establishes_new_context: true } @0,0 800x32 ov=800x64 bl=29 ic=149.60938/496.01563
+n1 p0 d1 Block { establishes_new_context: false } @8,16 784x16 ov=784x48 mt=16 mb=16 bl=13 ic=133.60938/480.01563 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=480x16 bl=13 ic=48/480.01563 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/480.01563
 n4 p1 d6 Inline @8,48 169.60938x16 ov=69.59375x16 bl=13 ic=33.609375/69.609375 rel=0,32
@@ -319,7 +319,7 @@ n6 p5 d8 Inline @108,48 -x- ic=33.609375/69.609375
   dl10 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/inline-formatting-context-002.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=149.60938/496.01563
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=149.60938/496.01563
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=133.60938/480.01563 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=480x16 bl=13 ic=48/480.01563 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/480.01563
@@ -345,7 +345,7 @@ n11 p4 d11 Inline @8,48 -x- ic=0/0
   dl11 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/inline-formatting-context-004.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=149.60938/496.01563
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=149.60938/496.01563
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=133.60938/480.01563 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=480x16 bl=13 ic=48/480.01563 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/480.01563
@@ -370,7 +370,7 @@ n11 p4 d11 Inline @8,48 -x- ic=0/0
   dl10 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/inline-formatting-context-006.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=64/496.01563
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=64/496.01563
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=48/480.01563 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=480x16 bl=13 ic=48/480.01563 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/480.01563
@@ -396,7 +396,7 @@ n11 p4 d11 Inline @8,48 -x- ic=0/0
   dl11 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/line-height-bleed-001-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x168 ov=800x168 bl=157 ic=217.60938/643.2031
+n0 root d0 Block { establishes_new_context: true } @0,0 800x168 ov=800x176 bl=157 ic=217.60938/643.2031
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x160 ov=784x160 mt=16 mb=8 bl=141 ic=201.60938/627.2031 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=627.2031x16 bl=13 ic=76.8125/627.2031 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=76.8125/627.2031
@@ -413,7 +413,7 @@ n5 p4 d7 Inline @8,80 -x- ic=201.60938/417.60938
   dl8 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/line-height-bleed-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x149 ov=800x149 bl=157 ic=217.60938/643.2031
+n0 root d0 Block { establishes_new_context: true } @0,0 800x149 ov=800x157 bl=157 ic=217.60938/643.2031
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x141 ov=784x141 mt=16 mb=8 bl=141 ic=201.60938/627.2031 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=627.2031x16 bl=13 ic=76.8125/627.2031 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=76.8125/627.2031
@@ -491,7 +491,7 @@ n8 p6 d7 Inline @8,246 -x- ic=0/0
   dl14 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/vertical-align-baseline-003-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x152 ov=800x152 bl=45 ic=89.609375/833.6094
+n0 root d0 Block { establishes_new_context: true } @0,0 800x152 ov=800x160 bl=45 ic=89.609375/833.6094
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x144 ov=784x144 mt=16 mb=8 bl=29 ic=73.609375/817.6094 rel=8,16
 n2 p1 d3 Inline @8,16 784x32 ov=770.40625x32 bl=29 ic=67.203125/817.6094 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=67.203125/817.6094
@@ -543,7 +543,7 @@ n14 p13 d20 Inline @120,64 -x- ic=24/32
   dl34 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/vertical-align-baseline-003.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x152 ov=800x152 bl=157 ic=96/833.6094
+n0 root d0 Block { establishes_new_context: true } @0,0 800x152 ov=800x160 bl=157 ic=96/833.6094
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x144 ov=784x144 mt=16 mb=8 bl=141 ic=80/817.6094 rel=8,16
 n2 p1 d3 Inline @8,16 784x32 ov=770.40625x32 bl=29 ic=67.203125/817.6094 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=67.203125/817.6094
@@ -587,7 +587,7 @@ n11 p4 d13 Inline @8,64 -x- ic=0/0
   dl28 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/vertical-align-baseline-006.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x72 bl=74 ic=136/393.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x80 bl=74 ic=136/393.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x64 ov=784x64 mt=16 mb=8 bl=58 ic=120/377.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=377.59375x16 bl=13 ic=62.40625/377.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=62.40625/377.60938
@@ -615,7 +615,7 @@ n10 p4 d12 Inline @8,48 -x- ic=0/0
   dl13 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/vertical-align-baseline-007-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x72 bl=74 ic=136/393.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x80 bl=74 ic=136/393.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x64 ov=784x64 mt=16 mb=8 bl=58 ic=120/377.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=377.59375x16 bl=13 ic=62.40625/377.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=62.40625/377.60938
@@ -637,7 +637,7 @@ n7 p6 d9 Inline @8,48 -x- ic=80/80
   dl11 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/vertical-align-baseline-007.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x72 bl=74 ic=136/393.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x80 bl=74 ic=136/393.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x64 ov=784x64 mt=16 mb=8 bl=58 ic=120/377.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=377.59375x16 bl=13 ic=62.40625/377.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=62.40625/377.60938
@@ -660,7 +660,7 @@ n8 p4 d10 Inline @8,48 -x- ic=0/0
   dl11 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/vertical-align-baseline-008-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x72 bl=74 ic=136/393.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x80 bl=74 ic=136/393.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x64 ov=784x64 mt=16 mb=8 bl=58 ic=120/377.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=377.59375x16 bl=13 ic=62.40625/377.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=62.40625/377.60938
@@ -682,7 +682,7 @@ n7 p6 d9 Inline @11,51 -x- ic=80/80
   dl11 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/vertical-align-baseline-008.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x78 ov=800x78 bl=29 ic=142/393.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x78 ov=800x86 bl=29 ic=142/393.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x70 ov=784x70 mt=16 mb=8 bl=13 ic=126/377.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=377.59375x16 bl=13 ic=62.40625/377.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=62.40625/377.60938
@@ -708,7 +708,7 @@ n9 p8 d13 Inline @11,51 -x- ic=80/80
   dl13 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/vertical-align-baseline-010.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x88 ov=800x88 bl=90 ic=136/393.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x88 ov=800x96 bl=90 ic=136/393.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x80 ov=784x80 mt=16 mb=8 bl=74 ic=120/377.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=377.59375x16 bl=13 ic=62.40625/377.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=62.40625/377.60938
@@ -769,7 +769,7 @@ n7 p1 d7 Inline @8,8 -x- ic=0/0
   dl8 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/vertical-align-sub-001-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x136 ov=800x136 bl=125 ic=217.60938/433.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x136 ov=800x144 bl=125 ic=217.60938/433.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x128 ov=784x128 mt=16 mb=8 bl=109 ic=201.60938/417.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=209.59375x16 bl=13 ic=48/209.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/158.40625
@@ -794,7 +794,7 @@ n8 p7 d10 Inline @8,48 -x- ic=201.60938/417.60938
   dl13 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/vertical-align-sub-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x40 ov=800x40 bl=29 ic=64/225.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x40 ov=800x48 bl=29 ic=64/225.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x32 ov=784x32 mt=16 mb=8 bl=13 ic=48/209.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=209.59375x16 bl=13 ic=48/209.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/158.40625
@@ -829,7 +829,7 @@ n14 p7 d16 Inline @8,48 -x- ic=0/0
   dl17 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/vertical-align-super-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x40 ov=800x40 bl=29 ic=64/225.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x40 ov=800x48 bl=29 ic=64/225.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x32 ov=784x32 mt=16 mb=8 bl=13 ic=48/209.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=209.59375x16 bl=13 ic=48/209.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/158.40625
@@ -864,7 +864,7 @@ n14 p7 d16 Inline @8,48 -x- ic=0/0
   dl17 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/vertical-align-top-bottom-padding-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x118 ov=800x118 bl=160 ic=46/68.5
+n0 root d0 Block { establishes_new_context: true } @0,0 800x118 ov=800x160 bl=160 ic=46/68.5
 n1 p0 d1 Block { establishes_new_context: false } @8,50 784x110 ov=784x110 mt=50 mb=8 bl=110 ic=30/52.5 rel=8,50
 n2 p1 d3 Inline @8,50 784x30 ov=52.5x30 bl=30 ic=30/52.5 rel=0,0
   line 0 y=0 items=6 glyphs=5 x=0..52.5
@@ -897,7 +897,7 @@ n15 p9 d17 Inline @8,130 -x- ic=0/0
   dl12 PopStackingContext
 === wpt/normalized/css/CSS2/linebox/vertical-align-top-bottom-padding.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x118 ov=800x118 bl=160 ic=46/68.5
+n0 root d0 Block { establishes_new_context: true } @0,0 800x118 ov=800x160 bl=160 ic=46/68.5
 n1 p0 d1 Block { establishes_new_context: false } @8,50 784x110 ov=784x110 mt=50 mb=8 bl=110 ic=30/52.5 rel=8,50
 n2 p1 d3 Inline @8,50 784x30 ov=52.5x30 bl=30 ic=30/52.5 rel=0,0
   line 0 y=0 items=6 glyphs=5 x=0..52.5
@@ -930,7 +930,7 @@ n15 p9 d17 Inline @8,130 -x- ic=0/0
   dl12 PopStackingContext
 === wpt/normalized/css/CSS2/lists/counter-increment-055-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x70 ov=800x70 bl=72 ic=72/338.40625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x70 ov=800x78 bl=72 ic=72/338.40625
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x62 ov=784x62 mt=16 mb=8 bl=56 ic=56/322.40625 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=322.40625x16 bl=13 ic=56/322.40625 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=56/322.40625
@@ -947,7 +947,7 @@ n5 p4 d7 Inline @8,48 -x- ic=15/15
   dl8 PopStackingContext
 === wpt/normalized/css/CSS2/lists/counter-increment-055.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x70 ov=800x70 bl=72 ic=72/338.40625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x70 ov=800x78 bl=72 ic=72/338.40625
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x62 ov=784x62 mt=16 mb=8 bl=56 ic=56/322.40625 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=322.40625x16 bl=13 ic=56/322.40625 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=56/322.40625
@@ -965,7 +965,7 @@ n6 p5 d8 Inline @8,48 -x- ic=15/15
   dl8 PopStackingContext
 === wpt/normalized/css/CSS2/lists/counter-reset-055.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x70 ov=800x70 bl=72 ic=72/338.40625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x70 ov=800x78 bl=72 ic=72/338.40625
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x62 ov=784x62 mt=16 mb=8 bl=56 ic=56/322.40625 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=322.40625x16 bl=13 ic=56/322.40625 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=56/322.40625
@@ -983,7 +983,7 @@ n6 p5 d8 Inline @8,48 -x- ic=15/15
   dl8 PopStackingContext
 === wpt/normalized/css/CSS2/lists/increment-counter-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=70.40625/321.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=70.40625/321.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=54.40625/305.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=305.59375x16 bl=13 ic=54.40625/305.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=54.40625/305.60938
@@ -1050,7 +1050,7 @@ n15 p13 d21 Inline @48,112 -x- ic=8/8
 === wpt/normalized/css/CSS2/lists/list-style-position-018.xht
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x128 ov=800x128 bl=125 ic=86.40625/728.8125
-n1 p0 d1 Block { establishes_new_context: false } @8,16 784x112 ov=784x112 mt=16 mb=16 bl=109 ic=70.40625/712.8125 rel=8,16
+n1 p0 d1 Block { establishes_new_context: false } @8,16 784x112 ov=788x112 mt=16 mb=16 bl=109 ic=70.40625/712.8125 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=712.7969x16 bl=13 ic=70.40625/712.8125 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=70.40625/712.8125
 n4 p1 d6 Block { establishes_new_context: false } @8,48 784x16 ov=744x16 mt=16 mb=16 bl=13 ic=8/8 rel=0,32
@@ -1061,7 +1061,7 @@ n8 p1 d12 Block { establishes_new_context: false } @8,80 784x16 ov=744x16 mt=16 
 n9 p8 d14 Inline @48,80 744x16 ov=386x16 bl=13 ic=8/8 rel=0,0
 n10 p9 d14 Inline pseudo=Marker @48,80 -x- ic=0/0
 n11 p9 d15 Inline @48,80 -x- ic=8/8
-n12 p1 d18 Block { establishes_new_context: false } @8,112 784x16 ov=744x16 mt=16 mb=16 bl=13 ic=8/8 rel=0,96
+n12 p1 d18 Block { establishes_new_context: false } @8,112 784x16 ov=748x16 mt=16 mb=16 bl=13 ic=8/8 rel=0,96
 n13 p12 d20 Inline @48,112 744x16 ov=748x16 bl=13 ic=8/8 rel=0,0
 n14 p13 d20 Inline pseudo=Marker @48,112 -x- ic=0/0
 n15 p13 d21 Inline @48,112 -x- ic=8/8
@@ -1220,13 +1220,13 @@ n27 p23 d35 Inline @164,244 -x- ic=0/0
   dl40 PopStackingContext
 === wpt/normalized/css/CSS2/lists/list-style-type-applies-to-009.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=112/329.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=112/329.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=96/313.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=313.59375x16 bl=13 ic=48/313.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/313.60938
 n4 p1 d6 Block { establishes_new_context: false } @8,48 784x16 ov=784x16 mt=0 mb=0 bl=13 ic=96/96 rel=0,32
 n5 p4 d8 Block { establishes_new_context: false } @104,48 688x16 ov=688x16 mt=0 mb=0 bl=13 ic=0/0 rel=96,0
-n6 p5 d10 Block { establishes_new_context: false } @104,48 688x16 ov=0x16 bl=13 ic=0/0 rel=0,0
+n6 p5 d10 Block { establishes_new_context: false } @104,48 688x16 ov=688x16 bl=13 ic=0/0 rel=0,0
 n7 p6 d10 Inline pseudo=Marker @104,48 688x16 ov=8x16 bl=13 ic=0/0 rel=0,0
   dl0 PushStackingContext 0,0 800x56
   dl1 HitTestArea 8,16 784x48
@@ -1239,11 +1239,11 @@ n7 p6 d10 Inline pseudo=Marker @104,48 688x16 ov=8x16 bl=13 ic=0/0 rel=0,0
   dl8 PopStackingContext
 === wpt/normalized/css/CSS2/lists/list-style-type-applies-to-010.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=112/329.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=112/329.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=96/313.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=313.59375x16 bl=13 ic=48/313.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/313.60938
-n4 p1 d6 Block { establishes_new_context: false } @104,48 688x16 ov=0x16 bl=13 ic=0/0 rel=96,32
+n4 p1 d6 Block { establishes_new_context: false } @104,48 688x16 ov=688x16 bl=13 ic=0/0 rel=96,32
 n5 p4 d6 Inline pseudo=Marker @104,48 688x16 ov=8x16 bl=13 ic=0/0 rel=0,0
   dl0 PushStackingContext 0,0 800x56
   dl1 HitTestArea 8,16 784x48
@@ -1254,7 +1254,7 @@ n5 p4 d6 Inline pseudo=Marker @104,48 688x16 ov=8x16 bl=13 ic=0/0 rel=0,0
   dl6 PopStackingContext
 === wpt/normalized/css/CSS2/lists/reset-counter-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=70.40625/321.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=70.40625/321.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=54.40625/305.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=305.59375x16 bl=13 ic=54.40625/305.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=54.40625/305.60938
@@ -1284,7 +1284,7 @@ n3 p2 d4 Inline @8,16 -x- ic=48/339.20313
   dl5 PopStackingContext
 === wpt/normalized/css/CSS2/reference/pass-if-number-0-30px.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x70 ov=800x70 bl=72 ic=72/338.40625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x70 ov=800x78 bl=72 ic=72/338.40625
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x62 ov=784x62 mt=16 mb=8 bl=56 ic=56/322.40625 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=322.40625x16 bl=13 ic=56/322.40625 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=56/322.40625
@@ -1301,7 +1301,7 @@ n5 p4 d7 Inline @8,48 -x- ic=15/15
   dl8 PopStackingContext
 === wpt/normalized/css/CSS2/reference/ref-filled-green-100px-square.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -1452,8 +1452,8 @@ n20 p16 d36 Inline @8,64 -x- ic=38.40625/86.40625
   dl31 PopStackingContext
 === wpt/normalized/css/CSS2/tables/border-collapse-006.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x32 ov=800x32 bl=29 ic=216/399.20313
-n1 p0 d1 Block { establishes_new_context: false } @8,16 784x16 ov=784x16 mt=16 mb=16 bl=13 ic=200/383.20313 rel=8,16
+n0 root d0 Block { establishes_new_context: true } @0,0 800x32 ov=800x248 bl=29 ic=216/399.20313
+n1 p0 d1 Block { establishes_new_context: false } @8,16 784x16 ov=784x232 mt=16 mb=16 bl=13 ic=200/383.20313 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=48/332
 n4 p2 d4 Inline @8,16 -x- ic=24/44
@@ -2344,7 +2344,7 @@ n8 p7 d10 Inline @13,37 -x- ic=22.40625/34.40625
   dl15 PopStackingContext
 === wpt/normalized/css/CSS2/tables/border-conflict-element-001a.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -2400,7 +2400,7 @@ n27 p23 d52 TableCell @78,118 20x20 ov=0x0 ic=0/0 rel=60,0
   dl25 PopStackingContext
 === wpt/normalized/css/CSS2/tables/border-conflict-element-001b.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=64/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=64/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=48/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -2451,7 +2451,7 @@ n27 p23 d52 TableCell @83,118 25x20 ov=0x0 ic=0/0 rel=75,0
   dl20 PopStackingContext
 === wpt/normalized/css/CSS2/tables/border-conflict-element-001c.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -2502,7 +2502,7 @@ n27 p23 d52 TableCell @78,123 20x25 ov=0x0 ic=0/0 rel=60,0
   dl20 PopStackingContext
 === wpt/normalized/css/CSS2/tables/border-spacing-095.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=64/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x168 bl=29 ic=64/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x152 ov=784x152 mt=16 mb=-12 bl=13 ic=48/383.20313 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=48/332
@@ -2533,7 +2533,7 @@ n11 p10 d15 Block { establishes_new_context: false } @8,48 100x100 ov=0x0 ic=0/0
   dl16 PopStackingContext
 === wpt/normalized/css/CSS2/tables/collapsing-border-model-001-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x280 ov=800x280 bl=29 ic=236/491.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x280 ov=800x288 bl=29 ic=236/491.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x272 ov=784x272 mt=16 mb=8 bl=13 ic=220/475.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=475.20313x16 bl=13 ic=48/475.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/475.20313
@@ -2549,7 +2549,7 @@ n5 p1 d8 Block { establishes_new_context: false } @8,168 220x120 ov=0x0 ic=220/2
   dl7 PopStackingContext
 === wpt/normalized/css/CSS2/tables/collapsing-border-model-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x280 ov=800x280 bl=29 ic=236/491.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x280 ov=800x288 bl=29 ic=236/491.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x272 ov=784x272 mt=16 mb=8 bl=13 ic=220/475.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=475.20313x16 bl=13 ic=48/475.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/475.20313
@@ -2573,11 +2573,11 @@ n7 p6 d12 TableCell @33,193 170x70 ov=0x0 ic=0/0 rel=0,0
   dl13 PopStackingContext
 === wpt/normalized/css/CSS2/tables/collapsing-border-model-003-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x184 ov=800x184 bl=29 ic=116/492.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x184 ov=800x192 bl=29 ic=116/492.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x176 ov=784x176 mt=16 mb=8 bl=13 ic=100/476.8125 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=476.79688x16 bl=13 ic=48/476.8125 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/476.8125
-n4 p1 d6 Block { establishes_new_context: false } @8,48 100x144 ov=0x0 ic=100/100 rel=0,32
+n4 p1 d6 Block { establishes_new_context: false } @8,48 100x144 ov=100x144 ic=100/100 rel=0,32
 n5 p4 d7 Block { establishes_new_context: true } @58,48 50x144 ov=0x0 ic=50/50 rel=50,0
   dl0 PushStackingContext 0,0 800x184
   dl1 HitTestArea 8,16 784x176
@@ -2589,7 +2589,7 @@ n5 p4 d7 Block { establishes_new_context: true } @58,48 50x144 ov=0x0 ic=50/50 r
   dl7 PopStackingContext
 === wpt/normalized/css/CSS2/tables/collapsing-border-model-003.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x184 ov=800x184 bl=29 ic=116/492.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x184 ov=800x192 bl=29 ic=116/492.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x176 ov=784x176 mt=16 mb=8 bl=13 ic=100/476.8125 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=476.79688x16 bl=13 ic=48/476.8125 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/476.8125
@@ -2611,7 +2611,7 @@ n7 p6 d12 TableCell @8,96 50x96 ov=0x0 ic=0/0 rel=0,0
   dl11 PopStackingContext
 === wpt/normalized/css/CSS2/tables/collapsing-border-model-004.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x280 ov=800x280 bl=29 ic=236/491.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x280 ov=800x288 bl=29 ic=236/491.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x272 ov=784x272 mt=16 mb=8 bl=13 ic=220/475.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=475.20313x16 bl=13 ic=48/475.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/475.20313
@@ -2635,7 +2635,7 @@ n7 p6 d12 TableCell @33,193 170x70 ov=0x0 ic=0/0 rel=0,0
   dl13 PopStackingContext
 === wpt/normalized/css/CSS2/tables/collapsing-border-model-007.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x280 ov=800x280 bl=29 ic=236/491.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x280 ov=800x288 bl=29 ic=236/491.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x272 ov=784x272 mt=16 mb=8 bl=13 ic=220/475.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=475.20313x16 bl=13 ic=48/475.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/475.20313
@@ -2657,7 +2657,7 @@ n8 p7 d14 TableCell @63,168 165x120 ov=0x0 ic=0/0 rel=0,0
   dl10 PopStackingContext
 === wpt/normalized/css/CSS2/tables/collapsing-border-model-008.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x280 ov=800x280 bl=29 ic=236/491.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x280 ov=800x288 bl=29 ic=236/491.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x272 ov=784x272 mt=16 mb=8 bl=13 ic=220/475.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=475.20313x16 bl=13 ic=48/475.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/475.20313
@@ -2679,7 +2679,7 @@ n8 p7 d14 TableCell @8,168 165x120 ov=0x0 ic=0/0 rel=0,0
   dl10 PopStackingContext
 === wpt/normalized/css/CSS2/tables/collapsing-border-model-009.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x184 ov=800x184 bl=29 ic=116/492.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x184 ov=800x192 bl=29 ic=116/492.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x176 ov=784x176 mt=16 mb=8 bl=13 ic=100/476.8125 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=476.79688x16 bl=13 ic=48/476.8125 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/476.8125
@@ -2701,7 +2701,7 @@ n7 p6 d12 TableCell @8,48 50x96 ov=0x0 ic=0/0 rel=0,0
   dl11 PopStackingContext
 === wpt/normalized/css/CSS2/tables/collapsing-border-model-011.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/323.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/323.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/307.20313 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=307.20313x16 bl=13 ic=51.203125/307.20313 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=51.203125/307.20313
@@ -2715,7 +2715,7 @@ n4 p1 d5 Table @8,48 100x100 ov=0x0 ic=100/100 rel=0,32
   dl6 PopStackingContext
 === wpt/normalized/css/CSS2/tables/collapsing-border-model-012.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/323.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/323.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/307.20313 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=307.20313x16 bl=13 ic=51.203125/307.20313 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=51.203125/307.20313
@@ -2729,8 +2729,8 @@ n4 p1 d5 Table @8,48 100x100 ov=0x0 ic=100/100 rel=0,32
   dl6 PopStackingContext
 === wpt/normalized/css/CSS2/tables/collapsing-border-model-013.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x32 ov=800x32 bl=29 ic=116/323.20313
-n1 p0 d1 Block { establishes_new_context: false } @8,16 784x16 ov=784x16 mt=16 mb=16 bl=13 ic=100/307.20313 rel=8,16
+n0 root d0 Block { establishes_new_context: true } @0,0 800x32 ov=800x148 bl=29 ic=116/323.20313
+n1 p0 d1 Block { establishes_new_context: false } @8,16 784x16 ov=784x132 mt=16 mb=16 bl=13 ic=100/307.20313 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=307.20313x16 bl=13 ic=51.203125/307.20313 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=51.203125/307.20313
 n4 p1 d5 Block { establishes_new_context: true } @8,48 100x100 ov=100x100 ic=100/100 rel=0,32
@@ -2745,8 +2745,8 @@ n5 p4 d7 Table @8,48 100x100 ov=0x0 ic=100/100 rel=0,0
   dl7 PopStackingContext
 === wpt/normalized/css/CSS2/tables/collapsing-border-model-014.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x32 ov=800x32 bl=29 ic=116/323.20313
-n1 p0 d1 Block { establishes_new_context: false } @8,16 784x16 ov=784x16 mt=16 mb=16 bl=13 ic=100/307.20313 rel=8,16
+n0 root d0 Block { establishes_new_context: true } @0,0 800x32 ov=800x148 bl=29 ic=116/323.20313
+n1 p0 d1 Block { establishes_new_context: false } @8,16 784x16 ov=784x132 mt=16 mb=16 bl=13 ic=100/307.20313 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=307.20313x16 bl=13 ic=51.203125/307.20313 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=51.203125/307.20313
 n4 p1 d5 Block { establishes_new_context: true } @8,48 100x100 ov=100x100 ic=100/100 rel=0,32
@@ -2761,7 +2761,7 @@ n5 p4 d7 Table @8,48 100x100 ov=0x0 ic=100/100 rel=0,0
   dl7 PopStackingContext
 === wpt/normalized/css/CSS2/tables/fixed-table-layout-025.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -2791,7 +2791,7 @@ n11 p8 d17 TableCell @108,48 0x100 ov=0x0 ic=0/0 rel=100,0
   dl15 PopStackingContext
 === wpt/normalized/css/CSS2/tables/fixed-table-layout-026.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -2822,7 +2822,7 @@ n11 p8 d17 TableCell @108,48 0x100 ov=0x0 ic=0/0 rel=100,0
   dl16 PopStackingContext
 === wpt/normalized/css/CSS2/tables/fixed-table-layout-027.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -2854,7 +2854,7 @@ n11 p8 d17 TableCell @95.5,48 12.5x100 ov=0x0 ic=0/0 rel=87.5,0
   dl17 PopStackingContext
 === wpt/normalized/css/CSS2/tables/height-table-cell-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=66/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=66/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=50/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -2885,7 +2885,7 @@ n10 p9 d15 TableCell @8,48 100x100 ov=0x0 ic=0/0 rel=0,0
   dl17 PopStackingContext
 === wpt/normalized/css/CSS2/tables/height-width-table-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -2912,7 +2912,7 @@ n8 p1 d11 Table @8,48 100x100 ov=0x0 ic=50/50 rel=0,32
   dl15 PopStackingContext
 === wpt/normalized/css/CSS2/tables/separated-border-model-003b-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x240 ov=800x240 bl=29 ic=516/516
+n0 root d0 Block { establishes_new_context: true } @0,0 800x240 ov=800x248 bl=29 ic=516/516
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x232 ov=784x232 mt=16 mb=8 bl=13 ic=500/500 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=452x16 bl=13 ic=75.203125/452 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=75.203125/360.8125
@@ -2935,7 +2935,7 @@ n7 p1 d9 Block { establishes_new_context: false } @8,48 500x200 ov=0x0 ic=500/50
   dl12 PopStackingContext
 === wpt/normalized/css/CSS2/tables/separated-border-model-003b.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x240 ov=800x240 bl=29 ic=516/516
+n0 root d0 Block { establishes_new_context: true } @0,0 800x240 ov=800x248 bl=29 ic=516/516
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x232 ov=784x232 mt=16 mb=8 bl=13 ic=500/500 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=452x16 bl=13 ic=75.203125/452 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=75.203125/360.8125
@@ -2965,7 +2965,7 @@ n10 p1 d17 Block { establishes_new_context: false } @8,148 500x100 ov=0x0 ic=500
   dl16 PopStackingContext
 === wpt/normalized/css/CSS2/tables/separated-border-model-004a.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -3040,7 +3040,7 @@ n26 p23 d34 Inline @59,103 -x- ic=20/20
   dl37 PopStackingContext
 === wpt/normalized/css/CSS2/tables/separated-border-model-004b.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -3192,7 +3192,7 @@ n15 p1 d30 Block { establishes_new_context: true } @16,176 600x48 ov=0x0 ic=600/
   dl21 PopStackingContext
 === wpt/normalized/css/CSS2/tables/table-column-rendering-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x40 ov=800x40 bl=29 ic=64/355.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x40 ov=800x48 bl=29 ic=64/355.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x32 ov=784x32 mt=16 mb=8 bl=13 ic=48/339.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=339.20313x16 bl=13 ic=48/339.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/339.20313
@@ -3208,7 +3208,7 @@ n5 p4 d8 None @8,48 -x- ic=80/80
   dl7 PopStackingContext
 === wpt/normalized/css/CSS2/tables/table-column-rendering-002.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x40 ov=800x40 bl=29 ic=64/355.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x40 ov=800x48 bl=29 ic=64/355.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x32 ov=784x32 mt=16 mb=8 bl=13 ic=48/339.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=339.20313x16 bl=13 ic=48/339.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/339.20313
@@ -3223,7 +3223,7 @@ n5 p4 d8 TableColumnGroup @8,48 80x0 ic=80/80 rel=0,0
   dl6 PopStackingContext
 === wpt/normalized/css/CSS2/tables/table-footer-group-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x172 ov=800x172 bl=29 ic=64/552.0156
+n0 root d0 Block { establishes_new_context: true } @0,0 800x172 ov=800x180 bl=29 ic=64/552.0156
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x164 ov=784x164 mt=16 mb=8 bl=13 ic=48/536.0156 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=536x16 bl=13 ic=48/536.0156 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/536.0156
@@ -3266,7 +3266,7 @@ n25 p21 d52 TableCell @106,82 32x32 ov=0x0 ic=0/0 rel=96,0
   dl14 PopStackingContext
 === wpt/normalized/css/CSS2/tables/table-header-group-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x172 ov=800x172 bl=29 ic=64/552.0156
+n0 root d0 Block { establishes_new_context: true } @0,0 800x172 ov=800x180 bl=29 ic=64/552.0156
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x164 ov=784x164 mt=16 mb=8 bl=13 ic=48/536.0156 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=536x16 bl=13 ic=48/536.0156 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/536.0156
@@ -3308,7 +3308,7 @@ n25 p21 d51 TableCell @106,82 32x32 ov=0x0 ic=0/0 rel=96,0
   dl13 PopStackingContext
 === wpt/normalized/css/CSS2/tables/table-row-group-001-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x172 ov=800x172 bl=29 ic=148/552.0156
+n0 root d0 Block { establishes_new_context: true } @0,0 800x172 ov=800x180 bl=29 ic=148/552.0156
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x164 ov=784x164 mt=16 mb=8 bl=13 ic=132/536.0156 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=536x16 bl=13 ic=48/536.0156 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/536.0156
@@ -3325,7 +3325,7 @@ n5 p4 d8 Block { establishes_new_context: false } @10,50 128x64 ov=0x0 ic=0/0 re
   dl8 PopStackingContext
 === wpt/normalized/css/CSS2/tables/table-row-group-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x172 ov=800x172 bl=29 ic=64/552.0156
+n0 root d0 Block { establishes_new_context: true } @0,0 800x172 ov=800x180 bl=29 ic=64/552.0156
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x164 ov=784x164 mt=16 mb=8 bl=13 ic=48/536.0156 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=536x16 bl=13 ic=48/536.0156 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/536.0156
@@ -3522,7 +3522,7 @@ n13 p12 d18 Inline @83,50 -x- ic=32/32
   dl14 PopStackingContext
 === wpt/normalized/css/CSS2/tables/table-visual-layout-017.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x142 ov=800x142 bl=29 ic=64/355.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x142 ov=800x150 bl=29 ic=64/355.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x134 ov=784x134 mt=16 mb=8 bl=13 ic=48/339.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=339.20313x16 bl=13 ic=48/339.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/339.20313
@@ -3555,7 +3555,7 @@ n16 p13 d32 TableCell @76,116 34x34 ov=0x0 ic=0/0 rel=68,0
   dl13 PopStackingContext
 === wpt/normalized/css/CSS2/tables/table-visual-layout-018.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x142 ov=800x142 bl=29 ic=64/355.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x142 ov=800x150 bl=29 ic=64/355.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x134 ov=784x134 mt=16 mb=8 bl=13 ic=48/339.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=339.20313x16 bl=13 ic=48/339.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/339.20313
@@ -3600,7 +3600,7 @@ n19 p16 d38 TableCell @76,116 34x34 ov=0x0 ic=0/0 rel=68,0
   dl22 PopStackingContext
 === wpt/normalized/css/CSS2/tables/table-visual-layout-026a.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x240 ov=800x240 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x240 ov=800x248 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x232 ov=784x232 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -3638,7 +3638,7 @@ n16 p1 d27 Block { establishes_new_context: false } @8,48 100x100 ov=0x0 ic=100/
   dl18 PopStackingContext
 === wpt/normalized/css/CSS2/tables/table-visual-layout-026b.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x240 ov=800x240 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x240 ov=800x248 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x232 ov=784x232 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -3676,7 +3676,7 @@ n16 p1 d27 Block { establishes_new_context: false } @8,48 100x100 ov=0x0 ic=100/
   dl18 PopStackingContext
 === wpt/normalized/css/CSS2/visudet/height-percentage-004-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=45 ic=193.60938/804.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=45 ic=193.60938/804.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=29 ic=177.60938/788.8125 rel=8,16
 n2 p1 d3 Inline @8,16 672x32 ov=645.59375x32 bl=29 ic=65.609375/676.8125 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=65.609375/676.8125
@@ -3698,7 +3698,7 @@ n6 p5 d9 Inline @752.7969,0 -x- ic=35.203125/47.203125
   dl12 PopStackingContext
 === wpt/normalized/css/CSS2/visudet/height-percentage-004.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=45 ic=193.60938/804.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=45 ic=193.60938/804.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=29 ic=177.60938/788.8125 rel=8,16
 n2 p1 d3 Inline @8,16 672x32 ov=645.59375x32 bl=29 ic=65.609375/676.8125 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=65.609375/676.8125
@@ -3797,7 +3797,7 @@ n1 p0 d1 Block { establishes_new_context: false } @8,15 784x75 ov=784x75 mt=15 m
 n2 p1 d3 Inline @8,15 784x75 ov=303x75 bl=42 ic=303/303 rel=0,0
   line 0 y=0 items=43 glyphs=42 x=0..303
 n3 p2 d4 Inline @8,15 -x- ic=39.75/39.75
-n4 p2 d5 InlineBlock @51.5,19.5 43.5x37.5 bl=27 ic=43.5/43.5 rel=43.5,4.5
+n4 p2 d5 InlineBlock @51.5,19.5 43.5x37.5 ov=43.5x30 bl=27 ic=43.5/43.5 rel=43.5,4.5
 n5 p4 d6 Inline @51.5,19.5 7.5x15 ov=7.5x15 bl=12 ic=7.5/7.5 rel=0,0
 n6 p4 d7 Inline @51.5,34.5 0x0 ov=0x0 ic=0/0 rel=0,15
 n7 p4 d8 Inline @51.5,34.5 43.5x15 ov=43.5x15 bl=12 ic=43.5/43.5 rel=0,15
@@ -3822,7 +3822,7 @@ n8 p2 d9 Inline @8,15 -x- ic=212.25/212.25
   dl17 PopStackingContext
 === wpt/normalized/css/CSS2/visudet/inline-block-baseline-015.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x240 ov=800x240 bl=248 ic=216/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x240 ov=800x248 bl=248 ic=216/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x232 ov=784x232 mt=16 mb=8 bl=232 ic=200/383.20313 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=48/332
@@ -3861,7 +3861,7 @@ n17 p7 d18 Inline @8,48 -x- ic=0/0
   dl17 PopStackingContext
 === wpt/normalized/css/css-backgrounds/background-clip-003.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x360 ov=800x360 bl=29 ic=176/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x360 ov=800x368 bl=29 ic=176/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x352 ov=784x352 mt=16 mb=8 bl=13 ic=160/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -3886,7 +3886,7 @@ n8 p1 d11 Block { establishes_new_context: false } @8,48 160x160 ov=0x0 ic=100/1
   dl13 PopStackingContext
 === wpt/normalized/css/css-backgrounds/background-clip-004.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x350 ov=800x350 bl=29 ic=176/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x350 ov=800x358 bl=29 ic=176/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x342 ov=784x342 mt=16 mb=8 bl=13 ic=160/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -3911,7 +3911,7 @@ n8 p1 d11 Block { establishes_new_context: false } @13,53 150x150 ov=0x0 ic=150/
   dl13 PopStackingContext
 === wpt/normalized/css/css-backgrounds/background-clip-005.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x300 ov=800x300 bl=29 ic=176/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x300 ov=800x308 bl=29 ic=176/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x292 ov=784x292 mt=16 mb=8 bl=13 ic=160/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -3936,7 +3936,7 @@ n8 p1 d11 Block { establishes_new_context: false } @38,78 100x100 ov=0x0 ic=100/
   dl13 PopStackingContext
 === wpt/normalized/css/css-backgrounds/background-clip-007.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/225.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/225.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/209.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=209.59375x16 bl=13 ic=48/209.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/158.40625
@@ -3958,7 +3958,7 @@ n7 p1 d9 Block { establishes_new_context: false } @8,48 784x100 ov=0x0 ic=0/0 re
   dl11 PopStackingContext
 === wpt/normalized/css/css-backgrounds/background-clip-color-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x230 ov=800x230 bl=193 ic=80/384.01563
+n0 root d0 Block { establishes_new_context: true } @0,0 800x230 ov=800x236 bl=193 ic=80/384.01563
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x220 ov=784x220 mt=16 mb=10 bl=177 ic=64/368.01563 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=368x16 bl=13 ic=56/368.01563 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=56/368.01563
@@ -3991,7 +3991,7 @@ n12 p1 d18 Block { establishes_new_context: false } @18,206 30x30 ov=0x0 ic=30/3
   dl17 PopStackingContext
 === wpt/normalized/css/css-backgrounds/background-clip-color.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x238 ov=800x238 bl=193 ic=80/384.01563
+n0 root d0 Block { establishes_new_context: true } @0,0 800x238 ov=800x246 bl=193 ic=80/384.01563
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x230 ov=784x230 mt=16 mb=8 bl=177 ic=64/368.01563 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=368x16 bl=13 ic=56/368.01563 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=56/368.01563
@@ -4085,7 +4085,7 @@ n2 p1 d2 Block { establishes_new_context: false } @8,8 140x120 ov=0x0 ic=120/120
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x73 ov=800x73 ic=412.875/412.875
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x57 ov=396.875x57 mt=16 mb=16 ic=396.875/396.875 rel=8,16
-n2 p1 d3 Block { establishes_new_context: true } @8,16 396.875x57 ov=0x57 ic=396.875/396.875 rel=0,0
+n2 p1 d3 Block { establishes_new_context: true } @8,16 396.875x57 ov=396.875x57 ic=396.875/396.875 rel=0,0
 n3 p2 d5 Block { establishes_new_context: true } @8,16 39.6875x57 ov=39.6875x57 ic=39.6875/39.6875 rel=0,0
 n4 p3 d6 Block { establishes_new_context: false } @8,16 39.6875x57 ov=0x0 ic=19.6875/19.6875 rel=0,0
 n5 p2 d8 Block { establishes_new_context: true } @47.6875,16 39.6875x57 ov=39.6875x57 ic=39.6875/39.6875 rel=39.6875,0
@@ -4176,7 +4176,7 @@ n2 p1 d2 Block { establishes_new_context: true } @0,0 800x600 ov=0x0 ic=0/0 rel=
   dl16 PopStackingContext
 === wpt/normalized/css/css-backgrounds/background-margin-root.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @50,50 700x300 ov=0x58 ic=16/16
+n0 root d0 Block { establishes_new_context: true } @50,50 700x300 ov=742x100 ic=16/16
 n1 p0 d1 Block { establishes_new_context: false } @58,100 684x0 ov=0x0 ic=0/0 rel=8,50
   dl0 LinearGradient -650,-250 700x300
   dl1 LinearGradient 50,-250 700x300
@@ -4191,7 +4191,7 @@ n1 p0 d1 Block { establishes_new_context: false } @58,100 684x0 ov=0x0 ic=0/0 re
   dl10 PopStackingContext
 === wpt/normalized/css/css-backgrounds/background-paint-order-001.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/556.0156
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/556.0156
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/540.0156 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=540x16 bl=13 ic=67.203125/540.0156 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=67.203125/540.0156
@@ -4206,7 +4206,7 @@ n4 p1 d6 Block { establishes_new_context: false } @8,48 100x100 ov=0x0 ic=0/0 re
   dl7 PopStackingContext
 === wpt/normalized/css/css-backgrounds/border-radius-001-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x344 bl=77 ic=220/382.40625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x352 bl=77 ic=220/382.40625
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x336 ov=784x336 mt=16 mb=8 bl=61 ic=204/366.40625 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=366.40625x16 bl=13 ic=59.203125/366.40625 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=59.203125/366.40625
@@ -4245,7 +4245,7 @@ n14 p1 d20 Block { establishes_new_context: false } @8,248 204x104 ov=0x0 ic=200
   dl20 PopStackingContext
 === wpt/normalized/css/css-backgrounds/border-radius-001.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x344 bl=77 ic=220/382.40625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x352 bl=77 ic=220/382.40625
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x336 ov=784x336 mt=16 mb=8 bl=61 ic=204/366.40625 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=366.40625x16 bl=13 ic=59.203125/366.40625 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=59.203125/366.40625
@@ -4284,7 +4284,7 @@ n14 p1 d20 Block { establishes_new_context: false } @8,248 204x104 ov=0x0 ic=200
   dl20 PopStackingContext
 === wpt/normalized/css/css-backgrounds/border-radius-002-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x344 bl=77 ic=220/563.2031
+n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x352 bl=77 ic=220/563.2031
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x336 ov=784x336 mt=16 mb=8 bl=61 ic=204/547.2031 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=459.20313x16 bl=13 ic=59.203125/459.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=59.203125/459.20313
@@ -4323,7 +4323,7 @@ n14 p1 d20 Block { establishes_new_context: false } @8,248 204x104 ov=0x0 ic=200
   dl20 PopStackingContext
 === wpt/normalized/css/css-backgrounds/border-radius-002.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x344 bl=77 ic=220/563.2031
+n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x352 bl=77 ic=220/563.2031
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x336 ov=784x336 mt=16 mb=8 bl=61 ic=204/547.2031 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=459.20313x16 bl=13 ic=59.203125/459.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=59.203125/459.20313
@@ -4362,7 +4362,7 @@ n14 p1 d20 Block { establishes_new_context: false } @8,248 204x104 ov=0x0 ic=200
   dl20 PopStackingContext
 === wpt/normalized/css/css-backgrounds/border-radius-003-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x344 bl=77 ic=220/748.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x352 bl=77 ic=220/748.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x336 ov=784x336 mt=16 mb=8 bl=61 ic=204/732.8125 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=711.2031x16 bl=13 ic=57.609375/711.2031 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=57.609375/711.2031
@@ -4401,7 +4401,7 @@ n14 p1 d20 Block { establishes_new_context: false } @8,248 204x104 ov=0x0 ic=200
   dl20 PopStackingContext
 === wpt/normalized/css/css-backgrounds/border-radius-003.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x344 bl=77 ic=220/748.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x352 bl=77 ic=220/748.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x336 ov=784x336 mt=16 mb=8 bl=61 ic=204/732.8125 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=711.2031x16 bl=13 ic=57.609375/711.2031 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=57.609375/711.2031
@@ -4440,7 +4440,7 @@ n14 p1 d20 Block { establishes_new_context: false } @8,248 204x104 ov=0x0 ic=200
   dl20 PopStackingContext
 === wpt/normalized/css/css-backgrounds/border-radius-004-ref.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x344 bl=77 ic=220/563.2031
+n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x352 bl=77 ic=220/563.2031
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x336 ov=784x336 mt=16 mb=8 bl=61 ic=204/547.2031 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=459.20313x16 bl=13 ic=59.203125/459.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=59.203125/459.20313
@@ -4479,7 +4479,7 @@ n14 p1 d20 Block { establishes_new_context: false } @8,248 204x104 ov=0x0 ic=200
   dl20 PopStackingContext
 === wpt/normalized/css/css-backgrounds/border-radius-004.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x344 bl=77 ic=220/563.2031
+n0 root d0 Block { establishes_new_context: true } @0,0 800x344 ov=800x352 bl=77 ic=220/563.2031
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x336 ov=784x336 mt=16 mb=8 bl=61 ic=204/547.2031 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=459.20313x16 bl=13 ic=59.203125/459.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=59.203125/459.20313
@@ -4518,7 +4518,7 @@ n14 p1 d20 Block { establishes_new_context: false } @8,248 204x104 ov=0x0 ic=200
   dl20 PopStackingContext
 === wpt/normalized/css/css-backgrounds/border-radius-shorthand-002-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x188 ov=800x188 bl=77 ic=216/600.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x188 ov=800x196 bl=77 ic=216/600.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x180 ov=784x180 mt=16 mb=8 bl=61 ic=200/584.8125 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=584.7969x16 bl=13 ic=67.203125/584.8125 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=67.203125/584.8125
@@ -4550,7 +4550,7 @@ n11 p1 d15 Block { establishes_new_context: false } @8,96 200x100 ov=0x0 ic=200/
   dl17 PopStackingContext
 === wpt/normalized/css/css-backgrounds/border-radius-shorthand-002.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x188 ov=800x188 bl=77 ic=216/600.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x188 ov=800x196 bl=77 ic=216/600.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x180 ov=784x180 mt=16 mb=8 bl=61 ic=200/584.8125 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=584.7969x16 bl=13 ic=67.203125/584.8125 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=67.203125/584.8125
@@ -4582,7 +4582,7 @@ n11 p1 d15 Block { establishes_new_context: false } @8,96 200x100 ov=0x0 ic=200/
   dl17 PopStackingContext
 === wpt/normalized/css/css-backgrounds/border-top-width-medium.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x63 ov=800x63 bl=29 ic=59.203125/325.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x63 ov=800x71 bl=29 ic=59.203125/325.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x55 ov=784x55 mt=16 mb=8 bl=13 ic=43.203125/309.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=309.59375x16 bl=13 ic=43.203125/309.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=43.203125/309.60938
@@ -4604,7 +4604,7 @@ n8 p5 d14 Block { establishes_new_context: true } @8,51 784x20 ov=0x0 ic=0/0 rel
   dl10 PopStackingContext
 === wpt/normalized/css/css-backgrounds/border-top-width-thick.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x65 ov=800x65 bl=29 ic=59.203125/325.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x65 ov=800x73 bl=29 ic=59.203125/325.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x57 ov=784x57 mt=16 mb=8 bl=13 ic=43.203125/309.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=309.59375x16 bl=13 ic=43.203125/309.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=43.203125/309.60938
@@ -4626,7 +4626,7 @@ n8 p5 d14 Block { establishes_new_context: true } @8,53 784x20 ov=0x0 ic=0/0 rel
   dl10 PopStackingContext
 === wpt/normalized/css/css-backgrounds/border-top-width-thin.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x61 ov=800x61 bl=29 ic=59.203125/325.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x61 ov=800x69 bl=29 ic=59.203125/325.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x53 ov=784x53 mt=16 mb=8 bl=13 ic=43.203125/309.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=309.59375x16 bl=13 ic=43.203125/309.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=43.203125/309.60938
@@ -4741,7 +4741,7 @@ n12 p1 d12 Inline @8,8 -x- ic=0/0
   dl18 PopStackingContext
 === wpt/normalized/css/css-backgrounds/css3-background-clip-content-box.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x256 ov=800x256 bl=45 ic=216/880.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x256 ov=800x264 bl=45 ic=216/880.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x248 ov=784x248 mt=16 mb=8 bl=29 ic=200/864.8125 rel=8,16
 n2 p1 d3 Inline @8,16 784x32 ov=736x32 bl=29 ic=110.40625/864.8125 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=110.40625/864.8125
@@ -4764,7 +4764,7 @@ n7 p4 d12 Block { establishes_new_context: true } @8,64 200x200 ov=0x0 ic=0/0 re
   dl12 PopStackingContext
 === wpt/normalized/css/css-backgrounds/reference/background-clip-002-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x200 ov=800x200 bl=29 ic=176/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x200 ov=800x208 bl=29 ic=176/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x192 ov=784x192 mt=16 mb=8 bl=13 ic=160/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -4786,7 +4786,7 @@ n7 p1 d9 Block { establishes_new_context: false } @8,48 160x160 ov=0x0 ic=160/16
   dl11 PopStackingContext
 === wpt/normalized/css/css-backgrounds/reference/background-clip-004-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x190 ov=800x190 bl=29 ic=166/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x190 ov=800x198 bl=29 ic=166/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x182 ov=784x182 mt=16 mb=8 bl=13 ic=150/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -4808,7 +4808,7 @@ n7 p1 d9 Block { establishes_new_context: false } @13,53 150x150 ov=0x0 ic=150/1
   dl11 PopStackingContext
 === wpt/normalized/css/css-backgrounds/reference/background-clip-005-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -4842,7 +4842,7 @@ n2 p1 d2 Block { establishes_new_context: false } @8,8 140x120 ov=0x0 ic=120/120
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x73 ov=800x73 ic=412.875/412.875
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x57 ov=396.875x57 mt=16 mb=16 ic=396.875/396.875 rel=8,16
-n2 p1 d3 Block { establishes_new_context: true } @8,16 396.875x57 ov=0x57 ic=396.875/396.875 rel=0,0
+n2 p1 d3 Block { establishes_new_context: true } @8,16 396.875x57 ov=396.875x57 ic=396.875/396.875 rel=0,0
 n3 p2 d5 Block { establishes_new_context: true } @8,16 396.875x57 ov=396.875x57 ic=396.875/396.875 rel=0,0
 n4 p3 d6 Block { establishes_new_context: false } @8,16 396.875x57 ov=0x0 ic=376.875/376.875 rel=0,0
   dl0 PushStackingContext 0,0 800x73
@@ -4857,7 +4857,7 @@ n4 p3 d6 Block { establishes_new_context: false } @8,16 396.875x57 ov=0x0 ic=376
   dl9 PopStackingContext
 === wpt/normalized/css/css-backgrounds/reference/background-paint-order-001-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/556.0156
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/556.0156
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/540.0156 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=540x16 bl=13 ic=67.203125/540.0156 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=67.203125/540.0156
@@ -4871,7 +4871,7 @@ n4 p1 d6 Block { establishes_new_context: false } @8,48 100x100 ov=0x0 ic=100/10
   dl6 PopStackingContext
 === wpt/normalized/css/css-backgrounds/reference/border-top-width-1px-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x41 ov=800x41 bl=29 ic=59.203125/325.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x41 ov=800x49 bl=29 ic=59.203125/325.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x33 ov=784x33 mt=16 mb=8 bl=13 ic=43.203125/309.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=309.59375x16 bl=13 ic=43.203125/309.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=43.203125/309.60938
@@ -4885,7 +4885,7 @@ n4 p1 d6 Block { establishes_new_context: false } @8,48 784x1 ov=0x0 ic=0/0 rel=
   dl6 PopStackingContext
 === wpt/normalized/css/css-backgrounds/reference/border-top-width-3px-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x43 ov=800x43 bl=29 ic=59.203125/325.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x43 ov=800x51 bl=29 ic=59.203125/325.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x35 ov=784x35 mt=16 mb=8 bl=13 ic=43.203125/309.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=309.59375x16 bl=13 ic=43.203125/309.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=43.203125/309.60938
@@ -4899,7 +4899,7 @@ n4 p1 d6 Block { establishes_new_context: false } @8,48 784x3 ov=0x0 ic=0/0 rel=
   dl6 PopStackingContext
 === wpt/normalized/css/css-backgrounds/reference/border-top-width-5px-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x45 ov=800x45 bl=29 ic=59.203125/325.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x45 ov=800x53 bl=29 ic=59.203125/325.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x37 ov=784x37 mt=16 mb=8 bl=13 ic=43.203125/309.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=309.59375x16 bl=13 ic=43.203125/309.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=43.203125/309.60938
@@ -4989,7 +4989,7 @@ n12 p1 d12 Inline @8,8 -x- ic=0/0
   dl10 PopStackingContext
 === wpt/normalized/css/css-backgrounds/reference/css3-background-clip-content-box-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x256 ov=800x256 bl=45 ic=216/880.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x256 ov=800x264 bl=45 ic=216/880.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x248 ov=784x248 mt=16 mb=8 bl=29 ic=200/864.8125 rel=8,16
 n2 p1 d3 Inline @8,16 784x32 ov=736x32 bl=29 ic=110.40625/864.8125 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=110.40625/864.8125
@@ -5068,31 +5068,33 @@ n5 p4 d6 Inline @8,24 -x- ic=49.609375/85.609375
   dl8 PopStackingContext
 === wpt/normalized/css/css-images/color-stop-currentcolor-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x608 ov=800x608 sb=v ic=16/16
-n1 p0 d1 Block { establishes_new_context: false } @8,8 784x600 ov=800x600 mt=8 mb=8 ic=0/0 rel=8,8
-n2 p1 d3 Inline @8,8 800x600 ov=0x0 ic=0/0 rel=0,0
+n0 root d0 Block { establishes_new_context: true } @0,0 800x608 ov=808x608 sb=vh ic=816/816
+n1 p0 d1 Block { establishes_new_context: false } @8,8 784x600 ov=800x600 mt=8 mb=8 ic=800/800 rel=8,8
+n2 p1 d3 Inline @8,8 800x600 ov=0x0 ic=800/800 rel=0,0
 n3 p2 d4 Inline @8,8 -x- ic=0/0
   dl0 PushStackingContext 0,0 800x608
-  dl1 PushScrollFrame 0,0 800x600 content=800x608
+  dl1 PushScrollFrame 0,0 800x600 content=808x608
   dl2 HitTestArea 8,8 784x600
   dl3 LinearGradient 8,8 800x600
   dl4 HitTestArea 8,8 800x600
   dl5 PopScrollFrame
   dl6 PopStackingContext
-  dl7 ScrollBarStyled 788,0 12x600
+  dl7 ScrollBarStyled 788,0 12x588
+  dl8 ScrollBarStyled 0,588 788x12
 === wpt/normalized/css/css-images/color-stop-currentcolor.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x608 ov=800x608 sb=v ic=16/16
-n1 p0 d1 Block { establishes_new_context: false } @8,8 784x600 ov=800x600 mt=8 mb=8 ic=0/0 rel=8,8
-n2 p1 d3 Inline @8,8 800x600 ov=0x0 ic=0/0 rel=0,0
+n0 root d0 Block { establishes_new_context: true } @0,0 800x608 ov=808x608 sb=vh ic=816/816
+n1 p0 d1 Block { establishes_new_context: false } @8,8 784x600 ov=800x600 mt=8 mb=8 ic=800/800 rel=8,8
+n2 p1 d3 Inline @8,8 800x600 ov=0x0 ic=800/800 rel=0,0
 n3 p2 d4 Inline @8,8 -x- ic=0/0
   dl0 PushStackingContext 0,0 800x608
-  dl1 PushScrollFrame 0,0 800x600 content=800x608
+  dl1 PushScrollFrame 0,0 800x600 content=808x608
   dl2 HitTestArea 8,8 784x600
   dl3 HitTestArea 8,8 800x600
   dl4 PopScrollFrame
   dl5 PopStackingContext
-  dl6 ScrollBarStyled 788,0 12x600
+  dl6 ScrollBarStyled 788,0 12x588
+  dl7 ScrollBarStyled 0,588 788x12
 === wpt/normalized/css/css-images/gradient/gradient-single-stop-001.html
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x32 ov=800x32 bl=29 ic=67.203125/323.20313
@@ -5146,7 +5148,7 @@ n5 p1 d8 Block { establishes_new_context: true } @8,48 100x100 ov=0x0 ic=100/100
   dl8 PopStackingContext
 === wpt/normalized/css/css-images/gradient/gradient-to-transparent-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x328 ov=800x328 bl=326 ic=83.203125/302.40625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x328 ov=800x336 bl=326 ic=83.203125/302.40625
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x320 ov=784x320 mt=16 mb=8 bl=310 ic=67.203125/286.40625 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=286.40625x16 bl=13 ic=67.203125/286.40625 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=67.203125/286.40625
@@ -5189,7 +5191,7 @@ n21 p14 d19 Inline @8,216 -x- ic=0/0
   dl16 PopStackingContext
 === wpt/normalized/css/css-images/gradient/gradient-to-transparent.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x328 ov=800x328 bl=326 ic=83.203125/302.40625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x328 ov=800x336 bl=326 ic=83.203125/302.40625
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x320 ov=784x320 mt=16 mb=8 bl=310 ic=67.203125/286.40625 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=286.40625x16 bl=13 ic=67.203125/286.40625 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=67.203125/286.40625
@@ -5330,7 +5332,7 @@ n4 p1 d7 Block { establishes_new_context: false } @8,248 310x120 ov=0x0 ic=200/2
   dl8 PopStackingContext
 === wpt/normalized/css/css-images/gradients-with-transparent-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x304 ov=800x304 bl=193 ic=306/306
+n0 root d0 Block { establishes_new_context: true } @0,0 800x304 ov=800x312 bl=193 ic=306/306
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x296 ov=784x296 mt=16 mb=8 bl=177 ic=290/290 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=206.40625x16 bl=13 ic=104/206.40625 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=104/206.40625
@@ -5356,7 +5358,7 @@ n11 p1 d13 Block { establishes_new_context: false } @98,212 200x100 ov=0x0 ic=20
   dl10 PopStackingContext
 === wpt/normalized/css/css-images/gradients-with-transparent.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x304 ov=800x304 bl=193 ic=306/306
+n0 root d0 Block { establishes_new_context: true } @0,0 800x304 ov=800x312 bl=193 ic=306/306
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x296 ov=784x296 mt=16 mb=8 bl=177 ic=290/290 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=206.40625x16 bl=13 ic=104/206.40625 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=104/206.40625
@@ -5517,8 +5519,8 @@ n5 p1 d8 Block { establishes_new_context: false } @8,308 200x100 ov=0x0 ic=200/2
   dl6 PopStackingContext
 === wpt/normalized/css/css-images/tiled-gradients-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x208 ov=800x208 bl=208 ic=416/416
-n1 p0 d1 Block { establishes_new_context: false } @8,8 784x200 ov=400x200 mt=8 mb=8 bl=200 ic=400/400 rel=8,8
+n0 root d0 Block { establishes_new_context: true } @0,0 800x208 ov=800x211 bl=208 ic=416/416
+n1 p0 d1 Block { establishes_new_context: false } @8,8 784x200 ov=400x203 mt=8 mb=8 bl=200 ic=400/400 rel=8,8
 n2 p1 d3 Inline @8,8 400x100 ov=400x103 bl=100 ic=400/400 rel=0,0
   line 0 y=0 items=4 glyphs=0 x=0..400
 n3 p2 d4 Inline @8,8 -x- ic=0/0
@@ -5807,8 +5809,8 @@ n5 p3 d5 Inline @0,0 -x- ic=33.609375/69.609375
   dl8 PopStackingContext
 === wpt/normalized/css/css-lists/counter-list-item-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x43.90625 ov=800x43.90625 bl=38.90625 ic=216/541.6094
-n1 p0 d1 Block { establishes_new_context: false } @8,19.90625 784x24 ov=784x24 mt=19.90625 mb=19.90625 bl=19 ic=200/525.6094 rel=8,19.90625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x43.90625 ov=800x335.79688 bl=38.90625 ic=216/541.6094
+n1 p0 d1 Block { establishes_new_context: false } @8,19.90625 784x24 ov=784x315.90625 mt=19.90625 mb=19.90625 bl=19 ic=200/525.6094 rel=8,19.90625
 n2 p1 d2 Inline @8,19.90625 784x24 ov=525.59375x24 bl=19 ic=141.60938/525.6094 rel=0,0
 n3 p2 d3 Inline @8,19.90625 -x- ic=141.60938/525.6094
 n4 p1 d5 Block { establishes_new_context: true } @8,63.796875 200x272 ov=200x272 bl=253 ic=200/200 rel=0,43.90625
@@ -6117,8 +6119,8 @@ n119 p117 d133 Inline @448,239.79688 -x- ic=16/48
   dl187 PopStackingContext
 === wpt/normalized/css/css-lists/counter-list-item.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x43.90625 ov=800x43.90625 bl=38.90625 ic=216/541.6094
-n1 p0 d1 Block { establishes_new_context: false } @8,19.90625 784x24 ov=784x24 mt=19.90625 mb=19.90625 bl=19 ic=200/525.6094 rel=8,19.90625
+n0 root d0 Block { establishes_new_context: true } @0,0 800x43.90625 ov=800x335.79688 bl=38.90625 ic=216/541.6094
+n1 p0 d1 Block { establishes_new_context: false } @8,19.90625 784x24 ov=784x315.90625 mt=19.90625 mb=19.90625 bl=19 ic=200/525.6094 rel=8,19.90625
 n2 p1 d2 Inline @8,19.90625 784x24 ov=525.59375x24 bl=19 ic=141.60938/525.6094 rel=0,0
 n3 p2 d3 Inline @8,19.90625 -x- ic=141.60938/525.6094
 n4 p1 d5 Block { establishes_new_context: true } @8,63.796875 200x272 ov=200x272 bl=253 ic=200/200 rel=0,43.90625
@@ -6844,46 +6846,46 @@ n20 p17 d26 Inline @8,72 -x- ic=33.609375/76.8125
 === wpt/normalized/css/css-lists/inline-block-list-ref.html
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x386 ov=800x386 bl=382 ic=194/194
-n1 p0 d1 Block { establishes_new_context: false } @40,0 760x386 ov=154x386 mt=0 mb=0 bl=382 ic=154/154 rel=40,0
-n2 p1 d3 Block { establishes_new_context: false } @40,0 154x386 ov=154x386 mt=0 mb=0 bl=382 ic=154/154 rel=0,0
+n1 p0 d1 Block { establishes_new_context: false } @40,0 760x386 ov=162.79688x386 mt=0 mb=0 bl=382 ic=154/154 rel=40,0
+n2 p1 d3 Block { establishes_new_context: false } @40,0 154x386 ov=162.79688x386 mt=0 mb=0 bl=382 ic=154/154 rel=0,0
 n3 p2 d5 Inline @40,0 154x30 ov=154.5x28 bl=25 ic=7/206.5 rel=0,0
 n4 p3 d5 Inline pseudo=Marker @41,1 -x- ic=0/0
 n5 p3 d6 Inline @41,1 -x- ic=7/206.5
 n6 p2 d8 Inline @40,30 9x16 ov=18x14 bl=11 ic=7/7 rel=0,30
 n7 p6 d8 Inline pseudo=Marker @41,31 -x- ic=0/0
 n8 p6 d9 Inline @41,31 -x- ic=7/7
-n9 p2 d11 Block { establishes_new_context: false } @40,46 154x62 ov=154x62 mt=0 mb=0 bl=58 ic=9/208.5 rel=0,46
+n9 p2 d11 Block { establishes_new_context: false } @40,46 154x62 ov=161.79688x62 mt=0 mb=0 bl=58 ic=9/208.5 rel=0,46
 n10 p9 d13 Inline @40,46 154x30 ov=160.79688x28 bl=25 ic=7/206.5 rel=0,0
 n11 p10 d13 Inline pseudo=Marker @41,47 -x- ic=0/0
 n12 p10 d14 Inline @41,47 -x- ic=7/206.5
-n13 p9 d16 Block { establishes_new_context: false } @40,76 154x16 ov=9x16 mt=0 mb=0 bl=12 ic=9/9 rel=0,30
+n13 p9 d16 Block { establishes_new_context: false } @40,76 154x16 ov=25.296875x16 mt=0 mb=0 bl=12 ic=9/9 rel=0,30
 n14 p13 d17 Inline @40,76 9x16 ov=24.296875x14 bl=11 ic=7/7 rel=0,0
 n15 p14 d17 Inline pseudo=Marker @41,77 -x- ic=0/0
 n16 p14 d18 Inline @41,77 -x- ic=7/7
-n17 p9 d20 Block { establishes_new_context: false } @40,92 154x16 ov=9x16 mt=0 mb=0 bl=12 ic=9/9 rel=0,46
+n17 p9 d20 Block { establishes_new_context: false } @40,92 154x16 ov=25.296875x16 mt=0 mb=0 bl=12 ic=9/9 rel=0,46
 n18 p17 d21 Inline @40,92 9x16 ov=24.296875x14 bl=11 ic=7/7 rel=0,0
 n19 p18 d21 Inline pseudo=Marker @41,93 -x- ic=0/0
 n20 p18 d22 Inline @41,93 -x- ic=7/7
-n21 p2 d27 Block { establishes_new_context: false } @40,108 154x30 ov=154x30 mt=0 mb=0 bl=26 ic=9/208.5 rel=0,108
+n21 p2 d27 Block { establishes_new_context: false } @40,108 154x30 ov=161.79688x30 mt=0 mb=0 bl=26 ic=9/208.5 rel=0,108
 n22 p21 d28 Inline @40,108 154x30 ov=160.79688x28 bl=25 ic=7/206.5 rel=0,0
 n23 p22 d28 Inline pseudo=Marker @41,109 -x- ic=0/0
 n24 p22 d29 Inline @41,109 -x- ic=7/206.5
-n25 p2 d31 Block { establishes_new_context: false } @40,138 154x16 ov=9x16 mt=0 mb=0 bl=12 ic=9/9 rel=0,138
+n25 p2 d31 Block { establishes_new_context: false } @40,138 154x16 ov=25.296875x16 mt=0 mb=0 bl=12 ic=9/9 rel=0,138
 n26 p25 d32 Inline @40,138 9x16 ov=24.296875x14 bl=11 ic=7/7 rel=0,0
 n27 p26 d32 Inline pseudo=Marker @41,139 -x- ic=0/0
 n28 p26 d33 Inline @41,139 -x- ic=7/7
-n29 p2 d35 Block { establishes_new_context: false } @40,154 154x16 ov=9x16 mt=0 mb=0 bl=12 ic=9/9 rel=0,154
+n29 p2 d35 Block { establishes_new_context: false } @40,154 154x16 ov=25.296875x16 mt=0 mb=0 bl=12 ic=9/9 rel=0,154
 n30 p29 d36 Inline @40,154 9x16 ov=24.296875x14 bl=11 ic=7/7 rel=0,0
 n31 p30 d36 Inline pseudo=Marker @41,155 -x- ic=0/0
 n32 p30 d37 Inline @41,155 -x- ic=7/7
 n33 p2 d42 Inline @40,170 154x30 ov=160.79688x28 bl=25 ic=7/206.5 rel=0,170
 n34 p33 d42 Inline pseudo=Marker @41,171 -x- ic=0/0
 n35 p33 d43 Inline @41,171 -x- ic=7/206.5
-n36 p2 d45 Block { establishes_new_context: false } @40,200 154x62 ov=152x60 bl=56 ic=9/208.5 rel=0,200
+n36 p2 d45 Block { establishes_new_context: false } @40,200 154x62 ov=161.79688x60 bl=56 ic=9/208.5 rel=0,200
 n37 p36 d45 Inline pseudo=Marker @41,201 -x- ic=0/0
 n38 p36 d- Inline anon=InlineWrapper @41,201 152x14 ov=24.296875x14 bl=11 ic=7/7 rel=0,0
 n39 p38 d46 Inline @41,201 -x- ic=7/7
-n40 p36 d47 Block { establishes_new_context: false } @41,215 152x46 ov=152x46 mt=0 mb=0 bl=42 ic=9/208.5 rel=0,14
+n40 p36 d47 Block { establishes_new_context: false } @41,215 152x46 ov=161.79688x46 mt=0 mb=0 bl=42 ic=9/208.5 rel=0,14
 n41 p40 d49 Inline @41,215 152x30 ov=160.79688x28 bl=25 ic=7/206.5 rel=0,0
 n42 p41 d49 Inline pseudo=Marker @42,216 -x- ic=0/0
 n43 p41 d50 Inline @42,216 -x- ic=7/206.5
@@ -6893,11 +6895,11 @@ n46 p44 d53 Inline @42,246 -x- ic=7/7
 n47 p2 d56 Inline @40,262 9x16 ov=24.296875x14 bl=11 ic=7/7 rel=0,262
 n48 p47 d56 Inline pseudo=Marker @41,263 -x- ic=0/0
 n49 p47 d57 Inline @41,263 -x- ic=7/7
-n50 p2 d60 Block { establishes_new_context: false } @40,278 154x108 ov=154x108 mt=0 mb=0 bl=104 ic=11/210.5 rel=0,278
+n50 p2 d60 Block { establishes_new_context: false } @40,278 154x108 ov=162.79688x108 mt=0 mb=0 bl=104 ic=11/210.5 rel=0,278
 n51 p50 d62 Inline @40,278 154x30 ov=154.5x28 bl=25 ic=7/206.5 rel=0,0
 n52 p51 d62 Inline pseudo=Marker @41,279 -x- ic=0/0
 n53 p51 d63 Inline @41,279 -x- ic=7/206.5
-n54 p50 d65 Block { establishes_new_context: false } @40,308 154x62 ov=152x60 bl=56 ic=9/208.5 rel=0,30
+n54 p50 d65 Block { establishes_new_context: false } @40,308 154x62 ov=161.79688x60 bl=56 ic=9/208.5 rel=0,30
 n55 p54 d65 Inline pseudo=Marker @41,309 -x- ic=0/0
 n56 p54 d- Inline anon=InlineWrapper @41,309 152x14 ov=18x14 bl=11 ic=7/7 rel=0,0
 n57 p56 d66 Inline @41,309 -x- ic=7/7
@@ -8206,7 +8208,7 @@ n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x72 bl=53 i
 n1 p0 d3 Inline @8,8 784x64 ov=60x64 bl=45 ic=56/60 rel=8,8
   line 0 y=0 items=1 glyphs=0 x=0..60
 n2 p1 d6 InlineBlock @8,8 60x64 bl=45 ic=56/60 rel=0,0
-n3 p2 d10 Block { establishes_new_context: false } @8,24 60x32 ov=20x32 mt=16 mb=16 bl=29 ic=16/20 rel=0,16
+n3 p2 d10 Block { establishes_new_context: false } @8,24 60x32 ov=28x32 mt=16 mb=16 bl=29 ic=16/20 rel=0,16
 n4 p3 d14 Inline @48,24 20x16 ov=28x16 bl=13 ic=16/20 rel=0,0
 n5 p4 d14 Inline pseudo=Marker @48,24 -x- ic=0/0
 n6 p4 d17 Inline @48,24 -x- ic=16/16
@@ -8232,8 +8234,8 @@ n0 root d0 Block { establishes_new_context: true } @0,0 800x72 ov=800x72 bl=53 i
 n1 p0 d3 Inline @8,8 784x64 ov=56x64 bl=45 ic=56/56 rel=8,8
   line 0 y=0 items=1 glyphs=0 x=0..56
 n2 p1 d6 InlineBlock @8,8 56x64 bl=45 ic=56/56 rel=0,0
-n3 p2 d10 Block { establishes_new_context: false } @8,24 56x32 ov=16x32 mt=16 mb=16 bl=29 ic=16/16 rel=0,16
-n4 p3 d14 Block { establishes_new_context: false } @48,24 16x32 ov=16x32 mt=16 mb=16 bl=29 ic=16/16 rel=0,0
+n3 p2 d10 Block { establishes_new_context: false } @8,24 56x32 ov=28x32 mt=16 mb=16 bl=29 ic=16/16 rel=0,16
+n4 p3 d14 Block { establishes_new_context: false } @48,24 16x32 ov=28x32 mt=16 mb=16 bl=29 ic=16/16 rel=0,0
 n5 p4 d14 Inline pseudo=Marker @48,24 -x- ic=0/0
 n6 p4 d18 Inline @48,24 16x32 ov=28x32 bl=29 ic=16/16 rel=0,0
   line 0 y=0 items=5 glyphs=4 x=-12..16
@@ -8325,9 +8327,9 @@ n23 p21 d23 Inline @52,106 -x- ic=56/91.203125
 === wpt/normalized/css/css-lists/list-style-position-001-ref.html
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x124 ov=800x124 bl=119 ic=140.40625/153.20313
-n1 p0 d1 Block { establishes_new_context: false } @50,8 742x116 ov=95.203125x116 mt=8 mb=8 bl=111 ic=82.40625/95.203125 rel=50,8
-n2 p1 d2 Block { establishes_new_context: false } @50,8 95.203125x116 ov=91.203125x112 bl=109 ic=78.40625/91.203125 rel=0,0
-n3 p2 d4 Block { establishes_new_context: false } @52,10 91.203125x112 ov=91.203125x112 mt=0 mb=0 bl=109 ic=78.40625/91.203125 rel=0,0
+n1 p0 d1 Block { establishes_new_context: false } @50,8 742x116 ov=105.203125x116 mt=8 mb=8 bl=111 ic=82.40625/95.203125 rel=50,8
+n2 p1 d2 Block { establishes_new_context: false } @50,8 95.203125x116 ov=103.203125x112 bl=109 ic=78.40625/91.203125 rel=0,0
+n3 p2 d4 Block { establishes_new_context: false } @52,10 91.203125x112 ov=103.203125x112 mt=0 mb=0 bl=109 ic=78.40625/91.203125 rel=0,0
 n4 p3 d6 Inline @52,10 91.203125x16 ov=90.40625x16 bl=13 ic=78.40625/78.40625 rel=0,0
 n5 p4 d6 Inline pseudo=Marker @52,10 -x- ic=0/0
 n6 p4 d7 Inline @52,10 -x- ic=78.40625/78.40625
@@ -8393,8 +8395,8 @@ n24 p22 d25 Inline @52,106 -x- ic=56/91.203125
 === wpt/normalized/css/css-lists/list-style-position-001.html
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x124 ov=800x124 bl=119 ic=140.40625/153.20313
-n1 p0 d1 Block { establishes_new_context: false } @50,8 742x116 ov=95.203125x116 mt=8 mb=8 bl=111 ic=82.40625/95.203125 rel=50,8
-n2 p1 d2 Block { establishes_new_context: false } @50,8 95.203125x116 ov=91.203125x112 bl=109 ic=78.40625/91.203125 rel=0,0
+n1 p0 d1 Block { establishes_new_context: false } @50,8 742x116 ov=105.203125x116 mt=8 mb=8 bl=111 ic=82.40625/95.203125 rel=50,8
+n2 p1 d2 Block { establishes_new_context: false } @50,8 95.203125x116 ov=103.203125x112 bl=109 ic=78.40625/91.203125 rel=0,0
 n3 p2 d4 Inline @52,10 91.203125x16 ov=90.40625x16 bl=13 ic=78.40625/78.40625 rel=0,0
 n4 p3 d4 Inline pseudo=Marker @52,10 -x- ic=0/0
 n5 p3 d5 Inline @52,10 -x- ic=78.40625/78.40625
@@ -8481,7 +8483,7 @@ n19 p17 d42 Inline @148,24 -x- ic=24/24
 n20 p13 d44 Inline @148,40 60x16 ov=43.203125x16 bl=13 ic=24/24 rel=0,32
 n21 p20 d44 Inline pseudo=Marker @148,40 -x- ic=0/0
 n22 p20 d47 Inline @148,40 -x- ic=24/24
-n23 p2 d50 Block { establishes_new_context: false } @208,8 64x48 ov=24x48 bl=45 ic=24/24 rel=200,0
+n23 p2 d50 Block { establishes_new_context: false } @208,8 64x48 ov=43.203125x48 bl=45 ic=24/24 rel=200,0
 n24 p23 d54 Inline @248,8 24x16 ov=43.203125x16 bl=13 ic=24/24 rel=0,0
 n25 p24 d54 Inline pseudo=Marker @248,8 -x- ic=0/0
 n26 p24 d57 Inline @248,8 -x- ic=24/24
@@ -8572,7 +8574,7 @@ n19 p17 d22 Inline @148,24 -x- ic=24/24
 n20 p13 d24 Inline @148,40 60x16 ov=43.203125x16 bl=13 ic=24/24 rel=0,32
 n21 p20 d24 Inline pseudo=Marker @148,40 -x- ic=0/0
 n22 p20 d25 Inline @148,40 -x- ic=24/24
-n23 p2 d28 Block { establishes_new_context: false } @208,8 64x48 ov=24x48 bl=45 ic=24/24 rel=200,0
+n23 p2 d28 Block { establishes_new_context: false } @208,8 64x48 ov=43.203125x48 bl=45 ic=24/24 rel=200,0
 n24 p23 d30 Inline @248,8 24x16 ov=43.203125x16 bl=13 ic=24/24 rel=0,0
 n25 p24 d30 Inline pseudo=Marker @248,8 -x- ic=0/0
 n26 p24 d33 Inline @248,8 -x- ic=24/24
@@ -8806,7 +8808,7 @@ n27 p25 d30 Inline @48,144 -x- ic=33.609375/45.609375
   dl44 PopStackingContext
 === wpt/normalized/css/css-tables/anonymous-table-ws-001-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=78.40625/412
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=78.40625/412
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=62.40625/396 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=396x16 bl=13 ic=62.40625/396 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=62.40625/396
@@ -8823,7 +8825,7 @@ n5 p4 d6 Inline @8,48 -x- ic=8/20
   dl8 PopStackingContext
 === wpt/normalized/css/css-tables/anonymous-table-ws-001.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=29 ic=78.40625/412
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=29 ic=78.40625/412
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=13 ic=62.40625/396 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=396x16 bl=13 ic=62.40625/396 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=62.40625/396
@@ -8963,7 +8965,7 @@ n9 p8 d14 Inline @105,18 -x- ic=0/0
   dl16 PopStackingContext
 === wpt/normalized/css/css-tables/border-conflict-resolution-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x123 ov=800x123 bl=29 ic=301.8125/340.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x123 ov=800x131 bl=29 ic=301.8125/340.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x115 ov=784x115 mt=16 mb=8 bl=13 ic=285.8125/324.8125 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=324.79688x16 bl=13 ic=56/324.8125 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=56/324.8125
@@ -9018,7 +9020,7 @@ n17 p16 d26 Inline @223.8125,93 -x- ic=64/64
   dl34 PopStackingContext
 === wpt/normalized/css/css-tables/border-conflict-resolution.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x123 ov=800x123 bl=29 ic=301.8125/340.8125
+n0 root d0 Block { establishes_new_context: true } @0,0 800x123 ov=800x131 bl=29 ic=301.8125/340.8125
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x115 ov=784x115 mt=16 mb=8 bl=13 ic=285.8125/324.8125 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=324.79688x16 bl=13 ic=56/324.8125 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=56/324.8125
@@ -9325,7 +9327,7 @@ n49 p48 d101 Inline @43,147 -x- ic=8/8
   dl54 PopStackingContext
 === wpt/normalized/css/css-tables/colspan-004.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=48/332
@@ -10054,7 +10056,7 @@ n10 p9 d19 Inline @9,30 -x- ic=366.40625/366.40625
   dl17 PopStackingContext
 === wpt/normalized/css/css-tables/table-intrinsic-size-001.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=67.203125/323.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=67.203125/323.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=51.203125/307.20313 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=307.20313x16 bl=13 ic=51.203125/307.20313 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=51.203125/307.20313
@@ -10382,7 +10384,7 @@ n12 p5 d9 Inline @9,9 -x- ic=0/0
   dl15 PopStackingContext
 === wpt/normalized/css/css-text-decor/reference/text-decoration-color-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x278.23438 ov=800x278.23438 bl=269.9375 ic=117.09375/614.1094
+n0 root d0 Block { establishes_new_context: true } @0,0 800x278.23438 ov=800x288.9375 bl=269.9375 ic=117.09375/614.1094
 n1 p0 d1 Block { establishes_new_context: false } @8,18.703125 784x270.23438 ov=784x270.23438 mt=18.703125 mb=8 bl=251.23438 ic=101.09375/598.1094 rel=8,18.703125
 n2 p1 d3 Inline @8,18.703125 784x19 ov=598.1094x19 bl=15 ic=101.09375/598.1094 rel=0,0
 n3 p2 d4 Inline @8,18.703125 -x- ic=101.09375/598.1094
@@ -10838,7 +10840,7 @@ n7 p6 d10 Inline @11,11 -x- ic=70.40625/168.8125
   dl10 PopStackingContext
 === wpt/normalized/css/css-text-decor/reference/text-decoration-shorthands-001-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=78.40625/297.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=78.40625/297.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=62.40625/281.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=281.59375x16 bl=13 ic=62.40625/281.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=62.40625/281.60938
@@ -10992,7 +10994,7 @@ n32 p17 d36 Inline @40,206.67188 -x- ic=32/56
   dl68 PopStackingContext
 === wpt/normalized/css/css-text-decor/reference/text-decoration-subelements-002-ref.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=45 ic=115.203125/881.6094
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=45 ic=115.203125/881.6094
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=29 ic=99.203125/865.6094 rel=8,16
 n2 p1 d3 Inline @8,16 784x32 ov=762.40625x32 bl=29 ic=99.203125/865.6094 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=62.40625/532.0156
@@ -11192,7 +11194,7 @@ n20 p16 d24 Inline @40,109 -x- ic=6.40625/6.40625
   dl38 PopStackingContext
 === wpt/normalized/css/css-text-decor/text-decoration-color.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x278.23438 ov=800x278.23438 bl=269.9375 ic=117.09375/614.1094
+n0 root d0 Block { establishes_new_context: true } @0,0 800x278.23438 ov=800x288.9375 bl=269.9375 ic=117.09375/614.1094
 n1 p0 d1 Block { establishes_new_context: false } @8,18.703125 784x270.23438 ov=784x270.23438 mt=18.703125 mb=8 bl=251.23438 ic=101.09375/598.1094 rel=8,18.703125
 n2 p1 d3 Inline @8,18.703125 784x19 ov=598.1094x19 bl=15 ic=101.09375/598.1094 rel=0,0
 n3 p2 d4 Inline @8,18.703125 -x- ic=101.09375/598.1094
@@ -11668,7 +11670,7 @@ n7 p6 d10 Inline @11,11 -x- ic=70.40625/168.8125
   dl10 PopStackingContext
 === wpt/normalized/css/css-text-decor/text-decoration-shorthands-001.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=78.40625/297.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=78.40625/297.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=62.40625/281.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=281.59375x16 bl=13 ic=62.40625/281.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=62.40625/281.60938
@@ -11820,7 +11822,7 @@ n31 p16 d35 Inline @40,206.67188 -x- ic=32/56
   dl64 PopStackingContext
 === wpt/normalized/css/css-text-decor/text-decoration-subelements-002.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=45 ic=115.203125/881.6094
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=45 ic=115.203125/881.6094
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=29 ic=99.203125/865.6094 rel=8,16
 n2 p1 d3 Inline @8,16 784x32 ov=762.40625x32 bl=29 ic=99.203125/865.6094 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=62.40625/532.0156
@@ -11981,7 +11983,7 @@ n3 p2 d3 Inline @8,16 -x- ic=51.203125/211.20313
   dl5 PopStackingContext
 === wpt/normalized/css/reference/pass_if_number_5.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=70.40625/321.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=70.40625/321.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=54.40625/305.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=305.59375x16 bl=13 ic=54.40625/305.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=54.40625/305.60938
@@ -11998,7 +12000,7 @@ n5 p4 d7 Inline @8,48 -x- ic=8/8
   dl8 PopStackingContext
 === wpt/normalized/css/reference/ref-filled-green-100px-square-only.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/323.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/323.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/307.20313 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=307.20313x16 bl=13 ic=51.203125/307.20313 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=51.203125/307.20313
@@ -12012,7 +12014,7 @@ n4 p1 d5 Block { establishes_new_context: false } @8,48 100x100 ov=0x0 ic=100/10
   dl6 PopStackingContext
 === wpt/normalized/css/reference/ref-filled-green-100px-square.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x140 bl=29 ic=116/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x140 ov=800x148 bl=29 ic=116/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x132 ov=784x132 mt=16 mb=8 bl=13 ic=100/383.20313 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/332
@@ -12034,7 +12036,7 @@ n7 p1 d9 Block { establishes_new_context: false } @8,48 100x100 ov=0x0 ic=100/10
   dl11 PopStackingContext
 === wpt/normalized/css/reference/ref-filled-green-200px-square.html
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x240 ov=800x240 bl=29 ic=216/399.20313
+n0 root d0 Block { establishes_new_context: true } @0,0 800x240 ov=800x248 bl=29 ic=216/399.20313
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x232 ov=784x232 mt=16 mb=8 bl=13 ic=200/383.20313 rel=8,16
 n2 p1 d2 Inline @8,16 784x16 ov=383.20313x16 bl=13 ic=48/383.20313 rel=0,0
 n3 p2 d3 Inline @8,16 -x- ic=48/332
@@ -12056,7 +12058,7 @@ n7 p1 d8 Block { establishes_new_context: false } @8,48 200x200 ov=0x0 ic=200/20
   dl11 PopStackingContext
 === wpt/normalized/css/reference/single_square_list_marker.xht
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x56 bl=61 ic=120/329.60938
+n0 root d0 Block { establishes_new_context: true } @0,0 800x56 ov=800x64 bl=61 ic=120/329.60938
 n1 p0 d1 Block { establishes_new_context: false } @8,16 784x48 ov=784x48 mt=16 mb=8 bl=45 ic=104/313.60938 rel=8,16
 n2 p1 d3 Inline @8,16 784x16 ov=313.59375x16 bl=13 ic=48/313.60938 rel=0,0
 n3 p2 d4 Inline @8,16 -x- ic=48/313.60938
