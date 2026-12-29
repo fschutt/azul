@@ -228,23 +228,31 @@ fn with_wayland_window<R>(
 
 /// Puts `copy` on the Wayland selection with every flavour, or on the X11 clipboard when the compositor gives no selection.
 pub(crate) fn write_copy(asking: Option<LinuxWindowId>, copy: &ClipboardCopy) -> Published {
-    publish(copy, |payload| {
+    let claim = |payload: &ClipboardPayload| {
         with_wayland_window(asking, |w| w.wayland_set_selection(payload)).unwrap_or(Claim::NotTaken)
-    })
+    };
+    publish(&NATIVE_COPY, copy, claim, xwayland_write_fallback)
 }
 
 /// Like [`write_copy`], acting directly on `window` to avoid a second `&mut` borrow through the registry.
 pub(crate) fn write_copy_on(window: &mut super::WaylandWindow, copy: &ClipboardCopy) -> Published {
-    publish(copy, |payload| window.wayland_set_selection(payload))
+    let claim = |payload: &ClipboardPayload| window.wayland_set_selection(payload);
+    publish(&NATIVE_COPY, copy, claim, xwayland_write_fallback)
 }
 
-/// Claims the selection with `claim` and keeps `copy` for the programs that will ask its source for it (`data_source_send`).
+/// Claims the selection with `claim` and keeps `copy` in `parked` for the programs that will ask its source for it
+/// (`data_source_send`). Without a selection the copy goes the `other_way`.
 ///
 /// The mark of a secret is one of the flavours, so it is offered with the others.
-fn publish(copy: &ClipboardCopy, claim: impl FnOnce(&ClipboardPayload) -> Claim) -> Published {
+fn publish(
+    parked: &Parked<ClipboardPayload>,
+    copy: &ClipboardCopy,
+    claim: impl FnOnce(&ClipboardPayload) -> Claim,
+    other_way: impl FnOnce(&ClipboardCopy) -> Published,
+) -> Published {
     match claim(copy.payload()) {
         Claim::Taken(source) => {
-            NATIVE_COPY.put(source, copy.payload().clone());
+            parked.put(source, copy.payload().clone());
             log_debug!(
                 LogCategory::Resources,
                 "[Wayland Clipboard] native wl_data_source selection taken: {:?}",
@@ -253,9 +261,14 @@ fn publish(copy: &ClipboardCopy, claim: impl FnOnce(&ClipboardPayload) -> Claim)
             Published::Done
         }
         Claim::NotTaken => {
-            // The new copy goes another way. A paste must not be answered with the one from before.
-            NATIVE_COPY.forget();
-            xwayland_write_fallback(copy)
+            let published = other_way(copy);
+            match published {
+                // The new copy is elsewhere. A paste must not be answered with the one from before.
+                Published::Done | Published::Unmarked | Published::NotKnown => parked.forget(),
+                // Nothing took its place. The one from before may be a text that was cut and is nowhere else.
+                Published::Refused => {}
+            }
+            published
         }
     }
 }
@@ -542,39 +555,59 @@ mod tests {
         ClipboardCopy::of(&content).expect("a text can be encoded")
     }
 
+    /// The bytes that a program gets which asks `source` for plain text.
+    fn plain_from(parked: &Parked<ClipboardPayload>, source: SourceId) -> Option<Vec<u8>> {
+        parked.read_from(source, |payload| {
+            bytes_offered_as(payload, "text/plain;charset=utf-8").map(<[u8]>::to_vec)
+        })
+    }
+
+    /// The compositor gave the selection to `source`, and nobody has to go another way.
+    fn publish_from(parked: &Parked<ClipboardPayload>, text: &str, source: SourceId) -> Published {
+        publish(
+            parked,
+            &copy_of(text),
+            |_| Claim::Taken(source),
+            |_| panic!("the selection was taken"),
+        )
+    }
+
     /// Two windows of one app. A person copies in A and then cuts in B, and only now the message arrives that the source of A is
     /// cancelled. It took the text of B with it, which was deleted from its document and was nowhere else any more.
     #[test]
     fn an_old_cancelled_of_window_a_leaves_the_text_that_window_b_cut() {
         let (a, b) = (SourceId(0xa0), SourceId(0xb0));
-        let plain = "text/plain;charset=utf-8";
+        let parked = Parked::empty();
 
-        assert_eq!(
-            publish(&copy_of("copied in A"), |_| Claim::Taken(a)),
-            Published::Done
-        );
-        assert_eq!(
-            native_copy_bytes(a, plain).as_deref(),
-            Some(&b"copied in A"[..])
-        );
+        assert_eq!(publish_from(&parked, "copied in A", a), Published::Done);
+        assert_eq!(plain_from(&parked, a).as_deref(), Some(&b"copied in A"[..]));
 
-        assert_eq!(
-            publish(&copy_of("cut in B"), |_| Claim::Taken(b)),
-            Published::Done
-        );
-        copy_cancelled(a);
-        assert_eq!(native_copy_text().as_deref(), Some("cut in B"));
-        assert_eq!(
-            native_copy_bytes(b, plain).as_deref(),
-            Some(&b"cut in B"[..])
-        );
+        assert_eq!(publish_from(&parked, "cut in B", b), Published::Done);
+        parked.cancelled(a);
+        assert_eq!(plain_from(&parked, b).as_deref(), Some(&b"cut in B"[..]));
         // Who still asks the source of A does not get what was copied after it, which may be a password.
-        assert_eq!(native_copy_bytes(a, plain), None);
+        assert_eq!(plain_from(&parked, a), None);
 
         // Another program copied: now it is about the text of B.
-        copy_cancelled(b);
-        assert_eq!(native_copy_text(), None);
-        assert_eq!(native_copy_bytes(b, plain), None);
+        parked.cancelled(b);
+        assert_eq!(plain_from(&parked, b), None);
+    }
+
+    /// The compositor gives no selection for a second copy. When the X11 clipboard does not take it either, the text that was
+    /// cut before stays; when it does, a paste must not give the older text.
+    #[test]
+    fn a_refused_copy_leaves_the_text_that_was_cut_before() {
+        let source = SourceId(0xa3);
+        let parked = Parked::empty();
+        assert_eq!(publish_from(&parked, "cut", source), Published::Done);
+
+        let second =
+            |x11: Published| publish(&parked, &copy_of("second"), |_| Claim::NotTaken, |_| x11);
+        assert_eq!(second(Published::Refused), Published::Refused);
+        assert_eq!(plain_from(&parked, source).as_deref(), Some(&b"cut"[..]));
+
+        assert_eq!(second(Published::Done), Published::Done);
+        assert_eq!(plain_from(&parked, source), None);
     }
 
     /// The same for selected text and the middle click.
