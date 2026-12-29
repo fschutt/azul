@@ -1,7 +1,7 @@
 use super::*;
 
 fn applied(rule: Rule) -> Applied {
-    Applied { rule, version: 7, me: "me".to_string(), keeper: "keeper".to_string(), agent: false }
+    Applied { rule, native: false, version: 7, me: "me".to_string(), keeper: "keeper".to_string(), agent: false }
 }
 
 fn names(list: &[&str]) -> Option<BTreeSet<String>> {

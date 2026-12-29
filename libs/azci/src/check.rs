@@ -2471,6 +2471,14 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             text.push_str(&format!("\n{}\n", lines.join("\n")));
         }
         text.extend(report.wasm_line().map(|line| format!("\n{line}")));
+        match crate::rights::native_jobs_here() {
+            Ok(Some(jobs)) => {
+                document["native_from_members"] = json!(jobs.tag());
+                text.push_str(&format!("\n{}", jobs.text()));
+            }
+            Ok(None) => {}
+            Err(why) => text.push_str(&format!("\nnative jobs of other machines: off: {why}")),
+        }
         if let Some(line) = crate::job::Store::default_root().ok().and_then(|root| crate::own_lane::room_line(&root)).filter(|_| !options.json) {
             crate::say(&line);
         }

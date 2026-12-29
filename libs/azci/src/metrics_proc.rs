@@ -238,6 +238,9 @@ pub struct Reader {
     inodes: Option<Use>,
     blocks: Option<Use>,
     last: Sample,
+    /// How many files and folders this reader has opened: what a sample costs, in steps that are the same on a busy machine.
+    #[cfg(test)]
+    opened: std::cell::Cell<u64>,
     #[cfg(target_os = "macos")]
     seen: Seen,
     #[cfg(target_os = "macos")]
@@ -270,6 +273,8 @@ impl Reader {
             inodes: None,
             blocks: None,
             last: Sample::default(),
+            #[cfg(test)]
+            opened: std::cell::Cell::new(0),
             #[cfg(target_os = "macos")]
             seen: Seen::default(),
             #[cfg(target_os = "macos")]
@@ -277,13 +282,25 @@ impl Reader {
         }
     }
 
+    fn text(&self, path: &Path) -> Option<String> {
+        #[cfg(test)]
+        self.opened.set(self.opened.get() + 1);
+        read(path)
+    }
+
+    fn entries(&self, folder: &Path) -> impl Iterator<Item = fs::DirEntry> {
+        #[cfg(test)]
+        self.opened.set(self.opened.get() + 1);
+        fs::read_dir(folder).into_iter().flatten().flatten()
+    }
+
     /// The processes of the step: the one that was started and what it started, found by the parent
     /// numbers in `/proc`.
     fn tree(&self) -> Vec<u32> {
         let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-        for entry in fs::read_dir(&self.proc_root).into_iter().flatten().flatten().take(MOST_PROCESSES * 8) {
+        for entry in self.entries(&self.proc_root).take(MOST_PROCESSES * 8) {
             let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-            if let Some(stat) = read(&entry.path().join("stat")).and_then(|t| parse_stat(&t)) {
+            if let Some(stat) = self.text(&entry.path().join("stat")).and_then(|t| parse_stat(&t)) {
                 children.entry(stat.ppid).or_default().push(pid);
             }
         }
@@ -307,7 +324,7 @@ impl Reader {
         if cfg!(target_os = "macos") && self.proc_root == Path::new("/proc") {
             return self.read_native(now_ms).or_else(|| self.read_ps(now_ms));
         }
-        let root_stat = read(&self.proc_root.join(self.pid.to_string()).join("stat")).and_then(|t| parse_stat(&t))?;
+        let root_stat = self.text(&self.proc_root.join(self.pid.to_string()).join("stat")).and_then(|t| parse_stat(&t))?;
         let tree = self.tree();
         let mut sample = Sample { t_ms: now_ms, wall_ms: now_ms.saturating_sub(self.started_ms), ..Sample::default() };
         let (mut user, mut system) = (0u64, 0u64);
@@ -315,7 +332,7 @@ impl Reader {
         let mut count = 0u32;
         for pid in &tree {
             let folder = self.proc_root.join(pid.to_string());
-            let stat = if *pid == self.pid { Some(root_stat) } else { read(&folder.join("stat")).and_then(|t| parse_stat(&t)) };
+            let stat = if *pid == self.pid { Some(root_stat) } else { self.text(&folder.join("stat")).and_then(|t| parse_stat(&t)) };
             let Some(stat) = stat else { continue };
             count += 1;
             user += stat.utime + stat.cutime;
@@ -323,26 +340,26 @@ impl Reader {
             sample.minflt += stat.minflt;
             sample.majflt += stat.majflt;
             sample.threads += stat.threads.max(1);
-            let status = read(&folder.join("status")).map(|t| parse_status(&t)).unwrap_or_default();
+            let status = self.text(&folder.join("status")).map(|t| parse_status(&t)).unwrap_or_default();
             sample.rss_kb += status.rss_kb;
             peak_sum += status.peak_kb.max(status.rss_kb);
-            if let Some(io) = read(&folder.join("io")).map(|t| parse_io(&t)) {
+            if let Some(io) = self.text(&folder.join("io")).map(|t| parse_io(&t)) {
                 sample.rchar += io.rchar;
                 sample.wchar += io.wchar;
                 sample.rd_bytes += io.read_bytes;
                 sample.wr_bytes += io.write_bytes;
             }
-            sample.open_fds += u32::try_from(fs::read_dir(folder.join("fd")).map_or(0, |d| d.count())).unwrap_or(u32::MAX);
+            sample.open_fds += u32::try_from(self.entries(&folder.join("fd")).count()).unwrap_or(u32::MAX);
             // the threads that can run now
             let mut runnable = 0;
             let mut counted_tasks = false;
-            for task in fs::read_dir(folder.join("task")).into_iter().flatten().flatten() {
+            for task in self.entries(&folder.join("task")) {
                 counted_tasks = true;
                 if tasks_seen >= MOST_TASKS {
                     break;
                 }
                 tasks_seen += 1;
-                if read(&task.path().join("stat")).and_then(|t| parse_stat(&t)).is_some_and(|s| s.state == 'R') {
+                if self.text(&task.path().join("stat")).and_then(|t| parse_stat(&t)).is_some_and(|s| s.state == 'R') {
                     runnable += 1;
                 }
             }
@@ -357,18 +374,18 @@ impl Reader {
         self.peak_kb = self.peak_kb.max(sample.rss_kb).max(peak_sum);
         sample.rss_peak_kb = self.peak_kb;
         // the machine's network, since the first sample
-        if let Some((received, sent)) = read(&self.proc_root.join("net/dev")).map(|t| parse_net_dev(&t)) {
+        if let Some((received, sent)) = self.text(&self.proc_root.join("net/dev")).map(|t| parse_net_dev(&t)) {
             let (base_in, base_out) = *self.net_base.get_or_insert((received, sent));
             sample.net_in = received.saturating_sub(base_in);
             sample.net_out = sent.saturating_sub(base_out);
         }
         // what this program itself costs
-        if let Some(own) = read(&self.proc_root.join("self/stat")).and_then(|t| parse_stat(&t)) {
+        if let Some(own) = self.text(&self.proc_root.join("self/stat")).and_then(|t| parse_stat(&t)) {
             let ms = (own.utime + own.stime) * 1000 / self.clk_tck;
             sample.sampler_cpu_ms = ms.saturating_sub(*self.own_base_ms.get_or_insert(ms));
         }
         if self.taken % SLOW_EVERY == 0 {
-            let smaps = read(&self.proc_root.join(self.pid.to_string()).join("smaps"));
+            let smaps = self.text(&self.proc_root.join(self.pid.to_string()).join("smaps"));
             self.wasm_kb = smaps.map(|t| big_mappings_kb(&t, BIG_MAPPING_KB)).filter(|kb| *kb > 0);
             self.read_disk();
         }

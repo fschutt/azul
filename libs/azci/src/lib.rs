@@ -184,6 +184,7 @@ mod metrics_report;
 mod metrics_db;
 mod native;
 mod native_linux;
+mod native_sent;
 mod native_policy;
 mod native_setup;
 pub mod node;
@@ -839,14 +840,19 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
     }
     let here = std::env::current_dir().map_err(|e| format!("this folder: {e}"))?;
     if run.native {
-        if node.is_some() || run.out.is_some() {
-            return Err("--native runs the command on this machine, in this folder: --node and --out are for another one".to_string());
+        if run.out.is_some() {
+            return Err("--out copies the files of a job in WASM: the files that a native command writes stay where it ran".to_string());
         }
         if !run.wanted.names.is_empty() || !run.tools.is_empty() || !run.spec.packages.is_empty() || native_linux::is_step(&run.spec.command) {
             return Err("--native runs the command with the programs of this machine and without secrets: --secret, --tool, --use and @linux are not for it".to_string());
         }
-        own_lane::admitted(&store.root, &here)?;
     }
+    // the other machine asks all of it again; here it says at once what is missing
+    let native = if run.native { Some(own_lane::admitted(&store.root, &here)?) } else { None };
+    let question = match (&native, node) {
+        (Some(of), Some(_)) => Some(native_sent::question(store, of, run.arch, &run.spec.command)?),
+        (Some(_) | None, _) => None,
+    };
     let (config, config_notes) = agentcfg::Config::load(&store.root);
     for note in &config_notes {
         eprintln!("AzCI: {note}");
@@ -861,7 +867,9 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
         runner::announced(store)?;
     }
     let checkout = runner::checkout_root()?;
-    github::add(&mut run.spec.variables, &checkout);
+    if !(run.native && node.is_some()) {
+        github::add(&mut run.spec.variables, &checkout);
+    }
     if !run.native {
         run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
     }
@@ -882,7 +890,13 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
             runner::note_repo(&job, &checkout)?;
             job
         }
-        Some(goes) => remote::prepare(store, goes, &run.spec, run.out.as_deref(), &checkout)?,
+        Some(goes) => {
+            let job = remote::prepare(store, goes, &run.spec, run.out.as_deref(), &checkout)?;
+            if let Some(question) = &question {
+                native_sent::note_question(&job, question).map_err(|why| runner::failed(&job, why))?;
+            }
+            job
+        }
     };
     // the wish is in the job folder, flushed, before the job starts
     if let Some(intent) = &intent {
@@ -1049,19 +1063,18 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
         return run_form(store, args, given);
     }
     let mut run = parse_run(args)?;
-    if run.native {
-        let (wanted, own) = (plan::arch_name(run.arch), plan::arch_name(plan::this_arch()));
-        if wanted != own {
-            return Err(format!("the command is for {wanted}, and a native command runs on the machine that starts it, which is {own}. {}", processor::who_has(store, run.arch)));
-        }
-        eprintln!("AzCI: on here: a native command runs on the machine that starts it");
-        return crate::run(store, args, None, given);
-    }
     run.wanted.given = given.clone();
     // the tools add the secrets that they read
     tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?;
     let command = &run.spec.command;
     let mut here = plan::local_report();
+    let job = if run.native { plan::PlanJob::in_a_box(command, run.arch) } else { plan::PlanJob::in_wasm(command, run.arch) };
+    if run.native {
+        match own_box::possible(&store.root) {
+            Ok(()) => here.native = true,
+            Err(why) => here.state = plan::State::Refuses(why.to_string()),
+        }
+    }
     if run.out.is_some() {
         here.state = plan::State::Refuses("--out copies the files of a job on another machine".to_string());
     } else if let Err(why) = rights::admit(rights::Asked::By(rights::Origin::Here), command) {
@@ -1080,7 +1093,6 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
         }
         nodes.push(report);
     }
-    let job = plan::PlanJob::in_wasm(command, run.arch);
     let (at, why) = plan::best(&job, &nodes).map_err(|why| format!("no machine takes the job:\n  {}", terminal::plain(&why.join("\n  "))))?;
     eprintln!("AzCI: on {}: {}", terminal::plain(&nodes[at].name), terminal::plain(&why));
     if at == 0 {
@@ -1095,7 +1107,8 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
 
 /// Whether a member takes the command with its secrets, as far as this machine knows: the member decides again.
 fn member_takes(name: &str, report: &plan::NodeReport, run: &Run) -> Result<(), refusal::Refusal> {
-    report.takes.takes(&rights::kinds_of(&run.spec.command))?;
+    let kinds = rights::kinds_of(&run.spec.command);
+    if run.native { report.takes.takes_native(&kinds) } else { report.takes.takes(&kinds) }?;
     let denied = rights::of_machine(name)?.denied(run.wanted.names.iter().map(String::as_str));
     denied.into_iter().next().map_or(Ok(()), |(_, why)| Err(why))
 }

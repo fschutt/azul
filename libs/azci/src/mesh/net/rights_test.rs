@@ -133,7 +133,7 @@ fn settings_that_cannot_be_read_any_more_stop_every_job_until_they_come_again() 
 fn an_unknown_key_or_a_wrong_form_is_refused() {
     let net = net("rights-form");
     let list = net.network.now().unwrap();
-    let good = Runner { id: net.box_id.clone(), rule: no_tests() }.json();
+    let good = Runner { id: net.box_id.clone(), rule: no_tests(), native: false }.json();
     let try_one = |change: &dyn Fn(&mut Value)| {
         let mut body = json!({"v": 1, "network": list.id(), "epoch": 1, "issued": 1, "runners": [good.clone()], "repositories": []});
         change(&mut body);

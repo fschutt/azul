@@ -172,3 +172,20 @@ fn the_check_of_the_box_is_red_when_a_try_gets_out() {
     assert!(red("few", "ok     a try\nVERDICT ok\n", "0").unwrap().contains("1 tries ended as they have to"));
     fs::remove_dir_all(&base).unwrap();
 }
+
+#[test]
+fn the_layers_of_packages_that_nobody_took_for_the_longest_time_go_first() {
+    let at = |seconds: u64| std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+    let layers = || vec![(at(3), PathBuf::from("new"), 40), (at(1), PathBuf::from("old"), 30), (at(2), PathBuf::from("middle"), 50)];
+    assert!(over_share(layers(), 120).is_empty());
+    assert_eq!(over_share(layers(), 119), [PathBuf::from("old")]);
+    assert_eq!(over_share(layers(), 60), ["old", "middle"].map(PathBuf::from));
+    assert_eq!(over_share(layers(), 0).len(), 3);
+}
+
+#[test]
+fn a_step_runs_in_the_zone_of_every_guest_and_not_in_that_of_this_machine() {
+    let of = |all: &[(&str, &str)]| -> Vec<(String, String)> { all.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect() };
+    assert_eq!(in_guest_zone(of(&[("TZ", "Europe/Berlin"), ("LANG", "C")])), of(&[("LANG", "C"), ("TZ", "UTC")]));
+    assert_eq!(in_guest_zone(Vec::new()), of(&[("TZ", "UTC")]));
+}

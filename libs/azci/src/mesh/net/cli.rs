@@ -29,6 +29,7 @@ use crate::{
     job::Store,
     log_keep,
     mesh::{firewall, listener, settings},
+    rights::OfMembers,
     textfmt::id12,
 };
 
@@ -759,6 +760,28 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
                 crate::say(&format!("keys: {} (written to {})", place.name(), settings::file(store).display()));
                 if let Some((_, sentence)) = &state {
                     crate::say(&format!("key of this machine: {sentence}"));
+                }
+            }
+            Ok(0)
+        }
+        [key, value] if key == "native-from-members" => {
+            let says = match value.as_str() {
+                "on" => OfMembers::Taken,
+                "off" => OfMembers::NotTaken,
+                _ => return Err("native-from-members is on or off".to_string()),
+            };
+            // it lets the commands of others run on this machine, so an agent does not say yes for the person
+            if says == OfMembers::Taken && crate::agent::strict_caller().is_agent() {
+                return Err("a person says yes to the native jobs of other machines, at a terminal of this machine".to_string());
+            }
+            let home = Home::open_quietly()?;
+            super::rights::set_native_of_members(&home, says)?;
+            if json_out {
+                crate::say_json(&json!({"v": 1, "ok": true, "key": key, "value": value, "file": home.native_file().display().to_string()}));
+            } else {
+                crate::say(&format!("native jobs of other machines: {value}"));
+                if says == OfMembers::Taken {
+                    crate::say("They run when the owner of the network switched them on for this machine too, and only for a repository whose line native is approved. A sender can read what jobs of that repository compiled and fetched here.");
                 }
             }
             Ok(0)
