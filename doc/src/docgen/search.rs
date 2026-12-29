@@ -271,12 +271,9 @@ fn callback_signature(cb: &CallbackDefinition) -> String {
 /// Build the GUIDE search index, in the same shape the api index uses so the
 /// existing `api-index` adapter can read it unchanged.
 ///
-/// The guide box says "Search guide", and until now it searched the API. It
-/// was pointed at pagefind, whose adapter degrades to an empty source when
-/// the CLI was not installed at deploy time; pairing it with the api index
-/// stopped it answering "No matches" but made it answer with the wrong
-/// corpus. The guide's text is right here in the generator, so it indexes
-/// itself and depends on nothing external.
+/// The guide's text is right here in the generator, so the box "Search guide"
+/// needs no other program: the search for "scroll" finds the page about
+/// scrolling, not only functions of the API with that word.
 ///
 /// Anchors are absolute paths (`/ui/guide/<slug>`), which `resolveHref`
 /// passes through untouched.

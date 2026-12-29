@@ -120,7 +120,7 @@ install_app() {
   local zip="$1" dir="$WORK/app" app name id part
   if [ ! -f "$zip" ]; then
     zip="$WORK/$1.zip"
-    curl -fsSL --proto '=https' -o "$zip" "https://github.com/fschutt/azul/releases/download/$RELEASE/$1-ios-device.app.zip"
+    curl -fsSL --proto '=https' --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$zip" "https://github.com/fschutt/azul/releases/download/$RELEASE/$1-ios-device.app.zip"
   fi
   rm -rf "${dir:?}"; mkdir -p "${dir:?}"
   ditto -x -k "$zip" "$dir"

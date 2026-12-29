@@ -21,12 +21,12 @@ fi
 work="$(mktemp -d)"
 echo "=== kotlin binding check: kotlinc $KOTLIN_VERSION, JNA $JNA_VERSION, work dir $work"
 
-curl -fsSL --retry 5 -o "$work/jna.jar" \
+curl -fsSL --retry 5 --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$work/jna.jar" \
   "https://repo1.maven.org/maven2/net/java/dev/jna/jna/$JNA_VERSION/jna-$JNA_VERSION.jar" || {
   echo "KOTLIN CHECK: could not download JNA"
   exit 3
 }
-curl -fsSL --retry 5 -o "$work/kotlin.zip" \
+curl -fsSL --retry 5 --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$work/kotlin.zip" \
   "https://github.com/JetBrains/kotlin/releases/download/v$KOTLIN_VERSION/kotlin-compiler-$KOTLIN_VERSION.zip" || {
   echo "KOTLIN CHECK: could not download kotlinc $KOTLIN_VERSION"
   exit 3

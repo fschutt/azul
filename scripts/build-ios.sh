@@ -332,7 +332,7 @@ fi
 
 if (( IS_SIM == 1 )); then
     # Simulator deploy — no signing.
-    if xcrun simctl list -j devices booted 2>/dev/null | grep -q '"state" : "Booted"'; then
+    if grep -q '"state" : "Booted"' <<< "$(xcrun simctl list -j devices booted 2>/dev/null)"; then
         echo "==> xcrun simctl install + launch"
         xcrun simctl install booted "$BUNDLE_DIR"
         xcrun simctl launch --console booted "$BUNDLE_ID" || true

@@ -24,10 +24,12 @@ use std::{
     fs,
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::Arc,
+    time::Duration,
 };
 
+use azlin_run_program::{Env, Input, Program, Run, Time, Zeroizing};
 use serde::{Deserialize, Serialize};
 
 use super::telegram::{InputChannel, TelegramBridge, UserInput};
@@ -2368,6 +2370,9 @@ impl std::fmt::Display for ClaudeError {
     }
 }
 
+/// The longest that one session may take. A group of patches needs minutes to an hour; one that hangs is over by the next morning.
+const LONGEST_SESSION: Duration = Duration::from_secs(6 * 3600);
+
 /// Spawn `claude` with the given args in stream-json mode, pipe the prompt
 /// into stdin, and stream the output live to stdout while capturing text.
 /// Stderr is tee'd to the parent's stderr AND scanned for the specific
@@ -2381,100 +2386,54 @@ fn spawn_claude_streaming(
     path_env: &str,
     extra_env: Option<&[(&str, &Path)]>,
 ) -> Result<StreamOutput, ClaudeError> {
-    let mut cmd = Command::new("claude");
-    cmd.args(args)
-        .env_remove(crate::settings::CLAUDECODE)
-        .env(crate::settings::PATH, path_env)
-        .current_dir(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    if let Some(env_pairs) = extra_env {
-        for (k, v) in env_pairs {
-            cmd.env(k, v);
-        }
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| ClaudeError::Other(format!("spawn claude: {}", e)))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(stdin_bytes)
-            .map_err(|e| ClaudeError::Other(format!("write prompt stdin: {}", e)))?;
-        drop(stdin);
-    }
-
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| ClaudeError::Other("failed to grab child stdout".to_string()))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| ClaudeError::Other("failed to grab child stderr".to_string()))?;
-
-    let stdout_handle = std::thread::spawn(move || process_stream_events(stdout));
-    let stderr_handle = std::thread::spawn(move || tee_stderr(stderr));
-
-    let status = child
-        .wait()
-        .map_err(|e| ClaudeError::Other(format!("wait claude: {}", e)))?;
-    let out = stdout_handle
-        .join()
-        .map_err(|_| ClaudeError::Other("stream thread panicked".to_string()))?;
-    let stderr_scan = stderr_handle.join().unwrap_or(StderrScan {
-        session_in_use: false,
+    let mut run = Run::new(
+        Program::on_path("claude"),
+        args,
+        Env::WholeOfThePerson { because: "the agent works with the login and the tools of the person" },
+        Time::AtMost(LONGEST_SESSION),
+    )
+    .without(crate::settings::CLAUDECODE)
+    .variable(crate::settings::PATH, path_env)
+    .folder(cwd)
+    .input(Input::Bytes(Zeroizing::new(stdin_bytes.to_vec())))
+    // Its error output is shown as it comes, and looked through at the end.
+    .heard(|_, piece| {
+        let _ = io::stderr().write_all(piece); // drop: there is no other place to tell it
     });
+    for (k, v) in extra_env.unwrap_or_default() {
+        run = run.variable(k, v);
+    }
+    let (out, ran) = run
+        .read_by(|stdout| process_stream_events(stdout))
+        .map_err(|e| ClaudeError::Other(e.to_string()))?;
 
-    if !status.success() {
-        if stderr_scan.session_in_use {
+    if !ran.went_well() {
+        if session_in_use(&ran.err.text()) {
             return Err(ClaudeError::SessionInUse);
         }
-        return Err(ClaudeError::Other(format!(
-            "claude exited with status {}",
-            status
-        )));
+        return Err(ClaudeError::Other(format!("claude {}", ran.end)));
     }
     Ok(out)
 }
 
-struct StderrScan {
-    /// True if stderr contained "Session ID … is already in use".
-    session_in_use: bool,
+/// Whether Claude refused to start with the message "Session ID … is already in use".
+fn session_in_use(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        line.contains("is already in use") && line.to_ascii_lowercase().contains("session id")
+    })
 }
 
-/// Tee Claude's stderr to our own stderr while scanning for the specific
-/// session-collision message.
-fn tee_stderr<R: std::io::Read + Send + 'static>(stderr: R) -> StderrScan {
-    use std::io::BufRead;
-    let reader = std::io::BufReader::new(stderr);
-    let mut session_in_use = false;
-    for line in reader.lines() {
-        let line = match line {
-            Ok(l) => l,
-            Err(_) => break,
-        };
-        if line.contains("is already in use") && line.to_ascii_lowercase().contains("session id") {
-            session_in_use = true;
-        }
-        eprintln!("{}", line);
-    }
-    StderrScan { session_in_use }
-}
-
-fn process_stream_events<R: std::io::Read + Send + 'static>(stdout: R) -> StreamOutput {
-    use std::io::BufRead;
-    let reader = std::io::BufReader::new(stdout);
+fn process_stream_events(stdout: &mut dyn BufRead) -> StreamOutput {
     let mut text = String::new();
     let mut session_id: Option<String> = None;
 
-    for line in reader.lines() {
+    for line in stdout.split(b'\n') {
         let line = match line {
-            Ok(l) => l,
-            Err(_) => break,
+            Ok(l) => String::from_utf8_lossy(&l).into_owned(),
+            Err(e) => {
+                eprintln!("the words of claude could not be read further: {}", e);
+                break;
+            }
         };
         if line.trim().is_empty() {
             continue;

@@ -494,7 +494,7 @@ verify_apt() {
     || fail "apt: installed azul $got, the release is $VERSION"
   # `[trusted=yes]` means apt will take this package from anywhere it is
   # offered; prove it actually came from the azul.rs repository.
-  apt-cache policy azul 2>/dev/null | grep -q "$(printf '%s' "$BASE" | sed 's#^https\?://##')" \
+  grep -qF "${BASE#*://}" <<< "$(apt-cache policy azul 2>/dev/null)" \
     || fail "apt: azul $VERSION installed, but apt-cache policy does not show $BASE as its origin"
   [ -s /usr/lib/libazul.so ] \
     || fail "apt: the package installed but /usr/lib/libazul.so is missing — nothing to link against"

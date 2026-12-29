@@ -20,7 +20,7 @@ for mode in journal wal; do
 done
 bad=0; diff <(calls native.trace | grep -v " o_d\?sync") <(calls guest.trace | grep -v " o_d\?sync") || { echo "the guest asks for other files than the native program"; bad=1; }
 grep -qx wal wal.txt || { echo "SQLite did not take the WAL"; bad=1; }; cmp native.txt guest.txt || bad=1
-for line in 'fsync fsync' 'fdatasync fdatasync' 'fsync o_sync' 'fdatasync o_dsync' 'fdatasync o_dsync_setfl' 'fsync folder'; do calls guest.trace | grep -q "^  $line x" || { echo "missing: $line"; bad=1; }; done
-calls guest.trace | grep -q nothing && { echo "a file nobody asked for was synced"; bad=1; }
+for line in 'fsync fsync' 'fdatasync fdatasync' 'fsync o_sync' 'fdatasync o_dsync' 'fdatasync o_dsync_setfl' 'fsync folder'; do grep -q "^  $line x" <<< "$(calls guest.trace)" || { echo "missing: $line"; bad=1; }; done
+grep -q nothing <<< "$(calls guest.trace)" && { echo "a file nobody asked for was synced"; bad=1; }
 for mode in journal wal; do [ "$(grep -cE 'f(data)?sync' $mode.trace)" -ge 5 ] || { echo "sqlite $mode: fewer than one sync for a transaction"; bad=1; }; done
 if [ $bad = 1 ]; then echo "RED   synced"; exit 1; fi; echo "green synced"
