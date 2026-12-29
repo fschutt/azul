@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 use crate::{
     keys::{id16, SecretKeys, StoredKeys},
     people::{InviteState, People, PeopleOp, Rank, INVITE_SECS},
-    places::Kept,
+    places::{Added, Kept},
     space::{Ended, KeyNote, Space},
     uploads,
     util::{b64, conflict, corrupt, denied, hex, invalid, missing, now, of_the_drive, random, read, seal, unb64, unhex, unseal, Result},
@@ -769,17 +769,26 @@ impl Service {
         };
         save_stored(&host, &stored)?;
         let joined = PeopleOp::Join { invite: id, keys: keys.public.clone() };
-        if let Err(e) = people.append(host.drive.as_ref(), &joined, &keys, Some(&invite)) {
-            // A drive that sends a write again can refuse the second one because the first is there.
-            let in_already = People::load(host.drive.as_ref(), Kept::default())?.is_some_and(|people| people.devices.contains_key(&keys.id));
-            if !in_already {
-                if matches!(e, DriveError::Denied { .. }) {
+        // A drive that sends a write again can refuse the second one because the first is there.
+        let is_in = || -> Result<bool> {
+            Ok(People::load(host.drive.as_ref(), Kept::default())?.is_some_and(|people| people.devices.contains_key(&keys.id)))
+        };
+        match people.say(host.drive.as_ref(), &joined, &keys, Some(&invite)) {
+            Ok(Added::Done) => {}
+            Ok(Added::Refused(why)) => {
+                if !is_in()? {
                     // drop: somebody else was a moment earlier; the refusal is the answer, also when they cannot be told
                     let _ = crate::codes::note_second_use(host.drive.as_ref(), &people, &invite);
                     // Not in, for good. The refusal is what matters, not an entry that stays.
                     let _ = host.keyring.delete(&entry_of(&host.service));
+                    return Err(why);
                 }
-                return Err(e);
+            }
+            // The drive refused the entry, or gave no answer. The keys stay: the same code goes on with them when the drive takes entries again.
+            Err(why) => {
+                if !is_in()? {
+                    return Err(why);
+                }
             }
         }
         for (space, sealed) in &package.spaces {
@@ -1593,23 +1602,32 @@ impl Inner {
         let mut waits = Ok(());
         for (key, what) in again {
             let mut people = self.people()?;
-            let mut said = Ok(());
-            if people.is_to_say_again(&what) {
-                said = people.append(self.host.drive.as_ref(), &what, &self.me.keys, None);
-            }
-            let is_done = crate::places::is_settled(&said) && !(said.is_err() && people.waits_for_another_device(&what));
-            waits = waits.and(if is_done { people.kept.forget(&key) } else { said });
+            let said = if people.is_to_say_again(&what) { people.say(self.host.drive.as_ref(), &what, &self.me.keys, None) } else { Ok(Added::Done) };
+            waits = waits.and(match said {
+                Ok(Added::Refused(why)) if people.refuses_for_now(&what) => Err(why),
+                Ok(Added::Done | Added::Refused(_)) => people.kept.forget(&key),
+                Err(why) => Err(why),
+            });
         }
         waits
     }
 
     /// Appends `what` to the people log and answers its number.
     pub(crate) fn append(&self, what: &PeopleOp, second: Option<&SecretKeys>) -> Result<u64> {
+        let (added, number) = self.say(what, second)?;
+        added.done().map(|()| number)
+    }
+
+    /// [`Inner::append`] for a caller who has to know whether the rules refused it. The number is that of the newest entry.
+    pub(crate) fn say(&self, what: &PeopleOp, second: Option<&SecretKeys>) -> Result<(Added, u64)> {
         self.say_again();
         let mut people = self.people()?;
-        people.append(self.host.drive.as_ref(), what, &self.me.keys, second)?;
-        self.remember(&people)?;
-        Ok(people.next - 1)
+        let added = people.say(self.host.drive.as_ref(), what, &self.me.keys, second)?;
+        match added {
+            Added::Done => self.remember(&people)?,
+            Added::Refused(_) => {}
+        }
+        Ok((added, people.next - 1))
     }
 
     fn invite(

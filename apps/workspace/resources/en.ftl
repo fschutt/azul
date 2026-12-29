@@ -3999,6 +3999,7 @@ azworkspace-team-owner-only = Only an owner of the workspace can do this.
 azworkspace-team-no-folder = The folder { $path } does not exist.
 azworkspace-team-no-drive = This drive is no longer in AzDrive on this computer.
 azworkspace-team-place-down = The folder of the shared workspace does not answer ({ $why }).
+azworkspace-team-on-the-way = Some files of the shared workspace are still on their way to this computer. It opens when they are there.
 azworkspace-team-place-taken = This folder already has a shared workspace. Ask for an invitation to join it.
 azworkspace-team-place-unfit = A workspace cannot be shared there ({ $why }).
 azworkspace-team-failed = The shared workspace could not be read ({ $why }).

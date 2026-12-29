@@ -160,11 +160,14 @@ pub enum Code {
     /// The app sent a request under the key of another request (`idempotency_key_reused`):
     /// nothing was made for it - the app's bug, never asked again.
     KeyReused,
+    /// A file that another one names is still on its way to the drive - the client's own
+    /// ([`DriveError::NotArrived`]): the app looks again.
+    NotArrived,
 }
 
 impl Code {
     /// Every code, in the table's order.
-    pub const ALL: [Code; 41] = [
+    pub const ALL: [Code; 42] = [
         Code::Unavailable,
         Code::Maintenance,
         Code::Network,
@@ -206,6 +209,7 @@ impl Code {
         Code::SurfaceUnavailable,
         Code::ReadOnlyMoving,
         Code::KeyReused,
+        Code::NotArrived,
     ];
 
     /// `quota_exceeded`, ...
@@ -251,6 +255,7 @@ impl Code {
             Code::RateLimited => azlin_contract::RATE_LIMITED,
             Code::SurfaceUnavailable => "surface_unavailable",
             Code::KeyReused => azlin_contract::IDEMPOTENCY_KEY_REUSED,
+            Code::NotArrived => "not_arrived",
             Code::Other => "other",
             Code::DriveBanned => "drive_banned",
         }
@@ -724,6 +729,14 @@ pub const ROWS: &[Row] = &[
              Azlin Storage sie nicht ausgeführt. Das ist ein Fehler der App - bitte mit der \
              Fehler-ID melden.",
     },
+    Row {
+        code: Code::NotArrived,
+        class: Class::Retry,
+        behaviour: Behaviour::RetryWithBackoff,
+        en: "A file is still on its way to this drive. It goes on when the file is there.",
+        de: "Eine Datei ist noch auf dem Weg zu diesem Laufwerk. Sobald sie da ist, geht es \
+             weiter.",
+    },
 ];
 
 /// The languages with texts of their own.
@@ -801,6 +814,7 @@ impl UserError {
         Some(match e {
             DriveError::Service(service) => UserError::from_service(service),
             DriveError::Transport(why) => UserError::new(no_connection(why), why.clone()),
+            DriveError::NotArrived { .. } => UserError::new(Code::NotArrived, e.to_string()),
             DriveError::Denied { message } => UserError::new(Code::SignIn, message.clone()),
             DriveError::Locked { .. } => UserError::new(Code::Locked, e.to_string()),
             DriveError::KeyRefused { .. } => UserError::new(Code::KeyRefused, e.to_string()),

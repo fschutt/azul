@@ -159,7 +159,7 @@ fn a_removed_member_cannot_bring_in_a_key_or_a_role() {
     // She signs what she could have signed before, at the right number and after the right entry.
     let key = crate::util::hex(&[5; 32]);
     let uploads = anna.inner.me.keys.public.kem.clone();
-    let rekey = ChainOp::Rekey { epoch: 3, key, uploads, why: "removal".into(), index: 0 };
+    let rekey = ChainOp::Rekey { epoch: 3, key, uploads, why: "removal".into(), index: 0, names: crate::names::Carried::Unsaid };
     for what in [ChainOp::Grant { member: me, role: "manager".into() }, rekey, ChainOp::Sealed { epoch: 2 }, ChainOp::Seen] {
         for as_of in [before, before + 1] {
             let chain = space.with_chain(|chain, _| Ok(chain.clone())).unwrap();

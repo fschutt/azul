@@ -426,6 +426,13 @@ pub fn of_drive_error(error: &DriveError) -> Outcome {
     match error {
         DriveError::Service(service) => of_service(service),
         DriveError::Transport(_) => no_answer(),
+        // The call stopped before it sent a change, and the file comes to this drive by itself.
+        DriveError::NotArrived { .. } => Outcome::Transient {
+            code: Code::NotArrived,
+            retry_after: None,
+            spent: Spent::Nothing,
+            elsewhere: false,
+        },
         DriveError::Denied { .. } => Outcome::Refused(Code::SignIn),
         DriveError::Locked { .. } => Outcome::Refused(Code::Locked),
         DriveError::KeyRefused { .. } => Outcome::Refused(Code::KeyRefused),

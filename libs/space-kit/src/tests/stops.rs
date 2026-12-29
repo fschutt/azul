@@ -132,7 +132,7 @@ fn is_whole(space: &Space, epoch: u32, case: &str) {
         })
         .unwrap();
     let ready = space.ready().unwrap();
-    assert_eq!(ready.older.len() + 1, epoch as usize, "{case}: every older key is there");
+    assert_eq!(ready.older.known().len() + 1, epoch as usize, "{case}: every older key is there");
     // A box of an older epoch may stay: it opens nothing new, and goes with the next change.
     let boxes = list_all(space.bucket.as_ref(), "k/").unwrap();
     assert!(boxes.iter().any(|o| o.key.starts_with(&format!("k/{epoch:08}-"))), "{case}");
@@ -201,6 +201,45 @@ fn a_removal_that_stopped_is_finished_by_the_next_look_of_a_manager() {
         assert_eq!(space.members().unwrap().len(), if out { 2 } else { 3 }, "{case}");
         assert_eq!(lab.service(2).space("books", false).unwrap().drive().unwrap().get("new.txt").unwrap(), b"new");
     });
+}
+
+/// The program stops while the space gets its third key, and then the drive loses the file that holds the keys 1 and 2 under it. The file of the second
+/// key still holds key 1. It stays, and the change waits, until the lost file is back.
+#[test]
+fn no_box_is_cleared_away_while_the_file_with_the_older_keys_is_missing() {
+    let base = office();
+    let owner = base.service(0);
+    owner.invite_device().unwrap();
+    owner.withdraw(&owner.invitations().unwrap()[0].id).unwrap();
+    let remove = |_: &Lab, host: Host| Service::connect(host, "owner")?.remove_member("anna", false).map(|_| ());
+    let waited = AtomicI64::new(0);
+    at_every_write(&base, remove, |lab, case| {
+        let drive = ServiceFolder::new(lab.dir.path());
+        let boxes = |epoch: u32| -> Vec<String> {
+            let of = format!("/o/{epoch:08}-");
+            list_all(&drive, "s/").unwrap().into_iter().map(|o| o.key).filter(|key| key.contains(&of)).collect()
+        };
+        let state = || lab.service(0).space("books", false).unwrap().with_chain(|chain, _| Ok((chain.epoch(), chain.sealed()))).unwrap();
+        let (before, lost) = (boxes(2), boxes(3));
+        // Only the stops between the entry of the new key and the end of the change are looked at here.
+        let ([lost], false) = (&lost[..], before.is_empty()) else { return };
+        let bytes = drive.get(lost).unwrap();
+        drive.delete(lost).unwrap();
+        if state() != (3, 2) {
+            return;
+        }
+        waited.fetch_add(1, Ordering::SeqCst);
+        // A manager opens the space, and it may be refused. What counts is what is on the drive afterwards.
+        let space = lab.service(0).space("books", false).unwrap();
+        let _ = space.drive().map(|drive| denied(drive.put("new.txt", b"new")));
+        assert_eq!((boxes(2), state()), (before, (3, 2)), "{case}");
+        drive.put(lost, &bytes).unwrap();
+        let space = lab.service(0).space("books", false).unwrap();
+        space.drive().unwrap().put("new.txt", b"new").unwrap();
+        is_whole(&space, 3, case);
+        assert_eq!(space.log("web").unwrap().read(1, 9).unwrap()[0].text, "one", "{case}");
+    });
+    assert!(waited.load(Ordering::SeqCst) > 0, "no stop left the change open");
 }
 
 #[test]
