@@ -6,6 +6,7 @@
 use core::ffi::c_void;
 use std::time::{Duration, Instant};
 
+use azul_core::screencap::ScreenCaptureSource;
 use azul_layout::widgets::capture_common::{CaptureRead, CaptureRequest, DeviceClosed};
 use windows::{
     core::{Interface, HRESULT},
@@ -27,7 +28,10 @@ use windows::{
     },
 };
 
-use crate::desktop::shell2::windows::dlopen::{Win32Libraries, HWND, LPARAM};
+use crate::desktop::{
+    display::{get_monitors, number_in_name, number_of_source},
+    shell2::windows::dlopen::{Win32Libraries, HWND, LPARAM},
+};
 
 const WDA_NONE: u32 = 0x0;
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
@@ -90,7 +94,8 @@ struct DxgiCapture {
     staging: Option<(ID3D11Texture2D, u32, u32)>,
     /// The monitor in desktop coordinates, for cropping a window out of it.
     monitor: RECT,
-    window: u64,
+    /// The window to crop to; `None` is the whole monitor.
+    window: Option<u64>,
     frame_interval: Duration,
     last_frame: Option<Instant>,
     excluded: Vec<HWND>,
@@ -225,15 +230,50 @@ fn window_rect(window: u64) -> Option<RECT> {
     })
 }
 
+/// The number of a monitor, by the name that the list of the monitors has for it too: 2 for `\\.\DISPLAY2`.
+unsafe fn number_of(output: &IDXGIOutput) -> Option<u32> {
+    let name = unsafe { output.GetDesc() }.ok()?.DeviceName;
+    let end = name.iter().position(|unit| *unit == 0).unwrap_or(name.len());
+    number_in_name(&String::from_utf16_lossy(&name[..end]))
+}
+
+/// How much of `window` is on `monitor`, in pixels; 0 when they do not touch.
+fn shared_area(window: &RECT, monitor: &RECT) -> i64 {
+    let width = i64::from(window.right.min(monitor.right)) - i64::from(window.left.max(monitor.left));
+    let height = i64::from(window.bottom.min(monitor.bottom)) - i64::from(window.top.max(monitor.top));
+    width.max(0) * height.max(0)
+}
+
+/// The monitor that shows the chosen display, or most of the chosen window. The order of `outputs` is not the order in which Windows lists
+/// the monitors to the app, so each is found by its number. One that is not there is [`DeviceClosed::NoDevice`]: never another monitor in
+/// its place, because the person did not choose to show that one.
+unsafe fn chosen(outputs: &[(IDXGIAdapter1, IDXGIOutput)], source: ScreenCaptureSource) -> Result<&(IDXGIAdapter1, IDXGIOutput), DeviceClosed> {
+    let found = match source {
+        ScreenCaptureSource::Window(window) => {
+            let rect = window_rect(window).ok_or(DeviceClosed::NoDevice)?;
+            outputs
+                .iter()
+                .filter_map(|one| Some((shared_area(&rect, &unsafe { one.1.GetDesc() }.ok()?.DesktopCoordinates), one)))
+                .filter(|(area, _)| *area > 0)
+                .max_by_key(|(area, _)| *area)
+                .map(|(_, one)| one)
+        }
+        ScreenCaptureSource::PrimaryDisplay | ScreenCaptureSource::Display(_) | ScreenCaptureSource::DisplayId(_) => {
+            number_of_source(source, get_monitors().as_ref()).and_then(|number| outputs.iter().find(|one| unsafe { number_of(&one.1) } == Some(number)))
+        }
+    };
+    if found.is_none() {
+        crate::plog_warn!("[screencap] {source:?} is not among the {} monitors: nothing is captured", outputs.len());
+    }
+    found.ok_or(DeviceClosed::NoDevice)
+}
+
 impl DxgiCapture {
-    unsafe fn open(request: &CaptureRequest) -> Result<(Self, u32, u32), String> {
+    unsafe fn open(request: &CaptureRequest) -> Result<(Self, u32, u32), DeviceClosed> {
         unsafe {
-            let api = api()?;
-            let outputs = outputs(api)?;
-            let (adapter, output) = outputs
-                .get(request.index as usize)
-                .or(outputs.first())
-                .ok_or("no monitor attached to a DXGI adapter")?;
+            let api = api().map_err(DeviceClosed::refused)?;
+            let outputs = outputs(api).map_err(DeviceClosed::refused)?;
+            let (adapter, output) = chosen(&outputs, request.source)?;
             let mut device = core::ptr::null_mut();
             let mut context = core::ptr::null_mut();
             (api.create_device)(
@@ -249,14 +289,14 @@ impl DxgiCapture {
                 &mut context,
             )
             .ok()
-            .map_err(|e| describe(e.code()))?;
+            .map_err(|e| DeviceClosed::refused(describe(e.code())))?;
             let device = ID3D11Device::from_raw(device);
             let context = ID3D11DeviceContext::from_raw(context);
-            let output: IDXGIOutput1 = output.cast().map_err(|e| describe(e.code()))?;
+            let output: IDXGIOutput1 = output.cast().map_err(|e| DeviceClosed::refused(describe(e.code())))?;
             let duplication = output
                 .DuplicateOutput(&device)
-                .map_err(|e| describe(e.code()))?;
-            let desc = output.GetDesc().map_err(|e| describe(e.code()))?;
+                .map_err(|e| DeviceClosed::refused(describe(e.code())))?;
+            let desc = output.GetDesc().map_err(|e| DeviceClosed::refused(describe(e.code())))?;
             let mode = duplication.GetDesc().ModeDesc;
             let excluded = if request.exclude_self { keep_out_of_capture(&own_windows()) } else { Vec::new() };
             Ok((
@@ -267,7 +307,10 @@ impl DxgiCapture {
                     duplication,
                     staging: None,
                     monitor: desc.DesktopCoordinates,
-                    window: request.window,
+                    window: match request.source {
+                        ScreenCaptureSource::Window(window) => Some(window),
+                        ScreenCaptureSource::PrimaryDisplay | ScreenCaptureSource::Display(_) | ScreenCaptureSource::DisplayId(_) => None,
+                    },
                     frame_interval: Duration::from_millis(1000 / u64::from(request.fps_or(30).max(1))),
                     last_frame: None,
                     excluded,
@@ -348,10 +391,8 @@ impl DxgiCapture {
             self.last_frame = Some(Instant::now());
 
             // The part of the monitor to deliver: all of it, or the window's frame inside it.
-            let (x0, y0, x1, y1) = if self.window == 0 {
-                (0, 0, width as i32, height as i32)
-            } else {
-                let Some(r) = window_rect(self.window) else {
+            let (x0, y0, x1, y1) = if let Some(window) = self.window {
+                let Some(r) = window_rect(window) else {
                     return CaptureRead::Ended;
                 };
                 let x0 = (r.left - self.monitor.left).clamp(0, width as i32);
@@ -362,6 +403,8 @@ impl DxgiCapture {
                     return CaptureRead::Idle;
                 }
                 (x0, y0, x1, y1)
+            } else {
+                (0, 0, width as i32, height as i32)
             };
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             if self
@@ -399,14 +442,13 @@ pub fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
     match unsafe { DxgiCapture::open(request) } {
         Ok((capture, width, height)) => {
             crate::plog_info!(
-                "[screencap] DXGI desktop duplication of monitor {} ({width}x{height}){}{}",
-                request.index,
-                if request.window != 0 { ", cropped to a window" } else { "" },
+                "[screencap] DXGI desktop duplication of {:?} ({width}x{height}){}",
+                request.source,
                 if capture.excluded.is_empty() { "" } else { ", own windows excluded" },
             );
             Ok(Box::into_raw(Box::new(capture)) as u64)
         }
-        Err(e) => Err(DeviceClosed::refused(e)),
+        Err(why) => Err(why),
     }
 }
 
