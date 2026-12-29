@@ -11,7 +11,7 @@ use std::{
 };
 
 use azlin_doc_sync::{
-    Actor, Cursor, Device, Entry, Journal, LinkError, Links, Log, Message, Pace, Peers, Person, Replica, Reread, Rights, Role,
+    Actor, Added, Cursor, Device, Entry, Journal, LinkError, Links, Log, Message, Pace, Peers, Person, Replica, Reread, Rights, Role,
     Session, Spot, Standing, Store,
 };
 use azlin_space_kit::{
@@ -254,6 +254,10 @@ struct Window {
     all: bool,
     lists_at: u64,
     adding: bool,
+    /// The lines this device added that were not read back yet.
+    added: BTreeSet<u64>,
+    /// What the session has not asked for yet.
+    became: Added,
     /// The last line the newest snapshot covers.
     newest: u64,
 }
@@ -290,6 +294,9 @@ impl Window {
         }
         let over = lines.iter().filter(|l| l.said.is_none()).count() as u64;
         for line in lines {
+            if self.added.remove(&line.number) && line.said.is_none() {
+                self.became = Added::SaysNothing;
+            }
             self.next = line.number + 1;
             self.lines.insert(line.number, Self::entry(line, then));
         }
@@ -340,6 +347,10 @@ impl Log for LogSide<'_> {
         }
         // It is on its way. The steps count as saved when the line is read.
         Ok(())
+    }
+
+    fn added(&mut self) -> Added {
+        std::mem::take(&mut self.window.became)
     }
 
     fn is_far(&mut self, from: u64) -> bool {
@@ -470,6 +481,10 @@ impl Log for Nothing {
 
     fn add(&mut self, _line: &[u8]) -> Result<(), LinkError> {
         Err(LinkError(String::new()))
+    }
+
+    fn added(&mut self) -> Added {
+        Added::Counts
     }
 }
 
@@ -1149,7 +1164,8 @@ impl Together {
             | Standing::NotSaved(_)
             | Standing::ReadOnly
             | Standing::NeedsNewerApp(_)
-            | Standing::WaitsForMembers) => standing,
+            | Standing::WaitsForMembers
+            | Standing::NotTaken) => standing,
         };
         self.look(now);
         self.speak(now);
@@ -1275,7 +1291,13 @@ impl Together {
                     // It is there, or it is not known: only a look from now on tells. (The jobs are done in order.)
                     (self.window.adding, self.window.whole, self.window.look_at) = (false, false, 0);
                     self.window.looking = false;
-                    let _ = added;
+                    match added {
+                        Ok(number) => {
+                            self.window.added.insert(number);
+                        }
+                        // It can be there all the same, and then its steps are found in it. The window hears why from `News::Trouble`.
+                        Err(_) => {}
+                    }
                 }
                 News::Snapshots(names) => {
                     let covers = |name: &String| name.split('-').next().and_then(|n| n.parse::<u64>().ok());

@@ -15,11 +15,11 @@ use azul_crypto::{
 
 use crate::{
     gate::{Entry, Rights, Stop},
-    id::Person,
+    id::{Id, Person},
     model::{read, Node},
     op::{Line, Owner},
     presence::{Message, Roster, Spot},
-    replica::Replica,
+    replica::{Own, Replica},
     state::{Role, State},
 };
 
@@ -63,6 +63,36 @@ const MESSAGES: usize = 2_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkError(pub String);
 
+/// What became of the lines a device added, as far as they were read back.
+#[must_use]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Added {
+    /// They count, or they are on their way.
+    #[default]
+    Counts,
+    /// One is in the log and says nothing to anybody. Example: it names an entry of the list of members that did not arrive in the folder, and a colleague
+    /// who waited for it has ended the wait.
+    SaysNothing,
+}
+
+/// How often lines of this device turned out not to count. The first time their steps are written once more. The second time they stay on this device:
+/// whatever keeps them from counting, a third line would only fill the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lost {
+    Never,
+    Once,
+    Twice,
+}
+
+impl Lost {
+    fn once_more(self) -> Lost {
+        match self {
+            Lost::Never => Lost::Once,
+            Lost::Once | Lost::Twice => Lost::Twice,
+        }
+    }
+}
+
 /// The document's log in its space.
 pub trait Log {
     /// The lines from the number `from` on, at most `most`, in order, each signature checked. While it is not
@@ -79,6 +109,8 @@ pub trait Log {
     ///
     /// It was not added, or it is not known whether it was.
     fn add(&mut self, line: &[u8]) -> Result<(), LinkError>;
+    /// What became of the lines this device added, since the last question.
+    fn added(&mut self) -> Added;
     /// Whether so many lines are missing from `from` on that a snapshot is quicker, where the log knows that
     /// without reading them. (A session also goes on from one when a page is full.)
     fn is_far(&mut self, from: u64) -> bool {
@@ -166,6 +198,9 @@ pub enum Standing {
     NeedsNewerApp(u16),
     /// The list of members is not there yet up to where the log is.
     WaitsForMembers,
+    /// The others do not count what this person wrote, and it was written twice. It stays on this device and is written again when the document is opened the
+    /// next time.
+    NotTaken,
 }
 
 /// What a tick did.
@@ -219,6 +254,12 @@ pub struct Session {
     /// The person's lines are refused with these rights: no line is added before there are new ones.
     barred: Option<u64>,
     rejects: Vec<Digest>,
+    /// Lines that said nothing from the beginning ([`Added::SaysNothing`]), since a line of this device counted.
+    said_nothing: Lost,
+    /// Lines that counted, and do not by the list of members of now, since the document was opened.
+    taken_away: Lost,
+    /// The first own step in the line that was added last.
+    tried: Option<Id>,
     /// Own steps go into the log at the next tick, whatever their age (the document is closed).
     pub hurry: bool,
     /// The last line that all who are connected have read, if somebody says it: then nobody waits for the log to
@@ -290,6 +331,9 @@ impl Session {
             reread: None,
             barred: None,
             rejects: Vec::new(),
+            said_nothing: Lost::Never,
+            taken_away: Lost::Never,
+            tried: None,
             hurry: false,
             floor: None,
         })
@@ -356,6 +400,9 @@ impl Session {
         if self.start_over && read.is_ok() {
             read = self.read_again(links);
             changed = true;
+        }
+        if read.is_ok() && links.log.added() == Added::SaysNothing && self.tried.is_some() && self.tried == self.replica.first_waiting() {
+            self.said_nothing = self.said_nothing.once_more();
         }
         if read.is_ok() && self.replica.stopped().is_none() {
             changed |= self.replica.caught_up();
@@ -523,7 +570,10 @@ impl Session {
             let was = self.reread.take().map_or(was, |before| before.was);
             self.reread = Some(Reread { was, is });
         }
-        self.replica.start_from(state, origin);
+        match self.replica.start_from(state, origin) {
+            Own::Stand => {}
+            Own::DoneAgain => self.taken_away = self.taken_away.once_more(),
+        }
         Ok(())
     }
 
@@ -645,10 +695,17 @@ impl Session {
         if self.replica.is_saved() {
             self.waiting_since = None;
             (self.hurry, self.needed) = (false, false);
+            self.said_nothing = Lost::Never;
+            if self.taken_away == Lost::Twice {
+                self.taken_away = Lost::Once;
+            }
             return match self.snapshot(links, now, role) {
                 Ok(()) => Standing::Saved,
                 Err(why) => Standing::Offline(why.0),
             };
+        }
+        if self.said_nothing == Lost::Twice || self.taken_away == Lost::Twice {
+            return Standing::NotTaken;
         }
         let since = *self.waiting_since.get_or_insert(now);
         // Whoever goes on behind these steps cannot add theirs before these are in the log.
@@ -657,7 +714,7 @@ impl Session {
         if self.hurry || now.saturating_sub(since) >= wait || self.replica.waiting_bytes() > 16_000 {
             self.needed = false;
             if let Some(line) = self.replica.line_to_add() {
-                self.waiting_since = Some(now);
+                (self.waiting_since, self.tried) = (Some(now), self.replica.first_waiting());
                 if let Err(why) = links.log.add(&line) {
                     return Standing::Offline(why.0);
                 }
