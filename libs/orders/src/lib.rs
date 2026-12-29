@@ -39,6 +39,9 @@ pub(crate) use order::{copied_path, home_path};
 pub use order::{program_path, Act, Attached, Head, OrderSet, SetName};
 pub use sealed::{seal, Checked, NotRead, NotSealed, NotSigned, Sealed, ACT_MOST};
 pub use secret::SecretText;
+/// For the caller of this crate: the random numbers of the system, and memory that is wiped.
+pub use azul_crypto::rng::{OsRng, Rng};
+pub use zeroize::Zeroizing;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

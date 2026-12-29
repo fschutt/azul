@@ -143,6 +143,15 @@ pub fn follow(system: &dyn System, place: &Place) -> Result<(), FirewallNo> {
     }
 }
 
+/// Looks whether the server can have a firewall at all. Nothing is changed.
+pub fn ready(system: &dyn System) -> Result<(), FirewallNo> {
+    match system.ask("nft", &["--version"]) {
+        Answered::Well(_) => Ok(()),
+        Answered::NotThere => Err(FirewallNo::NoNft),
+        Answered::Badly | Answered::NoAnswer => Err(FirewallNo::Refused),
+    }
+}
+
 /// Lets systemd load the rules at each start of the server, before the network is up. Without a file of rules it does nothing, so it can stay when the
 /// firewall goes.
 pub fn at_start(system: &dyn System, place: &Place) -> Result<(), FirewallNo> {

@@ -75,6 +75,7 @@ impl Server {
 
     fn nft(&self, words: &[&str], input: &str) -> Answered {
         match words {
+            ["--version"] => Answered::Well("nftables v1.1.3\n".to_string()),
             ["-c", "-f", path] => fs::read_to_string(path).map_or(Answered::Badly, |_| Answered::Well(String::new())),
             ["-f", "-"] => {
                 assert!(input.ends_with("delete table inet azlin_root\n"), "{input}");

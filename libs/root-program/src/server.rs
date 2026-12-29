@@ -1,7 +1,7 @@
 //! The work behind the orders.
 
 #[cfg(test)]
-mod bed;
+pub(crate) mod bed;
 mod firewall;
 mod sshd;
 pub mod system;
@@ -152,6 +152,7 @@ impl Root {
             Read::Known(Err(no)) => return Err(no.into()),
             Read::NotKnown(_) => return Err(FirewallNo::NotWritten.into()),
         }
+        firewall::ready(system)?;
         sshd::ready(system, place)?;
 
         let mut change = desk.with_undo(&[Path::new(ADDITION), Path::new(RULES)], vec![After::Sshd, After::Firewall], LIMIT)?;

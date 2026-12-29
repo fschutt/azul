@@ -37,12 +37,19 @@ pub struct Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Door {
+    Machine,
     Place,
     Claim,
     Order,
 }
 
 impl Command {
+    /// Asks which system and which processor the machine has, before a program for it is chosen.
+    #[must_use]
+    pub fn machine<S: OrderSet>() -> Command {
+        Command { name: S::NAME, login: Login::Root, door: Door::Machine }
+    }
+
     /// Writes the file of the program from the standard input into a folder that only root can open.
     ///
     /// It is a new file each time: `set -C` lets the shell write only where nothing is, so two copies at once never mix.
@@ -73,6 +80,7 @@ impl Command {
             Login::Sudo => "sudo -n ",
         };
         match self.door {
+            Door::Machine => "uname -sm".to_string(),
             Door::Place => {
                 let home = home_path(self.name);
                 format!("{sudo}sh -c 'umask 077 && mkdir -p {home} && rm -f {copied} && set -C && cat > {copied} && chmod 700 {copied}'")
@@ -125,6 +133,41 @@ pub enum Sent<D, N, E> {
     NoProgram,
     /// The machine says that the highest number of all is used. Only a machine that lies says that.
     NoNumber,
+}
+
+/// A machine that a program can be made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Processor {
+    X86_64,
+    Aarch64,
+}
+
+/// What a machine is.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MachineIs<E> {
+    Linux(Processor),
+    /// Another system or another processor.
+    Other,
+    NotStarted(E),
+    /// It gave no answer.
+    NotKnown,
+}
+
+/// Asks the machine what it is.
+pub fn machine<S: OrderSet, W: Way>(way: &W) -> MachineIs<W::Error> {
+    let printed = match way.start(Command::machine::<S>(), Zeroizing::new(Vec::new())) {
+        Reached::Ran { code: 0, printed } => printed,
+        Reached::Ran { .. } | Reached::Broke(_) => return MachineIs::NotKnown,
+        Reached::NotStarted(why) => return MachineIs::NotStarted(why),
+    };
+    // the answer is the last line: a `.bashrc` can print a greeting before it
+    match String::from_utf8_lossy(&printed).lines().map(str::trim).rfind(|line| !line.is_empty()) {
+        Some("Linux x86_64") => MachineIs::Linux(Processor::X86_64),
+        Some("Linux aarch64") => MachineIs::Linux(Processor::Aarch64),
+        Some(_) => MachineIs::Other,
+        None => MachineIs::NotKnown,
+    }
 }
 
 /// What came of bringing a program to a new machine.

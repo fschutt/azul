@@ -14,10 +14,11 @@
 //! ... a program is installed, and its port opens with OpenPort ...
 //! ```
 //!
-//! The work behind the orders is in `server`, which runs on the server only.
+//! [`app`] has these steps for the app. The work behind the orders is in `server`, which runs on the server only.
 
 #![deny(unsafe_code)]
 
+pub mod app;
 #[cfg(unix)]
 pub mod server;
 

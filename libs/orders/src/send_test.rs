@@ -40,6 +40,7 @@ impl Way for Wire {
         self.commands.borrow_mut().push(command.text());
         let (home, machine) = (&self.bed.home, &self.bed.machine);
         let printed = match command.door {
+            Door::Machine => b"Welcome to Debian!\nLinux x86_64\n".to_vec(),
             Door::Place => {
                 let end = if line == Line::Cuts { input.len() / 2 } else { input.len() };
                 *machine.file.borrow_mut() = input[..end].to_vec();
@@ -115,6 +116,28 @@ fn the_copy_is_a_new_file_for_root_alone_also_after_one_that_broke_off() {
     assert!(fs::symlink_metadata(room.join("toy/copied")).unwrap().is_file());
     assert_eq!(fs::read(room.join("toy/copied")).unwrap(), b"the program");
     assert_eq!(fs::read(room.join("victim")).unwrap(), b"kept", "nothing is written through a link");
+}
+
+#[test]
+fn a_machine_says_what_it_is() {
+    struct Says(&'static str, i32);
+    impl Way for Says {
+        type Error = ();
+        fn start(&self, command: Command, _input: Zeroizing<Vec<u8>>) -> Reached<()> {
+            assert_eq!(command.text(), "uname -sm");
+            Reached::Ran { code: self.1, printed: self.0.as_bytes().to_vec() }
+        }
+    }
+    assert_eq!(machine::<Toy, _>(&wire("send-machine")), MachineIs::Linux(Processor::X86_64));
+    for (says, code, is) in [
+        ("Linux aarch64\n\n", 0, MachineIs::Linux(Processor::Aarch64)),
+        ("Linux armv7l\n", 0, MachineIs::Other),
+        ("FreeBSD amd64\n", 0, MachineIs::Other),
+        ("", 0, MachineIs::NotKnown),
+        ("Linux x86_64\n", 127, MachineIs::NotKnown),
+    ] {
+        assert_eq!(machine::<Toy, _>(&Says(says, code)), is, "{says}");
+    }
 }
 
 #[test]

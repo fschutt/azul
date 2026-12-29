@@ -129,6 +129,7 @@ fn what_is_not_ready_is_refused_before_anything_changes() {
     refused("root-listeners", &|bed| bed.listeners_unreadable(), No::ListenersNotKnown);
     refused("root-broken", &|bed| bed.fail("sshd -t"), No::Sshd(SshdNo::Broken));
     refused("root-no-sshd", &|bed| bed.lacks("sshd"), No::Sshd(SshdNo::NotThere));
+    refused("root-no-nft", &|bed| bed.lacks("nft"), No::Firewall(FirewallNo::NoNft));
     refused("root-keys", &|bed| bed.server.sshd.set(Sshd::KeyAndPassword), No::Sshd(SshdNo::NoKeys));
     refused("root-include", &|bed| bed.owned.bed.put("/etc/ssh/sshd_config", "PasswordAuthentication yes\n"), No::Sshd(SshdNo::NoAdditions));
     refused("root-shadow", &|bed| bed.owned.bed.put("/etc/shadow", "a,host=b:$6$x:1\n"), No::Sshd(SshdNo::Accounts));
