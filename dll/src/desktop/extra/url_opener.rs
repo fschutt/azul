@@ -1,7 +1,6 @@
-//! Android URL opener bridging `azul_core::url::Url::open` to `AzulUrl.open(activity, url)` via JNI.
+//! Android's opener of links (`super::opener`): `AzulUrl.open(activity, url)` over JNI.
 //!
 //! Handles web links as well as `azul-settings:app` and `android-settings:app-details`.
-//! Headless/scripted test runs (`test_hooks().open_nothing`) return `true` without launching an activity.
 
 /// Start the handler of `href`; `true` once an activity was started.
 #[cfg(target_os = "android")]
@@ -9,9 +8,6 @@
 pub fn open(href: &str) -> bool {
     use jni::{objects::JObject, objects::JValue, JavaVM};
 
-    if azul_core::run_mode::test_hooks().open_nothing {
-        return true;
-    }
     let vm_ptr = crate::desktop::shell2::android::java_vm_ptr();
     let activity_ptr = crate::desktop::shell2::android::activity_ptr();
     if vm_ptr.is_null() || activity_ptr.is_null() {
@@ -48,11 +44,4 @@ pub fn open(href: &str) -> bool {
             false
         }
     }
-}
-
-/// Entry point called by `azul_core::url::Url::open` on Android (`extern "Rust" fn azul_android_open_url`).
-#[cfg(target_os = "android")]
-#[no_mangle]
-pub fn azul_android_open_url(url: &str) -> bool {
-    open(url)
 }

@@ -176,6 +176,7 @@ pub mod clipboard;
 mod defines;
 mod dlopen;
 mod events;
+mod foreign;
 mod gl;
 pub mod menu;
 pub(crate) mod screencopy;
@@ -670,6 +671,8 @@ pub struct WaylandWindow {
     // xdg-activation-v1: raise this window with a token another party minted
     // (a notification click's `ActivationToken`). Bound from the registry.
     xdg_activation: Option<*mut defines::xdg_activation_v1>,
+    /// The name that the desktop portal knows this window by.
+    foreign: foreign::Foreign,
 
     // Fractional HiDPI (`wp-fractional-scale-v1` + `wp-viewporter`): when both
     // are present, `preferred_scale` (scale * 120) drives `size.dpi`, buffers stay at
@@ -2064,6 +2067,7 @@ impl WaylandWindow {
             decoration_manager: None,
             toplevel_decoration: None,
             xdg_activation: None,
+            foreign: foreign::Foreign::default(),
             fractional_scale_manager: None,
             viewporter: None,
             fractional_scale: None,
@@ -2332,6 +2336,7 @@ impl WaylandWindow {
             )
         };
         window.track_listener(window.xdg_toplevel);
+        window.export_toplevel();
 
         // Negotiate decorations via `xdg-decoration-unstable-v1`: CSD/frameless
         // windows request `client_side` (1), others request `server_side` (2).
@@ -3350,6 +3355,7 @@ impl WaylandWindow {
             self.common
                 .update_unsynced_state(|ws| ws.window_focused = true);
             self.common.note_focus_gained();
+            self.note_front_window();
             self.dynamic_selector_context.window_focused = true;
             self.sync_ime_position_to_os();
         }
@@ -5573,6 +5579,7 @@ impl WaylandWindow {
         self.common
             .update_unsynced_state(|ws| ws.window_focused = true);
         self.common.note_focus_gained();
+        self.note_front_window();
         self.dynamic_selector_context.window_focused = true;
         // A changed wallpaper is read again for the metals.
         if self
@@ -7832,6 +7839,7 @@ impl Drop for WaylandWindow {
             if let Some(deco_manager) = self.decoration_manager.take() {
                 (self.wayland.wl_proxy_destroy)(deco_manager as _);
             }
+            self.end_export();
             if let Some(activation) = self.xdg_activation.take() {
                 (self.wayland.wl_proxy_destroy)(activation as _);
             }

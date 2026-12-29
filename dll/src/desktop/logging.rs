@@ -178,6 +178,8 @@ pub(super) fn set_up_panic_hooks() {
             // A phone has no message box that waits; there the text is in the system's log.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
+                // The panic may come before the app has started, and so before its dialogs are in place.
+                crate::desktop::extra::file_picker::ensure_file_picker_backend();
                 let bounded = bounded_dialog_text(&error_str);
                 azul_layout::desktop::dialogs::MsgBox::ok(
                     "Unexpected fatal error".into(),

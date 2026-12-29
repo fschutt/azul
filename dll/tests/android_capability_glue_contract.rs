@@ -165,24 +165,18 @@ fn the_retained_frame_goes_on_a_new_surface_before_the_layout() {
     assert!(gpu < gate && gate < post && post < layout, "the frame is posted before the layout is requested");
 }
 
-/// A link and a settings page on Android go from `azul_core::opener` through `azul_android_open_url`
-/// (`desktop::extra::url_opener`) to `AzulUrl.open`, which knows `azul-settings:app` and `android-settings:app-details` (AN-15).
+/// A link and a settings page on Android go from `azul_core::opener` through `desktop::extra::opener` to `AzulUrl.open`, which knows
+/// `azul-settings:app` and `android-settings:app-details` (AN-15).
 ///
-/// Mutation: removing `"android"` from `opener`.
+/// Mutation: removing the Android arm of `extra/opener/mod.rs`.
 #[test]
 fn a_url_opens_on_android_and_the_app_can_open_its_settings() {
-    let core = rust_code("core/src/opener.rs");
+    let opener = rust_code("dll/src/desktop/extra/opener/mod.rs");
     assert!(
-        core.contains("(\"ios\"|\"android\",Target::Address(_))=>Some(Opener::Phone),"),
-        "core: a link on Android goes to the shell's hook, a path has no opener"
-    );
-    assert!(
-        core.contains("#[cfg(all(feature=\"std\",target_os=\"android\"))]extern\"Rust\"{fnazul_android_open_url(url:&str)->bool;}"),
-        "core declares the hook the shell defines"
-    );
-    assert!(
-        core.contains("#[cfg(all(feature=\"std\",target_os=\"android\"))]fnrun_phone(target:&str)->bool{"),
-        "and calls it on Android"
+        opener.contains(
+            "#[cfg(target_os=\"android\")]fnopen(target:Target<'_>)->bool{matchtarget{Target::Address(address)=>super::url_opener::open(address),Target::Path(_)=>false,}}"
+        ),
+        "a link on Android starts an activity, a path has no opener"
     );
 
     let api = read("api.json");
@@ -191,17 +185,11 @@ fn a_url_opens_on_android_and_the_app_can_open_its_settings() {
         .expect("api.json: Url.open");
     let body_at = doc + api[doc..].find("\"fn_body\"").expect("its body");
     let line = &api[body_at..body_at + api[body_at..].find('\n').unwrap()];
-    assert!(line.contains("\"object.open()\""), "Url.open is core's opener, which has the Android hook: {line}");
+    assert!(line.contains("\"object.open()\""), "Url.open is core's opener: {line}");
 
     let rust = rust_code("dll/src/desktop/extra/url_opener.rs");
-    assert!(
-        rust.contains("#[cfg(target_os=\"android\")]#[no_mangle]pubfnazul_android_open_url(url:&str)->bool{open(url)}"),
-        "the shell defines the hook core declares"
-    );
     let started = body(&rust, "pubfnopen(href:&str)->bool{");
-    let hooks = started.find("azul_core::run_mode::test_hooks().open_nothing").expect("a scripted run starts nothing");
-    let call = started.find("\"com/azul/url/AzulUrl\"").expect("the Java opener");
-    assert!(hooks < call);
+    assert!(started.contains("\"com/azul/url/AzulUrl\""), "the Java opener");
     assert!(started.contains("env.exception_clear()"), "a pending exception aborts the process at the next JNI call");
 
     let java = java_code("scripts/android/AzulUrl.java");

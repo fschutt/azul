@@ -1,7 +1,9 @@
-//! The file and colour dialogs of a Linux desktop: `xdg-desktop-portal` over D-Bus.
+//! The dialogs of a Linux desktop: `xdg-desktop-portal` over D-Bus.
 //!
 //! The desktop (GNOME, KDE, ...) draws the dialog in a process of its own and sends the answer as a signal. A name travels as a
 //! string in the message, never through a shell. Each request waits on a thread of its own.
+//!
+//! The portal gets the name of the window that asked, so the desktop keeps the dialog in front of it.
 
 use std::{
     collections::HashMap,
@@ -14,6 +16,7 @@ use std::{
 
 use azul_layout::desktop::{
     file_picker::{PickOp, PickRequest},
+    message_box::Message,
     native_dialog::{self, ColorRequest, DialogAnswer, PendingDialog, TypeFilter},
 };
 use zbus::{
@@ -35,17 +38,20 @@ type Results = HashMap<String, OwnedValue>;
 
 fn on_a_thread<T: Send + 'static>(ask: impl FnOnce() -> DialogAnswer<T> + Send + 'static) -> PendingDialog<T> {
     let (reply, pending) = native_dialog::pending();
-    match std::thread::Builder::new().name("azul-dialog".to_string()).spawn(move || reply.give(ask())) {
+    match std::thread::Builder::new()
+        .name("azul-dialog".to_string())
+        .spawn(move || reply.give(ask()))
+    {
         Ok(_thread) => pending,
         Err(why) => PendingDialog::answered(DialogAnswer::Failed(format!("The dialog could not open: {why}"))),
     }
 }
 
-/// Opens the dialog for `request`.
-pub fn pick(request: PickRequest) -> PendingDialog<Vec<String>> {
+/// Opens the dialog for `request`. `parent` is the portal's name of the window that asked, empty for none.
+pub fn pick(request: PickRequest, parent: String) -> PendingDialog<Vec<String>> {
     on_a_thread(move || {
         let method = if request.op == PickOp::Save { "SaveFile" } else { "OpenFile" };
-        match ask_portal("FileChooser", method, Some(&request.title), file_options(&request)) {
+        match ask_portal("FileChooser", method, &parent, Some(&request.title), file_options(&request)) {
             DialogAnswer::Chosen(results) => chosen_files(&results),
             DialogAnswer::Cancelled => DialogAnswer::Cancelled,
             DialogAnswer::NoDialog(why) => DialogAnswer::NoDialog(why),
@@ -105,9 +111,15 @@ fn any_case(ending: &str) -> String {
 }
 
 fn chosen_files(results: &Results) -> DialogAnswer<Vec<String>> {
-    let uris = results.get("uris").and_then(|v| v.try_clone().ok()).and_then(|v| Vec::<String>::try_from(v).ok());
-    let paths: Result<Vec<String>, String> =
-        uris.unwrap_or_default().iter().map(|uri| native_dialog::path_of_file_uri(uri)).collect();
+    let uris = results
+        .get("uris")
+        .and_then(|v| v.try_clone().ok())
+        .and_then(|v| Vec::<String>::try_from(v).ok());
+    let paths: Result<Vec<String>, String> = uris
+        .unwrap_or_default()
+        .iter()
+        .map(|uri| native_dialog::path_of_file_uri(uri))
+        .collect();
     match paths {
         Ok(paths) if paths.is_empty() => DialogAnswer::Failed("The file dialog gave no file.".to_string()),
         Ok(paths) => DialogAnswer::Chosen(paths),
@@ -115,25 +127,32 @@ fn chosen_files(results: &Results) -> DialogAnswer<Vec<String>> {
     }
 }
 
+/// A portal has no message box, and the desktops have no other one in common.
+pub fn message(_message: Message<'_>) -> DialogAnswer<()> {
+    DialogAnswer::NoDialog("A Linux desktop has no message box.".to_string())
+}
+
 /// Lets the person pick a colour from the screen; that is the colour dialog of the portal.
-pub fn color(_request: ColorRequest) -> PendingDialog<[u8; 3]> {
-    on_a_thread(|| match ask_portal("Screenshot", "PickColor", None, Options::new()) {
-        DialogAnswer::Chosen(results) => {
-            let color = results
-                .get("color")
-                .and_then(|v| v.try_clone().ok())
-                .and_then(|v| <(f64, f64, f64)>::try_from(v).ok());
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // between 0 and 255
-            let byte = |part: f64| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
-            color.map_or_else(
-                || DialogAnswer::Failed("The colour dialog gave no colour.".to_string()),
-                |(r, g, b)| DialogAnswer::Chosen([byte(r), byte(g), byte(b)]),
-            )
-        }
-        DialogAnswer::Cancelled => DialogAnswer::Cancelled,
-        DialogAnswer::NoDialog(why) => DialogAnswer::NoDialog(why),
-        DialogAnswer::Failed(why) => DialogAnswer::Failed(why),
-    })
+pub fn color(_request: ColorRequest, parent: String) -> PendingDialog<[u8; 3]> {
+    on_a_thread(
+        move || match ask_portal("Screenshot", "PickColor", &parent, None, Options::new()) {
+            DialogAnswer::Chosen(results) => {
+                let color = results
+                    .get("color")
+                    .and_then(|v| v.try_clone().ok())
+                    .and_then(|v| <(f64, f64, f64)>::try_from(v).ok());
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // between 0 and 255
+                let byte = |part: f64| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
+                color.map_or_else(
+                    || DialogAnswer::Failed("The colour dialog gave no colour.".to_string()),
+                    |(r, g, b)| DialogAnswer::Chosen([byte(r), byte(g), byte(b)]),
+                )
+            }
+            DialogAnswer::Cancelled => DialogAnswer::Cancelled,
+            DialogAnswer::NoDialog(why) => DialogAnswer::NoDialog(why),
+            DialogAnswer::Failed(why) => DialogAnswer::Failed(why),
+        },
+    )
 }
 
 fn no_portal(why: &zbus::Error) -> String {
@@ -141,12 +160,15 @@ fn no_portal(why: &zbus::Error) -> String {
 }
 
 /// One request to the portal: the call, then the wait for its signal.
-fn ask_portal(interface: &str, method: &str, title: Option<&str>, options: Options) -> DialogAnswer<Results> {
-    let connection = match Builder::session().map(|b| b.method_timeout(OPENS_WITHIN)).and_then(Builder::build) {
+fn ask_portal(interface: &str, method: &str, parent: &str, title: Option<&str>, options: Options) -> DialogAnswer<Results> {
+    let connection = match Builder::session()
+        .map(|b| b.method_timeout(OPENS_WITHIN))
+        .and_then(Builder::build)
+    {
         Ok(connection) => connection,
         Err(why) => return DialogAnswer::NoDialog(no_portal(&why)),
     };
-    let answer = ask_on(&connection, interface, method, title, options);
+    let answer = ask_on(&connection, interface, method, parent, title, options);
     // ends the thread that waits for the signal, also when no signal came
     drop(connection.close());
     answer
@@ -156,6 +178,7 @@ fn ask_on(
     connection: &Connection,
     interface: &str,
     method: &str,
+    parent: &str,
     title: Option<&str>,
     mut options: Options,
 ) -> DialogAnswer<Results> {
@@ -177,21 +200,22 @@ fn ask_on(
         Ok(portal) => portal,
         Err(why) => return DialogAnswer::NoDialog(no_portal(&why)),
     };
-    // the first string names the parent window; empty: the dialog belongs to none
     let called: zbus::Result<OwnedObjectPath> = match title {
-        Some(title) => portal.call(method, &("", title, options)),
-        None => portal.call(method, &("", options)),
+        Some(title) => portal.call(method, &(parent, title, options)),
+        None => portal.call(method, &(parent, options)),
     };
     if let Err(why) = called {
         return DialogAnswer::NoDialog(no_portal(&why));
     }
 
     let (sent, response) = mpsc::channel();
-    let waiting = std::thread::Builder::new().name("azul-dialog-signal".to_string()).spawn(move || {
-        if let Some(message) = signals.next() {
-            drop(sent.send(message));
-        }
-    });
+    let waiting = std::thread::Builder::new()
+        .name("azul-dialog-signal".to_string())
+        .spawn(move || {
+            if let Some(message) = signals.next() {
+                drop(sent.send(message));
+            }
+        });
     if let Err(why) = waiting {
         return DialogAnswer::Failed(format!("The dialog failed: {why}"));
     }
@@ -213,7 +237,9 @@ fn ask_on(
 /// Whether the portal is still on the bus. One that crashed sends no answer any more.
 fn portal_runs(connection: &Connection) -> bool {
     let Ok(name) = DESTINATION.try_into() else { return false };
-    DBusProxy::new(connection).and_then(|bus| Ok(bus.name_has_owner(name)?)).unwrap_or(false)
+    DBusProxy::new(connection)
+        .and_then(|bus| Ok(bus.name_has_owner(name)?))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

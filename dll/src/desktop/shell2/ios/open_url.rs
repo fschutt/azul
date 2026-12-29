@@ -1,4 +1,4 @@
-//! iOS `Url::open` implementation (`extern "Rust"` symbol from `core/src/url.rs`) using
+//! iOS's opener of links (`desktop::extra::opener`):
 //! `UIApplication openURL:options:completionHandler:`, dispatching off-main-thread calls to the main queue.
 
 use std::ffi::{c_void, CString};
@@ -58,14 +58,13 @@ struct Pending {
 }
 
 extern "C" fn open_from_queue(context: *mut c_void) {
-    // SAFETY: `context` is the `Box<Pending>` `azul_ios_open_url` leaked for exactly this call.
+    // SAFETY: `context` is the `Box<Pending>` that [`open`] leaked for exactly this call.
     let pending = unsafe { Box::from_raw(context.cast::<Pending>()) };
     let _ = open_on_main(&pending.url);
 }
 
-/// The hook of `azul_core::url::Url::open` for iOS: `true` once the system was asked to open `url`.
-#[no_mangle]
-pub fn azul_ios_open_url(url: &str) -> bool {
+/// `true` once the system was asked to open `url`.
+pub(crate) fn open(url: &str) -> bool {
     // `azul-settings:app` is the address of the app's settings page that an app writes the same on every platform.
     let url = crate::desktop::shell2::common::ios_logic::resolve_open_alias(url);
     if on_main_thread() {

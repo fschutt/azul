@@ -362,6 +362,7 @@ windows = { version = "0.62", optional = true, features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
     # Camera capture through a Media Foundation source reader (extra/camera/windows.rs).
     "Win32_Media_MediaFoundation",
     # Screen capture through DXGI desktop duplication (extra/screencap/windows.rs).

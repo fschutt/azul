@@ -4635,6 +4635,13 @@ impl X11Window {
                         .update_unsynced_state(|ws| ws.window_focused = true);
                     self.common.note_focus_gained();
                     self.dynamic_selector_context.window_focused = true;
+                    // A dialog that is asked for from now on belongs to this window. A menu closes with the click that asks.
+                    if !matches!(
+                        self.common.current_window_state().flags.window_type,
+                        azul_core::window::WindowType::Menu | azul_core::window::WindowType::Tooltip
+                    ) {
+                        super::registry::note_front_window(self.window as u64, format!("x11:{:x}", self.window));
+                    }
                     // A changed wallpaper is read again for the metals.
                     if self
                         .common

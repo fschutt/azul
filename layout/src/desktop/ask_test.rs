@@ -1,8 +1,6 @@
 //! Who is asked for a file, and what the app gets.
 
 use super::*;
-#[cfg(unix)]
-use crate::desktop::file_picker::tests::{fake_provider, scratch};
 
 fn request(op: PickOp) -> PickRequest {
     PickRequest { op, title: "Open".to_string(), default_location: None, filters: Vec::new() }
@@ -55,24 +53,18 @@ fn chosen_paths_reach_the_app() {
     assert_eq!(folder(chosen(&["/d"])).locator, OptionString::Some(AzString::from("/d")));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_registered_picker_without_an_answer_hands_the_request_to_the_system() {
-    let dir = scratch("hands-on");
-    let registration = fake_provider(&dir, "exit 1", 1);
-    let provider = file_picker::Registration::load(&registration, PickOp::Open).expect("usable");
-    let ask = request(PickOp::Open);
-    let mut asking = Asking::new(ask.clone(), Some(file_picker::ask(&provider, &ask)), system_answers);
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    let answer = loop {
-        if let Some(answer) = asking.poll() {
-            break answer;
-        }
-        assert!(std::time::Instant::now() < until, "no answer in 20 s");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    };
-    assert_eq!(answer, chosen(&["/system/a"]));
-    let _ = std::fs::remove_dir_all(dir);
+    let gone = PendingPick::answered(PickAnswer::Unusable("ended early".to_string()));
+    let mut asking = Asking::new(request(PickOp::Open), Some(gone), system_answers);
+    assert_eq!(asking.poll(), Some(chosen(&["/system/a"])));
+}
+
+#[test]
+fn a_cancel_in_the_registered_picker_is_final() {
+    let cancelled = PendingPick::answered(PickAnswer::Cancelled);
+    let mut asking = Asking::new(request(PickOp::Open), Some(cancelled), system_answers);
+    assert_eq!(asking.poll(), Some(DialogAnswer::Cancelled));
 }
 
 #[test]

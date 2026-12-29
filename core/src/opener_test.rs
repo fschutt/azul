@@ -99,16 +99,15 @@ mod starting {
         })
     }
 
-    /// Opens `target` with an opener that answers `answer`, and says what was started.
+    /// Opens `target` with a system that answers `answer`, and says what the system was asked.
     fn opened(
         hooks: &TestHooks,
-        target: Target<'_>,
-        system: &str,
+        target: Target<'static>,
         answer: bool,
-    ) -> (Result<(), NotOpened>, Vec<(Opener, String)>) {
+    ) -> (Result<(), NotOpened>, Vec<String>) {
         let mut asked = Vec::new();
-        let result = start(hooks, target, system, &mut |opener, text| {
-            asked.push((opener, text.to_string()));
+        let result = start(hooks, target, &mut |target| {
+            asked.push(format!("{target:?}"));
             answer
         });
         (result, asked)
@@ -117,66 +116,29 @@ mod starting {
     const PAGE: &str = "https://example.com/search?q=a&lang=en";
 
     #[test]
-    fn each_system_gets_the_whole_target_as_one_text() {
-        let none = TestHooks::NONE;
-        for (system, target, opener) in [
-            ("macos", Target::Address(PAGE), Opener::Program("open")),
-            ("linux", Target::Address(PAGE), Opener::Program("xdg-open")),
-            (
-                "freebsd",
-                Target::Path("/tmp/a b"),
-                Opener::Program("xdg-open"),
-            ),
-            ("windows", Target::Address(PAGE), Opener::Windows),
-            ("windows", Target::Path("C:\\a, b & c.pdf"), Opener::Windows),
-            ("ios", Target::Address("app-settings:"), Opener::Phone),
-            (
-                "android",
-                Target::Address("android-settings:app-details"),
-                Opener::Phone,
-            ),
-        ] {
-            let (Target::Address(text) | Target::Path(text)) = target;
-            assert_eq!(
-                opened(&none, target, system, true),
-                (Ok(()), vec![(opener, text.to_string())]),
-                "{system}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_system_without_an_opener_says_so() {
-        for (system, target) in [
-            ("plan9", Target::Address(PAGE)),
-            ("ios", Target::Path("/a.pdf")),
-            ("android", Target::Path("/a.pdf")),
-        ] {
-            let (result, asked) = opened(&TestHooks::NONE, target, system, true);
-            assert!(matches!(result, Err(NotOpened::NoProgram(_))), "{system}");
-            assert!(asked.is_empty(), "{system}");
-        }
-        let (result, asked) = opened(&TestHooks::NONE, Target::Address(PAGE), "linux", false);
-        assert!(
-            result.is_err(),
-            "an opener that did not start is no success"
+    fn the_system_gets_the_whole_target_and_says_whether_a_program_took_it() {
+        let whole = vec![format!("Address({PAGE:?})")];
+        assert_eq!(
+            opened(&TestHooks::NONE, Target::Address(PAGE), true),
+            (Ok(()), whole.clone())
         );
-        assert_eq!(asked.len(), 1);
+        let (result, asked) = opened(&TestHooks::NONE, Target::Address(PAGE), false);
+        assert_eq!(result, Err(NotOpened::NoProgram(PAGE.to_string())));
+        assert_eq!(asked, whole);
     }
 
     #[test]
-    fn a_run_of_tests_starts_no_opener_and_counts_as_opened() {
+    fn a_run_of_tests_asks_no_system_and_counts_as_opened() {
         for pairs in [
             &[("AZ_BACKEND", "headless")][..],
             &[("AZ_E2E_TEST", "/tmp/scenario.json")][..],
         ] {
-            let (result, asked) = opened(&hooks(pairs), Target::Address(PAGE), "macos", false);
+            let (result, asked) = opened(&hooks(pairs), Target::Address(PAGE), false);
             assert!(result.is_ok() && asked.is_empty(), "{asked:?}");
         }
         let (_, asked) = opened(
             &hooks(&[("AZ_BACKEND", "metal")]),
-            Target::Address(PAGE),
-            "macos",
+            Target::Path("/tmp/a b"),
             true,
         );
         assert_eq!(asked.len(), 1);
@@ -195,10 +157,5 @@ mod starting {
                 Err(NotOpened::Missing(_))
             ));
         }
-    }
-
-    #[test]
-    fn a_program_that_is_not_there_is_not_opened() {
-        assert!(!run_program("azul-no-such-opener", PAGE));
     }
 }

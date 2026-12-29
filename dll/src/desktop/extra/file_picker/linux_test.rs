@@ -26,7 +26,10 @@ fn an_open_request_has_a_folder_that_ends_in_zero_and_no_name() {
     assert_eq!(options.get("current_folder"), Some(&Value::from(b"/tmp\0".to_vec())));
     assert_eq!(options.get("current_name"), None);
     assert_eq!(options.get("multiple"), Some(&Value::from(true)));
-    assert_eq!(options.get("filters").map(|f| f.value_signature().to_string()).as_deref(), Some("a(sa(us))"));
+    assert_eq!(
+        options.get("filters").map(|f| f.value_signature().to_string()).as_deref(),
+        Some("a(sa(us))")
+    );
 }
 
 #[test]
@@ -53,9 +56,16 @@ impl Portal {
         options: HashMap<String, OwnedValue>,
     ) -> OwnedObjectPath {
         let text = |key: &str| {
-            options.get(key).and_then(|v| v.try_clone().ok()).and_then(|v| String::try_from(v).ok()).unwrap_or_default()
+            options
+                .get(key)
+                .and_then(|v| v.try_clone().ok())
+                .and_then(|v| String::try_from(v).ok())
+                .unwrap_or_default()
         };
-        let sender = header.sender().map(|s| s.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
+        let sender = header
+            .sender()
+            .map(|s| s.trim_start_matches(':').replace('.', "_"))
+            .unwrap_or_default();
         let place = format!("/org/freedesktop/portal/desktop/request/{sender}/{}", text("handle_token"));
         let place = OwnedObjectPath::try_from(place).expect("a path");
         if self.answers {
@@ -63,8 +73,14 @@ impl Portal {
             let results: HashMap<&str, Value<'_>> = HashMap::from([("uris", Value::from(vec![uri]))]);
             let (bus, to, code) = (bus.clone(), place.clone(), self.code);
             // before the call returns: a portal may be this quick
-            zbus::block_on(bus.emit_signal(None::<&str>, &to, "org.freedesktop.portal.Request", "Response", &(code, results)))
-                .expect("the signal");
+            zbus::block_on(bus.emit_signal(
+                None::<&str>,
+                &to,
+                "org.freedesktop.portal.Request",
+                "Response",
+                &(code, results),
+            ))
+            .expect("the signal");
         }
         place
     }
@@ -88,11 +104,16 @@ impl Bus {
             .ok()?;
         let mut address = String::new();
         std::io::BufReader::new(daemon.stdout.take()?).read_line(&mut address).ok()?;
-        Some(Self { daemon, address: address.trim().to_string() })
+        Some(Self {
+            daemon,
+            address: address.trim().to_string(),
+        })
     }
 
     fn connect(&self) -> Connection {
-        Builder::address(self.address.as_str()).and_then(Builder::build).expect("a connection")
+        Builder::address(self.address.as_str())
+            .and_then(Builder::build)
+            .expect("a connection")
     }
 
     fn portal(&self, portal: Portal) -> Connection {
@@ -122,7 +143,10 @@ fn the_portal_answers_a_file_a_cancel_or_is_not_there() {
         eprintln!("NOT RUN: this computer has no dbus-daemon");
         return;
     };
-    assert!(matches!(bus.save(), DialogAnswer::NoDialog(why) if why.contains("xdg-desktop-portal")), "no portal on the bus");
+    assert!(
+        matches!(bus.save(), DialogAnswer::NoDialog(why) if why.contains("xdg-desktop-portal")),
+        "no portal on the bus"
+    );
 
     let portal = bus.portal(Portal { code: 0, answers: true });
     match bus.save() {

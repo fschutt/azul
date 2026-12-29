@@ -906,6 +906,8 @@ pub(super) extern "C" fn registry_global_handler(
                 );
             }
         }
+        "zxdg_exporter_v1" => window.bind_exporter(registry, name, super::foreign::Version::One),
+        "zxdg_exporter_v2" => window.bind_exporter(registry, name, super::foreign::Version::Two),
         "zxdg_decoration_manager_v1" => {
             // Unstable `zxdg_decoration_manager_v1` for negotiating server-side vs. client-side window decorations.
             let mgr = unsafe {

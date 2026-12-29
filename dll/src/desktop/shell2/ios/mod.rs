@@ -60,8 +60,8 @@ mod gl;
 mod gpu;
 /// The phone's language (`NSLocale.preferredLanguages`).
 pub(crate) mod locale;
-/// `Url::open`: the iOS hook of the core crate's opener (`UIApplication openURL:options:completionHandler:`).
-mod open_url;
+/// Opens a link (`UIApplication openURL:options:completionHandler:`), for `desktop::extra::opener`.
+pub(crate) mod open_url;
 /// The user's accessibility and display settings, read from UIKit and its siblings.
 mod preferences;
 /// Stubs for macOS-only `SystemConfiguration` symbols referenced by `iroh` dependencies that are

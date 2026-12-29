@@ -1,7 +1,7 @@
 //! The dialogs of the system: message boxes, files and folders, colours.
 //!
 //! The file and colour dialogs open inside this process and answer later, through the request queue ([`super::native_dialog`]). A
-//! message box waits for the person ([`super::message_box`]). On Android and iOS a message box returns its default answer at once
+//! message box waits for the person. On Android and iOS a message box returns its default answer at once
 //! and shows no window; the types are the same everywhere.
 
 use azul_core::{refany::RefAny, task::RequestId};
@@ -16,7 +16,7 @@ use azul_css::{
 use super::{
     ask,
     file_picker::{PickOp, PickRequest},
-    message_box::{self, Buttons, Message},
+    message_box::{Buttons, Message},
     native_dialog::{self, ColorRequest, DialogAnswer},
 };
 use crate::{
@@ -108,7 +108,8 @@ impl MsgBox {
 
     /// Shows a message with an OK button and waits for the person.
     ///
-    /// Where the system has no message box (a Linux without `zenity` and `kdialog`), the message goes to stderr.
+    /// The window stands still until then: a question inside the app is a `Dialog` widget. Where the system has no message box (Linux),
+    /// the message goes to stderr.
     ///
     /// # Arguments
     ///
@@ -209,7 +210,7 @@ impl MsgBox {
 /// Shows a message box. Without one, or when it fails, the message and the reason go to stderr, so that the text is not lost.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn ask_message(title: &AzString, message: &AzString, icon: MsgBoxIcon, buttons: Buttons) -> DialogAnswer<()> {
-    let answer = message_box::show(Message { title: title.as_str(), text: message.as_str(), icon, buttons });
+    let answer = native_dialog::message(Message { title: title.as_str(), text: message.as_str(), icon, buttons });
     if let DialogAnswer::NoDialog(why) | DialogAnswer::Failed(why) = &answer {
         eprintln!("{}: {}\n[azul][dialog] {why}", title.as_str(), message.as_str());
     }
@@ -1902,8 +1903,8 @@ mod autotest_generated {
     }
 }
 
-/// `FileDialog` with a registered picker: the request goes to the provider,
-/// on a worker, and resumes with what it answers; a provider without a usable
+/// `FileDialog` with a registered picker: the request goes to the provider
+/// and resumes with what it answers; a provider without a usable
 /// answer hands the request to the system's dialog.
 #[cfg(all(test, unix, not(any(target_os = "android", target_os = "ios"))))]
 mod provider_tests {
@@ -1927,7 +1928,7 @@ mod provider_tests {
     }
 
     /// The result `id` resumes with, pumping the request queue as the shells
-    /// do once per frame (a provider is a real process).
+    /// do once per frame.
     fn resumed_with(id: RequestId) -> RefAny {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
@@ -1946,12 +1947,12 @@ mod provider_tests {
     }
 
     const PICKED: &str =
-        r#"echo 'AZPICK {"v":1,"status":"selected","items":[{"path":"/picked/a.png"},{"path":"/picked/b.png"}]}'"#;
+        r#"AZPICK {"v":1,"status":"selected","items":[{"path":"/picked/a.png"},{"path":"/picked/b.png"}]}"#;
 
     #[test]
     fn open_file_resumes_with_the_path_the_registered_picker_answers() {
         let dir = scratch("open-file");
-        let registration = fake_provider(&dir, &format!("read line; {PICKED}"), 1);
+        let registration = fake_provider(&dir, PICKED, 1);
         let id = with_provider(&registration, || {
             FileDialog::open_file(
                 AzString::from("Insert picture"),
@@ -1972,7 +1973,7 @@ mod provider_tests {
     #[test]
     fn open_multiple_files_and_save_file_resume_with_the_pickers_answer() {
         let dir = scratch("multi-save");
-        let registration = fake_provider(&dir, &format!("read line; {PICKED}"), 1);
+        let registration = fake_provider(&dir, PICKED, 1);
         let id = with_provider(&registration, || {
             FileDialog::open_multiple_files(
                 AzString::from("Attach"),
@@ -2013,7 +2014,7 @@ mod provider_tests {
         let dir = scratch("cancel");
         let registration = fake_provider(
             &dir,
-            r#"read line; echo 'AZPICK {"v":1,"status":"cancelled"}'"#,
+            r#"AZPICK {"v":1,"status":"cancelled"}"#,
             1,
         );
         let id = with_provider(&registration, || {

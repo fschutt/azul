@@ -13,7 +13,10 @@ use std::{
     sync::{mpsc, OnceLock},
 };
 
-use super::file_picker::{OpenPick, PickRequest};
+use super::{
+    file_picker::{OpenPick, PendingPick, PickAnswer, PickRequest, Registration},
+    message_box::Message,
+};
 
 /// How a dialog ended. The last two are not a cancel: the person did not decide anything, so the app has to say what happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +72,13 @@ pub struct DialogReply<T>(mpsc::Sender<DialogAnswer<T>>);
 #[must_use]
 pub fn pending<T>() -> (DialogReply<T>, PendingDialog<T>) {
     let (sender, answer) = mpsc::channel();
-    (DialogReply(sender), PendingDialog { answer, _open: OpenPick::new() })
+    (
+        DialogReply(sender),
+        PendingDialog {
+            answer,
+            _open: OpenPick::new(),
+        },
+    )
 }
 
 impl<T> DialogReply<T> {
@@ -108,13 +117,29 @@ pub struct ColorRequest {
     pub start: [u8; 3],
 }
 
-/// The dialogs of the system. Both functions return at once.
+/// The dialogs of the system. All but `message` return at once.
 #[derive(Debug, Clone, Copy)]
 pub struct NativeDialogs {
     /// Asks for files, a folder, or a place to save. The answer holds absolute paths.
     pub pick: fn(PickRequest) -> PendingDialog<Vec<String>>,
     /// Asks for a colour: red, green, blue.
     pub color: fn(ColorRequest) -> PendingDialog<[u8; 3]>,
+    /// Shows a message and waits for the person. `Chosen` is OK or Yes, `Cancelled` is Cancel or No.
+    pub message: fn(Message<'_>) -> DialogAnswer<()>,
+    /// Starts the picker that a program registered, and hands it the request.
+    pub registered: fn(&Registration, &PickRequest) -> PendingPick,
+}
+
+const NOT_INSTALLED: &str = "This program was built without the dialogs of the system.";
+
+impl NativeDialogs {
+    /// A program that has none: each answers so.
+    pub const NONE: Self = Self {
+        pick: |_| PendingDialog::answered(DialogAnswer::NoDialog(NOT_INSTALLED.to_string())),
+        color: |_| PendingDialog::answered(DialogAnswer::NoDialog(NOT_INSTALLED.to_string())),
+        message: |_| DialogAnswer::NoDialog(NOT_INSTALLED.to_string()),
+        registered: |_, _| PendingPick::answered(PickAnswer::Unusable(NOT_INSTALLED.to_string())),
+    };
 }
 
 static NATIVE_DIALOGS: OnceLock<NativeDialogs> = OnceLock::new();
@@ -124,24 +149,31 @@ pub fn install(dialogs: NativeDialogs) -> bool {
     NATIVE_DIALOGS.set(dialogs).is_ok()
 }
 
-const NOT_INSTALLED: &str = "This program was built without the dialogs of the system.";
+fn installed() -> &'static NativeDialogs {
+    NATIVE_DIALOGS.get().unwrap_or(&NativeDialogs::NONE)
+}
 
 /// Opens the system's file dialog.
 #[must_use]
 pub fn pick(request: PickRequest) -> PendingDialog<Vec<String>> {
-    NATIVE_DIALOGS.get().map_or_else(
-        || PendingDialog::answered(DialogAnswer::NoDialog(NOT_INSTALLED.to_string())),
-        |dialogs| (dialogs.pick)(request),
-    )
+    (installed().pick)(request)
 }
 
 /// Opens the system's colour dialog.
 #[must_use]
 pub fn color(request: ColorRequest) -> PendingDialog<[u8; 3]> {
-    NATIVE_DIALOGS.get().map_or_else(
-        || PendingDialog::answered(DialogAnswer::NoDialog(NOT_INSTALLED.to_string())),
-        |dialogs| (dialogs.color)(request),
-    )
+    (installed().color)(request)
+}
+
+/// Shows a message and waits for the person.
+pub fn message(message: Message<'_>) -> DialogAnswer<()> {
+    (installed().message)(message)
+}
+
+/// Asks the picker of another program.
+#[must_use]
+pub fn ask_registered(registration: &Registration, request: &PickRequest) -> PendingPick {
+    (installed().registered)(registration, request)
 }
 
 /// Where a dialog starts: the folder it shows, and the name in its text field.
@@ -155,10 +187,15 @@ pub struct Start {
 /// part before it is the folder, if that is there: `/home/me/a.pdf` gives `/home/me` and `a.pdf`, and `a.pdf` gives the name alone.
 #[must_use]
 pub fn start_of(location: Option<&str>) -> Start {
-    let Some(location) = location.filter(|l| !l.is_empty()) else { return Start::default() };
+    let Some(location) = location.filter(|l| !l.is_empty()) else {
+        return Start::default();
+    };
     let path = Path::new(location);
     if path.is_absolute() && path.is_dir() {
-        return Start { folder: Some(path.to_path_buf()), name: None };
+        return Start {
+            folder: Some(path.to_path_buf()),
+            name: None,
+        };
     }
     Start {
         folder: path.parent().filter(|p| p.is_absolute() && p.is_dir()).map(Path::to_path_buf),

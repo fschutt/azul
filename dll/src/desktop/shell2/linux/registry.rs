@@ -15,11 +15,14 @@ thread_local! {
     /// Windows are created and destroyed on the same thread.
     static WINDOW_REGISTRY: RefCell<WindowRegistry> = RefCell::new(WindowRegistry {
         windows: HashMap::new(),
+        front: None,
     });
 }
 
 struct WindowRegistry {
     windows: HashMap<LinuxWindowId, *mut LinuxWindow>,
+    /// The window that had the keyboard last, and the name that the desktop portal knows it by.
+    front: Option<(LinuxWindowId, String)>,
 }
 
 /// Register a Linux window in the global registry.
@@ -36,7 +39,24 @@ pub unsafe fn register_window(window_id: LinuxWindowId, window_ptr: *mut LinuxWi
 ///
 /// Returns the window pointer if it was found.
 pub fn unregister_window(window_id: LinuxWindowId) -> Option<*mut LinuxWindow> {
-    WINDOW_REGISTRY.with(|registry| registry.borrow_mut().windows.remove(&window_id))
+    WINDOW_REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        if registry.front.as_ref().is_some_and(|(id, _)| *id == window_id) {
+            registry.front = None;
+        }
+        registry.windows.remove(&window_id)
+    })
+}
+
+/// Notes the window that has the keyboard now, with the name that the desktop portal knows it by: `x11:3a00007` for the X11 window
+/// with this number in hex, `wayland:HANDLE` with the handle that the compositor gave out for it.
+pub fn note_front_window(window_id: LinuxWindowId, portal_name: String) {
+    WINDOW_REGISTRY.with(|registry| registry.borrow_mut().front = Some((window_id, portal_name)));
+}
+
+/// The portal's name of the window that a dialog belongs to. Empty if there is none; the dialog then belongs to no window.
+pub fn front_window() -> String {
+    WINDOW_REGISTRY.with(|registry| registry.borrow().front.as_ref().map(|(_, name)| name.clone()).unwrap_or_default())
 }
 
 /// Get window pointer for a window ID.

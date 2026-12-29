@@ -1,6 +1,7 @@
 //! The file pickers of every system, as `azul-layout` finds them.
 //!
-//! - Desktop: the dialogs of the system open inside this process and answer later ([`macos`], [`windows`], [`linux`]).
+//! - Desktop: the dialogs of the system open inside this process and answer later ([`macos`], [`windows`], [`linux`]). These files
+//!   take texts, numbers and the window that asked; what they need from the rest of azul is put together here.
 //! - iOS and Android: [`FilePickerHandle`]s that `UIDocumentPickerViewController` or an `ACTION_OPEN_DOCUMENT` activity fills in.
 //!
 //! [`ensure_file_picker_backend`] installs them at the start of the app, before the first window.
@@ -17,17 +18,18 @@ pub mod ios;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub mod registered;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
 /// Installs the pickers of this system in `azul-layout`, once.
 pub fn ensure_file_picker_backend() {
-    #[cfg(target_os = "linux")]
-    install(linux::pick, linux::color);
-    #[cfg(target_os = "macos")]
-    install(macos::pick, macos::color);
-    #[cfg(target_os = "windows")]
-    install(windows::pick, windows::color);
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    {
+        // The second call finds the dialogs in place.
+        let _first = azul_layout::desktop::native_dialog::install(DIALOGS);
+    }
     #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         static DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -46,13 +48,57 @@ pub fn ensure_file_picker_backend() {
     }
 }
 
-/// The second call finds the dialogs in place.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn install(
-    pick: fn(azul_layout::desktop::file_picker::PickRequest) -> azul_layout::desktop::native_dialog::PendingDialog<Vec<String>>,
-    color: fn(azul_layout::desktop::native_dialog::ColorRequest) -> azul_layout::desktop::native_dialog::PendingDialog<[u8; 3]>,
-) {
-    let _first = azul_layout::desktop::native_dialog::install(azul_layout::desktop::native_dialog::NativeDialogs { pick, color });
+#[cfg(target_os = "macos")]
+const DIALOGS: azul_layout::desktop::native_dialog::NativeDialogs = azul_layout::desktop::native_dialog::NativeDialogs {
+    pick: macos::pick,
+    color: macos::color,
+    message: macos::message,
+    registered: registered::ask,
+};
+
+#[cfg(target_os = "windows")]
+const DIALOGS: azul_layout::desktop::native_dialog::NativeDialogs = azul_layout::desktop::native_dialog::NativeDialogs {
+    pick: |request| windows::pick(request, window_that_asks()),
+    color: |request| windows::color(request, window_that_asks()),
+    message: windows::message,
+    registered: registered::ask,
+};
+
+#[cfg(target_os = "linux")]
+const DIALOGS: azul_layout::desktop::native_dialog::NativeDialogs = azul_layout::desktop::native_dialog::NativeDialogs {
+    pick: |request| linux::pick(request, crate::desktop::shell2::linux::registry::front_window()),
+    color: |request| linux::color(request, crate::desktop::shell2::linux::registry::front_window()),
+    message: linux::message,
+    registered: registered::ask,
+};
+
+/// The window that a dialog belongs to: the active one of this thread, or one that is open when another app is in front. A menu of ours
+/// is none, because it closes with the click that asked for the dialog; then it is the window that the menu belongs to.
+#[cfg(target_os = "windows")]
+fn window_that_asks() -> isize {
+    use ::windows::Win32::{
+        Foundation::HWND,
+        UI::{
+            Input::KeyboardAndMouse::GetActiveWindow,
+            WindowsAndMessaging::{GetWindow, GetWindowLongW, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW},
+        },
+    };
+    let is_menu = |window: HWND| {
+        // SAFETY: reads a number of a window; for one that is gone the answer is 0.
+        unsafe { GetWindowLongW(window, GWL_EXSTYLE) }.cast_unsigned() & WS_EX_TOOLWINDOW.0 != 0
+    };
+    // SAFETY: takes no argument and answers with null when this thread has no active window.
+    let mut window = unsafe { GetActiveWindow() };
+    while !window.is_invalid() && is_menu(window) {
+        // SAFETY: the owner of a window, or an error when it has none.
+        window = unsafe { GetWindow(window, GW_OWNER) }.unwrap_or_default();
+    }
+    if window.is_invalid() {
+        let open = crate::desktop::shell2::windows::registry::get_all_window_handles().into_iter().map(HWND);
+        // SAFETY: asks about a window of this thread.
+        window = open.into_iter().find(|w| !is_menu(*w) && unsafe { IsWindowVisible(*w) }.as_bool()).unwrap_or_default();
+    }
+    window.0 as isize
 }
 
 /// Starts an async open-file request on a phone and returns a `Pending` handle.

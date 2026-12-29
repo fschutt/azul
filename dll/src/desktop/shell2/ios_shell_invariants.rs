@@ -746,14 +746,13 @@ fn the_ios_sensors_start_on_demand_and_stop_when_nobody_reads_them() {
     at(background, "sensors::pause(", "app_did_enter_background");
 }
 
-/// `Url::open` delegates to `azul_ios_open_url`, dispatching onto the main queue for
+/// `Url::open` ends in `ios/open_url.rs`, dispatching onto the main queue for
 /// `UIApplication` and checking constructed URL/string objects for nil.
 #[test]
 fn url_open_on_ios_asks_uikit_on_the_main_thread() {
     let code = code_of(IOS_OPEN_URL_RS);
     for needed in [
-        "pub fn azul_ios_open_url(",
-        "#[no_mangle]",
+        "pub(crate) fn open(",
         "isMainThread",
         "dispatch_async_f(",
         "openURL: nsurl options: options completionHandler:",
@@ -765,8 +764,8 @@ fn url_open_on_ios_asks_uikit_on_the_main_thread() {
         assert!(code.contains(needed), "ios/open_url.rs: `{needed}` is missing");
     }
     // the alias is resolved before anything reads the URL (the main thread asks, or the queue is handed it)
-    let hook = body(&code, "pub fn azul_ios_open_url(");
-    in_order(hook, "resolve_open_alias(url)", "on_main_thread()", "azul_ios_open_url");
+    let hook = body(&code, "pub(crate) fn open(");
+    in_order(hook, "resolve_open_alias(url)", "on_main_thread()", "open");
     at(IOS_MOD_RS, "mod open_url;", "the iOS shell declares the opener");
 }
 

@@ -67,7 +67,9 @@ pub mod desktop_state;
 pub mod session;
 /// Platform speech synthesis (AVSpeechSynthesizer, SAPI, speech-dispatcher) and recognition (SFSpeechRecognizer, WinRT); logged only in headless runs. See `speech/mod.rs`.
 pub mod speech;
-/// Opening a URL where the platform has no opener process (Android starts an activity). See `url_opener.rs`.
+/// Opens a link or a file in the program that the person uses for it (`azul_core::opener`). See `opener/mod.rs`.
+pub mod opener;
+/// Android's part of [`opener`]: it starts an activity. See `url_opener.rs`.
 pub mod url_opener;
 /// SQLite `Db` handle; always exposed for FFI, with `rusqlite` enabled by the `db-sqlite` feature (otherwise `open` returns an invalid handle).
 pub mod sqlite;
@@ -89,7 +91,7 @@ pub mod zip;
 pub mod capability;
 
 /// Installs every platform backend that `azul-layout` looks for at run time (the microphone, the camera, the screen capture, the frame
-/// scaler, the phones' file picker, the map tile fetcher, the video decoder), once per process: each installer is idempotent.
+/// scaler, the file dialogs, the opener of links, the map tile fetcher, the video decoder), once per process: each installer is idempotent.
 ///
 /// `App::run` calls it with the App's services, before the first window exists, so a callback of the very first tick (a timer, the
 /// window's create callback) finds every backend. The layout pass installs none: it comes after those callbacks, and a request they
@@ -100,6 +102,7 @@ pub fn ensure_platform_backends() {
     screencap::ensure_screen_backend();
     resample::ensure_frame_resampler();
     file_picker::ensure_file_picker_backend();
+    opener::ensure_opener_backend();
     map::ensure_map_tile_fetcher();
     video_codec::ensure_video_decoder();
 }

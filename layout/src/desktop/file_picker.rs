@@ -7,9 +7,9 @@
 //! The provider is a program started once per request with the arguments of
 //! its registration: it reads one JSON line (the request) on stdin and
 //! answers with exactly one line starting `AZPICK ` on stdout, among any
-//! other lines it prints, then exits (protocol 1). It runs on a worker
-//! thread, so the UI thread never waits for it, and the request resumes when
-//! the answer is there. A provider that fails - it does not start, exits
+//! other lines it prints, then exits (protocol 1). The dll starts it and
+//! reads its answer on a thread of its own (`extra/file_picker/registered.rs`),
+//! and the request resumes when the answer is there. A provider that fails - it does not start, exits
 //! without an answer, or answers in another protocol - hands the same request
 //! to the system's dialog. A cancel is final.
 //!
@@ -19,12 +19,10 @@
 //! except in an e2e run, which never starts a real picker of either kind.
 
 use std::{
-    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Mutex,
     },
 };
 
@@ -205,11 +203,8 @@ impl Registration {
     /// # Errors
     /// Not JSON, another format, another protocol, or no `exec`.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let value: serde_json::Value =
-            serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
-        if value.get("format").and_then(serde_json::Value::as_str)
-            != Some("azul-storage.file-picker")
-        {
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
+        if value.get("format").and_then(serde_json::Value::as_str) != Some("azul-storage.file-picker") {
             return Err("not an azul-storage.file-picker registration".to_string());
         }
         let protocol = value.get("protocol").and_then(serde_json::Value::as_u64);
@@ -223,12 +218,7 @@ impl Registration {
             value
                 .get(key)
                 .and_then(serde_json::Value::as_array)
-                .map_or_default(|a| {
-                    a.iter()
-                        .filter_map(serde_json::Value::as_str)
-                        .map(String::from)
-                        .collect()
-                })
+                .map_or_default(|a| a.iter().filter_map(serde_json::Value::as_str).map(String::from).collect())
         };
         let exec = value
             .get("exec")
@@ -253,15 +243,10 @@ impl Registration {
     /// Why it cannot be used: unreadable, not a registration, not for `op`,
     /// or a program that is not safe to start ([`check_exec`]).
     pub fn load(path: &Path, op: PickOp) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
         let registration = Self::parse(&text)?;
         if !registration.modes.iter().any(|m| m == op.mode()) {
-            return Err(format!(
-                "{} does not answer {} requests",
-                registration.provider,
-                op.mode()
-            ));
+            return Err(format!("{} does not answer {} requests", registration.provider, op.mode()));
         }
         check_exec(&registration.exec)?;
         Ok(registration)
@@ -288,18 +273,12 @@ pub fn check_exec(exec: &Path) -> Result<(), String> {
     {
         use std::os::unix::fs::MetadataExt;
         if meta.mode() & 0o022 != 0 {
-            return Err(format!(
-                "{} can be changed by others than its owner",
-                exec.display()
-            ));
+            return Err(format!("{} can be changed by others than its owner", exec.display()));
         }
         // SAFETY: getuid has no preconditions and cannot fail.
         let me = unsafe { libc::getuid() };
         if meta.uid() != me && meta.uid() != 0 {
-            return Err(format!(
-                "{} belongs to another user",
-                exec.display()
-            ));
+            return Err(format!("{} belongs to another user", exec.display()));
         }
     }
     Ok(())
@@ -335,12 +314,18 @@ pub fn registered_file() -> Option<PathBuf> {
 
 /// A request a provider is answering: polled once per frame by the request
 /// queue. Dropping it (the request is gone) ends the provider.
-#[derive(Debug)]
 pub struct PendingPick {
     answer: Mutex<mpsc::Receiver<PickAnswer>>,
-    child: Arc<Mutex<Option<Child>>>,
+    /// Ends the provider if it has not answered yet.
+    end: Option<Box<dyn FnOnce() + Send + Sync>>,
     /// Counted while it is open ([`is_open`]).
     _open: OpenPick,
+}
+
+impl std::fmt::Debug for PendingPick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingPick").finish_non_exhaustive()
+    }
 }
 
 /// The file dialogs that are open for this process: pickers of other programs, and the dialogs of the system.
@@ -370,13 +355,28 @@ pub fn is_open() -> bool {
 }
 
 impl PendingPick {
+    /// A provider that was started: it sends its answer to `answer`, and `end` ends it when nobody waits for the answer any more.
+    #[must_use]
+    pub fn new(answer: mpsc::Receiver<PickAnswer>, end: impl FnOnce() + Send + Sync + 'static) -> Self {
+        Self {
+            answer: Mutex::new(answer),
+            end: Some(Box::new(end)),
+            _open: OpenPick::new(),
+        }
+    }
+
+    /// A request that is answered already.
+    #[must_use]
+    pub fn answered(answer: PickAnswer) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        drop(sender.send(answer));
+        Self::new(receiver, || ())
+    }
+
     /// The answer once the provider has given it (or failed).
     #[must_use]
     pub fn poll(&self) -> Option<PickAnswer> {
-        let rx = self
-            .answer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rx = self.answer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match rx.try_recv() {
             Ok(answer) => Some(answer),
             Err(mpsc::TryRecvError::Empty) => None,
@@ -388,117 +388,11 @@ impl PendingPick {
 }
 
 impl Drop for PendingPick {
-    /// The request is gone (answered, or dropped with its window). A provider
-    /// that has not answered yet is ended; one that has answered is the
-    /// worker's to wait for, so it can close on its own.
     fn drop(&mut self) {
-        let child = self
-            .child
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(mut child) = child {
-            drop(child.kill());
-            drop(child.wait());
+        if let Some(end) = self.end.take() {
+            end();
         }
     }
-}
-
-/// Asks the provider registered in `registration` for `request`, on a
-/// worker thread.
-#[must_use]
-pub fn ask(registration: &Registration, request: &PickRequest) -> PendingPick {
-    let (tx, rx) = mpsc::channel();
-    let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
-    let started = Command::new(&registration.exec)
-        .args(&registration.args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn();
-    match started {
-        Err(e) => {
-            drop(tx.send(PickAnswer::Unusable(format!(
-                "{} did not start: {e}",
-                registration.exec.display()
-            ))));
-        }
-        Ok(mut child) => {
-            let stdin = child.stdin.take();
-            let stdout = child.stdout.take();
-            *child_slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(child);
-            let line = request.line();
-            let slot = Arc::clone(&child_slot);
-            let provider = registration.provider.clone();
-            let spawned = std::thread::Builder::new()
-                .name("azul-file-picker".to_string())
-                .spawn(move || {
-                    let answer = converse(stdin, stdout, &line, &provider);
-                    // Answered (or ended): the provider is this thread's now.
-                    // It closes its window and exits on its own; waiting for
-                    // it here leaves no zombie and never holds the UI thread.
-                    let child = slot
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
-                    drop(tx.send(answer));
-                    if let Some(mut child) = child {
-                        drop(child.wait());
-                    }
-                });
-            if let Err(e) = spawned {
-                return PendingPick {
-                    answer: Mutex::new(answered(PickAnswer::Unusable(format!(
-                        "no worker thread for the picker: {e}"
-                    )))),
-                    child: child_slot,
-                    _open: OpenPick::new(),
-                };
-            }
-        }
-    }
-    PendingPick {
-        answer: Mutex::new(rx),
-        child: child_slot,
-        _open: OpenPick::new(),
-    }
-}
-
-/// A receiver that already holds `answer`.
-fn answered(answer: PickAnswer) -> mpsc::Receiver<PickAnswer> {
-    let (tx, rx) = mpsc::channel();
-    drop(tx.send(answer));
-    rx
-}
-
-/// Writes the request line and reads stdout until the answer line (or the
-/// end of the provider's output).
-fn converse(
-    stdin: Option<std::process::ChildStdin>,
-    stdout: Option<std::process::ChildStdout>,
-    line: &str,
-    provider: &str,
-) -> PickAnswer {
-    if let Some(mut stdin) = stdin {
-        // A provider that does not read its stdin still answers; a broken
-        // pipe here is not a failure of the request.
-        drop(writeln!(stdin, "{line}"));
-        // Dropped here: the provider sees the end of its input.
-    }
-    let Some(stdout) = stdout else {
-        return PickAnswer::Unusable(format!("{provider}: no stdout"));
-    };
-    for read in BufReader::new(stdout).lines() {
-        let Ok(text) = read else {
-            break;
-        };
-        if let Some(json) = text.strip_prefix(ANSWER_PREFIX) {
-            return parse_answer(json);
-        }
-    }
-    PickAnswer::Unusable(format!("{provider} ended without an answer"))
 }
 
 /// Asks the preferred picker for `request`: `None` when the system's dialog
@@ -510,12 +404,11 @@ pub fn ask_preferred(request: &PickRequest) -> Option<PendingPick> {
     // its provider for its own thread: the request runtime of a test is the thread's).
     let env = crate::request::file_picker();
     let e2e = crate::request::mock::is_armed();
-    let Picker::Provider(file) = choose(env.as_deref(), e2e, registered_file().filter(|f| f.exists()))
-    else {
+    let Picker::Provider(file) = choose(env.as_deref(), e2e, registered_file().filter(|f| f.exists())) else {
         return None;
     };
     match Registration::load(&file, request.op) {
-        Ok(registration) => Some(ask(&registration, request)),
+        Ok(registration) => Some(super::native_dialog::ask_registered(&registration, request)),
         Err(why) => {
             // Said on every ask, not once per process: each ask is a dialog the
             // user opened, and each one falls back to the system's dialog.
@@ -531,9 +424,22 @@ pub(crate) mod tests {
 
     use super::*;
 
+    /// The dialogs of a test: a registered picker that is no program. What its file says is what it prints.
+    fn printed(registration: &Registration, _: &PickRequest) -> PendingPick {
+        let text = std::fs::read_to_string(&registration.exec).expect("the picker of the test");
+        PendingPick::answered(text.lines().find_map(|line| line.strip_prefix(ANSWER_PREFIX)).map_or_else(
+            || PickAnswer::Unusable("the picker of the test printed no answer".to_string()),
+            parse_answer,
+        ))
+    }
+
     /// Runs `f` with `registration` as this thread's picker: the request runtime of a test is the
     /// thread's own, as `AZUL_FILE_PICKER` names one for a process.
     pub(crate) fn with_provider<R>(registration: &Path, f: impl FnOnce() -> R) -> R {
+        let _first = crate::desktop::native_dialog::install(crate::desktop::native_dialog::NativeDialogs {
+            registered: printed,
+            ..crate::desktop::native_dialog::NativeDialogs::NONE
+        });
         crate::request::set_file_picker(Some(registration.to_string_lossy().as_ref()));
         let out = f();
         crate::request::set_file_picker(None);
@@ -542,24 +448,20 @@ pub(crate) mod tests {
 
     /// A folder of its own for one test, under the system's temp folder.
     pub(crate) fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "azul-file-picker-{name}-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("azul-file-picker-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a scratch folder");
         dir
     }
 
-    /// A provider: a shell script with `body`, mode 0755, and its
+    /// A provider that prints `prints` ([`printed`]), mode 0755, and its
     /// registration beside it. Returns the registration's path.
     #[cfg(unix)]
-    pub(crate) fn fake_provider(dir: &Path, body: &str, protocol: u64) -> PathBuf {
+    pub(crate) fn fake_provider(dir: &Path, prints: &str, protocol: u64) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let exec = dir.join("picker.sh");
-        std::fs::write(&exec, format!("#!/bin/sh\n{body}\n")).expect("the script");
-        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755))
-            .expect("its mode");
+        let exec = dir.join("picker");
+        std::fs::write(&exec, format!("{prints}\n")).expect("the picker");
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("its mode");
         let registration = dir.join("file-picker.json");
         std::fs::write(
             &registration,
@@ -577,30 +479,6 @@ pub(crate) mod tests {
         )
         .expect("the registration");
         registration
-    }
-
-    /// Polls `pending` until it answers (a provider is a real process).
-    pub(crate) fn wait(pending: &PendingPick) -> PickAnswer {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        loop {
-            if let Some(answer) = pending.poll() {
-                return answer;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the provider did not answer in 20 s"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-
-    fn open_request() -> PickRequest {
-        PickRequest {
-            op: PickOp::Open,
-            title: "Insert picture".to_string(),
-            default_location: Some("/tmp".to_string()),
-            filters: vec![("Pictures".to_string(), vec!["*.png".to_string()])],
-        }
     }
 
     #[test]
@@ -643,17 +521,17 @@ pub(crate) mod tests {
     fn a_registration_whose_program_is_missing_relative_or_group_writable_is_not_used() {
         use std::os::unix::fs::PermissionsExt;
         let dir = scratch("exec-checks");
-        let registration = fake_provider(&dir, "exit 0", 1);
+        let registration = fake_provider(&dir, "", 1);
         assert!(Registration::load(&registration, PickOp::Open).is_ok());
 
-        let exec = dir.join("picker.sh");
+        let exec = dir.join("picker");
         std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o775)).expect("mode");
         let why = Registration::load(&registration, PickOp::Open).unwrap_err();
         assert!(why.contains("others than its owner"), "{why}");
 
         std::fs::remove_file(&exec).expect("remove");
         assert!(Registration::load(&registration, PickOp::Open).is_err());
-        assert!(check_exec(Path::new("picker.sh")).unwrap_err().contains("absolute"));
+        assert!(check_exec(Path::new("picker")).unwrap_err().contains("absolute"));
         assert!(check_exec(&dir).unwrap_err().contains("not a file"));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -662,66 +540,50 @@ pub(crate) mod tests {
     #[test]
     fn a_registration_answers_only_the_requests_it_lists() {
         let dir = scratch("modes");
-        let registration = fake_provider(&dir, "exit 0", 1);
+        let registration = fake_provider(&dir, "", 1);
         let text = std::fs::read_to_string(&registration)
             .expect("read")
             .replace(r#""open-directory","save""#, "");
         std::fs::write(&registration, text.replace(",]", "]")).expect("write");
         assert!(Registration::load(&registration, PickOp::Open).is_ok());
-        assert!(Registration::load(&registration, PickOp::Save)
-            .unwrap_err()
-            .contains("save"));
+        assert!(Registration::load(&registration, PickOp::Save).unwrap_err().contains("save"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn the_provider_reads_the_request_and_its_answer_line_is_found_among_its_other_lines() {
-        let dir = scratch("answer");
-        let got = dir.join("request.json");
-        let registration = fake_provider(
-            &dir,
-            &format!(
-                "read line; printf '%s' \"$line\" > '{}'; echo AZDRIVE_READY; echo 'AZPICK \
-                 {{\"v\":1,\"status\":\"selected\",\"items\":[{{\"path\":\"/p/a.png\"}}]}}'",
-                got.display()
-            ),
-            1,
-        );
-        let provider = Registration::load(&registration, PickOp::Open).expect("usable");
-        let answer = wait(&ask(&provider, &open_request()));
-        assert_eq!(answer, PickAnswer::Selected(vec!["/p/a.png".to_string()]));
-        let request: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&got).expect("the request")).expect("json");
+    fn the_request_line_holds_the_whole_request() {
+        let request = PickRequest {
+            op: PickOp::Open,
+            title: "Insert \"picture\"".to_string(),
+            default_location: Some("/tmp".to_string()),
+            filters: vec![("Pictures".to_string(), vec!["*.png".to_string()])],
+        };
+        let line = request.line();
+        assert!(!line.contains('\n'));
+        let request: serde_json::Value = serde_json::from_str(&line).expect("json");
         assert_eq!(request["v"], 1);
         assert_eq!(request["op"], "open");
         assert_eq!(request["multiple"], false);
-        assert_eq!(request["title"], "Insert picture");
+        assert_eq!(request["title"], "Insert \"picture\"");
         assert_eq!(request["default_location"], "/tmp");
         assert_eq!(request["filters"][0]["patterns"][0], "*.png");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_provider_that_exits_without_an_answer_hands_the_request_to_the_system_dialog() {
-        let dir = scratch("no-answer");
-        let registration = fake_provider(&dir, "echo starting; exit 1", 1);
-        let provider = Registration::load(&registration, PickOp::Open).expect("usable");
-        let answer = wait(&ask(&provider, &open_request()));
-        assert!(
-            matches!(answer, PickAnswer::Unusable(_)) && answer.falls_back(),
-            "{answer:?}"
-        );
-        let _ = std::fs::remove_dir_all(dir);
+    fn a_request_that_is_gone_ends_its_provider() {
+        let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = std::sync::Arc::clone(&ended);
+        let (_sender, answer) = mpsc::channel();
+        let pending = PendingPick::new(answer, move || seen.store(true, Ordering::SeqCst));
+        assert_eq!(pending.poll(), None);
+        assert!(is_open());
+        drop(pending);
+        assert!(ended.load(Ordering::SeqCst));
     }
 
     #[test]
     fn answers_in_another_protocol_or_without_a_path_fall_back_and_a_cancel_is_final() {
-        assert_eq!(
-            parse_answer(r#"{"v":1,"status":"cancelled"}"#),
-            PickAnswer::Cancelled
-        );
+        assert_eq!(parse_answer(r#"{"v":1,"status":"cancelled"}"#), PickAnswer::Cancelled);
         assert!(!PickAnswer::Cancelled.falls_back());
         assert!(parse_answer(r#"{"v":2,"status":"selected","items":[{"path":"/a"}]}"#).falls_back());
         assert!(parse_answer(r#"{"v":1,"status":"selected","items":[{"cloud":{}}]}"#).falls_back());

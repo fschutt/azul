@@ -19893,7 +19893,9 @@
                                 "doc": [
                                     "Shows a message with an OK button and waits for the person.",
                                     "",
-                                    "Where the system has no message box (a Linux without `zenity` and `kdialog`), the message goes to stderr."
+                                    "The window stands still until then. A question inside an app is a `Dialog` widget.",
+                                    "",
+                                    "Where the system has no message box (Linux), the message goes to stderr."
                                 ],
                                 "priority": 82.0,
                                 "fn_args": [
