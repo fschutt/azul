@@ -210,6 +210,7 @@ impl Planner {
                         kind: Kind::guess(&normalized.template),
                         template: normalized.template.clone(),
                         rules,
+                        gives: None,
                         origin: format!("rewrite {place}"),
                     });
                     self.places.push(vec![place]);
@@ -227,7 +228,7 @@ impl Planner {
         let mut names = proposal.names.iter();
         let mut marks = Vec::new();
         for (rule, slot) in entry.rules.iter().zip(&proposal.slots) {
-            if matches!(rule, Rule::Fixed(_)) {
+            if rule.is_fixed() {
                 continue;
             }
             marks.push(match slot {

@@ -80,13 +80,24 @@ fn has_star(template: &str) -> bool {
 /// statement.
 #[must_use]
 pub fn private(template: &str) -> Option<String> {
+    refused(template, true)
+}
+
+/// [`private`] for a statement with rules for its rows ([`super::gives`]): what it reads of a table with settings are the rows that the owner has
+/// named, so the table itself is no reason.
+#[must_use]
+pub fn private_with_rules(template: &str) -> Option<String> {
+    refused(template, false)
+}
+
+fn refused(template: &str, by_table: bool) -> Option<String> {
     const VIEW: &str = "Read what everybody may see through a view with another name";
     let tokens = tokens(template);
     let words = || tokens.iter().filter_map(|token| if let Token::Word { text, .. } = token { Some(text.as_str()) } else { None });
     if let Some(name) = words().find(|word| is_secret_column(word)) {
         return Some(format!("it names {}, a password or a key by its name. {VIEW}", name.to_ascii_lowercase()));
     }
-    if let Some(table) = private_table(template, &tokens) {
+    if let Some(table) = private_table(template, &tokens).filter(|_| by_table) {
         return Some(format!("{} is a table with settings or sessions by its name, and every visitor could read the passwords and keys that are kept there. {VIEW}", table.to_ascii_lowercase()));
     }
     // The columns of a second SELECT come under the names of the first one, a WITH may name them anew, and an INSERT writes them into others: the

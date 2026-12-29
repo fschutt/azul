@@ -23,7 +23,7 @@ fn shop(dir: &TempDir) {
 
 fn look(dir: &TempDir) -> Result<Halves, Failure> {
     let site = sitefile::read(dir.path(), VERSION, &Limits::default()).unwrap();
-    prepare(dir.path(), &site.meta)
+    prepare(dir.path(), &site.meta, false)
 }
 
 #[test]

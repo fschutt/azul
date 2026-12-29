@@ -304,18 +304,45 @@ pub fn tables_of(template: &str) -> Tables {
 /// [`tables_of`] for a text that is read already.
 #[must_use]
 pub fn tables_in(tokens: &[Token]) -> Tables {
+    let mut found: Vec<String> = Vec::new();
+    for place in places(tokens).unwrap_or_default() {
+        if !found.contains(&place.name) {
+            found.push(place.name);
+        }
+    }
+    if found.is_empty() || found.len() > MAX_TAGS {
+        Tables::Unknown
+    } else {
+        Tables::Known(found)
+    }
+}
+
+/// A place where a statement names a table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// The token with the name.
+    pub at: usize,
+    /// The name in lower case.
+    pub name: String,
+    /// The name of a database is before it.
+    pub is_qualified: bool,
+}
+
+/// Every place where a statement names a table, in their order; `None` when a table cannot be told ([`tables_of`]).
+#[must_use]
+pub fn places(tokens: &[Token]) -> Option<Vec<Place>> {
     let verb = verb(tokens);
     if !["SELECT", "INSERT", "REPLACE", "UPDATE", "DELETE"].contains(&verb) {
-        return Tables::Unknown;
+        return None;
     }
-    let mut found: Vec<String> = Vec::new();
+    let mut found: Vec<Place> = Vec::new();
     let mut levels = vec![Level::default()];
     let mut at = 0;
     while at < tokens.len() {
         let token = &tokens[at];
         let next = tokens.get(at + 1);
         at += 1;
-        let Some(level) = levels.last_mut() else { return Tables::Unknown };
+        let Some(level) = levels.last_mut() else { return None };
         if level.table {
             // Words between the verb and its table.
             if token.is(&["LOW_PRIORITY", "HIGH_PRIORITY", "DELAYED", "QUICK", "IGNORE", "INTO", "OR", "ROLLBACK", "ABORT", "FAIL", "REPLACE", "LATERAL"]) {
@@ -324,27 +351,24 @@ pub fn tables_in(tokens: &[Token]) -> Tables {
             level.table = false;
             match token {
                 Token::Word { text, .. } => {
-                    let mut name = text;
+                    let (mut name, first) = (text, at - 1);
                     while tokens.get(at) == Some(&Token::Dot) {
-                        let Some(Token::Word { text, .. }) = tokens.get(at + 1) else { return Tables::Unknown };
+                        let Some(Token::Word { text, .. }) = tokens.get(at + 1) else { return None };
                         name = text;
                         at += 2;
                     }
                     // `JSON_TABLE(...)`; `INSERT INTO a (b)` is no list.
                     if name.is_empty() || (level.list && tokens.get(at) == Some(&Token::Open)) || token.is(&["ONLY", "TABLE", "SELECT", "SET", "WHERE"]) {
-                        return Tables::Unknown;
+                        return None;
                     }
-                    let lower = name.to_ascii_lowercase();
-                    if !found.contains(&lower) {
-                        found.push(lower);
-                    }
+                    found.push(Place { at: at - 1, name: name.to_ascii_lowercase(), is_qualified: at - 1 > first });
                 }
                 // A subquery reads its own tables; `(a, b)` and `(a JOIN b)` go on with the list.
                 Token::Open => {
                     let query = next.is_some_and(|next| next.is(&["SELECT", "WITH", "VALUES"]));
                     levels.push(Level { list: !query, table: !query });
                 }
-                _ => return Tables::Unknown,
+                _ => return None,
             }
             continue;
         }
@@ -373,11 +397,7 @@ pub fn tables_in(tokens: &[Token]) -> Tables {
             _ => {}
         }
     }
-    if found.is_empty() || found.len() > MAX_TAGS || levels.last().is_some_and(|level| level.table) {
-        Tables::Unknown
-    } else {
-        Tables::Known(found)
-    }
+    (!levels.last().is_some_and(|level| level.table)).then_some(found)
 }
 
 /// [`tables_of`] with each name as its [`table_tag`].

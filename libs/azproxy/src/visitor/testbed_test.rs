@@ -83,7 +83,7 @@ impl SqlBackend for Database {
             (have, want) => have == want,
         };
         let rows: Vec<Vec<BindValue>> = self.rows.lock().unwrap().iter().filter(|row| wanted.as_ref().is_none_or(|column| same(&row[column.as_str()]))).take(most).map(|row| names.iter().map(|name| row[name.as_str()].clone()).collect()).collect();
-        Ok(QueryResult { columns: Vec::new(), rows, affected: 0, last_insert_id: None, truncated: false, found: None })
+        Ok(QueryResult { columns: Vec::new(), rows, affected: 0, last_insert_id: None, truncated: false, found: None, held: Vec::new() })
     }
 }
 

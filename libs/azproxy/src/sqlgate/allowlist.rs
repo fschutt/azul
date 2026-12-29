@@ -8,7 +8,10 @@
 //! template text in a map; the digest is computed once, when an entry is added, never per query. An entry that is disabled stays in
 //! the list and is refused.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use azlin_sdt::text::hex;
 use azul_crypto::{
@@ -16,6 +19,7 @@ use azul_crypto::{
     kdf,
 };
 
+use super::gives::{with_marks, Gives};
 use super::normalize::{normalize, Dialect, Limits, Normalized, Refusal, Slot, Value};
 use super::tokens::{tokens, verb, Token};
 
@@ -82,6 +86,22 @@ pub enum Rule {
     Set(String),
     /// The client's value must equal the claim of the token with this name.
     Check(String),
+    /// The client gives one of these.
+    OneOf(Vec<Value>),
+    /// The client gives a list of values: the slot is `(?+)`.
+    List,
+    /// A list of which each value is one of these.
+    ListOf(Vec<Value>),
+    /// The list is part of the approved statement.
+    FixedList(Vec<Value>),
+}
+
+impl Rule {
+    /// Whether a call carries nothing for the slot.
+    #[must_use]
+    pub fn is_fixed(&self) -> bool {
+        matches!(self, Rule::Fixed(_) | Rule::FixedList(_))
+    }
 }
 
 /// One approved statement.
@@ -98,6 +118,8 @@ pub struct Entry {
     pub template: String,
     /// One rule for each slot of the template.
     pub rules: Vec<Rule>,
+    /// Which rows and columns it gives. `None`: what the text says, all of it.
+    pub gives: Option<Arc<Gives>>,
     /// Where the proposal came from: `rewrite FILE:LINE`, `scan FILE:LINE`, `recorded`.
     pub origin: String,
 }
@@ -137,13 +159,23 @@ impl Entry {
         }
         let id = statement_id(&normalized.template);
         let handle = handle_of(site_key, &id)?;
-        Ok(Entry { id, handle, name: name.to_string(), alias: alias.to_string(), kind: Kind::guess(&normalized.template), template: normalized.template.clone(), rules, origin: origin.to_string() })
+        Ok(Entry { id, handle, name: name.to_string(), alias: alias.to_string(), kind: Kind::guess(&normalized.template), template: normalized.template.clone(), rules, gives: None, origin: origin.to_string() })
     }
 
-    /// How many values a rewritten call of this entry carries: one for each slot that is not fixed.
+    /// The statements that a call of this entry runs, with one value in each list: what a database can be asked to prepare.
+    #[must_use]
+    pub fn runs(&self) -> Vec<String> {
+        let sizes = vec![1; self.rules.len()];
+        match &self.gives {
+            Some(gives) => std::iter::once(gives.sql()).chain(gives.held().iter().map(String::as_str)).chain(gives.pages()).map(|sql| with_marks(sql, &sizes)).collect(),
+            None => vec![with_marks(&self.template, &sizes)],
+        }
+    }
+
+    /// How many values a rewritten call of this entry carries: one for each slot that is not fixed. A list is one of them, as a JSON text.
     #[must_use]
     pub fn call_arity(&self) -> usize {
-        self.rules.iter().filter(|rule| !matches!(rule, Rule::Fixed(_))).count()
+        self.rules.iter().filter(|rule| !rule.is_fixed()).count()
     }
 
     /// The text that the rewritten source sends: `CALL az_<handle>(?, ?)`.
@@ -184,6 +216,8 @@ pub enum Denied {
     /// A call with the wrong count or shape of arguments.
     Shape,
     Fixed { slot: usize },
+    /// The value is none of the ones that the entry takes.
+    Value { slot: usize },
     Bind { slot: usize },
     NoClaim { claim: String },
 }
@@ -199,6 +233,7 @@ impl Denied {
             Denied::TextOff => "AZ_DENIED_TEXT",
             Denied::Disabled => "AZ_DENIED_DISABLED",
             Denied::Fixed { .. } => "AZ_DENIED_FIXED",
+            Denied::Value { .. } => "AZ_DENIED_VALUE",
             Denied::Bind { .. } | Denied::NoClaim { .. } => "AZ_DENIED_BIND",
         }
     }
@@ -317,8 +352,7 @@ impl Allowlist {
     ///
     /// # Errors
     ///
-    /// [`Denied`] when texts are off, no entry has the template, a fixed value is another one, or a list of values is in the text (a call
-    /// carries none).
+    /// [`Denied`] when texts are off, no entry has the template, a fixed value is another one, or a list of values stands where the entry has none.
     pub fn call_of(&self, query: &Normalized) -> Result<(String, Vec<Slot>), Denied> {
         if !self.allow_text {
             return Err(Denied::TextOff);
@@ -331,8 +365,10 @@ impl Allowlist {
         for (slot, (rule, given)) in entry.rules.iter().zip(&query.slots).enumerate() {
             match (rule, given) {
                 (Rule::Fixed(fixed), Slot::One(value)) if fixed == value => {}
-                (Rule::Fixed(_), _) => return Err(Denied::Fixed { slot }),
-                (_, Slot::List(_)) => return Err(Denied::Shape),
+                (Rule::FixedList(fixed), Slot::List(values)) if fixed == values => {}
+                (Rule::Fixed(_) | Rule::FixedList(_), _) => return Err(Denied::Fixed { slot }),
+                (Rule::List | Rule::ListOf(_), Slot::List(list)) => values.push(Slot::List(list.clone())),
+                (Rule::List | Rule::ListOf(_), _) | (_, Slot::List(_)) => return Err(Denied::Shape),
                 (_, given) => values.push(given.clone()),
             }
         }
@@ -360,6 +396,7 @@ impl Allowlist {
         for (slot, rule) in entry.rules.iter().enumerate() {
             match rule {
                 Rule::Fixed(value) => args.push(Arg::Value(value.clone())),
+                Rule::FixedList(values) => args.push(Arg::List(values.clone())),
                 _ => {
                     let given = values.next().ok_or(Denied::Shape)?;
                     if matches!(given, Slot::List(_)) {
@@ -391,6 +428,14 @@ fn apply(rule: &Rule, given: &Slot, slot: usize, claims: &dyn Fn(&str) -> Option
         }
         (Rule::Check(name), Slot::Param) => Ok(Arg::FromExecute { check: Some(claim(name)?) }),
         (Rule::Set(_) | Rule::Check(_), Slot::List(_)) => Err(Denied::Bind { slot }),
+        (Rule::OneOf(_) | Rule::List | Rule::ListOf(_), Slot::Param) => Ok(Arg::FromExecute { check: None }),
+        (Rule::OneOf(allowed), Slot::One(value)) if allowed.contains(value) => Ok(Arg::Value(value.clone())),
+        (Rule::List, Slot::List(values)) => Ok(Arg::List(values.clone())),
+        (Rule::ListOf(allowed), Slot::List(values)) if values.iter().all(|value| allowed.contains(value)) => Ok(Arg::List(values.clone())),
+        (Rule::FixedList(fixed), Slot::List(values)) if fixed == values => Ok(Arg::List(values.clone())),
+        (Rule::OneOf(_) | Rule::ListOf(_), _) => Err(Denied::Value { slot }),
+        (Rule::List, _) => Err(Denied::Shape),
+        (Rule::FixedList(_), _) => Err(Denied::Fixed { slot }),
     }
 }
 
@@ -493,14 +538,34 @@ pub fn text_store_toml(entries: &[Entry]) -> String {
             .enumerate()
             .filter_map(|(slot, rule)| match rule {
                 Rule::Fixed(value) => Some(format!("{} = {}", slot + 1, toml_value(value))),
+                Rule::FixedList(values) => Some(format!("{} = {}", slot + 1, toml_values(values))),
                 _ => None,
             })
             .collect();
         if !fixed.is_empty() {
             text.push_str(&format!("fixed = {{ {} }}\n", fixed.join(", ")));
         }
+        let allowed: Vec<String> = entry
+            .rules
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, rule)| match rule {
+                Rule::OneOf(values) | Rule::ListOf(values) => Some(format!("{} = {}", slot + 1, toml_values(values))),
+                _ => None,
+            })
+            .collect();
+        if !allowed.is_empty() {
+            text.push_str(&format!("one_of = {{ {} }}\n", allowed.join(", ")));
+        }
+        if let Some(gives) = &entry.gives {
+            text.push_str(&format!("gives = {}\n", toml_string(gives.source())));
+        }
     }
     text
+}
+
+fn toml_values(values: &[Value]) -> String {
+    format!("[{}]", values.iter().map(toml_value).collect::<Vec<_>>().join(", "))
 }
 
 fn toml_value(value: &Value) -> String {

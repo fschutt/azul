@@ -17,7 +17,7 @@ export class Php {
   }
   async run(request) {
     calls.runs.push(request);
-    const answer = typeof next.answer === "function" ? next.answer(request) : next.answer;
+    const answer = typeof next.answer === "function" ? await next.answer(request) : next.answer;
     return { status: 200, headers: [["Content-Type", "text/html"]], body: new TextEncoder().encode("<html><head></head><body>x"), exit: 0, log: "", stopped: null, ...answer };
   }
 }

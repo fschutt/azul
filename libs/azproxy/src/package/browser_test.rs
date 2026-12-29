@@ -64,12 +64,12 @@ fn code_in(refused: &SdtError) -> String {
     refused.detail.rsplit(' ').next().unwrap().to_string()
 }
 
-fn package(dir: &Path, text: &str, public: &[String], statements: &[String], agreed: Option<&str>, settings_table_ok: bool) -> azlin_sdt::Result<Added> {
+fn package(dir: &Path, text: &str, public: &[String], statements: &[String], agreed: Option<&str>, reads_have_rules: bool) -> azlin_sdt::Result<Added> {
     put(dir, sitefile::FILE, text);
     let meta = sitefile::parse(text, PROGRAM).unwrap_or_else(|error| panic!("{error}\n{text}")).meta;
     let found = walk(&dir.join("app"), &Excludes::default(), &[], &SdtLimits::default()).unwrap();
     let source = Here(Parts { kit: kit(&dir.join("kit")), statements: statements.to_vec() });
-    BrowserPhp { source: &source, public, settings_table_ok, agreed }.add(&meta, &found.files, &BTreeMap::from([("/css/a.css".to_string(), 2)]), &SdtLimits::default())
+    BrowserPhp { source: &source, public, reads_have_rules, agreed }.add(&meta, &found.files, &BTreeMap::from([("/css/a.css".to_string(), 2)]), &SdtLimits::default())
 }
 
 /// The names in the archive, with the bytes of the ones that are in it.
@@ -473,7 +473,7 @@ fn the_package_has_the_files_and_the_server_puts_the_page_script_into_its_pages(
     put(dir.path(), sitefile::FILE, &site_file(ROUTES));
     let source = Here(Parts { kit: kit(&dir.path().join("kit")), statements: Vec::new() });
     let code = code_in(&package(dir.path(), &site_file(ROUTES), &[], &[], None, false).unwrap_err());
-    let browser = BrowserPhp { source: &source, public: &[], settings_table_ok: false, agreed: Some(&code) };
+    let browser = BrowserPhp { source: &source, public: &[], reads_have_rules: false, agreed: Some(&code) };
     let out = dir.path().join("x.sdt");
     let request = pack::Request { folder: dir.path(), out: &out, version: None, allow: &[], now: 1_800_000_000, until: None, generator: "azproxy 0.3.0", program_version: PROGRAM, browser: Some(&browser) };
     let owner = OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap();

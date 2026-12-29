@@ -289,13 +289,15 @@ pub struct QueryResult {
     /// How many rows there are without `LIMIT`, when the statement asked for it (`SQL_CALC_FOUND_ROWS`, which WordPress uses for its pages).
     /// It is asked on the same connection, right after the statement.
     pub found: Option<u64>,
+    /// The names of the rows that are there and are held back ([`crate::sqlgate::gives`]): whoever needs one asks the server for the page.
+    pub held: Vec<String>,
 }
 
 impl QueryResult {
     /// Result for a write/command that returned no rows.
     #[must_use]
     pub fn empty_ok(affected: u64, last_insert_id: Option<u64>) -> QueryResult {
-        QueryResult { columns: Vec::new(), rows: Vec::new(), affected, last_insert_id, truncated: false, found: None }
+        QueryResult { columns: Vec::new(), rows: Vec::new(), affected, last_insert_id, truncated: false, found: None, held: Vec::new() }
     }
 
     /// Enforces the per-statement row cap.
@@ -356,6 +358,9 @@ impl QueryResult {
         if let Some(found) = self.found {
             obj["found_rows"] = json!(found);
         }
+        if !self.held.is_empty() {
+            obj["held"] = json!(self.held);
+        }
         if cached {
             obj["cached"] = json!(true);
         }
@@ -392,7 +397,8 @@ impl QueryResult {
         let last_insert_id = obj.get("last_insert_id").and_then(Json::as_u64);
         let truncated = obj.get("truncated").and_then(Json::as_bool).unwrap_or(false);
         let found = obj.get("found_rows").and_then(Json::as_u64);
-        Ok(QueryResult { columns, rows, affected, last_insert_id, truncated, found })
+        let held = obj.get("held").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(str::to_string).collect();
+        Ok(QueryResult { columns, rows, affected, last_insert_id, truncated, found, held })
     }
 }
 

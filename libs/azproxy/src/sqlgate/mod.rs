@@ -16,6 +16,7 @@ pub mod allowlist;
 pub mod burst;
 pub mod classify;
 pub mod effect;
+pub mod gives;
 pub mod normalize;
 pub mod resultcache;
 pub mod settings;

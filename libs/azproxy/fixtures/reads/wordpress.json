@@ -1,0 +1,161 @@
+{
+  "format": "azproxy-reads-1",
+  "tables": {
+    "{prefix}options": {
+      "columns": ["option_id", "option_name", "option_value", "autoload"],
+      "named": {
+        "name": "option_name",
+        "value": "option_value",
+        "asks_again": true,
+        "give": {
+          "active_plugins": true, "avatar_default": true, "avatar_rating": true, "blog_charset": true, "blog_public": true, "blogdescription": true, "blogname": true, "category_base": true,
+          "category_children": true, "close_comments_days_old": true, "close_comments_for_old_posts": true, "comment_order": true, "comment_registration": true, "comments_per_page": true,
+          "date_format": true, "db_version": true, "default_category": true, "default_comment_status": true, "default_comments_page": true, "default_ping_status": true, "default_post_format": true,
+          "finished_splitting_shared_terms": true, "gmt_offset": true, "hack_file": true, "home": true, "html_type": true, "image_default_align": true, "image_default_link_type": true, "image_default_size": true,
+          "large_size_h": true, "large_size_w": true, "link_manager_enabled": true, "links_updated_date_format": true, "medium_large_size_h": true, "medium_large_size_w": true, "medium_size_h": true,
+          "medium_size_w": true, "page_comments": true, "page_for_posts": true, "page_on_front": true, "permalink_structure": true, "posts_per_page": true, "posts_per_rss": true,
+          "require_name_email": true, "rewrite_rules": true, "rss_use_excerpt": true, "show_avatars": true, "show_comments_cookies_opt_in": true, "show_on_front": true, "sidebars_widgets": true,
+          "site_icon": true, "site_logo": true, "siteurl": true, "start_of_week": true, "sticky_posts": true, "stylesheet": true, "tag_base": true, "template": true, "theme_switched": true,
+          "thread_comments": true, "thread_comments_depth": true, "thumbnail_crop": true, "thumbnail_size_h": true, "thumbnail_size_w": true, "time_format": true, "timezone_string": true,
+          "upload_path": true, "upload_url_path": true, "uploads_use_yearmonth_folders": true, "use_balanceTags": true, "use_smilies": true, "users_can_register": true,
+          "wp_attachment_pages_enabled": true, "wp_page_for_privacy_policy": true, "wp_random_base": true, "WPLANG": true,
+          "theme_mods_{theme}": { "give": ["custom_css_post_id", "custom_logo", "nav_menu_locations"], "unused": [] },
+          "widget_archives": true, "widget_block": true, "widget_calendar": true, "widget_categories": true, "widget_custom_html": true, "widget_media_audio": true, "widget_media_gallery": true,
+          "widget_media_image": true, "widget_media_video": true, "widget_meta": true, "widget_nav_menu": true, "widget_pages": true, "widget_recent-comments": true, "widget_recent-posts": true,
+          "widget_rss": true, "widget_search": true, "widget_tag_cloud": true, "widget_text": true,
+          "wp_calendar_block_has_published_posts": true,
+          "_transient_wp_core_block_css_files": true, "_transient_wp_styles_for_blocks": true,
+          "_site_transient_wp_theme_files_patterns-{patterns}": true, "_site_transient_timeout_wp_theme_files_patterns-{patterns}": true
+        },
+        "unused": ["cron", "{prefix}user_roles"]
+      }
+    },
+    "{prefix}posts": {
+      "columns": [
+        "ID", "post_author", "post_date", "post_date_gmt", "post_content", "post_title", "post_excerpt", "post_status", "comment_status", "ping_status", "post_name", "post_modified",
+        "post_modified_gmt", "post_parent", "guid", "menu_order", "post_type", "post_mime_type", "comment_count"
+      ],
+      "blank": ["post_password", "to_ping", "pinged"],
+      "marked": ["post_content_filtered"],
+      "rows": "post_status = 'publish' AND post_password = '' AND post_type IN ('post', 'page', 'wp_template', 'wp_template_part', 'wp_global_styles', 'wp_navigation')",
+      "held": "post_status = 'publish' AND post_password <> '' AND post_type IN ('post', 'page')",
+      "known": ["ID", "post_author", "post_date", "post_date_gmt", "post_title", "post_status", "post_name", "post_parent", "menu_order", "post_type"]
+    },
+    "{prefix}postmeta": {
+      "columns": ["meta_id", "post_id", "meta_key", "meta_value"],
+      "rows": "post_id IN (SELECT ID FROM {prefix}posts WHERE post_status = 'publish' AND post_password = '')",
+      "named": {
+        "name": "meta_key",
+        "value": "meta_value",
+        "give": { "_thumbnail_id": true, "_wp_page_template": true, "footnotes": true },
+        "unused": ["_edit_last", "_edit_lock", "_encloseme", "_pingme", "_wp_old_date", "_wp_old_slug"]
+      }
+    },
+    "{prefix}users": {
+      "columns": ["ID", "user_nicename", "user_url", "user_registered", "user_status", "display_name"],
+      "marked": ["user_login", "user_pass", "user_email", "user_activation_key"],
+      "rows": "ID IN (SELECT post_author FROM {prefix}posts WHERE post_status = 'publish' AND post_password = '')"
+    },
+    "{prefix}usermeta": {
+      "columns": ["umeta_id", "user_id", "meta_key", "meta_value"],
+      "rows": "user_id IN (SELECT post_author FROM {prefix}posts WHERE post_status = 'publish' AND post_password = '')",
+      "named": {
+        "name": "meta_key",
+        "value": "meta_value",
+        "give": { "nickname": true, "first_name": true, "last_name": true, "description": true },
+        "unused": [
+          "rich_editing", "syntax_highlighting", "infinite_scrolling", "comment_shortcuts", "admin_color", "use_ssl", "show_admin_bar_front", "locale", "{prefix}capabilities", "{prefix}user_level",
+          "dismissed_wp_pointers", "show_welcome_panel", "session_tokens", "{prefix}user-settings", "{prefix}user-settings-time", "{prefix}dashboard_quick_press_last_post_id",
+          "{prefix}persisted_preferences", "community-events-location", "default_password_nag"
+        ]
+      }
+    },
+    "{prefix}terms": {
+      "columns": ["term_id", "name", "slug", "term_group"],
+      "rows": "term_id IN (SELECT term_id FROM {prefix}term_taxonomy WHERE taxonomy IN ('category', 'post_tag', 'post_format', 'wp_theme', 'wp_template_part_area'))"
+    },
+    "{prefix}term_taxonomy": {
+      "columns": ["term_taxonomy_id", "term_id", "taxonomy", "description", "parent", "count"],
+      "rows": "taxonomy IN ('category', 'post_tag', 'post_format', 'wp_theme', 'wp_template_part_area')"
+    },
+    "{prefix}term_relationships": {
+      "columns": ["object_id", "term_taxonomy_id", "term_order"],
+      "rows": "object_id IN (SELECT ID FROM {prefix}posts WHERE post_status = 'publish' AND post_password = '')"
+    },
+    "{prefix}comments": {
+      "columns": [
+        "comment_ID", "comment_post_ID", "comment_author", "comment_author_url", "comment_date", "comment_date_gmt", "comment_content", "comment_karma", "comment_approved", "comment_type",
+        "comment_parent", "user_id"
+      ],
+      "blank": ["comment_author_email"],
+      "marked": ["comment_author_IP", "comment_agent"],
+      "rows": "comment_approved = '1' AND comment_type IN ('comment', '') AND comment_author_email = '' AND comment_post_ID IN (SELECT ID FROM {prefix}posts WHERE post_status = 'publish' AND post_password = '')",
+      "held": "comment_approved = '1' AND comment_type IN ('comment', '') AND comment_author_email <> '' AND comment_post_ID IN (SELECT ID FROM {prefix}posts WHERE post_status = 'publish' AND post_password = '')",
+      "known": ["comment_ID", "comment_post_ID", "comment_date", "comment_date_gmt", "comment_approved", "comment_type", "comment_parent"]
+    }
+  },
+  "statements": [
+    { "name": "settings", "sql": "SELECT option_name, option_value FROM {prefix}options WHERE autoload IN ( 'yes', 'on', 'auto-on', 'auto' )" },
+    { "name": "setting", "sql": "SELECT option_value FROM {prefix}options WHERE option_name = ? LIMIT 1" },
+    { "name": "settings-by-name", "sql": "SELECT option_name, option_value FROM {prefix}options WHERE option_name IN (?+)" },
+    { "name": "posts-by-id", "sql": "SELECT {prefix}posts.* FROM {prefix}posts WHERE ID IN (?+)", "rows": "each" },
+    {
+      "name": "page-by-path",
+      "sql": "SELECT ID, post_name, post_parent, post_type FROM {prefix}posts WHERE post_name IN (?+) AND post_type IN ('page','attachment') ORDER BY post_status = 'publish' DESC, post_status IN ('draft', 'pending', 'auto-draft') ASC, ID ASC"
+    },
+    {
+      "name": "post-by-name",
+      "sql": "SELECT {prefix}posts.* FROM {prefix}posts WHERE 1=1 AND {prefix}posts.post_name = ? AND {prefix}posts.post_type = ? ORDER BY {prefix}posts.post_date DESC",
+      "values": { "4": ["post", "page"] },
+      "rows": "one"
+    },
+    {
+      "name": "newest-posts",
+      "sql": "SELECT SQL_CALC_FOUND_ROWS {prefix}posts.ID FROM {prefix}posts WHERE 1=1 AND (({prefix}posts.post_type = 'post' AND ({prefix}posts.post_status = 'publish'))) ORDER BY {prefix}posts.post_date DESC LIMIT ?, ?"
+    },
+    {
+      "name": "newest-posts-but",
+      "sql": "SELECT SQL_CALC_FOUND_ROWS {prefix}posts.ID FROM {prefix}posts WHERE 1=1 AND {prefix}posts.ID NOT IN (?+) AND (({prefix}posts.post_type = 'post' AND ({prefix}posts.post_status = 'publish'))) ORDER BY {prefix}posts.post_date DESC LIMIT ?, ?"
+    },
+    {
+      "name": "all-pages",
+      "sql": "SELECT {prefix}posts.* FROM {prefix}posts WHERE 1=1 AND {prefix}posts.post_type = 'page' AND (({prefix}posts.post_status = 'publish')) ORDER BY {prefix}posts.menu_order ASC, {prefix}posts.post_title ASC"
+    },
+    {
+      "name": "newest-of-a-type",
+      "sql": "SELECT {prefix}posts.ID FROM {prefix}posts WHERE 1=1 AND {prefix}posts.post_type = ? AND (({prefix}posts.post_status = 'publish')) ORDER BY {prefix}posts.post_date DESC LIMIT ?, ?",
+      "values": { "3": ["wp_navigation"] }
+    },
+    {
+      "name": "templates-of-no-term",
+      "sql": "SELECT {prefix}posts.ID FROM {prefix}posts WHERE 1=1 AND {prefix}posts.post_name IN (?+) AND ( 0 = 1 ) AND {prefix}posts.post_type = ? AND (({prefix}posts.post_status = 'publish')) GROUP BY {prefix}posts.ID ORDER BY {prefix}posts.post_date DESC LIMIT ?, ?",
+      "values": { "6": ["wp_template", "wp_template_part"] }
+    },
+    {
+      "name": "styles-of-no-term",
+      "sql": "SELECT {prefix}posts.ID FROM {prefix}posts WHERE 1=1 AND ( 0 = 1 ) AND {prefix}posts.post_type = 'wp_global_styles' AND (({prefix}posts.post_status = 'publish')) GROUP BY {prefix}posts.ID ORDER BY {prefix}posts.post_date DESC LIMIT ?, ?"
+    },
+    { "name": "notes-of-posts", "sql": "SELECT post_id, meta_key, meta_value FROM {prefix}postmeta WHERE post_id IN (?+) ORDER BY meta_id ASC" },
+    { "name": "notes-of-people", "sql": "SELECT user_id, meta_key, meta_value FROM {prefix}usermeta WHERE user_id IN (?+) ORDER BY umeta_id ASC" },
+    { "name": "people-by-id", "sql": "SELECT * FROM {prefix}users WHERE ID IN (?+)", "rows": "each" },
+    {
+      "name": "terms-of-posts",
+      "sql": "SELECT DISTINCT t.term_id, tr.object_id FROM {prefix}terms AS t INNER JOIN {prefix}term_taxonomy AS tt ON t.term_id = tt.term_id INNER JOIN {prefix}term_relationships AS tr ON tr.term_taxonomy_id = tt.term_taxonomy_id WHERE tt.taxonomy IN ('category', 'post_tag', 'post_format') AND tr.object_id IN (?+) ORDER BY t.name ASC"
+    },
+    { "name": "terms-by-id", "sql": "SELECT t.*, tt.* FROM {prefix}terms AS t INNER JOIN {prefix}term_taxonomy AS tt ON t.term_id = tt.term_id WHERE t.term_id IN (?+)", "rows": "each" },
+    {
+      "name": "term-by-name",
+      "sql": "SELECT t.term_id FROM {prefix}terms AS t INNER JOIN {prefix}term_taxonomy AS tt ON t.term_id = tt.term_id WHERE tt.taxonomy IN (?+) AND t.name IN (?+) LIMIT 1",
+      "values": { "1": ["wp_theme"] }
+    },
+    {
+      "name": "comments-of-a-post",
+      "sql": "SELECT SQL_CALC_FOUND_ROWS {prefix}comments.comment_ID FROM {prefix}comments WHERE ( comment_approved = '1' ) AND comment_post_ID = ? AND comment_type NOT IN ('note', 'reaction') AND comment_parent = 0 ORDER BY {prefix}comments.comment_date_gmt ASC, {prefix}comments.comment_ID ASC"
+    },
+    {
+      "name": "answers-to-comments",
+      "sql": "SELECT {prefix}comments.comment_ID FROM {prefix}comments WHERE ( comment_approved = '1' ) AND comment_post_ID = ? AND comment_parent IN (?+) AND comment_type NOT IN ('note', 'reaction') ORDER BY {prefix}comments.comment_date_gmt ASC, {prefix}comments.comment_ID ASC"
+    },
+    { "name": "comments-by-id", "sql": "SELECT {prefix}comments.* FROM {prefix}comments WHERE comment_ID IN (?+)", "rows": "each" }
+  ]
+}

@@ -433,7 +433,7 @@ pub fn look(cfg: &RelayConfig, root: &Path, host: &str) -> Health {
                 left.push(unasked(format!("{} more statements were not asked: the time was over", list.len() - at)));
                 break;
             }
-            match pool.prepare(&entry.template) {
+            match entry.runs().iter().try_for_each(|sql| pool.prepare(sql).map(|_| ())) {
                 Err(error) if error.is_connection_error() => {
                     left.push(unasked(format!("{} statements were not asked, because the connection to the database broke: {error}", list.len() - at)));
                     break;
@@ -617,6 +617,9 @@ fn add(parsed: &Parsed, env: &Env, host: &str, out: &mut dyn Write) -> Result<i3
     if !azlin_sdt::sitefile::present(folder) {
         return Err(Failure::usage(format!("relay add: {} has no azproxy.json: give the folder of the site", folder.display())));
     }
+    if let Some(file) = parsed.value("reads") {
+        return add_reads(parsed, env, host, folder, Path::new(file), out);
+    }
     let name = need(parsed, "name", "add")?;
     if name.is_empty() || name.len() > 64 || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
         return Err(Failure::usage("relay add: --name is of letters, digits, _ and -"));
@@ -627,7 +630,7 @@ fn add(parsed: &Parsed, env: &Env, host: &str, out: &mut dyn Write) -> Result<i3
         (None, None) => return Err(Failure::usage("relay add: give the SQL on the standard input or with --file PATH")),
     };
     let sql = std::str::from_utf8(&sql).map_err(|_| Failure::usage("relay add: the SQL is not UTF-8 text"))?;
-    let engine = parsed.value("engine").map_or(Some(BackendKind::MySql), |word| BackendKind::from_word(word).filter(|_| ENGINES.contains(&word))).ok_or_else(|| Failure::usage(format!("relay add: --engine is one of {}", ENGINES.join(", "))))?;
+    let engine = engine_of_add(parsed)?;
     let key = crate::package::site_key(&crate::cli::home_of(env)?, host, &mut azul_crypto::rng::OsRng)?;
     let (entry, left_out) = store::add_to_folder(folder, sql, name, engine, &key).map_err(refused)?;
     let shown = crate::sqlgate::settings::shown(&entry.template);
@@ -641,6 +644,44 @@ fn add(parsed: &Parsed, env: &Env, host: &str, out: &mut dyn Write) -> Result<i3
     }
     say(out, &format!("{name}: handle {}, a {} with {} values\n", entry.handle, entry.kind.word(), entry.call_arity()))?;
     say(out, &format!("Every visitor can run it and read what it gives: {shown}\n"))?;
+    say(out, &format!("Next: azproxy relay push-statements --site {host} --folder {} --network NAME, then package and deploy the site\n", folder.display()))?;
+    Ok(exit::OK)
+}
+
+fn engine_of_add(parsed: &Parsed) -> Result<BackendKind, Failure> {
+    parsed.value("engine").map_or(Some(BackendKind::MySql), |word| BackendKind::from_word(word).filter(|_| ENGINES.contains(&word))).ok_or_else(|| Failure::usage(format!("relay add: --engine is one of {}", ENGINES.join(", "))))
+}
+
+/// `relay add --reads`: approves the reads of an app, with what everybody may read of its tables ([`super::filter`]).
+fn add_reads(parsed: &Parsed, env: &Env, host: &str, folder: &Path, file: &Path, out: &mut dyn Write) -> Result<i32, Failure> {
+    if parsed.has("name") || parsed.has("file") {
+        return Err(Failure::usage("relay add: --reads names its statements itself: leave --name and --file out"));
+    }
+    let mut words = std::collections::BTreeMap::new();
+    for word in parsed.values("set") {
+        let (name, value) = word.split_once('=').ok_or_else(|| Failure::usage(format!("relay add: --set {word} is not WORD=VALUE")))?;
+        words.insert(name.to_string(), value.to_string());
+    }
+    let text = perm::read_capped(file, super::filter::MOST_BYTES as u64)?;
+    let text = std::str::from_utf8(&text).map_err(|_| Failure::usage(format!("relay add: {} is not UTF-8 text", file.display())))?;
+    let engine = engine_of_add(parsed)?;
+    let key = crate::package::site_key(&crate::cli::home_of(env)?, host, &mut azul_crypto::rng::OsRng)?;
+    let entries = super::filter::entries(text, &words, store::dialect_of(engine), &key).map_err(refused)?;
+    let left_out = store::add_entries_to_folder(folder, &entries, engine).map_err(refused)?;
+    let shown = |entry: &crate::sqlgate::allowlist::Entry| entry.gives.as_ref().map_or_else(String::new, |gives| gives.shown());
+    if parsed.has("json") {
+        let refused: Vec<Value> = left_out.iter().map(|one| json!({ "name": one.name, "handle": one.handle, "why": one.why })).collect();
+        let rows: Vec<Value> = entries.iter().map(|entry| json!({ "name": entry.name, "handle": entry.handle, "params": entry.call_arity(), "shows": shown(entry) })).collect();
+        say(out, &crate::json::pretty(&json!({ "ok": true, "reads": rows, "refused": refused })))?;
+        return Ok(exit::OK);
+    }
+    for one in &left_out {
+        say(out, &format!("{} ({}) stays as it is written and cannot run: it {}\n", one.name, one.handle, one.why))?;
+    }
+    for entry in &entries {
+        say(out, &format!("{}: {}\n", entry.name, shown(entry)))?;
+    }
+    say(out, &format!("Every visitor can read this, and nothing else of the database. {} reads are approved.\n", entries.len()))?;
     say(out, &format!("Next: azproxy relay push-statements --site {host} --folder {} --network NAME, then package and deploy the site\n", folder.display()))?;
     Ok(exit::OK)
 }

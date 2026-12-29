@@ -101,7 +101,7 @@ impl Drop for FakeTransaction {
 }
 
 pub fn rows(columns: &[&str], rows: Vec<Vec<BindValue>>) -> QueryResult {
-    QueryResult { columns: columns.iter().map(|name| Column { name: (*name).into(), org_name: (*name).into(), sql_type: "VARCHAR".into() }).collect(), rows, affected: 0, last_insert_id: None, truncated: false, found: None }
+    QueryResult { columns: columns.iter().map(|name| Column { name: (*name).into(), org_name: (*name).into(), sql_type: "VARCHAR".into() }).collect(), rows, affected: 0, last_insert_id: None, truncated: false, found: None, held: Vec::new() }
 }
 
 /// The statements of the site: a read, a write of the visitor's own rows, and one with a value in its text.

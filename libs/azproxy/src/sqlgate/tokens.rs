@@ -102,6 +102,12 @@ pub fn tokens(text: &str) -> Vec<Token> {
     placed(text, GATE).into_iter().map(|(token, _)| token).collect()
 }
 
+/// [`placed`] by the rules of the gate, for a text of [`super::normalize::normalize`].
+#[must_use]
+pub fn placed_by_the_gate(text: &str) -> Vec<(Token, Range<usize>)> {
+    placed(text, GATE)
+}
+
 /// The tokens of `text` as `rules` read them, each with its place in it: the bytes from its first to its last, quotes included.
 #[must_use]
 pub fn placed(text: &str, rules: Rules) -> Vec<(Token, Range<usize>)> {

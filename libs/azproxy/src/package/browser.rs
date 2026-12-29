@@ -13,10 +13,11 @@
 //! the packager stops when the value of a secret is in a file that goes out. The admin area of WordPress is not here (only the functions of
 //! `wp-admin/includes`, which its own front pages load).
 //!
-//! **A CMS stays on the server** ([`Code::settings_table`]). WordPress, Drupal, Joomla and phpBB keep all their settings in one table, the passwords
+//! **A CMS stays on the server until its reads have rules** ([`Code::settings_table`]). WordPress, Drupal, Joomla and phpBB keep all their settings in one table, the passwords
 //! and keys of plugins among them, and the first query of every page reads that table whole. The relay hides columns and no rows, so whoever lets
-//! the pages of such a site run in the browser gives every visitor these passwords. That holds until the relay can leave rows out. For every
-//! other system the relay itself refuses the statements that read such a table ([`crate::sqlgate::settings`]).
+//! the pages of such a site run in the browser gives every visitor these passwords. It goes out when every approved statement of the site says
+//! which rows and columns it gives ([`crate::sqlgate::gives`]): then a page that needs another row is made by the server. For every other system
+//! the relay itself refuses the statements that read such a table ([`crate::sqlgate::settings`]).
 //!
 //! **Nobody publishes his code by accident.** The scan knows the usual forms of a secret and no others, so a script of the site with settings in
 //! its name, one that opens a database or a mail account, and one with a text beside a name like `$dbpass` stay as well ([`doubts`]), until the
@@ -210,8 +211,9 @@ pub struct BrowserPhp<'a> {
     /// What the scan finds and is public by design (`--secret-ok`). `allow` of the site file is another thing: it says that a file may be in the
     /// package, and the package is on the server.
     pub public: &'a [String],
-    /// Whether a CMS goes out as well (see the head of this module). Only the tests say so.
-    pub settings_table_ok: bool,
+    /// Whether every approved statement says which rows it gives ([`crate::sqlgate::gives`]). Then a CMS goes out as well (see the head of this
+    /// module).
+    pub reads_have_rules: bool,
     /// `--public-code`: what the person said to the list of the scripts ([`agreement_to`]).
     pub agreed: Option<&'a str>,
 }
@@ -224,8 +226,8 @@ impl ForBrowser for BrowserPhp<'_> {
         if let Some(why) = site.not_for_a_browser() {
             return Ok(stays(why));
         }
-        if let Some(name) = site.settings_table().filter(|_| !self.settings_table_ok) {
-            return Ok(stays(&format!("every page of {name} reads all its settings from the database, the passwords and keys of its plugins too, and a visitor could read what the PHP in the browser reads")));
+        if let Some(name) = site.settings_table().filter(|_| !self.reads_have_rules) {
+            return Ok(stays(&format!("every page of {name} reads all its settings from the database, the passwords and keys of its plugins too, and a visitor could read what the PHP in the browser reads. Say first what everybody may read: azproxy relay add --reads FILE")));
         }
         let parts = match self.source.parts()? {
             Answer::Parts(parts) => parts,
@@ -716,7 +718,8 @@ impl<'a> Code<'a> {
     }
 
     /// What runs before each script in the browser. WordPress writes tokens into some forms; one that a browser makes is good for nothing, so a
-    /// page that has one says that it needs the server.
+    /// page that has one says that it needs the server. The jobs of the site run on the server and are held back, so WordPress would plan them all
+    /// again in each page: it is told that they are planned.
     fn prelude(&self) -> String {
         let old = self.settings().into_iter().find(|(name, _)| name == "auto_prepend_file").map_or_else(String::new, |(_, path)| format!("require {};\n", php_string(&path)));
         let tokens = if self.wordpress {
@@ -729,6 +732,7 @@ ob_start(static function (string $azHtml): string {
     }
     return $azHtml;
 });
+$GLOBALS['wp_filter']['pre_schedule_event'][10][] = ['function' => static fn() => true, 'accepted_args' => 0];
 "
         } else {
             ""

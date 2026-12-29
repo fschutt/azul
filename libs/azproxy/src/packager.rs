@@ -41,6 +41,7 @@ use crate::{
         browser::{Answer, BrowserPhp, Kit, Parts, PartsSource},
         project::{self, Look, Wanted},
     },
+    sqlgate::allowlist::Entry,
 };
 
 /// The program version that `[build]` and `min_azproxy` are checked against.
@@ -247,12 +248,18 @@ pub struct PhpRequest<'a> {
     pub agreed: Option<&'a str>,
 }
 
-/// What the approved statements of the folder of a site show to every visitor, one line each.
+/// What the approved statements of a site show to every visitor, one line each.
+fn statements_shown(entries: &[Entry]) -> Vec<String> {
+    let shown = |entry: &Entry| entry.gives.as_ref().map_or_else(|| crate::sqlgate::settings::shown(&entry.template), |gives| gives.shown());
+    entries.iter().map(|entry| format!("{} ({}): {}", entry.name, entry.kind.word(), shown(entry))).collect()
+}
+
+/// The approved statements of the folder of a site.
 ///
 /// # Errors
 ///
 /// A refusal (2) for a list that cannot be read, and for a statement that no visitor may run.
-fn statements_shown(folder: &Path) -> Result<Vec<String>, Failure> {
+fn statements_of(folder: &Path) -> Result<Vec<Entry>, Failure> {
     let refused = |why: String| Failure::new(exit::REFUSED, "sdt-pack-statements", why);
     let Some(list) = azlin_sdt::statements::read_folder(folder).map_err(|error| failure(&error))? else { return Ok(Vec::new()) };
     let list = String::from_utf8_lossy(&list).into_owned();
@@ -261,8 +268,7 @@ fn statements_shown(folder: &Path) -> Result<Vec<String>, Failure> {
         return Err(refused(format!("{} has a list of approved statements and no {}, so nobody can see what they show to every visitor: put it beside the list", folder.display(), azlin_sdt::statements::TEXT_FILE)));
     }
     let texts = fs::read_to_string(&texts).map_err(|error| Failure::io(&texts.display().to_string(), &error))?;
-    let entries = crate::relay::store::parse_entries(&list, &texts, None).map_err(|why| refused(format!("{}: {why}", folder.display())))?;
-    Ok(entries.iter().map(|entry| format!("{} ({}): {}", entry.name, entry.kind.word(), crate::sqlgate::settings::shown(&entry.template))).collect())
+    crate::relay::store::parse_entries(&list, &texts, None).map_err(|why| refused(format!("{}: {why}", folder.display())))
 }
 
 /// The runtime and the statements of a folder, looked for when the packager asks. A failure of it is kept whole, because the packager hands on
@@ -279,7 +285,7 @@ impl PartsSource for Asked<'_> {
         let found = match self.runtime {
             Runtime::NobodyToAsk => return Ok(Answer::Stays("a deploy key cannot say yes to the code that every visitor could read. Deploy from your computer when it is to run in the browser")),
             runtime => php_kit(runtime).and_then(|kit| match kit {
-                Some(kit) => Ok(Answer::Parts(Box::new(Parts { kit, statements: statements_shown(self.folder)? }))),
+                Some(kit) => Ok(Answer::Parts(Box::new(Parts { kit, statements: statements_shown(&statements_of(self.folder)?) }))),
                 None => Ok(Answer::Stays("there is no PHP runtime for the browser: this program can check no release, or the release has none")),
             }),
         };
@@ -359,9 +365,11 @@ fn package_as(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, keys
     // The folder is looked at before the owner's keys are asked for: a folder that has no azproxy.json needs no key.
     let site = sitefile::read(request.folder, PROGRAM_VERSION, limits).map_err(|error| failure(&error))?;
     crate::package::closed::look(request.folder, &site.meta, limits)?;
-    let halves = crate::package::functions::prepare(request.folder, &site.meta)?;
+    // A list that cannot be read is a reason to stop only for a site that uses it in the browser, which reads it again and says so.
+    let reads_have_rules = statements_of(request.folder).is_ok_and(|entries| !entries.is_empty() && entries.iter().all(|entry| entry.gives.is_some()));
+    let halves = crate::package::functions::prepare(request.folder, &site.meta, reads_have_rules)?;
     let asked_for = Asked { folder: request.folder, runtime: &request.php.runtime, failed: RefCell::new(None) };
-    let browser = BrowserPhp { source: &asked_for, public: request.php.public, settings_table_ok: false, agreed: request.php.agreed };
+    let browser = BrowserPhp { source: &asked_for, public: request.php.public, reads_have_rules, agreed: request.php.agreed };
     let until = match request.valid_days {
         Some(days) if (1..=MAX_VALID_DAYS).contains(&days) => Some(request.now.saturating_add(days * 86_400)),
         Some(_) => return Err(Failure::usage(format!("--valid-days is a number of days from 1 to {MAX_VALID_DAYS}"))),

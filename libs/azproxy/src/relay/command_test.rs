@@ -302,3 +302,25 @@ fn a_part_that_is_left_stands_in_the_line_in_the_json_and_in_the_status() {
     assert_eq!(told(&parsed, &mut Vec::new(), "2 statements", Vec::new()).unwrap(), 0);
     assert!(String::from_utf8(out).unwrap().contains("statements-fail"));
 }
+
+#[test]
+fn the_reads_of_an_app_are_approved_from_one_file() {
+    let dir = TempDir::new("relay-cmd-reads");
+    let folder = dir.path().join("r/site");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("azproxy.json"), r#"{ "format": 3, "site": { "name": "P", "hosts": ["wp.example.org"], "kind": "static" }, "package": { "root": "app" } }"#).unwrap();
+    std::fs::write(dir.path().join("r/reads.json"), include_str!("../../fixtures/reads/wordpress.json")).unwrap();
+    let line = "relay add --site wp.example.org --folder ROOT/site --reads ROOT/reads.json";
+
+    let (code, _, err) = go(&dir, None, line);
+    assert!(code != exit::OK && err.contains("prefix"), "a word that is not given is named: {err}");
+    assert!(!folder.join("statements.toml").exists(), "nothing is approved by a refused file");
+
+    let words = "--set prefix=wp_ --set theme=ipsum --set patterns=5985820ea76d9f493353520450017597";
+    let (code, out, err) = go(&dir, None, &format!("{line} {words}"));
+    assert_eq!(code, exit::OK, "{err}");
+    assert!(out.contains("Every visitor can read this, and nothing else of the database"), "{out}");
+
+    let (code, _, err) = go(&dir, None, &format!("{line} {words} --name one"));
+    assert!(code != exit::OK && err.contains("leave --name"), "{err}");
+}

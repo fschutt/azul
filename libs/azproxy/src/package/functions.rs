@@ -126,7 +126,10 @@ fn with_entries(text: &str, proposals: &[Proposal]) -> Result<String, Failure> {
 /// # Errors
 ///
 /// A refusal (2) that names what is wrong with the functions, or that entries were proposed and wait for a person; (74) for the disk.
-pub fn prepare(folder: &Path, meta: &SiteMeta) -> Result<Halves, Failure> {
+///
+/// `reads_have_rules`: a page that needs more than the approved reads is made by the server as a whole. So a site that names no server functions
+/// needs none.
+pub fn prepare(folder: &Path, meta: &SiteMeta, reads_have_rules: bool) -> Result<Halves, Failure> {
     let Some(php) = &meta.web.php else { return Ok(Halves::default()) };
     let browser = php.runs == Runs::Browser || meta.web.pages.iter().any(|page| page.runs == Some(Runs::Browser));
     if meta.web.functions.is_empty() && !browser {
@@ -135,6 +138,9 @@ pub fn prepare(folder: &Path, meta: &SiteMeta) -> Result<Halves, Failure> {
     let waiting: Vec<&str> = meta.web.functions.iter().filter(|function| function.proposed.is_some()).map(|function| function.name.as_str()).collect();
     if !waiting.is_empty() {
         return Err(refuse(format!("{} in server_functions of {} wait for you ({}): read each entry, correct its input, output and reach, then remove its line \"proposed\", or the whole entry", waiting.len(), sitefile::FILE, waiting.join(", "))));
+    }
+    if reads_have_rules && meta.web.functions.is_empty() {
+        return Ok(Halves::default());
     }
     let root = if meta.package.root == "." { folder.to_path_buf() } else { folder.join(&meta.package.root) };
     let files = php_files(&root)?;

@@ -56,6 +56,21 @@ azproxy relay disable --id list_orders --site shop.example.org --network main
 azproxy relay check --site shop.example.org --network main
 ```
 
+## The reads of an app
+
+A page of an app such as WordPress is made in the browser when every statement it runs is approved. A reads file names these statements, and for each table what everybody may read of it:
+
+```bash
+azproxy relay add --site blog.example.org --folder ./site --reads wordpress.json --set prefix=wp_ --set theme=twentytwentyfive --set patterns=none
+```
+
+- `tables`: for each table the `columns` that go out, the ones that are sent empty (`blank`), and a condition for the `rows`. The database puts the condition into every statement, whatever values a visitor sends.
+- `named`: a table of settings. `give` names the settings that go out, whole or by entry. `unused` names the ones no page needs. A page that asks for any other setting is made by the server.
+- `statements`: the SQL with a name, and how many rows an answer needs. An answer with fewer rows sends the page to the server, so a draft and a page that does not exist look the same.
+- `--set WORD=VALUE` fills `{WORD}` in the file.
+
+A statement that is not on the list, a setting that is held back, and a write send the page to the server. The visitor sees the same page either way.
+
 ## Reference
 
 - `azl.sql(handle, values)`: resolves with `columns`, `rows` and `objects()`. A large whole number comes as text.

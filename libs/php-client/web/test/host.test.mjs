@@ -16,7 +16,7 @@ async function worker(site = SITE, files = ["index.php", "wp-login.php", "blog/i
   const dir = mkdtempSync(join(tmpdir(), "azl-host-"));
   writeFileSync(join(dir, "package.json"), '{"type":"module"}');
   copyFileSync(new URL("php.js", import.meta.url), join(dir, "php.js"));
-  writeFileSync(join(dir, "line.js"), "globalThis.azl = { line: { php: (...words) => ({ opened: words }) } };");
+  writeFileSync(join(dir, "line.js"), "globalThis.azl = { line: { php: (...words) => globalThis.stream?.(...words) ?? { opened: words } } };");
   const code = readFileSync(new URL("../host.js", import.meta.url), "utf8");
   writeFileSync(join(dir, "host.js"), code.replace('import("/_azl/line.js")', 'import("./line.js")'));
   const said = [];
@@ -56,7 +56,8 @@ test("the site is started with its archive, its settings and strangers for its s
   const { calls, page, asked } = await worker();
   assert.equal(calls.started.mounts[0].at, "/app");
   assert.deepEqual(calls.started.compile, ["/app/index.php"], "a file that is not there is not compiled");
-  assert.deepEqual(calls.started.open("mysql", "db", 3306), { opened: ["mysql", "db", 3306] });
+  assert.deepEqual((await calls.started.open("mysql", "db", 3306)).opened, ["mysql", "db", 3306]);
+  assert.deepEqual(await calls.started.open("tcp", "db", 1), { opened: ["tcp", "db", 1] });
   assert.deepEqual([calls.started.ini, calls.started.writable], [{ memory_limit: "192M", auto_prepend_file: "/app/.azl/prelude.php" }, ["/tmp", "/data/uploads"]]);
   await page("/");
   const { env } = calls.runs.at(-1);
@@ -139,4 +140,73 @@ test("a run that broke is the server's page, and the next one works", async () =
   }
   next.answer = null;
   assert.equal((await page("/")).status, 200);
+});
+
+test("a page that shows what stands for a held value is the server's", async () => {
+  const { page, next } = await worker();
+  const body = (text) => new TextEncoder().encode(text);
+  for (const held of ["azlheld0", "https://secure.gravatar.com/avatar/6ae0bfe677974317953c308aea81c60fe852143cbca9855a4829e0c774ff5ec3?s=64", "8ec46e97d3ee25443211fa611e56b248"]) {
+    next.answer = { body: body(`<html><head></head><body>${held}`) };
+    assert.deepEqual(await page("/"), { id: 1, no: true }, held);
+  }
+  next.answer = null;
+  assert.equal((await page("/")).status, 200);
+});
+
+test("a page whose database refused something is the server's, however the app took it", async () => {
+  const { page, calls, next } = await worker();
+  const packet = (body, number = 1) => [body.length & 255, body.length >> 8, 0, number, ...body];
+  const row = packet([3, 0xff, 0xff, 0xff]); // three bytes of a picture are no error
+  const no = packet([0xff, 0x76, 0x04, ...new TextEncoder().encode("#42000AZ_ON_SERVER: the server makes this page")]);
+  const run = async (pieces) => {
+    let at = 0;
+    globalThis.stream = () => ({
+      read: async () => {
+        if (pieces[at] instanceof Error) throw pieces[at];
+        return pieces[at] ? new Uint8Array(pieces[at++]) : null;
+      },
+      write() {},
+      close() {},
+    });
+    next.answer = async () => {
+      const line = await calls.started.open("mysql", "db", 3306).catch(() => null);
+      while (await line?.read().catch(() => null));
+      return {};
+    };
+    const answer = await page("/");
+    await new Promise((done) => setTimeout(done)); // the run ends after the answer
+    delete globalThis.stream;
+    return answer.no ? "server" : answer.status;
+  };
+  assert.equal(await run([row, [...row, ...packet([0], 2), ...packet([], 3), ...row]]), 200);
+  assert.equal(await run([row]), 200);
+  assert.equal(await run([[...row, ...no]]), "server");
+  assert.equal(await run([...[...row, ...no].map((byte) => [byte])]), "server", "one byte at a time");
+  assert.equal(await run([row, new Error("away")]), "server");
+  next.answer = async () => {
+    globalThis.stream = () => { throw new Error("off"); };
+    await calls.started.open("mysql", "db", 3306).catch(() => null);
+    delete globalThis.stream;
+    return {};
+  };
+  assert.deepEqual(await page("/"), { id: 1, no: true }, "a site without a line");
+  await new Promise((done) => setTimeout(done));
+  next.answer = null;
+  assert.equal((await page("/")).status, 200, "the next page counts for itself");
+  // The visitor does not wait for a run whose page nobody sees, and no other page begins beside it.
+  let end;
+  next.answer = async () => {
+    await calls.started.open("mysql", "db", 3306).catch(() => null);
+    return new Promise((done) => (end = () => done({})));
+  };
+  globalThis.stream = () => { throw new Error("off"); };
+  assert.deepEqual(await page("/"), { id: 1, no: true });
+  delete globalThis.stream;
+  const runs = calls.runs.length;
+  assert.deepEqual(await page("/", { id: 2 }), { id: 2, no: true });
+  assert.equal(calls.runs.length, runs);
+  end();
+  await new Promise((done) => setTimeout(done));
+  next.answer = null;
+  assert.deepEqual([(await page("/", { id: 3 })).status, calls.runs.length], [200, runs + 1]);
 });

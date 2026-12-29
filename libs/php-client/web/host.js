@@ -4,7 +4,8 @@
 //   in   { id, url, referrer, cookies, agent, languages }                        out  { id, status, headers, body } or { id, no: true }
 //
 // `no` means: the server gives this page. It is the answer for a path that is no page of the site's PHP, for a run that broke, for a page that sets a
-// cookie (it begins a session, and sessions are at the server), and for one that says itself that it needs the server (the header Azl-Server). PHP here is the visitor's own: what it may read and write is decided by the line and by the relay behind it, never here.
+// cookie (it begins a session, and sessions are at the server), for a run whose database or network refused something (an app that goes on without the answer
+// makes a wrong page), and for one that says itself that it needs the server (the header Azl-Server). PHP here is the visitor's own: what it may read and write is decided by the line and by the relay behind it, never here.
 import { Php, readPak } from "./php.js";
 
 const encoder = new TextEncoder();
@@ -13,6 +14,67 @@ let php = null;
 let site = null; // .azl/site.json of the archive
 let env = {};
 let scripts = new Set(); // the .php files of the archive, as the app sees them
+
+/** What the server sends in the place of a value that nobody may read, and its SHA-256 and MD5: a page that shows one of them is wrong. */
+const HELD = ["azlheld0", "6ae0bfe677974317953c308aea81c60fe852143cbca9855a4829e0c774ff5ec3", "8ec46e97d3ee25443211fa611e56b248"];
+
+/** What the server refused, ever: a statement, or a connection of any kind. A page counts when this is the same before and after its run. */
+let refused = 0;
+/** The page that PHP makes now, until it has its answer. */
+let running = null;
+/** Whether PHP still works, perhaps for a page that has its answer already. */
+let busy = false;
+
+/** The answer for the running page, once. */
+function answered(data, more) {
+  if (running === null) return;
+  self.postMessage({ id: running, ...data }, more);
+  running = null;
+}
+
+/** The server makes the running page, and the visitor does not wait for the end of a run whose page nobody sees. */
+function refuse() {
+  refused += 1;
+  answered({ no: true });
+}
+
+/** A stream to the database that notices each packet with an error: MySQL's packets are three bytes of length, one number, and a body that begins
+ *  with 0xFF for an error. No other packet begins so. */
+function watched(stream) {
+  let head = []; // of the packet that has begun: its first five bytes
+  let left = 0; // of its body
+  const look = (bytes) => {
+    for (let at = 0; at < bytes.length; ) {
+      if (left) {
+        const now = Math.min(left, bytes.length - at);
+        left -= now;
+        at += now;
+        continue;
+      }
+      head.push(bytes[at]);
+      at += 1;
+      if (head.length < 4) continue;
+      const size = head[0] | (head[1] << 8) | (head[2] << 16);
+      if (head.length === 4 && size) continue;
+      if (head[4] === 0xff) refuse();
+      left = Math.max(size - 1, 0);
+      head = [];
+    }
+  };
+  return {
+    ...stream,
+    read: async () => {
+      try {
+        const bytes = await stream.read();
+        if (bytes) look(bytes);
+        return bytes;
+      } catch (error) {
+        refuse();
+        throw error;
+      }
+    },
+  };
+}
 
 /** A value for a secret of the site: the real one never comes here. It is random, so nothing that is signed with it holds on the server. */
 const stranger = () => Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -66,9 +128,15 @@ async function start({ start: list, files, version, cache, origin }) {
     writable: ["/tmp", ...site.writable],
     ini: { ...site.ini, auto_prepend_file: `${site.root}/.azl/prelude.php` },
     compile: site.compile.filter((path) => scripts.has(path)),
-    open: (kind, name, port) => {
+    open: async (kind, name, port) => {
       if (!self.azl?.line) throw new Error("This site has no line to its server.");
-      return self.azl.line.php(kind, name, port);
+      try {
+        const stream = await self.azl.line.php(kind, name, port);
+        return kind === "mysql" ? watched(stream) : stream;
+      } catch (error) {
+        refuse();
+        throw error;
+      }
     },
     file: (path) => later(path, { pak: list.pak, files, version, cache }),
   });
@@ -97,24 +165,27 @@ async function page({ id, url, referrer, cookies, agent, languages }) {
   } catch {
     found = null;
   }
-  if (!found) return self.postMessage({ id, no: true });
+  if (!found || busy) return self.postMessage({ id, no: true });
   const headers = [["Accept", "text/html,application/xhtml+xml,*/*;q=0.8"], ["User-Agent", agent], ["Accept-Language", languages.join(",")]];
   if (cookies) headers.push(["Cookie", cookies]);
   if (referrer) headers.push(["Referer", referrer]);
   // A router sees what the PHP server shows it for an address without a file.
   const server = found.front && site.router ? { SCRIPT_NAME: "/index.php", PHP_SELF: `/index.php${decodeURIComponent(pathname)}`, PATH_INFO: decodeURIComponent(pathname), SCRIPT_FILENAME: `${site.docroot}/index.php` } : {};
-  const answer = await php.run({ url, script: found.script, root: site.docroot, headers, env, server });
+  const before = refused;
+  [running, busy] = [id, true];
+  const answer = await php.run({ url, script: found.script, root: site.docroot, headers, env, server }).finally(() => (busy = false));
   // Nothing of a run that broke is shown: the server has the finished page. A router that says "this is a file" answers with nothing.
   const wanted = answer.headers.some(([name]) => /^(set-cookie|azl-server)$/i.test(name));
-  if (wanted || answer.stopped || answer.exit !== 0 || (found.front && !answer.body.length && answer.status === 200)) {
+  const shown = decoder.decode(answer.body);
+  if (refused !== before || wanted || HELD.some((word) => shown.includes(word)) || answer.stopped || answer.exit !== 0 || (found.front && !answer.body.length && answer.status === 200)) {
     if (answer.log || answer.stopped) console.debug("azl php:", answer.stopped?.message || "", answer.log);
-    return self.postMessage({ id, no: true });
+    return answered({ no: true });
   }
   let { body } = answer;
   const type = answer.headers.find(([name]) => name.toLowerCase() === "content-type")?.[1] || "text/html; charset=UTF-8";
   if (type.startsWith("text/html")) body = marked(body);
   const buffer = body.buffer.byteLength === body.byteLength ? body.buffer : body.slice().buffer;
-  self.postMessage({ id, status: answer.status, headers: answer.headers, body: buffer }, [buffer]);
+  answered({ status: answer.status, headers: answer.headers, body: buffer }, [buffer]);
 }
 
 /** Puts the page script into a page that does not have it: the PHP on the server gets it from the file that runs before each script. */
@@ -132,7 +203,7 @@ self.onmessage = ({ data }) => {
   } else {
     page(data).catch((error) => {
       console.debug("azl php:", error?.message || error);
-      self.postMessage({ id: data.id, no: true });
+      answered({ no: true });
     });
   }
 };

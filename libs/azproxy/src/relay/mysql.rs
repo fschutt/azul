@@ -1374,11 +1374,11 @@ impl MySqlConn {
             if is_eof_packet(&pkt, self.deprecate_eof) {
                 let status = end_status(&pkt, self.deprecate_eof)?;
                 self.end(status)?;
-                return Ok(QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated: false, found: None });
+                return Ok(QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated: false, found: None, held: Vec::new() });
             }
             if rows.len() >= row_cap {
                 // The rest is not read: the connection stays marked as unusable and closes.
-                return Ok(QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated: true, found: None });
+                return Ok(QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated: true, found: None, held: Vec::new() });
             }
             let mut row = Vec::with_capacity(count);
             let mut pos = 0;

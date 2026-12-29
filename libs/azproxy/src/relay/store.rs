@@ -11,6 +11,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -26,7 +27,8 @@ use crate::sqlgate::{
     allowlist::{manifest_toml, statement_id, text_store_toml, toml_string, Allowlist, Entry, Kind, Rule, DEFAULT_MAX_ENTRIES, HARD_MAX_ENTRIES},
     classify::hard_rule,
     normalize::{normalize, Dialect, Limits as NormLimits, Value as SqlValue},
-    settings::private,
+    gives::{lists, Gives},
+    settings::{private, private_with_rules},
 };
 
 use super::backend::{parse_backend_url, BackendConfig, BackendKind, DbAddress, TlsMode, DEFAULT_ROW_CAP, HARD_ROW_CAP};
@@ -766,7 +768,10 @@ pub fn parse_entries(manifest: &str, text_store: &str, engine: Option<BackendKin
 struct Stored {
     id: String,
     template: String,
-    fixed: BTreeMap<usize, SqlValue>,
+    /// [`Rule::Fixed`] and [`Rule::FixedList`].
+    fixed: BTreeMap<usize, Rule>,
+    one_of: BTreeMap<usize, Vec<SqlValue>>,
+    gives: Option<String>,
 }
 
 /// Joins `statements.toml` (manifest) and `statements.text.toml` (templates) into verified [`Entry`] items. A statement that is damaged, or
@@ -842,21 +847,47 @@ fn stored_of(row: &Table) -> Result<Stored, String> {
     }
     let fixed = match row.get("fixed") {
         None => BTreeMap::new(),
-        Some(TomlValue::Table(table)) => by_slot(table, "fixed", |slot, value| {
-            Ok(match value {
-                TomlValue::Int(n) => SqlValue::Int(*n),
-                TomlValue::Str(s) => SqlValue::Bytes(s.as_bytes().to_vec()),
-                TomlValue::Table(named) => match (get_str(named, "number"), get_str(named, "hex")) {
-                    (Some(number), None) => SqlValue::Number(number.to_string()),
-                    (None, Some(digits)) => SqlValue::Bytes(unhex_bytes(digits).ok_or_else(|| format!("has a fixed value {slot} that is no hexadecimal text"))?),
-                    _ => return Err(format!("has a fixed value {slot} that is not understood")),
-                },
-                _ => return Err(format!("has a fixed value {slot} that is not understood")),
-            })
+        Some(TomlValue::Table(table)) => by_slot(table, "fixed", |slot, value| match value {
+            TomlValue::Arr(all) => values_of(slot, all).map(Rule::FixedList),
+            one => value_of(slot, one).map(Rule::Fixed),
         })?,
         Some(_) => return Err("has fixed values that are no table".to_string()),
     };
-    Ok(Stored { id, template, fixed })
+    let one_of = match row.get("one_of") {
+        None => BTreeMap::new(),
+        Some(TomlValue::Table(table)) => by_slot(table, "one_of", |slot, value| match value {
+            TomlValue::Arr(all) => values_of(slot, all),
+            _ => Err(format!("has a one_of {slot} that is no list")),
+        })?,
+        Some(_) => return Err("has a one_of that is no table".to_string()),
+    };
+    let gives = match row.get("gives") {
+        None => None,
+        Some(TomlValue::Str(source)) => Some(source.clone()),
+        Some(_) => return Err("has rules for its rows that are no text".to_string()),
+    };
+    Ok(Stored { id, template, fixed, one_of, gives })
+}
+
+/// A value of a slot, as `text_store_toml` writes it.
+fn value_of(slot: usize, value: &TomlValue) -> Result<SqlValue, String> {
+    Ok(match value {
+        TomlValue::Int(n) => SqlValue::Int(*n),
+        TomlValue::Str(s) => SqlValue::Bytes(s.as_bytes().to_vec()),
+        TomlValue::Table(named) => match (get_str(named, "number"), get_str(named, "hex")) {
+            (Some(number), None) => SqlValue::Number(number.to_string()),
+            (None, Some(digits)) => SqlValue::Bytes(unhex_bytes(digits).ok_or_else(|| format!("has a fixed value {slot} that is no hexadecimal text"))?),
+            _ => return Err(format!("has a fixed value {slot} that is not understood")),
+        },
+        _ => return Err(format!("has a fixed value {slot} that is not understood")),
+    })
+}
+
+fn values_of(slot: usize, all: &[TomlValue]) -> Result<Vec<SqlValue>, String> {
+    if all.is_empty() {
+        return Err(format!("has an empty list for the value {slot}"));
+    }
+    all.iter().map(|one| value_of(slot, one)).collect()
 }
 
 /// One statement of the manifest with its stored text, when it is what it says and may run.
@@ -893,18 +924,38 @@ fn entry_of(row: &Table, handle: &str, stored: &Stored, dialect: Dialect) -> Res
     if let Some((_, what)) = hard_rule(&stored.template) {
         return Err(format!("is one that no visitor may run: {what}"));
     }
-    if let Some(what) = private(&stored.template) {
+    if stored.gives.is_some() && known != Kind::Read {
+        return Err("has rules for its rows and is no read".to_string());
+    }
+    let gives = stored.gives.as_ref().map(|source| Gives::read(source, &stored.template, dialect)).transpose()?.map(Arc::new);
+    if let Some(what) = if gives.is_some() { private_with_rules(&stored.template) } else { private(&stored.template) } {
         return Err(format!("is one that no visitor may run: {what}"));
     }
     let slots = normalized.slots.len();
     // A rule for a value that is not there was meant for another one, which the client would then choose.
-    if let Some(slot) = binds.keys().chain(stored.fixed.keys()).find(|slot| **slot > slots) {
+    if let Some(slot) = binds.keys().chain(stored.fixed.keys()).chain(stored.one_of.keys()).find(|slot| **slot > slots) {
         return Err(format!("has a rule for the value {slot}, and its text has {slots}"));
     }
-    if let Some(slot) = binds.keys().find(|slot| stored.fixed.contains_key(*slot)) {
+    if let Some(slot) = binds.keys().find(|slot| stored.fixed.contains_key(*slot) || stored.one_of.contains_key(*slot)).or_else(|| stored.one_of.keys().find(|slot| stored.fixed.contains_key(*slot))) {
         return Err(format!("has two rules for the value {slot}"));
     }
-    let rules: Vec<Rule> = (1..=slots).map(|slot| binds.get(&slot).cloned().or_else(|| stored.fixed.get(&slot).cloned().map(Rule::Fixed)).unwrap_or(Rule::Client)).collect();
+    let lists = lists(&stored.template);
+    let rule_of = |slot: usize| {
+        let is_list = lists.get(slot - 1) == Some(&true);
+        let rule = match (binds.get(&slot).or_else(|| stored.fixed.get(&slot)), stored.one_of.get(&slot)) {
+            (Some(rule), _) => rule.clone(),
+            (None, Some(values)) if is_list => Rule::ListOf(values.clone()),
+            (None, Some(values)) => Rule::OneOf(values.clone()),
+            (None, None) if is_list => Rule::List,
+            (None, None) => Rule::Client,
+        };
+        match rule {
+            Rule::FixedList(_) | Rule::List | Rule::ListOf(_) if !is_list => Err(format!("has a list for the value {slot}, and its text takes one value there")),
+            Rule::Fixed(_) | Rule::Set(_) | Rule::Check(_) if is_list => Err(format!("has one value for the list {slot}")),
+            rule => Ok(rule),
+        }
+    };
+    let rules = (1..=slots).map(rule_of).collect::<Result<Vec<Rule>, String>>()?;
     let entry = Entry {
         id: stored.id.clone(),
         handle: handle.to_string(),
@@ -913,6 +964,7 @@ fn entry_of(row: &Table, handle: &str, stored: &Stored, dialect: Dialect) -> Res
         kind,
         template: stored.template.clone(),
         rules,
+        gives,
         origin: get_str(row, "origin").unwrap_or("manifest").to_string(),
     };
     if get_u64(row, "params").is_some_and(|params| params != entry.call_arity() as u64) {
@@ -1037,31 +1089,44 @@ pub fn database_of(relay_dir: &Path) -> Option<String> {
 ///
 /// As [`approve_statement`].
 pub fn add_to_folder(folder: &Path, sql: &str, name: &str, engine: BackendKind, site_key: &[u8]) -> Result<(Entry, Vec<LeftOut>), String> {
+    let norm = normalize(sql.trim(), dialect_of(engine), NormLimits::default()).map_err(|e| e.to_string())?;
+    let entry = Entry::from_source(&norm, name, "main", "added", site_key)?;
+    let left_out = add_entries_to_folder(folder, std::slice::from_ref(&entry), engine)?;
+    Ok((entry, left_out))
+}
+
+/// [`add_to_folder`] for statements that are made already; all of them or none.
+///
+/// # Errors
+///
+/// As [`approve_statement`].
+pub fn add_entries_to_folder(folder: &Path, new: &[Entry], engine: BackendKind) -> Result<Vec<LeftOut>, String> {
     let (list, texts) = (folder.join(azlin_sdt::statements::FILE), folder.join(azlin_sdt::statements::TEXT_FILE));
     let read = |path: &Path| std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()));
     let (old_manifest, old_text) = if list.exists() || texts.exists() { (read(&list)?, read(&texts)?) } else { (String::new(), String::new()) };
     let (mut entries, mut left_out) = if old_manifest.is_empty() { Sorted::default() } else { sort_entries(&old_manifest, &old_text, Some(engine))? };
-    let norm = normalize(sql.trim(), dialect_of(engine), NormLimits::default()).map_err(|e| e.to_string())?;
-    let entry = Entry::from_source(&norm, name, "main", "added", site_key)?;
+    let is_named_again = |name: &str| new.iter().any(|entry| entry.name == name);
     // The same name again is a new text for it.
-    let mut gone: HashSet<String> = entries.iter().map(|one| one.handle.clone()).chain(left_out.iter().filter(|one| one.name == name).map(|one| one.handle.clone())).collect();
-    gone.insert(entry.handle.clone());
+    let mut gone: HashSet<String> = entries.iter().map(|one| one.handle.clone()).chain(left_out.iter().filter(|one| is_named_again(&one.name)).map(|one| one.handle.clone())).collect();
+    gone.extend(new.iter().map(|entry| entry.handle.clone()));
     left_out.retain(|one| !gone.contains(&one.handle));
-    entries.retain(|one| one.name != name);
-    if entries.iter().any(|one| one.id == entry.id) {
-        return Err(format!("the statement is there already (handle {})", entry.handle));
+    entries.retain(|one| !is_named_again(&one.name));
+    for entry in new {
+        if entries.iter().any(|one| one.id == entry.id) {
+            return Err(format!("the statement is there already (handle {})", entry.handle));
+        }
+        entries.push(entry.clone());
     }
-    entries.push(entry.clone());
     let (mut manifest, mut text) = halves_of(&entries, engine);
     if parse_entries(&manifest, &text, Some(engine))? != entries {
-        return Err("the statement has a value that cannot be kept as it is".to_string());
+        return Err("a statement has a value that cannot be kept as it is".to_string());
     }
     let stays = |row: &Table| !get_str(row, "handle").is_some_and(|handle| gone.contains(handle));
     manifest.push_str(&rows_of(&old_manifest, &stays));
     text.push_str(&rows_of(&old_text, &stays));
     perm::write_file(&texts, text.as_bytes(), 0o600, true).map_err(|f| f.message)?;
     perm::write_file(&list, manifest.as_bytes(), 0o644, true).map_err(|f| f.message)?;
-    Ok((entry, left_out))
+    Ok(left_out)
 }
 
 /// Safe metadata view of one statement (never contains raw SQL template text).

@@ -148,8 +148,8 @@ With `"php": { "runs": "browser" }` the first page comes from the server. The br
 - Every visitor can read the code that his browser runs. `azproxy package` and `azproxy deploy` stop with the names of all these files, and with the columns that the approved statements give. Read them, then repeat the command with `--public-code CODE`. The code is new when the list changes.
 - These stay on the server: data files, a script that may hold a password or a key, one with `config` or `settings` in its name, one that opens a database. A page that needs one is made there. `--secret-ok PATH` lets a script go out.
 - When a script of a page holds a password that the scan knows for sure, `azproxy package` stops and names the file and the line. Take the password out of the script, or put the code that needs it into a server function.
-- WordPress, Drupal, Joomla and phpBB run on the server, and so does a site with server functions.
-- No approved statement reads a table of settings or sessions, or names a column with a password. What everybody may see of such a table is read through a view with another name.
+- WordPress, Drupal, Joomla and phpBB run on the server, and so does a site with server functions. When all approved statements come from a [reads file](/pages/proxy/docs/database), the browser makes the pages that need nothing else.
+- An approved statement reads a table of settings only by the rules of a reads file, or through a view with another name. None reads a table of sessions or names a column with a password.
 - `env` in `php` names the variables of `run.env` that every visitor can read.
 - `azproxy package` and `azproxy deploy` fetch the PHP for browsers from the signed release and keep it. `--php-runtime DIR` takes it from a folder.
 - A deploy with a deploy key puts nothing into the browser: nobody is there to agree to the list of public files. The PHP then runs on the server, and the job says so.

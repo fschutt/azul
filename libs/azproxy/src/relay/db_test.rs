@@ -18,7 +18,7 @@ use super::{
     visitor_rules, Relay, VisitorClaims,
 };
 use crate::sqlgate::{
-    allowlist::{Allowlist, Entry, Kind},
+    allowlist::{Allowlist, Entry, Kind, Rule},
     normalize::{normalize, Dialect, Limits, Value as SqlValue},
 };
 
@@ -223,4 +223,124 @@ fn real_tidb_answers_a_visitor_with_a_user_who_only_reads_and_counts_the_rows_of
     let pool = super::check_pool(&config()).unwrap();
     pool.prepare(statements[0].0).unwrap();
     run(&db, &["DROP TABLE azl_list"]);
+}
+
+/// The tables of a small WordPress. `secret` is in every place where a site keeps one.
+fn wordpress(db: &MySqlBackend, secret: &str) {
+    let tables = [
+        "options (option_id INT AUTO_INCREMENT PRIMARY KEY, option_name VARCHAR(191) UNIQUE, option_value LONGTEXT, autoload VARCHAR(20))",
+        "posts (ID INT PRIMARY KEY, post_author INT, post_date DATETIME, post_date_gmt DATETIME, post_content LONGTEXT, post_title TEXT, post_excerpt TEXT, post_status VARCHAR(20), comment_status VARCHAR(20), ping_status VARCHAR(20), post_password VARCHAR(255), post_name VARCHAR(200), to_ping TEXT, pinged TEXT, post_modified DATETIME, post_modified_gmt DATETIME, post_content_filtered LONGTEXT, post_parent INT, guid VARCHAR(255), menu_order INT, post_type VARCHAR(20), post_mime_type VARCHAR(100), comment_count INT)",
+        "postmeta (meta_id INT AUTO_INCREMENT PRIMARY KEY, post_id INT, meta_key VARCHAR(255), meta_value LONGTEXT)",
+        "users (ID INT PRIMARY KEY, user_login VARCHAR(60), user_pass VARCHAR(255), user_nicename VARCHAR(50), user_email VARCHAR(100), user_url VARCHAR(100), user_registered DATETIME, user_activation_key VARCHAR(255), user_status INT, display_name VARCHAR(250))",
+        "usermeta (umeta_id INT AUTO_INCREMENT PRIMARY KEY, user_id INT, meta_key VARCHAR(255), meta_value LONGTEXT)",
+        "terms (term_id INT PRIMARY KEY, name VARCHAR(200), slug VARCHAR(200), term_group INT)",
+        "term_taxonomy (term_taxonomy_id INT PRIMARY KEY, term_id INT, taxonomy VARCHAR(32), description LONGTEXT, parent INT, count INT)",
+        "term_relationships (object_id INT, term_taxonomy_id INT, term_order INT)",
+        "comments (comment_ID INT PRIMARY KEY, comment_post_ID INT, comment_author TINYTEXT, comment_author_email VARCHAR(100), comment_author_url VARCHAR(200), comment_author_IP VARCHAR(100), comment_date DATETIME, comment_date_gmt DATETIME, comment_content TEXT, comment_karma INT, comment_approved VARCHAR(20), comment_agent VARCHAR(255), comment_type VARCHAR(20), comment_parent INT, user_id INT)",
+    ];
+    for table in tables {
+        let name = table.split(' ').next().unwrap();
+        run(db, &[&format!("DROP TABLE IF EXISTS azf_{name}"), &format!("CREATE TABLE azf_{table} DEFAULT CHARSET utf8mb4 COLLATE utf8mb4_unicode_520_ci")]);
+    }
+    let post = |id: u32, name: &str, status: &str, password: &str, kind: &str, author: u32| {
+        // Of a page with a password everybody may know its title; of a draft nothing.
+        let title = if status == "publish" { format!("Title {id}") } else { format!("{secret} {id}") };
+        let body = if status == "publish" && password.is_empty() { "Hello".to_string() } else { secret.to_string() };
+        let date = format!("2026-01-{id:02} 00:00:00");
+        format!("INSERT INTO azf_posts VALUES ({id}, {author}, '{date}', '{date}', '{body}', '{title}', '', '{status}', 'open', 'open', '{password}', '{name}', '{secret}', '{secret}', '{date}', '{date}', '{secret}', 0, 'http://x/?p={id}', 0, '{kind}', '', 0)")
+    };
+    let hidden = secret == "planted-one";
+    let mut rows = vec![
+        post(1, "hello", "publish", "", "post", 1),
+        post(2, "about", "publish", "", "page", 1),
+        post(3, "locked", "publish", secret, "post", 1),
+        post(9, "menu", "publish", "", "wp_navigation", 1),
+        post(11, "message", "publish", "", "form_entry", 1).replace("'Hello'", &format!("'{secret}'")).replace("'Title 11'", &format!("'{secret}'")),
+    ];
+    // The second site has no draft and no private page at all.
+    if hidden {
+        rows.extend([post(4, "coming-soon", "draft", "", "post", 2), post(5, "for-us", "private", "", "post", 2), post(6, "later", "future", "", "page", 1), post(7, "gone", "trash", "", "post", 1)]);
+        rows.push(format!("INSERT INTO azf_postmeta (post_id, meta_key, meta_value) VALUES (4, 'footnotes', '{secret}'), (5, 'other', '{secret}')"));
+        rows.push(format!("INSERT INTO azf_comments VALUES (3, 4, '{secret}', '', '', '', now(), now(), '{secret}', 0, '1', '', 'comment', 0, 0), (4, 5, '{secret}', '', '', '', now(), now(), '{secret}', 0, '1', '', 'comment', 0, 0), (5, 1, '{secret}', '', '', '', now(), now(), '{secret}', 0, '0', '', 'comment', 0, 0), (6, 1, '{secret}', '', '', '', now(), now(), '{secret}', 0, '1', '', 'note', 0, 0)"));
+        rows.push(format!("INSERT INTO azf_usermeta (user_id, meta_key, meta_value) VALUES (2, 'nickname', '{secret}'), (2, 'plugin', '{secret}')"));
+        rows.push(format!("INSERT INTO azf_terms VALUES (3, '{secret}', '{secret}', 0)"));
+        rows.push(format!("INSERT INTO azf_term_taxonomy VALUES (3, 3, 'customers', '{secret}', 0, 1)"));
+        rows.push("INSERT INTO azf_term_relationships VALUES (4, 1, 0), (1, 3, 0)".to_string());
+    }
+    let size = secret.len();
+    rows.extend([
+        format!("INSERT INTO azf_options (option_name, option_value, autoload) VALUES ('blogname', 'My site', 'yes'), ('mailserver_pass', '{secret}', 'yes'), ('payment_keys', 'a:1:{{s:6:\"secret\";s:{size}:\"{secret}\";}}', 'auto'), ('theme_mods_ipsum', 'a:2:{{s:11:\"custom_logo\";i:7;s:7:\"api_key\";s:{size}:\"{secret}\";}}', 'yes'), ('cron', '{secret}', 'yes'), ('plugin', '{secret}', 'no')"),
+        format!("INSERT INTO azf_users VALUES (1, '{secret}', '{secret}', 'anna', '{secret}', '', '2026-01-01 00:00:00', '{secret}', 0, 'Anna'), (2, '{secret}', '{secret}', '{secret}', '{secret}', '', '2026-01-01 00:00:00', '{secret}', 0, '{secret}')"),
+        format!("INSERT INTO azf_usermeta (user_id, meta_key, meta_value) VALUES (1, 'nickname', 'Anna'), (1, 'session_tokens', '{secret}')"),
+        format!("INSERT INTO azf_postmeta (post_id, meta_key, meta_value) VALUES (1, 'footnotes', '[]'), (1, '_edit_lock', '{secret}'), (2, 'invoice', '{secret}'), (3, 'footnotes', '{secret}')"),
+        "INSERT INTO azf_terms VALUES (1, 'News', 'news', 0)".to_string(),
+        "INSERT INTO azf_term_taxonomy VALUES (1, 1, 'category', '', 0, 1)".to_string(),
+        "INSERT INTO azf_term_relationships VALUES (1, 1, 0)".to_string(),
+        format!("INSERT INTO azf_comments VALUES (1, 1, 'Ben', '', '', '{secret}', '2026-01-02', '2026-01-02', 'Nice', 0, '1', '{secret}', 'comment', 0, 0), (2, 2, 'Eve', '{secret}', '', '{secret}', '2026-01-02', '2026-01-02', 'Hi', 0, '1', '{secret}', 'comment', 0, 0)"),
+    ]);
+    run(db, &rows.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// A visitor asks by hand: every approved statement with every value. He never gets what is held back, and a site that has other secrets, no drafts
+/// and no private pages gives him the very same answers, so he cannot find out either whether there are any.
+#[test]
+#[cfg_attr(not(feature = "real-relay-database"), ignore = "needs a real database")]
+fn real_database_gives_a_visitor_nothing_that_is_held_back_whatever_he_asks() {
+    let words = [("prefix", "azf_"), ("theme", "ipsum"), ("patterns", "0")].map(|(name, word)| (name.to_string(), word.to_string())).into();
+    let entries = super::filter::entries(include_str!("../../fixtures/reads/wordpress.json"), &words, Dialect::default(), &[7; 32]).unwrap();
+    let db = owner();
+    let numbers = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "11"];
+    let texts = [
+        "blogname", "BLOGNAME", "blogname ", "mailserver_pass", "payment_keys", "theme_mods_ipsum", "cron", "plugin", "nowhere", "hello", "about", "locked", "coming-soon", "for-us", "later", "gone", "message", "menu", "post",
+        "page", "wp_navigation", "form_entry", "wp_template", "wp_theme", "customers", "category", "News", "ipsum", "", "%", "planted-one", "planted-two",
+    ];
+    let all: Vec<&str> = numbers.iter().chain(&texts).copied().collect();
+    let list = |values: &[&str]| Json::from(json!(values).to_string());
+    let answers = |secret: &str| -> Vec<(String, u16, Json)> {
+        wordpress(&db, secret);
+        let mut out = Vec::new();
+        let mut allowed = Allowlist::new(false, 100);
+        entries.iter().for_each(|entry| allowed.insert(entry.clone()).unwrap());
+        let cfg = RelayConfig { site: "wp.test".into(), engine: BackendKind::MySql, stmts_per_10s: 10_000_000, conns_per_token: 64, cache_enabled: false, ..RelayConfig::default() };
+        let relay = Relay::new(cfg.clone(), allowed, build_pool_with(&config(), 4, visitor_rules(&cfg)).unwrap(), None);
+        for entry in &entries {
+            let counts = crate::sqlgate::gives::counts(&entry.template);
+            let mut calls: Vec<Vec<Json>> = vec![Vec::new()];
+            for (rule, count) in entry.rules.iter().zip(&counts).filter(|(rule, _)| !rule.is_fixed()) {
+                let values: Vec<Json> = match (rule, count) {
+                    (_, Some(_)) => vec![json!(0), json!(3), json!(1000)],
+                    (Rule::List | Rule::ListOf(_), _) => all.iter().map(|one| list(&[one])).chain([list(&numbers), list(&texts), list(&["1", "2"]), list(&["1", "1"]), json!("1")]).collect(),
+                    _ => all.iter().map(|one| json!(one)).chain([json!(0), json!(null), json!(true)]).collect(),
+                };
+                calls = calls.iter().flat_map(|call| values.iter().map(move |value| call.iter().cloned().chain([value.clone()]).collect())).collect();
+            }
+            for call in calls {
+                let (status, answer) = ask(&relay, &entry.handle, Json::Array(call.clone()));
+                assert!(status < 500, "{} {call:?}: {answer}", entry.name);
+                out.push((format!("{} {}", entry.name, Json::Array(call)), status, answer));
+            }
+        }
+        out
+    };
+    let (one, two) = (answers("planted-one"), answers("planted-two"));
+    let given = |all: &[(String, u16, Json)], call: &str| all.iter().find(|(name, ..)| name == call).map(|(_, status, answer)| (*status, answer.clone())).unwrap_or_else(|| panic!("{call} was not asked"));
+    for (call, _, answer) in one.iter().chain(&two) {
+        assert!(!answer.to_string().contains("planted"), "{call}: {answer}");
+    }
+    for (one, two) in one.iter().zip(&two) {
+        assert_eq!(one, two, "another secret, or a draft, changes an answer");
+    }
+    // It is no filter that gives nothing.
+    assert_eq!(given(&one, r#"setting ["blogname"]"#).1["rows"], json!([["My site"]]));
+    assert_eq!(given(&one, r#"setting ["nowhere"]"#), (200, given(&one, r#"setting ["cron"]"#).1), "one that the page does without looks like one that does not exist");
+    for name in ["mailserver_pass", "payment_keys", "theme_mods_ipsum", "plugin"] {
+        let (status, answer) = given(&one, &format!(r#"setting ["{name}"]"#));
+        assert_eq!((status, answer["error"].as_str()), (403, Some("AZ_ON_SERVER")), "{name}: {answer}");
+    }
+    assert_eq!(given(&one, "settings []").1["held"], json!(["mailserver_pass", "payment_keys", "theme_mods_ipsum"]));
+    let page = |name: &str| given(&one, &format!(r#"post-by-name ["{name}","post"]"#));
+    assert_eq!((page("hello").0, page("hello").1["rows"].as_array().map(Vec::len)), (200, Some(1)));
+    assert!(["locked", "coming-soon", "for-us", "nowhere"].iter().all(|name| page(name) == page("locked") && page(name).0 == 403), "{:?}", page("locked"));
+    let clean: Vec<String> = ["options", "posts", "postmeta", "users", "usermeta", "terms", "term_taxonomy", "term_relationships", "comments"].map(|name| format!("DROP TABLE azf_{name}")).into();
+    run(&db, &clean.iter().map(String::as_str).collect::<Vec<_>>());
 }

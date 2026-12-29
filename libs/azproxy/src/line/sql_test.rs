@@ -79,7 +79,7 @@ fn sent(step: Option<Step>) -> Vec<Vec<u8>> {
 }
 
 fn result(columns: &[(&str, &str)], rows: Vec<Vec<BindValue>>) -> QueryResult {
-    QueryResult { columns: columns.iter().map(|(name, kind)| Column { name: (*name).into(), org_name: "secret_name".into(), sql_type: (*kind).into() }).collect(), rows, affected: 0, last_insert_id: None, truncated: false, found: None }
+    QueryResult { columns: columns.iter().map(|(name, kind)| Column { name: (*name).into(), org_name: "secret_name".into(), sql_type: (*kind).into() }).collect(), rows, affected: 0, last_insert_id: None, truncated: false, found: None, held: Vec::new() }
 }
 
 #[test]
@@ -269,6 +269,22 @@ fn commands_that_are_not_of_a_visitor_are_refused() {
     assert_eq!(sent(say(&mut session, COM_INIT_DB, b"wordpress"))[0][0], 0);
     assert_eq!(say(&mut session, COM_QUIT, b""), Some(Step::Over));
     assert_eq!(say(&mut session, COM_PING, b""), None);
+}
+
+/// WordPress signs in without a name and names the database after that.
+#[test]
+fn the_first_name_of_the_database_is_the_one_of_the_app() {
+    let (mut session, _) = Session::new("main", 1, [b'x'; 20]);
+    session.feed(&hello("", OFFERED));
+    let Some(Step::Send(ok)) = session.next(&names(), &mut 1_000) else { panic!() };
+    assert_eq!(packets(&ok, 2)[0][0], 0);
+    assert_eq!(sent(say(&mut session, COM_INIT_DB, b"site"))[0][0], 0);
+    assert_eq!(sent(say(&mut session, COM_INIT_DB, b"site"))[0][0], 0);
+    assert_eq!(number(&sent(say(&mut session, COM_INIT_DB, b"mysql"))[0]), 1044);
+    let (mut session, _) = Session::new("main", 1, [b'x'; 20]);
+    session.feed(&hello("", OFFERED));
+    session.next(&names(), &mut 1_000);
+    assert_eq!(number(&sent(say(&mut session, COM_INIT_DB, &[b'x'; MOST_NAME + 1]))[0]), 1102, "longer than MySQL has them");
 }
 
 #[test]

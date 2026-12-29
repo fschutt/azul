@@ -1,11 +1,13 @@
 // Stands between a browser and azproxy and writes down every request that reaches the server: "from the cache", said by a page, is no proof. It can also
 // be gone (offline), cut an answer in the middle, or put another text in the place of an answer. For a site without its program on the server it gives
-// a page of its own (`page`), and it can be the line to a database (`database`: a port of this computer): one WebSocket for each connection.
+// a page of its own (`page`), and it can be the line to a database (`database`: a port of this computer): one WebSocket for each connection. With
+// `line` the WebSockets go on to azproxy as they are. `port` is for an app that sends its visitors to one address.
+// `heard` gets the bytes of the WebSockets, for a test that has to say why.
 import { createHash } from "node:crypto";
 import http from "node:http";
 import net from "node:net";
 
-export async function front(target, { page = null, database = null } = {}) {
+export async function front(target, { page = null, database = null, line = false, port = 0, heard = null } = {}) {
   const self = { log: [], away: false, ends: () => false, cut: () => false, instead: () => null, connections: 0, questions: 0 };
   const server = http.createServer({ maxHeaderSize: 1 << 20 }, (request, response) => {
     const at = new URL(request.url, "http://x").pathname;
@@ -38,14 +40,24 @@ export async function front(target, { page = null, database = null } = {}) {
     onward.on("error", () => response.destroy());
     request.pipe(onward);
   });
-  server.on("upgrade", (request, socket) => {
+  server.on("upgrade", (request, socket, head) => {
+    if (line && !self.away) {
+      self.connections += 1;
+      const far = net.connect({ host: "127.0.0.1", port: target, noDelay: true });
+      const names = request.rawHeaders.flatMap((name, at) => (at % 2 ? [] : [`${name}: ${request.rawHeaders[at + 1]}`]));
+      far.write(`${request.method} ${request.url} HTTP/1.1\r\n${names.join("\r\n")}\r\n\r\n`);
+      far.write(head);
+      if (heard) for (const [end, from] of [[socket, "browser"], [far, "azproxy"]]) end.on("data", (part) => heard(self.connections, from, part));
+      for (const [end, other] of [[socket, far], [far, socket]]) end.on("error", () => other.destroy()).on("close", () => other.destroy()).pipe(other);
+      return;
+    }
     if (!database || self.away) return socket.destroy();
     const key = createHash("sha1").update(`${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${key}\r\n\r\n`);
     self.connections += 1;
     bridge(socket, net.connect({ host: "127.0.0.1", port: database, noDelay: true }), () => (self.questions += 1));
   });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  await new Promise((done) => server.listen(port, "127.0.0.1", done));
   self.port = server.address().port;
   self.close = () => {
     server.closeAllConnections();

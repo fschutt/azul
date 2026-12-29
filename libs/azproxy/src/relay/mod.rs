@@ -23,6 +23,8 @@ mod everybody;
 pub mod front;
 pub mod libsql;
 pub mod mysql;
+pub mod filter;
+mod given;
 mod places;
 #[cfg(feature = "install")]
 pub mod remote;
@@ -53,6 +55,7 @@ use crate::answers::Answers;
 use crate::sqlgate::{
     allowlist::{Allowlist, Arg, Denied, Kind, Rule},
     burst::{self, Admit, Lane},
+    gives,
     normalize::{normalize, Dialect, Limits as NormLimits, Slot, Value as SqlValue},
     resultcache::{self, Tables},
     tokens,
@@ -505,8 +508,11 @@ impl VisitorTransaction {
 struct Resolved {
     id: String,
     handle: String,
+    /// With a mark for each value of a list.
     sql: String,
     args: Vec<BindValue>,
+    /// What goes out of the answer, when the entry says it.
+    given: Option<given::Given>,
     kind: Kind,
     tables: Tables,
     /// A value of the token is bound in it, so its answer is for this visitor alone.
@@ -929,7 +935,9 @@ impl Relay {
         // Inside a transaction a visitor sees what he has written and nobody else does: nothing of that is kept, or taken from what is.
         let key = (stmt.kind == Kind::Read && transaction.is_none()).then(|| {
             let values: Vec<Vec<u8>> = stmt.args.iter().map(BindValue::cache_bytes).collect();
-            let parts: Vec<&[u8]> = std::iter::once(owner).chain(values.iter().map(Vec::as_slice)).collect();
+            // The same statement with other rules is another answer.
+            let rules = stmt.given.as_ref().map_or(&[] as &[u8], |given| given.rules().as_bytes());
+            let parts: Vec<&[u8]> = [owner, rules].into_iter().chain(values.iter().map(Vec::as_slice)).collect();
             resultcache::key_of(&stmt.id, &parts)
         }).flatten();
         let mark = {
@@ -946,14 +954,18 @@ impl Relay {
         };
         let _place = self.acquire_gate(if stmt.kind == Kind::Write { Lane::Write } else { Lane::Read })?;
         let row_cap = self.config.row_cap.min(self.package().row_cap);
-        let result = match transaction {
+        let ask = |sql: &str, args: &[BindValue]| match transaction {
             Some(transaction) => {
                 if stmt.kind == Kind::Write {
                     transaction.wrote.lock().unwrap_or_else(PoisonError::into_inner).push(stmt.tables.clone());
                 }
-                transaction.execute(stmt.kind, &stmt.sql, &stmt.args, row_cap)
+                transaction.execute(stmt.kind, sql, args, row_cap)
             }
-            None => self.backend.execute_in(stmt.kind, &stmt.sql, &stmt.args, row_cap),
+            None => self.backend.execute_in(stmt.kind, sql, args, row_cap),
+        };
+        let result = match &stmt.given {
+            Some(given) => given.answer(&stmt.sql, &stmt.args, row_cap, &ask),
+            None => ask(&stmt.sql, &stmt.args),
         };
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if stmt.kind == Kind::Write {
@@ -994,10 +1006,11 @@ impl Relay {
         let text = normalize(sql, store::dialect_of(self.config.engine), NormLimits::default()).map_err(|refusal| refused(Denied::Tokenize(refusal)))?;
         let (handle, values) = self.allowlist.read().unwrap_or_else(PoisonError::into_inner).call_of(&text).map_err(refused)?;
         let value = |slot| match slot {
-            Slot::One(value) => Some(BindValue::from_sqlgate_value(&value)),
-            Slot::Param | Slot::List(_) => None,
+            Slot::One(value) => Ok(Some(BindValue::from_sqlgate_value(&value))),
+            Slot::Param => Ok(None),
+            Slot::List(values) => given::text_of_list(&values).map(Some).ok_or_else(|| refused(Denied::Shape)),
         };
-        Ok((handle, values.into_iter().map(value).collect()))
+        Ok((handle, values.into_iter().map(value).collect::<Result<_, _>>()?))
     }
 
     /// The approved statement of a request, with the values of the request and of the token in their places.
@@ -1015,6 +1028,8 @@ impl Relay {
         // A value that is not written in the approved text goes to MySQL as text ([`BindValue::as_text`]), and to SQLite, where a number
         // and a text are never equal, as it is. A count of rows is a number for both.
         let counts = tokens::counts_of_rows(&approved.entry.template);
+        // How many values each slot has.
+        let mut sizes = Vec::with_capacity(approved.args.len());
         let place = |slot: usize, value: BindValue| {
             if counts.get(slot) == Some(&true) {
                 value.as_count()
@@ -1025,7 +1040,24 @@ impl Relay {
             }
         };
         for (slot, (rule, arg)) in approved.entry.rules.iter().zip(&approved.args).enumerate() {
+            let before = args.len();
             match (rule, arg) {
+                (Rule::List | Rule::ListOf(_), Arg::FromExecute { .. }) => {
+                    for value in given::list_of(given.next().ok_or_else(missing)?)? {
+                        if matches!(rule, Rule::ListOf(allowed) if !allowed.iter().any(|one| value.matches_sqlgate_value(one))) {
+                            return Err(map_denied(Denied::Value { slot }));
+                        }
+                        args.push(place(slot, value)?);
+                    }
+                }
+                (Rule::OneOf(allowed), Arg::FromExecute { .. }) => {
+                    let value = given.next().ok_or_else(missing)?;
+                    if !allowed.iter().any(|one| value.matches_sqlgate_value(one)) {
+                        return Err(map_denied(Denied::Value { slot }));
+                    }
+                    args.push(place(slot, value.clone())?);
+                }
+                (Rule::FixedList(_), Arg::List(values)) => args.extend(values.iter().map(BindValue::from_sqlgate_value)),
                 (Rule::Set(_), Arg::Value(value)) => {
                     // The value of the token takes the place of what the client sent.
                     given.next().ok_or_else(missing)?;
@@ -1042,17 +1074,21 @@ impl Relay {
                     };
                     args.push(place(slot, value)?);
                 }
-                // A call carries no lists.
+                // A call carries a list as one text.
                 (_, Arg::List(_)) => return Err(map_denied(Denied::Shape)),
             }
+            sizes.push(args.len() - before);
         }
+        let entry = approved.entry;
+        let given = entry.gives.as_ref().map(|gives| given::Given::new(Arc::clone(gives), &entry.template, &sizes));
         Ok(Resolved {
             id: approved.entry.id.clone(),
             handle: approved.entry.handle.clone(),
-            sql: approved.entry.template.clone(),
+            sql: gives::with_marks(entry.gives.as_ref().map_or(entry.template.as_str(), |gives| gives.sql()), &sizes),
             args,
+            given,
             kind: approved.entry.kind,
-            tables: resultcache::tables_of(&approved.entry.template),
+            tables: entry.gives.as_ref().map_or_else(|| resultcache::tables_of(&entry.template), |gives| gives.tables()),
             personal: approved.entry.rules.iter().any(|rule| matches!(rule, Rule::Set(_) | Rule::Check(_))),
         })
     }
@@ -1088,6 +1124,7 @@ fn map_denied(denied: Denied) -> RelayError {
         Denied::Disabled => "statement is disabled".to_string(),
         Denied::Shape => "handle call argument count or shape mismatch".to_string(),
         Denied::Fixed { slot } => format!("fixed literal at slot {} cannot be changed", slot + 1),
+        Denied::Value { slot } => format!("value {} is none of the ones this statement takes", slot + 1),
         Denied::Bind { slot } => format!("value at slot {} does not match visitor claim", slot + 1),
         Denied::NoClaim { claim } => format!("required visitor claim {claim} is missing"),
     };

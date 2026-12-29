@@ -127,10 +127,19 @@ enum Phase {
     Over,
 }
 
+/// Who named the database. The app's name for it comes from the site's configuration and means nothing in a browser, because there is one
+/// database: the first name is right, whether it comes with the sign-in or after it, and another one later is of another database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Name {
+    Ours,
+    Apps,
+}
+
 /// One connection of `mysqli` or PDO.
 pub struct Session {
     phase: Phase,
     about: About,
+    name: Name,
     /// What came and was not used yet: from `at` on.
     held: Vec<u8>,
     at: usize,
@@ -329,6 +338,7 @@ impl Session {
         let mut session = Session {
             phase: Phase::Login,
             about: About { number, database: database.to_string(), found_rows: Some(0), ..About::default() },
+            name: Name::Ours,
             held: Vec::new(),
             at: 0,
             commands: 0,
@@ -527,6 +537,7 @@ impl Session {
                 }
                 COM_PING => Some(self.ok(0, 0)),
                 COM_STATISTICS => Some(self.one(b"Uptime: 1  Threads: 1")),
+                COM_INIT_DB if self.name == Name::Ours => Some(self.named(rest.to_vec())),
                 COM_INIT_DB if rest == self.about.database.as_bytes() => Some(self.ok(0, 0)),
                 COM_INIT_DB => Some(self.one(&error(1044, "42000", "AZ_DENIED: this site has one database, and it has another name"))),
                 COM_RESET_CONNECTION => {
@@ -589,16 +600,19 @@ impl Session {
             Some(database.to_vec())
         })();
         let Some(database) = hello else { return self.over(&error(1043, "08S01", "AZ_BAD_REQUEST: Bad handshake")) };
-        // The name is the one of the site's configuration, which means nothing in a browser: there is one database. A name is kept as long as the
-        // stream, so one that is longer than MySQL has them is none.
-        if !database.is_empty() {
-            match String::from_utf8(database) {
-                Ok(name) if name.len() <= MOST_NAME => self.about.database = name,
-                _ => return self.over(&error(1102, "42000", "AZ_BAD_REQUEST: Incorrect database name")),
-            }
-        }
         self.phase = Phase::Ready;
-        self.ok(0, 0)
+        if database.is_empty() { self.ok(0, 0) } else { self.named(database) }
+    }
+
+    /// Takes the app's name for the database. It is kept as long as the stream, so one that is longer than MySQL has them is none.
+    fn named(&mut self, database: Vec<u8>) -> Step {
+        match String::from_utf8(database) {
+            Ok(name) if !name.is_empty() && name.len() <= MOST_NAME => {
+                (self.about.database, self.name) = (name, Name::Apps);
+                self.ok(0, 0)
+            }
+            _ => self.over(&error(1102, "42000", "AZ_BAD_REQUEST: Incorrect database name")),
+        }
     }
 
     fn turn(&mut self, turn: Turn) -> Step {
@@ -613,7 +627,7 @@ impl Session {
             Own::Rows(names, rows) => {
                 let columns = names.into_iter().map(|name| Column { name, org_name: String::new(), sql_type: "VARCHAR".to_string() }).collect();
                 let rows = rows.into_iter().map(|row| row.into_iter().map(|cell| cell.map_or(BindValue::Null, BindValue::Text)).collect()).collect();
-                let bytes = self.rows(&QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated: false, found: None }, binary);
+                let bytes = self.rows(&QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated: false, found: None, held: Vec::new() }, binary);
                 Step::Send(bytes)
             }
             Own::Begin => self.turn(Turn::Begin),
