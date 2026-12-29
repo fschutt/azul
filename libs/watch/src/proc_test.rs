@@ -99,6 +99,69 @@ fn a_sign_in_counts_only_below_the_ssh_service_of_root() {
     assert_eq!(door(&user, None), Door::Other);
 }
 
+/// What `/proc` said on 29 December 2026 on Ubuntu 24.04 (OpenSSH 9.6, one program for all) and on Debian 13 (OpenSSH 10.0, `sshd-session` for each
+/// connection). Only the name of the account is another one. The end of the words is filled up with zeros.
+#[test]
+fn the_processes_of_ssh_on_real_servers_say_who_is_in() {
+    let listener = "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups";
+    let felix = Door::In { user: "felix".to_string(), from: Origin::NotKnown };
+    let ubuntu = [(906, 1, 0, "sshd", listener, Door::Other), (31, 906, 0, "sshd", "sshd: felix [priv]", Door::NotYet), (32, 31, 1_000, "sshd", "sshd: felix@notty", felix.clone())];
+    let debian = [(913, 1, 0, "sshd", listener, Door::Other), (41, 913, 0, "sshd-session", "sshd-session: felix [priv]", Door::NotYet), (42, 41, 1_000, "sshd-session", "sshd-session: felix", felix.clone())];
+    // the socket of Debian 13 that takes connections from the server itself, `sshd-unix-local.socket`: one sshd for each
+    let for_one = [
+        (51, 1, 0, "sshd-session", "sshd-session: [accepted]", Door::NotYet),
+        (52, 51, 0, "sshd", "", Door::Other),
+        (61, 1, 0, "sshd-session", "sshd-session: felix [priv]", Door::Other),
+        (62, 61, 1_000, "sshd-session", "sshd-session: felix@notty", felix),
+    ];
+    let folder = Folder::new();
+    for (id, group) in [(51, "/system.slice/system-sshd.slice/sshd@2-3450203-1000.service"), (52, "/system.slice/system-sshd.slice/sshd@2-3450203-1000.service"), (61, "/user.slice/user-1000.slice/session-14808.scope")] {
+        folder.write(&format!("{id}/cgroup"), format!("0::{group}\n"));
+    }
+    let proc = Proc(folder.0.clone());
+    for (id, parent, account, name, words, says) in ubuntu.into_iter().chain(debian).chain(for_one) {
+        folder.write(&format!("{id}/account"), account.to_string());
+        folder.write(&format!("{id}/stat"), format!("{id} ({name}) S {parent} 1"));
+        folder.write(&format!("{id}/cmdline"), format!("{words}\0\0\0\0\0\0\0\0"));
+        let process = proc.process(id).unwrap();
+        assert_eq!(proc.door(&folder.0, &process, proc.process(parent).as_ref()), says, "{words:?}");
+    }
+}
+
+#[test]
+fn root_signs_in_where_systemd_starts_one_ssh_service_for_each_connection() {
+    let folder = Folder::new();
+    let door = |account, parent, words: &str| {
+        let process = Process { id: 9, parent, account, name: "sshd-session".into(), words: words.into() };
+        let of_parent = Process { id: parent, parent: 0, account: 0, name: "systemd".into(), words: "/sbin/init".into() };
+        Proc(folder.0.join("proc")).door(&folder.0, &process, Some(&of_parent))
+    };
+    let root = |from: Origin| Door::In { user: "root".to_string(), from };
+    let (asks, is_in) = ("sshd-session: [accepted]", "sshd-session: root@pts/0");
+    for unit in ["system-sshd.slice/sshd@2-3450203-1000.service", "system-ssh.slice/ssh@7-10.0.0.1:22-203.0.113.5:50122.service", "openssh@1.service"] {
+        folder.write("proc/9/cgroup", format!("0::/system.slice/{unit}\n"));
+        assert_eq!((door(0, 1, asks), door(0, 1, "sshd-session: root [priv]"), door(0, 1, is_in)), (Door::NotYet, Door::NotYet, root(Origin::NotKnown)), "{unit}");
+        assert_eq!((door(1_000, 1, is_in), door(0, 7, is_in)), (Door::Other, Door::Other), "another account, and another parent");
+    }
+    // `passwd`, started by somebody who chose these words: a process of root, and no sign-in
+    for group in [
+        "/system.slice/azproxy.service/ssh@1.service",
+        "/system.slice/azproxy.service",
+        "/user.slice/user-1000.slice/user@1000.service/app.slice/sshd@1.service",
+        "/user.slice/user-1000.slice/session-c12.scope",
+    ] {
+        folder.write("proc/9/cgroup", format!("0::{group}\n"));
+        assert_eq!((door(0, 1, asks), door(0, 1, is_in)), (Door::Other, Door::Other), "{group}");
+    }
+
+    // behind the sign-in it is in the session of root, a moment before systemd has written down who opened it
+    folder.write("proc/9/cgroup", "0::/user.slice/user-0.slice/session-c12.scope\n");
+    assert_eq!((door(0, 1, "sshd-session: root [priv]"), door(0, 1, is_in)), (Door::NotYet, root(Origin::NotKnown)));
+    folder.write("run/systemd/sessions/c12", "UID=0\nUSER=root\nREMOTE_HOST=203.0.113.5\nLEADER=9\n");
+    let elsewhere = Origin::Address { address: "203.0.113.5".to_string() };
+    assert_eq!((door(0, 1, "sshd-session: root [priv]"), door(0, 1, is_in)), (root(elsewhere.clone()), root(elsewhere)));
+}
+
 #[test]
 fn the_service_of_a_process_is_read_from_its_control_group() {
     let is = |groups: &str| {

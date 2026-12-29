@@ -345,7 +345,8 @@ struct Session {
 }
 
 impl Proc {
-    /// What a process of the ssh service says. Any program can write such words, so the parent counts: it is the ssh service of root.
+    /// What a process of the ssh service says. Any program can write such words, so the parent counts: it is the ssh service of root, or systemd, which
+    /// starts one for each connection on some servers ([`Proc::is_of_systemd`]).
     ///
     /// For each connection there is a process of root, `sshd-session: NAME [priv]`, already before the password or the key was checked. Behind the sign-in
     /// it starts one with the rights of the account: `sshd-session: NAME`, and `sshd-session: NAME@pts/0` as soon as there is a terminal or a command. With
@@ -353,7 +354,8 @@ impl Proc {
     #[must_use]
     pub fn door(&self, root: &Path, process: &Process, parent: Option<&Process>) -> Door {
         let rest = process.words.strip_prefix("sshd-session: ").or_else(|| process.words.strip_prefix("sshd: "));
-        let Some(rest) = rest.filter(|_| parent.is_some_and(|parent| parent.account == 0 && parent.name.starts_with("sshd"))) else { return Door::Other };
+        let is_of_service = || parent.is_some_and(|parent| parent.account == 0 && parent.name.starts_with("sshd"));
+        let Some(rest) = rest.filter(|_| is_of_service() || self.is_of_systemd(process)) else { return Door::Other };
         // the process of root opened the session, and the one of the account is in it too
         let session = || self.session(root, process.id).filter(|session| [process.id, process.parent].contains(&session.leader));
         let of = |user: &str, from: Origin| if user.is_empty() { Door::NotYet } else { Door::In { user: user.to_string(), from } };
@@ -374,6 +376,19 @@ impl Proc {
             None if process.account != 0 => is_in(rest),
             None => Door::NotYet,
         }
+    }
+
+    /// Whether systemd started this process of root for one connection, from a socket with `Accept=yes`. Its parent is process 1 then, and it is in a service
+    /// of its own that has an `@` in its name, whatever the system calls it: `sshd@2-3450203-1000.service`. When root is in, it leaves the service for the
+    /// session of root. Debian 13 has such a socket for connections from the server itself, `sshd-unix-local.socket`.
+    ///
+    /// That it belongs to root is not enough: whoever starts `passwd` or `su` chooses the words, and the process is one of root. The control group counts
+    /// too, because only root puts a process into a service below `/system.slice` or into a session of root.
+    fn is_of_systemd(&self, process: &Process) -> bool {
+        let is_for_one = |unit: String| unit.starts_with("/system.slice/") && unit.rsplit('/').next().is_some_and(|name| name.contains('@'));
+        let is_there = |path: &str| path.starts_with("/user.slice/user-0.slice/session-") || unit_of(path).is_some_and(is_for_one);
+        let groups = || read(&self.0.join(process.id.to_string()).join("cgroup"), 4_096);
+        process.parent == 1 && process.account == 0 && groups().is_some_and(|groups| groups.lines().filter_map(|line| line.splitn(3, ':').nth(2)).any(is_there))
     }
 
     /// The session of a process: `/proc/ID/cgroup` has its number, `/run/systemd/sessions/NUMBER` the rest. Both can be read without rights, and only root
