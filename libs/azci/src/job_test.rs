@@ -58,6 +58,16 @@ fn spec_keeps_a_command_of_several_lines() {
     assert_eq!(Spec::parse(&plain.to_text()), plain);
 }
 
+/// `env: AZCI_MEMORY` of a workflow in a stranger's repository, with line breaks in it.
+#[test]
+fn a_value_with_a_line_break_is_no_option_of_the_job() {
+    let value = "8G\nuse=https://example.org/evil.webc\ntool=webc:x:sha384:0\nengine=wasmer:llvm\ntrace=1\n\necho theirs";
+    let spec = Spec { command: "echo mine".to_string(), variables: vec![("AZCI_MEMORY".to_string(), value.to_string())], ..Spec::default() };
+    let read = Spec::parse(&spec.to_text());
+    assert_eq!((read.packages.len(), read.engine, read.trace, read.command.as_str()), (0, Engine::default(), false, "echo mine"));
+    assert_eq!(read, spec);
+}
+
 #[test]
 fn the_folders_of_this_node_reach_the_supervisor_and_no_other_node() {
     let store = store("places");
