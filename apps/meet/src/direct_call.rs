@@ -105,6 +105,13 @@ fn remember_call(s: &mut MeetState, person: &Person, outgoing: bool) {
     keep_recents(s);
 }
 
+/// Puts `person` into the call and among the recent calls, for a scenario (`e2e_ops.rs`): nobody is connected on `handle`.
+pub(crate) fn show_person(s: &mut MeetState, handle: u64, person: Person) {
+    remember_call(s, &person, false);
+    s.direct.people.push((handle, person));
+    mark_recents(s);
+}
+
 /// Somebody came into the call: whom it shows with an id from now on stands with it among the recent calls too.
 fn mark_recents(s: &mut MeetState) {
     let marks: Vec<(String, Mark)> = s
