@@ -669,10 +669,6 @@ fn a_map_without_the_numbers_of_its_group_is_refused() {
         ("those of another group", vec![of(1)]),
         ("twice", vec![of(0), of(0)]),
         (
-            "an identity key, and none was given out",
-            with(&|n: &mut GroupNumbers| n.identity = KeyNumbers::NONE_YET),
-        ),
-        (
             "identity keys sign from a number that comes after the next",
             with(&|n: &mut GroupNumbers| n.identity.signs_from = n.identity.given_out + 2),
         ),
@@ -690,6 +686,10 @@ fn a_map_without_the_numbers_of_its_group_is_refused() {
     map.groups[0].group = 1;
     assert_eq!(judge(&map), (false, false));
     map.key_numbers.push(of(1));
+    assert_eq!(judge(&map), (true, true));
+    // the map names an identity key before the group gives it a number
+    let mut map = good.clone();
+    map.key_numbers = vec![GroupNumbers::none_yet(0)];
     assert_eq!(judge(&map), (true, true));
     // the whole field is gone
     let body = text_of(&good);

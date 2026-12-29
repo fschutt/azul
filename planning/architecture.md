@@ -1245,7 +1245,7 @@ a tree **datacenter > server > disk**, plus:
   lowest that may still sign. A server that votes keeps them outside the group's database, and one that joins takes them from the map.
   Without them a database that was set back to last week would make a key good again that was stolen and replaced since. There is one
   entry for each group, always one for group 0, and in the first map all numbers are 0. No later map has a lower one, and a map
-  without the entry of a group, or with an identity key of a group that by its numbers has none, is refused;
+  without the entry of a group is refused;
 - servers: id, datacenter, signing key, the hash of its key for links and `azlin/1`, addresses (between the servers, and over UDP
   for apps), and whether it was removed. A removed server stays listed: it never becomes a server again, and its key joins under no
   other number;
