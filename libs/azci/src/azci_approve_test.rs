@@ -406,6 +406,11 @@ fn only_a_person_says_yes() {
     let proposal = desk.propose();
     let asked = |answer: Answer| answered(&proposal, false, &mut |question| {
         assert!(question.text.contains("reach a.example") && question.reason.starts_with("approve ") && question.reason.contains("reach a.example"), "{question:?}");
+        // the dialog says whatever the terminal says: a program can start azci in a terminal that nobody sees
+        let said = question.text.lines().map(str::trim).filter(|line| !["groups:", "new:"].contains(line)).flat_map(|line| line.split(", "));
+        for part in said {
+            assert!(question.reason.contains(part), "{part:?} is not in the dialog: {}", question.reason);
+        }
         answer.clone()
     });
     let nobody = || Answer::Nobody("nobody is there".to_string());
