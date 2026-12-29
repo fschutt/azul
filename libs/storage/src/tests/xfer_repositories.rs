@@ -1,6 +1,8 @@
 //! Every member of a shared drive can write settings and hooks into a git repository on it, and git starts the programs that they name. These tests copy such
 //! a folder to this computer.
 
+use azlin_foreign_folder::carried::Layout;
+
 use super::{xfer_local::Versioned, TempDir};
 use crate::{
     ctl::Quiet,
@@ -116,6 +118,28 @@ fn settings_that_lie_here_already_keep_the_repository_out() {
     let (plan, _) = bed.copy(&source, &[folder("design/")], false);
     assert!(matches!(&plan.stays[..], [stays] if stays.folder == "design" && matches!(stays.what, What::Everything(_))), "{plan:?}");
     assert!(!bed.has("design/refs") && !bed.has("design/objects"));
+}
+
+/// The first line of our `config` is in a file, so everybody can write it. First only this file is on the drive, and it comes as an ordinary one. Then the
+/// drive has the rest of the repository.
+#[test]
+fn a_config_of_the_drive_with_our_first_line_is_not_taken_for_ours() {
+    let ours = Layout::default().text();
+    let config = (String::from("design/config"), format!("{ours}\tfsmonitor = touch started\n").into_bytes());
+    let bed = Bed::new("xfer-repository-first-line");
+    let (_, report) = bed.copy(&drive(&[config]), &[folder("design/")], false);
+    assert!(report.failed.is_empty() && bed.has("design/config"), "{report:?}");
+    let source = drive(&hostile("design/"));
+    let (_, report) = bed.copy(&source, &[folder("design/")], false);
+    assert!(report.failed.iter().any(|(key, _)| key == "design/HEAD"), "{report:?}");
+    assert!(!bed.has("design/HEAD"));
+
+    // a copy that was stopped has written ours
+    let bed = Bed::new("xfer-repository-stopped");
+    bed.here.put("design/config", ours.as_bytes()).unwrap();
+    let (_, report) = bed.copy(&source, &[folder("design/")], false);
+    assert!(report.failed.is_empty() && bed.has("design/HEAD"), "{report:?}");
+    assert_eq!(bed.text("design/config"), ours);
 }
 
 #[test]

@@ -324,15 +324,25 @@ impl Layout {
 pub enum Author {
     /// git or a person: the repository was made here.
     Person,
-    /// A sync, so the repository came from a drive, and its settings and hooks are there. The person can have added lines.
+    /// We did: every byte is as a sync or a copy writes it ([`Layout::text_of`]).
     Sync,
+    /// It has our first line and other lines after it. In a folder that git takes for a repository already, the person can have added them. In any other folder
+    /// somebody can have put the whole file on the drive, with our first line and a program after it, and it came here as an ordinary file. So it is not ours there.
+    FirstLineOnly,
 }
 
-/// Tells it by the first line, which git keeps when it writes a setting.
+/// Tells it by all bytes, and else by the first line, which git keeps when it writes a setting.
 #[must_use]
 pub fn author(config: &[u8]) -> Author {
+    let mut ours = [Version::Zero, Version::One].into_iter().flat_map(|version| {
+        let layouts = [Format::Sha1, Format::Sha256].map(|format| Layout { version, format });
+        layouts.into_iter().flat_map(|layout| [Of::Bare, Of::Checkout].map(|of| layout.text_of(of)))
+    });
+    if ours.any(|text| text.as_bytes() == config) {
+        return Author::Sync;
+    }
     match config.strip_prefix(OWN.as_bytes()) {
-        Some([b'\n', ..] | [b'\r', b'\n', ..]) => Author::Sync,
+        Some([b'\n', ..] | [b'\r', b'\n', ..]) => Author::FirstLineOnly,
         Some(_) | None => Author::Person,
     }
 }

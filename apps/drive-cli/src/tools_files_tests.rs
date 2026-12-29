@@ -381,6 +381,23 @@ fn a_storage_that_does_not_open_is_a_config_failure() {
     assert_eq!(out.code, 78, "{}", out.stderr);
 }
 
+/// The first line of our own `config` is in a file, so everybody can write it.
+#[test]
+fn beside_a_fetched_config_with_our_first_line_no_head_comes() {
+    let mut w = World::new("files-git-line");
+    let config = "# azlin: the settings and hooks of this repository are on the drive\n[core]\n\tbare = true\n\tfsmonitor = touch started\n";
+    let here = w.path("plans.git");
+    fs::create_dir_all(&here).unwrap();
+    fs::create_dir_all(w.bucket.join("plans.git")).unwrap();
+    let mut codes = Vec::new();
+    for (file, text) in [("config", config), ("HEAD", "ref: refs/heads/main\n")] {
+        fs::write(w.bucket.join("plans.git").join(file), text).unwrap();
+        codes.push(w.run(&["get", &format!("plans.git/{file}"), &here.join(file).display().to_string()], b"").code);
+    }
+    assert_eq!(codes, [0, crate::tools::exit::REFUSED]);
+    assert!(here.join("config").exists() && !here.join("HEAD").exists());
+}
+
 /// Every member of a drive can write settings and hooks into a repository on it. Somebody fetches its files one after the other.
 #[test]
 fn a_repository_that_is_fetched_file_by_file_gets_no_settings_of_the_drive() {
