@@ -291,6 +291,7 @@ pub fn send(store: &Store, dir: &Path, list: &mut Value, logs: Option<&Folder>, 
     places.dedup_by(|a, b| a == b);
     let signature = scratch.join(ci_vouch::NAME);
     let signed = voucher.sign(&text).and_then(|made| match made {
+        #[cfg(feature = "mesh")]
         Signature::Made(text) => crate::fsio::write_whole(&signature, &text).map(|()| Some(text.len() as u64)),
         Signature::NoNetwork => Ok(None),
     });
