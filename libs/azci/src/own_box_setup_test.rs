@@ -244,6 +244,11 @@ fn the_profile_for_a_program_in_the_home_of_a_user_goes() {
     put(&root.join(OLD_PROFILE), old).unwrap();
     let (end, _, said) = goes(&root, "ada", 1000, make(), "");
     assert!(end.is_ok() && said.contains("azci-box-1000 stays") && root.join(OLD_PROFILE).is_file(), "{said}");
+    // Bob runs the command, and the profile of Ada is hers: he hears of it
+    let root = ubuntu("old-profile-other");
+    put(&root.join(OLD_PROFILE), old).unwrap();
+    let (end, _, said) = goes(&root, "bob", 1001, make(), "");
+    assert!(end.is_ok() && said.contains("azci-box-1000 is still there") && !said.contains("1password") && root.join(OLD_PROFILE).is_file(), "{said}");
 }
 
 #[test]

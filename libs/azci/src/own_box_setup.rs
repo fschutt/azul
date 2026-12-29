@@ -442,9 +442,29 @@ impl Machine<'_> {
         })
     }
 
+    /// Says which profiles of azci 0.2 are there for other users. Each goes when its user runs this command, and somebody may never do it again.
+    fn name_the_old_ones_of_others(&mut self) -> Result<(), String> {
+        let folder = self.at(PROFILES);
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(crate::fsio::io_error(&folder, &e)),
+        };
+        let names = entries.map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned())).collect::<io::Result<Vec<_>>>().map_err(|e| crate::fsio::io_error(&folder, &e))?;
+        let uid_in = |name: &str| name.strip_prefix(PROFILE)?.strip_prefix('-')?.parse::<u32>().ok();
+        let mut others: Vec<u32> = names.iter().filter_map(|name| uid_in(name)).filter(|uid| *uid != self.uid).collect();
+        others.sort_unstable();
+        for uid in others {
+            let file = folder.join(format!("{PROFILE}-{uid}"));
+            (self.say)(&format!("{} is still there: it gives a right to a program in the home folder of the user {uid}. It goes when that user runs azci native box", file.display()));
+        }
+        Ok(())
+    }
+
     /// The profile that azci 0.2 wrote for each user. It names the azci in the home folder of the user, and every program of that user can put another one
     /// there, so it goes. Nobody but azci wrote it when the note has its text.
     fn end_the_old_profile(&mut self, file: &Path, note: &mut Note) -> Result<(), String> {
+        self.name_the_old_ones_of_others()?;
         let name = format!("{PROFILE}-{}", self.uid);
         let old = self.at(PROFILES).join(&name);
         let shown = old.display().to_string();
