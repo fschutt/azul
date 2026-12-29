@@ -31,7 +31,7 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::{
-    hash32, ByteCount, Entropy, EntropyError, Hash32, KeyId, MemberId, SpaceId, Stamp,
+    hash32, ByteCount, Entropy, EntropyError, Hash48, KeyId, MemberId, SpaceId, Stamp,
 };
 
 use crate::audience::Audience;
@@ -136,7 +136,7 @@ held_id16! {
     LogId
 }
 
-/// A reference to one stored object (a pack or the AZS2 manifest): the 32-byte hash that names it.
+/// A reference to one stored object (a pack or the AZS2 manifest): the hash that names it, 48 bytes.
 /// Opaque to this crate ("`ObjectRef` and the AZS2 manifest are opaque").
 ///
 /// Implements planning/architecture.md section 5.12 (`manifest_object`, `grants`).
@@ -144,16 +144,16 @@ held_id16! {
 /// Caller: `LinkRecord::manifest_object`, `Grant`, `repoint`; Seam: S14 (the content crate names its
 /// objects), S9 (the node serves what the grants name).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ObjectRef(Hash32);
+pub struct ObjectRef(Hash48);
 
 impl ObjectRef {
     /// The reference to the object with this hash.
-    pub const fn from_hash(hash: Hash32) -> ObjectRef {
+    pub const fn from_hash(hash: Hash48) -> ObjectRef {
         ObjectRef(hash)
     }
 
     /// The hash that names the object.
-    pub const fn as_hash(&self) -> &Hash32 {
+    pub const fn as_hash(&self) -> &Hash48 {
         &self.0
     }
 }
@@ -405,7 +405,7 @@ impl DeviceToken {
         Ok(DeviceToken(bytes))
     }
 
-    /// What the link's row keeps of this token: a hash of the token under [`DEVICE_SEEN_DOMAIN`] and
+    /// What the link's row keeps of this token, which is a secret of the device: its hash under [`DEVICE_SEEN_DOMAIN`] and
     /// the link's id, cut to 16 bytes. The same device is two unrelated values on two links.
     pub fn seen_by(&self, link: &PublicLinkId) -> SeenDevice {
         let digest = hash32(
