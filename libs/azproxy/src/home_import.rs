@@ -127,7 +127,7 @@ fn host_keys(from: &Home, to: &Home, records: &[ProxyRecord]) -> Result<Vec<Host
             }
         }
     }
-    keys
+    Ok(keys)
 }
 
 /// What this computer knows of a proxy stays: the way in that it uses, and where the pages of it come from.

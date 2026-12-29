@@ -203,7 +203,8 @@ impl Shelf {
             let login = login(address);
             let server = Server::meet(web, address, &login, hosts, &limits.fetch).map_err(failed)?;
             let ask = Ask { wants: vec![*commit], haves: held(&place)?, shallow: shallow_of(&place).map_err(failed)?, depth: Depth::One, files: Files::All };
-            let _ = server.fetch(&ask, &place).map_err(failed)?;
+            let got = server.fetch(&ask, &place).map_err(failed)?;
+            say(&format!("fetched {address}: {} objects", got.objects));
         }
         let refused = |why| NoPackages::Refused { address: address.to_string(), commit: *commit, why };
         let objects = Objects::at(&place.join("objects"), limits.fetch.object).map_err(disk(&place))?;

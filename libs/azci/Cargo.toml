@@ -99,6 +99,8 @@ gix = { version = "=0.91.0", default-features = false, features = ["sha1", "stat
 # The settings of git as data, and the one place that opens a repository with gix: shared with the apps.
 azlin-foreign-folder = { path = "../foreign-folder", features = ["changes"] }
 gix-pack = { version = "=0.78.0", default-features = false, features = ["sha1", "streaming-input"] }
+# git's own rule for the names that mean `.git`, for example `GIT~1` on Windows (src/step_place.rs): the version of Cargo.lock already, through gix.
+gix-validate = "0.13"
 # The workflow files `inventory` and `check` read.
 serde_yaml = "0.9"
 # The made-up networks `plan --network fake:<file>` reads, and the cost model of the planner.

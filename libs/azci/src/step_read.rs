@@ -54,6 +54,12 @@ impl Open {
         Open { file, size: meta.len(), mode, modified: meta.modified().ok(), shown }
     }
 
+    /// The open file itself, for a copy that the system can make at once. `size` says how much of it counts.
+    #[cfg(unix)]
+    pub(crate) fn held(&self) -> &fs::File {
+        &self.file
+    }
+
     /// The bytes that it had when it was opened: what is written to it since is not read.
     pub fn bytes(self) -> io::Take<fs::File> {
         self.file.take(self.size)

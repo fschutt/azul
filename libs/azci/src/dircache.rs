@@ -363,7 +363,7 @@ fn copy_back(from: &Path, work: &Path, rel: &str, room: &mut u64) -> Result<(), 
         *room = room.checked_sub(meta.len()).ok_or_else(|| format!("{}: {} bytes are too big for the {room} bytes of room that are left", from.display(), meta.len()))?;
     }
     if !(rel.is_empty() && meta.is_dir()) {
-        crate::step_place::copy_below(work, rel, from)?;
+        crate::step_place::copy_below(work, rel, from, crate::step_place::Whose::Azci)?;
     }
     if meta.is_dir() {
         for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {

@@ -245,7 +245,7 @@ fn behind(command: &mut Command, ready: Ready) {
 
 /// The watch over an app that listens on `port`, and may connect to it on 127.0.0.1.
 fn watch(ear: Ear, child: &std::process::Child, port: u16, heard: impl FnMut(Refused) + Send + 'static) -> Watching {
-    let ways = Ways { internet: Internet::Only(vec![SocketAddr::from(([127, 0, 0, 1], port))]), listen: vec![port], local: None };
+    let ways = Ways { internet: Internet::Only(vec![SocketAddr::from(([127, 0, 0, 1], port))]), listen: vec![port], local: None, sockets: Vec::new() };
     serve(ear.listener().unwrap().expect("a listener"), child.id(), ways, heard).unwrap()
 }
 
@@ -285,16 +285,18 @@ fn a_process_without_a_watch_is_refused_the_same() {
 
 #[test]
 fn a_flood_is_slowed_down_and_the_watch_goes_on() {
-    let began = Instant::now();
     let Started { mut child, ear, port } = inside(12);
     let (tell, heard) = channel();
-    let watching = watch(ear, &child, port, move |refused| tell.send(refused).unwrap());
+    let watching = watch(ear, &child, port, move |_| tell.send(Instant::now()).unwrap());
     // it listens and connects after its last round
     assert!(child.wait().unwrap().success());
-    let took = began.elapsed();
     drop(watching);
-    let more = u32::try_from(heard.iter().count()).unwrap().checked_sub(MOST).unwrap();
-    assert!(more > 100 && took >= PAUSE * more, "{more} more took {took:?}");
+    let heard: Vec<Instant> = heard.iter().collect();
+    // The time between the refusals that wait. The start of the program does not count: it alone took as long as all the pauses.
+    let later = &heard[MOST as usize..];
+    let took = later[later.len() - 1] - later[0];
+    let pauses = u32::try_from(later.len()).unwrap() - 1;
+    assert!(pauses > 100 && took >= PAUSE * pauses, "{pauses} pauses took {took:?}");
 }
 
 /// Tells the test program that it is the process that listens.

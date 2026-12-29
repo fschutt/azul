@@ -66,29 +66,29 @@ fn a_question_with_anything_strange_is_refused() {
 fn a_native_job_runs_only_when_all_of_it_holds() {
     let on = Applied { rule: Rule::default(), native: true, version: 7, me: "me".to_string(), keeper: "owner".to_string(), agent: false };
     let with_line = |_: &str| Ok(Some(approval(BTreeSet::from([Line::Native(Limits::small())]))));
-    assert_eq!(ask("make").admit(&on, OfMembers::Taken, "sender", &with_line), Ok(()));
+    assert_eq!(ask("make").may_run(&on, OfMembers::Taken, "sender", &with_line), Ok(()));
     // the switch is off, which is what a machine says about which nobody decided
     let off = Applied { native: false, ..on.clone() };
-    let why = ask("make").admit(&off, OfMembers::Taken, "sender", &with_line).unwrap_err();
+    let why = ask("make").may_run(&off, OfMembers::Taken, "sender", &with_line).unwrap_err();
     assert_eq!(why, Refusal::NativeOff { settings: 7 });
     // the person at the machine did not say yes: the last word is theirs
-    assert_eq!(ask("make").admit(&on, OfMembers::NotTaken, "sender", &with_line), Err(Refusal::NativeNotHere));
+    assert_eq!(ask("make").may_run(&on, OfMembers::NotTaken, "sender", &with_line), Err(Refusal::NativeNotHere));
     // the repository is not approved, its approval has no such line, or it cannot be read
     let nothing = |_: &str| Ok(None);
     let no_line = |_: &str| Ok(Some(approval(BTreeSet::new())));
     let broken = |_: &str| Err(Shut::NoRecord);
     for find in [&nothing as Find, &no_line, &broken] {
-        let why = ask("make").admit(&on, OfMembers::Taken, "sender", find).unwrap_err();
+        let why = ask("make").may_run(&on, OfMembers::Taken, "sender", find).unwrap_err();
         assert!(matches!(&why, Refusal::NativeLane { repository, .. } if repository == "acme/app") && why.to_string().contains("acme/app"), "{why}");
     }
     let other = if this_arch() == Arch::X64 { Arch::Arm64 } else { Arch::X64 };
-    let why = Ask { arch: other, ..ask("make") }.admit(&on, OfMembers::Taken, "sender", &with_line).unwrap_err();
+    let why = Ask { arch: other, ..ask("make") }.may_run(&on, OfMembers::Taken, "sender", &with_line).unwrap_err();
     assert_eq!(why, Refusal::Processor { wanted: other, here: this_arch() });
     // the sender is not one of those that are ticked, and work of this kind is off
     let few = Applied { rule: Rule { senders: Some(BTreeSet::from(["other".to_string()])), ..Rule::default() }, ..on.clone() };
-    assert!(ask("make").admit(&few, OfMembers::Taken, "sender", &with_line).is_err());
+    assert!(ask("make").may_run(&few, OfMembers::Taken, "sender", &with_line).is_err());
     let no_tests = Applied { rule: Rule { tests: false, ..Rule::default() }, ..on };
-    assert!(ask("cargo test").admit(&no_tests, OfMembers::Taken, "sender", &with_line).is_err());
+    assert!(ask("cargo test").may_run(&no_tests, OfMembers::Taken, "sender", &with_line).is_err());
 }
 
 #[test]
@@ -196,6 +196,46 @@ fn no_link_leads_out_of_a_place() {
     settle(&from, &to, &own_lane::is_marked).unwrap();
 }
 
+/// Each of the two links stays in the tree by its text. The first one is sent and leads to a name in a build folder, which stays between two jobs. The
+/// second one has that name, and the command before put it there.
+#[test]
+fn two_links_that_lead_out_together_say_nothing_of_the_machine() {
+    let (keep, from, to) = beds("two-links");
+    let outside = keep.join("outside");
+    // a program for a processor that no machine here has: azci refuses it by name, when it sees it
+    let program = [b"\x7fELF\x02\x01\x01".as_slice(), &[0; 9], &[2, 0, 0xF3, 0], &[0; 44]].concat();
+    fs::create_dir_all(outside.join("dir")).unwrap();
+    put(&outside.join("azci.json"), FILE);
+    fs::write(outside.join("program"), &program).unwrap();
+    let sent = [("azci.json", "target/out/azci.json"), ("run", "target/out/program"), ("sub", "target/out/dir")];
+    for turn in 0..2 {
+        for (name, text) in sent {
+            assert!(crate::safe_tar::link_stays_inside(name, text));
+            symlink(text, from.join(name)).unwrap();
+        }
+        fs::create_dir_all(from.join("real")).unwrap();
+        fs::write(from.join("own"), &program).unwrap();
+        let kept = settle(&from, &to, &|path| path.ends_with("target")).unwrap();
+        assert_eq!(kept.len(), turn, "the build folder stays when no link changed");
+        fs::create_dir_all(to.join("target")).unwrap();
+        if turn == 0 {
+            symlink(&outside, to.join("target/out")).unwrap();
+        }
+    }
+    assert!(to.join("sub").is_dir() && to.join("azci.json").is_file(), "together they lead out");
+    assert!(azci_json::text_of(&to).is_err());
+    assert!(!has_folder(&to, "sub") && !has_folder(&to, "sub/none") && has_folder(&to, "real") && has_folder(&to, ""));
+    let machine = crate::processor::Machine::here();
+    let none = crate::processor::Emulation::of(std::iter::empty(), &BTreeSet::new());
+    assert!(machine.check_script("./run", &to, Path::new(""), &none).is_ok(), "what lies outside is not looked at");
+    assert!(machine.check_script("./own", &to, Path::new(""), &none).is_err(), "the same program in the place is");
+    // the next job without the links takes them away, and what they led to stays
+    let (_keep, bare, _) = beds("two-links-bare");
+    settle(&bare, &to, &|_| false).unwrap();
+    assert!(fs::read_dir(&to).unwrap().next().is_none());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 3);
+}
+
 #[test]
 fn git_finds_the_files_of_a_place() {
     let (_keep, from, _) = beds("names");
@@ -216,12 +256,26 @@ fn git_finds_the_files_of_a_place() {
 
 /// What the machine says, and what its box saw.
 #[cfg(target_os = "linux")]
-struct Bed {
+struct Bed(std::rc::Rc<Of>);
+
+#[cfg(target_os = "linux")]
+struct Of {
     says: std::cell::Cell<OfMembers>,
+    is_member: std::cell::Cell<bool>,
     approved: std::cell::RefCell<Option<Approval>>,
-    /// What changes while the box is made.
-    meanwhile: std::cell::Cell<Meanwhile>,
-    seen: std::rc::Rc<std::cell::RefCell<Vec<Seen>>>,
+    /// What changes, and when.
+    meanwhile: Meanwhile,
+    when: When,
+    seen: std::cell::RefCell<Vec<Seen>>,
+}
+
+#[cfg(target_os = "linux")]
+impl std::ops::Deref for Bed {
+    type Target = Of;
+
+    fn deref(&self) -> &Of {
+        &self.0
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -230,6 +284,31 @@ enum Meanwhile {
     Nothing,
     TheYesIsTakenBack,
     TheApprovalIsForgotten,
+    /// Another azci.json is approved, whose box is smaller.
+    LessIsApproved,
+    TheSenderIsTakenOut,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum When {
+    /// While the box is made.
+    BeforeTheCommand,
+    WhileItRuns,
+}
+
+#[cfg(target_os = "linux")]
+impl Of {
+    fn change(&self) {
+        let approves = |limits: Limits| *self.approved.borrow_mut() = Some(approval(BTreeSet::from([Line::Native(limits)])));
+        match self.meanwhile {
+            Meanwhile::Nothing => {}
+            Meanwhile::TheYesIsTakenBack => self.says.set(OfMembers::NotTaken),
+            Meanwhile::TheApprovalIsForgotten => *self.approved.borrow_mut() = None,
+            Meanwhile::LessIsApproved => approves(Limits { memory: Limits::small().memory / 2, ..Limits::small() }),
+            Meanwhile::TheSenderIsTakenOut => self.is_member.set(false),
+        }
+    }
 }
 
 /// What a command had in its box.
@@ -240,12 +319,16 @@ struct Seen {
     variables: Vec<(String, String)>,
     emulates: bool,
     packages: usize,
-    keeps: bool,
+    /// The folder of the compile cache that it writes to.
+    cache: PathBuf,
 }
 
 #[cfg(target_os = "linux")]
 impl Here for Bed {
-    fn applied(&self) -> Result<(Applied, OfMembers), Refusal> {
+    fn applied(&self, _: &str) -> Result<(Applied, OfMembers), Refusal> {
+        if !self.is_member.get() {
+            return Err(Refusal::NoMember);
+        }
         Ok((Applied { rule: Rule::default(), native: true, version: 7, me: "me".to_string(), keeper: "owner".to_string(), agent: false }, self.says.get()))
     }
 
@@ -271,15 +354,14 @@ impl own_box::Boxes for Bed {
     }
 
     fn start(&self, outside: &own_box::Outside, needs: &own_box::Needs, _: Option<&str>, _: &mut dyn FnMut(&str)) -> Result<Box<dyn own_box::Stands>, crate::own_end::NoBox> {
-        match self.meanwhile.get() {
-            Meanwhile::Nothing => {}
-            Meanwhile::TheYesIsTakenBack => self.says.set(OfMembers::NotTaken),
-            Meanwhile::TheApprovalIsForgotten => *self.approved.borrow_mut() = None,
+        if self.when == When::BeforeTheCommand {
+            self.change();
         }
+        let own_box::By::Member { leftovers, .. } = outside.by else { panic!("another member sent it") };
         let seen = outside.job.join("seen");
         private::make_folder(&seen).map_err(|e| io_error(&seen, &e))?;
-        let had = Seen { files: outside.files.to_path_buf(), variables: Vec::new(), emulates: !needs.emulation.box_is_closed(), packages: needs.packages.len(), keeps: outside.keeps };
-        Ok(Box::new(InBed { seen, had, all: self.seen.clone(), none: Default::default() }))
+        let had = Seen { files: outside.files.to_path_buf(), variables: Vec::new(), emulates: !needs.emulation.box_is_closed(), packages: needs.packages.len(), cache: leftovers.cache() };
+        Ok(Box::new(InBed { seen, had, bed: self.0.clone(), none: Default::default() }))
     }
 }
 
@@ -287,7 +369,7 @@ impl own_box::Boxes for Bed {
 struct InBed {
     seen: PathBuf,
     had: Seen,
-    all: std::rc::Rc<std::cell::RefCell<Vec<Seen>>>,
+    bed: std::rc::Rc<Of>,
     none: std::collections::BTreeMap<PathBuf, own_lane::Settings>,
 }
 
@@ -305,9 +387,15 @@ impl own_box::Stands for InBed {
         &self.none
     }
 
-    fn command(&self, _: &Job, _: &str, variables: &[(String, String)], _: Duration) -> Result<BoxEnd, NotStarted> {
-        self.all.borrow_mut().push(Seen { variables: variables.to_vec(), ..self.had.clone() });
-        Ok(BoxEnd::Passed)
+    /// A command that runs for an hour. The real box looks many times in a second whether it may go on.
+    fn command(&self, _: &Job, _: &str, variables: &[(String, String)], _: Duration, leave: &crate::own_leave::Leave) -> Result<BoxEnd, NotStarted> {
+        self.bed.seen.borrow_mut().push(Seen { variables: variables.to_vec(), ..self.had.clone() });
+        if self.bed.when == When::WhileItRuns {
+            self.bed.change();
+        }
+        let began = std::time::Instant::now();
+        let is_gone = (0..3600).any(|second| leave.is_gone_at(began + Duration::from_secs(second)));
+        Ok(leave.end(if is_gone { BoxEnd::Cancelled } else { BoxEnd::Passed }))
     }
 }
 
@@ -317,8 +405,14 @@ const FILE: &str = r#"{"version": 1, "native": {"cpus": 2}, "emulate": ["arm64",
 
 #[cfg(target_os = "linux")]
 fn bed(approved_file: Option<String>) -> Bed {
+    bed_where(approved_file, Meanwhile::Nothing, When::BeforeTheCommand)
+}
+
+/// The same, and `meanwhile` changes something at the moment `when`.
+#[cfg(target_os = "linux")]
+fn bed_where(approved_file: Option<String>, meanwhile: Meanwhile, when: When) -> Bed {
     let approved = Approval { file: approved_file, ..approval(BTreeSet::from([Line::Native(Limits::small())])) };
-    Bed { says: OfMembers::Taken.into(), approved: Some(approved).into(), meanwhile: Meanwhile::Nothing.into(), seen: Default::default() }
+    Bed(std::rc::Rc::new(Of { says: OfMembers::Taken.into(), is_member: true.into(), approved: Some(approved).into(), meanwhile, when, seen: Default::default() }))
 }
 
 /// Runs a sent command in the bed: how it ended, and its log.
@@ -346,6 +440,11 @@ fn store_of(name: &str) -> Option<(Scratch, Store)> {
         assert_eq!(end, Err(NotStarted::NoBox(why)));
         return None;
     }
+    if let Err(full) = own_lane::room_for_a_member(&store.root) {
+        let (end, _) = go(&bed(None), &store, "sender", "true");
+        assert!(end.unwrap_err().to_string().contains("the disk of the machine lacks"), "{full}");
+        return None;
+    }
     Some((keep, store))
 }
 
@@ -362,9 +461,11 @@ fn a_sent_command_runs_in_the_place_of_its_sender_and_gets_nothing_of_this_machi
     let seen = bed.seen.borrow();
     assert_eq!(seen.len(), 3);
     assert!(seen[0].files == seen[2].files && seen[0].files != seen[1].files, "{seen:?}");
+    assert!(seen[0].cache == seen[2].cache && seen[0].cache != seen[1].cache, "{seen:?}");
+    assert!(seen.iter().all(|one| !one.cache.starts_with(own_lane::cache_folder(&store.root))), "the compile cache of the person: {seen:?}");
     let allowed = ["LANG", "LANGUAGE", "TERM", "CI", "RUSTC_WRAPPER"];
     for one in seen.iter() {
-        assert!(!one.keeps && one.packages == 0 && !one.emulates, "the azci.json that came is not the approved one: {one:?}");
+        assert!(one.packages == 0 && !one.emulates, "the azci.json that came is not the approved one: {one:?}");
         for (name, _) in &one.variables {
             // what azci makes for each box: its cache and the way through its door
             let is_azcis = name.starts_with("AZCI_") && crate::environment::variables().iter().all(|(there, _)| there != name);
@@ -379,12 +480,32 @@ fn a_sent_command_runs_in_the_place_of_its_sender_and_gets_nothing_of_this_machi
 fn what_is_taken_back_while_a_sent_command_waits_stops_it() {
     let Some((_keep, store)) = store_of("back") else { return };
     for (meanwhile, says) in [(Meanwhile::TheYesIsTakenBack, Refusal::NativeNotHere.to_string()), (Meanwhile::TheApprovalIsForgotten, "acme/app runs no native jobs there".to_string())] {
-        let bed = bed(None);
-        bed.meanwhile.set(meanwhile);
+        let bed = bed_where(None, meanwhile, When::BeforeTheCommand);
         let (end, _) = go(&bed, &store, "sender", "true");
         let why = end.unwrap_err().to_string();
         assert!(why.contains(&says), "{meanwhile:?}: {why}");
         assert!(bed.seen.borrow().is_empty(), "nothing of it ran");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn what_is_taken_back_while_a_sent_command_runs_ends_it() {
+    let Some((_keep, store)) = store_of("runs") else { return };
+    let bed = bed(None);
+    assert_eq!(go(&bed, &store, "sender", "true").0, Ok(BoxEnd::Passed), "an hour in which nobody took anything back");
+    let lane = |why: &str| Refusal::NativeLane { repository: "acme/app".to_string(), why: why.to_string() };
+    for (meanwhile, says) in [
+        (Meanwhile::TheYesIsTakenBack, Refusal::NativeNotHere),
+        (Meanwhile::TheApprovalIsForgotten, lane("nobody has approved it")),
+        (Meanwhile::LessIsApproved, lane("what the command runs with is approved no longer")),
+        (Meanwhile::TheSenderIsTakenOut, Refusal::NoMember),
+    ] {
+        let bed = bed_where(None, meanwhile, When::WhileItRuns);
+        let (end, _) = go(&bed, &store, "sender", "true");
+        let Ok(BoxEnd::TakenBack(why)) = end else { panic!("{meanwhile:?}: {end:?}") };
+        assert!(why.to_string().starts_with(&says.to_string()), "{meanwhile:?}: {why}");
+        assert_eq!(bed.seen.borrow().len(), 1);
     }
 }
 

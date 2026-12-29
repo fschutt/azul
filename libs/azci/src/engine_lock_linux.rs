@@ -109,9 +109,9 @@ fn opened(path: &Path) -> io::Result<File> {
     }
 }
 
-/// Where an open file or folder really lies.
-fn lies_at(place: &File) -> io::Result<PathBuf> {
-    std::fs::read_link(format!("/proc/self/fd/{}", place.as_raw_fd()))
+/// The name that the kernel gives an open file or folder of this process, for example `/proc/self/fd/7`. It is a link to where that really lies.
+fn name_of(place: &File) -> PathBuf {
+    format!("/proc/self/fd/{}", place.as_raw_fd()).into()
 }
 
 /// Makes the rule for a place that is open.
@@ -127,14 +127,16 @@ fn allow(rules: &OwnedFd, version: u32, place: &File, wanted: u64) -> io::Result
 /// Each path is opened once. Where the open file lies is compared with the places that azci keeps, and the rule is made for that same open file. Example: a
 /// step that still runs moves a folder of its job away and puts a link to the folder of `node.key` there. The open file then lies in the folder of
 /// `node.key`, and the engine does not start. When the step does it after the rule was made, the rule stays with the folder that was moved, and the engine
-/// gets `EACCES` for what the link leads to.
+/// gets `EACCES` for what the link leads to. The first bytes of a package that the job names come from the open file too.
 fn rules_of(program: &Path, version: u32, reach: &Reach) -> Result<OwnedFd, String> {
     let rules = begun(version).map_err(|e| format!("the lock of the engine: {e}"))?;
-    let kept = reach.kept.real();
+    let bounds = reach.bounds()?;
     let add = |path: &Path, place: io::Result<File>, wanted: u64, by: By| -> Result<(), String> {
         let failed = |e: io::Error| format!("the lock of the engine: {}", crate::fsio::io_error(path, &e));
         let place = place.map_err(failed)?;
-        kept.judge(path, &lies_at(&place).map_err(failed)?, by)?;
+        // it opens the same file once more, whatever lies at the path by now
+        let name = name_of(&place);
+        bounds.judge(path, &std::fs::read_link(&name).map_err(failed)?, by, &name)?;
         allow(&rules, version, &place, wanted).map_err(failed)
     };
     let of_azci: [(&[PathBuf], u64); 5] =
@@ -223,5 +225,5 @@ pub fn put(command: &mut Command, program: &Path, version: u32, reach: &Reach) -
             calls.enter()
         });
     }
-    Ok(Watch { ear, ways: Ways { internet, listen: Vec::new(), local: reach.loopback.clone() } })
+    Ok(Watch { ear, ways: Ways { internet, listen: Vec::new(), local: reach.loopback.clone(), sockets: reach.services.clone() } })
 }

@@ -58,7 +58,7 @@ fn an_app_of_php_reads_the_file_of_the_runner_and_then_its_own_first_file() {
     let text = fs::read_to_string(scratch.path().join("run/given/secrets").join(PREPEND_FILE)).unwrap();
     assert!(text.ends_with(THEN) && !text.contains("the-password") && !text.contains("function mail("), "{text}");
     assert!(text.starts_with(ONCE) && text.contains("error_log(sprintf('the database cannot be reached: error %d, %s'"), "the log names what a visitor does not see: {text}");
-    assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/AZL_DB_PASSWORD")).unwrap(), "the-password-of-the-app");
+    assert_eq!(fs::read_to_string(scratch.path().join("run/given/secrets/AZL_DB_PASSWORD")).unwrap(), "the-password-of-the-app");
     // A job of the version is PHP too, and has the first file of its own settings; another program is not.
     let (job, _) = argv(&plan, scratch.path(), &["php", "/app/job.php", "-c", "x"].map(str::to_string));
     assert!(job.contains(" -d auto_prepend_file=/run/secrets/azl-prepend.php /app/job.php -c x") && !job.contains("azl.first"), "the words after the script are for the script: {job}");
@@ -245,7 +245,7 @@ fn every_php_app_sends_its_mail_through_the_door() {
     assert!(words.contains("-c /app/azrun.ini -S 127.0.0.1:20001 -d display_errors=0 -d display_startup_errors=0 -d log_errors=1 -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=\"mail\" -d azl.mail=1 /run/secrets/azl-router.php"), "{words}");
     assert_eq!(left_out(&plan), Vec::<String>::new());
     assert!(!words.contains("password-of-the-door") && env.contains("SMTP_PASSWORD=\"password-of-the-door\""), "{words}");
-    assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/SMTP_PASSWORD")).unwrap(), "password-of-the-door");
+    assert_eq!(fs::read_to_string(scratch.path().join("run/given/secrets/SMTP_PASSWORD")).unwrap(), "password-of-the-door");
     let text = prepend_for(&plan).unwrap();
     assert!(text.contains("function mail($to, $subject, $message") && text.contains(&format!("get_cfg_var('{OWN_MAIL}') === '1'")) && !text.contains("stream_context_set_default"), "{text}");
     assert_eq!(text.matches("<?php").count(), 1, "one file of PHP: {text}");
@@ -290,7 +290,7 @@ fn a_command_keeps_its_own_folders_and_its_own_first_file() {
         let command: Vec<&str> = ["php"].iter().chain(own).chain(&["-S", "127.0.0.1:1", "x.php"]).copied().collect();
         plan.run.command = owned(&command);
         let words = words(&plan, &command);
-        assert!(words.contains(" -S 127.0.0.1:1 -d display_errors=0 -d display_startup_errors=0 -d log_errors=1 -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=\"mail\" -d azl.mail=1 -d open_basedir=\"/app:/data:/run/secrets/azl-prepend.php:/run/secrets/azl-router.php\" /run/secrets/azl-router.php"), "{own:?}: {words}");
+        assert!(words.contains(" -S 127.0.0.1:1 -d display_errors=0 -d display_startup_errors=0 -d log_errors=1 -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=\"mail\" -d azl.mail=1 -d open_basedir=\"/app:/data:/run/secrets/azl-prepend.php:/run/secrets/azl-router.php:/run/full\" /run/secrets/azl-router.php"), "{own:?}: {words}");
     }
     // The pages that also run in the browser have such a word from the packager, beside the settings file of the version.
     let both = words(&plan, &["php", "-d", "auto_prepend_file=/app/_azl/prepend.php", "-c", "/app/azrun.ini", "x.php"]);
@@ -302,7 +302,7 @@ fn a_command_keeps_its_own_folders_and_its_own_first_file() {
     assert!(nothing.contains(" -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=") && !nothing.contains("azl.first") && !nothing.contains("open_basedir=\""), "{nothing}");
     // PHP fills in a variable of the settings file in the word too.
     let filled = argv(&with_mail(&scratch.path().join("filled"), "open_basedir = ${BASE}:/tmp\n"), scratch.path(), &owned(&["php", "-c", "/app/azrun.ini", "x.php"])).0;
-    assert!(filled.contains(" -d open_basedir=\"${BASE}:/tmp:/run/secrets/azl-prepend.php\" x.php"), "{filled}");
+    assert!(filled.contains(" -d open_basedir=\"${BASE}:/tmp:/run/secrets/azl-prepend.php:/run/full\" x.php"), "{filled}");
     // Variables alone can be nothing, and that is no limit. With the files of the runner behind it, it would keep PHP out of the app.
     for alone in ["${BASE}", "\"${BASE}\"", "${A}${B:-}"] {
         let mut plan = with_mail(&scratch.path().join("alone"), &format!("open_basedir = {alone}\n"));
@@ -415,7 +415,7 @@ fn an_app_with_hosts_finds_the_proxy_and_the_authorities() {
     assert!(!words.contains("the-other-password"), "{words}");
     let text = prepend_for(&plan).unwrap();
     assert!(text.contains("stream_context_set_default") && text.contains("function mail(") && !text.contains("the-other-password"), "{text}");
-    assert!(fs::read_to_string(scratch.path().join("run/secrets/azl-authorities.pem")).unwrap().contains("BEGIN CERTIFICATE"));
+    assert!(fs::read_to_string(scratch.path().join("run/given/secrets/azl-authorities.pem")).unwrap().contains("BEGIN CERTIFICATE"));
     // A version that names a list of its own keeps it.
     plan.run.command.splice(1..1, ["-d".to_string(), "curl.cainfo=/app/own.pem".to_string()]);
     let (words, _) = argv(&plan, scratch.path(), &plan.run.command.clone());
@@ -461,7 +461,8 @@ fn only_an_app_that_says_so_and_is_on_the_database_of_the_relay_may_have_workers
 #[test]
 fn an_app_signs_in_at_the_relay_with_the_name_of_its_request() {
     let scratch = Scratch::new("app-named");
-    let mut plan = plan_in(scratch.path(), Processes::One, "open_basedir = /app:/run/secrets\nauto_prepend_file = /app/first.php\n");
+    // The version lets its app into both folders of the runner, so its list stays as it is.
+    let mut plan = plan_in(scratch.path(), Processes::One, "open_basedir = /app:/run/secrets:/run/full\nauto_prepend_file = /app/first.php\n");
     let (words, _) = argv(&plan, scratch.path(), &plan.run.command.clone());
     assert!(words.contains("-d auto_prepend_file=/run/secrets/azl-prepend.php -d azl.first=\"/app/first.php\" /run/secrets/azl-router.php") && !words.contains("-d open_basedir="), "{words}");
     let text = prepend_for(&plan).unwrap();

@@ -159,7 +159,8 @@ fn move_owner_keys_of_before(home: &Home) {
     if !home.moves_keys() {
         return;
     }
-    for path in crate::landlock::machine_keys_beside(&home.key_file()) {
+    // drop: the key of the machine was read out of this folder a moment ago; owner keys that are not found stay where they are, like one that cannot move
+    for path in crate::landlock::machine_keys_beside(&home.key_file()).unwrap_or_default() {
         if path != home.key_file() && path != home.owner_key_file() && matches!(key_file::peek(&path), Ok(Some(Peek::Key))) {
             let _ = custody::load(home, &path, &owner_name);
         }
@@ -176,7 +177,8 @@ pub const UNREAD_OWNER: &str = "owner_unread-";
 /// says its keys are in the keyring.
 pub fn settle(home: &Home, place: KeysIn) -> Result<(), String> {
     let unread = |path: &Path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(UNREAD_OWNER));
-    for path in crate::landlock::machine_keys_beside(&home.key_file()).into_iter().rev().filter(|path| !unread(path)) {
+    let keys = crate::landlock::machine_keys_beside(&home.key_file()).map_err(|e| format!("the keys beside {}: {e}", home.key_file().display()))?;
+    for path in keys.into_iter().rev().filter(|path| !unread(path)) {
         let check: key_file::Check<'_> = if path == home.key_file() { &identity_name } else { &owner_name };
         match place {
             KeysIn::Keyring => custody::load(home, &path, check).map(|_| ())?,
