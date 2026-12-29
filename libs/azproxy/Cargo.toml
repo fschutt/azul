@@ -55,6 +55,8 @@ azlin-sdt = { path = "../sdt" }
 # The runner of the apps of a site of the kind wasix: its words, its paths and its messages, and with the feature `server` the calls on its socket
 # and the files of a version laid out for it (src/app.rs).
 azlin-azrun = { path = "../azrun", default-features = false }
+# A folder whose files somebody else brought, reached without following a link (`repofolder.rs`).
+azlin-beneath = { path = "../beneath" }
 # The drive: the Drive trait (list, head, get_range, put), the folder drive of the tests.
 azlin-storage = { path = "../storage" }
 # The sync code of AzDrive and the azdrive command line, shared and not copied: the drive link file
