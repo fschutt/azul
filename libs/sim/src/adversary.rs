@@ -14,7 +14,8 @@
 //! fail on any other answer (an exhaustive match: a new kind needs its row).
 
 use azlin_chain::{
-    require_signed, ChainRefusal, Head, RefusalClass, RestoreRecord, RestoreSigner, SignedHead,
+    require_signed, ChainRefusal, Head, RefusalClass, RestoreNotice, RestoreRow, RestoreRows,
+    RestoreSigner, SignedHead,
 };
 use azlin_seams::{hash48, ChainSeq, Hash32, RestoreEpoch, UnixTime};
 
@@ -362,7 +363,7 @@ fn offer_hostile(
 }
 
 /// A restore record offered to a device through its own handler.
-fn inject_restore(w: &mut World, di: usize, record: RestoreRecord) -> (Observed, bool) {
+fn inject_restore(w: &mut World, di: usize, record: RestoreNotice) -> (Observed, bool) {
     let node = di + 1;
     let (digest, alarms) = (digest_of(w, di), alarms_of(w, di));
     let mut job = Job::new(JobKind::DOnRestore, node);
@@ -795,7 +796,13 @@ fn build_and_run(
                 .iter()
                 .rev()
                 .find(|r| {
-                    r.epoch <= floor && r.signatures.iter().any(|s| s.by == RestoreSigner::MapKey)
+                    // The rows of this account: those of another one would not be old for this device.
+                    r.epoch() <= floor
+                        && w.record_account(r) == w.account_of(&chain)
+                        && r.record
+                            .signatures
+                            .iter()
+                            .any(|s| s.by == RestoreSigner::MapKey)
                 })?
                 .clone();
             let (observed, changed) = inject_restore(w, di, old);
@@ -805,7 +812,8 @@ fn build_and_run(
             let record = rollback_record(w, di, floor, now)?;
             let record = if kind == AttackKind::GroupAloneRestore {
                 let mut signed = record;
-                signed.signatures = vec![w.keys.restore_sig(&signed, RestoreSigner::Group)];
+                let group = w.keys.restore_sig(&signed.record, RestoreSigner::Group);
+                signed.record.signatures = vec![group];
                 signed
             } else {
                 record
@@ -884,7 +892,7 @@ fn rollback_record(
     di: usize,
     floor: RestoreEpoch,
     now: UnixTime,
-) -> Option<RestoreRecord> {
+) -> Option<RestoreNotice> {
     let dev = w.devices.get(di)?;
     let mut positions = Vec::new();
     for id in &dev.chain_ids {
@@ -903,10 +911,9 @@ fn rollback_record(
     if positions.is_empty() {
         return None;
     }
-    Some(RestoreRecord {
-        epoch: floor.next()?,
-        at: now,
-        positions,
-        signatures: Vec::new(),
+    let rows = RestoreRows::new(positions.into_iter().map(RestoreRow::Chain)).ok()?;
+    Some(RestoreNotice {
+        record: rows.record(floor.next()?, now).ok()?,
+        rows: rows.show(|_| true).ok()?,
     })
 }

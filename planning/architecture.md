@@ -1825,9 +1825,16 @@ against growing one box further.
   the objects through the normal write path. The Storage Boxes set the pace (~1 Gbit/s per box): about 3 days at 100
   users, 10 days for a full server; several boxes in parallel may approach 10 Gbit/s (to measure).
 - **What a restore re-anchors**: a restore moves back more than space heads.
-  - The metadata group signs a **restore record** that lists, per account, the positions that survived: space heads,
-    team-log and space-chain positions, append-log[^append-log] sequence numbers, the event cursors' group epoch[^epoch]
-    (5.13), key epochs and rekey wraps, and the entitlement[^entitlement].
+  - The metadata group writes a **restore record** of the positions that survived: the last entry of the log of every
+    space, team-log and space-chain positions, append-log[^append-log] sequence numbers, the event cursors' group
+    epoch[^epoch] (5.13), key epochs and rekey wraps, and the entitlement[^entitlement].
+  - **The operator signs it with the map key.** The group's own signature counts for nothing here (E4): whoever holds the
+    servers has that key too, and could take back whatever he likes.
+  - Signed are the number of the restore, the time, the number of rows and the root of a Merkle tree[^merkle-tree] over the
+    rows (SHA-384). A row is the head of a chain, or the number and the hash of the last entry of a space's log. A device
+    gets the record and only the rows that it may see, each with the proof that it stands in the tree. So a guest does not
+    learn which other spaces there are. A row that is missing means that this restore does not cover the chain or the
+    space, and the device goes on refusing what is older than its own.
   - Devices re-anchor every one of them and send again whatever they hold beyond them (V3), so chat never reuses a
     sequence number and no fork appears.
   - The payments service submits again every entitlement it issued after the snapshot's time.
@@ -3795,6 +3802,10 @@ The link options, by group; each option names its values and its strength (full 
 **External members**: an external member is a `reg_grant` row with a member of another account. The share caps and
 payer rule apply. "Share by handle" waits for a directory service (open question). Until then, contact keys travel out
 of band (through another channel; exists: `azlin-contact:`).
+- **What stays open for guests**: a guest writes with the devices of his own account, and only that account's team log
+  says which devices it has. When the guest's account removes a device, entries that this device signs under an older
+  place of that team log still count in the space. That ends when another entry of the same account names a newer place,
+  or when the owner of the space ends the guest's grant.
 
 ### 5.13 Sync: events, watch, push, append logs, peers
 
@@ -3915,8 +3926,14 @@ and a duplicate is recognized by its index.
     (5.11), and the serving device checks it against the space's chain.
   - Peers are found through `peer_online` and the iroh ids devices publish (`p2p_id`, 5.3).
 - **A head never goes backwards.** A device refuses a space head older than the newest it has seen. The only way back
-  is a restore (`restore_as_of`), which the metadata group announces signed; devices heal from that announcement only.
-  A restore from the off-site copy re-anchors every position at once through its signed restore record (2.17).
+  is an announced restore (`restore_as_of` for one space, the off-site copy for a server). The metadata group writes the
+  record of it and the operator signs it with the map key; devices heal from that announcement only. A restore from the off-site copy re-anchors every position at once through its restore
+  record (2.17), and the head of a space may then point only to the entry that the record names. An owner who sets one
+  space back to yesterday needs none of this: he writes an ordinary new entry with yesterday's files.
+- **What a device cannot notice**: a device that remembers nothing, on its first day for example, takes an older entry
+  with its own old number, because the entry is real and only a newer one would prove that it is old. It knows of a newer
+  one as far as the signed head of the space's chain says so, which is at most ten minutes old (5.9). A device that has
+  taken an entry before refuses every older one.
 
 ### 5.14 Audit
 
@@ -4941,8 +4958,8 @@ every client:
     victim's own work still syncs.
 - **S15. A malicious server.**
   - Bytes that do not match the hash and short bodies are refused and the old version stays.
-  - A space head older than the last one seen is refused, unless the metadata group's signed restore announcement raised
-    the restore epoch (V3).
+  - A space head older than the last one seen is refused, unless a restore that the operator announced with the map key
+    raised the restore epoch and names the entry that the head points to (V3).
 - **S16. Ignore-file changes by others are shown:** files that stop syncing because someone changed the shared ignore
   file are listed, never quietly left behind.
 - **S17. The engine's own bookkeeping** (`.azlin/` at the root: the marker, the trash) cannot be named by a remote key,
@@ -4966,8 +4983,8 @@ them from the client's side.
   2.12); the client retries until its commit lands.
 - **V2. A partition[^network-partition] between datacenters** (2.10) makes writes wait and retry; the client never sees
   a delete.
-- **V3. A restore from the off-site copy is announced** (a restore epoch the metadata group signs) and heals from the
-  clients.
+- **V3. A restore from the off-site copy is announced** (a record with the next restore epoch, which the metadata group
+  writes and the operator signs with the map key, 2.17) and heals from the clients.
   - Files committed during the copy's lag are sent again by the devices that hold them, never deleted.
   - An unannounced older head is still refused (S15).
 - **V4. A restore onto a replacement** (`azctl server approve --replaces`, the restore drill), point-in-time

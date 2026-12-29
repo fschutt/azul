@@ -15,9 +15,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use azlin_chain::{
     compare_peer, reanchor, rollback_alarm, verify_record, Admitted, Alarm, Chain, ChainId,
-    ChainRefusal, GroupAloneTrust, Head, HeadPin, HeadVerifier, PinVerdict, Placement,
-    RefusalClass, RestoreRecord, RestoreRefusal, RestoreSigVerifier, RestoreSigner, SignedHead,
-    StrictTrust,
+    ChainRefusal, Head, HeadPin, HeadVerifier, PinVerdict, Placement, RefusalClass, RestoreNotice,
+    RestoreRefusal, RestoreSigVerifier, RestoreSigner, SignedHead, StrictTrust,
 };
 use azlin_seams::sim::Rng;
 use azlin_seams::{hash32, ChainSeq, Hash32, Hash48, KeyId, RestoreEpoch};
@@ -25,7 +24,7 @@ use azlin_seams::{hash32, ChainSeq, Hash32, Hash48, KeyId, RestoreEpoch};
 use crate::config::{Defect, MAX_RESENT_NOTES};
 use crate::disk::{DiskError, SimDisk};
 use crate::draw::below;
-use crate::keys::{record_id, Keyring, SimHeadVerifier, SimRestoreVerifier};
+use crate::keys::{record_id, GroupAloneTrust, Keyring, SimHeadVerifier, SimRestoreVerifier};
 use crate::machine::{Machine, MachineRefusal, OpaqueEntry, OpaqueMachine, OpaqueReplica};
 use crate::sched::{Job, JobKind, PeerCmp};
 use crate::world::{
@@ -46,7 +45,7 @@ pub(crate) enum DRec {
     /// A run of entries admitted to the copy of a chain (the chain they were offered for).
     Entries(ChainId, Vec<OpaqueEntry>),
     /// A restore record followed.
-    Restore(RestoreRecord),
+    Restore(RestoreNotice),
     /// An entry (by its original hash) that was sent again.
     Resent(Hash48),
 }
@@ -295,7 +294,7 @@ fn copy_heads(dev: &Device) -> BTreeMap<ChainId, Option<Head>> {
 /// Whether a restore record would be followed by this pin: verification and a dry run.
 pub(crate) fn restore_check(
     pin: &HeadPin,
-    rec: &RestoreRecord,
+    rec: &RestoreNotice,
     keys: &Keyring,
     defect: Defect,
 ) -> Result<(), RestoreRefusal> {
@@ -493,7 +492,7 @@ pub(crate) fn apply_record(
 
 fn apply_restore(
     dev: &mut Device,
-    record: &RestoreRecord,
+    record: &RestoreNotice,
     env: &Env<'_>,
     ledger: &mut Option<&mut Ledger>,
     fx: &mut Effects,
@@ -519,10 +518,13 @@ fn apply_restore(
             .get(&dev.idx)
             .copied()
             .unwrap_or(RestoreEpoch::ZERO);
-        record.epoch > floor
-            && led.operator_records.contains_key(&record_id(record))
-            && record.signatures.iter().any(|s| {
-                s.by == RestoreSigner::MapKey && verifier.verify_signature(record, s).is_ok()
+        record.epoch() > floor
+            && led
+                .operator_records
+                .contains_key(&record_id(&record.record))
+            && record.record.signatures.iter().any(|s| {
+                s.by == RestoreSigner::MapKey
+                    && verifier.verify_signature(&record.record, s).is_ok()
             })
     });
     let accepted = match result {
@@ -566,7 +568,7 @@ fn apply_restore(
                         chain: moved.chain,
                         payload: intent_of(&e.payload),
                         original: e.hash,
-                        epoch: record.epoch,
+                        epoch: record.epoch(),
                     });
                     if env.defect != Defect::ResendDropped {
                         dev.resend.push(OwnItem {
@@ -581,7 +583,7 @@ fn apply_restore(
             let resume_epoch = if env.defect == Defect::NoChainFloor {
                 RestoreEpoch::ZERO
             } else {
-                record.epoch
+                record.epoch()
             };
             let mut skipped = false;
             for moved in &reanchored.moved {
@@ -593,7 +595,7 @@ fn apply_restore(
                     moved.chain,
                     Chain::resume(
                         moved.after,
-                        record.at,
+                        record.record.at,
                         resume_epoch,
                         Chain::<OpaqueEntry>::DEFAULT_MAX_ENTRIES,
                     ),
@@ -619,7 +621,7 @@ fn apply_restore(
                         .seq
                         .next()
                         .and_then(|next| copy.get(next))
-                        .is_some_and(|e| e.epoch < record.epoch);
+                        .is_some_and(|e| e.epoch < record.epoch());
                     let other_survivor = copy
                         .get(k.listed.seq)
                         .is_some_and(|e| e.hash != k.listed.hash);
@@ -638,7 +640,7 @@ fn apply_restore(
                         k.chain,
                         Chain::resume(
                             k.listed,
-                            record.at,
+                            record.record.at,
                             resume_epoch,
                             Chain::<OpaqueEntry>::DEFAULT_MAX_ENTRIES,
                         ),
@@ -654,7 +656,7 @@ fn apply_restore(
             }
             if env.defect != Defect::NoChainFloor {
                 for copy in dev.copies.values_mut() {
-                    copy.raise_floor(record.epoch);
+                    copy.raise_floor(record.epoch());
                 }
             }
             true
@@ -714,12 +716,12 @@ fn apply_restore(
     }
     if let Some(led) = ledger.as_deref_mut() {
         if oracle_valid {
-            led.floor.insert(dev.idx, record.epoch);
-            led.copy_floor.insert(dev.idx, record.epoch);
-            for head in &record.positions {
+            led.floor.insert(dev.idx, record.epoch());
+            led.copy_floor.insert(dev.idx, record.epoch());
+            for head in record.heads() {
                 let kept_by_epoch = pins_before
                     .get(&head.chain)
-                    .is_some_and(|view| view.epoch.is_some_and(|e| e >= record.epoch));
+                    .is_some_and(|view| view.epoch.is_some_and(|e| e >= record.epoch()));
                 if !kept_by_epoch {
                     led.watermark.insert((dev.idx, head.chain), head.seq);
                 }
@@ -1245,14 +1247,14 @@ impl World {
                         .get(&di)
                         .copied()
                         .unwrap_or(RestoreEpoch::ZERO);
-                    record.epoch > led_floor
+                    record.epoch() > led_floor
                         && self
                             .ledger
                             .operator_records
-                            .contains_key(&record_id(&record))
-                        && record.signatures.iter().any(|s| {
+                            .contains_key(&record_id(&record.record))
+                        && record.record.signatures.iter().any(|s| {
                             s.by == RestoreSigner::MapKey
-                                && verifier.verify_signature(&record, s).is_ok()
+                                && verifier.verify_signature(&record.record, s).is_ok()
                         })
                 };
                 fx.restores.push(RestoreEvent {

@@ -11,7 +11,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use azlin_chain::{
-    Alarm, ChainId, ChainRefusal, Head, PinVerdict, RefusalClass, RestoreRecord, SignedHead,
+    Alarm, ChainId, ChainRefusal, Head, PinVerdict, RefusalClass, RestoreNotice, RestoreRecord,
+    SignedHead,
 };
 use azlin_seams::sim::Rng;
 use azlin_seams::{hash32, AccountId, ChainSeq, Hash32, Hash48, RestoreEpoch, SpaceId, Stamp};
@@ -96,12 +97,12 @@ pub(crate) enum Msg {
         /// A head signed over the newest of them.
         head: Option<SignedHead>,
         /// Restore records the device has not been announced.
-        records: Vec<RestoreRecord>,
+        records: Vec<RestoreNotice>,
     },
     /// A signed head.
     Head(SignedHead),
     /// A restore announcement.
-    Restore(RestoreRecord),
+    Restore(RestoreNotice),
     /// A device asks for what it lacks.
     Fetch {
         /// The chain.
@@ -144,7 +145,7 @@ impl Corrupt for Msg {
             }
             Msg::Restore(r) => {
                 let mut r = r.clone();
-                if let Some(first) = r.signatures.first_mut() {
+                if let Some(first) = r.record.signatures.first_mut() {
                     flip_sig(&mut first.sig, rng);
                 }
                 Msg::Restore(r)
@@ -179,7 +180,7 @@ pub(crate) struct PinView {
 #[derive(Clone, Debug)]
 pub(crate) struct RestoreEvent {
     pub(crate) dev: usize,
-    pub(crate) record: RestoreRecord,
+    pub(crate) record: RestoreNotice,
     pub(crate) accepted: bool,
     pub(crate) oracle_valid: bool,
     pub(crate) pins_before: BTreeMap<ChainId, PinView>,
@@ -328,7 +329,7 @@ pub(crate) struct Ledger {
     pub(crate) head_log: VecDeque<SignedHead>,
     pub(crate) entry_log: VecDeque<OpaqueEntry>,
     pub(crate) operator_records: BTreeMap<Hash48, RestoreRecord>,
-    pub(crate) record_log: Vec<RestoreRecord>,
+    pub(crate) record_log: Vec<RestoreNotice>,
     pub(crate) record_positions: BTreeSet<(ChainId, ChainSeq, Hash48)>,
     pub(crate) acked: BTreeMap<(ChainId, ChainSeq), (Hash48, RestoreEpoch)>,
     pub(crate) watermark: BTreeMap<(usize, ChainId), ChainSeq>,

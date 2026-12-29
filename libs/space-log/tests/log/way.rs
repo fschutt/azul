@@ -9,7 +9,7 @@ use azlin_space_log::{
     Remembered, Sealed, Step, Unknown, UpTo, Walk,
 };
 
-use crate::world::{number, restore, second_key, World, SPACE};
+use crate::world::{number, restored_to_the_beginning, second_key, World, SPACE};
 
 impl World {
     fn goes_on(&self, from: &Remembered, to: &Checked) -> GoesOn {
@@ -154,7 +154,7 @@ fn a_position_and_a_key_never_fall_along_the_log() {
 #[test]
 fn a_gap_is_allowed_only_where_the_restore_epoch_rises() {
     let mut world = World::new();
-    world.restores.push(restore(SPACE, 1));
+    world.restores.push(restored_to_the_beginning(SPACE, 1));
     let write = |world: &mut World, at: u64| {
         world.anna_writes_with(|body| {
             body.number = number(at);

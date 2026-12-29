@@ -95,6 +95,7 @@ fn c10_crate_hygiene() {
         .collect();
     let expected: BTreeSet<String> = [
         "azlin-keys",
+        "azlin-merkle",
         "azlin-seams",
         "zeroize",
         "thiserror",
@@ -518,7 +519,11 @@ const MUTANTS: &[(&str, &str)] = &[
     ),
     (
         "chain_restore_trust_skipped",
-        "the_two_trusts_by_every_signature_set",
+        "the_trust_by_every_signature_set",
+    ),
+    (
+        "chain_restore_row_unproved",
+        "a_row_that_the_signed_record_does_not_hold_is_refused",
     ),
     (
         "chain_restore_resend_off",

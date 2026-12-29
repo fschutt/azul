@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use azlin_chain::{
     checkpoint_due, Admitted, Chain, ChainId, ChainRefusal, Checkpoint, Head, RefusalClass,
-    RestoreRecord, RestoreSigner, SignedHead,
+    RestoreNotice, RestoreRow, RestoreRows, RestoreSigner, RowName, SignedHead,
 };
 use azlin_seams::{ChainSeq, Hash48, RestoreEpoch, Stamp};
 
@@ -39,7 +39,7 @@ pub(crate) enum LRec {
     /// A checkpoint of a chain.
     Checkpoint { chain: ChainId, cp: Checkpoint },
     /// A restore: the chains are cut back to the positions of the record, the epoch is raised.
-    Restore(RestoreRecord),
+    Restore(RestoreNotice),
 }
 
 /// What the leader keeps of one chain.
@@ -96,7 +96,7 @@ impl LChain {
 pub(crate) struct Replayed {
     pub(crate) epoch: RestoreEpoch,
     pub(crate) chains: BTreeMap<ChainId, LChain>,
-    pub(crate) records: VecDeque<RestoreRecord>,
+    pub(crate) records: VecDeque<RestoreNotice>,
     pub(crate) last_stamp: Option<Stamp>,
 }
 
@@ -139,20 +139,20 @@ pub(crate) fn replay_leader(
                 }
             }
             LRec::Restore(record) => {
-                for head in &record.positions {
+                for head in record.heads() {
                     if let Some(lc) = state.chains.get_mut(&head.chain) {
                         lc.truncate(head.seq, machine);
                     }
                 }
                 for lc in state.chains.values_mut() {
-                    lc.chain.raise_floor(record.epoch);
+                    lc.chain.raise_floor(record.epoch());
                 }
-                state.epoch = record.epoch;
+                state.epoch = record.epoch();
                 state.records.push_back(record.clone());
                 while state.records.len() > MAX_KEPT_RECORDS {
                     state.records.pop_front();
                 }
-                state.last_stamp = state.last_stamp.max(Some(record.at));
+                state.last_stamp = state.last_stamp.max(Some(record.record.at));
             }
         }
     }
@@ -174,7 +174,7 @@ pub(crate) struct Leader {
     pub(crate) chains: BTreeMap<ChainId, LChain>,
     pub(crate) reserved: BTreeMap<ChainId, (ChainSeq, Hash48)>,
     pub(crate) stamper: Stamper,
-    pub(crate) records: VecDeque<RestoreRecord>,
+    pub(crate) records: VecDeque<RestoreNotice>,
     pub(crate) offsite: VecDeque<Vec<LRec>>,
     pub(crate) restoring: bool,
     pub(crate) gen: u64,
@@ -858,7 +858,7 @@ impl World {
             .leader
             .records
             .iter()
-            .filter(|r| r.epoch > job.floor && self.record_account(r) == account)
+            .filter(|r| r.epoch() > job.floor && self.record_account(r) == account)
             .cloned()
             .collect();
         if let Some(tip) = tip {
@@ -945,44 +945,59 @@ impl World {
             SigChoice::Both => &[RestoreSigner::MapKey, RestoreSigner::Group],
             SigChoice::None => &[],
         };
-        // One record for each account, listing the survivors of ITS chains only (a device learns
-        // nothing of the chains of another account, and pins none of them).
+        // One record over all chains. Each account gets it with the rows of ITS chains only (a device
+        // learns nothing of the chains of another account, and pins none of them).
+        let survivors = restored
+            .chains
+            .values()
+            .filter_map(|lc| lc.chain.head())
+            .map(RestoreRow::Chain);
+        let tree = RestoreRows::new(survivors);
+        let signed = tree.and_then(|rows| rows.record(epoch, at).map(|record| (rows, record)));
+        let Ok((rows, mut record)) = signed else {
+            self.leader.restoring = false;
+            job.skip_rest = true;
+            return;
+        };
+        record.signatures = signers
+            .iter()
+            .map(|by| self.keys.restore_sig(&record, *by))
+            .collect();
+        if signers.contains(&RestoreSigner::MapKey) {
+            self.ledger
+                .operator_records
+                .insert(crate::keys::record_id(&record), record.clone());
+        }
         let accounts: BTreeSet<usize> = self.chains.iter().map(|info| info.account).collect();
         let mut staged = copy;
         let mut made = Vec::new();
         for account in accounts {
-            let positions: Vec<Head> = restored
-                .chains
-                .iter()
-                .filter(|(id, _)| self.account_of(id) == Some(account))
-                .filter_map(|(_, lc)| lc.chain.head())
-                .collect();
-            if positions.is_empty() {
+            let shown = rows.show(|name| match name {
+                RowName::Chain(chain) => self.account_of(chain) == Some(account),
+                RowName::Log(_) => false,
+            });
+            let Ok(shown) = shown else {
+                self.leader.restoring = false;
+                job.skip_rest = true;
+                return;
+            };
+            if shown.is_empty() {
                 continue;
             }
-            let mut record = RestoreRecord {
-                epoch,
-                at,
-                positions,
-                signatures: Vec::new(),
+            let notice = RestoreNotice {
+                record: record.clone(),
+                rows: shown,
             };
-            record.signatures = signers
-                .iter()
-                .map(|by| self.keys.restore_sig(&record, *by))
-                .collect();
             if signers.contains(&RestoreSigner::MapKey) {
-                self.ledger
-                    .operator_records
-                    .insert(crate::keys::record_id(&record), record.clone());
-                for head in &record.positions {
+                for head in notice.heads() {
                     self.ledger
                         .record_positions
                         .insert((head.chain, head.seq, head.hash));
                 }
             }
-            self.ledger.record_log.push(record.clone());
-            staged.push(LRec::Restore(record.clone()));
-            made.push(record);
+            self.ledger.record_log.push(notice.clone());
+            staged.push(LRec::Restore(notice.clone()));
+            made.push(notice);
         }
         job.staged = staged;
         job.records = made;
@@ -996,15 +1011,15 @@ impl World {
     }
 
     /// The account a restore record is about: the account of the first chain it lists.
-    pub(crate) fn record_account(&self, record: &RestoreRecord) -> Option<usize> {
+    pub(crate) fn record_account(&self, record: &RestoreNotice) -> Option<usize> {
         record
-            .positions
-            .first()
+            .heads()
+            .next()
             .and_then(|head| self.account_of(&head.chain))
     }
 
     /// Sends a restore record to every device of its account.
-    fn announce_record(&mut self, record: &RestoreRecord) {
+    fn announce_record(&mut self, record: &RestoreNotice) {
         let account = self.record_account(record);
         for dev in 0..self.devices.len() {
             let Some((node, of)) = self.devices.get(dev).map(|d| (d.node, d.account)) else {
@@ -1041,13 +1056,13 @@ impl World {
         let before = self.leader.epoch;
         let replayed = replay_leader(&job.staged, &self.machine, self.leader.start_epoch);
         self.leader.chains = replayed.chains;
-        self.leader.epoch = record.epoch;
+        self.leader.epoch = record.epoch();
         self.leader.gen = self.leader.gen.saturating_add(1);
         self.leader.reserved.clear();
         self.leader.cp_pending.clear();
         self.leader.faulted = false;
         self.leader.records = replayed.records;
-        self.leader.stamper = Stamper::resume(replayed.last_stamp.max(Some(record.at)));
+        self.leader.stamper = Stamper::resume(replayed.last_stamp.max(Some(record.record.at)));
         let records = job.records.clone();
         self.restore_took_effect(&records, before);
     }
@@ -1055,7 +1070,7 @@ impl World {
     /// What a restore that took effect means to the oracles, whether it was applied live or found
     /// durable in the log at a restart: the leader's chains lost what lay beyond the survivors (it is
     /// no longer acknowledged state), and the stamps start again from what the chains hold.
-    fn restore_took_effect(&mut self, records: &[RestoreRecord], before: RestoreEpoch) {
+    fn restore_took_effect(&mut self, records: &[RestoreNotice], before: RestoreEpoch) {
         let Some(first) = records.first() else {
             return;
         };
@@ -1064,10 +1079,10 @@ impl World {
             self.ledger.first_restore_step = Some(self.step_no);
         }
         self.cov_restore();
-        self.delta.leader_restore = Some((before, first.epoch));
+        self.delta.leader_restore = Some((before, first.epoch()));
         let survivors: BTreeMap<ChainId, ChainSeq> = records
             .iter()
-            .flat_map(|r| r.positions.iter())
+            .flat_map(RestoreNotice::heads)
             .map(|h| (h.chain, h.seq))
             .collect();
         self.ledger
@@ -1101,7 +1116,7 @@ impl World {
         if job.skip_rest || !job.announce {
             return;
         }
-        let Some(epoch) = job.records.first().map(|r| r.epoch) else {
+        let Some(epoch) = job.records.first().map(RestoreNotice::epoch) else {
             return;
         };
         self.ledger.announced_epoch = self.ledger.announced_epoch.max(epoch);
@@ -1179,10 +1194,10 @@ impl World {
             ));
         }
         // A restore that was durable when the leader crashed, before it was applied, takes effect now.
-        let fresh: Vec<RestoreRecord> = replayed
+        let fresh: Vec<RestoreNotice> = replayed
             .records
             .iter()
-            .filter(|r| r.epoch > before)
+            .filter(|r| r.epoch() > before)
             .cloned()
             .collect();
         self.leader.chains = replayed.chains;
@@ -1201,7 +1216,7 @@ impl World {
         }
         // Glue rule G11: the leader announces every restore record it holds again.
         if !self.leader.faulted {
-            let records: Vec<RestoreRecord> = self.leader.records.iter().cloned().collect();
+            let records: Vec<RestoreNotice> = self.leader.records.iter().cloned().collect();
             for record in records {
                 self.announce_record(&record);
             }

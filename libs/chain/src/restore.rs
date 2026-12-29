@@ -1,75 +1,213 @@
-//! A device's re-anchoring after an announced restore (planning/architecture.md section 2.17 "What
-//! a restore re-anchors": "the metadata group signs a restore record that lists, per account, the
-//! positions that survived ... Devices re-anchor every one of them and send again whatever they
-//! hold beyond them"; section 5.13 "A head never goes backwards ... The only way back is a restore";
-//! section 6.10 S15 and V3 "a restore epoch the metadata group signs"; section 12 E4 "devices
-//! accept going back only through a restore signed by the map key"; build unit S17, lane
-//! W1-S17a).
+//! What a device does after the storage was set back to a copy (planning/architecture.md section 2.17
+//! "What a restore re-anchors", section 5.13 "A head never goes backwards ... The only way back is a
+//! restore", section 6.10 S15 and V3, and section 12 E4).
 //!
-//! The record lists the chain positions that survived: [`RestoreRecord`]. A device follows it only
-//! when a [`RestoreTrust`] says its signatures are the right ones, and only when its restore epoch
-//! is above the epoch the device has accepted (a replayed old record is refused). What happens then
-//! is [`reanchor`]:
+//! An example. The server burnt down on Friday, and the newest copy is of Thursday. The team log stood
+//! at 10 and stands at 6 now. A device that has seen 10 refuses everything below it, and rightly so:
+//! a server that shows an old state usually hides something. So the restore is announced, with a
+//! signature that no server can make.
 //!
-//! - the pins the record lists are SET to the record's positions (the only way a pin goes back);
-//! - the pin's FLOOR (its restore epoch) is raised to the record's epoch, so that the heads and
-//!   entries of the lost timeline, signed before the restore in an older epoch, can no longer move a
-//!   re-anchored chain forward again (X-DELTA-W1S17A-3, the coordinator's decision: a position alone
-//!   cannot tell the restored timeline from the lost one, the epoch can);
-//! - a chain whose pinned signed head is of the restored timeline (its restore epoch is the
-//!   record's or above it) is KEPT, not re-anchored: the device already follows the restored
-//!   timeline there, and a record that arrives late must not take it back behind progress made
-//!   after the restore ([`Reanchored::kept`]). The epoch decides, never the stamp: stamps are whole
-//!   seconds, so a head of the restored timeline can carry the record's own stamp;
-//! - the device learns which positions it holds beyond the survivors and must send again
+//! **Who signs it.** The metadata group writes the record, and the operator signs it with the map key.
+//! A signature of the group alone is worth nothing here: whoever holds the servers has that key too,
+//! and could then take back whatever he likes. [`StrictTrust`] is the only trust of this crate.
+//!
+//! **What is signed.** The number of the restore, the time, how many rows there are, and the root of a
+//! Merkle tree over the rows ([`RestoreRecord::signed_bytes`]). There are two kinds of rows
+//! ([`RestoreRow`]):
+//! - the head of a chain: how far the team log of an account, or the member list of a space, goes;
+//! - the last entry of the log of a space: which state its files have.
+//!
+//! **What a device gets.** The record, and only the rows that it may see, each with the proof that it
+//! stands in the tree ([`ShownRow`]). So a guest of one space does not learn which other spaces there
+//! are. How many rows there are in all is to be seen.
+//!
+//! **A row that is missing** means: this restore does not cover that chain or that log. The device goes
+//! on refusing what is older than its own. A server that keeps a row back gains nothing by it. The row
+//! can come later, and [`VerifiedRestore::apply`] takes it then.
+//!
+//! What happens to the pins of the device is [`reanchor`]:
+//!
+//! - the pins of the shown chains are SET to the positions of the rows (the only way a pin goes back);
+//! - the FLOOR of the pin rises to the number of the restore, so heads and entries that were signed
+//!   before the restore cannot move a chain forward again. A position does not say to which of the two
+//!   histories it belongs, the number of the restore does;
+//! - a chain whose pinned signed head is of this restore or a later one is KEPT
+//!   ([`Reanchored::kept`]): the device follows the new history there already, and a record that comes
+//!   late must not take it back. The number of the restore decides, never the time: times are whole
+//!   seconds, and the group can sign a head in the very second of the record;
+//! - the device learns what it holds beyond the survivors and has to send again
 //!   ([`Reanchored::resend_ranges`]);
-//! - a chain the record does not list is never touched.
+//! - a chain without a row is never touched.
 //!
-//! WHO SIGNS A RESTORE is DRIFT 1 of the brief (X-D-53, answered provisionally by ARCH29 9.13): 2.17,
-//! 5.13 and V3 say the metadata group signs it; E4 says the map key signs it and tests "an
-//! announcement signed by the group alone" as the attack. Both readings are built behind
-//! [`RestoreTrust`]: [`StrictTrust`] requires the map key's signature (the default: E4 is the test of
-//! record), [`GroupAloneTrust`] accepts the group's. Which keys sign, and the bytes the signatures
-//! cover (S43's record format), are the verifier's: a [`RestoreSigVerifier`] builds the preimage
-//! with the engine's codec and `signing_input` and checks the signature with the key it knows.
+//! [`VerifiedRestore`] is the witness of all this. It has private fields and no `Clone`, `Default` or
+//! `From`, so [`verify_record`] is the only way to one (and [`reanchor`], which calls it).
 //!
-//! [`VerifiedRestore`] is the witness of a verified record: it has private fields and no `Clone`,
-//! `Default` or `From`, so the only way to hold one is [`verify_record`] (or [`reanchor`], which
-//! calls it). S16a's head guard takes one and nothing else.
-//!
-//! ```compile_fail
+//! ```compile_fail,E0451
 //! // A verified restore cannot be built by hand.
-//! use azlin_chain::VerifiedRestore;
-//! let _forged = VerifiedRestore {
-//!     epoch: azlin_seams::RestoreEpoch::new(1),
-//!     at: azlin_seams::UnixTime::from_secs(1),
-//!     positions: Vec::new(),
-//! };
+//! use azlin_chain::{RestoreRecord, VerifiedRestore};
+//! fn forge(record: RestoreRecord) -> VerifiedRestore {
+//!     VerifiedRestore { record, positions: Vec::new(), logs: Vec::new() }
+//! }
 //! ```
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! // And it cannot be copied: one verification, one witness.
 //! fn needs_clone<T: Clone>() {}
 //! needs_clone::<azlin_chain::VerifiedRestore>();
 //! ```
 
-use std::collections::BTreeSet;
+use core::cmp::Ordering;
+use core::fmt;
+use core::num::NonZeroU64;
 
-use azlin_seams::{mutant, ChainSeq, KeyId, RestoreEpoch, SigAlg, Stamp, VerifyError};
+use azlin_merkle::{
+    verify_inclusion, Hash, InclusionProof, LeafIndex, MemStore, Tree, TreeAlg, TreeError, TreeSize,
+};
+use azlin_seams::{
+    mutant, ChainSeq, Domain, Hash48, KeyId, RestoreEpoch, SigAlg, SpaceId, Stamp, VerifyError,
+};
 
-use crate::entry::{Alarm, ChainId, Head};
+use crate::entry::{Alarm, ChainId, ChainKind, Head};
 use crate::link::RefusalClass;
 use crate::pin::{HeadPin, MAX_PINNED_CHAINS};
 
-/// Which key signed a part of a restore record.
+/// What is signed in front of [`RestoreRecord::signed_bytes`], so that no other signature of the map
+/// key can be taken for one under a restore.
 ///
-/// Implements planning/architecture.md section 12 E4 (the map key) and section 2.17 (the metadata
-/// group): DRIFT 1 of the brief.
+/// Implements planning/architecture.md section 2.5 (each signed structure has its own domain string)
+/// and section 2.17.
 ///
-/// Caller: `RestoreSig`, `StrictTrust`, `GroupAloneTrust`.
+/// Caller: whoever signs a restore or checks one, through `RestoreSigVerifier`.
+pub const RESTORE_RECORD_V1: Domain = Domain::new("azlin-restore-record-v1");
+
+/// The most rows that a device is shown for one restore: for every chain that it follows, the chain
+/// and the log of its space.
+///
+/// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up front).
+///
+/// Caller: `verify_record`.
+pub const MAX_SHOWN_ROWS: usize = 2 * MAX_PINNED_CHAINS;
+
+/// How far the log of a space goes after a restore.
+///
+/// Implements planning/architecture.md section 2.17 (the space heads that survived).
+///
+/// Caller: `RestoreRow`, `VerifiedRestore::log`; the check of a head in libs/space-log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LogEnd {
+    /// The space was there and had no entry yet.
+    Empty,
+    /// This is its last entry.
+    Entry {
+        /// The number that stands in the entry.
+        number: NonZeroU64,
+        /// The hash of the opened entry.
+        hash: Hash48,
+    },
+}
+
+/// What a row is about.
+///
+/// Implements planning/architecture.md section 2.17 (what a restore re-anchors).
+///
+/// Caller: `RestoreRows::show`, `RestoreRefusal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RowName {
+    /// The team log of an account, or the member list of a space.
+    Chain(ChainId),
+    /// The log of a space.
+    Log(SpaceId),
+}
+
+impl fmt::Display for RowName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RowName::Chain(chain) => write!(f, "the chain {chain}"),
+            RowName::Log(space) => write!(f, "the log of the space {space}"),
+        }
+    }
+}
+
+/// One row of a restore: what survived of a chain, or of the log of a space.
+///
+/// Implements planning/architecture.md section 2.17 (what a restore re-anchors).
+///
+/// Caller: `ShownRow`, `RestoreRows`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RestoreRow {
+    /// The head of a chain.
+    Chain(Head),
+    /// The last entry of the log of a space.
+    Log {
+        /// The space.
+        space: SpaceId,
+        /// Its last entry.
+        end: LogEnd,
+    },
+}
+
+impl RestoreRow {
+    /// How long a row is in the tree: what it is, its id, a number and a hash.
+    pub const LEN: usize = 1 + 16 + 8 + 48;
+
+    /// What the row is about. No two rows of a restore have the same name.
+    pub fn name(&self) -> RowName {
+        match *self {
+            RestoreRow::Chain(head) => RowName::Chain(head.chain),
+            RestoreRow::Log { space, .. } => RowName::Log(space),
+        }
+    }
+
+    /// The row as it stands in the tree: 1 for a team log, 2 for a member list, 3 for the log of a
+    /// space; the id of the account or the space; the number, big-endian; the hash. The log of a
+    /// space without an entry has the number 0 and a hash of zeros.
+    pub fn to_bytes(&self) -> [u8; Self::LEN] {
+        let (kind, id, number, hash) = match self {
+            RestoreRow::Chain(head) => {
+                let kind = match head.chain.kind {
+                    ChainKind::TeamLog => 1,
+                    ChainKind::Space => 2,
+                };
+                (kind, &head.chain.id, head.seq.get(), head.hash)
+            }
+            RestoreRow::Log { space, end } => match end {
+                LogEnd::Empty => (3, space.as_bytes(), 0, Hash48::ZERO),
+                LogEnd::Entry { number, hash } => (3, space.as_bytes(), number.get(), *hash),
+            },
+        };
+        let mut out = [0; Self::LEN];
+        let number = number.to_be_bytes();
+        let parts: [&[u8]; 4] = [&[kind], id, &number, hash.as_bytes()];
+        for (to, from) in out.iter_mut().zip(parts.into_iter().flatten()) {
+            *to = *from;
+        }
+        out
+    }
+}
+
+/// A row as a device gets it: with its place in the tree and the hashes beside its way to the root.
+///
+/// Implements planning/architecture.md section 2.17 and section 12 E4.
+///
+/// Caller: `RestoreNotice`; made by `RestoreRows::show`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownRow {
+    /// The row.
+    pub row: RestoreRow,
+    /// The place of the row in the tree.
+    pub index: LeafIndex,
+    /// The hashes beside the way from the row to the root, beginning at the row.
+    pub path: Vec<Hash>,
+}
+
+/// Which key signed a restore.
+///
+/// Implements planning/architecture.md section 12 E4 (only the map key counts) and section 2.17.
+///
+/// Caller: `RestoreSig`, `StrictTrust`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RestoreSigner {
-    /// The metadata group's own key (the credential key, certified by the identity key).
+    /// The key of the metadata group. Every restore that only this key signed is refused.
     Group,
     /// The map key: the operator's Touch ID, as for `azctl meta recover` (planning/architecture.md
     /// section 2.4).
@@ -78,10 +216,9 @@ pub enum RestoreSigner {
 
 /// One signature of a restore record.
 ///
-/// Implements planning/architecture.md section 2.17 (the metadata group signs a restore record) and
-/// section 12 E4 (the map key signs it).
+/// Implements planning/architecture.md section 2.17 and section 12 E4.
 ///
-/// Caller: `RestoreRecord`, `RestoreSigVerifier`; S43's record format (a later unit).
+/// Caller: `RestoreRecord`, `RestoreSigVerifier`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoreSig {
     /// Which key claims to have signed.
@@ -94,30 +231,171 @@ pub struct RestoreSig {
     pub sig: Vec<u8>,
 }
 
-/// A restore record at the level of the decision: its epoch, its stamp, the chain positions that
-/// survived the restore, and its signatures. The byte-exact signed format is S43's.
+/// The signed record of a restore. The rows themselves are not in it, only the root of the tree over
+/// them.
 ///
-/// `epoch` is the restore epoch the restore starts: one above the last, counted from 1. `at` is the
-/// leader's stamp of the record. A head belongs to the restored timeline by its restore epoch, not by
-/// its stamp.
+/// `epoch` is the number of the restore: one above the last, counted from 1. A head belongs to the
+/// history after the restore by this number, not by its time.
 ///
-/// Implements planning/architecture.md section 2.17 (the positions that survived, per account) and
-/// section 6.10 V3 (a restore epoch the metadata group signs).
+/// Implements planning/architecture.md section 2.17 (the positions that survived) and section 6.10 V3
+/// (a restore is announced).
 ///
-/// Caller: the device's restore handler (CHAIN-GLUE), S47c's announcement builders, `reanchor`.
+/// Caller: `RestoreNotice`, `RestoreTrust`, `RestoreSigVerifier`; made by `RestoreRows::record`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoreRecord {
-    /// The restore epoch the record announces.
+    /// The number of the restore.
     pub epoch: RestoreEpoch,
-    /// The leader's stamp of the record.
+    /// The leader's time of the record.
     pub at: Stamp,
-    /// The chain positions that survived: team-log and space-chain heads.
-    pub positions: Vec<Head>,
+    /// How many rows there are in all.
+    pub rows: TreeSize,
+    /// The root of the tree over all rows.
+    pub root: Hash,
     /// The signatures.
     pub signatures: Vec<RestoreSig>,
 }
 
-/// Why a restore record is not followed.
+impl RestoreRecord {
+    /// What is signed, after [`RESTORE_RECORD_V1`]: the number of the restore, the time in seconds and
+    /// the number of rows, each as 8 bytes big-endian, then the id of the tree's algorithm and the
+    /// root.
+    pub fn signed_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&self.epoch.get().to_be_bytes());
+        out.extend_from_slice(&self.at.as_secs().to_be_bytes());
+        out.extend_from_slice(&self.rows.0.to_be_bytes());
+        out.push(self.root.alg().id());
+        out.extend_from_slice(self.root.as_bytes());
+        out
+    }
+
+    /// Whether two records say the same, whoever signed them.
+    fn says_the_same(&self, other: &RestoreRecord) -> bool {
+        self.signed_bytes() == other.signed_bytes()
+    }
+}
+
+/// What a device gets of a restore: the signed record, and the rows that it may see. Nothing in it is
+/// checked yet, that is [`verify_record`].
+///
+/// Implements planning/architecture.md section 2.17 and section 5.13.
+///
+/// Caller: `verify_record`, `reanchor`, `rollback_alarm`; the answer to `object_get` for a restore.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreNotice {
+    /// The record.
+    pub record: RestoreRecord,
+    /// The rows, in the order of the tree.
+    pub rows: Vec<ShownRow>,
+}
+
+impl RestoreNotice {
+    /// The number of the restore, as the sender says it.
+    pub fn epoch(&self) -> RestoreEpoch {
+        self.record.epoch
+    }
+
+    /// The chain heads among the rows, as the sender says them. Only those of a [`VerifiedRestore`]
+    /// are proved.
+    pub fn heads(&self) -> impl Iterator<Item = &Head> {
+        self.rows.iter().filter_map(|shown| match &shown.row {
+            RestoreRow::Chain(head) => Some(head),
+            RestoreRow::Log { .. } => None,
+        })
+    }
+}
+
+/// Why no tree can be made over some rows.
+///
+/// Implements planning/architecture.md section 2.17.
+///
+/// Caller: `RestoreRows`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RowsError {
+    /// Two rows for one chain, or for one log. Nobody could say which of them counts.
+    #[error("there are two rows for {0}")]
+    Twice(RowName),
+    /// The tree cannot be made, for example because there are too many rows.
+    #[error("no tree over the rows: {0}")]
+    Tree(TreeError),
+}
+
+impl From<TreeError> for RowsError {
+    fn from(why: TreeError) -> RowsError {
+        RowsError::Tree(why)
+    }
+}
+
+/// All rows of a restore and the tree over them. The metadata group makes it, has the
+/// [`RestoreRecord`] of it signed, and shows every device its rows. Tests make their restores with it
+/// too.
+///
+/// Implements planning/architecture.md section 2.17 (what a restore re-anchors).
+///
+/// Caller: the restore from the off-site copy; the tests of this crate, of libs/sync-node, libs/sim
+/// and libs/space-log.
+pub struct RestoreRows {
+    rows: Vec<RestoreRow>,
+    tree: Tree<MemStore>,
+}
+
+impl RestoreRows {
+    /// The tree over these rows, in whatever order they come.
+    ///
+    /// # Errors
+    ///
+    /// Two rows have the same name, or there are more rows than a tree can have.
+    pub fn new(rows: impl IntoIterator<Item = RestoreRow>) -> Result<RestoreRows, RowsError> {
+        let mut rows: Vec<RestoreRow> = rows.into_iter().collect();
+        rows.sort_unstable_by_key(RestoreRow::name);
+        let mut tree = Tree::with_alg(TreeAlg::NEW_LOGS, MemStore::new())?;
+        let mut before = None;
+        for row in &rows {
+            if before == Some(row.name()) {
+                return Err(RowsError::Twice(row.name()));
+            }
+            before = Some(row.name());
+            tree.append(&row.to_bytes())?;
+        }
+        Ok(RestoreRows { rows, tree })
+    }
+
+    /// The record of a restore with these rows, without a signature yet.
+    ///
+    /// # Errors
+    ///
+    /// The tree cannot be read.
+    pub fn record(&self, epoch: RestoreEpoch, at: Stamp) -> Result<RestoreRecord, RowsError> {
+        Ok(RestoreRecord {
+            epoch,
+            at,
+            rows: self.tree.size(),
+            root: self.tree.root()?,
+            signatures: Vec::new(),
+        })
+    }
+
+    /// The rows that somebody may see, each with its proof, in the order of the tree.
+    ///
+    /// # Errors
+    ///
+    /// The tree cannot be read.
+    pub fn show(&self, may_see: impl Fn(&RowName) -> bool) -> Result<Vec<ShownRow>, RowsError> {
+        let mut shown = Vec::new();
+        for (index, row) in (0..).map(LeafIndex).zip(&self.rows) {
+            if may_see(&row.name()) {
+                shown.push(ShownRow {
+                    row: *row,
+                    index,
+                    path: self.tree.inclusion_proof(index, self.tree.size())?.path,
+                });
+            }
+        }
+        Ok(shown)
+    }
+}
+
+/// Why a restore is not followed.
 ///
 /// Implements planning/architecture.md section 12 E4 (an announcement signed by the group alone, a
 /// replayed old one, one older than a device's newest head are refused) and section 6.10 S15.
@@ -128,57 +406,69 @@ pub enum RestoreRefusal {
     /// The record carries no signature at all.
     #[error("the restore record carries no signature")]
     Unsigned,
-    /// The record has signatures but none by the map key (the strict trust: E4).
+    /// The record has signatures, but none by the map key.
     #[error("the restore record is not signed by the map key")]
     MapKeySignatureMissing,
-    /// A signature the trust requires does not verify (or cannot be checked).
+    /// The signature of the map key does not verify (or cannot be checked).
     #[error("a signature of the restore record does not verify: {0}")]
     BadSignature(VerifyError),
-    /// The record's epoch is not above the restore epoch the device has accepted: a replay, or the
-    /// record is already applied.
+    /// The number of the restore is not above the one the device has accepted: an old record, or one
+    /// that the device has followed already.
     #[error("the restore epoch {record} is not above the accepted epoch {pinned}")]
     Replayed {
-        /// The record's epoch.
+        /// The number of the record.
         record: RestoreEpoch,
-        /// The epoch the device has accepted.
+        /// The number the device has accepted.
         pinned: RestoreEpoch,
     },
-    /// The record lists the same chain twice.
-    #[error("the restore record lists the chain {0} twice")]
-    DuplicatePosition(ChainId),
-    /// The record lists more chains than a device follows.
+    /// The device follows a restore with this number already, and that one had other rows or another
+    /// time. The map key has signed two different ones.
+    #[error("there are two different signed restores with the number {0}")]
+    AnotherOne(RestoreEpoch),
+    /// The tree is made with a hash that is too weak.
+    #[error("the rows of the restore are not protected by a strong hash")]
+    WeakTree,
+    /// This row does not stand in the signed tree: it was changed, is of another restore, or its proof
+    /// is wrong.
+    #[error("the signed restore record does not hold the row shown for {0}")]
+    NotInTheRecord(RowName),
+    /// This row does not come after the one before it. In particular no name is there twice.
+    #[error("the rows of the restore are not in order at {0}")]
+    NotInOrder(RowName),
+    /// More rows than a device is shown, or more chains than it follows.
     #[error("the restore record lists more chains than a device follows")]
-    TooManyPositions,
+    TooManyRows,
 }
 
 impl RestoreRefusal {
-    /// What to do about the refusal: a record that lacks the authority (no signature, no map key,
-    /// a bad signature) or is older than what the device accepted is an attempt to move devices
-    /// back and is an `Alarm`; the same epoch again (a record already applied) and the malformed
-    /// ones are `Refuse`.
+    /// What to do about the refusal. A record without the right signature, an older one, a second one
+    /// with the same number and a row that the record does not hold are attempts to move the device
+    /// back: an `Alarm`. The same record again and one without a proper form are `Refuse`.
     pub fn class(&self) -> RefusalClass {
         match *self {
             RestoreRefusal::Unsigned
             | RestoreRefusal::MapKeySignatureMissing
-            | RestoreRefusal::BadSignature(_) => RefusalClass::Alarm,
+            | RestoreRefusal::BadSignature(_)
+            | RestoreRefusal::AnotherOne(_)
+            | RestoreRefusal::NotInTheRecord(_) => RefusalClass::Alarm,
             RestoreRefusal::Replayed { record, pinned } if record < pinned => RefusalClass::Alarm,
             RestoreRefusal::Replayed { .. }
-            | RestoreRefusal::DuplicatePosition(_)
-            | RestoreRefusal::TooManyPositions => RefusalClass::Refuse,
+            | RestoreRefusal::WeakTree
+            | RestoreRefusal::NotInOrder(_)
+            | RestoreRefusal::TooManyRows => RefusalClass::Refuse,
         }
     }
 }
 
-/// The first position of `rec` that is older than what `pin` holds: the rollback an untrusted or
-/// replayed record would have caused, as an alarm. `None` when the record moves no pinned chain
-/// back.
+/// The first shown chain whose position is older than what `pin` holds: the way back that a refused
+/// notice would have taken, as an alarm. `None` when it moves no pinned chain back.
 ///
 /// Implements planning/architecture.md section 5.13 (a head never goes backwards) and section 6.10
 /// S15.
 ///
-/// Caller: the device's restore handler, when `reanchor` refuses a record whose class is `Alarm`.
-pub fn rollback_alarm(pin: &HeadPin, rec: &RestoreRecord) -> Option<Alarm> {
-    rec.positions.iter().find_map(|head| {
+/// Caller: the device's restore handler, when `reanchor` refuses with the class `Alarm`.
+pub fn rollback_alarm(pin: &HeadPin, notice: &RestoreNotice) -> Option<Alarm> {
+    notice.heads().find_map(|head| {
         let pinned = pin.seq(&head.chain)?;
         (head.seq < pinned).then_some(Alarm::Rollback {
             chain: head.chain,
@@ -188,37 +478,37 @@ pub fn rollback_alarm(pin: &HeadPin, rec: &RestoreRecord) -> Option<Alarm> {
     })
 }
 
-/// The seam that checks one signature of a restore record: it knows the keys, builds the preimage
-/// of the record with the engine's codec, and verifies `sig`.
+/// Checks one signature of a restore record: it knows the keys, puts [`RESTORE_RECORD_V1`] in front of
+/// [`RestoreRecord::signed_bytes`], and verifies `sig`.
 ///
 /// Implements planning/architecture.md section 2.17 and section 12 E4.
 ///
-/// Seam: S43's restore record and CHAIN-GLUE (over the map anchors and
-/// `azlin_seams::SignatureVerifier`); the tests use a verifier over `FakeScheme`.
+/// Seam: the client's restore handler, with the map keys that it knows; the tests use a verifier over
+/// `FakeScheme`.
 pub trait RestoreSigVerifier {
     /// `Ok(())` when `sig` is a valid signature of `rec` by the key it names, in the role it
     /// claims.
     fn verify_signature(&self, rec: &RestoreRecord, sig: &RestoreSig) -> Result<(), VerifyError>;
 }
 
-/// Which signatures make a restore record one a device follows (DRIFT 1 of the brief).
+/// Which signatures make a restore record one a device follows.
 ///
 /// Implements planning/architecture.md section 12 E4 and section 2.17.
 ///
-/// Caller: `verify_record`, `reanchor`; implemented by `StrictTrust` (the default) and
-/// `GroupAloneTrust`.
+/// Caller: `verify_record`, `reanchor`; implemented by `StrictTrust`. libs/sim has a second one with a
+/// fault in it, to see that its tests notice.
 pub trait RestoreTrust {
     /// `Ok(())` when the record's signatures are enough; otherwise why not.
     fn check(&self, rec: &RestoreRecord) -> Result<(), RestoreRefusal>;
 }
 
-/// The STRICT trust, the default: a record is followed only when a signature by the MAP KEY
-/// verifies (planning/architecture.md section 12 E4: "devices accept going back only through a
-/// restore signed by the map key"). A signature by the group alone is `MapKeySignatureMissing`.
+/// A record is followed only when a signature by the MAP KEY verifies (planning/architecture.md section
+/// 12 E4: "devices accept going back only through a restore signed by the map key"). A signature by the
+/// group alone is `MapKeySignatureMissing`.
 ///
 /// Implements planning/architecture.md section 12 E4.
 ///
-/// Caller: the production wiring of the device's restore handler (CHAIN-GLUE, S43).
+/// Caller: the client's restore handler.
 #[derive(Clone, Copy)]
 pub struct StrictTrust<'a> {
     verifier: &'a dyn RestoreSigVerifier,
@@ -253,114 +543,119 @@ impl RestoreTrust for StrictTrust<'_> {
     }
 }
 
-/// The other reading of the plan (sections 2.17, 5.13 and V3: "the metadata group signs a restore
-/// record"): a record is followed when ANY signature, the group's or the map key's, verifies. It is
-/// NOT the default and has no production caller until the owner decides DRIFT 1 (X-D-53).
+/// A restore that counts: a `RestoreTrust` accepted the signatures of its record, and every row was
+/// proved to stand in the tree of that record. The only maker is `verify_record`.
 ///
-/// Implements planning/architecture.md section 2.17 (the metadata group signs a restore record).
+/// Implements planning/architecture.md section 2.17 and section 6.10 V3 (an older head that nobody
+/// announced is still refused).
 ///
-/// Seam: the owner's decision on X-D-53; S47c tests both variants.
-#[derive(Clone, Copy)]
-pub struct GroupAloneTrust<'a> {
-    verifier: &'a dyn RestoreSigVerifier,
-}
-
-impl<'a> GroupAloneTrust<'a> {
-    /// The group-alone trust over a signature verifier.
-    pub fn new(verifier: &'a dyn RestoreSigVerifier) -> GroupAloneTrust<'a> {
-        GroupAloneTrust { verifier }
-    }
-}
-
-impl RestoreTrust for GroupAloneTrust<'_> {
-    fn check(&self, rec: &RestoreRecord) -> Result<(), RestoreRefusal> {
-        if rec.signatures.is_empty() {
-            return Err(RestoreRefusal::Unsigned);
-        }
-        let mut failure = None;
-        for sig in &rec.signatures {
-            match self.verifier.verify_signature(rec, sig) {
-                Ok(()) => return Ok(()),
-                Err(error) => failure = Some(error),
-            }
-        }
-        match failure {
-            Some(error) => Err(RestoreRefusal::BadSignature(error)),
-            None => Err(RestoreRefusal::Unsigned),
-        }
-    }
-}
-
-/// A restore record whose signatures a `RestoreTrust` accepted, and whose structure is sound (no
-/// chain twice, no more chains than a device follows): the witness S16a's head guard takes. It has
-/// private fields and no `Clone`, `Default` or `From`: the only maker is `verify_record`.
-///
-/// Implements planning/architecture.md section 2.17 and section 6.10 V3 (a restore epoch the
-/// metadata group signs; an unannounced older head is still refused).
-///
-/// Caller: S16a (`judge`, `baseline`), `reanchor`.
+/// Caller: the head guard of libs/sync-node (`judge`, `baseline`), the check of a head in
+/// libs/space-log, `TeamState::raise_floor`, `reanchor`.
 #[derive(Debug)]
 pub struct VerifiedRestore {
-    epoch: RestoreEpoch,
-    at: Stamp,
+    record: RestoreRecord,
+    /// In the order of the chains.
     positions: Vec<Head>,
+    /// In the order of the spaces.
+    logs: Vec<(SpaceId, LogEnd)>,
 }
 
 impl VerifiedRestore {
-    /// The restore epoch the record announced.
+    /// The number of the restore.
     pub fn epoch(&self) -> RestoreEpoch {
-        self.epoch
+        self.record.epoch
     }
 
-    /// The leader's stamp of the record.
+    /// The leader's time of the record.
     pub fn at(&self) -> Stamp {
-        self.at
+        self.record.at
     }
 
-    /// The positions that survived, as listed.
+    /// The chain heads that survived, as far as they were shown, in the order of the chains.
     pub fn positions(&self) -> &[Head] {
         &self.positions
     }
 
-    /// The surviving position of `chain`; `None` when the record does not list it.
+    /// The surviving position of `chain`; `None` when no row was shown for it.
     pub fn position(&self, chain: &ChainId) -> Option<&Head> {
-        self.positions.iter().find(|head| head.chain == *chain)
+        match self
+            .positions
+            .binary_search_by_key(chain, |head| head.chain)
+        {
+            Ok(found) => self.positions.get(found),
+            Err(_) => None,
+        }
     }
 
-    /// Whether the record lists `chain`: a restore that covers it.
+    /// Whether the restore covers `chain`, as far as this device was shown.
     pub fn covers(&self, chain: &ChainId) -> bool {
         self.position(chain).is_some()
     }
 
-    /// Re-anchors `pin` to this record: every listed chain is SET to its surviving position (the
-    /// only way a pin goes back) unless its pinned signed head is of this restore epoch or a later
-    /// one (then it is kept, see [`Reanchored::kept`]); the pin's floor becomes the record's epoch;
-    /// and the returned [`Reanchored`] says which positions the device holds beyond the survivors. A
-    /// record whose epoch is not above the pin's is `Replayed`; a refusal leaves the pin as it was.
-    pub fn apply(&self, pin: &mut HeadPin) -> Result<Reanchored, RestoreRefusal> {
-        let accepted = pin.restore_epoch();
-        if self.epoch <= accepted && !mutant!("chain_restore_replay_check_off") {
-            return Err(RestoreRefusal::Replayed {
-                record: self.epoch,
-                pinned: accepted,
-            });
+    /// Where the log of `space` ended after the restore; `None` when no row was shown for it. Then
+    /// the restore does not cover the files of this space, and a head that says so is refused.
+    pub fn log(&self, space: &SpaceId) -> Option<LogEnd> {
+        match self.logs.binary_search_by_key(space, |(space, _)| *space) {
+            Ok(found) => self.logs.get(found).map(|(_, end)| *end),
+            Err(_) => None,
         }
-        let fresh = self
+    }
+
+    /// Re-anchors `pin` to this restore: every shown chain is SET to its surviving position (the only
+    /// way a pin goes back) unless its pinned signed head is of this restore or a later one (then it is
+    /// kept, see [`Reanchored::kept`]); the pin's floor becomes the number of the restore; and the
+    /// returned [`Reanchored`] says which positions the device holds beyond the survivors.
+    ///
+    /// The rows can come one after the other: the same record with other rows moves the chains of
+    /// those rows, once each.
+    ///
+    /// # Errors
+    ///
+    /// `Replayed` for an older restore, and for one that brings nothing new. `AnotherOne` when the pin
+    /// follows a different one with the same number. A refusal leaves the pin as it was.
+    pub fn apply(&self, pin: &mut HeadPin) -> Result<Reanchored, RestoreRefusal> {
+        let epoch = self.epoch();
+        let accepted = pin.restore_epoch();
+        let replayed = RestoreRefusal::Replayed {
+            record: epoch,
+            pinned: accepted,
+        };
+        // The restore that raised the floor to where it is, when it is this one.
+        let followed = match epoch.cmp(&accepted) {
+            Ordering::Greater => None,
+            Ordering::Equal => match pin.followed() {
+                Some(followed) if followed.record().says_the_same(&self.record) => Some(followed),
+                Some(_) => return Err(RestoreRefusal::AnotherOne(epoch)),
+                None if mutant!("chain_restore_replay_check_off") => None,
+                None => return Err(replayed),
+            },
+            Ordering::Less if mutant!("chain_restore_replay_check_off") => None,
+            Ordering::Less => return Err(replayed),
+        };
+        let news: Vec<Head> = self
             .positions
+            .iter()
+            .filter(|head| followed.is_none_or(|followed| !followed.has(&head.chain)))
+            .copied()
+            .collect();
+        if followed.is_some() && news.is_empty() {
+            return Err(replayed);
+        }
+        let fresh = news
             .iter()
             .filter(|head| pin.head(&head.chain).is_none())
             .count();
         if pin.len().saturating_add(fresh) > pin.limit() {
-            return Err(RestoreRefusal::TooManyPositions);
+            return Err(RestoreRefusal::TooManyRows);
         }
-        let mut moved = Vec::with_capacity(self.positions.len());
+        let mut moved = Vec::with_capacity(news.len());
         let mut kept = Vec::new();
-        for head in &self.positions {
+        for head in &news {
             // A pin whose signed head is of this restore epoch (or a later one) already follows the
             // restored timeline: a record that arrives late does not take it back behind that
             // progress. A head of an older epoch is of the lost timeline, whatever its stamp says.
             if let Some(signed) = pin.signed_head(&head.chain) {
-                if signed.epoch >= self.epoch && !mutant!("chain_restore_late_record_check_off") {
+                if signed.epoch >= epoch && !mutant!("chain_restore_late_record_check_off") {
                     kept.push(Kept {
                         chain: head.chain,
                         pinned: signed.head,
@@ -376,41 +671,65 @@ impl VerifiedRestore {
             });
             pin.anchor(*head);
         }
-        pin.set_restore_epoch(self.epoch);
-        Ok(Reanchored {
-            epoch: self.epoch,
-            moved,
-            kept,
-        })
+        pin.follow(&self.record, news.iter().map(|head| head.chain));
+        Ok(Reanchored { epoch, moved, kept })
     }
 }
 
-/// Verifies a restore record: its structure, then its signatures through `trust`. Nothing is
-/// changed; the witness it returns is what `VerifiedRestore::apply` and S16a's guard take.
+/// Checks a restore: the order of its rows, then the signatures of the record through `trust`, then
+/// that every row stands in the signed tree. Nothing is changed; the witness it returns is what
+/// `VerifiedRestore::apply` and the guards of a head take.
 ///
 /// Implements planning/architecture.md section 12 E4 and section 2.17.
 ///
-/// Caller: `reanchor`; S16a's guard (CHAIN-GLUE) when it judges a drive against a notice.
+/// Caller: `reanchor`; the client, when the storage says that it was restored.
 pub fn verify_record(
-    rec: &RestoreRecord,
+    notice: &RestoreNotice,
     trust: &dyn RestoreTrust,
 ) -> Result<VerifiedRestore, RestoreRefusal> {
-    if rec.positions.len() > MAX_PINNED_CHAINS {
-        return Err(RestoreRefusal::TooManyPositions);
+    let RestoreNotice { record, rows } = notice;
+    if rows.len() > MAX_SHOWN_ROWS {
+        return Err(RestoreRefusal::TooManyRows);
     }
-    let mut seen = BTreeSet::new();
-    for head in &rec.positions {
-        if !seen.insert(head.chain) {
-            return Err(RestoreRefusal::DuplicatePosition(head.chain));
+    let mut before: Option<(LeafIndex, RowName)> = None;
+    for shown in rows {
+        let here = (shown.index, shown.row.name());
+        if before.is_some_and(|(index, name)| index >= here.0 || name >= here.1) {
+            return Err(RestoreRefusal::NotInOrder(here.1));
         }
+        before = Some(here);
+    }
+    match record.root.alg() {
+        TreeAlg::Sha256 => return Err(RestoreRefusal::WeakTree),
+        TreeAlg::Sha384 => {}
     }
     if !mutant!("chain_restore_trust_skipped") {
-        trust.check(rec)?;
+        trust.check(record)?;
+    }
+    let mut positions = Vec::new();
+    let mut logs = Vec::new();
+    for shown in rows {
+        let leaf = record.root.alg().leaf_hash(&shown.row.to_bytes());
+        // How many rows there are is the signed number and not the word of whoever sent the proof.
+        let proof = InclusionProof {
+            index: shown.index,
+            size: record.rows,
+            path: shown.path.clone(),
+        };
+        if verify_inclusion(&leaf, &proof, &record.root).is_err()
+            && !mutant!("chain_restore_row_unproved")
+        {
+            return Err(RestoreRefusal::NotInTheRecord(shown.row.name()));
+        }
+        match shown.row {
+            RestoreRow::Chain(head) => positions.push(head),
+            RestoreRow::Log { space, end } => logs.push((space, end)),
+        }
     }
     Ok(VerifiedRestore {
-        epoch: rec.epoch,
-        at: rec.at,
-        positions: rec.positions.clone(),
+        record: record.clone(),
+        positions,
+        logs,
     })
 }
 
@@ -430,12 +749,12 @@ pub struct Moved {
     pub after: Head,
 }
 
-/// One chain that a restore record lists and that was NOT re-anchored: its pinned signed head is of
+/// One chain that has a row and that was NOT re-anchored: its pinned signed head is of
 /// the record's restore epoch or a later one, so the device already follows the restored timeline
 /// there.
 ///
 /// Implements planning/architecture.md section 5.13 (a head never goes backwards) and section 6.10
-/// V3 (a restore epoch the metadata group signs).
+/// V3 (a restore is announced).
 ///
 /// Caller: `Reanchored::kept`, the device's restore handler. The pin stays. The copy of the chain
 /// stays when it holds entries of the restored timeline. A copy that still ends on the lost
@@ -499,8 +818,8 @@ pub struct Reanchored {
     pub epoch: RestoreEpoch,
     /// The chains that were set, in the order of the record.
     pub moved: Vec<Moved>,
-    /// The chains the record lists that were not set because their pinned signed head is newer
-    /// than the record, in the order of the record.
+    /// The chains with a row that were not set because their pinned signed head is newer than the
+    /// record, in the order of the record.
     pub kept: Vec<Kept>,
 }
 
@@ -511,8 +830,8 @@ impl Reanchored {
     }
 }
 
-/// Follows a restore record: verifies it (`verify_record`), then re-anchors `pin` (`apply`): the
-/// listed pins are set to the survivors, the floor (the pin's restore epoch) is raised to the
+/// Follows a restore: verifies it (`verify_record`), then re-anchors `pin` (`apply`): the pins of the
+/// shown chains are set to the survivors, the floor (the pin's restore epoch) is raised to the
 /// record's epoch, a chain whose pinned head is newer than the record is kept. The witness and the
 /// account of what moved; on any refusal the pin is unchanged.
 ///
@@ -526,10 +845,10 @@ impl Reanchored {
 /// Caller: the device's restore handler (CHAIN-GLUE, S43), S47c's E4 story.
 pub fn reanchor(
     pin: &mut HeadPin,
-    rec: &RestoreRecord,
+    notice: &RestoreNotice,
     trust: &dyn RestoreTrust,
 ) -> Result<(VerifiedRestore, Reanchored), RestoreRefusal> {
-    let verified = verify_record(rec, trust)?;
+    let verified = verify_record(notice, trust)?;
     let reanchored = verified.apply(pin)?;
     Ok((verified, reanchored))
 }

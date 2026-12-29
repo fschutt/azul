@@ -8,7 +8,7 @@
 //! `FakeScheme`, the restore epoch is part of what a head signature covers.
 //!
 //! Implements planning/architecture.md section 5.13 (a head never goes backwards; the only way back is
-//! a restore), section 6.10 V3 (a restore epoch the metadata group signs) and section 2.17 (what a
+//! a restore), section 6.10 V3 (a restore is announced) and section 2.17 (what a
 //! restore re-anchors).
 
 use azlin_seams::{
@@ -18,12 +18,11 @@ use azlin_seams::{
 
 use crate::{
     reanchor, Alarm, ChainId, Head, HeadPin, HeadRefusal, HeadVerifier, Kept, PinVerdict,
-    RefusalClass, RestoreRecord, RestoreSig, RestoreSigVerifier, RestoreSigner, SignedHead,
-    StrictTrust,
+    RefusalClass, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows, RestoreSig,
+    RestoreSigVerifier, RestoreSigner, SignedHead, StrictTrust, RESTORE_RECORD_V1,
 };
 
 const HEAD_DOMAIN: Domain = Domain::new("azlin-chain-test-head-v1");
-const RESTORE_DOMAIN: Domain = Domain::new("azlin-chain-test-restore-v1");
 
 fn at(secs: u64) -> Stamp {
     UnixTime::from_secs(secs)
@@ -117,35 +116,29 @@ impl HeadVerifier for GroupHeads {
     }
 }
 
-/// The bytes a test restore signature covers: epoch, stamp, count and the positions.
 fn restore_preimage(rec: &RestoreRecord) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&rec.epoch.get().to_be_bytes());
-    out.extend_from_slice(&rec.at.as_secs().to_be_bytes());
-    out.extend_from_slice(&(rec.positions.len() as u32).to_be_bytes());
-    for head in &rec.positions {
-        out.extend_from_slice(&head_bytes(head, RestoreEpoch::ZERO, at(0)));
-    }
-    signing_input(&RESTORE_DOMAIN, &out)
+    signing_input(&RESTORE_RECORD_V1, &rec.signed_bytes())
 }
 
-/// A restore record of `positions` at the restore epoch `number`, stamped `at_secs`, signed by the
+/// The restore `number` with these heads, every one of them shown, stamped `at_secs`, signed by the
 /// map key.
-fn map_signed(number: u64, at_secs: u64, positions: Vec<Head>) -> RestoreRecord {
-    let mut rec = RestoreRecord {
-        epoch: epoch(number),
-        at: at(at_secs),
-        positions,
-        signatures: Vec::new(),
-    };
-    let sig = FakeScheme::sign(&map_key(), &restore_preimage(&rec));
-    rec.signatures = vec![RestoreSig {
+fn map_signed(number: u64, at_secs: u64, positions: Vec<Head>) -> RestoreNotice {
+    let rows = RestoreRows::new(positions.into_iter().map(RestoreRow::Chain))
+        .expect("a row for each chain");
+    let mut record = rows
+        .record(epoch(number), at(at_secs))
+        .expect("the root of a tree in memory");
+    let sig = FakeScheme::sign(&map_key(), &restore_preimage(&record));
+    record.signatures = vec![RestoreSig {
         by: RestoreSigner::MapKey,
         key: map_key(),
         alg: SigAlg::Ed25519,
         sig,
     }];
-    rec
+    RestoreNotice {
+        record,
+        rows: rows.show(|_| true).expect("the proofs of a tree in memory"),
+    }
 }
 
 /// The signature verifier of restore records over `FakeScheme`: only the map key signs a record.
