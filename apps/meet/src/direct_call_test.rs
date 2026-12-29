@@ -48,7 +48,7 @@ fn whoever_shows_fewer_words_gets_no_call() {
     s.direct.outgoing = Some(Outgoing {
         address: String::new(),
         handle: Some(3),
-        id: Some(BEN.into()),
+        id: BEN.into(),
         words: direct::safety_words("", BEN),
         since_ms: 0,
         accepted_meanwhile: Vec::new(),
@@ -63,13 +63,55 @@ fn while_a_call_rings_the_sixteen_words_show() {
     let out = Outgoing {
         address: String::new(),
         handle: Some(3),
-        id: Some(BEN.into()),
+        id: BEN.into(),
         words: direct::safety_words("", BEN),
         since_ms: 0,
         accepted_meanwhile: Vec::new(),
     };
     let text = ringing_text(&out).replace(code_blocks::NO_BREAK, " ");
     assert!(text.starts_with("Ringing. Safety words: ") && text.contains(&out.words), "{text}");
+}
+
+/// An endpoint of its own on this computer: no relay, no search in the network.
+fn quiet_endpoint() -> IrohEndpoint {
+    let config = IrohConfig::create(ALPN).with_relay_mode(IrohRelayMode::Disabled).with_local_discovery(false);
+    let endpoint = IrohEndpoint::bind(config);
+    assert!(endpoint.is_bound());
+    endpoint
+}
+
+/// Carl has Ada's address and connects to her while she calls Ben: he gets no hello, and no words of his are read out as Ben's.
+#[test]
+fn while_ada_calls_ben_by_his_ticket_carl_is_not_taken_for_him() {
+    let _words = crate::l10n::in_english();
+    let ben = quiet_endpoint();
+    let ben_id = ben.endpoint_id().as_str().to_string();
+    let mut s = MeetState::new("Ada", make_kit());
+    s.endpoint = Some(quiet_endpoint());
+    s.direct.call_text = ben.ticket().as_str().to_string();
+    assert!(!direct::is_bare_id(&s.direct.call_text), "a ticket: {}", s.direct.call_text);
+    assert_eq!(dial(&mut s), Update::RefreshDom);
+
+    assert_eq!(on_connected(&mut s, 1, CARL), Some(false));
+    let out = s.direct.outgoing.as_ref().expect("the call to Ben goes on");
+    assert_eq!((out.handle, out.id.as_str(), out.words.as_str()), (None, ben_id.as_str(), ""));
+
+    assert_eq!(on_connected(&mut s, 2, &ben_id), Some(true));
+    let out = s.direct.outgoing.as_ref().expect("it rings at Ben's");
+    assert_eq!((out.handle, out.words.clone()), (Some(2), direct::safety_words(&own_id(&s), &ben_id)));
+}
+
+#[test]
+fn an_address_that_names_nobody_or_this_computer_is_not_called() {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Ada", make_kit());
+    s.endpoint = Some(quiet_endpoint());
+    for (address, says) in [(own_ticket(&s), "azmeet-direct-yourself"), (own_id(&s), "azmeet-direct-yourself"), ("Ben".to_string(), "azmeet-direct-cannot-dial")] {
+        s.direct.call_text = address;
+        assert_eq!(dial(&mut s), Update::RefreshDom);
+        assert_eq!(t_text(&s.direct.note), t(says));
+        assert!(s.direct.outgoing.is_none());
+    }
 }
 
 /// Ada is in a call with Ben, on connection 2.
@@ -165,7 +207,7 @@ fn who_called_each_other(rings_on: Option<u64>) -> MeetState {
     s.direct.outgoing = Some(Outgoing {
         address: String::new(),
         handle: rings_on,
-        id: rings_on.map(|_| BEN.to_string()),
+        id: BEN.to_string(),
         words: String::new(),
         since_ms: 0,
         accepted_meanwhile: vec![BEN.to_string()],

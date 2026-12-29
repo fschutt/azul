@@ -211,6 +211,26 @@ impl IrohEndpoint {
         AzString::from_const_str("")
     }
 
+    /// Endpoint ID that `ticket` names, as lowercase hex; an endpoint ID names itself. Empty when `ticket` is neither. The connection that `connect` makes comes from this ID.
+    ///
+    /// # Arguments
+    ///
+    /// * `ticket` - Ticket string or endpoint ID.
+    ///
+    /// # Returns
+    ///
+    /// The endpoint ID, or an empty string.
+    pub fn id_in_ticket(&self, ticket: AzString) -> AzString {
+        #[cfg(az_iroh_engine)]
+        let id = AzString::from_string(engine::id_in_ticket(ticket.as_str()));
+        #[cfg(not(az_iroh_engine))]
+        let id = {
+            let _ = ticket;
+            AzString::from_const_str("")
+        };
+        id
+    }
+
     /// Dials the peer identified by `ticket` or endpoint ID; queues `PeerConnected` or `Error` events and returns `false` if dialing cannot start.
     ///
     /// # Arguments

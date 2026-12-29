@@ -219,8 +219,9 @@ pub struct Outgoing {
     pub address: String,
     /// The connection it came up on, once it did.
     pub handle: Option<u64>,
-    /// The callee's endpoint id: known at once from a bare id, else from the connection.
-    pub id: Option<String>,
+    /// The callee's endpoint id, which the address names. Only a connection that comes from there is this call: somebody else who
+    /// connects while it is being dialed is not the one called.
+    pub id: String,
     /// The safety words, once connected; empty before.
     pub words: String,
     /// When it was dialed (the window's clock, ms): it rings [`RING_MS`] at most.

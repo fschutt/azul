@@ -97,6 +97,22 @@ fn endpoint_ids(
         .collect()
 }
 
+/// Where `ticket` leads: the addresses it holds, or for a bare endpoint id that id without an address.
+fn address_in(ticket: &str) -> Result<EndpointAddr, String> {
+    let ticket = ticket.trim();
+    match EndpointTicket::from_str(ticket) {
+        Ok(ticket) => Ok(EndpointAddr::from(ticket)),
+        Err(ticket_error) => EndpointId::from_str(ticket)
+            .map(EndpointAddr::new)
+            .map_err(|_| format!("not an endpoint ticket or id: {ticket_error}")),
+    }
+}
+
+/// The endpoint id that `ticket` names, as lowercase hex; a bare id names itself. Empty for any other text.
+pub(super) fn id_in_ticket(ticket: &str) -> String {
+    address_in(ticket).map_or_else(|_| String::new(), |addr| addr.id.to_string())
+}
+
 /// An advertised text (already cleaned and cut by [`advertised_text`]) as iroh's user data;
 /// `None` for no text.
 fn user_data_of(text: &str) -> Option<UserData> {
@@ -480,13 +496,7 @@ impl Engine {
     }
 
     pub(super) fn connect(&self, ticket: &str) -> Result<(), String> {
-        let ticket = ticket.trim();
-        let addr = match EndpointTicket::from_str(ticket) {
-            Ok(ticket) => EndpointAddr::from(ticket),
-            Err(ticket_error) => EndpointId::from_str(ticket)
-                .map(EndpointAddr::new)
-                .map_err(|_| format!("not an endpoint ticket or id: {ticket_error}"))?,
-        };
+        let addr = address_in(ticket)?;
         if addr.id == self.endpoint.id() {
             return Err("the ticket belongs to this endpoint".to_string());
         }

@@ -94,11 +94,7 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
     let me = own_id(s);
     let (name, ticket) = (s.name.clone(), own_ticket(s));
     if let Some(out) = s.direct.outgoing.as_mut() {
-        let ours = out.handle.is_none()
-            && out
-                .id
-                .as_deref()
-                .is_none_or(|want| want.eq_ignore_ascii_case(node_id));
+        let ours = out.handle.is_none() && out.id.eq_ignore_ascii_case(node_id);
         if ours && out.crosses(node_id) {
             // They called too and are in the call already: nothing rings over there.
             s.direct.outgoing = None;
@@ -107,7 +103,6 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
         }
         if ours {
             out.handle = Some(handle);
-            out.id = Some(node_id.to_string());
             out.words = direct::safety_words(&me, node_id);
             println!("AZMEET_DIRECT_RINGING {}", out.words);
             send(s, handle, &DirectMsg::Hello { name, ticket });
@@ -221,7 +216,7 @@ pub(crate) fn on_disconnected(s: &mut MeetState, handle: u64) -> bool {
     }
     if let Some(out) = s.direct.outgoing.take_if(|o| o.handle == Some(handle)) {
         // (who called too, and was accepted here, has not refused this one)
-        if !out.id.as_deref().is_some_and(|id| out.crosses(id)) {
+        if !out.crosses(&out.id) {
             s.direct.note = Text::key("azmeet-direct-no-answer");
         }
         changed = true;
@@ -339,9 +334,9 @@ fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bo
             outgoing: true,
         },
     );
-    let crossed = out.id.as_deref().is_some_and(|id| out.crosses(id) && s.direct.people.iter().any(|(_, p)| p.id.eq_ignore_ascii_case(id)));
+    let crossed = out.crosses(&out.id) && s.direct.people.iter().any(|(_, p)| p.id.eq_ignore_ascii_case(&out.id));
     let person = RosterPeer {
-        id: out.id.unwrap_or_default(),
+        id: out.id,
         name,
         ticket,
     };
@@ -662,12 +657,16 @@ fn dial(s: &mut MeetState) -> Update {
         s.direct.note = Text::key("azmeet-direct-no-network");
         return Update::RefreshDom;
     };
-    if !endpoint.connect(address.as_str()) {
+    let id = endpoint.id_in_ticket(address.as_str()).as_str().to_string();
+    if !id.is_empty() && id == own_id(s) {
+        s.direct.note = Text::key("azmeet-direct-yourself");
+        return Update::RefreshDom;
+    }
+    if id.is_empty() || !endpoint.connect(address.as_str()) {
         s.direct.note = Text::key("azmeet-direct-cannot-dial");
         return Update::RefreshDom;
     }
     println!("AZMEET_DIRECT_DIALING");
-    let id = direct::is_bare_id(&address).then(|| address.to_ascii_lowercase());
     s.direct.note = Text::default();
     s.direct.outgoing = Some(Outgoing {
         address,

@@ -30,6 +30,21 @@ fn a_bound_handle_takes_an_advertised_text_and_lists_nobody_without_discovery() 
     assert_eq!(handle.local_discovery_status().as_str(), "off");
 }
 
+/// An app that calls somebody by a ticket knows with this from whom the connection has to come.
+#[cfg(az_iroh_engine)]
+#[test]
+fn a_ticket_and_an_id_both_name_the_endpoint_and_other_text_names_nobody() {
+    let endpoint = IrohEndpoint::bind(quiet_config());
+    let id = endpoint.endpoint_id();
+    assert_eq!(id.as_str().len(), 64);
+    let asked = IrohEndpoint::default();
+    assert_eq!(asked.id_in_ticket(endpoint.ticket()), id);
+    assert_eq!(asked.id_in_ticket(AzString::from(format!(" {}\n", id.as_str()))), id);
+    for nobody in ["", "Ben", "endpointben"] {
+        assert_eq!(asked.id_in_ticket(AzString::from_const_str(nobody)).as_str(), "");
+    }
+}
+
 #[cfg(az_iroh_engine)]
 fn quiet_config() -> IrohConfig {
     IrohConfig::create(AzString::from_const_str("azul/iroh-test/1"))
