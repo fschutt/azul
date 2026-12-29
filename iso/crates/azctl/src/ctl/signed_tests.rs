@@ -227,6 +227,8 @@ fn a_deleted_cluster_stops_what_needs_every_cluster() {
     let dir = tempfile::tempdir().expect("a folder");
     with_two_servers(dir.path(), |ctl| async move {
         assert_eq!(ctl.all_blocks().await.expect("b1").len(), 1);
+        // the database lets no cluster go that has servers, so their rows go first
+        write(&ctl, "delete from nodes").await;
         write(&ctl, "delete from blocks where id = 1").await;
         let e = ctl.all_blocks().await.expect_err("b1 is missing");
         assert_eq!(out::kind_of(&e), out::REFUSED);
@@ -345,6 +347,7 @@ fn without_a_token_master_no_row_counts() {
             .await
             .expect("no rows, no question")
             .is_empty());
+        write(&ctl, "insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://b1.test', 'box', 2, 1, 'local', 1)").await;
         put(&ctl, &master(), &server(1), 1).await;
         assert_eq!(kind(ctl.nodes(None).await), out::NOT_CONFIGURED);
         assert_eq!(kind(ctl.node_by_name("n1").await), out::NOT_CONFIGURED);

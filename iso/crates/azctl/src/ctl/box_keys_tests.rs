@@ -369,10 +369,10 @@ fn what_a_writer_of_the_database_planted_gets_no_key_and_no_signature() {
         let r = planted.first().unwrap();
         assert_eq!(r.str("secret_sealed"), sealed, "left as it was");
         assert_eq!(r.str("sig"), "bm90IGEgc2lnbmF0dXJl");
-        // and a change of the changed row is refused, not signed
-        let n2 = ctl.node_by_name("n2").await.unwrap();
+        // the changed row is no server of ours, and a change of it is refused, not signed
+        assert!(ctl.node_by_name("n2").await.is_err());
         let e = ctl
-            .node_change(n2.id, |row| row.site = Some("another".into()))
+            .node_change(nodes[1].0.id, |row| row.site = Some("another".into()))
             .await
             .unwrap_err();
         assert!(e.to_string().contains("no signature"), "{e}");
