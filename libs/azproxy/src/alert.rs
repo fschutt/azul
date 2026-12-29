@@ -22,9 +22,9 @@ use crate::{
 };
 
 /// The word of the watch itself, of a question from the owner's computer, and of an orderly end.
-static SERVE: &str = "serve";
+pub(crate) static SERVE: &str = "serve";
 static ASK: &str = "ask";
-static STOP: &str = "stop";
+pub(crate) static STOP: &str = "stop";
 /// The flags of `azlin_watch::command` that have a value.
 static VALUES: [&str; 4] = ["state", "program", "file", "minutes"];
 
@@ -393,7 +393,7 @@ mod from_afar {
         /// The script that makes the service of the watch on a server, or takes it away.
         fn script(&self, name: &str, to: Switch) -> Result<String, Failure> {
             let instance = self.home.record(name)?.server()?;
-            let service = format!("azproxy-alert{}.service", instance.name().map_or_else(String::new, |name| format!("-{name}")));
+            let service = instance.watch_service();
             let (folder, systemctl) = (instance.unit_path().rsplit_once('/').map_or_else(String::new, |(folder, _)| folder.to_string()), instance.systemctl());
             // a unit of the user names the home itself
             let root = instance.root().replace("$HOME", "%h");
@@ -469,8 +469,7 @@ mod from_afar {
 
     /// The words that start the watch of a server again with the new program, when it has one.
     pub(crate) fn restart_words(instance: &crate::unit::Instance) -> String {
-        let service = format!("azproxy-alert{}.service", instance.name().map_or_else(String::new, |name| format!("-{name}")));
-        format!("{}{} try-restart {service}\n", instance.privilege(), instance.systemctl())
+        format!("{}{} try-restart {}\n", instance.privilege(), instance.systemctl(), instance.watch_service())
     }
 
     /// The network of the servers that are named; `None` for a server without a network.

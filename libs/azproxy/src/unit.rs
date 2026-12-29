@@ -128,6 +128,12 @@ impl Instance {
         format!("azproxy{}.service", self.suffix())
     }
 
+    /// The name of the service of the watch (`azproxy alert on`). Its unit lies beside the one of the proxy.
+    #[must_use]
+    pub fn watch_service(&self) -> String {
+        format!("azproxy-alert{}.service", self.suffix())
+    }
+
     /// The user and the group of a service of the system. A service of the user runs as the user that signs in.
     #[must_use]
     pub fn user(&self) -> String {
