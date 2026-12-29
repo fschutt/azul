@@ -1069,6 +1069,7 @@ dependencies = [
  "azlin-storage-azul",
  "azlin-syscalls",
  "azlin-system-dll",
+ "azlin-testroom",
  "azlin-tls",
  "azlin-trust",
  "azlin-watch",

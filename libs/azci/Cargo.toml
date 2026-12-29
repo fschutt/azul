@@ -163,6 +163,8 @@ windows-sys = { version = "0.61", default-features = false, features = ["Win32_F
 azlin-trust = { path = "../../libs/trust", features = ["testing"] }
 # `CountingKeyring`: the tests of the gate count what reaches a keyring.
 azlin-storage = { path = "../../libs/storage", features = ["testing"] }
+# A folder of one test outside of the checkout, for the tests that look at the folders above.
+azlin-testroom = { path = "../../libs/testroom" }
 # `azci credits` end to end: the token server's credits routes of the test sandbox, on loopback.
 azlin-pay-sandbox = { path = "../../apps/pay-sandbox" }
 

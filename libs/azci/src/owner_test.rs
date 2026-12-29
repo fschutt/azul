@@ -6,8 +6,7 @@ use crate::scratch::Scratch;
 /// A Windows of a build server gives what an administrator makes to the group of the administrators.
 #[test]
 fn what_this_user_makes_belongs_to_this_user_or_to_the_system() {
-    let bed = Scratch::new(std::env::temp_dir().join(format!("azci-owner-{}", std::process::id())));
-    fs::create_dir_all(&*bed).unwrap();
+    let bed = Scratch::for_test("owner");
     let file = bed.join("file");
     fs::write(&file, "text").unwrap();
     #[cfg(windows)]

@@ -97,8 +97,8 @@ fn the_network_of_a_job_is_a_folder_of_its_user_and_goes_with_the_job() {
 #[test]
 fn a_job_makes_its_network_only_where_no_other_account_can_put_its_own() {
     use std::os::unix::fs::PermissionsExt;
-    let bed = Scratch::new(std::env::temp_dir().join(format!("n{}", std::process::id())));
-    std::fs::create_dir_all(&*bed).unwrap();
+    // the folders above count too, and those of a checkout can be open to a group. The path is short, as the name of a socket has to be
+    let bed = azul_testroom::Room::under(Path::new("/tmp"), "net");
     let folder = |name: &str, mode: u32| {
         let folder = bed.join(name);
         std::fs::create_dir(&folder).unwrap();
@@ -122,8 +122,7 @@ fn a_job_makes_its_network_only_where_no_other_account_can_put_its_own() {
 #[test]
 fn only_the_folders_that_this_user_alone_wrote_are_cleared_away() {
     use std::os::unix::fs::PermissionsExt;
-    let bed = Scratch::new(std::env::temp_dir().join(format!("s{}", std::process::id())));
-    std::fs::create_dir_all(&*bed).unwrap();
+    let bed = Scratch::for_test("sweep");
     let old = |name: &str, mode: u32| {
         let folder = bed.join(name);
         std::fs::create_dir(&folder).unwrap();
