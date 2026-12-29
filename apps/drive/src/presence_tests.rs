@@ -8,11 +8,22 @@ use azul::biometric::BiometricResult;
 use crate::{
     popup_slot::PopupSlot,
     presence::{
-        confirm_name, decide, names_match, open_name_check, test_stand_in_in, Decision, Gated,
-        Named,
+        confirm_name, decide, names_match, open_name_check, reason_for_system, test_stand_in_in,
+        Decision, Gated, Named,
     },
     Popup,
 };
+
+/// AzDrive is English on a German computer: its sentence in the German dialog of the system is
+/// German, and the window stays English.
+#[test]
+fn the_dialog_of_the_system_asks_in_the_language_of_the_system() {
+    let _words = crate::l10n::in_english();
+    let asked = reason_for_system("de-DE", &Gated::Forget);
+    assert_eq!(asked, "ein Laufwerk und seine Schlüssel entfernen");
+    let window = azul_appkit::l10n::t(Gated::Forget.reason());
+    assert_eq!(window, "remove a drive and its keys");
+}
 
 /// The user's finger or password lets the action run; a cancel or a failure stops it and says
 /// why - in a test run too.
