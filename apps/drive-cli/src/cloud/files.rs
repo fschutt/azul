@@ -101,8 +101,7 @@ pub(super) fn cmd_down(settings: &Settings, net: &Net, args: &Args) -> Result<Ou
     #[cfg(feature = "encryption")]
     {
         let encrypted = encrypted_drive(settings, net, args)?;
-        let bytes = save_encrypted(&encrypted, &key, &file, args.on("--yes"))?;
-        let blake3 = hash_file(&file).with_context(|| format!("{}", file.display()))?;
+        let Saved { bytes, blake3 } = save_encrypted(&encrypted, &key, &file, args.on("--yes"))?;
         let value = json!({"ok": true, "key": key, "bytes": bytes, "blake3": blake3,
                            "file": file.display().to_string(), "transport": "https",
                            "encrypted": true});
@@ -219,23 +218,43 @@ pub(super) fn announced_restore(
     azul_storage::meta::RestoreSource::new(move || notice.clone())
 }
 
-/// Decrypts the encrypted drive's `key` into `file` through a hidden file next to it that is
+/// What [`save_encrypted`] wrote.
+#[cfg(feature = "encryption")]
+#[derive(Debug)]
+pub(super) struct Saved {
+    pub bytes: u64,
+    /// The BLAKE3 of the bytes that were written, as hex.
+    pub blake3: String,
+}
+
+/// Decrypts the encrypted drive's `key` into `file` through a new file next to it that is
 /// renamed when the whole file is there. A big file comes a segment at a time (its BLAKE3
 /// checked by the reader at the end); a small one shares a pack with others and has no
-/// segments of its own, so it comes whole, in one ranged GET checked against its BLAKE3. The
-/// bytes written. Without `replace` a file that another program made meanwhile stays, and the download is
-/// an error.
+/// segments of its own, so it comes whole, in one ranged GET checked against its BLAKE3.
+/// Without `replace` a file that another program made meanwhile stays, and the download is an error.
+///
+/// The folder can be one that somebody else writes into, and this can run as root: the folder is opened once, the
+/// new file gets a random name that must not be there yet, and no link in the place of `file` is followed (S0042).
 #[cfg(feature = "encryption")]
 pub(super) fn save_encrypted<D: azul_storage::Drive>(
     drive: &azul_storage::encrypted::EncryptedDrive<D>,
     key: &str,
     file: &Path,
     replace: bool,
-) -> Result<u64> {
+) -> Result<Saved> {
+    use azul_storage::{
+        beneath::Dir,
+        ctl::Quiet,
+        durable::{publish, Expect, Mode, Publish, PublishError},
+    };
     let missing = |e: azul_storage::DriveError| match e {
         azul_storage::DriveError::NotFound { .. } => anyhow!("the drive has no {key}"),
         e => e.into(),
     };
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| anyhow!("{} has no file name that is text", file.display()))?;
     let entry = drive.entry(key).map_err(missing)?;
     let packed = entry.object.as_ref().is_some_and(|o| o.packed.is_some());
     let mut source: Box<dyn Read + '_> = if packed {
@@ -244,41 +263,19 @@ pub(super) fn save_encrypted<D: azul_storage::Drive>(
     } else {
         Box::new(drive.open_reader(key).map_err(missing)?)
     };
-    let partial = file.with_file_name(format!(
-        ".{}.azcloud-part",
-        file.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    ));
-    let mut out =
-        std::fs::File::create(&partial).with_context(|| format!("{}", partial.display()))?;
-    let saved = std::io::copy(&mut source, &mut out)
-        .and_then(|bytes| out.sync_all().map(|()| bytes))
-        .with_context(|| format!("{key} into {}", partial.display()));
-    drop(out);
-    let saved = saved.and_then(|bytes| {
-        put_in_place(&partial, file, replace).with_context(|| format!("{}", file.display()))?;
-        Ok(bytes)
-    });
-    if saved.is_err() {
-        // Half a file of the drive in the clear, under a hidden name, helps nobody.
-        let _ = std::fs::remove_file(&partial);
-    }
-    saved
-}
-
-/// Gives the finished file its name. Without `replace` a name that is taken is an error in the step that
-/// makes the file visible (a second link to a taken name fails); a disk without links is asked first.
-#[cfg(feature = "encryption")]
-pub(super) fn put_in_place(partial: &Path, file: &Path, replace: bool) -> std::io::Result<()> {
-    if replace {
-        return std::fs::rename(partial, file);
-    }
-    match std::fs::hard_link(partial, file) {
-        Ok(()) => std::fs::remove_file(partial),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
-        Err(_) if std::fs::symlink_metadata(file).is_ok() => Err(std::io::ErrorKind::AlreadyExists.into()),
-        Err(_) => std::fs::rename(partial, file),
+    let parent = file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let folder = Dir::open_following(parent).with_context(|| format!("{}", parent.display()))?;
+    let expect = if replace { Expect::Any } else { Expect::Absent };
+    match publish(&folder, name, &mut *source, Publish::new(expect, Mode::Keep, &Quiet)) {
+        Ok(landed) => {
+            let hash = landed.blake3.ok_or_else(|| anyhow!("{}: its checksum is not known", file.display()))?;
+            Ok(Saved {
+                bytes: landed.len,
+                blake3: hash.iter().map(|byte| format!("{byte:02x}")).collect(),
+            })
+        }
+        Err(PublishError::Changed) => bail!("{} is there already. It was made while the download ran, and stays as it is", file.display()),
+        Err(e) => Err(e).with_context(|| format!("{key} into {}", file.display())),
     }
 }
 
