@@ -44,6 +44,8 @@ const MOST_ADDRESSES: usize = 8;
 ///
 /// - An answer with a status from 400 on is an error. `http_status_as_error(false)` at a request gives the answer instead.
 /// - A redirect is an answer like any other and is not followed: the key of a request goes to the host that was asked and to nobody else.
+/// - `send_json` writes the JSON with line breaks. A request whose body is signed makes the text first, signs it and sends the same text:
+///   `let body = call.input.to_string();`, then `.header("X-Signature", sign(&body)).send(&body)`.
 /// - How long all of it may take is `time` in the `limits` of the function. The time limits of `ureq` do nothing here.
 #[derive(Clone, Debug)]
 pub struct Https {
