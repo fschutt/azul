@@ -418,6 +418,16 @@ fn to_op(key: &str, op: &ChainOp) -> Result<Option<SpaceOp>> {
     }))
 }
 
+/// What an entry says of the key that it makes the one of the space, and the epoch. (An entry holds only when this is a hash.)
+fn key_made(what: &ChainOp) -> Option<(u32, [u8; 32])> {
+    let (epoch, key) = match what {
+        ChainOp::Create { key, .. } => (1, key),
+        ChainOp::Rekey { epoch, key, .. } => (*epoch, key),
+        _ => return None,
+    };
+    Some((epoch, unhex::<32>("a space key", key).ok()?))
+}
+
 /// The entry, the bytes that were signed, and what they say. It may be a kind of entry that this program does not know.
 fn parse_entry(key: &str, bytes: &[u8]) -> Result<(Entry, Vec<u8>, Body<serde_json::Value>)> {
     if bytes.len() as u64 > RECORD_LIMIT.max {
@@ -1291,6 +1301,11 @@ impl Chain {
     pub(crate) fn commitment(&self) -> Option<[u8; 32]> {
         let epoch = self.state.key_epoch()?;
         self.state.epoch_record(epoch).map(|record| *record.key_id.as_bytes())
+    }
+
+    /// What the signed entries say of the keys that this space has had, each with its epoch.
+    pub(crate) fn named_keys(&self) -> Vec<(u32, [u8; 32])> {
+        self.done.iter().filter_map(|done| key_made(&done.what)).collect()
     }
 
     /// The newest epoch whose key the index is sealed under. Lower than [`Chain::epoch`] while a key
