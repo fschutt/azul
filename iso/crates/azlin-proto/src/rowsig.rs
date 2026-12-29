@@ -2375,6 +2375,44 @@ pub struct Remaced {
 /// held master signed is read as set (a writer's, the strictest reading).
 pub const DRIVE_MAC_REQUIRED_KEY: &str = "drive_mac_required";
 
+/// Whether a drive ever had a recovery key. The rows of `recovery_keys` cannot say it: whoever can
+/// write the database deletes them, and a drive without a key takes its first one on the token of a
+/// device alone. The drive's own row says it, under its MAC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryKeys {
+    /// It never had one: its first key takes a device's token and no signature.
+    NeverHad,
+    /// It had one, so there is at least one still (the last one cannot be removed).
+    HasHad,
+}
+
+impl RecoveryKeys {
+    /// The column that holds it.
+    const COLUMN: &'static str = "had_recovery_key";
+
+    /// As `drives.had_recovery_key` holds it.
+    #[must_use]
+    pub fn stored(self) -> i64 {
+        match self {
+            RecoveryKeys::NeverHad => 0,
+            RecoveryKeys::HasHad => 1,
+        }
+    }
+
+    /// What `drives.had_recovery_key` holds.
+    fn of(r: &Row<'_>) -> Result<RecoveryKeys, crate::hrana::ColumnError> {
+        match r.int(Self::COLUMN)? {
+            0 => Ok(RecoveryKeys::NeverHad),
+            1 => Ok(RecoveryKeys::HasHad),
+            _ => Err(crate::hrana::ColumnError::Type {
+                col: Self::COLUMN.into(),
+                want: "0 or 1",
+                found: "another number",
+            }),
+        }
+    }
+}
+
 /// The fields of a `drives` row its MAC covers: who it is (the id and the bucket it names) and what
 /// the token server decides with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2387,21 +2425,27 @@ pub struct DriveFields {
     pub status: String,
     /// Paid until (a day start, D37, which the token server stamps); none while there is none.
     pub period_until: Option<crate::units::UnixSecs<crate::units::WorkerClock>>,
+    /// Whether it ever had a recovery key.
+    pub recovery_keys: RecoveryKeys,
 }
 
 /// What a drive row's MAC covers: its table, [`DriveFields`] and the version it is at. A writer can
 /// neither move a lapsed drive's period out nor make it active, nor change its tier or quota, nor
-/// point it at another bucket.
+/// point it at another bucket, nor make a drive with recovery keys look like one that never had any.
 pub fn drive_msg(d: &DriveFields, version: i64) -> Vec<u8> {
-    Msg::new("drives.entitlement")
+    let msg = Msg::new("drives.entitlement")
         .text(&d.id)
         .text(&d.bucket)
         .text(&d.tier)
         .int(i64::try_from(d.quota_bytes.get()).unwrap_or(i64::MAX))
         .text(&d.status)
         .opt_int(d.period_until.map(|t| t.get()))
-        .int(version)
-        .bytes()
+        .int(version);
+    // a drive that never had a key adds nothing: the rows from before the column keep their MACs
+    match d.recovery_keys {
+        RecoveryKeys::NeverHad => msg.bytes(),
+        RecoveryKeys::HasHad => msg.text(RecoveryKeys::COLUMN).bytes(),
+    }
 }
 
 /// What a drive row's MAC says of it.
@@ -2462,6 +2506,12 @@ impl DriveRow {
                     r.opt_int("period_until")?.map(crate::units::UnixSecs::new)
                 } else {
                     None
+                },
+                // a database from before the column: a drive whose MAC says otherwise does not verify
+                recovery_keys: if present(RecoveryKeys::COLUMN) {
+                    RecoveryKeys::of(r)?
+                } else {
+                    RecoveryKeys::NeverHad
                 },
             },
             version: if present("version") {
@@ -4159,6 +4209,7 @@ mod tests {
             quota_bytes: crate::units::ByteSize::new(1 << 40),
             status: status.into(),
             period_until: until.map(crate::units::UnixSecs::new),
+            recovery_keys: RecoveryKeys::HasHad,
         }
     }
 
@@ -4181,7 +4232,7 @@ mod tests {
         let signed = row(&d, 3, Some(&m));
         assert_eq!(signed.trust(&held), DriveTrust::Signed);
         type Tamper = fn(&mut DriveFields);
-        let tamper: [(&str, Tamper); 7] = [
+        let tamper: [(&str, Tamper); 8] = [
             ("id", |d| d.id = "d_other".into()),
             ("bucket", |d| d.bucket = "d-other".into()),
             ("tier", |d| d.tier = "10TB".into()),
@@ -4193,6 +4244,9 @@ mod tests {
                 d.period_until = Some(crate::units::UnixSecs::new(T0 + 400 * 86_400))
             }),
             ("period_until (none)", |d| d.period_until = None),
+            ("recovery_keys", |d| {
+                d.recovery_keys = RecoveryKeys::NeverHad
+            }),
         ];
         for (field, change) in tamper {
             let mut forged = signed.clone();
@@ -4271,11 +4325,16 @@ mod tests {
         );
         assert_eq!(args[n - 2], &crate::hrana::Value::Text("d_abc".into()));
         assert_eq!(
-            args[n - 4],
+            args[n - 3],
+            &crate::hrana::Value::Integer(1),
+            "whether it had a recovery key is written with the rest"
+        );
+        assert_eq!(
+            args[n - 5],
             &crate::hrana::Value::Integer(8),
             "written at the next version"
         );
-        let crate::hrana::Value::Text(mac) = args[n - 3] else {
+        let crate::hrana::Value::Text(mac) = args[n - 4] else {
             panic!("no MAC: {args:?}")
         };
         assert!(mac_ok(

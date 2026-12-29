@@ -95,6 +95,8 @@ pub struct Drive {
     pub lockdown_pending_until: Option<i64>,
     /// Its ban (CONTRACT ban v1), when a token master MAC'd it.
     pub ban: Option<crate::ban::Ban>,
+    /// Whether it ever had a recovery key, as the MAC of its entitlement vouches for it.
+    pub recovery_keys: rowsig::RecoveryKeys,
     /// The version of its entitlement (WO-1): tier, quota, status and period are MAC'd at it.
     pub version: i64,
     /// The MAC of its entitlement ([`rowsig::drive_msg`]); none on a row from before it.
@@ -111,6 +113,7 @@ impl Drive {
             quota_bytes: entitlement::quota(self.quota_bytes),
             status: self.status.clone(),
             period_until: self.period_until.map(entitlement::day),
+            recovery_keys: self.recovery_keys,
         }
     }
 
@@ -190,6 +193,7 @@ pub(crate) async fn find_drive<H: HttpPost>(
         period_until: row.opt_i64("period_until"),
         lockdown_pending_until: row.opt_i64("lockdown_pending_until"),
         ban: crate::ban::ban_of(&row, id, &svc.config().masters()),
+        recovery_keys: entitled.fields.recovery_keys,
         version: entitled.version,
         mac: entitled.mac,
     }))
@@ -1575,6 +1579,10 @@ pub async fn create_drive<H: HttpPost>(
         quota_bytes: entitlement::quota(quota),
         status: "active".into(),
         period_until: Some(entitlement::day(period_until)),
+        recovery_keys: match &recovery_pubkey {
+            Some(_) => rowsig::RecoveryKeys::HasHad,
+            None => rowsig::RecoveryKeys::NeverHad,
+        },
     };
     let mut stmts = vec![
         rowsig::bucket_insert(&master, &row),
@@ -1602,6 +1610,7 @@ pub async fn create_drive<H: HttpPost>(
         period_until: Some(period_until),
         lockdown_pending_until: None,
         ban: None,
+        recovery_keys: fields.recovery_keys,
         version: 1,
         mac: Some(rowsig::row_mac(&master, &rowsig::drive_msg(&fields, 1))),
     };

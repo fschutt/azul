@@ -803,6 +803,7 @@ pub(crate) fn seeded(status: &str, period_until: i64) -> azlin_proto::rowsig::Dr
         quota_bytes: azlin_proto::units::ByteSize::from_i64(1i64 << 30).unwrap_or_default(),
         status: status.into(),
         period_until: Some(azlin_proto::units::UnixSecs::new(period_until)),
+        recovery_keys: azlin_proto::rowsig::RecoveryKeys::NeverHad,
     }
 }
 
@@ -814,11 +815,12 @@ pub(crate) fn signed_drive_sql(f: &azlin_proto::rowsig::DriveFields, version: i6
     let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
     let mac = azlin_proto::rowsig::row_mac(&master, &azlin_proto::rowsig::drive_msg(f, version));
     format!(
-        "update drives set tier = '{}', quota_bytes = {}, status = '{}', period_until = {}, version = {version}, mac = '{mac}' where id = '{}'",
+        "update drives set tier = '{}', quota_bytes = {}, status = '{}', period_until = {}, had_recovery_key = {}, version = {version}, mac = '{mac}' where id = '{}'",
         f.tier,
         f.quota_bytes.get(),
         f.status,
         f.period_until.map_or("null".to_string(), |p| p.get().to_string()),
+        f.recovery_keys.stored(),
         f.id
     )
 }

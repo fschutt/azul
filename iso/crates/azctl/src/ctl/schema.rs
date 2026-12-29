@@ -73,7 +73,7 @@ pub const SCHEMA_SHA256_OPS: &str =
 /// The same for `accounts`: `common.sql` and `accounts.sql`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const SCHEMA_SHA256_ACCOUNTS: &str =
-    "805761708f0d593bd5f03a98389ecdb60f83ba2ee9ad193a88b639a7db1a68c6";
+    "db2662b0371e525244a4c8ce8bf9600461ec5ed4243d343c0b6a39847b849d9b";
 
 /// The same for `biz`: `common.sql` and `biz.sql` (the five tables of the former tax.sql are in it).
 #[cfg_attr(not(test), allow(dead_code))]
@@ -98,7 +98,7 @@ pub const SCHEMA_PINS: &[(Db, &str, &str)] = &[
 /// higher one (`repin`, in the tests), so no change gets its pin without its version and
 /// migration, or its squash.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 10);
+pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 11);
 
 /// The numbered steps after [`FIRST`]: version `n` is what a database at `n - 1` runs to get there
 /// (`(2, include_str!("../../../../schema/migrations/002.sql"))`, ..).
@@ -112,6 +112,7 @@ pub const STEPS: &[(i64, &str)] = &[
     (8, include_str!("../../../../schema/migrations/008.sql")),
     (9, include_str!("../../../../schema/migrations/009.sql")),
     (10, include_str!("../../../../schema/migrations/010.sql")),
+    (11, include_str!("../../../../schema/migrations/011.sql")),
 ];
 
 /// What a database says about its schema.
