@@ -97,35 +97,80 @@ fn the_files_of_both_are_in_the_space_whichever_index_lies_there() {
     }
 }
 
-/// Anna puts Cleo out, and her computer seals the index under a new key. Ben does not know that yet, and works on under the old one.
+/// Anna puts Cleo out, and her computer seals the index under a new key. Ben does not know that yet, and works on under the old one. When his index lies there
+/// afterwards, Anna's computer puts hers back.
 #[test]
 fn files_that_were_written_under_the_old_key_come_into_the_index_under_the_new_one() {
+    for is_ben_first in [false, true] {
+        let dir = folder();
+        let (annas, bens) = (Computer::new(dir.path(), "Anna"), Computer::new(dir.path(), "Ben"));
+        let anna = annas.connect().unwrap();
+        let space = anna.space("team", true).unwrap();
+        bens.join(&anna.invite_member("Ben").unwrap()).unwrap();
+        let cleo = Computer::new(dir.path(), "Cleo").join(&anna.invite_member("Cleo").unwrap()).unwrap();
+        space.grant("Ben", Role::Editor).unwrap();
+        space.grant("Cleo", Role::Editor).unwrap();
+        put_files_of_before(&space);
+
+        let copy = folder();
+        copy_tree(dir.path(), copy.path());
+        let bens = bens.at_copy(copy.path());
+        work_alone(&bens.connect().unwrap(), "ben", "anna");
+        space.revoke("Cleo").unwrap();
+        work_alone(&anna, "anna", "ben");
+        come_together(copy.path(), dir.path(), is_ben_first);
+
+        let pcs = [annas.at_copy(dir.path()), bens.at_copy(dir.path())];
+        for pc in &pcs {
+            files(&pc.connect().unwrap());
+        }
+        for pc in &pcs {
+            let service = pc.connect().unwrap();
+            assert_eq!(files(&service), files_of_both(false), "Ben first: {is_ben_first}: {}: {:?}", pc.name, service.unfinished());
+        }
+        assert!(cleo.space("team", false).and_then(|space| space.drive()).is_err());
+        // Dora joins now and has the newest key: she reads the files that Ben wrote under the old one, too.
+        let anna = pcs[0].connect().unwrap();
+        let dora = Computer::new(dir.path(), "Dora").join(&anna.invite_member("Dora").unwrap()).unwrap();
+        anna.space("team", false).unwrap().grant("Dora", Role::Viewer).unwrap();
+        assert_eq!(files(&dora), files_of_both(false), "Ben first: {is_ben_first}");
+    }
+}
+
+/// Ben, a manager, puts Dora out, and his computer seals the index under a new key. At the same time Anna takes the rank of a manager from him, so her list
+/// holds and his key does not count. His index lies there afterwards. Anna's computer puts hers back, and his brings in what he wrote.
+#[test]
+fn the_index_of_somebody_who_is_no_manager_any_more_gives_way() {
     let dir = folder();
     let (annas, bens) = (Computer::new(dir.path(), "Anna"), Computer::new(dir.path(), "Ben"));
     let anna = annas.connect().unwrap();
     let space = anna.space("team", true).unwrap();
     bens.join(&anna.invite_member("Ben").unwrap()).unwrap();
-    let cleo = Computer::new(dir.path(), "Cleo").join(&anna.invite_member("Cleo").unwrap()).unwrap();
-    space.grant("Ben", Role::Editor).unwrap();
-    space.grant("Cleo", Role::Editor).unwrap();
+    let dora = Computer::new(dir.path(), "Dora").join(&anna.invite_member("Dora").unwrap()).unwrap();
+    space.grant("Ben", Role::Manager).unwrap();
+    space.grant("Dora", Role::Editor).unwrap();
     put_files_of_before(&space);
 
     let copy = folder();
     copy_tree(dir.path(), copy.path());
     let bens = bens.at_copy(copy.path());
-    work_alone(&bens.connect().unwrap(), "ben", "anna");
-    space.revoke("Cleo").unwrap();
+    let ben = bens.connect().unwrap();
+    ben.space("team", false).unwrap().revoke("Dora").unwrap();
+    work_alone(&ben, "ben", "anna");
+    space.grant("Ben", Role::Editor).unwrap();
     work_alone(&anna, "anna", "ben");
-    come_together(copy.path(), dir.path(), false);
+    come_together(copy.path(), dir.path(), true);
 
-    let pcs = [bens.at_copy(dir.path()), annas.at_copy(dir.path())];
+    let pcs = [annas.at_copy(dir.path()), bens.at_copy(dir.path())];
+    for _ in 0..3 {
+        for pc in &pcs {
+            // drop: a computer can wait for the other one here
+            let _ = pc.connect().unwrap().space("team", false).and_then(|space| space.drive());
+        }
+    }
     for pc in &pcs {
         let service = pc.connect().unwrap();
         assert_eq!(files(&service), files_of_both(false), "{}: {:?}", pc.name, service.unfinished());
     }
-    assert!(cleo.space("team", false).and_then(|space| space.drive()).is_err());
-    // Dora joins now and has the newest key: she reads the files that Ben wrote under the old one, too.
-    let dora = Computer::new(dir.path(), "Dora").join(&anna.invite_member("Dora").unwrap()).unwrap();
-    space.grant("Dora", Role::Viewer).unwrap();
     assert_eq!(files(&dora), files_of_both(false));
 }

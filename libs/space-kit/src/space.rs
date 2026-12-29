@@ -32,7 +32,7 @@
 //! After a stop before 2 nothing has happened: the next manager begins again. After a stop between 2
 //! and 4 the next manager goes on with 3, and nobody else does; until then the others read the index
 //! under the key before, and write nothing. From 4 on an index under an older key is one that somebody
-//! put back, and is refused.
+//! put back, and is refused. A computer that has a copy of the newer one puts that back ([`crate::own_index`]).
 //!
 //! There is one case more. Two managers can change the key at the same time, both without a network. Then one of the two lists holds, and the index that
 //! lies there can be the one that the other manager sealed under his key. A signed entry of him names that key ([`Chain::keys_that_gave_way`]), and the
@@ -61,7 +61,7 @@ use azul_storage::{
     crypto::DriveKey,
     encrypted::{EncryptedDrive, IndexProvider},
     meta::{
-        join::{is_sealed_by, join_states, Joined},
+        join::{is_sealed_by, join_states, put_back, Joined},
         keys::MANIFEST,
         repo::cached_floor,
         Bucket as _, DriveBucket, IndexProfile, MetaIndexProvider, MetaStore, ReclaimOptions,
@@ -1315,12 +1315,13 @@ impl Space {
         let older = self.older_keys(&live.chain, &key)?;
         let names = Names::find((&self.id, epoch), &key, &older, &live.chain.name_rule, &live.chain.carried);
         let gave_way = live.chain.keys_that_gave_way(&*self.svc.people()?);
+        let foreign = live.chain.keys_of_other_histories();
         // The index only grows, through a key change too. This device may have seen more than the
         // entry of the change says. (Not when the index can be the one of another history: it has a count of its own.)
         let seen = older.known().first().filter(|_| gave_way.is_empty()).map_or(0, |previous| self.seen_revision(previous));
         let floor = seen.max(live.chain.index_floor());
         self.bring_in_own_index(live, (epoch, &key), &older, (role, floor));
-        if epoch > 1 || !gave_way.is_empty() {
+        if epoch > 1 || !foreign.is_empty() {
             if let Err(e) = self.index_revision(&key, floor) {
                 if let Some((under, revision)) = self.index_that_gave_way(&gave_way)? {
                     if role != Role::Manager {
@@ -1336,7 +1337,7 @@ impl Space {
                         return self.opened(live, role);
                     }
                     self.provider.rekey(&drive, Arc::clone(&self.bucket), &under, &key)?;
-                } else if !self.finish_change(live, (&key, older.known()), floor, role, e)? {
+                } else if !(self.put_own_index_back(&key, (&older, &foreign), (role, floor))? || self.finish_change(live, (&key, older.known()), floor, role, e)?) {
                     return self.open_behind(epoch, key, older, names);
                 }
                 // The index lies under the newest key only now.
@@ -1429,6 +1430,36 @@ impl Space {
         }
         let Some((there, _)) = bucket.read(MANIFEST).map_err(of_meta)? else { return Ok(()) };
         self.own_index.settle(&done, &there)
+    }
+
+    /// Puts the index that this device wrote last under the newest key back, where another one lies that is not the index of this space any more. It is under
+    /// one of the `older` keys, or under one of `foreign`, the keys of lists that gave way.
+    ///
+    /// Example: Anna put Cleo out, and her computer sealed the index under a new key. Ben's computer was on a train and wrote under the old key. A sync program
+    /// kept the index of Ben. Anna's computer puts hers back, and Ben's brings in what he wrote.
+    ///
+    /// `false` when this device has no such copy, or something that the copy names is not there. The same when it does not know the key of the index: that can
+    /// be a newer key, whose signed entry is still on its way.
+    fn put_own_index_back(&self, key: &DriveKey, (older, foreign): (&Older, &[(u32, [u8; 32])]), (role, floor): (Role, u64)) -> Result<bool> {
+        if !matches!(role, Role::Manager | Role::Editor) {
+            return Ok(false);
+        }
+        let bucket = DriveBucket::new(Arc::clone(&self.bucket));
+        let Some((there, version)) = bucket.read(MANIFEST).map_err(of_meta)? else { return Ok(false) };
+        let mut is_old = older.known().iter().any(|older| is_sealed_by(&there, older));
+        for (epoch, commitment) in foreign {
+            is_old = is_old || self.boxed(*epoch, &file_name(*epoch, commitment))?.is_some_and(|foreign| is_sealed_by(&there, &foreign));
+        }
+        if !is_old {
+            return Ok(false);
+        }
+        self.own_index.set_aside()?;
+        for (_, own) in self.own_index.waiting().iter().filter(|(_, own)| is_sealed_by(own, key)) {
+            if put_back(&bucket, own, key, floor, &version).map_err(of_meta)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The key that the index lies under, when it is one of `gave_way` and this device has it, and the revision of the index.

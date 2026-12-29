@@ -31,8 +31,8 @@ use super::{
     pointer,
     repo::{is_ancestor, remote_head, unpublished, MAIN},
     wal::{
-        attempt_id, back_off, check_manifest, open_json, seal_json, writable_max, Checkpoint, CheckpointRef, EntryKind,
-        LogEntry, Manifest, MetaStore, PackRef, Packs, Retired, DEFAULT_ATTEMPTS, FORMAT, OBJECT_FORMAT,
+        attempt_id, back_off, check_manifest, live_keys, open_json, seal_json, writable_max, Checkpoint, CheckpointRef,
+        EntryKind, LogEntry, Manifest, MetaStore, PackRef, Packs, Retired, DEFAULT_ATTEMPTS, FORMAT, OBJECT_FORMAT,
     },
     MetaError, Sealer,
 };
@@ -120,7 +120,7 @@ pub fn join_states<B: Bucket, O: Sealer, N: Sealer>(
             return Ok(Joined::Follows);
         }
 
-        let seq = own.head_seq.max(there.head_seq) + 1;
+        let seq = own.head_seq.max(there.head_seq).saturating_add(1);
         let now = store.now();
         let mut packs = there.packs.clone();
         match put_objects(&mut store, &objects, &new, seq) {
@@ -157,7 +157,7 @@ pub fn join_states<B: Bucket, O: Sealer, N: Sealer>(
             format: FORMAT,
             object_format: OBJECT_FORMAT.to_string(),
             head_seq: seq,
-            revision: own.revision.max(there.revision) + 1,
+            revision: own.revision.max(there.revision).saturating_add(1),
             checkpoint: Some(CheckpointRef { seq, key: checkpoint_key, created_at: now }),
             log: Vec::new(),
             packs,
@@ -176,6 +176,34 @@ pub fn join_states<B: Bucket, O: Sealer, N: Sealer>(
     Err(MetaError::Contended {
         attempts: DEFAULT_ATTEMPTS,
     })
+}
+
+/// Puts `own`, the newest manifest that this device wrote under `key`, in the place of the manifest with the version `version`, which belongs to the drive no
+/// more. The caller has to know that. Example: a sync program put the index there that another computer wrote under the key from before.
+///
+/// `false`, and nothing is written, when `own` is older than the revision `floor`, or something that it names is not in the bucket.
+///
+/// # Errors
+///
+/// The errors of the bucket; [`MetaError::Conflict`] when another device wrote the manifest since `version`.
+pub fn put_back<B: Bucket, S: Sealer>(
+    bucket: &B,
+    own: &[u8],
+    key: &S,
+    floor: u64,
+    version: &str,
+) -> Result<bool, MetaError> {
+    let manifest: Manifest = open_json(key, keys::MANIFEST, own)?;
+    check_manifest(&manifest)?;
+    if manifest.revision < floor {
+        return Ok(false);
+    }
+    for at in live_keys(&manifest) {
+        if !bucket.exists(&at)? {
+            return Ok(false);
+        }
+    }
+    bucket.replace(keys::MANIFEST, own, version).map(|_| true)
 }
 
 /// Whether the names in `there` say already that it goes on from `own`: it names the newest log entry of `own`, whose name has a random part, or the same
