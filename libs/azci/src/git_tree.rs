@@ -74,7 +74,7 @@ pub enum Refused {
     Twice(String),
     /// Something that is no file, no folder, no link and no submodule.
     Mode { path: String, mode: u16 },
-    /// A link that leads out of the files of the commit.
+    /// A link that leads out of the files of the commit, on some disk at least.
     LinkOut { path: String, target: String },
     /// `.gitmodules`, `.gitattributes` or `.gitignore` as a link: git reads through none of them.
     LinkedSettings(String),
@@ -106,7 +106,7 @@ impl fmt::Display for Refused {
             }
             Refused::Twice(path) => write!(to, "the commit has {:?} twice", shown(path)),
             Refused::Mode { path, mode } => write!(to, "{:?} is no file, no folder and no link (mode {mode:o})", shown(path)),
-            Refused::LinkOut { path, target } => write!(to, "the link {:?} leads out of the repository, to {:?}", shown(path), shown(target)),
+            Refused::LinkOut { path, target } => write!(to, "the link {:?} can lead out of the repository, to {:?}", shown(path), shown(target)),
             Refused::LinkedSettings(path) => write!(to, "{:?} is a link, and git reads it only as a file", shown(path)),
             Refused::TooMany(most) => write!(to, "the commit has more than {most} files and folders"),
             Refused::TooDeep { path, most } => write!(to, "{:?} lies more than {most} folders deep", shown(path)),
@@ -303,6 +303,12 @@ impl Tree {
         Ok(())
     }
 
+    /// Whether the commit has a folder of exactly this name. A submodule is one too, and the folder above everything is none.
+    fn has_folder(&self, path: &str) -> bool {
+        let below = format!("{path}/");
+        matches!(self.0.get(path), Some(What::Module(_))) || self.0.range(below.clone()..).next().is_some_and(|(first, _)| first.starts_with(&below))
+    }
+
     /// Follows a link as a system does, over the other links of the commit: `y -> x/..` leads somewhere else when `x` is a link too. One that leads in a
     /// circle leads nowhere and stays inside.
     fn stays_inside(&self, path: &str, target: &str, is_windows: bool) -> bool {
@@ -316,9 +322,12 @@ impl Tree {
         let mut hops = 0;
         while let Some(part) = rest.pop() {
             if part == ".." {
-                if at.pop().is_none() {
+                // With `D -> .` a Mac also finds `d`, and `d/..` is then the folder above the commit. So the name in front of a `..` is one of the commit,
+                // in the same spelling.
+                if !self.has_folder(&at.join("/")) {
                     return false;
                 }
+                at.pop();
                 continue;
             }
             if is_repository(&part) {

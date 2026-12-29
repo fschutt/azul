@@ -78,7 +78,7 @@ fn links_stay_inside_of_the_commit() {
         }
         read(&objects, at)
     };
-    for (path, target) in [("a", "b"), ("a", "./b/../c"), ("d/a", "../b"), ("d/e/a", "../../x"), ("a", "a"), ("a", ".")] {
+    for (path, target) in [("a", "b"), ("d/a", "./../d/../c"), ("d/a", "../b"), ("d/e/a", "../../x"), ("a", "a"), ("a", ".")] {
         assert!(link(path, target).is_ok(), "{path} -> {target}");
     }
     for (path, target) in [("a", "/etc/passwd"), ("a", ".."), ("a", "../b"), ("d/a", "../../b"), ("a", "b/../../c"), ("a", ".git/config"), ("d/a", "../.GIT/hooks")] {
@@ -92,6 +92,30 @@ fn links_stay_inside_of_the_commit() {
     let tree = Tree::default();
     for target in ["C:\\Windows", "\\\\server\\share", "..\\a", "a\\..\\..\\b"] {
         assert!(!tree.stays_inside("a", target, true), "{target}");
+    }
+}
+
+/// A Mac and Windows find `D` also by the name `d`. When `D` is a link to its own folder, `d/d/../../secret` lies two folders above the commit.
+#[test]
+fn a_link_goes_up_only_out_of_a_folder_that_the_commit_spells_so() {
+    let bed = Bed::new("tree-spelling");
+    let objects = empty(&bed);
+    let (file, own) = (blob(&objects, b"x"), blob(&objects, b"."));
+    let below = folder(&objects, &[("100644", b"f", file)]);
+    let module = id("09723a514ca0a1908283d5c160e6d0596942d8c2");
+    let with = |name: &str, target: &str| {
+        let link = blob(&objects, target.as_bytes());
+        read(&objects, folder(&objects, &[("120000", name.as_bytes(), own), ("40000", b"folder", below), ("160000", b"module", module), ("100644", b"plain", file), ("120000", b"x", link)]))
+    };
+    // the last three are one name for a Mac: a long s, the sign for Kelvin, a letter with its accent apart
+    for (name, target) in [("D", "d/d/../../secret"), ("d", "D/D/../../secret"), ("s", "\u{17f}/.."), ("k", "\u{212a}/.."), ("\u{e4}", "a\u{308}/..")] {
+        assert_eq!(with(name, target), Err(Refused::LinkOut { path: "x".to_string(), target: target.to_string() }), "{name}, {target}");
+    }
+    for target in ["Folder/../plain", "gone/../plain", "plain/../folder", "module/inside/../../plain"] {
+        assert!(matches!(with("l", target), Err(Refused::LinkOut { .. })), "{target}");
+    }
+    for target in ["folder/../plain", "module/../plain", "l/folder/../plain", "l/gone", "Folder/f"] {
+        assert!(with("l", target).is_ok(), "{target}");
     }
 }
 
