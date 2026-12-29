@@ -120,7 +120,8 @@ The server(s) node_config `turso_export_nodes` names export the control database
      --from turso-<env>-<date>.azlb --into-env <env>` (AzCtl: Go live, Backups, Restore). An export
      that a server or another computer made is restored only when you say that you mean it: the first
      try refuses and names the server and its key, the second adds `--maker <key>`. AzCtl names both
-     in its question before the restore. It needs no
+     in its question before the restore. The keychain must hold the token master, which checks the
+     servers and clusters of the export: without it nothing is written. It needs no
      `schema apply` first: the export carries every table, index and trigger. A database that only
      `schema apply` set up counts as new (its version row, the operator's audit rows and the restore's
      own lease row are no data: `SETUP_TABLES`);

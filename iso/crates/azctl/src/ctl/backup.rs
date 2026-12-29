@@ -535,6 +535,7 @@ pub async fn restore_recorded_held(
     detail: &str,
     op: Option<&Operation>,
 ) -> anyhow::Result<(u64, Option<String>)> {
+    ctl.can_take(e)?;
     let written =
         restore_into_with(&ctl.client, e, force, &|| super::operation::checkpoint(op)).await?;
     ctl.take_restored().await?;

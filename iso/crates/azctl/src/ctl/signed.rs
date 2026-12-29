@@ -271,16 +271,8 @@ impl Ctl {
         Ok(pins)
     }
 
-    /// The rows of one statement, each checked.
-    async fn found<T: Kept>(&self, sql: &str, args: Vec<Value>) -> anyhow::Result<Found<T>> {
-        let rows = self.client.query(sql, args).await?;
-        let mut found = Found {
-            ours: Vec::new(),
-            strangers: Vec::new(),
-        };
-        if rows.iter().next().is_none() {
-            return Ok(found);
-        }
+    /// [`Ctl::pins`] for a table that has rows: at least one key is there to check them with.
+    fn pins_for<T: Kept>(&self) -> anyhow::Result<Vec<Pin>> {
         let pins = self.pins()?;
         if pins.is_empty() {
             return Err(out::err(
@@ -292,6 +284,20 @@ impl Ctl {
                 ),
             ));
         }
+        Ok(pins)
+    }
+
+    /// The rows of one statement, each checked.
+    async fn found<T: Kept>(&self, sql: &str, args: Vec<Value>) -> anyhow::Result<Found<T>> {
+        let rows = self.client.query(sql, args).await?;
+        let mut found = Found {
+            ours: Vec::new(),
+            strangers: Vec::new(),
+        };
+        if rows.iter().next().is_none() {
+            return Ok(found);
+        }
+        let pins = self.pins_for::<T>()?;
         for r in rows.iter() {
             match check(&pins, r) {
                 Ok(row) => found.ours.push(row),
@@ -540,6 +546,28 @@ impl Ctl {
             odd.extend(gone.into_iter().map(|id| Odd::Gone(of, id)));
         }
         Ok(odd)
+    }
+
+    /// Whether this computer has the keys that [`Ctl::take_restored`] checks the servers and the
+    /// clusters of `backup` with. Asked before the first row of a restore is written: found out
+    /// afterwards, the run ended with an error although the whole database was written.
+    ///
+    /// # Errors
+    /// It has none, or the keychain could not be read.
+    pub(super) fn can_take(&self, backup: &azlin_proto::backup::Export) -> anyhow::Result<()> {
+        let filled = |table: &str| {
+            backup
+                .tables
+                .iter()
+                .any(|t| t.name == table && !t.rows.is_empty())
+        };
+        if filled(Node::TABLE) {
+            self.pins_for::<Node>()?;
+        }
+        if filled(Block::TABLE) {
+            self.pins_for::<Block>()?;
+        }
+        Ok(())
     }
 
     /// The control database was just written from a backup, so its rows are as old as the backup.

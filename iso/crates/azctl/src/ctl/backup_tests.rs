@@ -2242,3 +2242,34 @@ fn the_question_before_a_restore_names_the_server_that_made_the_backup() {
         assert_eq!(maker_of(&own), None);
     });
 }
+
+/// The rows of servers are checked with the token master when they are written. A computer that has
+/// none is told so before the first table is made: the restore wrote everything and ended with an
+/// error, and the next try found a database in use.
+#[test]
+fn a_restore_without_the_token_master_ends_before_the_first_write() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let mut e = export();
+        e.tables.push(one_server("a key"));
+        let e = restore_recorded(&ctl, &e, false, "x")
+            .await
+            .expect_err("no token master here");
+        assert_eq!(
+            super::super::out::kind_of(&e),
+            super::super::out::NOT_CONFIGURED,
+            "{e:#}"
+        );
+        let tables = ctl
+            .client
+            .query(
+                "select count(*) as n from sqlite_master where type = 'table'",
+                vec![],
+            )
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"));
+        assert_eq!(tables, Some(0), "a table was made");
+    });
+}

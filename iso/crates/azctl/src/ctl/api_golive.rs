@@ -500,6 +500,7 @@ pub fn golive_backup_restore(
                 ),
             ));
             }
+            ctl.can_take(&ex)?;
             if dry_run {
                 return Ok(a);
             }
