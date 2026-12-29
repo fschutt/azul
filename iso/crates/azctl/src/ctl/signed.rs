@@ -20,6 +20,7 @@
 //! there with its file and its line.
 
 use azlin_proto::args;
+use azlin_proto::backup::Export;
 use azlin_proto::control::rows::{row_block, row_node, row_sig};
 use azlin_proto::control::{Block, Node};
 use azlin_proto::hrana::{Row, StmtKind, Value};
@@ -237,6 +238,28 @@ fn check<T: Kept>(pins: &[Pin], r: Row<'_>) -> Result<Signed<T>, Stranger> {
         });
     };
     Err(stranger(&row, row_sig(r).version, why))
+}
+
+/// How many rows the table `T` has in `backup`.
+fn rows_in<T: Kept>(backup: &Export) -> usize {
+    let table = backup.tables.iter().find(|t| t.name == T::TABLE);
+    table.map_or(0, |t| t.rows.len())
+}
+
+/// The rows of the table `T` in `backup` that pass the check. A row with a value that does not read
+/// is none of ours.
+fn ours_in<T: Kept>(pins: &[Pin], backup: &Export) -> Vec<Signed<T>> {
+    let tables = backup.tables.iter().filter(|t| t.name == T::TABLE);
+    let rows = tables.flat_map(|t| t.rows.iter().map(move |row| (&t.cols, row)));
+    rows.filter_map(|(cols, row)| {
+        let values: Vec<Value> = row
+            .iter()
+            .map(Value::try_from_json)
+            .collect::<Option<_>>()?;
+        let values = &values;
+        check(pins, Row { cols, values }).ok()
+    })
+    .collect()
 }
 
 fn stranger<T: Kept>(row: &T, version: i64, why: NotOurs) -> Stranger {
@@ -549,26 +572,41 @@ impl Ctl {
         Ok(odd)
     }
 
-    /// Whether this computer has the keys that [`Ctl::take_restored`] checks the servers and the
-    /// clusters of `backup` with. Asked before the first row of a restore is written: found out
-    /// afterwards, the run ended with an error although the whole database was written.
+    /// Whether azctl can go on with the servers and the clusters of `backup` once they are restored:
+    /// what [`Ctl::take_restored`] needs is there, and the keys of this computer are the ones that
+    /// signed them. Asked before the first row of a restore is written: found out afterwards, the
+    /// run ended with an error, or well and with no server left that counts, although the whole
+    /// database was written.
     ///
     /// # Errors
-    /// It has none, or the keychain could not be read.
-    pub(super) fn can_take(&self, backup: &azlin_proto::backup::Export) -> anyhow::Result<()> {
-        let filled = |table: &str| {
-            backup
-                .tables
-                .iter()
-                .any(|t| t.name == table && !t.rows.is_empty())
-        };
-        if filled(Node::TABLE) {
-            self.pins_for::<Node>()?;
+    /// The keychain has no token master, or another one than the backup's servers are signed with;
+    /// or the keychain or the memory of this computer could not be read.
+    pub(super) fn can_take(&self, backup: &Export) -> anyhow::Result<()> {
+        self.seen.read(|_| ())?;
+        self.recognises::<Node>(backup)?;
+        self.recognises::<Block>(backup)
+    }
+
+    /// Whether the rows of `T` in `backup` are ours: one is enough, since somebody may have planted
+    /// others. A backup of another environment has the signatures of that one's token master, so none
+    /// of its rows count here, and that is no mistake.
+    fn recognises<T: Kept>(&self, backup: &Export) -> anyhow::Result<()> {
+        let rows = rows_in::<T>(backup);
+        if rows == 0 {
+            return Ok(());
         }
-        if filled(Block::TABLE) {
-            self.pins_for::<Block>()?;
+        let pins = self.pins_for::<T>()?;
+        if backup.env != self.env || !ours_in::<T>(&pins, backup).is_empty() {
+            return Ok(());
         }
-        Ok(())
+        Err(out::err(
+            out::REFUSED,
+            format!(
+                "the token master in this computer's keychain signed none of the {rows} rows of `{}` in the backup, so none of them would count after the restore, and nothing was written: copy `{}` from the keychain of the computer that set this environment up",
+                T::TABLE,
+                secret_name(&self.env, "token-master")
+            ),
+        ))
     }
 
     /// The control database was just written from a backup, so its rows are as old as the backup.

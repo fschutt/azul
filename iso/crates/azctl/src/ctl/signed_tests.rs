@@ -287,6 +287,46 @@ fn a_planted_row_in_a_backup_changes_no_memory() {
     });
 }
 
+/// The computer is lost. On the new one `azctl init` made a token master, because the keychain had
+/// none. It signed no server of the backup: the restore went through, and afterwards azctl left out
+/// every server and cluster. A memory of this computer that does not read is found out before the
+/// first write as well.
+#[test]
+fn a_backup_is_refused_where_the_keychain_has_another_token_master() {
+    let old = tempfile::tempdir().expect("a folder");
+    let made = std::cell::RefCell::new(None);
+    let keep = &made;
+    with_two_servers(old.path(), |mut ctl| async move {
+        let backup = azlin_proto::backup::read_export(&ctl.client, "trial", 1)
+            .await
+            .expect("the backup");
+        ctl.can_take(&backup).expect("our servers");
+        // the memory in its file, as a run outside of the tests has it
+        ctl.seen = super::super::seen::Memory::of("trial");
+        ctl.can_take(&backup).expect("no file yet");
+        let memory = super::super::config::config_dir().join("seen-servers");
+        std::fs::create_dir_all(&memory).expect("the folder of the memory");
+        std::fs::write(memory.join("trial.json"), "{").expect("a damaged file");
+        assert_eq!(kind(ctl.can_take(&backup)), out::FAILED);
+        keep.replace(Some(backup));
+    });
+    let mut backup = made.take().expect("the backup");
+    let new = tempfile::tempdir().expect("a folder");
+    let another = MasterKey::new(0, [9; 32]).entry();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", another)];
+    with_db_vars(new.path(), "trial", &vars, |ctl| async move {
+        let e = ctl.can_take(&backup).expect_err("no server is ours");
+        assert_eq!(out::kind_of(&e), out::REFUSED);
+        let said = format!("{e:#}");
+        assert!(said.contains("none of the 2 rows of `nodes`"), "{said}");
+        assert!(said.contains("copy `trial/token-master`"), "{said}");
+        // the servers of another environment never count here: their data is wanted
+        backup.env = "live".into();
+        ctl.can_take(&backup)
+            .expect("a backup of another environment");
+    });
+}
+
 /// He deletes the last row and empties the table in which SQLite counts the numbers it gave. A new
 /// server with the number of an old one would be taken for it.
 #[test]
