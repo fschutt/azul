@@ -2647,20 +2647,59 @@ fn bring_certificate(home: &Home, env: &Env, network: &str, host: &str, from: &s
     }
 }
 
-/// A line for each app of `network` that was built on this computer and keeps files, which may be on `server`, and one for each of its
-/// secrets: `server`, which is out now, knows them.
+/// What `server`, which is out of `network` now, takes with it: a line for each app that was built on this computer and keeps files, which may be on
+/// `server`, and one for each secret of a site, whether its app, its functions or its database has it. A site whose file cannot be read here is named
+/// as well: nobody can say which secrets it has.
 #[cfg(feature = "install")]
 fn secrets_left(home: &Home, network: &str, server: &str) -> String {
+    let folders::Remembered { sites, unread, more } = match folders::remembered(home) {
+        Ok(remembered) => remembered,
+        Err(failure) => return format!("The sites of {network} cannot be listed here ({}). {server} may know their secrets: set new ones.\n", failure.message),
+    };
+    let limits = Limits::default();
+    let kept: Vec<(String, Option<Result<Subject, Failure>>)> = sites
+        .into_iter()
+        .filter(|binding| binding.network == network)
+        .map(|binding| {
+            let file = home.build_file(&binding.host);
+            let looked = file.is_file().then(|| look_at(&file.display().to_string(), &limits));
+            (binding.host, looked)
+        })
+        .collect();
     let mut text = String::new();
-    for binding in folders::of_network(home, network).unwrap_or_default() {
-        let Ok(Subject::File(opened)) = look_at(&home.build_file(&binding.host).display().to_string(), &Limits::default()) else { continue };
-        let Some(run) = opened.meta.run.as_ref() else { continue };
-        if run.mounts.iter().any(|mount| matches!(mount.source, azlin_sdt::sitemeta_run::MountSource::Persist { .. })) {
-            text.push_str(&format!("When {} ran on {server}: bring its files to another server, then azproxy set --site {} --runs-on SERVER --network {network}\n", binding.host, binding.host));
+    for (host, looked) in &kept {
+        // A build is kept under the first host that it names, so `www.example.org` has the one of `example.org`.
+        let of_another = || kept.iter().filter_map(|(_, other)| other.as_ref()?.as_ref().ok()).map(Subject::meta).find(|meta| meta.site.hosts.iter().any(|named| named.eq_ignore_ascii_case(host)));
+        let meta = match looked {
+            Some(Ok(subject)) => Ok(subject.meta()),
+            Some(Err(failure)) => Err(failure.message.clone()),
+            None => of_another().ok_or_else(|| format!("{} is not there", home.build_file(host).display())),
+        };
+        let meta = match meta {
+            Ok(meta) => meta,
+            Err(why) => {
+                text.push_str(&format!("{host}: its file cannot be read here ({why}). {server} may know its secrets: set new ones with azproxy set --site {host} --secret NAME --network {network}\n"));
+                continue;
+            }
+        };
+        if meta.run.iter().flat_map(|run| &run.mounts).any(|mount| matches!(mount.source, azlin_sdt::sitemeta_run::MountSource::Persist { .. })) {
+            text.push_str(&format!("When {host} ran on {server}: bring its files to another server, then azproxy set --site {host} --runs-on SERVER --network {network}\n"));
         }
-        for name in run.secrets.clone() {
-            text.push_str(&format!("Next: azproxy set --site {} --secret {name} --network {network}   ({server} knows the secret the app had; a new one makes it good for nothing, and visitors log in again)\n", binding.host));
+        let of_the_app: Vec<&str> = meta.run.iter().flat_map(|run| &run.secrets).map(String::as_str).collect();
+        for name in &of_the_app {
+            text.push_str(&format!("Next: azproxy set --site {host} --secret {name} --network {network}   ({server} knows the secret the app had; a new one makes it good for nothing, and visitors log in again)\n"));
         }
+        // These come from another service, for example the key of a payment company: a new value here does not end the old one there.
+        let from_elsewhere: std::collections::BTreeSet<String> = meta.web.secrets().into_iter().chain(meta.relay.as_ref().map(|relay| relay.secret_name.clone())).collect();
+        for name in from_elsewhere.iter().filter(|name| !of_the_app.contains(&name.as_str())) {
+            text.push_str(&format!("Next: azproxy set --site {host} --secret {name} --network {network}   ({server} knows it: make a new one at the service that it is for, and end the old one there)\n"));
+        }
+    }
+    for why in &unread {
+        text.push_str(&format!("One site cannot be read here and may be one of {network} ({why}). {server} may know its secrets: set new ones.\n"));
+    }
+    if more > 0 {
+        text.push_str(&format!("And {more} more sites that are not listed here. {server} may know the secrets of the ones of {network}: set new ones.\n"));
     }
     text
 }

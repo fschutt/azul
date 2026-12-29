@@ -59,6 +59,10 @@ async-trait = { version = "0.1", optional = true }
 webc = { version = "12", default-features = false, optional = true }
 anyhow = { version = "1", optional = true }
 
+[dev-dependencies]
+# The server that a function of the tests talks to over HTTPS.
+azlin-tls-server = { path = "../tls-server", features = ["testing"] }
+
 [lib]
 name = "azrun"
 path = "src/lib.rs"
