@@ -92,6 +92,32 @@ fn a_look_starts_no_program_that_the_repository_names() {
     }
 }
 
+/// Why this crate exists: gix, opened in the usual way, starts what the settings of a folder name. `true`: the program ran.
+#[cfg(unix)]
+#[test]
+fn gix_starts_the_programs_when_it_opens_the_folder_itself() {
+    let look = |repository: gix::Repository| {
+        let items = repository.status(gix::progress::Discard).map_err(failed)?.into_iter(Vec::<BString>::new()).map_err(failed)?;
+        items.map(|item| item.map(drop).map_err(failed)).collect::<Result<Vec<()>, NotKnown>>()
+    };
+    let bed = Bed::new();
+    let mut found = Vec::new();
+    for act in hostile::repositories(&bed) {
+        act.set();
+        let _ = gix::discover(&act.folder).map_err(failed).and_then(look);
+        let usual = act.started();
+        act.set();
+        // `isolated` leaves out the settings of the person and of the machine, and not those of the folder
+        let _ = gix::ThreadSafeRepository::discover_opts(&act.folder, Default::default(), gix::sec::trust::Mapping { full: gix::open::Options::isolated(), reduced: gix::open::Options::isolated() }).map_err(failed).and_then(|found| look(found.to_thread_local()));
+        found.push((act.name, usual, act.started()));
+    }
+    let want = [
+        ("clean", true, true), ("process", true, true), ("attributes", true, true), ("include", true, true), ("fsmonitor", false, false), ("lazy", false, false), ("another name", true, true), ("files in itself", true, true),
+        ("submodule", true, true),
+    ];
+    assert_eq!(found, want);
+}
+
 #[test]
 fn the_changes_are_those_of_git_status() {
     let bed = Bed::new();

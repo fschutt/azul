@@ -407,7 +407,7 @@ fn take(from: &Folder, name: &str, to: &OwnFolder, new: &str, most: u64) -> Resu
     if meta.len() > most {
         return Err(Fault::TooLarge { at: from.path().join(name), most }.into());
     }
-    let copied = || -> io::Result<()> {
+    let mut copied = || -> io::Result<()> {
         let mut copy = fs::File::create(to.path().join(new))?;
         // no more than was asked for, also when it grows meanwhile
         io::copy(&mut io::Read::take(&mut file, most), &mut copy)?;
