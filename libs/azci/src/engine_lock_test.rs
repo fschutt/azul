@@ -417,6 +417,71 @@ mod inside {
         assert!(text.contains("GOT the lock of the engine: the open files of azci cannot be closed for it"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
     }
 
+    /// What `work` gives. A start that hangs keeps its thread for ever, so it is waited for one minute only.
+    fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(work()));
+        ended.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|why| panic!("no answer of the engine within a minute: {why}"))
+    }
+
+    /// Which signal the program inside gets when azci ends, and whether it reads the key.
+    #[test]
+    fn the_end_inside() {
+        let Ok(key) = std::env::var(PLACE) else { return };
+        let mut signal = 0i32;
+        // SAFETY: the kernel writes one number.
+        assert_eq!(unsafe { libc::prctl(libc::PR_GET_PDEATHSIG, &raw mut signal) }, 0);
+        println!("GOT signal {signal}, key {}", fs::read(key).is_ok());
+    }
+
+    /// The runner puts two steps between fork and exec: the engine ends with azci, and it enters its cgroup. The lock closes after them. Its filter hands
+    /// `PR_SET_PDEATHSIG` to azci, and azci answers only when the engine has begun: with the filter on before that step, both wait for each other.
+    #[test]
+    fn an_engine_that_ends_with_azci_and_enters_a_cgroup_begins_behind_the_lock() {
+        let lock = Lock::with(Setting::On).expect("this kernel has Landlock");
+        let bed = bed("steps");
+        let (key, work) = (bed.place.join("node/node.key"), bed.place.join("job/work"));
+        let start = move || -> Result<Start, String> {
+            let args = ["engine_lock::tests::inside::the_end_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
+            let mut start = Start::new(&std::env::current_exe().unwrap(), &args, None, &Reach { write: vec![work.clone()], ..Reach::nothing(lock) })?;
+            start.command().env(PLACE, &key);
+            Ok(start)
+        };
+        // a folder with the files of a cgroup, as the kernel shows them
+        let (mount, own) = (bed.place.join("cgroup"), bed.place.join("own-cgroup"));
+        fs::create_dir_all(mount.join("azci.service/azci-steps")).unwrap();
+        for folder in ["azci.service", "azci.service/azci-steps"] {
+            fs::write(mount.join(folder).join("cgroup.subtree_control"), "cpu memory pids\n").unwrap();
+        }
+        fs::write(&own, "0::/azci.service\n").unwrap();
+        let group = crate::cgroup::make_with(&crate::cgroup::Source { mount, own, memory_mb: 16384, cores: 8 }, "steps", crate::cgroup::Memory::NoLimit).unwrap();
+        let entered = group.dir.join("cgroup.procs");
+
+        let by_hand = start.clone();
+        let out = in_time(move || {
+            let mut start = by_hand().unwrap();
+            crate::system::ends_with_us(start.command());
+            group.enter(start.command()).unwrap();
+            start.output().unwrap()
+        });
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success() && text.contains("GOT signal 9, key false"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(fs::read_to_string(entered).unwrap(), "0");
+
+        // and as the runner does it, with the cgroup that this machine gives
+        let ran = in_time(move || crate::runner::run_engine(&start, &format!("steps-{}", std::process::id()), None, &crate::runner::Preparing("a test".to_string())));
+        let text = String::from_utf8_lossy(&ran.unwrap()).into_owned();
+        assert!(text.contains("GOT signal 9, key false"), "{text}");
+    }
+
+    /// `command()` lends the command, and a caller could start that one itself: an engine without its lock.
+    #[test]
+    fn an_engine_that_is_started_past_its_lock_does_not_begin() {
+        let lock = Lock::with(Setting::On).expect("this kernel has Landlock");
+        let why = in_time(move || Start::new(&std::env::current_exe().unwrap(), &["--list".to_string()], None, &Reach::nothing(lock)).unwrap().command().output().unwrap_err());
+        assert_eq!(why.raw_os_error(), Some(libc::EPERM), "{why}");
+    }
+
     /// Which sockets for the internet the program inside gets.
     #[test]
     fn the_sockets_inside() {

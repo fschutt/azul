@@ -1,9 +1,11 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
-/// Every program of the host that the source starts by its name, and what it does there. A program that is started by a variable
+/// Every program of the host that the source starts by its name or by its whole path, and what it does there. A program that is started by a variable
 /// (the compiler, the engine, the program of a step) is read from its own configuration. A new name is a decision, so it is added here
 /// with its reason.
-static PROGRAMS: [(&str, &str); 31] = [
+static PROGRAMS: [(&str, &str); 32] = [
+    ("/usr/bin/osascript", "shows a desktop notice on macOS"),
+    ("/usr/sbin/sysctl", "tells whether azci is emulated on a Mac node (sysctl.proc_translated)"),
     ("bash", "runs the script of a step and of a regress case"),
     ("cmd", "runs a hook command on a Windows node"),
     ("curl", "downloads the Release and index files of an apt mirror"),
@@ -21,7 +23,6 @@ static PROGRAMS: [(&str, &str); 31] = [
     ("nice", "starts a native job behind everything else on the machine"),
     ("node", "reads the version of the Node on the path of a Linux node"),
     ("notify-send", "shows a desktop notice on Linux"),
-    ("osascript", "shows a desktop notice on macOS"),
     ("systemd-run", "puts the box of a native job into a cgroup with its limits"),
     ("powershell", "reads and sets the firewall rules of a Windows node"),
     ("ps", "reads the memory, the times and the children of a process"),
@@ -40,9 +41,10 @@ static PROGRAMS: [(&str, &str); 31] = [
 /// The forms in which the source starts a program by its name: the word between the quotes after the opening is the name, and the
 /// text after the closing quote starts with the second part. `ask("ps", &[..])` of the metrics and of the memory read, `ask(&["ufw", ..])`
 /// of the firewall and of the lingering check, `argv(&["systemctl", ..])`, `tolerant(&["netsh", ..])` and `step(&["ufw", ..])` of the steps
-/// that change a firewall, `vec!["launchctl".into(), ..]` of the service commands.
-static FORMS: [(&str, &str); 10] = [
+/// that change a firewall, `vec!["launchctl".into(), ..]` of the service commands, `shown_by("notify-send", ..)` of a desktop notice.
+static FORMS: [(&str, &str); 11] = [
     ("Command::new(\"", ""),
+    ("shown_by(\"", ""),
     ("download_with(\"", ""),
     ("ask(\"", ""),
     ("ask(&[\"", ""),
@@ -72,7 +74,7 @@ fn started_by_name(folder: &Path, found: &mut BTreeSet<String>) {
             while let Some(at) = rest.find(opening) {
                 rest = &rest[at + opening.len()..];
                 if let Some(end) = rest.find('"') {
-                    if rest[end..].starts_with(second) && !rest[..end].is_empty() && rest[..end].chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) {
+                    if rest[end..].starts_with(second) && !rest[..end].is_empty() && rest[..end].chars().all(|c| c.is_ascii_alphanumeric() || "/_.-".contains(c)) {
                         found.insert(rest[..end].to_string());
                     }
                 }
