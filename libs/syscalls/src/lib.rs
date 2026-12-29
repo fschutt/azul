@@ -13,7 +13,7 @@
 //! files without it. Programs of 32 bit, which count their calls in another way, end.
 //!
 //! What an engine is refused can be told to another process ([`Told::ToTheWatch`]): the kernel gives that one the call, and it answers and counts
-//! ([`linux::watch`]). When nobody listens, the kernel says ENOSYS by itself, so the wall stands also without the watch.
+//! ([`ways::serve`]). When nobody listens, the kernel says ENOSYS by itself, so the wall stands also without the watch.
 
 pub mod kernel;
 #[cfg(target_os = "linux")]
@@ -207,7 +207,7 @@ fn named(part: &str) -> impl Iterator<Item = &'static str> + use<'_> {
 /// The calls of an engine that are open with kinds that nobody has named (`*` in engine.txt), such as each flag of `mmap`.
 #[must_use]
 pub fn without_kinds() -> Vec<&'static str> {
-    ["open", "asked", "host", "ci", "ci-asked"].into_iter().flat_map(|part| part_of(ENGINE, part)).filter_map(|line| line.strip_suffix(" *")).collect()
+    ["open", "asked", "host", "ci"].into_iter().flat_map(|part| part_of(ENGINE, part)).filter_map(|line| line.strip_suffix(" *")).collect()
 }
 
 /// The numbers of the calls of one part of `calls.txt`.
@@ -247,12 +247,9 @@ pub fn list(part: &str, who: Who, machine: Machine) -> Vec<(&'static str, u32)> 
     match who {
         Who::Job { bound } => calls(part, machine).into_iter().filter(|(name, _)| !(bound && *name == "sched_setaffinity")).collect(),
         Who::CiEngine(_) => {
-            let named = |part: &'static str| named(part).filter_map(numbered);
-            let theirs = |(name, _): &(&str, u32)| !crate::named("ci-asked").any(|asked| asked == *name);
             match part {
-                "open" => named("open").filter(theirs).chain(named("ci")).collect(),
-                "asked" => named("asked").chain(named("ci-asked")).collect(),
-                "quiet" => named("quiet").collect(),
+                "open" => named("open").chain(named("ci")).filter_map(numbered).collect(),
+                "asked" | "quiet" => named(part).filter_map(numbered).collect(),
                 _ => Vec::new(),
             }
         }
@@ -382,11 +379,9 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
             }
             out.push(answer(refused(NO_SUCH_SOCKET)));
         }
-        // azci looks at the address and does it: always the watch, whoever hears of the refusals
-        "connect" => out.push(answer(TELL)),
-        // The watch makes both. A `listen` on a socket without a port takes one of the system's choice on every address, and the rules of Landlock for ports
-        // look at `bind` and `connect` only. The host has sockets of this machine only.
-        "bind" | "listen" => out.push(answer(if who == Who::Host { OPEN } else { TELL })),
+        // The watch looks at the address and makes the call, whoever hears of the refusals. A `listen` on a socket without a port takes one of the system's
+        // choice on every address, and the rules of Landlock for ports look at `bind` and `connect` only. The host has sockets of this machine only.
+        "connect" | "bind" | "listen" => out.push(answer(if who == Who::Host { OPEN } else { TELL })),
         // The flags of the call: those in a message behind its pointer are not seen here, and the kernel puts the ones of the call in their place.
         "sendto" | "sendmmsg" | "sendmsg" => {
             out.push(argument(if name == "sendmsg" { 2 } else { 3 }));

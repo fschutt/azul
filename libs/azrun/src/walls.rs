@@ -6,9 +6,9 @@
 //! - **Reads:** its version, its runtime with the compiled code of it, and the libraries of the system.
 //! - **Writes:** the folders that it keeps, and the one of its process, where the code is that it compiles ([`crate::compiled`]).
 //! - **Unix sockets:** none with a name. A pair of joined ones is given.
-//! - **Ports (from Landlock 4, Linux 6.7):** it listens on its own port, and connects to the doors that the proxy has for it. The engine asks the same
-//!   on every kernel ([`crate::ways`]).
-//!
+//! - **Ports:** it listens on its own port on 127.0.0.1, and connects to the doors that the proxy has for it there. The runner makes both calls for it after a
+//!   look at the address ([`azlin_syscalls::ways`]), on every kernel, and the engine asks the same before that ([`crate::ways`]). From Landlock 4 on (Linux 6.7)
+//!   the kernel has a rule for the ports as well, for the case that the filter of the calls fails.
 //! - **Signals:** to itself. Landlock keeps them inside from its version 6 on (Linux 6.12), and a second filter of the calls does it before that. The host of
 //!   the server functions has no such filter on an older kernel, because it ends its sandboxes with a signal; each sandbox has one.
 //!

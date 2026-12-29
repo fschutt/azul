@@ -1,5 +1,5 @@
 use std::{
-    net::{TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     os::unix::process::CommandExt as _,
     process::Command,
     sync::mpsc::channel,
@@ -7,12 +7,16 @@ use std::{
 };
 
 use super::*;
-use crate::{number_of, NOT_THERE, NO_SUCH_SOCKET, REFUSED};
+use crate::{
+    number_of,
+    ways::{serve, Internet, Ways, MOST, PAUSE},
+    NOT_THERE, NO_SUCH_SOCKET, REFUSED,
+};
 
 /// Tells the test program that it is the process behind the filter.
 static INSIDE: &str = "AZLIN_SYSCALLS_INSIDE";
 
-/// The port that this process may listen on.
+/// The port that this process may listen on, and connect to on 127.0.0.1.
 static PORT: &str = "AZLIN_SYSCALLS_PORT";
 
 fn own_port() -> u16 {
@@ -100,16 +104,23 @@ fn the_process_inside() {
     let listener = TcpListener::bind(("127.0.0.1", own_port())).unwrap();
     let to_itself = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let from_itself = listener.accept().unwrap().0;
-    // the port 0 is one of the system's choice
-    for port in [0, own_port() ^ 1] {
-        assert_eq!(TcpListener::bind(("127.0.0.1", port)).unwrap_err().raw_os_error(), Some(libc::EACCES), "{port}");
+    // the other way to write the same place
+    TcpStream::connect(SocketAddr::from(([0, 0, 0, 0, 0, 0xFFFF, 0x7F00, 1], own_port()))).unwrap();
+    let refused = |done: io::Result<()>, what: &str| assert_eq!(done.unwrap_err().raw_os_error(), Some(libc::EACCES), "{what}");
+    let (own, other) = (own_port(), own_port() ^ 1);
+    // `0.0.0.0` leads to this machine too
+    for to in [format!("127.0.0.1:{other}"), format!("127.0.0.2:{own}"), format!("0.0.0.0:{own}"), format!("[::1]:{own}")] {
+        refused(TcpStream::connect(&to).map(drop), &to);
     }
-    // Both show a port and have none any more. A `listen` would open one of the system's choice.
+    // the port 0 is one of the system's choice
+    for on in ["127.0.0.1:0".to_string(), format!("127.0.0.1:{other}"), format!("192.0.2.7:{own}")] {
+        refused(TcpListener::bind(&on).map(drop), &on);
+    }
+    // Both show a port of the engine. A `connect` with the family 0 would take it from them, and a `listen` would open one of the system's choice then.
     for (socket, name) in [(&from_itself, "accepted"), (&to_itself, "connected")] {
         let nowhere = libc::sockaddr { sa_family: 0, sa_data: [0; 14] };
         // SAFETY: the address lives until the call returns, and its length is right.
-        assert_eq!(unsafe { libc::connect(socket.as_raw_fd(), &raw const nowhere, 16) }, 0, "{name}: {}", io::Error::last_os_error());
-        assert_ne!(socket.local_addr().unwrap().port(), 0, "{name}");
+        assert_eq!((unsafe { libc::connect(socket.as_raw_fd(), &raw const nowhere, 16) }, io::Error::last_os_error().raw_os_error()), (-1, Some(libc::EACCES)), "{name}");
         // SAFETY: plain numbers.
         assert_eq!((unsafe { libc::listen(socket.as_raw_fd(), 1) }, io::Error::last_os_error().raw_os_error()), (-1, Some(libc::EACCES)), "{name}");
     }
@@ -168,14 +179,14 @@ fn the_process_that_sends() {
     let got = ["sendto", "sendmsg", "sendmmsg"].map(|name| (name, sent(name, libc::MSG_FASTOPEN | quiet, 0)));
     assert!(got.iter().all(|(_, one)| *one == (Some(libc::EPERM), false)), "error and whether it connected: {got:?}");
     // a name of this machine: the C library sorts its two addresses with UDP sockets, and does without
-    assert!(std::net::ToSocketAddrs::to_socket_addrs(&("localhost", port)).unwrap().any(|to| TcpStream::connect(to).is_ok()));
+    assert!(std::net::ToSocketAddrs::to_socket_addrs(&("localhost", port)).unwrap().filter(SocketAddr::is_ipv4).any(|to| TcpStream::connect(to).is_ok()));
 }
 
 #[test]
 fn a_send_connects_nowhere_and_a_look_up_of_this_machine_raises_no_alarm() {
     let Started { mut child, ear, port } = started("the_process_that_sends", SENDS, 1);
     let (tell, heard) = channel();
-    let watching = watch(ear.listener().unwrap().expect("a listener"), child.id(), vec![port], move |refused| tell.send(refused).unwrap()).unwrap();
+    let watching = watch(ear, &child, port, move |refused| tell.send(refused).unwrap());
     assert!(child.wait().unwrap().success());
     drop(watching);
     assert_eq!(heard.iter().collect::<Vec<Refused>>(), [Refused::Sending; 3]);
@@ -201,6 +212,12 @@ fn started_with(test: &str, variable: &str, rounds: u32, signals: Signals) -> St
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args([test, "--nocapture", "--test-threads", "1"]).env(variable, rounds.to_string()).env(PORT, port.to_string());
+    behind(&mut command, ready);
+    Started { child: command.spawn().unwrap(), ear, port }
+}
+
+/// Puts the filter over the process that `command` starts.
+fn behind(command: &mut Command, ready: Ready) {
     // SAFETY: both make calls of the system and nothing else.
     unsafe {
         command.pre_exec(move || {
@@ -210,14 +227,19 @@ fn started_with(test: &str, variable: &str, rounds: u32, signals: Signals) -> St
             ready.enter()
         });
     }
-    Started { child: command.spawn().unwrap(), ear, port }
+}
+
+/// The watch over an app that listens on `port`, and may connect to it on 127.0.0.1.
+fn watch(ear: Ear, child: &std::process::Child, port: u16, heard: impl FnMut(Refused) + Send + 'static) -> Watching {
+    let ways = Ways { internet: Internet::Only(vec![SocketAddr::from(([127, 0, 0, 1], port))]), listen: vec![port], local: None };
+    serve(ear.listener().unwrap().expect("a listener"), child.id(), ways, heard).unwrap()
 }
 
 #[test]
 fn every_call_outside_the_list_is_refused_and_counted() {
     let Started { mut child, ear, port } = inside(1);
     let (tell, heard) = channel();
-    let watching = watch(ear.listener().unwrap().expect("a listener"), child.id(), vec![port], move |refused| tell.send(refused).unwrap()).unwrap();
+    let watching = watch(ear, &child, port, move |refused| tell.send(refused).unwrap());
     assert!(child.wait().unwrap().success());
     drop(watching);
     let heard: Vec<Refused> = heard.iter().collect();
@@ -226,7 +248,7 @@ fn every_call_outside_the_list_is_refused_and_counted() {
         let wanted = Refused::of(number_of(name, machine).unwrap(), &[arguments[0], arguments[1], arguments[2], 0, 0, 0], machine);
         assert!(heard.contains(&wanted), "{name}: {heard:?}");
     }
-    assert_eq!(heard.iter().filter(|refused| **refused == Refused::Address).count(), 6, "two ports that are not its own, and four sockets without one: {heard:?}");
+    assert_eq!(heard.iter().filter(|refused| **refused == Refused::Address).count(), 13, "4 places to connect to, 3 to listen on, 2 sockets that let go of theirs, 4 that listen without one: {heard:?}");
     assert!(heard.contains(&Refused::Socket(17)) && heard.contains(&Refused::Socket(1)), "{heard:?}");
     // The program and its C library ask for nothing else: a list that lacks a call would show here.
     let known: Vec<u32> = TRIED.iter().filter_map(|(name, ..)| number_of(name, machine)).collect();
@@ -248,13 +270,93 @@ fn a_process_without_a_watch_is_refused_the_same() {
 }
 
 #[test]
-fn a_flood_ends_the_watch_and_not_the_walls() {
-    let Started { mut child, ear, port } = inside(40);
+fn a_flood_is_slowed_down_and_the_watch_goes_on() {
+    let began = Instant::now();
+    let Started { mut child, ear, port } = inside(12);
     let (tell, heard) = channel();
-    let _watching = watch(ear.listener().unwrap().unwrap(), child.id(), vec![port], move |refused| tell.send(refused).unwrap()).unwrap();
-    // It is refused with another error after that, so it ends with a failed comparison.
-    assert!(!child.wait().unwrap().success());
-    assert_eq!(heard.iter().count(), MOST as usize);
+    let watching = watch(ear, &child, port, move |refused| tell.send(refused).unwrap());
+    // it listens and connects after its last round
+    assert!(child.wait().unwrap().success());
+    let took = began.elapsed();
+    drop(watching);
+    let more = u32::try_from(heard.iter().count()).unwrap().checked_sub(MOST).unwrap();
+    assert!(more > 100 && took >= PAUSE * more, "{more} more took {took:?}");
+}
+
+/// Tells the test program that it is the process that listens.
+static LISTENS: &str = "AZLIN_SYSCALLS_LISTENS";
+
+/// The process behind the filter of an engine: many programs name every address of the machine when they mean "here".
+#[test]
+fn the_process_that_listens() {
+    if std::env::var_os(LISTENS).is_none() {
+        return;
+    }
+    let port = own_port();
+    for (named, got) in [("0.0.0.0", "127.0.0.1"), ("127.0.0.1", "127.0.0.1"), ("[::]", "[::ffff:127.0.0.1]"), ("[::ffff:0.0.0.0]", "[::ffff:127.0.0.1]"), ("[::1]", "[::1]")] {
+        let listener = TcpListener::bind(format!("{named}:{port}")).unwrap_or_else(|why| panic!("{named}: {why}"));
+        assert_eq!(listener.local_addr().unwrap().to_string(), format!("{got}:{port}"), "{named}");
+        if got != "[::1]" {
+            TcpStream::connect(("127.0.0.1", port)).unwrap_or_else(|why| panic!("{named}: {why}"));
+        }
+    }
+    // Python opens two sockets for "every address"
+    let four = TcpListener::bind(("0.0.0.0", port)).unwrap();
+    // SAFETY: plain numbers; the socket is closed by its new owner.
+    let six = unsafe { OwnedFd::from_raw_fd(libc::socket(libc::AF_INET6, libc::SOCK_STREAM, 0)) };
+    let one: libc::c_int = 1;
+    let every = libc::sockaddr_in6 { sin6_family: libc::AF_INET6 as u16, sin6_port: port.to_be(), sin6_flowinfo: 0, sin6_addr: libc::in6_addr { s6_addr: [0; 16] }, sin6_scope_id: 0 };
+    // SAFETY: the number and the address live until the calls return, and the lengths are theirs.
+    let done = unsafe { [libc::setsockopt(six.as_raw_fd(), libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, (&raw const one).cast(), 4), libc::bind(six.as_raw_fd(), (&raw const every).cast(), 28), libc::listen(six.as_raw_fd(), 1)] };
+    assert_eq!(done, [0; 3], "{}", io::Error::last_os_error());
+    assert_eq!((four.local_addr().unwrap().to_string(), TcpListener::from(six).local_addr().unwrap().to_string()), (format!("127.0.0.1:{port}"), format!("[::1]:{port}")));
+}
+
+/// `0.0.0.0` with the port of an app would open it to the internet, beside the proxy.
+#[test]
+fn an_app_listens_on_this_machine_alone_whatever_address_it_names() {
+    let Started { mut child, ear, port } = started("the_process_that_listens", LISTENS, 1);
+    let _watching = watch(ear, &child, port, |refused| panic!("{refused}"));
+    assert!(child.wait().unwrap().success());
+}
+
+/// Tells the test program that it is the process that connects, and how often.
+static CONNECTS: &str = "AZLIN_SYSCALLS_CONNECTS";
+
+#[test]
+fn the_process_that_connects() {
+    let Ok(times) = std::env::var(CONNECTS) else { return };
+    let (times, to) = (times.parse::<u32>().unwrap(), SocketAddr::from(([127, 0, 0, 1], std::env::var("AZLIN_SYSCALLS_TO").unwrap().parse().unwrap())));
+    let began = Instant::now();
+    for _ in 0..times {
+        TcpStream::connect(to).unwrap();
+    }
+    println!("COST {} ns for each connection", began.elapsed().as_nanos() / u128::from(times));
+}
+
+/// `cargo test -p azlin-syscalls -- --ignored --nocapture what_a_connection_costs`
+#[test]
+#[ignore = "it measures: run it by its name on a quiet machine"]
+fn what_a_connection_costs() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || listener.incoming().for_each(drop));
+    for round in 0..5 {
+        for watched in [false, true] {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command.args(["the_process_that_connects", "--nocapture"]).env(CONNECTS, "4000").env("AZLIN_SYSCALLS_TO", port.to_string());
+            println!("round {round}, by the watch: {watched}");
+            if watched {
+                let (ready, ear) = ready(Who::Engine, Signals::ByLandlock).unwrap();
+                behind(&mut command, ready);
+                let mut child = command.spawn().unwrap();
+                let _watching = watch(ear, &child, port, |refused| panic!("{refused}"));
+                assert!(child.wait().unwrap().success());
+            } else {
+                assert!(command.status().unwrap().success());
+            }
+        }
+    }
 }
 
 /// Tells the test program that it is the process that sends a signal, and what it has to get for the one to its parent: 0 or 1.
@@ -279,7 +381,7 @@ fn an_older_kernel_gets_a_filter_for_signals() {
     // without the filter the signal arrives: the test sees a filter that is missing
     for (signals, wanted) in [(Signals::ByLandlock, 0), (Signals::ByFilter, libc::EPERM)] {
         let Started { mut child, ear, port } = started_with("the_process_with_a_signal", SIGNALS, u32::try_from(wanted).unwrap(), signals);
-        let _watching = watch(ear.listener().unwrap().expect("a listener"), child.id(), vec![port], |refused| panic!("{refused}")).unwrap();
+        let _watching = watch(ear, &child, port, |refused| panic!("{refused}"));
         assert!(child.wait().unwrap().success(), "{signals:?}");
     }
 }

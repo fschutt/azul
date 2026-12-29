@@ -1,7 +1,6 @@
-//! The filter on a process of this machine, and the watch that hears of what it refuses.
+//! The filter on a process of this machine, and the talk with the kernel about the calls that it hands to a watch ([`crate::ways`]).
 
 use std::{
-    collections::VecDeque,
     convert::Infallible,
     io,
     os::{
@@ -13,11 +12,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{
-    compiled, last, name_of,
-    ways::{copied, internet, made, Address, Call},
-    Machine, Refused, Signals, Step, ToItself, Told, Who,
-};
+use crate::{compiled, last, Machine, Refused, Signals, Step, ToItself, Told, Who};
 
 const SET_FILTER: libc::c_ulong = 1;
 /// Linux before 5.16 otherwise switches off a guess of the processor (Speculative Store Bypass) for every process with a filter, and PHP gets slower.
@@ -207,8 +202,6 @@ struct Answered {
 
 const RECEIVE: libc::c_ulong = 0xC050_2100;
 const ANSWER: libc::c_ulong = 0xC018_2101;
-/// After so many refusals of one process nobody listens any longer, and the kernel refuses by itself: a guest that asks in a loop takes no time from the server.
-pub const MOST: u32 = 1000;
 /// The thread of a watch waits and counts.
 const STACK: usize = 128 * 1024;
 
@@ -289,91 +282,17 @@ pub(crate) fn handle(process: u32) -> io::Result<OwnedFd> {
     new(unsafe { libc::syscall(libc::SYS_pidfd_open, process, 0u32) })
 }
 
-/// Where a socket may listen.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Listens {
-    /// On a port that the watch gave it: a `bind` with a port holds for good.
-    OnItsPort,
-    /// Only a unix socket: one of the internet is refused.
-    OnThisMachine,
-}
-
-/// Makes the `listen` that a process asked for, on a copy of its socket.
-pub(crate) fn listened(socket: &OwnedFd, waiting: u64, listens: Listens) -> Result<(), Said> {
-    if listens == Listens::OnThisMachine && option::<libc::c_int>(socket, libc::SO_DOMAIN)? != libc::AF_UNIX {
-        return Err(Said::Refused(Refused::Address));
-    }
-    let waiting = libc::c_int::try_from(waiting & 0xFFFF_FFFF).unwrap_or(libc::c_int::MAX);
-    // SAFETY: plain numbers.
-    if unsafe { libc::listen(socket.as_raw_fd(), waiting) } == 0 { Ok(()) } else { Err(io::Error::last_os_error().into()) }
-}
-
-/// A number that the kernel keeps about a socket (`SOL_SOCKET`): `libc::c_int` for most of them, `u64` for `SO_COOKIE`.
-fn option<Number: Copy + Default>(socket: &OwnedFd, name: libc::c_int) -> io::Result<Number> {
+/// A number that the kernel keeps about a socket: `libc::c_int` for most of them, `u64` for `SO_COOKIE`.
+pub(crate) fn option<Number: Copy + Default>(socket: &OwnedFd, level: libc::c_int, name: libc::c_int) -> io::Result<Number> {
     let mut value = Number::default();
     let mut length = libc::socklen_t::try_from(size_of::<Number>()).map_err(|_| io::ErrorKind::InvalidInput)?;
     // SAFETY: the kernel writes at most `length` bytes into `value`, and both kinds of number take every value.
-    let done = unsafe { libc::getsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, name, (&raw mut value).cast(), &raw mut length) };
+    let done = unsafe { libc::getsockopt(socket.as_raw_fd(), level, name, (&raw mut value).cast(), &raw mut length) };
     if done == 0 { Ok(value) } else { Err(io::Error::last_os_error()) }
 }
 
-/// So many sockets with a port are known of one engine; it needs one. A new one takes the place of the oldest, which cannot listen again then.
-const MOST_BOUND: usize = 64;
-
-/// The ports of an engine, and its sockets that have one of them.
-///
-/// A socket is known by its cookie, a number that the kernel gives each socket once. The port that the kernel tells of a socket says too little: one that
-/// `accept` made shows the port of the engine. After `connect` with the family 0 it has none, still shows the old number, and a `listen` would open a port
-/// of the system's choice.
-struct Bound {
-    ports: Vec<u16>,
-    cookies: VecDeque<u64>,
-}
-
-impl Bound {
-    /// Makes the `bind` that an engine asked for, when the port is one of its own.
-    fn bind(&mut self, socket: &OwnedFd, address: &Address) -> Result<(), Said> {
-        if !internet(address).is_some_and(|own| own.port() != 0 && self.ports.contains(&own.port())) {
-            return Err(Said::Refused(Refused::Address));
-        }
-        made(socket, address, Call::Bind)?;
-        if self.cookies.len() >= MOST_BOUND {
-            self.cookies.pop_front();
-        }
-        self.cookies.push_back(option(socket, libc::SO_COOKIE)?);
-        Ok(())
-    }
-
-    fn listen(&self, socket: &OwnedFd, waiting: u64) -> Result<(), Said> {
-        let known = self.cookies.contains(&option(socket, libc::SO_COOKIE)?);
-        listened(socket, waiting, if known { Listens::OnItsPort } else { Listens::OnThisMachine })
-    }
-
-    /// What the watch of an engine says to a call: `bind` and `listen` are made here, and everything else is refused.
-    fn judged(&mut self, asked: &Asked, listener: &OwnedFd, machine: Machine) -> Result<(), Said> {
-        let name = u32::try_from(asked.number).ok().and_then(|number| name_of(number, machine));
-        let socket = || socket_of(asked, listener, &handle(process_of(asked.pid)?)?);
-        match name {
-            Some("bind") => {
-                // what was copied counts only while the call still waits: `socket` looks at that after it
-                let address = copied(asked)?;
-                self.bind(&socket()?, &address)
-            }
-            Some("listen") => self.listen(&socket()?, asked.arguments[1]),
-            _ => Err(Said::Refused(asked.refused(machine))),
-        }
-    }
-}
-
-/// The number of the process that a thread belongs to.
-fn process_of(thread: u32) -> io::Result<u32> {
-    // a program names its threads as it likes, also with bytes that are no text
-    let status = std::fs::read(format!("/proc/{thread}/status"))?;
-    String::from_utf8_lossy(&status).lines().find_map(|line| line.strip_prefix("Tgid:")?.trim().parse().ok()).ok_or_else(|| io::ErrorKind::InvalidData.into())
-}
-
-/// Copies one file of the process, as the watch does for each `bind` and `listen`, so that a machine that forbids it says so when the app starts.
-fn tried(process: &OwnedFd) -> io::Result<()> {
+/// Copies one file of the process, as the watch does for each `connect`, `bind` and `listen`, so that a machine that forbids it says so when the app starts.
+pub(crate) fn tried(process: &OwnedFd) -> io::Result<()> {
     // SAFETY: plain numbers.
     match new(unsafe { libc::syscall(libc::SYS_pidfd_getfd, process.as_raw_fd(), 0, 0u32) }) {
         Ok(_) => Ok(()),
@@ -399,31 +318,6 @@ impl From<io::Error> for Said {
     fn from(why: io::Error) -> Said {
         Said::System(why)
     }
-}
-
-/// Answers the calls of the process `child`, which was started with this listener. `ports` are the ones that it may listen on: a `bind` to one of them and the
-/// `listen` after it are made for it. Everything else is refused and said to `heard` before the process goes on.
-///
-/// # Errors
-///
-/// The error of the system when there is no thread for it, or a sentence for a machine that does not let the watch copy a socket. The process is refused all
-/// the same: nobody has its listener then.
-pub fn watch(listener: OwnedFd, child: u32, ports: Vec<u16>, mut heard: impl FnMut(Refused) + Send + 'static) -> io::Result<Watching> {
-    let machine = here()?;
-    if !ports.is_empty() {
-        tried(&handle(child)?)?;
-    }
-    let mut bound = Bound { ports, cookies: VecDeque::new() };
-    Watching::begin("refused-calls", move |stopped| {
-        let mut refusals = 0;
-        while refusals < MOST {
-            let Some(asked) = receive(&listener, stopped) else { return };
-            answer(&listener, asked.id, bound.judged(&asked, &listener, machine), &mut |refused| {
-                refusals += 1;
-                heard(refused);
-            });
-        }
-    })
 }
 
 /// Gives the process its answer, after a refusal was said to `heard`.

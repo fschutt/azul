@@ -6,7 +6,7 @@
 # A `*` says that the call has kinds (commands, options, flags) that this list does not name: all of them are open, also one that a newer kernel brings.
 # Example: every flag of `mmap`. Some calls of `asked` have one too: of `setsockopt` a few settings are refused, and every other one is open.
 # A test counts the stars, so that a new one is a decision.
-# `ci` is open besides, for the engine of a step in azci ([`Who::CiEngine`]). `ci-asked` looks at the arguments there, whatever `open` says.
+# `ci` is open besides, for the engine of a step in azci ([`Who::CiEngine`]).
 [open]
 accept
 accept4 *
@@ -19,7 +19,6 @@ clock_gettime
 clock_nanosleep
 close
 close_range
-connect
 dup
 dup2
 dup3
@@ -146,6 +145,7 @@ ioctl
 socket
 socketpair
 fallocate
+connect
 bind
 listen
 [quiet]
@@ -191,5 +191,3 @@ setpgid
 signalfd
 signalfd4
 [ci]
-[ci-asked]
-connect

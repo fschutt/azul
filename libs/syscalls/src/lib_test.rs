@@ -192,9 +192,9 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
             // a process of the C library, and one of Rust
             assert_eq!([0x0120_0011, 0x4111, 0x7D_0F00].map(|flags| engine(machine, who, "clone", [flags, 0, 0]).0), [OPEN; 3]);
             // with a listener or without: nobody but the watch knows which sockets have a port of the engine
-            let listen = if who == Who::Engine { TELL } else { OPEN };
-            assert_eq!((engine(machine, who, "listen", [3, 1, 0]), engine(machine, who, "bind", [3, 1, 16])), ((listen, listen), (listen, listen)));
-            assert_eq!(engine(machine, who, "prctl", [1, 0, 0]).0, listen);
+            let watched = if who == Who::Engine { TELL } else { OPEN };
+            assert_eq!(["connect", "bind", "listen"].map(|name| engine(machine, who, name, [3, 1, 16])), [(watched, watched); 3]);
+            assert_eq!(engine(machine, who, "prctl", [1, 0, 0]).0, watched);
             assert_eq!([15, 4, 22, 35, 82].map(|setting| engine(machine, who, "prctl", [setting, 0, 0]).0), [OPEN, TELL, TELL, TELL, TELL]);
             // TCP_ULP and SO_ATTACH_FILTER; SO_REUSEPORT and TCP_NODELAY are what the engine sets
             assert_eq!((engine(machine, who, "setsockopt", [3, 6, 31]), engine(machine, who, "setsockopt", [3, 1, 26])), ((TELL, NO_SUCH_OPTION), (TELL, NO_SUCH_OPTION)));
@@ -435,7 +435,7 @@ fn what_is_looked_at_does_not_stand_among_the_open_ones() {
     for asked in named("asked") {
         assert!(!["open", "host", "ci"].iter().any(|open| named(open).any(|name| name == asked)), "{asked}");
     }
-    for name in ["listen", "bind", "socketpair", "setsockopt", "socket", "sendto", "sendmsg", "sendmmsg", "clone", "ioctl", "prctl", "fcntl", "open", "openat"] {
+    for name in ["connect", "listen", "bind", "socketpair", "setsockopt", "socket", "sendto", "sendmsg", "sendmmsg", "clone", "ioctl", "prctl", "fcntl", "open", "openat"] {
         assert!(named("asked").any(|asked| asked == name), "{name}");
     }
 }

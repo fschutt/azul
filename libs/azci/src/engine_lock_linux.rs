@@ -161,7 +161,7 @@ pub fn put(command: &mut Command, program: &Path, version: u32, reach: &Reach) -
     // the engine asks the DNS by itself only where no door does it
     let (sockets, internet) = match &reach.net {
         Net::Closed => (azlin_syscalls::Internet::Closed, Internet::Closed),
-        Net::Door(door) => (azlin_syscalls::Internet::Tcp, Internet::Only(*door)),
+        Net::Door(door) => (azlin_syscalls::Internet::Tcp, Internet::Only(vec![*door])),
         Net::Ports(ports) => (azlin_syscalls::Internet::TcpAndUdp, Internet::Ports(ports.iter().copied().chain([53]).collect())),
     };
     let local = if reach.loopback.is_some() { Local::Open } else { Local::Closed };
@@ -187,5 +187,5 @@ pub fn put(command: &mut Command, program: &Path, version: u32, reach: &Reach) -
             calls.enter()
         });
     }
-    Ok(Watch { ear, ways: Ways { internet, local: reach.loopback.clone() } })
+    Ok(Watch { ear, ways: Ways { internet, listen: Vec::new(), local: reach.loopback.clone() } })
 }

@@ -291,9 +291,9 @@ pub struct Rules {
 pub struct Ear {
     #[cfg(target_os = "linux")]
     ear: azlin_syscalls::linux::Ear,
-    /// The ports of the machine that the process may listen on: the watch opens them for it.
+    /// Where the process may connect to and listen: the watch does it for it.
     #[cfg(target_os = "linux")]
-    ports: Vec<u16>,
+    ways: azlin_syscalls::ways::Ways,
 }
 
 /// Hears of the refused calls of a process as long as it is kept.
@@ -304,15 +304,15 @@ pub struct Watching {
 }
 
 impl Ear {
-    /// Opens the ports of the process `child` for it, once it was started, and says every refused call of it to `heard`.
+    /// Makes the connections of the process `child` for it, once it was started, and opens its port. Every refused call of it is said to `heard`.
     ///
     /// # Errors
     ///
-    /// The error of the system. The process is refused the calls all the same, and no port is opened for it.
+    /// The error of the system. The process is refused the calls all the same, and has no connections and no port.
     #[cfg(target_os = "linux")]
     pub fn count(self, child: u32, heard: impl FnMut(azlin_syscalls::Refused) + Send + 'static) -> std::io::Result<Watching> {
         let listener = self.ear.listener()?.ok_or_else(|| std::io::Error::other("the kernel gave no watch over its calls: another one stands above this azrun"))?;
-        Ok(Watching { _watching: azlin_syscalls::linux::watch(listener, child, self.ports, heard)? })
+        Ok(Watching { _watching: azlin_syscalls::ways::serve(listener, child, self.ways, heard)? })
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -332,8 +332,9 @@ pub fn rules(walls: &crate::walls::Walls, who: azlin_syscalls::Who) -> std::io::
     use std::io;
     let version = landlock::version();
     let (calls, ear) = azlin_syscalls::linux::ready(who, azlin_syscalls::Signals::of_landlock(version))?;
+    let ear = Ear { ear, ways: ways_of(walls) };
     if version == 0 {
-        return Ok((Rules { fd: None, calls }, Ear { ear, ports: walls.bind.clone() }));
+        return Ok((Rules { fd: None, calls }, ear));
     }
     let fd = landlock::begin(version)?;
     let named = |path: &std::path::Path, error: io::Error| io::Error::new(error.kind(), format!("the walls of the app: {}: {error}", path.display()));
@@ -358,7 +359,15 @@ pub fn rules(walls: &crate::walls::Walls, who: azlin_syscalls::Who) -> std::io::
             landlock::allow_port(&fd, *port, landlock::CONNECT)?;
         }
     }
-    Ok((Rules { fd: Some(fd), calls }, Ear { ear, ports: walls.bind.clone() }))
+    Ok((Rules { fd: Some(fd), calls }, ear))
+}
+
+/// The doors of the app on 127.0.0.1, and its own port there.
+#[cfg(target_os = "linux")]
+fn ways_of(walls: &crate::walls::Walls) -> azlin_syscalls::ways::Ways {
+    use azlin_syscalls::ways::{Internet, Ways};
+    let doors: Vec<_> = walls.connect.iter().map(|door| std::net::SocketAddr::from(([127, 0, 0, 1], *door))).collect();
+    Ways { internet: if doors.is_empty() { Internet::Closed } else { Internet::Only(doors) }, listen: walls.bind.clone(), local: None }
 }
 
 #[cfg(not(target_os = "linux"))]
