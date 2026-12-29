@@ -626,22 +626,31 @@ impl Proposal {
         }
     }
 
-    /// What the person says yes to.
+    /// What the person says yes to. The dialog shows all that the yes adds, page after page, and leaves out only what counts already.
     pub fn question(&self) -> Question {
+        let told = told(&self.new, &self.groups);
+        let main = match &self.main_was {
+            Some(was) => format!("main branch {}, which was {was}", self.main),
+            None => format!("main branch {}", self.main),
+        };
+        let not_asked = self.not_asked.iter().map(|why| format!("as this clone fetched it last: {why}"));
         let freed = self.freed.iter().map(|name| format!("no longer hold back the secret {name}"));
-        // what the dialog has no room for is its end
-        let new: Vec<String> = self.main_was.iter().map(|_| format!("main branch {}", self.main)).chain(freed).chain(told(&self.new, &Groups::new()).lines).collect();
-        let what = if new.is_empty() { format!("main branch {}", self.main) } else { new.join("; ") };
-        Question::new(self.sheet(), &format!("approve {}: {what}", self.repository))
+        // what a name stands for is said before it is used
+        let groups = told.groups.into_iter().map(|group| format!("the group {group}"));
+        let what: Vec<String> = [main].into_iter().chain(not_asked).chain(freed).chain(groups).chain(told.lines).collect();
+        Question::new(self.sheet(), &format!("approve {} for {}: {}", self.repository, self.for_whom(), what.join("; "))).or("approve it in AzWorkspace, or make the azci.json shorter")
+    }
+
+    fn for_whom(&self) -> &'static str {
+        match self.holds {
+            Holds::Here => "this machine",
+            Holds::Network => "every machine of the network",
+        }
     }
 
     /// What it opens, in short: the hosts, the secrets and where they go, the branches, the size of a job.
     pub fn sheet(&self) -> String {
-        let holds = match self.holds {
-            Holds::Here => "this machine",
-            Holds::Network => "every machine of the network",
-        };
-        let mut out = vec![format!("{}, main branch {}, for {holds}", self.repository, self.main)];
+        let mut out = vec![format!("{}, main branch {}, for {}", self.repository, self.main, self.for_whom())];
         match (&self.next.file, &self.changed) {
             (None, _) => out.push("no azci.json: the jobs reach the hosts that the workflows name, and the secrets go to the commits of the main branch".to_string()),
             (Some(_), Some((commit, who))) => out.push(format!("azci.json of {commit} by {who}")),

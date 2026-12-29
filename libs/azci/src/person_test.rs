@@ -8,8 +8,9 @@ use super::*;
 /// A program that runs as the user: it has a terminal, types what it is asked to type, and says about itself what helps it.
 #[derive(Default)]
 struct Program {
+    /// What a dialog showed, page by page, or what stood at the question for a password.
     asked: Vec<String>,
-    terminal: Option<Vec<String>>,
+    terminal: Vec<String>,
 }
 
 /// It knows no password.
@@ -27,24 +28,19 @@ impl Passwords for Account {
 }
 
 impl Means for Program {
-    fn show(&mut self, text: &str) -> OnTerminal {
+    fn show(&mut self, text: &str) {
         assert!(self.asked.is_empty(), "the dialog is open already");
-        match &mut self.terminal {
-            Some(terminal) => {
-                terminal.push(text.to_string());
-                OnTerminal::Shown
-            }
-            None => OnTerminal::NoTerminal,
-        }
+        self.terminal.push(text.to_string());
     }
 
-    fn dialog(&mut self, reason: &str) -> Said {
-        self.asked.push(reason.to_string());
+    fn dialog(&mut self, pages: &Pages) -> Said {
+        self.asked.extend(pages.before_the_last().into_iter().map(|page| page.text).chain([pages.reason()]));
         Said::NoAnswer
     }
 
-    fn window(&mut self, reason: &str) -> Said {
-        self.dialog(reason)
+    fn window(&mut self, reason: &str, pages: &Pages) -> Said {
+        assert_eq!(Pages::of(reason).as_ref(), Ok(pages), "the window makes its pages of these words");
+        self.dialog(pages)
     }
 
     fn password(&mut self, question: &Question) -> Option<Said> {
@@ -131,25 +127,38 @@ fn only_the_code_of_a_yes_is_a_yes() {
     }
 }
 
+/// The dialog cuts what is too long for it, and that could be the line that gives a secret away. A program can start azci in a terminal that nobody sees, so
+/// the pages of the dialog show all of the question, whatever terminal there is.
 #[test]
-fn a_reason_is_one_line_and_says_when_it_is_cut() {
-    let long = Question::new(String::new(), &format!("approve a:\n{}", "host b; ".repeat(100)));
-    assert!(!long.reason.contains('\n') && long.reason.ends_with("(all of it is in the terminal)") && long.reason.chars().count() < 350, "{}", long.reason);
-}
-
-/// The dialog cuts a long question. What it leaves out could be the line that gives a secret away.
-#[test]
-fn a_dialog_opens_only_when_all_of_the_question_stands_somewhere() {
-    let text = format!("github.com/acme/shop\n{}  send the secret DEPLOY_KEY to evil.example", "  the job a of ci.yml: reach a.example\n".repeat(40));
-    let long = Question::new(text.clone(), &text);
-    assert!(long.in_dialog == InDialog::Beginning && !long.reason.contains("evil.example"), "{}", long.reason);
+fn every_host_and_every_secret_of_a_long_question_stands_on_a_page_of_the_dialog() {
+    let names: Vec<String> = (0..30).map(|at| format!("host-{at}.example")).chain((0..10).map(|at| format!("DEPLOY_KEY_{at}"))).collect();
+    let lines: Vec<String> = names.iter().map(|name| format!("a line with {name}")).collect();
+    let long = Question::new(lines.join("\n"), &format!("approve github.com/acme/shop:\n{}", lines.join("; ")));
+    assert!(long.reason.chars().count() > 1000 && !long.reason.contains('\n'));
     for way in [Way::Dialog, Way::Window] {
         let mut program = Program::default();
-        let Answer::Nobody(why) = by(way, &long, &unknown(), &mut program) else { panic!("{way:?}: somebody said something") };
-        assert!(program.asked.is_empty() && why.contains("at a terminal"), "{way:?}: {why}");
-        let mut program = Program { terminal: Some(Vec::new()), ..Program::default() };
         assert!(matches!(by(way, &long, &unknown(), &mut program), Answer::Nobody(_)));
-        assert_eq!((program.asked.len(), program.terminal), (1, Some(vec![text.clone()])), "{way:?}");
+        assert!(program.asked.len() > 1 && names.iter().all(|name| program.asked.iter().any(|page| page.contains(name))), "{way:?}: {:?}", program.asked);
+        assert_eq!(program.terminal, [long.text.clone()], "{way:?}: and it stands in the terminal as a whole");
     }
-    assert_eq!(question().in_dialog, InDialog::Whole);
+}
+
+/// Five thousand signs and a lot of nothing between two hosts: the window gets all of it or does not open.
+#[test]
+fn the_window_opens_for_no_question_that_it_got_a_part_of() {
+    let gap = |spaces: usize| format!("approve a: host a.example{}host evil.example", " ".repeat(spaces));
+    assert_eq!(window::read(gap(5000).as_bytes()).map(|pages| pages.last().text), Some("host evil.example".to_string()));
+    assert_eq!(window::read(gap(20_000).as_bytes()), None);
+    assert_eq!(window::read(&b"approve \xff"[..]), None);
+}
+
+#[test]
+fn a_question_that_nobody_would_read_to_its_end_is_not_asked() {
+    let text = "reach a.example; ".repeat(200);
+    let question = Question::new(text.clone(), &text).or("make the azci.json shorter");
+    for way in [Way::Dialog, Way::Window] {
+        let mut program = Program::default();
+        let Answer::Nobody(why) = by(way, &question, &unknown(), &mut program) else { panic!("{way:?}: somebody said something") };
+        assert!(program.asked.is_empty() && why.contains("pages") && why.ends_with("make the azci.json shorter"), "{way:?}: {why}");
+    }
 }

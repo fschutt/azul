@@ -717,7 +717,8 @@ fn person_is_here(agent: bool, wanted: &Wanted, more: &[String], ask: crate::per
     }
     let asked = asked_for(wanted, more);
     let who = if agent { "An agent started this run. It" } else { "This run" };
-    match ask(&Question::new(format!("{who} asks for {asked}. It is {}.", wanted.purpose), &format!("give {asked} to {}", wanted.purpose))) {
+    let by_agent = if agent { ". An agent started this run" } else { "" };
+    match ask(&Question::new(format!("{who} asks for {asked}. It is {}.", wanted.purpose), &format!("give {asked} to {}{by_agent}", wanted.purpose)).or("name fewer secrets at once, or put a long command into a script")) {
         Answer::Yes => Ok(()),
         Answer::No => Err("secrets: the answer was not yes, the job gets none".to_string()),
         Answer::Nobody(why) => Err(format!("secrets: {why}: the job gets none until a person says yes")),
@@ -740,16 +741,13 @@ static TERMINAL: (&str, &str) = ("/dev/tty", "/dev/tty");
 #[cfg(not(unix))]
 static TERMINAL: (&str, &str) = ("CONOUT$", "CONIN$");
 
-/// Writes a question to the terminal of the user. The answer comes from a dialog.
-pub(crate) fn show_on_the_terminal(text: &str) -> crate::person::OnTerminal {
+/// Writes a question to the terminal of the user, when the run has one. The answer comes from a dialog, which shows all of the question too.
+pub(crate) fn show_on_the_terminal(text: &str) {
     let written = fs::OpenOptions::new().write(true).open(TERMINAL.0).and_then(|mut out| {
         writeln!(out, "{}", crate::terminal::plain(text))?;
         out.flush()
     });
-    match written {
-        Ok(()) => crate::person::OnTerminal::Shown,
-        Err(_) => crate::person::OnTerminal::NoTerminal,
-    }
+    let _not_shown = written; // drop: a run without a terminal has the pages of the dialog
 }
 
 fn typed_on_the_terminal(question: &str) -> Option<String> {

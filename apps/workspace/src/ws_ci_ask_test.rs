@@ -37,9 +37,30 @@ fn the_question_names_the_program_that_asks_and_says_whose_word_the_rest_is() {
     }
 }
 
+/// The dialog of the system cuts a long question, and the window shows a few lines. The secret that is behind them has to stand on some page.
+#[test]
+fn every_secret_of_a_long_question_stands_on_a_page_before_the_yes() {
+    let names: Vec<String> = (0..60).map(|at| format!("SECRET_NUMBER_{at}")).collect();
+    let long = Asked { names: names.join(", "), ..asked(For::Workflow { what: "ci:push".to_string(), repository: "github.com/alice/shop".to_string() }) };
+    let mut asking = Asking::new(&ws_look::say(&long.words()), Box::new(|| End::Given)).unwrap();
+    let mut shown = Vec::new();
+    while asking.reason().is_none() {
+        shown.push(asking.shown().clone());
+        asking.turn();
+    }
+    shown.push(asking.shown().clone());
+    assert!(shown.len() > 2 && shown.iter().enumerate().all(|(at, page)| (page.number, page.of) == (at + 1, shown.len())), "{shown:?}");
+    assert!(names.iter().all(|name| shown.iter().any(|page| page.text.contains(name.as_str()))), "{shown:?}");
+    // the dialog says for how many pages the yes is, and has the words of the last one
+    let (reason, last) = (asking.reason().unwrap(), &shown[shown.len() - 1]);
+    assert!(reason.contains(&last.text) && reason.contains(&last.of.to_string()), "{reason}");
+    let too_long = Asking::new(&"SECRET ".repeat(400), Box::new(|| panic!("nobody was asked"))).err().map(End::TooLong);
+    assert!(too_long.and_then(|end| end.why()).is_some_and(|why| why.contains("pages") && why.contains("fewer secrets")));
+}
+
 #[test]
 fn every_end_but_the_values_has_a_reason() {
-    for end in [End::Nobody, End::CannotAsk, End::SaidNo, End::NotHim, End::NoAnswer, End::ToATerminal, End::NotGiven("why".to_string())] {
+    for end in [End::Nobody, End::CannotAsk, End::TooLong(TooLong { pages: 9 }), End::SaidNo, End::NotHim, End::NoAnswer, End::ToATerminal, End::NotGiven("why".to_string())] {
         assert!(end.why().is_some_and(|why| !why.is_empty()), "{end:?}");
     }
     assert_eq!(End::Given.code(), 0);

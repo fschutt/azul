@@ -211,13 +211,14 @@ pub fn read_test_switches() {
 }
 
 /// The dialog of the system from a small window (`person.rs`, on Windows): azul asks from one. The window ends this process with the code of the answer.
+/// It shows the pages of a long question before, and the dialog opens with the last one.
 #[cfg(feature = "gui")]
-pub fn person_at_the_window(reason: String) -> azlin_local_account::dialog::Said {
-    presence::ask(reason)
+pub fn person_at_the_window(pages: azlin_local_account::pages::Pages) -> azlin_local_account::dialog::Said {
+    presence::ask(pages)
 }
 
 #[cfg(not(feature = "gui"))]
-pub fn person_at_the_window(_reason: String) -> azlin_local_account::dialog::Said {
+pub fn person_at_the_window(_pages: azlin_local_account::pages::Pages) -> azlin_local_account::dialog::Said {
     azlin_local_account::dialog::Said::NotAsked
 }
 
@@ -225,27 +226,32 @@ pub fn person_at_the_window(_reason: String) -> azlin_local_account::dialog::Sai
 mod presence {
     use std::time::Instant;
 
-    use azlin_local_account::dialog::Said;
+    use azlin_local_account::{dialog::Said, pages::{Page, Pages}};
     use azul::{
         biometric::{BiometricPrompt, BiometricResult},
         prelude::*,
         str::String as AzString,
         time::SystemTimeDiff,
+        widgets::Button,
     };
 
-    /// The question waits this long.
+    /// Each page waits this long.
     const PATIENCE_SECONDS: u64 = 120;
 
     struct Asking {
+        /// The pages that are still to be turned, the next one first.
+        before: std::collections::VecDeque<Page>,
+        last: Page,
         reason: String,
         since: Instant,
     }
 
-    pub fn ask(reason: String) -> Said {
-        let app = App::create(RefAny::new(Asking { reason, since: Instant::now() }), AppConfig::create().with_theme("flora"));
+    pub fn ask(pages: Pages) -> Said {
+        let asking = Asking { before: pages.before_the_last().into(), last: pages.last(), reason: pages.reason(), since: Instant::now() };
+        let app = App::create(RefAny::new(asking), AppConfig::create().with_theme("flora"));
         let mut window = WindowCreateOptions::create(layout);
         window.window_state.title = "AzCI".into();
-        window.window_state.size.dimensions = LogicalSize::create(460.0, 180.0);
+        window.window_state.size.dimensions = LogicalSize::create(460.0, 260.0);
         window.create_callback = Some(Callback::create(on_open)).into();
         app.run(window);
         // the window was closed without an answer
@@ -258,20 +264,51 @@ mod presence {
     }
 
     extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
-        let reason = data.downcast_ref::<Asking>().map(|a| a.reason.clone()).unwrap_or_default();
-        Dom::create_body()
+        let shown = data.downcast_ref::<Asking>().map(|a| (a.before.front().unwrap_or(&a.last).clone(), a.before.is_empty()));
+        let mut body = Dom::create_body()
             .with_css("padding: 24px;")
-            .with_child(Dom::create_p_with_text(format!("AzCI wants to {reason}.").as_str()))
             .with_callback(EventFilter::Window(WindowEventFilter::BiometricResult), data.clone(), on_answer)
-            .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), data, on_close)
+            .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), data.clone(), on_close);
+        let Some((page, is_last)) = shown else { return body };
+        if page.of == 1 {
+            return body.with_child(Dom::create_p_with_text(format!("AzCI wants to {}.", page.text).as_str()));
+        }
+        body.add_child(Dom::create_p_with_text(format!("AzCI asks for your yes: {} of {}", page.number, page.of).as_str()).with_css("font-weight: bold;"));
+        body.add_child(Dom::create_p_with_text(page.text.as_str()));
+        if !is_last {
+            let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row; justify-content: flex-end; gap: 8px; margin-top: 12px;");
+            let (mut no, mut next) = (Button::create("No"), Button::create("Next"));
+            no.set_on_click(data.clone(), on_close);
+            next.set_on_click(data, on_next);
+            buttons.add_child(no.dom());
+            buttons.add_child(next.dom());
+            body.add_child(buttons);
+        }
+        body
+    }
+
+    /// Opens the dialog of the system, once there is no page before the last one any more. That one takes the yes.
+    fn ask_on_the_last(data: &mut RefAny, info: &mut CallbackInfo) {
+        let reason = data.downcast_ref::<Asking>().filter(|a| a.before.is_empty()).map(|a| a.reason.clone());
+        if let Some(reason) = reason {
+            info.request_biometric_auth(BiometricPrompt { reason: AzString::from(reason.as_str()), cancel_label: AzString::from(""), allow_device_credential: true });
+        }
+    }
+
+    extern "C" fn on_next(mut data: RefAny, mut info: CallbackInfo) -> Update {
+        let turned = data.downcast_mut::<Asking>().and_then(|mut a| {
+            a.since = Instant::now();
+            a.before.pop_front()
+        });
+        if turned.is_none() {
+            return Update::DoNothing;
+        }
+        ask_on_the_last(&mut data, &mut info);
+        Update::RefreshDom
     }
 
     extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
-        let reason = data.downcast_ref::<Asking>().map(|a| a.reason.clone());
-        let Some(reason) = reason else {
-            return Update::DoNothing;
-        };
-        info.request_biometric_auth(BiometricPrompt { reason: AzString::from(reason.as_str()), cancel_label: AzString::from(""), allow_device_credential: true });
+        ask_on_the_last(&mut data, &mut info);
         let get_time = info.get_system_time_fn();
         info.add_timer(TimerId::unique(), Timer::create(data, on_wait, get_time).with_interval(Duration::System(SystemTimeDiff::from_millis(500))));
         Update::RefreshDom

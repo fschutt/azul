@@ -8,6 +8,7 @@
 //! in without a question proves nothing.
 
 pub mod dialog;
+pub mod pages;
 pub mod terminal;
 
 use zeroize::Zeroizing;

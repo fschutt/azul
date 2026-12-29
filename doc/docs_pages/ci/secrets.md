@@ -34,7 +34,7 @@ azci secret ls
 azci run --secret GH_TOKEN -- 'gh run list'
 ```
 
-The computer asks you before the value leaves the keyring: a Mac with its login dialog, Linux with the password of your account. The question names the secrets and what gets them: the command with its folder, or the workflow with its repository. The dialog of a Mac shows the beginning of a long question. All of it is in the terminal, so start a run with a long command there.
+The computer asks you before the value leaves the keyring: a Mac with its login dialog, Linux with the password of your account. The question names the secrets and what gets them: the command with its folder, or the workflow with its repository. A long question has up to eight pages. You go through them with Next, No ends the question on every page, and the last page takes your yes. A question that needs more pages is refused.
 
 A run of a commit (`azci run ci:push --ref main`) does not ask for the secrets that you approved in [azci.json](/ci/docs/azci-json). It asks when it takes the files of your folder, and when you type `--secret`, `--store`, `--repo`, `--env`, `--input` or `--manifest`.
 

@@ -11,5 +11,5 @@ fn no_error_of_the_system_is_a_yes() {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn a_system_without_a_dialog_says_yes_to_nobody() {
-    assert_eq!(ask("test", Duration::from_secs(1)), Said::NotAsked);
+    assert_eq!(ask(&Pages::of("test").unwrap(), Duration::from_secs(1)), Said::NotAsked);
 }
