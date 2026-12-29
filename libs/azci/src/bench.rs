@@ -14,7 +14,7 @@ use std::{
 
 use serde_json::{json, Map, Value};
 
-use crate::{job::Engine, metrics_flow, runtime, say};
+use crate::{job::Engine, metrics_flow, runtime, say, step_place};
 
 const USAGE: &str = "usage: azci bench VERB (`azci bench --help` lists the verbs)";
 
@@ -257,9 +257,10 @@ fn time(store: &crate::job::Store, args: &[String]) -> Result<u8, String> {
 fn write_json(file: &Path, value: &Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     if let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) {
+        step_place::named_here(parent)?;
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    fs::write(file, text + "\n").map_err(|e| format!("{}: {e}", file.display()))
+    step_place::write_to(file, &(text + "\n"))
 }
 
 // ---------------------------------------------------------------------------------------------------------------

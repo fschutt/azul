@@ -998,6 +998,10 @@ fn a_run_of_another_branch_and_a_login_in_the_address_leave_nothing() {
     in_git(&repo, &["remote", "set-url", "origin", login]);
     in_git(&repo, &["config", "core.sshCommand", "touch /tmp/x"]);
     assert_eq!(address_of(&git::Repository::at(&repo).unwrap()).unwrap(), "https://github.com/alice/shop");
+    // the address of a submodule comes from a file of the repository
+    in_git(&repo, &["config", "remote.origin.url", "https://github.com/alice/shop/x\n[core]\n\tfsmonitor = touch"]);
+    assert!(!plain_settings(&repo).contains("fsmonitor"));
+    in_git(&repo, &["remote", "set-url", "origin", login]);
     let settings = plain_settings(&repo);
     assert!(settings.contains("\trepositoryformatversion = 0\n") && settings.contains("url = https://github.com/alice/shop\n") && !settings.contains("ghp_") && !settings.contains("ssh"), "{settings}");
 }

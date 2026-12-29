@@ -151,6 +151,8 @@ pub fn pack(input: &Path, out: &Path, how: &Packing) -> Result<Packed, String> {
     if same {
         return Err("--out is the file itself".to_string());
     }
+    // the rename below puts the file in the place of a link of this name; the folder in front of it is looked at here
+    crate::step_place::named_here(out.parent().unwrap_or(Path::new("")))?;
     let digest = replicate::sha384_of(input)?;
     let part = out.with_extension(format!("{}.part", std::process::id()));
     let made = write_and_check(input, &part, plain_len, how, &digest);
@@ -175,7 +177,7 @@ fn write_and_check(
 ) -> Result<u64, String> {
     let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     let reading = BufReader::new(fs::File::open(input).map_err(|e| failed(input, e))?);
-    let writing = BufWriter::new(fs::File::create(part).map_err(|e| failed(part, e))?);
+    let writing = BufWriter::new(fs::OpenOptions::new().write(true).create_new(true).open(part).map_err(|e| failed(part, e))?);
     encode_into(how, plain_len, reading, writing)?;
     let back = replicate::sha384(|sink| {
         let stream = fs::File::open(part).map_err(|e| failed(part, e))?;

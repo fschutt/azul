@@ -211,6 +211,7 @@ mod own_limits;
 mod own_size;
 mod own_sources;
 mod pack;
+mod package;
 mod landlock;
 pub mod private;
 mod process_id;
@@ -504,6 +505,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             let secrets = Zeroizing::new(runner::read_stdin_start(run.secret_bytes)?);
             // the variables come over stdin as well: another account on this machine sees the command line in `ps`
             let mut spec = run.spec.clone();
+            package::only_here(&spec.packages)?;
             spec.command = tool_use::received_command(&spec.command);
             spec.variables.extend(node::unpack_variables(&runner::read_stdin_start(run.var_bytes)?)?);
             // before a program or a file is looked for: who sends it, what it is, and which secrets came with it
@@ -697,9 +699,9 @@ struct Run {
     native: bool,
 }
 
-/// `[--use PKG] [--tool NAME] [--engine E] [SECRETS] -- <command>`
+/// `[--use FILE.webc] [--tool NAME] [--engine E] [SECRETS] -- <command>`
 fn parse_run(args: &[String]) -> Result<Run, String> {
-    const USAGE: &str = "usage: azci run [--native] [--arch x64|arm64] [--use PKG] [--tool NAME] [--engine E] \
+    const USAGE: &str = "usage: azci run [--native] [--arch x64|arm64] [--use FILE.webc] [--tool NAME] [--engine E] \
                          [--secret NAME]... [--repo R] [--env ENV] [--store NAME] [--json] [--and-wait [--timeout T] | --attach] [--out DIR] \
                          [--on-finish A] [--on-fail A] [--on-any A] [--on-check A] [--then-resume] [--job-timeout T] \
                          [--check-every T] [--wake-after T] [--keepalive-every T] [--force-keepalive] [--max-resumes N] [--resume-run NAME] -- '<command>'";
@@ -715,7 +717,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     let mut args = args.iter();
     loop {
         match args.next().map(String::as_str) {
-            Some("--use") => spec.packages.push(args.next().ok_or(USAGE)?.clone()),
+            Some("--use") => spec.packages.push(package::Package::named(args.next().ok_or(USAGE)?)?),
             Some("--engine") => spec.engine = Engine::parse(args.next().ok_or(USAGE)?)?,
             Some("--secret-bytes") => {
                 secret_bytes = args
@@ -727,6 +729,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
             Some("--var-bytes") => {
                 var_bytes = args.next().and_then(|n| n.parse().ok()).filter(|n| *n <= secrets::LARGEST_PACK).ok_or(USAGE)?;
             }
+            Some("--memory-mb") => spec.memory_mb = Some(args.next().and_then(|n| n.parse().ok()).ok_or(USAGE)?),
             Some("--outputs") => spec.outputs = true,
             Some("--json") => json = true,
             Some("--and-wait") => and_wait = true,
@@ -769,6 +772,8 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     if spec.command.trim().is_empty() {
         return Err(USAGE.to_string());
     }
+    // `--var AZCI_MEMORY=8G` is a setting of the job: from here on it is a number
+    spec.memory_mb = job_memory::taken(&mut spec.variables)?.or(spec.memory_mb);
     if arch.is_some() && !native && !native_linux::is_step(&spec.command) {
         return Err("--arch names the processor of a command that runs natively (--native, @linux): a job in WASM is the same on every processor".to_string());
     }
@@ -837,6 +842,9 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
     }
     if let Some(out) = &run.out {
         step_place::named_results(out).map_err(|why| format!("--out {why}"))?;
+    }
+    if node.is_some() {
+        package::only_here(&run.spec.packages)?;
     }
     if node.is_none() && run.arch != plan::this_arch() {
         return Err(format!("the command is for {}, and this machine is {}. {}: --node any picks one", plan::arch_name(run.arch), plan::arch_name(plan::this_arch()), processor::who_has(store, run.arch)));
@@ -1272,7 +1280,7 @@ fn ending(state: &State) -> String {
 /// the native steps run in its folder afterwards.
 fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &secrets::Given) -> Result<u8, String> {
     const USAGE: &str = "usage: azci split <steps.txt> --node A [--node B]... | --node all \
-                         [-j N] [--use PKG] [--engine E] [--secret NAME]... [--repo R] \
+                         [-j N] [--use FILE.webc] [--engine E] [--secret NAME]... [--repo R] \
                          [--env ENV] [--store NAME] [--metrics-to PLACES]";
     let mut wanted = secrets::Wanted { given: given.clone(), ..secrets::Wanted::default() };
     let mut file = None;
@@ -1287,7 +1295,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
                 let count = args.next().and_then(|n| n.parse::<usize>().ok());
                 each = count.filter(|n| *n > 0).ok_or(USAGE)?.min(MOST_AT_ONCE);
             }
-            "--use" => like.packages.push(args.next().ok_or(USAGE)?.clone()),
+            "--use" => like.packages.push(package::Package::named(args.next().ok_or(USAGE)?)?),
             "--tool" => tool_names.push(args.next().ok_or(USAGE)?.clone()),
             "--engine" => like.engine = Engine::parse(args.next().ok_or(USAGE)?)?,
             "--metrics-to" => metrics_to = Some(args.next().ok_or(USAGE)?.clone()),
@@ -1315,6 +1323,9 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
     let (here, names): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| n == "here");
     if !here.is_empty() && !names.is_empty() {
         return Err("`here` and other nodes together are not supported by split yet: name the nodes, or none".to_string());
+    }
+    if !names.is_empty() {
+        package::only_here(&like.packages)?;
     }
     // a `@linux` step is a job like the others: the node that lists its program runs it
     let is_native = |line: &str| {
@@ -1549,7 +1560,7 @@ impl split::Jobs for Detached<'_> {
 }
 
 fn split_steps(store: &Store, args: &[String], given: &secrets::Given) -> Result<u8, String> {
-    const USAGE: &str = "usage: azci split [--speculate] <steps.txt> [-j N] [--use PKG] \
+    const USAGE: &str = "usage: azci split [--speculate] <steps.txt> [-j N] [--use FILE.webc] \
                          [--engine E] [--secret NAME]... [--repo R] [--env ENV] [--store NAME] \
                          [--metrics-to PLACES]";
     let mut wanted = secrets::Wanted { given: given.clone(), ..secrets::Wanted::default() };
@@ -1569,7 +1580,7 @@ fn split_steps(store: &Store, args: &[String], given: &secrets::Given) -> Result
             }
             "--speculate" => speculative = true,
             "--metrics-to" => metrics_to = Some(args.next().ok_or(USAGE)?.clone()),
-            "--use" => like.packages.push(args.next().ok_or(USAGE)?.clone()),
+            "--use" => like.packages.push(package::Package::named(args.next().ok_or(USAGE)?)?),
             "--tool" => tool_names.push(args.next().ok_or(USAGE)?.clone()),
             "--engine" => like.engine = Engine::parse(args.next().ok_or(USAGE)?)?,
             flag if wanted.take(flag, &mut args)? => {}
@@ -1608,7 +1619,7 @@ fn split_steps(store: &Store, args: &[String], given: &secrets::Given) -> Result
     github::add(&mut like.variables, &checkout);
     like.tools = tool_use::fetch_for_job(store, &tool_names, &mut wanted)?;
     say(&format!("{} steps, at most {at_once} at a time", steps.len()));
-    runner::warm_up(store, &*engine::select_for(like.engine, &like.tools, wasmer, store)?, &like)?;
+    runner::warm_up(store, &*engine::select_for(like.engine, &like.tools, wasmer)?, &like)?;
     if speculative {
         let passed = speculate::run(store, &checkout, &steps, &like, at_once)?;
         return Ok(u8::from(!passed));

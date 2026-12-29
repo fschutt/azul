@@ -172,7 +172,7 @@ pub fn report(args: &[String]) -> Result<u8, String> {
     let report = metrics_report::build(&data);
     if let Some(target) = html {
         let target = target.unwrap_or_else(|| file.with_file_name("report.html"));
-        fs::write(&target, metrics_report::html(&report, &data)).map_err(|e| format!("{}: {e}", target.display()))?;
+        crate::step_place::write_to(&target, &metrics_report::html(&report, &data))?;
         say(&format!("{}", target.display()));
     }
     if json {

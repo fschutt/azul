@@ -419,6 +419,33 @@ fn a_file_is_found_by_its_checkout() {
     assert!(!find(&checkout()).is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_out_of_the_checkout_is_no_workflow_and_no_action_of_it() {
+    use std::os::unix::fs::symlink;
+    let place = Scratch::new(std::env::temp_dir().join(format!("azci-workflow-links-{}", std::process::id())));
+    let (root, folder) = (place.join("checkout"), place.join("checkout/.github/workflows"));
+    for made in [&folder, &root.join("ci"), &root.join(".github/actions/a")] {
+        fs::create_dir_all(made).unwrap();
+    }
+    // a file of the person, which is YAML by chance
+    fs::write(place.join("private.yml"), "name: the-secret-name\nruns: {using: composite, steps: [{run: the-secret-word}]}\n").unwrap();
+    let text = "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: ./.github/actions/a\n";
+    fs::write(root.join("ci/real.yml"), text).unwrap();
+    symlink(place.join("private.yml"), folder.join("out.yml")).unwrap();
+    symlink(place.join("private.yml"), root.join(".github/actions/a/action.yml")).unwrap();
+    symlink("../../ci/real.yml", folder.join("in.yml")).unwrap();
+
+    assert_eq!(find(&root), [folder.join("in.yml")]);
+    let out = folder.join("out.yml");
+    let why = read_file(&out, &options_near(&out)).unwrap_err();
+    assert!(why.contains("out.yml") && why.contains("leads out") && !why.contains("the-secret"), "{why}");
+    // a link that stays in the checkout is read, and the action behind the other link is not
+    let inside = folder.join("in.yml");
+    let workflow = read_file(&inside, &options_near(&inside)).unwrap();
+    assert_eq!(workflow.action("./.github/actions/a").unwrap().kind, ActionKind::Missing);
+}
+
 #[test]
 fn text_that_is_not_a_workflow_is_an_error_and_not_a_crash() {
     for text in ["", "[", "jobs: 3", "jobs:\n  - a", "just text", "jobs: {}\n: :", "\u{0}\u{1}"] {

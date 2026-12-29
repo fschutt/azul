@@ -344,6 +344,7 @@ fn validate_key(key: &Path) -> Result<PathBuf, Failure> {
             if !abs.is_file() {
                 return Err(Failure::refused("no-key", format!("there is no key file {}", abs.display())));
             }
+            node::key_path_fits(&abs).map_err(|why| Failure::refused("no-key", why))?;
             Ok(abs)
         }
     }

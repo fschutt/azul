@@ -20,7 +20,7 @@ fn the_default_is_4_gb_or_a_quarter_of_the_machine() {
 
 #[test]
 fn a_job_asks_for_its_own_limit_and_not_for_the_whole_machine() {
-    let limit = |job, machine| limit_mb(job, machine, 16_384).unwrap();
+    let limit = |job: Option<&str>, machine| limit_mb(job.map(|text| parse(text).unwrap()), machine, 16_384).unwrap();
     assert_eq!(limit(None, None), Some(4096));
     assert_eq!(limit(Some("8G"), None), Some(8192));
     assert_eq!(limit(Some("1G"), None), Some(1024));
@@ -33,9 +33,19 @@ fn a_job_asks_for_its_own_limit_and_not_for_the_whole_machine() {
     assert_eq!(limit(None, Some("0")), None);
     assert_eq!(limit(Some("0"), Some("0")), None);
     assert_eq!(limit(Some("2G"), Some("0")), Some(2048));
-    // a word that is no limit stops the job instead of running it without one
-    assert!(limit_mb(Some("lots"), None, 16_384).unwrap_err().contains("AZCI_MEMORY=lots"));
     assert!(limit_mb(None, Some("lots"), 16_384).unwrap_err().contains("AZCI_JOB_MEMORY=lots"));
+}
+
+#[test]
+fn a_job_names_its_memory_in_a_variable_and_a_word_that_is_no_number_stops_it() {
+    let of = |texts: &[&str]| texts.iter().map(|text| ("AZCI_MEMORY".to_string(), text.to_string())).chain([("CI".to_string(), "true".to_string())]).collect::<Vec<_>>();
+    assert_eq!((asked_in(&of(&[])), asked_in(&of(&["1G", "8G"]))), (Ok(None), Ok(Some(8192))));
+    let mut variables = of(&["8G"]);
+    assert_eq!((taken(&mut variables), variables.len()), (Ok(Some(8192)), 1));
+    for bad in ["lots", "8G\nuse=https://example.org/x.webc"] {
+        let why = asked_in(&of(&[bad])).unwrap_err();
+        assert!(why.starts_with("AZCI_MEMORY=") && !why.contains('\n'), "{why}");
+    }
 }
 
 #[test]

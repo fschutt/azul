@@ -619,7 +619,7 @@ fn record(store: &Store, args: &[String]) -> Result<u8, String> {
         match arg.as_str() {
             "--out" => out = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
             "--overhead" => overhead = true,
-            "--use" => like.packages.push(it.next().ok_or(USAGE)?.clone()),
+            "--use" => like.packages.push(crate::package::Package::named(it.next().ok_or(USAGE)?)?),
             "--tool" => tool_names.push(it.next().ok_or(USAGE)?.clone()),
             "--engine" => like.engine = crate::job::Engine::parse(it.next().ok_or(USAGE)?)?,
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
@@ -643,7 +643,7 @@ fn record(store: &Store, args: &[String]) -> Result<u8, String> {
     let checkout = runner::checkout_root()?;
     crate::github::add(&mut like.variables, &checkout);
     like.tools = tool_use::fetch_for_job(store, &tool_names, &mut secrets::Wanted::default())?;
-    runner::warm_up(store, &*crate::engine::select_for(like.engine, &like.tools, wasmer, store)?, &like)?;
+    runner::warm_up(store, &*crate::engine::select_for(like.engine, &like.tools, wasmer)?, &like)?;
     steps.iter().try_for_each(|step| crate::rights::admit(crate::rights::Asked::By(crate::rights::Origin::Here), step))?;
     let work = stepwise::Workspace::new(store, &checkout, &like, "trace record")?;
     let records = record_steps(store, &work, &steps, &like, overhead)?;
