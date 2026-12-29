@@ -20,7 +20,8 @@
 //!
 //! The worker trusts what it gets over TLS from its own origin, and nothing that lies in the caches of the browser: every script of the site can write
 //! there, also one that got in through a hole, and what it wrote would go on after the hole is closed. So the proxy writes into the worker which
-//! versions count ([`desk`]): the list of a version has to have that hash, and each file the hash that the list names.
+//! versions count ([`desk`]; the last ones that were live before are among them, [`before`]): the list of a version has to have that hash, and each
+//! file the hash that the list names.
 //!
 //! After a break-in a worker of somebody else may live on in the browsers of visitors, at an address of its own, and it decides what they see of the
 //! site. No page can get past it, but the browser itself asks the server for the script of that worker after each page. So after the owner's word `clean`
@@ -29,6 +30,8 @@
 //!
 //! The owner's word ([`switch::Order`]) comes to the proxy as a signed record.
 
+#[cfg(feature = "server")]
+pub mod before;
 #[cfg(feature = "server")]
 pub mod desk;
 pub mod list;

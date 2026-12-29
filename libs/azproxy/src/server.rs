@@ -468,6 +468,7 @@ impl Shared {
         self.alone.store(false, Ordering::SeqCst);
         let was = self.site.write().unwrap_or_else(std::sync::PoisonError::into_inner).replace(Arc::clone(&site));
         if let Some(was) = was.filter(|was| was.root != site.root) {
+            self.desk.was_shown(&was);
             // The budget of a pinned site holds one version: the files of the one before are read from the disk.
             let was = if self.is_pinned() && was.pinned_bytes() > 0 { Arc::new(was.without_bodies()) } else { was };
             *self.previous.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(was);
@@ -502,6 +503,10 @@ impl Shared {
     }
 
     pub fn set_picture(&self, picture: Picture) {
+        // When the share ends, a tab may go on with the version that is taken back.
+        if let Some(split) = &self.picture().split {
+            [&split.old, &split.new].into_iter().for_each(|site| self.desk.was_shown(site));
+        }
         if picture.split.is_some() {
             // The two versions of a rollout are loaded, and a third would not fit the memory of the site: the rollout is the older version.
             *self.previous.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
