@@ -56,6 +56,18 @@ fn a_thread_with_no_words_says_the_key_in_a_release_build() {
     .expect("the thread ends");
 }
 
+/// The app is English and the system German: the reason in the system's own dialog is German, and the app goes on in English.
+#[test]
+fn a_dialog_of_the_system_has_the_words_of_the_systems_language() {
+    let words = localizer_of(&[("en", "kit-test-reason = log in"), ("de", "kit-test-reason = Sie anzumelden")]);
+    let _app = words.enter_words("en-US");
+    for (system, says) in [("de-DE", "Sie anzumelden"), ("de", "Sie anzumelden"), ("en-GB", "log in"), ("fr-FR", "log in"), ("", "log in")] {
+        let _system = for_system_dialog(system);
+        assert_eq!(t("kit-test-reason"), says, "{system:?}");
+    }
+    assert_eq!(t("kit-test-reason"), "log in");
+}
+
 /// A finding about a key is written once: the engine's diagnostics keep what was told.
 #[test]
 fn a_finding_about_a_key_is_told_once() {

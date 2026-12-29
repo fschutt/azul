@@ -3886,6 +3886,7 @@ azworkspace-notices-trouble = Wenn es eine neue Warnung gibt
 azworkspace-notices-joining = Wenn ein Runner beitreten will
 
 ## Anmeldung
+azworkspace-login-welcome = Willkommen bei
 azworkspace-login-account = Konto { $id }
 azworkspace-login-create = Neues Konto anlegen
 azworkspace-login-log-in = Anmelden
@@ -3945,6 +3946,8 @@ azworkspace-login-late = Ihr Computer hat noch nicht geantwortet. Die Frage lieg
 azworkspace-forget-line = { $name } von diesem Computer entfernen
 azworkspace-forget-yes = Konto entfernen
 azworkspace-forget-stays = Die Server, die Laufwerke und die anderen Konten bleiben, wie sie sind.
+azworkspace-forget-stays-last = Die Server und die Laufwerke bleiben, wie sie sind.
+azworkspace-forget-stays-here = Die Schlüssel Ihrer Server und Websites, die Anmeldungen bei Ihren Anbietern und die Geheimnisse für Builds bleiben auf diesem Computer.
 azworkspace-forget-no-code = Es gibt keinen Wiederherstellungscode. Ohne ihn kann niemand dieses Konto zurückholen.
 azworkspace-forget-code-unknown = Ob Ihr Wiederherstellungscode noch gilt, ließ sich nicht prüfen. Erstellen Sie zuerst einen neuen, sonst ist dieses Konto vielleicht für immer verloren.
 azworkspace-forget-checking = Es wird geprüft, ob das Konto Ihnen gehört
@@ -3967,6 +3970,7 @@ azworkspace-person-placeholder = Passwort
 azworkspace-person-confirm = Bestätigen
 azworkspace-person-wrong = Das Passwort stimmt nicht.
 azworkspace-forget-reason = { $name } von diesem Computer zu entfernen
+azworkspace-forget-reason-with = Konto { $id } von diesem Computer zu entfernen
 azworkspace-lock-told = AzWorkspace meldet Sie ab, wenn Sie es schließen oder wenn es länger als 5 Sekunden im Hintergrund ist.
 azworkspace-lock-work = Was Sie gestartet haben, läuft weiter.
 azworkspace-account-title = Konto
