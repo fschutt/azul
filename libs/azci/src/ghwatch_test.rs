@@ -624,7 +624,7 @@ fn a_watch_is_a_job_with_its_files_and_one_process_that_looks() {
     assert_eq!(begun.info, info);
     assert_eq!(*spawn.watchers.borrow(), vec![job.code]);
     assert!(spawn.supervisors.borrow().is_empty(), "no hook, no process for it");
-    assert_eq!((begun.own_looks, begun.all_looks, begun.cap), (Ok(1), Ok(1), 120));
+    assert_eq!((&begun.own_looks, &begun.all_looks, begun.cap), (&Ok(1), &Ok(1), 120));
     assert!(Cache::of(job).load().is_some_and(|(etag, run)| etag == "W/\"in_progress-none\"" && run.status == "in_progress"));
     assert_eq!(running_watches(&w.store), 1);
     let json = begun.json(T0);
