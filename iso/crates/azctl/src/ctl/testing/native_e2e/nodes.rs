@@ -19,7 +19,7 @@ use azlin_proto::units::{ByteSize, Days};
 use serde::Serialize;
 
 use super::relay::Front;
-use crate::ctl::dev::{self, DevNode, InTheMap, NativeDoor, NativeOpts, UpOpts};
+use crate::ctl::dev::{self, DevNode, NativeDoor, NativeOpts, UpOpts};
 use crate::ctl::devsim::{Sizing, StoreKind};
 use crate::ctl::map;
 use crate::ctl::testing::dev_helpers::{self, DevView};
@@ -109,7 +109,7 @@ impl Nodes {
         let fronts = fronts.collect::<std::io::Result<Vec<Front>>>()?;
         let native = NativeOpts {
             anchors: anchors.clone(),
-            in_the_map: InTheMap::HeldByTheCaller(fronts.iter().map(Front::address).collect()),
+            in_the_map: Some(fronts.iter().map(Front::address).collect()),
         };
         dev::up_trusting(opts, &Sizing::default(), &local, &native).await?;
         let view = DevView::load()?;

@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use azlin_proto::outcome::Evidence;
+use azlin_proto::units::{Millis, Secs};
 use azlin_regbase::SpaceId;
 
 use super::client::Client;
@@ -32,7 +33,7 @@ use super::plan::{plan, Back, Kill, When, Whom};
 use super::relay::{Passed, Passes, Relay};
 use super::report::Event;
 use super::verdict::{kept_at, Ledger, Outcome, Up};
-use super::{all_done, millis, Args, Bench};
+use super::{all_done, Args, Bench};
 
 /// How long the writer tries one step. Within it a node starts again and a reader looks.
 const WRITER_PATIENCE: Duration = Duration::from_secs(300);
@@ -207,8 +208,8 @@ impl Round<'_, '_> {
             device: self.writer.clone(),
             space: self.space.to_string(),
             writers: vec![self.writer.who.clone()],
-            patience_secs: WRITER_PATIENCE.as_secs(),
-            connect_ms: millis(WRITER_CONNECT),
+            patience_secs: Secs::from_duration(WRITER_PATIENCE),
+            connect_ms: Millis::from_duration(WRITER_CONNECT),
             attempts: None,
             steps: vec![
                 Step::Store {
@@ -318,7 +319,7 @@ impl Round<'_, '_> {
         self.bench.nodes.wait_open(node).await?;
         self.bench.files.say(&Event::Back {
             node,
-            after_ms: started.elapsed().as_millis(),
+            after_ms: Millis::from_duration(started.elapsed()),
         })?;
         self.bench.nodes.behind_their_locks().map(|_| ())
     }
@@ -353,7 +354,7 @@ impl Round<'_, '_> {
             .bench
             .orders(&device, &self.writer, name, self.space, vec![])?;
         if up == Up::AllButOne {
-            orders.patience_secs = READER_PATIENCE.as_secs();
+            orders.patience_secs = Secs::from_duration(READER_PATIENCE);
         }
         if let Reach::Only(node) = from {
             orders.nodes = self.bench.only(node)?;
@@ -412,7 +413,7 @@ impl Wires {
             wires.relays.push((name, relay));
         }
         if let When::InTheMiddle { percent } = kill.when {
-            let part = kill.bytes * percent / 100;
+            let part = kill.bytes.get() * percent / 100;
             wires.let_pass(Passes::QuestionsUpTo(BEFORE_THE_PACK + part));
         }
         Ok(wires)

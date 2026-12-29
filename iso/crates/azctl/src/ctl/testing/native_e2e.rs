@@ -40,6 +40,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use azlin_proto::outcome::Evidence;
+use azlin_proto::units::{ByteSize, Millis, Secs};
 use azlin_regbase::SpaceId;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -100,7 +101,7 @@ const LATE: Duration = Duration::from_secs(20);
 /// a new device reads the log back for up to 30 seconds, and the process seals packs and says goodbye.
 const TO_END: Duration = Duration::from_secs(120);
 /// About how long the pack of the first and the third test is.
-const PACK_BYTES: u64 = 2_500_000;
+const PACK: ByteSize = ByteSize::kb(2_500);
 
 /// Runs the tests of `args`.
 ///
@@ -261,7 +262,7 @@ impl Bench<'_> {
         mut hear: impl FnMut(&Line) -> Result<(), String>,
     ) -> Result<End, String> {
         let steps = u32::try_from(orders.steps.len().max(1)).unwrap_or(u32::MAX);
-        let patience = Duration::from_secs(orders.patience_secs);
+        let patience = orders.patience_secs.to_duration();
         let limit = patience.saturating_mul(steps).saturating_add(TO_END);
         let hear_and_write = |line: &Line| {
             self.files.say(&Event::Told { client: name, line })?;
@@ -291,8 +292,8 @@ impl Bench<'_> {
             device: device.clone(),
             space: space.to_string(),
             writers: vec![writer.who.clone()],
-            patience_secs: PATIENCE.as_secs(),
-            connect_ms: millis(CONNECT),
+            patience_secs: Secs::from_duration(PATIENCE),
+            connect_ms: Millis::from_duration(CONNECT),
             attempts: None,
             steps,
         })
@@ -388,7 +389,7 @@ impl Bench<'_> {
         let mut ledger = Ledger::default();
         let store = Step::Store {
             pack: round,
-            bytes: PACK_BYTES,
+            bytes: PACK,
             kept: kept_at(&kept, round),
             pause: Pause::Nowhere,
         };
@@ -433,7 +434,7 @@ impl Bench<'_> {
         let mut ledger = Ledger::default();
         let store = |pack: u32| Step::Store {
             pack,
-            bytes: PACK_BYTES,
+            bytes: PACK,
             kept: kept_at(&kept, pack),
             pause: Pause::Nowhere,
         };
@@ -547,7 +548,7 @@ impl Bench<'_> {
     async fn other_node(&self, name: &str, right: &Device, space: SpaceId) -> Result<(), String> {
         let first = self.nodes.names().into_iter().next();
         let door = self.nodes.door(&first.ok_or("the cluster has no node")?)?;
-        let credential = BASE64.decode(&right.credential);
+        let credential = BASE64.decode(right.credential.expose());
         let credential = credential
             .map_err(|e| format!("the credential: {e}"))?
             .len();
@@ -582,10 +583,6 @@ impl Bench<'_> {
         }
         Ok(())
     }
-}
-
-fn millis(time: Duration) -> u64 {
-    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Whether a client got something from the storage with this line.

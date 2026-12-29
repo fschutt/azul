@@ -61,15 +61,15 @@ impl Found {
         }
         let same = sent.iter().zip(&found).take_while(|(a, b)| a == b).count();
         Ok(Found::Differs {
-            at: length(same),
-            found: length(found.len()),
-            sent: length(sent.len()),
+            at: length(&sent[..same]),
+            found: length(&found),
+            sent: length(&sent),
         })
     }
 }
 
-fn length(bytes: usize) -> u64 {
-    u64::try_from(bytes).unwrap_or(u64::MAX)
+fn length(part: &[u8]) -> u64 {
+    u64::try_from(part.len()).unwrap_or(u64::MAX)
 }
 
 /// Which nodes run while a reader looks.

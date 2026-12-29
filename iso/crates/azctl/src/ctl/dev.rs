@@ -998,39 +998,10 @@ pub struct NativeOpts {
     /// node.toml, before the first start. The secret halves stay with the caller; the environment never
     /// sees them.
     pub anchors: AnchorsToml,
-    pub in_the_map: InTheMap,
-}
-
-/// Where the signed map of the local cluster says that apps reach its first servers.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum InTheMap {
-    /// Where they listen ([`udp_of`]).
-    #[default]
-    TheirOwn,
-    /// At these addresses, one for each server in the order of `up`. The caller holds the ports and passes
-    /// on what he wants. Example: a test cuts the line to a server, and a client that has read the map
-    /// knows no other way to it.
-    // only the tests of a `dev` build hold ports
-    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
-    HeldByTheCaller(Vec<SocketAddr>),
-}
-
-impl InTheMap {
-    /// The addresses of the server number `at`, counted from 0.
-    fn of(
-        &self,
-        at: usize,
-        nd: &DevNode,
-        row: &azlin_proto::control::Node,
-    ) -> anyhow::Result<Vec<SocketAddr>> {
-        match self {
-            InTheMap::TheirOwn => Ok(udp_of(nd, row)),
-            InTheMap::HeldByTheCaller(held) => match held.get(at) {
-                Some(address) => Ok(vec![*address]),
-                None => anyhow::bail!("{}: the caller holds no address for it", nd.name),
-            },
-        }
-    }
+    /// Where the signed map says that apps reach the first servers, one address for each in the order of `up`.
+    /// None: where they listen ([`udp_of`]). Example: a test holds these ports and passes on what it wants.
+    /// It cuts the line to a server, and a client that has read the map knows no other way to it.
+    pub in_the_map: Option<Vec<SocketAddr>>,
 }
 
 /// [`up_with`] with the caller's own `native`. An environment that is there already keeps what it has.
@@ -1337,7 +1308,14 @@ async fn up_inner(
             m: crate::localcfg::v1_layout().1,
         };
         let disks = opts.disks_per_node as usize;
-        first_map(&ctl, &nodes, disks, shape.rule(), &native.in_the_map).await?;
+        first_map(
+            &ctl,
+            &nodes,
+            disks,
+            shape.rule(),
+            native.in_the_map.as_deref(),
+        )
+        .await?;
     }
 
     // 4. the load balancer
@@ -1603,23 +1581,29 @@ async fn burn_in_all(nd: &DevNode, disks: usize) -> anyhow::Result<Vec<(String, 
 /// server's disks burned in at once ([`burn_in_all`]), then one map with all of them `In` under
 /// `rule` ([`super::devsim::first_map_of`]), signed with the dev map key and published. The
 /// servers take it on their next poll and open their disks; their metadata group formed from the
-/// block's rows already, with the same members the map names. `in_the_map` has the addresses at
-/// which apps reach the servers.
+/// block's rows already, with the same members the map names. `in_the_map` is
+/// [`NativeOpts::in_the_map`].
 async fn first_map(
     ctl: &Ctl,
     nodes: &[DevNode],
     disks: usize,
     rule: azlin_proto::placement::map::Rule,
-    in_the_map: &InTheMap,
+    in_the_map: Option<&[SocketAddr]>,
 ) -> anyhow::Result<()> {
     let burned =
         futures::future::try_join_all(nodes.iter().map(|nd| burn_in_all(nd, disks))).await?;
     let (key, _) = super::map::key_init(ctl, DEV_ENV).await?;
     let mut servers = Vec::new();
-    for (at, (nd, rows)) in nodes.iter().zip(burned).enumerate() {
+    for (number, (nd, rows)) in nodes.iter().zip(burned).enumerate() {
         let row = ctl.node_by_name(&nd.name).await?;
         let tags = rows.into_iter().map(|(_, tag)| tag).collect();
-        let udp = in_the_map.of(at, nd, &row)?;
+        let udp = match in_the_map {
+            None => udp_of(nd, &row),
+            Some(held) => match held.get(number) {
+                Some(address) => vec![*address],
+                None => anyhow::bail!("{}: there is no address for it in the map", nd.name),
+            },
+        };
         // the datacenter's id is the map's to give; first_map_of sets it
         servers.push((super::map::server_from_node(&row, 0, udp)?, tags));
     }

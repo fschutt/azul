@@ -22,6 +22,8 @@ use azlin_keys::OsEntropy;
 use azlin_known::{Read, Why};
 use azlin_proto::placement::names::RootId;
 use azlin_proto::placement::open::Anchors;
+use azlin_proto::units::{ByteSize, Millis};
+use azlin_proto::Secret;
 use azlin_regbase::{
     sign_hello_proof, AccountId, Challenge, ClientVersion, DocumentKey, Exporter, HelloFrom,
     SpaceId,
@@ -52,7 +54,7 @@ struct Voice {
 
 impl Voice {
     fn say(self, told: Told) {
-        let at_ms = u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let at_ms = Millis::from_duration(self.began.elapsed());
         match serde_json::to_string(&Line { at_ms, told }) {
             Ok(line) => crate::ctx::out_line(&line),
             Err(e) => crate::ctx::err_line(&format!("a line cannot be written: {e}")),
@@ -119,7 +121,7 @@ impl Process {
             version: ClientVersion::new(0, 1, 0),
             platform: Platform::Server,
             limits: Limits {
-                connect: Duration::from_millis(orders.connect_ms),
+                connect: orders.connect_ms.to_duration(),
                 attempts: orders.attempts.unwrap_or(Limits::STANDARD.attempts),
                 ..Limits::STANDARD
             },
@@ -152,7 +154,7 @@ impl Process {
 
     /// Does one step, and tries it again while that may help and the patience lasts.
     async fn does(&self, step: &Step) -> Result<(), Failure> {
-        let deadline = Instant::now() + Duration::from_secs(self.orders.patience_secs);
+        let deadline = Instant::now() + self.orders.patience_secs.to_duration();
         loop {
             let tried = match step {
                 Step::Store {
@@ -184,7 +186,7 @@ impl Process {
         }
     }
 
-    async fn store(&self, number: u32, bytes: u64, kept: &Path) -> Try<()> {
+    async fn store(&self, number: u32, bytes: ByteSize, kept: &Path) -> Try<()> {
         let sealed = match pack::seal(self.space, number, bytes) {
             Ok(sealed) => sealed,
             Err(why) => return Try::Never(ours(why)),
@@ -561,7 +563,7 @@ fn wait_for_the_word() {
 
 /// The credential and the key of the device, as they stand in the orders.
 struct Person {
-    credential: Vec<u8>,
+    credential: Secret<Vec<u8>>,
     account: AccountId,
     author: Author,
     key: DocumentKey,
@@ -570,13 +572,14 @@ struct Person {
 
 impl Person {
     fn read(device: &Device) -> anyhow::Result<Person> {
-        let key = BASE64.decode(&device.seed)?;
+        let key = Secret::new(BASE64.decode(device.seed.expose())?);
         let id = |e| anyhow::anyhow!("an id of the orders: {e}");
         Ok(Person {
-            credential: BASE64.decode(&device.credential)?,
+            credential: Secret::new(BASE64.decode(device.credential.expose())?),
             account: AccountId::from_str(&device.account).map_err(id)?,
             author: author_of(&device.who).map_err(anyhow::Error::msg)?.0,
-            key: DocumentKey::from_secret(&key).map_err(|e| anyhow::anyhow!("the key: {e:?}"))?,
+            key: DocumentKey::from_secret(key.expose())
+                .map_err(|e| anyhow::anyhow!("the key: {e:?}"))?,
             signs: device.signs,
         })
     }
@@ -592,7 +595,7 @@ impl Account for Person {
         let from = HelloFrom::Device(self.author.device);
         let proof = sign_hello_proof(&from, &self.account, &exporter, &self.key, &mut OsEntropy);
         Ok(Introduction {
-            credential: CredentialBytes::new(self.credential.clone()).ok_or(NoCredential)?,
+            credential: CredentialBytes::new(self.credential.expose_owned()).ok_or(NoCredential)?,
             holder: Holder::Key(proof.map_err(|_| NoCredential)?),
         })
     }
