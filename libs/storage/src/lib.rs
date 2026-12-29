@@ -50,9 +50,9 @@
 
 pub mod base32;
 /// Files under a root reached without a link: descriptor-relative opens, renames and deletes.
-pub mod beneath;
+pub use azlin_beneath as beneath;
 /// What a probe of this computer could not answer, and the posture of the check that asked.
-pub mod cap;
+pub use azlin_beneath::cap;
 pub mod catalog;
 pub mod checked;
 pub mod config;
@@ -139,7 +139,7 @@ pub mod verbs;
 pub mod watcher;
 /// What std does not tell on Windows - a file's identity and change time, the free space and the file
 /// system of a disk, a rename written through -; its model is built and tested on every host.
-pub(crate) mod win;
+pub(crate) use azlin_beneath::win;
 /// Extended attributes carried with a copy on this computer (Finder tags and labels, the resource
 /// fork, `user.*` attributes): a Move whose copy would lose them keeps its source.
 pub mod xattrs;
