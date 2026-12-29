@@ -230,6 +230,7 @@ use crate::{
                 self, scrollbar_stops_the_button_event, PlatformWindow,
                 BUTTON_STATE_LEFT, BUTTON_STATE_MIDDLE, BUTTON_STATE_NONE, BUTTON_STATE_RIGHT,
             },
+            first_finger::{self, Contact, MouseAfter, TouchPhase, Toucher},
             WindowError,
         },
         wr_translate2::{self, AsyncHitTester, Notifier, WrRenderApi},
@@ -524,6 +525,9 @@ pub struct WaylandWindow {
     /// Non-primary seats whose pointer is currently over the active menu popup's
     /// surface (per-seat twin of `pointer_over_popup`) so hit-testing uses popup coordinates.
     seat_over_popup: std::collections::BTreeSet<u64>,
+    /// The fingers that landed on a menu's surface, by seat and `wl_touch` id, with that surface: `wl_touch` names it only when
+    /// the finger lands, and every surface counts its places from its own corner.
+    popup_fingers: std::collections::BTreeMap<(u64, i32), usize>,
     xdg_wm_base: *mut defines::xdg_wm_base,
     pub(crate) surface: *mut defines::wl_surface,
     xdg_surface: *mut defines::xdg_surface,
@@ -2049,6 +2053,7 @@ impl WaylandWindow {
             seat_primary_offers: std::collections::BTreeMap::new(),
             seat_cursor_surfaces: std::collections::BTreeMap::new(),
             seat_over_popup: std::collections::BTreeSet::new(),
+            popup_fingers: std::collections::BTreeMap::new(),
             xdg_wm_base: std::ptr::null_mut(),
             surface: std::ptr::null_mut(),
             xdg_surface: std::ptr::null_mut(),
@@ -3469,115 +3474,139 @@ impl WaylandWindow {
         ts.touch_points = TouchPointVec::from_vec(pts);
     }
 
-    pub fn handle_touch_point(&mut self, id: i32, x: f64, y: f64) {
-        self.handle_touch_point_for_seat(azul_core::window::PRIMARY_POINTER_SEAT, id, x, y);
-    }
-
-    /// Handle a touch down or motion on `seat_id`'s touchscreen, keying points
-    /// and gesture sessions by `(seat_id, id)` so seats do not collide.
-    pub fn handle_touch_point_for_seat(&mut self, seat_id: u64, id: i32, x: f64, y: f64) {
-        use azul_core::window::{touch_point_key, TouchPoint, TouchPointVec};
-        let pos = LogicalPosition::new(x as f32, y as f32);
-        self.snapshot_window_state_baseline("wayland.handle_touch_point");
-        let ts = self.common.touch_state_mut();
-        let mut pts: Vec<TouchPoint> = ts.touch_points.clone().into_library_owned_vec();
-        let mine = |p: &TouchPoint| p.seat_id == seat_id && p.id == id as u64;
-        let is_new = !pts.iter().any(|p| mine(p));
-        if let Some(p) = pts.iter_mut().find(|p| mine(p)) {
-            p.position = pos;
+    /// `wl_touch.down`: a finger of `seat_id` landed on `surface`, the window's or a menu's. `at` is a place in that surface, and
+    /// what the finger does until it lifts belongs to it.
+    pub(super) fn handle_touch_down(
+        &mut self,
+        seat_id: u64,
+        surface: *mut defines::wl_surface,
+        id: i32,
+        at: LogicalPosition,
+    ) {
+        // A finger with this name is down already: nobody told its lift.
+        if let Some(stale) = self.finger_that_is_down(seat_id, id) {
+            self.finger(TouchPhase::Cancelled, stale);
+        }
+        if self.is_popup_surface(surface) {
+            self.popup_fingers.insert((seat_id, id), surface as usize);
         } else {
-            pts.push(TouchPoint {
+            self.popup_fingers.remove(&(seat_id, id));
+            // The surface of a menu that just closed (it arrives as null): what is under that finger is not the window.
+            if surface != self.surface {
+                return;
+            }
+            // An xdg_popup grabs only the seat that opened it: a finger of another seat beside the menu closes it, as a press
+            // of that seat's mouse does (`handle_seat_pointer_button`).
+            if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
+                if let Some(popup) = self.active_popup.as_mut() {
+                    popup.mark_dismissed();
+                    return;
+                }
+            }
+        }
+        self.finger(
+            TouchPhase::Began,
+            azul_core::window::TouchPoint {
                 id: id as u64,
                 seat_id,
-                position: pos,
+                position: at,
                 force: 1.0,
                 major: 0.0,
                 minor: 0.0,
                 orientation_rad: 0.0,
                 tool_type: azul_core::window::TouchToolType::Unknown,
-            });
-        }
-        ts.touch_points = TouchPointVec::from_vec(pts);
-        ts.num_touches = ts.touch_points.len();
-        {
-            let now = azul_core::task::Instant::from(std::time::Instant::now());
-            let window_position = self.common.current_window_state().position;
-            let key = touch_point_key(seat_id, id as u64);
-            if let Some(lw) = self.common.layout_window.as_mut() {
-                if is_new {
-                    lw.gesture_drag_manager
-                        .touch_down(key, pos, now, window_position, pos);
-                } else {
-                    lw.gesture_drag_manager.touch_move(key, pos, now, pos);
-                }
-            }
-        }
-        let result = self.process_window_events(0);
-        self.handle_process_event_result(result);
+            },
+        );
     }
 
-    pub fn handle_touch_up(&mut self, id: i32) {
-        self.handle_touch_up_for_seat(azul_core::window::PRIMARY_POINTER_SEAT, id);
-    }
-
-    pub fn handle_touch_up_for_seat(&mut self, seat_id: u64, id: i32) {
-        use azul_core::window::{touch_point_key, TouchPoint, TouchPointVec};
-        self.snapshot_window_state_baseline("wayland.handle_touch_up");
-        let ts = self.common.touch_state_mut();
-        let mut pts: Vec<TouchPoint> = ts.touch_points.clone().into_library_owned_vec();
-        let mine = |p: &TouchPoint| p.seat_id == seat_id && p.id == id as u64;
-        let last_pos = pts.iter().find(|p| mine(p)).map(|p| p.position);
-        pts.retain(|p| !mine(p));
-        ts.touch_points = TouchPointVec::from_vec(pts);
-        ts.num_touches = ts.touch_points.len();
-        if let Some(pos) = last_pos {
-            let now = azul_core::task::Instant::from(std::time::Instant::now());
-            if let Some(lw) = self.common.layout_window.as_mut() {
-                lw.gesture_drag_manager.touch_up(
-                    touch_point_key(seat_id, id as u64),
-                    pos,
-                    now,
-                    pos,
-                );
-            }
+    /// `wl_touch.motion`: a finger that is down moved to `at`, a place in the surface it landed on.
+    pub(super) fn handle_touch_motion(&mut self, seat_id: u64, id: i32, at: LogicalPosition) {
+        if let Some(point) = self.finger_that_is_down(seat_id, id) {
+            self.finger(
+                TouchPhase::Moved,
+                azul_core::window::TouchPoint {
+                    position: at,
+                    ..point
+                },
+            );
         }
-        let result = self.process_window_events(0);
-        self.handle_process_event_result(result);
     }
 
-    pub fn handle_touch_cancel(&mut self) {
-        self.handle_touch_cancel_for_seat(azul_core::window::PRIMARY_POINTER_SEAT);
+    /// `wl_touch.up`: it tells no place, the finger lifts where it was last.
+    pub(super) fn handle_touch_up(&mut self, seat_id: u64, id: i32) {
+        if let Some(point) = self.finger_that_is_down(seat_id, id) {
+            self.finger(TouchPhase::Ended, point);
+        }
+        self.popup_fingers.remove(&(seat_id, id));
     }
 
     /// `wl_touch.cancel` on one seat, or that seat's touchscreen going away:
-    /// only ITS contacts are dropped and ITS gesture sessions ended - the
+    /// only ITS fingers are taken away, in the window and in the menus - the
     /// other seats' fingers stay down.
-    pub fn handle_touch_cancel_for_seat(&mut self, seat_id: u64) {
-        use azul_core::window::{touch_point_key, TouchPoint, TouchPointVec};
-        self.snapshot_window_state_baseline("wayland.handle_touch_cancel");
-        let ts = self.common.touch_state_mut();
-        let mut pts: Vec<TouchPoint> = ts.touch_points.clone().into_library_owned_vec();
-        let gone: Vec<TouchPoint> = pts
-            .iter()
-            .copied()
-            .filter(|p| p.seat_id == seat_id)
+    pub(super) fn handle_touch_cancel(&mut self, seat_id: u64) {
+        let mut ids: Vec<i32> = self
+            .popup_fingers
+            .keys()
+            .filter(|(seat, _)| *seat == seat_id)
+            .map(|(_, id)| *id)
             .collect();
-        pts.retain(|p| p.seat_id != seat_id);
-        ts.touch_points = TouchPointVec::from_vec(pts);
-        ts.num_touches = ts.touch_points.len();
-        if let Some(lw) = self.common.layout_window.as_mut() {
-            let now = azul_core::task::Instant::from(std::time::Instant::now());
-            for p in gone {
-                lw.gesture_drag_manager.touch_up(
-                    touch_point_key(seat_id, p.id),
-                    p.position,
-                    now.clone(),
-                    p.position,
-                );
+        ids.extend(
+            first_finger::contacts_of_seat(&self.common, seat_id)
+                .iter()
+                .map(|point| point.id as i32),
+        );
+        for id in ids {
+            if let Some(point) = self.finger_that_is_down(seat_id, id) {
+                self.finger(TouchPhase::Cancelled, point);
             }
+            self.popup_fingers.remove(&(seat_id, id));
         }
-        let result = self.process_window_events(0);
-        self.handle_process_event_result(result);
+    }
+
+    /// The finger `id` of `seat_id`, as the surface it landed on knows it. `None`: it is not down, or the menu it was on is closed.
+    fn finger_that_is_down(
+        &mut self,
+        seat_id: u64,
+        id: i32,
+    ) -> Option<azul_core::window::TouchPoint> {
+        let on_popup = self.popup_fingers.get(&(seat_id, id)).copied();
+        let common = match on_popup {
+            Some(surface) => {
+                &self
+                    .popup_with_surface_mut(surface as *mut defines::wl_surface)?
+                    .common
+            }
+            None => &self.common,
+        };
+        first_finger::contact_of(common, seat_id, id as u64)
+    }
+
+    /// Tells the surface a finger landed on what it did (`first_finger::contact`: the touch events, the mouse, the gestures). No
+    /// compositor sends a mouse for the finger too: a client that listens to `wl_touch` gets that and nothing else.
+    fn finger(&mut self, phase: TouchPhase, point: azul_core::window::TouchPoint) {
+        let of = Contact {
+            phase,
+            point,
+            on_screen: point.position,
+            is: Toucher::Finger,
+            mouse_after: MouseAfter::GoesBack,
+        };
+        let on_popup = self
+            .popup_fingers
+            .get(&(point.seat_id, point.id as i32))
+            .copied();
+        match on_popup {
+            Some(surface) => {
+                if let Some(popup) =
+                    self.popup_with_surface_mut(surface as *mut defines::wl_surface)
+                {
+                    popup.finger(&of);
+                }
+            }
+            None => first_finger::contact(self, &of, "wayland.touch", &mut |window, result| {
+                window.handle_process_event_result(result);
+            }),
+        }
     }
 
     /// Return the combined `(vendor_id << 32) | product_id` for `tablet`,
@@ -5450,6 +5479,7 @@ impl WaylandWindow {
             _ => LogicalPosition::zero(),
         };
         // Snapshot state and run the event pass immediately so `MouseLeave`, tooltip stop, and `:hover` update.
+        first_finger::the_mouse_left(&mut self.common, azul_core::window::PRIMARY_POINTER_SEAT);
         self.snapshot_window_state_baseline("wayland.handle_pointer_leave");
         self.common.mouse_state_mut().cursor_position = CursorPosition::OutOfWindow(last_pos);
         if let Some(ref mut layout_window) = self.common.layout_window {
@@ -5537,6 +5567,7 @@ impl WaylandWindow {
             .pointer_seat(seat_id)
             .and_then(|s| s.cursor_position.get_position())
             .unwrap_or_else(LogicalPosition::zero);
+        first_finger::the_mouse_left(&mut self.common, seat_id);
         self.snapshot_window_state_baseline("wayland.seat.pointer_leave");
         self.common.pointer_seat_mut(seat_id).cursor_position = CursorPosition::OutOfWindow(last);
         if let Some(ref mut layout_window) = self.common.layout_window {
@@ -9081,9 +9112,17 @@ impl WaylandPopup {
         self.apply_event_result(r);
     }
 
+    /// A finger on the popup's own surface.
+    fn finger(&mut self, of: &Contact) {
+        first_finger::contact(self, of, "wayland.popup.touch", &mut |popup, result| {
+            popup.apply_event_result(result);
+        });
+    }
+
     /// The pointer left the popup surface.
     pub fn pointer_leave(&mut self) {
         use crate::desktop::shell2::common::event::PlatformWindow as _;
+        first_finger::the_mouse_left(&mut self.common, azul_core::window::PRIMARY_POINTER_SEAT);
         self.snapshot_window_state_baseline("wayland.popup.pointer_leave");
         let last = self
             .common

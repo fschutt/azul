@@ -976,6 +976,9 @@ pub(super) extern "C" fn registry_global_remove_handler(
             window.handle_seat_keyboard_gone(seat_id);
         }
         window.drop_seat_text_input(seat_id);
+        if gone.touch.is_some() {
+            window.handle_touch_cancel(seat_id);
+        }
         for proxy in [gone.pointer, Some(gone.seat)].into_iter().flatten() {
             let dead = proxy.cast::<super::defines::wl_proxy>();
             window.listener_proxies.retain(|p| *p != dead);
@@ -1044,13 +1047,20 @@ pub(super) extern "C" fn registry_global_remove_handler(
 }
 
 // wl_seat listener
-// wl_touch listeners -> touch_state (x/y are wl_fixed_t, /256.0 to logical).
+// wl_touch listeners -> touch_state and the mouse of the surface (`first_finger`).
+/// Where a finger is in its surface, in logical pixels: `wl_fixed_t` counts in 1/256.
+fn touch_place(x: i32, y: i32) -> azul_core::geom::LogicalPosition {
+    azul_core::geom::LogicalPosition::new(
+        (f64::from(x) / 256.0) as f32,
+        (f64::from(y) / 256.0) as f32,
+    )
+}
 pub(super) extern "C" fn touch_down_handler(
     data: *mut c_void,
     touch: *mut wl_touch,
     serial: u32,
     _time: u32,
-    _surface: *mut wl_surface,
+    surface: *mut wl_surface,
     id: i32,
     x: i32,
     y: i32,
@@ -1062,7 +1072,7 @@ pub(super) extern "C" fn touch_down_handler(
         // A finger is user input like a key: `set_selection` and the grab of a menu ask for its serial.
         window.last_input_serial = serial;
     }
-    window.handle_touch_point_for_seat(seat_id, id, x as f64 / 256.0, y as f64 / 256.0);
+    window.handle_touch_down(seat_id, surface, id, touch_place(x, y));
 }
 pub(super) extern "C" fn touch_up_handler(
     data: *mut c_void,
@@ -1073,7 +1083,7 @@ pub(super) extern "C" fn touch_up_handler(
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let seat_id = window.seats.seat_id_for_touch(touch.cast());
-    window.handle_touch_up_for_seat(seat_id, id);
+    window.handle_touch_up(seat_id, id);
 }
 pub(super) extern "C" fn touch_motion_handler(
     data: *mut c_void,
@@ -1085,13 +1095,13 @@ pub(super) extern "C" fn touch_motion_handler(
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let seat_id = window.seats.seat_id_for_touch(touch.cast());
-    window.handle_touch_point_for_seat(seat_id, id, x as f64 / 256.0, y as f64 / 256.0);
+    window.handle_touch_motion(seat_id, id, touch_place(x, y));
 }
 extern "C" fn touch_frame_handler(_data: *mut c_void, _touch: *mut wl_touch) {}
 pub(super) extern "C" fn touch_cancel_handler(data: *mut c_void, touch: *mut wl_touch) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let seat_id = window.seats.seat_id_for_touch(touch.cast());
-    window.handle_touch_cancel_for_seat(seat_id);
+    window.handle_touch_cancel(seat_id);
 }
 /// `wl_touch.shape`: contact ellipse axes (`wl_fixed` surface-local lengths scaled like touch coordinates).
 extern "C" fn touch_shape_handler(
@@ -2859,7 +2869,7 @@ pub(super) extern "C" fn seat_capabilities_handler(
             }
             (false, Some(_)) => {
                 window.seats.set_touch(seat.cast(), None);
-                window.handle_touch_cancel_for_seat(seat_id);
+                window.handle_touch_cancel(seat_id);
                 if let Some(ref mut lw) = window.common.layout_window {
                     lw.device_event_manager.note_device(false);
                 }
@@ -4262,7 +4272,7 @@ mod tests {
             .find("window.last_input_serial = serial;")
             .expect("the serial is stored");
         let dispatch = down
-            .find("handle_touch_point_for_seat(")
+            .find("handle_touch_down(")
             .expect("the touch is handled");
         assert!(
             serial < dispatch,
