@@ -195,7 +195,7 @@ impl Behind for Behindhand {
 struct Echo(Arc<Notify>);
 
 impl Prove for Echo {
-    async fn prove(&self, exporter: [u8; EXPORTER_BYTES]) -> Result<Vec<u8>, NotProved> {
+    async fn prove(&self, exporter: ExporterValue) -> Result<Vec<u8>, NotProved> {
         self.0.notified().await;
         self.0.notify_one();
         Ok(exporter.to_vec())

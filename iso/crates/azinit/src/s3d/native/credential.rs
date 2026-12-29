@@ -272,14 +272,14 @@ fn identities(keys: &[IdentityAnchor]) -> Result<Vec<(MetaGroupId, KeyWindow)>, 
 
 fn window(
     list: &'static str,
-    at: usize,
+    index: usize,
     key: &AnchorKey,
     from: UnixSecs,
     until: Option<UnixSecs>,
 ) -> Result<KeyWindow, NoAnchors> {
     let public = SignerPublic::from_bytes(key.as_bytes()).map_err(|why| NoAnchors::Key {
         list,
-        number: at.saturating_add(1),
+        number: index.saturating_add(1),
         why,
     })?;
     Ok(KeyWindow {

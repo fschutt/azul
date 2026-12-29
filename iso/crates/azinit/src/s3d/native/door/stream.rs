@@ -95,6 +95,7 @@ pub(super) async fn read_question(
     };
     timeout(within, read)
         .await
+        // policy: half a question is none, so what did not come within the time is refused
         .unwrap_or(Err(NoQuestion::Gone(Gone::TooSlow)))
 }
 
@@ -115,10 +116,10 @@ impl Pace {
     }
 
     /// `bytes` moved after the node had waited `this_time` for them.
-    fn moved(&mut self, bytes: usize, this_time: Duration) -> Result<(), Gone> {
+    fn moved(&mut self, bytes: ByteSize, this_time: Duration) -> Result<(), Gone> {
         self.waited = self.waited.saturating_add(this_time);
         self.meter
-            .took(ByteSize::of_len(bytes), Millis::from_duration(self.waited))
+            .took(bytes, Millis::from_duration(self.waited))
             .map_err(too_slow)
     }
 
@@ -155,7 +156,7 @@ impl Flow {
         }
     }
 
-    fn moved(&mut self, bytes: usize, this_time: Duration) -> Result<(), Gone> {
+    fn moved(&mut self, bytes: ByteSize, this_time: Duration) -> Result<(), Gone> {
         self.pace.moved(bytes, this_time)?;
         if self.transfer.is_none() && self.pace.meter.carried() >= self.windows.large() {
             self.transfer = Some(self.windows.begin(self.way));
@@ -206,7 +207,8 @@ impl Body for Rest {
             match timeout(LOOK, self.stream.read_chunk(most.max(1))).await {
                 Ok(Ok(Some(piece))) if piece.is_empty() => {}
                 Ok(Ok(Some(piece))) => {
-                    let moved = self.flow.moved(piece.len(), began.elapsed());
+                    let size = ByteSize::of_len(piece.len());
+                    let moved = self.flow.moved(size, began.elapsed());
                     moved.map_err(Broke::Gone)?;
                     self.came = self.came.saturating_add(piece.len() as u64);
                     // one byte too many is enough: the rest is not read
@@ -271,7 +273,8 @@ impl Answer {
         while rest.iter().any(|piece| !piece.is_empty()) {
             match timeout(LOOK, self.stream.write_many_chunks(&mut rest)).await {
                 Ok(Ok(bytes)) => {
-                    self.flow.moved(bytes, began.elapsed())?;
+                    let size = ByteSize::of_len(bytes);
+                    self.flow.moved(size, began.elapsed())?;
                     began = Instant::now();
                 }
                 Ok(Err(_)) => return Err(Gone::Left),

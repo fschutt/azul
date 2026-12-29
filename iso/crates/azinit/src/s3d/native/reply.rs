@@ -1,6 +1,7 @@
 //! What a verb says when it is done, and the one way in which that, or a refusal, goes to the client.
 
 use azlin_proto::contract4::native::Status;
+use azlin_proto::units::ByteSize;
 use azlin_wire::bad::{Bad, NotWritten};
 use azlin_wire::question::{Answer, Answered};
 use bytes::Bytes;
@@ -102,7 +103,8 @@ pub async fn tell<S: Store>(
             Told::Nothing => return Err(Gone::Left),
             Told::Refusal(refusal, body) => {
                 let start = Start::refusal(refusal).map_err(|why| {
-                    ours("a refusal", &why);
+                    // that is for the log; without an answer the stream ends with "try again"
+                    let _ = ours("a refusal", &why);
                     Gone::Left
                 })?;
                 let rest = Rest::Bytes(body);
@@ -151,7 +153,7 @@ async fn pour<S: Store>(store: &S, object: Object<S>, out: &mut impl Out) -> Res
             return Err(Gone::Left);
         };
         left = after;
-        store.charge(&bucket, piece.len());
+        store.charge(&bucket, ByteSize::of_len(piece.len()));
         pieces(piece, out).await?;
         next = if left == 0 { None } else { rest.recv().await };
     }
