@@ -102,6 +102,7 @@ fn a_file_of_a_job_elsewhere_goes_neither_through_a_link_in_the_out_folder_nor_t
 }
 
 /// The settings of a repository can name programs, and the next `git status` of the person starts them.
+#[cfg(unix)]
 #[test]
 fn the_git_folder_of_a_job_elsewhere_stays_out_of_the_out_folder() {
     let keep = scratch("remote-git-store");

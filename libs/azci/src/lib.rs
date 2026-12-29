@@ -793,6 +793,9 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
     if run.out.is_some() && node.is_none() {
         return Err("--out is for a job on a member of the mesh (--node NAME): the files of a job here are in its work folder".to_string());
     }
+    if let Some(out) = &run.out {
+        step_place::named_folder(&std::env::current_dir().map_err(|e| e.to_string())?, out).map_err(|why| format!("--out {why}"))?;
+    }
     if node.is_none() && run.arch != plan::this_arch() {
         return Err(format!("the command is for {}, and this machine is {}. {}: --node any picks one", plan::arch_name(run.arch), plan::arch_name(plan::this_arch()), processor::who_has(store, run.arch)));
     }
@@ -1197,7 +1200,7 @@ fn get(store: &Store, args: &[String]) -> Result<(), String> {
     if to.is_dir() {
         to.push(from.file_name().ok_or("the file has no name")?);
     }
-    fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    step_place::copy_to(&from, &to)?;
     say(&to.display().to_string());
     Ok(())
 }

@@ -17,10 +17,10 @@ fn a_file_goes_into_new_and_old_folders_and_replaces_the_file_that_was_there() {
     let (root, from) = (base.join("root"), base.join("from"));
     fs::create_dir_all(root.join("gen")).unwrap();
     fs::write(&from, b"one").unwrap();
-    place_below(&root, "gen/deep/out.txt", &from).unwrap();
+    place_below(&root, "gen/deep/out.txt", &from, Whose::Azci).unwrap();
     assert_eq!(fs::read(root.join("gen/deep/out.txt")).unwrap(), b"one");
     fs::write(&from, b"two").unwrap();
-    place_below(&root, "gen/deep/out.txt", &from).unwrap();
+    place_below(&root, "gen/deep/out.txt", &from, Whose::Azci).unwrap();
     assert_eq!(fs::read(root.join("gen/deep/out.txt")).unwrap(), b"two");
     assert!(!from.exists());
 }
@@ -31,10 +31,10 @@ fn a_path_with_a_part_that_is_no_plain_name_or_too_many_parts_is_refused() {
     let from = base.join("from");
     fs::write(&from, b"x").unwrap();
     for bad in ["../out", "/out", "./out", ""] {
-        assert!(place_below(&base, bad, &from).is_err(), "{bad}");
+        assert!(place_below(&base, bad, &from, Whose::Azci).is_err(), "{bad}");
     }
     let long = vec!["d"; MOST_PARTS + 1].join("/");
-    assert!(place_below(&base, &long, &from).unwrap_err().contains("more than"));
+    assert!(place_below(&base, &long, &from, Whose::Azci).unwrap_err().contains("more than"));
     assert!(from.exists());
 }
 
@@ -47,18 +47,18 @@ fn a_link_in_the_way_is_refused_and_a_link_at_the_end_is_replaced_not_followed()
     fs::create_dir_all(&outside).unwrap();
     fs::write(&from, b"data").unwrap();
     std::os::unix::fs::symlink(&outside, root.join("gen/sub")).unwrap();
-    let why = place_below(&root, "gen/sub/out.txt", &from).unwrap_err();
+    let why = place_below(&root, "gen/sub/out.txt", &from, Whose::Azci).unwrap_err();
     assert!(why.contains("symbolic link"), "{why}");
     assert!(fs::read_dir(&outside).unwrap().next().is_none(), "the file went below the link");
     assert!(from.exists());
     // a file where a folder belongs is refused too
     fs::write(root.join("gen/file"), b"f").unwrap();
-    assert!(place_below(&root, "gen/file/out.txt", &from).is_err());
+    assert!(place_below(&root, "gen/file/out.txt", &from, Whose::Azci).is_err());
     // a link at the last part is replaced, and the folder it names stays as it was
     let target = outside.join("kept.txt");
     fs::write(&target, b"kept").unwrap();
     std::os::unix::fs::symlink(&target, root.join("gen/out.txt")).unwrap();
-    place_below(&root, "gen/out.txt", &from).unwrap();
+    place_below(&root, "gen/out.txt", &from, Whose::Azci).unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"kept");
     assert_eq!(fs::read(root.join("gen/out.txt")).unwrap(), b"data");
     assert!(!fs::symlink_metadata(root.join("gen/out.txt")).unwrap().file_type().is_symlink());
@@ -76,7 +76,7 @@ fn a_copy_makes_folders_files_and_links_below_the_root_and_keeps_the_mode() {
     fs::set_permissions(staging.join("gen/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink("run.sh", staging.join("gen/alias")).unwrap();
     for rel in ["gen", "gen/empty", "gen/run.sh", "gen/alias"] {
-        copy_below(&root, rel, &staging.join(rel)).unwrap();
+        copy_below(&root, rel, &staging.join(rel), Whose::Azci).unwrap();
     }
     assert!(root.join("gen/empty").is_dir());
     assert_eq!(fs::read(root.join("gen/run.sh")).unwrap(), b"#!/bin/sh\n");
@@ -84,7 +84,7 @@ fn a_copy_makes_folders_files_and_links_below_the_root_and_keeps_the_mode() {
     assert_eq!(fs::read_link(root.join("gen/alias")).unwrap(), Path::new("run.sh"));
     // a second copy replaces the file, and no temporary file stays
     fs::write(staging.join("gen/run.sh"), b"two").unwrap();
-    copy_below(&root, "gen/run.sh", &staging.join("gen/run.sh")).unwrap();
+    copy_below(&root, "gen/run.sh", &staging.join("gen/run.sh"), Whose::Azci).unwrap();
     assert_eq!(fs::read(root.join("gen/run.sh")).unwrap(), b"two");
     let names: Vec<String> = fs::read_dir(root.join("gen")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(names.iter().all(|n| !n.starts_with(".azci-copy-")), "{names:?}");
@@ -101,9 +101,9 @@ fn a_copy_through_a_link_in_the_way_is_refused_and_a_link_at_the_end_is_replaced
     fs::create_dir_all(staging.join("sub")).unwrap();
     fs::write(staging.join("sub/out.txt"), b"data").unwrap();
     std::os::unix::fs::symlink(&outside, root.join("sub")).unwrap();
-    let why = copy_below(&root, "sub/out.txt", &staging.join("sub/out.txt")).unwrap_err();
+    let why = copy_below(&root, "sub/out.txt", &staging.join("sub/out.txt"), Whose::Azci).unwrap_err();
     assert!(why.contains("symbolic link"), "{why}");
-    let why = copy_below(&root, "sub", &staging.join("sub")).unwrap_err();
+    let why = copy_below(&root, "sub", &staging.join("sub"), Whose::Azci).unwrap_err();
     assert!(why.contains("symbolic link"), "{why}");
     assert!(fs::read_dir(&outside).unwrap().next().is_none(), "the copy went below the link");
     // a link at the last part of a file is replaced by the file
@@ -111,7 +111,7 @@ fn a_copy_through_a_link_in_the_way_is_refused_and_a_link_at_the_end_is_replaced
     fs::write(&target, b"kept").unwrap();
     std::os::unix::fs::symlink(&target, root.join("gen/out.txt")).unwrap();
     fs::write(staging.join("out.txt"), b"data").unwrap();
-    copy_below(&root, "gen/out.txt", &staging.join("out.txt")).unwrap();
+    copy_below(&root, "gen/out.txt", &staging.join("out.txt"), Whose::Azci).unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"kept");
     assert_eq!(fs::read(root.join("gen/out.txt")).unwrap(), b"data");
 }
@@ -144,4 +144,137 @@ fn two_paths_are_joined_to_a_plain_one() {
     assert_eq!(joined(".", "a/b"), "a/b");
     assert_eq!(joined("./got/", "app"), "got/app");
     assert_eq!(joined("", "."), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_thing_of_another_kind_makes_room_for_what_is_put_there() {
+    let base = folder("put");
+    let (root, outside, from) = (base.join("root"), base.join("outside"), base.join("from"));
+    for folder in [&root, &outside, &from.join("d/deep")] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(outside.join("theirs.txt"), "theirs").unwrap();
+    fs::write(from.join("f"), "new").unwrap();
+    std::os::unix::fs::symlink("f", from.join("l")).unwrap();
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    fs::File::options().write(true).open(from.join("f")).unwrap().set_times(fs::FileTimes::new().set_modified(old)).unwrap();
+    let put = |rel: &str, from: &Path| put_below(&root, rel, from, Whose::Azci, Time::OfSource);
+    // a folder in the place of a link: the link goes, and the folder that it led to stays as it was
+    std::os::unix::fs::symlink(&outside, root.join("a")).unwrap();
+    put("a", &from.join("d")).unwrap();
+    put("a/f", &from.join("f")).unwrap();
+    assert!(!fs::symlink_metadata(root.join("a")).unwrap().file_type().is_symlink());
+    assert_eq!(fs::metadata(root.join("a/f")).unwrap().modified().unwrap(), old);
+    // a file in the place of a folder that is not empty, with a link in it
+    fs::create_dir_all(root.join("b/c")).unwrap();
+    fs::write(root.join("b/c/x"), "x").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("b/out")).unwrap();
+    put("b", &from.join("f")).unwrap();
+    assert_eq!(fs::read(root.join("b")).unwrap(), b"new");
+    // a link in the place of a folder, and a folder in the place of a file
+    put("a", &from.join("l")).unwrap();
+    assert_eq!(fs::read_link(root.join("a")).unwrap(), Path::new("f"));
+    put("b", &from.join("d")).unwrap();
+    assert!(root.join("b").is_dir());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+    // a link on the way is refused here too
+    std::os::unix::fs::symlink(&outside, root.join("way")).unwrap();
+    assert!(put("way/new", &from.join("f")).unwrap_err().contains("symbolic link"));
+    assert!(!outside.join("new").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_removal_takes_the_link_itself_and_no_file_behind_one() {
+    let base = folder("remove");
+    let (root, outside) = (base.join("root"), base.join("outside"));
+    fs::create_dir_all(root.join("full/empty")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("theirs.txt"), "theirs").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+    assert!(remove_below(&root, "link/theirs.txt").unwrap_err().contains("symbolic link"));
+    // a folder that holds something stays, and what is not there is fine
+    remove_below(&root, "full").unwrap();
+    assert!(root.join("full/empty").is_dir());
+    for rel in ["full/empty", "full", "link", "none", "none/deeper"] {
+        remove_below(&root, rel).unwrap();
+    }
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    assert_eq!(fs::read(outside.join("theirs.txt")).unwrap(), b"theirs");
+}
+
+#[test]
+fn the_git_folder_is_known_by_each_of_its_names() {
+    for name in [".git", ".git/config", "a/.GIT/config", "GIT~1/config", ".git./config", ".git /config", ".git::$INDEX_ALLOCATION/config", ".g\u{200c}it/config", "a\\.git\\config"] {
+        assert!(names_git(name), "{name}");
+    }
+    for name in [".gitignore", ".github/workflows/ci.yml", "git/config", "a.git/x", "", "git~2"] {
+        assert!(!names_git(name), "{name}");
+    }
+}
+
+#[test]
+fn no_file_goes_into_a_git_folder_of_the_person() {
+    let base = folder("git");
+    let (root, from) = (base.join("root"), base.join("from"));
+    fs::create_dir_all(root.join("sub/.git")).unwrap();
+    fs::write(&from, "of the job").unwrap();
+    for rel in [".git/config", "sub/.git/config", "sub/.GIT/config", "sub/.git"] {
+        for why in [copy_below(&root, rel, &from, Whose::Person), place_below(&root, rel, &from, Whose::Person), put_below(&root, rel, &from, Whose::Person, Time::Now)] {
+            assert!(why.unwrap_err().contains(".git of a repository"), "{rel}");
+        }
+    }
+    copy_below(&root, "sub/.git/config", &from, Whose::Azci).unwrap();
+    assert_eq!(fs::read(root.join("sub/.git/config")).unwrap(), b"of the job");
+}
+
+/// A disk can have a name for the folder that no rule knows, so the open folder is compared.
+#[cfg(unix)]
+#[test]
+fn an_open_folder_is_compared_with_the_open_git_folder_beside_it() {
+    let base = folder("git-open");
+    for name in [".git", "other"] {
+        fs::create_dir_all(base.join(name)).unwrap();
+    }
+    let held = walk(&base, "x", Missing::Ends, Whose::Azci).unwrap().unwrap().held;
+    assert!(held.has_as_git(&held.open(c".git").unwrap()).unwrap());
+    assert!(!held.has_as_git(&held.open(c"other").unwrap()).unwrap());
+    fs::remove_dir(base.join(".git")).unwrap();
+    assert!(!held.has_as_git(&held.open(c"other").unwrap()).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_for_results_that_is_a_link_of_the_checkout_is_refused() {
+    let base = folder("named");
+    let (here, outside) = (base.join("here"), base.join("outside"));
+    for folder in [here.join("real"), outside.clone()] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    std::os::unix::fs::symlink(&outside, here.join("dist")).unwrap();
+    for bad in ["dist", "./dist", "dist/new"] {
+        assert!(named_folder(&here, Path::new(bad)).unwrap_err().contains("is a link"), "{bad}");
+    }
+    assert!(named_folder(&here, &here.join("dist")).is_err(), "the same folder by its whole path");
+    for good in ["real", "new/deeper", "."] {
+        named_folder(&here, Path::new(good)).unwrap();
+    }
+    named_folder(&here, &outside).unwrap();
+}
+
+/// Many steps end at the same moment and write into one folder.
+#[test]
+fn copies_that_run_at_the_same_time_do_not_take_the_name_of_each_other() {
+    let base = folder("together");
+    let (root, from) = (base.join("root"), base.join("from"));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(&from, "x").unwrap();
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            let (root, from) = (&root, &from);
+            scope.spawn(move || (0..200).for_each(|file| copy_below(root, &format!("{thread}-{file}"), from, Whose::Azci).unwrap()));
+        }
+    });
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1600);
 }

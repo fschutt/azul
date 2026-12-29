@@ -1067,6 +1067,7 @@ dependencies = [
  "azlin-workspace-core",
  "azul-dll",
  "flate2",
+ "gix-validate",
  "iroh",
  "iroh-mdns-address-lookup",
  "libc",

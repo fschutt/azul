@@ -442,10 +442,12 @@ pub fn copy_files(from: &Path, to: &Path, names: &[String]) -> Result<(), String
         if let Some(folder) = target.parent() {
             fs::create_dir_all(folder).map_err(failed)?;
         }
-        #[cfg(unix)]
         if fs::symlink_metadata(&source).map_err(failed)?.file_type().is_symlink() {
-            let points_to = fs::read_link(&source).map_err(failed)?;
-            std::os::unix::fs::symlink(points_to, &target).map_err(failed)?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(fs::read_link(&source).map_err(failed)?, &target).map_err(failed)?;
+            // the copy would carry the file it leads to, which can be any file of this computer
+            #[cfg(not(unix))]
+            crate::say(&format!("{name} is a link and was left out: on this system the files of a job have no links"));
             continue;
         }
         fs::copy(&source, &target).map_err(failed)?;
@@ -472,20 +474,26 @@ fn wrote(job: &Job, back: &Back) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Copies the files a job wrote into the folder `to`. Links are left out.
+/// Copies the files a job wrote into the folder `to`. Links are left out. Where `to` has a link and the job made a folder of that name, the folder takes the
+/// place of the link. A `.git` stays out: native steps run in this folder afterwards.
 pub fn copy_outputs(job: &Job, to: &Path, back: &Back) -> Result<(), String> {
-    for name in wrote(job, back)? {
-        let from = job.work().join(&name);
-        let target = to.join(&name);
-        let failed = |e: std::io::Error| format!("copying {name}: {e}");
-        let found = fs::symlink_metadata(&from).map_err(failed)?;
-        if found.is_dir() {
-            fs::create_dir_all(&target).map_err(failed)?;
-        } else if found.is_file() {
-            if let Some(folder) = target.parent() {
-                fs::create_dir_all(folder).map_err(failed)?;
-            }
-            fs::copy(&from, &target).map_err(failed)?;
+    use crate::step_place::{git_left_out, link_on_the_way, names_git, put_below, Time, Whose};
+    let work = job.work();
+    let (of_git, names): (Vec<String>, Vec<String>) = wrote(job, back)?.into_iter().partition(|name| names_git(name));
+    match of_git.iter().filter(|name| !work.join(name).is_dir()).count() {
+        0 => {}
+        count => crate::say(&format!("job {}: {}", job.code, git_left_out(count))),
+    }
+    for name in names {
+        let from = work.join(&name);
+        match link_on_the_way(&work, &name) {
+            Some(link) if link == from => continue,
+            Some(link) => return Err(format!("copying {name}: {} is a link now, and it was a folder when the job ended", link.display())),
+            None => {}
+        }
+        let found = fs::symlink_metadata(&from).map_err(|e| format!("copying {name}: {e}"))?;
+        if found.is_dir() || found.is_file() {
+            put_below(to, &name, &from, Whose::Person, Time::Now).map_err(|why| format!("copying {name}: {why}"))?;
         }
     }
     Ok(())

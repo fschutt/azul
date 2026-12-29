@@ -614,14 +614,14 @@ fn the_files_that_come_back_are_capped_in_count_and_in_bytes() {
         fs::write(from.join(name), text).unwrap();
     }
     let to = scratch("back-to");
-    assert_eq!(copy_capped(&from, &to.join("all"), 3, 12), Ok(3));
+    assert_eq!(copy_capped(&from, &to.join("all"), Whose::Person, 3, 12), Ok(3));
     assert_eq!(fs::read_to_string(to.join("all/sub/c.txt")).unwrap(), "cccc");
-    let why = copy_capped(&from, &to.join("count"), 2, 1 << 30).unwrap_err();
+    let why = copy_capped(&from, &to.join("count"), Whose::Person, 2, 1 << 30).unwrap_err();
     assert!(why.contains("more than 2 files") && why.contains("sub/c.txt"), "{why}");
-    let why = copy_capped(&from, &to.join("bytes"), 10, 11).unwrap_err();
+    let why = copy_capped(&from, &to.join("bytes"), Whose::Person, 10, 11).unwrap_err();
     assert!(why.contains("more than 10 files or 11 bytes") && why.contains("sub/c.txt"), "{why}");
     // the cap in bytes counts every file: 12 bytes fit a cap of 12
-    assert_eq!(copy_capped(&from, &to.join("exact"), 10, 12), Ok(3));
+    assert_eq!(copy_capped(&from, &to.join("exact"), Whose::Person, 10, 12), Ok(3));
 }
 
 #[cfg(unix)]
@@ -633,13 +633,14 @@ fn the_files_that_come_back_do_not_go_through_a_link_of_the_folder() {
     for link in ["agents", "alone"] {
         std::os::unix::fs::symlink(&*outside, to.join(link)).unwrap();
     }
-    let copied = copy_capped(&from, &to, 10, 1 << 20);
+    let copied = copy_capped(&from, &to, Whose::Person, 10, 1 << 20);
     assert!(!outside.join("new.plist").exists(), "the file went through the link");
     let why = copied.unwrap_err();
     assert!(why.contains("agents") && why.contains("link"), "{why}");
     assert_eq!(fs::read_link(to.join("alone")).unwrap(), *outside);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_git_folder_among_the_files_that_come_back_stays_out() {
     let (from, to) = (scratch("back-git-from"), scratch("back-git-to"));
@@ -649,9 +650,11 @@ fn a_git_folder_among_the_files_that_come_back_stays_out() {
         fs::create_dir_all(from.join(name).parent().unwrap()).unwrap();
         fs::write(from.join(name), "of the job").unwrap();
     }
-    let copied = copy_capped(&from, &to, 10, 1 << 20);
+    let copied = copy_capped(&from, &to, Whose::Person, 10, 1 << 20);
     assert_eq!(fs::read_to_string(to.join(".git/config")).unwrap(), "of the person");
     assert!(!to.join("sub/.git").exists());
     assert_eq!(copied, Ok(1), "the files that came");
     assert_eq!(fs::read_to_string(to.join("sub/new.txt")).unwrap(), "of the job");
+    // the next job of a run gets the files as they are
+    assert_eq!(copy_capped(&from, &to.join("store"), Whose::Azci, 10, 1 << 20), Ok(3));
 }
