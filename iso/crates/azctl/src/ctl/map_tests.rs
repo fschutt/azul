@@ -1803,3 +1803,33 @@ fn x_delta_ops_cmd_19_a_publish_that_works_keeps_the_row_it_published() {
         );
     });
 }
+
+/// The map key was changed because somebody had the older one. The row in the database says since
+/// when the new key is in use, and the older one ends some hours after that. Whoever writes the table
+/// puts the time far ahead, to keep the older key good: azctl takes the time only with the older
+/// key's vouch over it.
+#[test]
+fn a_changed_time_in_the_table_keeps_no_older_map_key_good() {
+    use azlin_proto::placement::sign::MapKey;
+    let (old, new) = (MapKey::from_seed(0, [1; 32]), MapKey::from_seed(1, [2; 32]));
+    let io = crate::Io::new(std::io::sink(), std::io::sink())
+        .with_var("AZLIN_SECRET_TRIAL_MAP_KEY_G0", old.entry())
+        .with_var("AZLIN_SECRET_TRIAL_MAP_KEY", new.entry());
+    let (_run, _entered) = crate::ctx::begin(io);
+    let ends = |row: azlin_proto::master::GenerationRow| {
+        map::own_trust("trial", &[old.root_row(1), row])
+            .expect("two keys")
+            .retires_at(0, 100)
+    };
+    let row = old.vouch(&new, 5_000);
+    assert_eq!(ends(row.clone()), Some(5_100));
+    let changed = azlin_proto::master::GenerationRow {
+        activated_at: 9_000_000_000,
+        ..row
+    };
+    assert_eq!(
+        ends(changed),
+        Some(100),
+        "a time without a vouch counts as none"
+    );
+}

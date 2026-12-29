@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use azlin_proto::args;
 use azlin_proto::control::{rows, Heard};
 use azlin_proto::inventory::{BurnInRecord, DiskRole, Inventory, Verdict};
-use azlin_proto::master::{GenerationRow, Trust};
+use azlin_proto::master::{GenerationRow, Pin, Trust};
 use azlin_proto::placement::diff::{self, Plan};
 use azlin_proto::placement::gate::{self, Evidence, Stopped};
 use azlin_proto::placement::map::{
@@ -648,8 +648,7 @@ fn changes(old: Option<&ClusterMap>, new: &ClusterMap) -> Vec<String> {
                     out.extend(server_changes(was, s));
                 }
             }
-            (Some(ServerState::Removed), ServerState::Removed)
-            | (None, ServerState::Removed) => {}
+            (Some(ServerState::Removed), ServerState::Removed) | (None, ServerState::Removed) => {}
             (None, ServerState::Member) => out.push(format!("server {} ({}) joins", s.name, s.id)),
             (Some(ServerState::Member), ServerState::Removed) => {
                 let then = if still_votes(old, new, s.id) {
@@ -910,22 +909,14 @@ pub async fn key_rows(ctl: &Ctl) -> anyhow::Result<Vec<GenerationRow>> {
 /// # Errors
 /// The keychain has no map key or could not be read: whose maps are good is not known then.
 pub fn own_trust(env: &str, key_rows: &[GenerationRow]) -> anyhow::Result<Trust> {
-    let pin = |name: &str| -> anyhow::Result<Option<azlin_proto::master::Pin>> {
+    let kept = |name: &str| -> anyhow::Result<Option<Pin>> {
         let unread = |why: String| keychain::not_read("the map key", &why);
-        let Some(anchor) = keychain::public_checked(name).map_err(unread)? else {
-            return Ok(None);
-        };
-        let mut pin = azlin_proto::master::Pin::parse_anchor(&anchor).map_err(unread)?;
-        // since when it is in use, which ends the time of the one before it
-        if let Some(row) = key_rows
-            .iter()
-            .find(|r| r.gen == pin.gen && r.pubkey == pin.pubkey)
-        {
-            pin.activated_at = row.activated_at;
+        match keychain::public_checked(name).map_err(unread)? {
+            Some(anchor) => Pin::parse_anchor(&anchor).map(Some).map_err(unread),
+            None => Ok(None),
         }
-        Ok(Some(pin))
     };
-    let own = pin(&key_name(env))?.ok_or_else(|| {
+    let own = kept(&key_name(env))?.ok_or_else(|| {
         out::err(
             out::NOT_CONFIGURED,
             format!(
@@ -933,12 +924,31 @@ pub fn own_trust(env: &str, key_rows: &[GenerationRow]) -> anyhow::Result<Trust>
             ),
         )
     })?;
-    let mut anchors = Vec::new();
+    let mut anchors: Vec<Pin> = Vec::new();
     for gen in 0..own.gen {
-        anchors.extend(pin(&kept_key_name(env, gen))?);
+        if let Some(pin) = kept(&kept_key_name(env, gen))? {
+            let pin = in_use_since(pin, &anchors, key_rows);
+            anchors.push(pin);
+        }
     }
+    let own = in_use_since(own, &anchors, key_rows);
     anchors.push(own);
     Ok(sign::key_trust(&anchors, &[], key_rows, false))
+}
+
+/// The map key `pin` with the time since when it is in use, which ends the time of the ones before
+/// it. Only a row that one of the `older` keys vouched for says it: whoever writes the table could
+/// otherwise name a time far ahead and keep an older key good.
+fn in_use_since(mut pin: Pin, older: &[Pin], key_rows: &[GenerationRow]) -> Pin {
+    let says = key_rows.iter().find(|r| {
+        r.gen == pin.gen
+            && r.pubkey == pin.pubkey
+            && older.iter().any(|voucher| sign::vouched_by(r, voucher))
+    });
+    if let Some(row) = says {
+        pin.activated_at = row.activated_at;
+    }
+    pin
 }
 
 /// The newest published map of `cluster` that verifies, with its row.
@@ -1576,7 +1586,11 @@ pub fn newest_kept(env: &str, cluster: &str) -> anyhow::Result<Option<u64>> {
         let name = file.map_err(unread)?.file_name();
         let epoch = name
             .to_str()
-            .and_then(|n| n.strip_suffix(".json")?.strip_prefix(cluster)?.strip_prefix('-'))
+            .and_then(|n| {
+                n.strip_suffix(".json")?
+                    .strip_prefix(cluster)?
+                    .strip_prefix('-')
+            })
             .and_then(|epoch| epoch.parse::<u64>().ok());
         newest = newest.max(epoch);
     }
@@ -1716,10 +1730,7 @@ pub async fn apply(
         .as_ref()
         .map(|m| m.servers.iter().map(|s| i64::from(s.id)).collect());
     let held = servers_epoch(ctl, servers.as_deref()).await?;
-    if let Some(theirs) = held
-        .max(newest_kept(env, cluster)?)
-        .filter(|t| *t > have)
-    {
+    if let Some(theirs) = held.max(newest_kept(env, cluster)?).filter(|t| *t > have) {
         return Err(servers_ahead(ctl, env, cluster, have, theirs).await);
     }
     if d.base_epoch != published.as_ref().map(|m| m.epoch).unwrap_or(0) {
