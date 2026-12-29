@@ -3,7 +3,13 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::scratch::Scratch;
 
-const AZCI: &str = "/home/ada/.local/bin/azci";
+const AZCI: &str = "/usr/local/bin/azci";
+
+/// A machine on which `/usr/local/bin/azci` belongs to root, and `/home/ada` to a user.
+fn as_installed(path: &Path) -> io::Result<Stood> {
+    let entry = if path.ends_with("azci") { Entry::File } else { Entry::Folder };
+    Ok(Stood { entry, owner: if path.starts_with("/home/ada") { 1000 } else { 0 }, mode: 0o755 })
+}
 
 /// A folder that stands for `/` of an Ubuntu where a program needs a profile to make namespaces and users may give out no processors.
 fn ubuntu(name: &str) -> Scratch {
@@ -54,7 +60,7 @@ fn goes(root: &Path, user: &str, uid: u32, way: Way, broken: &str) -> (Result<Ve
         Ok(())
     };
     let mut say = |line: &str| said.push_str(&format!("{line}\n"));
-    let mut machine = Machine { root, user, uid, program: AZCI, patience: Duration::ZERO, run: &mut run, say: &mut say };
+    let mut machine = Machine { root, user, uid, program: AZCI, look: &as_installed, patience: Duration::ZERO, run: &mut run, say: &mut say };
     let end = match way {
         Way::Make => machine.make().map(|()| Vec::new()),
         Way::TakeBack => machine.take_back(),
@@ -96,6 +102,45 @@ fn the_way_back_leaves_the_machine_as_it_was() {
     // there is nothing left to take
     assert_eq!(taken(&root, "ada", 1000), [Taken::NeverMade, Taken::NeverMade, Taken::NeverMade]);
     assert_eq!(tree(&root), before);
+}
+
+/// A profile gives its right to whatever lies at the path: a program that the user can write or swap gets none, and the machine stays as it is.
+#[test]
+fn a_program_that_somebody_else_than_root_can_write_or_swap_gets_no_profile() {
+    let root = ubuntu("whose-program");
+    let before = tree(&root);
+    let make = |program: &str, look: &dyn Fn(&Path) -> io::Result<Stood>| {
+        let mut run = |words: &[String]| -> Result<(), String> { panic!("{words:?} ran") };
+        let mut say = |line: &str| assert!(line.is_empty(), "{line}");
+        Machine { root: &root, user: "ada", uid: 1000, program, look, patience: Duration::ZERO, run: &mut run, say: &mut say }.make().unwrap_err()
+    };
+    let why = make("/home/ada/.local/bin/azci", &as_installed);
+    assert!(why.starts_with("/home/ada/.local/bin/azci: ") && why.contains("belongs to the user 1000") && why.contains("/usr/local/bin"), "{why}");
+    let but = |at: &'static str, stood: Stood| move |path: &Path| if path == Path::new(at) { Ok(stood) } else { as_installed(path) };
+    let (file, folder) = (Stood { entry: Entry::File, owner: 0, mode: 0o755 }, Stood { entry: Entry::Folder, owner: 0, mode: 0o755 });
+    // the file, its folder, one further up: each alone is enough
+    for (at, stood, says) in [
+        (AZCI, Stood { owner: 1000, ..file }, "belongs to the user 1000"),
+        (AZCI, Stood { mode: 0o775, ..file }, "0775"),
+        (AZCI, Stood { entry: Entry::Other, ..file }, "is no file"),
+        ("/usr/local/bin", Stood { mode: 0o777, ..folder }, "0777"),
+        ("/usr/local/bin", Stood { mode: 0o1777, ..folder }, "1777"),
+        ("/usr/local/bin", Stood { entry: Entry::Other, ..folder }, "is no folder"),
+        ("/usr/local", Stood { owner: 1001, ..folder }, "belongs to the user 1001"),
+    ] {
+        let why = make(AZCI, &but(at, stood));
+        assert!(why.contains(&format!("{at} ")) && why.contains(says), "{at}: {why}");
+    }
+    let why = make(AZCI, &|_| Err(io::Error::from(io::ErrorKind::PermissionDenied)));
+    assert!(why.contains("cannot be read"), "{why}");
+    assert_eq!(tree(&root), before);
+    // where the system asks for no profile, the place of the program gives no right
+    fs::write(root.join("proc/sys/kernel/apparmor_restrict_unprivileged_userns"), "0\n").unwrap();
+    let mut said = String::new();
+    let (mut run, mut say) = (|_: &[String]| Ok(()), |line: &str| said.push_str(line));
+    let made = Machine { root: &root, user: "ada", uid: 1000, program: "/home/ada/.local/bin/azci", look: &as_installed, patience: Duration::ZERO, run: &mut run, say: &mut say }.make();
+    assert_eq!(made, Ok(()));
+    assert!(!said.contains("namespaces") && !root.join(PROFILE).exists(), "{said}");
 }
 
 #[test]

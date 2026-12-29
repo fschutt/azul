@@ -2,9 +2,10 @@
 //! `azci native box --undo` takes it back.
 //!
 //! Ubuntu lets a program without rights make namespaces only when AppArmor has a profile for it: the profile names this azci, for the user who
-//! called sudo, and nothing else. Whatever lies at that path has the right, and what it starts can have it too: programs of the user that may write
-//! there could make namespaces, as on any machine without this rule of Ubuntu. The other two are settings of systemd: the services of the user go on when nobody is logged in, and the user may
-//! give out the processors. Each change is said before it is made, and what is there already is left alone.
+//! called sudo, and nothing else. Whatever lies at that path has the right, and what it starts can have it too. So azci has to lie where only root
+//! writes (`/usr/local/bin`): for a program that somebody else could write or swap there is no profile ([`of_root_alone`]). The other two are settings
+//! of systemd: the services of the user go on when nobody is logged in, and the user may give out the processors. Each change is said before it is
+//! made, and what is there already is left alone.
 //!
 //! Both ways read one table ([`CHANGES`], [`Machine::row`]). A note of root ([`NOTES`]) says for each user what azci made and with which text, and what was there before: it is
 //! written before the change, so that a line that breaks off can be taken back too. The way back goes from the last change to the first and touches
@@ -189,6 +190,65 @@ fn plain(program: &Path) -> Result<&str, String> {
         .ok_or_else(|| format!("{}: AppArmor has a meaning of its own for a sign in this path; put azci into another folder", program.display()))
 }
 
+/// What stands at a path: no link is followed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    File,
+    Folder,
+    /// A link, or something else that is neither.
+    Other,
+}
+
+/// An entry, whose it is, and its mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stood {
+    entry: Entry,
+    owner: u32,
+    mode: u32,
+}
+
+/// Reads what stands at a path of this machine.
+fn stood(path: &Path) -> io::Result<Stood> {
+    let meta = fs::symlink_metadata(path)?;
+    let entry = if meta.is_file() {
+        Entry::File
+    } else if meta.is_dir() {
+        Entry::Folder
+    } else {
+        Entry::Other
+    };
+    #[cfg(unix)]
+    let (owner, mode) = (std::os::unix::fs::MetadataExt::uid(&meta), std::os::unix::fs::MetadataExt::mode(&meta) & 0o7777);
+    // only Linux gets here
+    #[cfg(not(unix))]
+    let (owner, mode) = (u32::MAX, 0o777);
+    Ok(Stood { entry, owner, mode })
+}
+
+/// Whether nobody but root can write the program or put another one in its place: the file and each folder above it belong to root, no group and nobody else
+/// writes there, and none of them is a link. What cannot be read is refused.
+fn of_root_alone(program: &Path, look: &dyn Fn(&Path) -> io::Result<Stood>) -> Result<(), String> {
+    let refused = |why: String| {
+        Err(format!(
+            "{}: AppArmor would give the right to make namespaces to whatever lies at this path, and {why}. Put azci into a folder in which only root writes, for example /usr/local/bin, and start it there",
+            program.display()
+        ))
+    };
+    for (at, part) in program.ancestors().enumerate() {
+        let wanted = if at == 0 { Entry::File } else { Entry::Folder };
+        let shown = part.display();
+        match look(part) {
+            Err(e) => return refused(format!("{shown} cannot be read ({e})")),
+            Ok(Stood { entry, .. }) if entry != wanted => return refused(format!("{shown} is no {}", if at == 0 { "file" } else { "folder" })),
+            Ok(Stood { owner, .. }) if owner != 0 => return refused(format!("{shown} belongs to the user {owner}")),
+            // the sticky bit of /tmp is no help: a new entry there can be anybody's
+            Ok(Stood { mode, .. }) if mode & 0o022 != 0 => return refused(format!("others than root write in {shown} (mode {mode:04o})")),
+            Ok(_) => {}
+        }
+    }
+    Ok(())
+}
+
 fn run(words: &[String]) -> Result<(), String> {
     let out = Command::new(&words[0]).args(&words[1..]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", words[0]))?;
     if out.status.success() { Ok(()) } else { Err(format!("{}: {}", words.join(" "), String::from_utf8_lossy(&out.stderr).trim())) }
@@ -230,6 +290,8 @@ struct Machine<'a> {
     user: &'a str,
     uid: u32,
     program: &'a str,
+    /// What stands at a path of the machine: for the program, whose folders are those of the machine in a test too.
+    look: &'a dyn Fn(&Path) -> io::Result<Stood>,
     patience: Duration,
     run: &'a mut dyn FnMut(&[String]) -> Result<(), String>,
     say: &'a mut dyn FnMut(&str),
@@ -300,13 +362,16 @@ impl Machine<'_> {
         }
     }
 
-    fn stands(&self, row: &Row, note: &Note) -> Result<Stands, String> {
-        let needed = match row.change {
+    fn is_needed(&self, change: Change) -> Result<bool, String> {
+        Ok(match change {
             Change::Namespaces => text_of(&self.at(RESTRICTED))?.is_some_and(|text| text.trim() == "1"),
             Change::Lingering => true,
             Change::Processors => !self.given()?.split_whitespace().any(|name| name == "cpu"),
-        };
-        if !needed {
+        })
+    }
+
+    fn stands(&self, row: &Row, note: &Note) -> Result<Stands, String> {
+        if !self.is_needed(row.change)? {
             return Ok(Stands::NotNeeded);
         }
         Ok(match (text_of(&row.file)?, &row.text) {
@@ -328,6 +393,10 @@ impl Machine<'_> {
     }
 
     fn make(&mut self) -> Result<(), String> {
+        // before the first change: a machine that is half ready helps nobody
+        if self.is_needed(Change::Namespaces)? {
+            of_root_alone(Path::new(self.program), self.look)?;
+        }
         let file = self.note_file();
         let mut note = self.note(&file)?.unwrap_or(Note { user: self.user.to_string(), changes: Vec::new() });
         put(&file, &note.text())?;
@@ -475,8 +544,8 @@ fn exit_of(all: &[(Change, Taken)]) -> u8 {
 pub enum For {
     /// The one that runs now.
     This,
-    /// The one at this path: root runs a copy of its own, since the user may write the file there. The path is taken as it stands, so that a link that
-    /// the user puts there gives no right to another program.
+    /// The one at this path: root runs a copy of its own, since the user may write the file there. The path is taken as it stands, and a link on the way is
+    /// refused where the program needs a profile ([`of_root_alone`]).
     At(PathBuf),
 }
 
@@ -510,7 +579,7 @@ pub fn command(way: Way, program: For) -> Result<u8, String> {
     let user = std::env::var("SUDO_USER").ok().filter(|user| !user.is_empty() && user != "root" && !user.starts_with(['.', '-']) && user.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)));
     let uid = std::env::var("SUDO_UID").ok().and_then(|uid| uid.parse::<u32>().ok()).filter(|uid| *uid != 0);
     let (Some(user), Some(uid)) = (user, uid) else { return Err("start it with sudo as the user whose jobs run here: it is for that user".to_string()) };
-    let mut machine = Machine { root: Path::new("/"), user: &user, uid, program: plain(&own)?, patience: PATIENCE, run: &mut run, say: &mut |text| crate::say(text) };
+    let mut machine = Machine { root: Path::new("/"), user: &user, uid, program: plain(&own)?, look: &stood, patience: PATIENCE, run: &mut run, say: &mut |text| crate::say(text) };
     match way {
         Way::Make => {
             machine.make()?;

@@ -369,7 +369,8 @@ fn cleanup_stage(ssh: &dyn SshTransport, target: &Target, stage: &str) {
 }
 
 /// What root runs once for `account`, after the program was put into its folder: `azci native box`. The account can write that folder, so root runs
-/// nothing out of it: it takes a copy into a folder that only root opens, and runs the copy when its digest is the one of the signed program.
+/// nothing out of it: it takes a copy into a folder that only root opens, and runs the copy when its digest is the one of the signed program. Where
+/// AppArmor asks for a profile, the copy refuses one for a program that the account can write, and its words come back.
 pub fn box_script(account: &str, want_sha384: &str) -> String {
     format!(
         "set -eu\n\
