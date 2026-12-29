@@ -8,7 +8,7 @@
 //! replace_keeping}` is the one way: staged beside the name, synced, checked against what the name
 //! must still hold, renamed, the folder synced. This gate keeps the raw calls out of the four
 //! storage crates' shipped code: `fs::rename`, `fs::copy`, `File::create`, `fs::write` and a
-//! `.create(true)` / `.create_new(true)` open. The descriptor-relative primitives of `beneath.rs`
+//! `.create(true)` / `.create_new(true)` open. The descriptor-relative primitives of `libs/beneath`
 //! are where they live - `durable.rs` itself is inside the roots and has none: it is built on
 //! those primitives.
 //!
@@ -31,6 +31,10 @@ use azul_srcgate::{calls, Allow, Budget, Gate, Located, Orphans, Root, Rule};
 const RAW: &str = "raw-write";
 
 const ROOTS: &[Root] = &[
+    Root {
+        dir: "libs/beneath/src",
+        min_files: 8,
+    },
     Root {
         dir: "libs/storage/src",
         min_files: 80,
@@ -113,7 +117,7 @@ const ALLOWED: &[Allow] = &[
     ),
     // ---- the one module of the descriptor-relative primitives ----
     Allow::exactly(
-        "libs/storage/src/beneath.rs",
+        "libs/beneath/src/root.rs",
         RAW,
         3,
         "the primitives durable.rs is built on: the path-based `create_new` of a system with no \
@@ -122,12 +126,12 @@ const ALLOWED: &[Allow] = &[
          renames of a system that is neither Unix nor Windows (Windows renames through win.rs)",
     ),
     Allow::exactly(
-        "libs/storage/src/win.rs",
+        "libs/beneath/src/win.rs",
         RAW,
         1,
-        "Windows: the rename beneath.rs asks for is MoveFileExW written through; a replace that \
+        "Windows: the rename root.rs asks for is MoveFileExW written through; a replace that \
          is refused for access (a read-only target) falls back to std's rename, which replaces \
-         it - the same primitive as beneath.rs, one call",
+         it - the same primitive as root.rs, one call",
     ),
     // ---- A. a file that IS a token: a lock, an append-only log, a marker ----
     Allow::exactly(

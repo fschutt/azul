@@ -36,6 +36,8 @@ unicode-normalization = "0.1"
 azlin-contract = { path = "../contract" }
 # Runs `git index-pack` and the keychain tool of macOS: a time limit, caps, and the end of what they started.
 azlin-run-program = { path = "../run-program" }
+# Files below an opened folder, and what std does not tell on Windows.
+azlin-beneath = { path = "../beneath" }
 # The one crypto crate: the member wrap of the drive key is sealed to a member's suite 3 key with it
 # (`seal_to`, `open`), and the version 1 files of before are read through its `compat` reader. Plain Rust,
 # no libazul; already in the tree through azlin-drop.
@@ -131,19 +133,6 @@ azlin-drop = { path = "../drop", default-features = false, features = ["os-rng"]
 # a link (src/beneath.rs). libc 0.2.189 is in Cargo.lock already.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-# Windows: what std does not tell - a file's identity (the volume serial number and the file index),
-# its change time, the free space and the file system of a disk, a rename written through, an
-# owner-only access list (src/win.rs). windows-sys 0.61.2 is in Cargo.lock already (tempfile,
-# tracing-subscriber and turso use it); only the Windows build of this crate names it.
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", default-features = false, features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_Storage_FileSystem",
-    "Win32_System_Threading",
-] }
 
 [dev-dependencies]
 # The tests' DOCX (deflated ZIP members) and their CRC-32s; both already in Cargo.lock (zip, lepton_jpeg).

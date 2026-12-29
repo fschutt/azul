@@ -119,8 +119,8 @@ pub fn bind_unix_socket(
 
 /// Makes the chain `levels` deep of folders called `name` under `top` with `openat` (the path of the
 /// deep ones is past what a path-based call takes), calling `each(level, folder)` on the way down: a
-/// test's tree for the walks that must not recurse. The folders are made by the walk that makes (the
-/// crate's own `Dir::make_child`), which no code outside this crate and its tests can reach.
+/// test's tree for the walks that must not recurse. The folders are made by the walk that makes (`Dir::make_child`),
+/// whose every use `names_gate` counts.
 ///
 /// # Panics
 ///
@@ -207,6 +207,7 @@ pub fn age_record_to(folder: &Path, name: &str, time: std::time::SystemTime) {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
+        // drop: the test has said its result; what cannot be removed stays in the temporary folder of the system
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
