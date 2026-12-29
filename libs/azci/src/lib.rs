@@ -1074,10 +1074,10 @@ fn on_node(store: &Store, node: &node::Node, args: &[String], given: &secrets::G
             if run.json || run.and_wait || run.attach || run.out.is_some() {
                 return Err("--json, --and-wait, --attach and --out are for a job on this machine or on a member of the mesh: on an ssh node `azci run` prints the code, and `azci wait CODE --node NAME` waits".to_string());
             }
-            update::refresh(store, node);
             run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
             // unsealed here: the node needs no key. Before anything is sent: a node that may not see them gets no job
             let secrets = secrets_of(&run.wanted, Some(&node.name))?;
+            update::refresh(store, node);
             tool_use::give(node, store, &run.spec.tools)?;
             let code = node::run(node, &run.spec, &secrets).map_err(|why| update::after_failure(store, &node.name, why))?;
             say(&code);
