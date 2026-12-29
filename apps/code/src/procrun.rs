@@ -16,14 +16,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_run_program::{End, Env, Output, Program, Run, Stop, Time};
+use azlin_run_program::{End, Env, Output, Program, Ran, Run, Stop, Time};
 use azul::{
     callbacks::{CallbackInfo, RefAny, WriteBackCallbackType},
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
 };
 
 use azlin_foreign_folder::formatter::{formatted, Job, NoRun};
-use azlin_run_program::Ran;
 
 use crate::linereader::read_lines;
 
