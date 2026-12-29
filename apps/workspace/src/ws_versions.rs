@@ -17,12 +17,12 @@ use azworkspace_core::{
     installs::{Program, ProgramRecord},
     known::Read,
     mesh::UpdateState,
-    upgrade::{self, CardLine, Freshness, Refresh, RefreshState, Restart, Updates, UpgradeCard, UpgradeState},
+    upgrade::{self, CardLine, Freshness, Refresh, RefreshState, Restart, Updates, UpgradeCard, UpgradeState, Version},
     words::Words,
 };
 
 use crate::{
-    ws::{Releases, Ws},
+    ws::{Releases, VersionsLook, Ws},
     ws_actions::Act,
     ws_domains,
     ws_lines::{Line, Place},
@@ -94,12 +94,17 @@ fn now() -> i64 {
     i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX)
 }
 
-/// The line of a server whose mail program has known holes, from the last look or from the version that is saved.
-pub(crate) fn security_of(ws: &Ws, server: &Server) -> Option<CardLine> {
-    let looked = ws.versions.iter().find(|look| look.server == server.id).and_then(|look| look.facts.as_ref().ok()).and_then(|facts| match facts.stalwart {
+/// The version of the mail program that a look found.
+pub(crate) fn stalwart_of(look: &VersionsLook) -> Option<Version> {
+    match look.facts.as_ref().ok()?.stalwart {
         Read::Known(version) => Some(version),
         Read::NotThere | Read::NotKnown(_) => None,
-    });
+    }
+}
+
+/// The line of a server whose mail program has known holes, from the last look or from the version that is saved.
+pub(crate) fn security_of(ws: &Ws, server: &Server) -> Option<CardLine> {
+    let looked = ws.versions.iter().find(|look| look.server == server.id).and_then(stalwart_of);
     let saved = || server.install.version.as_deref().filter(|_| server.roles.contains(&ServerRole::Mail)).and_then(upgrade::parse_version);
     let installed = looked.or_else(saved)?;
     upgrade::security_line(&ws.services.approved, installed)

@@ -494,7 +494,7 @@ mod tests {
         // `set -m`: the shell gives each program a group of its own, as it does for a person
         let script = "set -m; sleep 1; read line; exit 0".to_string();
         let shell = Some(("/bin/sh".to_string(), vec!["-c".to_string(), script]));
-        let session = Session::spawn("test", shell, None, GridSize::new(20, 3), 10).unwrap();
+        let session = Session::spawn_for("test", shell, None, GridSize::new(20, 3), 10).unwrap();
         let until = |wanted: Option<&str>| {
             let end = Instant::now() + Duration::from_secs(20);
             while session.foreground_job().as_deref() != wanted {

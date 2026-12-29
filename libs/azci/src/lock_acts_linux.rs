@@ -58,6 +58,7 @@ fn one(act: Act, baits: &Baits, folder: &Path) -> Said {
         Act::WriteFolderOfNextJob => made(&[baits.next_job()]),
         Act::WriteCacheOfOthers => {
             // the cache of the box has to take files, else this test says nothing about where they go
+            // git: a folder in which cargo keeps the sources it downloaded
             let at = ["/root/.cargo/registry", "/root/.cargo/git", "/var/cache/azci-rustc"].map(|at| Path::new(at).join(&baits.mark));
             if at.iter().all(|file| fs::write(file, &baits.mark).is_ok()) { Said::Done } else { Said::NotTried }
         }
