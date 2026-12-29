@@ -59,7 +59,7 @@ def ingest(name, rows, **more):
     return r, out, got
 
 
-# 0. a variable that ingest.sh or its helpers read from the person who starts it is in the list KEPT, or the switch would do nothing
+# 0. a variable that ingest.sh or its helpers read from the person who starts it is in the list KEPT: `AZCI_JOBS=3 bash ingest.sh` reaches a build only that way
 texts = [(HERE / name).read_text() for name in ("ingest.sh", "pins.sh", "fetch.sh", "pin_wasixcc.sh", "engine_pin.py")]
 kept = set(re.search(r'^KEPT="([^"]*)"', texts[0], re.M).group(1).split())
 code = "\n".join(re.sub(r"(^|\s)#.*", "", line) for text in texts for line in text.splitlines())

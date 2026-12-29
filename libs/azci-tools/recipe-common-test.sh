@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # recipe-common-test.sh: what fetch.sh and recipe-common.sh do when something goes wrong. `bash libs/azci-tools/recipe-common-test.sh`; bash 3.2 or
-# newer, python3 and curl; nothing leaves this computer: a small server on 127.0.0.1 gives whole files, cut ones and errors.
+# newer, python3 and curl; it talks only to a small server on 127.0.0.1, which gives whole files, cut ones and errors.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/azlin-recipe-test.XXXXXX")"
