@@ -441,7 +441,7 @@ fn the_configuration_check_names_each_problem_and_its_fix() {
 fn the_configuration_check_tells_whether_the_rule_can_be_met() {
     let seed = Seed([6; 32]);
     let inv = t640(&seed);
-    let mut map = ClusterMap::first("eu1", Rule::ONE_SERVER, 0);
+    let mut map = crate::placement::fixture::first("eu1", Rule::ONE_SERVER, 0);
     map.dcs.push(Dc {
         id: 1,
         name: "ams1".into(),
@@ -451,10 +451,7 @@ fn the_configuration_check_tells_whether_the_rule_can_be_met() {
         id: 4,
         dc: 1,
         name: "ams1-s1".into(),
-        sign_pubkey: String::new(),
-        state: Default::default(),
-        cluster_addr: String::new(),
-        public_url: String::new(),
+        ..crate::placement::fixture::server(4, 1)
     });
     for (i, d) in inv.data_disks().take(5).enumerate() {
         map.disks.push(Disk {
@@ -494,7 +491,7 @@ fn the_configuration_check_tells_whether_the_rule_can_be_met() {
 }
 
 fn gate_map(seed: &Seed) -> ClusterMap {
-    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 0);
+    let mut m = crate::placement::fixture::first("eu1", Rule::ONE_SERVER, 0);
     m.dcs.push(Dc {
         id: 1,
         name: "ams1".into(),
@@ -505,9 +502,7 @@ fn gate_map(seed: &Seed) -> ClusterMap {
         dc: 1,
         name: "s4".into(),
         sign_pubkey: crate::b64(seed.identity().verifying_key().as_bytes()),
-        state: Default::default(),
-        cluster_addr: String::new(),
-        public_url: String::new(),
+        ..crate::placement::fixture::server(4, 1)
     });
     m.disks.push(Disk {
         id: 1,

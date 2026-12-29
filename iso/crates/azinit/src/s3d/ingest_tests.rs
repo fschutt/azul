@@ -28,7 +28,7 @@ fn key() -> SigningKey {
 
 /// One server (id 1) with disks 1..=12 in one datacenter, signing with [`key`].
 fn map() -> ClusterMap {
-    let mut m = ClusterMap::first("test", Rule::ONE_SERVER, 0);
+    let mut m = azlin_proto::placement::fixture::first("test", Rule::ONE_SERVER, 0);
     m.epoch = 1;
     m.dcs.push(Dc {
         id: 1,
@@ -40,9 +40,8 @@ fn map() -> ClusterMap {
         dc: 1,
         name: "s1".into(),
         sign_pubkey: azlin_proto::b64(key().verifying_key().as_bytes()),
-        state: Default::default(),
         cluster_addr: "127.0.0.1:1".into(),
-        public_url: String::new(),
+        ..azlin_proto::placement::fixture::server(1, 1)
     });
     for id in 1..=12 {
         m.disks.push(Disk {
@@ -54,7 +53,7 @@ fn map() -> ClusterMap {
             weight_milli: 1000,
         });
     }
-    m.meta_voters = vec![1];
+    m.meta_eligible = vec![1];
     m
 }
 
@@ -682,7 +681,7 @@ fn server_key(server: u32) -> SigningKey {
 /// signing with [`server_key`]. The stage-0 map above is one server with a limit of six: no limit
 /// binds there, so two positions that go around their homes cannot break one.
 fn three_dcs() -> ClusterMap {
-    let mut m = ClusterMap::first("test", Rule::THREE_DCS, 0);
+    let mut m = azlin_proto::placement::fixture::first("test", Rule::THREE_DCS, 0);
     m.epoch = 1;
     let (mut server, mut disk) = (0u32, 0u32);
     for dc in 1..=3u32 {
@@ -698,9 +697,8 @@ fn three_dcs() -> ClusterMap {
                 dc,
                 name: format!("s{server}"),
                 sign_pubkey: azlin_proto::b64(server_key(server).verifying_key().as_bytes()),
-                state: Default::default(),
                 cluster_addr: format!("127.0.0.{server}:1"),
-                public_url: String::new(),
+                ..azlin_proto::placement::fixture::server(server, dc)
             });
             for _ in 0..3 {
                 disk += 1;
@@ -715,7 +713,7 @@ fn three_dcs() -> ClusterMap {
             }
         }
     }
-    m.meta_voters = vec![1];
+    m.meta_eligible = vec![1];
     m
 }
 

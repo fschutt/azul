@@ -10,6 +10,8 @@ description = "Azlin Storage: types shared by the node, the token server, ctl an
 [dependencies]
 # the error codes (errors.rs re-exports them) and the ids the apps and the services share
 azlin-contract = { workspace = true }
+# the signed map of a cluster (placement/ re-exports it): the crate that the apps read it with as well
+azlin-cluster-map = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 postcard = { workspace = true }
@@ -55,7 +57,7 @@ zeroize = "1"
 approvals = ["dep:p256", "dep:azlin-pair"]
 shares = []
 # the tests' pins (src/pins.rs, ARCH27 RF12): the crates turn it on in their dev-dependencies only
-pins = []
+pins = ["azlin-cluster-map/fixtures"]
 # The admin documents (src/admin_doc.rs) refuse a field their type does not have: azctl's `dev`
 # (the harness) and the tests, so a node and a type that drifted apart show; a shipped azctl passes
 # such a field over, so it reads the nodes of the release before and after it during a rollout.
@@ -65,6 +67,10 @@ strict-docs = []
 # `dev` features of azinit and azctl and by nothing that ships; `ar3_4_no_shipped_build_has_mutants`
 # reads every manifest and every image command line.
 mutants = []
+
+[dev-dependencies]
+# the keys and maps made up for tests
+azlin-cluster-map = { workspace = true, features = ["fixtures"] }
 
 # wasm32-unknown-unknown (the Workers): both getrandom generations need the JavaScript backend; 0.3 also
 # needs `--cfg getrandom_backend="wasm_js"`, set in workers/*/.cargo/config.toml.

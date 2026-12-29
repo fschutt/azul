@@ -6,69 +6,10 @@
 use sha2::{Digest, Sha256};
 
 use crate::placement::draw::{cost, neg_log2_q32, LEVEL_DISK};
-use crate::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server, ZERO_HASH};
+pub use crate::placement::fixture::{even, grid};
+use crate::placement::map::{ClusterMap, DiskState, Rule};
 use crate::placement::place::{Placement, Placer};
-use crate::placement::{pg_of, PG_BITS, PG_COUNT};
-
-/// A test map: `n_dc` datacenters of `n_srv` servers of `n_disk` disks, ids counting from 1 in
-/// that order. `disk(k)` gives disk k's capacity, state and weight_milli.
-pub fn grid(
-    n_dc: u32,
-    n_srv: u32,
-    n_disk: u32,
-    rule: Rule,
-    disk: impl Fn(u32) -> (u32, DiskState, u32),
-) -> ClusterMap {
-    let mut m = ClusterMap {
-        cluster: "test".into(),
-        epoch: 1,
-        prev: ZERO_HASH.into(),
-        created_at: 0,
-        pg_bits: PG_BITS,
-        rule,
-        dcs: Vec::new(),
-        servers: Vec::new(),
-        disks: Vec::new(),
-        meta_voters: Vec::new(),
-    };
-    let (mut sid, mut kid) = (0u32, 0u32);
-    for d in 1..=n_dc {
-        m.dcs.push(Dc {
-            id: d,
-            name: format!("dc{d}"),
-            metro: String::new(),
-        });
-        for _ in 0..n_srv {
-            sid += 1;
-            m.servers.push(Server {
-                id: sid,
-                dc: d,
-                name: format!("s{sid}"),
-                sign_pubkey: String::new(),
-                state: Default::default(),
-                cluster_addr: format!("10.0.0.{sid}:9001"),
-                public_url: String::new(),
-            });
-            for _ in 0..n_disk {
-                kid += 1;
-                let (capacity_gb, state, weight_milli) = disk(kid);
-                m.disks.push(Disk {
-                    id: kid,
-                    server: sid,
-                    tag: format!("t{kid}"),
-                    capacity_gb,
-                    state,
-                    weight_milli,
-                });
-            }
-        }
-    }
-    m
-}
-
-pub fn even(_: u32) -> (u32, DiskState, u32) {
-    (16_000, DiskState::In, 1000)
-}
+use crate::placement::{pg_of, PG_COUNT};
 
 /// 16 and 12 TB alternating; disk 5 draining; disk 9 at half weight.
 pub fn mixed(k: u32) -> (u32, DiskState, u32) {

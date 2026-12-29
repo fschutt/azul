@@ -147,7 +147,7 @@ pub fn warnings(map: &ClusterMap, s: &Survival) -> Vec<String> {
     if s.relaxed_groups > 0 {
         w.push(format!(
             "{} groups are placed under a loosened rule ({} per server, {} per datacenter allowed by the rule): something is out",
-            s.relaxed_groups, map.rule.max_per_server, map.rule.max_per_dc
+            s.relaxed_groups, map.rule().max_per_server, map.rule().max_per_dc
         ));
     }
     if !s.survives_server {

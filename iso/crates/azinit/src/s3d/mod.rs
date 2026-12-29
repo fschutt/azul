@@ -2276,9 +2276,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     )
     .with_trust(anchors, pins, overlap)
     .allow_tofu_as_built()
-    .with_map(Arc::new(map::MapState::load_as_built(
+    .with_map(Arc::new(map::MapState::load(
         &cfg.map.cluster,
-        map::anchors(&cfg.map.keys),
+        cfg.map.root,
+        kind(),
         Some(home.dir().to_path_buf()),
     )));
     // K5-6: a state file that exists but does not read is never taken as empty (forgotten
@@ -2525,8 +2526,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
             control.map().cloned().unwrap_or_else(|| {
                 Arc::new(map::MapState::load(
                     &cfg.map.cluster,
-                    Vec::new(),
-                    false,
+                    None,
+                    BuildKind::Release,
                     None,
                 ))
             }),

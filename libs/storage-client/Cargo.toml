@@ -21,6 +21,8 @@ path = "src/lib.rs"
 azlin-cbor = { path = "../cbor" }
 # A signed restore, the one exception of the head guard.
 azlin-chain = { path = "../chain" }
+# Which servers there are, and which of them hold a pack.
+azlin-cluster-map = { path = "../cluster-map" }
 azlin-content = { path = "../content" }
 azlin-contract = { path = "../contract" }
 azlin-creds = { path = "../creds" }

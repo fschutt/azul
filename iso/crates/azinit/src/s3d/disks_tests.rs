@@ -72,7 +72,7 @@ fn a_report_after_the_rebalance_ended_keeps_its_final_figures() {
 #[test]
 fn x_delta_node_data_7_a_map_places_the_disks_in_or_draining_of_the_server() {
     use azlin_proto::placement::{Disk, Rule};
-    let mut m = ClusterMap::first("t", Rule::THREE_DCS_ONE_SERVER, 0);
+    let mut m = azlin_proto::placement::fixture::first("t", Rule::THREE_DCS_ONE_SERVER, 0);
     for (id, server, state) in [
         (1, 1, DiskState::In),
         (2, 1, DiskState::Draining),

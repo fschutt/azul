@@ -1274,16 +1274,13 @@ mod tests {
     /// server is the whole cluster, with nobody to count it down or rebuild for it.
     #[test]
     fn the_gate_puts_a_server_into_maintenance_from_two_servers_on() {
-        use azlin_proto::placement::map::{ClusterMap, Rule, Server, ServerState};
-        let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 0);
+        use azlin_proto::placement::map::{Rule, Server, ServerState};
+        let mut m = azlin_proto::placement::fixture::first("eu1", Rule::ONE_SERVER, 0);
         let server = |id: u32| Server {
             id,
             dc: 1,
             name: format!("s{id}"),
-            sign_pubkey: String::new(),
-            state: Default::default(),
-            cluster_addr: String::new(),
-            public_url: String::new(),
+            ..azlin_proto::placement::fixture::server(id, 1)
         };
         m.servers.push(server(1));
         assert!(!needs_maintenance(&m));

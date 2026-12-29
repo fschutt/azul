@@ -1,9 +1,11 @@
-//! The cluster map as a node sees it. Every control poll reads the operator's map keys and the
-//! newest signed maps of the node's cluster from Turso, checks them (a trusted map key, the
-//! epoch, the hash chain: `azlin_proto::placement::sign::accept`), and keeps the newest good one
-//! in the state home with its epoch and hash. Deleting rows in Turso therefore cannot roll a
-//! node back, a forged or forked map is refused with an event, and a node without Turso keeps
-//! the map it has. Placement uses it from the store and metadata phases on.
+//! The cluster map as a node sees it. Every control poll reads the operator's map keys and the newest signed maps of the node's cluster
+//! from Turso and checks them: a map key that the cluster's root key vouches for, both of its signatures, the epoch, the hash chain
+//! (`azlin_cluster_map::sign`). The newest good map is kept in the state home with its epoch and its hash, so deleting rows in Turso, or
+//! restoring that database from an old backup, brings no older map back, also not after a restart. A forged or a forked map is refused
+//! with an event, and a node without Turso keeps the map it has.
+//!
+//! **"No map" and "the map cannot be read" are two answers** ([`Held`], [`MapState::signed`]). A cluster without a map writes the way one
+//! server does; a node that had a map and lost its copy waits for it instead.
 #![cfg_attr(
     not(test),
     deny(
@@ -21,23 +23,27 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+use azlin_known::{Read as Known, Why};
 use azlin_proto::args;
-use azlin_proto::control::rows;
-use azlin_proto::master::{self, GenerationRow, Pin, Trust};
 use azlin_proto::outcome::Read;
+use azlin_proto::placement::names::RootId;
+use azlin_proto::placement::open::{SignedMap, SignedSeeds};
+use azlin_proto::placement::rows::{key_row, map_row, POLL_BUDGET, POLL_ROWS};
 use azlin_proto::placement::sign::{
-    self, MapMemory, MapRefusal, MapRow, MAX_BODY, POLL_BUDGET, POLL_ROWS,
+    self, key_trust, KeyRow, MapMemory, MapRefusal, MapRow, MapTrust, MAX_BODY,
 };
 use azlin_proto::placement::ClusterMap;
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use super::control::read_json_state;
+use super::BuildKind;
 use crate::util::http::ControlClient;
 use azlin_proto::units::UnixSecs;
 
 /// The map this node took last and its memory, in the state home.
 pub const MAP_FILE: &str = "cluster-map.json";
-/// The map keys trusted on first use (dev builds without anchors only).
+/// The root key that a dev build kept because it saw it first.
 pub const MAP_PINS_FILE: &str = "map-trust.json";
 /// The map-key rows this node trusted, so deleting a newer key's row cannot bring back an older
 /// key.
@@ -49,33 +55,129 @@ const MAX_KEY_ROWS: usize = 64;
 /// over (a refusal is logged again at most once per this many others).
 const MAX_LOGGED: usize = 256;
 
+/// Bytes that a node hands out as they are: whoever gets them checks them himself (`azlin_cluster_map::open`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signed {
+    pub epoch: u64,
+    pub bytes: Bytes,
+}
+
 /// The map in use.
 #[derive(Debug, Clone)]
 pub struct Current {
     /// The signed row as Turso had it (what the cache file keeps).
     pub row: MapRow,
+    /// The map key that signed it, with the root's word for that key.
+    pub key: KeyRow,
     /// Its map, parsed and checked.
     pub map: ClusterMap,
     /// Its epoch and hash: what nothing older or forked may replace.
     pub memory: MapMemory,
+    /// For a caller with a credential.
+    pub signed: Arc<Signed>,
+    /// For a caller without one.
+    pub seeds: Arc<Signed>,
+}
+
+impl Current {
+    /// `map` is the one in `row`, checked before; `key` is the row of the key that signed it.
+    ///
+    /// # Errors
+    /// The signed bytes would be longer than anybody reads.
+    pub fn of(row: MapRow, map: ClusterMap, key: KeyRow) -> Result<Current, String> {
+        let hand = |bytes: Vec<u8>| {
+            Arc::new(Signed {
+                epoch: map.epoch,
+                bytes: bytes.into(),
+            })
+        };
+        let signed = SignedMap::of(&row, &key).to_bytes().map(hand);
+        let seeds = SignedSeeds::of(&row, &map, &key).to_bytes().map(hand);
+        let signed = signed.map_err(|e| e.to_string())?;
+        let seeds = seeds.map_err(|e| e.to_string())?;
+        let memory = MapMemory::of(&row, &map);
+        Ok(Current {
+            row,
+            key,
+            map,
+            memory,
+            signed,
+            seeds,
+        })
+    }
+}
+
+/// What a node has of the cluster's map.
+#[derive(Debug, Clone)]
+pub enum Held {
+    /// It never took one.
+    NoMap,
+    /// It took one, and its own copy does not hold up any more: the disk changed it, or the root in node.toml is another one. What is
+    /// left is enough to refuse everything older. The same map counts again as soon as the database lists it.
+    OnlyMemory {
+        memory: MapMemory,
+        why: String,
+    },
+    Map(Arc<Current>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MapFile {
-    /// The file's format version.
-    v: u32,
     /// The epoch and hash taken last; kept even when the row no longer checks out.
     memory: MapMemory,
     /// The row itself, so a restart without Turso serves the same map.
     row: MapRow,
+    /// The key that signed it, so that the copy is checked at the start like any other map.
+    key: KeyRow,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct PinsFile {
-    /// The file's format version.
-    v: u32,
-    /// The map keys trusted on first use and after.
-    pins: Vec<Pin>,
+impl MapFile {
+    /// The map in the file, checked like one from the database. The time does not count here: a map that was taken while its key still
+    /// signed stays the map of the cluster after that key has ended.
+    fn checked(self, root: Option<&RootId>) -> Held {
+        let MapFile { memory, row, key } = self;
+        let trust = key_trust(root, &[], std::slice::from_ref(&key));
+        let current = sign::verify_row(&trust, &row, i64::MIN)
+            .map_err(|refusal| refusal.to_string())
+            .and_then(|map| Current::of(row, map, key));
+        match current {
+            Ok(current) if current.memory == memory => Held::Map(Arc::new(current)),
+            Ok(_) => Held::OnlyMemory {
+                memory,
+                why: "it is not the map that was taken".to_string(),
+            },
+            Err(why) => Held::OnlyMemory { memory, why },
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RootFile {
+    root: RootId,
+}
+
+/// Which root key this node starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Root {
+    /// node.toml names it.
+    NodeToml(RootId),
+    /// A dev build saw it first, and kept it ([`MAP_PINS_FILE`]).
+    FirstSeen(RootId),
+    /// A dev build that has seen none yet: it keeps the first one that vouches for a map key.
+    NoneSeen,
+    /// Nobody named one, and this node must not pick one itself: it takes no map.
+    Nobody,
+}
+
+impl Root {
+    const fn id(&self) -> Option<&RootId> {
+        match self {
+            Root::NodeToml(id) | Root::FirstSeen(id) => Some(id),
+            Root::NoneSeen | Root::Nobody => None,
+        }
+    }
 }
 
 /// What the last poll found, for `/admin/status` and the heartbeat: the admin document's type.
@@ -85,20 +187,16 @@ pub type PollReport = azlin_proto::admin_doc::MapPoll;
 pub struct MapState {
     /// The cluster whose maps this node reads (node.toml `[map] cluster`).
     cluster: String,
-    /// node.toml's `[map] keys`.
-    anchors: Vec<Pin>,
-    /// Trust on first use is allowed (dev builds only).
-    allow_tofu: bool,
+    root: RwLock<Root>,
     /// The state home, where the files live; None in tests that keep nothing.
     dir: Option<PathBuf>,
-    /// The map in use (or only the memory of it, after a cache that no longer checks out).
-    current: RwLock<Option<Arc<Current>>>,
+    held: RwLock<Held>,
     /// The map-key rows trusted before ([`MAP_KEYS_FILE`]).
-    remembered: RwLock<Vec<GenerationRow>>,
+    remembered: RwLock<Vec<KeyRow>>,
     /// Refusals already logged, so a bad row in Turso is one event, not one per poll.
     logged: Mutex<HashSet<String>>,
-    /// The last poll, for `/admin/status`.
-    last: RwLock<PollReport>,
+    /// The last poll, for `/admin/status`; none before the first one.
+    last: RwLock<Option<PollReport>>,
     /// Files that exist but did not read at the start ([`MapState::unreadable_state`]).
     unreadable: Vec<String>,
 }
@@ -111,17 +209,9 @@ fn write_json<T: Serialize>(p: &Path, v: &T) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", p.display()))
 }
 
-/// [`write_json`] with its failure logged: the keys and pins files, written again whenever what
-/// this node trusts changes.
-fn write_json_logged<T: Serialize>(p: &Path, v: &T) {
-    if let Err(e) = write_json(p, v) {
-        log::error!(target: "azlin::map", "{e}");
-    }
-}
-
 /// The `node_events` kind of a refusal: `map_refused` for the ones the watcher pages on
-/// (forged signatures, older epochs, forks, broken chains), `map` for the rest (no anchor yet,
-/// a key not trusted yet, a body that does not parse).
+/// (forged signatures, older epochs, forks, broken chains, a server that is back), `map` for the rest (no root yet,
+/// a key not trusted yet, a body that does not parse, a map newer than this program).
 pub fn event_kind(r: &azlin_proto::placement::sign::Refusal) -> azlin_proto::events::EventKind {
     if r.alerts() {
         azlin_proto::events::EventKind::MapRefused
@@ -130,204 +220,179 @@ pub fn event_kind(r: &azlin_proto::placement::sign::Refusal) -> azlin_proto::eve
     }
 }
 
-/// node.toml's `[map] keys` as pins; an entry that does not parse is an event and is left out.
-pub fn anchors(keys: &[String]) -> Vec<Pin> {
-    keys.iter()
-        .filter_map(|k| match Pin::parse_anchor(k) {
-            Ok(p) => Some(p),
-            Err(e) => {
-                log::error!(target: "azlin::map", "node.toml [map] keys: {e}");
-                None
-            }
-        })
-        .collect()
-}
-
 impl MapState {
-    /// The state from the files in the state home. A cached map whose body no longer
-    /// matches its hash is dropped with an event (the disk changed under us); its memory is
-    /// kept, so the node still refuses anything older.
-    /// [`MapState::load`] as this build allows it: a dev build may pin the first map key it
-    /// meets, a release build never ([`super::BUILD`], ARCH27 RF7). What `start` loads.
-    pub fn load_as_built(cluster: &str, anchors: Vec<Pin>, dir: Option<PathBuf>) -> MapState {
-        MapState::load(cluster, anchors, super::dev_build(), dir)
-    }
-
+    /// The state from the files in the state home. `root` is the one that node.toml names. Without it a dev build keeps the first root that
+    /// it sees, and a release build takes no map.
+    ///
+    /// The cached map is checked again like a new one. When it does not hold up, its memory is kept, so the node still refuses anything
+    /// older ([`Held::OnlyMemory`]).
     pub fn load(
         cluster: &str,
-        anchors: Vec<Pin>,
-        allow_tofu: bool,
+        root: Option<RootId>,
+        build: BuildKind,
         dir: Option<PathBuf>,
     ) -> MapState {
-        let mut current = None;
-        let mut remembered = Vec::new();
-        let mut unreadable = Vec::new();
-        if let Some(d) = &dir {
-            // K5-6: a map file that does not read is not "no map yet": its memory of the newest
-            // epoch would be lost and an older map taken. Recorded; s3d does not start.
-            let file = match read_json_state::<MapFile>(&d.join(MAP_FILE)) {
-                Read::Found(f) => Some(f),
-                Read::Absent => None,
-                Read::Failed(e) => {
-                    unreadable.push(e);
-                    None
-                }
-            };
-            if let Some(f) = file {
-                match f.row.parse() {
-                    Ok(map)
-                        if sign::map_hash_hex(&map) == f.memory.hash
-                            && map.epoch == f.memory.epoch =>
-                    {
-                        current = Some(Arc::new(Current {
-                            row: f.row,
-                            map,
-                            memory: f.memory,
-                        }));
-                    }
-                    Ok(_) | Err(_) => {
-                        log::error!(target: "azlin::map", "{}: the cached map does not match its hash; waiting for the next poll", d.join(MAP_FILE).display());
-                        // keep the memory alone: an empty body never installs, but it still
-                        // refuses older epochs
-                        current = Some(Arc::new(Current {
-                            row: MapRow {
-                                cluster: f.memory.cluster.clone(),
-                                epoch: f.memory.epoch,
-                                body: String::new(),
-                                hash: f.memory.hash.clone(),
-                                key_gen: 0,
-                                sig: String::new(),
-                                created_at: 0,
-                            },
-                            map: ClusterMap::first(
-                                &f.memory.cluster,
-                                azlin_proto::placement::Rule::ONE_SERVER,
-                                0,
-                            ),
-                            memory: f.memory,
-                        }));
-                    }
-                }
-            }
-            remembered = match read_json_state::<Vec<GenerationRow>>(&d.join(MAP_KEYS_FILE)) {
-                Read::Found(rows) => rows,
-                Read::Absent => Vec::new(),
-                // recorded: s3d does not start (K5-6)
-                Read::Failed(e) => {
-                    unreadable.push(e);
-                    Vec::new()
-                }
-            };
+        let mut files = Files {
+            dir: dir.as_deref(),
+            unreadable: Vec::new(),
+        };
+        let root = match (root, build) {
+            (Some(id), BuildKind::Release | BuildKind::Dev) => Root::NodeToml(id),
+            (None, BuildKind::Release) => Root::Nobody,
+            (None, BuildKind::Dev) => match files.read::<RootFile>(MAP_PINS_FILE) {
+                Read::Found(kept) => Root::FirstSeen(kept.root),
+                Read::Absent => Root::NoneSeen,
+                // the file names a root that this node cannot read: it must not pick another one
+                Read::Failed(_) => Root::Nobody,
+            },
+        };
+        let remembered = match files.read::<Vec<KeyRow>>(MAP_KEYS_FILE) {
+            Read::Found(rows) => rows,
+            Read::Absent | Read::Failed(_) => Vec::new(),
+        };
+        let held = match files.read::<MapFile>(MAP_FILE) {
+            Read::Found(f) => f.checked(root.id()),
+            Read::Absent | Read::Failed(_) => Held::NoMap,
+        };
+        if let Held::OnlyMemory { memory, why } = &held {
+            log::error!(target: "azlin::map", "{MAP_FILE}: the copy of map {} does not count ({why}); waiting for the next poll", memory.epoch);
         }
+        let unreadable = files.unreadable;
         MapState {
             cluster: cluster.to_string(),
-            anchors,
-            allow_tofu,
+            root: RwLock::new(root),
             dir,
-            current: RwLock::new(current),
+            held: RwLock::new(held),
             remembered: RwLock::new(remembered),
             logged: Mutex::new(HashSet::new()),
-            last: RwLock::new(PollReport::default()),
+            last: RwLock::new(None),
             unreadable,
         }
     }
 
-    /// The map files that exist but did not read or decode at the start (K5-6), and the pins when
-    /// they do not read now. s3d does not start while any is listed.
+    /// The map files that exist but did not read or decode at the start (K5-6). s3d does not start while any is listed.
     pub fn unreadable_state(&self) -> Vec<String> {
-        let mut out = self.unreadable.clone();
-        if let Read::Failed(e) = self.pins() {
-            out.push(e);
-        }
-        out
+        self.unreadable.clone()
+    }
+
+    /// What this node has of the map.
+    pub fn held(&self) -> Held {
+        self.held.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// The map in use; None before the first good map (or when only its memory survived).
     pub fn current(&self) -> Option<Arc<Current>> {
-        let c = self
-            .current
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()?;
-        (!c.row.body.is_empty()).then_some(c)
+        match self.held() {
+            Held::Map(current) => Some(current),
+            Held::NoMap | Held::OnlyMemory { .. } => None,
+        }
     }
 
     /// The newest epoch this node took (even when only its memory survived).
     pub fn memory(&self) -> Option<MapMemory> {
-        let c = self.current.read().unwrap_or_else(|p| p.into_inner());
-        c.as_ref().map(|c| c.memory.clone())
+        match self.held() {
+            Held::NoMap => None,
+            Held::OnlyMemory { memory, .. } => Some(memory),
+            Held::Map(current) => Some(current.memory.clone()),
+        }
     }
 
-    fn pins(&self) -> Read<Vec<Pin>> {
-        if !self.anchors.is_empty() {
-            return Read::Absent;
+    /// The signed map, for a caller with a credential. `NotThere`: the cluster has no map as far as the database says. `NotKnown`: it has
+    /// one that this node could not read, or no poll has answered yet.
+    pub fn signed(&self) -> Known<Arc<Signed>> {
+        self.handed(|current| current.signed.clone())
+    }
+
+    /// The signed list of the seeds, for a caller without a credential; the three answers are those of [`MapState::signed`].
+    pub fn seeds(&self) -> Known<Arc<Signed>> {
+        self.handed(|current| current.seeds.clone())
+    }
+
+    fn handed(&self, pick: impl FnOnce(&Current) -> Arc<Signed>) -> Known<Arc<Signed>> {
+        match self.held() {
+            Held::Map(current) => Known::Known(pick(&current)),
+            Held::OnlyMemory { .. } => Known::NotKnown(Why::Unreadable),
+            Held::NoMap => {
+                let last = self.last.read().unwrap_or_else(|p| p.into_inner());
+                match last.as_ref() {
+                    Some(poll) if poll.error.is_none() && poll.refused.is_empty() => {
+                        Known::NotThere
+                    }
+                    Some(poll) if poll.error.is_none() => Known::NotKnown(Why::Unreadable),
+                    Some(_) | None => Known::NotKnown(Why::NoAnswer),
+                }
+            }
         }
-        match &self.dir {
-            Some(d) => read_json_state::<PinsFile>(&d.join(MAP_PINS_FILE)).map(|f| f.pins),
-            None => Read::Absent,
+    }
+
+    /// The root this node starts from. A dev build that has seen none keeps the first one that vouches for one of `rows`, and only when it
+    /// can write it down: after a restart it would take another one.
+    fn root(&self, rows: &[KeyRow]) -> Option<RootId> {
+        let mut root = self.root.write().unwrap_or_else(|p| p.into_inner());
+        match *root {
+            Root::NodeToml(id) | Root::FirstSeen(id) => Some(id),
+            Root::Nobody => None,
+            Root::NoneSeen => {
+                let vouches = |id: &RootId| !key_trust(Some(id), &[], rows).trusted().is_empty();
+                let id = rows.iter().filter_map(KeyRow::claimed_root).find(vouches)?;
+                if let Some(dir) = &self.dir {
+                    if let Err(e) = write_json(&dir.join(MAP_PINS_FILE), &RootFile { root: id }) {
+                        log::error!(target: "azlin::map", "the first root key is not taken: {e}");
+                        return None;
+                    }
+                }
+                log::warn!(target: "azlin::map", "node.toml names no root key: this dev build keeps the first one it saw, {id}");
+                *root = Root::FirstSeen(id);
+                Some(id)
+            }
         }
     }
 
     /// The map keys this node trusts, given Turso's `map_keys` rows; remembers what it trusted.
-    pub fn trust(&self, rows: &[GenerationRow]) -> Trust {
+    pub fn trust(&self, rows: &[KeyRow]) -> MapTrust {
         let remembered = self
             .remembered
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        let merged = master::merge_remembered(&remembered, rows);
-        // K5-6: pins that do not read are not "none pinned": no trust on first use again,
-        // nothing is trusted until they read (and they are never written over meanwhile)
-        let (pins, allow_tofu) = match self.pins() {
-            Read::Found(p) => (p, self.allow_tofu),
-            Read::Absent => (Vec::new(), self.allow_tofu),
-            Read::Failed(e) => {
-                log::error!(target: "azlin::map", "{e}: the map pins do not read; no map key is trusted");
-                (Vec::new(), false)
+        let root = self.root(rows);
+        let trust = key_trust(root.as_ref(), &remembered, rows);
+        let keep = trust.rows();
+        if !keep.is_empty() && *keep != *remembered {
+            if let Some(d) = &self.dir {
+                if let Err(e) = write_json(&d.join(MAP_KEYS_FILE), &keep) {
+                    log::error!(target: "azlin::map", "{e}");
+                }
             }
-        };
-        let trust = sign::key_trust(&self.anchors, &pins, &merged, allow_tofu);
-        let keep = sign::keys_to_remember(&trust, &merged);
-        if let Some(d) = &self.dir {
-            if !keep.is_empty() && keep != remembered {
-                write_json_logged(&d.join(MAP_KEYS_FILE), &keep);
-            }
-            if self.anchors.is_empty() && !trust.trusted.is_empty() && trust.trusted != pins {
-                write_json_logged(
-                    &d.join(MAP_PINS_FILE),
-                    &PinsFile {
-                        v: 1,
-                        pins: trust.trusted.clone(),
-                    },
+            *self.remembered.write().unwrap_or_else(|p| p.into_inner()) = keep.to_vec();
+        }
+        for refused in trust.refused() {
+            if self.first_time(format!("key {refused:?}")) {
+                crate::event!(
+                    log::Level::Warn,
+                    "map",
+                    "map key g{} not taken: {}",
+                    refused.gen,
+                    refused.why
                 );
             }
-        }
-        if !keep.is_empty() {
-            *self.remembered.write().unwrap_or_else(|p| p.into_inner()) = keep;
         }
         trust
     }
 
     /// Judges one poll's rows: refusals become events (each once), a good newer map is saved
     /// and installed.
-    pub fn judge(&self, keys: &[GenerationRow], rows: &[MapRow], now: i64) -> PollReport {
+    pub fn judge(&self, keys: &[KeyRow], rows: &[MapRow], now: i64) -> PollReport {
         let trust = self.trust(keys);
-        let held = self.memory();
-        // the held map itself, so a successor's disk moves are checked against it even when
-        // Turso no longer lists the held epoch's row
-        let held_map = self.current();
-        let out = sign::accept_over(
-            &trust,
-            held.as_ref(),
-            held_map.as_ref().map(|c| &c.map),
-            // the generation that signed the held map: a retired key's next epoch is refused whatever
-            // this node's clock says (X-DELTA-EDGE-10). When only the memory of the map is held the
-            // memory's own generation does the same (`accept_over` reads it: X-DELTA-NODE5-11)
-            held_map.as_ref().map(|c| c.row.key_gen),
-            &self.cluster,
-            rows,
-            now,
-        );
+        // the held map itself, so a successor's disks and servers are checked against it even when Turso no
+        // longer lists the held epoch's row; its memory alone does what it can (X-DELTA-NODE5-11)
+        let held = self.held();
+        let (memory, map) = match &held {
+            Held::NoMap => (None, None),
+            Held::OnlyMemory { memory, .. } => (Some(memory), None),
+            Held::Map(current) => (Some(&current.memory), Some(&current.map)),
+        };
+        let out = sign::accept_over(&trust, memory, map, &self.cluster, rows, now);
         for r in &out.refused {
             self.log_refusal(r);
         }
@@ -337,74 +402,63 @@ impl MapState {
             refused: out.refused,
             error: None,
         };
-        if let Some((row, map)) = out.take {
-            // the memory carries the generation that signed the map: when the cached body stops matching
-            // its hash and only the memory is left, the chain's generation still never goes back
-            // (X-DELTA-NODE5-11)
-            let memory = MapMemory {
-                cluster: self.cluster.clone(),
-                epoch: map.epoch,
-                hash: sign::map_hash_hex(&map),
-                key_gen: Some(row.key_gen),
-            };
-            // K5-6: a map this node cannot remember is not taken. Taken in memory only, a restart
-            // forgot its epoch and took an older one Turso still lists; the next poll tries again
-            let remembered = match &self.dir {
-                Some(d) => write_json(
-                    &d.join(MAP_FILE),
-                    &MapFile {
-                        v: 1,
-                        memory: memory.clone(),
-                        row: row.clone(),
-                    },
-                ),
-                None => Ok(()),
-            };
-            if let Err(e) = remembered {
-                self.event_once(
-                    &format!("{}:unwritten", map.epoch),
-                    format!(
-                        "cluster map {} epoch {} not taken: it cannot be remembered ({e}); the next poll tries again",
-                        self.cluster, map.epoch
-                    ),
-                );
-                report.error = Some(format!("the map file could not be written: {e}"));
-                *self.last.write().unwrap_or_else(|p| p.into_inner()) = report.clone();
-                return report;
+        let take = out.take.or_else(|| match &held {
+            Held::OnlyMemory { memory, .. } => same_again(&trust, memory, rows),
+            Held::NoMap | Held::Map(_) => None,
+        });
+        if let Some((row, map)) = take {
+            let epoch = map.epoch;
+            match self.install(&trust, row, map) {
+                Ok(()) => report.took = Some(epoch),
+                Err(e) => {
+                    // K5-6: a map this node cannot remember is not taken. Taken in memory only, a restart
+                    // forgot its epoch and took an older one Turso still lists; the next poll tries again
+                    if self.first_time(format!("{epoch}:unwritten")) {
+                        crate::event!(
+                            log::Level::Error,
+                            "map_refused",
+                            "cluster map {} epoch {epoch} not taken: it cannot be remembered ({e}); the next poll tries again",
+                            self.cluster
+                        );
+                    }
+                    report.error = Some(format!("the map file could not be written: {e}"));
+                }
             }
-            log::info!(target: "azlin::map", "cluster map {} epoch {} taken (signed by map key g{})", self.cluster, map.epoch, row.key_gen);
-            report.took = Some(map.epoch);
-            *self.current.write().unwrap_or_else(|p| p.into_inner()) =
-                Some(Arc::new(Current { row, map, memory }));
         }
-        *self.last.write().unwrap_or_else(|p| p.into_inner()) = report.clone();
+        *self.last.write().unwrap_or_else(|p| p.into_inner()) = Some(report.clone());
         report
     }
 
-    /// A `map_refused` event (the watcher pages on it), once per `key` while it repeats.
-    fn event_once(&self, key: &str, msg: String) {
-        {
-            let mut logged = self.logged.lock().unwrap_or_else(|p| p.into_inner());
-            if logged.len() >= MAX_LOGGED {
-                logged.clear();
-            }
-            if !logged.insert(key.to_string()) {
-                return;
-            }
+    /// Writes the map down and uses it from then on, in this order.
+    fn install(&self, trust: &MapTrust, row: MapRow, map: ClusterMap) -> Result<(), String> {
+        let key = trust.rows().iter().find(|k| k.gen == row.key_gen);
+        let key = key.ok_or("the row of its map key is gone")?.clone();
+        let current = Current::of(row, map, key)?;
+        if let Some(d) = &self.dir {
+            let file = MapFile {
+                memory: current.memory.clone(),
+                row: current.row.clone(),
+                key: current.key.clone(),
+            };
+            write_json(&d.join(MAP_FILE), &file)?;
         }
-        crate::event!(log::Level::Error, "map_refused", "{msg}");
+        log::info!(target: "azlin::map", "cluster map {} epoch {} taken (signed by map key g{})", self.cluster, current.map.epoch, current.key.gen);
+        *self.held.write().unwrap_or_else(|p| p.into_inner()) = Held::Map(Arc::new(current));
+        Ok(())
+    }
+
+    /// Whether `key` was not logged yet: what repeats with every poll is one event.
+    fn first_time(&self, key: String) -> bool {
+        let mut logged = self.logged.lock().unwrap_or_else(|p| p.into_inner());
+        if logged.len() >= MAX_LOGGED {
+            logged.clear();
+        }
+        logged.insert(key)
     }
 
     fn log_refusal(&self, r: &MapRefusal) {
-        let key = format!("{}:{:?}", r.epoch, r.refusal);
-        {
-            let mut logged = self.logged.lock().unwrap_or_else(|p| p.into_inner());
-            if logged.len() >= MAX_LOGGED {
-                logged.clear();
-            }
-            if !logged.insert(key) {
-                return;
-            }
+        if !self.first_time(format!("{}:{:?}", r.epoch, r.refusal)) {
+            return;
         }
         if event_kind(&r.refusal) == azlin_proto::events::EventKind::MapRefused {
             crate::event!(
@@ -451,7 +505,7 @@ impl MapState {
                 let msg = e.to_string();
                 let first = {
                     let last = self.last.read().unwrap_or_else(|p| p.into_inner());
-                    last.error.as_deref() != Some(msg.as_str())
+                    last.as_ref().and_then(|l| l.error.as_deref()) != Some(msg.as_str())
                 };
                 if first {
                     let held = self.memory().map(|m| m.epoch).unwrap_or(0);
@@ -463,38 +517,60 @@ impl MapState {
                     refused: Vec::new(),
                     error: Some(msg),
                 };
-                *self.last.write().unwrap_or_else(|p| p.into_inner()) = report.clone();
+                *self.last.write().unwrap_or_else(|p| p.into_inner()) = Some(report.clone());
                 return report;
             }
         };
-        let keys: Vec<GenerationRow> = keys.iter().filter_map(rows::row_generation).collect();
-        let maps: Vec<MapRow> = maps
-            .iter()
-            .map(|r| MapRow {
-                cluster: r.str("cluster"),
-                epoch: u64::try_from(r.i64("epoch")).unwrap_or(0),
-                body: r.str("body"),
-                hash: r.str("hash"),
-                key_gen: u32::try_from(r.i64("key_gen")).unwrap_or(u32::MAX),
-                sig: r.str("sig"),
-                created_at: r.i64("created_at"),
-            })
-            .collect();
+        let keys: Vec<KeyRow> = keys.iter().filter_map(key_row).collect();
+        let maps: Vec<MapRow> = maps.iter().map(map_row).collect();
         self.judge(&keys, &maps, now)
     }
 
     /// For `/admin/status` `cluster_map`: the epoch in use, its hash, and the last poll.
     pub fn status(&self) -> azlin_proto::admin_doc::HeldMap {
         let last = self.last.read().unwrap_or_else(|p| p.into_inner()).clone();
+        let root = *self.root.read().unwrap_or_else(|p| p.into_inner());
         let mem = self.memory();
         azlin_proto::admin_doc::HeldMap {
             cluster: self.cluster.clone(),
             epoch: mem.as_ref().map(|m| m.epoch),
-            hash: mem.as_ref().map(|m| m.hash.clone()),
+            hash: mem.as_ref().map(|m| m.hash.to_string()),
             usable: self.current().is_some(),
-            anchored: !self.anchors.is_empty(),
-            last_poll: last,
+            anchored: matches!(root, Root::NodeToml(_)),
+            last_poll: last.unwrap_or_default(),
         }
+    }
+}
+
+/// The map that `memory` is of, when the database lists exactly that one. Its key may have ended since: the map was taken before.
+fn same_again(
+    trust: &MapTrust,
+    memory: &MapMemory,
+    rows: &[MapRow],
+) -> Option<(MapRow, ClusterMap)> {
+    let listed = rows.iter().filter(|r| r.epoch == memory.epoch);
+    let mut good = listed.filter_map(|r| Some((r, sign::verify_row(trust, r, i64::MIN).ok()?)));
+    good.find(|(row, map)| MapMemory::of(row, map) == *memory)
+        .map(|(row, map)| (row.clone(), map))
+}
+
+/// The files of the state home at the start, and those that do not read (K5-6). A map file that does not read is not "no map yet": its
+/// memory of the newest epoch would be lost, and an older map taken.
+struct Files<'a> {
+    dir: Option<&'a Path>,
+    unreadable: Vec<String>,
+}
+
+impl Files<'_> {
+    fn read<T: for<'de> Deserialize<'de>>(&mut self, name: &str) -> Read<T> {
+        let Some(dir) = self.dir else {
+            return Read::Absent;
+        };
+        let read = read_json_state::<T>(&dir.join(name));
+        if let Read::Failed(why) = &read {
+            self.unreadable.push(why.clone());
+        }
+        read
     }
 }
 

@@ -8,7 +8,7 @@ use crate::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
 use crate::placement::{Placer, PG_COUNT};
 
 fn one_server(disks: u32) -> ClusterMap {
-    let mut m = ClusterMap::first("t", Rule::ONE_SERVER, 0);
+    let mut m = crate::placement::fixture::first("t", Rule::ONE_SERVER, 0);
     m.dcs.push(Dc {
         id: 1,
         name: "dc1".into(),
@@ -18,10 +18,7 @@ fn one_server(disks: u32) -> ClusterMap {
         id: 1,
         dc: 1,
         name: "s1".into(),
-        sign_pubkey: String::new(),
-        state: Default::default(),
-        cluster_addr: String::new(),
-        public_url: String::new(),
+        ..crate::placement::fixture::server(1, 1)
     });
     for id in 1..=disks {
         m.disks.push(Disk {
