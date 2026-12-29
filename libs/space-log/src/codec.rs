@@ -15,7 +15,7 @@ use crate::body::{
 };
 use crate::check::{NotTaken, Refusal, Unknown};
 use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
-use crate::walk::Remembered;
+use crate::walk::{Remembered, MOST_GUESTS};
 
 /// The form of an entry that this program writes.
 const FORM: u64 = 1;
@@ -32,13 +32,22 @@ const ENTRY: Limits = Limits {
     max_text: MOST_BYTES,
 };
 
-/// A head, or the note about the last entry: a few numbers and hashes.
-const SMALL: Limits = Limits {
-    max_input: 1_024,
+/// A head: a number, a hash and a name.
+const HEAD: Limits = Limits {
+    max_input: 256,
+    max_depth: 3,
+    max_items: 4,
+    max_total_items: 16,
+    max_text: 64,
+};
+
+/// The note of a device about the last entry that it took, with the places of up to [`MOST_GUESTS`] accounts.
+const NOTE: Limits = Limits {
+    max_input: 64 * 1024,
     max_depth: 4,
-    max_items: 16,
-    max_total_items: 64,
-    max_text: 256,
+    max_items: 2_048,
+    max_total_items: 8_192,
+    max_text: 64,
 };
 
 /// The keys of an entry: the signed text, and the signatures over it.
@@ -169,24 +178,27 @@ pub(crate) fn write_entry(text: &[u8], signatures: &SignatureSet) -> Option<Vec<
     encode(&map.build().ok()?, &ENTRY).ok()
 }
 
-/// A value of a few numbers and hashes. These always fit, so there is nothing to refuse; an empty value is no head for any reader.
-fn small(value: &Value) -> Vec<u8> {
-    encode(value, &SMALL).unwrap_or_default()
-}
-
 pub(crate) fn write_head_value(entry: &EntryRef) -> Vec<u8> {
-    small(&Value::Array(vec![Value::Uint(FORM), entry.to_value()]))
+    let value = Value::Array(vec![Value::Uint(FORM), entry.to_value()]);
+    // A number, a hash and a name always fit. No reader takes an empty value for a head.
+    encode(&value, &HEAD).unwrap_or_default()
 }
 
 pub(crate) fn write_remembered(last: &Remembered) -> Vec<u8> {
-    small(&Value::Array(vec![
+    let guest = |(account, log): (&AccountId, &ChainSeq)| {
+        Value::Array(vec![bytes(account.as_bytes()), Value::Uint(log.get())])
+    };
+    let value = Value::Array(vec![
         Value::Uint(FORM),
         last.entry.to_value(),
         author_to(&last.author),
         position_to(&last.position),
         Value::Uint(u64::from(last.key_epoch.get())),
         Value::Uint(last.restore_epoch.get()),
-    ]))
+        Value::Array(last.guests.iter().map(guest).collect()),
+    ]);
+    // The guests are counted when they are added, so this always fits. An empty note is a damaged one for the reader.
+    encode(&value, &NOTE).unwrap_or_default()
 }
 
 // ---- reading ----
@@ -398,7 +410,7 @@ fn read_body(mut fields: Fields<'_>) -> Part<Body> {
 }
 
 pub(crate) fn read_head_value(bytes: &[u8]) -> Result<EntryRef, Unknown> {
-    let value = decode(bytes, &SMALL).map_err(|_| Unknown::HeadValue)?;
+    let value = decode(bytes, &HEAD).map_err(|_| Unknown::HeadValue)?;
     match value.as_array() {
         Some([Value::Uint(FORM), entry]) => entry_ref(entry).map_err(|_| Unknown::HeadValue),
         _ => Err(Unknown::HeadValue),
@@ -407,9 +419,17 @@ pub(crate) fn read_head_value(bytes: &[u8]) -> Result<EntryRef, Unknown> {
 
 pub(crate) fn read_remembered(bytes: &[u8]) -> Result<Remembered, Unknown> {
     let read = |bytes: &[u8]| -> Part<Remembered> {
-        let value = decode(bytes, &SMALL).map_err(|_| Unreadable)?;
-        let [Value::Uint(FORM), entry, by, at, key_epoch, restore_epoch] = list(&value)? else {
+        let value = decode(bytes, &NOTE).map_err(|_| Unreadable)?;
+        let [Value::Uint(FORM), entry, by, at, key_epoch, restore_epoch, guests] = list(&value)?
+        else {
             return Err(Unreadable);
+        };
+        let guest = |value: &Value| {
+            let [account, log] = list(value)? else {
+                return Err(Unreadable);
+            };
+            let account = AccountId::from_bytes(exactly(account)?);
+            Ok((account, ChainSeq::new(number(log)?)))
         };
         Ok(Remembered {
             entry: entry_ref(entry)?,
@@ -417,6 +437,11 @@ pub(crate) fn read_remembered(bytes: &[u8]) -> Result<Remembered, Unknown> {
             position: position(at)?,
             key_epoch: epoch(number(key_epoch)?)?,
             restore_epoch: RestoreEpoch::new(number(restore_epoch)?),
+            guests: list(guests)?
+                .iter()
+                .take(MOST_GUESTS)
+                .map(guest)
+                .collect::<Part<_>>()?,
         })
     };
     read(bytes).map_err(|_| Unknown::Note)

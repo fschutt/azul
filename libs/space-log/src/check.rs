@@ -23,7 +23,9 @@ use core::cmp::Ordering;
 
 use azlin_known::{Read, Why};
 use azlin_regbase::{document_verifier, SetError, SignerPublic};
-use azlin_seams::{DeviceId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, VerifyError};
+use azlin_seams::{
+    ChainSeq, DeviceId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, VerifyError,
+};
 
 use crate::body::{Author, Before, Body, FilesRoot, Flaw, Kind, Position};
 use crate::codec::{self, RawEntry};
@@ -263,6 +265,16 @@ pub enum Refusal {
         /// The key epoch of the entry before it.
         before: Epoch,
     },
+    /// A guest names an earlier place in the team log of his own account than an entry of the same account before it.
+    #[error("entry {number} was looked up at place {named} of the log of its guest's account, and an entry before it at place {before}")]
+    GuestFell {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// The place that it names.
+        named: ChainSeq,
+        /// The place that the entry before it names.
+        before: ChainSeq,
+    },
     /// An entry stands in an earlier restore epoch than the one before it.
     #[error(
         "entry {number} stands before restore {before}, and the entry before it stands after it"
@@ -489,6 +501,8 @@ pub(crate) enum Shown {
     Alone,
     /// An entry after it that was checked, or this device itself, which took it earlier.
     ByALaterOne,
+    /// This device took it earlier, and the storage does not have it in its history.
+    InNoHistory,
 }
 
 /// What decides whether an entry counts, without the rest of it.
@@ -550,7 +564,8 @@ fn place_of_the_entry(body: &Body, space: &Space<'_>) -> Result<(), Refusal> {
             number: body.number,
         });
     }
-    // An older restore needs no announcement of its own: the newest one has a higher number, and nobody announces the second before the first.
+    // An older restore needs no announcement of its own: the newest one has a higher number, and nobody announces the second before the
+    // first.
     if body.restore_epoch > space.newest_restore() {
         return Err(Refusal::NotAnnounced {
             epoch: body.restore_epoch,
@@ -632,6 +647,9 @@ fn comes_after(
     if point == named {
         return Ok(false);
     }
+    if shown == Shown::InNoHistory {
+        return Ok(true);
+    }
     match (point.number.cmp(&named.number), place) {
         (Ordering::Greater, _) => Ok(true),
         (Ordering::Equal, Place::OneAfterTheOther) => Err(Refusal::OtherHistory {
@@ -646,4 +664,33 @@ fn comes_after(
 pub(crate) fn still_counts(space: &Space<'_>, claim: &Claim<'_>) -> Result<(), NotTaken> {
     let changes = key_changes(space)?;
     may_write(space, changes, claim, Shown::ByALaterOne).map(|_| ())
+}
+
+/// The same for an entry that is not in the history of the storage: its author needs the right at each new key, whatever its number says.
+pub(crate) fn counts_in_no_history(space: &Space<'_>, claim: &Claim<'_>) -> Result<(), NotTaken> {
+    let changes = key_changes(space)?;
+    may_write(space, changes, claim, Shown::InNoHistory).map(|_| ())
+}
+
+/// Reads an entry that this device took earlier, without the question who wrote it.
+pub(crate) fn read_ours(
+    opened: Read<&[u8]>,
+    space: &Space<'_>,
+    entry: &EntryRef,
+) -> Result<Body, NotTaken> {
+    read(opened, space, entry).map(|raw| raw.body)
+}
+
+/// Whether the signed member list says that a history is the true one: a new key names an entry of it with this number or a higher one.
+/// Then an entry with this number that is not in that history is a false one, whoever wrote it.
+pub(crate) fn history_is_named(
+    space: &Space<'_>,
+    number: EntryNumber,
+    has: impl Fn(&LogPoint) -> bool,
+) -> Result<bool, Unknown> {
+    let named = |change: &KeyChange| match change.after {
+        UpTo::Entry(named) => named.number >= number && has(&named),
+        UpTo::Nothing => false,
+    };
+    Ok(key_changes(space)?.iter().any(named))
 }
