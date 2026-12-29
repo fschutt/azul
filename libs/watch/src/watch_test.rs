@@ -17,8 +17,10 @@ struct Test {
 }
 
 impl Host for Test {
-    fn vouches(&self, _: &Path, digest: &str) -> Option<String> {
-        (self.vouched.as_deref() == Some(digest)).then(|| "0.3.0".to_string())
+    /// As azci does it: it reads the file once more.
+    fn vouches(&self, program: &Path, digest: &str) -> Option<String> {
+        let is = fs::read(program).map(|bytes| crate::digest(&bytes)).ok();
+        (self.vouched.as_deref() == Some(digest) && is.as_deref() == Some(digest)).then(|| "0.3.0".to_string())
     }
     fn refusals(&self) -> Vec<(Wall, u64)> {
         self.refused.lock().unwrap().clone()
@@ -828,12 +830,15 @@ fn a_command_that_puts_the_old_program_back_knows_whether_the_watch_rings() {
     let mut server = Server::new();
     server.vouched = Some(crate::digest(b"the newer program"));
     let (program, before) = (server.root.0.join("usr/bin/azci"), server.root.write("usr/bin/azci.prev", "program one"));
-    let rings = |now: u64| rings_for(&server.net.desk_one(), &Test { root: server.root.0.clone(), refused: Arc::default(), vouched: None }, &program, &before, now);
+    let asks = |vouched: Option<String>, now: u64| rings_for(&server.net.desk_one(), &Test { root: server.root.0.clone(), refused: Arc::default(), vouched }, &program, &before, now);
+    let rings = |now: u64| asks(None, now);
     let (mut watch, _) = server.begin(NOW);
     assert_eq!(rings(NOW), Rings::Yes, "no update was here");
     server.root.write("usr/bin/azci", "the newer program");
     assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["note changed"]);
     assert_eq!((rings(NOW + 2_000), rings(NOW + 2 * WAY_BACK_MS)), (Rings::No, Rings::Yes));
+    // the way back leads to a signed release, and another program still runs
+    assert_eq!(asks(Some(crate::digest(b"program one")), NOW + 2 * WAY_BACK_MS), Rings::No);
     // the watch says the same
     let later = NOW + 2 * WAY_BACK_MS;
     server.root.write("usr/bin/azci", "program one");

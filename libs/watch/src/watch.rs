@@ -136,7 +136,7 @@ pub enum Runs {
 
 /// What the program knows that uses the watch.
 pub trait Host: Send {
-    /// The version of a release that the owner signed and that has a program with this digest.
+    /// The version of a release that the owner signed and that has a program with this digest. `program` is the file that has it.
     fn vouches(&self, program: &Path, digest: &str) -> Option<String>;
 
     /// The calls to the kernel that each wall refused since the server was started. A wall that does not count is left out: that is no zero.
@@ -233,8 +233,8 @@ impl Change {
     }
 }
 
-/// Where the owner said that an item gets this digest. `changes` are the signed ones that this computer knows.
-fn signed_cause(changes: &[Change], desk: &Desk, host: &dyn Host, item: &Item, digest: &str, now: u64) -> Cause {
+/// Where the owner said that an item gets this digest. `changes` are the signed ones that this computer knows, `file` is the one that has the digest.
+fn signed_cause(changes: &[Change], desk: &Desk, host: &dyn Host, item: &Item, file: &Path, digest: &str, now: u64) -> Cause {
     // the last signed change, when it replaced a file with this digest
     let replaced = changes.iter().find(|change| change.item == *item && change.was.as_ref().and_then(Mark::digest) == Some(digest));
     let is_meant = |comes: &Comes| match comes {
@@ -251,7 +251,7 @@ fn signed_cause(changes: &[Change], desk: &Desk, host: &dyn Host, item: &Item, d
         return Cause::WentBack;
     }
     match item.kind {
-        Kind::Program => host.vouches(Path::new(&item.name), digest).map_or(Cause::NotSaid, |version| Cause::Release { version }),
+        Kind::Program => host.vouches(file, digest).map_or(Cause::NotSaid, |version| Cause::Release { version }),
         _ => Cause::NotSaid,
     }
 }
@@ -271,7 +271,7 @@ pub enum Rings {
 pub fn rings_for(desk: &Desk, host: &dyn Host, program: &Path, to: &Path, now: u64) -> Rings {
     let changes: Vec<Change> = read_json(&desk.own_folder().join(CHANGES)).unwrap_or_default();
     let item = Item::new(Kind::Program, program.to_string_lossy());
-    let cause = files::mark_of(to, Kind::Program).and_then(|mark| mark.digest().map(|digest| signed_cause(&changes, desk, host, &item, digest, now)));
+    let cause = files::mark_of(to, Kind::Program).and_then(|mark| mark.digest().map(|digest| signed_cause(&changes, desk, host, &item, to, digest, now)));
     match cause {
         None | Some(Cause::NotSaid | Cause::NotKnown) => Rings::Yes,
         Some(Cause::Release { .. } | Cause::Expected { .. } | Cause::WentBack | Cause::Package { .. } | Cause::Job { .. }) => Rings::No,
@@ -1225,7 +1225,7 @@ impl Watch {
     }
 
     fn signed_cause(&self, item: &Item, digest: &str, now: u64) -> Cause {
-        signed_cause(&self.changes, &self.setup.desk, self.setup.host.as_ref(), item, digest, now)
+        signed_cause(&self.changes, &self.setup.desk, self.setup.host.as_ref(), item, Path::new(&item.name), digest, now)
     }
 
     /// Where the owner said that the program in its place now has this digest. The watch may have seen it a moment ago already.
