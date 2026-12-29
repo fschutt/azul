@@ -2,27 +2,27 @@
 
 use std::path::PathBuf;
 
-use azul_storage::{ByteRange, Drive, ListPage, ListRequest, LocalDrive, ObjectInfo};
+use azul_storage::{testing::TempDir, ByteRange, Drive, ListPage, ListRequest, LocalDrive, ObjectInfo};
 
 use super::*;
 
 const KEY: &str = "sheets/settings.json";
 
 struct Folder {
-    root: PathBuf,
+    root: TempDir,
     drive: LocalDrive,
 }
 
 impl Folder {
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("appkit-settings-{name}-{}", azul_storage::ids::new_uuid()));
-        std::fs::create_dir_all(root.join("sheets")).unwrap();
-        Self { drive: LocalDrive::new(root.clone()), root }
+        let root = TempDir::new(name);
+        std::fs::create_dir_all(root.path().join("sheets")).unwrap();
+        Self { drive: LocalDrive::new(root.path()), root }
     }
 
     /// The files of the app's folder with what is in them.
     fn files(&self) -> BTreeMap<String, Vec<u8>> {
-        std::fs::read_dir(self.root.join("sheets"))
+        std::fs::read_dir(self.root.path().join("sheets"))
             .unwrap()
             .map(|entry| entry.unwrap())
             .filter(|entry| entry.path().is_file())
@@ -42,18 +42,12 @@ impl Folder {
     }
 }
 
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
 #[test]
 fn a_damaged_file_is_kept_beside_before_a_change_is_written() {
     // cut off by a crash, a value of another type, no text at all
     for damaged in [&br#"{"theme": "flora", "values": {"signature": "Anna Ber"#[..], br#"{"values": {"signature": "Anna", "size": 3}}"#, b"\xff\xfe\x00"] {
         let folder = Folder::new("damaged");
-        std::fs::write(folder.root.join(KEY), damaged).unwrap();
+        std::fs::write(folder.root.path().join(KEY), damaged).unwrap();
         let (settings, found) = load(&folder.drive, KEY);
         assert_eq!(settings, AppSettings::default());
         let Found::KeptBeside { name, .. } = &found else { panic!("{found:?}") };
@@ -96,8 +90,8 @@ impl Drive for Busy {
 fn a_file_that_the_disk_did_not_give_is_not_written() {
     let folder = Folder::new("not-read");
     let mine = br#"{"values": {"signature": "Anna"}}"#;
-    std::fs::write(folder.root.join(KEY), mine).unwrap();
-    let (settings, found) = load(&Busy(LocalDrive::new(folder.root.clone())), KEY);
+    std::fs::write(folder.root.path().join(KEY), mine).unwrap();
+    let (settings, found) = load(&Busy(LocalDrive::new(folder.root.path())), KEY);
     assert!(matches!(found, Found::NotRead { .. }), "{found:?}");
     assert!(matches!(folder.change(settings, &found), Gate::Closed(_)));
     assert_eq!(folder.files(), BTreeMap::from([(String::from("settings.json"), mine.to_vec())]));
@@ -110,7 +104,7 @@ fn a_file_that_was_read_is_written() {
     let (settings, found) = load(&folder.drive, KEY);
     assert_eq!(found, Found::New);
     assert_eq!(folder.change(settings, &found), Gate::Open);
-    std::fs::write(folder.root.join(KEY), br#"{"theme": "neon", "values": {"signature": "Anna"}}"#).unwrap();
+    std::fs::write(folder.root.path().join(KEY), br#"{"theme": "neon", "values": {"signature": "Anna"}}"#).unwrap();
     let (settings, found) = load(&folder.drive, KEY);
     assert!(matches!(found, Found::Partly { .. }), "{found:?}");
     assert_eq!(folder.change(settings, &found), Gate::Open);

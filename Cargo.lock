@@ -3253,6 +3253,7 @@ dependencies = [
  "agg-rust-azul",
  "allsorts-azul",
  "azlin-fonts-calmet",
+ "azlin-testroom",
  "azul-core",
  "azul-css",
  "base64 0.22.1",

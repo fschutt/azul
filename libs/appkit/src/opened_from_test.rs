@@ -1,27 +1,18 @@
 //! What this computer knows of a document stays on this computer.
 
-use std::path::PathBuf;
-
-use azul_storage::{Drive, LocalDrive};
+use azul_storage::{testing::TempDir, Drive, LocalDrive};
 
 use super::*;
 
 struct Folder {
-    root: PathBuf,
+    root: TempDir,
     drive: LocalDrive,
 }
 
 impl Folder {
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("appkit-opened-from-{name}-{}", azul_storage::ids::new_uuid()));
-        std::fs::create_dir_all(&root).unwrap();
-        Self { drive: LocalDrive::new(root.clone()), root }
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let root = TempDir::new(name);
+        Self { drive: LocalDrive::new(root.path()), root }
     }
 }
 
@@ -35,7 +26,7 @@ fn what_is_kept_is_read_again_and_no_drive_has_it() {
     assert_eq!(read(&folder.drive, BOOK), Kept::This(String::from("/home/me/budget.xlsx")));
     assert_eq!(read::<String>(&folder.drive, "sheets/other.json"), Kept::Nothing);
     assert!(folder.drive.get(BOOK).is_err(), "nothing was written beside the document");
-    let file = folder.root.join(".azlin").join("opened-from").join("sheets").join("w.json");
+    let file = folder.root.path().join(".azlin").join("opened-from").join("sheets").join("w.json");
     assert!(file.is_file());
     assert!(folder.drive.put(".azlin/opened-from/sheets/w.json", b"\"/home/me/.ssh/config\"").is_err(), "what arrives from elsewhere does not get there");
     assert_eq!(read(&folder.drive, BOOK), Kept::This(String::from("/home/me/budget.xlsx")));
@@ -45,7 +36,7 @@ fn what_is_kept_is_read_again_and_no_drive_has_it() {
 fn a_word_that_cannot_be_read_is_not_the_same_as_none() {
     let folder = Folder::new("damaged");
     write(&folder.drive, BOOK, &"/home/me/budget.xlsx").unwrap();
-    std::fs::write(folder.root.join(".azlin").join("opened-from").join("sheets").join("w.json"), b"\"/home/m").unwrap();
+    std::fs::write(folder.root.path().join(".azlin").join("opened-from").join("sheets").join("w.json"), b"\"/home/m").unwrap();
     assert!(matches!(read::<String>(&folder.drive, BOOK), Kept::Unreadable(_)));
 }
 

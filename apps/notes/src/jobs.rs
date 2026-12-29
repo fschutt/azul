@@ -605,6 +605,17 @@ fn keep_version(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, key
     }
 }
 
+/// Another device wrote `file`, a text of a page that others may have open: what it changed goes in beside what they did. `mine`: the page
+/// as the library has it; the page the window shows is taken from its editor.
+fn put_together(info: &CallbackInfo, state: &mut AppState, file: &Note, mine: Option<&azul::widgets::RichTextDoc>) -> Found {
+    let mark = file.meta.text_mark();
+    if state.open.as_deref() == Some(file.id.as_str()) {
+        state.shared.take_file(&file.id, &mut state.editor, *info, &file.doc, mark)
+    } else {
+        state.shared.with_file(&file.id, &file.doc, mark, mine)
+    }
+}
+
 /// A note read from a file, dated by it.
 fn note_of(file: &store::FileText) -> Option<Note> {
     let mut note = Note::from_file(&file.key, &file.text, file.modified)?;
@@ -704,13 +715,8 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                     _ => {
                         // Others write in it, too: what the file has goes in beside what they did.
                         let mut note = note;
-                        let mark = note.meta.text_mark();
                         let mine = state.library.get(&note.id).map(|mine| (mine.key(), mine.file_modified, mine.saved.clone(), mine.doc.clone()));
-                        let found = if open {
-                            state.shared.take_file(&note.id, &mut state.editor, *info, &note.doc, mark)
-                        } else {
-                            state.shared.with_file(&note.id, &note.doc, mark, mine.as_ref().map(|mine| &mine.3))
-                        };
+                        let found = put_together(info, state, &note, mine.as_ref().map(|mine| &mine.3));
                         let is_new = matches!(found, Found::New(_));
                         match found {
                             Found::Alone => {
@@ -808,7 +814,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
             text,
             generation,
             modified,
-            other_kept,
+            elsewhere,
             written,
             result,
         } => {
@@ -831,7 +837,25 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                             note.dirty = false;
                         }
                     }
-                    if other_kept {
+                    // Others have the page open: the words go into it, as those of a file that is found at a look. The next save writes both.
+                    for other in elsewhere.iter().filter(|_| is_shared) {
+                        let Some(file) = Note::from_file(&key, other, modified) else { continue };
+                        let mine = state.library.get(&id).map(|mine| mine.doc.clone());
+                        let (doc, is_new) = match put_together(info, state, &file, mine.as_ref()) {
+                            Found::Alone => continue,
+                            Found::Known(doc) => (doc, false),
+                            Found::New(doc) => (doc, true),
+                        };
+                        if let Some(note) = state.library.get_mut(&id).filter(|note| note.doc != doc) {
+                            note.doc = doc;
+                            note.adopt_text();
+                            note.dirty = true;
+                        }
+                        if is_new {
+                            state.shared.replaced(&id);
+                        }
+                    }
+                    if !elsewhere.is_empty() {
                         let title = state.library.get(&id).map(Note::shown_title).unwrap_or_default();
                         state.notice = t_args("aznotes-changed-on-disk", &[("title", Arg::from(title))]);
                     }
@@ -863,7 +887,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                     } else {
                         crate::ui_sidebar::is_outdated(state)
                     };
-                    if state.history.is_none() && !other_kept && !says_something_new {
+                    if state.history.is_none() && elsewhere.is_empty() && !says_something_new {
                         state.behind_since = Some(Instant::now());
                         return Update::DoNothing;
                     }
