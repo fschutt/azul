@@ -120,7 +120,9 @@ RUSTUP_TOOLCHAIN="$pinned" python3 "$SRC/libs/azci-tools/install/licences/make.p
 version="$("$OUT/azproxy-server-$HOST-linux" version | awk '$1 == "azproxy" { print $2 }')"
 case "$("$OUT/azproxy-runner-$HOST-linux" version)" in "azrun "*) ;; *) die "azrun does not run" ;; esac
 # without a word it only says its name and its words, and ends with 2
-case "$("$OUT/azproxy-root-$HOST-linux" 2>&1 || true)" in "azlin-root "*) ;; *) die "azlin-root does not run" ;; esac
+ended=0
+said="$("$OUT/azproxy-root-$HOST-linux" 2>&1)" || ended=$?
+case "$ended $said" in "2 azlin-root "*) ;; *) die "azlin-root does not run (it ended with $ended)" ;; esac
 level="$(sed -n 's/^pub const CLIENT_LEVEL: u32 = \([0-9]*\);$/\1/p' libs/azproxy/src/server_program.rs)"
 [ -n "$version" ] && [ -n "$level" ] || die "the build says no version or no client level"
 {
