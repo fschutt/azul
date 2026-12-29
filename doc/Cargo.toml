@@ -68,8 +68,8 @@ rust-fontconfig = { version = "5.4", default-features = false, features = ["std"
 tungstenite = "0.30"
 # Reads the words of the site (doc/l10n/*.ftl).
 fluent-syntax = { version = "0.12", default-features = false }
-# The hash that shows when a translation is older than its page.
-azlin-crypto = { path = "../libs/crypto", default-features = false }
+# The hash that shows when a translation is older than its page, and the pairing code of `telegram-setup`.
+azlin-crypto = { path = "../libs/crypto", default-features = false, features = ["os-rng"] }
 # Starts Chrome and `claude`: with a time limit, and both outputs are read while they run.
 azlin-run-program = { path = "../libs/run-program" }
 
