@@ -539,6 +539,7 @@ fn has_folder(path: &Path) -> bool {
 fn stop_group(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
+        // drop: the command itself is ended below; without a shell only the programs that it started may stay
         let _ = Command::new(SHELL).arg("-c").arg(END_GROUP).arg(child.id().to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
     let _ = child.kill();
