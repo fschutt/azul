@@ -334,7 +334,7 @@ fn a_file_with_one_list_for_all_jobs_is_refused_and_stays_as_it_is() {
     let root = repository("old-form", &[(".github/workflows/build.yml", &flow("      - run: go build ./...\n")), ("azci.json", old)]);
     for words in [&["--check"][..], &["--yes"], &[]] {
         let why = command(&root, words, &mut |_| Some(true)).unwrap_err();
-        assert!(why.contains("network.jobs") && why.contains("azci config generate"), "{words:?}: {why}");
+        assert!(why.contains("network.allow spoke for all jobs together") && why.contains("azci config generate"), "{words:?}: {why}");
     }
     assert_eq!(fs::read_to_string(root.join("azci.json")).unwrap(), old);
 }
