@@ -42,5 +42,7 @@ The app asks for the list before it installs a mail server, again and again whil
 needs `AZPROXY_RELEASE_PUBLIC_KEY`, as `libs/azproxy/build-release.sh` sets it: without it the app asks for no list and stays on the version it
 was built with.
 
-A list with download addresses of the Stalwart project can be sent today. Before our own build of the mail server goes into the store, two things have to
-be there: its source archive, and support for this list (`azlin-mail-server 1`) in `release_files.py`, which reads the manifests of azci and azproxy.
+A list with download addresses of the Stalwart project alone needs no file in our store. As soon as the list names a file of ours, the source archive has to
+lie in the store too: the licence (AGPL-3.0) asks for it. `make-list.sh` gives the archive a line of its own, `source <sha256> <size> <address>`. So every row
+`stalwart` is named by this signed list, and `azci tool list-text` and the check of the store (`check_tools_list_signed.py`) take the rows without a line in the
+tools list.
