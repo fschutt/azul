@@ -606,6 +606,7 @@ dependencies = [
  "azlin-known",
  "azlin-mesh",
  "azlin-proto",
+ "azlin-regbase",
  "azlin-sync-node",
  "azlin-syscalls",
  "azlin-wire",
@@ -1137,6 +1138,7 @@ dependencies = [
  "azlin-known",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-sync-node",
  "thiserror 2.0.21",
 ]
 

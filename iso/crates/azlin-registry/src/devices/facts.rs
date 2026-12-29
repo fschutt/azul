@@ -10,23 +10,23 @@
 //! override P-S9c-1): no azul crate names these types.
 
 use azlin_keys::ChainSeq;
-use azlin_regbase::{AccountId, DeviceId, MemberId, PublicKey32};
+use azlin_regbase::{AccountId, DeviceId, HardwareKey, MemberId, StrongColumns};
 
-use crate::rows::{EnrolledBy, PqPublic};
+use crate::rows::EnrolledBy;
 
-/// The public keys of a device (planning/architecture.md section 5.3 `sign_pub`, `kx_pub`,
-/// `pq_pub`: "software keys wrapped by a hardware P-256 key, 7.4"). Public data.
+/// The public keys of a device (planning/architecture.md section 5.3 `kem_pub`, `sig_pub`,
+/// `hardware_key`). Public data.
 ///
 /// Caller: `DeviceCmd::EnrollBegin` (the new device registers them) and `DeviceAddFacts::keys` (the
 /// approving entry names them: DRIFT X-DELTA-W1S9C-1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceKeys {
-    /// The device's signing key (Ed25519).
-    pub sign_pub: PublicKey32,
-    /// The device's X25519 key.
-    pub kx_pub: [u8; 32],
-    /// The device's ML-KEM-768 key, where the account uses the hybrid envelope.
-    pub pq_pub: Option<PqPublic>,
+    /// The device's two bundles: what is sealed to it and what its signatures are checked with, each a
+    /// classical and a post-quantum key together.
+    pub bundles: StrongColumns,
+    /// The key in the device's security chip, when the device has one. From the first proof on the
+    /// device signs with it too.
+    pub hardware: Option<HardwareKey>,
 }
 
 /// What a recovery needs besides the hold, as the key agent and the team log's verifier checked it

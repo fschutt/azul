@@ -172,12 +172,17 @@ macro_rules! header {
             }
         }
 
+        const _: () = assert!(
+            $crate::shape::is_sound(<$name as $crate::head::Header>::FIELDS),
+            "a key or a number stands twice or does not rise, or the header is nested too deeply"
+        );
+
         impl $crate::head::Worth for $name {
             const KIND: $crate::shape::Kind = $crate::shape::Kind::Group(<$name as $crate::head::Header>::FIELDS);
 
             fn to_value(&self) -> azlin_cbor::Value {
                 let entries = $crate::head::Header::fill(self, azlin_cbor::IntMapBuilder::new()).build();
-                // Two fields with one key do not pass the test of the shapes, and nothing else can fail here.
+                // Two fields with one key do not compile (`is_sound`), and nothing else can fail here.
                 entries.unwrap_or(azlin_cbor::Value::Null)
             }
 

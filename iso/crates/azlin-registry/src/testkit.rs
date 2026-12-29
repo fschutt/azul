@@ -6,21 +6,29 @@
 //! Names other lanes' tests use: [`Fixture`] (`new`, `personal`, `business`, `add_device`,
 //! `pending_device`, `set_account`, `ctx`, `commit`), [`golden_registry`],
 //! [`check_fixture_invariants`], [`for_each_field_mutation`], [`FaultyRead`], [`CountingRead`],
-//! [`SeededRng`], [`TestToken`]. Add, never rename.
+//! [`SeededRng`], [`SeededEntropy`], [`TestToken`], [`signing_key`], [`keys_with`],
+//! [`filler_keys`]. Add, never rename.
 //!
-//! The kit is code like any other (no `unwrap`, no `expect`, no `panic!`): where a helper can
-//! fail it returns the failure.
+//! KEYS. A row holds 4,291 bytes of public keys. Where a test signs, it takes [`signing_key`] and puts
+//! [`keys_with`] into the row. Where it does not, the row holds filler of the right length
+//! ([`filler_keys`]), which costs nothing to make and verifies nothing.
+//!
+//! The kit is code like any other (no `unwrap`, no `expect`): where a helper can fail it returns the
+//! failure. A value made of constants of this file that is refused all the same ends the test
+//! ([`made`]), because a fixture that went on without its keys would test nothing.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use azlin_contract::ReadOnlyWhy;
-use azlin_keys::{Epoch, Secret, Span, UnixTime};
+use azlin_keys::{Entropy, EntropyError, Epoch, Secret, Span, UnixTime};
 use azlin_regbase::{
-    AccountId, AccountKind, AccountRole, AnchorSet, ClientVersion, CredentialNonce, DayStart,
-    DeviceId, FamilyId, Features, Generation, GroupId, KeyEpoch, KeyWindow, LeaderTime, LogIndex,
-    MemberId, MemberKind, MetaGroupEpoch, MetaGroupId, PolicyEpoch, PublicKey32, RegionId,
-    RegionSet, SealedBlob, SignedBytes, SmallText, TokenHash, UsedHashes, UserGroupId, VoterId,
+    bundle_lens, new_key_suite, AccountId, AccountKind, AccountRole, AnchorSet, ClientVersion,
+    CredentialNonce, DayStart, DeviceId, DocumentKey, FamilyId, Features, Generation, GroupId,
+    HardwareChip, HardwareKey, HardwareKind, KeyEpoch, KeyWindow, LeaderTime, LogIndex, MemberId,
+    MemberKind, MetaGroupEpoch, MetaGroupId, PolicyEpoch, RegionId, RegionSet, SealPublic,
+    SealedBlob, SignedBytes, SignerId, SignerPublic, SmallText, StrongColumns, TokenHash,
+    UsedHashes, UserGroupId, VoterId,
 };
 use azlin_seams::ByteCount;
 
@@ -34,7 +42,7 @@ use crate::policy::{
 use crate::rows::{
     AccountRow, AccountState, AppFacts, AppScopes, DeviceEvidence, DeviceRow, DeviceState,
     EnrolledBy, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow, Holds, KeyEpochRow,
-    KeyFailure, KeyKind, KeyState, LogAction, LogActor, LogLine, MemberRow, MemberState, PqPublic,
+    KeyFailure, KeyKind, KeyState, LogAction, LogActor, LogLine, MemberRow, MemberState,
     RevocationRow, RevocationSubject, RevokeReason, VoterSet,
 };
 use crate::store::{
@@ -161,7 +169,7 @@ vary_id!(
     FamilyId,
     CredentialNonce,
     TokenHash,
-    PublicKey32
+    SignerId
 );
 
 macro_rules! vary_counter {
@@ -282,12 +290,107 @@ fn signed(byte: u8, len: usize) -> SignedBytes {
     }
 }
 
-/// A post-quantum public key of `len` copies of `byte`, total like [`blob`].
-fn pq_key(byte: u8, len: usize) -> PqPublic {
-    match PqPublic::new(vec![byte; len.max(1)]) {
-        Ok(key) => key,
-        Err(_) => pq_key(byte, len / 2),
+/// A value made of constants of this file. A refusal means that the kit itself is wrong, for example a
+/// key with a length its suite does not have, and ends the test that asked for it.
+#[allow(clippy::panic)]
+fn made<T, E: core::fmt::Debug>(value: Result<T, E>) -> T {
+    match value {
+        Ok(value) => value,
+        // gate:panic! allow: only tests compile the kit, and a fixture without its keys would test nothing
+        Err(error) => panic!("the kit made a value that is refused: {error:?}"),
     }
+}
+
+/// `len` bytes that are a function of `part` and `seed`: they have the length of a key and are nobody's.
+fn filler(part: &str, seed: &[u8], len: usize) -> Vec<u8> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"azlin registry fixture keys");
+    hasher.update(part.as_bytes());
+    hasher.update(seed);
+    let mut out = vec![0u8; len];
+    hasher.finalize_xof().fill(&mut out);
+    out
+}
+
+/// The two bundles of a row in which nobody signs: filler of the right length, one per seed.
+///
+/// Caller: the rows of [`Fixture`], the tests of every registry lane.
+pub fn filler_keys(seed: &[u8]) -> StrongColumns {
+    let suite = new_key_suite();
+    let (kem_len, sig_len) = made(bundle_lens(suite));
+    made(StrongColumns::new(
+        suite,
+        filler("kem", seed, kem_len),
+        filler("sig", seed, sig_len),
+    ))
+}
+
+/// The two bundles filled with one byte each, for a row whose printed form a test searches for them.
+fn repeated_keys(kem: u8, sig: u8) -> StrongColumns {
+    let suite = new_key_suite();
+    let (kem_len, sig_len) = made(bundle_lens(suite));
+    made(StrongColumns::new(
+        suite,
+        vec![kem; kem_len],
+        vec![sig; sig_len],
+    ))
+}
+
+/// A signer's public key that is filler: for anchors and key epochs under which nothing is verified.
+///
+/// Caller: the tests of the store, the digest and the key revocation.
+pub fn filler_signer(byte: u8) -> SignerPublic {
+    let suite = new_key_suite();
+    let (_, sig_len) = made(bundle_lens(suite));
+    made(SignerPublic::new(suite, &vec![byte; sig_len]))
+}
+
+/// A key to seal to that is filler (a team's audit or escrow key).
+///
+/// Caller: [`golden_registry`], the tests of the account commands.
+pub fn filler_seal_key(byte: u8) -> SealPublic {
+    let suite = new_key_suite();
+    let (kem_len, _) = made(bundle_lens(suite));
+    made(SealPublic::new(suite, vec![byte; kem_len]))
+}
+
+/// A real signing key, the same one for the same seed: a device, an app principal or a voter of a test
+/// that signs. Making one takes some milliseconds in a debug build.
+///
+/// Caller: the tests of the proofs of S9b and S9c, the key custody of S9f.
+pub fn signing_key(seed: u8) -> DocumentKey {
+    // the generator takes odd seeds only, so the byte goes above the lowest bit
+    let seed = 0x6b65_7900 | (u64::from(seed) << 1);
+    made(DocumentKey::generate(&mut SeededEntropy::new(seed)))
+}
+
+/// The bundles of a row whose owner signs with `key`: the real signing bundle beside a KEM bundle that is
+/// filler.
+///
+/// Caller: the tests of the proofs of S9b and S9c.
+pub fn keys_with(key: &DocumentKey) -> StrongColumns {
+    let public = key.public();
+    let (kem_len, _) = made(bundle_lens(public.suite()));
+    made(StrongColumns::new(
+        public.suite(),
+        filler("kem", public.id().as_bytes(), kem_len),
+        public.keys().to_vec(),
+    ))
+}
+
+/// A key inside a security chip that nobody has the secret of: the base point of P-256, a constant that
+/// every description of the curve prints.
+///
+/// Caller: the tests of the rows and of an enrollment that names a hardware key.
+pub fn public_point(chip: HardwareChip) -> HardwareKey {
+    const BASE_POINT: [u8; HardwareKey::PUBLIC_LEN] = [
+        0x04, 0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4,
+        0x40, 0xf2, 0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8,
+        0x98, 0xc2, 0x96, 0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a,
+        0x7c, 0x0f, 0x9e, 0x16, 0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40,
+        0x68, 0x37, 0xbf, 0x51, 0xf5,
+    ];
+    made(HardwareKey::new(HardwareKind::P256, chip, &BASE_POINT))
 }
 
 /// App scopes of these bytes (the empty scopes are the total fallback).
@@ -449,16 +552,67 @@ impl Vary for Holds {
     }
 }
 
-impl Vary for PqPublic {
-    fn mutated(&self) -> PqPublic {
-        match PqPublic::new(other_bytes(self.as_bytes())) {
-            Ok(key) => key,
-            Err(_) => self.clone(),
-        }
+/// The bytes with the last one changed: a bundle keeps the length its suite wants.
+fn last_byte_changed(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    if let Some(last) = out.last_mut() {
+        *last ^= 1;
+    }
+    out
+}
+
+impl Vary for StrongColumns {
+    fn mutated(&self) -> StrongColumns {
+        made(StrongColumns::new(
+            self.suite(),
+            self.kem_pub().to_vec(),
+            last_byte_changed(self.sig_pub()),
+        ))
     }
 
-    fn sample() -> PqPublic {
-        pq_key(5, 16)
+    fn sample() -> StrongColumns {
+        filler_keys(b"sample")
+    }
+}
+
+impl Vary for SignerPublic {
+    fn mutated(&self) -> SignerPublic {
+        made(SignerPublic::new(
+            self.suite(),
+            &last_byte_changed(self.keys()),
+        ))
+    }
+
+    fn sample() -> SignerPublic {
+        filler_signer(9)
+    }
+}
+
+impl Vary for SealPublic {
+    fn mutated(&self) -> SealPublic {
+        made(SealPublic::new(
+            self.suite(),
+            last_byte_changed(self.keys()),
+        ))
+    }
+
+    fn sample() -> SealPublic {
+        filler_seal_key(9)
+    }
+}
+
+impl Vary for HardwareKey {
+    fn mutated(&self) -> HardwareKey {
+        let chip = match self.chip() {
+            HardwareChip::SecureEnclave => HardwareChip::Tpm,
+            HardwareChip::Tpm => HardwareChip::StrongBox,
+            HardwareChip::StrongBox => HardwareChip::SecureEnclave,
+        };
+        made(HardwareKey::new(self.kind(), chip, self.public()))
+    }
+
+    fn sample() -> HardwareKey {
+        public_point(HardwareChip::SecureEnclave)
     }
 }
 
@@ -588,6 +742,29 @@ impl SeededRng {
             i -= 1;
             items.swap(i, j);
         }
+    }
+}
+
+/// The random source of the seam over [`SeededRng`]: the same seed gives the same draws. Test keys and
+/// test signatures take it.
+///
+/// Caller: [`signing_key`], the tests of every registry lane that sign or draw.
+#[derive(Clone, Debug)]
+pub struct SeededEntropy(SeededRng);
+
+impl SeededEntropy {
+    /// The source of this seed.
+    pub fn new(seed: u64) -> SeededEntropy {
+        SeededEntropy(SeededRng::new(seed))
+    }
+}
+
+impl Entropy for SeededEntropy {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
+        for byte in out.iter_mut() {
+            *byte = (self.0.next_u64() >> 24) as u8;
+        }
+        Ok(())
     }
 }
 
@@ -884,7 +1061,7 @@ impl Fixture {
         }
     }
 
-    /// A member row: a person with fresh keys.
+    /// A member row: a person whose keys are filler of its own.
     pub fn member_row(
         &self,
         account: AccountId,
@@ -900,9 +1077,7 @@ impl Fixture {
             admin_scope: None,
             managed: false,
             state,
-            sign_pub: PublicKey32::from_bytes(derived_bytes(member.as_bytes(), 1)),
-            kx_pub: derived_bytes(member.as_bytes(), 2),
-            pq_pub: None,
+            keys: filler_keys(member.as_bytes()),
             quota_cap: None,
             log_seq: 0,
             added_at: self.today,
@@ -911,7 +1086,8 @@ impl Fixture {
         }
     }
 
-    /// A device row with fresh keys, in this state (a pending one has no hold yet).
+    /// A device row whose keys are filler of its own, with no hardware key, in this state (a pending
+    /// one has no hold yet).
     pub fn device_row(
         &self,
         account: AccountId,
@@ -923,9 +1099,8 @@ impl Fixture {
             device,
             account,
             member,
-            sign_pub: PublicKey32::from_bytes(derived_bytes(device.as_bytes(), 1)),
-            kx_pub: derived_bytes(device.as_bytes(), 2),
-            pq_pub: None,
+            keys: filler_keys(device.as_bytes()),
+            hardware: None,
             state,
             enrolled_by: match state {
                 DeviceState::Pending => EnrolledBy::Quorum,
@@ -1044,15 +1219,6 @@ impl Default for Fixture {
     }
 }
 
-/// Bytes derived from an id and a salt, so a fixture's keys are a function of its ids.
-fn derived_bytes(id: &[u8; 16], salt: u8) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"azlin registry fixture keys");
-    hasher.update(&[salt]);
-    hasher.update(id);
-    *hasher.finalize().as_bytes()
-}
-
 /// The policy values of the fixtures: FIXTURE values, not the defaults of planning/architecture.md
 /// section 5.10 (those are azlin-policy's table, COMMON-W1R R11); a test that depends on a value
 /// sets it.
@@ -1134,8 +1300,8 @@ pub fn golden_changes() -> Vec<Change> {
         },
         policy_epoch: PolicyEpoch::new(5),
         genesis_hash: Some([0x71; 32]),
-        audit_pub: Some(PublicKey32::from_bytes([0x72; 32])),
-        escrow_pub: Some(PublicKey32::from_bytes([0x73; 32])),
+        audit_pub: Some(filler_seal_key(0x72)),
+        escrow_pub: Some(filler_seal_key(0x73)),
         min_client: Some(ClientVersion::new(0, 3, 1)),
     };
     let owner_row = MemberRow {
@@ -1146,9 +1312,7 @@ pub fn golden_changes() -> Vec<Change> {
         admin_scope: None,
         managed: true,
         state: MemberState::Active,
-        sign_pub: PublicKey32::from_bytes([0x81; 32]),
-        kx_pub: [0x82; 32],
-        pq_pub: Some(pq_key(0x83, 24)),
+        keys: repeated_keys(0x82, 0x83),
         quota_cap: Some(ByteCount::gib(50)),
         log_seq: 4,
         added_at: day(0),
@@ -1163,9 +1327,7 @@ pub fn golden_changes() -> Vec<Change> {
         admin_scope: Some(GroupId::from_bytes([0x91; 16])),
         managed: false,
         state: MemberState::Suspended,
-        sign_pub: PublicKey32::from_bytes([0x84; 32]),
-        kx_pub: [0x85; 32],
-        pq_pub: None,
+        keys: repeated_keys(0x84, 0x85),
         quota_cap: None,
         log_seq: 7,
         added_at: day(1),
@@ -1181,9 +1343,8 @@ pub fn golden_changes() -> Vec<Change> {
         device,
         account,
         member: owner,
-        sign_pub: PublicKey32::from_bytes([0xb1; 32]),
-        kx_pub: [0xb2; 32],
-        pq_pub: None,
+        keys: repeated_keys(0xb1, 0xb2),
+        hardware: Some(public_point(HardwareChip::Tpm)),
         state: DeviceState::Active,
         enrolled_by: EnrolledBy::OwnDevice,
         hold_until: None,
@@ -1284,13 +1445,13 @@ pub fn golden_changes() -> Vec<Change> {
     ];
     let anchors = AnchorSet {
         payments: vec![KeyWindow {
-            public: PublicKey32::from_bytes([0xe2; 32]),
+            public: filler_signer(0xe2),
             not_before: UnixTime::from_secs(1_700_000_000),
             not_after: None,
             revoked_from: None,
         }],
         operator: vec![KeyWindow {
-            public: PublicKey32::from_bytes([0xe3; 32]),
+            public: filler_signer(0xe3),
             not_before: UnixTime::from_secs(1_700_000_000),
             not_after: Some(UnixTime::from_secs(1_900_000_000)),
             revoked_from: Some(UnixTime::from_secs(1_850_000_000)),
@@ -1298,7 +1459,7 @@ pub fn golden_changes() -> Vec<Change> {
         identity: vec![(
             MetaGroupId::FIRST,
             KeyWindow {
-                public: PublicKey32::from_bytes([0xe4; 32]),
+                public: filler_signer(0xe4),
                 not_before: UnixTime::from_secs(1_700_000_000),
                 not_after: None,
                 revoked_from: None,
@@ -1310,7 +1471,7 @@ pub fn golden_changes() -> Vec<Change> {
         group: MetaGroupId::FIRST,
         kind: KeyKind::Credential,
         epoch: KeyEpoch::new(3),
-        public: PublicKey32::from_bytes([0xf1; 32]),
+        public: filler_signer(0xf1),
         cert: Some(signed(0xf2, 60)),
         not_before: UnixTime::from_secs(1_799_000_000),
         not_after: UnixTime::from_secs(1_801_600_000),

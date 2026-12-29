@@ -1,6 +1,6 @@
 //! The session: `hello`, `ping`, `map`, `refresh`.
 
-use azlin_contract::native::{LimitId, LimitValue};
+use azlin_contract::native::{LimitId, LimitValue, Verb};
 use azlin_regbase::{Challenge, ClientVersion, Features, LeaderTime, LogIndex, SmallText};
 
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
     ids::{HardwareSignature, MapEpoch, NodeId},
     limits::{HELLO_BODY_MOST, MAP_MOST, REFRESH_ANSWER_MOST, REFRESH_BODY_MOST},
     question::{Answer, Ask},
-    values::{Amount, CredentialBytes, NodeTime, Signatures, Told, Uptime},
+    values::{Amount, CredentialBytes, NodeTime, PublicKey, Signatures, Told, Uptime},
 };
 
 // ---- hello ----
@@ -140,16 +140,15 @@ header! {
 }
 
 choice! {
-    /// How the caller shows that the credential is his. The signatures are over `azlin_regbase::hello_message`, which has the exporter of this
-    /// connection in it.
+    /// How the caller shows that the credential is his. The credential names the id of a key. The caller sends this key and signatures of it over
+    /// `azlin_regbase::hello_message`, which has the exporter of this connection in it. So whoever copies a credential cannot use it.
     Proof {
-        /// Not at all: a link has no key, and whoever has the link has its credential. The node refuses this for the credential of a device or of
-        /// an app.
+        /// Not at all: a link has no key, and whoever has the link has its credential. The node refuses this for a credential that names a key.
         1 None,
-        /// The signatures of the device's or the app's own key, a classical and a post-quantum one. Both have to verify.
-        2 Key { signatures: Signatures },
+        /// The key of a device or of an app, and its signatures, a classical and a post-quantum one. Both have to verify.
+        2 Key { public: PublicKey, signatures: Signatures },
         /// The same, and beside them the signature of a key that lies in a chip of the device. There is no way to send this one alone.
-        3 KeyAndHardware { signatures: Signatures, hardware: Hardware },
+        3 KeyAndHardware { public: PublicKey, signatures: Signatures, hardware: Hardware },
     }
 }
 
@@ -164,6 +163,7 @@ choice! {
 }
 
 impl Ask for Hello {
+    const VERB: Verb = Verb::Hello;
     type Answer = HelloAnswer;
 
     fn body(&self) -> BodyLength {
@@ -227,6 +227,7 @@ header! {
 }
 
 impl Ask for Ping {
+    const VERB: Verb = Verb::Ping;
     type Answer = PingAnswer;
 }
 
@@ -248,7 +249,8 @@ words! {
         1 Same,
         /// The signed map.
         2 Map,
-        /// For a stranger: the signed list of the seeds, the servers that he can ask.
+        /// For a stranger: the signed list of the seeds, the servers that he can ask. He checks its signature, and the key of the node, before he
+        /// sends anything secret.
         3 Seeds,
     }
 }
@@ -262,6 +264,7 @@ header! {
 }
 
 impl Ask for Map {
+    const VERB: Verb = Verb::Map;
     type Answer = MapAnswer;
 }
 
@@ -288,6 +291,7 @@ header! {
 }
 
 impl Ask for Refresh {
+    const VERB: Verb = Verb::Refresh;
     type Answer = RefreshAnswer;
 
     fn body(&self) -> BodyLength {

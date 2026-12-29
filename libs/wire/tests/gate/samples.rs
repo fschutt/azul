@@ -1,0 +1,476 @@
+//! One header or more of each kind, with small values that a person can find again in the bytes.
+
+use azlin_content::{PackId, PackName};
+use azlin_contract::native::Status;
+use azlin_regbase::{Challenge, ClientVersion, Features, LeaderTime, LogIndex, SmallText, SpaceId};
+use azlin_seams::RestoreEpoch;
+use azlin_wire::{
+    bad::Bad,
+    head::Header,
+    ids::{
+        HardwareSignature, HeadHash, HeadNumber, MapEpoch, NodeId, ObjectName, ObjectVersion,
+        RepositoryName, UploadId,
+    },
+    question::{Ask, Question},
+    refuse::*,
+    shape::Field,
+    values::*,
+    verbs::*,
+};
+
+/// A header, whichever type it has.
+pub struct Row {
+    /// Its line in `golden.txt`: the verb or the status, and what it is.
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub fields: &'static [Field],
+    pub most: u64,
+    /// Reads bytes as this type and writes again what it read.
+    pub again: fn(&[u8]) -> Result<Vec<u8>, Bad>,
+}
+
+fn row<H: Header>(name: String, header: &H) -> Row {
+    fn again<H: Header>(bytes: &[u8]) -> Result<Vec<u8>, Bad> {
+        H::decode(bytes).map(|header| header.encode().expect("what was read can be written"))
+    }
+    Row {
+        name,
+        bytes: header.encode().unwrap(),
+        fields: H::FIELDS,
+        most: H::MOST,
+        again: again::<H>,
+    }
+}
+
+pub fn space() -> SpaceId {
+    SpaceId::from_bytes([1; 16])
+}
+
+pub fn node() -> NodeId {
+    NodeId::from_bytes([2; 48])
+}
+
+/// The hash of a pack, and the id that belongs to it.
+pub fn pack() -> (PackName, PackId) {
+    (PackName::from_bytes([3; 32]), PackId::from_bytes([3; 16]))
+}
+
+pub fn upload() -> UploadId {
+    UploadId::from_bytes([4; 16])
+}
+
+pub fn head_hash() -> HeadHash {
+    HeadHash::from_bytes([5; 48])
+}
+
+pub fn repository(name: &str) -> ObjectName {
+    ObjectName::Repository {
+        name: RepositoryName::parse(name).unwrap(),
+    }
+}
+
+fn features(names: &[&str]) -> Features {
+    Features::new(
+        names
+            .iter()
+            .map(|name| SmallText::new(name).unwrap())
+            .collect(),
+    )
+    .unwrap()
+}
+
+fn time(seconds: u64) -> LeaderTime {
+    LeaderTime::from_secs(seconds)
+}
+
+pub fn head_now() -> HeadNow {
+    HeadNow::At {
+        number: HeadNumber::new(6).unwrap(),
+        hash: head_hash(),
+        restores: RestoreEpoch::new(1),
+    }
+}
+
+/// Every question with an answer of each form, and the bodies that are written like headers.
+#[derive(Default)]
+struct Rows {
+    headers: Vec<Row>,
+    questions: Vec<Question>,
+}
+
+impl Rows {
+    fn ask<Q: Ask>(&mut self, question: Q)
+    where
+        Question: From<Q>,
+    {
+        self.headers
+            .push(row(format!("{} question", Q::VERB.name()), &question));
+        self.questions.push(question.into());
+    }
+
+    fn answer<Q: Ask>(&mut self, form: &str, answer: &Q::Answer) {
+        self.add(Q::VERB.name(), &format!("answer{form}"), answer);
+    }
+
+    fn add<H: Header>(&mut self, name: &str, what: &str, header: &H) {
+        self.headers.push(row(format!("{name} {what}"), header));
+    }
+}
+
+fn of_the_verbs() -> Rows {
+    let mut rows = Rows::default();
+    session(&mut rows);
+    data(&mut rows);
+    spaces(&mut rows);
+    rows
+}
+
+pub fn questions() -> Vec<Question> {
+    of_the_verbs().questions
+}
+
+pub fn rows() -> Vec<Row> {
+    let mut rows = of_the_verbs().headers;
+    rows.extend(refusals().iter().map(|refusal| {
+        fn of<H: Header>(status: Status, header: &H) -> Row {
+            row(format!("{} refusal", status.name()), header)
+        }
+        let status = refusal.status();
+        match refusal {
+            Refusal::Conflict(header) => of(status, header),
+            Refusal::MapStale(header) => of(status, header),
+            Refusal::Overloaded(header) => of(status, header),
+            Refusal::Lagging(header) => of(status, header),
+            Refusal::RetryAfter(header) => of(status, header),
+            Refusal::NotReady(header) => of(status, header),
+            Refusal::NotFound(header) => of(status, header),
+            Refusal::Forbidden(header) => of(status, header),
+            Refusal::UnsupportedVerb(header) => of(status, header),
+            Refusal::BadRequest(header) => of(status, header),
+            Refusal::NotSealed(header) => of(status, header),
+            Refusal::Revoked(header) => of(status, header),
+            Refusal::QuotaExceeded(header) => of(status, header),
+            Refusal::Locked(header) => of(status, header),
+            Refusal::ClientTooOld(header) => of(status, header),
+        }
+    }));
+    rows
+}
+
+fn session(rows: &mut Rows) {
+    rows.ask(Hello {
+        client: ClientVersion::new(0, 9, 300),
+        platform: Platform::Linux,
+        features: features(&["lock", "delta"]),
+        map: HasMap::Epoch {
+            epoch: MapEpoch::new(24).unwrap(),
+        },
+        caller: Caller::Known,
+    });
+    rows.answer::<Hello>(
+        "",
+        &HelloAnswer {
+            features: features(&["delta"]),
+            limits: NodeLimits::of_the_contract(),
+            map: MapEpoch::new(25).unwrap(),
+            time: NodeTime::new(1_798_520_400).unwrap(),
+            load: Load::Free,
+            smallest: ClientVersion::new(0, 9, 0),
+            challenge: Challenge::from_bytes([6; 16]),
+        },
+    );
+    let credential = || CredentialBytes::new(vec![0xc0, 0xc1]).unwrap();
+    let public = || PublicKey::new(vec![0xb0, 0xb1, 0xb2]).unwrap();
+    let signatures = || Signatures::new(vec![0xa0]).unwrap();
+    let hardware = Hardware::P256 {
+        signature: HardwareSignature::from_bytes([7; 64]),
+    };
+    rows.add(
+        "hello",
+        "body of a link",
+        &HelloBody {
+            credential: credential(),
+            proof: Proof::None,
+        },
+    );
+    rows.add(
+        "hello",
+        "body of a device",
+        &HelloBody {
+            credential: credential(),
+            proof: Proof::Key {
+                public: public(),
+                signatures: signatures(),
+            },
+        },
+    );
+    rows.add(
+        "hello",
+        "body of a device with a key in its chip",
+        &HelloBody {
+            credential: credential(),
+            proof: Proof::KeyAndHardware {
+                public: public(),
+                signatures: signatures(),
+                hardware,
+            },
+        },
+    );
+
+    rows.ask(Ping {});
+    rows.answer::<Ping>(
+        "",
+        &PingAnswer {
+            load: Load::Busy,
+            says: NodeSays::Alive,
+        },
+    );
+    rows.answer::<Ping>(
+        " to the operator",
+        &PingAnswer {
+            load: Load::Busy,
+            says: NodeSays::Operator {
+                node: node(),
+                map: HasMap::Never,
+                release: SmallText::new("0.3.1").unwrap(),
+                uptime: Uptime::new(90_000).unwrap(),
+                health: Health::Weak,
+                last: Told::Known(LastEntry {
+                    index: LogIndex::new(70_000),
+                    time: time(1_798_520_399),
+                }),
+            },
+        },
+    );
+
+    rows.ask(Map { has: HasMap::Never });
+    rows.answer::<Map>(
+        "",
+        &MapAnswer {
+            epoch: MapEpoch::new(25).unwrap(),
+            body: MapBody::Seeds,
+        },
+    );
+
+    rows.ask(Refresh {});
+    rows.answer::<Refresh>("", &RefreshAnswer {});
+}
+
+fn data(rows: &mut Rows) {
+    let (hash, id) = pack();
+    rows.ask(PackPut {
+        space: space(),
+        pack: id,
+        length: ObjectLength::new(4_194_304).unwrap(),
+        hash,
+        map: MapEpoch::new(25).unwrap(),
+    });
+    rows.answer::<PackPut>(
+        "",
+        &PackPutAnswer {
+            upload: upload(),
+            kept: Kept::Enough,
+        },
+    );
+
+    rows.ask(PackCommit {
+        space: space(),
+        upload: upload(),
+        name: ObjectName::Pack { id },
+        condition: Condition::Replaces {
+            version: ObjectVersion::new(2).unwrap(),
+        },
+    });
+    rows.answer::<PackCommit>(
+        "",
+        &PackCommitAnswer {
+            version: ObjectVersion::new(3).unwrap(),
+            time: time(1_798_520_400),
+        },
+    );
+
+    rows.ask(ObjectGet {
+        space: space(),
+        object: repository("log/a7-3f9c"),
+        from: ObjectBytes::new(0).unwrap(),
+        much: HowMuch::Bytes {
+            count: ObjectLength::new(65_536).unwrap(),
+        },
+    });
+    rows.answer::<ObjectGet>(
+        "",
+        &ObjectGetAnswer {
+            whole: ObjectLength::new(65_537).unwrap(),
+            hash,
+            version: ObjectVersion::FIRST,
+            length: ObjectBytes::new(65_536).unwrap(),
+        },
+    );
+
+    rows.ask(Delete { space: space() });
+    rows.add(
+        "delete",
+        "body",
+        &DeleteBody {
+            names: List::new(vec![ObjectName::Pack { id }, repository("log/a7-3f9c")]).unwrap(),
+        },
+    );
+    rows.answer::<Delete>("", &DeleteAnswer {});
+    rows.add(
+        "delete",
+        "body of the answer",
+        &Deletions {
+            outcomes: List::new(vec![
+                Deleted::Gone,
+                Deleted::NotThere,
+                Deleted::Locked {
+                    held: Held::Until {
+                        time: time(1_800_000_000),
+                    },
+                },
+                Deleted::Locked {
+                    held: Held::LegalHold,
+                },
+                Deleted::NotKnown {
+                    why: WhyNotKnown::Failed,
+                },
+            ])
+            .unwrap(),
+        },
+    );
+
+    rows.ask(Cancel { upload: upload() });
+    rows.answer::<Cancel>(
+        "",
+        &CancelAnswer {
+            outcome: Cancelled::Committed,
+        },
+    );
+
+    rows.ask(ObjectList {
+        space: space(),
+        class: ObjectClass::Pack,
+        after: After::Name {
+            name: ObjectName::Pack { id },
+        },
+        most: Count::new(1000).unwrap(),
+    });
+    rows.answer::<ObjectList>("", &ObjectListAnswer { rest: Rest::More });
+    rows.add(
+        "object_list",
+        "body of the answer",
+        &Objects {
+            objects: List::new(vec![Listed {
+                name: ObjectName::Pack { id },
+                length: ObjectLength::new(300).unwrap(),
+                version: ObjectVersion::FIRST,
+                time: time(1_798_520_400),
+            }])
+            .unwrap(),
+        },
+    );
+}
+
+fn spaces(rows: &mut Rows) {
+    rows.ask(HeadGet {
+        space: space(),
+        newest: Newest::Head {
+            number: HeadNumber::new(5).unwrap(),
+        },
+    });
+    rows.answer::<HeadGet>(
+        "",
+        &HeadGetAnswer {
+            head: head_now(),
+            seen: Seen::MaybeOld,
+        },
+    );
+    rows.answer::<HeadGet>(
+        " without a head",
+        &HeadGetAnswer {
+            head: HeadNow::Never,
+            seen: Seen::Leader,
+        },
+    );
+
+    rows.ask(HeadCas {
+        space: space(),
+        expected: Expected::Head {
+            number: HeadNumber::new(6).unwrap(),
+            hash: head_hash(),
+        },
+    });
+    rows.answer::<HeadCas>(
+        "",
+        &HeadCasAnswer {
+            number: HeadNumber::new(7).unwrap(),
+            hash: head_hash(),
+            restores: RestoreEpoch::new(1),
+            time: time(1_798_520_400),
+        },
+    );
+}
+
+/// One refusal of each status.
+pub fn refusals() -> Vec<Refusal> {
+    let wait = Wait::new(1500).unwrap();
+    vec![
+        Conflict {
+            with: Lost::Head { head: head_now() },
+        }
+        .into(),
+        MapStale {
+            epoch: MapEpoch::new(26).unwrap(),
+        }
+        .into(),
+        Overloaded {
+            others: List::new(vec![node()]).unwrap(),
+        }
+        .into(),
+        Lagging {
+            leader: Leader::Node { node: node() },
+        }
+        .into(),
+        RetryAfter {
+            wait,
+            why: WhyWait::Uploads,
+        }
+        .into(),
+        NotReady { wait }.into(),
+        NotFound {
+            what: Missing::Space,
+        }
+        .into(),
+        Forbidden {
+            why: WhyForbidden::NotProven,
+        }
+        .into(),
+        UnsupportedVerb {}.into(),
+        BadRequest {
+            why: WhyBad::UnknownKey,
+        }
+        .into(),
+        NotSealed {
+            why: WhyNotSealed::NotRandom,
+        }
+        .into(),
+        Revoked {
+            what: WhatRevoked::Device,
+        }
+        .into(),
+        QuotaExceeded {
+            line: QuotaLine::Storage,
+            used: Amount::of(10_000_000_001),
+            limit: Amount::of(10_000_000_000),
+        }
+        .into(),
+        Locked {
+            held: Held::LegalHold,
+        }
+        .into(),
+        ClientTooOld {
+            smallest: ClientVersion::new(1, 0, 0),
+        }
+        .into(),
+    ]
+}
