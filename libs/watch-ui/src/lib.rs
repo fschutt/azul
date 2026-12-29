@@ -4,7 +4,7 @@
 
 use azlin_watch::{
     alert::Weight,
-    board::{AlertRow, Board, Life, ServerRow},
+    board::{AlertRow, Board, Life, MoreRow, ServerRow},
 };
 use azul::{
     prelude::*,
@@ -47,6 +47,9 @@ pub fn list(board: &Board, say: &dyn Fn(Word) -> String, on: &dyn Fn(Wish) -> (R
     if board.alerts.is_empty() {
         out.add_child(text(&say(Word::NoAlerts), "").with_id("watch-none"));
     }
+    for more in &board.more {
+        out.add_child(more_row(more, say));
+    }
     for alert in board.alerts.iter().take(SHOWN) {
         out.add_child(alert_row(alert, say, on));
     }
@@ -65,12 +68,24 @@ fn server_row(server: &ServerRow, say: &dyn Fn(Word) -> String) -> Dom {
         .with_child(text(&say(approved), "opacity: 0.75;"))
 }
 
-fn alert_row(alert: &AlertRow, say: &dyn Fn(Word) -> String, on: &dyn Fn(Wish) -> (RefAny, Click)) -> Dom {
-    let color = match alert.weight {
+const fn color(weight: Weight) -> &'static str {
+    match weight {
         Weight::Critical => "border-left: 4px solid #c62828;",
         Weight::Warning => "border-left: 4px solid #ef8f00;",
         Weight::Note => "border-left: 4px solid #8888;",
-    };
+    }
+}
+
+/// The alerts of a server that were only counted. The row goes when the other alerts of the server are seen.
+fn more_row(more: &MoreRow, say: &dyn Fn(Word) -> String) -> Dom {
+    let head = format!("{}: {}", say(Word::of_weight(more.weight)), more.server);
+    flex("column", &format!("gap: 2px; padding: 6px 8px; {}", color(more.weight)))
+        .with_child(text(&head, "font-weight: bold;"))
+        .with_child(text(&more.sentence(&say(Word::MoreSince)), ""))
+}
+
+fn alert_row(alert: &AlertRow, say: &dyn Fn(Word) -> String, on: &dyn Fn(Wish) -> (RefAny, Click)) -> Dom {
+    let color = color(alert.weight);
     let button = |word: Word, kind: ButtonType, wish: Wish| {
         let (data, click) = on(wish);
         let mut button = Button::create(say(word).as_str()).with_button_type(kind);

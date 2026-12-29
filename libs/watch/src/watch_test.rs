@@ -186,6 +186,17 @@ fn a_watch_that_was_killed_is_told_by_the_next_one_unless_the_server_was_started
 }
 
 #[test]
+fn each_start_is_a_higher_number_than_the_one_before() {
+    let server = Server::new();
+    let first = server.begin(NOW).0.boot;
+    let second = server.begin(NOW).0.boot;
+    assert_eq!((first, second), (NOW, NOW + 1), "twice in the same millisecond");
+    assert_eq!(server.begin(NOW - 60_000).0.boot, NOW + 2, "the clock was set back");
+    fs::remove_file(server.net.desk_one().own_folder().join(BEGAN)).unwrap();
+    assert_eq!(server.begin(NOW + 60_000).0.boot, NOW + 60_000, "without the file the clock is higher than all before");
+}
+
+#[test]
 fn what_changed_while_no_watch_ran_is_told_at_the_start() {
     let server = Server::new();
     drop(server.begin(NOW));

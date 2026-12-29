@@ -89,7 +89,7 @@ fn alerts_are_shown_and_seen() {
     let test = Test::new();
     assert_eq!(test.run("").unwrap().last().unwrap(), "no alerts");
     let what = What::Added { item: Item::new(Kind::Key, "a\u{1b}[2J"), is: Mark::Line { digest: "aa".into() }, cause: crate::alert::Cause::NotSaid };
-    let name = test.own.take_alert(&Signed::sign(&alert(&test.net.one, 1, what), &test.net.one).unwrap(), NOW).unwrap();
+    let name = test.own.take_alert(&Signed::sign(&alert(&test.net.one, 1, what), &test.net.one).unwrap(), NOW).unwrap().name;
     assert!(test.run("").unwrap().last().unwrap().starts_with("* critical"));
     for words in ["show", "prompt"] {
         let text = test.run(&format!("{words} {name}")).unwrap().join("\n");

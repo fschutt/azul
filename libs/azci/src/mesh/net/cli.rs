@@ -1135,10 +1135,19 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
                 }
                 let blob = blob_store.path(&found.id);
                 // This machine holds the record before the program is replaced: the watch asks it whether the owner signed the new one.
-                if let Err(why) = release::keep(&home, &envelope, &found, Some(&blob)) {
+                // drop: a record that cannot be read is replaced
+                let before = release::load(&home, &owner, kind).ok().flatten();
+                let is_new = release::keep(&home, &envelope, &found, Some(&blob)).unwrap_or_else(|why| {
                     notes.push(format!("the record of the release is not kept here: {why}"));
+                    false
+                });
+                let done = release::install(&blob, &exe, &found.version, release::Digest::Id(&found.id));
+                if done.is_err() && is_new {
+                    if let Err(why) = release::take_off(&home, &found, before.as_ref()) {
+                        eprintln!("AzCI: {} is not in, and still stands on the record of this machine: {why}", found.version);
+                    }
                 }
-                match release::install(&blob, &exe, &found.version, release::Digest::Id(&found.id)) {
+                match done {
                     Ok(prev) => {
                         got = Some((found, target.name.clone(), prev));
                         break 'kinds;

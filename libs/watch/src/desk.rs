@@ -5,6 +5,7 @@
 //! expected/NUMBER.json  a change of this server that the owner announced
 //! heard/ID.json         the last sign of life of the server ID, and when it came
 //! alerts/NAME.json      an alert, signed by its server, and when it came
+//! numbers/ID.json       which alerts of the server ID were here ([`crate::numbers`])
 //! seen/NAME             a person has looked at this alert
 //! own/                  what the watch of this server remembers ([`crate::watch`])
 //! ```
@@ -17,6 +18,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use azlin_mesh::Id;
@@ -25,16 +27,14 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
     alert::{Alert, Weight, What},
+    numbers::{At, How, More, Numbers, Order, Short, Turn},
     signed::{Ask, Baseline, Beat, Expected, NotTaken, Signed, MOST_AHEAD_MS},
 };
 
 /// The most bytes of a question or an answer between two servers.
 pub const MOST_WORDS: usize = 1 << 20;
-/// The alerts that are kept of one server, and how many of them may be critical or warnings: a server that was broken into cannot push out what the
-/// others said.
-const MOST_ALERTS: usize = 500;
-/// The notes that go at once when there is no room.
-const NOTES_AT_ONCE: usize = 100;
+/// How long one waits for the other process that writes down an alert of the same server.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// The announced changes that are kept.
 const MOST_EXPECTED: usize = 64;
 
@@ -78,7 +78,15 @@ pub enum Reply {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Came {
     came_ms: u64,
+    order: Order,
     signed: Signed,
+}
+
+/// An alert that was taken: its name here and on every other server, and what became of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Took {
+    pub name: String,
+    pub how: How,
 }
 
 /// An alert that is here.
@@ -87,6 +95,7 @@ pub struct Kept {
     /// Its name here and on every other server.
     pub id: String,
     pub came_ms: u64,
+    pub order: Order,
     pub alert: Alert,
     pub is_seen: bool,
 }
@@ -247,7 +256,7 @@ impl Desk {
         if self.last_beat(&id).is_some_and(|(_, last)| last.boot == beat.boot && beat.number <= last.number || beat.at_ms < last.at_ms) {
             return Err(NotTaken::Old);
         }
-        write_json(&self.folder.join("heard").join(format!("{id}.json")), &Came { came_ms: now_ms, signed: signed.clone() }).map_err(|_| NotTaken::Disk)
+        write_json(&self.folder.join("heard").join(format!("{id}.json")), &Came { came_ms: now_ms, order: Order::InTurn, signed: signed.clone() }).map_err(|_| NotTaken::Disk)
     }
 
     /// The last sign of life of a server, and when it came.
@@ -335,54 +344,106 @@ impl Desk {
     // ---------------------------------------------------------------------------------------------------------------
     // alerts
 
-    /// Keeps an alert that a server of the network signed; whoever brings it. Its name.
+    /// Takes an alert that a server of the network signed, whoever brings it. One that was here before is known by its number, also when it has gone since.
     ///
     /// # Errors
     ///
     /// Why it is not taken.
-    pub fn take_alert(&self, signed: &Signed, now_ms: u64) -> Result<String, NotTaken> {
+    pub fn take_alert(&self, signed: &Signed, now_ms: u64) -> Result<Took, NotTaken> {
         let (id, alert) = signed.by_server::<Alert>()?;
         let id = id.to_string();
         if alert.server != id {
             return Err(NotTaken::OtherServer);
         }
         self.check(&id, &alert.network)?;
-        let name = name_of(&alert);
-        let path = self.folder.join("alerts").join(format!("{name}.json"));
-        if path.is_file() {
-            return Ok(name);
+        let (name, at) = (name_of(&alert), At { boot: alert.boot, number: alert.number });
+        let _lock = self.lock_numbers(&id).map_err(|_| NotTaken::Disk)?;
+        let mut numbers = self.numbers(&id);
+        let order = match numbers.turn(at) {
+            Turn::New => Order::InTurn,
+            Turn::Late => Order::Late,
+            Turn::Before => return Ok(Took { name, how: How::Before }),
+            Turn::Forgotten => return Err(NotTaken::Old),
+        };
+        let (how, out) = numbers.take(Short { at, weight: alert.weight(), came_ms: now_ms }, &|at| self.is_seen(&name_at(&id, at)));
+        // the number is written last: a program that ends in between takes the alert once more, and loses none
+        if how == How::Kept {
+            write_json(&self.alert_file(&name), &Came { came_ms: now_ms, order, signed: signed.clone() }).map_err(|_| NotTaken::Disk)?;
         }
-        self.make_room(&id)?;
-        write_json(&path, &Came { came_ms: now_ms, signed: signed.clone() }).map_err(|_| NotTaken::Disk)?;
-        Ok(name)
+        for name in out.into_iter().map(|at| name_at(&id, at)) {
+            for file in [self.alert_file(&name), self.folder.join("seen").join(&name)] {
+                match fs::remove_file(file) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => return Err(NotTaken::Disk),
+                }
+            }
+        }
+        write_json(&self.numbers_file(&id), &numbers).map_err(|_| NotTaken::Disk)?;
+        Ok(Took { name, how })
     }
 
-    /// Takes out the lightest and oldest alerts of a server that has too many. To find them all of its alerts are read, so several go at once.
-    fn make_room(&self, server: &str) -> Result<(), NotTaken> {
-        let begin = &server[..12];
-        let of_it: Vec<String> = names(&self.folder.join("alerts")).into_iter().filter(|name| name.starts_with(begin)).collect();
-        if of_it.len() < MOST_ALERTS {
-            return Ok(());
+    fn alert_file(&self, name: &str) -> PathBuf {
+        self.folder.join("alerts").join(format!("{name}.json"))
+    }
+
+    fn numbers_file(&self, server: &str) -> PathBuf {
+        self.folder.join("numbers").join(format!("{server}.json"))
+    }
+
+    fn is_seen(&self, name: &str) -> bool {
+        self.folder.join("seen").join(name).is_file()
+    }
+
+    /// The listener and the watch both write here. The lock ends with the returned file.
+    fn lock_numbers(&self, server: &str) -> std::io::Result<fs::File> {
+        fs::create_dir_all(self.folder.join("numbers"))?;
+        let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.numbers_file(server).with_extension("lock"))?;
+        let until = Instant::now() + LOCK_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
+                Err(fs::TryLockError::WouldBlock) => return Err(std::io::ErrorKind::WouldBlock.into()),
+                Err(fs::TryLockError::Error(error)) => return Err(error),
+            }
         }
-        let mut all: Vec<Kept> = of_it.iter().filter_map(|name| self.alert(name)).collect();
-        all.sort_by_key(|kept| (kept.alert.weight(), kept.came_ms));
-        let lightest = all.first().ok_or(NotTaken::Disk)?.alert.weight();
-        let count = if lightest == Weight::Note { NOTES_AT_ONCE } else { 10 };
-        let out = all.iter().take_while(|kept| kept.alert.weight() == lightest).take(count);
-        out.map(|kept| self.folder.join("alerts").join(format!("{}.json", kept.id))).try_for_each(|file| fs::remove_file(file).map_err(|_| NotTaken::Disk))
+    }
+
+    /// What is written down about the alerts of a server. Without a file that can be read it is made from the alerts that are here.
+    fn numbers(&self, server: &str) -> Numbers {
+        read_json(&self.numbers_file(server)).unwrap_or_else(|| {
+            let mut here: Vec<Kept> = self.alerts().into_iter().filter(|kept| kept.alert.server == server).collect();
+            here.reverse();
+            let mut numbers = Numbers::default();
+            for kept in here {
+                let at = At { boot: kept.alert.boot, number: kept.alert.number };
+                if matches!(numbers.turn(at), Turn::New | Turn::Late) {
+                    // drop: there are never more files than there is room for
+                    let _ = numbers.take(Short { at, weight: kept.alert.weight(), came_ms: kept.came_ms }, &|_| false);
+                }
+            }
+            numbers
+        })
+    }
+
+    /// The alerts that were only counted, by the id of their server.
+    #[must_use]
+    pub fn more(&self) -> Vec<(String, More)> {
+        names(&self.folder.join("numbers")).into_iter().filter_map(|server| Some((server.clone(), self.numbers(&server).more()?))).collect()
     }
 
     /// An alert by its name.
     #[must_use]
     pub fn alert(&self, id: &str) -> Option<Kept> {
-        let came: Came = is_name(id).then(|| read_json(&self.folder.join("alerts").join(format!("{id}.json"))))??;
-        Some(Kept { id: id.to_string(), came_ms: came.came_ms, alert: came.signed.read()?, is_seen: self.folder.join("seen").join(id).is_file() })
+        let came: Came = is_name(id).then(|| read_json(&self.alert_file(id)))??;
+        Some(Kept { id: id.to_string(), came_ms: came.came_ms, order: came.order, alert: came.signed.read()?, is_seen: self.is_seen(id) })
     }
 
     /// An alert as its server signed it, to hand it on.
     #[must_use]
     pub fn signed_alert(&self, id: &str) -> Option<Signed> {
-        let came: Came = is_name(id).then(|| read_json(&self.folder.join("alerts").join(format!("{id}.json"))))??;
+        let came: Came = is_name(id).then(|| read_json(&self.alert_file(id)))??;
         Some(came.signed)
     }
 
@@ -411,29 +472,54 @@ impl Desk {
         out
     }
 
-    /// A person has looked at it.
+    /// A person has looked at it. With the last alert of a server that rang, the count of the ones that were not kept goes too.
     ///
     /// # Errors
     ///
     /// The disk.
-    pub fn see(&self, id: &str) -> std::io::Result<()> {
-        write(&self.folder.join("seen").join(id), b"")
+    pub fn see(&self, kept: &Kept) -> std::io::Result<()> {
+        write(&self.folder.join("seen").join(&kept.id), b"")?;
+        let server = &kept.alert.server;
+        self.see_more(server, |numbers| numbers.are_all_seen(&|at| self.is_seen(&name_at(server, at))))
     }
 
-    /// The alerts of a server since it was started that are missing here, when it says that there are `count` of them.
+    /// A person has looked at all of them. How many were open, and how many had only been counted.
+    ///
+    /// # Errors
+    ///
+    /// The disk.
+    pub fn see_all(&self) -> std::io::Result<(usize, u64)> {
+        let more = self.more();
+        let open: Vec<Kept> = self.alerts().into_iter().filter(|kept| !kept.is_seen).collect();
+        open.iter().try_for_each(|kept| write(&self.folder.join("seen").join(&kept.id), b""))?;
+        more.iter().try_for_each(|(server, _)| self.see_more(server, |_| true))?;
+        Ok((open.len(), more.iter().map(|(_, more)| more.count).fold(0, u64::saturating_add)))
+    }
+
+    fn see_more(&self, server: &str, when: impl FnOnce(&Numbers) -> bool) -> std::io::Result<()> {
+        let _lock = self.lock_numbers(server)?;
+        let mut numbers = self.numbers(server);
+        if numbers.more().is_some() && when(&numbers) && numbers.see_more() {
+            write_json(&self.numbers_file(server), &numbers)?;
+        }
+        Ok(())
+    }
+
+    /// The alerts 1 to `count` of a start of a server that never came here.
     #[must_use]
     pub fn missing(&self, server: &str, boot: u64, count: u64) -> u64 {
-        let begin = format!("{}-{boot:x}-", crate::cut(server, 12));
-        let here = names(&self.folder.join("alerts")).iter().filter(|name| name.starts_with(&begin)).count() as u64;
-        // with more alerts than are kept, the count would always be too low
-        if count > MOST_ALERTS as u64 / 2 { 0 } else { count.saturating_sub(here) }
+        count.saturating_sub(self.numbers(server).were_here(boot, count))
     }
 }
 
 /// The name of an alert: the start of the id of its server, the start of its watch, its number.
 #[must_use]
 pub fn name_of(alert: &Alert) -> String {
-    format!("{}-{:x}-{}", crate::cut(&alert.server, 12), alert.boot, alert.number)
+    name_at(&alert.server, At { boot: alert.boot, number: alert.number })
+}
+
+fn name_at(server: &str, at: At) -> String {
+    format!("{}-{:x}-{}", crate::cut(server, 12), at.boot, at.number)
 }
 
 /// Whether a person should look at it now.

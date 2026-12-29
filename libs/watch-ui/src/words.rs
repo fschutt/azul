@@ -22,10 +22,11 @@ pub enum Word {
     Note,
     Seen,
     CopyPrompt,
+    MoreSince,
 }
 
 impl Word {
-    pub const ALL: [Word; 15] = [
+    pub const ALL: [Word; 16] = [
         Word::Watched,
         Word::NotWatched,
         Word::NeverHeard,
@@ -41,6 +42,7 @@ impl Word {
         Word::Note,
         Word::Seen,
         Word::CopyPrompt,
+        Word::MoreSince,
     ];
 
     #[must_use]
@@ -61,6 +63,8 @@ impl Word {
             Word::Note => "Note",
             Word::Seen => "Seen",
             Word::CopyPrompt => "Copy prompt",
+            // between a number and a time: "312 more since 2026-12-28 02:14 UTC"
+            Word::MoreSince => "more since",
         }
     }
 

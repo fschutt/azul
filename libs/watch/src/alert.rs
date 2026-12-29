@@ -282,7 +282,8 @@ pub struct Alert {
     /// The server that saw it.
     pub server: String,
     pub network: String,
-    /// A random number for each start of the watch; the alerts of one start are numbered from 1 without a gap.
+    /// The start of the watch, in milliseconds since 1970 or one more than the start before. The alerts of one start are numbered from 1 without a gap,
+    /// so start and number together only rise ([`crate::numbers`]).
     pub boot: u64,
     pub number: u64,
     pub at_ms: u64,

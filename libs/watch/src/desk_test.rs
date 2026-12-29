@@ -44,7 +44,7 @@ fn an_alert_of_a_member_is_kept_whoever_brings_it() {
     let kept = desk.alerts();
     assert_eq!((kept.len(), kept[0].came_ms), (1, NOW));
     assert!(rings(&kept[0]));
-    desk.see(&kept[0].id).unwrap();
+    desk.see(&kept[0]).unwrap();
     assert!(!rings(&desk.alerts()[0]));
 }
 
@@ -110,22 +110,56 @@ fn an_announced_change_ends_and_is_short() {
 }
 
 #[test]
-fn a_flood_of_one_server_takes_out_its_own_light_ones() {
+fn a_flood_of_one_server_leaves_its_first_alerts_and_those_of_the_others() {
+    let net = Net::new();
+    let (desk, one) = (net.desk_two(), id(&net.one).to_string());
+    let take = |keys: &azul_crypto::sig::SigningKeys, number: u64| desk.take_alert(&Signed::sign(&alert(keys, number, What::Ends), keys).unwrap(), NOW + number).unwrap();
+    let (first, other) = (take(&net.one, 1), take(&net.two, 1));
+    // the record is filled up by hand: to sign hundreds of alerts shows the same and takes long
+    let mut numbers = desk.numbers(&one);
+    let weight = What::Ends.weight();
+    while numbers.take(Short { at: At { boot: 0xabc, number: numbers.were_here(0xabc, 1_000) + 1 }, weight, came_ms: NOW }, &|_| false).0 == How::Kept {}
+    write_json(&desk.numbers_file(&one), &numbers).unwrap();
+    let late = take(&net.one, 900);
+    assert_eq!((late.how, desk.alert(&late.name)), (How::Counted, None));
+    assert_eq!(take(&net.one, 900).how, How::Before, "it is counted once");
+    assert!(desk.alert(&first.name).is_some() && desk.alert(&other.name).is_some());
+    assert_eq!(desk.more(), [(one, More { count: 2, since_ms: NOW, weight })]);
+    // the last open alert of the server is seen, and the count goes with it
+    desk.see(&desk.alert(&first.name).unwrap()).unwrap();
+    assert_eq!(desk.more().len(), 1, "others are still open");
+    assert_eq!(desk.see_all().unwrap(), (1, 2));
+    assert_eq!((desk.more(), desk.see_all().unwrap()), (vec![], (0, 0)));
+}
+
+#[test]
+fn an_alert_that_made_room_is_known_when_somebody_brings_it_again() {
     let net = Net::new();
     let desk = net.desk_two();
-    // files with the right names stand for alerts here: signing hundreds of them says nothing more
-    let light = Signed::sign(&alert(&net.one, 1, What::SignIn { user: "a".into(), has_shell: true }), &net.one).unwrap();
-    let heavy = Signed::sign(&alert(&net.one, 2, What::Ends), &net.one).unwrap();
-    let begin = crate::cut(&id(&net.one).to_string(), 12).to_string();
-    for number in 0..MOST_ALERTS {
-        let signed = if number == 7 { light.clone() } else { heavy.clone() };
-        write_json(&desk.folder.join(format!("alerts/{begin}-1-{number}.json")), &Came { came_ms: NOW, signed }).unwrap();
+    let sign = |number| Signed::sign(&alert(&net.one, number, What::Ends), &net.one).unwrap();
+    let took = desk.take_alert(&sign(1), NOW).unwrap();
+    fs::remove_file(desk.alert_file(&took.name)).unwrap();
+    assert_eq!(desk.take_alert(&sign(1), NOW + 9), Ok(Took { name: took.name, how: How::Before }));
+    assert_eq!(desk.alerts(), vec![]);
+    // one that comes behind a higher number for the first time rings, and says that it is late
+    desk.take_alert(&sign(5), NOW).unwrap();
+    let late = desk.take_alert(&sign(3), NOW).unwrap();
+    let kept = desk.alert(&late.name).unwrap();
+    assert!(kept.order == Order::Late && rings(&kept));
+}
+
+#[test]
+fn a_record_of_the_numbers_that_cannot_be_read_is_made_from_the_alerts() {
+    let net = Net::new();
+    let (desk, one) = (net.desk_two(), id(&net.one).to_string());
+    let sign = |number| Signed::sign(&alert(&net.one, number, What::Ends), &net.one).unwrap();
+    for number in [1, 2] {
+        desk.take_alert(&sign(number), NOW + number).unwrap();
     }
-    let new = Signed::sign(&alert(&net.one, 900, What::Ends), &net.one).unwrap();
-    let name = desk.take_alert(&new, NOW).unwrap();
-    assert!(desk.alert(&name).is_some());
-    assert!(desk.alert(&format!("{begin}-1-7")).is_none());
-    assert_eq!(desk.alerts().len(), MOST_ALERTS);
+    let before = desk.numbers(&one);
+    fs::write(desk.numbers_file(&one), b"{").unwrap();
+    assert_eq!(desk.numbers(&one), before);
+    assert_eq!(desk.take_alert(&sign(2), NOW + 5).unwrap().how, How::Before);
 }
 
 #[test]
@@ -153,4 +187,7 @@ fn missing_alerts_are_counted_by_the_start_of_the_watch() {
     desk.take_alert(&Signed::sign(&alert(&net.one, 2, What::Ends), &net.one).unwrap(), NOW).unwrap();
     assert_eq!(desk.missing(&own, 0xabc, 2), 1);
     assert_eq!(desk.missing(&own, 0xabd, 2), 2);
+    let name = desk.alert_ids().remove(0);
+    fs::remove_file(desk.alert_file(&name)).unwrap();
+    assert_eq!(desk.missing(&own, 0xabc, 2), 1, "one that made room was here");
 }

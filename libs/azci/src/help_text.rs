@@ -763,6 +763,8 @@ pub static COMMANDS: &[Cmd] = &[
             "alert on puts a file that only looks like a key beside the keys. Whoever opens it is told at once; a backup opens it too.",
             "It runs as an ordinary user: it sees no keys of other users and no process that lives for less than half a second.",
             "Whoever is root on a machine can stop the watch or make it lie; the others notice when it is silent.",
+            "After a break-in, believe the alerts of the other machines: what the machine that was taken over says may come from the attacker.",
+            "A machine keeps the first 500 alerts of another one that nobody has looked at yet, and counts the later ones: \"and 312 more since 2026-12-28 02:14 UTC\".",
         ],
     },
     #[cfg(feature = "mesh")]
