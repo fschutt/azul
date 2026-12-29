@@ -81,7 +81,8 @@ fn k9_14_the_supply_chain_script_excuses_no_gate() {
 }
 
 /// C34: deny.toml is the one list of ignored advisories (run_all.sh hands its ids to cargo audit):
-/// every entry says why, and the two only cargo audit sees are on it.
+/// every entry says why, the one only cargo audit sees is on it, and what has a fixed release in the
+/// lock is not.
 #[test]
 fn c34_every_ignored_advisory_is_in_deny_toml_with_its_reason() {
     let deny = read("iso/deny.toml");
@@ -90,7 +91,7 @@ fn c34_every_ignored_advisory_is_in_deny_toml_with_its_reason() {
         .map(str::trim)
         .filter(|l| l.starts_with("{ id = \"RUSTSEC-"))
         .collect();
-    assert!(entries.len() >= 6, "{entries:?}");
+    assert!(entries.len() >= 4, "{entries:?}");
     for e in &entries {
         let reason = e
             .split("reason = \"")
@@ -99,11 +100,13 @@ fn c34_every_ignored_advisory_is_in_deny_toml_with_its_reason() {
             .unwrap_or("");
         assert!(reason.len() > 40, "an ignore without its reason: {e}");
     }
-    for id in ["RUSTSEC-2023-0089", "RUSTSEC-2026-0253"] {
-        assert!(
-            entries.iter().any(|e| e.contains(&format!("\"{id}\""))),
-            "{id} (cargo audit lists it) is not in deny.toml"
-        );
+    let listed = |id: &str| entries.iter().any(|e| e.contains(&format!("\"{id}\"")));
+    assert!(
+        listed("RUSTSEC-2026-0253"),
+        "RUSTSEC-2026-0253 (cargo audit lists it) is not in deny.toml"
+    );
+    for id in ["RUSTSEC-2023-0071", "RUSTSEC-2023-0089", "RUSTSEC-2026-0387"] {
+        assert!(!listed(id), "{id} no longer reaches iso's lock: no ignore for it");
     }
 }
 

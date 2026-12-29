@@ -1315,7 +1315,7 @@ dependencies = [
  "libc",
  "miniz_oxide 0.8.9",
  "num-bigint-dig",
- "rsa 0.9.10",
+ "rsa 0.10.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2242,10 +2242,10 @@ dependencies = [
  "azlin-credits",
  "azlin-pay-methods",
  "hmac 0.12.1",
- "rsa 0.9.10",
+ "rsa 0.10.0",
  "serde",
  "serde_json",
- "sha1 0.10.7",
+ "sha1 0.11.0",
  "sha2 0.10.9",
 ]
 
