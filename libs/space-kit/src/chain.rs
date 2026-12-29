@@ -100,11 +100,26 @@ pub(crate) enum ChainOp {
     /// The log in the folder `log` goes on with what lies there up to the place `number`, which has the running hash `hash` then. `gone`: the places
     /// where nothing lies, each from and to. Whatever comes to lie there does not count.
     Accept { log: String, number: u64, hash: String, gone: Vec<(u64, u64)> },
-    /// The lines and keys in these files, of a document, name a state of this chain, or a key, that never was.
+    /// The lines in these files, of a document, name a state of this chain that never was. It counts for a line that names more entries than there were when
+    /// this was signed. Whoever writes "never" about any other line changes what that line says to nobody ([`Chain::never_was`]).
     Never { files: Vec<String> },
     /// A permission link to one document: whoever holds its secret may do `right` there (`documents`). `keys`: its
     /// public keys. `until`: when it is to end, in seconds since 1970; 0: when somebody ends it.
     Link { link: String, doc: String, keys: PublicKeys, right: String, until: u64 },
+    /// A new key of the document in the folder `doc`. `number` counts the keys of the document from 1, and `key` is the hash of the key. `knew`: how many
+    /// entries of this chain its maker had read when he sealed it. The file with the key lies on the drive before this entry is signed.
+    DocumentKey { doc: String, number: u32, key: String, knew: u64 },
+}
+
+/// A key of a document, as the chain says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DocumentKey {
+    /// The number of the entry that says so.
+    pub(crate) seq: u64,
+    /// The hash of the key.
+    pub(crate) key: String,
+    /// How many entries its maker had read.
+    pub(crate) knew: u64,
 }
 
 /// A permission link, as the chain says it.
@@ -273,6 +288,8 @@ pub(crate) struct Chain {
     never: BTreeMap<String, u64>,
     /// The permission links to documents, by their ids.
     pub(crate) doors: BTreeMap<String, Door>,
+    /// The keys of the documents, by the folder of the document, the first one first.
+    document_keys: BTreeMap<String, Vec<DocumentKey>>,
 }
 
 /// A log that goes on with what lies there.
@@ -414,7 +431,7 @@ fn to_op(key: &str, op: &ChainOp) -> Result<Option<SpaceOp>> {
             key_id: KeyId::from_bytes(unhex::<32>(key, commitment)?),
             reason: why.parse::<RekeyReason>().map_err(|_| corrupt(key, format!("\"{why}\" is no reason")))?,
         },
-        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. } | ChainOp::Accept { .. } | ChainOp::Never { .. } | ChainOp::Link { .. } => return Ok(None),
+        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. } | ChainOp::Accept { .. } | ChainOp::Never { .. } | ChainOp::Link { .. } | ChainOp::DocumentKey { .. } => return Ok(None),
     }))
 }
 
@@ -509,6 +526,7 @@ impl Chain {
             link_ends: BTreeMap::new(),
             never: BTreeMap::new(),
             doors: BTreeMap::new(),
+            document_keys: BTreeMap::new(),
             logs: BTreeMap::new(),
             has_noted_logs: false,
             made: 0,
@@ -744,6 +762,7 @@ impl Chain {
             ChainOp::Revoke { member } => role(member).is_some(),
             ChainOp::Logs { folders } => !folders.is_empty() && folders.iter().all(|folder| !self.logs.contains_key(folder)),
             ChainOp::LinkEnd { .. } => true,
+            ChainOp::DocumentKey { doc, number, knew, .. } => self.is_next_document_key(doc, *number) && *knew <= self.next,
             _ => false,
         }
     }
@@ -977,6 +996,9 @@ impl Chain {
                 let door = Door { doc, keys, right, until: *until, by: who.member, seq: self.next };
                 self.doors.insert(link.clone(), door);
             }
+            ChainOp::DocumentKey { doc, key, knew, .. } => {
+                self.document_keys.entry(doc.clone()).or_default().push(DocumentKey { seq: self.next, key: key.clone(), knew: *knew });
+            }
             _ => {}
         }
         Ok(())
@@ -1068,6 +1090,12 @@ impl Chain {
                 let open = self.doors.iter().filter(|(id, _)| !self.door_ended(id, self.next)).count();
                 if !is_named || !is_new || Right::of_word(right).is_none() || open >= DOCUMENT_LINKS_MAX {
                     return Err(corrupt(key, "it makes a link as nobody does"));
+                }
+                Ok(())
+            }
+            ChainOp::DocumentKey { doc, number, key: hash, knew } if self.role(&who.member).is_some_and(shares) => {
+                if !self.is_next_document_key(doc, *number) || *knew > self.next || unhex::<32>(key, hash).is_err() {
+                    return Err(corrupt(key, "it names a key of a document as nobody does"));
                 }
                 Ok(())
             }
@@ -1261,6 +1289,16 @@ impl Chain {
     /// The state in which the log in the folder `log` began.
     pub(crate) fn log_begun(&self, log: &str) -> Option<AsOf> {
         self.logs.get(log).copied()
+    }
+
+    /// The keys of the document in the folder `doc`: the first one has the number 1.
+    pub(crate) fn document_keys(&self, doc: &str) -> &[DocumentKey] {
+        self.document_keys.get(doc).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a new key of the document `doc` has this number.
+    pub(crate) fn is_next_document_key(&self, doc: &str, number: u32) -> bool {
+        self.logs.contains_key(doc) && u64::from(number) == self.document_keys(doc).len() as u64 + 1
     }
 
     pub(crate) fn has_noted_logs(&self) -> bool {

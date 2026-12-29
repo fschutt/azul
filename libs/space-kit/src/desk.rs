@@ -276,7 +276,10 @@ impl Desk {
         let key = match question {
             Question::People(n) => format!("people/{n:012}.json"),
             Question::Chain(n) => format!("s/{}/c/{n:012}.json", hex(self.doc.space_id().as_bytes())),
-            Question::Key(n) => folder(&self.doc, &format!("k/{n:08}.json")),
+            Question::Key(n) => match self.doc.key_file(*n)? {
+                Some(name) => folder(&self.doc, &name),
+                None => return Ok(Answer::Nothing),
+            },
             Question::LinkKey(n) => match by {
                 Writer::Link { link, .. } => folder(&self.doc, &format!("k/{n:08}-{}.box", hex(link))),
                 Writer::Device(_) => return Ok(Answer::Refused),
@@ -437,10 +440,12 @@ impl FarFolder {
         let rest = rest.strip_prefix(&format!("d/{}/", hex(&self.folder)))?;
         let (kind, name) = rest.split_once('/')?;
         match kind {
-            "k" => match name.split_once('-') {
-                None => number(name, 8, ".json").and_then(|n| u32::try_from(n).ok()).map(Question::Key),
-                Some((n, _)) => number(n, 8, "").and_then(|n| u32::try_from(n).ok()).map(Question::LinkKey),
-            },
+            "k" => {
+                let (n, rest) = name.split_once('-')?;
+                let n = number(n, 8, "").and_then(|n| u32::try_from(n).ok())?;
+                // The device that serves the folder reads in the list which file has the key `n`, as this one has.
+                if rest.ends_with(".json") { Some(Question::Key(n)) } else { rest.ends_with(".box").then_some(Question::LinkKey(n)) }
+            }
             "l" => number(name, 12, ".rec").map(Question::Line),
             "n" => is_snapshot_name(name).then(|| Question::Snapshot(name.to_string())),
             "h" => unhex::<16>("a word", name).ok().map(Question::Note),

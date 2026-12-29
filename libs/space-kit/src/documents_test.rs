@@ -345,7 +345,7 @@ fn a_document_whose_key_is_on_its_way_opens_when_it_is_there() {
     assert_eq!(texts(&mut space.document("letter").unwrap()), [Some("one".to_string())]);
 }
 
-/// A drive where the connection breaks once, at a file whose name ends with `at`.
+/// A drive where the connection breaks once, at a file with `at` in its name.
 struct Breaks {
     below: Arc<dyn Drive>,
     at: std::sync::Mutex<Option<&'static str>>,
@@ -356,7 +356,7 @@ impl azul_storage::DriveDelegate for Breaks {
         self.below.as_ref()
     }
     fn get_limited(&self, key: &str, limit: Limit) -> Result<Vec<u8>> {
-        if self.at.lock().unwrap().take_if(|at| key.ends_with(*at)).is_some() {
+        if self.at.lock().unwrap().take_if(|at| key.contains(*at)).is_some() {
             return Err(DriveError::Transport("the line dropped".into()));
         }
         self.below().get_limited(key, limit)
@@ -365,8 +365,8 @@ impl azul_storage::DriveDelegate for Breaks {
 
 azul_storage::delegate_drive!(Breaks);
 
-/// "letter" has two keys, since Anna stopped a link. Ben's computer reads the first key file, and the connection breaks at the second one. With the next look
-/// he has both keys, and reads the line of each.
+/// "letter" has two keys, since Anna stopped a link. Ben's computer reads the file of the second key, and the connection breaks at the first one. With the next
+/// look he has both keys, and reads the line of each.
 #[test]
 fn both_keys_are_there_after_the_connection_broke_between_them() {
     let w = world(Role::Editor);
@@ -378,8 +378,7 @@ fn both_keys_are_there_after_the_connection_broke_between_them() {
     assert_eq!(anna.newest_key(), 2);
     let mut ben = w.doc(&w.ben);
     ben.keys.clear();
-    (ben.key_files, ben.key_state) = (0, State { people: 0, chain: 0 });
-    ben.drive = Arc::new(Breaks { below: Arc::clone(&ben.drive), at: std::sync::Mutex::new(Some("k/00000002.json")) });
+    ben.drive = Arc::new(Breaks { below: Arc::clone(&ben.drive), at: std::sync::Mutex::new(Some("k/00000001-")) });
     assert!(matches!(ben.read_keys(), Err(DriveError::Transport(_))));
     ben.read_keys().unwrap();
     assert_eq!(ben.keys.keys().copied().collect::<Vec<_>>(), [1, 2]);
@@ -398,7 +397,7 @@ fn one_key_is_made_and_a_link_made_at_the_same_moment_gets_it() {
     let mut people = ben.people.clone();
     ben.chain.refresh(w.drive().as_ref(), &mut people).unwrap();
     assert!(ben.key_due());
-    ben.make_key(false).unwrap();
+    ben.make_key().unwrap();
     assert_eq!((ben.newest_key(), anna.newest_key()), (2, 2));
     // A link whose key was sealed for the key before the newest one.
     let link = anna.make_link(Right::Read, 0).unwrap();
@@ -462,47 +461,69 @@ fn nobody_takes_the_line_of_somebody_else_away_with_a_word() {
     assert_eq!(texts(&mut w.doc(&w.ben)), [Some("one".to_string())]);
 }
 
+/// The file of a key counts when the chain names it with the hash of its key. Ben's program puts files for a second key beside it: one with a hash of its own, and
+/// one with rubbish. Nobody looks at them, and the next key has the number 2.
 #[test]
-fn a_key_that_names_what_will_be_there_tomorrow_is_none_for_anybody() {
+fn a_file_of_a_key_that_the_chain_does_not_name_is_no_key() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    anna.add(0, b"one").unwrap();
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    let first = w.drive().get(&anna.at(&anna.key_file(1).unwrap().unwrap())).unwrap();
+    for (hash, bytes) in [("11".repeat(32), first), ("22".repeat(32), b"rubbish".to_vec())] {
+        w.drive().put(&anna.at(&key_name(2, &hash)), &bytes).unwrap();
+    }
+    let mut guest = w.guest(&link, 1);
+    assert_eq!((guest.newest_key(), guest.read(1, 9).unwrap().len()), (1, 1));
+    anna.stop_link(&link.id).unwrap();
+    assert_eq!(anna.add(0, b"two").unwrap(), 2);
+    let want = vec![Some("one".to_string()), Some("two".into())];
+    assert_eq!((texts(&mut ben), texts(&mut w.doc(&w.ben))), (want.clone(), want));
+    assert_eq!((anna.newest_key(), ben.newest_key(), w.doc(&w.ben).newest_key()), (2, 2, 2));
+}
+
+/// Two devices make the second key at the same moment. The first entry in the chain says which one it is, and the other device takes that one.
+#[test]
+fn of_two_keys_that_are_made_at_once_the_first_in_the_chain_counts() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    ben.refresh().unwrap();
+    // Anna's key comes between the file of Ben's key and his entry.
+    let doc = hex(&ben.folder);
+    let before = ben.chain.document_keys(&doc).len();
+    anna.stop_link(&link.id).unwrap();
+    let hash = "33".repeat(32);
+    let entry = ChainOp::DocumentKey { doc: doc.clone(), number: 2, key: hash.clone(), knew: 1 };
+    ben.append_if(|chain| chain.is_next_document_key(&doc, 2).then(|| entry.clone())).unwrap();
+    assert_eq!((before, ben.chain.document_keys(&doc).len()), (1, 2));
+    assert_ne!(ben.chain.document_keys(&doc)[1].key, hash);
+    // A program that asks nobody signs the entry all the same: it is refused, and the key stays.
+    let _ = ben.append(&entry);
+    assert_eq!(ben.add(0, b"one").unwrap(), 1);
+    assert_eq!((texts(&mut anna), anna.newest_key(), ben.newest_key()), (vec![Some("one".to_string())], 2, 2));
+}
+
+/// Ben stops a link, makes the second key, and writes "two" under it. The file of this key is late. Anna needs a key, too, and makes the third one. When the
+/// second one is there, every member opens all lines, and so does a guest whose link is made after that.
+#[test]
+fn a_key_that_comes_late_opens_for_links_that_were_made_since() {
     let w = world(Role::Editor);
     let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
     anna.add(0, b"one").unwrap();
     let link = anna.make_link(Right::Edit, 0).unwrap();
     ben.refresh().unwrap();
-    // Ben's program ends the link on a copy of the folder, and makes the key that is due then. Only the key goes to the others.
-    let copy = TempDir::new("space-kit-copy");
-    crate::tests::copy_tree(w.root.path(), copy.path());
-    let mut tomorrow = w.doc(&w.ben);
-    tomorrow.drive = Arc::new(crate::ServiceFolder::new(copy.path()));
-    tomorrow.append(&ChainOp::LinkEnd { link: link.id.clone(), boxes: BTreeMap::new() }).unwrap();
-    let (state, at) = (tomorrow.state(), tomorrow.at("k/00000002.json"));
-    let ends = tomorrow.ends(state).unwrap();
-    let body = KeyBody {
-        v: 1,
-        space: hex(tomorrow.space.as_bytes()),
-        doc: hex(&tomorrow.folder),
-        number: 2,
-        by: tomorrow.me.writer(),
-        state,
-        ends: hex(ends.as_bytes()),
-        key: String::new(),
-        older: String::new(),
-        space_epoch: 1,
-        space_box: String::new(),
-        links: BTreeMap::new(),
-    };
-    w.drive().put(&at, &signed(tomorrow.me.keys(), KEY_DOMAIN, &body).unwrap()).unwrap();
-    // A guest cannot say what it is, and goes on with the key there is.
-    let mut guest = w.guest(&link, 1);
-    assert_eq!((guest.newest_key(), guest.read(1, 9).unwrap().len()), (1, 1));
-    // A member's device settles it. Whoever ends the link then makes a key that all have.
+    ben.stop_link(&link.id).unwrap();
+    let at = ben.at(&ben.key_file(2).unwrap().unwrap());
+    let late = w.drive().get(&at).unwrap();
+    w.drive().delete(&at).unwrap();
     anna.refresh().unwrap();
-    anna.stop_link(&link.id).unwrap();
-    assert_eq!(anna.newest_key(), 3);
-    assert_eq!(anna.add(0, b"two").unwrap(), 2);
-    let want = vec![Some("one".to_string()), Some("two".into())];
-    assert_eq!((texts(&mut ben), texts(&mut w.doc(&w.ben))), (want.clone(), want));
-    assert_eq!((ben.newest_key(), w.doc(&w.ben).newest_key()), (3, 3));
+    assert_eq!((anna.keys.keys().copied().collect::<Vec<_>>(), anna.missing_keys.first().copied()), (vec![1, 3], Some(2)));
+    let link = anna.make_link(Right::Read, 0).unwrap();
+    w.drive().put(&at, &late).unwrap();
+    anna.refresh().unwrap();
+    assert_eq!((anna.keys.len(), anna.missing_keys.len(), anna.unopened_keys()), (3, 0, vec![2, 3]));
+    assert_eq!(w.guest(&link, 1).keys.keys().copied().collect::<Vec<_>>(), [1, 2, 3]);
 }
 
 #[test]
