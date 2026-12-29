@@ -27,8 +27,7 @@ use azlin_seams::{Hash48, RestoreEpoch};
 
 use crate::body::Kind;
 use crate::check::{
-    check_named, history_is_named, judge_ours, judge_said, Checked, Contradiction, NotTaken,
-    Refusal, Unknown,
+    check_named, history_is_named, judge_ours, judge_said, Checked, NotTaken, Refusal, Unknown,
 };
 use crate::cuts::Cuts;
 use crate::guests::GuestPlaces;
@@ -83,11 +82,14 @@ impl PassedOver {
     const fn of(entry: LogPoint, why: NotTaken) -> Option<PassedOver> {
         let not_shown = Some(PassedOver::NotShown { entry, why });
         match why {
-            // The name of an object is no sum of its bytes. So the author of the false entry can have stored other ones there, and no other
-            // server helps.
-            NotTaken::Refused(Refusal::Contradiction(Contradiction::Hash { .. })) => not_shown,
-            // The hash is right, and it is an entry of another space, has another number, or its signatures have no form.
-            NotTaken::Refused(_) => Some(PassedOver::NoEntry(entry)),
+            // The hash is right, and it is an entry of another space, or its signatures have no form.
+            NotTaken::Refused(Refusal::OtherSpace { .. } | Refusal::Signatures(_)) => {
+                Some(PassedOver::NoEntry(entry))
+            }
+            // Everything else can hide a good entry. The bytes have another hash: the name of an object is no sum of its bytes, so the
+            // author of the false entry can have stored other ones there. They have another number: he can name Anna's entry 3 as a 4. Or
+            // they name a restore of which this device has no notice.
+            NotTaken::Refused(_) => not_shown,
             NotTaken::NotKnown(why) => match why {
                 Unknown::Unreadable | Unknown::Flaw(_) => Some(PassedOver::NoEntry(entry)),
                 Unknown::Missing
@@ -96,7 +98,8 @@ impl PassedOver {
                 | Unknown::TooFar
                 | Unknown::NotRead(Why::Unreadable | Why::TooLong { .. })
                 // The false entry was judged a moment ago with the same lists. So they can be read, and the entry names a place that is not
-                // in them.
+                // in them. For a guest it can also be that the log of his account is not here yet. An account that somebody has made up
+                // looks just like that, so nobody waits for it.
                 | Unknown::Members(Why::NoAnswer) => not_shown,
                 Unknown::NotRead(_)
                 | Unknown::Members(_)
@@ -125,6 +128,11 @@ pub enum Ours {
     /// None of them counts any more. The oldest one is false for this reason, and the others were built on it. Or a new key names an entry of
     /// the storage's history that lies beside them. So nothing good is missing in the storage, except when the search had to pass over an
     /// entry ([`PassedOver::NotShown`]).
+    ///
+    /// The common entry can be older than the newest one that both had. So **a deletion of this device is only what is gone since the entry
+    /// that fell**, and never what is gone since the common one. Example: entry 2 has `list.txt`, Anna's 3 deletes it, and her 4 brings it
+    /// back. This device stands on a false entry that was built on 3, and the common entry is 2. If it compared with that one, it would
+    /// delete the file for everybody.
     Fell(Refusal),
     /// The storage lost them with a restore that was announced with the signature that counts, and its history goes on from the entry that
     /// the restore names. The program offers again what this device has. Among it can be a change of somebody who may not write any more:
