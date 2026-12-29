@@ -430,8 +430,9 @@ pub fn checkout_files(top: &Path) -> Result<Vec<String>, String> {
             real = folder;
         }
         match fs::symlink_metadata(top.join(name)) {
-            // a submodule
-            Ok(meta) if meta.is_dir() => {}
+            // a submodule, or a folder in the place of a file that the person deleted. On a Mac also the folder `Ab` in the place of the link `AB`: the
+            // job would go without the link, and nobody would know
+            Ok(meta) if meta.is_dir() => crate::disk_names::check_beside(&top.join(name)).map_err(|why| format!("{name}: {why}"))?,
             Ok(_) => files.push(name.to_string()),
             // deleted and not yet committed
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}

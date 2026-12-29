@@ -545,3 +545,25 @@ fn a_file_with_conflicts_is_one_file_of_the_checkout() {
     git(&bed, &["update-index", "--index-info"], index.as_bytes());
     assert_eq!(checkout_files(&bed).unwrap(), ["a.txt"]);
 }
+
+/// Git writes one of two names that the disk takes for one, here the folder `Ab`. The link `AB` of the commit is then a folder on the disk, as a submodule is.
+#[test]
+fn a_link_whose_place_a_folder_of_other_letters_has_is_told_and_a_submodule_is_none() {
+    use crate::git_wire::tests::git;
+    let bed = Scratch::for_test("folder-for-link");
+    git(&bed, &["init", "-q"], b"");
+    fs::create_dir_all(bed.join("Ab")).unwrap();
+    fs::create_dir_all(bed.join("sub")).unwrap();
+    fs::write(bed.join("Ab/x"), "x").unwrap();
+    let id = String::from_utf8(git(&bed, &["hash-object", "-w", "--stdin"], b"x")).unwrap();
+    let id = id.trim();
+    let entries = |link: &str| format!("{link}100644 {id} 0\tAb/x\n160000 {} 0\tsub\n", "1".repeat(id.len()));
+    git(&bed, &["update-index", "--index-info"], entries("").as_bytes());
+    assert_eq!(checkout_files(&bed).unwrap(), ["Ab/x"], "the submodule is no file of the checkout");
+    git(&bed, &["update-index", "--index-info"], entries(&format!("120000 {id} 0\tAB\n")).as_bytes());
+    let one_name = bed.join("AB").exists();
+    match checkout_files(&bed) {
+        Ok(files) => assert!(!one_name && files == ["Ab/x"], "the link was left out without a word: {files:?}"),
+        Err(why) => assert!(one_name && why.contains("\"Ab\"") && why.contains("\"AB\""), "{why}"),
+    }
+}
