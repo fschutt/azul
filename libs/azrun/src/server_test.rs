@@ -9,9 +9,24 @@ use crate::{
 };
 
 fn visitor(running: &Running, method: &str, target: &str, headers: &[(&str, &str)], body: &[u8]) -> client::Reply {
-    let mut all = vec![("X-Azrun-Site", "blog.test")];
+    let mut all = vec![("X-Azrun-Site", "blog.test"), (crate::bridge::PAUSE, "30")];
     all.extend_from_slice(headers);
     client::call(&running.socket, method, target, &all, body, Duration::from_secs(30)).unwrap()
+}
+
+/// The socket itself has a limit too, and it ended a pause after `read-seconds` of the runner.
+#[test]
+fn a_read_of_the_socket_lasts_as_long_as_the_body_may_pause() {
+    let (socket, _proxy) = UnixStream::pair().unwrap();
+    let of = |headers: &[(&str, &str)]| http::Request { method: "POST".to_string(), target: "/".to_string(), version: "HTTP/1.1".to_string(), headers: headers.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect() };
+    for (said, seconds) in [("60", 60), ("300", 300), ("0", 1)] {
+        socket.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        wait_for_body(&socket, &of(&[(crate::bridge::PAUSE, said)]));
+        assert_eq!(socket.read_timeout().unwrap(), Some(Duration::from_secs(seconds)));
+    }
+    socket.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    wait_for_body(&socket, &of(&[]));
+    assert_eq!(socket.read_timeout().unwrap(), Some(Duration::from_secs(30)), "a request without a body keeps the limit of its head");
 }
 
 #[test]

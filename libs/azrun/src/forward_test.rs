@@ -9,7 +9,7 @@ use super::*;
 use crate::{
     http::Request,
     limits::Limits,
-    testkit::{plan, plan_with_toml, rig, runner, test_limits, Rig},
+    testkit::{pauses, plan, plan_with_toml, rig, runner, test_limits, Rig},
 };
 
 /// A runner with one live version of the fake app, ready.
@@ -33,9 +33,29 @@ fn wait_live(runner: &Runner, site: &str) {
 }
 
 fn request(method: &str, target: &str, headers: &[(&str, &str)]) -> Request {
-    let mut all: Vec<(String, String)> = vec![("X-Azrun-Site".to_string(), "blog.test".to_string())];
+    let mut all: Vec<(String, String)> = vec![("X-Azrun-Site".to_string(), "blog.test".to_string()), (crate::bridge::PAUSE.to_string(), "30".to_string())];
     all.extend(headers.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())));
     Request { method: method.to_string(), target: target.to_string(), version: "HTTP/1.1".to_string(), headers: all }
+}
+
+#[test]
+fn the_runner_waits_for_a_body_as_long_as_the_proxy_says_and_has_no_time_of_its_own() {
+    let of = |seconds: &str| Request { headers: vec![(crate::bridge::PAUSE.to_string(), seconds.to_string())], ..request("POST", "/echo", &[]) };
+    for (seconds, whole) in [("30", false), ("60", true)] {
+        let (mut visitor, clock) = pauses(&[0, 45, 0]);
+        let mut body = body_of(&of(seconds), &Framing::Fixed(30), &mut visitor, clock).unwrap();
+        let came = http::copy_fixed(&mut body, 30, &mut Vec::new());
+        assert_eq!((came.is_ok(), came.is_err_and(|error| error.is_timeout())), (whole, !whole), "{seconds} seconds");
+    }
+    for unread in ["", "soon", "-1"] {
+        assert!(body_of(&of(unread), &Framing::Fixed(30), &mut Cursor::new(b"abc"), Instant::now).is_none(), "{unread:?}");
+    }
+    let rig = rig(test_limits());
+    let runner = live(&rig, "memory_mb = 64");
+    let silent = Request { headers: vec![("X-Azrun-Site".to_string(), "blog.test".to_string()), ("Content-Length".to_string(), "3".to_string())], ..request("POST", "/echo", &[]) };
+    let (head, body, _) = visit(&runner, &silent, b"abc");
+    assert_eq!(status_of(&head), 400);
+    assert!(String::from_utf8_lossy(&body).contains(crate::bridge::PAUSE), "the refusal names what is missing");
 }
 
 /// Serves a request whose body is `body`; returns the head, the body of the answer and whether the request body was read.

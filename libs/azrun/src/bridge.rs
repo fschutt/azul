@@ -18,7 +18,7 @@ use std::{
         net::UnixStream,
     },
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use azlin_sdt::{
@@ -429,6 +429,14 @@ pub static EVERYBODY: &str = "X-Azproxy-Everybody";
 pub static AHEAD: &str = "X-Azproxy-Ahead";
 /// Says that the request may wait for an app that starts ([`Visit::patient`]).
 pub static PATIENT: &str = "X-Azrun-Patient";
+/// The seconds of [`Visit::pause`], for a request with a body.
+pub static PAUSE: &str = "X-Azrun-Pause";
+
+/// The time that the proxy gives the body of `request`, as the runner reads it from the head. `None` when the head does not say it in whole seconds.
+#[must_use]
+pub fn pause_of(request: &Request) -> Option<Duration> {
+    request.header(PAUSE)?.parse().ok().map(Duration::from_secs)
+}
 
 /// What the proxy knows about one request of a visitor.
 #[derive(Clone, Copy)]
@@ -442,6 +450,9 @@ pub struct Visit<'a> {
     pub body_cap: u64,
     /// How long the proxy waits for the runner to answer (`request_seconds` of the site and a margin).
     pub wait: Duration,
+    /// The longest pause in the body of the request (`read-seconds` of the proxy). It goes to the runner with the request, so that both end a body at
+    /// the same moment: at 60, an upload that stops for 45 seconds and then goes on arrives whole.
+    pub pause: Duration,
     /// Headers of the site that are added to the answer (`[[header]]`).
     pub add_headers: &'a [(String, String)],
     /// The page the site shows when the runner cannot serve (its `error_503`).
@@ -536,6 +547,9 @@ fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
     if visit.peer == RENDERER {
         head.push_str(&format!("{EVERYBODY}: 1\r\n"));
     }
+    if *body != Framing::None {
+        head.push_str(&format!("{PAUSE}: {}\r\n", visit.pause.as_secs()));
+    }
     match body {
         Framing::None => {}
         Framing::Fixed(length) => head.push_str(&format!("Content-Length: {length}\r\n")),
@@ -543,6 +557,11 @@ fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
     }
     head.push_str("Connection: close\r\n\r\n");
     head
+}
+
+/// The body of the visitor, which is waited for as long as `visit` says.
+fn body_of<'a, R: BufRead, C: Fn() -> Instant>(reader: &'a mut R, visit: &Visit<'_>, now: C) -> http::Paced<'a, R, C> {
+    http::Paced::new(reader, visit.pause, now)
 }
 
 fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>, visit: &Visit<'_>) -> Relayed {
@@ -614,7 +633,7 @@ fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &m
     if out.write_all(runner_head(request, visit, &framing).as_bytes()).is_err() {
         return refuse_as(marked, writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit, Stands::NotKnown);
     }
-    let mut body = http::Paced::new(reader, http::BODY_GRACE);
+    let mut body = body_of(reader, visit, Instant::now);
     let sent = match framing {
         Framing::None => Ok(()),
         Framing::Fixed(length) => http::copy_fixed(&mut body, length, &mut out),

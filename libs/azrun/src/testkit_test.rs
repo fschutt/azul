@@ -7,15 +7,17 @@
 //! answer 500, the file `full` there makes it say that the cache of compiled files is full.
 
 use std::{
+    cell::Cell,
     io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use azlin_sdt::{
@@ -36,6 +38,28 @@ use crate::{
     runner::Runner,
     server::Server,
 };
+
+/// A visitor who sends ten bytes after each of his pauses. The pauses are given in seconds, and they pass on a clock that only he moves, so a test
+/// does not wait for them.
+pub struct Pauses {
+    left: std::vec::IntoIter<u64>,
+    clock: Rc<Cell<Instant>>,
+}
+
+impl Read for Pauses {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let Some(seconds) = self.left.next() else { return Ok(0) };
+        self.clock.set(self.clock.get() + Duration::from_secs(seconds));
+        buffer[..10].fill(b'a');
+        Ok(10)
+    }
+}
+
+/// Such a visitor, and his clock.
+pub fn pauses(seconds: &[u64]) -> (BufReader<Pauses>, impl Fn() -> Instant) {
+    let clock = Rc::new(Cell::new(Instant::now()));
+    (BufReader::new(Pauses { left: seconds.to_vec().into_iter(), clock: Rc::clone(&clock) }), move || clock.get())
+}
 
 /// A process at `port` that nobody calls.
 pub fn at(port: u16) -> Listens {

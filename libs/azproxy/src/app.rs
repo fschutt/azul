@@ -940,7 +940,7 @@ impl App for OwnApp {
             Asks::Version(version) => Some(version),
             Asks::Nobody => return Answer::default(),
         };
-        let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None, ahead: None, patient: false };
+        let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), pause: Duration::ZERO, add_headers: &added, error_page: None, ahead: None, patient: false };
         let mut answer = Capped { bytes: Vec::new(), most, judged: false, why: None };
         let missed = missed(&self.shared);
         let began = Instant::now();
@@ -1398,6 +1398,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         https: secure,
         body_cap: run.limits.body_mb.saturating_mul(1024 * 1024),
         wait: Duration::from_secs(run.limits.request_seconds.saturating_add(5)),
+        pause: coming.pause(),
         add_headers: &added,
         error_page: page.as_deref(),
         ahead: None,

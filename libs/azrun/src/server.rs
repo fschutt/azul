@@ -201,6 +201,7 @@ fn connection(runner: &Arc<Runner>, stream: UnixStream, full: bool, counted: Cou
             forward::refuse(&mut writer, 503, FULL, Some(5), Stands::NotKnown);
             false
         } else {
+            wait_for_body(&stream, &request);
             forward::serve(runner, &request, &mut reader, &mut writer)
         }
     } else { api::handle(runner, &request, &mut reader, &mut writer) };
@@ -216,6 +217,15 @@ fn connection(runner: &Arc<Runner>, stream: UnixStream, full: bool, counted: Cou
                 Ok(count) => left = left.saturating_sub(count),
             }
         }
+    }
+}
+
+/// Until here a read of `stream` ended after `read-seconds` of the runner, the time for a head. From here on it ends after the time that the proxy
+/// gives the body of this request.
+fn wait_for_body(stream: &UnixStream, request: &http::Request) {
+    if let Some(pause) = crate::bridge::pause_of(request) {
+        // Zero seconds would switch the limit off.
+        let _ = stream.set_read_timeout(Some(pause.max(Duration::from_secs(1))));
     }
 }
 

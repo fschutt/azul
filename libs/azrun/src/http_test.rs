@@ -177,11 +177,11 @@ impl Write for Rests {
 #[test]
 fn a_body_that_comes_in_drops_ends_and_one_that_waits_for_the_other_side_does_not() {
     let mut drops = io::BufReader::new(Drops(10_000, Duration::from_millis(5)));
-    let error = copy_fixed(&mut Paced::new(&mut drops, Duration::from_millis(100)), 10_000, &mut Vec::new()).unwrap_err();
+    let error = copy_fixed(&mut Paced::new(&mut drops, Duration::from_millis(100), Instant::now), 10_000, &mut Vec::new()).unwrap_err();
     assert!(error.is_timeout(), "{error:?}");
     assert!(drops.get_ref().0 > 9_900, "it ended after a moment");
     let mut quick = io::Cursor::new(vec![0u8; 100_000]);
-    copy_fixed(&mut Paced::new(&mut quick, Duration::from_millis(100)), 100_000, &mut Rests(Duration::from_millis(30))).unwrap();
+    copy_fixed(&mut Paced::new(&mut quick, Duration::from_millis(100), Instant::now), 100_000, &mut Rests(Duration::from_millis(30))).unwrap();
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn what_came_fast_does_not_pay_for_a_trickle_behind_it() {
     assert_eq!(pace.left(), Duration::ZERO, "it is over");
 
     let mut both = io::BufReader::new(Cursor::new(vec![0u8; 1024 * 1024]).chain(Drops(10_000, Duration::from_millis(5))));
-    let error = copy_fixed(&mut Paced::new(&mut both, Duration::from_millis(100)), 1024 * 1024 + 10_000, &mut Vec::new()).unwrap_err();
+    let error = copy_fixed(&mut Paced::new(&mut both, Duration::from_millis(100), Instant::now), 1024 * 1024 + 10_000, &mut Vec::new()).unwrap_err();
     assert!(error.is_timeout(), "{error:?}");
     assert!(both.get_ref().get_ref().1.0 > 9_900, "it ended after a moment");
 }
