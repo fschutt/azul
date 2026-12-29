@@ -3,6 +3,7 @@
 #[cfg(test)]
 pub(crate) mod bed;
 mod firewall;
+mod packages;
 mod sshd;
 pub mod system;
 mod updates;
@@ -152,8 +153,9 @@ impl Root {
             Read::Known(Err(no)) => return Err(no.into()),
             Read::NotKnown(_) => return Err(FirewallNo::NotWritten.into()),
         }
-        firewall::ready(system)?;
+        // this one may install a package, so it comes after everything that can refuse
         sshd::ready(system, place)?;
+        firewall::ready(system)?;
 
         let mut change = desk.with_undo(&[Path::new(ADDITION), Path::new(RULES)], vec![After::Sshd, After::Firewall], LIMIT)?;
         // from here on every error leaves `change` open, and the order loop puts the old files back before it answers

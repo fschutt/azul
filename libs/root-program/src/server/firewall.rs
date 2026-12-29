@@ -18,7 +18,10 @@ use azlin_orders::server::{Content, Place};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::system::{Answered, System};
+use super::{
+    packages,
+    system::{Answered, System},
+};
 use crate::{Firewall, FirewallNo, OtherFirewall, Port, Protocol};
 
 pub const RULES: &str = "/var/lib/azlin-root/firewall.nft";
@@ -143,9 +146,15 @@ pub fn follow(system: &dyn System, place: &Place) -> Result<(), FirewallNo> {
     }
 }
 
-/// Looks whether the server can have a firewall at all. Nothing is changed.
+/// Sees to it that the server can have a firewall at all. Many do not have the program for it, for example the images of Debian 13 for rented servers:
+/// then its package is installed. No rule and no setting changes here.
 pub fn ready(system: &dyn System) -> Result<(), FirewallNo> {
-    match system.ask("nft", &["--version"]) {
+    let mut answer = system.ask("nft", &["--version"]);
+    if answer == Answered::NotThere {
+        packages::install(system, "nftables").map_err(|_: packages::NoPackage| FirewallNo::NoNft)?;
+        answer = system.ask("nft", &["--version"]);
+    }
+    match answer {
         Answered::Well(_) => Ok(()),
         Answered::NotThere => Err(FirewallNo::NoNft),
         Answered::Badly | Answered::NoAnswer => Err(FirewallNo::Refused),

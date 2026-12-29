@@ -87,6 +87,7 @@ fn an_order_that_is_not_carried_out_says_why() {
     bed.server.sshd.set(Sshd::KeyAndPassword);
     assert_eq!(run(&bed, &|_| Line::Good), LockedDown::Not(Sent::Ended(Ended::No(No::Sshd(SshdNo::NoKeys)))));
     bed.lacks("nft");
+    bed.fail("systemd-run");
     bed.server.sshd.set(Sshd::Usual);
     assert_eq!(run(&bed, &|_| Line::Good), LockedDown::Not(Sent::Ended(Ended::No(No::Firewall(FirewallNo::NoNft)))));
     assert_eq!(run(&bed, &|_| Line::Closed), LockedDown::Not(Sent::NotStarted("no way in")));

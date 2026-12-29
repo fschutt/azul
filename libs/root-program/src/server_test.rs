@@ -129,10 +129,38 @@ fn what_is_not_ready_is_refused_before_anything_changes() {
     refused("root-listeners", &|bed| bed.listeners_unreadable(), No::ListenersNotKnown);
     refused("root-broken", &|bed| bed.fail("sshd -t"), No::Sshd(SshdNo::Broken));
     refused("root-no-sshd", &|bed| bed.lacks("sshd"), No::Sshd(SshdNo::NotThere));
-    refused("root-no-nft", &|bed| bed.lacks("nft"), No::Firewall(FirewallNo::NoNft));
+    let no_nft = No::Firewall(FirewallNo::NoNft);
+    let other_system = |bed: &Bed| {
+        bed.lacks("nft");
+        bed.server.updating.set(Updating::NoDebian);
+    };
+    refused("root-no-nft", &other_system, no_nft);
+    let no_package = |bed: &Bed| {
+        bed.lacks("nft");
+        bed.fail("systemd-run");
+    };
+    refused("root-no-package", &no_package, no_nft);
     refused("root-keys", &|bed| bed.server.sshd.set(Sshd::KeyAndPassword), No::Sshd(SshdNo::NoKeys));
     refused("root-include", &|bed| bed.owned.bed.put("/etc/ssh/sshd_config", "PasswordAuthentication yes\n"), No::Sshd(SshdNo::NoAdditions));
     refused("root-shadow", &|bed| bed.owned.bed.put("/etc/shadow", "a,host=b:$6$x:1\n"), No::Sshd(SshdNo::Accounts));
+}
+
+/// The image of Debian 13 for rented servers has no `nft`.
+#[test]
+fn a_server_without_the_program_for_a_firewall_gets_it_first() {
+    let bed = Bed::new("root-gets-nft");
+    bed.lacks("nft");
+    let Ended::Done(Done::LockedDown { open, .. }) = lock_down(&bed, &[]) else { panic!() };
+    assert_eq!(open, ports(&[22]));
+    assert_eq!(bed.called("systemd-run"), 2, "the list of packages, and the package");
+    assert_eq!(around(&bed).firewall, Firewall::On { open });
+
+    // nothing is installed on a server whose sign-in cannot be changed
+    let bed = Bed::new("root-gets-none");
+    bed.lacks("nft");
+    bed.fail("sshd -t");
+    assert_eq!(lock_down(&bed, &[]), Ended::No(No::Sshd(SshdNo::Broken)));
+    assert_eq!(bed.called("systemd-run"), 0);
 }
 
 #[test]

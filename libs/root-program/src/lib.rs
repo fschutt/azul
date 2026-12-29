@@ -199,7 +199,7 @@ pub enum SshdNo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FirewallNo {
-    /// The program `nft` is not on the server.
+    /// The program `nft` is not on the server, and its package could not be installed.
     NoNft,
     /// More ports than anybody needs open.
     TooManyPorts,

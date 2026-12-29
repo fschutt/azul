@@ -1,15 +1,15 @@
 //! Security updates that the system installs by itself: `unattended-upgrades` on Debian, Ubuntu and the systems made from them.
-//!
-//! The package manager runs as a service of systemd (`systemd-run`) and not below this program. It then has the rights that the scripts in the packages
-//! need, this program does not have them, and a connection that breaks does not stop it in the middle.
 
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 use azlin_known::Read;
 use azlin_orders::server::{Content, Place};
 use zeroize::Zeroizing;
 
-use super::system::{Answered, System};
+use super::{
+    packages::{self, NoPackage, Stands},
+    system::{Answered, System},
+};
 use crate::{Restart, Updates, UpdatesNo};
 
 /// Its name sorts behind the files of the packages, and apt takes the last value that it finds.
@@ -21,17 +21,7 @@ APT::Periodic::Update-Package-Lists \"1\";
 APT::Periodic::Unattended-Upgrade \"1\";
 ";
 const TIMERS: [&str; 2] = ["apt-daily.timer", "apt-daily-upgrade.timer"];
-/// A slow server with a slow mirror. The package is small.
-const TIME: Duration = Duration::from_secs(20 * 60);
-
-fn installed(system: &dyn System) -> Answered {
-    match system.ask("dpkg-query", &["-W", "-f", "${db:Status-Status}", "unattended-upgrades"]) {
-        Answered::Well(text) if text.trim() == "installed" => Answered::Well(text),
-        // removed, with its settings left behind
-        Answered::Well(_) => Answered::Badly,
-        other => other,
-    }
-}
+const PACKAGE: &str = "unattended-upgrades";
 
 /// Whether the settings of apt say that security updates are installed.
 fn settings_say(dump: &str) -> Updates {
@@ -44,11 +34,10 @@ fn settings_say(dump: &str) -> Updates {
 
 /// Whether the system installs security updates by itself.
 pub fn stand(system: &dyn System) -> Option<Updates> {
-    match installed(system) {
-        Answered::Well(_) => {}
-        Answered::Badly => return Some(Updates::Off),
-        // no Debian
-        Answered::NotThere | Answered::NoAnswer => return None,
+    match packages::stands(system, PACKAGE) {
+        Stands::Installed => {}
+        Stands::Missing => return Some(Updates::Off),
+        Stands::NotKnown => return None,
     }
     match system.ask("apt-config", &["dump"]) {
         Answered::Well(dump) if settings_say(&dump) == Updates::On => {}
@@ -65,23 +54,11 @@ pub fn stand(system: &dyn System) -> Option<Updates> {
     Some(Updates::On)
 }
 
-fn apt(system: &dyn System, words: &[&str]) -> Result<(), UpdatesNo> {
-    let as_service = ["--wait", "--collect", "--quiet", "--pipe", "--setenv=DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=600"];
-    match system.run("systemd-run", &[&as_service[..], words].concat(), "", TIME) {
-        Answered::Well(_) => Ok(()),
-        Answered::Badly | Answered::NotThere | Answered::NoAnswer => Err(UpdatesNo::NotInstalled),
-    }
-}
-
 pub fn switch_on(system: &dyn System, place: &Place) -> Result<(), UpdatesNo> {
-    match installed(system) {
-        Answered::Well(_) => {}
-        Answered::Badly => {
-            apt(system, &["update"])?;
-            apt(system, &["install", "--yes", "--no-install-recommends", "unattended-upgrades"])?;
-        }
-        Answered::NotThere | Answered::NoAnswer => return Err(UpdatesNo::OtherSystem),
-    }
+    packages::install(system, PACKAGE).map_err(|no| match no {
+        NoPackage::OtherSystem => UpdatesNo::OtherSystem,
+        NoPackage::Refused => UpdatesNo::NotInstalled,
+    })?;
     let file = Content { bytes: Zeroizing::new(TEXT.as_bytes().to_vec()), mode: 0o644 };
     place.put(Path::new(SETTINGS), &file).map_err(|_| UpdatesNo::NotWritten)?;
     match system.ask("systemctl", &[&["enable", "--now", "--quiet"][..], &TIMERS].concat()) {

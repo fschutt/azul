@@ -119,14 +119,22 @@ impl System for Rc<Server> {
             "sshd" => self.sshd(words),
             "nft" => self.nft(words, input),
             "systemctl" => Server::systemctl(words),
+            "dpkg-query" if debian != Updating::NoDebian && words.contains(&"nftables") => {
+                if self.missing.borrow().contains("nft") { Answered::Badly } else { Answered::Well("installed".to_string()) }
+            }
             "dpkg-query" => match debian {
                 Updating::NoDebian => Answered::NotThere,
                 Updating::NotInstalled => Answered::Badly,
                 Updating::Installed => Answered::Well("installed".to_string()),
             },
             "systemd-run" => {
-                if words.contains(&"install") {
-                    self.updating.set(Updating::Installed);
+                match words {
+                    [.., "install", "--yes", "--no-install-recommends", "nftables"] => {
+                        self.missing.borrow_mut().remove("nft");
+                    }
+                    [.., "install", "--yes", "--no-install-recommends", "unattended-upgrades"] => self.updating.set(Updating::Installed),
+                    [.., "update"] => {}
+                    other => panic!("{other:?}"),
                 }
                 Answered::Well(String::new())
             }
