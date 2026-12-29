@@ -354,15 +354,31 @@ pub enum Needs {
     Nobody,
 }
 
+/// Whether the command line of a run changes what its jobs do with a secret, or which one they get.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// The run is the workflow of the commit as it stands there.
+    AsCommitted,
+    /// `--secret`, `--store`, `--repo` or `--env`: another secret than the approved one. `--input`: the workflow can put it into its commands. `--manifest`:
+    /// the programs of the jobs come from a list of the caller.
+    More,
+}
+
+impl Typed {
+    pub fn of(wanted: &Wanted, inputs: &[String], manifests: &[String]) -> Typed {
+        let names_a_secret = !wanted.names.is_empty() || wanted.store.is_some() || wanted.repository.is_some() || wanted.environment.is_some();
+        if names_a_secret || !inputs.is_empty() || !manifests.is_empty() { Typed::More } else { Typed::AsCommitted }
+    }
+}
+
 impl Needs {
     /// For a run of workflow files. The approval speaks for the secrets that the approved azci.json names, in files that azci took out of their commit
-    /// itself. Every program of this user can start such a run, and it gets nothing out of it that the workflow does not do anyway. A secret, a store, a
-    /// repository or an environment that is typed is more than the owner approved. And into the files of a folder another program can write while the run
-    /// goes on: a script of a job there could send the secret away. Both need a person.
-    pub fn of_a_run(stands: &Stands, files: &Files, typed: &Wanted) -> Needs {
-        let types_none = typed.names.is_empty() && typed.store.is_none() && typed.repository.is_none() && typed.environment.is_none();
+    /// itself. Every program of this user can start such a run, and it gets nothing out of it that the workflow does not do anyway. What is typed beside it
+    /// ([`Typed::More`]) nobody approved. And into the files of a folder another program can write while the run goes on: a script of a job there could send
+    /// the secret away. Both need a person.
+    pub fn of_a_run(stands: &Stands, files: &Files, typed: Typed) -> Needs {
         match files {
-            Files::Of(_) if stands.gives_secrets() && types_none => Needs::TheApproval,
+            Files::Of(_) if stands.gives_secrets() && typed == Typed::AsCommitted => Needs::TheApproval,
             Files::Of(_) | Files::InFolder(_) | Files::Other => Needs::APerson,
         }
     }
