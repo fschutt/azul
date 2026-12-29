@@ -95,7 +95,8 @@ pub fn sweep(home: &Path) -> usize {
             let _ = fs::remove_file(&note);
         }
     }
-    // Earlier releases had the folders of the versions here, with their secrets, and an app could write all of its own. Nothing reads them now.
+    // Earlier releases had the folders of the versions here, with their secrets, and an app could write all of its own.
+    // drop: on most servers there is none, and one that stays is read by nobody
     let _ = fs::remove_dir_all(home.join("run"));
     ended
 }

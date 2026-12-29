@@ -371,6 +371,7 @@ pub fn put<R: Read>(folder: &Folder, path: &str, was: Was, date: u64, quota_mb: 
     })();
     // The name holds the number of the process, so a part that is here already is of this call or of nobody.
     if written.is_err() {
+        // drop: the first error is the one to tell, and a part is never named or served
         let _ = at.remove_file(&part);
     }
     written
