@@ -133,6 +133,8 @@ event_kinds! {
     LeaderJobs = "leader_jobs" => EventClass::Info, Origin::Node;
     Limits = "limits" => EventClass::Info, Origin::Node;
     Liveness = "liveness" => EventClass::Info, Origin::Node;
+    // at its start, s3d says which locks it has closed on itself
+    Locks = "locks" => EventClass::Info, Origin::Node;
     Log = "log" => EventClass::Info, Origin::Node;
     Map = "map" => EventClass::Info, Origin::Node;
     MapRefused = "map_refused" => EventClass::Paged, Origin::Node;
@@ -143,6 +145,8 @@ event_kinds! {
     MetaCorrupt = "meta_corrupt" => EventClass::Paged, Origin::Node;
     MetaReadBudget = "meta_read_budget" => EventClass::Info, Origin::Node;
     MetaRestored = "meta_restored" => EventClass::Info, Origin::Node;
+    // the door for azlin/1: it is open, a credential was refused, an answer broke off
+    Native = "native" => EventClass::Info, Origin::Node;
     Offsite = "offsite" => EventClass::Info, Origin::Node;
     OffsiteError = "offsite_error" => EventClass::Info, Origin::Node;
     OffsiteGap = "offsite_gap" => EventClass::Paged, Origin::Node;
