@@ -8,7 +8,7 @@
 2 apps/drive-cli/src/tools/completions.rs | SH079: stays
 1 apps/drive-cli/src/tools/snippets.rs | SH075
 1 apps/drive/src/command_line.rs | SH068: stays
-7 apps/workspace/src/model.rs | SH041, SH042, SH075
+5 apps/workspace/src/model.rs | SH042, SH075
 3 apps/workspace/src/ws_ci_server_real.rs | SH019, SH020
 1 apps/workspace/src/ws_install_real.rs | SH011
 2 apps/workspace/src/ws_sync.rs | SH021
