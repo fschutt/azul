@@ -115,11 +115,22 @@ pub fn scrub_secrets(line: &str) -> String {
 }
 
 /// Whether a terminal shows `c` as itself: no control character (one of them starts the commands that
-/// move the cursor, clear a line or set the window's title), and none that turns the direction of
-/// the text round, so that `gpj.exe` is read as `exe.jpg`.
+/// move the cursor, clear a line or set the window's title), none that turns the direction of the text
+/// round, so that `gpj.exe` is read as `exe.jpg`, no line break of Unicode and none that shows
+/// nothing. The two letters without width that Persian and Hindi are written with stay.
 fn shows_itself(c: char) -> bool {
     !c.is_control()
-        && !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        && !matches!(
+            c,
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{200b}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+        )
 }
 
 fn written_out(text: &str, stays: impl Fn(char) -> bool) -> String {
@@ -1077,5 +1088,24 @@ mod tests {
             scrub_secrets("AGE-SECRET-KEY- is the prefix"),
             "AGE-SECRET-KEY- is the prefix"
         );
+    }
+
+    /// A name of a disk or of a server, written by somebody else, stands in one line and shows all of itself.
+    #[test]
+    fn a_value_of_somebody_else_steers_no_line() {
+        for (letter, number) in [
+            ('\n', "000a"),
+            ('\u{1b}', "001b"),
+            ('\u{61c}', "061c"),
+            ('\u{200b}', "200b"),
+            ('\u{2028}', "2028"),
+            ('\u{202e}', "202e"),
+            ('\u{feff}', "feff"),
+        ] {
+            assert_eq!(visible(&format!("a{letter}b")), format!("a\\u{number}b"));
+        }
+        // the letters without width of Persian and Hindi
+        assert_eq!(visible("\u{200c}\u{200d}\u{e4}"), "\u{200c}\u{200d}\u{e4}");
+        assert_eq!(visible_lines("a\r\nb\tc\u{2029}"), "a\nb\tc\\u2029");
     }
 }

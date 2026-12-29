@@ -55,7 +55,7 @@ fn a_good_server_is_shown_as_it_is() {
         firmware: Seen::Known(Firmware::Uefi(SecureBoot::Off)),
         memory: Seen::Known(3_915_748 * 1024),
         cards: Seen::Known(vec![card]),
-        dns: vec!["9.9.9.9".parse().unwrap()],
+        dns: Seen::Known(vec!["9.9.9.9".parse().unwrap()]),
         problems: vec![],
     };
     assert_eq!(bed.look(image), server);
@@ -95,7 +95,9 @@ fn each_thing_that_is_wrong_is_found() {
             Problem::NoDisk,
             Problem::Disk {
                 disk: s1(),
-                why: Unfit::NoDriver { driver: driver() }
+                why: Unfit::NoDriver {
+                    driver: driver().into()
+                }
             }
         ]
     );
@@ -113,6 +115,13 @@ fn each_thing_that_is_wrong_is_found() {
         after("system", |bed| bed
             .mounts(&["8:0 / / rw - ext4 /dev/sda rw"])),
         [Problem::OnlyRunningSystem]
+    );
+    assert_eq!(
+        after("zfs", |bed| {
+            bed.kernel.busy.borrow_mut().insert("sda".into());
+        }),
+        [Problem::OnlyRunningSystem],
+        "nobody names what uses it, and no order ends it"
     );
     assert_eq!(
         after("address", |bed| *bed.kernel.ip.borrow_mut() =
@@ -140,6 +149,35 @@ fn each_thing_that_is_wrong_is_found() {
         }),
         [Problem::DiskNotRead { name: "sdb".into() }]
     );
+}
+
+/// The address then belongs to the bridge.
+#[test]
+fn a_card_in_a_bridge_has_the_addresses_of_the_bridge() {
+    let (bed, image) = good("look-bridge");
+    std::os::unix::fs::symlink("../br0", bed.at("sys/class/net/eth0/master")).unwrap();
+    *bed.kernel.ip.borrow_mut() =
+        Some([ADDRESSES, ROUTES, ROUTES6].map(|printed| printed.replace("eth0", "br0")));
+    let server = bed.look(image);
+    assert_eq!(server.problems, []);
+    let Seen::Known(cards) = server.cards else {
+        panic!()
+    };
+    let counts = |card: &Card| match (&card.addresses, &card.routers) {
+        (Seen::Known(addresses), Seen::Known(routers)) => (addresses.len(), routers.len()),
+        (_, _) => (0, 0),
+    };
+    assert_eq!(cards.iter().map(counts).collect::<Vec<_>>(), [(2, 2)]);
+}
+
+#[test]
+fn servers_for_names_that_cannot_be_read_are_not_none() {
+    let (bed, image) = good("look-names");
+    fs::remove_file(bed.at("etc/resolv.conf")).unwrap();
+    assert_eq!(bed.look(image.clone()).dns, Seen::Known(vec![]));
+    // a file that is there and does not open: here it is a folder
+    fs::create_dir(bed.at("etc/resolv.conf")).unwrap();
+    assert_eq!(bed.look(image).dns, Seen::NotKnown);
 }
 
 /// Two cards, and the image drives one of them: the server works, and the person knows which cable to use.

@@ -96,10 +96,11 @@ fn a_raid_that_notes_itself_at_the_end_is_found() {
     let raid = |digit: &str| {
         system(
             Kind::Raid,
-            String::new(),
+            "".into(),
             [8, 4, 4, 4, 12]
                 .map(|length| digit.repeat(length))
-                .join("-"),
+                .join("-")
+                .into(),
         )
     };
     assert_eq!(
@@ -120,8 +121,5 @@ fn a_label_is_text_for_a_person_and_does_nothing() {
     let Content::FileSystem { label, .. } = content(&begins(&xfs("a\x1b[2K\n$(b)"))) else {
         panic!()
     };
-    assert!(
-        !label.contains('\x1b') && !label.contains('\n'),
-        "{label:?}"
-    );
+    assert_eq!(label.as_str(), "a [2K $(b)");
 }

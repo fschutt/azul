@@ -1,5 +1,7 @@
 //! The orders, each with what could make it destroy the wrong thing.
 
+use std::rc::Rc;
+
 use azlin_orders::{Ended, Part, Refusal, Unsure};
 
 use super::{
@@ -12,8 +14,12 @@ fn image_id() -> Digest {
     Digest::of(&pack(&image()))
 }
 
-fn start() -> u64 {
-    DATA_START_SECTOR * SECTOR
+/// The data of the node of these tests, where an image leaves it alone.
+fn data() -> NodePart {
+    NodePart::Data {
+        label: "azlin-data0".into(),
+        id: NODE.into(),
+    }
 }
 
 fn restart(bed: &Bed) -> Ended<Done, No> {
@@ -140,6 +146,11 @@ fn a_disk_is_written_only_when_it_is_the_one_that_the_person_saw() {
     assert_eq!(
         with(&|disk| disk.holds = Holds::Whole(Content::Blank)),
         changed
+    );
+    assert_eq!(with(&|disk| disk.node = Seen::Known(vec![data()])), changed);
+    assert_eq!(
+        with(&|disk| disk.node = Seen::NotKnown),
+        Ended::No(No::NotRead)
     );
     let part = |disk: &mut DiskId, change: &dyn Fn(&mut crate::Partition)| match &mut disk.holds {
         Holds::Partitions(partitions) => change(&mut partitions[0]),
@@ -297,6 +308,57 @@ fn a_disk_that_is_swapped_in_the_last_moment_is_not_written() {
     }
 }
 
+/// Between the look at the list and the opening, the name in `/dev` leads to another disk. The two are the same in all that can be compared, and only the
+/// number of the open file says that it is the other one.
+#[test]
+fn a_name_that_leads_to_another_disk_opens_nothing() {
+    let write = |bed: &Bed, disk: &DiskId| bed.write_image(disk, Rest::Unused);
+    let clear = |bed: &Bed, disk: &DiskId| clear(bed, disk, OldNode::MayGo, &[]);
+    let orders: [(&str, &dyn Fn(&Bed, &DiskId) -> Ended<Done, No>); 2] =
+        [("write", &write), ("clear", &clear)];
+    for (name, order) in orders {
+        let bed = Bed::new(&format!("name-{name}"));
+        bed.disk("sda", 8, "S1", LONG);
+        bed.disk("sdb", 9, "S2", LONG);
+        // far from all that is compared
+        bed.put("sda", 40 * MIB, b"the files of a customer");
+        let (disk, folder) = (bed.id("S2"), bed.at("dev"));
+        *bed.kernel.before.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(folder.join("sdb"), folder.join("gone")).unwrap();
+            std::fs::rename(folder.join("sda"), folder.join("sdb")).unwrap();
+        }));
+        assert_eq!(order(&bed, &disk), Ended::No(No::NoSuchDisk), "{name}");
+        assert_eq!(bed.bytes("sdb", 40 * MIB, 23), b"the files of a customer");
+        assert_eq!(bed.bytes("sdb", 0, 5 << 20), vec![0; 5 << 20], "{name}");
+    }
+}
+
+/// Somebody begins to use the disk after the program has looked at it.
+#[test]
+fn a_disk_that_is_taken_in_the_last_moment_is_not_written() {
+    for name in ["write", "clear"] {
+        let bed = two(&format!("taken-{name}"));
+        let (disk, before) = (bed.id("S1"), old(&bed));
+        let order = || match name {
+            "write" => bed.write_image(&disk, Rest::Unused),
+            _ => clear(&bed, &disk, OldNode::MayGo, &[]),
+        };
+        let list = bed.at("proc/self/mountinfo");
+        *bed.kernel.before.borrow_mut() = Some(Box::new(move || {
+            std::fs::write(list, "36 35 8:01 / /mnt rw - xfs /dev/sda1 rw\n").unwrap();
+        }));
+        let at = "/mnt".into();
+        assert_eq!(order(), Ended::No(No::InUse(vec![Use::Mounted { at }])));
+        bed.mounts(&[]);
+        let kernel = Rc::clone(&bed.kernel);
+        *bed.kernel.before.borrow_mut() = Some(Box::new(move || {
+            kernel.busy.borrow_mut().insert("sda".into());
+        }));
+        assert_eq!(order(), Ended::No(No::InUse(vec![Use::NotNamed])));
+        bed.is_untouched("sda", &before);
+    }
+}
+
 #[test]
 fn a_disk_in_use_is_refused_by_the_list_and_by_the_kernel() {
     let bed = two("write-in-use");
@@ -322,7 +384,7 @@ fn a_disk_in_use_is_refused_by_the_list_and_by_the_kernel() {
     bed.kernel.busy.borrow_mut().insert("sda".into());
     assert_eq!(
         both(),
-        Ended::No(No::InUse(vec![])),
+        Ended::No(No::InUse(vec![Use::NotNamed])),
         "no list knows it, and the kernel does"
     );
 }
@@ -514,8 +576,19 @@ fn settings_that_did_not_reach_the_disk_start_no_server() {
     assert!(matches!(give(&bed), Ended::No(No::InUse(_))));
     bed.mounts(&[]);
     bed.kernel.busy.borrow_mut().insert("sdb".into());
-    assert_eq!(give(&bed), Ended::No(No::InUse(vec![])));
+    assert_eq!(give(&bed), Ended::No(No::InUse(vec![Use::NotNamed])));
     bed.kernel.busy.borrow_mut().clear();
+    // the settings of another server of the same owner
+    bed.write("sys/class/net/eth0/address", "96:00:03:a1:b2:c4");
+    let card = settings().net[0].card;
+    let no_such_card = Ended::No(No::Settings(SettingsNo::NoSuchCard { card }));
+    assert_eq!(give(&bed), no_such_card);
+    bed.write("sys/class/net/eth0/address", "?");
+    assert_eq!(
+        give(&bed),
+        Ended::No(No::Settings(SettingsNo::CardsNotRead))
+    );
+    bed.write("sys/class/net/eth0/address", "96:00:03:a1:b2:c3");
     // the disk is not the one that was written: somebody put another table there
     bed.put("sdb", 512, &[0; 512]);
     assert_eq!(give(&bed), Ended::No(No::Settings(SettingsNo::NoPlace)));
@@ -534,39 +607,46 @@ fn node(name: &str) -> Bed {
     bed.disk("sda", 8, "S1", LONG);
     bed.partition("sda", 1, 2048, 2048, "BIOSBOOT");
     bed.partition("sda", 2, 4096, 6111, "AZLINESP");
-    bed.partition("sda", 3, DATA_START_SECTOR, 100_000, "azlin-data0");
-    bed.put("sda", start(), &xfs("azlin-data0"));
-    bed.put("sda", start() + 4 * MIB, b"the files of a customer");
+    bed.partition("sda", 3, DATA_START / 512, 100_000, "azlin-data0");
+    bed.put("sda", DATA_START, &xfs("azlin-data0"));
+    bed.put("sda", DATA_START + 4 * MIB, b"the files of a customer");
     bed
 }
 
 #[test]
 fn the_data_of_a_node_stays_when_the_order_says_so_and_is_refused_otherwise() {
     let bed = node("node-keep");
-    let (disk, data) = (bed.id("S1"), bed.bytes("sda", start(), 6 << 20));
+    let (disk, before) = (bed.id("S1"), bed.bytes("sda", DATA_START, 6 << 20));
     let refused = |rest: Rest| {
         let ended = bed.write_image(&disk, rest);
         bed.is_untouched("sda", &vec![0; 5 << 20]);
         ended
     };
-    assert_eq!(refused(Rest::Unused), Ended::No(No::HasOldNode));
-    assert_eq!(refused(Rest::Fresh), Ended::No(No::HasOldNode));
-    let other = NODE.replace('1', "2");
+    // the answer says which data can stay
+    let has_it = || Ended::No(No::HasOldNode(vec![data()]));
+    assert_eq!(refused(Rest::Unused), has_it());
+    assert_eq!(refused(Rest::Fresh), has_it());
+    let id = NODE.replace('1', "2").into();
     assert_eq!(
-        refused(Rest::Keep { id: other }),
+        refused(Rest::Keep { id }),
         Ended::No(No::Rest(RestNo::NotThere))
     );
     let keep = || Rest::Keep { id: NODE.into() };
     // the index of a node lies in a partition of its own on another place
     bed.put("sda", 2 * MIB, &xfs("azlin-meta"));
+    let index = NodePart::Elsewhere {
+        start: 2 * MIB,
+        label: "azlin-meta".into(),
+        id: NODE.into(),
+    };
     assert_eq!(
         bed.write_image(&bed.id("S1"), keep()),
-        Ended::No(No::HasOldNode)
+        Ended::No(No::HasOldNode(vec![index, data()]))
     );
     bed.put("sda", 2 * MIB, &[0; 512]);
 
     assert!(matches!(bed.write_image(&disk, keep()), Ended::Done(_)));
-    assert_eq!(bed.bytes("sda", start(), 6 << 20), data);
+    assert_eq!(bed.bytes("sda", DATA_START, 6 << 20), before);
     let Holds::Partitions(now) = bed.id("S1").holds else {
         panic!()
     };
@@ -574,7 +654,7 @@ fn the_data_of_a_node_stays_when_the_order_says_so_and_is_refused_otherwise() {
         (now.len(), now[2].start, &now[2].holds),
         (
             3,
-            start(),
+            DATA_START,
             &Content::FileSystem {
                 kind: Kind::Xfs,
                 label: "azlin-data0".into(),
@@ -589,27 +669,76 @@ fn the_data_of_a_node_stays_when_the_order_says_so_and_is_refused_otherwise() {
 fn data_that_no_partition_names_is_found_too() {
     let bed = Bed::new("node-orphan");
     bed.disk("sda", 8, "S1", LONG);
-    bed.put("sda", start(), &xfs("azlin-data0"));
+    bed.put("sda", DATA_START, &xfs("azlin-data0"));
     let disk = bed.id("S1");
     assert_eq!(disk.holds, Holds::Whole(Content::Blank));
-    assert_eq!(
-        bed.write_image(&disk, Rest::Fresh),
-        Ended::No(No::HasOldNode)
-    );
-    assert_eq!(
-        clear(&bed, &disk, OldNode::None, &[]),
-        Ended::No(No::HasOldNode)
-    );
-    assert_eq!(bed.bytes("sda", start(), 512), xfs("azlin-data0"));
+    let has_it = || Ended::No(No::HasOldNode(vec![data()]));
+    assert_eq!(bed.write_image(&disk, Rest::Fresh), has_it());
+    assert_eq!(clear(&bed, &disk, OldNode::None, &[]), has_it());
+    assert_eq!(bed.bytes("sda", DATA_START, 512), xfs("azlin-data0"));
     assert_eq!(
         clear(&bed, &disk, OldNode::MayGo, &[]),
-        Ended::Done(Done::Cleared(disk.clone()))
+        Ended::Done(Done::Cleared(DiskId {
+            node: Seen::Known(vec![]),
+            ..disk
+        }))
     );
-    assert_eq!(bed.bytes("sda", start(), 512), [0; 512]);
+    assert_eq!(bed.bytes("sda", DATA_START, 512), [0; 512]);
     assert!(matches!(
-        bed.write_image(&disk, Rest::Fresh),
+        bed.write_image(&bed.id("S1"), Rest::Fresh),
         Ended::Done(_)
     ));
+}
+
+/// The person said that the data stays, and the power went while the image was written. Before, only one way was left, and it took the data.
+#[test]
+fn a_server_that_lost_its_power_is_set_up_again_with_its_data() {
+    let bed = node("node-again");
+    let (disk, before) = (bed.id("S1"), bed.bytes("sda", DATA_START, 6 << 20));
+    let Seen::Known(parts) = &disk.node else {
+        panic!("{disk:?}")
+    };
+    let [NodePart::Data { id, .. }] = &parts[..] else {
+        panic!("{parts:?}")
+    };
+    // the first step of the writing: both tables are gone
+    let keep = Rest::Keep { id: id.clone() };
+    bed.kernel.loses.set(Some(3 * MIB));
+    assert!(matches!(
+        bed.write_image(&disk, keep.clone()),
+        Ended::Stopped { .. }
+    ));
+    bed.put("sda", 0, &[0; 34 * 512]);
+    for number in 1..=2 {
+        let folder = bed.at(&format!("sys/block/sda/sda{number}"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    let disk = bed.id("S1");
+    assert!(matches!(disk.holds, Holds::Whole(_)), "{disk:?}");
+    assert_eq!(disk.node, Seen::Known(vec![data()]));
+    assert!(matches!(bed.write_image(&disk, keep), Ended::Done(_)));
+    assert_eq!(bed.bytes("sda", DATA_START, 6 << 20), before);
+    assert_eq!(bed.id("S1").node, Seen::Known(vec![data()]));
+}
+
+/// A firmware takes the copy of the table at the end of the disk when the first one is gone.
+#[test]
+fn the_copy_of_an_old_table_goes_before_the_image_comes() {
+    let bed = two("write-old-copy");
+    bed.put("sda", LONG - 512, b"EFI PART");
+    let disk = bed.id("S1");
+    // the comparison after the image fails, so no new table is written
+    bed.kernel.loses.set(Some(3 * MIB));
+    assert!(matches!(
+        bed.write_image(&disk, Rest::Unused),
+        Ended::Stopped { .. }
+    ));
+    assert_eq!(bed.bytes("sda", LONG - 33 * 512, 33 * 512), [0; 33 * 512]);
+    // and the list shows what the disk has now
+    let Holds::Partitions(now) = bed.id("S1").holds else {
+        panic!()
+    };
+    assert_eq!(now[0].name.as_str(), "BIOSBOOT");
 }
 
 #[test]
@@ -657,6 +786,7 @@ fn a_used_disk_is_blank_after_it_was_cleared() {
         Ended::Done(Done::Cleared(DiskId {
             table: blank.clone(),
             holds: Holds::Whole(Content::Blank),
+            node: Seen::Known(vec![]),
             ..disk.clone()
         }))
     };
@@ -673,9 +803,83 @@ fn a_used_disk_is_blank_after_it_was_cleared() {
     let disk = bed.id("S1");
     assert_eq!(
         clear(&bed, &disk, OldNode::None, &[]),
-        Ended::No(No::HasOldNode)
+        Ended::No(No::HasOldNode(vec![data()]))
     );
     assert_eq!(clear(&bed, &disk, OldNode::MayGo, &[]), cleared(&disk));
+}
+
+/// The next tenant of a server reads its disks from the first byte to the last one.
+#[test]
+fn the_settings_of_a_server_are_gone_after_its_disk_was_cleared() {
+    let bed = two("clear-settings");
+    assert!(matches!(
+        bed.write_image(&bed.id("S2"), Rest::Fresh),
+        Ended::Done(_)
+    ));
+    assert_eq!(give(&bed), Ended::Done(Done::Settings));
+    // another version of the system had its settings and its keys at another place, and no partition has it now
+    bed.put("sdb", 700 * MIB + 5, CODE.as_bytes());
+    bed.put("sdb", DATA_START + 4 * MIB, b"the files of a customer");
+    let start = bed.bytes("sdb", 0, 5 << 20);
+    let has_it = |bytes: &[u8]| bytes == CODE.as_bytes();
+    assert!(start.windows(CODE.len()).any(has_it));
+    assert!(matches!(
+        clear(&bed, &bed.id("S2"), OldNode::None, &[]),
+        Ended::Done(Done::Cleared(_))
+    ));
+    let zeros = vec![0; 1 << 20];
+    let mut places = (0..DATA_START).step_by(1 << 20);
+    let other = places.find(|at| bed.bytes("sdb", *at, 1 << 20) != zeros);
+    assert_eq!(other, None);
+    // the app says that a disk was made blank, and never that it was erased
+    let left = bed.bytes("sdb", DATA_START + 4 * MIB, 23);
+    assert_eq!(left, b"the files of a customer");
+}
+
+#[test]
+fn zeros_that_do_not_reach_the_disk_are_found() {
+    let bed = Bed::new("zeros");
+    bed.disk("sda", 8, "S1", 10 * MIB);
+    for at in [0, 5 * MIB + 9, 8 * MIB] {
+        bed.put("sda", at, b"a key");
+    }
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .open(bed.at("dev/sda"))
+        .unwrap();
+    let system = bed::Shared(Rc::clone(&bed.kernel));
+    let zeros = || write::all_zeros(&system, &file, MIB, 8 * MIB);
+    bed.kernel.loses.set(Some(3 * MIB));
+    assert_eq!(zeros(), Err(Unusable::Differs));
+    assert_eq!(zeros(), Ok(()));
+    assert_eq!(bed.bytes("sda", MIB, 7 << 20), vec![0; 7 << 20]);
+    for at in [0, 8 * MIB] {
+        assert_eq!(bed.bytes("sda", at, 5), b"a key", "it lies outside");
+    }
+}
+
+/// No image goes to such a disk, and clearing it is still possible: something on it can start instead of the image on the other disk.
+#[test]
+fn a_disk_with_long_sectors_can_be_cleared() {
+    let bed = two("clear-long");
+    bed.write("sys/block/sda/queue/logical_block_size", "4096");
+    let disk = bed.id("S1");
+    let long = Unfit::LongSectors { bytes: 4096 };
+    assert_eq!(
+        bed.write_image(&disk, Rest::Unused),
+        Ended::No(No::Unfit([long].into()))
+    );
+    bed.write("sys/block/sda/ro", "1");
+    assert_eq!(
+        clear(&bed, &disk, OldNode::None, &[]),
+        Ended::No(No::Unfit([Unfit::ReadOnly].into()))
+    );
+    bed.write("sys/block/sda/ro", "0");
+    assert!(matches!(
+        clear(&bed, &disk, OldNode::None, &[]),
+        Ended::Done(Done::Cleared(_))
+    ));
 }
 
 #[test]
@@ -781,11 +985,76 @@ fn a_refusal_after_a_raid_has_ended_says_so() {
     assert_eq!(
         clear(&bed, &disk, OldNode::None, &[array]),
         Ended::Stopped {
-            why: No::InUse(vec![]),
+            why: No::InUse(vec![Use::NotNamed]),
             left: Left::Changed
         }
     );
     assert_eq!(bed.bytes("sda", MIB, 8192), raid("old:0"));
+}
+
+/// The block of a RAID on a whole disk lies where another disk has its partition table, and the RAID writes there when it ends.
+#[test]
+fn a_raid_on_whole_disks_notes_its_end_and_the_order_goes_on() {
+    let bed = Bed::new("clear-whole-raid");
+    for (disk, number, serial) in [("sda", 8, "S1"), ("sdb", 9, "S2")] {
+        bed.disk(disk, number, serial, LONG);
+        bed.put(disk, 0, &raid("old:0"));
+    }
+    let array = Use::Array(Array {
+        id: "11111111-1111-1111-1111-111111111111".into(),
+        disks: ["S1", "S2"]
+            .map(|serial| Identity::Serial(serial.into()))
+            .to_vec(),
+    });
+    let ends_with = |change: &dyn Fn(&mut Vec<u8>)| {
+        bed.array("md127", &["sda", "sdb"]);
+        let disk = bed.id("S1");
+        let mut block = raid("old:0");
+        change(&mut block);
+        *bed.kernel.notes.borrow_mut() = Some((bed.at("dev/sda"), block));
+        clear(&bed, &disk, OldNode::None, &[array.clone()])
+    };
+    // all of a sudden it is a part of another RAID
+    let ended = ends_with(&|block| block[4112] = 0x12);
+    assert!(
+        matches!(
+            ended,
+            Ended::Stopped {
+                why: No::Changed { .. },
+                left: Left::Changed
+            }
+        ),
+        "{ended:?}"
+    );
+    bed.put("sda", 0, &raid("old:0"));
+    // the number of its changes has risen
+    let ended = ends_with(&|block| block[4096 + 200] = 9);
+    assert!(matches!(ended, Ended::Done(Done::Cleared(_))), "{ended:?}");
+}
+
+/// The pool stays, so nothing else ends for this order either.
+#[test]
+fn nothing_ends_while_something_without_a_name_has_the_disk() {
+    let bed = two("clear-not-named");
+    bed.partition("sda", 2, 20_480, 2048, "");
+    bed.write("dev/sda2", "");
+    bed.write(
+        "proc/swaps",
+        "Filename Type Size Used Priority\n/dev/sda2 partition 1 0 -2",
+    );
+    bed.kernel.busy.borrow_mut().insert("sda1".into());
+    let swap = Use::Swap {
+        device: "sda2".into(),
+    };
+    let both = vec![swap.clone(), Use::NotNamed];
+    let disk = bed.id("S1");
+    for stop in [vec![swap], both.clone()] {
+        assert_eq!(
+            clear(&bed, &disk, OldNode::None, &stop),
+            Ended::No(No::InUse(both.clone()))
+        );
+    }
+    assert!(bed.kernel.calls.borrow().is_empty(), "nothing was ended");
 }
 
 /// An old server whose rescue system has started all that it found: on `sda` lies a part of a RAID with a volume, and memory of the running system.
@@ -912,7 +1181,12 @@ fn no_image_goes_to_a_server_that_it_cannot_run_on() {
     bed.driver(8, &driver);
     assert_eq!(
         write(),
-        Ended::No(No::Unfit([Unfit::NoDriver { driver }].into()))
+        Ended::No(No::Unfit(
+            [Unfit::NoDriver {
+                driver: driver.into()
+            }]
+            .into()
+        ))
     );
     bed.driver(8, "ahci");
     assert!(bed.kernel.calls.borrow().is_empty());

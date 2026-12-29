@@ -9,7 +9,6 @@ use azlin_known::{bytes_of, text_of, Read, Why};
 use azlin_proto::{
     image::ImageManifest,
     profile::{cpu_level_from_cpuinfo, Arch, CpuLevel},
-    scrub::visible,
 };
 
 use super::{
@@ -18,7 +17,7 @@ use super::{
 };
 use crate::{
     Address, Cable, Card, Firmware, GivenBy, Held, ImageNo, Mac, Part, Problem, Room, SecureBoot,
-    Seen, Server, Starts, Unfit, Use,
+    Seen, Server, Shown, Starts, Unfit, UseEnds,
 };
 
 /// The switch of the firmware, with the id that all makers use for it.
@@ -99,10 +98,11 @@ fn routers(text: &str) -> Option<OfCard<IpAddr>> {
     Some(found)
 }
 
-fn of_card<T: Copy>(all: &Seen<OfCard<T>>, card: &str) -> Seen<Vec<T>> {
+/// What belongs to a card under one of its names.
+fn of_card<T: Copy>(all: &Seen<OfCard<T>>, names: &[String]) -> Seen<Vec<T>> {
     match all {
         Seen::Known(all) => {
-            let mine = all.iter().filter(|(name, _)| name == card);
+            let mine = all.iter().filter(|(name, _)| names.contains(name));
             Seen::Known(mine.map(|(_, one)| *one).collect())
         }
         Seen::NotKnown => Seen::NotKnown,
@@ -137,11 +137,30 @@ fn is_controller(folder: &Path) -> io::Result<bool> {
 }
 
 /// The driver of a device that is not in the image.
-fn missing(drivers: &BTreeSet<String>, image: &ImageManifest) -> Option<String> {
+fn missing(drivers: &BTreeSet<String>, image: &ImageManifest) -> Option<Shown> {
     drivers
         .iter()
         .find(|driver| !image.drivers.contains(driver))
-        .map(|driver| visible(driver))
+        .map(|driver| driver.as_str().into())
+}
+
+/// The number of a network card. [`Read::NotThere`] when the entry is no card: a bridge or a tunnel has no hardware behind it, and other kinds of networks
+/// than Ethernet have another number as their type.
+fn mac(card: &Path) -> Read<Mac> {
+    if !card.join("device").exists() {
+        return Read::NotThere;
+    }
+    match attribute(&card.join("type")) {
+        Read::Known(kind) if kind == "1" => {}
+        Read::Known(_) | Read::NotThere => return Read::NotThere,
+        Read::NotKnown(why) => return Read::NotKnown(why),
+    }
+    // cards that work together all show the number of the first one, and each keeps its own here
+    let text = match attribute(&card.join("bonding_slave/perm_hwaddr")) {
+        Read::NotThere => attribute(&card.join("address")),
+        own => own,
+    };
+    unreadable(known(text).and_then(|text| Mac::try_from(text).ok()))
 }
 
 impl Machine<'_> {
@@ -245,6 +264,23 @@ impl Machine<'_> {
             .and_then(|text| unreadable(read(&text)))
     }
 
+    /// Whether this server has a network card with this number. [`Read::NotKnown`] when it was not found and a card could not be read.
+    pub fn card(&self, wanted: Mac) -> Read<Mac> {
+        let folder = self.at("sys/class/net");
+        let Read::Known(names) = names(&folder) else {
+            return Read::NotKnown(Why::Unreadable);
+        };
+        let mut found = Read::NotThere;
+        for name in names {
+            match mac(&folder.join(name)) {
+                Read::Known(mac) if mac == wanted => return Read::Known(mac),
+                Read::Known(_) | Read::NotThere => {}
+                Read::NotKnown(why) => found = Read::NotKnown(why),
+            }
+        }
+        found
+    }
+
     /// All network cards that are more than a program, each with its drivers.
     fn cards(&self, problems: &mut Problems) -> Seen<Vec<(Card, BTreeSet<String>)>> {
         let folder = self.at("sys/class/net");
@@ -266,24 +302,20 @@ impl Machine<'_> {
         let mut cards = Vec::new();
         for name in names {
             let folder = folder.join(&name);
-            // a bridge or a tunnel has no hardware behind it, and other kinds of networks than Ethernet have another number
-            let is_card = folder.join("device").exists()
-                && known(attribute(&folder.join("type"))).as_deref() == Some("1");
-            if !is_card {
-                continue;
-            }
-            // cards that work together all show the number of the first one, and each keeps its own here
-            let mac = match attribute(&folder.join("bonding_slave/perm_hwaddr")) {
-                Read::NotThere => attribute(&folder.join("address")),
-                own => own,
+            let mac = match mac(&folder) {
+                Read::NotThere => continue,
+                read => read,
             };
-            let mac = mac.and_then(|text| unreadable(Mac::try_from(text).ok()));
-            let (Read::Known(mac), Read::Known(drivers)) =
-                (mac, self.drivers(&folder.join("device")))
-            else {
+            // in a bridge, or together with another card, it has its addresses under the name of both
+            let (Read::Known(mac), Read::Known(drivers), Ok(over)) = (
+                mac,
+                self.drivers(&folder.join("device")),
+                link(&folder.join("master")),
+            ) else {
                 problems.insert(Problem::NotKnown(Part::Cards));
                 continue;
             };
+            let its_names: Vec<String> = [name.clone()].into_iter().chain(over).collect();
             // a card that is switched off does not say it
             let cable = match known(attribute(&folder.join("carrier"))).as_deref() {
                 Some("1") => Seen::Known(Cable::Connected),
@@ -292,10 +324,10 @@ impl Machine<'_> {
             };
             let card = Card {
                 mac,
-                name: visible(&name),
+                name: name.into(),
                 cable,
-                addresses: of_card(&held, &name),
-                routers: of_card(&routes, &name),
+                addresses: of_card(&held, &its_names),
+                routers: of_card(&routes, &its_names),
             };
             cards.push((card, drivers));
         }
@@ -303,12 +335,17 @@ impl Machine<'_> {
     }
 
     /// The servers for names. systemd puts itself between, and keeps the real ones in a file of its own.
-    fn dns(&self) -> Vec<IpAddr> {
-        let files = ["run/systemd/resolve/resolv.conf", "etc/resolv.conf"];
-        let text = files
-            .iter()
-            .find_map(|file| known(text_of(&self.at(file), 64 << 10)))
-            .unwrap_or_default();
+    fn dns(&self) -> Seen<Vec<IpAddr>> {
+        let read = |file: &str| text_of(&self.at(file), 64 << 10);
+        let text = match read("run/systemd/resolve/resolv.conf") {
+            Read::NotThere => read("etc/resolv.conf"),
+            own => own,
+        };
+        let text = match text {
+            Read::Known(text) => text,
+            Read::NotThere => String::new(),
+            Read::NotKnown(_) => return Seen::NotKnown,
+        };
         let mut servers = Vec::new();
         for line in text.lines() {
             let server = line
@@ -320,14 +357,14 @@ impl Machine<'_> {
                 }
             }
         }
-        servers
+        Seen::Known(servers)
     }
 
     fn look_at_the_disks(&self, image: Option<&ImageManifest>, problems: &mut Problems) {
         let Seen::Known(items) = seen(self.list(), Part::Disks, problems) else {
             return;
         };
-        let (mut takes_it, mut of_the_system, is_one) = (0, 0, items.len() == 1);
+        let (mut takes_it, mut stays_used, is_one) = (0, 0, items.len() == 1);
         for item in items {
             let found = match item {
                 Item::Found(found) => found,
@@ -339,13 +376,13 @@ impl Machine<'_> {
             let disk = found.disk.id.identity;
             let mut unfit = found.disk.unfit;
             unfit.extend(image.and_then(|image| self.no_driver(&found.name, image)));
-            let is_of_the_system = match &found.disk.used {
-                Seen::Known(used) => used.contains(&Use::System),
+            let has_a_use_that_stays = match &found.disk.used {
+                Seen::Known(used) => used.iter().any(|by| by.ends() == UseEnds::Never),
                 Seen::NotKnown => false,
             };
-            match (unfit.is_empty(), is_of_the_system) {
+            match (unfit.is_empty(), has_a_use_that_stays) {
                 (true, false) => takes_it += 1,
-                (true, true) => of_the_system += 1,
+                (true, true) => stays_used += 1,
                 (false, _) => {}
             }
             problems.extend(unfit.into_iter().map(|why| Problem::Disk {
@@ -365,7 +402,7 @@ impl Machine<'_> {
                 (Seen::Known(Starts::Perhaps | Starts::Nothing) | Seen::NotKnown, _) => {}
             }
         }
-        match (takes_it, of_the_system) {
+        match (takes_it, stays_used) {
             (0, 0) => _ = problems.insert(Problem::NoDisk),
             (0, _) => _ = problems.insert(Problem::OnlyRunningSystem),
             (_, _) => {}

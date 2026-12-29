@@ -27,7 +27,7 @@ use std::{
 };
 
 use azlin_node_setup::{
-    Disk, Done, Identity, Listed, NodeJson, OldNode, Order, Rest, Seen, SignedImage, Use,
+    Disk, Done, Identity, Listed, NodeJson, OldNode, Order, Rest, Seen, SignedImage, Use, UseEnds,
 };
 use azlin_orders::{
     send::{bring, Brought, Command, Input, Known, Login, Reached, Sender, Way},
@@ -195,11 +195,11 @@ impl Trial {
 
     fn disk(&self, wanted: &str) -> Text<Disk> {
         let is = |disk: &Disk| match &disk.id.identity {
-            Identity::Serial(number) | Identity::WorldWide(number) => number == wanted,
+            Identity::Serial(number) | Identity::WorldWide(number) => number.as_str() == wanted,
             Identity::Place(place) | Identity::Unread(place) | Identity::Shared { place, .. } => {
                 wanted
                     .strip_prefix("place:")
-                    .is_some_and(|end| place.bus.ends_with(end))
+                    .is_some_and(|end| place.bus.as_str().ends_with(end))
             }
             Identity::NotRead => false,
         };
@@ -280,7 +280,7 @@ impl Trial {
             ["write", disk, "unused"] => self.write(disk, Rest::Unused, 1, |_| {}),
             ["write", disk, "fresh"] => self.write(disk, Rest::Fresh, 1, |_| {}),
             ["write", disk, keep] if keep.starts_with("keep:") => {
-                let id = keep["keep:".len()..].to_string();
+                let id = keep["keep:".len()..].into();
                 self.write(disk, Rest::Keep { id }, 1, |_| {})
             }
             ["write-changed", disk] => self.write(disk, Rest::Unused, 1, |packed| {
@@ -327,10 +327,7 @@ impl Trial {
         };
         let stop: Vec<Use> = used
             .into_iter()
-            .filter(|by| match by {
-                Use::Swap { .. } | Use::Array(_) | Use::Volume(_) => true,
-                Use::System | Use::Mounted { .. } | Use::PartOf { .. } => false,
-            })
+            .filter(|by| by.ends() == UseEnds::WithAnOrder)
             .collect();
         self.give(
             Order::ClearDisk {

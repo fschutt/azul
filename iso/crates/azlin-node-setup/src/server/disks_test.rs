@@ -12,6 +12,13 @@ fn system(kind: Kind, label: &str, id: &str) -> Content {
     }
 }
 
+fn data() -> NodePart {
+    NodePart::Data {
+        label: "azlin-data0".into(),
+        id: NODE.into(),
+    }
+}
+
 fn known(used: &[Use]) -> Seen<Vec<Use>> {
     Seen::Known(used.to_vec())
 }
@@ -34,6 +41,7 @@ fn a_disk_is_what_it_is_and_not_its_name() {
     bed.disk("sr0", 11, "DVD", MIB);
     bed.write("sys/block/sr0/device/type", "5");
     bed.disk("sdz", 9, "card reader", 0);
+    bed.write("sys/block/sdz/removable", "1");
     let [nvme, sda] = &bed.list()[..] else {
         panic!("{:?}", bed.list())
     };
@@ -43,7 +51,8 @@ fn a_disk_is_what_it_is_and_not_its_name() {
             identity: Identity::WorldWide("eui.0025385b21404321".into()),
             bytes: 10 * MIB,
             table: blank_table(),
-            holds: Holds::Whole(Content::Blank)
+            holds: Holds::Whole(Content::Blank),
+            node: Seen::Known(vec![])
         }
     );
     let partitions = vec![
@@ -68,7 +77,8 @@ fn a_disk_is_what_it_is_and_not_its_name() {
             identity: Identity::Serial("S1".into()),
             bytes: LONG,
             table: blank_table(),
-            holds: Holds::Partitions(partitions)
+            holds: Holds::Partitions(partitions),
+            node: Seen::Known(vec![data()])
         }
     );
     assert_eq!(
@@ -175,6 +185,116 @@ fn the_list_says_what_uses_a_disk() {
     );
 }
 
+/// A ZFS pool is in no list of the kernel, and a btrfs names only one of its disks. The kernel gives such a disk to nobody else.
+#[test]
+fn a_disk_that_somebody_has_and_nobody_names_is_not_free() {
+    let bed = Bed::new("disks-not-named");
+    for (disk, number, serial) in [("sda", 8, "S1"), ("sdb", 9, "S2"), ("sdc", 10, "S3")] {
+        bed.disk(disk, number, serial, 100 * MIB);
+    }
+    bed.partition("sda", 1, 2048, 2048, "");
+    bed.partition("sda", 2, 4096, 2048, "");
+    bed.write("dev/sda2", "");
+    bed.write(
+        "proc/swaps",
+        "Filename Type Size Used Priority\n/dev/sda2 partition 1 0 -2",
+    );
+    bed.mounts(&["0:31 / / rw - zfs rpool/ROOT/pve-1 rw"]);
+    for busy in ["sda1", "sda2", "sdb"] {
+        bed.kernel.busy.borrow_mut().insert(busy.into());
+    }
+    let swap = Use::Swap {
+        device: "sda2".into(),
+    };
+    assert_eq!(bed.used("S1"), known(&[swap, Use::NotNamed]));
+    assert_eq!(bed.used("S2"), known(&[Use::NotNamed]));
+    assert_eq!(bed.used("S3"), known(&[]));
+
+    // who has a whole disk has its partitions too. That is one use and not two
+    bed.put("sdc", 0, &raid("old:0"));
+    bed.partition("sdc", 1, 2048, 2048, "");
+    bed.array("md127", &["sdc"]);
+    bed.kernel.busy.borrow_mut().insert("sdc1".into());
+    let array = Use::Array(Array {
+        id: "11111111-1111-1111-1111-111111111111".into(),
+        disks: vec![Identity::Serial("S3".into())],
+    });
+    assert_eq!(bed.used("S3"), known(&[array]));
+}
+
+/// An NVMe disk that can have two ways to it is there once more for each way.
+#[test]
+fn an_entry_that_the_kernel_hides_is_no_second_disk() {
+    let bed = Bed::new("disks-hidden");
+    bed.disk("nvme0n1", 259, "S1", 10 * MIB);
+    let way = "sys/block/nvme0c0n1";
+    for (path, text) in [("hidden", "1"), ("serial", "S1"), ("device/model", "way")] {
+        bed.write(&format!("{way}/{path}"), text);
+    }
+    let [disk] = &bed.list()[..] else { panic!() };
+    // no other disk has this number, so the place of this one says nothing more
+    assert_eq!(disk.id.identity, Identity::Serial("S1".into()));
+}
+
+/// Whoever had the server before wrote these words.
+#[test]
+fn words_that_lie_on_a_disk_are_short_and_in_one_line() {
+    let bed = Bed::new("disks-words");
+    bed.disk("sda", 8, "S1", LONG);
+    bed.write("sys/block/sda/device/model", "GOOD\u{202e}KSID");
+    bed.partition("sda", 1, 2048, 2048, "EMPTY\u{2028}SAFE\u{200b}");
+    bed.partition("sda", 2, 4096, 2048, &"x".repeat(60_000));
+    bed.mounts(&["8:01 / /mnt/\u{2066}a rw - xfs /dev/sda1 rw"]);
+    let disk = bed.list().remove(0);
+    let Holds::Partitions(partitions) = &disk.id.holds else {
+        panic!("{disk:?}")
+    };
+    assert_eq!(disk.model, Seen::Known("GOOD KSID".into()));
+    assert_eq!(partitions[0].name.as_str(), "EMPTY SAFE ");
+    assert_eq!(partitions[1].name.as_str(), "x".repeat(254));
+    assert_eq!(disk.used, known(&[mounted("/mnt/ a")]));
+}
+
+/// Data and index of a storage node, wherever they lie.
+#[test]
+fn what_a_storage_node_left_is_in_the_list() {
+    let bed = Bed::new("disks-node");
+    bed.disk("sda", 8, "S1", LONG);
+    let node = || bed.id("S1").node;
+    assert_eq!(node(), Seen::Known(vec![]));
+    // no partition names it
+    bed.put("sda", DATA_START, &xfs("azlin-data0"));
+    assert_eq!(bed.id("S1").holds, Holds::Whole(Content::Blank));
+    assert_eq!(node(), Seen::Known(vec![data()]));
+    let elsewhere = |start: u64, label: &str| NodePart::Elsewhere {
+        start,
+        label: label.into(),
+        id: NODE.into(),
+    };
+    bed.put("sda", 0, &xfs("azlin-data3"));
+    assert_eq!(
+        node(),
+        Seen::Known(vec![elsewhere(0, "azlin-data3"), data()])
+    );
+    bed.partition("sda", 1, 2048, 8192, "");
+    bed.put("sda", MIB, &xfs("azlin-meta"));
+    assert_eq!(
+        node(),
+        Seen::Known(vec![elsewhere(MIB, "azlin-meta"), data()])
+    );
+    bed.put("sda", DATA_START, &xfs("azlin-meta"));
+    let two = [MIB, DATA_START].map(|start| elsewhere(start, "azlin-meta"));
+    assert_eq!(node(), Seen::Known(two.to_vec()));
+    // the disk does not give this place
+    File::options()
+        .write(true)
+        .open(bed.at("dev/sda"))
+        .unwrap()
+        .set_len(DATA_START)
+        .unwrap();
+    assert_eq!(node(), Seen::NotKnown);
+}
+
 #[test]
 fn what_lies_on_a_raid_uses_all_of_its_disks() {
     let bed = Bed::new("disks-raid");
@@ -254,14 +374,17 @@ fn one_bad_disk_does_not_hide_the_others() {
     let bed = Bed::new("disks-one-bad");
     bed.disk("sda", 8, "S1", 10 * MIB);
     bed.disk("sdb", 9, "S2", 10 * MIB);
-    bed.write("sys/block/sda/size", "many");
-    let [Listed::NotRead { name }, Listed::Disk(good)] = &bed.listed()[..] else {
-        panic!("{:?}", bed.listed())
-    };
-    assert_eq!(
-        (name.as_str(), &good.id.identity),
-        ("sda", &Identity::Serial("S2".into()))
-    );
+    // a fixed disk of length zero is broken
+    for size in ["many", "0"] {
+        bed.write("sys/block/sda/size", size);
+        let [Listed::NotRead { name }, Listed::Disk(good)] = &bed.listed()[..] else {
+            panic!("{:?}", bed.listed())
+        };
+        assert_eq!(
+            (name.as_str(), &good.id.identity),
+            ("sda", &Identity::Serial("S2".into()))
+        );
+    }
 }
 
 #[test]
