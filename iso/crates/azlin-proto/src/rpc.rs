@@ -5,7 +5,7 @@
 //! - `POST /rpc/piece/get`    `Locator` -> raw piece bytes (verified against the locator's BLAKE3)
 //! - `POST /rpc/propose`      `RaftRequest`, then its request id -> `ProposeReply` (the leader applies it)
 //! - `POST /rpc/meta/get`     `MetaGet` -> `Option<ObjectMeta>` (linearizable, at the leader)
-//! - `POST /rpc/meta/list`    `MetaList` -> `ListPage`
+//! - `POST /rpc/meta/objects` `MetaList` -> `ListPage`
 //! - `POST /rpc/meta/upload`  `UploadGet` -> `Option<UploadMeta>`
 //! - `POST /raft/append`, `/raft/vote`, `/raft/snapshot`: openraft messages
 //! - `GET  /rpc/ping`         -> `Ping`

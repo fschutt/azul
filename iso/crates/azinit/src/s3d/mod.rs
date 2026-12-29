@@ -1063,7 +1063,9 @@ impl Node {
             max_keys,
         };
         let reply: rpc::ListReply = self
-            .at_leader("/rpc/meta/list", &req, || async {
+            // A page has the version of each object. A server of a release without it answers under another
+            // path, so its pages are never read as these: it says that it does not know this one.
+            .at_leader("/rpc/meta/objects", &req, || async {
                 self.local_meta_list(&req).await
             })
             .await?;
@@ -1595,7 +1597,7 @@ impl Node {
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
             }
-            ("POST", "/rpc/meta/list") => {
+            ("POST", "/rpc/meta/objects") => {
                 let req: rpc::MetaList = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
                     Ok(()) => Some(self.local_meta_list(&req).await.map_err(internal)?),

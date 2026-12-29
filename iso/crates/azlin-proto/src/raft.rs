@@ -1091,6 +1091,8 @@ pub struct MissingPiece {
 /// One entry of a listing page (§6, §10.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListEntry {
+    /// The log index of the write, the same number as [`ObjectMeta::version`].
+    pub version: u64,
     pub key: String,
     pub size: crate::units::ByteSize,
     pub etag: String,
