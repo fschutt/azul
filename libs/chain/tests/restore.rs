@@ -1083,6 +1083,59 @@ fn the_rows_of_one_restore_can_come_one_after_the_other() {
     assert_eq!(pin.seq(&space(1)), Some(seq(3)));
 }
 
+/// Restore 1 set the whole server back. Restore 2 is about the files of the first space only, so it has
+/// one row, the log of that space. The heads that the group signed after restore 1 are all still true,
+/// and the device has not yet asked for the second space of restore 1.
+#[test]
+fn a_restore_of_one_space_leaves_the_chains_alone() {
+    let verifier = FakeRestoreVerifier;
+    let strict = StrictTrust::new(&verifier);
+    let whole_server = two_spaces(1, |name| is_of(name, 1));
+    let mut pin = device();
+    reanchor(&mut pin, &whole_server, &strict).expect("restore 1");
+
+    let of_one_space = |number: u64, entry: u64| {
+        let rows = RestoreRows::new([log_row(1, entry, 0)]).expect("one row");
+        let mut record = rows.record(epoch(number), at(800)).expect("the root");
+        sign_record(&mut record, false);
+        RestoreNotice {
+            record,
+            rows: rows.show(|_| true).expect("the proof"),
+        }
+    };
+    let before = snapshot(&pin);
+    // The device may ask for it twice, there is no harm in that.
+    for _ in 0..2 {
+        let (restore, done) = reanchor(&mut pin, &of_one_space(2, 30), &strict).expect("restore 2");
+        assert!(restore.log(&SpaceId::from_bytes([1; 16])).is_some());
+        assert_eq!(done.epoch, epoch(1));
+        assert!(done.moved.is_empty() && done.kept.is_empty());
+        assert_eq!(snapshot(&pin), before);
+    }
+    assert_eq!(
+        pin.offer(
+            group_head_in(space(1), 9, 0, 1, 700),
+            &FakeHeadVerifier::group()
+        ),
+        PinVerdict::Advanced
+    );
+    let rest = two_spaces(1, |name| is_of(name, 2));
+    let (_, done) = reanchor(&mut pin, &rest, &strict).expect("the other rows of restore 1");
+    assert_eq!(done.moved.len(), 1);
+    assert_eq!(pin.seq(&space(2)), Some(seq(18)));
+
+    // The whole server again, with the next number.
+    let third = two_spaces(3, |name| is_of(name, 1));
+    reanchor(&mut pin, &third, &strict).expect("restore 3");
+    assert_eq!(pin.restore_epoch(), epoch(3));
+    assert_eq!(pin.seq(&space(1)), Some(seq(3)));
+    // A record with one row and the number of the restore that the pin follows is a second one.
+    assert_eq!(
+        reanchor(&mut pin, &of_one_space(3, 30), &strict).expect_err("two with the number 3"),
+        RestoreRefusal::AnotherOne(epoch(3))
+    );
+}
+
 /// Every field of the record is under the signature: nobody can say afterwards that it was another
 /// restore, another time, or that there were more rows. A tree with a weak hash is refused before
 /// anybody looks at a proof in it, although the map key has signed it.

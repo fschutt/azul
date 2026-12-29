@@ -3425,6 +3425,9 @@ flowchart TB
   - Nodes and devices refuse a new key whose place in the team log lies before the removal of somebody who had a right in
     the space. The author reads the team log again and signs the key anew.
   - After the new key a head below the named entry is refused.
+  - A later key names the same entry again or a newer one. After a restore the entry can be gone: key 2 names entry 100,
+    and the copy ends with entry 90. The next key then names 100 once more, so a removal need not wait until somebody
+    writes. It loses nothing, because the first entry after the restore has a number above 100.
 
 ### 5.7 Content: chunks, packs, delta sync
 
@@ -3982,8 +3985,9 @@ and a duplicate is recognized by its index.
   is an announced restore (`restore_as_of` for one space, the off-site copy for a server). The metadata group writes the
   record of it and the operator signs it with the map key; devices heal from that announcement only. A restore from the
   off-site copy re-anchors every position at once through its restore record (2.17), and the head of a space may then
-  point only to the entry that the record names. An owner who sets one space back to yesterday needs none of this: he
-  writes an ordinary new entry with yesterday's files.
+  point only to the entry that the record names. The restore of one space has one row, the log of that space. Member
+  lists and team logs do not go back with it, so a device goes on with them as before. An owner who sets one space back to
+  yesterday needs none of this: he writes an ordinary new entry with yesterday's files.
 - **What a device cannot notice**: a device that remembers nothing, on its first day for example, takes an older entry
   with its own old number, because the entry is real and only a newer one would prove that it is old. It knows of a newer
   one as far as the signed head of the space's chain says so, which is at most ten minutes old (5.9). A device that has
