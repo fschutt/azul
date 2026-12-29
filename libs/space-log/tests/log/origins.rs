@@ -267,6 +267,32 @@ fn a_device_that_was_away_goes_on_after_a_prune() {
     }
 }
 
+/// The first checkpoint comes late, and its list begins at entry 3. Entries 1 and 2 stand in no list. A computer that was switched off after
+/// entry 1 has to read them to find its own again.
+#[test]
+fn what_lies_before_a_late_first_checkpoint_stays_in_the_storage() {
+    let mut world = World::new();
+    let first = world.anna_brings(&[]);
+    let away = world.taken(&first).remember();
+    let second = world.bob_brings(&[]);
+    let mut start = world.anna_brings(&[]);
+    let mut device = world.new_device();
+    for _ in 0..2 {
+        let in_the_list = world.anna_brings(&[]);
+        world.anna_brings(&[]);
+        world.reads_on(&mut device);
+        start = world.anna_sums_up(&start, &device);
+        world.reads_on(&mut device);
+        let names = world.in_use(&device);
+        world.log.delete_all_but(&names);
+        assert!(world.log.bytes(&second).is_some());
+        assert!(world.log.bytes(&in_the_list).is_none());
+        let newest = world.newest();
+        let answer = world.in_space(|space| goes_on(space, &away, &newest, &world.log));
+        assert_eq!(answer, GoesOn::Yes);
+    }
+}
+
 /// Nothing is written, deleted or said about a version by a device that has not read the newest lists.
 #[test]
 fn a_device_that_has_not_read_everything_says_so() {

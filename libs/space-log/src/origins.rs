@@ -48,7 +48,7 @@ use crate::space::Space;
 use crate::versions::{
     opened, FileVersion, ListFault, Lists, VersionId, VersionList, MOST_VERSIONS,
 };
-use crate::walk::{goes_on, GoesOn, MOST_OPENED};
+use crate::walk::{goes_on, named_by, GoesOn, MOST_OPENED};
 
 /// The most pages of one table. That is room for more than thirty million versions.
 pub const MOST_PAGES: usize = 4_096;
@@ -370,7 +370,9 @@ impl Origins {
     ///
     /// - for each version that is kept, the entry that brought it and the list of that entry;
     /// - all entries back to the last checkpoint, with their lists and tables. A device that was away for a day reads them;
-    /// - the checkpoints before that one. A device that was away for a year reads them.
+    /// - the checkpoints before that one. A device that was away for a year reads them;
+    /// - the entries before the first checkpoint, when its list does not begin at the first entry of the space. No list has them, so a device
+    ///   that stands on one of them would never find it again.
     ///
     /// `newest` is the newest entry of the log. What came later is not in here: a prune leaves alone what is younger than its own reading
     /// of the log.
@@ -422,9 +424,8 @@ impl Origins {
                 }
             };
             names.insert(start.object());
-            if let Kind::Checkpoint { start, .. } = &earlier.body().kind {
-                starts.push(*start);
-            }
+            let earlier = named_by(earlier.body());
+            starts.extend(earlier.into_iter().map(|(entry, _)| entry));
         }
         Ok(names)
     }
