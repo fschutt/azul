@@ -28,7 +28,12 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::{fs, io, path::Path, process::Command};
 
-use crate::walls::Walls;
+#[cfg(target_os = "macos")]
+use crate::walls_try::judge;
+use crate::{
+    walls::Walls,
+    walls_try::{READS_ITS_OWN, WRITES_ITS_OWN},
+};
 
 #[cfg(target_os = "macos")]
 static PROGRAM: &str = "/usr/bin/sandbox-exec";
@@ -120,19 +125,7 @@ echo "goes on"
 echo "splits in two"
 "#;
 /// All that it may get.
-static WANTED: [&str; 3] = ["reads its own", "writes its own", "goes on"];
-
-/// What is wrong when the program said `said`.
-fn judge(said: &str) -> Result<(), String> {
-    let got: Vec<&str> = said.lines().collect();
-    if let Some(too_much) = got.iter().find(|line| !WANTED.contains(line)) {
-        return Err(format!("the sandbox of this Mac does not hold: a program behind it {too_much}"));
-    }
-    match WANTED.iter().find(|line| !got.contains(line)) {
-        Some(missing) => Err(format!("no program works behind the sandbox of this Mac: it never {missing}")),
-        None => Ok(()),
-    }
-}
+static WANTED: [&str; 3] = [READS_ITS_OWN, WRITES_ITS_OWN, "goes on"];
 
 /// Tries the walls with a program that wants out. `home` is the folder of the runner.
 ///
@@ -164,7 +157,7 @@ pub fn prove(home: &Path) -> Result<(), String> {
     let words = ["-c".to_string(), HOSTILE.to_string(), "try".to_string(), folder.display().to_string(), port.to_string()];
     let ended = command(&shell, &words, &walls).and_then(|mut command| command.env_clear().current_dir(&own).stdin(std::process::Stdio::null()).output()).map_err(say)?;
     clear().map_err(say)?;
-    judge(&String::from_utf8_lossy(&ended.stdout)).map_err(|why| match String::from_utf8_lossy(&ended.stderr).lines().next() {
+    judge("the sandbox of this Mac", &String::from_utf8_lossy(&ended.stdout), &WANTED).map_err(|why| match String::from_utf8_lossy(&ended.stderr).lines().next() {
         Some(line) => format!("{why} ({line})"),
         None => why,
     })

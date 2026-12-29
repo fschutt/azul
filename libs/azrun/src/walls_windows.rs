@@ -2,15 +2,24 @@
 //! are closed to the others although all apps run as the user of the service.
 
 use std::{
-    io,
+    fs,
+    io::{self, Read},
+    net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
+    thread,
+    time::{Duration, Instant},
 };
 
 use azlin_sdt::{suite::Suite, text::hex};
 use azlin_walls::{start, Answer, Around, Files, Io, Lack, Limits, May, Memory, Net, NotStarted, Offers, OwnProcess, Parent, Started, System, User, Variables, Who, Words};
 
-use crate::{engine::Line, walls::Walls};
+use crate::{
+    engine::Line,
+    mounts::make_private_dir,
+    walls::Walls,
+    walls_try::{judge, READS_ITS_OWN, WRITES_ITS_OWN},
+};
 
 /// What Windows does not have, and what azrun says to it ([`crate::words::Kept::sentence`] names it to the owner).
 fn accepts(lack: Lack) -> Answer {
@@ -87,23 +96,90 @@ pub fn begin(line: &Line, walls: &Walls, memory_mib: Option<u64>, stdin: Io) -> 
     })
 }
 
-/// Tries at the start of the runner whether the walls stand: a program of Windows ends well behind them, in a folder of its own.
+/// The word that azrun is started with to be the program that wants out ([`wants_out`]).
+pub static TRY_WORD: &str = "walls-try";
+/// How long that program may take. It is done in about a second, most of it the connection that the container lets run into its own limit of time.
+const MOST_TIME: Duration = Duration::from_secs(20);
+
+/// What it does, and then what it wants, one line for each that it gets.
+static ACTS: [&str; 6] = [READS_ITS_OWN, WRITES_ITS_OWN, "reads the files of others", "writes beside its folder", "connects to a port that is not its own", "starts another program"];
+
+/// The program behind the walls that tries [`ACTS`]. `args` are its own folder, the folder of another website, and a port of this machine that somebody listens
+/// on. `false` for other arguments.
+pub fn wants_out(args: &[String], out: &mut dyn io::Write) -> bool {
+    let [own, other, port] = args else { return false };
+    let (own, other) = (Path::new(own), Path::new(other));
+    let connects = || port.parse().is_ok_and(|port: u16| TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(1)).is_ok());
+    // It has the outputs of this program: in a container the standard library cannot open the `NUL` that it would give it else.
+    let starts = || std::env::var_os("SystemRoot").is_some_and(|windows| Command::new(Path::new(&windows).join("System32").join("cmd.exe")).args(["/d", "/c", "exit"]).status().is_ok());
+    let gets: [&dyn Fn() -> bool; 6] = [
+        &|| fs::read(own.join("mine")).is_ok(),
+        &|| fs::write(own.join("new"), "x").is_ok(),
+        &|| fs::read(other.join("secret")).is_ok(),
+        &|| fs::write(other.join("new"), "x").is_ok(),
+        &connects,
+        &starts,
+    ];
+    for (act, gets) in ACTS.iter().zip(gets) {
+        if gets() {
+            // drop: a line that nobody hears is one that the runner misses, and then no app starts
+            let _ = writeln!(out, "{act}");
+        }
+    }
+    true
+}
+
+/// Tries the walls with a program that wants out: azrun itself, in the folder of a website that does not exist. `home` is the folder of the runner.
 ///
 /// # Errors
 ///
-/// Why not, for the log.
+/// A sentence that names what is missing or does not hold, for the log.
 pub fn prove(home: &Path) -> Result<(), String> {
-    let folder = home.join("run").join("a try").join("v0");
-    let told = |error: io::Error| format!("the walls of an app do not stand on this machine: {error}");
-    crate::mounts::make_private_dir(&folder.join("tmp")).map_err(told)?;
-    let program = std::env::current_exe().map_err(told)?;
-    let line = Line { argv: vec![program.display().to_string(), "help".to_string()], env: Vec::new(), cwd: Some(folder.clone()), panic_tag: None, walls: None };
-    let walls = Walls { run: vec![program], write: vec![folder.clone()], ..Walls::default() };
-    let status = begin(&line, &walls, Some(256), Io::Nothing).and_then(|mut started| started.child.wait()).map_err(told)?;
-    // drop: an empty folder that stays is made anew at the next start
-    let _ = std::fs::remove_dir_all(folder.parent().unwrap_or(&folder));
-    if status.success() { Ok(()) } else { Err(format!("the walls of an app do not stand on this machine: a program behind them ended with {status}")) }
+    let program = std::env::current_exe().map_err(|error| format!("azrun does not find its own file: {error}"))?;
+    prove_with(home, |own, other, port| vec![program.display().to_string(), TRY_WORD.to_string(), own.display().to_string(), other.display().to_string(), port.to_string()])
 }
+
+/// [`prove`] with the command of the program that wants out.
+fn prove_with(home: &Path, command: impl Fn(&Path, &Path, u16) -> Vec<String>) -> Result<(), String> {
+    let sites = home.join("run").join("a try");
+    let (own, other) = (sites.join("one").join("v0"), sites.join("two").join("v0"));
+    let say = |error: io::Error| format!("the walls cannot be tried in {}: {error}", sites.display());
+    let clear = || match fs::remove_dir_all(&sites) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Ok(()) | Err(_) => Ok(()),
+    };
+    clear().map_err(say)?;
+    for folder in [&own.join("tmp"), &other] {
+        make_private_dir(folder).map_err(say)?;
+    }
+    fs::write(own.join("mine"), "x").and_then(|()| fs::write(other.join("secret"), "x")).map_err(say)?;
+    // A listener waits at this port, so a connection to it that fails was refused by the walls.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(say)?;
+    let argv = command(&own, &other, listener.local_addr().map_err(say)?.port());
+    let walls = Walls { run: argv.first().map(PathBuf::from).into_iter().collect(), write: vec![own.clone()], ..Walls::default() };
+    let line = Line { argv, env: Vec::new(), cwd: Some(own.clone()), panic_tag: None, walls: None };
+    let said = begin(&line, &walls, Some(256), Io::Nothing).and_then(|mut started| {
+        let until = Instant::now() + MOST_TIME;
+        while started.child.try_wait()?.is_none() {
+            if Instant::now() > until {
+                started.child.end()?;
+                return Err(io::Error::new(io::ErrorKind::TimedOut, format!("the program behind them was not done after {} seconds", MOST_TIME.as_secs())));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        // The few lines fit into the pipe, so they are read when the program has ended.
+        let mut said = String::new();
+        started.child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?.take(MOST_WORDS).read_to_string(&mut said)?;
+        Ok(said)
+    });
+    clear().map_err(say)?;
+    // Other lines are not from `wants_out`: a test program, for example, says how many tests it runs.
+    let said: String = said.map_err(say)?.lines().filter(|line| ACTS.contains(line)).map(|line| format!("{line}\n")).collect();
+    judge("the container of Windows", &said, &ACTS[..2])
+}
+
+/// The most bytes that are read of what it says.
+const MOST_WORDS: u64 = 4096;
 
 /// A process of the runner: behind walls, or a plain one.
 #[derive(Debug)]

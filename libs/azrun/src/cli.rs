@@ -235,6 +235,8 @@ pub fn run(args: &[String]) -> i32 {
         crate::functions::host::HOST_COMMAND_WORD => sandbox_host(rest),
         #[cfg(target_os = "macos")]
         word if word == crate::walls_mac::TRY_WORD => crate::walls_mac::tried(&mut out).then_some(()).ok_or_else(|| "azrun: this command is for azrun itself".to_string()),
+        #[cfg(windows)]
+        word if word == crate::walls_windows::TRY_WORD => crate::walls_windows::wants_out(rest, &mut out).then_some(()).ok_or_else(|| "azrun: this command is for azrun itself".to_string()),
         "state" => call_state(rest, &mut out),
         "logs" => call_logs(rest, &mut out),
         "health" => call_health(rest, &mut out),

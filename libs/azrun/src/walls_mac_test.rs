@@ -16,15 +16,10 @@ fn a_name_of_a_folder_writes_no_rule() {
 }
 
 #[test]
-fn walls_that_do_not_hold_are_named() {
-    assert_eq!(judge("reads its own\nwrites its own\ngoes on\n"), Ok(()));
-    let too_much = judge("reads its own\nwrites its own\ngoes on\nstarts another program\n").unwrap_err();
-    assert!(too_much.contains("starts another program"), "{too_much}");
+fn the_hostile_program_says_all_that_is_judged() {
     assert!(WANTED.iter().all(|line| HOSTILE.contains(line)));
-    // A shell that `exec` replaced says nothing more; one that never began says nothing at all.
-    for said in ["reads its own\nwrites its own\n", ""] {
-        assert!(judge(said).is_err(), "{said}");
-    }
+    // A shell that `exec` replaced by another program never says its last line.
+    assert!(crate::walls_try::judge("the sandbox of this Mac", "reads its own\nwrites its own\n", &WANTED).is_err());
 }
 
 #[cfg(target_os = "macos")]

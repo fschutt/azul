@@ -13,7 +13,7 @@ mod system {
         time::Duration,
     };
 
-    /// Nothing is to prepare here.
+    /// A port of the loopback needs no preparation, so this holds nothing. On Windows it is the folder with the sockets.
     #[derive(Debug)]
     pub struct Inward;
 
@@ -133,15 +133,29 @@ mod system {
 
     /// Connects to the port of a version. A program that listens on IPv6 only has a name of its own there.
     ///
+    /// The app may write into the folder. So a link in the place of its socket is not followed, and a connection that arrives at this runner is closed: else
+    /// an app could have its visitors talk to the socket that the runner takes its orders from.
+    ///
     /// # Errors
     ///
     /// The one of the system; [`io::ErrorKind::ConnectionRefused`] when nobody listens there.
     pub fn call(port: u16, folder: &Path) -> io::Result<TcpStream> {
+        call_not(std::process::id(), port, folder)
+    }
+
+    /// [`call`], where `own` is the process that no connection may arrive at.
+    pub(super) fn call_not(own: u32, port: u16, folder: &Path) -> io::Result<TcpStream> {
         for name in [port.to_string(), format!("{port}.6")] {
             let path = folder.join(name);
-            if fs::symlink_metadata(&path).is_ok() {
-                return UnixStream::connect(&path).map(UnixStream::into_tcp);
+            let Ok(about) = fs::symlink_metadata(&path) else { continue };
+            if about.file_type().is_symlink() {
+                return Err(io::ErrorKind::PermissionDenied.into());
             }
+            let stream = UnixStream::connect(&path)?;
+            if stream.peer_process()? == own {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            return Ok(stream.into_tcp());
         }
         Err(io::ErrorKind::ConnectionRefused.into())
     }
@@ -149,7 +163,7 @@ mod system {
     /// Connects to a door, so that whoever waits in [`Listener::accept`] looks up.
     pub fn wake(port: u16, run_dir: &Path) {
         // drop: a door that is gone waits for nobody
-        let _ = call(port, &folder(run_dir));
+        let _ = UnixStream::connect(folder(run_dir).join(port.to_string()));
     }
 }
 
