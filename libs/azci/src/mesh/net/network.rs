@@ -986,7 +986,7 @@ fn answered_with_the_id(answer: &str, id: &str) -> bool {
 fn before_joining(home: &Home) -> Result<Option<Current>, String> {
     match members::Network::open(home) {
         Err(_) if home.owner_key_file().is_file() && home.members_file().is_file() => Ok(None),
-        // also the error of a key that cannot be read: that one is not mended by naming the network again
+        // also the error of a key that cannot be read: that one is not fixed by naming the network again
         Ok(_) | Err(_) => current(home),
     }
 }

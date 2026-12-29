@@ -205,7 +205,7 @@ pub fn set_category(
 // ==== What the person decided ====
 
 /// What the person decided about the senders' categories: no file is none. A file that cannot be used says why, and
-/// nothing is changed until it is mended.
+/// nothing is changed until it is fixed.
 ///
 /// # Errors
 ///

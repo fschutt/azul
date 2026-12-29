@@ -196,7 +196,7 @@ fn notes_that_cannot_be_read_stop_every_job_and_open_no_way_for_older_settings()
     assert!(status_lines(&net.box_)[0].contains("no job runs here"));
     assert_eq!(offer(&net.box_, &first.envelope, "mallory"), Err(Fault::Older { version: 1, seen: 2 }));
     assert!(applied(&net.box_, &net.box_id).is_err());
-    assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)), "the ones that it holds mend the notes");
+    assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)), "the ones that it holds fix the notes");
     assert_eq!(net.rule().rule, no_tests());
 }
 

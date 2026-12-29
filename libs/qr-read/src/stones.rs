@@ -26,6 +26,21 @@ impl Stone {
         let [first, second, third, last] = self.corners;
         third.minus(first).side_of(last.minus(second)).abs() / (2 * 7 * 7)
     }
+
+    /// How many modules `p` lies to the right of the mark's middle and below it, counted with the mark's own edges. The view `lies` also
+    /// says how modules get smaller further away, but it has that from the few pixels of one mark: with one corner a pixel off, a place at
+    /// the other end of the code seems half as far again as it is. This count knows no depth, and is off by as much as the edges are.
+    pub fn straight(&self, p: Point) -> (f64, f64) {
+        // Two edges of seven modules each.
+        const MODULES: f64 = 14.0;
+        let [first, second, third, last] = self.corners;
+        let both = |a: Point, b: Point| Point { x: a.x + b.x, y: a.y + b.y };
+        let (right, down) = (both(second.minus(first), third.minus(last)), both(last.minus(first), third.minus(second)));
+        let away = p.minus(self.center);
+        let area = |a: Point, b: Point| f64::from(a.x) * f64::from(b.y) - f64::from(a.y) * f64::from(b.x);
+        let whole = area(right, down);
+        (MODULES * area(away, down) / whole, MODULES * area(right, away) / whole)
+    }
 }
 
 /// All corner marks of the picture, from top to bottom; [`STONES_MAX`] at most.

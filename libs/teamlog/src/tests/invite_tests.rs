@@ -5,11 +5,10 @@
 
 use azlin_seams::{hash32, AccountKind, Hash32};
 
-use super::kit::{device, hash, key, member};
+use super::kit::{device, key, member};
 use super::signed::{dkeys, invite_op, join_op, universe, SignedKit};
 use crate::admit::{Invalid, Refusal};
 use crate::devices::DeviceState;
-use crate::hash::entry_hash;
 use crate::invite::{invite_hash, INVITE_HASH_DOMAIN};
 use crate::members::MemberState;
 use crate::ops::{InviteSecret, Op, OpName};
@@ -236,10 +235,8 @@ fn the_invite_hash_is_a_domain_separated_hash_of_the_secret() {
         invite_hash(&secret),
         hash32(INVITE_HASH_DOMAIN, &[&[7u8; 32]])
     );
-    // No other hash of the crate is this one, and it is not the secret.
-    assert_ne!(invite_hash(&secret), entry_hash(&[7u8; 32]));
+    // It is not the secret.
     assert_ne!(invite_hash(&secret), Hash32::from_bytes([7; 32]));
-    assert_ne!(invite_hash(&secret), hash(7));
     assert_eq!(INVITE_HASH_DOMAIN, "azlin-teamlog-invite-v1");
 }
 

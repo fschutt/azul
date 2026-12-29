@@ -108,7 +108,7 @@ fn a_file_is_read_again_only_when_its_size_or_its_time_changed() {
     // another time: read again
     fs::File::options().write(true).open(&std).unwrap().set_modified(time + Duration::from_secs(5)).unwrap();
     assert_ne!(digest_of(&memory, &at, &[HOST]), first);
-    // a memory with lines that are broken, or with a digest that is no id, is read again and mended
+    // a memory with lines that are broken, or with a digest that is no id, is read again and fixed
     fs::write(&tsv, "not a line\n1\t2\tnot-an-id!\tbin/rustc\n").unwrap();
     assert_ne!(digest_of(&memory, &at, &[HOST]), first);
     assert!(fs::read_to_string(&tsv).unwrap().contains("bin/rustc"));

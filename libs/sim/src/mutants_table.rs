@@ -257,12 +257,12 @@ pub const WAIVERS: &[(&str, &str)] = &[
         "only an EMPTY chain meets a genesis, and every copy of the world starts with its genesis and only a restart or a wipe empties one, behind the pin rule of glue rule G18; azlin-chain's genesis_must_be_seq_zero_with_zero_prev kills it",
     ),
     (
-        "seams_hash32_ignores_domain",
-        "the harness hashes under one domain per use and never compares two domains; azlin-seams' hash32_is_domain_separated_and_displays_lowercase_hex kills it",
+        "seams_hash_ignores_domain",
+        "the harness hashes under one domain per use and never compares two domains; azlin-seams' the_same_parts_under_another_domain_give_another_hash kills it",
     ),
     (
-        "seams_hash32_no_length_frame",
-        "the harness hashes fixed-width parts; azlin-seams' hash32_is_domain_separated_and_displays_lowercase_hex kills it",
+        "seams_hash_no_length_frame",
+        "in what the harness hashes only the payload and the signature vary in length, and the signature covers the payload; azlin-seams' the_same_bytes_cut_into_other_parts_give_another_hash kills it",
     ),
     (
         "seams_byte_count_wraps",

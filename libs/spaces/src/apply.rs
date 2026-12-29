@@ -32,7 +32,7 @@
 use azlin_chain::Admitted as ChainAdmitted;
 use azlin_keys::CommitKind;
 use azlin_seams::{
-    mutant, AccountId, ByteCount, ChainSeq, Epoch, Hash32, KeyId, MemberId, SpaceId, Stamp,
+    mutant, AccountId, ByteCount, ChainSeq, Epoch, Hash48, KeyId, MemberId, SpaceId, Stamp,
 };
 
 use crate::admit::{admit, AccountView, SignerFacts, SpaceRefusal};
@@ -81,7 +81,7 @@ impl Admitted {
     }
 
     /// The hash of the entry.
-    pub fn hash(&self) -> Hash32 {
+    pub fn hash(&self) -> Hash48 {
         self.record.hash
     }
 

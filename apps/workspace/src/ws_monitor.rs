@@ -67,18 +67,18 @@ pub(crate) enum HowLong {
     Hour,
     EightHours,
     Day,
-    Mended,
+    Fixed,
 }
 
 impl HowLong {
-    pub(crate) const ALL: [HowLong; 4] = [HowLong::Hour, HowLong::EightHours, HowLong::Day, HowLong::Mended];
+    pub(crate) const ALL: [HowLong; 4] = [HowLong::Hour, HowLong::EightHours, HowLong::Day, HowLong::Fixed];
 
     pub(crate) fn end(self, now: Time) -> End {
         match self {
             HowLong::Hour => End::At(now + 3600),
             HowLong::EightHours => End::At(now + 8 * 3600),
             HowLong::Day => End::At(now + 86_400),
-            HowLong::Mended => End::Mended,
+            HowLong::Fixed => End::Fixed,
         }
     }
 
@@ -88,7 +88,7 @@ impl HowLong {
             HowLong::Hour => "hour",
             HowLong::EightHours => "eight-hours",
             HowLong::Day => "day",
-            HowLong::Mended => "mended",
+            HowLong::Fixed => "fixed",
         }
     }
 
@@ -98,7 +98,7 @@ impl HowLong {
             HowLong::Hour => "azworkspace-alerts-hush-hour-label",
             HowLong::EightHours => "azworkspace-alerts-hush-hours-label",
             HowLong::Day => "azworkspace-alerts-hush-day-label",
-            HowLong::Mended => "azworkspace-alerts-hush-mended-label",
+            HowLong::Fixed => "azworkspace-alerts-hush-fixed-label",
         }
     }
 }
@@ -524,7 +524,7 @@ fn places_of(ws: &Ws) -> alerts::Places {
 pub(crate) fn judge(ws: &mut Ws, at: Time) -> Vec<Event> {
     let found: BTreeSet<String> = ws.found_lines().into_iter().map(|line| line.id).collect();
     ws.monitor.engine.places = places_of(ws);
-    alerts::mend_checks(&mut ws.monitor.engine.alerts, &|id| found.contains(id));
+    alerts::fix_checks(&mut ws.monitor.engine.alerts, &|id| found.contains(id));
     ws.monitor.engine.judge(at)
 }
 

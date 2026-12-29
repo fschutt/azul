@@ -127,8 +127,9 @@ fn a_code_is_read_turned_from_the_side_and_in_a_mirror() {
     }
 }
 
-/// The pairing code of AzReview, held so far away that a module is three pixels wide. The edges between black and white are grey there, a
-/// corner of a mark is seen one pixel off, and the small mark in the fourth corner was taken for something else.
+/// The pairing code of AzReview, held so far away that a module is three pixels wide. The edges between black and white are grey there and a
+/// corner of a mark is seen one pixel off. From that one pixel the sides of the code seemed uneven, a line of modules was counted in the row
+/// beside it, and the small mark in the fourth corner was taken for something else: each alone left the code unread.
 #[test]
 fn a_code_whose_modules_are_three_pixels_wide_is_read() {
     let text = format!("azrv2:{}:e9e64acf:{}", "07".repeat(32), "t".repeat(60));

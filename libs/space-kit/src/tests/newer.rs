@@ -48,7 +48,7 @@ fn an_entry_of_a_kind_that_nobody_here_knows_is_refused_and_the_rest_holds() {
     };
     let bodies: Vec<serde_json::Value> = (0..people.next).map(|seq| serde_json::from_slice(&raw(seq)).unwrap()).collect();
     let at = bodies.iter().position(|body| body["what"]["op"] == "document_link").unwrap();
-    let hash = azlin_seams::hash32("azlin-space-kit people entry v1", &[&raw(at as u64)]);
+    let hash = azlin_seams::hash48("azlin-space-kit people entry v1", &[&raw(at as u64)]);
     assert_eq!(bodies[at + 1]["prev"], hex(hash.as_bytes()));
     // Somebody who connects for the first time, and the one who knows all of it, come to the same.
     let phone = Computer::new(dir.path(), "phone").join(&owner.invite_device().unwrap()).unwrap();

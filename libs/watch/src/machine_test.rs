@@ -24,7 +24,7 @@ fn a_kernel_is_good_from_the_lowest_version_of_its_own_line() {
     assert_eq!(ubuntu("6.8.0-163"), Stands::Good);
     assert!(matches!(ubuntu("6.8.0-155"), Stands::Bad { .. }));
     assert_eq!(ubuntu("7.0.0-44"), Stands::Good);
-    assert!(matches!(ubuntu("6.17.0-99"), Stands::Bad { wanted, .. } if wanted.contains("no mends")));
+    assert!(matches!(ubuntu("6.17.0-99"), Stands::Bad { wanted, .. } if wanted.contains("no fixes")));
 }
 
 #[test]

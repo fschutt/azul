@@ -4,7 +4,7 @@
 use azlin_policy::{Policy, PolicyPatch};
 use azlin_seams::{AccountKind, ChainSeq, Span};
 
-use super::kit::{account, at, device, group, hash, key, keys, member, rich_business, Kit};
+use super::kit::{account, at, device, group, key, keys, member, rich_business, secret_hash, Kit};
 use crate::devices::DeviceState;
 use crate::groups::{Group, Groups};
 use crate::members::MemberState;
@@ -406,7 +406,7 @@ fn the_state_after_a_rejected_op_is_the_state_before() {
             member: member(2),
             kind: azlin_seams::MemberKind::Person,
             role: Role::Member,
-            invite_hash: hash(2),
+            invite_hash: secret_hash(2),
             groups: Default::default(),
             app: None,
         },

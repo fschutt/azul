@@ -29,7 +29,7 @@
 
 use core::cmp::Ordering;
 
-use azlin_seams::{mutant, ChainSeq, Hash32, RestoreEpoch, Stamp};
+use azlin_seams::{mutant, ChainSeq, Hash48, RestoreEpoch, Stamp};
 
 use crate::entry::{Alarm, ChainEntry, ChainId, Head};
 
@@ -70,17 +70,17 @@ pub enum ChainRefusal {
     #[error("a second genesis was offered: this chain holds {have}, the offer is {got}")]
     GenesisAgain {
         /// The genesis hash the chain holds.
-        have: Hash32,
+        have: Hash48,
         /// The hash of the second genesis.
-        got: Hash32,
+        got: Hash48,
     },
     /// The entry is the next position but names another entry as its predecessor.
     #[error("wrong `prev`: expected {expected}, got {got}")]
     WrongPrev {
         /// The hash of the chain's head, which `prev` must be.
-        expected: Hash32,
+        expected: Hash48,
         /// The `prev` the entry carries.
-        got: Hash32,
+        got: Hash48,
     },
     /// The entry is not at the next position: entries are missing before it (`got` above
     /// `expected`), or it is an old position this chain no longer holds (`got` below).
@@ -97,9 +97,9 @@ pub enum ChainRefusal {
         /// The position.
         at: ChainSeq,
         /// The hash the chain holds there.
-        have: Hash32,
+        have: Hash48,
         /// The different hash offered.
-        got: Hash32,
+        got: Hash48,
     },
     /// The entry's stamp is earlier than the stamp of the entry before it.
     #[error("the entry's stamp is earlier than the previous entry's")]
@@ -221,7 +221,7 @@ fn place<E: ChainEntry>(
     head: Option<Head>,
     last_at: Option<Stamp>,
     floor: RestoreEpoch,
-    held: impl Fn(ChainSeq) -> Option<Hash32>,
+    held: impl Fn(ChainSeq) -> Option<Hash48>,
     e: &E,
 ) -> Result<Placement, ChainRefusal> {
     if e.chain() != chain && !mutant!("chain_checks_chain_id") {

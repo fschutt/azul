@@ -2065,7 +2065,7 @@ mod provision_tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[cfg_attr(not(feature = "real-machine-tests"), ignore = "needs a real Linux desktop: a root disk behind a PCI storage controller, which a CI runner has on one run in two")]
-    fn the_repair_plan_of_this_machine_leaves_its_running_kernel_alone_and_mends_a_bare_one() {
+    fn the_repair_plan_of_this_machine_leaves_its_running_kernel_alone_and_fixes_a_bare_one() {
         if let Some(kver) = capture("uname", &["-r"]) {
             assert!(
                 !repair_kernel_plan(&kver).possible,

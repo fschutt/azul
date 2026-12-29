@@ -15,7 +15,7 @@
 //! - when an older program must not go on without it (a right ends, another key may sign entries of this very log, the form of an entry is another
 //!   one): it raises the version of the account first (`people`, "Versions"). Then an older program stops, and says that it has to be updated.
 //!
-//! **What lies behind the last entry that holds is not taken for certain.** It is read again each time: a damaged file can be mended. The next entry
+//! **What lies behind the last entry that holds is not taken for certain.** It is read again each time: a damaged file can be fixed. The next entry
 //! settles it.
 //!
 //! **A log that is damaged or cut.** A device keeps a copy of every place that it has read, in a folder of its own ([`Kept`]). When the drive has
@@ -44,7 +44,7 @@
 //! ([`take_back`]).
 //!
 //! A device without a copy sees that something is wrong when an entry was signed by a device that acts and does not follow what lies before it
-//! ([`Behind::loose`]), and refuses such a log until another device has mended it. Whoever can delete on the drive can show such a device an older log;
+//! ([`Behind::loose`]), and refuses such a log until another device has fixed it. Whoever can delete on the drive can show such a device an older log;
 //! nothing on the drive can tell it.
 
 use std::{
@@ -54,7 +54,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_seams::{hash32, DeviceId, Hash32};
+use azlin_seams::{hash48, DeviceId, Hash48};
 use azul_crypto::hash::blake3_256;
 use azul_storage::{ByteRange, Drive, DriveError, Limit, Precondition};
 
@@ -68,7 +68,7 @@ pub(crate) const LOOKED_AT_MAX: usize = 256;
 const PASSED_LOOKED_AT: usize = 32;
 /// How often a copy is put back when somebody writes there at the same moment, and when a drive that did not take one is asked again.
 const PUT_BACK_ATTEMPTS: usize = 3;
-const MEND_AGAIN: Duration = Duration::from_secs(60);
+const FIX_AGAIN: Duration = Duration::from_secs(60);
 /// More places than any log has. A file with such a number is none of a log, and what names such a state names nothing.
 pub(crate) const NUMBER_MAX: u64 = 1 << 50;
 
@@ -84,13 +84,13 @@ pub(crate) fn place(drive: &dyn Drive, key: &str, limit: Limit) -> Result<Option
 }
 
 /// The hash after a place that is passed over.
-pub(crate) fn passed_over(before: &Hash32, bytes: &[u8]) -> Hash32 {
-    hash32(PASSED_OVER, &[before.as_bytes(), bytes])
+pub(crate) fn passed_over(before: &Hash48, bytes: &[u8]) -> Hash48 {
+    hash48(PASSED_OVER, &[before.as_bytes(), bytes])
 }
 
 /// What an entry calls a file that names a state that never was.
 pub(crate) fn file_hash(bytes: &[u8]) -> String {
-    hex(hash32(FILE_HASH, &[bytes]).as_bytes())
+    hex(hash48(FILE_HASH, &[bytes]).as_bytes())
 }
 
 /// A file with the name of a place.
@@ -223,7 +223,7 @@ impl Kept {
 }
 
 /// Puts a copy back, where nothing lies, or in place of what lies there. An error unless the drive has it then: a drive that this device may not write
-/// keeps what it has, and another device has to mend it.
+/// keeps what it has, and another device has to fix it.
 pub(crate) fn put_back(drive: &dyn Drive, key: &str, copy: &[u8]) -> Result<()> {
     for _ in 0..PUT_BACK_ATTEMPTS {
         let condition = match drive.head(key) {
@@ -248,19 +248,19 @@ pub(crate) fn put_back(drive: &dyn Drive, key: &str, copy: &[u8]) -> Result<()> 
 /// The first place that the drive did not take back. This device goes on with what it has read. It adds nothing, because the others would not see what
 /// lies behind a hole, and asks the drive again after a while.
 #[derive(Clone, Debug)]
-pub(crate) struct Unmended {
+pub(crate) struct Unfixed {
     key: String,
     why: DriveError,
     since: Instant,
 }
 
-impl Unmended {
-    pub(crate) fn now(key: &str, why: DriveError) -> Unmended {
-        Unmended { key: key.to_string(), why, since: Instant::now() }
+impl Unfixed {
+    pub(crate) fn now(key: &str, why: DriveError) -> Unfixed {
+        Unfixed { key: key.to_string(), why, since: Instant::now() }
     }
 
     pub(crate) fn is_due(&self) -> bool {
-        self.since.elapsed() >= MEND_AGAIN
+        self.since.elapsed() >= FIX_AGAIN
     }
 
     /// What to say of it, and to whoever wants to add something.
@@ -271,8 +271,8 @@ impl Unmended {
 }
 
 /// `Ok` when the drive has everything that this device has read, as far as it was compared.
-pub(crate) fn is_mended(unmended: Option<&Unmended>) -> Result<()> {
-    unmended.map_or(Ok(()), |left| Err(left.error()))
+pub(crate) fn is_fixed(unfixed: Option<&Unfixed>) -> Result<()> {
+    unfixed.map_or(Ok(()), |left| Err(left.error()))
 }
 
 /// Whether an error says that the account needs a newer program. Nothing may be done then.
@@ -287,7 +287,7 @@ pub(crate) trait Places: Clone {
     fn key(&self, place: u64) -> String;
     /// Whether an entry lies at `place` that holds: not one that was passed over, and not one that was refused.
     fn counts(&self, place: u64) -> bool;
-    fn hash_after(&self, place: u64) -> Option<Hash32>;
+    fn hash_after(&self, place: u64) -> Option<Hash48>;
     /// The newest places that were passed over, at most `most`.
     fn passed(&self, most: usize) -> Vec<u64>;
     /// Counts a place that does not hold.
@@ -300,8 +300,8 @@ pub(crate) trait Places: Clone {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Loose {
     pub(crate) by: DeviceId,
-    pub(crate) prev: Hash32,
-    pub(crate) hash: Hash32,
+    pub(crate) prev: Hash48,
+    pub(crate) hash: Hash48,
 }
 
 /// What the bytes of the next place are.
@@ -359,7 +359,7 @@ pub(crate) fn read_on<L: Places>(log: &mut L, drive: &dyn Drive, kept: &Kept, ju
     let (mut grew, mut is_doubted) = (false, false);
     let (mut files, mut loose, mut ahead, mut cut) = (Vec::new(), Vec::new(), Vec::new(), None);
     // The hash after the places since the last entry that did not follow, as whoever signed that one saw it.
-    let mut left: Option<Hash32> = None;
+    let mut left: Option<Hash48> = None;
     loop {
         let key = now.key(now.next());
         match judge(&mut now, &bytes)? {
@@ -545,7 +545,7 @@ pub(crate) struct Side {
     /// What speaks for it where all else is equal: that it takes a right from somebody.
     pub(crate) grade: u8,
     /// The hash of what it has where the two part.
-    pub(crate) hash: Hash32,
+    pub(crate) hash: Hash48,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -592,11 +592,11 @@ pub(crate) fn choose(mine: &Side, theirs: &Side) -> Choice {
 }
 
 /// What became of a log that was compared with the drive.
-pub(crate) enum Mended<L> {
+pub(crate) enum Fixed<L> {
     /// The drive has what this device has read, or has it again.
     Whole,
     /// This device is right, and the drive did not take back all that it has.
-    Refused(Unmended),
+    Refused(Unfixed),
     /// The drive is right. The log up to the place where the two part: read on from there. The entries that this device has read are lost.
     Theirs(L),
     /// Nobody can tell ([`Choice::Open`]).
@@ -614,14 +614,14 @@ pub(crate) struct Fork {
 
 /// Compares the places of `mine`, which this device knows from its copies, with those on the drive. `start` is the log before the first place that is
 /// compared. Puts back what is damaged or gone, or answers that the drive is right. `of`: what the log is called in [`Kept::lose`].
-pub(crate) fn mend<L: Places>(
+pub(crate) fn fix<L: Places>(
     of: &str,
     (start, mine): (&L, &L),
     drive: &dyn Drive,
     kept: &Kept,
     judge: &mut Judge<'_, L>,
     says: &dyn Fn(&Two<'_, L>) -> [Side; 2],
-) -> Result<Mended<L>> {
+) -> Result<Fixed<L>> {
     let (mut other, mut is_left) = (BTreeMap::new(), start.next() > 0);
     for number in start.next()..mine.next() {
         let key = mine.key(number);
@@ -636,14 +636,14 @@ pub(crate) fn mend<L: Places>(
         return Err(corrupt(&mine.key(0), "it is not there any more"));
     }
     if other.is_empty() {
-        return Ok(Mended::Whole);
+        return Ok(Fixed::Whole);
     }
     // The place where they part. The same entry in other bytes is no other one.
     let (mut before, mut passed) = (start.clone(), 0);
     let first = loop {
         let number = before.next();
         if number >= mine.next() {
-            return Ok(Mended::Whole);
+            return Ok(Fixed::Whole);
         }
         if let Some(there) = other.get(&number) {
             let mut trial = before.clone();
@@ -652,7 +652,7 @@ pub(crate) fn mend<L: Places>(
                 break number;
             }
         }
-        let Some(copy) = kept.get(&before.key(number)) else { return Ok(Mended::Whole) };
+        let Some(copy) = kept.get(&before.key(number)) else { return Ok(Fixed::Whole) };
         match judge(&mut before, &copy)? {
             Step::Held | Step::Refused => passed = 0,
             _ => {
@@ -683,10 +683,10 @@ pub(crate) fn mend<L: Places>(
     let my_entries = (first..mine.next()).filter(|number| mine.counts(*number)).filter_map(|number| kept.get(&mine.key(number))).collect();
     let two = Two { before: &before, mine, theirs: &theirs, my_entries, their_entries, first };
     let [my_side, their_side] = says(&two);
-    let my_side = Side { has_first: mine.counts(first), hash: mine.hash_after(first).unwrap_or(Hash32::ZERO), ..my_side };
-    let their_side = Side { has_first, hash: theirs.hash_after(first).unwrap_or(Hash32::ZERO), ..their_side };
+    let my_side = Side { has_first: mine.counts(first), hash: mine.hash_after(first).unwrap_or(Hash48::ZERO), ..my_side };
+    let their_side = Side { has_first, hash: theirs.hash_after(first).unwrap_or(Hash48::ZERO), ..their_side };
     match choose(&my_side, &their_side) {
-        Choice::Mine => Ok(impose(mine, first, drive, kept).map_or(Mended::Whole, Mended::Refused)),
+        Choice::Mine => Ok(impose(mine, first, drive, kept).map_or(Fixed::Whole, Fixed::Refused)),
         Choice::Theirs => {
             for (number, bytes) in (first..).zip(&two.my_entries) {
                 kept.lose(of, number, bytes)?;
@@ -694,21 +694,21 @@ pub(crate) fn mend<L: Places>(
             // The last one first: when that stops, what is left is a log, and is compared once more.
             (first..mine.next()).rev().try_for_each(|number| kept.forget(&mine.key(number)))?;
             before.back(passed);
-            Ok(Mended::Theirs(before))
+            Ok(Fixed::Theirs(before))
         }
-        Choice::Open(settles) => Ok(Mended::Open(Fork { first, key: mine.key(first), settles })),
+        Choice::Open(settles) => Ok(Fixed::Open(Fork { first, key: mine.key(first), settles })),
     }
 }
 
 /// Puts back every place from `first` on that is another one on the drive. Answers the first one that the drive did not take.
 #[must_use]
-pub(crate) fn impose<L: Places>(mine: &L, first: u64, drive: &dyn Drive, kept: &Kept) -> Option<Unmended> {
+pub(crate) fn impose<L: Places>(mine: &L, first: u64, drive: &dyn Drive, kept: &Kept) -> Option<Unfixed> {
     let mut left = None;
     for key in (first..mine.next()).map(|number| mine.key(number)) {
         let Some(copy) = kept.get(&key) else { continue };
         if !matches!(place(drive, &key, RECORD_LIMIT), Ok(Some(there)) if there == copy) {
             if let Err(why) = put_back(drive, &key, &copy) {
-                left.get_or_insert_with(|| Unmended::now(&key, why));
+                left.get_or_insert_with(|| Unfixed::now(&key, why));
             }
         }
     }
@@ -769,7 +769,7 @@ pub(crate) fn clear(drive: &dyn Drive, key: &str, bytes: &[u8]) -> Result<bool> 
 }
 
 /// Whether the drive ends the log where this device knows it to end, and still has the damage that this device has passed over: another one may have
-/// mended that since. Asked before an entry is added: behind a gap, or behind other places, nobody would read it.
+/// fixed that since. Asked before an entry is added: behind a gap, or behind other places, nobody would read it.
 pub(crate) fn is_whole<L: Places>(log: &L, drive: &dyn Drive, kept: &Kept) -> Result<bool> {
     let Some(last) = log.next().checked_sub(1) else { return Ok(true) };
     for number in log.passed(PASSED_LOOKED_AT).into_iter().chain([last]) {

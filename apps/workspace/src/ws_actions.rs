@@ -811,8 +811,9 @@ fn write_lines(ws: &mut Ws, domain: String, in_the_way: InTheWay, out: &mut Vec<
     let records = ws.workspace.lines_to_have(&domain);
     let moves = ws.workspace.domain(&domain).map(|d| d.mail_move).unwrap_or_default();
     let in_the_way = match (in_the_way, moves) {
+        (InTheWay::Leave, dns_records::MailMove::Now) => InTheWay::LeaveAndMoveMail,
         (InTheWay::Replace, dns_records::MailMove::Now) => InTheWay::ReplaceAndMoveMail,
-        (asked @ (InTheWay::Leave | InTheWay::Replace | InTheWay::ReplaceAndMoveMail), _) => asked,
+        (asked @ (InTheWay::Leave | InTheWay::LeaveAndMoveMail | InTheWay::Replace | InTheWay::ReplaceAndMoveMail), _) => asked,
     };
     match ws_cloudflare::token(ws, &domain) {
         Ok(_) if records.is_empty() => ws.notice = Some(Words::new("azworkspace-names-no-lines")),

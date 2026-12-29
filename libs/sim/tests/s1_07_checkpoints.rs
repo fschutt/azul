@@ -10,7 +10,7 @@ use azlin_chain::{
     verify_from_checkpoint, verify_from_genesis, ChainId, ChainRefusal, Checkpoint, Head,
 };
 use azlin_seams::sim::Rng;
-use azlin_seams::{AccountId, ChainSeq, Hash32, RestoreEpoch, UnixTime};
+use azlin_seams::{AccountId, ChainSeq, Hash48, RestoreEpoch, UnixTime};
 use azlin_sim::draw::below;
 use azlin_sim::keys::{Keyring, SimHeadVerifier};
 use azlin_sim::machine::{Machine, OpaqueEntry, OpaqueMachine};
@@ -81,7 +81,7 @@ fn chain_of(seed: u64, rng: &mut Rng, len: usize) -> (Keyring, ChainId, Vec<Opaq
             epoch += 1;
         }
         let (seq, prev) = match entries.last() {
-            None => (ChainSeq::MIN, Hash32::ZERO),
+            None => (ChainSeq::MIN, Hash48::ZERO),
             Some(last) => (ChainSeq::new(last.seq.get() + 1), last.hash),
         };
         let proposal = OpaqueMachine::proposal_with(
@@ -135,7 +135,7 @@ fn s1_07_verify_from_a_checkpoint_equals_verify_from_genesis_for_500_seeded_chai
             anchor.epoch,
             anchor.at,
         );
-        let cp = Checkpoint::new(signed, anchor.at, Hash32::ZERO);
+        let cp = Checkpoint::new(signed, anchor.at, Hash48::ZERO);
         let rest: Vec<OpaqueEntry> = entries
             .iter()
             .filter(|e| e.seq > anchor.seq)
@@ -164,7 +164,7 @@ fn s1_07_verify_from_a_checkpoint_equals_verify_from_genesis_for_500_seeded_chai
         }
         // A checkpoint with a wrong head hash or a damaged head signature is Corrupt.
         let mut wrong_hash = cp.signed_head().clone();
-        wrong_hash.head.hash = Hash32::from_bytes([0xAB; 32]);
+        wrong_hash.head.hash = Hash48::from_bytes([0xAB; 48]);
         let wrong = Checkpoint::new(wrong_hash, cp.at(), cp.state_hash());
         assert_eq!(
             verify_from_checkpoint(&wrong, &verifier, &rest),
