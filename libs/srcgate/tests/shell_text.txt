@@ -43,7 +43,6 @@
 7 libs/azci/src/install.rs | SH033, SH034, SH063
 1 libs/azci/src/install_ask.rs | SH063
 12 libs/azci/src/job_run.rs | SH066
-1 libs/azci/src/jobhook.rs | SH038
 1 libs/azci/src/kvm.rs | SH075
 2 libs/azci/src/lock_try_linux.rs | SH045
 2 libs/azci/src/mesh/firewall.rs | SH039, SH075
