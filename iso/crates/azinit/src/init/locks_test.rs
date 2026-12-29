@@ -90,6 +90,19 @@ fn the_ports_come_from_the_settings() {
     assert!(!connects.contains(&22) && !connects.contains(&9100));
 }
 
+/// A local VM finds the other nodes at ports of its host. A build for servers passes `[dev]` over.
+#[test]
+fn a_local_vm_connects_to_the_ports_of_its_peers() {
+    let reach = store("[dev]\npeer_ports = [17002, 18002]\n");
+    let Connects::To(connects) = &reach.tcp.connects else {
+        panic!("{reach:?}")
+    };
+    for port in [17002, 18002] {
+        assert_eq!(connects.contains(&port), crate::s3d::dev_build(), "{port}");
+    }
+    assert!(!connects.contains(&17003));
+}
+
 #[test]
 fn an_address_with_a_wrong_port_is_an_error_with_its_key() {
     let settings = StoreSettings::of(

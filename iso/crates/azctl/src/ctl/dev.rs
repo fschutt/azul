@@ -1717,6 +1717,8 @@ fn apply_stack_overrides(
         // its data disks are QEMU's (no SMART, sparse files on this machine): judged as
         // process mode's directories, burned in with a sample
         toml.dev.virtual_disks = true;
+        // the other nodes are ports of this computer, and s3d connects only to ports it was told
+        toml.dev.peer_ports = peer_ports();
     } else {
         toml.bind = Some("127.0.0.1".into());
     }
@@ -1739,14 +1741,24 @@ fn apply_stack_overrides(
     toml.firewall.enabled = false;
 }
 
-/// The ids of the production overrides `toml` sets, in the table's order. The flags and variables
-/// the node is started with, and the stack's own rows, are [`DevJson::shape`]'s.
+/// The ports of this computer at which a VM may find another node: each node's cluster port, or the
+/// fault proxy in front of it. Nodes that join later have a port of these too.
+fn peer_ports() -> Vec<u16> {
+    use crate::localcfg::{NODE_CLUSTER_PORT, NODE_PORT_ROOM};
+    let first = [port(NODE_CLUSTER_PORT), port(PROXY_BASE_PORT)];
+    first
+        .into_iter()
+        .flat_map(|first| first..first.saturating_add(NODE_PORT_ROOM))
+        .collect()
+}
+
+/// The ids of the production overrides `toml` sets, in the table's order. The flags the node is
+/// started with, and the stack's own rows, are [`DevJson::shape`]'s.
 fn shape_of(toml: &azlin_proto::node_toml::NodeToml) -> Vec<String> {
     use azlin_proto::shape::{active, Probe};
     active(&Probe {
         node: toml,
         args: &[],
-        env: &|_| None,
     })
     .into_iter()
     .map(|o| o.id.to_string())

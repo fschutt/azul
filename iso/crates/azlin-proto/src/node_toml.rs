@@ -918,6 +918,11 @@ pub struct Dev {
     /// tests that fill a disk set a small one. A node on real disks measures them.
     #[serde(default)]
     pub disk_total_bytes: Option<crate::units::ByteSize>,
+    /// The cluster ports of the other nodes, where they are not this node's own: a local VM reaches
+    /// each of them at a port of its host (`10.0.2.2:17002`). s3d connects only to ports that its
+    /// settings name.
+    #[serde(default)]
+    pub peer_ports: Vec<u16>,
 }
 
 /// The NTP servers `init` asks when `node.toml` names none: the public pool. A provider's own

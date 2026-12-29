@@ -163,7 +163,8 @@ fn iroh_port(node: &NodeToml) -> Vec<u16> {
 
 /// The TCP ports the store connects to: the other servers, whose ports are the same as its own (S3
 /// too: a copy to another block, and the test of its own door), the control database, the off-site
-/// copy, certificates and relays (443), and the resolvers.
+/// copy, certificates and relays (443), and the resolvers. A local VM finds the other nodes at ports
+/// of its host (`[dev] peer_ports`).
 fn ports_asked(node: &NodeToml) -> Result<Vec<u16>, String> {
     let mut ports = vec![HTTPS, DOT, DNS, node.ports.cluster, node.ports.s3];
     if node.tls.enabled {
@@ -192,6 +193,9 @@ fn ports_asked(node: &NodeToml) -> Result<Vec<u16>, String> {
     ports.extend(
         resolvers.filter_map(|s| Some(crate::util::dns::parse_server(s).ok()?.addr.port())),
     );
+    // a build for servers has none of `[dev]`
+    let (dev, _) = crate::s3d::dev_knobs_as_built(node.dev.clone());
+    ports.extend(dev.peer_ports);
     ports.sort_unstable();
     ports.dedup();
     Ok(ports)
