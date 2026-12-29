@@ -1333,6 +1333,12 @@ fn local_today() -> (u32, u32, u32) {
     (now.year().max(0) as u32, now.month(), now.day())
 }
 
+/// The name servers this run asks instead of the usual ones: what `--dns-servers` says and no variable. They decide whether a mail
+/// counts as signed by its sender's domain, so a server that somebody else named could make a forged mail look genuine.
+fn dns_servers_of(args: &args::MailArgs) -> Option<String> {
+    args.dns_servers.clone().filter(|servers| !servers.trim().is_empty())
+}
+
 /// The headless test password, if this is a headless run of a TEST build that has one.
 pub(crate) fn test_secret() -> Option<Secret> {
     test_secret_in(cfg!(feature = "test-hooks"), &|name| {
@@ -3918,14 +3924,7 @@ pub fn start() {
     if let Some(url) = &endpoints.token_url {
         eprintln!("[azmail] the Azlin token server of this run: {url}");
     }
-    // The resolvers of the DKIM / DMARC / SPF check: the switch, else the environment, else
-    // microdns' public ones.
-    let dns = args
-        .dns_servers
-        .clone()
-        .or_else(|| std::env::var(dkim::DNS_SERVERS_VAR).ok())
-        .filter(|v| !v.trim().is_empty());
-    if let Some(text) = dns {
+    if let Some(text) = dns_servers_of(&args) {
         match dkim::parse_dns_servers(&text) {
             Some(servers) => dkim::use_dns_servers(servers),
             None => eprintln!("[azmail] no IP address in the DNS servers {text:?}: left out"),

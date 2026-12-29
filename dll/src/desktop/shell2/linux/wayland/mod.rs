@@ -774,8 +774,6 @@ pub struct WaylandWindow {
     /// popups (`active_popup` and the menus opened on it); 0 for none.
     pub pointer_popup_surface: usize,
 
-    // GNOME native menu V2 with dlopen
-    pub gnome_menu: Option<super::gnome_menu::GnomeMenuManager>,
 
     // Shared resources
     pub resources: Arc<super::AppResources>,
@@ -2158,7 +2156,6 @@ impl WaylandWindow {
             active_popup: None,
             pointer_over_popup: false,
             pointer_popup_surface: 0,
-            gnome_menu: None, // Will be initialized if GNOME menus are enabled
             resources: resources.clone(),
             dynamic_selector_context: {
                 let mut ctx = azul_css::dynamic_selector::DynamicSelectorContext::from_system_style(
@@ -2588,53 +2585,6 @@ impl WaylandWindow {
         // Wayland delegates window placement to the compositor; position and monitor
         // fields act only as hints (`position_window_on_monitor` is a no-op).
         window.position_window_on_monitor(&options);
-
-        // Initialize GNOME menu integration V2 (dlopen-based, no compile-time dependency)
-        if options.window_state.flags.use_native_menus
-            && super::gnome_menu::should_use_gnome_menus(resources.linux(), resources.platform())
-        {
-            let menu_trace =
-                super::gnome_menu::MenuTrace::new(resources.linux().gnome_menu_debug);
-            // Get shared DBus library instance (loaded once, shared across all windows)
-            if let Some(dbus_lib) = super::gnome_menu::get_shared_dbus_lib_traced(menu_trace) {
-                let app_name = &options.window_state.title;
-
-                match super::gnome_menu::GnomeMenuManager::new(app_name, dbus_lib, menu_trace) {
-                    Ok(manager) => {
-                        // Register window with GNOME Shell
-                        // Note: We don't have direct access to wl_surface handle as XID,
-                        // but GNOME Shell may be able to find the window via app ID
-                        let app_id = None; // TODO: Extract from x11_wm_classes if needed
-
-                        if let Err(e) = manager.set_window_properties_wayland(
-                            window.surface as u64, // Use surface pointer as window ID
-                            &app_id,
-                        ) {
-                            log_warn!(
-                                LogCategory::Platform,
-                                "[Wayland] Failed to set GNOME menu window properties: {}. \
-                                 Falling back to client-side decorations.",
-                                e
-                            );
-                        } else {
-                            window.gnome_menu = Some(manager);
-                            log_info!(
-                                LogCategory::Platform,
-                                "[Wayland] GNOME menu integration V2 initialized successfully"
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        log_warn!(
-                            LogCategory::Platform,
-                            "[Wayland] Failed to initialize GNOME menu integration V2: {}. \
-                             Falling back to client-side decorations.",
-                            e
-                        );
-                    }
-                }
-            }
-        }
 
         // Invoke create_callback if provided (for GL resource upload, config loading, etc.).
         // This runs after GL context is ready but before any layout is done.
@@ -3171,146 +3121,6 @@ impl WaylandWindow {
         }
 
         Ok(())
-    }
-
-    /// Export the root DOM's menu bar to GNOME Shell over DBus when native
-    /// GNOME menus are active (no-op otherwise or when unchanged).
-    fn update_gnome_menu(&self) {
-        let manager = match self.gnome_menu.as_ref() {
-            Some(m) => m,
-            None => return,
-        };
-
-        let menu_opt: Option<azul_core::menu::Menu> =
-            self.common.layout_window.as_ref().and_then(|lw| {
-                lw.layout_results
-                    .get(&azul_core::dom::DomId::ROOT_ID)
-                    .and_then(|lr| {
-                        lr.styled_dom
-                            .node_data
-                            .as_container()
-                            .get(azul_core::dom::NodeId::ZERO)
-                            .and_then(|n| n.get_menu_bar())
-                            .map(|boxed_menu| boxed_menu.clone())
-                    })
-            });
-
-        if let Some(menu) = menu_opt {
-            if let Err(e) = manager.sync_menu(&menu) {
-                super::gnome_menu::MenuTrace::new(self.resources.linux().gnome_menu_debug)
-                    .log(&format!("Failed to sync GNOME menu: {}", e));
-            }
-        }
-    }
-
-    /// Drain and invoke queued GNOME DBus menu item callbacks with `CallbackInfo`.
-    fn process_pending_menu_callbacks(&mut self) {
-        use super::gnome_menu::drain_pending_menu_callbacks;
-
-        let pending_callbacks = drain_pending_menu_callbacks();
-        if pending_callbacks.is_empty() {
-            return;
-        }
-
-        for pending in pending_callbacks {
-            log_debug!(
-                LogCategory::Callbacks,
-                "[WaylandWindow] Processing menu callback for action: {}",
-                pending.action_name
-            );
-
-            // Convert CoreMenuCallback to layout MenuCallback
-            use azul_layout::callbacks::{Callback, MenuCallback};
-
-            let layout_callback = Callback::from_core(pending.menu_callback.callback);
-            let mut menu_callback = MenuCallback {
-                callback: layout_callback,
-                refany: pending.menu_callback.refany,
-            };
-
-            // Get layout window
-            let borrows = self.common.layout_borrows();
-            let layout_window = match borrows.layout_window {
-                Some(lw) => lw,
-                None => {
-                    log_warn!(
-                        LogCategory::Callbacks,
-                        "[WaylandWindow] No layout window available for menu callback"
-                    );
-                    continue;
-                }
-            };
-
-            use azul_core::window::RawWindowHandle;
-
-            // Use Wayland handle for menu callbacks
-            let raw_handle = RawWindowHandle::Wayland(azul_core::window::WaylandHandle {
-                display: self.display as *mut _,
-                surface: self.surface as *mut _,
-            });
-
-            let (changes, update) = layout_window.invoke_single_callback(
-                &mut menu_callback.callback,
-                &mut menu_callback.refany,
-                &raw_handle,
-                borrows.gl_context_ptr,
-                borrows.system_style.clone(),
-                &azul_layout::callbacks::ExternalSystemCallbacks::rust_internal(),
-                borrows.previous_window_state,
-                borrows.current_window_state,
-                borrows.renderer_resources,
-            );
-
-            use crate::desktop::shell2::common::event::PlatformWindow;
-            let mut event_result = azul_core::events::ProcessEventResult::DoNothing;
-            for change in &changes {
-                event_result = event_result.max(self.apply_user_change(change));
-            }
-            use azul_core::callbacks::Update;
-            match update {
-                Update::RefreshDom | Update::RefreshDomAllWindows => {
-                    event_result = event_result.max(
-                        azul_core::events::ProcessEventResult::ShouldRegenerateDomCurrentWindow,
-                    );
-                }
-                Update::DoNothing => {}
-            }
-
-            // Handle the event result
-            use azul_core::events::ProcessEventResult;
-            match event_result {
-                ProcessEventResult::ShouldIncrementalRelayout => {
-                    // Re-run layout on the existing `StyledDom` and set relayout-only so
-                    // `generate_frame_if_needed()` skips `regenerate_layout()` and sends the transaction.
-                    let mut debug_messages = None;
-                    if let Err(e) = self.incremental_relayout_dispatching(
-                        crate::desktop::shell2::common::event::IncrementalRelayout::Restyle,
-                        &mut debug_messages,
-                    ) {
-                        log_warn!(LogCategory::Layout, "Incremental relayout failed: {}", e);
-                    }
-                    self.common.request_relayout_only();
-                    self.request_redraw();
-                }
-                ProcessEventResult::ShouldRegenerateDomCurrentWindow
-                | ProcessEventResult::ShouldRegenerateDomAllWindows
-                | ProcessEventResult::UpdateHitTesterAndProcessAgain => {
-                    self.common
-                        .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
-                    self.request_redraw();
-                }
-                // ShouldUpdateDisplayListCurrentWindow: pending VirtualView updates are
-                // queued in layout_window.pending_virtual_view_updates and will be processed
-                // in the render path — no full layout regeneration needed.
-                ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
-                | ProcessEventResult::ShouldReRenderCurrentWindow => {
-                    self.request_redraw();
-                }
-                ProcessEventResult::DoNothing => {
-                    // No action needed
-                }
-            }
-        }
     }
 
     /// Handle keyboard key event with full XKB translation
@@ -6063,10 +5873,6 @@ impl WaylandWindow {
         self.sync_text_input_v3_focus_state();
         self.sync_seat_text_inputs();
         self.sync_ime_position_to_os();
-
-        // Export the (possibly changed) application menu bar to GNOME Shell.
-        // No-op unless GNOME native menus are active for this window.
-        self.update_gnome_menu();
 
         Ok(result)
     }
@@ -10273,7 +10079,7 @@ impl WaylandWindow {
             }
 
             // Get shared D-Bus library (loaded once, shared across all windows)
-            let dbus_lib = match super::gnome_menu::get_shared_dbus_lib() {
+            let dbus_lib = match super::dbus::get_shared_dbus_lib() {
                 Some(lib) => lib,
                 None => {
                     log_warn!(
@@ -10434,7 +10240,7 @@ impl WaylandWindow {
             };
 
             // Get shared D-Bus library
-            let dbus_lib = match super::gnome_menu::get_shared_dbus_lib() {
+            let dbus_lib = match super::dbus::get_shared_dbus_lib() {
                 Some(lib) => lib,
                 None => {
                     log_warn!(

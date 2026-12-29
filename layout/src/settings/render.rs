@@ -133,11 +133,26 @@ pub struct RenderSettings {
     /// `AZ_HALO_STATS`: one line on stderr for every scan of the text halos that drew,
     /// dropped, left or stood in for a halo (set, not empty and not `0`).
     pub halo_stats: bool,
-    /// `AZ_DUMP_DL_DIR`: where the first display lists of a window go as JSON (`None`: nowhere).
+    /// `AZ_DUMP_DL_DIR`: where the first display lists of a window go as JSON (`None`: they stay
+    /// in memory). Read by a build that [`CAN_DUMP`].
     pub dump_display_lists: Option<PathBuf>,
     /// `AZ_DUMP_FRAME_DIR`: where every rendered frame of a window goes as a numbered PNG
-    /// (`None`: nowhere).
+    /// (`None`: it stays in memory). Read by a build that [`CAN_DUMP`].
     pub dump_frames: Option<PathBuf>,
+}
+
+/// Whether a variable can make this build write what a window shows into a folder. Only the
+/// libraries of developers and tests can (cargo feature `e2e-server`). In the library that ships,
+/// one line in a shell profile would otherwise put a picture of every mail and every document that
+/// a person opens into that folder.
+pub const CAN_DUMP: bool = cfg!(feature = "e2e-server");
+
+/// The folder that the variable `name` gives, for a build that can write dumps (`can_dump`) or not.
+fn dump_folder(can_dump: bool, env: &dyn EnvSource, name: &str) -> Option<PathBuf> {
+    if !can_dump {
+        return None;
+    }
+    env.var_os(name).map(PathBuf::from)
 }
 
 impl RenderSettings {
@@ -154,8 +169,8 @@ impl RenderSettings {
             halo_stats: env
                 .var("AZ_HALO_STATS")
                 .is_some_and(|v| !v.is_empty() && v != "0"),
-            dump_display_lists: env.var_os("AZ_DUMP_DL_DIR").map(PathBuf::from),
-            dump_frames: env.var_os("AZ_DUMP_FRAME_DIR").map(PathBuf::from),
+            dump_display_lists: dump_folder(CAN_DUMP, env, "AZ_DUMP_DL_DIR"),
+            dump_frames: dump_folder(CAN_DUMP, env, "AZ_DUMP_FRAME_DIR"),
         }
     }
 }

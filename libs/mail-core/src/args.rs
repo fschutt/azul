@@ -37,7 +37,7 @@ const AZMAIL_HELP: &str = concat!(
     "    --azlin-s3-url <URL>     The S3 endpoint of the Azlin drives instead of the one the token\n",
     "                             server reports (default: the shared config, else $AZLIN_S3_URL)\n",
     "    --dns-servers <IPS>      The DNS servers to ask, e.g. 192.168.1.1,::1 (default:\n",
-    "                             $AZMAIL_DNS_SERVERS, else this computer's; Check DNS asks public ones)\n",
+    "                             this computer's; Check DNS asks public ones)\n",
 );
 
 /// The usage text: azlin-appkit's, then AzMail's own switches.
@@ -55,7 +55,7 @@ pub struct MailArgs {
     /// `--azlin-token-url`, `--azlin-s3-url` as given (the start resolves them over the shared
     /// config and the environment: `azlin::Endpoints::resolve`).
     pub endpoints: Endpoints,
-    /// `--dns-servers` as given (over `dkim::DNS_SERVERS_VAR`).
+    /// `--dns-servers` as given.
     pub dns_servers: Option<String>,
 }
 

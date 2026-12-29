@@ -23,11 +23,9 @@ fn the_empty_environment_is_the_default_and_traces_nothing() {
             present_verify: false,
             no_pace: false,
             x11_shm: true,
-            disable_gnome_menus: false,
-            gnome_menu_debug: false,
             a11y_debug: false,
         },
-        "frame pacing, MIT-SHM and the GNOME menus are on by default"
+        "frame pacing and MIT-SHM are on by default"
     );
 }
 
@@ -44,18 +42,11 @@ fn a_trace_switch_is_on_when_the_variable_is_set_to_anything() {
 }
 
 #[test]
-fn no_pace_and_the_two_gnome_menu_switches_want_exactly_one() {
+fn no_pace_wants_exactly_one() {
     assert!(with(&[("AZ_NO_PACE", "1")]).no_pace);
     for other in ["0", "", "true", "yes", "11"] {
         assert!(!with(&[("AZ_NO_PACE", other)]).no_pace, "{other:?}");
-        assert!(
-            !with(&[("AZ_DISABLE_GNOME_MENUS", other)]).disable_gnome_menus,
-            "{other:?}"
-        );
-        assert!(!with(&[("AZ_GNOME_MENU_DEBUG", other)]).gnome_menu_debug, "{other:?}");
     }
-    assert!(with(&[("AZ_DISABLE_GNOME_MENUS", "1")]).disable_gnome_menus);
-    assert!(with(&[("AZ_GNOME_MENU_DEBUG", "1")]).gnome_menu_debug);
 }
 
 #[test]
