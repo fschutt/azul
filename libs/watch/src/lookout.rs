@@ -31,6 +31,8 @@ const MOST_LISTS: usize = 8;
 const MOST_ASKED: usize = 500;
 /// The entries of the shared database that are read in one round, for all packages; the others come with the next.
 const MOST_ENTRIES: usize = 17;
+/// After so many entries that cannot be read, the question ends: the database is most likely gone, and each try can take a minute.
+const MOST_FAILED: usize = 3;
 /// More holes that one list has in one round are one alert.
 const ONE_BY_ONE: usize = 5;
 /// The lists that are read whole in one round: the ones of GitHub, the one of Node and our own releases.
@@ -207,8 +209,12 @@ pub fn round(list: &Programs, memory: &mut Memory, fetch: &dyn Fetch, now_ms: u6
         out.extend(memory.answer(&address, done, now_ms));
     }
     let mut places = MOST_ENTRIES;
+    // one answer for all questions of the round: the good answer to one would hide that another one gets none
+    let mut done = Ok(());
     for packages in list.packages.chunks(MOST_ASKED) {
-        let done = ask_database(packages, &list.known, memory, fetch, &mut places, &mut out);
+        done = done.and(ask_database(packages, &list.known, memory, fetch, &mut places, &mut out));
+    }
+    if !list.packages.is_empty() {
         out.extend(memory.answer(DATABASE, done, now_ms));
     }
     out
@@ -237,9 +243,10 @@ fn ask_list(address: &str, used: &[&Used], known: &BTreeSet<String>, memory: &mu
     Ok(())
 }
 
-/// `places` is how many entries may still be read in this round.
+/// `places` is how many entries may still be read in this round. An entry that cannot be read is an error, and the ones behind it are read all the same.
 fn ask_database(packages: &[Package], known: &BTreeSet<String>, memory: &mut Memory, fetch: &dyn Fetch, places: &mut usize, out: &mut Vec<Said>) -> Result<(), String> {
     let found = holes::of_database(&fetch.post(&format!("{DATABASE}querybatch"), &holes::question(packages))?, packages.len())?;
+    let mut failed = Vec::new();
     for (package, ids) in packages.iter().zip(found) {
         let mut new: Vec<Said> = Vec::new();
         for id in ids {
@@ -247,7 +254,7 @@ fn ask_database(packages: &[Package], known: &BTreeSet<String>, memory: &mut Mem
             if !is_name || known.contains(&id) || memory.told.contains(&key(&package.name, &package.version, &id)) {
                 continue;
             }
-            let Some(left) = places.checked_sub(1) else { break };
+            let Some(left) = places.checked_sub(1).filter(|_| failed.len() < MOST_FAILED) else { break };
             *places = left;
             let page = fetch.get(&format!("{DATABASE}vulns/{id}"), None).and_then(|page| match page {
                 Page::New { text, .. } => holes::of_entry(&text),
@@ -258,9 +265,8 @@ fn ask_database(packages: &[Package], known: &BTreeSet<String>, memory: &mut Mem
                 // withdrawn
                 Ok(None) => continue,
                 Err(why) => {
-                    // what was read so far is told now: it is in the memory
-                    out.extend(together(new));
-                    return Err(why);
+                    failed.push(why);
+                    continue;
                 }
             };
             // one hole has an entry in each of several lists
@@ -271,7 +277,7 @@ fn ask_database(packages: &[Package], known: &BTreeSet<String>, memory: &mut Mem
         }
         out.extend(together(new));
     }
-    Ok(())
+    failed.into_iter().next().map_or(Ok(()), Err)
 }
 
 /// Many holes at once are one alert, for example those of a program that is far behind, or of three versions of it. The words name each of them.

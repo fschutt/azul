@@ -122,10 +122,9 @@ fn one_list_gives_a_few_alerts_whatever_is_used_of_it() {
     assert!(matches!(&said[..], [(What::Hole { id, is_sure: true, .. }, words)] if id == "AZ-0 and 8 more" && words.len() == 9), "{said:?}");
 }
 
-#[test]
-fn a_round_reads_a_few_entries_of_the_database_for_all_packages_and_the_next_one_the_others() {
+/// Packages for two questions, and a database in which the first 12 of each question have one hole each: 12 of the first, and all 10 of the second one.
+fn two_questions() -> (Programs, Pages) {
     let packages: Vec<Package> = (0..MOST_ASKED + 10).map(|number| Package { ecosystem: "crates.io".into(), name: format!("p{number}"), version: "1.0.0".into() }).collect();
-    // the first 12 packages of each question have one hole each: 12 of the first question, and all 10 of the second one
     let mut pages = Pages { database: Some(|question| {
         let row = |number: usize| if number < 12 { format!(r#"{{"vulns":[{{"id":"H-{number}"}}]}}"#) } else { "{}".to_string() };
         format!(r#"{{"results":[{}]}}"#, (0..question.matches("crates.io").count()).map(row).collect::<Vec<_>>().join(","))
@@ -133,7 +132,32 @@ fn a_round_reads_a_few_entries_of_the_database_for_all_packages_and_the_next_one
     for number in 0..12 {
         pages.pages.insert(format!("{DATABASE}vulns/H-{number}"), format!(r#"{{"id":"H-{number}","summary":"s","affected":[]}}"#));
     }
-    let (list, mut memory) = (Programs { packages, ..Programs::default() }, Memory::default());
+    (Programs { packages, ..Programs::default() }, pages)
+}
+
+#[test]
+fn a_round_reads_a_few_entries_of_the_database_for_all_packages_and_the_next_one_the_others() {
+    let ((list, pages), mut memory) = (two_questions(), Memory::default());
     let mut told = |at: u64| round(&list, &mut memory, &pages, at).len();
     assert_eq!([told(NOW), told(NOW + EVERY_MS), told(NOW + 2 * EVERY_MS)], [MOST_ENTRIES, 12 + 10 - MOST_ENTRIES, 0]);
+}
+
+#[test]
+fn an_entry_that_cannot_be_read_is_told_after_an_hour_and_hides_none_behind_it() {
+    let ((list, mut pages), mut memory) = (two_questions(), Memory::default());
+    // the last one of the first question; the second question has only ten, so its entries can all be read
+    pages.pages.remove(&format!("{DATABASE}vulns/H-11"));
+    let mut told = |at: u64| round(&list, &mut memory, &pages, at).into_iter().map(|(what, _)| what).collect::<Vec<_>>();
+    let holes = |all: Vec<What>| all.iter().filter(|what| matches!(what, What::Hole { .. })).count();
+    assert_eq!((holes(told(NOW)), holes(told(NOW + EVERY_MS)), told(NOW + 2 * EVERY_MS)), (MOST_ENTRIES - 1, 12 + 10 - MOST_ENTRIES, vec![]));
+    assert!(matches!(&told(NOW + LATE_MS)[..], [What::NotLooked { source, .. }] if source == DATABASE));
+    assert_eq!(told(NOW + LATE_MS + EVERY_MS), vec![]);
+}
+
+#[test]
+fn a_database_that_reads_no_entry_is_asked_for_a_few_only() {
+    let ((list, mut pages), mut memory) = (two_questions(), Memory::default());
+    pages.pages.clear();
+    assert_eq!(round(&list, &mut memory, &pages, NOW), vec![]);
+    assert_eq!(pages.asked.borrow().len(), 2 * MOST_FAILED, "three of each question");
 }
