@@ -191,4 +191,5 @@ no-tests: azlin-escalate-e2     # skeleton, lane W1-S47b: the recovery-path matr
 no-tests: azlin-escalate-e34    # skeleton, lane W1-S47c: the ID-token negatives and the restore announcements
 no-tests: azlin-escalate-e56    # skeleton, lane W1-S47d: commands before sign-in, hostile text and rows
 no-tests: azlin-requests        # skeleton, lane W1-S16f: requests and AZD2 drops
+no-tests: azlin-system-dll      # its tests are azul-core's (core/src/system_dll_test.rs, test_lib): both build the same file
 no-tests: azlin-session         # skeleton, lane W1-S9h: the client's session
