@@ -362,7 +362,7 @@ async fn announced(
     space: SpaceId,
     end: LogEnd,
 ) -> VerifiedRestore {
-    storage.announce(&map_key(0), 1, space, end);
+    storage.announce(&[map_key(0)], 1, space, end);
     let record = device.client.restore_record(space, RestoreEpoch::new(1));
     match record.await.unwrap() {
         Found::Here(notice) => notice,
@@ -416,11 +416,11 @@ async fn a_notice_that_the_operator_did_not_sign_like_this_is_refused() {
     assert!(matches!(ask().await, Ok(Found::NotThere)));
 
     // It says that it is the first map key, like the real one, and the root has not vouched for it.
-    storage.announce(&map_key_of(&root(), 0, 9), 1, SPACE, end);
+    storage.announce(&[map_key_of(&root(), 0, 9)], 1, SPACE, end);
     let refused = |why| NoNotice::Refused(RestoreRefusal::BadSignature(why));
     assert_eq!(ask().await.unwrap_err(), refused(VerifyError::BadKey));
 
-    storage.announce(&map_key(0), 1, SPACE, end);
+    storage.announce(&[map_key(0)], 1, SPACE, end);
     let signed = storage.state().notices[&(SPACE, number)].clone();
     let mut changed = SignedRestore::decode(&signed).unwrap();
     changed.time = LeaderTime::from_secs(changed.time.as_secs() + 1);
@@ -432,7 +432,7 @@ async fn a_notice_that_the_operator_did_not_sign_like_this_is_refused() {
     assert_eq!(ask().await.unwrap_err(), refused(VerifyError::BadSignature));
 
     // The notice of the next restore, under the number of this one.
-    storage.announce(&map_key(0), 2, SPACE, end);
+    storage.announce(&[map_key(0)], 2, SPACE, end);
     let next = storage.state().notices[&(SPACE, RestoreEpoch::new(2))].clone();
     storage.state().notices.insert(at, next);
     let odd = NoNotice::NotDone(NotDone::Unknown(Lost::Odd));
@@ -451,10 +451,14 @@ async fn a_notice_counts_by_the_newest_map_key_alone() {
     let end = end_of(&heads[0]);
     let ask = || anna.client.restore_record(SPACE, RestoreEpoch::new(1));
     storage.publish_map_by(&map_key(1), 2);
-    storage.announce(&map_key(1), 1, SPACE, end);
+    storage.announce(&[map_key(1)], 1, SPACE, end);
     assert!(matches!(ask().await, Ok(Found::Here(_))));
 
-    storage.announce(&map_key(0), 1, SPACE, end);
+    // The operator has signed an old notice again. The first signature does not count here any more,
+    // and the second does.
+    storage.announce(&[map_key(0), map_key(1)], 1, SPACE, end);
+    assert!(matches!(ask().await, Ok(Found::Here(_))));
+    storage.announce(&[map_key(0)], 1, SPACE, end);
     let why = RestoreRefusal::BadSignature(VerifyError::BadKey);
     assert_eq!(ask().await.unwrap_err(), NoNotice::Refused(why));
 }
