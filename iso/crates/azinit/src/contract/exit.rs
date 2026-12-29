@@ -29,6 +29,10 @@ pub const EX_TEMPFAIL: i32 = 75;
 /// node.toml is wrong: it does not read or does not parse. (A wrong command line is a fault of
 /// the release that built it, [`EX_FAILED`]: init makes the arguments.)
 pub const EX_CONFIG: i32 = 78;
+/// A program did not close its locks (the list of files and ports, or the filter of system calls), or
+/// something stood open behind them. It has read nothing from outside and it does not go on. A fault
+/// of the release: an update that loses the locks goes back by itself.
+pub const EX_LOCKS: i32 = 77;
 /// What every other error returns (an old s3d returns it for all of them): a fault of the release.
 pub const EX_FAILED: i32 = 1;
 
@@ -40,7 +44,7 @@ pub enum ExitClass {
     /// 75 or 78: a fault of the environment or the configuration. It restarts with its backoff and
     /// is said (`s3d-environment-exit`); it never counts toward a rollback.
     Environment,
-    /// Anything else, a signal (none) and [`EX_SOFTWARE`] included: a fault of the release. It
+    /// Anything else, a signal (none), [`EX_SOFTWARE`] and [`EX_LOCKS`] included: a fault of the release. It
     /// counts toward the crash loop that rolls the release back.
     ReleaseFault,
 }
@@ -56,14 +60,16 @@ impl ExitClass {
     }
 }
 
-/// Why s3d's start failed, when the cause is the environment or the configuration: carried in the
-/// error chain of the start, so `main` can turn it into the code init reads ([`code_of`]).
+/// Why the start of a program failed, when the cause has a code of its own: carried in the error
+/// chain of the start, so `main` can turn it into the code init reads ([`code_of`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
     /// node.toml is wrong, or there is none to run on: [`EX_CONFIG`].
     Config(String),
     /// The machine or the network is not as the node needs it: [`EX_TEMPFAIL`].
     Environment(String),
+    /// The program could not close its locks: [`EX_LOCKS`].
+    Locks(String),
 }
 
 impl Fault {
@@ -82,11 +88,17 @@ impl Fault {
         Fault::environment(format!("{err:#}"))
     }
 
+    /// Locks that do not close, as an error.
+    pub fn locks(why: impl std::fmt::Display) -> anyhow::Error {
+        anyhow::Error::new(Fault::Locks(why.to_string()))
+    }
+
     /// The exit code of the fault.
     pub fn code(&self) -> i32 {
         match self {
             Fault::Config(_) => EX_CONFIG,
             Fault::Environment(_) => EX_TEMPFAIL,
+            Fault::Locks(_) => EX_LOCKS,
         }
     }
 }
@@ -94,7 +106,7 @@ impl Fault {
 impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Fault::Config(why) | Fault::Environment(why) => f.write_str(why),
+            Fault::Config(why) | Fault::Environment(why) | Fault::Locks(why) => f.write_str(why),
         }
     }
 }

@@ -64,7 +64,7 @@ pub const MINIMAL_AFTER: u32 = 5;
 /// that marked both read as one state to whoever looked for it (X-DELTA-NODE-INIT-19).
 pub const MINIMAL_WARNING: &str = "firewall-minimal: only the minimal table is in force (loopback, established traffic, ICMP, DHCP replies, the S3 port(s), the cluster port for the peers, the admin port for admin_from); the iroh port and the drop of invalid packets wait for the full ruleset";
 /// What the status says while neither the full ruleset nor the minimal table is in the kernel.
-pub const UNFILTERED_WARNING: &str = "firewall-unfiltered: no filter is in force (the full ruleset and the minimal table were both refused); the cluster port is behind mutual TLS and the admin port behind its token";
+pub const UNFILTERED_WARNING: &str = "firewall-unfiltered: no filter is in force (the full ruleset and the minimal table were both refused), and s3d waits until one is";
 
 /// What the ruleset opens, from node.toml.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -812,9 +812,6 @@ pub enum Start {
     Wait(String),
     /// The full ruleset was refused [`MINIMAL_AFTER`] times; the minimal table is in force.
     GoMinimal,
-    /// The minimal table was refused too: no filter at all, as before this policy; the `firewall`
-    /// alert pages.
-    GoUnfiltered,
 }
 
 impl Firewall {
@@ -1007,7 +1004,7 @@ impl Firewall {
                     return;
                 }
                 format!(
-                    "firewall-unfiltered: the minimal table was refused too ({e}); s3d starts without a filter, the cluster port behind mutual TLS and the admin port behind its token; both are tried again every {} s",
+                    "firewall-unfiltered: the minimal table was refused too ({e}); s3d waits; both are tried again every {} s",
                     RETRY_SECS.get()
                 )
             }
@@ -1042,10 +1039,11 @@ impl Firewall {
     }
 
     /// Whether s3d may start (REVIEW28 B7-8). A release build waits for the first apply of the
-    /// ruleset: it goes on when the ruleset is in the kernel, behind the minimal table when the
-    /// ruleset was refused [`MINIMAL_AFTER`] times and the minimal table worked, and without a
-    /// filter - the alert pages - when that was refused too. A dev build, a firewall turned off
-    /// (dev only) and a ruleset that was in the kernel once do not wait.
+    /// ruleset: it goes on when the ruleset is in the kernel, or behind the minimal table when the
+    /// ruleset was refused [`MINIMAL_AFTER`] times and the minimal table worked. When that was refused
+    /// too it waits: the alert pages, the log shipper sends the reason, and both tables are tried
+    /// again. A dev build, a firewall turned off (dev only) and a ruleset that was in the kernel once
+    /// do not wait.
     pub fn start_verdict(&self) -> Start {
         if !self.release || !self.enabled || self.ever_applied {
             return Start::Go;
@@ -1053,8 +1051,10 @@ impl Firewall {
         if self.minimal {
             return Start::GoMinimal;
         }
-        if self.minimal_refusal.is_some() {
-            return Start::GoUnfiltered;
+        if let Some(why) = &self.minimal_refusal {
+            return Start::Wait(format!(
+                "a firewall: the kernel refused the ruleset and the minimal table ({why})"
+            ));
         }
         Start::Wait(format!(
             "the firewall's ruleset is not in the kernel yet (try {} of {MINIMAL_AFTER})",
@@ -1937,11 +1937,11 @@ mod tests {
     }
 
     /// A kernel that takes no table at all: after the five refusals the minimal table is refused
-    /// too and s3d starts without a filter (the alert pages); the minimal table is tried again with
+    /// too and s3d waits, with the reason (the alert pages); the minimal table is tried again with
     /// every retry of the full ruleset (X-DELTA-NODE-INIT-19: it was tried once, and one transient
     /// refusal left the node unfiltered until the full ruleset applied), and said when it is news.
     #[test]
-    fn b7_8_a_minimal_table_the_kernel_refuses_too_is_said_and_s3d_starts_unfiltered() {
+    fn without_a_firewall_s3d_does_not_start_and_logship_says_so() {
         let mut nf = Picky::new(false, false);
         let mut fw = Firewall::boot_for(
             Some(&node(on())),
@@ -1954,7 +1954,12 @@ mod tests {
         }
         assert_eq!(nf.sent.len(), 6, "five full batches and one minimal");
         assert!(fw.minimal_refusal.is_some() && !fw.minimal);
-        assert_eq!(fw.start_verdict(), Start::GoUnfiltered);
+        let Start::Wait(why) = fw.start_verdict() else {
+            panic!("s3d starts, and no table is in the kernel");
+        };
+        assert!(why.contains("refused"), "{why}");
+        // the status, which the log shipper sends, says it too
+        assert!(fw.status().warnings.iter().any(|w| w == UNFILTERED_WARNING));
         assert_eq!(fw.status().state, FirewallState::Failed);
         fw.tick(None, &mut nf, 20 + RETRY_SECS.get());
         fw.tick(None, &mut nf, 20 + 2 * RETRY_SECS.get());

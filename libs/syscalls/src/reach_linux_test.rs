@@ -6,7 +6,7 @@ use std::{
 use super::*;
 use crate::{
     node_linux::tests::{child, End},
-    reach::{reads, writes, Sends, Tcp, Udp, WITH_SIGNALS, WITH_UDP},
+    reach::{reads, writes, Connects, Sends, Tcp, Udp, WITH_SIGNALS, WITH_UDP},
 };
 
 /// Folders of this test: one to read, one to write, and one that is on no list.
@@ -39,7 +39,7 @@ fn folders(name: &str) -> Folders {
 fn reach(folders: &Folders, listens: u16, connects: u16) -> Reach {
     Reach {
         places: vec![reads("/proc/self"), reads(&folders.reads), writes(&folders.writes)],
-        tcp: Tcp { listens: vec![listens], connects: vec![connects] },
+        tcp: Tcp { listens: vec![listens], connects: Connects::To(vec![connects]) },
         udp: Udp { listens: vec![listens], sends: Sends::To(vec![connects]) },
     }
 }
@@ -74,6 +74,8 @@ fn a_folder_that_is_not_named_is_closed() {
         assert!(denied(std::fs::read(all.writes.join("link"))));
         std::fs::remove_file(all.writes.join("link")).unwrap();
         assert!(denied(std::fs::read("/etc/passwd")));
+        // a file of /proc is open for as long as the program runs: its place in the kernel is held (see `made`)
+        assert!(std::fs::read("/proc/self/status").is_ok());
         // anybody may read it, and it says much of another process
         assert!(denied(std::fs::read("/proc/1/status")));
     });

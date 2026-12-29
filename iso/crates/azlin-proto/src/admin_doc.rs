@@ -1307,7 +1307,7 @@ pub struct ReleaseFloor {
 }
 
 // ---------------------------------------------------------------------------------------------
-// init's network status (`/run/azlin/netx.json`, `/admin/status` `net`)
+// init's network status (`/run/azlin/health/netx.json`, `/admin/status` `net`)
 // ---------------------------------------------------------------------------------------------
 
 /// init's status of the network extras: its node firewall, the vSwitch VLAN and its clock. init

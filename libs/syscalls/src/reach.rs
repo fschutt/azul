@@ -44,8 +44,15 @@ pub enum Missing {
 pub struct Tcp {
     /// The ports it opens. 0: one that the system picks.
     pub listens: Vec<u16>,
-    /// The ports it connects to, on any computer. Which computers is a matter of the firewall.
-    pub connects: Vec<u16>,
+    pub connects: Connects,
+}
+
+/// To which ports it connects, on any computer. Which computers is a matter of the firewall.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Connects {
+    To(Vec<u16>),
+    /// Only for a cluster on one computer, for tests: each node there has ports of its own, and nodes come later. The kernel does not look at the ports then.
+    ToAnyPort,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,13 +117,15 @@ pub enum Rule {
 
 /// Every right on files that a version knows.
 fn known(version: u32) -> u64 {
-    (1u64 << match version {
-        0 | 1 => 13,
-        2 => 14,
-        3 | 4 => 15,
-        5..=8 => 16,
-        _ => 17,
-    }) - 1
+    (1u64
+        << match version {
+            0 | 1 => 13,
+            2 => 14,
+            3 | 4 => 15,
+            5..=8 => 16,
+            _ => 17,
+        })
+        - 1
 }
 
 fn known_ports(version: u32) -> u64 {
@@ -156,6 +165,13 @@ pub fn plan(reach: &Reach, version: u32) -> Plan {
         };
         rules.push(Rule::Below { path: path.clone(), rights: rights & files, missing: *missing });
     }
+    let connects: &[u16] = match &reach.tcp.connects {
+        Connects::To(these) => these,
+        Connects::ToAnyPort => {
+            ports &= !CONNECT;
+            &[]
+        }
+    };
     let sends: &[u16] = match &reach.udp.sends {
         Sends::To(these) => these,
         Sends::ToAnyPort => {
@@ -170,7 +186,7 @@ pub fn plan(reach: &Reach, version: u32) -> Plan {
         }
     };
     port(&reach.tcp.listens, LISTEN);
-    port(&reach.tcp.connects, CONNECT);
+    port(connects, CONNECT);
     port(&reach.udp.listens, LISTEN_UDP);
     port(sends, SEND_UDP);
     if !sends.is_empty() || reach.udp.sends == Sends::ToAnyPort {

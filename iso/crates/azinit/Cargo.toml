@@ -83,6 +83,10 @@ brotli = { workspace = true }
 async-trait = { workspace = true }
 time = { workspace = true }
 
+# The locks s3d and logship close on themselves (init/locks.rs): the filter of system calls and Landlock
+[target.'cfg(target_os = "linux")'.dependencies]
+azlin-syscalls = { path = "../../../libs/syscalls" }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 # the pins and source scans of the tests (ARCH27 RF12); the admin documents the node writes,

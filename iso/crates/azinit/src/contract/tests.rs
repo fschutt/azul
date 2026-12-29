@@ -19,7 +19,7 @@ use azlin_proto::units::Secs;
 
 use super::exit::{
     code_of, finish, CrashWindow, ExitClass, Fault, CRASH_LOOP_STARTS, EX_CONFIG, EX_FAILED,
-    EX_SOFTWARE, EX_TEMPFAIL,
+    EX_LOCKS, EX_SOFTWARE, EX_TEMPFAIL,
 };
 use super::requests::{InitRequest, Refused, CONTENT_MAX};
 
@@ -47,8 +47,8 @@ fn string_literal_lines(code: &str, pred: impl Fn(&str) -> bool) -> Vec<usize> {
 #[test]
 fn the_exit_codes_are_the_sysexits_ones() {
     assert_eq!(
-        (EX_SOFTWARE, EX_TEMPFAIL, EX_CONFIG, EX_FAILED),
-        (70, 75, 78, 1)
+        (EX_SOFTWARE, EX_TEMPFAIL, EX_LOCKS, EX_CONFIG, EX_FAILED),
+        (70, 75, 77, 78, 1)
     );
 }
 
@@ -138,33 +138,34 @@ fn node_toml(extra: &str) -> String {
     )
 }
 
-/// REVIEW28 B5-4 / X-AR4-1: what `s3d::main` and `s3d::start` return for each cause the work
-/// order names, as the code `finish` turns it into. A node.toml that is missing or does not parse
-/// is the configuration's (78); a data directory that cannot be used is the environment's (75), and
-/// so is none named at all (init starts s3d without one while no disk is mounted); anything else (a
-/// bad command line, an unclassified error) is the release's (1). Mutation check (written down, not run: the RUN step applies it): return 1 instead of 75
-/// from `finish` for a `Fault::Environment` and the third assertion fails.
+/// REVIEW28 B5-4 / X-AR4-1: what the start of s3d returns for each cause the work order names, as the
+/// code `finish` turns it into. Settings that do not read, and a node.toml that is missing or does not
+/// parse, are the configuration's (78); a data directory that cannot be used is the environment's (75),
+/// and so is none named at all (init starts s3d without one while no disk is mounted); locks that do
+/// not close have a code of their own (77); anything else (a bad command line, an unclassified error)
+/// is the release's (1). Mutation check (written down, not run: the RUN step applies it): return 1
+/// instead of 75 from `finish` for a `Fault::Environment` and the assertion for `start` fails.
 #[tokio::test]
-async fn s3d_main_maps_each_known_error_to_its_code() {
+async fn the_start_of_s3d_maps_each_known_error_to_its_code() {
+    use crate::contract::started::{read_settings, StoreSettings};
     let dir = tempfile::tempdir().expect("a temp dir");
-    let path = |p: &Path| p.display().to_string();
-    let run = |args: Vec<String>| async move { finish(crate::s3d::main(args).await) };
+    let read = |p: &Path| finish(crate::s3d::load_node_toml(p).map(|_| 0));
 
     // node.toml is not there
-    let missing = dir.path().join("none.toml");
-    assert_eq!(
-        run(vec!["--node-toml".into(), path(&missing)]).await,
-        EX_CONFIG
-    );
+    assert_eq!(read(&dir.path().join("none.toml")), EX_CONFIG);
     // node.toml does not parse
     let garbled = dir.path().join("garbled.toml");
     std::fs::write(&garbled, "this is [not toml").expect("written");
-    assert_eq!(
-        run(vec!["--node-toml".into(), path(&garbled)]).await,
-        EX_CONFIG
-    );
-    // a command line s3d does not know is a fault of whoever built it
-    assert_eq!(run(vec!["--no-such-flag".into()]).await, EX_FAILED);
+    assert_eq!(read(&garbled), EX_CONFIG);
+    // the settings init wrote do not read
+    let settings = read_settings::<StoreSettings>(&b"{\"node\""[..]);
+    assert_eq!(finish(settings.map(|_| 0)), EX_CONFIG);
+    // a command line a node of the test cluster does not know is a fault of whoever built it
+    let words = crate::s3d::parse_args(&["--no-such-flag".into()]);
+    assert_eq!(finish(words.map(|_| 0)), EX_FAILED);
+    // a lock that does not close: the release's, with a code that says so
+    assert_eq!(finish(Err(Fault::locks("Landlock"))), EX_LOCKS);
+    assert_eq!(ExitClass::of(Some(EX_LOCKS)), ExitClass::ReleaseFault);
 
     // `start`: a data directory that cannot be made (below a regular file) is the environment's
     let file = dir.path().join("a-file");
@@ -195,7 +196,7 @@ fn node_of_seven() -> azlin_proto::node_toml::NodeToml {
     azlin_proto::node_toml::NodeToml::parse(&node_toml("")).expect("a minimal node.toml parses")
 }
 
-/// The interface `exit`: the REAL producer (the errors `s3d::main`/`start` return, turned into a
+/// The interface `exit`: the REAL producer (the errors the start of s3d returns, turned into a
 /// code by `finish`, the function the binary's `main` ends every role with) against the REAL
 /// consumer (`CrashWindow::record_exit`, what the supervisor calls with the code it reaped). Each
 /// cause the work order names must reach the window as the class the work order gives it. Mutation
@@ -205,8 +206,7 @@ fn node_of_seven() -> azlin_proto::node_toml::NodeToml {
 async fn exit_classes_pair() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let missing = dir.path().join("none.toml");
-    let configuration =
-        finish(crate::s3d::main(vec!["--node-toml".into(), missing.display().to_string()]).await);
+    let configuration = finish(crate::s3d::load_node_toml(&missing).map(|_| 0));
     let file = dir.path().join("a-file");
     std::fs::write(&file, "x").expect("written");
     let environment = finish(
@@ -495,17 +495,17 @@ fn the_names_under_run_azlin_are_the_ones_the_image_has_always_used() {
     for (got, want) in [
         (files::RUN_DIR, "/run/azlin"),
         (files::NODE_TOML, "/run/azlin/node.toml"),
-        (files::S3D_HOME, "/run/azlin/home"),
         (files::LOGSHIP_DIR, "/run/azlin/logship"),
         (files::LOGSHIP_ALLOW, "/run/azlin/logship/allow"),
         (files::SHIPPED, "/run/azlin/logship/shipped"),
         (files::LOG_RING, "/run/azlin/log"),
+        (files::DISK_RINGS, "/run/azlin/ring"),
         (files::DISK_REQUESTS, "/run/azlin/disks"),
         (files::HEALTH_DIR, "/run/azlin/health"),
         (files::CONFIG_DIR, "/run/azlin/config"),
         (files::FIREWALL_DIR, "/run/azlin/firewall"),
         (files::PEERS_FILE, "/run/azlin/firewall/peers.json"),
-        (files::NET_STATUS, "/run/azlin/netx.json"),
+        (files::NET_STATUS, "/run/azlin/health/netx.json"),
         (next::DIR, "/run/azlin/next"),
         (files::BLANK_DISKS, "blank-disks.json"),
         (files::LABELS, "labels.json"),
@@ -524,6 +524,7 @@ fn the_names_under_run_azlin_are_the_ones_the_image_has_always_used() {
     assert!(files::PEERS_FILE.starts_with(files::FIREWALL_DIR));
     assert!(files::SHIPPED.starts_with(files::LOGSHIP_DIR));
     assert!(files::LOGSHIP_ALLOW.starts_with(files::LOGSHIP_DIR));
+    assert!(files::NET_STATUS.starts_with(files::HEALTH_DIR));
 }
 
 /// The modules that used to define a name hold the contract's (a literal put back there with a

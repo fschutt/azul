@@ -129,13 +129,61 @@ impl Settings for LogSettings {
     }
 }
 
+impl LogDatabase {
+    /// The URL of the database; none in a build without one of its own (a test build whose node.toml
+    /// names none).
+    #[must_use]
+    pub fn address(&self) -> Option<String> {
+        match self {
+            LogDatabase::Own { address, .. } => Some(address.clone()),
+            LogDatabase::Shared { control_url, .. } => {
+                crate::s3d::control_url(control_url.as_deref())
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn token(&self) -> &Secret<String> {
+        match self {
+            LogDatabase::Own { token, .. } | LogDatabase::Shared { token, .. } => token,
+        }
+    }
+}
+
 /// A program that has its settings, closed its locks and got what init opened for it. Only
 /// `init::locks` and the local test cluster make one.
 #[derive(Debug)]
 pub struct Started<S> {
     pub settings: S,
+    pub locks: Locks,
     pub handed: Handed,
     pub init: ToInit,
+}
+
+/// How the locks of this process stand. The program says it in the first lines of its log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Locks {
+    /// Landlock, of this version, and the filter of system calls.
+    Closed { landlock: u32 },
+    /// A node of the local test cluster on a system that has neither (macOS, Windows). Whatever it is
+    /// tested for, it is not tested behind its locks.
+    NotOnThisSystem,
+}
+
+impl std::fmt::Display for Locks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Locks::Closed { landlock } => write!(
+                f,
+                "locks: closed (Landlock {landlock}, the filter of system calls)"
+            ),
+            Locks::NotOnThisSystem => write!(
+                f,
+                "locks: OPEN: {} has no Landlock and no filter of system calls",
+                std::env::consts::OS
+            ),
+        }
+    }
 }
 
 /// What init opened for the program.

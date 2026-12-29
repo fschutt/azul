@@ -294,8 +294,8 @@ fn node_toml_text(extra: &str) -> String {
 /// control token's renewal go through) against the REAL consumer in init (`answer_in`, the function
 /// `answer_node_toml_changes` calls: the sweep of the directory, the refusal for a node.toml that
 /// is not the ESP's, `answer_requests`, which rewrites the node.toml of the ESP and the one in
-/// `/run/azlin`, the hand-over of s3d's copy and the site's release - the files, the hand-over and
-/// the release are the test's own, where init mounts disks), in a
+/// `/run/azlin`, the rights of init's copy and the site's release - the files, the copy and the
+/// release are the test's own, where init mounts disks), in a
 /// directory of the test's own, on the virtual clock of tokio so s3d's 30 s wait for an answer
 /// costs nothing. What s3d asks for is what both node.toml files hold afterwards, key for key; the
 /// words of a refusal reach s3d whole (the operator reads them); an entry s3d planted in the
@@ -310,7 +310,7 @@ fn node_toml_text(extra: &str) -> String {
 async fn config_dir_pair() {
     use crate::init::config::{answer_in, changes_pending_in, refusal, ChangeSite, Source};
     use crate::s3d::admin::{
-        persist, AdminError, ConfigRequest, FirewallChange, Persist, VswitchChange,
+        persist, AdminError, ConfigRequest, Files, FirewallChange, Persist, VswitchChange,
     };
     use azlin_proto::node_toml::{NodeToml, Vswitch};
     use std::path::PathBuf;
@@ -319,15 +319,18 @@ async fn config_dir_pair() {
     /// is asked to do is counted.
     struct Site {
         files: Vec<PathBuf>,
-        handed: usize,
+        kept: usize,
         released: usize,
     }
     impl ChangeSite for Site {
-        fn targets(&mut self) -> Result<Vec<PathBuf>, String> {
-            Ok(self.files.clone())
+        fn targets(&mut self) -> Result<Files, String> {
+            Ok(Files {
+                of_this_release: self.files.clone(),
+                of_others: vec![],
+            })
         }
-        fn hand_over(&mut self) {
-            self.handed += 1;
+        fn keep_copy(&mut self) {
+            self.kept += 1;
         }
         fn release(&mut self) {
             self.released += 1;
@@ -374,8 +377,8 @@ async fn config_dir_pair() {
 
     // one round of init's loop: the question its main loop asks (once the request `id` is there),
     // then the worker's job - init's own `answer_in`, with the files of the test as its targets.
-    // Mutation checks: take `sweep_non_regular`, the refusal or the hand-over out of `answer_in` and
-    // steps 3 to 5 of this test (and `handed` below) fail.
+    // Mutation checks: take `sweep_non_regular`, the refusal or `keep_copy` out of `answer_in` and
+    // steps 3 to 5 of this test (and `kept` below) fail.
     let round = |id: &'static str, source: Option<Source>, targets: Vec<PathBuf>| {
         let requests = requests.clone();
         async move {
@@ -387,20 +390,20 @@ async fn config_dir_pair() {
             }
             let mut site = Site {
                 files: targets,
-                handed: 0,
+                kept: 0,
                 released: 0,
             };
             let answered = answer_in(&requests, source, &mut site);
-            // s3d's copy is handed over once the requests were answered on files, and the site is
+            // init's copy gets its rights once the requests were answered on files, and the site is
             // let go of; a change refused whole for its source touches no disk at all
             match refusal(source) {
                 None => assert_eq!(
-                    (site.handed, site.released),
+                    (site.kept, site.released),
                     (1, 1),
-                    "{id}: s3d's copy handed over and the site let go of"
+                    "{id}: init's copy kept and the site let go of"
                 ),
                 Some(_) => assert_eq!(
-                    (site.handed, site.released),
+                    (site.kept, site.released),
                     (0, 0),
                     "{id}: a refused change touched the disks"
                 ),
@@ -791,31 +794,29 @@ fn firewall_peers_pair() {
     );
 }
 
-// ---- node-toml: the node.toml init installs for s3d and logship --------------------------------
+// ---- node-toml: init's copy of node.toml, and what each program gets of it ----------------------
 
-/// The interface `node-toml`: the REAL producer in init (`install_node_toml_as`, which boot calls
-/// for `/run/azlin/node.toml`, and `hand_to_s3d`, which the rewrite for a change s3d asked for ends
-/// in) against the REAL consumers: s3d's `load_node_toml` (what `main` starts with) and logship's
-/// `ship_config` on the file read the way its shipper reads it, which names four keys of its own
-/// (`node_id`, `control_token`, `control_url`, `[tls] control_roots`) and reads a file that s3d
-/// refuses. A file init installs is read by both as the values it holds, lies as s3d's user's
-/// read-only file (0400), and s3d's whole view of it is the text again; one s3d refuses is a
-/// configuration fault (78, never a rollback) that logship still finds its token in (that is when
-/// the logs matter); and a control token s3d renewed (the request init answers) is the token both
-/// read afterwards, in a file that is still read-only. Mutation checks, written down for the RUN
-/// step: rename the key `control_token` in `NodeToml` (logship finds no token: step 3), install
-/// with mode 0640 (step 1), return the refused file's fault as 1 (step 4), or leave `hand_to_s3d`
-/// out of the answer to a change (the rewritten file is 0600 root's in step 5).
+/// The interface `node-toml`: the REAL producer in init (`install_node_toml_as`, which boot calls for
+/// `/run/azlin/node.toml`; the answer to a change s3d asked for; `Supervisor::given_now`, what a child
+/// gets on its standard input at each start) against the REAL consumer in the children
+/// (`read_settings`, what `init::locks::begin` reads there). init's copy is its own read-only file
+/// (0400), before and after a change; s3d gets the whole of it but the token of the log shipper; the log
+/// shipper gets its node id, its database and the roots, and never the seed; a node.toml that does not
+/// parse starts no s3d, and the log shipper still gets its token out of it (that is when the logs
+/// matter); and a control token s3d renewed is the one both get afterwards. Mutation checks, written
+/// down for the RUN step: rename the key `control_token` in `NodeToml` (the log shipper finds no token),
+/// install with mode 0640 (step 1), or leave `keep_for_init` out of the answer to a change (the
+/// rewritten file is 0600 in step 4).
 #[test]
 fn node_toml_pair() {
-    use crate::contract::exit::{code_of, EX_CONFIG};
+    use crate::contract::started::{read_settings, LogDatabase, LogSettings, StoreSettings};
     use crate::init::install_node_toml_as;
-    use crate::init::logship::{ship_config, ShipConfig};
-    use crate::s3d::admin::{answer_requests, ConfigRequest};
-    use azlin_proto::node_toml::{Net, NodeToml};
+    use crate::init::supervisor::Supervisor;
+    use crate::s3d::admin::{answer_requests, ConfigRequest, Files};
+    use azlin_proto::node_toml::{LogsToml, Net, NodeToml};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    // a node.toml with everything logship reads by name, and some of what only s3d reads
+    // a node.toml with everything the log shipper is given, and some of what only s3d is
     let mut n = NodeToml::parse(&node_toml_text("")).expect("a minimal node.toml");
     n.node_id = 41;
     n.control_token = "eyJ.the.token".into();
@@ -839,54 +840,65 @@ fn node_toml_pair() {
         rustix::process::getuid().as_raw(),
         rustix::process::getgid().as_raw(),
     );
-    let logship_reads = |path: &std::path::Path| -> Option<ShipConfig> {
-        let text = crate::util::safe_fs::read_regular_string(path, 1 << 20).expect("logship reads");
-        ship_config(&text)
+    let is_inits_alone = || {
+        let meta = std::fs::metadata(&path).expect("it is there");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o400);
+        assert_eq!((meta.uid(), meta.gid()), me);
+    };
+    let disks = ["/data/azlin-data0".to_string()];
+    let s3d_gets = || -> Result<StoreSettings, String> {
+        let (given, _) = Supervisor::s3d(at, &disks).given_now()?;
+        Ok(read_settings(&given[..]).expect("s3d reads what init gives it"))
+    };
+    let logship_gets = || -> LogSettings {
+        let (given, _) = Supervisor::logship(at)
+            .given_now()
+            .expect("the log shipper has settings");
+        read_settings(&given[..]).expect("the log shipper reads what init gives it")
     };
 
-    // 1. init installs it; it lies as s3d's user's read-only file
+    // 1. init installs it; it lies as init's own read-only file, and s3d gets the whole of it
     install_node_toml_as(at, &text, me).expect("init installs node.toml");
-    let meta = std::fs::metadata(&path).expect("it is there");
-    assert_eq!(meta.permissions().mode() & 0o777, 0o400);
-    assert_eq!((meta.uid(), meta.gid()), me);
+    is_inits_alone();
     assert_eq!(std::fs::read_to_string(&path).expect("reads"), text);
+    let s3d = s3d_gets().expect("s3d is started");
+    assert_eq!(s3d.node.to_toml(), text, "s3d's settings are the file");
+    assert_eq!(s3d.data_dirs, [PathBuf::from("/data/azlin-data0")]);
 
-    // 2. s3d takes the whole of it
-    let s3d = crate::s3d::load_node_toml(&path).expect("s3d takes what init installed");
-    assert_eq!(s3d.to_toml(), text, "s3d's view of the file is the file");
-
-    // 3. logship finds its keys, the same values s3d has
-    let cfg = logship_reads(&path).expect("logship finds its keys");
+    // 2. the log shipper gets its own part, with the same values
     assert_eq!(
-        cfg,
-        ShipConfig {
+        logship_gets(),
+        LogSettings {
             node_id: 41,
-            token: "eyJ.the.token".into(),
-            control_url: Some("https://control.example.net/".into()),
+            database: LogDatabase::Shared {
+                control_url: Some("https://control.example.net/".into()),
+                token: "eyJ.the.token".to_string().into(),
+            },
             control_roots: n.tls.control_roots.clone(),
         }
     );
-    assert_eq!(cfg.node_id, s3d.node_id);
-    assert_eq!(cfg.token.expose(), s3d.control_token.expose());
+    let given = String::from_utf8(Supervisor::logship(at).given_now().expect("given").0);
+    let given = given.expect("text");
+    let seed = text
+        .lines()
+        .find_map(|l| l.strip_prefix("seed = "))
+        .expect("a seed")
+        .trim_matches('"');
+    assert!(!given.contains(seed), "the log shipper has the seed");
 
-    // 4. a node.toml s3d refuses (init installs it all the same, so logship can still report): a
-    //    fault of the configuration for s3d, which no rollback counts, and the token for logship
+    // 3. a node.toml that does not parse (init installs it all the same): s3d is not started, and the
+    //    log shipper gets its token
     let broken = format!("{text}\n[net]\niface = 3\n");
     install_node_toml_as(at, &broken, me).expect("init installs a file it cannot parse");
-    let err = crate::s3d::load_node_toml(&path).expect_err("s3d refuses it");
-    assert_eq!(code_of(&err), EX_CONFIG, "{err:#}");
-    let cfg = logship_reads(&path).expect("logship still finds its token");
+    assert!(s3d_gets().is_err());
+    let logs = logship_gets();
     assert_eq!(
-        (cfg.node_id, cfg.token.expose().as_str()),
+        (logs.node_id, logs.database.token().expose().as_str()),
         (41, "eyJ.the.token")
     );
-    assert_eq!(
-        cfg.control_url.as_deref(),
-        Some("https://control.example.net/")
-    );
 
-    // 5. the good file again, and a control token s3d renewed: init answers the request, and both
-    //    read the new one from a file that is still s3d's user's and read-only
+    // 4. the good file again, and a control token s3d renewed: init answers the request, and both get
+    //    the new one out of a file that is still init's alone
     install_node_toml_as(at, &text, me).expect("init installs node.toml");
     let requests = dir.path().join("config");
     std::fs::create_dir(&requests).expect("the request directory");
@@ -900,30 +912,33 @@ fn node_toml_pair() {
         serde_json::to_vec(&renew).expect("a request"),
     )
     .expect("s3d leaves the request");
-    assert_eq!(
-        answer_requests(&requests, std::slice::from_ref(&path), None),
-        1
-    );
+    assert_eq!(answer_requests(&requests, &Files::only(&path), None), 1);
     assert_eq!(
         std::fs::read_to_string(requests.join("r1.done")).expect("init answered"),
         "1 file(s)"
     );
-    crate::init::hand_to_s3d(at, me).expect("init gives the rewritten file to s3d");
-    let meta = std::fs::metadata(&path).expect("it is there");
+    crate::init::keep_for_init(at, me).expect("the rewritten file is init's");
+    is_inits_alone();
+    let s3d = s3d_gets().expect("s3d is started");
+    assert_eq!(s3d.node.control_token.expose(), "eyJ.renewed");
+    let logs = logship_gets();
+    assert_eq!(logs.database.token().expose(), "eyJ.renewed");
+    assert_eq!(logs.node_id, 41, "the rest of the file stays");
+
+    // 5. a node.toml with a token for the log: each program gets its own and not the other's
+    n.logs = Some(LogsToml {
+        address: "libsql://logs.example.net".into(),
+        token: "eyJ.for.the.log".to_string().into(),
+    });
+    install_node_toml_as(at, &n.to_toml(), me).expect("init installs node.toml");
+    assert_eq!(s3d_gets().expect("s3d is started").node.logs, None);
     assert_eq!(
-        (meta.permissions().mode() & 0o777, meta.uid(), meta.gid()),
-        (0o400, me.0, me.1)
+        logship_gets().database,
+        LogDatabase::Own {
+            address: "libsql://logs.example.net".into(),
+            token: "eyJ.for.the.log".to_string().into(),
+        }
     );
-    assert_eq!(
-        crate::s3d::load_node_toml(&path)
-            .expect("s3d takes the rewritten file")
-            .control_token
-            .expose(),
-        "eyJ.renewed"
-    );
-    let cfg = logship_reads(&path).expect("logship finds its keys");
-    assert_eq!(cfg.token.expose(), "eyJ.renewed");
-    assert_eq!(cfg.node_id, 41, "the rest of the file stays");
 }
 
 // ---- log-ring: the lines init keeps, the lines logship ships ------------------------------------
@@ -959,8 +974,9 @@ fn log_ring_pair() {
     };
     let root = tempfile::tempdir().expect("a temp dir");
     let tmp_root = root.path().join("run").join("log");
-    let data = root.path().join("data");
-    let disk_root = data.join("azlin-data0").join(ring::DISK_DIR);
+    // where init binds the ring of the data disk azlin-data0 for the log shipper
+    let disks = root.path().join("ring");
+    let disk_root = disks.join("azlin-data0");
 
     // 1. an earlier boot on the disk, and this one on tmpfs, with a line no plain text holds
     let mut old = Store::open(&disk_root, "boot-old", 1 << 20).expect("the disk ring opens");
@@ -980,7 +996,7 @@ fn log_ring_pair() {
         .expect("boot.json is written");
 
     // 2. what logship finds: both boots, the running one by tmpfs, its lines whole and in order
-    let roots = ring_roots_in(&tmp_root, &data);
+    let roots = ring_roots_in(&tmp_root, &disks);
     assert_eq!(roots, [tmp_root.clone(), disk_root.clone()]);
     assert_eq!(current_boot_in(&tmp_root).as_deref(), Some("boot-new"));
     let (map, order) = boots_in(&roots);
@@ -1673,99 +1689,70 @@ fn mkfs_pair() {
 
 // ---- children: the processes init starts and the lines they print --------------------------------
 
-/// The interface `children`: the REAL producer in init (`Supervisor`: the command line it starts
-/// s3d and logship with, the environment it gives them, `set_data_dirs` for the disks mounted
-/// since boot) against the REAL consumers in the children (s3d's `parse_args`, logship's
-/// `node_toml_of`, the log level `level_of` reads from the environment variable) and, the other
-/// way, the lines the children print (the logger's `format_line`, logship's `say_line`, the
-/// `error_line` a role that ended in an error says) against init's reading of them
-/// (`parse::s3d_level`, the level a child's line gets in the ring). The command line the
-/// supervisor builds is one s3d's parser takes, with the node.toml and the data directories the
-/// supervisor was given, in their order, and again after the disks mounted since boot were told to
-/// it; logship's is the node.toml it reads; the roles are the words of `contract::roles`, which
-/// the binary's `main` dispatches on; the environment holds s3d's HOME and the variable the log
-/// level is read from; and every level a child prints is the level init files the line under,
-/// whatever the line says (a message with the word ERROR in it is not an error). Mutation checks,
-/// written down for the RUN step: spell `--data-dir` as `--data-dirs` in `args_for` (s3d refuses
-/// the command line), put the level after the text in `format_line` (every line is info), or
-/// start `Supervisor::logship` without `--node-toml` (logship reads init's copy: only the path
-/// assertion of step 2 goes red - the default is the same file - so the test uses another path).
+/// The interface `children`: the REAL producer in init (`Supervisor::given_now`: what it writes to the
+/// standard input of s3d and logship, `set_data_dirs` for the disks mounted since boot) against the REAL
+/// consumer in the children (`read_settings`) and, the other way, the lines the children print (the
+/// logger's `format_line`, logship's `say_line`, the `error_line` a role that ended in an error says)
+/// against init's reading of them (`parse::s3d_level`, the level a child's line gets in the ring). s3d
+/// gets the data directories the supervisor was given, in their order, and again after the disks mounted
+/// since boot were told to it; each program refuses the settings of the other; and every level a child
+/// prints is the level init files the line under, whatever the line says (a message with the word ERROR
+/// in it is not an error). The way over a real process is tested in `tests/locks.rs`. Mutation checks,
+/// written down for the RUN step: rename `data_dirs` in what init writes (s3d refuses the settings), or
+/// put the level after the text in `format_line` (every line is info).
 #[test]
 fn children_pair() {
     use crate::contract::exit::error_line;
-    use crate::contract::files::NODE_TOML;
-    use crate::contract::roles;
-    use crate::init::logship::{node_toml_of, say_line};
+    use crate::contract::started::{read_settings, LogSettings, StoreSettings};
+    use crate::init::logship::say_line;
     use crate::init::parse::s3d_level;
     use crate::init::supervisor::Supervisor;
-    use crate::util::logging::{format_line, level_of, LOG_ENV};
+    use crate::util::logging::format_line;
     use azlin_proto::units::UnixSecs;
-    use log::{Level, LevelFilter};
+    use log::Level;
     use std::path::PathBuf;
 
-    // 1. s3d: the command line init starts it with is one its parser takes, whole
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = dir.path().join("node.toml");
+    std::fs::write(&file, node_toml_text("log_level = \"debug\"\n")).expect("a node.toml");
+    let node_toml = file.to_str().expect("a path");
+    let given = |to: &Supervisor| to.given_now().expect("node.toml reads").0;
+
+    // 1. s3d: node.toml and the data disks that are mounted when it starts
     let dirs: Vec<String> = ["/data/azlin-data0", "/data/azlin-data12"]
         .map(String::from)
         .to_vec();
-    let mut s3d = Supervisor::s3d(NODE_TOML, &dirs);
-    let (role, rest) = s3d.command_line().split_first().expect("a role first");
-    assert_eq!(role, roles::S3D);
-    let args = crate::s3d::parse_args(rest).expect("s3d takes the command line init builds");
-    assert_eq!(args.node_toml, PathBuf::from(NODE_TOML));
-    assert_eq!(
-        args.data_dirs,
-        dirs.iter().map(PathBuf::from).collect::<Vec<_>>()
-    );
-    assert!(!args.fast_raft, "a test flag in a production command line");
-    assert_eq!(
-        args.max_volume_bytes,
-        crate::s3d::store::DEFAULT_MAX_VOLUME,
-        "a test flag in a production command line"
-    );
-    // a disk mounted since boot reaches the next start, in its place, and node.toml stays
+    let mut s3d = Supervisor::s3d(node_toml, &dirs);
+    let disks_of = |s3d: &Supervisor| -> Vec<PathBuf> {
+        let settings: StoreSettings = read_settings(&given(s3d)[..]).expect("s3d reads them");
+        assert_eq!(settings.node.node_id, 7);
+        settings.data_dirs
+    };
+    let paths = |of: &[String]| of.iter().map(PathBuf::from).collect::<Vec<_>>();
+    assert_eq!(disks_of(&s3d), paths(&dirs));
+    // a disk mounted since boot reaches the next start, in its place
     let more = vec![
         dirs[0].clone(),
         "/data/azlin-data3".to_string(),
         dirs[1].clone(),
     ];
     s3d.set_data_dirs(&more);
-    let (role, rest) = s3d.command_line().split_first().expect("a role first");
-    assert_eq!(role, roles::S3D);
-    let args = crate::s3d::parse_args(rest).expect("s3d takes the command line after the disks");
-    assert_eq!(args.node_toml, PathBuf::from(NODE_TOML));
-    assert_eq!(
-        args.data_dirs,
-        more.iter().map(PathBuf::from).collect::<Vec<_>>()
-    );
+    assert_eq!(disks_of(&s3d), paths(&more));
     // a node with no data disk yet
-    let none = Supervisor::s3d(NODE_TOML, &[]);
-    let args = crate::s3d::parse_args(&none.command_line()[1..]).expect("s3d takes it");
-    assert!(args.data_dirs.is_empty());
+    assert!(disks_of(&Supervisor::s3d(node_toml, &[])).is_empty());
 
-    // 2. logship reads the node.toml it was given, a path of its own as well as init's copy
-    for path in [NODE_TOML, "/boot/azlin/other-node.toml"] {
-        let logship = Supervisor::logship(path);
-        let (role, rest) = logship.command_line().split_first().expect("a role first");
-        assert_eq!(role, roles::LOGSHIP);
-        assert_eq!(node_toml_of(rest), PathBuf::from(path));
-    }
+    // 2. each program refuses the settings of the other: a start in the wrong role reads no secret
+    let logship = Supervisor::logship(node_toml);
+    read_settings::<LogSettings>(&given(&logship)[..]).expect("the log shipper reads them");
+    assert!(read_settings::<LogSettings>(&given(&s3d)[..]).is_err());
+    assert!(read_settings::<StoreSettings>(&given(&logship)[..]).is_err());
 
-    // 3. the environment: s3d's own HOME, and the variable the log level is read from
-    let env = Supervisor::child_env();
-    let var = |name: &str| {
-        env.iter()
-            .find(|(k, _)| *k == name)
-            .map(|(_, v)| v.as_str())
-    };
-    assert_eq!(var("HOME"), Some(crate::contract::files::S3D_HOME));
-    assert_eq!(var("PATH"), Some("/"), "a PATH that finds no program");
+    // 3. the level of the log comes with the settings: the environment is empty
+    let settings: StoreSettings = read_settings(&given(&s3d)[..]).expect("s3d reads them");
     assert_eq!(
-        env.len(),
-        3,
-        "nothing else: the kernel's parameters stay out"
+        settings.node.log_level,
+        azlin_proto::node_toml::LogLevel::Debug
     );
-    let level = var(LOG_ENV).expect("the log level is given to the child");
-    assert_eq!(level_of(Some(level)), LevelFilter::Info);
 
     // 4. the lines they print: the level init files each under is the level it was printed at
     for (printed, filed) in [

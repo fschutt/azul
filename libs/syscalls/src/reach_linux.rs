@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io,
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+        fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
         unix::fs::OpenOptionsExt,
     },
     path::{Path, PathBuf},
@@ -57,7 +57,10 @@ pub enum NotClosed {
     /// The process has this many threads. The lock holds for the thread that closes it and for those that it starts, so the others would stay outside.
     Threads(usize),
     /// The kernel has this version, and the caller asked for a later one.
-    TooOld { version: u32, wanted: u32 },
+    TooOld {
+        version: u32,
+        wanted: u32,
+    },
     /// A folder or file of the list.
     Place(PathBuf, io::Error),
     System(Step, io::Error),
@@ -148,6 +151,9 @@ fn made(plan: &Plan, version: u32) -> Result<OwnedFd, NotClosed> {
                 if unsafe { libc::syscall(libc::SYS_landlock_add_rule, list.as_raw_fd(), BELOW, &raw const rule, 0u32) } != 0 {
                     return Err(not(io::Error::last_os_error()));
                 }
+                // The handle stays open for the life of the program. The kernel ties the rule to the inode, and /proc makes a new inode for a file that it
+                // forgot when memory ran short: /proc/meminfo would then be closed, just when a program asks how much is left. An open handle keeps it.
+                let _ = place.into_raw_fd();
             }
             Rule::Port { port, rights } => {
                 let rule = Port { allowed: *rights, port: u64::from(*port) };

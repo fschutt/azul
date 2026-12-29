@@ -1,8 +1,9 @@
 //! Root's operations in a tree s3d owns (REVIEW28 B7-10, X-AR4-29; ARCH28 RF33 stage 5).
 //!
-//! Some of init's directories belong to s3d: the log ring on a data disk (`<mount>/.azlin-log`, the
-//! mount's root is chowned to s3d) and the request directories under `/run/azlin` (`config`, `disks`,
-//! `next`, ...). s3d can rename them, replace what is in them and plant a symlink there at any
+//! Some of init's directories belong to s3d: the request directories under `/run/azlin` (`config`,
+//! `disks`, `next`, ...). The log ring on a data disk (`<mount>/.azlin-log`) is init's, in a folder where
+//! s3d makes files of its own ([`super::data_disk`]); on a disk of an earlier release that folder was
+//! s3d's. s3d can rename its own directories, replace what is in them and plant a symlink there at any
 //! moment - while init, root, creates and removes files in them by PATH. A check before the call
 //! (`real_dir`, `is_dir && !is_symlink`) and the call are two steps, and a path is resolved again at
 //! every one: the ring's segment was opened with `create + append` and followed a symlink s3d had
@@ -121,6 +122,11 @@ impl Beneath {
     /// Where the tree is (for messages).
     pub fn path(&self) -> &Path {
         &self.base
+    }
+
+    /// The user the tree's root belongs to.
+    pub fn owner(&self) -> io::Result<u32> {
+        Ok(fs::fstat(&self.dir).map_err(errno)?.st_uid)
     }
 
     /// The directory `rel` inside the tree, as a tree of its own. A symlink anywhere on the way is

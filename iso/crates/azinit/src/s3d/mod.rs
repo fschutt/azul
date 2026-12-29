@@ -69,6 +69,9 @@ use self::ec::Layout;
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
 use crate::contract::exit::Fault;
+#[cfg(feature = "local")]
+use crate::contract::started::{Handed, Settings, ToInit};
+use crate::contract::started::{Started, StoreSettings};
 use crate::util::now;
 use crate::util::serve;
 
@@ -163,13 +166,13 @@ impl Intervals {
     }
 }
 
-/// Set once, by [`main_local`], before the node starts: this process is a node of the local test
+/// Set once, by [`begin_local`], before the node starts: this process is a node of the local test
 /// cluster. Nothing else sets it, so a program that links this crate for its other parts (AzCtl)
 /// stays a release build in its own process.
 #[cfg(feature = "local")]
 static LOCAL_NODE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
-/// What this process runs as: [`BUILD`], and in a node of the local test cluster ([`main_local`])
+/// What this process runs as: [`BUILD`], and in a node of the local test cluster ([`begin_local`])
 /// [`BuildKind::Dev`].
 #[must_use]
 pub fn kind() -> BuildKind {
@@ -186,8 +189,8 @@ pub fn dev_build() -> bool {
     matches!(kind(), BuildKind::Dev)
 }
 
-/// The node.toml s3d read at start, for `/admin/status` `node_toml`: the security suite checks
-/// that it is one the guest cannot change (ARCH27 K9-3: it read a field nothing wrote).
+/// The node.toml this node's settings come from, for `/admin/status` `node_toml`: the security suite
+/// checks that it is one the guest cannot change (ARCH27 K9-3: it read a field nothing wrote).
 pub static NODE_TOML_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// The control URL a node uses, for s3d and for init's log shipping alike: the compiled-in one, or
@@ -1651,10 +1654,12 @@ impl Node {
 
 // ---- startup --------------------------------------------------------------------------------------------
 
-/// `azinit s3d`'s command line.
+/// How a node is started, beside its node.toml. Under init: with the data disks that are mounted, and
+/// the rest as in production. In the local test cluster and in tests: from the command line.
 #[derive(Debug, Clone)]
 pub struct Args {
-    /// `--node-toml`: the node.toml to read.
+    /// `--node-toml`: where the settings come from. Under init that is init's copy, which this program
+    /// cannot read; in the local test cluster it reads and rewrites the file.
     pub node_toml: PathBuf,
     /// `--data-dir`, once per data disk. The first holds meta.db and the caches.
     pub data_dirs: Vec<PathBuf>,
@@ -1681,15 +1686,19 @@ impl Args {
 
 /// The flags only a dev build takes (REVIEW28 X-AR4-11): a release binary took them as well, so a
 /// node of production could be started with the tests' Raft timing or tiny volumes.
+#[cfg(any(test, feature = "local"))]
 const TEST_FLAGS: [&str; 2] = ["--fast-raft", "--max-volume-bytes"];
 
 /// The command line as this process takes it ([`kind`]).
+#[cfg(test)]
 pub(crate) fn parse_args(args: &[String]) -> anyhow::Result<Args> {
     parse_args_for(args, kind())
 }
 
 /// The command line as a build of `kind` takes it: a release build refuses [`TEST_FLAGS`] by name
-/// (both halves are tested in one run).
+/// (both halves are tested in one run). The image's s3d has none: init gives it its settings
+/// ([`StoreSettings`]).
+#[cfg(any(test, feature = "local"))]
 fn parse_args_for(args: &[String], kind: BuildKind) -> anyhow::Result<Args> {
     let mut out = Args {
         node_toml: PathBuf::from("/boot/azlin/node.toml"),
@@ -1783,38 +1792,160 @@ pub fn local_node_ok(cfg: &NodeToml) -> Result<(), String> {
     Ok(())
 }
 
-/// [`main`] as a node of the local test cluster, in a process of its own: what `azctl dev up`
-/// starts. The whole process then runs as a [`BuildKind::Dev`] node.
+/// Which nodes a program starts from a command line.
+#[cfg(feature = "local")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalNodes {
+    /// Those of the test cluster on this computer: what the program that ships starts.
+    OfThisComputer,
+    /// Any: a dev build, for the suites.
+    Any,
+}
+
+#[cfg(feature = "local")]
+impl LocalNodes {
+    /// What this build starts ([`BUILD`]).
+    #[must_use]
+    pub const fn as_built() -> LocalNodes {
+        match BUILD {
+            BuildKind::Dev => LocalNodes::Any,
+            BuildKind::Release => LocalNodes::OfThisComputer,
+        }
+    }
+}
+
+/// A node of the local test cluster that has read its settings, opened the sockets of its door and
+/// closed its locks ([`begin_local`]).
+#[cfg(feature = "local")]
+#[derive(Debug)]
+pub struct LocalNode {
+    args: Args,
+    started: Started<StoreSettings>,
+}
+
+/// The command line and the node.toml of a node of the local test cluster, checked. Nothing is opened
+/// or closed yet.
 ///
 /// # Errors
-/// Process 1 (the image's init never runs this), a node.toml that is not of this computer alone
-/// ([`local_node_ok`]), and what [`main`] returns.
+/// Process 1 (the image's init never runs this), a wrong command line, a node.toml that does not
+/// read, or one that is not of this computer alone ([`local_node_ok`]) while `which` asks for it.
 #[cfg(feature = "local")]
-pub async fn main_local(args: Vec<String>) -> anyhow::Result<i32> {
+fn read_local(args: &[String], which: LocalNodes) -> anyhow::Result<(Args, NodeToml)> {
     anyhow::ensure!(
         std::process::id() != 1,
         "a node of the local test cluster never runs as a server's first process"
     );
-    let a = parse_args_for(&args, BuildKind::Dev)?;
+    let a = parse_args_for(args, BuildKind::Dev)?;
     let cfg = load_node_toml(&a.node_toml)?;
-    local_node_ok(&cfg).map_err(|e| {
-        Fault::config(format!(
-            "{}: {e}: this program runs nodes of the local test cluster only",
-            a.node_toml.display()
-        ))
-    })?;
+    match which {
+        LocalNodes::Any => {}
+        LocalNodes::OfThisComputer => local_node_ok(&cfg).map_err(|e| {
+            Fault::config(format!(
+                "{}: {e}: this program runs nodes of the local test cluster only",
+                a.node_toml.display()
+            ))
+        })?,
+    }
+    Ok((a, cfg))
+}
+
+/// The start of a node of the local test cluster, in a process of its own: what `azctl dev up`
+/// starts. It does what init and `init::locks::begin` do for a node of the image: the settings, the
+/// sockets, and on Linux the locks. Call it in the first lines of `main`, with one thread, before the
+/// runtime. The whole process then runs as a [`BuildKind::Dev`] node.
+///
+/// # Errors
+/// What [`read_local`] refuses, a port that is not free, and a lock that does not close
+/// ([`Fault::Locks`]).
+#[cfg(feature = "local")]
+pub fn begin_local(args: &[String], which: LocalNodes) -> anyhow::Result<LocalNode> {
+    let (a, cfg) = read_local(args, which)?;
+    let native = match &cfg.native {
+        None => Vec::new(),
+        Some(native) => crate::util::native_sockets::open(native).map_err(|e| {
+            Fault::environment(format!("UDP port {} of [native]: {e}", native.port))
+        })?,
+    };
+    let handed = Handed { native };
+    let settings = StoreSettings {
+        data_dirs: a.data_dirs.clone(),
+        ..StoreSettings::of(&cfg, &[])
+    };
+    settings
+        .check(&handed)
+        .map_err(|why| anyhow::anyhow!("the sockets of this node: {why}"))?;
+    #[cfg(target_os = "linux")]
+    let locks = crate::init::locks::close_local(&cfg, &local_folders(&a, &cfg)?)?;
+    #[cfg(not(target_os = "linux"))]
+    let locks = crate::contract::started::Locks::NotOnThisSystem;
     let _ = LOCAL_NODE.set(());
-    main_with(a, cfg).await
+    Ok(LocalNode {
+        args: a,
+        started: Started {
+            settings,
+            locks,
+            handed,
+            init: ToInit::Nobody,
+        },
+    })
 }
 
-pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
-    let a = parse_args(&args)?;
-    let cfg = load_node_toml(&a.node_toml)?;
-    main_with(a, cfg).await
+/// The folders a node of the local test cluster writes in: that of its node.toml, which it rewrites, and
+/// those around its disks, since a disk that is added later is a folder beside the others. Each is made
+/// when it is missing.
+#[cfg(all(feature = "local", target_os = "linux"))]
+fn local_folders(a: &Args, cfg: &NodeToml) -> anyhow::Result<Vec<PathBuf>> {
+    let disks = a.data_dirs.iter().cloned();
+    let disks = disks.chain(cfg.data_dirs.iter().map(PathBuf::from));
+    let disks = disks.chain(cfg.meta.dir.iter().map(PathBuf::from));
+    let mut folders = Vec::new();
+    for path in std::iter::once(a.node_toml.clone()).chain(disks) {
+        let path = std::path::absolute(&path)?;
+        let Some(around) = path.parent().map(PathBuf::from) else {
+            anyhow::bail!("{} lies in no folder", path.display());
+        };
+        std::fs::create_dir_all(&around)
+            .map_err(|e| Fault::environment(format!("{}: {e}", around.display())))?;
+        folders.push(around);
+    }
+    folders.sort();
+    folders.dedup();
+    Ok(folders)
 }
 
-/// [`main`] with its command line and its node.toml read: what was checked is what runs.
-async fn main_with(a: Args, mut cfg: NodeToml) -> anyhow::Result<i32> {
+/// A node of the local test cluster, from [`begin_local`] on.
+///
+/// # Errors
+/// What [`main`] returns.
+#[cfg(feature = "local")]
+pub async fn main_local(node: LocalNode) -> anyhow::Result<i32> {
+    main_with(node.args, node.started).await
+}
+
+/// `azinit s3d` under init, from `init::locks::begin` on: its settings read, its locks closed, its
+/// sockets there.
+///
+/// # Errors
+/// The start failed ([`start`]). `contract::exit` has the codes.
+pub async fn main(started: Started<StoreSettings>) -> anyhow::Result<i32> {
+    let a = Args {
+        node_toml: PathBuf::from(crate::contract::files::NODE_TOML),
+        data_dirs: started.settings.data_dirs.clone(),
+        fast_raft: false,
+        max_volume_bytes: store::DEFAULT_MAX_VOLUME,
+    };
+    main_with(a, started).await
+}
+
+/// [`main`] and [`main_local`]: what was checked is what runs.
+async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i32> {
+    let Started {
+        settings: StoreSettings { node: mut cfg, .. },
+        locks,
+        // the sockets of the door for `azlin/1`, and the line to init: both stay open while the node runs
+        handed: _handed,
+        init: _init,
+    } = started;
     let _ = NODE_TOML_PATH.set(a.node_toml.display().to_string());
     let name = format!("n{}", cfg.node_id);
     crate::util::logging::init(
@@ -1822,6 +1953,7 @@ async fn main_with(a: Args, mut cfg: NodeToml) -> anyhow::Result<i32> {
         crate::util::logging::level_for(cfg.log_level),
         true,
     );
+    log::info!(target: "azlin::locks", "{locks}");
     // R05: the shard store's volume and index files and every S3 connection need more than the
     // inherited 1024 (under init, PID 1 raised the hard limit already)
     match crate::util::raise_nofile(crate::util::NOFILE) {
@@ -5496,7 +5628,7 @@ mod tests {
         )
     }
 
-    /// A program that links the node (AzCtl) is not one: only [`main_local`] makes its own process
+    /// A program that links the node (AzCtl) is not one: only [`begin_local`] makes its own process
     /// a node of the local test cluster, and it refuses a node.toml that reaches further.
     #[cfg(feature = "local")]
     #[test]
@@ -5545,16 +5677,18 @@ mod tests {
     /// The role the shipped program runs asks that question: a node.toml that reaches further starts
     /// nothing and does not make this process a dev node.
     #[cfg(feature = "local")]
-    #[tokio::test]
-    async fn the_shipped_node_role_refuses_a_node_toml_that_reaches_further() {
+    #[test]
+    fn the_shipped_node_role_refuses_a_node_toml_that_reaches_further() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.toml");
         let mut cfg = start_cfg();
         cfg.bind = Some("0.0.0.0".into());
         cfg.control_url = Some("libsql://127.0.0.1:9?tls=0".into());
         std::fs::write(&path, cfg.to_toml()).unwrap();
-        let args = vec!["--node-toml".to_string(), path.display().to_string()];
-        let why = main_local(args).await.unwrap_err().to_string();
+        let args = ["--node-toml".to_string(), path.display().to_string()];
+        let why = read_local(&args, LocalNodes::OfThisComputer)
+            .unwrap_err()
+            .to_string();
         assert!(
             why.contains("nodes of the local test cluster only"),
             "{why}"

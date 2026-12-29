@@ -3,7 +3,7 @@ use super::*;
 fn reach() -> Reach {
     Reach {
         places: vec![reads("/run/ring"), reads_if_there("/sys/block"), writes("/data")],
-        tcp: Tcp { listens: vec![443], connects: vec![443, 7000] },
+        tcp: Tcp { listens: vec![443], connects: Connects::To(vec![443, 7000]) },
         udp: Udp { listens: vec![7001], sends: Sends::To(vec![53]) },
     }
 }
@@ -28,7 +28,9 @@ fn a_place_gets_what_is_named_and_never_the_right_to_start_a_program() {
     assert_eq!(of("/run/ring"), Some((0b1100, Missing::IsAFault)));
     assert_eq!(of("/sys/block"), Some((0b1100, Missing::IsPassedOver)));
     let (data, _) = of("/data").unwrap();
-    for (closed, bit) in [("start a program", 0), ("a device", 6), ("a socket", 9), ("a disk as a device", 11), ("the calls of a device", 15), ("connect to a socket", 16)] {
+    for (closed, bit) in
+        [("start a program", 0), ("a device", 6), ("a socket", 9), ("a disk as a device", 11), ("the calls of a device", 15), ("connect to a socket", 16)]
+    {
         assert_eq!(data & (1 << bit), 0, "{closed}");
         assert_ne!(plan.files & (1 << bit), 0, "the kernel is told to look at it: {closed}");
     }
@@ -77,8 +79,18 @@ fn a_server_for_quic_answers_to_any_port_and_still_opens_only_its_own() {
 
 #[test]
 fn a_program_that_names_nothing_reaches_nothing() {
-    let nothing = Reach { places: vec![], tcp: Tcp { listens: vec![], connects: vec![] }, udp: Udp { listens: vec![], sends: Sends::To(vec![]) } };
+    let nothing =
+        Reach { places: vec![], tcp: Tcp { listens: vec![], connects: Connects::To(vec![]) }, udp: Udp { listens: vec![], sends: Sends::To(vec![]) } };
     let plan = plan(&nothing, WITH_UDP);
     assert_eq!(plan.rules, []);
     assert_eq!((plan.files, plan.ports, plan.outside), (0x1_FFFF, 0b1111, 0b11));
+}
+
+#[test]
+fn a_node_of_a_test_cluster_connects_to_any_port_and_still_opens_only_its_own() {
+    let mut reach = reach();
+    reach.tcp.connects = Connects::ToAnyPort;
+    let made = plan(&reach, WITH_UDP);
+    assert_eq!(made.ports, 0b1101);
+    assert_eq!(ports(&made), [(443, 1), (7001, 4), (53, 8), (0, 4)]);
 }

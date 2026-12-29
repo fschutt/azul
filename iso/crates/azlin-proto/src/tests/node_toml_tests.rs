@@ -158,3 +158,23 @@ fn the_log_level_has_five_words() {
     }
     assert!(with("log_level = \"verbose\"\n").is_err());
 }
+
+#[test]
+fn a_change_is_carried_into_the_node_toml_of_another_release() {
+    let before = "control_token = \"a\"\nlog_level = \"info\"\n[firewall]\nenabled = true\n[vswitch]\nvlan_id = 4000\n";
+    let after = "control_token = \"b\"\nlog_level = \"debug\"\n[firewall]\nenabled = false\nadmin_from = [\"198.51.100.7/32\"]\n";
+    let other = "control_token = \"a\"\nof_that_release = 1\n[firewall]\nenabled = true\n[vswitch]\nvlan_id = 4000\n";
+    let made = carry_over(other, before, after).unwrap();
+    let got: toml::Table = made.text.parse().unwrap();
+    let want: toml::Table =
+        "control_token = \"b\"\nof_that_release = 1\n[firewall]\nenabled = false\n"
+            .parse()
+            .unwrap();
+    assert_eq!(got, want);
+    let mut left_out = made.left_out;
+    left_out.sort();
+    assert_eq!(left_out, ["firewall.admin_from", "log_level"]);
+    assert_eq!(carry_over(other, before, before).unwrap().left_out, [""; 0]);
+    let why = carry_over("control_token = \"secret", before, after).unwrap_err();
+    assert!(!why.contains("secret"), "{why}");
+}

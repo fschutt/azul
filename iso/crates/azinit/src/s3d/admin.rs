@@ -9,9 +9,10 @@
 //! Where node.toml lives decides how a change is persisted ([`Persist`]):
 //! - process mode (`dev up`): `s3d` rewrites its `--node-toml` file itself;
 //! - the image: `s3d` runs as uid 1000 and cannot write the ESP, so it leaves a [`ConfigRequest`] in
-//!   [`CONFIG_DIR`]; `init` rewrites `azlin/node.toml` on the volumes that hold THIS node's file
+//!   [`CONFIG_DIR`]; `init` rewrites the node.toml on the volumes that hold THIS node's file
 //!   (read-write only while it does; a node.toml of another node's disk is never written) and
-//!   `/run/azlin/node.toml` ([`answer_requests`]) and answers `<id>.done` or `<id>.failed`.
+//!   `/run/azlin/node.toml` ([`answer_requests`]) and answers `<id>.done` or `<id>.failed`. A volume
+//!   can hold a node.toml for each release ([`Files`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
@@ -155,23 +156,75 @@ pub fn request_id() -> String {
 /// node.toml and a request are small: read at most this much.
 const SMALL_FILE: u64 = 64 * 1024;
 
+/// The node.toml files a change goes into.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Files {
+    /// Those of the running release, which knows every name of a change. init's own copy, which this boot
+    /// goes by, is the last.
+    pub of_this_release: Vec<PathBuf>,
+    /// Those of a release in another slot, which a rollback would start. They get only what they have a
+    /// name for ([`azlin_proto::node_toml::carry_over`]).
+    pub of_others: Vec<PathBuf>,
+}
+
+impl Files {
+    /// One file, of the running release.
+    pub fn only(path: impl Into<PathBuf>) -> Files {
+        Files {
+            of_this_release: vec![path.into()],
+            of_others: Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.of_this_release.len() + self.of_others.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn all(&self) -> impl Iterator<Item = &PathBuf> {
+        self.of_others.iter().chain(&self.of_this_release)
+    }
+}
+
 /// Every target with `req` applied, all or nothing (K3-7): all texts are made before the first
 /// file is written, and every new file is written and synced on its ESP before the first is renamed
 /// ([`crate::util::durable::replace_all`]), so an ESP that does not take the write leaves every
 /// node.toml as it was, and the 409 the caller answers holds: nothing changed. Mode 0600, because
 /// node.toml holds the seed. Should a rename itself fail after others, the old texts are put back.
-fn apply_all(targets: &[PathBuf], req: &ConfigRequest) -> Result<usize, String> {
+fn apply_all(targets: &Files, req: &ConfigRequest) -> Result<usize, String> {
     use crate::util::durable::{replace_all, DurableFile};
-    let mut texts = Vec::new();
-    for t in targets {
-        let text = crate::util::safe_fs::read_regular_string(t, SMALL_FILE)
-            .map_err(|e| format!("{}: {e}", t.display()))?;
+    let read = |t: &PathBuf| {
+        crate::util::safe_fs::read_regular_string(t, SMALL_FILE)
+            .map_err(|e| format!("{}: {e}", t.display()))
+    };
+    let mut of_this = Vec::new();
+    for t in &targets.of_this_release {
+        let text = read(t)?;
         let new = req.apply(&text)?;
-        texts.push((DurableFile::secret(t), text, new));
+        of_this.push((DurableFile::secret(t), text, new));
     }
-    if texts.is_empty() {
+    let Some((_, before, after)) = of_this.last() else {
         return Err("no node.toml to change".into());
+    };
+    let mut texts = Vec::new();
+    for t in &targets.of_others {
+        let text = read(t)?;
+        let new = azlin_proto::node_toml::carry_over(&text, before, after)
+            .map_err(|e| format!("{}: {e}", t.display()))?;
+        if !new.left_out.is_empty() {
+            log::warn!(
+                target: "azlin::persist",
+                "{}: the release this node.toml is for may not know {}: left out",
+                t.display(),
+                new.left_out.join(", ")
+            );
+        }
+        texts.push((DurableFile::secret(t), text, new.text));
     }
+    texts.append(&mut of_this);
     let new: Vec<(&DurableFile, &[u8])> = texts
         .iter()
         .map(|(f, _, new)| (f, new.as_bytes()))
@@ -197,7 +250,7 @@ fn apply_all(targets: &[PathBuf], req: &ConfigRequest) -> Result<usize, String> 
 /// Persists `req` where node.toml lives; returns once it is written (or why not).
 pub async fn persist(target: &Persist, req: &ConfigRequest) -> Result<(), AdminError> {
     match target {
-        Persist::File(path) => apply_all(std::slice::from_ref(path), req)
+        Persist::File(path) => apply_all(&Files::only(path), req)
             .map(|_| ())
             .map_err(AdminError::CannotPersist),
         Persist::Init(dir) => ask_init(dir, req).await,
@@ -256,7 +309,7 @@ async fn ask_init(dir: &Path, req: &ConfigRequest) -> Result<(), AdminError> {
 /// `init`'s side: answers every request in `dir` by rewriting each of `targets` (this node's node.toml
 /// on the ESPs that hold it, and `/run/azlin/node.toml`), or, with `refuse`, by refusing all of them.
 /// Returns how many requests it answered.
-pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) -> usize {
+pub fn answer_requests(dir: &Path, targets: &Files, refuse: Option<&str>) -> usize {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return 0;
     };
@@ -317,8 +370,8 @@ pub fn answer_requests(dir: &Path, targets: &[PathBuf], refuse: Option<&str>) ->
 /// DURABLE27 round 2: the staging files a crash of an earlier init left beside each node.toml
 /// (each replace stages in a file of its own, so nothing overwrites one); the side ESPs are only
 /// mounted while init answers, so they go here, before the change is written.
-fn remove_node_toml_leftovers(targets: &[PathBuf]) {
-    for t in targets {
+fn remove_node_toml_leftovers(targets: &Files) {
+    for t in targets.all() {
         let dir = t
             .parent()
             .filter(|d| !d.as_os_str().is_empty())
@@ -557,6 +610,49 @@ impl AdminToken {
 mod tests {
     use super::*;
 
+    /// Two files of the running release.
+    fn both(first: &Path, second: &Path) -> Files {
+        Files {
+            of_this_release: vec![first.into(), second.into()],
+            of_others: vec![],
+        }
+    }
+
+    /// A node.toml of the release in the other slot: it has a name this release does not know, and lacks
+    /// one that this release sets. It gets the new token, keeps the rest, and still starts after a
+    /// rollback.
+    #[test]
+    fn the_node_toml_of_another_release_gets_only_the_names_it_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let of_this = dir.path().join("node.toml");
+        let common = "node_id = 7\nseed = \"base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ncontrol_token = \"old\"\n";
+        std::fs::write(&of_this, common).unwrap();
+        let of_other = dir.path().join("other.toml");
+        std::fs::write(&of_other, format!("{common}a_name_of_that_release = 3\n")).unwrap();
+        let req = ConfigRequest {
+            id: "r1".into(),
+            control_token: Some("new".into()),
+            admin_token_set_at: Some(9),
+            ..Default::default()
+        };
+        let files = Files {
+            of_this_release: vec![of_this.clone()],
+            of_others: vec![of_other.clone()],
+        };
+        assert_eq!(apply_all(&files, &req), Ok(2));
+        assert_eq!(read(&of_this).admin_token_set_at, Some(9));
+        let other: toml::Table = std::fs::read_to_string(&of_other).unwrap().parse().unwrap();
+        assert_eq!(other["control_token"].as_str(), Some("new"));
+        assert_eq!(other["a_name_of_that_release"].as_integer(), Some(3));
+        assert!(!other.contains_key("admin_token_set_at"));
+        // without a file of the running release there is no change to take over
+        let only_others = Files {
+            of_this_release: vec![],
+            of_others: vec![of_other],
+        };
+        assert!(apply_all(&only_others, &req).is_err());
+    }
+
     /// init (root) answers requests s3d left in its directory. A symlink s3d planted where the
     /// answer goes must not be written through, and a request that is a link is refused.
     #[cfg(unix)]
@@ -568,7 +664,10 @@ mod tests {
         std::fs::write(&victim, b"keep").unwrap();
         std::os::unix::fs::symlink(&victim, dir.path().join("r1.failed")).unwrap();
         std::fs::write(dir.path().join("r1.json"), b"{}").unwrap();
-        assert_eq!(answer_requests(dir.path(), &[], Some("refused")), 1);
+        assert_eq!(
+            answer_requests(dir.path(), &Files::default(), Some("refused")),
+            1
+        );
         assert_eq!(
             std::fs::read(&victim).unwrap(),
             b"keep",
@@ -578,7 +677,7 @@ mod tests {
         assert_eq!(answer, "refused");
         // a request that is a link to a file elsewhere is not read
         std::os::unix::fs::symlink(&victim, dir.path().join("r2.json")).unwrap();
-        assert_eq!(answer_requests(dir.path(), &[], None), 1);
+        assert_eq!(answer_requests(dir.path(), &Files::default(), None), 1);
         let why = std::fs::read_to_string(dir.path().join("r2.failed")).unwrap();
         assert!(!why.contains("keep") && !why.is_empty(), "{why}");
     }
@@ -595,7 +694,7 @@ mod tests {
             format!("{{\"id\":\"r1\",\"admin_token_set_at\":\"{secret}\"}}"),
         )
         .unwrap();
-        assert_eq!(answer_requests(dir.path(), &[], None), 1);
+        assert_eq!(answer_requests(dir.path(), &Files::default(), None), 1);
         let why = std::fs::read_to_string(dir.path().join("r1.failed")).unwrap();
         assert!(why.starts_with("not a request"), "{why}");
         assert!(!why.contains(secret), "{why}");
@@ -682,7 +781,7 @@ mod tests {
             admin_token_set_at: Some(1_700_000_000),
             ..Default::default()
         };
-        let r = apply_all(&[first.clone(), second.clone()], &req);
+        let r = apply_all(&both(&first, &second), &req);
         assert!(!stage_fault_waits(&second), "the fault never fired");
         assert!(r.is_err(), "{r:?}");
         assert_eq!(
@@ -698,7 +797,7 @@ mod tests {
             .any(|e| crate::util::durable::is_staging(&e.file_name().to_string_lossy()));
         assert!(!staged, "a staged file stayed");
         // once the ESP takes writes the same change lands on both
-        assert_eq!(apply_all(&[first.clone(), second.clone()], &req), Ok(2));
+        assert_eq!(apply_all(&both(&first, &second), &req), Ok(2));
         assert_eq!(read(&first).admin_token_sha256, Some(hash("new")));
         assert_eq!(read(&second).admin_token_sha256, Some(hash("new")));
     }
@@ -727,7 +826,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            answer_requests(requests.path(), std::slice::from_ref(&target), None),
+            answer_requests(requests.path(), &Files::only(&target), None),
             1
         );
         assert!(requests.path().join("r1.done").exists());
@@ -756,7 +855,7 @@ mod tests {
         std::fs::write(&request, serde_json::to_vec(&req).unwrap()).unwrap();
         let ops = crate::util::durable::record(|| {
             assert_eq!(
-                answer_requests(requests.path(), std::slice::from_ref(&target), None),
+                answer_requests(requests.path(), &Files::only(&target), None),
                 1
             );
         });
@@ -811,7 +910,7 @@ mod tests {
             admin_token_set_at: Some(1_700_000_000),
             ..Default::default()
         };
-        let r = apply_all(&[first.clone(), second.clone()], &req);
+        let r = apply_all(&both(&first, &second), &req);
         assert!(!rename_fault_waits(&second), "the fault never fired");
         let why = r.expect_err("the second rename failed");
         assert!(why.contains("after 1 file(s) were replaced"), "{why}");
@@ -1225,7 +1324,7 @@ mod tests {
         let run = dir.path().join("run");
         std::fs::create_dir_all(&esp).unwrap();
         std::fs::create_dir_all(&run).unwrap();
-        let targets = vec![node_toml(&esp, "old"), node_toml(&run, "old")];
+        let targets = both(&node_toml(&esp, "old"), &node_toml(&run, "old"));
         // init's loop, played by a thread
         let (dir2, targets2) = (requests.clone(), targets.clone());
         let init = std::thread::spawn(move || {
@@ -1256,7 +1355,12 @@ mod tests {
         let dir2 = requests.clone();
         let init = std::thread::spawn(move || {
             for _ in 0..100 {
-                if answer_requests(&dir2, &[], Some("node.toml came from QEMU's fw_cfg")) > 0 {
+                if answer_requests(
+                    &dir2,
+                    &Files::default(),
+                    Some("node.toml came from QEMU's fw_cfg"),
+                ) > 0
+                {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(50));

@@ -1032,6 +1032,22 @@ impl NodeToml {
     }
 }
 
+/// Whose node.toml it is. It reads from the file of any release: the names this one does not know do not
+/// count.
+#[derive(Debug, Deserialize)]
+pub struct Named {
+    pub node_id: u64,
+    pub seed: Seed,
+}
+
+impl Named {
+    /// # Errors
+    /// `s` is no TOML, or the number or the seed is missing or does not read.
+    pub fn parse(s: &str) -> Result<Named, ParseError> {
+        toml::from_str(s).map_err(|e: toml::de::Error| de_error(s, &e))
+    }
+}
+
 /// A TOML error in `s` as [`ParseError`]: where it is and what is wrong, never the text around
 /// it nor a value it quotes (node.toml holds the seed and the control token, ARCH27 K11-1, RF10:
 /// a value of the wrong type is named by serde with the value).
@@ -1095,6 +1111,69 @@ pub fn remove_key(text: &str, key: &str) -> Result<String, String> {
     let out = toml::to_string_pretty(&table).map_err(|e| e.to_string())?;
     NodeToml::parse(&out).map_err(|e| format!("not a node.toml any more: {e}"))?;
     Ok(out)
+}
+
+/// What [`carry_over`] made of a node.toml.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarriedOver {
+    pub text: String,
+    /// The names that changed and are not in it, such as `vswitch` or `firewall.admin_from`.
+    pub left_out: Vec<String>,
+}
+
+/// `text`, the node.toml of another release, with what changed between `before` and `after`, two states
+/// of the node.toml of the running release. Example: a new `control_token` goes into the file of the
+/// release that a rollback would start.
+///
+/// Only names that `text` has are set or taken away. A release refuses a name that it does not know, and
+/// this one cannot tell which names those are.
+///
+/// # Errors
+/// One of the three is no TOML.
+pub fn carry_over(text: &str, before: &str, after: &str) -> Result<CarriedOver, String> {
+    let mut into = table_of(text)?;
+    let mut left_out = Vec::new();
+    carry(
+        &mut into,
+        &table_of(before)?,
+        &table_of(after)?,
+        "",
+        &mut left_out,
+    );
+    Ok(CarriedOver {
+        text: toml::to_string_pretty(&into).map_err(|e| e.to_string())?,
+        left_out,
+    })
+}
+
+/// [`carry_over`] for one section, whose names begin with `path`.
+fn carry(
+    into: &mut toml::Table,
+    before: &toml::Table,
+    after: &toml::Table,
+    path: &str,
+    left_out: &mut Vec<String>,
+) {
+    use toml::Value;
+    for (name, new) in after {
+        let old = before.get(name);
+        if old == Some(new) {
+            continue;
+        }
+        let at = format!("{path}{name}");
+        match (into.get_mut(name), new) {
+            (None, _) => left_out.push(at),
+            (Some(Value::Table(into)), Value::Table(new)) => {
+                let none = toml::Table::new();
+                let old = old.and_then(Value::as_table).unwrap_or(&none);
+                carry(into, old, new, &format!("{at}."), left_out);
+            }
+            (Some(place), new) => *place = new.clone(),
+        }
+    }
+    for name in before.keys().filter(|name| !after.contains_key(*name)) {
+        into.remove(name);
+    }
 }
 
 #[cfg(test)]

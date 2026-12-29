@@ -371,9 +371,41 @@ pub fn host_of(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
+/// The port a client of `url` connects to: the one it names, else 80 for `http` and 443 for every other
+/// scheme (`https`, `libsql`). None when a port stands there that is no number.
+pub fn port_of(url: &str) -> Option<u16> {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    // the colons inside of `[2001:db8::1]` are no ports
+    let after_the_address = host.rsplit_once(']').map_or(host, |(_, rest)| rest);
+    match after_the_address.split_once(':') {
+        Some((_, port)) => port.parse().ok(),
+        None if scheme.eq_ignore_ascii_case("http") => Some(80),
+        None => Some(443),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_port_of_a_url_is_the_named_one_or_that_of_its_scheme() {
+        for (url, port) in [
+            ("libsql://db.example.com", Some(443)),
+            ("https://db.example.com/a:7/b", Some(443)),
+            ("http://127.0.0.1", Some(80)),
+            ("libsql://127.0.0.1:8080?tls=0", Some(8080)),
+            ("http://user:pw@[2001:db8::1]:8443/x", Some(8443)),
+            ("https://[2001:db8::1]/x", Some(443)),
+            ("db.example.com:9000", Some(9000)),
+            ("https://db.example.com:nine", None),
+            ("https://db.example.com:70000", None),
+        ] {
+            assert_eq!(port_of(url), port, "{url}");
+        }
+    }
 
     #[test]
     fn the_host_of_a_url_is_lower_case_without_port_user_or_brackets() {
