@@ -52,8 +52,8 @@ pub enum Ours {
     /// They all count. In a shared folder two people have written at the same time. On a storage that takes one entry after the other the
     /// server has shown two histories, and the person has to know.
     Count,
-    /// The older ones count, and nothing says why the storage does not have them. That is the same as [`Ours::Count`]. A later one does not
-    /// count any more, and neither does what came after that.
+    /// Some of them count, up to this one, and nothing says why the storage does not have them. That is the same as [`Ours::Count`]. The
+    /// others do not count any more: they are false, or were built on a false one.
     CountUpTo {
         /// The newest one that counts.
         last: LogPoint,
