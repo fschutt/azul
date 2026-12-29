@@ -1132,7 +1132,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Facts { server, result, at } => {
             let look = VersionsLook { server: server.clone(), at, facts: result.map(|f| *f) };
             // the saved version follows the server: the Overview reads it before the first look of a run
-            let found = look.facts.as_ref().ok().and_then(|facts| facts.stalwart).map(|version| format!("stalwart {version}"));
+            let found = crate::ws_versions::stalwart_of(&look).map(|version| format!("stalwart {version}"));
             let saved = ws.workspace.server_mut(&server).map(|entry| &mut entry.install.version);
             let save = match (saved, found) {
                 (Some(saved), Some(found)) if saved.as_deref().and_then(upgrade::parse_version) != upgrade::parse_version(&found) => {

@@ -620,6 +620,7 @@ fn of_access(act: &AccessAct) -> Wants {
         AccessAct::Look
         | AccessAct::Successor(_)
         | AccessAct::Choose { .. }
+        | AccessAct::EndsAt { .. }
         | AccessAct::TakeStranger { .. }
         | AccessAct::Allow(_)
         | AccessAct::TakeForeign { .. }
