@@ -252,8 +252,17 @@ pub fn blank_table() -> Seen<Digest> {
     Seen::Known(Digest::of(&vec![0; both]))
 }
 
-/// The serial number of a disk, or what stands for it. `None` when it has none of its own, and only its place is left.
-fn own_identity(of: &Path) -> Option<Identity> {
+/// The number of a disk.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Own {
+    Serial(String),
+    WorldWide(String),
+    None,
+    /// The disk may have one: reading it ended with an error.
+    NotRead,
+}
+
+fn own_number(of: &Path) -> Own {
     let numbers = [
         attribute(&of.join("serial")),
         attribute(&of.join("device/serial")),
@@ -261,10 +270,9 @@ fn own_identity(of: &Path) -> Option<Identity> {
     ];
     for number in numbers {
         match number {
-            Read::Known(number) => return Some(Identity::Serial(number)),
+            Read::Known(number) => return Own::Serial(number),
             Read::NotThere => {}
-            // the disk may have one, and then its place alone would tell the person less than there is to know
-            Read::NotKnown(_) => return Some(Identity::NotRead),
+            Read::NotKnown(_) => return Own::NotRead,
         }
     }
     let ids = [
@@ -272,7 +280,9 @@ fn own_identity(of: &Path) -> Option<Identity> {
         attribute(&of.join("device/wwid")),
     ];
     // the kernel answers with an error for a disk that has none
-    ids.into_iter().find_map(known).map(Identity::WorldWide)
+    ids.into_iter()
+        .find_map(known)
+        .map_or(Own::None, Own::WorldWide)
 }
 
 /// The name of a partition stands in a list of `KEY=value` lines.
@@ -298,7 +308,7 @@ struct Around {
     /// `None` when the kernel does not say it.
     users: Option<Users>,
     /// The numbers that more than one disk has.
-    shared: BTreeSet<Identity>,
+    shared: BTreeSet<Own>,
 }
 
 pub fn known<T>(read: Read<T>) -> Option<T> {
@@ -330,32 +340,35 @@ impl Machine<'_> {
     }
 
     /// What a disk is, by its own number when no other disk has it, and by its place otherwise.
-    fn identity(&self, of: &Path, shared: &BTreeSet<Identity>) -> Identity {
-        let place = || self.place(of);
-        let identity = match own_identity(of) {
-            None => place().map(Identity::Place),
-            Some(own) if !shared.contains(&own) => Some(own),
-            Some(Identity::Serial(number) | Identity::WorldWide(number)) => {
-                place().map(|place| Identity::Shared { number, place })
+    fn identity(&self, of: &Path, shared: &BTreeSet<Own>) -> Identity {
+        let own = own_number(of);
+        let is_shared = shared.contains(&own);
+        let place = self.place(of);
+        let identity = match own {
+            Own::Serial(number) if !is_shared => Some(Identity::Serial(number)),
+            Own::WorldWide(number) if !is_shared => Some(Identity::WorldWide(number)),
+            Own::Serial(number) | Own::WorldWide(number) => {
+                place.map(|place| Identity::Shared { number, place })
             }
-            Some(Identity::Place(_) | Identity::Shared { .. } | Identity::NotRead) => None,
+            Own::None => place.map(Identity::Place),
+            Own::NotRead => place.map(Identity::Unread),
         };
         identity.unwrap_or(Identity::NotRead)
     }
 
     /// The numbers that more than one disk has.
-    fn shared(&self, disks: &[String]) -> BTreeSet<Identity> {
+    fn shared(&self, disks: &[String]) -> BTreeSet<Own> {
         let (mut once, mut shared) = (BTreeSet::new(), BTreeSet::new());
         let folders = disks.iter().map(|name| self.block(name));
         // a RAID has no number of its own, and what is written on it says nothing about a disk
         for folder in folders.filter(|folder| folder.join("device").exists()) {
-            match own_identity(&folder) {
-                Some(own @ (Identity::Serial(_) | Identity::WorldWide(_))) => {
+            match own_number(&folder) {
+                own @ (Own::Serial(_) | Own::WorldWide(_)) => {
                     if !once.insert(own.clone()) {
                         shared.insert(own);
                     }
                 }
-                Some(Identity::Place(_) | Identity::Shared { .. } | Identity::NotRead) | None => {}
+                Own::None | Own::NotRead => {}
             }
         }
         shared
@@ -473,7 +486,7 @@ impl Machine<'_> {
         Some(disks)
     }
 
-    fn identities_below(&self, name: &str, shared: &BTreeSet<Identity>) -> Option<Vec<Identity>> {
+    fn identities_below(&self, name: &str, shared: &BTreeSet<Own>) -> Option<Vec<Identity>> {
         let mut disks: Vec<Identity> = self
             .disks_below(name, 0)?
             .iter()
@@ -488,7 +501,7 @@ impl Machine<'_> {
         &self,
         name: &str,
         holds: &Content,
-        shared: &BTreeSet<Identity>,
+        shared: &BTreeSet<Own>,
     ) -> Option<(Use, Option<End>)> {
         let device = self.block(name);
         let folders = known(names(&device))?;
@@ -528,7 +541,7 @@ impl Machine<'_> {
     /// Goes from one device to all that lie on it, and collects what uses them. `holds` is what this program found on the device itself.
     fn uses(
         &self,
-        (users, shared): (&Users, &BTreeSet<Identity>),
+        (users, shared): (&Users, &BTreeSet<Own>),
         folder: &Path,
         holds: &Content,
         deep: usize,
