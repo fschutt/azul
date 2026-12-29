@@ -121,17 +121,16 @@ impl Refused {
             Refused::Stranger => forbidden(WhyForbidden::Stranger),
             Refused::NotProven => forbidden(WhyForbidden::NotProven),
             Refused::Expired => forbidden(WhyForbidden::Expired),
-            // the protocol has no word yet for an account that takes no writes
-            Refused::OutOfScope | Refused::Unpaid | Refused::ReadOnly => {
-                forbidden(WhyForbidden::Role)
-            }
+            Refused::OutOfScope => forbidden(WhyForbidden::Role),
+            Refused::Unpaid => forbidden(WhyForbidden::Unpaid),
+            Refused::ReadOnly => forbidden(WhyForbidden::ReadOnly),
             Refused::Shut => Revoked {
                 what: WhatRevoked::Account,
             }
             .into(),
             Refused::Missing(what) => NotFound { what }.into(),
-            Refused::NotReadable => again(WHILE, WhyWait::Questions),
-            Refused::NotNow => again(MOMENT, WhyWait::Questions),
+            Refused::NotReadable => again(WHILE, WhyWait::Node),
+            Refused::NotNow => again(MOMENT, WhyWait::Node),
             Refused::TooFast { seconds } => {
                 let wait = Wait::new(seconds.saturating_mul(1_000).max(Wait::LEAST));
                 again(wait.unwrap_or(LONGEST), WhyWait::Questions)
@@ -140,7 +139,7 @@ impl Refused {
             Refused::Busy => match List::new(Vec::new()) {
                 Some(others) => Overloaded { others }.into(),
                 // an empty list of the others is allowed, so this is never reached
-                None => again(MOMENT, WhyWait::Questions),
+                None => again(MOMENT, WhyWait::Node),
             },
             Refused::OldMap { newest } => MapStale { epoch: newest }.into(),
             Refused::NoMap => NotReady { wait: WHILE }.into(),

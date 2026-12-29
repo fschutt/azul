@@ -20,7 +20,14 @@ fn repository(name: &str) -> ObjectName {
     }
 }
 
-/// The three keys as they stand in the plan. RED when somebody changes one: every object that a server has
+fn drop(request: u8, drop: u8) -> ObjectName {
+    ObjectName::Drop {
+        request: RequestId::from_bytes([request; 16]),
+        drop: DropId::from_bytes([drop; 16]),
+    }
+}
+
+/// The keys as they stand in the plan. RED when somebody changes one: every object that a server has
 /// would be at another place than the one where it is looked for.
 #[test]
 fn the_places_are_those_of_the_plan() {
@@ -33,6 +40,10 @@ fn the_places_are_those_of_the_plan() {
     let place = Place::object(&account, &space, &repository("log/00a7-3f9c"));
     assert_eq!(place.bucket().as_str(), a);
     assert_eq!(place.key(), format!("s/{s}/.azlin/meta/log/00a7-3f9c"));
+    let place = Place::object(&account, &space, &drop(0xD1, 0xD2));
+    assert_eq!(place.bucket().as_str(), a);
+    let (request, dropped) = ("d1".repeat(16), "d2".repeat(16));
+    assert_eq!(place.key(), format!("s/{s}/.azlin/drop/{request}/{dropped}"));
     let place = Place::head(&account, &space);
     assert_eq!(place.bucket().as_str(), a);
     assert_eq!(place.key(), format!("s/{s}/.azlin/head"));
@@ -72,6 +83,7 @@ fn a_key_leads_back_to_its_name() {
         (ObjectClass::Pack, pack(0xB7)),
         (ObjectClass::Repository, repository("log/1-a")),
         (ObjectClass::Repository, repository("checkpoint.3")),
+        (ObjectClass::Drop, drop(0xD1, 0xD2)),
     ] {
         let shelf = Shelf::of(&account, &space, class);
         let key = shelf.key(&name);

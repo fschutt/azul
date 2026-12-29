@@ -4,6 +4,7 @@
 //!  bucket  <account, 32 digits>
 //!  key     s/<space>/p/<2 digits>/<32 digits>      a pack
 //!          s/<space>/.azlin/meta/<name>            a part of the repository
+//!          s/<space>/.azlin/drop/<request>/<drop>  a file that came in through a file request
 //!          s/<space>/.azlin/head                   the head
 //! ```
 //!
@@ -14,7 +15,7 @@
 use azlin_content::pack::storage_key;
 use azlin_content::PackId;
 use azlin_regbase::{AccountId, SpaceId};
-use azlin_wire::ids::{ObjectName, RepositoryName};
+use azlin_wire::ids::{DropId, ObjectName, RepositoryName, RequestId};
 use azlin_wire::verbs::ObjectClass;
 
 /// The bucket of an account.
@@ -74,6 +75,9 @@ fn key_of(space: &SpaceId, name: &ObjectName) -> String {
         ObjectName::Repository { name } => {
             format!("{}{name}", before(space, ObjectClass::Repository))
         }
+        ObjectName::Drop { request, drop } => {
+            format!("{}{request}/{drop}", before(space, ObjectClass::Drop))
+        }
     }
 }
 
@@ -82,6 +86,7 @@ fn before(space: &SpaceId, class: ObjectClass) -> String {
     match class {
         ObjectClass::Pack => format!("s/{space}/p/"),
         ObjectClass::Repository => format!("s/{space}/.azlin/meta/"),
+        ObjectClass::Drop => format!("s/{space}/.azlin/drop/"),
     }
 }
 
@@ -136,10 +141,21 @@ impl Shelf {
                 let name = RepositoryName::parse(rest).ok()?;
                 ObjectName::Repository { name }
             }
+            ObjectClass::Drop => {
+                let (request, drop) = rest.split_once('/')?;
+                ObjectName::Drop {
+                    request: RequestId::from_bytes(sixteen(request)?),
+                    drop: DropId::from_bytes(sixteen(drop)?),
+                }
+            }
         };
         // one object has one key: `p/00/abab..` is not the place of the pack `abab..`
         (key_of(&self.space, &name) == key).then_some(name)
     }
+}
+
+fn sixteen(digits: &str) -> Option<[u8; 16]> {
+    azlin_proto::hex_decode(digits)?.try_into().ok()
 }
 
 #[cfg(test)]
