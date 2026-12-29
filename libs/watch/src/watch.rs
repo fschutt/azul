@@ -337,8 +337,26 @@ pub struct Watch {
     beats: u64,
     has_changed: bool,
     last: Last,
-    /// The shortest time that reading the connection tables took. Longer readings include waiting for the processor.
-    tables_cost: Duration,
+    tables_costs: Costs,
+}
+
+/// How long the last few readings of the connection tables took.
+#[derive(Default)]
+struct Costs(VecDeque<Duration>);
+
+impl Costs {
+    /// One reading that waited for the processor among short ones does not count. Many long ones do: somebody opened a hundred thousand sockets.
+    const HELD: usize = 5;
+
+    fn put(&mut self, cost: Duration) {
+        self.0.truncate(Costs::HELD - 1);
+        self.0.push_front(cost);
+    }
+
+    /// How long after the last reading the next one comes. Before the first one nobody knows what it takes, so it counts as long.
+    fn pause(&self) -> u64 {
+        tables_after(self.0.iter().min().copied().unwrap_or(Duration::MAX))
+    }
 }
 
 /// When something was done last, in milliseconds.
@@ -426,7 +444,7 @@ impl Watch {
             beats: 0,
             has_changed: true,
             last: Last::default(),
-            tables_cost: Duration::MAX,
+            tables_costs: Costs::default(),
             places,
             proc,
             setup,
@@ -610,12 +628,12 @@ impl Watch {
         }
         self.read_dirty(now);
         let mut news = self.look_at_processes(now);
-        if now.saturating_sub(self.last.tables) >= tables_after(self.tables_cost) {
+        if now.saturating_sub(self.last.tables) >= self.tables_costs.pause() {
             self.last.tables = now;
             let begun = Instant::now();
             self.look_at_ports(now);
             news.extend(self.look_at_connections(now));
-            self.tables_cost = self.tables_cost.min(begun.elapsed());
+            self.tables_costs.put(begun.elapsed());
         }
         news.extend(self.look_at_walls(now));
         if now.saturating_sub(self.last.machine) >= MACHINE_MS {

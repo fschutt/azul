@@ -90,17 +90,18 @@ fn rows(path: &Path, each: &mut dyn FnMut(&str) -> Go) {
             Ok(count) => count,
         };
         held.extend_from_slice(&piece[..count]);
-        while let Some(end) = held.iter().position(|byte| *byte == b'\n') {
-            let line = String::from_utf8_lossy(&held[..end]).into_owned();
-            held.drain(..=end);
+        // the lines that are whole, all at once: the rest of the piece is moved to the front once and not after each line
+        let whole = held.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
+        for line in held[..whole].split_inclusive(|byte| *byte == b'\n') {
             if std::mem::take(&mut is_first) {
                 continue;
             }
-            match each(&line) {
+            match each(String::from_utf8_lossy(line).trim_end_matches('\n')) {
                 Go::On => {}
                 Go::Enough => return,
             }
         }
+        held.drain(..whole);
         if held.len() > 4_096 {
             return;
         }

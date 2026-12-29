@@ -718,6 +718,22 @@ fn tables_that_cost_much_are_read_less_often() {
 }
 
 #[test]
+fn tables_that_became_long_are_read_less_often_also_when_they_were_short_at_the_start() {
+    let mut costs = Costs::default();
+    assert_eq!(costs.pause(), TABLES_MS);
+    let mut after = |ms: u64| {
+        costs.put(Duration::from_millis(ms));
+        costs.pause()
+    };
+    assert_eq!(after(0), 0);
+    // one reading that waited for the processor
+    assert_eq!([after(40), after(0)], [0, 0]);
+    // from now on each one takes 5 ms: the short one is forgotten after five of them
+    assert_eq!([after(5), after(5), after(5), after(5), after(5)], [0, 0, 0, 0, 1_000]);
+    assert_eq!(after(0), 0, "and back at once");
+}
+
+#[test]
 fn one_opening_of_a_marker_file_is_one_alert() {
     let server = Server::new();
     let (mut watch, _) = server.begin(NOW);
