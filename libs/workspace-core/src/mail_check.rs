@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     checks::Level,
     limits::Limits,
+    mail_update_scripts::JOURNAL_FILE,
     ssh::{Output, SshTransport, Target},
     stalwart_plan::{domains_script, mailbox_plan, mailbox_script, parse_domains, parse_secret, sh_quote, values, Secret, StepId, CLI_FUNCTION, PRELUDE},
     stalwart_ssh::{failure, Reach},
@@ -378,8 +379,8 @@ IDS=$(testers) || unknown
 echo "AZ-LEFT=$(printf '%s\n' "$IDS" | grep -c . || true)"
 "#;
 
-/// No test beside an update that is not ended.
-const NO_UPDATE: &str = "if $SUDO test -f @@STATE@@; then echo 'AZ-ERROR=update' >&2; exit 37; fi\n";
+/// No test beside an update that is not ended: the record of an update is on the disk from its first step to its end.
+const NO_UPDATE: &str = "for f in @@RECORDS@@; do if $SUDO test -f \"$f\"; then echo 'AZ-ERROR=update' >&2; exit 37; fi; done\n";
 
 /// The certificate, by the name of the server as everybody finds it. A port that is not reached from here says nothing: a server behind
 /// a router does not reach its own name.
@@ -462,7 +463,7 @@ impl MailCheck<'_> {
         let domains = parse_domains(&listing.stdout, self.limits);
         let id = domains.iter().find(|(_, name)| name.eq_ignore_ascii_case(self.domain)).map(|(id, _)| id.as_str()).ok_or_else(|| NoLook::No(Words::new("azworkspace-mail-no-domain").arg("domain", self.domain)))?;
         let (run, guard) = match purpose {
-            Purpose::New => (random_hex().map_err(NoLook::No)?, format!("{PRELUDE}{}", NO_UPDATE.replace("@@STATE@@", MARKER_FILE))),
+            Purpose::New => (random_hex().map_err(NoLook::No)?, format!("{PRELUDE}{}", NO_UPDATE.replace("@@RECORDS@@", &format!("{JOURNAL_FILE} {MARKER_FILE}")))),
             Purpose::GoesOn(run) if valid_run(run) => (run.to_string(), String::new()),
             Purpose::GoesOn(_) => return Err(NoLook::No(Words::new("azworkspace-upgrade-marker-unreadable"))),
         };

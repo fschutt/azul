@@ -154,6 +154,25 @@ fn a_server_that_does_not_answer_does_not_say_that_the_test_mailboxes_are_gone()
     assert!(said.contains("AZ-LEFT=0"), "{said}");
 }
 
+/// While an update runs, the mail server may be stopped or closed: a test would find faults that are gone a minute later.
+#[cfg(unix)]
+#[test]
+fn no_test_begins_beside_an_update() {
+    let dir = azul_storage::testing::TempDir::new("mail-check-update");
+    let record = dir.path().join("update.json");
+    let script = format!("SUDO=''\n{}echo begun\n", NO_UPDATE.replace("@@RECORDS@@", &format!("{} {}", record.display(), dir.path().join("upgrade.state").display())));
+    assert_eq!(in_sh("", &script), "begun\n");
+    std::fs::write(&record, "{}").unwrap();
+    assert_eq!(in_sh("", &script), "");
+    // the script on the server asks for the file that the update writes
+    let server = Server::new(Sick::Nothing);
+    let _checked = checked(&server, &ALL, &[], 0);
+    let scripts = server.scripts.lock().unwrap();
+    let begin = scripts.iter().find(|script| script.starts_with("# azlin-mail-check:begin")).unwrap();
+    let place = azlin_update_flow::journal::Place::new(std::path::Path::new(crate::mail_update_scripts::FOLDER));
+    assert!(begin.contains(&format!("{}/update.json ", place.folder().display())), "{begin}");
+}
+
 #[test]
 fn a_mailbox_of_a_person_gets_no_test_mail() {
     let server = Server::new(Sick::Nothing);
