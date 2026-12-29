@@ -776,6 +776,7 @@ fn a_month_on_a_locked_drive_counts_from_its_old_period_end_and_keeps_it_locked(
         quota_bytes: azlin_proto::units::ByteSize::gib(1),
         status: status.into(),
         period_until: until.map(azlin_proto::units::UnixSecs::new),
+        recovery_keys: azlin_proto::rowsig::RecoveryKeys::NeverHad,
     };
     let month = azlin_proto::units::Days::new(30).secs();
     let after = |status: &str, until: Option<i64>| {

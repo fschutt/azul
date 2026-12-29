@@ -101,6 +101,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("checkouts", "mac", "text"),
     ("vouchers", "mac", "text"),
     ("issuer_keys", "mac", "text"),
+    // version 11: whether a drive ever had a recovery key, under the drive's MAC (rowsig::RecoveryKeys)
+    ("drives", "had_recovery_key", "integer not null default 0"),
 ];
 
 /// A sentence when this computer's clock differs from the control database's by more than the lead of
