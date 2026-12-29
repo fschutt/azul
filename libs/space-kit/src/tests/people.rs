@@ -235,8 +235,13 @@ fn what_a_service_loses_is_put_back_and_another_account_is_refused() {
     std::fs::rename(dir.path().join("people"), dir.path().join("gone")).unwrap();
     assert!(matches!(laptop.connect(), Err(DriveError::Corrupt { .. })));
     assert!(!dir.path().join("people").exists());
+    // Somebody who does not know the account makes none either while the space of it lies there: the list of the members can still arrive.
+    let stranger = Computer::new(dir.path(), "stranger");
+    assert!(matches!(stranger.connect(), Err(DriveError::NotArrived { .. })));
+    assert!(!dir.path().join("people").exists());
     // Another account lies there.
-    Computer::new(dir.path(), "stranger").connect().unwrap();
+    std::fs::rename(dir.path().join("s"), dir.path().join("gone/s")).unwrap();
+    stranger.connect().unwrap();
     assert!(matches!(laptop.connect(), Err(DriveError::Corrupt { .. })));
 }
 
