@@ -18,6 +18,14 @@ fn the_names_of_a_runner_and_of_the_system_are_in_the_list() {
     }
 }
 
+/// A step that calls azci takes its tools from the store that the machine has set, and not from the public one.
+#[test]
+fn the_azci_of_a_step_finds_the_store_of_tools_of_this_machine() {
+    for name in ["AZCI_TOOLS", "AZCI_SQLITE", "AZCI_MASTER_URL"] {
+        assert!(has(name), "{name}");
+    }
+}
+
 #[test]
 fn no_name_of_the_list_looks_like_a_secret() {
     for name in [OF_THE_SYSTEM, OF_A_BUILD, OF_A_RUNNER, OF_THE_RUN, OF_AZCI].iter().copied().flatten() {
