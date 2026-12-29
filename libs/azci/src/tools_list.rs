@@ -46,6 +46,7 @@ use azul_crypto::sig::VerifyKeys;
 
 use crate::{
     cache_trust,
+    release_files,
     replicate::{field, Row},
     tools,
 };
@@ -187,18 +188,18 @@ pub fn is_signed_text(row: &Row) -> bool {
     (name.ends_with("-install") && matches!(target, "manifest" | "manifest.sig")) || (name == LIST_NAME && matches!(target, "list" | "list.sig"))
 }
 
-/// Programs whose files are named by a signed manifest of their own (`<name>-install`), and which no azci takes by the list.
-static MANIFEST_PROGRAMS: [&str; 2] = ["azproxy", "stalwart"];
-
-/// The list of what a store holds: a `tool` line for each row of `tools` (a row that holds a signed text of its own is left out, and so is one of
-/// [`MANIFEST_PROGRAMS`]), a `module` line for each row of `artifacts`. A row that a line fails to carry is an error that names it.
-pub fn build(tool_rows: &[Row], artifact_rows: &[Row], serial: u64, issued_s: u64) -> Result<List, String> {
+/// The list of what a store holds: a `tool` line for each row of `tools` and a `module` line for each row of `artifacts`. A row that a line
+/// fails to carry is an error that names it.
+///
+/// Two kinds of rows are covered by another signature and get no line: a signed text such as `azci-install manifest`, and the files in
+/// `released`, for example the programs of azci 2026122801, which their signed manifest names (`release_files::signed_by_their_release`).
+pub fn build(tool_rows: &[Row], artifact_rows: &[Row], released: &BTreeSet<release_files::Key>, serial: u64, issued_s: u64) -> Result<List, String> {
     if serial == 0 {
         return Err("the serial of a tools list starts at 1".to_string());
     }
     let mut list = List { serial, issued_s, tools: Vec::new(), modules: Vec::new() };
     let null = serde_json::Value::Null;
-    for row in tool_rows.iter().filter(|row| !is_signed_text(row) && !MANIFEST_PROGRAMS.contains(&field(row, "name"))) {
+    for row in tool_rows.iter().filter(|row| !is_signed_text(row) && !released.contains(&release_files::key(row))) {
         let line = ToolLine {
             name: field(row, "name").to_string(),
             version: field(row, "version").to_string(),
