@@ -17,8 +17,9 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
-    cache::{self, LocalStore, RemoteStore, SshTransport},
-    cache_goprog, cache_helper, cache_help, cache_http, cache_meta, cache_pull, cache_seed, cache_signer, cache_step, cache_store, cache_trust,
+    cache::{self, Copied, LocalStore, Place, RemoteStore, Rule, SshTransport},
+    cache_goprog, cache_helper, cache_help, cache_http, cache_meta, cache_pull, cache_seed, cache_signer, cache_step, cache_store,
+    cache_trust::{self, Trust},
     job::Store,
     node::Node,
     rustc_cache::{self, Config},
@@ -407,7 +408,7 @@ fn summary(args: &[String]) -> Result<u8, String> {
 /// The pool list this machine reads: its epoch and signers, or why there is none.
 fn pool_line(config: &Config) -> String {
     let get = |name: &str| config.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
-    let trust = cache_trust::Trust::from_get(&get, &config.dir);
+    let trust = Trust::from_get(&get, &config.dir);
     match trust.pool() {
         Ok(pool) => format!(
             "pool list: epoch {} (issued at {}{}), {} signers, {} of them must agree: {}",
@@ -584,19 +585,40 @@ fn sync(store: &Store, args: &[String]) -> Result<u8, String> {
     fs::create_dir_all(&control).map_err(|e| format!("{}: {e}", control.display()))?;
     let node = Node::load(store, name)?;
     let remote = RemoteStore::new(Box::new(SshTransport { node, control }));
+    let trust = trust_of(&config);
     let (push, pull) = (args.iter().any(|a| a == "--push"), args.iter().any(|a| a == "--pull"));
     let (push, pull) = if push || pull { (push, pull) } else { (true, true) };
+    let mut refused = 0;
     if pull {
+        if trust.rule_for(Place::Machine) == Rule::Files {
+            say(&format!("the entries of {name} count without a signature here: ci.toml says [cache] peer_trust = \"owner\""));
+        }
         let keys = remote.keys()?;
-        let moved = cache::copy_missing(&remote, &keys, &local, &config.scope)?;
-        say(&format!("pulled {moved} of {} entries from {name}", keys.len()));
+        let copied = cache::pull_missing(&remote, &keys, &local, &trust, &config.scope)?;
+        say(&format!("pulled {} of {} entries from {name}", copied.moved, keys.len()));
+        refused += say_refused(&copied);
     }
     if push {
         let keys = local.keys();
-        let moved = cache::copy_missing(&local, &keys, &remote, &config.scope)?;
-        say(&format!("pushed {moved} of {} entries to {name}", keys.len()));
+        let copied = cache::push_missing(&local, &keys, &remote, &config.scope)?;
+        say(&format!("pushed {} of {} entries to {name}", copied.moved, keys.len()));
+        refused += say_refused(&copied);
     }
-    Ok(0)
+    Ok(u8::from(refused > 0))
+}
+
+/// One line for each entry that did not pass the check, with the crate's key and the reason. Returns how many there are.
+fn say_refused(copied: &Copied) -> usize {
+    for (key, why) in &copied.refused {
+        say(&format!("  {key}: {why}"));
+    }
+    copied.refused.len()
+}
+
+/// The rules of this machine for the entries of others.
+fn trust_of(config: &Config) -> Trust {
+    let get = |name: &str| config.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    Trust::from_get(&get, &config.dir)
 }
 
 fn suggest_command(args: &[String]) -> Result<u8, String> {
@@ -715,7 +737,7 @@ pub fn serve_stdio(args: &[String]) -> Result<(), String> {
     let local = LocalStore::open(&config.dir, config.limit_bytes)?;
     let mut input = Vec::new();
     io::stdin().take(MOST_REQUEST_BYTES).read_to_end(&mut input).map_err(|e| format!("stdin: {e}"))?;
-    let answer = cache::serve(&local, op, rest, &input)?;
+    let answer = cache::serve(&local, &trust_of(&config), op, rest, &input)?;
     let mut out = io::stdout().lock();
     out.write_all(&answer).map_err(|e| format!("stdout: {e}"))?;
     out.flush().map_err(|e| format!("stdout: {e}"))

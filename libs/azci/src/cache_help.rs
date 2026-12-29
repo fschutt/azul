@@ -213,7 +213,7 @@ pub static COMMANDS: [Command; 22] = [
     },
     Command {
         name: "sync",
-        sentence: "Copies the entries that one machine has and the other lacks.",
+        sentence: "Copies the entries that one machine has and the other lacks. Each machine checks what it gets, as in a build.",
         usages: &["NODE", "NODE --push", "NODE --pull", "NODE --dir DIR"],
         positional: (1, 1),
         remote: false,

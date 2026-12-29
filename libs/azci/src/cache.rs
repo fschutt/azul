@@ -25,11 +25,13 @@ use azul_crypto::{
 };
 use serde_json::{json, Value};
 
-use crate::{
-    cache_trust::{Judgement, Trust},
-    node::Node,
-    private,
-};
+use crate::{cache_trust::Trust, node::Node, private};
+
+#[path = "cache_door.rs"]
+mod door;
+
+pub use door::{Admitted, Answer, Place, Rule};
+use door::Question;
 
 /// The format of entries and of the folder layout. Another number is another folder. Format 2 entries name their key,
 /// their crate version, their target and their toolchain, and may carry a signature (see `cache_trust.rs`).
@@ -52,6 +54,8 @@ pub const MOST_BLOB_BYTES: u64 = 1 << 30;
 pub const MOST_ENTRY_BYTES: usize = 1 << 20;
 /// Files of one entry.
 pub const MOST_OUTPUTS: usize = 16;
+/// The longest reason of another machine that is shown, in letters.
+const MOST_REASON: usize = 400;
 /// Keys in one `list` answer.
 const MOST_LISTED: usize = 200_000;
 /// What a store keeps when `df` cannot say how big the disk is.
@@ -62,6 +66,14 @@ const WAITING_FOR_ITS_ENTRY_S: u64 = 600;
 pub const DISK_PERCENT: u64 = 10;
 /// A store adds what it wrote to the count of the folder when it is this part of the limit (a 200th), and when it is dropped.
 const SETTLE_SHARE: u64 = 200;
+/// The folders of the entries and of their files.
+const ENTRIES: &str = "checked-entries";
+const BLOBS: &str = "checked-blobs";
+/// The folders of azci 0.2.0 and before. `azci cache sync` wrote the entries of other machines into them without a check, so what lies there is
+/// removed, and compiled or fetched again.
+const UNCHECKED: [&str; 2] = ["entries", "blobs"];
+/// `azci cache sync` stops after this many refused entries.
+const MOST_REFUSED: usize = 20;
 /// The longest an id is: an algorithm number, a dash and 128 hex digits.
 const MOST_ID_BYTES: usize = 140;
 
@@ -398,28 +410,45 @@ pub fn valid_ecosystem(text: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_lowercase()) && text.len() <= MOST_ECOSYSTEM_BYTES && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
-/// A place that keeps entries and blobs.
+/// What a store said to an entry that was offered to it.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Offered {
+    Taken,
+    /// The other machine checked it and did not take it, for the reason in the line.
+    Refused(String),
+    /// The store takes entries another way: the shared cache on the internet gets them from `azci cache store`.
+    ReadOnly,
+}
+
+/// What a second compile of a crate gave, compared with the entry that is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// The same files: the entry counts one run more.
+    Same,
+    /// Other files: the entry is out of use from here on.
+    Differs,
+}
+
+/// A place that answers for entries and blobs.
 pub trait CacheStore {
     fn label(&self) -> String;
-    /// Whether what it answers is believed as it is. A store that is not (a place on the internet) answers entries that
-    /// must carry a signature of the pool (`cache_trust.rs`); a store on this machine or a node of the owner is.
-    fn trusted(&self) -> bool {
-        true
-    }
-    /// Whether the pool rules judge the entries of this store as soon as a pool list is set; until then the store is believed as it is
-    /// (a node of the owner that answers over ssh).
-    fn judged_by_pool(&self) -> bool {
-        false
-    }
+    /// Where the store is. It decides by which rule its entries are checked ([`Trust::rule_for`]).
+    fn place(&self) -> Place;
     fn entry(&self, key: &str) -> Result<Option<Entry>, String>;
     /// Every entry kept for the key: one per signer in the pool, a single one elsewhere.
     fn entries(&self, key: &str) -> Result<Vec<Entry>, String> {
         Ok(self.entry(key)?.into_iter().collect())
     }
     fn blob(&self, id: &str) -> Result<Option<Vec<u8>>, String>;
-    fn put_blob(&self, id: &str, data: &[u8]) -> Result<(), String>;
-    /// Writes the entry; one with the key is replaced.
-    fn put_entry(&self, key: &str, entry: &Entry) -> Result<(), String>;
+    /// Offers an entry of this machine to the store, the files first. The other side checks it by its own rules.
+    fn offer(&self, _entry: &Admitted<'_>) -> Result<Offered, String> {
+        Ok(Offered::ReadOnly)
+    }
+    /// Says that the entry of `key` is out of use ([`Mark::Differs`]).
+    fn mark_bad(&self, _key: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// Asks the host for the entries of several keys at the same time, so that the lookups that follow one after the other find their answers
     /// ready. A store on this machine and a node over ssh keep this default (they start zero requests); the shared cache on the internet starts one
     /// request for each key, which turns three round trips in a row into one.
@@ -456,7 +485,7 @@ impl Laps {
     }
 }
 
-/// The names the laps of one `fetch_from` go under.
+/// The names the laps of one look at a store go under.
 struct Timing<'a> {
     laps: &'a Laps,
     entries: &'static str,
@@ -465,7 +494,8 @@ struct Timing<'a> {
     digest: &'static str,
 }
 
-/// The store on this machine: `<dir>/v<FORMAT>/entries/<shard>/<key>.json` and `<dir>/v<FORMAT>/blobs/<shard>/<id>`.
+/// The store on this machine: `<dir>/v<FORMAT>/checked-entries/<shard>/<key>.json` and
+/// `<dir>/v<FORMAT>/checked-blobs/<shard>/<id>`.
 /// Only files made here are ever deleted, oldest entries first, when the folder is over its limit.
 pub struct LocalStore {
     root: PathBuf,
@@ -518,7 +548,13 @@ pub struct Usage {
 impl LocalStore {
     pub fn open(dir: &Path, limit_bytes: u64) -> Result<LocalStore, String> {
         let root = dir.join(format!("v{FORMAT}"));
-        for sub in ["entries", "blobs"] {
+        for old in UNCHECKED.map(|name| root.join(name)) {
+            // several azci may start at once: whoever comes second finds the folder gone
+            if old.is_dir() {
+                let _ = fs::remove_dir_all(&old);
+            }
+        }
+        for sub in [ENTRIES, BLOBS] {
             private::make_folder(&root.join(sub)).map_err(|e| io_error(&root.join(sub), &e))?;
         }
         Ok(LocalStore { root, limit_bytes, pending: AtomicU64::new(0) })
@@ -529,11 +565,11 @@ impl LocalStore {
     }
 
     fn entry_path(&self, key: &str) -> PathBuf {
-        self.root.join("entries").join(shard(key)).join(format!("{key}.json"))
+        self.root.join(ENTRIES).join(shard(key)).join(format!("{key}.json"))
     }
 
     fn blob_path(&self, id: &str) -> PathBuf {
-        self.root.join("blobs").join(shard(id)).join(id)
+        self.root.join(BLOBS).join(shard(id)).join(id)
     }
 
     /// The bytes of a file as they lie in the folder, with no check and no removal: a caller that judges the file itself (`cache store
@@ -584,7 +620,7 @@ impl LocalStore {
 
     /// Every entry kept here, read without touching it (a look at the cache is no use of it).
     pub fn read_entries(&self) -> Vec<Entry> {
-        Self::files_of(&self.root.join("entries"))
+        Self::files_of(&self.root.join(ENTRIES))
             .into_iter()
             .take(MOST_LISTED)
             .filter_map(|(path, _, _)| fs::read_to_string(path).ok())
@@ -593,7 +629,7 @@ impl LocalStore {
     }
 
     pub fn keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> = Self::files_of(&self.root.join("entries"))
+        let mut keys: Vec<String> = Self::files_of(&self.root.join(ENTRIES))
             .into_iter()
             .filter_map(|(path, _, _)| path.file_stem().and_then(|s| s.to_str()).map(str::to_string))
             .filter(|k| valid_id(k))
@@ -604,8 +640,8 @@ impl LocalStore {
     }
 
     pub fn usage(&self) -> Usage {
-        let entries = Self::files_of(&self.root.join("entries"));
-        let blobs = Self::files_of(&self.root.join("blobs"));
+        let entries = Self::files_of(&self.root.join(ENTRIES));
+        let blobs = Self::files_of(&self.root.join(BLOBS));
         let mut usage = Usage {
             entries: entries.len(),
             blobs: blobs.len(),
@@ -626,8 +662,8 @@ impl LocalStore {
     /// Deletes the oldest entries (and the blobs only they used) until the folder is at 90 percent
     /// of its limit. Returns how many entries went.
     pub fn enforce(&self) -> usize {
-        let entries = Self::files_of(&self.root.join("entries"));
-        let blobs = Self::files_of(&self.root.join("blobs"));
+        let entries = Self::files_of(&self.root.join(ENTRIES));
+        let blobs = Self::files_of(&self.root.join(BLOBS));
         let total: u64 = entries.iter().chain(&blobs).map(|f| f.1).sum();
         if total <= self.limit_bytes {
             return 0;
@@ -716,6 +752,74 @@ impl LocalStore {
         }
     }
 
+    /// Keeps an entry: its files first, then its document, under the key that it names itself.
+    fn keep(&self, admitted: &Admitted<'_>) -> Result<(), String> {
+        for (output, data) in admitted.entry().outputs.iter().zip(admitted.blobs()) {
+            self.write_blob(&output.blob, data)?;
+        }
+        self.write_entry(&admitted.entry().key, admitted.entry())
+    }
+
+    /// Keeps what this machine made itself, for example a test binary after a green run of its tests.
+    pub fn keep_made(&self, entry: Entry, blobs: &[Vec<u8>]) -> Result<(), String> {
+        self.keep(&door::made_here(entry, blobs)?)
+    }
+
+    /// Takes a file that another machine sends ahead of its entry. The file has to be the one that `id` names.
+    fn take_blob(&self, id: &str, data: &[u8]) -> Result<(), String> {
+        if !blob_matches(id, data) {
+            return Err(format!("the data is not the blob {id}"));
+        }
+        self.write_blob(id, data)
+    }
+
+    fn write_blob(&self, id: &str, data: &[u8]) -> Result<(), String> {
+        if data.len() as u64 > MOST_BLOB_BYTES {
+            return Err(format!("a file of {} bytes is not cached (at most {MOST_BLOB_BYTES})", data.len()));
+        }
+        let path = self.blob_path(id);
+        // the file that is there is read: a damaged one goes, and this one takes its place
+        if path.exists() && self.blob(id)?.is_some() {
+            return Ok(());
+        }
+        write_whole(&path, data)?;
+        self.note_written(data.len() as u64);
+        Ok(())
+    }
+
+    fn write_entry(&self, key: &str, entry: &Entry) -> Result<(), String> {
+        if !valid_id(key) {
+            return Err(format!("{key:?} is not a key"));
+        }
+        let text = entry.to_json();
+        write_whole(&self.entry_path(key), text.as_bytes())?;
+        self.note_written(text.len() as u64);
+        Ok(())
+    }
+
+    /// The entry of `key` in `scope` with its files, from this machine alone.
+    pub fn find(&self, key: &str, scope: &str) -> Result<Option<Found>, String> {
+        self.look(key, scope, None)
+    }
+
+    fn look(&self, key: &str, scope: &str, timing: Option<&Timing<'_>>) -> Result<Option<Found>, String> {
+        match door::ask(self, &Trust::default(), &Question { key, scope, leave: None, timing })? {
+            Answer::Admitted(admitted) => Ok(Some(admitted.into_found())),
+            Answer::Missing => Ok(None),
+            Answer::Refused(why) | Answer::LeftOut(why) => Err(why),
+        }
+    }
+
+    /// Notes what a second compile gave beside the entry that is kept here. A key without an entry needs no note.
+    pub fn mark(&self, key: &str, mark: Mark) -> Result<(), String> {
+        let Some(mut entry) = self.entry(key)? else { return Ok(()) };
+        match mark {
+            Mark::Same => entry.verified = entry.verified.saturating_add(1),
+            Mark::Differs => entry.bad = true,
+        }
+        self.write_entry(key, &entry)
+    }
+
     /// Whether an entry of this key is kept here.
     pub fn holds(&self, key: &str) -> bool {
         valid_id(key) && self.entry_path(key).is_file()
@@ -725,7 +829,7 @@ impl LocalStore {
     pub fn remove_where(&self, gone: &dyn Fn(&Entry) -> bool) -> usize {
         let mut users: BTreeMap<String, usize> = BTreeMap::new();
         let mut doomed: Vec<(PathBuf, Vec<String>)> = Vec::new();
-        for (path, _, _) in Self::files_of(&self.root.join("entries")).into_iter().take(MOST_LISTED) {
+        for (path, _, _) in Self::files_of(&self.root.join(ENTRIES)).into_iter().take(MOST_LISTED) {
             let Some(entry) = fs::read_to_string(&path).ok().and_then(|t| Entry::parse(&t).ok()) else { continue };
             let names: Vec<String> = entry.outputs.iter().map(|o| o.blob.clone()).collect();
             if gone(&entry) {
@@ -751,7 +855,7 @@ impl LocalStore {
     /// Removes everything in the store; the folder stays.
     pub fn purge(&self) -> usize {
         let mut count = 0;
-        for sub in ["entries", "blobs"] {
+        for sub in [ENTRIES, BLOBS] {
             for (path, _, _) in Self::files_of(&self.root.join(sub)) {
                 if fs::remove_file(&path).is_ok() {
                     count += 1;
@@ -760,6 +864,18 @@ impl LocalStore {
         }
         let _ = fs::write(self.written_path(), "0");
         count
+    }
+}
+
+/// Tests write into the folder past the door: this is how a machine that was taken over fills its own.
+#[cfg(test)]
+impl LocalStore {
+    pub fn put_blob(&self, id: &str, data: &[u8]) -> Result<(), String> {
+        self.take_blob(id, data)
+    }
+
+    pub fn put_entry(&self, key: &str, entry: &Entry) -> Result<(), String> {
+        self.write_entry(key, entry)
     }
 }
 
@@ -772,6 +888,10 @@ impl Drop for LocalStore {
 impl CacheStore for LocalStore {
     fn label(&self) -> String {
         "local".to_string()
+    }
+
+    fn place(&self) -> Place {
+        Place::Here
     }
 
     fn entry(&self, key: &str) -> Result<Option<Entry>, String> {
@@ -808,39 +928,12 @@ impl CacheStore for LocalStore {
             Err(e) => Err(io_error(&path, &e)),
         }
     }
-
-    fn put_blob(&self, id: &str, data: &[u8]) -> Result<(), String> {
-        if !blob_matches(id, data) {
-            return Err(format!("the data is not the blob {id}"));
-        }
-        if data.len() as u64 > MOST_BLOB_BYTES {
-            return Err(format!("a file of {} bytes is not cached (at most {MOST_BLOB_BYTES})", data.len()));
-        }
-        let path = self.blob_path(id);
-        // the file that is there is read: a damaged one goes, and this one takes its place
-        if path.exists() && self.blob(id)?.is_some() {
-            return Ok(());
-        }
-        write_whole(&path, data)?;
-        self.note_written(data.len() as u64);
-        Ok(())
-    }
-
-    fn put_entry(&self, key: &str, entry: &Entry) -> Result<(), String> {
-        if !valid_id(key) {
-            return Err(format!("{key:?} is not a key"));
-        }
-        let text = entry.to_json();
-        write_whole(&self.entry_path(key), text.as_bytes())?;
-        self.note_written(text.len() as u64);
-        Ok(())
-    }
 }
 
 /// What a request of the other end needs, and what it answers. The same function serves `__cache`
 /// on a node and the made-up peer of the tests. The first byte of an answer is `Y` (found, then
-/// the data) or `N`.
-pub fn serve(store: &LocalStore, op: &str, args: &[String], input: &[u8]) -> Result<Vec<u8>, String> {
+/// the data), `N`, or `R` (refused, then the reason). `trust` holds the rules of this machine for entries of others.
+pub fn serve(store: &LocalStore, trust: &Trust, op: &str, args: &[String], input: &[u8]) -> Result<Vec<u8>, String> {
     let one = || args.first().map(String::as_str).ok_or_else(|| format!("{op}: which key?"));
     let found = |data: Option<Vec<u8>>| match data {
         Some(mut data) => {
@@ -853,19 +946,26 @@ pub fn serve(store: &LocalStore, op: &str, args: &[String], input: &[u8]) -> Res
         "get-entry" => Ok(found(store.entry(one()?)?.map(|e| e.to_json().into_bytes()))),
         "get-blob" => Ok(found(store.blob(one()?)?)),
         "put-blob" => {
-            store.put_blob(one()?, input)?;
+            store.take_blob(one()?, input)?;
             Ok(vec![b'Y'])
         }
         "put-entry" => {
             let text = std::str::from_utf8(input).map_err(|_| "an entry that is not text".to_string())?;
             let entry = Entry::parse(text)?;
-            // the blobs come first: an entry never points at nothing (one marked bad has none)
-            for output in entry.outputs.iter().filter(|_| !entry.bad) {
-                if store.blob(&output.blob)?.is_none() {
-                    return Err(format!("{}: the blob {} is not here, send the blobs first", output.name, output.blob));
+            let (key, scope) = (one()?, entry.scope.clone());
+            // the same check as for an entry that this machine asks for
+            match door::ask(&door::Sent { entry, files: store }, trust, &Question { key, scope: &scope, leave: None, timing: None })? {
+                Answer::Admitted(admitted) => {
+                    store.keep(&admitted)?;
+                    Ok(vec![b'Y'])
                 }
+                Answer::Missing => Err(format!("{key}: a file of the entry is not here, send the blobs first")),
+                Answer::Refused(why) | Answer::LeftOut(why) => Ok([&b"R"[..], why.as_bytes()].concat()),
             }
-            store.put_entry(one()?, &entry)?;
+        }
+        // the entry goes out of use here: the worst that a wrong note does is one compile more
+        "mark-bad" => {
+            store.mark(one()?, Mark::Differs)?;
             Ok(vec![b'Y'])
         }
         "list" => Ok(found(Some(store.keys().join("\n").into_bytes()))),
@@ -912,12 +1012,12 @@ impl RemoteStore {
         }
     }
 
-    fn put(&self, op: &str, id: &str, data: &[u8]) -> Result<(), String> {
+    fn put(&self, op: &str, id: &str, data: &[u8]) -> Result<Offered, String> {
         let answer = self.transport.call(op, &[id.to_string()], data)?;
-        if answer == b"Y" {
-            Ok(())
-        } else {
-            Err(format!("{}: the peer did not take it", self.transport.name()))
+        match answer.split_first() {
+            Some((b'Y', [])) => Ok(Offered::Taken),
+            Some((b'R', why)) => Ok(Offered::Refused(String::from_utf8_lossy(why).chars().filter(|c| !c.is_control()).take(MOST_REASON).collect())),
+            _ => Err(format!("{}: the peer did not take it", self.transport.name())),
         }
     }
 }
@@ -927,8 +1027,8 @@ impl CacheStore for RemoteStore {
         self.transport.name()
     }
 
-    fn judged_by_pool(&self) -> bool {
-        true
+    fn place(&self) -> Place {
+        Place::Machine
     }
 
     fn entry(&self, key: &str) -> Result<Option<Entry>, String> {
@@ -951,12 +1051,22 @@ impl CacheStore for RemoteStore {
         }
     }
 
-    fn put_blob(&self, id: &str, data: &[u8]) -> Result<(), String> {
-        self.put("put-blob", id, data)
+    fn offer(&self, admitted: &Admitted<'_>) -> Result<Offered, String> {
+        let entry = admitted.entry();
+        for (output, data) in entry.outputs.iter().zip(admitted.blobs()) {
+            match self.put("put-blob", &output.blob, data)? {
+                Offered::Taken => {}
+                other @ (Offered::Refused(_) | Offered::ReadOnly) => return Ok(other),
+            }
+        }
+        self.put("put-entry", &entry.key, entry.to_json().as_bytes())
     }
 
-    fn put_entry(&self, key: &str, entry: &Entry) -> Result<(), String> {
-        self.put("put-entry", key, entry.to_json().as_bytes())
+    fn mark_bad(&self, key: &str) -> Result<(), String> {
+        match self.put("mark-bad", key, &[])? {
+            Offered::Taken | Offered::ReadOnly => Ok(()),
+            Offered::Refused(why) => Err(why),
+        }
     }
 }
 
@@ -1062,7 +1172,7 @@ pub struct Found {
 
 /// The store on this machine, then peers. A peer that fails is told on stderr once and left out of
 /// that lookup; `strict` makes it an error, so a configured peer that is down is never a silent miss.
-/// What a peer that is not trusted answers (`CacheStore::trusted`) is judged by `trust` before any blob is asked for.
+/// What a peer answers goes through the door (`cache_door.rs`) before a file is written here.
 pub struct ChainStore {
     pub local: LocalStore,
     pub peers: Vec<Box<dyn CacheStore>>,
@@ -1122,76 +1232,6 @@ impl ChainStore {
         Ok(())
     }
 
-    /// The entry of `key` in `store` and the bytes of its files. With `judge` the entry is checked first (signature,
-    /// signer in the pool, enough signers that agree) and every file against its digest; no file is written here, so a
-    /// refusal leaves none behind.
-    fn fetch_from(store: &dyn CacheStore, key: &str, scope: &str, judge: Option<&Trust>, timing: Option<&Timing>, leave: Option<&dyn Fn(&Entry) -> Option<String>>) -> Result<Option<Found>, String> {
-        let lap = |name: fn(&Timing) -> &'static str, since: Instant| {
-            if let Some(t) = timing {
-                t.laps.add(name(t), since);
-            }
-        };
-        let entry = match judge {
-            None => {
-                let asked = Instant::now();
-                let got = store.entry(key);
-                lap(|t| t.entries, asked);
-                match got? {
-                    Some(entry) => entry,
-                    None => return Ok(None),
-                }
-            }
-            Some(trust) => {
-                let asked = Instant::now();
-                let got = store.entries(key);
-                lap(|t| t.entries, asked);
-                let candidates = got?;
-                if candidates.is_empty() {
-                    return Ok(None);
-                }
-                let judged = Instant::now();
-                let verdict = trust.judge(key, candidates);
-                lap(|t| t.judge, judged);
-                match verdict {
-                    Judgement::Use(entry) => entry,
-                    Judgement::Disagree(entry, line) => {
-                        eprintln!("AzCI: cache peer {}: {line} (the key is marked bad here)", store.label());
-                        return Ok(Some(Found { entry, blobs: Vec::new(), from: store.label(), class: "local" }));
-                    }
-                    Judgement::Refused(line) => return Err(line),
-                }
-            }
-        };
-        if entry.scope != scope {
-            return Ok(None);
-        }
-        if let Some(why) = leave.and_then(|leave| leave(&entry)) {
-            return Err(format!("{LEFT_OUT}: {why}"));
-        }
-        if entry.bad {
-            return Ok(Some(Found { entry, blobs: Vec::new(), from: store.label(), class: "local" }));
-        }
-        let mut blobs = Vec::new();
-        for output in &entry.outputs {
-            let asked = Instant::now();
-            let got = store.blob(&output.blob);
-            lap(|t| t.blobs, asked);
-            let Some(data) = got? else { return Ok(None) };
-            let checked = Instant::now();
-            let matches = blob_matches(&output.blob, &data);
-            lap(|t| t.digest, checked);
-            if matches {
-                blobs.push(data);
-            } else if judge.is_some() {
-                let id = entry.signer.as_ref().map_or("none", |s| s.key_id.as_str());
-                return Err(Trust::refusal("blob digest", id, &format!("{} is not the file its entry names", output.name)));
-            } else {
-                return Ok(None);
-            }
-        }
-        Ok(Some(Found { entry, blobs, from: store.label(), class: "local" }))
-    }
-
     /// The entry of `key` in `scope`: here, else at a peer (and then kept here).
     pub fn find(&self, key: &str, scope: &str) -> Result<Option<Found>, String> {
         self.find_unless(key, scope, None)
@@ -1201,28 +1241,20 @@ impl ChainStore {
     /// The answer is then an error that starts with [`LEFT_OUT`].
     pub fn find_unless(&self, key: &str, scope: &str, leave: Option<&dyn Fn(&Entry) -> Option<String>>) -> Result<Option<Found>, String> {
         let here = Timing { laps: &self.laps, entries: "local_entries", judge: "local_judge", blobs: "local_blobs", digest: "local_digest" };
-        if let Some(found) = Self::fetch_from(&self.local, key, scope, None, Some(&here), None)? {
+        if let Some(found) = self.local.look(key, scope, Some(&here))? {
             return Ok(Some(found));
         }
         let there = Timing { laps: &self.laps, entries: "peer_entries", judge: "peer_judge", blobs: "peer_blobs", digest: "peer_digest" };
         for peer in &self.peers {
-            // a peer is judged by the pool rules once a pool list is set up, and before that unless the owner trusts the peers
-            let judge = (!peer.trusted() || (peer.judged_by_pool() && (self.trust.pool_is_set() || !self.trust.peers_trusted()))).then_some(&self.trust);
-            match Self::fetch_from(peer.as_ref(), key, scope, judge, Some(&there), leave) {
-                Ok(Some(mut found)) => {
+            match door::ask(peer.as_ref(), &self.trust, &Question { key, scope, leave, timing: Some(&there) }) {
+                Ok(Answer::Admitted(admitted)) => {
                     let wrote = Instant::now();
-                    if !found.entry.bad {
-                        for (output, data) in found.entry.outputs.iter().zip(&found.blobs) {
-                            self.local.put_blob(&output.blob, data)?;
-                        }
-                    }
-                    self.local.put_entry(key, &found.entry)?;
+                    self.local.keep(&admitted)?;
                     self.laps.add("local_write", wrote);
-                    found.class = if peer.trusted() { "peer" } else { "pool" };
-                    return Ok(Some(found));
+                    return Ok(Some(admitted.into_found()));
                 }
-                Ok(None) => {}
-                Err(why) => self.failed(&peer.label(), &why)?,
+                Ok(Answer::Missing) => {}
+                Ok(Answer::Refused(why) | Answer::LeftOut(why)) | Err(why) => self.failed(&peer.label(), &why)?,
             }
         }
         Ok(None)
@@ -1246,56 +1278,84 @@ impl ChainStore {
 
     /// Keeps an entry here and at the peers: blobs first, then the entry.
     pub fn save(&self, key: &str, entry: &Entry, blobs: &[Vec<u8>]) -> Result<(), String> {
-        let entry = &self.prepared(key, entry);
-        for (output, data) in entry.outputs.iter().zip(blobs) {
-            self.local.put_blob(&output.blob, data)?;
-        }
-        self.local.put_entry(key, entry)?;
+        let made = door::made_here(self.prepared(key, entry), blobs)?;
+        self.local.keep(&made)?;
         for peer in &self.peers {
-            let sent = (|| {
-                for (output, data) in entry.outputs.iter().zip(blobs) {
-                    peer.put_blob(&output.blob, data)?;
-                }
-                peer.put_entry(key, entry)
-            })();
-            if let Err(why) = sent {
-                self.failed(&peer.label(), &why)?;
+            match peer.offer(&made) {
+                Ok(Offered::Taken | Offered::ReadOnly) => {}
+                Ok(Offered::Refused(why)) | Err(why) => self.failed(&peer.label(), &why)?,
             }
         }
         Ok(())
     }
 
-    /// Writes an entry again (a count of runs, or `bad`) here and at the peers, without the blobs. The signature stays: it
-    /// covers neither of the two.
-    pub fn update(&self, key: &str, entry: &Entry) -> Result<(), String> {
-        self.local.put_entry(key, entry)?;
-        for peer in &self.peers {
-            if let Err(why) = peer.put_entry(key, entry) {
-                self.failed(&peer.label(), &why)?;
-            }
+    /// Notes here what a second compile gave. The peers hear of it when the files differ, so that they stop using the entry too.
+    pub fn mark(&self, key: &str, mark: Mark) -> Result<(), String> {
+        self.local.mark(key, mark)?;
+        match mark {
+            Mark::Same => Ok(()),
+            Mark::Differs => self.peers.iter().try_for_each(|peer| peer.mark_bad(key).or_else(|why| self.failed(&peer.label(), &why))),
         }
-        Ok(())
     }
 }
 
-/// Copies what `from` has and `to` lacks: `azci cache sync`. Blobs, then the entry. Returns how many
-/// entries moved. An entry that is `bad` moves without blobs.
-pub fn copy_missing(from: &dyn CacheStore, keys: &[String], to: &dyn CacheStore, scope: &str) -> Result<usize, String> {
-    let mut moved = 0;
+/// What `azci cache sync` did in one direction.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Copied {
+    pub moved: usize,
+    /// The key of each entry that did not pass the check, and the reason. The copy stops at [`MOST_REFUSED`] of them.
+    pub refused: Vec<(String, String)>,
+}
+
+/// Fetches the entries of `keys` that this machine lacks from `from`: `azci cache sync NODE --pull`. Each one passes the check of a lookup.
+pub fn pull_missing(from: &dyn CacheStore, keys: &[String], to: &LocalStore, trust: &Trust, scope: &str) -> Result<Copied, String> {
+    let missing: Vec<&String> = keys.iter().filter(|key| !to.holds(key)).collect();
+    if !missing.is_empty() && trust.rule_for(from.place()) == Rule::Pool {
+        trust.pool().map_err(|why| format!("an entry of {} needs a signature by a key of the pool list: {why}", from.label()))?;
+    }
+    let mut copied = Copied::default();
+    for key in missing {
+        match door::ask(from, trust, &Question { key, scope, leave: None, timing: None })? {
+            Answer::Admitted(admitted) => {
+                to.keep(&admitted)?;
+                copied.moved += 1;
+            }
+            Answer::Missing => {}
+            Answer::Refused(why) | Answer::LeftOut(why) => copied.refused.push((key.clone(), why)),
+        }
+        if copied.refused.len() >= MOST_REFUSED {
+            break;
+        }
+    }
+    Ok(copied)
+}
+
+/// Offers the entries of this machine that `to` lacks: `azci cache sync NODE --push`. The other machine checks each one by its own rules.
+pub fn push_missing(from: &LocalStore, keys: &[String], to: &dyn CacheStore, scope: &str) -> Result<Copied, String> {
+    let mut copied = Copied::default();
     for key in keys {
         if to.entry(key)?.is_some() {
             continue;
         }
-        let Some(found) = ChainStore::fetch_from(from, key, scope, None, None, None)? else { continue };
-        if !found.entry.bad {
-            for (output, data) in found.entry.outputs.iter().zip(&found.blobs) {
-                to.put_blob(&output.blob, data)?;
+        let admitted = match door::ask(from, &Trust::default(), &Question { key, scope, leave: None, timing: None })? {
+            Answer::Admitted(admitted) if !admitted.entry().bad => admitted,
+            // an entry that is out of use stays here
+            Answer::Admitted(_) | Answer::Missing => continue,
+            Answer::Refused(why) | Answer::LeftOut(why) => {
+                copied.refused.push((key.clone(), why));
+                continue;
             }
+        };
+        match to.offer(&admitted)? {
+            Offered::Taken => copied.moved += 1,
+            Offered::Refused(why) => copied.refused.push((key.clone(), why)),
+            Offered::ReadOnly => return Err(format!("{} takes no entries", to.label())),
         }
-        to.put_entry(key, &found.entry)?;
-        moved += 1;
+        if copied.refused.len() >= MOST_REFUSED {
+            break;
+        }
     }
-    Ok(moved)
+    Ok(copied)
 }
 
 #[cfg(test)]

@@ -175,29 +175,6 @@ fn list_of(exe: &Path, scratch: &Path) -> Result<(usize, String), String> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// the store of this machine
-
-/// The entry of `key` in the store of this machine, with its files; none when a file is missing or is not the file the entry names.
-fn find_local(local: &LocalStore, key: &str, scope: &str) -> Result<Option<cache::Found>, String> {
-    let Some(entry) = local.entry(key)? else { return Ok(None) };
-    if entry.scope != scope {
-        return Ok(None);
-    }
-    if entry.bad {
-        return Ok(Some(cache::Found { entry, blobs: Vec::new(), from: "local".to_string(), class: "local" }));
-    }
-    let mut blobs = Vec::new();
-    for output in &entry.outputs {
-        let Some(data) = local.blob(&output.blob)? else { return Ok(None) };
-        if !cache::blob_matches(&output.blob, &data) {
-            return Ok(None);
-        }
-        blobs.push(data);
-    }
-    Ok(Some(cache::Found { entry, blobs, from: "local".to_string(), class: "local" }))
-}
-
-// ---------------------------------------------------------------------------------------------------------------
 // pending entries
 
 fn valid_run_id(id: &str) -> bool {
@@ -326,11 +303,9 @@ fn promote_one(local: &LocalStore, dir: &Path, path: &Path) -> Result<String, St
     if now_count != count || now_digest != digest {
         return Err(format!("refused: list differs ({count} tests at the miss, {now_count} now)"));
     }
-    for (output, data) in entry.outputs.iter().zip(&blobs) {
-        local.put_blob(&output.blob, data)?;
-    }
-    local.put_entry(&entry.key, &entry)?;
-    Ok(entry.crate_name)
+    let name = entry.crate_name.clone();
+    local.keep_made(entry, &blobs)?;
+    Ok(name)
 }
 
 /// The one line of a run that names a compile that reads `CARGO_BIN_EXE_<name>`; true for the compile that printed it.
@@ -372,7 +347,7 @@ pub(super) fn run_test_binary(config: &Config, chain: &ChainStore, args: &[Strin
     let mut found = None;
     for key in [&prepared.key, &prepared.cargo_key, &prepared.all_key] {
         asked += 1;
-        match find_local(&chain.local, key, &scope) {
+        match chain.local.find(key, &scope) {
             Ok(Some(f)) => {
                 found_key = key.clone();
                 found = Some(f);
@@ -432,15 +407,14 @@ pub(super) fn run_test_binary(config: &Config, chain: &ChainStore, args: &[Strin
     entry.scope = scope.clone();
     if let Some(old) = found.filter(|_| verify).map(|f| f.entry) {
         let differ = differing(&entry, &old);
-        let mut kept = old.clone();
-        if differ.is_empty() {
-            kept.verified = kept.verified.saturating_add(1);
-            log_event(config, "verify-ok", &crate_name, compile_ms, &format!("run {} of this entry", kept.verified));
+        let mark = if differ.is_empty() {
+            log_event(config, "verify-ok", &crate_name, compile_ms, &format!("run {} of this entry", old.verified.saturating_add(1)));
+            Mark::Same
         } else {
-            kept.bad = true;
             log_event(config, "verify-bad", &crate_name, compile_ms, &format!("differs: {}", differ.join(" ")));
-        }
-        if let Err(why) = chain.local.put_entry(&found_key, &kept) {
+            Mark::Differs
+        };
+        if let Err(why) = chain.local.mark(&found_key, mark) {
             eprintln!("AzCI: compile cache: {why}");
         }
         return 0;
