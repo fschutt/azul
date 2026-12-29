@@ -140,7 +140,8 @@ MANIFEST="$DIR/manifest"
   # AzWorkspace that goes with the release; the install scripts read neither line
   if [ -n "$NEEDS_CLIENT" ]; then printf 'needs-client %s\n' "$NEEDS_CLIENT"; fi
   if [ -n "$WORKSPACE" ]; then printf 'azworkspace %s\n' "$WORKSPACE"; fi
-  if [ -f "$HOLES" ]; then sed -e '/^#/d' -e '/^$/d' -e 's/^/hole /' "$HOLES"; fi
+  # awk ends each line, also the last one of a file that stops without a line end: the line behind it stays a line of its own
+  if [ -f "$HOLES" ]; then awk '!/^(#.*)?$/ { print "hole " $0 }' "$HOLES"; fi
 } > "$MANIFEST"
 
 SEEN=" "
