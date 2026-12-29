@@ -1,10 +1,6 @@
 # The files that put a value into a text for a shell, PowerShell, AppleScript or eval: `NUMBER FILE | ROWS`. shell_text_gate.rs reads this list.
 # The rows are those of the list shell.md: they say which value it is, who can choose it, and what takes its place. That list is ours and is not in this repository. The number only falls.
 # "stays" behind the rows: the place is right, and the row says why.
-2 .github/workflows/demos.yml | SH052
-1 .github/workflows/rust.yml | SH052, SH053
-1 .github/workflows/supply-chain.yml | SH052
-2 .github/workflows/tools-worker.yml | SH052
 2 apps/drive-cli/src/tools/completions.rs | SH079: stays
 1 apps/drive-cli/src/tools/snippets.rs | SH075
 1 apps/drive/src/command_line.rs | SH068: stays

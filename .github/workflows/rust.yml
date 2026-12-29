@@ -8777,6 +8777,8 @@ jobs:
           path: dll-share
 
       - name: Publish to azul-go
+        env:
+          AZUL_GO_PAT: ${{ secrets.AZUL_GO_PAT }}
         run: |
           cd dll-share/codegen/go
           git init
@@ -8789,8 +8791,9 @@ jobs:
           # site (scripts/build_registry_mirrors.sh build_go) to this repo; the
           # v<version> tag is what `@latest` and `@v$AZUL_VERSION` select.
           git tag -f "v$AZUL_VERSION"
-          # Push to the azul-go repo (assumes AZUL_GO_PAT is a repository secret)
-          git push --force "https://${{ secrets.AZUL_GO_PAT }}@github.com/fschutt/azul-go.git" main "v$AZUL_VERSION"
+          # AZUL_GO_PAT is a repository secret. git asks for it, so it stands in no line, no list of processes and no error message
+          git -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo "password=$AZUL_GO_PAT"; }; f' \
+            push --force https://github.com/fschutt/azul-go.git main "v$AZUL_VERSION"
 
   npm:
     # Builds and publishes the Node binding (FFI loader via koffi).
