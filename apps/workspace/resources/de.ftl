@@ -1371,7 +1371,7 @@ azworkspace-ob-fingerprint-title = Ist dies Ihr Server?
 azworkspace-ob-fingerprint-lead = Vergleichen Sie den Fingerabdruck mit dem auf der Seite des Hosters.
 azworkspace-ob-fingerprint-wait = Fingerabdruck des Servers wird gelesen
 azworkspace-ob-hostcheck-title = Server wird geprüft
-azworkspace-ob-hostcheck-wait = Warte auf Antwort des Servers
+azworkspace-ob-hostcheck-wait = Wartet auf Antwort des Servers
 azworkspace-ob-install-title = Mailserver wird installiert
 azworkspace-ob-install-lead = Dieses Fenster offen lassen.
 azworkspace-ob-install-go = Jetzt installieren
@@ -4377,7 +4377,7 @@ azworkspace-pageconnect-network = { $name } ({ $count ->
     [one] 1 Server
    *[other] { $count } Server
 })
-azworkspace-pageconnect-no-target = Noch kein Server.
+azworkspace-pageconnect-no-target = Noch kein Server
 azworkspace-pageconnect-source = Quelle
 azworkspace-pageconnect-source-placeholder = Ordner, Website-Datei (.sdt) oder Link
 azworkspace-pageconnect-source-missing = Geben Sie den Ordner, die Datei oder den Link der Website an.
