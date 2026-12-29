@@ -84,12 +84,12 @@ pub fn is_for_another_machine(error: &io::Error) -> bool {
 }
 
 impl Tree {
-    /// Windows has no word that every program understands.
+    /// `false`: Windows has no SIGTERM, so the caller ends the program by force.
     pub fn ask(&self, _child: &Child) -> bool {
         false
     }
 
-    /// The others live on after the last handle of the job is closed.
+    /// The programs that it started live on after the last handle of the job is closed.
     pub fn let_go(&self) {
         if let Some(job) = &self.job {
             // when the system refuses this, they end with the job
