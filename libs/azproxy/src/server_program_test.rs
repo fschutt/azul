@@ -110,6 +110,7 @@ fn the_checks_of_the_install_scripts_apply_to_the_manifest() {
     assert!(listed(&good.replace(&sha(&program), &"AB".repeat(32)), "server-x86_64-linux", NOW).unwrap_err().message.contains("hex digits"));
 }
 
+#[cfg(feature = "install")]
 #[test]
 fn install_fetches_the_program_when_none_is_beside_this_one() {
     let dir = TempDir::new("azproxy-server-program");
@@ -185,8 +186,7 @@ fn an_install_takes_no_release_that_an_update_refuses() {
 fn the_holes_that_a_release_mends_stand_in_its_signed_manifest() {
     let dir = TempDir::new("azproxy-manifest-holes");
     let text = format!("{}hole AZ-1 high - 0.1.0 A page could read a file.\n", manifest(b"program", NOW));
-    let source = crate::scripted::signed_source(&dir, &text, &[], NOW);
-    let (release, signed) = newest_text(&source).unwrap();
+    let (release, signed) = newest_text(&source(&dir, &release(), &text, b"program")).unwrap();
     assert_eq!((release.version.as_str(), release.files.len()), ("0.1.0", 1));
     let holes = |version| azlin_watch::holes::of_manifest(&signed, version).into_iter().map(|hole| (hole.id, hole.mended)).collect::<Vec<_>>();
     assert_eq!(holes("0.0.9"), [("AZ-1".to_string(), Some("0.1.0".to_string()))]);
