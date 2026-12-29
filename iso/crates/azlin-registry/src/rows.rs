@@ -916,7 +916,12 @@ registry_tables! {
         pub kind: GroupKind => ["kind" NotATime Word],
         /// `state`: active or archived.
         pub state: GroupState => ["state" NotATime Word],
-        /// `ends_at`: the last day of a project; `None`: no end.
+        /// `ends_at`: the first day on which the project is over; `None`: no end.
+        ///
+        /// It is there to be shown, and answers nothing about access. The team log ends the project at a
+        /// second, this day begins up to a day later. It also says nothing about the owner of the
+        /// project, who keeps his access after the end. Whether somebody is in a group is asked of the
+        /// state of the team log, at the leader's time.
         pub ends_at: Option<DayStart> => ["ends_at" DayStart Time],
         /// `name_sealed`: the group's name, sealed; `None` when the `group_create` entry gave none.
         pub name_sealed: Option<SealedBlob> => ["name_sealed" NotATime Sealed],
@@ -943,7 +948,10 @@ registry_tables! {
         pub added_by: MemberId => ["added_by" NotATime Id],
         /// `added_at`: the day the member was put into the group.
         pub added_at: DayStart => ["added_at" DayStart Time],
-        /// `expires_at`: the day the membership ends; `None`: no end.
+        /// `expires_at`: the first day on which the membership is over; `None`: no end.
+        ///
+        /// It answers nothing about access, like [`GroupRow::ends_at`]: it is rounded up to the start of
+        /// a day, and it does not know that the project of the membership may end earlier.
         pub expires_at: Option<DayStart> => ["expires_at" DayStart Time],
         /// `log_seq`: the team-log position of the entry.
         pub log_seq: u64 => ["log_seq" NotATime Count],
