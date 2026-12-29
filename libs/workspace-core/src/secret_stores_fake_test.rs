@@ -253,7 +253,10 @@ fn the_target_of_a_scope_follows_its_rule() {
     assert!(valid_target(ScopeKind::Repo, "site", &caps));
     assert!(valid_target(ScopeKind::Repo, "azlin/site.v2", &caps));
     assert!(!valid_target(ScopeKind::Repo, "azlin/", &caps));
-    assert!(!valid_target(ScopeKind::Repo, "a/b/c", &caps));
+    // the name that a run on another server than GitHub reads
+    assert!(valid_target(ScopeKind::Repo, "gitlab.com/group/alice/shop", &caps));
+    assert!(!valid_target(ScopeKind::Repo, "a//c", &caps));
+    assert!(!valid_target(ScopeKind::Repo, "a/../c", &caps));
     assert!(valid_target(ScopeKind::Env, "production", &caps));
     assert!(!valid_target(ScopeKind::Env, "two words", &caps));
     assert!(!valid_target(ScopeKind::Env, "", &caps));
