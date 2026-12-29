@@ -21,6 +21,7 @@ use azlin_seams::{
     AccountId, ByteCount, ChainSeq, DeviceId, Epoch, Hash48, Hash48Writer, MemberId, RestoreEpoch,
     SpaceId, Stamp,
 };
+use azlin_space_log::{KeyChange, UpTo};
 
 use crate::epochs::EpochRecord;
 use crate::grant::{Grant, Grantee, Source};
@@ -278,6 +279,7 @@ pub struct SpaceState {
     pub(crate) core: Option<Core>,
     pub(crate) history_switches: Vec<(ChainSeq, HistoryMode)>,
     pub(crate) epochs: BTreeMap<Epoch, EpochRecord>,
+    pub(crate) key_changes: Vec<KeyChange>,
     pub(crate) grants: BTreeMap<Grantee, Grant>,
     pub(crate) chain: Chain<EntryRecord>,
     pub(crate) rekey_due: Option<RekeyReason>,
@@ -295,6 +297,7 @@ impl SpaceState {
             core: None,
             history_switches: Vec::new(),
             epochs: BTreeMap::new(),
+            key_changes: Vec::new(),
             grants: BTreeMap::new(),
             chain: Chain::with_limit(ChainId::space(space), MAX_ENTRIES),
             rekey_due: None,
@@ -332,6 +335,13 @@ impl SpaceState {
     /// The current key epoch; `None` before the space is created.
     pub fn key_epoch(&self) -> Option<Epoch> {
         self.core.as_ref().map(|core| core.key_epoch)
+    }
+
+    /// Every new key of the space so far, in the order of the chain, each with the two places that it
+    /// names. The first key is none of them. The check of an entry of the space's log asks for this list
+    /// (`azlin_space_log::Members::key_changes`).
+    pub fn key_changes(&self) -> &[KeyChange] {
+        &self.key_changes
     }
 
     /// The member who created the space; `None` before it is created.
@@ -441,6 +451,20 @@ impl SpaceState {
             });
             d.bytes(record.signer.as_bytes());
             d.byte(u8::from(record.chained));
+        }
+        d.count(self.key_changes.len());
+        for change in &self.key_changes {
+            d.n32(change.epoch.get());
+            d.n64(change.at.space_chain.get());
+            d.n64(change.at.team_log.get());
+            match change.after {
+                UpTo::Nothing => d.byte(0),
+                UpTo::Entry(point) => {
+                    d.byte(1);
+                    d.n64(point.number.get());
+                    d.bytes(point.hash.as_bytes());
+                }
+            }
         }
         d.count(self.grants.len());
         for (grantee, grant) in &self.grants {

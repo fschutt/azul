@@ -18,7 +18,7 @@
 //! | `SpaceOp`, `RekeyReason`: the five ops of the chain | [`ops`] | 5.9 |
 //! | `SpaceState`, `EntryRecord`, `SpaceRow`, the limits | [`state`] | 5.4, 5.9 |
 //! | `SpaceEntry`, `SpaceProposal`, `verify_entry`: the entry and its signatures | [`proposal`] | 5.9, 2.5 |
-//! | `admit`, `SignerFacts`, `AccountView`, `SpaceRefusal`: the permission check | [`admit`](mod@admit) | 5.9, 5.10, 12 E1 |
+//! | `admit`, `SignerFacts`, `AccountView`, `TakenOut`, `SpaceRefusal`: the permission check | [`admit`](mod@admit) | 5.9, 5.10, 12 E1 |
 //! | `apply`, `Admitted`, `SpaceEffects`, `replay`: the deterministic apply | [`apply`](mod@apply) | 5.9, 5.5, 5.6 |
 //! | `epoch_authorized`, `SpaceChains`, `chain_visible_to`: authorized key epochs | [`epochs`] | 5.5, 5.4 |
 //! | `access`, `Principal`: what a node checks per connection | [`access`](mod@access) | 2.4, 5.15 M6 |
@@ -38,6 +38,12 @@
 //! add a manager to an ORPHANED space only with the admin quorum (never itself alone: the next forward
 //! rotation of the key agent would wrap the key to it); the grantee may leave; nobody removes the last
 //! manager; an app principal (the key agent) signs a rekey and its own leaving, nothing else.
+//!
+//! A NEW KEY AFTER A REMOVAL (section 5.6): somebody who was taken out keeps the old key, and what he
+//! writes with it looks right. So a `space_rekey` says two more things: the last entry of the space's log
+//! that its author had seen, and how far the author had read the log of the team. A new key from before a
+//! removal is refused (`TakenOutAfterThePlace`), and [`SpaceState::key_changes`] is what `azlin-space-log`
+//! checks each entry with.
 //!
 //! THE EPOCH RULE (section 5.5): `epoch_authorized(state, epoch, key_id)` is true only for a key id that a
 //! signed `space_create` or `space_rekey` entry committed for that epoch. A removed member who knows epoch
@@ -139,13 +145,15 @@ pub mod role;
 pub mod state;
 
 pub use access::{access, Principal};
-pub use admit::{admit, AccountView, SignerFacts, SpaceRefusal};
+pub use admit::{admit, AccountView, SignerFacts, SpaceRefusal, TakenOut};
 pub use apply::{
     apply, replay, Admitted, ChainWrapNeed, Obligation, ReplayRefusal, ReplayStep, SpaceDelta,
     SpaceEffects, SpaceNotice, StopServing, WrapNeed,
 };
 pub use charge::{charge, Charge, ChargeRefusal};
 pub use epochs::{chain_visible_to, epoch_authorized, EpochChainView, EpochRecord, SpaceChains};
+// `SpaceOp::Rekey` and `SpaceState::key_changes` speak of the space's log in the words of its own crate.
+pub use azlin_space_log::{KeyChange, UpTo};
 pub use grant::{
     capability_hash, Grant, GrantState, Grantee, Payer, ShareId, Source, CAPABILITY_HASH_DOMAIN,
 };
@@ -171,7 +179,7 @@ pub use state::{
 /// as a parameter of the process).
 ///
 /// Seam: the mutant hold of lane W1-S16b, S47a (the escalation lane attacks the same rules).
-pub const MUTANT_IDS: [&str; 70] = [
+pub const MUTANT_IDS: [&str; 73] = [
     "spaces_access_archived_writable",
     "spaces_access_external_ignores_account",
     "spaces_access_groups_ignored",
@@ -220,10 +228,13 @@ pub const MUTANT_IDS: [&str; 70] = [
     "spaces_private_any_account",
     "spaces_rekey_admin_override",
     "spaces_rekey_chain_in_forward",
+    "spaces_rekey_entry_goes_back",
     "spaces_rekey_epoch_unchecked",
     "spaces_rekey_keeps_due",
     "spaces_rekey_key_reuse_allowed",
     "spaces_rekey_needs_no_manage",
+    "spaces_rekey_removal_unread",
+    "spaces_rekey_team_log_ahead",
     "spaces_rekey_wraps_revoked",
     "spaces_revoke_needs_no_authority",
     "spaces_revoke_no_rekey_due",

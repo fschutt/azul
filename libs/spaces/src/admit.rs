@@ -19,7 +19,9 @@
 //!    (`FactsOfAnotherDevice`, `SignerNotActive`, `MemberNotActive`);
 //! 4. the op, in this order: the app gate (`AppMayOnlyRekey`), the authority (`NotAManager`,
 //!    `QuorumShort`, the creation rules), the arguments (the grantee, the cap, the payer, the limits),
-//!    the conditions of the state (`NoSuchGrant`, `LastManager`, `EpochNotNext`, `KeyIdReused`).
+//!    the conditions of the state (`NoSuchGrant`, `LastManager`, `EpochNotNext`, `KeyIdReused`), and
+//!    the two places that a new key names (`EntryBeforeTheLastKey`, `TeamLogNotRead`,
+//!    `TakenOutAfterThePlace`).
 //!
 //! WHO MAY SIGN WHAT (the v0 table of the brief, its drift item 1; drift row X-DELTA-W1S16B-1):
 //!
@@ -37,12 +39,13 @@
 use azlin_chain::{ChainRefusal, Placement};
 use azlin_policy::{quorum_met, AuditLevel, ExternalSharing, Policy, QuorumClass, Signatory};
 use azlin_seams::{
-    mutant, AccountId, AccountKind, AccountRole, ByteCount, DeviceId, Epoch, GroupId, KeyId,
-    MemberId, MemberKind, Stamp,
+    mutant, AccountId, AccountKind, AccountRole, ByteCount, ChainSeq, DeviceId, Epoch, GroupId,
+    KeyId, MemberId, MemberKind, Stamp,
 };
+use azlin_space_log::UpTo;
 
 use crate::apply::Admitted;
-use crate::grant::{Grantee, Payer};
+use crate::grant::{Grant, Grantee, Payer};
 use crate::kind::SpaceKind;
 use crate::ops::{SpaceOp, SpaceOpName};
 use crate::proposal::{SpaceEntry, SpaceProposal};
@@ -79,6 +82,26 @@ pub struct SignerFacts {
     pub account_role: AccountRole,
 }
 
+/// Somebody who lost something in the log of the team: a member or a device was taken out or locked, or
+/// a member left a group.
+///
+/// Example: Bob is in the group "sales" and leaves the team with entry 41. Then `at` is 41 and `had`
+/// holds Bob and "sales". When he only leaves the group, `had` holds "sales" alone. When his notebook is
+/// taken out, `had` holds the same as when Bob himself is, because the notebook could read all that he
+/// could.
+///
+/// Implements planning/architecture.md section 5.6 (what a removal costs).
+///
+/// Caller: `AccountView::taken_out_after`, `admit`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakenOut {
+    /// The place of the entry in the log of the team.
+    pub at: ChainSeq,
+    /// Everybody in whose name the person or the device could get at a space until then: the member and
+    /// its groups, those above them included.
+    pub had: Vec<Grantee>,
+}
+
 /// The account, as the space chain needs to see it: its policy, its members and groups, and who may
 /// create what. Built by the glue from the team log (S17c's `TeamState`) FOR THE ACCOUNT OF THE SPACE and
 /// for the signer: `policy()` is the signer's effective policy (`azlin_policy::effective`: a group may
@@ -88,6 +111,11 @@ pub struct SignerFacts {
 /// do"), section 5.10 (`external_sharing`), section 7.2 and section 6.5 (members create conversations by
 /// policy). `kind`, `has_group`, `has_root_space` and `signer_facts` are additions to the brief's trait
 /// (drift row X-DELTA-W1S16B-4).
+///
+/// AS OF WHEN: a node answers with what it knows now. A device that reads an old chain answers for each
+/// entry with the log of the team as it was then: all entries whose leader's stamp lies before that of
+/// the entry. A removal with the very same stamp is left out. One second does not say which of the two
+/// came first, and when it was the removal the node has refused the entry already.
 ///
 /// Caller: `admit`; implemented by the SPACES-APPLY glue and, in the tests, by plain structs (an azul
 /// crate never names an iso type, COMMON-W1R R5; S46b's `AccountView` is another crate's own trait,
@@ -122,6 +150,12 @@ pub trait AccountView {
     /// The facts about a device: used for the devices that cosigned an entry (the admin quorum). `None`
     /// for a device the team log does not know.
     fn signer_facts(&self, device: DeviceId) -> Option<SignerFacts>;
+
+    /// The place of the newest entry of the team log that this view has read.
+    fn team_log(&self) -> ChainSeq;
+
+    /// Everybody who was taken out after this place of the team log.
+    fn taken_out_after(&self, place: ChainSeq) -> Vec<TakenOut>;
 }
 
 /// Why an entry is refused (planning/architecture.md section 5.9: the group "rejects an entry with a
@@ -252,6 +286,34 @@ pub enum SpaceRefusal {
     /// The epoch counter is at its largest number.
     #[error("the epoch counter is at its largest number")]
     EpochExhausted,
+    /// A new key names an earlier place in the log of the space than the key before it, or another entry
+    /// with the same number.
+    #[error("the new key names {named} of the space's log, and the key before it names {last}")]
+    EntryBeforeTheLastKey {
+        /// What the new key names.
+        named: UpTo,
+        /// What the key before it names.
+        last: UpTo,
+    },
+    /// The new key names a place in the log of the team that this view has not come to. For a device
+    /// this is no verdict: it reads on and checks again. A node has the whole log, so there it is one.
+    #[error("the new key names place {named} of the team log, and only {read} is read here")]
+    TeamLogNotRead {
+        /// The place that the new key names.
+        named: ChainSeq,
+        /// The place up to which this view has read.
+        read: ChainSeq,
+    },
+    /// Somebody who could get at the space was taken out of the team after the place that the new key
+    /// names. With this key what he writes would go on counting. The author reads the log of the team
+    /// again and makes the key anew.
+    #[error("the new key names place {named} of the team log, and somebody with a right in this space was taken out at place {taken_out}")]
+    TakenOutAfterThePlace {
+        /// The place that the new key names.
+        named: ChainSeq,
+        /// The place of the newest such removal.
+        taken_out: ChainSeq,
+    },
 }
 
 impl From<ChainRefusal> for SpaceRefusal {
@@ -371,6 +433,16 @@ struct Ctx<'a> {
     internal: bool,
     /// What the signer's grants give it now.
     caps: Caps,
+}
+
+/// Whether a new key that names `next` goes on from one that names `last`: the same entry, or one with a
+/// higher number.
+fn goes_on(last: &UpTo, next: &UpTo) -> bool {
+    match (last, next) {
+        (UpTo::Nothing, UpTo::Nothing | UpTo::Entry(_)) => true,
+        (UpTo::Entry(_), UpTo::Nothing) => false,
+        (UpTo::Entry(last), UpTo::Entry(next)) => next.number > last.number || next == last,
+    }
 }
 
 /// What an op decided: the authority the signer signed under and the members whose cosignature counted.
@@ -692,8 +764,15 @@ impl Ctx<'_> {
         Ok((authority, Vec::new()))
     }
 
-    /// `space_rekey`: a manager (an app principal included), the next epoch, a key id never used.
-    fn rekey(&self, epoch: Epoch, key_id: KeyId) -> Result<Decision, SpaceRefusal> {
+    /// `space_rekey`: a manager (an app principal included), the next epoch, a key id never used, and
+    /// the two places that it names.
+    fn rekey(
+        &self,
+        epoch: Epoch,
+        key_id: KeyId,
+        after: UpTo,
+        team_log: ChainSeq,
+    ) -> Result<Decision, SpaceRefusal> {
         self.app_gate(SpaceOpName::Rekey, false)?;
         let admin_override = mutant!("spaces_rekey_admin_override") && self.is_admin();
         if !self.caps.can_manage() && !admin_override && !mutant!("spaces_rekey_needs_no_manage") {
@@ -722,7 +801,53 @@ impl Ctx<'_> {
         {
             return Err(SpaceRefusal::KeyIdReused);
         }
+        self.key_places(after, team_log)?;
         Ok((Authority::Manager, Vec::new()))
+    }
+
+    /// The two places that a new key names: how far its author had read the log of the space, and how far
+    /// the log of the team. Whether the entry is in the log is asked by the node, which has the log.
+    fn key_places(&self, after: UpTo, team_log: ChainSeq) -> Result<(), SpaceRefusal> {
+        if let Some(last) = self.state.key_changes.last() {
+            if !goes_on(&last.after, &after) && !mutant!("spaces_rekey_entry_goes_back") {
+                return Err(SpaceRefusal::EntryBeforeTheLastKey {
+                    named: after,
+                    last: last.after,
+                });
+            }
+        }
+        let read = self.account.team_log();
+        if team_log > read && !mutant!("spaces_rekey_team_log_ahead") {
+            return Err(SpaceRefusal::TeamLogNotRead {
+                named: team_log,
+                read,
+            });
+        }
+        let newest = self
+            .account
+            .taken_out_after(team_log)
+            .into_iter()
+            .filter(|out| self.had_a_right(out))
+            .map(|out| out.at)
+            .max();
+        match newest {
+            Some(taken_out) if !mutant!("spaces_rekey_removal_unread") => {
+                Err(SpaceRefusal::TakenOutAfterThePlace {
+                    named: team_log,
+                    taken_out,
+                })
+            }
+            Some(_) | None => Ok(()),
+        }
+    }
+
+    /// Whether whoever was taken out could get at this space: one of its grantees holds a grant in force.
+    /// When the space itself has ended the grant, the place of the new key in this chain says enough.
+    fn had_a_right(&self, out: &TakenOut) -> bool {
+        out.had
+            .iter()
+            .filter_map(|grantee| self.state.grants.get(grantee))
+            .any(Grant::is_active)
     }
 
     /// `space_history`: a manager.
@@ -747,7 +872,8 @@ impl Ctx<'_> {
 ///
 /// Implements planning/architecture.md section 5.9 ("signed by its managers"; "The account log's policy
 /// bounds what chains may do (for example, external members only if `external_sharing` allows)"),
-/// section 5.5 (a rekey commits the next epoch's key id) and section 12 E1.
+/// section 5.5 (a rekey commits the next epoch's key id), section 5.6 (what is taken from somebody who
+/// was taken out) and section 12 E1.
 ///
 /// Caller: the node's apply path (SPACES-APPLY, before the entry is proposed to Raft and again when it
 /// applies) and every device that verifies a chain (`replay`, CHAIN-GLUE).
@@ -803,7 +929,13 @@ pub fn admit(
             payer,
         } => ctx.grant(p, *grantee, *role, *cap_bytes, *payer)?,
         SpaceOp::Revoke { grantee } => ctx.revoke(*grantee)?,
-        SpaceOp::Rekey { epoch, key_id, .. } => ctx.rekey(*epoch, *key_id)?,
+        SpaceOp::Rekey {
+            epoch,
+            key_id,
+            after,
+            team_log,
+            reason: _,
+        } => ctx.rekey(*epoch, *key_id, *after, *team_log)?,
         SpaceOp::History { .. } => ctx.history()?,
     };
     record.authority = authority;

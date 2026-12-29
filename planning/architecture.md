@@ -3414,6 +3414,17 @@ flowchart TB
   new epoch per affected space wrapped to the new group key: members + spaces wraps. All of them are small `reg_wrap`
   rows, not objects.
 - A key agent (7.6) or any remaining manager's device does this work.
+- **The removal works at once, the new key follows.** From the moment the nodes have the removal they refuse every write
+  of that person, whatever key it is sealed with.
+- **What a new key says.** Somebody who was taken out keeps the old key. With the help of a server he could show the
+  others an entry of a space's log (5.9) that looks as if it came from before the removal. So a `space_rekey` names two
+  more things: the last entry of the log that its author had seen, and how far the author had read the team log. An entry
+  after the named one counts only when whoever made it still had the right to write when the key changed.
+  - The named entry need not be the newest, so a space where somebody writes all the time gets its new key too. A node
+    sends the key back when somebody who may not write any more wrote a later entry, because that one was honest work.
+  - Nodes and devices refuse a new key whose place in the team log lies before the removal of somebody who had a right in
+    the space. The author reads the team log again and signs the key anew.
+  - After the new key a head below the named entry is refused.
 
 ### 5.7 Content: chunks, packs, delta sync
 
@@ -3588,6 +3599,19 @@ until `hold_until` (7.5).
 **Space chains**: each space has its own short signed membership chain (`space_create`, `space_grant`, `space_revoke`,
 `space_rekey`, `space_history`), signed by its managers. Members may create conversation spaces where policy allows.
 The account log's policy bounds what chains may do (for example, external members only if `external_sharing` allows).
+
+**The log of a space** says how its files came to be what they are (libs/space-log). The head of a space has no
+signature, so it only says where to look. It points to an entry, and the device that moved the head has made and signed
+that entry (`azlin-space-entry-v1`, suite 3).
+- An entry says its number, the hash (SHA-384) of the entry before it, the root of the files, the new packs with their
+  lengths and sums, who made it, and the places in the space chain and in the team log at which the right to write is
+  looked up. These places never fall along the log.
+- A device takes a head only when the entry holds: the numbers and hashes fit, both signatures verify, and the author had
+  the right to write there. Everything else is refused, and the window says why. When something cannot be read, the
+  answer is "not known" and never "nothing new".
+- Example: Bob left on Monday and still has the old key. On Tuesday he and a server put up a head without the file
+  `contract.pdf`. Every device asks who signed the entry, and keeps the file.
+- A device that was away reads the checkpoints. Each names all entries since the one before it.
 
 ### 5.10 The account policy (set by `policy_set`; groups inherit and may only tighten)
 

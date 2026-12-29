@@ -13,7 +13,7 @@ mod common;
 use azlin_seams::AccountKind;
 use azlin_spaces::{
     epoch_authorized, HistoryMode, RekeyReason, SpaceKind, SpaceOp, SpaceOpName, SpaceRefusal,
-    SpaceRole,
+    SpaceRole, UpTo,
 };
 use common::*;
 
@@ -254,6 +254,8 @@ fn a_rekey_by_an_app_or_a_group_manager_commits_the_same_way() {
         epoch: epoch(4),
         key_id: key(4),
         reason: RekeyReason::Removal,
+        after: UpTo::Nothing,
+        team_log: seq(0),
     };
     assert!(w.admit_by(1, op).is_ok());
 }

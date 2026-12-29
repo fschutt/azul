@@ -20,7 +20,7 @@ use azlin_seams::{
 use azlin_spaces::{
     admit, apply, entry_hash, verify_entry, AccountView, Admitted, Cosig, Grantee, HistoryMode,
     Payer, RekeyReason, SignerFacts, SpaceEffects, SpaceEntry, SpaceKind, SpaceOp, SpaceProposal,
-    SpaceRefusal, SpaceRole, SpaceState, SPACE_CHAIN_DOMAIN,
+    SpaceRefusal, SpaceRole, SpaceState, TakenOut, UpTo, SPACE_CHAIN_DOMAIN,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -165,11 +165,20 @@ pub fn revoke_op(grantee: Grantee) -> SpaceOp {
     SpaceOp::Revoke { grantee }
 }
 
+/// A new key in a space whose log is empty, by somebody who has read nothing but the first entry of the
+/// team log.
 pub fn rekey_op(epoch_n: u32, key_n: u8) -> SpaceOp {
+    rekey_after(epoch_n, key_n, UpTo::Nothing, 0)
+}
+
+/// A new key that names these two places.
+pub fn rekey_after(epoch_n: u32, key_n: u8, after: UpTo, team_log: u64) -> SpaceOp {
     SpaceOp::Rekey {
         epoch: epoch(epoch_n),
         key_id: key(key_n),
         reason: RekeyReason::Manual,
+        after,
+        team_log: seq(team_log),
     }
 }
 
@@ -222,6 +231,10 @@ pub struct FakeAccount {
     pub groups: BTreeSet<GroupId>,
     pub membership: BTreeMap<MemberId, Vec<GroupId>>,
     pub root_space: bool,
+    /// The place of the newest entry of the team log.
+    pub team_log: ChainSeq,
+    /// Everybody who was taken out, in the order of the team log.
+    pub taken_out: Vec<TakenOut>,
 }
 
 impl FakeAccount {
@@ -236,6 +249,8 @@ impl FakeAccount {
             groups: BTreeSet::from([group(1), group(2), group(3)]),
             membership: BTreeMap::new(),
             root_space: false,
+            team_log: seq(0),
+            taken_out: Vec::new(),
         };
         for n in 1..=12u8 {
             account_view.add_person(n, role_of(n), MemberKind::Person);
@@ -277,6 +292,23 @@ impl FakeAccount {
     pub fn put_in_groups(&mut self, n: u8, groups: &[u8]) {
         self.membership
             .insert(member(n), groups.iter().map(|g| group(*g)).collect());
+    }
+
+    /// The member `n` leaves the team with the entry `place` of the team log, the newest one now.
+    pub fn leaves(&mut self, n: u8, place: u64) {
+        self.suspend(n);
+        let groups = self.groups_of(member(n));
+        let had = std::iter::once(m(n)).chain(groups.into_iter().map(Grantee::Group));
+        self.took_out(place, had.collect());
+    }
+
+    /// An entry of the team log, the newest one now, that takes this away from somebody.
+    pub fn took_out(&mut self, place: u64, had: Vec<Grantee>) {
+        self.team_log = seq(place);
+        self.taken_out.push(TakenOut {
+            at: seq(place),
+            had,
+        });
     }
 
     /// Suspends the member `n`: it is no active member any more.
@@ -346,6 +378,18 @@ impl AccountView for FakeAccount {
 
     fn signer_facts(&self, device_id: DeviceId) -> Option<SignerFacts> {
         self.facts_of(device_id)
+    }
+
+    fn team_log(&self) -> ChainSeq {
+        self.team_log
+    }
+
+    fn taken_out_after(&self, place: ChainSeq) -> Vec<TakenOut> {
+        self.taken_out
+            .iter()
+            .filter(|out| out.at > place)
+            .cloned()
+            .collect()
     }
 }
 
