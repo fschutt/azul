@@ -422,8 +422,9 @@ fn a_job_of_a_member_takes_what_members_left_and_never_what_the_person_has() {
     }
     assert!([&elsewhere, &other, &own.dir].iter().all(|dir| !leftovers_of(dir).exists()), "what was fetched and compiled goes with its place");
     assert!(own.dir.is_dir() && !own.dir.join("target").exists());
-    // the other way round the person comes first
+    // the other way round the person comes first. The place holds something again: an empty one takes no room, so it stays
     let taken = own.dir.clone();
+    fs::write(taken.join("result"), vec![0u8; 5000]).unwrap();
     drop(own);
     while taken.exists() {
         assert!(Instant::now() < until, "the place of the member stays");
