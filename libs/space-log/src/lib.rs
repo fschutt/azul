@@ -35,6 +35,9 @@
 //! that both have. From there it goes on, and what only this device has is offered again. So a file that a false entry took away comes
 //! back. For the next time it keeps [`Parting::remember`].
 //!
+//! A device that is new in the space, or has lost its note, reads back to the newest checkpoint once ([`LookBack`]). Without that it could
+//! not say after a restore what it has in common with the storage.
+//!
 //! # What this cannot do
 //!
 //! A device that remembers nothing, for example on its first day, cannot notice that a server shows it an older entry with its own old
@@ -49,6 +52,9 @@
 //! A guest writes with a device of his own account, and that account says in its own log which devices it has. When it takes a device out,
 //! entries that this device signs under an old place of that log still count in the space, until another entry of the same account names a
 //! newer place, or until the owner of the space ends the guest's right.
+//!
+//! A device notes which entries it has come past, and some of them it only knows from the list of a checkpoint. That those lie in the log is
+//! the word of the one who made the checkpoint. He may write in the space anyway.
 //!
 //! The time in an entry is what the clock of its author said. Nothing is decided by it.
 //!
@@ -72,8 +78,11 @@
 pub mod body;
 pub mod check;
 mod codec;
+mod cuts;
 pub mod entry;
 mod guests;
+mod history;
+mod look_back;
 pub mod names;
 pub mod new_key;
 pub mod origins;
@@ -91,13 +100,14 @@ pub use check::{
     check, Checked, Contradiction, Next, NotTaken, Refusal, Taken, Unknown, MOST_LEFT_OUT,
 };
 pub use entry::{MakeError, Written, ENTRY_V1};
+pub use look_back::LookBack;
 pub use names::{EntryName, EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
 pub use new_key::{
     may_name, to_name, Dated, HeadMove, LookedBack, MayWrite, Moves, NameAnother, SeenLate, ToName,
     WithTheKey,
 };
 pub use origins::{Doubt, NewTable, NoAuthor, NoTable, NotReadOn, Origins};
-pub use part::{part, Ours, Part, Parting};
+pub use part::{part, Deletions, Ours, Part, Parting};
 pub use space::{KeyChange, Members, Place, Space, Writer};
 pub use versions::{FileVersion, ListFault, Lists, TooManyVersions, VersionId, VersionList};
 pub use walk::{goes_on, Entries, GoesOn, Remembered, Step, Walk};

@@ -8,18 +8,22 @@
 //!    accepted before ([`crate::memory`]).
 //! 3. The entries before it are fetched and checked, back to the one that this device has accepted
 //!    and to the one on which its files stand ([`azlin_space_log::walk`]). After a restore too: the
-//!    history has to go on from the entry that the signed notice names.
+//!    history has to go on from the entry that the signed notice names. A device that is new in the
+//!    space reads back to the newest checkpoint, so that it can say after a later restore what it
+//!    has in common with the storage ([`azlin_space_log::LookBack`]).
 //! 4. The note is written to the disk.
 //! 5. The caller hears a step ([`crate::head`]).
 //!
 //! Whatever is refused on the way leaves every byte of the note as it was.
 
+use std::time::Duration;
+
 use azlin_chain::{LogEnd, VerifiedRestore};
 use azlin_known::Read;
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
-    self as log, check, Checked, EntryNumber, EntryRef, GoesOn, Part, Parting, Place, Remembered,
-    ShownHead, Space, Taken, Walk,
+    self as log, check, Checked, Deletions, EntryNumber, EntryRef, GoesOn, LookBack, Part, Parting,
+    Place, Remembered, ShownHead, Space, Taken, Walk,
 };
 use azlin_sync_node::{HeadValue, Version};
 use azlin_wire::{
@@ -35,8 +39,8 @@ use crate::{
     disk::{Name, Trouble},
     fault::{Lost, NotDone},
     head::{
-        step, Accepted, At, Base, Common, Fell, Halt, HeadStep, History, Moved, NotReady, Ours,
-        Refusal, Theirs, Unsure,
+        step, Accepted, At, Base, Common, Fell, Halt, HeadStep, History, Misled, Moved, NotReady,
+        Ours, Refusal, Stands, Theirs, Unsure,
     },
     memory::{BadHead, Memory, Shown, Tried, Weighed},
     nodes::Whom,
@@ -236,7 +240,9 @@ impl Client {
 
     /// Asks for the head and accepts it or not. The caller has the turn of the space.
     ///
-    /// Before a person is alarmed, the leading node is asked: another one may be late.
+    /// Before a person hears of a refusal, the leading node is asked: another one may be late. It is
+    /// asked once. The caller has read the member list before it looks, so the leading node has
+    /// every entry that the list names, and a second question would get the same answer.
     async fn look_at<H: History>(
         &self,
         beside: Beside<'_, H>,
@@ -247,28 +253,19 @@ impl Client {
             Ok(memory) => memory,
             Err(halt) => return Ok(Err(halt)),
         };
-        let mut attempts = Attempts::new(&self.limits);
-        let mut whom = first;
-        let mut was_leader = false;
-        loop {
-            let (shown, seen) = self.head_get(beside.space, &memory, whom).await?;
-            let looked = self.accept(beside, &memory, shown, ours).await?;
-            let Err(Halt::Refused(why)) = &looked else {
-                return Ok(looked);
-            };
-            if let Refusal::Entry(log::Refusal::Behind { shown, named }) = *why {
-                // The member list was read after the head, or the node is late. Neither is a reason
-                // for an alarm, and in a moment the answer is another one.
-                let Some(wait) = attempts.once_more(&mut OsRng) else {
-                    return Ok(Err(Halt::Unsure(Unsure::Behind { shown, named })));
-                };
-                tokio::time::sleep(wait).await;
-            } else if was_leader || seen == Seen::Leader {
-                return Ok(looked);
-            }
-            whom = Whom::Leader;
-            was_leader = true;
+        let (shown, seen) = self.head_get(beside.space, &memory, first).await?;
+        let mut looked = self.accept(beside, &memory, shown, ours).await?;
+        if matches!(looked, Err(Halt::Refused(_))) && seen != Seen::Leader {
+            let (shown, _) = self.head_get(beside.space, &memory, Whom::Leader).await?;
+            looked = self.accept(beside, &memory, shown, ours).await?;
         }
+        Ok(looked.map_err(|halt| match halt {
+            // The entry that it names is missing. Nothing that was shown is false.
+            Halt::Refused(Refusal::Entry(log::Refusal::Behind { shown, named })) => {
+                Halt::Unsure(Unsure::Behind { shown, named })
+            }
+            halt => halt,
+        }))
     }
 
     /// Goes the five steps of this file, and writes nothing down before all of them are good.
@@ -292,7 +289,8 @@ impl Client {
             restores: &restores,
             history: beside.history,
         };
-        let (after, accepted) = match weigh(beside, memory, &shown, ours).await {
+        let patience = self.limits.answer;
+        let (after, accepted) = match weigh(beside, memory, &shown, ours, patience).await {
             Ok(good) => good,
             Err(halt) => return Ok(Err(halt)),
         };
@@ -711,7 +709,10 @@ enum Became {
     Lost {
         epoch: RestoreEpoch,
         common: Option<Checked>,
+        deletions: Deletions,
     },
+    /// The storage lost it with a restore, and it lies on another history than the one of the others.
+    Misled(Misled),
 }
 
 /// Whether `theirs` goes on from an entry that this device has taken. When it does not, every entry
@@ -733,9 +734,22 @@ async fn came_from<H: History>(
     };
     let (Part { common, ours: left }, note) = parted(beside, ours, theirs).await?;
     let ours = match (left, missing) {
-        (log::Ours::Lost { epoch }, _) | (log::Ours::Count, Missing::SetBack { epoch }) => {
-            Became::Lost { epoch, common }
-        }
+        (log::Ours::Lost { epoch, deletions }, _) => Became::Lost {
+            epoch,
+            common,
+            deletions,
+        },
+        // Nobody has looked whether the entry that both have is the last one of the copy.
+        (log::Ours::Count, Missing::SetBack { epoch }) => Became::Lost {
+            epoch,
+            common,
+            deletions: Deletions::NotOffered,
+        },
+        (log::Ours::OnAnotherHistory { epoch, set_back_to }, _) => Became::Misled(Misled {
+            epoch,
+            set_back_to,
+            common,
+        }),
         (log::Ours::Fell(why), _) | (log::Ours::Count, Missing::Fell(why)) => {
             Became::False(Fell { why, common })
         }
@@ -744,6 +758,29 @@ async fn came_from<H: History>(
         }
     };
     Ok(Came { note, ours })
+}
+
+/// The note of a device that has none, because it is new in the space or its folder was lost. It names
+/// the entries before the newest one, back to the last checkpoint. Without them the device would have
+/// nothing in common with the storage after a restore, and would offer everything again.
+///
+/// A person may be waiting for the first list of files. So this ends after `patience` at the latest,
+/// and the note goes less far back then.
+async fn looked_back<H: History>(
+    beside: Beside<'_, H>,
+    newest: &Checked,
+    patience: Duration,
+) -> Remembered {
+    let mut look = LookBack::new(beside.log(), newest);
+    let end = tokio::time::Instant::now() + patience;
+    while let log::Step::Open(entry) = look.step() {
+        let opened = beside.history.opened(&entry);
+        match tokio::time::timeout_at(end, opened).await {
+            Ok(opened) => look.give(opened.as_ref().map(Vec::as_slice)),
+            Err(_) => break,
+        }
+    }
+    look.remember()
 }
 
 /// The restore to a copy without any entry of this space, when the files of this device stand on an
@@ -788,12 +825,13 @@ fn on_its_way<'a>(memory: &'a Memory, ours: Option<&Ours>) -> Option<&'a Tried> 
 }
 
 /// Measures what a node shows, and changes nothing: the note as it is to be from now on, and what
-/// the head is for this device.
+/// the head is for this device. `patience` is for the entries that a new device only notes.
 async fn weigh<H: History>(
     beside: Beside<'_, H>,
     memory: &Memory,
     shown: &Shown,
     ours: Option<&Ours>,
+    patience: Duration,
 ) -> Result<(Memory, Accepted), Halt> {
     let Beside { space, restore, .. } = beside;
     let mut weighed = memory.weigh(shown, restore, space);
@@ -812,8 +850,7 @@ async fn weigh<H: History>(
             base: Base::empty(space, weighed.epoch),
             theirs: None,
             open: weighed.open,
-            fell: None,
-            common: Common::Nothing,
+            stands: Stands::Sound(Common::Nothing),
             has_arrived: false,
         };
         return Ok((memory.after(weighed, None), accepted));
@@ -857,7 +894,7 @@ async fn weigh<H: History>(
         weighed = memory.without_newest().weigh(shown, restore, space);
     }
     let mut weighed = weighed?;
-    if let Some(Became::Lost { epoch, .. }) = &newest_is {
+    if let Some(Became::Lost { epoch, .. } | Became::Misled(Misled { epoch, .. })) = &newest_is {
         weighed.open = weighed.open.max(Some(*epoch));
     }
 
@@ -873,15 +910,26 @@ async fn weigh<H: History>(
             Some(came.ours)
         }
     };
-    let (fell, common) = match on_is {
-        None => (None, Common::Nothing),
-        Some(Became::There) => (None, Common::Ours),
-        Some(Became::False(fell)) => (Some(fell), Common::Nothing),
-        Some(Became::Lost { epoch, common }) => {
-            // The note may know of the restore already, and the files are from before it. So what
-            // the storage lost was not offered again yet.
+    // The note may know of a restore already, and the files are from before it. So what the storage
+    // lost was not offered again yet.
+    let stands = match on_is {
+        None => Stands::Sound(Common::Nothing),
+        Some(Became::There) => Stands::Sound(Common::Ours),
+        Some(Became::False(fell)) => Stands::Fell(fell),
+        Some(Became::Lost {
+            epoch,
+            common,
+            deletions,
+        }) => {
             weighed.open = weighed.open.max(Some(epoch));
-            (None, common.map_or(Common::Nothing, Common::Entry))
+            Stands::Sound(match common {
+                Some(entry) => Common::Entry { entry, deletions },
+                None => Common::Nothing,
+            })
+        }
+        Some(Became::Misled(misled)) => {
+            weighed.open = weighed.open.max(Some(misled.epoch));
+            Stands::Misled(misled)
         }
     };
     let has_arrived = match on_its_way(memory, ours) {
@@ -889,17 +937,20 @@ async fn weigh<H: History>(
         None => false,
     };
 
+    let entry = match note {
+        Some(note) => note,
+        None => looked_back(beside, theirs, patience).await,
+    };
     let at = At {
         number,
         value,
-        entry: note.unwrap_or_else(|| theirs.remember()),
+        entry,
     };
     let accepted = Accepted {
         base: Base::at(space, at.clone(), taken.next()),
         theirs: Some(theirs.clone()),
         open: weighed.open,
-        fell,
-        common,
+        stands,
         has_arrived,
     };
     Ok((memory.after(weighed, Some(at)), accepted))

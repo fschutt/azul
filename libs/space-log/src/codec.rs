@@ -17,6 +17,7 @@ use crate::body::{
 };
 use crate::check::{NotTaken, Refusal, Unknown};
 use crate::guests::{GuestPlace, GuestPlaces, MOST_GUESTS, MOST_PLACES};
+use crate::history::{Found, History, Passed};
 use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
 use crate::origins::{Page, MOST_PAGES};
 use crate::versions::{ListFault, VersionId, MOST_VERSIONS};
@@ -47,12 +48,13 @@ const HEAD: Limits = Limits {
 };
 
 /// The note of a device about the last entry that it took, with up to [`MOST_PLACES`] places for each of [`MOST_GUESTS`] accounts. A place
-/// takes four items and at most 36 bytes, and the rest less than a thousand bytes.
+/// takes four items and at most 36 bytes. An entry that the device has come past takes six items and less than 90 bytes, and there are never
+/// more than 512 of them.
 const NOTE: Limits = Limits {
     max_input: 256 * 1024,
     max_depth: 4,
     max_items: (MOST_GUESTS * MOST_PLACES) as u32,
-    max_total_items: 20_480,
+    max_total_items: 24_576,
     max_text: 64,
 };
 
@@ -206,6 +208,21 @@ pub(crate) fn write_head_value(entry: &EntryRef) -> Vec<u8> {
     encode(&value, &HEAD).unwrap_or_default()
 }
 
+fn passed_to(it: &Passed) -> Value {
+    let mut parts = vec![Value::Uint(it.rank), bytes(it.hash.as_bytes())];
+    if let Some(Found {
+        number,
+        name,
+        stays,
+    }) = &it.read
+    {
+        parts.push(Value::Uint(number.get()));
+        parts.push(bytes(name.as_bytes()));
+        parts.push(Value::Bool(*stays));
+    }
+    Value::Array(parts)
+}
+
 pub(crate) fn write_remembered(last: &Remembered) -> Vec<u8> {
     let guest = |(account, place): (&AccountId, &GuestPlace)| {
         Value::Array(vec![
@@ -221,8 +238,10 @@ pub(crate) fn write_remembered(last: &Remembered) -> Vec<u8> {
         position_to(&last.position),
         Value::Uint(last.restore_epoch.get()),
         Value::Array(last.guests.iter().map(guest).collect()),
+        Value::Array(last.history.passed.iter().map(passed_to).collect()),
     ]);
-    // The guests are counted when they are added, so this always fits. An empty note is a damaged one for the reader.
+    // The guests are counted when they are added, and the history is thinned out, so this always fits. An empty note is a damaged one for
+    // the reader.
     encode(&value, &NOTE).unwrap_or_default()
 }
 
@@ -475,10 +494,31 @@ pub(crate) fn read_head_value(bytes: &[u8]) -> Result<EntryRef, Unknown> {
     }
 }
 
+fn passed(value: &Value) -> Part<Passed> {
+    let (rank, hash, read) = match list(value)? {
+        [rank, hash] => (rank, hash, None),
+        [rank, hash, of_it, name, Value::Bool(stays)] => {
+            let found = Found {
+                number: EntryNumber::new(number(of_it)?).ok_or(Unreadable)?,
+                name: EntryName::from_bytes(exactly(name)?),
+                stays: *stays,
+            };
+            (rank, hash, Some(found))
+        }
+        _ => return Err(Unreadable),
+    };
+    Ok(Passed {
+        rank: number(rank)?,
+        hash: Hash48::from_bytes(exactly(hash)?),
+        read,
+    })
+}
+
 pub(crate) fn read_remembered(bytes: &[u8]) -> Result<Remembered, Unknown> {
     let read = |bytes: &[u8]| -> Part<Remembered> {
         let value = decode(bytes, &NOTE).map_err(|_| Unreadable)?;
-        let [Value::Uint(FORM), entry, by, at, restore_epoch, guests] = list(&value)? else {
+        let [Value::Uint(FORM), entry, by, at, restore_epoch, guests, history] = list(&value)?
+        else {
             return Err(Unreadable);
         };
         let mut places = GuestPlaces::default();
@@ -498,6 +538,9 @@ pub(crate) fn read_remembered(bytes: &[u8]) -> Result<Remembered, Unknown> {
             position: position(at)?,
             restore_epoch: RestoreEpoch::new(number(restore_epoch)?),
             guests: places,
+            history: History {
+                passed: list(history)?.iter().map(passed).collect::<Part<_>>()?,
+            },
         })
     };
     read(bytes).map_err(|_| Unknown::Note)

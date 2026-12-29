@@ -260,15 +260,23 @@ fn a_note_comes_back_as_it_was_and_a_damaged_one_does_not() {
         newest = Some(world.log.add(&guest, &body).unwrap());
     }
     let newest = world.taken(&newest.unwrap());
-    let note = world.walk(&first, &newest, |walk| walk.remember()).unwrap();
-    let bytes = note.to_bytes();
-    assert_eq!(Remembered::from_bytes(&bytes).as_ref(), Ok(&note));
-    for end in 0..bytes.len() {
-        assert_eq!(
-            Remembered::from_bytes(&bytes[..end]),
-            Err(Unknown::Note),
-            "{end} bytes of the note"
-        );
+    let with_guests = world.walk(&first, &newest, |walk| walk.remember()).unwrap();
+    // This one knows three entries only from the list of the checkpoint.
+    let checkpoint = world.anna_writes_a_checkpoint(first.entry());
+    let checkpoint = world.taken(&checkpoint);
+    let with_a_list = world
+        .walk(&first, &checkpoint, |walk| walk.remember())
+        .unwrap();
+    for note in [with_guests, with_a_list] {
+        let bytes = note.to_bytes();
+        assert_eq!(Remembered::from_bytes(&bytes).as_ref(), Ok(&note));
+        for end in 0..bytes.len() {
+            assert_eq!(
+                Remembered::from_bytes(&bytes[..end]),
+                Err(Unknown::Note),
+                "{end} bytes of the note"
+            );
+        }
     }
 }
 
