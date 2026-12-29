@@ -743,7 +743,7 @@ impl Job {
             Err(why) if why.kind() == io::ErrorKind::NotFound => Places::default(),
             Err(why) => return Err(crate::fsio::io_error(&places, &why)),
         };
-        Ok(Spec { seed: named.seed, shared: named.shared, ..Spec::parse(&text)? })
+        Ok(Spec { seed: named.seed, shared: named.shared, ..Spec::parse(&text).map_err(|why| format!("{}: {why}", file.display()))? })
     }
 
     /// The same for a list or a line of a log. A job whose file cannot be read is shown without a command there; [`Job::read_spec`] says why.

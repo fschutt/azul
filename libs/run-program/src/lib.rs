@@ -496,6 +496,14 @@ impl Run {
         running::leave(self, ended)
     }
 
+    /// The path of a program, by the `PATH` that it is given, otherwise by ours.
+    fn look_for(&self, name: &str, places: Places) -> Result<PathBuf, NotFound> {
+        match self.variables.get("PATH") {
+            Some(path) => find_in(name, Some(path), places),
+            None => find(name, places),
+        }
+    }
+
     /// The command, and the name for messages.
     fn command(&self) -> Result<(Command, String), NotStarted> {
         let name = self.program.name();
@@ -503,8 +511,6 @@ impl Run {
         if let Some(why) = self.not_set {
             return Err(not(Why::Variable(why)));
         }
-        // the one that it is given, otherwise ours
-        let path = || self.variables.get("PATH").map_or_else(|| std::env::var_os("PATH"), |path| Some(path.to_os_string()));
         let missing = |found: Result<PathBuf, NotFound>| {
             found.map_err(|e| not(match e {
                 NotFound::Nowhere => Why::NoSuchProgram,
@@ -514,8 +520,8 @@ impl Run {
         let file = match &self.program {
             Program::File(path) if path.is_absolute() => path.clone(),
             Program::File(_) => return Err(not(Why::NotAbsolute)),
-            Program::OnPath(name) => missing(find_in(name, path().as_deref(), Places::Path))?,
-            Program::Usual(name) => missing(find_in(name, path().as_deref(), Places::PathAndUsual))?,
+            Program::OnPath(name) => missing(self.look_for(name, Places::Path))?,
+            Program::Usual(name) => missing(self.look_for(name, Places::PathAndUsual))?,
         };
         let mut command = Command::new(file);
         command.args(&self.words);
