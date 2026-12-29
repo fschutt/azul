@@ -14,7 +14,7 @@ use azul_crypto::sig::{default_suite, sig_keygen};
 use super::*;
 use crate::ssh::{HostKey, Output};
 
-type Answer = Ended<Done, No>;
+pub(super) type Answer = Ended<Done, No>;
 type Framed = Ended<frame::Done, frame::No>;
 
 struct Server(Mutex<Vec<(Door, Reached<Words>)>>);
@@ -39,7 +39,7 @@ fn prints(text: &str) -> Reached<Words> {
     Reached::Ran { code: 0, printed: text.as_bytes().to_vec() }
 }
 
-fn own(answer: Answer) -> (Door, Reached<Words>) {
+pub(super) fn own(answer: Answer) -> (Door, Reached<Words>) {
     (Door::Order, prints(&answer_line(&answer).unwrap()))
 }
 
@@ -57,7 +57,7 @@ fn looked_with(orders: u32, version: Release) -> (Door, Reached<Words>) {
 }
 
 /// Runs `work` against a server that gives these answers, and sees that it asked for all of them.
-fn with<T>(answers: Vec<(Door, Reached<Words>)>, work: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) -> T {
+pub(super) fn with<T>(answers: Vec<(Door, Reached<Words>)>, work: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) -> T {
     let ssh = Server(Mutex::new(answers));
     let target = Target { host: "one.example.org".into(), port: 22, user: "root".into(), key_path: PathBuf::from("id"), known_hosts: PathBuf::from("known_hosts") };
     let keys = sig_keygen(default_suite(false), &mut OsRng).unwrap().1;
@@ -71,7 +71,7 @@ fn with<T>(answers: Vec<(Door, Reached<Words>)>, work: impl FnOnce(&OwnedServer<
     came
 }
 
-fn key<T: Debug>(outcome: Outcome<T>) -> String {
+pub(super) fn key<T: Debug>(outcome: Outcome<T>) -> String {
     let words = outcome.unwrap_err();
     assert!(words.key.contains("-ssh-") || words.get("host") == Some("one.example.org"), "{words}");
     words.key

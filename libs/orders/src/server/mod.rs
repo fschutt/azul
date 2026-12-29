@@ -19,6 +19,7 @@
 //!
 //! Each start is one process for one order. No process of it listens for connections.
 
+mod accounts;
 mod home;
 pub mod kernel;
 mod machine;
@@ -38,6 +39,7 @@ use std::{
 
 use azul_crypto::rng::OsRng;
 
+pub use accounts::{account, Account};
 pub use home::{Attachment, Home};
 pub use kernel::{Moment, Right};
 pub use machine::{system_path, system_program, Boot, Fails, Machine, NoTimer, Real};

@@ -2480,9 +2480,12 @@ dependencies = [
 name = "azlin-root"
 version = "0.1.0"
 dependencies = [
+ "azlin-crypto",
  "azlin-known",
  "azlin-orders",
  "azlin-run-program",
+ "azlin-testroom",
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "zeroize",

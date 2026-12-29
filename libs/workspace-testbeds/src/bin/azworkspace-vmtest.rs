@@ -214,7 +214,7 @@ fn expected_folders() -> Vec<String> {
     vec![
         "/etc/azlin 755 root:root".to_string(),
         "/var/lib/azlin 755 root:root".to_string(),
-        format!("/etc/azlin/mailboxes 700 {DELIVER_USER}:{DELIVER_USER}"),
+        "/etc/azlin/mailboxes 711 root:root".to_string(),
         format!("/var/lib/azlin/state 700 {DELIVER_USER}:{DELIVER_USER}"),
         format!("/var/lib/azlin/spool 2770 {DELIVER_USER}:{SHARED_GROUP}"),
         format!("/var/lib/azlin/sync 700 {SYNC_USER}:{SYNC_USER}"),

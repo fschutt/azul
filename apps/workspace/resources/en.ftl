@@ -440,6 +440,9 @@ azworkspace-install-not-running = { $state ->
  }
 azworkspace-install-no-keys = The server has not made its signing keys yet. Try again in a minute.
 azworkspace-mail-no-domain = The server does not know the domain { $domain }.
+azworkspace-mail-no-server = On { $host } there is no mail server from AzWorkspace.
+azworkspace-mail-address-taken = { $address } exists already
+azworkspace-mail-password-unfit = This password is empty, too long or has a line break in it.
 azworkspace-mail-failed = The address { $address } could not be created. { $detail }
 azworkspace-check-reachable = Port { $port } ({ $name }) can be reached from this computer.
 azworkspace-check-unreachable = Port { $port } ({ $name }) cannot be reached from this computer. Your own network may block it, so the server can still be running.

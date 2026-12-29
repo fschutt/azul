@@ -19,6 +19,7 @@
 #![deny(unsafe_code)]
 
 pub mod app;
+pub mod mail;
 #[cfg(unix)]
 pub mod server;
 
@@ -45,6 +46,8 @@ pub enum Order {
     ClosePort { port: Port },
     /// The system installs its security updates by itself from now on.
     SecurityUpdates,
+    /// Something about the mail server.
+    Mail(mail::Order),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -76,6 +79,7 @@ pub enum Done {
     PortOpen { others: BTreeSet<OtherFirewall> },
     PortClosed,
     UpdatesOn,
+    Mail(mail::Done),
 }
 
 /// How the server stands. Each part says for itself when it could not be read.
@@ -169,6 +173,7 @@ pub enum No {
     /// The server is not locked down, so no firewall of this program is there.
     NotLockedDown,
     Updates(UpdatesNo),
+    Mail(mail::No),
 }
 
 /// What is wrong with the settings for signing in.
@@ -249,6 +254,7 @@ impl OrderSet for Order {
             Order::OpenPort { .. } => "open-port",
             Order::ClosePort { .. } => "close-port",
             Order::SecurityUpdates => "security-updates",
+            Order::Mail(order) => order.word(),
         }
     }
 }

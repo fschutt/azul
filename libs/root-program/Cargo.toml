@@ -17,13 +17,16 @@ azlin-orders = { path = "../orders" }
 serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(unix)'.dependencies]
+azlin-crypto = { path = "../crypto" }
 azlin-known = { path = "../known" }
 azlin-run-program = { path = "../run-program" }
+base64 = "0.22"
 serde_json = "1"
 zeroize = { version = "1.8", features = ["alloc"] }
 
 [dev-dependencies]
 azlin-orders = { path = "../orders", features = ["testing"] }
+azlin-testroom = { path = "../testroom" }
 serde_json = "1"
 
 [lib]
