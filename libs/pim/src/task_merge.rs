@@ -2,16 +2,18 @@
 //! [`MergeFn`](crate::shared_files::MergeFn) of the task store.
 //!
 //! A task's field that both sides changed shows the newer change; the other value stays in the task's
-//! [`Kept`] until the user takes it ([`take_kept`]) or drops it. "Newer" is the task's own stamp, which
-//! never goes back ([`Task::touch`]); where a clock is wrong the wrong side may show, and the other is
-//! still there. Lists have no stamp: the version being saved shows. Tags, steps and files are merged one
-//! by one: what either side added is in.
+//! [`Kept`] until the user takes it ([`take_kept`]) or drops it. "Newer" is the task's own stamp
+//! ([`Task::touch`]). A stamp that is still to come ([`crate::ahead`]) gives way to one that is not. Two
+//! devices whose clocks are more than a day apart may each show their own value until one has read the
+//! file of the other; the other value is still there. Lists have no stamp: the version being saved shows.
+//! Tags, steps and files are merged one by one: what either side added is in.
 
 use std::cmp::Ordering;
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
 use crate::{
+    ahead::{dated_by_wall_clock, Dated},
     merge::{field, list, set},
     shared_files::Merged,
     task::{
@@ -192,8 +194,15 @@ fn cap(kept: &mut Vec<Kept>) {
 // ==== A task ====
 
 /// Which version shows where both changed a field: the newer stamp, and for equal ones the text, so
-/// that every device answers the same.
-fn newer(x: &Task, y: &Task) -> bool {
+/// that every device answers the same. A stamp that is still to come at `now` is the older one, unless
+/// both are: then this clock may be the wrong one.
+fn newer(x: &Task, y: &Task, now: NaiveDateTime) -> bool {
+    let says = |t: &Task| dated_by_wall_clock(t.modified, now);
+    match (says(x), says(y)) {
+        (Dated::Honest, Dated::StillToCome) => return true,
+        (Dated::StillToCome, Dated::Honest) => return false,
+        (Dated::Honest, Dated::Honest) | (Dated::StillToCome, Dated::StillToCome) => {}
+    }
     match x.modified.cmp(&y.modified) {
         Ordering::Equal => task_to_json(x) >= task_to_json(y),
         order => order == Ordering::Greater,
@@ -235,6 +244,10 @@ fn steps(base: Option<&[Subtask]>, a: &[Subtask], b: &[Subtask]) -> Vec<Subtask>
         },
     );
     for (id, title, done) in lost {
+        // A device with another clock made the same step of these words already.
+        if out.iter().any(|s| s.title == title) {
+            continue;
+        }
         let mut own = format!("{id}-2");
         while out.iter().any(|s| s.id == own) {
             own.push('2');
@@ -247,10 +260,11 @@ fn steps(base: Option<&[Subtask]>, a: &[Subtask], b: &[Subtask]) -> Vec<Subtask>
 
 /// The versions `mine` and `theirs` of one task as one, and how many values were kept for the user
 /// because both sides changed their field. `typing`:
-/// the user writes in `mine` right now, so its words show whatever the stamps say.
+/// the user writes in `mine` right now, so its words show whatever the stamps say. `now` is this
+/// device's clock.
 #[must_use]
-pub fn merge_tasks(base: Option<&Task>, mine: &Task, theirs: &Task, typing: bool) -> (Task, usize) {
-    let (a, b) = if typing || newer(mine, theirs) {
+pub fn merge_tasks(base: Option<&Task>, mine: &Task, theirs: &Task, typing: bool, now: NaiveDateTime) -> (Task, usize) {
+    let (a, b) = if typing || newer(mine, theirs, now) {
         (mine, theirs)
     } else {
         (theirs, mine)
@@ -310,7 +324,15 @@ pub fn merge_tasks(base: Option<&Task>, mine: &Task, theirs: &Task, typing: bool
     t.flagged = field(base.map(|x| &x.flagged), &a.flagged, &b.flagged, &false).0;
     t.order = field(base.map(|x| &x.order), &a.order, &b.order, &0).0;
     t.created = a.created.min(b.created);
-    t.modified = a.modified.max(b.modified);
+    t.modified = match base {
+        // Only one side changed the task: its stamp, also when it is the earlier one ([`Task::touch`] took one
+        // back that was still to come).
+        Some(base) if base.modified == a.modified => b.modified,
+        Some(base) if base.modified == b.modified => a.modified,
+        // Also one that is still to come: two devices that each put their own clock here would never agree on
+        // the file. The next change dates the task anew.
+        _ => a.modified.max(b.modified),
+    };
 
     let tags = list(
         base.map(|x| x.tags.as_slice()),
@@ -403,9 +425,15 @@ fn unreadable(e: &FileError) -> Merged {
     }
 }
 
-/// The merge of every file of the task store ([`crate::shared_files::save`]).
+/// The merge of every file of the task store ([`crate::shared_files::save`]), by the clock of this device.
 #[must_use]
 pub fn merge_file(key: &str, base: Option<&[u8]>, mine: &[u8], theirs: &[u8]) -> Merged {
+    merge_file_at(key, base, mine, theirs, chrono::Local::now().naive_local())
+}
+
+/// [`merge_file`] at `now`.
+#[must_use]
+pub fn merge_file_at(key: &str, base: Option<&[u8]>, mine: &[u8], theirs: &[u8], now: NaiveDateTime) -> Merged {
     fn text(bytes: &[u8]) -> Result<&str, FileError> {
         std::str::from_utf8(bytes).map_err(|e| FileError::NotJson(e.to_string()))
     }
@@ -418,7 +446,7 @@ pub fn merge_file(key: &str, base: Option<&[u8]>, mine: &[u8], theirs: &[u8]) ->
             match read(theirs) {
                 Ok(theirs) if theirs.id == mine.id => {
                     let base = base.and_then(|b| read(b).ok());
-                    Merged::One(task_to_json(&merge_tasks(base.as_ref(), &mine, &theirs, false).0).into_bytes())
+                    Merged::One(task_to_json(&merge_tasks(base.as_ref(), &mine, &theirs, false, now).0).into_bytes())
                 }
                 Ok(_) => Merged::Unreadable,
                 Err(e) => unreadable(&e),

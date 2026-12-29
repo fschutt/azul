@@ -1325,11 +1325,13 @@ impl ChatRoom {
             return written;
         };
         let now = here.max(self.server_now(here));
-        if written <= now.saturating_add(crate::limits::AHEAD_MS) {
-            return written;
+        match crate::limits::dated(written, now) {
+            crate::limits::Dated::Honest => written,
+            crate::limits::Dated::StillToCome => {
+                self.last_arrival = now.max(self.last_arrival.saturating_add(1));
+                self.last_arrival
+            }
         }
-        self.last_arrival = now.max(self.last_arrival.saturating_add(1));
-        self.last_arrival
     }
 
     /// The member whose device signed this iroh announcement, when one did.
