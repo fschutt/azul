@@ -18,10 +18,9 @@ use azlin_root::{
     Seen as Read, Shown,
 };
 
-use super::{Known, OwnedServer, Rng, Sent};
+use super::{mail::UNSURE, Known, OwnedServer, Rng, Sent};
 use crate::{
     access::{
-        mail::UNSURE,
         model::{outside_names, Entry, Ref, RefKind, Seen, MAX_REFS},
         seam::{Off, Taken},
     },
