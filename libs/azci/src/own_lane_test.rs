@@ -303,26 +303,26 @@ fn places_over_the_limit_go_the_oldest_first_and_never_from_a_job_that_runs() {
     }
     let places = base.join(PLACES);
     let of_all: u64 = [&old_dir, &busy_dir, &own_dir].map(|dir| bytes_of(dir)).iter().sum();
-    assert!(make_room(&places, &own_dir, of_all, Short::OF_NOTHING).is_empty(), "all three fit");
+    assert!(make_room(&places, &own_dir, of_all, Short::OF_NOTHING).0.is_empty(), "all three fit");
     let until = Instant::now() + Duration::from_secs(20);
     while old_dir.exists() {
         assert!(Instant::now() < until, "the place that nobody has stays");
         // a program that another test starts has the open lock of `old` until its exec: then that of the job itself goes, and it is filled again
         fill(&own, 999);
-        make_room(&places, &own_dir, of_all - 1, Short::OF_NOTHING);
+        let _ = make_room(&places, &own_dir, of_all - 1, Short::OF_NOTHING);
     }
     // `busy` is older, and a job has it
     assert!(target(&busy_dir) && target(&own_dir) && own_dir.join("src/target/lib").is_file());
     // a disk that is nearly full: the job keeps its own, and takes that of the others
-    assert!(make_room(&places, &own_dir, of_all, Short { bytes: 1 << 30, files: 1 << 30 }).is_empty());
+    assert!(make_room(&places, &own_dir, of_all, Short { bytes: 1 << 30, files: 1 << 30 }).0.is_empty());
     drop(busy);
     while busy_dir.exists() {
         assert!(Instant::now() < until, "the place that nobody has stays");
-        let said = make_room(&places, &own_dir, of_all, Short { bytes: 0, files: 1 });
+        let (said, _) = make_room(&places, &own_dir, of_all, Short { bytes: 0, files: 1 });
         assert!(said.iter().all(|line| line.contains("room for more files")), "{said:?}");
     }
     assert!(target(&own_dir));
-    assert_eq!(make_room(&places, &own_dir, bytes_of(&own_dir) - 1, Short::OF_NOTHING).len(), 1);
+    assert_eq!(make_room(&places, &own_dir, bytes_of(&own_dir) - 1, Short::OF_NOTHING).0.len(), 1);
     assert!(!target(&own_dir) && own_dir.join("src/one").is_file(), "the checkout of the job that starts stays");
     // a job starts with 15 GB, however large the disk is
     let gb = 1u64 << 20;
@@ -337,7 +337,7 @@ fn places_over_the_limit_go_the_oldest_first_and_never_from_a_job_that_runs() {
 
 /// The place of the member `sender`, taken at once or not at all.
 fn of_member(base: &Path, sender: &str) -> Result<Place, String> {
-    Place::of_member(base, sender, REPO, Duration::ZERO, &|| false, &mut |_| {})
+    Place::of_member(base, sender, REPO, Duration::ZERO, &|| false, &mut |_| {}).map(|(place, _)| place)
 }
 
 #[test]
@@ -350,7 +350,7 @@ fn the_place_of_a_member_is_held_by_the_lock_that_the_others_ask_for() {
     assert!(!is_name(&name) && !name.contains('.'), "no job can name {name}, and its notes end with a word of their own");
     // somebody else needs the room: the place of a job that runs stays
     let own_dir = base.join(PLACES).join("other--repo/build");
-    let said = make_room(&base.join(PLACES), &own_dir, 0, Short::OF_NOTHING);
+    let (said, _) = make_room(&base.join(PLACES), &own_dir, 0, Short::OF_NOTHING);
     assert!(place.dir.join("src/big").is_file() && said.is_empty(), "{said:?}");
     let dir = place.dir.clone();
     drop(place);
@@ -363,9 +363,104 @@ fn each_member_has_a_place_of_its_own_for_each_repository() {
     let base = folder("member-places");
     let one = of_member(&base, "one").unwrap();
     let other = of_member(&base, "other").unwrap();
-    let elsewhere = Place::of_member(&base, "one", "acme/else", Duration::ZERO, &|| false, &mut |_| {}).unwrap();
+    let (elsewhere, _) = Place::of_member(&base, "one", "acme/else", Duration::ZERO, &|| false, &mut |_| {}).unwrap();
     assert!(one.dir != other.dir && one.dir != elsewhere.dir);
     assert!(of_member(&base, "one").is_err(), "two commands of one member take turns");
+}
+
+/// The place of the person, and those of two members: the one whose job starts, with a second repository, and another one. Each has a build folder, and those
+/// of the members have a compile cache beside them.
+struct Four {
+    base: Scratch,
+    person: PathBuf,
+    own: Place,
+    elsewhere: PathBuf,
+    other: PathBuf,
+}
+
+fn four(name: &str) -> Four {
+    let base = folder(name);
+    let repo = repository(&base);
+    let build = |dir: &Path| {
+        fs::create_dir_all(dir.join("target")).unwrap();
+        fs::write(dir.join("target/CACHEDIR.TAG"), "x").unwrap();
+        fs::write(dir.join("target/lib"), vec![0u8; 5000]).unwrap();
+    };
+    let person = take(&base, &repo, &head_of(&repo).unwrap()).unwrap().dir.clone();
+    build(&person);
+    let member = |sender: &str, repo: &str| {
+        let (place, leftovers) = Place::of_member(&base, sender, repo, Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
+        build(&place.dir);
+        fs::create_dir_all(leftovers.cache()).unwrap();
+        fs::write(leftovers.cache().join("object"), vec![0u8; 9000]).unwrap();
+        place
+    };
+    let (elsewhere, other) = (member("one", "acme/else").dir.clone(), member("other", REPO).dir.clone());
+    let own = member("one", REPO);
+    Four { person, own, elsewhere, other, base }
+}
+
+#[test]
+fn a_job_of_a_member_takes_what_members_left_and_never_what_the_person_has() {
+    let Four { base, person, own, elsewhere, other } = four("member-room");
+    assert_eq!([&elsewhere, &own.dir, &other, &person].map(|place| turn_of(&own.dir, place)), [Some(Turn::First), Some(Turn::Second), Some(Turn::Last), None]);
+    assert!(Turn::First < Turn::Second && Turn::Second < Turn::Last);
+    let places = base.join(PLACES);
+    let until = Instant::now() + Duration::from_secs(20);
+    // a disk without a free byte, and a limit that nothing keeps
+    for short in [Short { bytes: 1 << 40, files: 1 << 40 }, Short::OF_NOTHING] {
+        let missing = loop {
+            let (said, missing) = make_room(&places, &own.dir, 0, short);
+            // a program that another test starts has the open lock of a place until its exec
+            if !elsewhere.exists() && !other.exists() {
+                break missing;
+            }
+            assert!(Instant::now() < until, "the places of the members stay: {said:?}");
+        };
+        assert!(matches!(missing.refusal(), Err(Refusal::NoRoom { bytes: 1.., .. })), "{missing:?}");
+        assert!(person.join("target/lib").is_file() && person.join("src/one").is_file(), "the person compiles nothing again");
+    }
+    assert!([&elsewhere, &other, &own.dir].iter().all(|dir| !leftovers_of(dir).exists()), "what was fetched and compiled goes with its place");
+    assert!(own.dir.is_dir() && !own.dir.join("target").exists());
+    // the other way round the person comes first
+    let taken = own.dir.clone();
+    drop(own);
+    while taken.exists() {
+        assert!(Instant::now() < until, "the place of the member stays");
+        let _ = make_room(&places, &person, bytes_of(&person), Short::OF_NOTHING);
+    }
+    assert!(person.join("target/lib").is_file());
+}
+
+#[test]
+fn a_member_learns_before_he_sends_whether_there_is_room() {
+    let Four { base, person, own, elsewhere, other } = four("member-asks");
+    let places = base.join(PLACES);
+    let of_members: u64 = [&elsewhere, &other, &own.dir].map(|dir| held_by(dir).bytes).iter().sum();
+    assert!(of_members > 3 * 14_000);
+    let ask = |most: u64, bytes: u64| without_members(&places, most, Short { bytes, files: 0 }).refusal();
+    assert_eq!(ask(u64::MAX, of_members), Ok(()));
+    assert_eq!(ask(u64::MAX, of_members + 7), Err(Refusal::NoRoom { bytes: 7, files: 0 }));
+    // the places of the person alone are over the limit
+    let of_the_person = held_by(&person).bytes;
+    assert_eq!((ask(of_the_person, 0), ask(of_the_person - 1, 0)), (Ok(()), Err(Refusal::NoRoom { bytes: 1, files: 0 })));
+    assert!([&person, &elsewhere, &other, &own.dir].iter().all(|dir| dir.join("target/lib").is_file()), "a question removes nothing");
+}
+
+#[test]
+fn what_the_jobs_of_a_member_leave_is_for_the_same_member_and_repository() {
+    let base = folder("member-left");
+    let of = |sender: &str, repo: &str| {
+        let (_, left) = Place::of_member(&base, sender, repo, Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
+        [left.cargo(), left.cache()]
+    };
+    let one = of("one", REPO);
+    assert_eq!(one, of("one", REPO));
+    for others in [of("other", REPO), of("one", "acme/else")] {
+        assert!(one.iter().all(|folder| !others.contains(folder)));
+    }
+    let of_the_person = [cache_folder(&base), base.join("box/cargo")];
+    assert!(one.iter().all(|folder| of_the_person.iter().all(|person| !folder.starts_with(person))));
 }
 
 #[cfg(unix)]
@@ -381,7 +476,7 @@ fn a_place_that_a_command_closed_is_made_anew_for_the_next_one() {
         fs::create_dir_all(place.dir.join("src")).unwrap();
         fs::write(place.dir.join("src/lib.rs"), "old").unwrap();
         fs::set_permissions(place.dir.join("src"), fs::Permissions::from_mode(mode)).unwrap();
-        place.fill(&base, &from, REPO, &mut |_| {}).unwrap();
+        place.take_files(&from, REPO, &mut |_| {}).unwrap();
         assert_eq!(fs::read_to_string(place.dir.join("src/lib.rs")).unwrap(), format!("new {number}"));
     }
 }
@@ -719,7 +814,7 @@ fn what_a_job_leaves_in_its_place_counts_and_what_cannot_be_counted_goes() {
     let until = Instant::now() + Duration::from_secs(20);
     while old_dir.exists() {
         assert!(Instant::now() < until, "a place that cannot be counted stays");
-        make_room(&places, &own_dir, u64::MAX, Short::OF_NOTHING);
+        let _ = make_room(&places, &own_dir, u64::MAX, Short::OF_NOTHING);
     }
     assert!(own_dir.join("src/one").is_file());
 }
@@ -882,7 +977,7 @@ fn no_git_of_this_machine_reads_the_settings_that_a_job_left() {
     assert!(matches!(all_places(&base.join(PLACES))[..], [(_, _, Held { bytes: 3.., files: 3.., below: Below::Open })]));
     let _ = room_line(&base);
     let other = Place::take(&base, &repo, REPO, &sha, "other", Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
-    make_room(&base.join(PLACES), &other.dir, 0, Short::OF_NOTHING);
+    let _ = make_room(&base.join(PLACES), &other.dir, 0, Short::OF_NOTHING);
     let again = take(&base, &repo, &sha).unwrap();
     assert_eq!(again.dir, dir);
     assert_ne!(fs::read_to_string(dir.join("src/one")).unwrap(), "changed by the job");

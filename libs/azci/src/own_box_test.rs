@@ -23,12 +23,12 @@ fn the_packages_of_the_steps_are_read_with_and_without_sudo() {
 /// Only looks at what the box is told to mount: native-box-smoke.sh has the same with a real job of a side branch.
 #[test]
 fn a_job_of_another_branch_writes_into_no_folder_that_the_next_job_has() {
-    let of_main = shared_folders(true);
-    let of_others = shared_folders(false);
+    let of_main = shared_folders(Leaves::ForTheNext);
+    let of_others = shared_folders(Leaves::Nothing);
     assert_eq!(of_main.len(), of_others.len());
     assert!(of_main.iter().all(|(_, _, how)| matches!(how, How::Write)));
     assert!(of_others.iter().all(|(_, _, how)| matches!(how, How::Over)));
-    assert!(matches!(shared_with_the_next(false), How::Over), "the toolchains of a machine without Rust");
+    assert!(matches!(shared_with_the_next(Leaves::Nothing), How::Over), "the toolchains of a machine without Rust");
 }
 
 #[test]
@@ -75,8 +75,23 @@ fn only_a_folder_of_objects_is_read_beside_the_checkout() {
     fs::write(base.join("place/.git/HEAD"), "ref: refs/heads/master\n").unwrap();
     let list = [base.join("clone/.git/objects"), base.join("keys"), base.join("keys/objects"), base.join("clone/.git")].map(|path| path.display().to_string()).join("\n");
     fs::write(base.join("place/.git/objects/info/alternates"), list + "\n../relative/objects\n").unwrap();
-    assert_eq!(objects_of(&base.join("place/.git")), [base.join("clone/.git/objects")]);
+    // a clone that takes its objects from another one: a checkout has the clone itself in its box, and a place of azci reads it from outside
+    assert_eq!(objects_of(&base.join("place/.git"), Whose::Persons), [base.join("clone/.git/objects")]);
+    fs::create_dir_all(base.join("place/.git/objects/pack")).unwrap();
+    assert_eq!(objects_of(&base.join("place/.git"), Whose::Azci), [base.join("place/.git/objects"), base.join("clone/.git/objects")]);
     fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn a_job_of_a_member_has_only_programs_of_this_machine() {
+    for (toolchains, more) in [(Some(Path::new("/home/me/.rustup/toolchains")), vec!["/root/.rustup", "/root/.rustup/toolchains"]), (None, vec![])] {
+        let folders = folders_for_member("/home/runner/work/shop/shop", toolchains);
+        let of_machine: Vec<&str> = folders.iter().filter(|(folder, _)| !matches!(folder, ForMember::Own(_))).map(|(_, to)| to.as_str()).collect();
+        let wanted: Vec<&str> = ["/usr/bin/sudo", "/usr/local/bin/sudo"].into_iter().chain(more).collect();
+        assert_eq!(of_machine, wanted);
+        let all: BTreeSet<&str> = folders.iter().map(|(_, to)| to.as_str()).collect();
+        assert!(all.len() == folders.len() && all.contains(CACHE) && all.contains("/root/.cargo/registry"), "{all:?}");
+    }
 }
 
 #[test]

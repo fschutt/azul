@@ -169,6 +169,33 @@ fn a_mount_has_the_real_path_of_its_source_and_no_way_out_of_it() {
 }
 
 #[test]
+fn a_job_of_a_member_writes_only_into_folders_of_its_own() {
+    let (_scratch, base, private) = machine("member");
+    let (place, leftovers) = crate::own_lane::Place::of_member(&base.join("azci"), "sender", "alice/shop", std::time::Duration::ZERO, &|| false, &mut |_| {}).unwrap();
+    let (job, own) = (base.join("azci/jobs/x"), base.join("azci/run"));
+    let (seen, temporary, left) = (job.join("seen"), job.join("tmp"), place.dir.with_extension("left"));
+    let every = [Shared::Registry, Shared::Git, Shared::Rustup];
+    for folder in every.map(|shared| leftovers.cargo().join(shared.folder())).into_iter().chain([place.dir.clone(), leftovers.cache(), seen.clone(), temporary.clone(), own.join("programs")]) {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(own.join("programs/sudo"), "").unwrap();
+    let sources = SourcesOfMember { private: &private, place: &place.dir, own: &own, seen: &seen, temporary: &temporary, leftovers: &leftovers };
+    for folder in [OwnFolder::Files, OwnFolder::Temporary, OwnFolder::Seen, OwnFolder::Cache].into_iter().chain(every.map(OwnFolder::Cargo)) {
+        let mount = sources.mount(&ForMember::Own(folder), "/x").unwrap();
+        assert!([&place.dir, &left, &job].iter().any(|own| mount.from().starts_with(own)), "{folder:?}: {}", mount.from().display());
+    }
+    for what in [OfMachine::Made("programs/sudo"), OfMachine::Toolchains(base.join("home/.rustup/toolchains"))] {
+        assert_eq!(sources.mount(&ForMember::Read(what.clone()), "/x").unwrap().how(), How::Read);
+        assert_eq!(sources.mount(&ForMember::Over(what), "/x").unwrap().how(), How::Over);
+    }
+    // a folder of keys that is called like one of toolchains, and one that the job before put in the place of its cache
+    assert!(sources.mount(&ForMember::Read(OfMachine::Toolchains(base.join("home/.ssh/toolchains"))), "/x").is_err());
+    fs::remove_dir_all(leftovers.cache()).unwrap();
+    symlink(base.join("home/.ssh"), leftovers.cache()).unwrap();
+    assert!(sources.mount(&ForMember::Own(OwnFolder::Cache), "/x").is_err());
+}
+
+#[test]
 fn a_program_for_the_box_is_a_regular_file_that_no_link_leads_to() {
     let (_scratch, base, _) = machine("program");
     assert!(program_of(&base.join("home/.cargo/bin/rustup")).is_ok());
