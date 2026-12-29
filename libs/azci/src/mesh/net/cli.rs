@@ -786,7 +786,7 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             } else {
                 crate::say(&format!("native jobs of other machines: {value}"));
                 if says == OfMembers::Taken {
-                    crate::say("They run when the owner of the network switched them on for this machine too, and only for a repository whose line native is approved. A sender can read what jobs of that repository compiled and fetched here.");
+                    crate::say("They run when the owner of the network switched them on for this machine too, and only for a repository whose line native is approved. The jobs of each sender have folders of their own: they read nothing that your jobs compiled or fetched.");
                 }
             }
             Ok(0)

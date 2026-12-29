@@ -7,7 +7,7 @@ const MOST_LOCK_WAIT_S: u64 = 10;
 /// The pause between two tries on a lock that another holder has.
 const LOCK_POLL: Duration = Duration::from_millis(10);
 /// How long a process that takes one lock to learn whether another holder runs waits for it: more than the moment in which a child
-/// that a sibling thread starts keeps the open file.
+/// that a killed holder was starting keeps the open file.
 pub const LOCK_GRACE: Duration = Duration::from_millis(100);
 
 fn name_of(file: &Path, fallback: &str) -> String {
@@ -106,21 +106,33 @@ pub fn same_bytes(one: &Path, other: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// Takes the lock on the file at `path`, which is made with mode 0600 when it is missing: `None` when another holder has it. The lock
-/// lasts while the returned file is open. The system drops it with the process, however it ends.
-pub fn lock_file(path: &Path) -> Result<Option<fs::File>, String> {
+/// The lock on a file, held until this is dropped. The system drops it with the process, however it ends.
+#[derive(Debug)]
+pub struct Lock(fs::File);
+
+impl Drop for Lock {
+    /// Unlocks the file, and does not leave that to its closing: a program that another thread starts at this moment has a copy of every open file from
+    /// the fork until its exec, and a lock stays with the last copy. Whoever asks for the lock again at once would hear that another holder has it.
+    fn drop(&mut self) {
+        // drop: without it the lock ends when the file is closed, which is next
+        let _ = self.0.unlock();
+    }
+}
+
+/// Takes the lock on the file at `path`, which is made with mode 0600 when it is missing: `None` when another holder has it.
+pub fn lock_file(path: &Path) -> Result<Option<Lock>, String> {
     let file = crate::private::options_for_lock(path).map_err(|e| io_error(path, &e))?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(Lock(file))),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(e)) => Err(io_error(path, &e)),
     }
 }
 
 /// Takes the lock on the file at `path` like `lock_file`, and tries again every few milliseconds while another holder has it: `None`
-/// when `wait` is over. A holder that dropped its lock can still be seen for a moment: a child that is between fork and exec keeps
-/// the open file, and the lock with it, until the exec closes the file.
-pub fn lock_file_for(path: &Path, wait: Duration) -> Result<Option<fs::File>, String> {
+/// when `wait` is over. A holder that was killed can still be seen for a moment: a child that it was starting keeps the open file, and
+/// the lock with it, until the exec closes the file.
+pub fn lock_file_for(path: &Path, wait: Duration) -> Result<Option<Lock>, String> {
     let began = Instant::now();
     loop {
         if let Some(file) = lock_file(path)? {

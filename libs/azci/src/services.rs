@@ -272,7 +272,7 @@ pub fn told(services: &[Service]) -> Vec<String> {
 pub struct Loopback {
     folder: PathBuf,
     /// Held as long as this process lives: a service whose job is gone ends.
-    _alive: std::fs::File,
+    _alive: crate::fsio::Lock,
 }
 
 impl Loopback {

@@ -459,7 +459,7 @@ fn of_named_in(home: &Home, name: &str) -> Result<Standing, Refusal> {
     }
 }
 
-fn alone(home: &Home) -> Result<std::fs::File, Fault> {
+fn alone(home: &Home) -> Result<crate::fsio::Lock, Fault> {
     home.ensure().map_err(Fault::System)?;
     let lock = lock_file_for(&home.dir.join("rights.lock"), LOCK_WAIT).map_err(Fault::System)?;
     lock.ok_or_else(|| Fault::System("another azci writes them now".to_string()))

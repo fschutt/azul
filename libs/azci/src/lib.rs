@@ -1110,16 +1110,12 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
     }
     let mut nodes = vec![here];
     for (name, report) in plan::members_of(store) {
-        let Some(mut report) = report else {
+        let Some(report) = report else {
             eprintln!("AzCI: {} does not answer", terminal::plain(&name));
             continue;
         };
-        if let (plan::State::Open, Err(why)) = (&report.state, member_takes(&name, &report, &run)) {
-            report.state = plan::State::Refuses(why.to_string());
-        } else if report.state == plan::State::Open && !report.full.is_empty() {
-            report.state = plan::State::Refuses(report.full.clone());
-        }
-        nodes.push(report);
+        let takes = member_takes(&name, &report, &run);
+        nodes.push(for_the_command(report, takes, run.native));
     }
     let (at, why) = plan::best(&job, &nodes).map_err(|why| format!("no machine takes the job:\n  {}", terminal::plain(&why.join("\n  "))))?;
     eprintln!("AzCI: on {}: {}", terminal::plain(&nodes[at].name), terminal::plain(&why));
@@ -1131,6 +1127,21 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
     nodes.remove(0);
     let next = plan::best(&job, &nodes).ok().map(|(next, _)| nodes[next].name.as_str());
     crate::run(store, args, Some(remote::Goes { node: &node, next }), given)
+}
+
+/// A member as the command of one `azci run --node any` sees it. `takes`: what the member says to this command. Its yes to a native command holds
+/// for this command only. The report of a member never says `native` by itself: the plan of a workflow reads it too, and a yes to a single command
+/// is none to the native steps of a workflow job.
+pub(crate) fn for_the_command(mut report: plan::NodeReport, takes: Result<(), refusal::Refusal>, native: bool) -> plan::NodeReport {
+    if report.state != plan::State::Open {
+        return report;
+    }
+    match takes {
+        Err(why) => report.state = plan::State::Refuses(why.to_string()),
+        Ok(()) if !report.full.is_empty() => report.state = plan::State::Refuses(report.full.clone()),
+        Ok(()) => report.native = native,
+    }
+    report
 }
 
 /// Whether a member takes the command with its secrets, as far as this machine knows: the member decides again.
