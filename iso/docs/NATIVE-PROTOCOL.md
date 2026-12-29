@@ -180,7 +180,7 @@ connection or a timeout counts as **elsewhere** for verbs flagged idempotent; fo
 
 Each has its own domain string; a signature is made over the domain string, a zero byte and the structure's
 deterministic bytes (the construction is `azlin-keys`'s). The rows of our other programs are here so that a name is
-taken once; in some of them a line end or nothing stands in place of the zero byte.
+taken once. In some rows, such as `azlin-receipt-v1`, a line end or nothing stands in place of the zero byte.
 
 | Domain | Structure | Source |
 |---|---|---|
@@ -220,7 +220,8 @@ taken once; in some of them a line end or nothing stands in place of the zero by
 | `azlin-space-kit-document-guests-v1` | space-kit: the guests of such a document | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-kit-document-here-v1` | space-kit: a device says that it has such a document open | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-kit-document-proof-v1` | space-kit: two devices that have such a document open and are connected directly show who they are | proposed (X-DELTA-W1S5-9) |
-| `azlin-operator-document-v1` | a document of the storage operator that is no map, such as its price list | a program of ours, not azlin/1 |
+| `azlin-operator-document-v1` | a document of the storage operator that is no map, such as its price list, which is the answer to `price_list` | proposed (X-DELTA-W1S5-9) |
+| `azlin-receipt-v1` | a server says that a shard is on its disk, in the answer to `shard_put` | proposed (X-DELTA-W1S5-9) |
 | `azlin-operator-card-v1` | the card that a storage operator hands out: its name, its servers and its price keys | a program of ours, not azlin/1 |
 | `azlin-tlog-note-log-v1` | the signature of a public log under the state of its tree | a program of ours, not azlin/1 |
 | `azlin-tlog-note-cosignature-v1` | the signature of a witness under the same state, with the time | a program of ours, not azlin/1 |
@@ -237,7 +238,6 @@ taken once; in some of them a line end or nothing stands in place of the zero by
 | `azlin-control-token-v1` | the operator hands a server its token for the control database | a program of ours, not azlin/1 |
 | `azlin-master-vouch-v1` | a token master names the next one | a program of ours, not azlin/1 |
 | `azlin-admin-token-renewal-v1` | a new admin token for a server whose old one has ended | a program of ours, not azlin/1 |
-| `azlin-receipt-v1` | a server says that a shard is on its disk | a program of ours, not azlin/1 |
 | `azlin-audit-v1` | a line of the operator's log of actions; the signature covers its hash | a program of ours, not azlin/1 |
 | `azlin-filing-anchor-v1` | a tax return as it was filed; the signature covers its hash | a program of ours, not azlin/1 |
 | `azlin-period-v1` | a paid month, signed blind: the token server does not see for whom | a program of ours, not azlin/1 |

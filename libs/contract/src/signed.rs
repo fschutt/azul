@@ -4,9 +4,11 @@
 //! the signing helpers' (azlin-cbor, azlin-keys). This is the list. A test looks through the sources: each
 //! domain that a program signs with stands here, so nobody takes one for a second structure.
 //!
-//! The rows of [`DomainSource::Program`] are not part of azlin/1. Some of them are older than the rule above: there
-//! a line end follows the domain, or the first field follows it without a byte between them. They stand here so that
-//! a name is taken once. A row stays when its program is gone, because old signatures stay.
+//! The rows of [`DomainSource::Program`] are not part of azlin/1. They stand here so that a name is taken once. A row
+//! stays when its program is gone, because old signatures stay.
+//!
+//! Some structures are older than the rule above: there a line end follows the domain, or the first field follows it
+//! without a byte between them, as in `azlin-receipt-v1`.
 
 /// Where a domain string comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,9 +186,13 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "azlin-space-kit-document-proof-v1",
         "space-kit: two devices that have such a document open and are connected directly show who they are",
     ),
-    program(
+    proposed(
         "azlin-operator-document-v1",
-        "a document of the storage operator that is no map, such as its price list",
+        "a document of the storage operator that is no map, such as its price list, which is the answer to `price_list`",
+    ),
+    proposed(
+        "azlin-receipt-v1",
+        "a server says that a shard is on its disk, in the answer to `shard_put`",
     ),
     program(
         "azlin-operator-card-v1",
@@ -222,7 +228,6 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "azlin-admin-token-renewal-v1",
         "a new admin token for a server whose old one has ended",
     ),
-    program("azlin-receipt-v1", "a server says that a shard is on its disk"),
     program(
         "azlin-audit-v1",
         "a line of the operator's log of actions; the signature covers its hash",

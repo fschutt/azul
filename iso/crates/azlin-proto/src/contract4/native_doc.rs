@@ -253,7 +253,7 @@ pub fn render() -> String {
     line("");
     line("Each has its own domain string; a signature is made over the domain string, a zero byte and the structure's");
     line("deterministic bytes (the construction is `azlin-keys`'s). The rows of our other programs are here so that a name is");
-    line("taken once; in some of them a line end or nothing stands in place of the zero byte.");
+    line("taken once. In some rows, such as `azlin-receipt-v1`, a line end or nothing stands in place of the zero byte.");
     line("");
     line("| Domain | Structure | Source |");
     line("|---|---|---|");
