@@ -32,6 +32,7 @@ use crate::{
     package::{FromRegistry, Package},
     profile::{self, Back},
     rights::{self, Asked, Origin},
+    safe_tar::{self, NotPacked, Odd},
     secrets::{self, Copied},
     step_place::{Time, Whose},
     step_read::{self, Stands},
@@ -519,26 +520,11 @@ pub fn copy_outputs(job: &Job, to: &Path, back: &Back) -> Result<(), String> {
 
 /// The files a job wrote, as a tar stream on stdout.
 pub fn pack_outputs(job: &Job, back: &Back) -> Result<(), String> {
-    let names: String = wrote(job, back)?
-        .iter()
-        .map(|name| format!("{name}\0"))
-        .collect();
-    let list = job.dir.join("outputs-back");
-    fs::write(&list, names).map_err(|e| format!("{}: {e}", list.display()))?;
-    let status = Command::new("tar")
-        .arg("-C")
-        .arg(job.work())
-        .args(crate::node::tar_create_flags())
-        .args(["--no-recursion", "--null", "-T"])
-        .arg(&list)
-        .args(["-cf", "-"])
-        .status()
-        .map_err(|e| format!("tar: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("packing the outputs of job {} failed: tar ended with {status}", job.code))
-    }
+    // a program of the job can still run: what is looked at is held open, and that is what is packed
+    safe_tar::pack(&job.work(), &wrote(job, back)?, Odd::LeftOut, std::io::stdout().lock()).map_err(|why| {
+        let (NotPacked::File(why) | NotPacked::Stream(why)) = why;
+        format!("packing the outputs of job {} failed: {why}", job.code)
+    })
 }
 
 /// The first `count` bytes of stdin, and not one more: `tar` reads the rest.

@@ -363,3 +363,98 @@ fn a_link_of_a_stream_is_not_made_on_a_system_where_a_job_has_no_links() {
     unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap();
     assert_eq!(fs::read_dir(&to).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>(), ["file"]);
 }
+
+fn packed(root: &Path, names: &[&str], odd: Odd) -> (Vec<u8>, Result<(), NotPacked>) {
+    let mut bytes = Vec::new();
+    let done = pack(root, &names.iter().map(|name| name.to_string()).collect::<Vec<_>>(), odd, &mut bytes);
+    (bytes, done)
+}
+
+#[cfg(unix)]
+#[test]
+fn what_is_packed_comes_out_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let (from, to) = (scratch("pack-from"), scratch("pack-to"));
+    let long = format!("{}/file", vec!["a_folder_with_a_long_name"; 12].join("/"));
+    fs::create_dir_all(from.join(&long).parent().unwrap()).unwrap();
+    let big: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+    let files: [(&str, &[u8]); 4] = [(&long, &big), ("empty", b""), ("run.sh", b"#!/bin/sh\n"), ("\u{e9}", b"accent")];
+    for (name, bytes) in files {
+        fs::write(from.join(name), bytes).unwrap();
+    }
+    fs::set_permissions(from.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir(from.join("folder")).unwrap();
+    std::os::unix::fs::symlink("run.sh", from.join("link")).unwrap();
+    let then = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    fs::File::options().write(true).open(from.join("empty")).unwrap().set_modified(then).unwrap();
+    let names = [long.as_str(), "empty", "run.sh", "\u{e9}", "folder", "link"];
+    let (bytes, done) = packed(&from, &names, Odd::Refused);
+    done.unwrap();
+    assert_eq!(unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap().entries, names.len());
+    assert_eq!(fs::read(to.join(&long)).unwrap(), big);
+    assert_eq!(fs::read(to.join("\u{e9}")).unwrap(), b"accent");
+    assert_eq!(fs::metadata(to.join("empty")).unwrap().modified().unwrap(), then);
+    assert_eq!(mode_of(&to.join("run.sh")), 0o755);
+    assert!(to.join("folder").is_dir());
+    assert_eq!(fs::read_link(to.join("link")).unwrap(), PathBuf::from("run.sh"));
+    // nothing at all is a whole stream as well
+    let (bytes, done) = packed(&from, &[], Odd::Refused);
+    done.unwrap();
+    assert_eq!(unpack(&bytes[..], &to, 0o022, Limits::default()).unwrap().entries, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_behind_a_link_is_not_packed_and_the_stream_that_began_is_refused() {
+    let home = scratch("pack-home");
+    fs::write(home.join("key"), "of the person").unwrap();
+    let from = scratch("pack-link");
+    fs::write(from.join("first"), "first").unwrap();
+    std::os::unix::fs::symlink(&*home, from.join("keys")).unwrap();
+    for name in ["keys/key", "missing"] {
+        let (bytes, done) = packed(&from, &["first", name], Odd::LeftOut);
+        assert!(matches!(&done, Err(NotPacked::File(why)) if why.starts_with(name)), "{done:?}");
+        assert!(!bytes.windows(13).any(|part| part == b"of the person"));
+        let error = unpack(&bytes[..], &scratch("pack-refused"), 0o022, Limits::default()).unwrap_err();
+        assert!(error.contains("cut or damaged"), "{name}: {error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_refused_or_left_out() {
+    let from = scratch("pack-pipe");
+    fs::write(from.join("last"), "last").unwrap();
+    let pipe = std::ffi::CString::new(from.join("pipe").to_str().unwrap()).unwrap();
+    // SAFETY: a C string that lives through the call.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    assert!(matches!(packed(&from, &["pipe", "last"], Odd::Refused).1, Err(NotPacked::File(why)) if why.contains("is no file")));
+    let (bytes, done) = packed(&from, &["pipe", "last"], Odd::LeftOut);
+    done.unwrap();
+    assert_eq!(unpack(&bytes[..], &scratch("pack-pipe-to"), 0o022, Limits::default()).unwrap().entries, 1);
+}
+
+#[test]
+fn a_file_that_became_shorter_fills_its_place_and_is_told() {
+    let mut whole = Whole { from: &b"abc"[..], left: 600, wrong: None };
+    let mut bytes = Vec::new();
+    whole.read_to_end(&mut bytes).unwrap();
+    assert_eq!((bytes.len(), &bytes[..4]), (600, &b"abc\0"[..]));
+    assert!(whole.wrong.unwrap().contains("shorter"));
+}
+
+#[test]
+fn a_stream_that_nobody_takes_is_told_as_such() {
+    struct Gone;
+    impl Write for Gone {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let from = scratch("pack-gone");
+    fs::write(from.join("a"), "a").unwrap();
+    assert!(matches!(pack(&from, &["a".to_string()], Odd::Refused, Gone), Err(NotPacked::Stream(_))));
+}

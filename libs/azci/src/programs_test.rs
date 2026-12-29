@@ -33,7 +33,6 @@ static PROGRAMS: [(&str, &str); 32] = [
     ("ssh-keyscan", "reads the host key of a machine whose fingerprint --host-key gives"),
     ("sudo", "runs a change of the firewall with the rights of an administrator"),
     ("systemctl", "starts and ends the user service of azci on Linux"),
-    ("tar", "packs and unpacks the checkout and the outputs of a job"),
     ("taskkill", "ends a process tree on Windows"),
     ("ufw", "reads and changes the firewall rules of a node with ufw"),
 ];

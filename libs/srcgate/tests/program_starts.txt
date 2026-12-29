@@ -80,7 +80,7 @@
 2 libs/azci/src/native.rs
 1 libs/azci/src/native_linux.rs
 1 libs/azci/src/native_policy.rs
-2 libs/azci/src/node.rs
+1 libs/azci/src/node.rs
 3 libs/azci/src/nodejs.rs
 3 libs/azci/src/own_box.rs
 1 libs/azci/src/own_box_setup.rs
@@ -91,7 +91,7 @@
 1 libs/azci/src/private.rs
 1 libs/azci/src/processor.rs
 1 libs/azci/src/regress.rs
-2 libs/azci/src/runner.rs
+1 libs/azci/src/runner.rs
 5 libs/azci/src/rustc_cache.rs
 2 libs/azci/src/rustc_measure.rs
 2 libs/azci/src/rustc_test_bin.rs

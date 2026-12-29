@@ -1,4 +1,4 @@
-//! A tar stream unpacked into a folder inside this program. The stream comes from another machine (the files of a job to a node,
+//! A tar stream packed ([`pack`]) and unpacked into a folder inside this program. The stream comes from another machine (the files of a job to a node,
 //! the files a job wrote back to the user), so every entry is read and judged first, and its bytes are written after that: the name is a plain relative
 //! path, a link points into the folder, the kinds are files, folders, links and hard links, and the counts of entries and bytes
 //! stay under their caps. A device, a pipe or a sparse file is refused by name. The files get the mode of the entry under the
@@ -8,13 +8,17 @@
 use std::{
     cell::Cell,
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
-use tar::{Archive, EntryType};
+use tar::{Archive, Builder, EntryType, Header};
 
-use crate::disk_names::{DiskNames, Kind};
+use crate::{
+    disk_names::{DiskNames, Kind},
+    step_read::{self, Stands},
+};
 
 /// The most entries a stream may carry.
 pub const MAX_ENTRIES: usize = 1_000_000;
@@ -226,6 +230,99 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
         return Err(format!("the stream of files breaks off after {} entries: the block that ends it is missing", done.entries));
     }
     Ok(done)
+}
+
+/// What becomes of a pipe, a socket or a device among the files that are packed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Odd {
+    Refused,
+    LeftOut,
+}
+
+/// Why the files were not packed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotPacked {
+    /// One of them cannot go along. Who reads the stream finds it damaged, so nothing starts with half of the files.
+    File(String),
+    /// Nobody takes the stream any more.
+    Stream(String),
+}
+
+/// Reads exactly as many bytes as the header of the file says. Where the file has fewer, zeros take their place and `wrong` says so: the stream is judged at
+/// the next header.
+struct Whole<R> {
+    from: R,
+    left: u64,
+    wrong: Option<String>,
+}
+
+impl<R: Read> Read for Whole<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let want = into.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let into = &mut into[..want];
+        let mut got = 0;
+        if self.wrong.is_none() && want > 0 {
+            match self.from.read(into) {
+                Ok(0) => self.wrong = Some("it became shorter while it was read".to_string()),
+                Ok(read) => got = read,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+                Err(e) => self.wrong = Some(e.to_string()),
+            }
+        }
+        if self.wrong.is_some() {
+            into.fill(0);
+            got = want;
+        }
+        self.left -= got as u64;
+        Ok(got)
+    }
+}
+
+/// Packs the files, links and folders `names` below `root` as a tar stream. Each one is opened through open folders, so none behind a link goes along, and what
+/// was looked at is what is packed. The stream says no owner and no other attribute of a file.
+pub fn pack(root: &Path, names: &[String], odd: Odd, to: impl Write) -> Result<(), NotPacked> {
+    let mut tar = Builder::new(io::BufWriter::with_capacity(1 << 16, to));
+    for name in names {
+        if let Err(why) = pack_one(&mut tar, root, name, odd) {
+            // the library ends the stream also when it is dropped, and a stream with an end reads as whole: a block that is no header comes first
+            // drop: the first error is the one that is told
+            let _ = tar.get_mut().write_all(&[0xff; BLOCK as usize]);
+            return Err(why);
+        }
+    }
+    tar.into_inner().and_then(|mut to| to.flush()).map_err(|e| NotPacked::Stream(e.to_string()))
+}
+
+fn pack_one(tar: &mut Builder<impl Write>, root: &Path, name: &str, odd: Odd) -> Result<(), NotPacked> {
+    let wrong = |why: String| NotPacked::File(format!("{name}: {why}"));
+    let broken = |e: io::Error| NotPacked::Stream(e.to_string());
+    let mut header = Header::new_gnu();
+    header.set_size(0);
+    header.set_mtime(0);
+    match step_read::below(root, name).map_err(wrong)? {
+        Stands::File(open) => {
+            header.set_entry_type(EntryType::Regular);
+            header.set_mode(open.mode);
+            header.set_size(open.size);
+            header.set_mtime(open.modified.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |since| since.as_secs()));
+            let mut whole = Whole { left: open.size, from: open.bytes(), wrong: None };
+            tar.append_data(&mut header, name, &mut whole).map_err(broken)?;
+            whole.wrong.map_or(Ok(()), |why| Err(wrong(why)))
+        }
+        Stands::Folder(_) => {
+            header.set_entry_type(EntryType::Directory);
+            header.set_mode(0o755);
+            tar.append_data(&mut header, name, io::empty()).map_err(broken)
+        }
+        Stands::Link(target) => {
+            header.set_entry_type(EntryType::Symlink);
+            header.set_mode(0o777);
+            tar.append_link(&mut header, name, &target).map_err(broken)
+        }
+        Stands::Other(_) if odd == Odd::LeftOut => Ok(()),
+        Stands::Other(shown) => Err(NotPacked::File(step_read::no_file(&shown))),
+        Stands::Nothing => Err(wrong("it is not there".to_string())),
+    }
 }
 
 #[cfg(test)]
