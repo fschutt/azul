@@ -252,8 +252,8 @@ pub fn render() -> String {
     line("## Signed structures");
     line("");
     line("Each has its own domain string; a signature is made over the domain string, a zero byte and the structure's");
-    line("deterministic bytes (the construction is `azlin-keys`'s). Plus the map, delegation and seed-list formats,");
-    line("which the plan names without fields or a domain (X-DELTA-W1S5-5).");
+    line("deterministic bytes (the construction is `azlin-keys`'s). The rows of our other programs are here so that a name is");
+    line("taken once; in some of them a line end or nothing stands in place of the zero byte.");
     line("");
     line("| Domain | Structure | Source |");
     line("|---|---|---|");
@@ -265,6 +265,7 @@ pub fn render() -> String {
             match d.source {
                 DomainSource::Plan => "planning/architecture.md 2.5",
                 DomainSource::Proposed => "proposed (X-DELTA-W1S5-9)",
+                DomainSource::Program => "a program of ours, not azlin/1",
             }
         ));
     }

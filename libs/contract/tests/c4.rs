@@ -23,7 +23,7 @@ use azlin_contract::native::{
     FLAG_ZERO_RTT, REQUEST_HEADER_MAX_BYTES, REQUEST_LAYOUT, REQUEST_PREFIX_BYTES, RESERVED_RANGE,
     RESPONSE_LAYOUT, RESPONSE_PREFIX_BYTES, RETRY_ATTEMPTS,
 };
-use azlin_contract::signed::{DomainSource, SIGNED_DOMAINS};
+use azlin_contract::signed::{DomainSource, SignedDomain, SIGNED_DOMAINS};
 use azlin_contract::{digest_of, fixture, fixtures_digest, CONTRACT_VERSION, FIXTURES};
 use serde_json::Value;
 
@@ -1082,7 +1082,7 @@ fn the_link_options_fixture_is_what_the_constants_say() {
 // ---- 2.5: the signed structures -------------------------------------------------------------------
 
 #[test]
-fn the_domain_strings_are_distinct_versioned_and_the_plans_come_first() {
+fn the_domain_strings_are_distinct_versioned_and_in_the_order_of_their_sources() {
     let domains: BTreeSet<&str> = SIGNED_DOMAINS.iter().map(|d| d.domain).collect();
     assert_eq!(domains.len(), SIGNED_DOMAINS.len(), "a domain twice");
     for d in SIGNED_DOMAINS {
@@ -1103,17 +1103,17 @@ fn the_domain_strings_are_distinct_versioned_and_the_plans_come_first() {
             d.domain
         );
     }
-    let first_proposed = SIGNED_DOMAINS
-        .iter()
-        .position(|d| d.source == DomainSource::Proposed)
-        .expect("proposals");
-    assert!(SIGNED_DOMAINS[..first_proposed]
-        .iter()
-        .all(|d| d.source == DomainSource::Plan));
-    assert!(SIGNED_DOMAINS[first_proposed..]
-        .iter()
-        .all(|d| d.source == DomainSource::Proposed));
-    assert_eq!(first_proposed, 9, "2.5 lists nine");
+    let place = |d: &SignedDomain| match d.source {
+        DomainSource::Plan => 0,
+        DomainSource::Proposed => 1,
+        DomainSource::Program => 2,
+    };
+    assert!(
+        SIGNED_DOMAINS.is_sorted_by_key(place),
+        "first the plan's, then the proposals, then those of programs outside of azlin/1"
+    );
+    let plan = SIGNED_DOMAINS.iter().filter(|d| place(d) == 0).count();
+    assert_eq!(plan, 9, "2.5 lists nine");
 }
 
 /// Every `Domain::new("azlin-..")` in the text of a program, with comments left out.
@@ -1157,23 +1157,31 @@ fn sources(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// Two structures with one domain would take each other's signatures. Whoever signs something new writes it into the list and sees the others.
-#[test]
-fn every_domain_that_a_program_signs_with_is_in_the_list() {
+/// The programs of the repository: the name and the text of each source file.
+fn programs() -> Vec<(std::path::PathBuf, String)> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     for folder in ["libs", "iso/crates", "apps"] {
         sources(&root.join(folder), &mut files);
     }
+    // A simulation of the storage, whose signatures never leave its own process.
+    files.retain(|file| !file.starts_with(root.join("libs/sim")));
+    files
+        .into_iter()
+        .map(|file| {
+            let text = std::fs::read_to_string(&file)
+                .unwrap_or_else(|why| panic!("{} cannot be read: {why}", file.display()));
+            (file, text)
+        })
+        .collect()
+}
+
+/// Two structures with one domain would take each other's signatures. Whoever signs something new writes it into the list and sees the others.
+#[test]
+fn every_domain_that_a_program_signs_with_is_in_the_list() {
     let listed: BTreeSet<&str> = SIGNED_DOMAINS.iter().map(|d| d.domain).collect();
     let (mut found, mut missing) = (BTreeSet::new(), Vec::new());
-    for file in files {
-        // A simulation of the storage, whose signatures never leave its own process.
-        if file.starts_with(root.join("libs/sim")) {
-            continue;
-        }
-        let text = std::fs::read_to_string(&file)
-            .unwrap_or_else(|why| panic!("{} cannot be read: {why}", file.display()));
+    for (file, text) in programs() {
         for domain in domains_in(&text) {
             if !listed.contains(domain.as_str()) {
                 missing.push(format!("{domain} in {}", file.display()));
@@ -1191,6 +1199,194 @@ fn every_domain_that_a_program_signs_with_is_in_the_list() {
     );
 }
 
+/// Names of the same form that no signature is made with. A program that signs without the type `Domain` writes
+/// its name as a plain text, and the text alone does not say whether it is a signature. So each name stands either
+/// in `SIGNED_DOMAINS` or here, with what it is for.
+const NOT_SIGNED: &[(&str, &str)] = &[
+    // The first bytes of a hash.
+    ("azlin-account-state-v1", "hash: the state of an account"),
+    (
+        "azlin-audit-pre-v1",
+        "hash: the lines from before the operator's log was a chain",
+    ),
+    ("azlin-books-v1", "hash: a line of the books"),
+    ("azlin-bucket-v1", "hash: the number of a bucket"),
+    (
+        "azlin-canary-v1",
+        "hash: the bytes of an object that a server writes to test itself",
+    ),
+    ("azlin-chunk-v1", "hash with a key: the id of a chunk"),
+    ("azlin-hash48-v1", "hash: `hash48` of azlin-seams"),
+    ("azlin-link-device-v1", "hash: a device that opened a link"),
+    ("azlin-link-state-v1", "hash: the state of a link"),
+    (
+        "azlin-operator-card-mark-v1",
+        "hash: the short mark of a card",
+    ),
+    ("azlin-operator-id-v1", "hash: the id of a storage operator"),
+    ("azlin-pg-v1", "hash: where a chunk is placed"),
+    ("azlin-registry-state-v1", "hash: the state of the registry"),
+    ("azlin-signer-id-v1", "hash: the id of a signing key"),
+    (
+        "azlin-space-entry-hash-v1",
+        "hash: an entry of the log of a space",
+    ),
+    ("azlin-spaces-capability-v1", "hash: a capability"),
+    ("azlin-spaces-entry-v1", "hash: an entry of a space chain"),
+    ("azlin-spaces-state-v1", "hash: the state of a space"),
+    ("azlin-sync-head-state-v1", "hash: the state of a head"),
+    ("azlin-sync-head-value-v1", "hash: the value of a head"),
+    ("azlin-sync-log-state-v1", "hash: the state of a log"),
+    ("azlin-sync-quota-state-v1", "hash: the state of a quota"),
+    ("azlin-tax-journal-v1", "hash: a sale in euros"),
+    ("azlin-tax-journal-v2", "hash: a sale in another currency"),
+    ("azlin-teamlog-entry-v1", "hash: an entry of a team log"),
+    ("azlin-teamlog-invite-v1", "hash: an invitation"),
+    ("azlin-teamlog-state-v1", "hash: the state of a team"),
+    ("azlin-token-hash-v1", "hash: a token"),
+    (
+        "azlin-upload-of-v1",
+        "hash: the mark of who began an upload",
+    ),
+    ("azlin-voucher-v1", "hash: the code of a voucher"),
+    // A key that is derived, or a code with a secret that both sides have.
+    (
+        "azlin-block-secret-v1",
+        "key: the secret of a block for a day",
+    ),
+    ("azlin-claim-v1", "key: the seal of a sign-up"),
+    (
+        "azlin-recovery-findable-v1",
+        "key: the lookup key of a recovery code",
+    ),
+    (
+        "azlin-recovery-lockdown-v1",
+        "key: the key of a recovery code",
+    ),
+    ("azlin-secret-v1", "key: the secret of an access key"),
+    ("azlin-token-v1", "code: the end of a session token"),
+    // What a sealed text is bound to.
+    ("azlin-claim-v2", "seal: a sign-up"),
+    (
+        "azlin-group-key-seal-v1",
+        "seal: a key of a metadata group on its disk",
+    ),
+    (
+        "azlin-offsite-v1",
+        "seal: a file of a copy in another place",
+    ),
+    (
+        "azlin-space-log-sealed-v1",
+        "seal: the text of an entry of the log of a space",
+    ),
+    ("azlin-teamlog-sealed-v1", "seal: a field of a team log"),
+    ("azlin-workspace-copy-v1", "seal: the copy of a workspace"),
+    // The first line or the first bytes of a file.
+    ("azlin-account-dump-v1", "file: an account, written out"),
+    (
+        "azlin-account-dump-v2",
+        "file: an account with its groups, written out",
+    ),
+    (
+        "azlin-approvers-v1",
+        "file: the phones that may approve; signed as azlin-approvers-sig-v1",
+    ),
+    ("azlin-archive-v1", "file: the archive of a storage"),
+    (
+        "azlin-proof-v1",
+        "file: the proof that a release is in the public log",
+    ),
+    (
+        "azlin-release-v1",
+        "file: a line of the public log of the releases",
+    ),
+    ("azlin-sealed-v1", "file: a sealed copy in another place"),
+    (
+        "azlin-share-v1",
+        "file: a part of a key that several people hold",
+    ),
+    ("azlin-turso-export-v2", "file: a copy of a database"),
+];
+
+/// `text` without its test modules. A module ends with the first brace at the start of a line.
+fn without_test_modules(text: &str) -> String {
+    let mut code = String::new();
+    let (mut after_cfg, mut inside) = (false, false);
+    for line in text.lines() {
+        if inside {
+            inside = line != "}";
+            continue;
+        }
+        if after_cfg && line.starts_with("mod ") && line.ends_with('{') {
+            inside = true;
+        } else {
+            code.push_str(line);
+            code.push('\n');
+        }
+        // `#[cfg(test)]`, and `#[cfg(all(test, feature = ".."))]`.
+        after_cfg = line.starts_with("#[cfg(test)") || line.starts_with("#[cfg(all(test,");
+    }
+    code
+}
+
+/// Every text of a program that begins with a name of the form `azlin-..-v1`, with comments and test modules
+/// left out.
+fn names_in(text: &str) -> Vec<String> {
+    let part_of_a_name = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    without_test_modules(text)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.split("\"azlin-").skip(1))
+        .filter_map(|behind| {
+            let end = behind
+                .find(|c: char| !part_of_a_name(c))
+                .unwrap_or(behind.len());
+            let name = &behind[..end];
+            let version = name.rsplit_once("-v")?.1;
+            let versioned = !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit());
+            versioned.then(|| format!("azlin-{name}"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_name_in_the_text_of_a_program_is_found() {
+    let text = "// \"azlin-a-v1\"\nconst B: &[u8] = b\"azlin-b-v1\\0\";\nf(\"azlin-c-v12 \", \"azlin-c-v1-long\", \"azlin-c\");\n\
+                #[cfg(all(test, unix))]\nmod tests {\n    const D: &str = \"azlin-d-v1\";\n}\nconst E: &str = \"azlin-e-v1\";\n";
+    assert_eq!(names_in(text), ["azlin-b-v1", "azlin-c-v12", "azlin-e-v1"]);
+}
+
+/// A hash and a signature with one name would be taken for each other, and so would two signatures.
+#[test]
+fn every_versioned_name_of_a_program_is_signed_or_is_not() {
+    let signed: BTreeSet<&str> = SIGNED_DOMAINS.iter().map(|d| d.domain).collect();
+    let other: BTreeSet<&str> = NOT_SIGNED.iter().map(|(name, _)| *name).collect();
+    assert_eq!(other.len(), NOT_SIGNED.len(), "a name twice");
+    let both: Vec<&&str> = signed.intersection(&other).collect();
+    assert!(both.is_empty(), "in both lists: {both:?}");
+    let (mut found, mut missing) = (BTreeSet::new(), BTreeSet::new());
+    for (file, text) in programs() {
+        // The list itself.
+        if file.ends_with("contract/src/signed.rs") {
+            continue;
+        }
+        for name in names_in(&text) {
+            if !signed.contains(name.as_str()) && !other.contains(name.as_str()) {
+                missing.insert(format!("{name} in {}", file.display()));
+            }
+            found.insert(name);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "a name that is signed belongs into SIGNED_DOMAINS (signed.rs), every other one into NOT_SIGNED above: {missing:#?}"
+    );
+    assert!(
+        found.contains("azlin-map-v1") && found.contains("azlin-hash48-v1"),
+        "the search went past the sources: it found {found:?}"
+    );
+}
+
 #[test]
 fn the_signed_domains_fixture_is_what_the_constants_say() {
     let rows = SIGNED_DOMAINS
@@ -1202,6 +1398,7 @@ fn the_signed_domains_fixture_is_what_the_constants_say() {
                 match d.source {
                     DomainSource::Plan => "plan",
                     DomainSource::Proposed => "proposed",
+                    DomainSource::Program => "program",
                 }
                 .to_string(),
             ]
