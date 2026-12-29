@@ -103,7 +103,7 @@ done
 mkdir -p "$ROOT/target"
 echo "==> Merging ${#PDFS[@]} pages -> $OUT"
 if python3 -c 'import pypdf' >/dev/null 2>&1 \
-   || python3 -m pip install --quiet pypdf==7.4.0 >/dev/null 2>&1; then
+   || python3 -m pip install --quiet --require-hashes -r "$ROOT/scripts/docs_pdf_requirements.txt" >/dev/null 2>&1; then
   python3 "$ROOT/scripts/docs_pdf_merge.py" "$TMP" "$DEPLOY/_pdf/outline.json" "$OUT"
 else
   echo "    (pypdf unavailable — flat pdfunite merge, no bookmarks)"
