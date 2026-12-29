@@ -25,10 +25,16 @@ embedded="$base/azci-wasmer"
 
 note() { printf '== %s\n' "$1"; }
 
+# 1 says that a case failed: the comparison below shows which. Any other code means that the cases did not run, and the script ends with it.
+cases_with() {
+  local engine="$1" to="$2" code=0; shift 2
+  "$azci" regress run --json --dir "$cases" --engine "$engine" "$@" > "$to" || code=$?
+  [ "$code" -le 1 ] || exit "$code"
+}
 note "binary engine: $binary"
-"$azci" regress run --json --dir "$cases" --engine "$binary" "$@" > "$base/binary.json" || true
+cases_with "$binary" "$base/binary.json" "$@"
 note "embedded engine: $embedded"
-"$azci" regress run --json --dir "$cases" --engine "$embedded" "$@" > "$base/embedded.json" || true
+cases_with "$embedded" "$base/embedded.json" "$@"
 
 python3 -B -I - "$base/binary.json" "$base/embedded.json" <<'PY'
 import json, sys
