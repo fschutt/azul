@@ -81,7 +81,6 @@ pub(crate) fn state(dir: &Path) -> CalState {
         queued_commands: Vec::new(),
         search_hits: Vec::new(),
         search_at: 0,
-        launched: Vec::new(),
         hour_px: 48.0,
         draft: None,
         drafts_made: 0,
