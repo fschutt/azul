@@ -10,6 +10,7 @@
 # Example: every flag of `mmap`. Some calls of `asked` have one too: of `setsockopt` a few settings are refused, and every other one is open.
 # A test counts the stars, so that a new one is a decision.
 # `ci` is open besides, for the engine of a step in azci ([`Who::CiEngine`]).
+# `memfd_create` makes the memory that several processes of a guest share: PostgreSQL asks for some at its start. Only with the one flag that the engine sets.
 [open]
 accept
 accept4 *
@@ -149,6 +150,7 @@ connect
 bind
 listen
 fchmod
+memfd_create
 [pretend]
 chmod
 fchmodat

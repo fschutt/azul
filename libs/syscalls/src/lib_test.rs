@@ -172,6 +172,8 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
             for family in (0..60).filter(|family| ![1, 2, 10].contains(family)) {
                 assert_eq!(engine(machine, who, "socket", [family, 1, 9]), (TELL, NO_SUCH_SOCKET), "{family}");
             }
+            // PostgreSQL shares memory between its processes, and the engine makes it with this one flag (MFD_CLOEXEC). The others: seals, huge pages, a file to execute
+            assert_eq!([1, 0, 2, 3, 4, 5, 8, 9, 16, 17, 1 | 21 << 26].map(|flags| engine(machine, who, "memfd_create", [0, flags, 0]) == (OPEN, OPEN)), [true, false, false, false, false, false, false, false, false, false, false]);
             // The one that a look-up of a name asks for is refused as well, and an engine that does it raises no alarm.
             let told = if who == Who::Engine { NO_SUCH_SOCKET } else { TELL };
             assert_eq!(engine(machine, who, "socket", [16, 3, 0]), (told, NO_SUCH_SOCKET));
