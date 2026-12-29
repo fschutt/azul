@@ -19,6 +19,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
+    ws_keystore::Owner,
     ws_login::{self, Answer, Came, Doing, Folder, Going, Job, LoginAct, Out, Person, Refusal, Step, Way},
     ws_person::{Guard, How, Question, SystemCheck},
 };
@@ -41,7 +42,7 @@ fn is_home_free(ws: &Ws) -> bool {
 
 /// The accounts whose removal was cut off before all of them was gone.
 fn going(ws: &Ws) -> Vec<Going> {
-    let going = |known: &Known| Going { id: known.id().to_string(), entry: known.entry.clone(), quiet: ws.services.for_proof(&known.dir_in(&ws.home), &known.entry).timer_keyring };
+    let going = |known: &Known| Going { id: known.id().to_string(), entry: known.entry.clone(), quiet: ws.services.for_proof(&known.dir_in(&ws.home), &Owner { entry: known.entry.clone(), id: Some(known.id().to_string()) }).timer_keyring };
     ws.login.accounts.going().map(going).collect()
 }
 
@@ -54,8 +55,8 @@ fn job(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, question: Question,
     });
     // a sample run has one workspace and one keyring
     let is_first = doing == Doing::Create && (!ws.services.is_real() || (!is_sure && is_home_free(ws)));
-    let (dir, entry) = if doing == Doing::Create { (ws.home.clone(), account::ACCOUNT_KEY_NAME.to_string()) } else { (ws.dir.clone(), ws.login.entry()) };
-    let services = ws.services.for_proof(&dir, &entry);
+    let (dir, owner) = if doing == Doing::Create { (ws.home.clone(), Owner::not_yet()) } else { (ws.dir.clone(), ws.login.owner()) };
+    let services = ws.services.for_proof(&dir, &owner);
     let any_account = doing == Doing::LogIn && file.as_ref().is_some_and(|file| !ws.workspace.names(file.key_id())) && ws.login.accounts.all().count() < 2;
     if let Some(file) = &file {
         crate::ws_accounts::introduce(services.keyring.as_ref(), &ws.login.accounts, file.key_id(), &ws.system_language);
@@ -70,7 +71,7 @@ fn job(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, question: Question,
         pause: pause_before(&question),
         question,
         keyring: services.keyring,
-        entry,
+        entry: owner.entry,
         home: ws.home.clone(),
         dir,
         now: azul_appkit::update::unix_now(),
@@ -79,6 +80,7 @@ fn job(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, question: Question,
         recover: None,
         copy: None,
         going: going(ws),
+        unnamed: services.unnamed,
         stop,
     }
 }
@@ -97,17 +99,17 @@ pub(crate) fn takes_copy(ws: &Ws) -> bool {
 /// Where the code may bring an account back: the home folder for a copy, else the account that is chosen, else those that were removed from
 /// this computer and left their file.
 fn ways(ws: &Ws) -> Vec<Way> {
-    let way = |dir: std::path::PathBuf, entry: String| {
-        let services = ws.services.for_proof(&dir, &entry);
-        Way { keyrings: services.keyrings(), quiet: services.quiet_keyrings(), dir, entry }
+    let way = |dir: std::path::PathBuf, owner: Owner| {
+        let services = ws.services.for_proof(&dir, &owner);
+        Way { keyrings: services.keyrings(), quiet: services.quiet_keyrings(), dir, entry: owner.entry }
     };
     if ws.recovery.asks == crate::ws_recovery::Asks::Copy {
-        return vec![way(ws.home.clone(), account::ACCOUNT_KEY_NAME.to_string())];
+        return vec![way(ws.home.clone(), Owner::not_yet())];
     }
     if has_code_here(ws) {
-        return vec![way(ws.dir.clone(), ws.login.entry())];
+        return vec![way(ws.dir.clone(), ws.login.owner())];
     }
-    account_remove::left_behind(&ws.home, &ws.login.accounts).into_iter().map(|id| way(folder_of(&ws.home, &id), account::own_entry(&id))).collect()
+    account_remove::left_behind(&ws.home, &ws.login.accounts).into_iter().map(|id| way(folder_of(&ws.home, &id), Owner { entry: account::own_entry(&id), id: Some(id) })).collect()
 }
 
 /// "Use the recovery code": the keys come back, and the account signs in with its key. For somebody whose key is gone. Whoever has a role here
@@ -458,7 +460,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         AfterProof::TooLate => Err(Refusal::NotAsked),
     });
     let code_next = ws.accounts_ui.code_next;
-    let (mut proof, mut person) = (None, Person::NotSeen);
+    let (mut proof, mut person, mut old_keys) = (None, Person::NotSeen, crate::ws_old_keys::Found::default());
     let was_locked = ws.login.locked.take();
     if let Ok(signed) = &came {
         // the page and the texts behind a locked window are for him who left it
@@ -467,7 +469,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         if let Some(words) = stays_for(ws).filter(|_| goes) {
             return stays_here(ws, signed.accounts.clone(), was_locked, words);
         }
-        (proof, person) = (signed.proof.clone(), signed.person);
+        (proof, person, old_keys) = (signed.proof.clone(), signed.person, signed.old_keys.clone());
         if goes {
             // a new account, or one that the code brought back, has a workspace of its own
             let login = ws.login.with_chosen(signed.account.file.clone(), signed.accounts.clone());
@@ -477,6 +479,8 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let cmds = ws_login::apply(&mut ws.login, came);
     let mut out = Vec::new();
     if ws.login.signed_in() {
+        ws.has_its_own_keys();
+        crate::ws_old_keys::found(ws, old_keys);
         ws.claim();
         match person {
             Person::Showed => ws.proof.given(),
@@ -507,6 +511,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     if ws.login.signed_in() {
         let mut out = Vec::new();
         ws.comes_back(was_locked, &mut out);
+        crate::ws_old_keys::opens(ws);
         next.jobs.extend(next_of(out).jobs);
     }
     next

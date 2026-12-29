@@ -34,6 +34,7 @@ use crate::{
     ws_mail_work::MailAct,
     ws_move_dns::MoveAct,
     ws_nav::Section,
+    ws_old_keys::OldKeysAct,
     ws_newsite::NewAct,
     ws_outside::OutAct,
     ws_password::PasswordAct,
@@ -229,6 +230,9 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         // the files with the private keys
         Act::Fleet(FleetAct::DeleteKeys) => touches(),
         Act::CfForget(_) => touches(),
+        // whoever gets a key can use it from then on
+        Act::OldKeys(OldKeysAct::Assign) => Wants::Proof(Words::new("azworkspace-old-keys-reason")),
+        Act::OldKeys(OldKeysAct::Open | OldKeysAct::For { .. }) => Wants::Nothing,
         Act::Password(PasswordAct::Ask(_) | PasswordAct::Switch) => Wants::Nothing,
         Act::NewSite(
             NewAct::Open | NewAct::OpenFor(_) | NewAct::Language(_) | NewAct::Network(_) | NewAct::Data(_) | NewAct::Make | NewAct::AskPassword(_) | NewAct::Copy | NewAct::Connect(_) | NewAct::Enter | NewAct::Close,

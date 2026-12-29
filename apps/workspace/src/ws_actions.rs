@@ -88,6 +88,7 @@ pub(crate) enum Act {
     /// "Yes, it is mine": a workspace of an earlier version belongs to the account that is signed in, as the owner with this address.
     Own(Option<String>),
     Recovery(crate::ws_recovery::RecoveryAct),
+    OldKeys(crate::ws_old_keys::OldKeysAct),
     Team(crate::ws_team::TeamAct),
     CopyRow(String, usize),
     CopyAll(String),
@@ -861,6 +862,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         crate::ws_lines::Place::People => ws.open_section(Section::People),
         crate::ws_lines::Place::Backup => crate::ws_recovery::to_backup(ws, out),
         crate::ws_lines::Place::Recovery(_) => out.extend(reduce(ws, Act::Recovery(crate::ws_recovery::RecoveryAct::Open))),
+        crate::ws_lines::Place::OldKeys => out.extend(reduce(ws, Act::OldKeys(crate::ws_old_keys::OldKeysAct::Open))),
     }
 }
 
@@ -1007,6 +1009,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Dismiss => {}
         Act::Own(address) => ws.own(address.as_deref(), &mut out),
         Act::Recovery(act) => crate::ws_recovery::reduce(ws, act, &mut out),
+        Act::OldKeys(act) => crate::ws_old_keys::reduce(ws, act, &mut out),
         Act::Team(act) => crate::ws_team::reduce(ws, act, &mut out),
         Act::ReadKeys => {
             let _opened = ws.services.gate.open("read the saved keys");

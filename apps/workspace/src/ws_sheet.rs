@@ -71,6 +71,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Requests(_) => Some(crate::ws_host_requests::sheet(ws, app)),
         Sheet::Recovery => Some(crate::ws_recovery::sheet(ws, app)),
         Sheet::ForgetAccount => Some(crate::ws_accounts::sheet(ws, app)),
+        Sheet::OldKeys => Some(crate::ws_old_keys::sheet(ws, app)),
         Sheet::Team(sheet) => Some(crate::ws_team_ui::sheet(ws, app, *sheet)),
         Sheet::Rule => Some(crate::ws_rule_editor::sheet(ws, app)),
     }
@@ -206,7 +207,7 @@ pub(crate) fn beside(ws: &Ws) -> Beside {
             VmSheet::Light { .. } => Beside::Closes,
             VmSheet::End { .. } => Beside::Stays,
         },
-        Sheet::ChangeServer { .. } | Sheet::HostKey { .. } | Sheet::Key | Sheet::Connect { .. } | Sheet::NewPassword(_) | Sheet::Recovery | Sheet::ForgetAccount | Sheet::Team(_) | Sheet::Password { .. } => Beside::Stays,
+        Sheet::ChangeServer { .. } | Sheet::HostKey { .. } | Sheet::Key | Sheet::Connect { .. } | Sheet::NewPassword(_) | Sheet::Recovery | Sheet::ForgetAccount | Sheet::OldKeys | Sheet::Team(_) | Sheet::Password { .. } => Beside::Stays,
         Sheet::Mail(_) | Sheet::Drive(_) | Sheet::Upgrade(_) | Sheet::Move(_) | Sheet::Buy(_) | Sheet::Secrets(_) | Sheet::Ssh(_) | Sheet::Programs(_) | Sheet::Databases(_) => Beside::Stays,
         Sheet::Deploy(_) | Sheet::SiteKeys(_) | Sheet::NewSite(_) | Sheet::File(_) | Sheet::Fleet(_) | Sheet::Mesh(_) | Sheet::PageConnect(_) | Sheet::Zone(_) | Sheet::Requests(_) | Sheet::Rule => Beside::Stays,
     }

@@ -118,8 +118,9 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         | WsJob::Monitor(_)
         | WsJob::Times(_)
         | WsJob::Watch(_)
-        // the copies of the keys are made with every sign-in
+        // the copies of the keys are made with every sign-in, and it looks for the keys without an account too
         | WsJob::Recovery(_)
+        | WsJob::OldKeys(_)
         // a step that takes access away is in the workspace, and starts again with the next sign-in
         | WsJob::Access(_)
         // so are the rules of the copy: the next look finds the ones that are missing
@@ -281,6 +282,7 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         | WsJob::Times(_)
         | WsJob::Watch(_)
         | WsJob::Recovery(_)
+        | WsJob::OldKeys(_)
         | WsJob::Account(_)
         | WsJob::Password(_)
         | WsJob::Proof(_) => {}

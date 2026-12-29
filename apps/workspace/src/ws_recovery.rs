@@ -13,6 +13,7 @@ use azul_appkit::{l10n::t, pieces};
 use azul_crypto::rng::OsRng;
 use azul_storage::{
     keyring::{Asking, KeyringError, KeyringStore, Protection, Remake},
+    keyring_places::account_of,
     lock::HeldLock,
 };
 use azworkspace_core::{
@@ -24,6 +25,7 @@ use azworkspace_core::{
     recovery::{self, CopyKey, RecoveryFile},
     recovery_copy::{Back, CopyFile, Shared, Unpacked, ENDING},
     signed_doc::{keys_of_text, SIGNING_KEY_NAME},
+    ssh_keys::KeyRef,
     secret_stores::{SecretStores, StoreError, Zeroizing},
     stalwart_plan::Secret,
     words::{Outcome, Words},
@@ -33,6 +35,7 @@ use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::{work, Act, Effect, PathKind},
     ws_jobs::{Next, WsJob},
+    ws_keystore::OfAccount,
     ws_lines::{CodeNeed, Line, Place},
     ws_look::{button, controls, dot, field, path_field, plain, primary, say},
 };
@@ -208,17 +211,19 @@ impl Keyrings {
 }
 
 /// Every name under which a key of `workspace` can be in the keyrings. Many of them are not there.
-fn names(workspace: &Workspace) -> Vec<(String, String)> {
+pub(crate) fn names(workspace: &Workspace) -> Vec<(String, String)> {
     let shared = |name: String| (SHARED.to_string(), name);
     let mut names = vec![shared(ACCOUNT_KEY_NAME.to_string()), shared(SIGNING_KEY_NAME.to_string())];
     names.push((OWNER.to_string(), azproxy::keychain::OWNER_ITEM.to_string()));
     names.push((OWNER.to_string(), azproxy::keychain::CONTROL_ITEM.to_string()));
-    let logins = workspace.servers.iter().filter_map(|server| server.key.as_ref()?.store_name());
+    let logins = workspace.servers.iter().flat_map(|server| server.key.iter().chain(&server.classical_key)).filter_map(KeyRef::store_name);
     let moved = workspace.ssh.moved.iter().filter_map(|moved| moved.key.store_name());
     let kept = workspace.ssh.kept.iter().filter_map(|kept| kept.key.store_name());
     names.extend(logins.chain(moved).chain(kept).map(shared));
     names.extend(workspace.pages.list.iter().map(|page| shared(azworkspace_core::page_link::share_store_name(&page.id))));
-    names.extend(workspace.domains.iter().flat_map(|domain| [azworkspace_core::connect::zone_token_entry(&domain.name), azworkspace_core::mail_relay::secret_entry(&domain.name)]).map(shared));
+    names.extend(workspace.domains.iter().map(|domain| shared(azworkspace_core::mail_relay::secret_entry(&domain.name))));
+    let hosts = workspace.pages.list.iter().map(|page| page.address.as_str());
+    names.extend(workspace.domains.iter().map(|domain| domain.name.as_str()).chain(hosts).flat_map(crate::ws_zone::token_entries).map(shared));
     names.extend(azworkspace_core::providers::ALL_PROVIDERS.map(|provider| shared(provider.entry_name())));
     names.extend([crate::ws_move_dns::KEY_ENTRY, crate::ws_buy_jobs::CLOUDFLARE_ENTRY, azworkspace_core::cloudflare_signin::LOGIN_ENTRY].map(|name| shared(name.to_string())));
     names.extend(azworkspace_core::vm::model::PROVIDERS.map(|provider| shared(azworkspace_core::vm::token::entry_name(provider))));
@@ -272,6 +277,8 @@ pub(crate) struct Job {
     left: Arc<std::sync::atomic::AtomicUsize>,
     keyrings: Keyrings,
     names: Vec<(String, String)>,
+    /// The keys that an earlier version left and that no account has yet: they are in no copy.
+    waiting: std::collections::BTreeSet<String>,
     stores: Arc<dyn SecretStores>,
     dir: PathBuf,
     /// The account that is signed in.
@@ -336,6 +343,7 @@ fn make(job: &Job) -> Result<Option<Words>, Words> {
     // One that lies elsewhere is not in the folder, and in no copy of it.
     let elsewhere: Vec<String> = stores.iter().map(|store| &store.address).filter(|address| std::path::Path::new(address).is_absolute() && !std::path::Path::new(address).starts_with(&ci)).cloned().collect();
     names.extend(stores.into_iter().flat_map(|store| [format!("token:{}@{}", store.name, store.address), store.keyring_id]).map(|name| (CI.to_string(), name)));
+    names.retain(|(service, name)| service != SHARED || !job.waiting.contains(name));
     let Task::Code(code) = &job.task else {
         let Some((mut file, proof)) = mine(&job.dir, &job.proven) else {
             return match &job.task {
@@ -378,6 +386,7 @@ fn make(job: &Job) -> Result<Option<Words>, Words> {
     let older = recovery::load(&job.dir).ok().flatten();
     let before: Vec<(String, String)> = older.iter().flat_map(|file| &file.kept).map(|kept| (kept.service.clone(), kept.name.clone())).collect();
     names.extend(before.iter().cloned());
+    names.retain(|(service, name)| service != SHARED || !job.waiting.contains(name));
     let mut file = RecoveryFile::new(code, &id, &keys, &mut OsRng, job.now)?;
     fill(&mut file, &names, &job.keyrings, &copies, false, false)?;
     let left: Vec<&str> = before.iter().filter(|(service, name)| !file.has(service, name)).map(|(_, name)| name.as_str()).collect();
@@ -520,6 +529,9 @@ pub(crate) fn is_of_the_key_here(dir: &std::path::Path, code: &str, quiet: &Keyr
 pub(crate) fn restore(home: &std::path::Path, dir: &std::path::Path, code: &str, keyrings: &Keyrings, quiet: &Keyrings, asking: Asking) -> Result<Option<Words>, NotBack> {
     let file = recovery::load(dir).map_err(NotBack::Said)?.ok_or_else(|| NotBack::Said(Words::new("azworkspace-recovery-none-here")))?;
     let opened = file.open(code, (SHARED, ACCOUNT_KEY_NAME)).map_err(NotBack::Said)?;
+    // the keys are the ones of the account that the file names, also where the window does not know it yet
+    let of_account = |keyrings: &Keyrings| Keyrings { shared: OfAccount::coming_back(keyrings.shared.clone(), &file.account), ..keyrings.clone() };
+    let (keyrings, quiet) = (of_account(keyrings), of_account(quiet));
     // another window may be removing this account: its key would go right after it came back
     let _turn = turn(home)?;
     let there = match (quiet.shared.get(ACCOUNT_KEY_NAME), asking) {
@@ -531,7 +543,8 @@ pub(crate) fn restore(home: &std::path::Path, dir: &std::path::Path, code: &str,
     let not_kept = |name: &str| NotBack::Said(failed(name));
     let mut left = opened.broken;
     for key in &opened.keys {
-        let Some(keyring) = keyrings.of(&key.service) else {
+        // a file that names an entry of another account was not made by this program
+        let Some(keyring) = keyrings.of(&key.service).filter(|_| account_of(&key.name).is_none()) else {
             left.push(key.name.clone());
             continue;
         };
@@ -684,7 +697,7 @@ impl Ws {
             Task::Fill => self.services.quiet_keyrings(),
             Task::Rest | Task::Code(_) | Task::Copy(_) => self.services.keyrings(),
         };
-        WsJob::Recovery(Box::new(Job { task, left: Arc::default(), keyrings, names: names(&self.workspace), stores: self.services.secrets.stores.clone(), dir: self.dir.clone(), account: self.login.signed_in_id().map(str::to_string), proven: self.services.proven.clone(), now: azul_appkit::update::unix_now() }))
+        WsJob::Recovery(Box::new(Job { task, left: Arc::default(), keyrings, names: names(&self.workspace), waiting: self.old_keys.names(), stores: self.services.secrets.stores.clone(), dir: self.dir.clone(), account: self.login.signed_in_id().map(str::to_string), proven: self.services.proven.clone(), now: azul_appkit::update::unix_now() }))
     }
 }
 
@@ -750,13 +763,18 @@ pub(crate) fn to_backup(ws: &mut Ws, out: &mut Vec<Effect>) {
     out.extend(crate::ws_actions::reduce(ws, Act::Recovery(act)));
 }
 
+/// Keys came to the account that is signed in: the copies that are missing for its code are made.
+pub(crate) fn has_more_keys(ws: &Ws) -> Vec<WsJob> {
+    if ws.recovery.is_made == Some(true) { vec![ws.recovery_job(Task::Fill)] } else { Vec::new() }
+}
+
 /// The account `account` proved its key: what is kept from now on is copied for it, and the copies that are missing are made. Nothing for somebody
 /// without a code.
 pub(crate) fn after_sign_in(ws: &mut Ws, account: &str, proof: Proof) -> Vec<WsJob> {
     ws.services.proven.set(Some((account.to_string(), proof)));
     ws.recovery.asks = Asks::Nothing;
     ws.look_recovery();
-    if ws.recovery.is_made == Some(true) { vec![ws.recovery_job(Task::Fill)] } else { Vec::new() }
+    has_more_keys(ws)
 }
 
 /// Puts the answer into the window.

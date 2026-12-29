@@ -33,7 +33,7 @@ use azul_storage::{
 use azworkspace_core::{
     account::{self, Account, AccountFile, ACCOUNT_KEY_NAME},
     account_remove,
-    accounts_here::{AccountsHere, Known, Removal as Mark, Told, SOMEBODY},
+    accounts_here::{AccountsHere, Known, OldKeys, Removal as Mark, Told, SOMEBODY},
     checks::Level,
     limits::Limits,
     secret_stores::Zeroizing,
@@ -47,6 +47,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_host_login::leave_work,
     ws_jobs::{Next, WsJob},
+    ws_keystore::Owner,
     ws_login::{Doing, Job as LoginJob, LoginAct, Open, Person, Refusal, Step, Stop, Wait},
     ws_login_log as log,
     ws_lock::Locked,
@@ -404,8 +405,9 @@ pub(crate) const fn late_words() -> &'static str {
     if cfg!(target_os = "macos") { "azworkspace-login-late-mac" } else { "azworkspace-login-late" }
 }
 
-/// The account `signed` proved its key: this computer knows it from now on, and the label of the key says its name. Blocking.
-pub(crate) fn signed_in(job: &LoginJob, signed: &Account, limits: &Limits) -> AccountsHere {
+/// The account `signed` proved its key: this computer knows it from now on, and the label of the key says its name. `whose`: what this sign-in says of
+/// the keys that an earlier version kept without an account. Blocking.
+pub(crate) fn signed_in(job: &LoginJob, signed: &Account, whose: OldKeys, limits: &Limits) -> AccountsHere {
     let before = AccountsHere::load(&job.home);
     let name = before.get(&signed.key_id).and_then(|known| known.name.clone());
     let is_named = before.get(&signed.key_id).is_none_or(|known| known.labelled == name);
@@ -425,6 +427,10 @@ pub(crate) fn signed_in(job: &LoginJob, signed: &Account, limits: &Limits) -> Ac
     // The list as it is now, and written at once: another window may have marked an account in between, or taken a mark back.
     let mut here = AccountsHere::load(&job.home);
     here.know(&signed.file, &job.entry, signed.made, job.dir != job.home);
+    match whose {
+        OldKeys::OfTheOnlyAccount => {}
+        OldKeys::NeedAnAnswer => here.asks_whose_the_old_keys_are(),
+    }
     if !job.stop.is_set() {
         here.used(&signed.key_id, job.now);
     }
@@ -996,7 +1002,7 @@ fn job(ws: &Ws, what: What, question: Question, stop: Stop) -> Option<Job> {
         What::Relabel | What::ProveByCode(_) | What::Remove(_) => {}
     }
     let dir = known.dir_in(&ws.home);
-    let services = ws.services.for_proof(&dir, &known.entry);
+    let services = ws.services.for_proof(&dir, &Owner { entry: known.entry.clone(), id: Some(known.id().to_string()) });
     introduce(services.keyring.as_ref(), &ws.login.accounts, known.id(), &ws.system_language);
     let question = if ws.services.is_real() { question } else { Question::NotNeeded };
     Some(Job { what, pause: crate::ws_host_login::pause_before(&question), question, account: known.account.clone(), entry: known.entry.clone(), home: ws.home.clone(), dir, stop, keyring: services.keyring, quiet: services.timer_keyring })

@@ -50,7 +50,7 @@ use azul_storage::keyring::{Asking, KeyringError, KeyringStore};
 use azworkspace_core::{
     account::{self, Account, AccountFile, Fault, Route},
     account_remove,
-    accounts_here::{AccountsHere, SOMEBODY},
+    accounts_here::{AccountsHere, OldKeys, SOMEBODY},
     key_store::KeyStore,
     limits::Limits,
     words::Words,
@@ -58,7 +58,7 @@ use azworkspace_core::{
 
 use crate::{
     screen::{Cmd, Facts},
-    ws_keystore::Why,
+    ws_keystore::{Owner, Why},
     ws_lock,
     ws_login_log as log,
     ws_person::{Guard, How, Question, Said},
@@ -371,6 +371,11 @@ impl LoginUi {
         self.file.as_ref().map_or(account::ACCOUNT_KEY_NAME, |file| self.accounts.entry_of(file.key_id())).to_string()
     }
 
+    /// The account that is chosen, whose keys the keyrings of the window hand out.
+    pub(crate) fn owner(&self) -> Owner {
+        Owner { entry: self.entry(), id: self.file.as_ref().map(|file| file.key_id().to_string()) }
+    }
+
     /// What the press that is waited for wants. `None`: nothing is waited for.
     pub(crate) fn doing(&self) -> Option<Doing> {
         match self.step {
@@ -571,6 +576,8 @@ pub(crate) struct Job {
     /// The file of a copy: its files go into the home folder before the keys come back.
     pub(crate) copy: Option<PathBuf>,
     pub(crate) going: Vec<Going>,
+    /// The keyring of the system as it is, for the keys that an earlier version kept without an account. `None` in a sample run.
+    pub(crate) unnamed: Option<crate::ws_old_keys::Unnamed>,
     pub(crate) stop: Stop,
 }
 
@@ -583,6 +590,8 @@ pub(crate) struct SignedIn {
     /// For the copies of the keys. `None`: no key is copied in this run, and [`Answer::said`] says why.
     pub(crate) proof: Option<crate::ws_recovery::Proof>,
     pub(crate) person: Person,
+    /// The keys of an earlier version that have no account yet.
+    pub(crate) old_keys: crate::ws_old_keys::Found,
 }
 
 /// Whether the person showed himself at this sign-in. Only that opens what is secret for a while ([`crate::ws_proof`]).
@@ -852,6 +861,7 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
     if job.stop.is_set() {
         return Came::Stopped;
     }
+    let is_by_code = job.recover.is_some();
     if let Some((code, ways)) = job.recover.take() {
         match bring_back(job, &code, ways, folder) {
             Ok(words) => *said = words,
@@ -879,7 +889,9 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
             return Came::Refused(Refusal::NotWritten(words));
         }
     }
-    let accounts = crate::ws_accounts::signed_in(job, &account, limits);
+    // what an earlier version kept here is not the property of an account that came to this computer a moment ago
+    let whose = if account.made || is_by_code { OldKeys::NeedAnAnswer } else { OldKeys::OfTheOnlyAccount };
+    let accounts = crate::ws_accounts::signed_in(job, &account, whose, limits);
     // the note of the newest code is worth no second question
     let quiet = keys(&job.quiet);
     let proof = match crate::ws_recovery::Proof::of(&store_of(job), &quiet) {
@@ -890,12 +902,17 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
             None
         }
     };
-    Came::SignedIn(Box::new(SignedIn { account, accounts, proof, person }))
+    let old_keys = crate::ws_old_keys::after_sign_in(job, &account.key_id, &accounts, limits);
+    Came::SignedIn(Box::new(SignedIn { account, accounts, proof, person, old_keys }))
 }
 
 /// The keyring of the account that signed in: a new one beside the others has an entry that the keyring of the job does not know.
 pub(crate) fn keyring_of(job: &Job) -> Arc<dyn KeyringStore> {
-    if job.doing == Doing::Create && !job.is_first { crate::ws_keystore::OfAccount::new(job.keyring.clone(), &job.entry) } else { job.keyring.clone() }
+    if job.doing == Doing::Create && !job.is_first {
+        crate::ws_keystore::OfAccount::new(job.keyring.clone(), job.quiet.clone(), &Owner { entry: job.entry.clone(), id: None })
+    } else {
+        job.keyring.clone()
+    }
 }
 
 fn store_of(job: &Job) -> crate::ws_keystore::KeyringKeys {

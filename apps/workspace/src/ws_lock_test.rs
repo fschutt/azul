@@ -2,6 +2,7 @@
 
 use azul_storage::{
     keyring::{KeyringError, KeyringStore},
+    keyring_places::entry_of,
     testing::TempDir,
 };
 use azworkspace_core::{account::ACCOUNT_KEY_NAME, accounts_here::AccountsHere, secret_stores::Zeroizing};
@@ -22,7 +23,7 @@ use crate::{
 
 /// What stands for every secret.
 const SECRET: &str = "Kestrel-Lagoon-7";
-/// The login of a server, as the keychain names it.
+/// The login of a server, as the workspace names it.
 const SSH: &str = "azlin-workspace-ssh-web-1";
 
 /// A form with texts in it.
@@ -91,7 +92,7 @@ fn whatever_took_the_person_away_the_window_locks_once() {
 fn a_press_at_the_locked_window_opens_the_keychain_for_the_question_alone() {
     let _english = crate::l10n::in_english();
     let (mac, _home, mut ws, id) = signed_in("lock-press");
-    mac.put(SSH, "login of web");
+    mac.put(&entry_of(&id, SSH), "login of web");
     let code = write_down(&mut ws);
     assert!(ws.person_left(Why::Away) == Locked::Now);
     let is_shut = |ws: &Ws| {
@@ -453,6 +454,7 @@ fn a_sheet_with_a_secret_or_a_question_closes_and_a_form_stays() {
         Sheet::Password { address: "ada@example.org".to_string(), password: SECRET.to_string(), ended: None },
         Sheet::Recovery,
         Sheet::ForgetAccount,
+        Sheet::OldKeys,
         Sheet::Question(Box::new(Act::RemoveServer("server-1".to_string()))),
         Sheet::Secrets(SecretSheet::Shown),
         Sheet::Secrets(SecretSheet::Edit),
@@ -483,8 +485,8 @@ fn a_sheet_with_a_secret_or_a_question_closes_and_a_form_stays() {
 #[test]
 fn work_goes_on_with_the_keys_of_its_own_session() {
     let _english = crate::l10n::in_english();
-    let (mac, _home, mut ws, _id) = signed_in("lock-work");
-    mac.put(SSH, "login of web");
+    let (mac, _home, mut ws, id) = signed_in("lock-work");
+    mac.put(&entry_of(&id, SSH), "login of web");
     let his = ws.services.clone();
     ws.running = 1;
     assert!(ws.person_left(Why::Away) == Locked::Now);
@@ -510,7 +512,7 @@ fn work_goes_on_with_the_keys_of_its_own_session() {
 #[test]
 fn the_keys_of_work_end_with_it() {
     let (mac, _home, mut ws, id) = signed_in("lock-work-ends");
-    mac.put(SSH, "login of web");
+    mac.put(&entry_of(&id, SSH), "login of web");
     let leaves_work = |ws: &mut Ws| {
         let his = ws.services.clone();
         ws.running = 1;

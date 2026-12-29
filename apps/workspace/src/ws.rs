@@ -38,7 +38,7 @@ use azworkspace_core::{
 use crate::{
     ws_jobs::{TeamSave, WsJob},
     ws_fakes,
-    ws_keystore::{OfAccount, StoreSsh},
+    ws_keystore::{OfAccount, Owner, StoreSsh},
     ws_lines::{self, Line},
     ws_nav::{Section, View},
     ws_team::OnDisk,
@@ -71,6 +71,10 @@ pub(crate) struct Services {
     pub(crate) timer_ci: Option<Arc<dyn KeyringStore>>,
     /// Makes the services of another workspace of this computer, and those of a new session. None in a sample run: it has one workspace.
     pub(crate) maker: Option<Maker>,
+    /// The account whose keys the keyrings hand out.
+    pub(crate) owner: Owner,
+    /// The keyring of the system as it is, for the keys that an earlier version kept without an account. None in a sample run.
+    pub(crate) unnamed: Option<crate::ws_old_keys::Unnamed>,
     /// The gate of both: closed until the person's first action that reaches for a credential.
     pub(crate) gate: KeyringGate,
     /// The keyring of azproxy's keys (service `io.azlin.azproxy`: the owner key and the control key, shared with the command
@@ -107,35 +111,35 @@ pub(crate) fn production_signer(http: Arc<dyn Transport>) -> Arc<dyn UrlSigner> 
     Arc::new(azworkspace_core::signer_client::HttpSigner::production(http))
 }
 
-/// Makes the services behind a gate for the workspace in a folder, whose account's key is the entry of that name.
-pub(crate) type Maker = Arc<dyn Fn(&KeyringGate, &Path, &str) -> Services + Send + Sync>;
+/// Makes the services behind a gate for the workspace in a folder and its account.
+pub(crate) type Maker = Arc<dyn Fn(&KeyringGate, &Path, &Owner) -> Services + Send + Sync>;
 
 impl Services {
     /// The real world.
     pub(crate) fn real() -> Services {
         // The start reaches for no credential: the gate opens when somebody signed in, and nothing else opens it.
-        let maker: Maker = Arc::new(|gate, dir, entry| Services::real_behind(gate.clone(), Some(dir), entry).with_secret_stores(dir));
-        Services { maker: Some(maker), ..Services::real_behind(KeyringGate::closed(), None, azworkspace_core::account::ACCOUNT_KEY_NAME) }
+        let maker: Maker = Arc::new(|gate, dir, owner| Services::real_behind(gate.clone(), Some(dir), owner).with_secret_stores(dir));
+        Services { maker: Some(maker), ..Services::real_behind(KeyringGate::closed(), None, &Owner::not_yet()) }
     }
 
-    /// The services of the workspace in `dir`, whose account's key is `entry`: a key that is kept there is copied for its recovery code.
+    /// The services of the workspace in `dir` for its account `owner`: a key that is kept there is copied for the account's recovery code.
     /// Their keyrings belong to the session of the gate that runs now.
-    pub(crate) fn at(&self, dir: &Path, entry: &str) -> Services {
-        self.behind(&self.gate, dir, entry)
+    pub(crate) fn at(&self, dir: &Path, owner: &Owner) -> Services {
+        self.behind(&self.gate, dir, owner)
     }
 
     /// The same for the work that finds out who sits here, and for that alone: as long as nobody has shown who they are, the gate lets only
     /// these keyrings through ([`KeyringGate::open_for_proof`]).
-    pub(crate) fn for_proof(&self, dir: &Path, entry: &str) -> Services {
-        self.behind(&self.gate.for_proof(), dir, entry)
+    pub(crate) fn for_proof(&self, dir: &Path, owner: &Owner) -> Services {
+        self.behind(&self.gate.for_proof(), dir, owner)
     }
 
     /// The services with keyrings behind `gate`, which is the one of these services.
-    fn behind(&self, gate: &KeyringGate, dir: &Path, entry: &str) -> Services {
+    fn behind(&self, gate: &KeyringGate, dir: &Path, owner: &Owner) -> Services {
         match &self.maker {
             Some(make) => {
                 // the signed list of the approved mail servers was read at the start or looked up since: it is the same for everybody
-                let mut next = Services { maker: self.maker.clone(), approved: self.approved.clone(), gate: self.gate.clone(), ..make(gate, dir, entry) };
+                let mut next = Services { maker: self.maker.clone(), approved: self.approved.clone(), gate: self.gate.clone(), owner: owner.clone(), ..make(gate, dir, owner) };
                 next.secrets.keep_question(self.secrets.system.clone());
                 next
             }
@@ -155,16 +159,18 @@ impl Services {
 
     /// The real world behind `gate`. The keyrings belong to the session of the gate as it is now: after it was closed they
     /// read nothing any more, and the next sign-in makes new ones.
-    fn real_behind(gate: KeyringGate, dir: Option<&Path>, entry: &str) -> Services {
+    fn real_behind(gate: KeyringGate, dir: Option<&Path>, owner: &Owner) -> Services {
         // a phone has no `ssh-keyscan`: it reads a host key with the pure-Rust client
         let ssh: Arc<dyn SshTransport> = if cfg!(any(target_os = "android", target_os = "ios")) { Arc::new(StoreSsh::scanner()) } else { Arc::new(crate::ws_keyssh::KeySsh::new(None)) };
         let http: Arc<dyn Transport> = Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace"));
         // Each belongs to the session that runs now: after a sign-out it reads nothing, also when somebody has signed in again. Work of
         // somebody who left goes on with it. None opens the gate: the sign-in does.
-        let of_account = |keyring: Arc<dyn KeyringStore>| OfAccount::new(keyring, entry);
-        let keyring = of_account(Arc::new(azlin_keyring(&gate, Asking::User).of_this_session()));
+        let asking: Arc<dyn KeyringStore> = Arc::new(azlin_keyring(&gate, Asking::User).of_this_session());
+        let quiet: Arc<dyn KeyringStore> = Arc::new(azlin_keyring(&gate, Asking::Never).of_this_session());
+        let keyring = OfAccount::new(asking.clone(), quiet.clone(), owner);
         let owner_keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).of_this_session());
-        let timer_keyring = of_account(Arc::new(azlin_keyring(&gate, Asking::Never).of_this_session()));
+        let timer_keyring = OfAccount::new(quiet.clone(), quiet.clone(), owner);
+        let unnamed = Some(crate::ws_old_keys::Unnamed { asking, quiet, gate: gate.clone() });
         let timer_owner: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::Never).of_this_session());
         let proven = crate::ws_recovery::Proven::default();
         let with_copy = |keyring: Arc<dyn KeyringStore>, service: &'static str| match dir {
@@ -192,6 +198,8 @@ impl Services {
             timer_ci: None,
             maker: None,
             owner_keyring: owner_keyring.clone(),
+            owner: owner.clone(),
+            unnamed,
             gate,
             mover: crate::ws_move_fakes::MoveServices::real(),
             secrets: crate::ws_secrets::SecretServices::real(),
@@ -273,6 +281,8 @@ impl Services {
             timer_owner: Arc::new(ws_fakes::SampleKeyring::default()),
             timer_ci: None,
             maker: None,
+            owner: Owner::not_yet(),
+            unnamed: None,
             gate: KeyringGate::opened_for("a sample run"),
             mover: crate::ws_move_fakes::MoveServices::sample(crate::ws_move_fakes::MoveWorld::new()),
             secrets: crate::ws_secrets::SecretServices::sample(),
@@ -683,6 +693,8 @@ pub(crate) enum Sheet {
     Recovery,
     /// The question before this computer forgets the account.
     ForgetAccount,
+    /// The keys that an earlier version kept without an account, and whose they are.
+    OldKeys,
     /// The shared workspace: where it is, the code to join, a code that was made.
     Team(crate::ws_team::TeamSheet),
     /// A mailbox password shown once, with what ended when it replaced another one.
@@ -1004,6 +1016,8 @@ pub(crate) struct Ws {
     /// The recovery code: whether there is one, and the one that is shown.
     pub(crate) recovery: crate::ws_recovery::RecoveryUi,
     pub(crate) accounts_ui: crate::ws_accounts::AccountsUi,
+    /// The keys that an earlier version kept without an account, found at the sign-in.
+    pub(crate) old_keys: crate::ws_old_keys::Found,
     /// Whether the person has shown himself for what touches a secret.
     pub(crate) proof: crate::ws_proof::Proof,
     /// The last thing to tell, kept while the window is locked: it is said to whoever signs in again ([`crate::ws_lock`]).
@@ -1161,7 +1175,14 @@ impl Ws {
     /// The services of the session that runs now: those of the one before have keyrings that are shut, or at work for him who left.
     pub(crate) fn renew_services(&mut self) {
         if self.services.is_real() {
-            self.services = self.services.at(&self.dir, &self.login.entry());
+            self.services = self.services.at(&self.dir, &self.login.owner());
+        }
+    }
+
+    /// The account that signed in has its own keys from now on. The keyrings of a window that knew no account yet hand out none.
+    pub(crate) fn has_its_own_keys(&mut self) {
+        if self.services.owner != self.login.owner() {
+            self.renew_services();
         }
     }
 
@@ -1196,7 +1217,7 @@ impl Ws {
     /// account and asks the keyring nothing: the keyring is reached after a press of the screen.
     fn in_folder(home: PathBuf, login: crate::ws_login::LoginUi, services: Services) -> Ws {
         let dir = login.dir_in(&home);
-        let services = services.at(&dir, &login.entry());
+        let services = services.at(&dir, &login.owner());
         let mut ws = Ws::read(home, dir, services);
         ws.login = login;
         ws.look_recovery();
@@ -1354,6 +1375,7 @@ impl Ws {
             aside: None,
             at_work: None,
             recovery: crate::ws_recovery::RecoveryUi::default(),
+            old_keys: crate::ws_old_keys::Found::default(),
             accounts_ui: crate::ws_accounts::AccountsUi::default(),
             proof: crate::ws_proof::Proof::default(),
             team: crate::ws_team::TeamUi::default(),
@@ -1505,6 +1527,7 @@ impl Ws {
         lines.extend(crate::ws_host_fleet::lines(self));
         lines.extend(crate::ws_access::lines(self));
         lines.extend(crate::ws_recovery::lines(self));
+        lines.extend(crate::ws_old_keys::lines(self));
         lines
     }
 

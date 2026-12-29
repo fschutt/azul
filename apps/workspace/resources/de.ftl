@@ -4015,6 +4015,33 @@ azworkspace-recovery-none-here = In diesem Ordner liegt keine Wiederherstellungs
 azworkspace-recovery-not-read = { $path } ließ sich nicht lesen. Die Datei wurde nicht geändert.
 azworkspace-recovery-failed = Der Wiederherstellungscode ließ sich nicht verwenden ({ $why }).
 azworkspace-busy-recovery = Wiederherstellungscode wird aktualisiert
+azworkspace-old-keys-title = Schlüssel aus einer früheren Version
+azworkspace-old-keys-whose = Diese Schlüssel konnte bisher jedes Konto auf diesem Computer benutzen. Ab jetzt hat jedes Konto seine eigenen. Wem gehören sie?
+azworkspace-old-keys-yours = Diese Schlüssel konnte bisher jedes Konto auf diesem Computer benutzen. Ab jetzt gehören sie Ihrem Konto. Das System fragt Sie um Erlaubnis.
+azworkspace-old-keys-not-now = Nicht jetzt
+azworkspace-old-keys-all = Alle Konten
+azworkspace-old-keys-reason = Schlüssel den Konten zuzuordnen
+azworkspace-busy-old-keys = Schlüssel werden zugeordnet
+azworkspace-old-keys-line = { $count ->
+    [one] 1 Schlüssel aus einer früheren Version gehört noch keinem Konto
+   *[other] { $count } Schlüssel aus einer früheren Version gehören noch keinem Konto
+}
+azworkspace-old-keys-beside = Ihr Konto hat neuere Schlüssel mit demselben Namen und benutzt diese. Die älteren bleiben im Schlüsselbund: { $keys }.
+azworkspace-old-keys-asks = Der Schlüsselbund braucht für diesen Schlüssel Ihre Erlaubnis.
+azworkspace-old-keys-not-read = Dieser Schlüssel ließ sich nicht lesen. Er wurde nicht geändert.
+azworkspace-old-keys-not-written = Dieser Schlüssel ließ sich nicht für das Konto speichern. Der alte Eintrag wurde nicht geändert.
+azworkspace-old-keys-not-removed = Das Konto hat diesen Schlüssel jetzt, der alte Eintrag ließ sich aber nicht entfernen.
+azworkspace-old-keys-no-place = Das Konto hat zwei andere Schlüssel mit diesem Namen. Dieser wurde nicht geändert.
+azworkspace-old-key-signing = Schlüssel, der die Einstellungen Ihrer Server signiert
+azworkspace-old-key-ssh = SSH-Schlüssel { $name }
+azworkspace-old-key-page = Schlüssel des privaten Links einer Seite
+azworkspace-old-key-relay = Passwort für den Mailversand von { $name }
+azworkspace-old-key-zone = Zugriff auf das DNS von { $name }
+azworkspace-old-key-cloudflare = Zugriff auf Cloudflare
+azworkspace-old-key-registrar = Zugriff auf Cloudflare zum Kauf von Domains
+azworkspace-old-key-provider = Zugriff auf { $name }
+azworkspace-old-key-servers = Zugriff auf die Server bei { $name }
+azworkspace-old-key-support = Zugriff auf den Support von { $name }
 azworkspace-team-title = Gemeinsamer Arbeitsbereich
 azworkspace-team-alone = Diesen Arbeitsbereich können nur Sie öffnen.
 azworkspace-team-share = Arbeitsbereich freigeben

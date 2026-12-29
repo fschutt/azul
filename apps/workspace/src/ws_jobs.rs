@@ -181,6 +181,8 @@ pub(crate) enum WsJob {
     /// A word about an alert of the watch, for the server that has it.
     Watch(Box<crate::ws_watch::Job>),
     Recovery(Box<crate::ws_recovery::Job>),
+    /// Keys that an earlier version kept without an account go to the accounts that the person chose.
+    OldKeys(Box<crate::ws_old_keys::Job>),
     Account(Box<crate::ws_accounts::Job>),
     /// The check of the password of the local account. The question it was typed for has the answer.
     Password(Box<crate::ws_person::PasswordJob>),
@@ -247,6 +249,7 @@ impl WsJob {
             WsJob::Times(_) => "times",
             WsJob::Watch(_) => "watch",
             WsJob::Recovery(_) => "recovery",
+            WsJob::OldKeys(_) => "old-keys",
             WsJob::Account(_) => "account",
             WsJob::Password(_) => "password",
             WsJob::Proof(_) => "proof",
@@ -359,6 +362,7 @@ pub(crate) enum WsResult {
     Times(Box<crate::ws_times::Answer>),
     Watch(Box<crate::ws_watch::Answer>),
     Recovery(crate::ws_recovery::Answer),
+    OldKeys(crate::ws_old_keys::Answer),
     Account(Box<crate::ws_accounts::Answer>),
     /// The question has its answer: the window is drawn anew.
     PasswordChecked,
@@ -808,6 +812,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Times(job) => WsResult::Times(Box::new(crate::ws_times::run(*job))),
         WsJob::Watch(job) => WsResult::Watch(Box::new(crate::ws_watch::run(*job))),
         WsJob::Recovery(job) => WsResult::Recovery(crate::ws_recovery::run(*job)),
+        WsJob::OldKeys(job) => WsResult::OldKeys(crate::ws_old_keys::run(*job)),
         WsJob::Account(job) => WsResult::Account(Box::new(crate::ws_accounts::run(&job, limits))),
         WsJob::Password(job) => {
             crate::ws_person::check_password(&job);
@@ -1174,6 +1179,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Times(answer) => crate::ws_host_times::apply(ws, *answer),
         WsResult::Watch(answer) => crate::ws_watch::apply(ws, *answer),
         WsResult::Recovery(answer) => crate::ws_recovery::apply(ws, answer),
+        WsResult::OldKeys(answer) => crate::ws_old_keys::apply(ws, answer),
         WsResult::Account(answer) => crate::ws_accounts::apply(ws, *answer),
         WsResult::PasswordChecked => Next::nothing(),
         WsResult::Proof(answer) => crate::ws_proof::apply(ws, answer),

@@ -76,7 +76,7 @@ fn after_lock(sheet: &Sheet) -> AfterLock {
     use AfterLock::{Closes, Stays};
     match sheet {
         // a secret stands in them, or the person was asked who he is before they opened
-        Sheet::Password { .. } | Sheet::Recovery | Sheet::ForgetAccount | Sheet::Team(_) => Closes,
+        Sheet::Password { .. } | Sheet::Recovery | Sheet::ForgetAccount | Sheet::OldKeys | Sheet::Team(_) => Closes,
         Sheet::Secrets(sheet) => match sheet {
             SecretSheet::Shown | SecretSheet::Edit | SecretSheet::Rotate(_) | SecretSheet::DeleteSecret(_) | SecretSheet::DeleteStore(_) => Closes,
             SecretSheet::Connect | SecretSheet::New => Stays,

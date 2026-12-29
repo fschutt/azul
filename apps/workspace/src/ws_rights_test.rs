@@ -56,7 +56,7 @@ fn made_now() -> Account {
 
 /// The answer of the work that made the account.
 fn came_in(account: Account, accounts: azworkspace_core::accounts_here::AccountsHere) -> Came {
-    Came::SignedIn(Box::new(SignedIn { account, accounts, proof: None, person: crate::ws_login::Person::NotSeen }))
+    Came::SignedIn(Box::new(SignedIn { account, accounts, proof: None, person: crate::ws_login::Person::NotSeen, old_keys: crate::ws_old_keys::Found::default() }))
 }
 
 /// An account of the computer with the folder `dir`; the id of its key.

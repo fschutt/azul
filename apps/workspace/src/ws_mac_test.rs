@@ -16,13 +16,13 @@ use azul_storage::{
     keyring::{GatedKeyring, KeyringError, KeyringGate, KeyringStore, Remake},
     testing::TempDir,
 };
-use azworkspace_core::account::ACCOUNT_KEY_NAME;
 
 use crate::{
     ws::{Maker, Services, Ws},
     ws_actions::{reduce, Act, Effect},
     ws_jobs::WsJob,
-    ws_keystore::OfAccount,
+    ws_keystore::{OfAccount, Owner},
+    ws_old_keys::Unnamed,
     ws_person::SystemCheck,
     ws_recovery::{Proven, WithCopy, SHARED},
 };
@@ -260,25 +260,27 @@ impl Mac {
     /// The services of a real run of the program, behind a closed gate.
     pub(crate) fn services(&self, home: &Path) -> Services {
         let (mac, person) = (self.clone(), self.person_there());
-        let maker: Maker = Arc::new(move |gate, dir, entry| {
+        let maker: Maker = Arc::new(move |gate, dir, owner| {
             let keyring = |service: &'static str, is_quiet: bool| -> Arc<dyn KeyringStore> {
                 Arc::new(GatedKeyring::new(Mac { is_quiet, ..mac.of(service) }, gate.clone()).of_this_session())
             };
-            let (proven, owner) = (Proven::default(), azproxy::keychain::OWNER_SERVICE);
+            let (proven, pages) = (Proven::default(), azproxy::keychain::OWNER_SERVICE);
+            let (asking, quiet) = (keyring(SHARED, false), keyring(SHARED, true));
             let with_copy = |keyring, service| WithCopy::new(keyring, service, dir.to_path_buf(), proven.clone());
             Services {
                 sample_dns: None,
-                keyring: with_copy(OfAccount::new(keyring(SHARED, false), entry), SHARED),
-                timer_keyring: OfAccount::new(keyring(SHARED, true), entry),
-                owner_keyring: with_copy(keyring(owner, false), owner),
-                timer_owner: keyring(owner, true),
+                keyring: with_copy(OfAccount::new(asking.clone(), quiet.clone(), owner), SHARED),
+                timer_keyring: OfAccount::new(quiet.clone(), quiet.clone(), owner),
+                owner_keyring: with_copy(keyring(pages, false), pages),
+                timer_owner: keyring(pages, true),
+                unnamed: Some(Unnamed { asking, quiet, gate: gate.clone() }),
                 gate: gate.clone(),
                 proven: proven.clone(),
                 secrets: crate::ws_secrets::SecretServices { system: Some(person.clone()), ..crate::ws_secrets::SecretServices::sample() },
                 ..Services::sample()
             }
         });
-        Services { maker: Some(maker.clone()), ..maker(&KeyringGate::closed(), home, ACCOUNT_KEY_NAME) }
+        Services { maker: Some(maker.clone()), ..maker(&KeyringGate::closed(), home, &Owner::not_yet()) }
     }
 
     /// The program as it starts for a person.

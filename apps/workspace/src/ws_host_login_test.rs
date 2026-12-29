@@ -16,7 +16,7 @@ use crate::{
     ws::{Maker, Services},
     ws_actions::{reduce as reduce_act, Act},
     ws_e2e::press,
-    ws_keystore::OfAccount,
+    ws_keystore::{OfAccount, Owner},
     ws_lock::{Locked, Why},
     ws_login::{Refusal, Step},
 };
@@ -33,18 +33,19 @@ fn counted() -> (Services, KeyringGate, Arc<CountingKeyring>, Arc<CountingKeyrin
 /// The same over these two keyrings.
 fn over(person: Arc<dyn KeyringStore>, timer: Arc<dyn KeyringStore>) -> Services {
     let system = crate::ws_mac_test::somebody();
-    let maker: Maker = Arc::new(move |gate, _dir, entry| {
-        let behind = |keyring: &Arc<dyn KeyringStore>| OfAccount::new(Arc::new(GatedKeyring::new(keyring.clone(), gate.clone()).of_this_session()), entry);
+    let maker: Maker = Arc::new(move |gate, _dir, owner| {
+        let behind = |keyring: &Arc<dyn KeyringStore>| -> Arc<dyn KeyringStore> { Arc::new(GatedKeyring::new(keyring.clone(), gate.clone()).of_this_session()) };
+        let (asking, quiet) = (behind(&person), behind(&timer));
         let mut services = Services::sample();
-        services.keyring = behind(&person);
-        services.timer_keyring = behind(&timer);
+        services.keyring = OfAccount::new(asking, quiet.clone(), owner);
+        services.timer_keyring = OfAccount::new(quiet.clone(), quiet, owner);
         services.gate = gate.clone();
         services.secrets.system = Some(system.clone());
         // a run that looks at the real world: the start path of a user's window
         services.sample_dns = None;
         services
     });
-    Services { maker: Some(maker.clone()), ..maker(&KeyringGate::closed(), Path::new(""), account::ACCOUNT_KEY_NAME) }
+    Services { maker: Some(maker.clone()), ..maker(&KeyringGate::closed(), Path::new(""), &Owner::not_yet()) }
 }
 
 #[test]

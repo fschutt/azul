@@ -193,6 +193,7 @@ mod ws_onboard_ui;
 mod ws_overview;
 mod ws_newsite;
 mod ws_newsite_ui;
+mod ws_old_keys;
 mod ws_openfile;
 mod ws_openfile_ui;
 mod ws_page_sheets;

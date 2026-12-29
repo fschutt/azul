@@ -4015,6 +4015,33 @@ azworkspace-recovery-none-here = There is no recovery file in this folder.
 azworkspace-recovery-not-read = Could not read { $path }. The file was not changed.
 azworkspace-recovery-failed = The recovery code could not be used ({ $why }).
 azworkspace-busy-recovery = Updating recovery code
+azworkspace-old-keys-title = Keys from an earlier version
+azworkspace-old-keys-whose = These keys were shared by every account on this computer. From now on, each account has its own. Whose are they?
+azworkspace-old-keys-yours = These keys were shared by every account on this computer. From now on, they belong to your account. The system asks for your permission.
+azworkspace-old-keys-not-now = Not now
+azworkspace-old-keys-all = All accounts
+azworkspace-old-keys-reason = assign keys to accounts
+azworkspace-busy-old-keys = Assigning keys
+azworkspace-old-keys-line = { $count ->
+    [one] 1 key from an earlier version belongs to no account yet
+   *[other] { $count } keys from an earlier version belong to no account yet
+}
+azworkspace-old-keys-beside = Your account has newer keys of the same name and uses those. The older ones stay in the keychain: { $keys }.
+azworkspace-old-keys-asks = The keychain needs your permission for this key.
+azworkspace-old-keys-not-read = This key could not be read. It was not changed.
+azworkspace-old-keys-not-written = This key could not be saved for the account. The old entry was not changed.
+azworkspace-old-keys-not-removed = The account has this key now, but the old entry could not be removed.
+azworkspace-old-keys-no-place = The account has two other keys of this name. This one was not changed.
+azworkspace-old-key-signing = Key that signs the settings of your servers
+azworkspace-old-key-ssh = SSH key { $name }
+azworkspace-old-key-page = Key of the private link of a page
+azworkspace-old-key-relay = Password for sending mail of { $name }
+azworkspace-old-key-zone = Access to the DNS of { $name }
+azworkspace-old-key-cloudflare = Access to Cloudflare
+azworkspace-old-key-registrar = Access to Cloudflare, to buy domains
+azworkspace-old-key-provider = Access to { $name }
+azworkspace-old-key-servers = Access to the servers at { $name }
+azworkspace-old-key-support = Access to the support of { $name }
 azworkspace-team-title = Shared workspace
 azworkspace-team-alone = Only you can open this workspace.
 azworkspace-team-share = Share workspace
