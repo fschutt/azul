@@ -1720,6 +1720,23 @@ azworkspace-dc-signer-failed = The signing service cannot sign at the moment.
 # Local files for the programs on the server
 azworkspace-ssh-copy-unsupported = This connection cannot copy files to the server.
 azworkspace-ssh-orders-unsupported = This connection cannot send orders to the program on the server.
+azworkspace-orders-other-machine = { $host } is not a Linux server with an x86-64 or ARM processor.
+azworkspace-orders-no-answer = { $host } gave no answer. Look at the server before you try again.
+azworkspace-orders-not-copied = The program could not be copied to { $host } (code { $code }). Sign in there as root, or as a user with sudo and no password.
+azworkspace-orders-other-owner = { $host } belongs to another workspace.
+azworkspace-orders-app-older = The program on { $host } is newer than this app. Update the app first.
+azworkspace-orders-file-older = The newest program for { $host } is older than this app. Try again after the next release.
+azworkspace-orders-busy = Another change runs on { $host }. Try again in a minute.
+azworkspace-orders-waiting = A change on { $host } is not confirmed yet. Try again in five minutes.
+azworkspace-orders-no-room = The disk of { $host } is full.
+azworkspace-orders-refused = { $host } did not do it. Nothing was changed. ({ $reason })
+azworkspace-orders-half = { $host } did only a part of it. ({ $reason })
+azworkspace-lock-no-keys = { $host } lets nobody in with a key alone. Nothing was changed.
+azworkspace-lock-no-nft = nftables could not be installed on { $host }. Nothing was changed.
+azworkspace-lock-by-hand = Somebody changed the firewall file on { $host } by hand. Nothing was changed.
+azworkspace-lock-back = { $host } has its old settings again.
+azworkspace-lock-shut-out = The app got no answer under the new settings. { $host } takes its old ones back within five minutes.
+azworkspace-lock-stuck = { $host } could not take its old settings back. It tries again every minute.
 azworkspace-ssh-copy-failed = The file could not be copied to { $host }.
 azworkspace-deliver-stage-failed = The folder for the programs could not be created on { $host }.
 

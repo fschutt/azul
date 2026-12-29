@@ -3015,6 +3015,7 @@ dependencies = [
  "azlin-local-account",
  "azlin-metrics",
  "azlin-orders",
+ "azlin-root",
  "azlin-run-program",
  "azlin-sdt",
  "azlin-secrets",

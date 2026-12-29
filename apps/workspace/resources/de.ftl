@@ -1720,6 +1720,23 @@ azworkspace-dc-signer-failed = Der Signaturdienst kann gerade nicht signieren.
 # Local files for the programs on the server
 azworkspace-ssh-copy-unsupported = Diese Verbindung kann keine Dateien auf den Server kopieren.
 azworkspace-ssh-orders-unsupported = Diese Verbindung kann dem Programm auf dem Server keine Aufträge senden.
+azworkspace-orders-other-machine = { $host } ist kein Linux-Server mit x86-64- oder ARM-Prozessor.
+azworkspace-orders-no-answer = { $host } hat nicht geantwortet. Sehen Sie auf dem Server nach, bevor Sie es erneut versuchen.
+azworkspace-orders-not-copied = Das Programm wurde nicht auf { $host } kopiert (Code { $code }). Melden Sie sich dort als root an oder als Benutzer mit sudo ohne Passwort.
+azworkspace-orders-other-owner = { $host } gehört zu einem anderen Workspace.
+azworkspace-orders-app-older = Das Programm auf { $host } ist neuer als diese App. Aktualisieren Sie zuerst die App.
+azworkspace-orders-file-older = Das neueste Programm für { $host } ist älter als diese App. Versuchen Sie es nach der nächsten Version erneut.
+azworkspace-orders-busy = Auf { $host } läuft eine andere Änderung. Versuchen Sie es in einer Minute erneut.
+azworkspace-orders-waiting = Eine Änderung auf { $host } ist noch nicht bestätigt. Versuchen Sie es in fünf Minuten erneut.
+azworkspace-orders-no-room = Die Festplatte von { $host } ist voll.
+azworkspace-orders-refused = { $host } hat es nicht ausgeführt. Nichts geändert. ({ $reason })
+azworkspace-orders-half = { $host } hat nur einen Teil ausgeführt. ({ $reason })
+azworkspace-lock-no-keys = { $host } lässt niemanden nur mit einem Schlüssel hinein. Nichts geändert.
+azworkspace-lock-no-nft = nftables wurde auf { $host } nicht installiert. Nichts geändert.
+azworkspace-lock-by-hand = Die Firewall-Datei auf { $host } wurde von Hand geändert. Nichts geändert.
+azworkspace-lock-back = { $host } hat wieder die alten Einstellungen.
+azworkspace-lock-shut-out = Die App erhielt mit den neuen Einstellungen keine Antwort. { $host } nimmt innerhalb von fünf Minuten die alten zurück.
+azworkspace-lock-stuck = { $host } konnte die alten Einstellungen nicht zurücknehmen. Der Server versucht es jede Minute erneut.
 azworkspace-ssh-copy-failed = Die Datei konnte nicht nach { $host } kopiert werden.
 azworkspace-deliver-stage-failed = Der Ordner für die Programme ließ sich auf { $host } nicht anlegen.
 
