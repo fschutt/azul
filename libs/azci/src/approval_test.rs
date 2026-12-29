@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    azci_json::tests::rules,
+    azci_json::tests::{build, rules},
     branches::tests::{json, Bed},
 };
 
@@ -140,14 +140,15 @@ fn a_job_gets_the_rules_of_the_run_and_guesses_none() {
         withheld: vec![Withheld { secret: "TOKEN".to_string(), stands: Stands::Side(vec!["main".to_string()]) }],
         notes: vec!["two\nlines".to_string()],
         ..Loaded::default()
-    };
+    }
+    .of_job(&build());
     let secrets = b"TOKEN\0with\nlines\0";
     let handed = loaded.with_secrets(secrets).unwrap();
     let (rules, rest) = Loaded::read(&handed).unwrap();
     assert!(rules == loaded && rest.as_slice() == secrets);
     assert_eq!(loaded.withheld[0].to_string(), "no secret TOKEN: the commit is not on main");
     for bad in [&b""[..], b"TOKEN\0x\0", b"\n", b"{}\n", &handed[..handed.len() / 2]] {
-        assert!(Loaded::read(bad).is_err());
+        assert!(Loaded::<JobRules>::read(bad).is_err());
     }
 }
 

@@ -3,6 +3,9 @@ use std::{fs, process::Command};
 use super::*;
 use crate::scratch::Scratch;
 
+/// The ci.yml of the repository: an azci.json names jobs that are there, `build` and `lint`.
+pub(crate) static WORKFLOW: &str = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps: [{run: make}]\n  lint:\n    runs-on: ubuntu-latest\n    steps: [{run: make lint}]\n";
+
 /// A server (a repository in a folder), a clone of it and the store of azci.
 pub(crate) struct Bed {
     pub(crate) root: Scratch,
@@ -21,6 +24,7 @@ impl Bed {
         fs::create_dir_all(path.join("server")).unwrap();
         let bed = Bed { root: Scratch::new(path.canonicalize().unwrap()) };
         bed.server(&["init", "-q", "-b", "main"]);
+        bed.workflow(WORKFLOW);
         // as the servers of the world have it
         ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"].iter().for_each(|name| drop(bed.server(&["config", name, "true"])));
         bed
@@ -56,6 +60,13 @@ impl Bed {
         git(&self.work(), words)
     }
 
+    /// The next commit at the server has this ci.yml.
+    pub(crate) fn workflow(&self, text: &str) {
+        let folder = self.root.join("server/.github/workflows");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("ci.yml"), text).unwrap();
+    }
+
     /// A commit on the branch that the server has checked out. `json` is its azci.json.
     pub(crate) fn commit(&self, json: Option<&str>) -> String {
         let (server, before) = (self.root.join("server"), fs::read_to_string(self.root.join("server/count")).unwrap_or_default());
@@ -85,10 +96,8 @@ pub(crate) fn strings(list: &[&str]) -> Vec<String> {
     list.iter().map(|one| (*one).to_string()).collect()
 }
 
-/// An azci.json that opens these hosts.
-pub(crate) fn json(hosts: &[&str]) -> String {
-    serde_json::json!({"version": 1, "network": {"allow": hosts}}).to_string()
-}
+/// An azci.json that opens these hosts for the job `build`.
+pub(crate) use crate::azci_json::tests::opening as json;
 
 fn side(names: &[&str]) -> Result<Stands, String> {
     Ok(Stands::Side(strings(names)))

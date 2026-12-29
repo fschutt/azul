@@ -197,7 +197,7 @@ pub struct Setup {
 /// door goes nowhere.
 pub static OWN_GIT: &str = "azci.invalid";
 /// Why a host is closed, and the line that opens it.
-pub static NOT_OPEN: &str = "it is not open for this job (\"jobs\" in azci.json)";
+pub static NOT_OPEN: &str = "it is not open for this job (\"network\" in azci.json)";
 /// The same for a host that only the workflows name.
 pub static NOT_OPEN_TO_A_HOLDER: &str = "the job holds a secret, and azci.json does not name this host";
 /// The hosts that a native job is answered for here.
