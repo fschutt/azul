@@ -330,7 +330,7 @@ fn a_folder_that_no_entry_names_is_no_space_and_a_chain_cannot_be_exchanged() {
 
 #[test]
 fn an_index_from_before_a_key_change_is_not_taken_back() {
-    for caches in [false, true] {
+    for (caches, is_lost) in [(false, false), (true, false), (false, true), (true, true)] {
         let dir = folder();
         let pc = if caches { Computer::with_cache(dir.path(), "owner") } else { Computer::new(dir.path(), "owner") };
         let owner = pc.connect().unwrap();
@@ -345,10 +345,21 @@ fn an_index_from_before_a_key_change_is_not_taken_back() {
         space.drive().unwrap().put("b.txt", b"two").unwrap();
         owner.remove_member("anna", false).unwrap();
         space.drive().unwrap().put("c.txt", b"three").unwrap();
-        // Everything of the old index is back, its manifest too.
+        // Everything of the old index is back, its manifest too. What the newer index is made of lies beside it, or is lost.
+        if is_lost {
+            std::fs::remove_dir_all(&index).unwrap();
+        }
         copy_tree(kept.path(), &index);
         let again = pc.connect().unwrap().space("books", false).unwrap();
-        assert!(again.drive().is_err(), "caches: {caches}");
+        if is_lost {
+            assert!(again.drive().is_err(), "caches: {caches}");
+        } else {
+            // This computer has a copy of the manifest that it wrote last, and puts it back.
+            let drive = again.drive().unwrap();
+            for (name, text) in [("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")] {
+                assert_eq!(drive.get(name).unwrap(), text.as_bytes(), "caches: {caches}: {name}");
+            }
+        }
         assert!(space.with_chain(|chain, _| Ok(chain.sealed() == chain.epoch())).unwrap());
     }
 }

@@ -787,7 +787,7 @@ fn root_itself_touches_no_file_of_a_user() {
 /// Runs the real scripts on this server. AZ_PROOF_KEEP is a line of root's own key file. AZ_PROOF_TAKE is the public key to remove; without
 /// it the test only lists the accounts and sessions. AZ_PROOF_ALL is the account whose programs are all ended, for example `clara`.
 #[test]
-#[ignore = "changes the key files of the server it runs on, and has to be root"]
+#[cfg_attr(not(feature = "tests-by-hand"), ignore = "changes the key files of the server it runs on, and has to be root")]
 fn on_this_server_as_root() {
     struct Here;
     impl SshTransport for Here {

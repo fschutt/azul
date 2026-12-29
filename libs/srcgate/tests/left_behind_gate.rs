@@ -252,7 +252,7 @@ fn a_feature_with_a_plain_name_counts_only_where_features_are_named() {
 }
 
 #[test]
-#[ignore = "it changes the three registers; start it by hand after something is gone"]
+#[cfg_attr(not(feature = "tests-by-hand"), ignore = "it changes the three registers; start it by hand after something is gone")]
 fn write_the_lower_numbers() {
     REGISTERS.iter().for_each(Kept::write_the_lower_numbers);
 }
