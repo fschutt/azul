@@ -170,12 +170,13 @@ impl Secrets {
         self.backend_with(entry, token)
     }
 
-    fn check(&self, scope: &Scope, name: &str) -> Result<()> {
+    /// Checks a name and a scope, and gives the scope as the stores know it.
+    fn check(&self, scope: &Scope, name: &str) -> Result<Scope> {
         check_name(name)?;
         if name.len() > self.caps.name_chars {
             return Err(SecretsError::BadName);
         }
-        scope.check(&self.caps)
+        scope.known(&self.caps)
     }
 
     fn check_value(&self, value: &str) -> Result<()> {
@@ -195,10 +196,14 @@ impl Secrets {
         Ok(secrets)
     }
 
-    /// The versions of a secret, the newest first.
+    /// The versions of a secret, the newest first: of the one that [`Secrets::delete_secret`] deletes for the same words.
     pub fn versions(&self, store: &str, scope: &Scope, name: &str) -> Result<Vec<VersionInfo>> {
-        self.check(scope, name)?;
-        let versions = self.backend(store)?.versions(scope, name)?;
+        let known = self.check(scope, name)?;
+        let backend = self.backend(store)?;
+        let mut versions = backend.versions(scope, name)?;
+        if versions.is_empty() && known != *scope {
+            versions = backend.versions(&known, name)?;
+        }
         if versions.is_empty() {
             return Err(SecretsError::NotFound);
         }
@@ -207,7 +212,7 @@ impl Secrets {
 
     /// Creates a secret or saves a new version of it. Returns the version.
     pub fn put(&self, store: &str, scope: &Scope, name: &str, value: &str) -> Result<u64> {
-        self.check(scope, name)?;
+        let scope = &self.check(scope, name)?;
         self.check_value(value)?;
         let backend = self.backend(store)?;
         writing(&*backend, backend.prepare())?;
@@ -239,7 +244,7 @@ impl Secrets {
 
     /// The newest version and its value. The caller decides who may see it.
     pub fn get(&self, store: &str, scope: &Scope, name: &str) -> Result<(u64, Zeroizing<String>)> {
-        self.check(scope, name)?;
+        let scope = &self.check(scope, name)?;
         self.backend(store)?
             .read(scope, name)?
             .ok_or(SecretsError::NotFound)
@@ -256,7 +261,7 @@ impl Secrets {
         expected_version: u64,
         new_value: &str,
     ) -> Result<u64> {
-        self.check(scope, name)?;
+        let scope = &self.check(scope, name)?;
         self.check_value(new_value)?;
         let backend = self.backend(store)?;
         let newest = || -> Result<u64> {
@@ -296,10 +301,16 @@ impl Secrets {
 
     /// Removes every version of a secret in this scope and says how many there were. 0: it
     /// was deleted on another machine before, and this one takes that for right from now on.
+    /// Before a repository had one spelling, a value could be saved for `Alice/Shop`. The list shows it in these letters, and with them it is deleted, alone:
+    /// the value for `alice/shop`, which the jobs get, stays until it is named itself. Letters under which there is no value mean the one of `alice/shop`.
     pub fn delete_secret(&self, store: &str, scope: &Scope, name: &str) -> Result<u64> {
-        self.check(scope, name)?;
+        let known = self.check(scope, name)?;
         let backend = self.backend(store)?;
-        writing(&*backend, backend.delete(scope, name))
+        let gone = match backend.delete(scope, name) {
+            Err(SecretsError::NotFound) if known != *scope => backend.delete(&known, name),
+            gone => gone,
+        };
+        writing(&*backend, gone)
     }
 
     /// The values of the secrets a job names, each from the narrowest scope that has it.
@@ -319,8 +330,7 @@ impl Secrets {
         for name in names {
             let mut found = None;
             for scope in &scopes {
-                self.check(scope, name)?;
-                found = backend.read(scope, name)?;
+                found = backend.read(&self.check(scope, name)?, name)?;
                 if found.is_some() {
                     break;
                 }

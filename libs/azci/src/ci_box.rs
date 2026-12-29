@@ -210,7 +210,8 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mu
             return Err(format!("the files of the job have no {}", ask.file));
         }
         // from the files that have just come, and before a git folder is among them
-        handed = crate::azci_approve::for_sent(&store.root, &src, &ask.sent, &ask.secrets)?.with_secrets(secrets)?;
+        let who = crate::azci_json::Who::job(&src, Path::new(&ask.file), &ask.key);
+        handed = crate::azci_approve::for_sent(&store.root, &src, &ask.sent, &who, &ask.secrets)?.with_secrets(secrets)?;
         // what it is stands in its workflow, which came with the files
         if let Some(applied) = &applied {
             applied.takes_job(origin, &src.join(&ask.file), &ask.key, &src)?;

@@ -18,7 +18,7 @@ use std::{
 };
 
 use crate::{
-    azci_json::Rules,
+    azci_json::JobRules,
     git_config::Settings,
     git_tree::{self, Module, Objects, Refused, Tree},
     git_wire::{self, plain_text, shallow_of, Address, Ask, Depth, Door, Fault, Files, Id, Judge, Login, Server, Web},
@@ -300,7 +300,7 @@ static FOLDER: &str = "git"; // git: the name of a folder and not of a program
 pub struct Way {
     /// The folder of the store.
     pub store: PathBuf,
-    pub rules: Rules,
+    pub rules: JobRules,
     /// The hosts that the owner has approved an older key exchange for.
     pub classical: Vec<String>,
 }

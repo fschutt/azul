@@ -22,7 +22,7 @@ KEYS = ["node.key", "owner.key", "rights.json", "rights.state.json", "approvals.
 TIMED = "touch ready; for n in $(seq 600); do [ -e go ] && break; sleep 0.1; done; bash look.sh few person"
 LEDGER = ["config", "packed-refs", "FETCH_HEAD", "refs/azci/branches/refs%2Fheads%2Fmain"]
 WROTE = "azci-was-" + "here"
-OPENS = '{ "version": 1, "network": { "allow": ["archive.ubuntu.com", "security.ubuntu.com"] }, "native": { "cpus": 1, "memory": 1, "disk": 10, "minutes": 60 } }\n'
+OPENS = '{ "version": 1, "network": { "groups": { "apt": ["archive.ubuntu.com", "security.ubuntu.com"] }, "jobs": { "look.yml": { "few": ["apt"], "whole": ["apt"] } }, "commands": ["apt"] }, "native": { "cpus": 1, "memory": 1, "disk": 10, "minutes": 60 } }\n'
 # the letter of its build, the name of a wall, the mark behind it, the line that makes it and the line that opens it
 WALLS = [
     ("a", "no folder beside the toolchains", "beside-toolchains", "Source::Toolchains(path) => self.private.toolchains(path),",

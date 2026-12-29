@@ -1142,8 +1142,8 @@ impl Checker<'_> {
         if command.kind == Kind::Program && self.commands.len() < MOST_FINDINGS && self.keeps(site, size_of_command(command)) {
             self.commands.push(Ran { job: site.job.clone(), step: site.step, via: site.via.clone(), command: command.clone() });
         }
-        if let Some(what) = ready::network_of(command).filter(|_| !self.reach.serves(command)) {
-            let closed = self.reach.closed(command);
+        if let Some(what) = ready::network_of(command).filter(|_| !self.reach.serves(&site.job, command)) {
+            let closed = self.reach.closed(&site.job, command);
             let what = if closed.is_empty() { what } else { format!("{what} ({}{}", closed.join(", "), crate::door_reach::NOT_OPEN) };
             self.push_demand(Demand { job: site.job.clone(), step: site.step, kind: Ask::Network, what });
         }
@@ -2388,7 +2388,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     // the package indexes of the call: read at the first file that installs packages, shared by the files after it
     let mut library: Option<apt_library::Library> = None;
     // what the workflows of a checkout without an azci.json name, read once
-    let mut derived: BTreeMap<std::path::PathBuf, BTreeSet<String>> = BTreeMap::new();
+    let mut derived: BTreeMap<std::path::PathBuf, BTreeSet<(crate::azci_json::Who, String)>> = BTreeMap::new();
     for file in &files {
         let (workflow, root) = read_for(file, event.as_ref(), at.as_ref(), options.called)?;
         let reach = match (&store, &root) {
@@ -2404,7 +2404,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                         notes.push(line);
                     }
                 }
-                if doors { Reach::new(opened.rules).with_services(loopback) } else { Reach::none() }
+                if doors { Reach::new(opened.rules, crate::azci_json::name_of_workflow(root, file)).with_services(loopback) } else { Reach::none() }
             }
             _ => Reach::none(),
         };

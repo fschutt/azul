@@ -1,7 +1,7 @@
 use std::fs;
 
 use super::*;
-use crate::scratch::Scratch;
+use crate::{azci_json::tests::build, scratch::Scratch};
 
 fn line<'a>(verdict: Verdict, secrets: &'a [String]) -> Line<'a> {
     Line { step: 2, label: "send\nit", host: "a.example", method: "GET", path: "/x", status: 200, secrets, verdict, why: if verdict == Verdict::Refused { crate::door::NOT_OPEN } else { "" } }
@@ -49,7 +49,7 @@ fn the_end_of_a_run_names_the_hosts_that_its_doors_refused() {
     let store = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-door-log-refused-{}", std::process::id())));
     let began = crate::clock::now_ms();
     for run in ["aaa-bbbb-ccc", "ddd-eeee-fff"] {
-        let log = Log::open(&store, json!({"run": run, "job": "build"})).unwrap();
+        let log = Log::open(&store, json!({"run": run, "job": "build", "entry": build().entry()})).unwrap();
         for verdict in [Verdict::Refused, Verdict::Refused, Verdict::Sent] {
             log.write(&line(verdict, &[])).unwrap();
         }
@@ -57,6 +57,6 @@ fn the_end_of_a_run_names_the_hosts_that_its_doors_refused() {
     let found = refused(&store, "aaa-bbbb-ccc", began);
     assert_eq!(found.len(), 1);
     let one = found.first().unwrap();
-    assert!(one.told().starts_with(&format!("closed: {} for build, step {}", one.host, one.step)) && one.told().ends_with(&format!("It opens with \"{}\" in network.allow of azci.json", one.host)), "{}", one.told());
+    assert!(one.told().starts_with(&format!("closed: {} for build, step {}", one.host, one.step)) && one.told().ends_with(&format!("It opens with \"{}\" in azci.json at network.jobs, \"ci.yml\", \"build\"", one.host)), "{}", one.told());
     assert!(refused(&store, "xxx-xxxx-xxx", began).is_empty());
 }

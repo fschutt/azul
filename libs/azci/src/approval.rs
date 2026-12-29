@@ -15,7 +15,7 @@ use azlin_secrets::Zeroizing;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    azci_json::{self, Ask, File, Met, Once, Rules},
+    azci_json::{self, Ask, File, Groups, JobRules, Met, Once, Rules, Who},
     branches::{Branches, Stands},
     refusal::Fault,
     standing::KeptFor,
@@ -169,13 +169,13 @@ pub enum Hosts {
     NotRead,
 }
 
-/// What counts for a run. It is worked out once, before the first job starts, and handed to the process of each job over its standard input: no job can
-/// change what the next one gets.
+/// What counts for a run (`Loaded`), and what counts for one job of it (`Loaded<JobRules>`). It is worked out once, before the first job starts. The process
+/// of each job gets its own part over its standard input: it knows no host of another job, and no job can change what the next one gets.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Loaded {
+pub struct Loaded<R = Rules> {
     pub file: HasFile,
-    pub rules: Rules,
+    pub rules: R,
     pub repository: String,
     /// The approval was for an azci.json, or the main branch has one. Without the file nothing is open then, also not the hosts that the workflows name.
     pub known: HasFile,
@@ -189,9 +189,31 @@ pub struct Loaded {
     pub kept_for: KeptFor,
     #[serde(skip)]
     pub commit_status: crate::azci_approve::CommitStatus,
+    /// The groups of the file, for the lines that a person reads.
+    #[serde(skip)]
+    pub groups: Groups,
 }
 
 impl Loaded {
+    /// The part of one job.
+    pub fn of_job(&self, who: &Who) -> Loaded<JobRules> {
+        Loaded {
+            file: self.file,
+            rules: self.rules.of_job(who),
+            repository: self.repository.clone(),
+            known: self.known,
+            shut: self.shut.clone(),
+            hosts: self.hosts,
+            withheld: self.withheld.clone(),
+            notes: self.notes.clone(),
+            kept_for: self.kept_for.clone(),
+            commit_status: self.commit_status,
+            groups: Groups::new(),
+        }
+    }
+}
+
+impl<R> Loaded<R> {
     /// Whether the hosts that the workflows name are open: there is no azci.json, none was approved, and the main branch has none.
     pub fn takes_derived(&self) -> bool {
         let is_unknown = match &self.shut {
@@ -200,7 +222,9 @@ impl Loaded {
         };
         self.file == HasFile::No && self.known == HasFile::No && !is_unknown
     }
+}
 
+impl Loaded<JobRules> {
     /// The rules and the packed secrets of a job, for its standard input.
     pub fn with_secrets(&self, secrets: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
         let mut out = Zeroizing::new(serde_json::to_vec(self).map_err(|e| format!("the rules of the job: {e}"))?);
@@ -214,7 +238,7 @@ impl Loaded {
     }
 
     /// [`Loaded::with_secrets`] read again. A text that is none of it is an error: a job never starts with rules that it guesses.
-    pub fn read(bytes: &[u8]) -> Result<(Loaded, Zeroizing<Vec<u8>>), String> {
+    pub fn read(bytes: &[u8]) -> Result<(Loaded<JobRules>, Zeroizing<Vec<u8>>), String> {
         let end = bytes.iter().position(|b| *b == b'\n').ok_or("the job came without its rules")?;
         let loaded = serde_json::from_slice(&bytes[..end]).map_err(|e| format!("the rules of the job: {e}"))?;
         Ok((loaded, Zeroizing::new(bytes[end + 1..].to_vec())))

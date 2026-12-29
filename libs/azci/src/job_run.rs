@@ -2844,7 +2844,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut tool_files: Vec<tool_use::Used> = Vec::new();
     let mut busted: Vec<String> = Vec::new();
     let mut secrets = azlin_secrets::Zeroizing::new(Vec::new());
-    let mut of_the_run: Option<crate::approval::Loaded> = None;
+    let mut of_the_run: Option<crate::approval::Loaded<crate::azci_json::JobRules>> = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -2958,7 +2958,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         None => {
             let at = crate::ci_ref::given(&|name| std::env::var(name).ok());
             let pull = crate::ci_run::is_pull(Some(options.facts.event_name()), at.as_ref());
-            crate::azci_approve::load(&store.root, &root, pull.then_some(at.as_ref()))?
+            crate::azci_approve::load(&store.root, &root, pull.then_some(at.as_ref()))?.of_job(&crate::azci_json::Who::job(&root, Path::new(&file), &job_name))
         }
     };
     let kept_for = loaded.kept_for.clone().or_side(options.facts.field("ref"));

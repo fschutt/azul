@@ -15,7 +15,7 @@ mkdir -p "$W/repo/crate/src" "$W/home/node/sign"; W=$(realpath "$W"); chmod 700 
 # fetch: a made-up secret, the test looks whether a job can see it
 export AZCI_HOME=$W/home AZCI_WASMER=$ENGINE AZCI_TEST_SERVICE_TOKEN=a-secret-of-the-service
 cd "$W/repo"
-echo "tracked file" > input.txt; echo '{ "version": 1, "network": { "allow": ["static.crates.io"] } }' > azci.json
+echo "tracked file" > input.txt; echo '{ "version": 1, "network": { "jobs": { "lock.yml": { "cargo": ["static.crates.io"], "internet": ["static.crates.io"], "node-internet": ["static.crates.io"] } } } }' > azci.json
 printf '[package]\nname = "small"\nversion = "0.1.0"\nedition = "2021"\n' > crate/Cargo.toml; echo 'fn main() { println!("built") }' > crate/src/main.rs
 printf '#include <stdio.h>\nint main(void) { puts("compiled"); return 0; }\n' > small.c
 mkdir -p .github/workflows; cat > .github/workflows/lock.yml <<'Y'

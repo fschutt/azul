@@ -20,7 +20,7 @@ use std::{fs, io, path::Path};
 use crate::{
     job::{Job, Spec, State, Status, Store},
     runner,
-    textfmt::one_line,
+    textfmt::{one_line, record_line},
 };
 
 /// What the job folder knows of the box.
@@ -86,18 +86,18 @@ impl Late {
 
 impl Record {
     pub fn to_text(&self) -> String {
-        let mut text = format!("node={}\n", one_line(&self.node, usize::MAX));
+        let mut text = format!("node={}\n", record_line(&self.node));
         if let Some(next) = &self.next {
-            text.push_str(&format!("next={}\n", one_line(next, usize::MAX)));
+            text.push_str(&format!("next={}\n", record_line(next)));
         }
         if let Some(job) = &self.job {
-            text.push_str(&format!("job={}\n", one_line(job, usize::MAX)));
+            text.push_str(&format!("job={}\n", record_line(job)));
         }
         if self.log_from > 0 {
             text.push_str(&format!("log_from={}\n", self.log_from));
         }
         if let Some(out) = &self.out {
-            text.push_str(&format!("out={}\n", one_line(out, usize::MAX)));
+            text.push_str(&format!("out={}\n", record_line(out)));
         }
         if !self.note.is_empty() {
             text.push_str(&format!("note={}\n", one_line(&self.note, usize::MAX)));

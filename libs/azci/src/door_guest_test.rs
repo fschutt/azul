@@ -2,7 +2,7 @@ use std::fs;
 
 use super::*;
 use crate::{
-    azci_json::tests::{rules, unapproved},
+    azci_json::tests::{build, rules, unapproved},
     scratch::Scratch,
 };
 
@@ -53,7 +53,7 @@ fn opened(root: &Scratch, secrets: &[(&str, &str)], json: &str, has_engine: bool
     let file = crate::azci_json::read(json).unwrap();
     let rules = rules(&file, Some(&file));
     let mut values: Values = secrets.iter().map(|(name, value)| ((*name).to_string(), Zeroizing::new((*value).to_string()))).collect();
-    Keeper::with(&ask, &mut values, Loaded { file: HasFile::Yes, rules, ..Loaded::default() }, false).map(|(keeper, packed, names)| (keeper, secrets::unpack(&packed).unwrap(), names))
+    Keeper::with(&ask, &mut values, Loaded { file: HasFile::Yes, rules, ..Loaded::default() }.of_job(&build()), false).map(|(keeper, packed, names)| (keeper, secrets::unpack(&packed).unwrap(), names))
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn a_job_has_a_token_for_the_door_and_the_values_that_azci_json_leaves_it() {
 #[test]
 fn an_engine_without_a_way_to_a_door_runs_the_job_as_before() {
     let root = scratch("old");
-    let json = r#"{"version": 1, "network": {"allow": ["a.example"]}, "secrets": {"may_go_to": {"NPM_TOKEN": ["registry.npmjs.org"]}}}"#;
+    let json = r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["a.example"]}}}, "secrets": {"may_go_to": {"NPM_TOKEN": ["registry.npmjs.org"]}}}"#;
     let (keeper, job, names) = opened(&root, &[("GITHUB_TOKEN", "ghp_real0123456789"), ("NPM_TOKEN", "npm_0123456789abcdefghij")], json, false).unwrap();
     assert!(!keeper.answers() && !keeper.has_a_door() && names == ["GITHUB_TOKEN", "NPM_TOKEN"] && *job["GITHUB_TOKEN"] == "ghp_real0123456789");
     assert!(*job["NPM_TOKEN"] != "npm_0123456789abcdefghij", "what azci.json closes is closed with every engine");
@@ -104,7 +104,7 @@ fn a_step_with_a_secret_that_waits_for_approval_does_not_run_with_its_stand_in()
     let file = crate::azci_json::read(r#"{"version": 1, "secrets": {"may_go_to": {"A": ["a.example"], "NOWHERE": []}, "in_job": ["KEY"]}}"#).unwrap();
     let mut values: Values = ["A", "NOWHERE", "KEY"].iter().map(|name| ((*name).to_string(), Zeroizing::new("0123456789abcdef".to_string()))).collect();
     let waiting = unapproved(Some(&file));
-    let (keeper, ..) = Keeper::with(&ask, &mut values, Loaded { file: HasFile::Yes, rules: waiting, ..Loaded::default() }, false).unwrap();
+    let (keeper, ..) = Keeper::with(&ask, &mut values, Loaded { file: HasFile::Yes, rules: waiting, ..Loaded::default() }.of_job(&build()), false).unwrap();
     let refuses = |name: &str| keeper.refuses(&BTreeSet::from([name.to_string()]));
     assert!(refuses("KEY").unwrap().contains("azci config approve") && refuses("A").is_some());
     assert!(refuses("NOWHERE").is_none(), "its owner has said that it goes nowhere");
@@ -137,7 +137,7 @@ fn a_native_step_finds_the_door_in_its_variables() {
     let (store, mut facts) = (Store::open_at(root.join("store")).unwrap(), Facts::default());
     facts.set("repository", "acme/site".to_string());
     let ask = Opening { store: &store, root: &root, clone: &root, facts: &facts, workflow: "ci.yml", job: "build", work: Work::File("ci.yml"), permissions: crate::github_rights::Rights::Unsaid, no_login: false, has_engine: true, away: false, seconds: 60, native: true };
-    let (keeper, packed, names) = Keeper::with(&ask, &mut Values::new(), Loaded::default(), false).unwrap();
+    let (keeper, packed, names) = Keeper::with(&ask, &mut Values::new(), Loaded::<crate::azci_json::Rules>::default().of_job(&build()), false).unwrap();
     assert!(keeper.answers() && names == ["GITHUB_TOKEN"] && !packed.is_empty());
     let folder = root.join("job");
     fs::create_dir_all(&folder).unwrap();
@@ -172,7 +172,7 @@ fn a_job_without_a_line_about_github_has_the_door_that_it_had() {
     };
     let plain = of(r#"{"version": 1}"#);
     assert!(plain.0 && plain.1);
-    assert_eq!((of(r#"{"version": 1, "network": {"allow": []}}"#), of(r#"{"version": 1, "network": {"github": "local"}}"#), of(r#"{"version": 1, "network": {"github": {"comments": "local"}}}"#)), (plain.clone(), plain.clone(), plain));
+    assert_eq!((of(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": []}}}}"#), of(r#"{"version": 1, "network": {"github": "local"}}"#), of(r#"{"version": 1, "network": {"github": {"comments": "local"}}}"#)), (plain.clone(), plain.clone(), plain));
 }
 
 #[test]

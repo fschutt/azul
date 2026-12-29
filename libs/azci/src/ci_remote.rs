@@ -315,8 +315,8 @@ pub struct Away {
     pub tools: Rc<RefCell<BTreeMap<Vec<String>, Vec<Used>>>>,
     pub secrets: ci_secrets::Held,
     pub judge: Rc<Judge>,
-    /// What this machine says of the repository.
-    pub sent: Rc<Sent>,
+    /// What this machine says of the repository, for each job by its name in the run: a job goes with its own lines of azci.json.
+    pub sent: Rc<BTreeMap<String, Sent>>,
 }
 
 /// `GITHUB_SHA`, `GITHUB_REF` and the others of this checkout, for the machines that have no history of it.
@@ -372,7 +372,7 @@ impl Away {
             variables: self.variables.clone(),
             needs,
             secrets: self.secrets.names_for(entry),
-            sent: Sent::clone(&self.sent),
+            sent: self.sent.get(&entry.id).cloned().ok_or_else(|| format!("the run has no lines of azci.json for the job {}", entry.id))?,
         };
         Ok((ask, Parts { src: self.snapshot.src(), index: self.snapshot.index(), given }))
     }

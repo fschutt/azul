@@ -71,17 +71,22 @@ fn a_push_to_the_repository_of_the_job_is_answered_and_no_other_one() {
 
 #[test]
 fn what_is_approved_is_open_and_the_rest_is_named() {
-    let file = azci_json::read(r#"{"version": 1, "network": {"allow": ["*.example.com"], "redirects": {"old.example": "https://new.example"}}, "secrets": {"may_go_to": {"T": ["registry.npmjs.org"]}}}"#).unwrap();
-    let reach = Reach::new(rules(&file, Some(&file)));
+    let file = azci_json::read(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["*.example.com", "old.example"], "lint": []}}, "redirects": {"old.example": "https://new.example"}}, "secrets": {"may_go_to": {"T": ["registry.npmjs.org"]}}}"#).unwrap();
+    let reach = Reach::new(rules(&file, Some(&file)), "ci.yml".to_string());
     for text in ["curl https://a.example.com/x", "curl https://old.example/x", "npm ci", "gh run list", "curl https://api.github.com/x", "curl \"$url\"", "curl https://$HOST/x"] {
-        assert!(reach.serves(&command(text)), "{text}");
+        assert!(reach.serves("build", &command(text)), "{text}");
     }
     for text in ["curl http://a.example.com/x", "curl https://127.0.0.1/x", "curl \"$url\" https://evil.example/", "ssh host", "npm ci --registry https://$HOST/"] {
-        assert!(!reach.serves(&command(text)), "{text}");
-        assert!(!Reach::none().serves(&command(text)) && !Reach::none().serves(&command("curl https://api.github.com/x")));
+        assert!(!reach.serves("build", &command(text)), "{text}");
+        assert!(!Reach::none().serves("build", &command(text)) && !Reach::none().serves("build", &command("curl https://api.github.com/x")));
     }
-    assert!(!Reach::new(unapproved(Some(&file))).serves(&command("npm ci")), "what nobody approved is closed");
+    // the same words in a job without these hosts, in one that the file does not name, and in a job of the same name in another file
+    let elsewhere = Reach::new(rules(&file, Some(&file)), "nightly.yml".to_string());
+    for text in ["curl https://a.example.com/x", "curl https://old.example/x"] {
+        assert!(!reach.serves("lint", &command(text)) && !reach.serves("test", &command(text)) && !elsewhere.serves("build", &command(text)), "{text}");
+    }
+    assert!(!Reach::new(unapproved(Some(&file)), "ci.yml".to_string()).serves("build", &command("curl https://a.example.com/x")), "what nobody approved is closed");
     let pip = command("pip install x");
-    assert!(!reach.serves(&pip));
-    assert_eq!(reach.closed(&pip), ["pypi.org", "files.pythonhosted.org"]);
+    assert!(!reach.serves("build", &pip));
+    assert_eq!(reach.closed("build", &pip), ["pypi.org", "files.pythonhosted.org"]);
 }

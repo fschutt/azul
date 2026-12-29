@@ -21,8 +21,20 @@ fn flow(steps: &str) -> String {
     format!("on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n{steps}")
 }
 
-fn hosts(found: &Found) -> Vec<&str> {
-    found.hosts.keys().map(String::as_str).collect()
+/// The hosts of all jobs together, with their reasons.
+fn all(found: &Found) -> Reasons {
+    let mut out = Reasons::new();
+    found.hosts.values().flatten().for_each(|(host, why)| out.entry(host.clone()).or_default().extend(why.iter().cloned()));
+    out
+}
+
+fn hosts(found: &Found) -> Vec<String> {
+    all(found).into_keys().collect()
+}
+
+/// The hosts of one job.
+fn of(found: &Found, file: &str, job: &str) -> Vec<String> {
+    found.hosts.get(&Who::Job { file: file.to_string(), job: job.to_string() }).into_iter().flat_map(Reasons::keys).cloned().collect()
 }
 
 #[test]
@@ -30,8 +42,8 @@ fn a_package_manager_opens_its_registry_and_nothing_else() {
     let root = repository("npm", &[(".github/workflows/build.yml", &flow("      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm test\n      - run: ./scripts/get.sh\n")), ("scripts/get.sh", "#!/bin/bash\ncurl -fsSL https://dl.example.com/x.tar.gz -o x\ncurl http://localhost:3000/ready\n")]);
     let found = read(&root).unwrap();
     assert_eq!(hosts(&found), ["dl.example.com", "registry.npmjs.org"]);
-    assert_eq!(found.hosts["registry.npmjs.org"].iter().collect::<Vec<_>>(), ["npm ci in build.yml:7"]);
-    assert!(found.hosts["dl.example.com"].iter().next().unwrap().ends_with("in scripts/get.sh:2"), "{:?}", found.hosts);
+    assert_eq!(all(&found)["registry.npmjs.org"].iter().collect::<Vec<_>>(), ["npm ci in build.yml:7"]);
+    assert!(all(&found)["dl.example.com"].iter().next().unwrap().ends_with("in scripts/get.sh:2"), "{:?}", found.hosts);
     assert!(found.fakes.is_empty() && found.open.is_empty() && found.secrets.is_empty(), "{found:?}");
 }
 
@@ -92,12 +104,15 @@ fn the_file_has_one_entry_a_line_and_the_line_native_for_the_jobs_that_need_it()
     let text = found.json();
     let file = azci_json::read(&text).unwrap();
     assert!(file.asks.contains(&Ask::Native(crate::own_limits::Limits::small())) && found.lacking(&file).is_empty(), "{text}");
-    let mut hosts: Vec<String> = found.hosts.keys().map(|host| format!("      {}", json!(host))).collect();
-    hosts.sort();
+    // two jobs take packages of Ubuntu: they share a group, and the third one has its own host only
+    let network = concat!(
+        "  \"network\": {\n    \"groups\": {\n      \"apt\": [\n        \"archive.ubuntu.com\",\n        \"ports.ubuntu.com\",\n        \"security.ubuntu.com\"\n      ]\n    },\n",
+        "    \"jobs\": {\n      \"build.yml\": {\n        \"c\": [\n          \"apt\"\n        ],\n        \"tests\": [\n          \"registry.npmjs.org\"\n        ],\n        \"window\": [\n          \"apt\"\n        ]\n      }\n    }\n  }",
+    );
     let native = "  \"native\": {\n    \"cpus\": 2,\n    \"disk\": 10,\n    \"memory\": 4,\n    \"minutes\": 60\n  }";
-    assert_eq!(text, format!("{{\n  \"$schema\": \"https://azul.rs/schemas/azci-1.json\",\n  \"version\": 1,\n  \"network\": {{\n    \"allow\": [\n{}\n    ]\n  }},\n{native}\n}}\n", hosts.join(",\n")));
+    assert_eq!(text, format!("{{\n  \"$schema\": \"https://azul.rs/schemas/azci-1.json\",\n  \"version\": 1,\n{network},\n{native}\n}}\n"));
     // a file without the line lacks it for the job that names its place
-    let without = azci_json::read(&json!({"version": 1, "network": {"allow": found.hosts.keys().collect::<Vec<_>>()}}).to_string()).unwrap();
+    let without = azci_json::read(&json!({"version": 1, "network": serde_json::from_str::<Value>(&text).unwrap()["network"]}).to_string()).unwrap();
     assert_eq!(found.lacking(&without), ["native is missing: tests in build.yml names its place (AZCI_PLACE)"]);
     // no job that needs it, no line
     let plain = repository("no-native", &[(".github/workflows/build.yml", &flow("      - run: npm ci\n"))]);
@@ -106,19 +121,19 @@ fn the_file_has_one_entry_a_line_and_the_line_native_for_the_jobs_that_need_it()
 
 #[test]
 fn a_check_names_the_line_that_is_missing() {
-    let root = repository("check", &[(".github/workflows/build.yml", &flow("      - run: pip install x\n")), ("azci.json", "{ \"version\": 1, \"network\": { \"allow\": [\"pypi.org\"] } }")]);
+    let root = repository("check", &[(".github/workflows/build.yml", &flow("      - run: pip install x\n")), ("azci.json", "{ \"version\": 1, \"network\": { \"jobs\": { \"build.yml\": { \"build\": [\"pypi.org\"] } } } }")]);
     let mut never = |_: &str| -> Option<bool> { panic!("a check asks nobody") };
     assert_eq!(command(&root, &["--check"], &mut never).unwrap(), 1);
     let lacking = read(&root).unwrap().lacking(&azci_json::of(&root).unwrap().unwrap());
-    assert_eq!(lacking, ["network.allow lacks \"files.pythonhosted.org\": pip install x in build.yml:6"]);
-    fs::write(root.join("azci.json"), "{ \"version\": 1, \"network\": { \"allow\": [\"pypi.org\", \"*.pythonhosted.org\"] } }").unwrap();
+    assert_eq!(lacking, ["network.jobs, \"build.yml\", \"build\" lacks \"files.pythonhosted.org\": pip install x in build.yml:6"]);
+    fs::write(root.join("azci.json"), "{ \"version\": 1, \"network\": { \"jobs\": { \"build.yml\": { \"build\": [\"pypi.org\", \"*.pythonhosted.org\"] } } } }").unwrap();
     assert_eq!(command(&root, &["--check"], &mut never).unwrap(), 0);
 }
 
 #[test]
 fn a_secret_that_the_workflows_leave_alone_is_named() {
     let steps = "      # ${{ secrets.COMMENTED }}\n      - run: ./x\n        if: secrets.IN_IF != ''\n        env: { A: '${{ secrets.In_Env }}', B: \"${{ secrets['INDEXED'] }}\", C: '${{ needs.a.outputs.secrets }}' }\n";
-    let file = azci_json::read(r#"{"version": 1, "network": {"allow": ["a.example"]}, "secrets": {"from": {"STORED": {"vault": "team", "path": "x"}}, "in_job": ["SIGN"],
+    let file = azci_json::read(r#"{"version": 1, "network": {"jobs": {"build.yml": {"build": ["a.example"]}}}, "secrets": {"from": {"STORED": {"vault": "team", "path": "x"}}, "in_job": ["SIGN"],
         "may_go_to": {"COMMENTED": [], "IN_IF": [], "IN_ENV": ["a.example"], "INDEXED": [], "OLD": ["a.example"], "GITHUB_TOKEN": []}},
         "pages": {"deploy": {"site": "docs.example.com", "auth": {"secret": "KEY"}, "as": "preview"}}}"#).unwrap();
     let unused = |name: &str, more: &[(&str, &str)]| {
@@ -146,7 +161,7 @@ fn the_file_is_written_after_a_yes_and_never_over_another() {
     assert_eq!(command(&root, &[], &mut |text| { asked = text.to_string(); Some(true) }).unwrap(), 0);
     assert!(asked.contains("proxy.golang.org: go build ./... in build.yml:6"), "{asked}");
     let written = fs::read_to_string(root.join("azci.json")).unwrap();
-    assert!(written.contains("    \"allow\": [\n      \"proxy.golang.org\",\n      \"sum.golang.org\"\n    ]"), "{written}");
+    assert!(written.contains("    \"jobs\": {\n      \"build.yml\": {\n        \"build\": [\n          \"proxy.golang.org\",\n          \"sum.golang.org\"\n        ]\n      }\n    }"), "{written}");
     assert_eq!(command(&root, &["--yes"], &mut |_| None).unwrap(), 0);
     assert_eq!(fs::read_to_string(root.join("azci.json")).unwrap(), written);
 }
@@ -180,8 +195,9 @@ fn a_secret_goes_to_no_host_that_the_command_only_mentions() {
     assert_eq!((to("DEPLOY"), to("DEPLOY_PROD"), to("SLACK")), (vec!["a.example.com"], vec!["b.example.com"], vec!["slack.com"]));
     assert!(to("TWO").is_empty() && to("ODD").is_empty());
     assert_eq!(to("PYPI"), ["upload.pypi.org"]);
-    assert!(!found.hosts.contains_key("docs.example.com") && !found.hosts.contains_key("old.example.org"));
-    assert!(found.hosts.contains_key("pypi.org") && found.hosts.contains_key("download.example.org"), "{:?}", found.hosts);
+    let open = all(&found);
+    assert!(!open.contains_key("docs.example.com") && !open.contains_key("old.example.org"));
+    assert!(open.contains_key("pypi.org") && open.contains_key("download.example.org"), "{open:?}");
 }
 
 #[test]
@@ -196,7 +212,7 @@ fn a_login_follows_the_registry_of_the_step_before_it() {
     let found = read(&root).unwrap();
     let to = |name: &str| found.secrets[name].hosts.iter().map(String::as_str).collect::<Vec<_>>();
     assert_eq!((to("NPM"), to("GPR")), (vec!["registry.npmjs.org"], vec!["npm.pkg.github.com"]));
-    assert!(!found.hosts.contains_key("old.example.com") && azci_json::read(&found.json()).is_ok());
+    assert!(!all(&found).contains_key("old.example.com") && azci_json::read(&found.json()).is_ok());
 }
 
 #[test]
@@ -205,7 +221,7 @@ fn what_is_not_read_is_said_and_a_file_that_is_not_read_is_red() {
     let root = repository("unread", &[(".github/workflows/a.yml", &good), (".github/workflows/b.yml", "on: push\njobs: [\n"), ("azci.json", "{ \"version\": 1 }"), (".gitea/workflows/c.yml", &flow("      - run: curl https://never.example.com\n"))]);
     let found = read(&root).unwrap();
     assert!(["make deploy", "some/action", "npm run deploy"].iter().all(|word| found.open.iter().any(|line| line.contains(word))), "{:?}", found.open);
-    assert!(found.unread.iter().any(|line| line.starts_with("b.yml is not read")) && !found.hosts.contains_key("never.example.com"));
+    assert!(found.unread.iter().any(|line| line.starts_with("b.yml is not read")) && !all(&found).contains_key("never.example.com"));
     assert_eq!(command(&root, &["--check"], &mut |_| None).unwrap(), 1);
 }
 
@@ -214,8 +230,7 @@ fn a_host_that_may_be_a_look_alike_is_marked_and_gets_no_secret() {
     let root = repository("like", &[(".github/workflows/build.yml", &flow("      - run: npm publish\n        env: { NODE_AUTH_TOKEN: '${{ secrets.NPM }}' }\n")), (".npmrc", "registry=https://registry.npmjs.co/\n")]);
     let found = read(&root).unwrap();
     assert!(found.secrets["NPM"].hosts.is_empty(), "{found:?}");
-    let all: Vec<&String> = found.hosts.values().flatten().chain(&found.fakes).collect();
-    assert!(all.iter().any(|line| line.contains("like npmjs.org")), "{found:?}");
+    assert!(all(&found).values().flatten().chain(&found.fakes).any(|line| line.contains("like npmjs.org")), "{found:?}");
 }
 
 #[test]
@@ -224,7 +239,7 @@ fn a_lock_file_and_the_origin_say_hosts_too() {
     let root = repository("locks", &[(".github/workflows/build.yml", &flow(steps)), ("build.py", "import subprocess\nsubprocess.run(['cargo', 'build'])\n"), ("sub/Cargo.lock", "version = 4\nsource = \"git+https://github.com/acme/x#1\"\n")]);
     let found = read_files(&root, &workflow::find(&root), Some("git.example.com/acme/site")).unwrap();
     assert_eq!(hosts(&found), ["git.example.com", "github.com", "index.crates.io", "static.crates.io", "static.rust-lang.org"]);
-    assert_eq!(found.hosts["index.crates.io"].iter().collect::<Vec<_>>(), ["python3 build.py in build.yml:6: build.py names cargo (sub/Cargo.lock)"]);
+    assert_eq!(all(&found)["index.crates.io"].iter().collect::<Vec<_>>(), ["python3 build.py in build.yml:6: build.py names cargo (sub/Cargo.lock)"]);
 }
 
 /// A repository with lock files of cargo, Go and npm. Each step gets the hosts of the package manager that it starts.
@@ -243,7 +258,7 @@ fn a_lock_file_opens_its_hosts_only_to_a_job_that_starts_its_program() {
         ];
         let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
         let root = repository(name, &files);
-        read(&root).unwrap().hosts.into_keys().collect::<Vec<_>>()
+        hosts(&read(&root).unwrap())
     };
     let (cargo, go) = (["index.crates.io", "static.crates.io"], ["proxy.golang.org", "sum.golang.org"]);
     assert!(of("job-node", "node check.mjs").is_empty());
@@ -261,7 +276,7 @@ fn a_lock_file_opens_its_hosts_only_to_a_job_that_starts_its_program() {
 fn a_toolchain_file_opens_its_host_to_a_cargo_that_starts_below_it() {
     let of = |name: &str, run: &str| {
         let root = repository(name, &[(".github/workflows/build.yml", &flow(&format!("      - run: {run}\n"))), ("iso/rust-toolchain.toml", "[toolchain]\nchannel = \"nightly\"\n"), ("iso/kernel/main.rs", "")]);
-        read(&root).unwrap().hosts.contains_key("static.rust-lang.org")
+        all(&read(&root).unwrap()).contains_key("static.rust-lang.org")
     };
     assert!(!of("chain-top", "cargo build"));
     assert!(of("chain-in", "cargo build\n        working-directory: iso/kernel"));
@@ -273,7 +288,7 @@ fn a_toolchain_file_opens_its_host_to_a_cargo_that_starts_below_it() {
 fn a_lock_file_stands_beside_the_registry_unless_it_names_every_package() {
     let of = |name: &str, run: &str, file: &str, text: &str| {
         let root = repository(name, &[(".github/workflows/build.yml", &flow(&format!("      - run: {run}\n"))), (file, text)]);
-        read(&root).unwrap().hosts.into_keys().collect::<Vec<_>>()
+        hosts(&read(&root).unwrap())
     };
     assert_eq!(of("gem", "bundle install", "Gemfile.lock", "GEM\n  remote: https://rubygems.org/\n"), ["index.rubygems.org", "rubygems.org"]);
     assert_eq!(of("berg", "cargo build", "Cargo.lock", "source = \"git+https://codeberg.org/a/b#1\"\n"), ["codeberg.org", "index.crates.io", "static.crates.io"]);
@@ -287,4 +302,39 @@ fn a_called_workflow_and_what_needs_no_tls_are_read() {
     let root = repository("called", &[(".github/workflows/a.yml", caller), (".github/workflows/called.yml", called)]);
     let found = read_files(&root, &[root.join(".github/workflows/a.yml")], None).unwrap();
     assert_eq!(hosts(&found), ["archive.ubuntu.com", "objects.githubusercontent.com", "plain.example.com", "ports.ubuntu.com", "release-assets.githubusercontent.com", "security.ubuntu.com"]);
+    // the job of the called file has both names, and neither the other job nor the caller by itself has its host
+    assert_eq!((of(&found, "a.yml", "call / x"), of(&found, "a.yml", "call").len()), (vec!["plain.example.com".to_string()], 0));
+    assert!(!of(&found, "a.yml", "own").contains(&"plain.example.com".to_string()));
+    // the file that runs only when it is called has no entry of its own, and azci reads what is written
+    let whole = read(&root).unwrap();
+    let text = whole.json();
+    assert!(text.contains("\"call / x\"") && !text.contains("\"called.yml\""), "{text}");
+    let file = azci_json::read(&text).unwrap();
+    assert_eq!((file.check_jobs(&azci_json::text_in(&root)), whole.lacking(&file)), (Ok(()), Vec::new()));
+}
+
+/// Two files with a job of the same name, one of them with a matrix.
+#[test]
+fn each_job_gets_the_hosts_of_its_own_steps_and_no_others() {
+    let cells = "on: push\njobs:\n  build:\n    runs-on: ${{ matrix.os }}\n    strategy: { matrix: { os: [ubuntu-latest, ubuntu-22.04] } }\n    steps:\n      - run: curl https://a.example.com/x\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: curl https://b.example.com/x\n  quiet:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sort a\n";
+    let root = repository("each", &[(".github/workflows/build.yml", cells), (".github/workflows/nightly.yml", &flow("      - run: curl https://c.example.com/x\n"))]);
+    let found = read(&root).unwrap();
+    assert_eq!((of(&found, "build.yml", "build"), of(&found, "build.yml", "lint"), of(&found, "nightly.yml", "build")), (vec!["a.example.com".to_string()], vec!["b.example.com".to_string()], vec!["c.example.com".to_string()]));
+    let written: Value = serde_json::from_str(&found.json()).unwrap();
+    assert_eq!(written["network"], json!({"jobs": {"build.yml": {"build": ["a.example.com"], "lint": ["b.example.com"]}, "nightly.yml": {"build": ["c.example.com"]}}}), "all cells of a matrix are one job, and one without a host has no entry");
+    // a file that opens the host for another job lacks it for this one
+    let other = azci_json::read(r#"{"version": 1, "network": {"jobs": {"build.yml": {"build": ["a.example.com", "b.example.com"]}, "nightly.yml": {"build": ["c.example.com"]}}}}"#).unwrap();
+    assert_eq!(found.lacking(&other), ["network.jobs, \"build.yml\", \"lint\" lacks \"b.example.com\": curl https://b.example.com/x in build.yml:11"]);
+    assert!(found.sheet().contains("jobs:\n  the job build of build.yml: reach a.example.com\n"), "{}", found.sheet());
+}
+
+#[test]
+fn a_file_with_one_list_for_all_jobs_is_refused_and_stays_as_it_is() {
+    let old = r#"{"version": 1, "network": {"allow": ["proxy.golang.org", "sum.golang.org"]}}"#;
+    let root = repository("old-form", &[(".github/workflows/build.yml", &flow("      - run: go build ./...\n")), ("azci.json", old)]);
+    for words in [&["--check"][..], &["--yes"], &[]] {
+        let why = command(&root, words, &mut |_| Some(true)).unwrap_err();
+        assert!(why.contains("network.jobs") && why.contains("azci config generate"), "{words:?}: {why}");
+    }
+    assert_eq!(fs::read_to_string(root.join("azci.json")).unwrap(), old);
 }

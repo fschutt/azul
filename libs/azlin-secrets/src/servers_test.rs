@@ -32,6 +32,8 @@ fn job_value(secrets: &Secrets, store: &str, job: &JobScope) -> String {
 /// Create, read, update, delete, scopes, conflicts, rotation. The store must be empty.
 pub(crate) fn everything(secrets: &Secrets, store: &str) {
     let org = Scope::Org;
+    // as a person types it. The servers of repositories make no difference between this and "me/app"
+    let typed = Scope::Repo("Me/App".into());
     let repo = Scope::Repo("me/app".into());
     let env = Scope::Env("prod".into());
     let runner = Scope::Runner("local".into());
@@ -51,7 +53,8 @@ pub(crate) fn everything(secrets: &Secrets, store: &str) {
     };
     let all = job("local", Some("prod"), Some("me/app"));
     assert_eq!(job_value(secrets, store, &all), "org-value-2");
-    assert_eq!(secrets.put(store, &repo, "TOKEN", "repo-value"), Ok(1));
+    assert_eq!(secrets.put(store, &repo, "TOKEN", "an older value"), Ok(1));
+    assert_eq!(secrets.put(store, &typed, "TOKEN", "repo-value"), Ok(2), "the same secret, not a second one beside it");
     assert_eq!(job_value(secrets, store, &all), "repo-value");
     assert_eq!(secrets.put(store, &env, "TOKEN", "env-value"), Ok(1));
     assert_eq!(job_value(secrets, store, &all), "env-value");
@@ -59,6 +62,9 @@ pub(crate) fn everything(secrets: &Secrets, store: &str) {
     assert_eq!(job_value(secrets, store, &all), "runner value\nin two lines");
     assert_eq!(job_value(secrets, store, &job("else", None, None)), "org-value-2");
     assert_eq!(job_value(secrets, store, &job("else", None, Some("me/app"))), "repo-value");
+    // no silent value of the organization
+    assert_eq!(job_value(secrets, store, &job("else", None, Some("Me/App"))), "repo-value");
+    assert_eq!(job_value(secrets, store, &job("else", None, Some("me/app2"))), "org-value-2");
     assert_eq!(
         secrets.for_job(store, &["NOWHERE".to_string()], &all).err(),
         not_found
@@ -74,7 +80,7 @@ pub(crate) fn everything(secrets: &Secrets, store: &str) {
         [
             ("OTHER", &org, 1),
             ("TOKEN", &org, 2),
-            ("TOKEN", &repo, 1),
+            ("TOKEN", &repo, 2),
             ("TOKEN", &env, 1),
             ("TOKEN", &runner, 1),
         ]
@@ -113,6 +119,9 @@ pub(crate) fn everything(secrets: &Secrets, store: &str) {
     assert_eq!(secrets.get(store, &org, "TOKEN").err(), not_found);
     assert_eq!(secrets.delete_secret(store, &org, "TOKEN").err(), not_found);
     assert_eq!(value(secrets, store, &repo, "TOKEN").1, "repo-value");
+    // deleted is deleted, in whatever letters: no job finds an old value of the repository afterwards
+    assert_eq!(secrets.delete_secret(store, &typed, "TOKEN"), Ok(2));
+    assert_eq!(secrets.get(store, &repo, "TOKEN").err(), Some(SecretsError::NotFound));
     // on a server whose rows this machine remembers the numbers go on, so no old row fits the new version
     let again = secrets.put(store, &org, "TOKEN", "again").expect("put");
     assert_eq!(value(secrets, store, &org, "TOKEN"), (again, "again".into()));

@@ -8,8 +8,8 @@ use azlin_tls::run_ca::Guest;
 use super::*;
 use crate::{
     azci_json::{
-        tests::{rules as rules_of, unapproved},
-        File,
+        tests::{build, opening, rules as rules_of, unapproved},
+        File, Rules, Who,
     },
     door_out::Came,
     scratch::Scratch,
@@ -63,8 +63,13 @@ fn bed_with(json: &str, secrets: &[(&str, &str)], answer: impl Fn(&str) -> (u16,
 }
 
 fn bed_of(json: &str, secrets: &[(&str, &str)], straight: bool, answer: impl Fn(&str) -> (u16, Vec<(String, String)>, String) + Send + Sync + 'static) -> Bed {
+    bed_for(&build(), json, secrets, straight, answer)
+}
+
+/// The door of one job of ci.yml, with the rules that the run makes for it.
+fn bed_for(who: &Who, json: &str, secrets: &[(&str, &str)], straight: bool, answer: impl Fn(&str) -> (u16, Vec<(String, String)>, String) + Send + Sync + 'static) -> Bed {
     let file: File = azci_json::read(json).unwrap();
-    let rules = rules_of(&file, Some(&file));
+    let rules = rules_of(&file, Some(&file)).of_job(who);
     let values: Values = secrets.iter().map(|(name, value)| ((*name).to_string(), Zeroizing::new((*value).to_string()))).collect();
     let (vault, job) = Vault::new(&values, &rules.stand_ins, BTreeSet::new()).unwrap();
     let sent = Sent::default();
@@ -188,7 +193,7 @@ fn a_connection_needs_the_word_of_a_step_that_is_going() {
 
 #[test]
 fn a_native_job_is_answered_for_github_and_goes_straight_on_everywhere_else() {
-    let bed = bed_of(r#"{"version": 1, "network": {"default": "allow"}}"#, &[], true, |_| (200, vec![("Content-Length".to_string(), "2".to_string())], "ok".to_string()));
+    let bed = bed_of(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": "any"}}}}"#, &[], true, |_| (200, vec![("Content-Length".to_string(), "2".to_string())], "ok".to_string()));
     let pass = bed.step();
     let far = TcpListener::bind("127.0.0.1:0").unwrap();
     let at = far.local_addr().unwrap();
@@ -216,14 +221,14 @@ fn a_native_job_is_answered_for_github_and_goes_straight_on_everywhere_else() {
 
 #[test]
 fn a_native_job_reaches_the_hosts_that_are_open_and_no_other() {
-    for json in [r#"{"version": 1}"#, r#"{"version": 1, "network": {"allow": ["open.example", "*.wide.example"]}}"#] {
+    for json in [r#"{"version": 1}"#, r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["open.example", "*.wide.example"]}}}}"#] {
         let bed = bed_of(json, &[], true, |_| (200, Vec::new(), String::new()));
         let pass = bed.step();
         for target in ["closed.example:443", "wide.example:443", "sub.open.example:443", "127.0.0.1:443"] {
             assert_eq!(bed.greet(&pass.word, target).1, 403, "{target}");
         }
         // these are looked up, and nobody has such a name
-        let is_open = json.contains("allow");
+        let is_open = json.contains("open.example");
         for target in ["open.example:443", "a.wide.example:443"] {
             assert_eq!(bed.greet(&pass.word, target).1, if is_open { 502 } else { 403 }, "{target} with {json}");
         }
@@ -232,11 +237,61 @@ fn a_native_job_reaches_the_hosts_that_are_open_and_no_other() {
     }
 }
 
+/// Two jobs of one run. The advisory check has api.osv.dev, and the job that builds a program of somebody else has not. Before, both had every host of the file.
+#[test]
+fn the_door_of_one_job_does_not_open_the_host_of_another() {
+    let json = r#"{"version": 1, "network": {"jobs": {"ci.yml": {"advisories": ["api.osv.dev"], "build": ["static.crates.io"]}}, "redirects": {"api.osv.dev": "https://mirror.example/osv"}}}"#;
+    let ok = |_: &str| (200, vec![("Content-Length".to_string(), "2".to_string())], "ok".to_string());
+    let advisories = Who::Job { file: "ci.yml".to_string(), job: "advisories".to_string() };
+    let (mine, other) = (bed_for(&advisories, json, &[], false, ok), bed_of(json, &[], false, ok));
+    let ask = |bed: &Bed, host: &str| {
+        let pass = bed.step();
+        let status = bed.ask(&pass, host, &get(host, "/x", "")).0;
+        (status, bed.door.end(&pass).refused.into_iter().next())
+    };
+    assert_eq!(ask(&mine, "api.osv.dev"), (200, None));
+    assert_eq!(mine.sent.lock().unwrap()[0].0, "mirror.example", "the redirect leads on whoever may reach the host");
+    // act: the other job asks for it, at the door that it has. The redirect opened it for every job
+    let (status, said) = ask(&other, "api.osv.dev");
+    assert_eq!((status, other.sent()), (403, 0));
+    assert!(said.as_deref().is_some_and(|line| line.starts_with("api.osv.dev: it is not open for this job")), "{said:?}");
+    assert_eq!((ask(&other, "static.crates.io").0, ask(&mine, "static.crates.io").0), (200, 403));
+    // the word of one door is worth nothing at the other one
+    let pass = other.step();
+    assert_eq!(mine.greet(&pass.word, "api.osv.dev:443").1, 407);
+}
+
+/// A native job goes to a host itself, so nobody could lead it on: a host with a redirect stays closed for it.
+#[test]
+fn a_native_job_does_not_reach_a_host_that_has_a_redirect() {
+    let json = r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["old.example", "open.example"]}}, "redirects": {"old.example": "https://new.example"}}}"#;
+    let bed = bed_of(json, &[], true, |_| (200, Vec::new(), String::new()));
+    let pass = bed.step();
+    // an open one is looked up, and nobody has such a name
+    assert_eq!([bed.greet(&pass.word, "old.example:443").1, bed.greet(&pass.word, "new.example:443").1, bed.greet(&pass.word, "open.example:443").1], [403, 403, 502]);
+}
+
+/// A job that is not in the file has no network, also when all the others have one.
+#[test]
+fn a_job_without_an_entry_reaches_no_host() {
+    let json = opening(&["*.example.com", "crates.io"]);
+    let test = Who::Job { file: "ci.yml".to_string(), job: "test".to_string() };
+    for straight in [false, true] {
+        let bed = bed_for(&test, &json, &[], straight, |_| (200, Vec::new(), String::new()));
+        let pass = bed.step();
+        if straight {
+            assert_eq!(bed.greet(&pass.word, "crates.io:443").1, 403);
+        } else {
+            assert_eq!(bed.ask(&pass, "crates.io", &get("crates.io", "/", "")).0, 403);
+        }
+        assert_eq!(bed.sent(), 0);
+    }
+}
+
 #[test]
 fn a_host_that_only_the_workflows_name_is_closed_to_a_job_with_a_secret() {
     let asked = |values: &[(&str, &str)]| {
-        let mut rules = unapproved(None);
-        rules.derived.insert("named.example.com".to_string());
+        let rules = Rules { derived: [(build(), "named.example.com".to_string())].into(), ..unapproved(None) }.of_job(&build());
         let values: Values = values.iter().map(|(name, value)| ((*name).to_string(), Zeroizing::new((*value).to_string()))).collect();
         let (vault, job) = Vault::new(&values, &rules.stand_ins, BTreeSet::new()).unwrap();
         let (sent, answer) = (Sent::default(), |_: &str| (200, vec![("Content-Length".to_string(), "2".to_string())], "ok".to_string()));
@@ -254,8 +309,7 @@ fn a_host_that_only_the_workflows_name_is_closed_to_a_job_with_a_secret() {
 
 #[test]
 fn a_native_job_reaches_public_addresses_only() {
-    let mut rules = unapproved(None);
-    rules.asks.insert(Ask::Open);
+    let rules = Rules { asks: [Ask::Open { who: build() }].into(), ..unapproved(None) }.of_job(&build());
     let (vault, _) = Vault::new(&Values::default(), &rules.stand_ins, BTreeSet::new()).unwrap();
     let world = Box::new(Fake(Sent::default(), Box::new(|_: &str| (200, Vec::new(), String::new()))));
     let door = Door::open("test", 600, Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world, log: None, token: String::new(), straight: true, public_only: true }).unwrap();
@@ -269,8 +323,7 @@ fn a_native_job_reaches_public_addresses_only() {
 
 #[test]
 fn an_approved_line_that_names_a_host_of_this_machine_opens_it_for_no_native_job() {
-    let mut rules = unapproved(None);
-    rules.asks.insert(Ask::Allow { host: "localhost".to_string(), classical: false });
+    let rules = Rules { asks: [Ask::Allow { who: build(), host: "localhost".to_string(), classical: false }].into(), ..unapproved(None) }.of_job(&build());
     let (vault, _) = Vault::new(&Values::default(), &rules.stand_ins, BTreeSet::new()).unwrap();
     let world = Box::new(Fake(Sent::default(), Box::new(|_: &str| (200, Vec::new(), String::new()))));
     let door = Door::open("test", 600, Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world, log: None, token: String::new(), straight: true, public_only: true }).unwrap();
@@ -301,7 +354,7 @@ fn a_question_without_tls_becomes_the_one_of_the_host() {
 
 #[test]
 fn no_address_no_inner_name_and_no_other_port_is_reached() {
-    let bed = bed(r#"{"version": 1, "network": {"default": "allow"}}"#, &[]);
+    let bed = bed(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": "any"}}}}"#, &[]);
     let pass = bed.step();
     for target in ["127.0.0.1:443", "192.168.1.1:443", "[::1]:443", "1.1.1.1:443", "localhost:443", "router:443", "example.com:22", "example.com:25", "example.com:0", "example.com", "0x7f000001:443", "a_b:443"] {
         let status = bed.greet(&pass.word, target).1;
@@ -320,7 +373,7 @@ fn no_address_no_inner_name_and_no_other_port_is_reached() {
 
 #[test]
 fn a_secret_is_put_in_for_its_host_and_stopped_everywhere_else() {
-    let json = r#"{"version": 1, "network": {"allow": ["logs.example.com"]}, "secrets": {"may_go_to": {"NPM_TOKEN": ["registry.npmjs.org"]}}}"#;
+    let json = r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["logs.example.com"]}}}, "secrets": {"may_go_to": {"NPM_TOKEN": ["registry.npmjs.org"]}}}"#;
     let bed = bed(json, &[("NPM_TOKEN", TOKEN)]);
     let token = bed.job["NPM_TOKEN"].to_string();
     let pass = bed.step();
@@ -373,7 +426,7 @@ fn a_host_that_sends_a_secret_back_does_not_tell_the_job() {
 
 #[test]
 fn an_answer_that_cannot_be_searched_does_not_reach_the_job() {
-    let json = r#"{"version": 1, "network": {"allow": ["files.example"]}, "secrets": {"may_go_to": {"NPM_TOKEN": ["registry.npmjs.org"]}}}"#;
+    let json = r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["files.example"]}}}, "secrets": {"may_go_to": {"NPM_TOKEN": ["registry.npmjs.org"]}}}"#;
     let bed = bed_with(json, &[("NPM_TOKEN", TOKEN)], |_| (200, vec![("Content-Encoding".to_string(), "gzip".to_string())], "packed".to_string()));
     let pass = bed.step();
     let more = "Accept-Encoding: gzip\r\nRange: bytes=0-10\r\n";
@@ -388,7 +441,7 @@ fn an_answer_that_cannot_be_searched_does_not_reach_the_job() {
 
 #[test]
 fn a_request_that_is_still_going_when_its_step_ends_does_not_fail_it() {
-    let bed = bed_with(r#"{"version": 1, "network": {"allow": ["slow.example"]}}"#, &[], |_| {
+    let bed = bed_with(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["slow.example"]}}}}"#, &[], |_| {
         thread::sleep(Duration::from_secs(8));
         (200, Vec::new(), "late".to_string())
     });
@@ -404,7 +457,7 @@ fn a_request_that_is_still_going_when_its_step_ends_does_not_fail_it() {
 
 #[test]
 fn a_value_that_a_step_left_in_a_file_does_not_leave_with_the_next_one() {
-    let bed = bed(r#"{"version": 1, "network": {"allow": ["logs.example.com"]}}"#, &[("SIGNING", KEY)]);
+    let bed = bed(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["logs.example.com"]}}}}"#, &[("SIGNING", KEY)]);
     assert_eq!(&*bed.job["SIGNING"], KEY, "what azci.json does not speak of is in the job, as before");
     let pass = bed.step();
     let big = format!("{}{KEY}{}", "x".repeat(400_000), "y".repeat(400_000));
@@ -424,7 +477,7 @@ fn a_value_that_a_step_left_in_a_file_does_not_leave_with_the_next_one() {
 
 #[test]
 fn a_redirect_keeps_the_request_and_takes_the_token_of_its_target_only() {
-    let json = r#"{"version": 1, "network": {"redirects": {"store.example": "https://worker.example.com/gh"}}, "secrets": {"may_go_to": {"T": ["worker.example.com"]}}}"#;
+    let json = r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["store.example"]}}, "redirects": {"store.example": "https://worker.example.com/gh"}}, "secrets": {"may_go_to": {"T": ["worker.example.com"]}}}"#;
     let bed = bed_with(json, &[("T", TOKEN)], |_| (302, vec![("Location".to_string(), "https://worker.example.com/gh/next?a=b".to_string()), ("Content-Length".to_string(), "0".to_string())], String::new()));
     let pass = bed.step();
     let (stream, _) = bed.greet(&pass.word, "store.example:443");
@@ -440,7 +493,7 @@ fn a_redirect_keeps_the_request_and_takes_the_token_of_its_target_only() {
 
 #[test]
 fn a_request_for_another_host_than_its_connection_is_refused() {
-    let bed = bed(r#"{"version": 1, "network": {"allow": ["a.example"]}}"#, &[]);
+    let bed = bed(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["a.example"]}}}}"#, &[]);
     let pass = bed.step();
     for text in [
         get("b.example", "/", ""),
@@ -456,7 +509,7 @@ fn a_request_for_another_host_than_its_connection_is_refused() {
 
 #[test]
 fn several_requests_go_over_one_connection_and_a_body_in_pieces_arrives_whole() {
-    let bed = bed_with(r#"{"version": 1, "network": {"allow": ["a.example"]}}"#, &[], |target| (200, Vec::new(), format!("answer to {target}")));
+    let bed = bed_with(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["a.example"]}}}}"#, &[], |target| (200, Vec::new(), format!("answer to {target}")));
     let pass = bed.step();
     let text = "POST /1 HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\nHEAD /2 HTTP/1.1\r\nHost: a.example\r\n\r\nGET /3 HTTP/1.1\r\nHost: a.example\r\nAuthorization: Bearer ghs_run\r\nConnection: close\r\n\r\n";
     let (_, body) = bed.ask(&pass, "a.example", text);
@@ -479,7 +532,7 @@ fn a_program_that_does_not_trust_the_run_is_told_by_name() {
 
 #[test]
 fn open_means_open_only_for_a_job_without_a_secret() {
-    let json = r#"{"version": 1, "network": {"default": "allow"}}"#;
+    let json = r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": "any"}}}}"#;
     let free = bed(json, &[]);
     let pass = free.step();
     assert_eq!(free.ask(&pass, "any.example", &get("any.example", "/", "")).0, 200);
@@ -492,7 +545,7 @@ fn open_means_open_only_for_a_job_without_a_secret() {
 fn the_log_of_the_door_names_the_secret_and_the_host_before_it_goes() {
     let store = crate::scratch::Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-door-logged-{}", std::process::id())));
     let file = azci_json::read(r#"{"version": 1, "secrets": {"may_go_to": {"NPM_TOKEN": ["registry.npmjs.org"]}}}"#).unwrap();
-    let rules = rules_of(&file, Some(&file));
+    let rules = rules_of(&file, Some(&file)).of_job(&build());
     let values: Values = BTreeMap::from([("NPM_TOKEN".to_string(), Zeroizing::new(TOKEN.to_string()))]);
     let (vault, job) = Vault::new(&values, &rules.stand_ins, BTreeSet::new()).unwrap();
     let sent = Sent::default();
@@ -556,7 +609,7 @@ fn ask_on_the_loopback(folder: &std::path::Path, text: &str) -> Option<String> {
 fn a_program_without_tls_asks_on_the_loopback_and_the_rules_are_the_same() {
     let folder = Scratch::new(std::env::temp_dir().join(format!("azci-door-loopback-{}", std::process::id())));
     std::fs::create_dir_all(&*folder).unwrap();
-    let bed = bed(r#"{"version": 1, "network": {"allow": ["index.crates.io", "*.wide.example"]}, "secrets": {"may_go_to": {"KEY": ["registry.npmjs.org"]}}}"#, &[("KEY", KEY)]);
+    let bed = bed(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["index.crates.io", "*.wide.example"]}}}, "secrets": {"may_go_to": {"KEY": ["registry.npmjs.org"]}}}"#, &[("KEY", KEY)]);
     let mut pass = bed.step();
     assert!(ask_on_the_loopback(&folder, "").is_none(), "there is no port before it is opened");
     // what a step left there that was killed is no hindrance

@@ -214,8 +214,8 @@ fn base_mark() -> String {
 /// or when a job it needs has none.
 ///
 /// `about` says the event and the ref: a job reads both (`if: github.ref == ...` of a step, `GITHUB_REF_NAME` in a script that is not seen here),
-/// so a job that passed for a branch is another job for a tag.
-pub fn prints(entries: &[Entry], tree: &Tree, root: &Path, engine: &str, about: &str) -> Vec<Option<String>> {
+/// so a job that passed for a branch is another job for a tag. It says the hosts of the job too, so a job that lost one is run again.
+pub fn prints(entries: &[Entry], tree: &Tree, root: &Path, engine: &str, about: &dyn Fn(&Entry) -> String) -> Vec<Option<String>> {
     let mut out: Vec<Option<String>> = vec![None; entries.len()];
     let fates = crate::ci_run::effective(entries);
     // a job is printed after the jobs it needs; as many passes as there are jobs settle any order
@@ -241,7 +241,8 @@ pub fn prints(entries: &[Entry], tree: &Tree, root: &Path, engine: &str, about: 
             }
             let workflow = workflow_name(&entry.file, root);
             let text = format!(
-                "azci-ci-print 3\nengine {engine}\nabout {about}\nbase {}\ntree {}\nworkflow {workflow}\nkey {}\nid {}\ntools {}\nneeds {needs}",
+                "azci-ci-print 4\nengine {engine}\nabout {}\nbase {}\ntree {}\nworkflow {workflow}\nkey {}\nid {}\ntools {}\nneeds {needs}",
+                about(entry),
                 base_mark(),
                 tree.digest_for(&workflow, &entry.reads),
                 entry.key,

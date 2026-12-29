@@ -33,6 +33,9 @@ fn a_moved_tag_is_held_with_both_commits_until_a_person_approves_the_new_one() {
     let server = Server(RefCell::new(Points::Tag(id("b"))));
     let refused = |answer: Answer| approve(&shelf, &named, &server, false, &mut |_| answer.clone()).unwrap_err();
     assert!(refused(Answer::No).contains("stays held") && refused(Answer::Nobody("nobody is there".to_string())).contains(&id("b")));
+    // the command that refused would refuse again
+    let too_long = refused(Answer::TooLong("too many pages: do it there".to_string()));
+    assert!(too_long.starts_with("too many pages: do it there\n") && !too_long.contains("azci config approve"), "{too_long}");
     assert!(approve(&shelf, &named, &server, true, &mut |_| panic!("an agent is not asked")).is_err());
     assert!(take(Points::Tag(id("b"))).is_err());
     let done = approve(&shelf, &named, &server, false, &mut |question| {

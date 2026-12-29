@@ -71,7 +71,7 @@ fn what_the_main_branch_opens_is_on_a_card_and_allow_is_the_button_of_the_page()
     let mut m = manager("ci-jobs");
     let ids = ["workspace-ci-allow", "workspace-ci-allow-lines", "workspace-ci-allow-button"];
     assert!(!ids.iter().any(|id| has(&m, id)));
-    m.ws.ci_ui.approving = Approving::Waits(Box::new(proposal(r#"{"version": 1, "network": {"allow": ["ziglang.org"]}}"#)));
+    m.ws.ci_ui.approving = Approving::Waits(Box::new(proposal(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"test": ["ziglang.org"]}}}}"#)));
     assert!(ids.iter().all(|id| has(&m, id)) && has(&m, "workspace-ci-run"), "a run goes on with the lines of before");
     m.ws.ci_ui.allowing = Allowing::Failed("the machine does not answer".to_string());
     assert!(has(&m, "workspace-ci-allow-failed") && has(&m, "workspace-ci-allow-button"));
@@ -82,7 +82,7 @@ fn what_the_main_branch_opens_is_on_a_card_and_allow_is_the_button_of_the_page()
 #[test]
 fn the_question_names_the_one_new_host() {
     let _words = crate::l10n::in_english();
-    let first = proposal(r#"{"version": 1, "network": {"allow": ["ziglang.org"]}}"#);
+    let first = proposal(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"test": ["ziglang.org"]}}}}"#);
     assert_eq!(question(&first), "Allow this repository?");
     let mut later = first.clone();
     later.was = Some(azci::workflows_view::Approval::of("github.com/alice/shop", "main", &"b".repeat(40), None).expect("an approval"));
@@ -98,8 +98,8 @@ fn every_line_that_opens_something_has_words() {
     let text = r#"{
         "version": 1,
         "network": {
-            "default": "allow",
-            "allow": ["ziglang.org", {"host": "old.example.com", "tls": "classical"}],
+            "jobs": {"ci.yml": {"free": "any", "test": ["ziglang.org", {"host": "old.example.com", "tls": "classical"}], "lint": ["ziglang.org"]}},
+            "commands": ["crates.io"],
             "redirects": {"downloads.example.com": "https://my-worker.example.com/files"},
             "github": "github"
         },
@@ -116,10 +116,22 @@ fn every_line_that_opens_something_has_words() {
     }"#;
     let proposal = proposal(text);
     assert!(proposal.new.len() >= 10, "{:?}", proposal.new);
-    for ask in &proposal.new {
-        let words = say(&ask_words(ask));
-        assert!(!words.is_empty() && !words.contains("azworkspace-") && !words.contains('$'), "{ask:?}: {words}");
+    let lines: Vec<String> = lines_of(&proposal.new).iter().map(|line| say(line).replace(['\u{2068}', '\u{2069}'], "")).collect();
+    for words in &lines {
+        assert!(!words.is_empty() && !words.contains("azworkspace-") && !words.contains('$'), "{words}");
     }
+    for wanted in ["Reach any public host from free (ci.yml), in jobs without a secret", "Reach ziglang.org from lint (ci.yml)", "Reach ziglang.org from test (ci.yml)", "Reach crates.io from commands started by hand"] {
+        assert!(lines.iter().any(|line| line.contains(wanted)), "{wanted}: {lines:?}");
+    }
+}
+
+/// A host of its own for each job is a line of its own: a person sees which job gets which one.
+#[test]
+fn jobs_with_the_same_hosts_share_a_line_and_another_job_never_does() {
+    let _words = crate::l10n::in_english();
+    let proposal = proposal(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"a": ["crates.io"], "b": ["crates.io"], "c": ["crates.io", "evil.example"]}}}}"#);
+    let lines: Vec<String> = lines_of(&proposal.new).iter().map(|line| say(line).replace(['\u{2068}', '\u{2069}'], "")).collect();
+    assert_eq!(lines, ["Reach crates.io, evil.example from c (ci.yml)", "Reach crates.io from a, b (ci.yml)"]);
 }
 
 #[test]

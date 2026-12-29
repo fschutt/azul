@@ -12,38 +12,40 @@ use std::{fmt, io::Write, time::Duration};
 use azlin_local_account::{
     dialog::{self, Said},
     has_password,
+    pages::Pages,
+    signs,
     terminal::{Terminal, Typed},
     Checked, HasPassword, OfTheSystem, Passwords, Way as PasswordWay,
 };
 
-use crate::{agent::Caller, textfmt::one_line};
+use crate::agent::Caller;
 
 /// A question waits so long.
 const PATIENCE: Duration = Duration::from_secs(120);
 /// So many wrong passwords.
 const MOST_TRIES: usize = 3;
-/// The dialog of the system shows no more than a few lines.
-const MOST_REASON_CHARS: usize = 300;
 
 /// What a person is asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
     /// All of it, for the terminal.
     pub text: String,
-    /// The same in one sentence that begins with a verb, for the dialog of the system.
+    /// The same in one sentence that begins with a verb, for the dialog of the system. A long one has several pages there, and nothing of it is left out:
+    /// a program can start azci without a terminal, or with one that nobody sees.
     pub reason: String,
+    /// What a person does when it has more pages than somebody reads.
+    pub instead: &'static str,
 }
 
 impl Question {
-    /// A reason that is too long for the dialog says so at its end.
+    /// Every sign whose width is not known is written out in both ([`signs::written_out`]), whoever wrote it.
     pub fn new(text: String, reason: &str) -> Question {
-        let line = one_line(reason, usize::MAX);
-        let reason = if line.chars().count() > MOST_REASON_CHARS {
-            format!("{}... (all of it is in the terminal)", line.chars().take(MOST_REASON_CHARS).collect::<String>())
-        } else {
-            line
-        };
-        Question { text, reason }
+        let text = text.split('\n').map(signs::written_out).collect::<Vec<_>>().join("\n");
+        Question { text, reason: signs::question(reason), instead: "ask for less at once" }
+    }
+
+    pub fn or(self, instead: &'static str) -> Question {
+        Question { instead, ..self }
     }
 }
 
@@ -55,6 +57,8 @@ pub enum Answer {
     No,
     /// Nobody was asked, or nobody showed himself, and why.
     Nobody(String),
+    /// Nobody was asked, because the question has more pages than a person reads. What to do instead: the same question again ends in the same way.
+    TooLong(String),
 }
 
 /// Asks a [`Question`].
@@ -108,8 +112,11 @@ impl Way {
 
 /// The ways of a computer to its person.
 trait Means {
-    fn dialog(&mut self, reason: &str) -> Said;
-    fn window(&mut self, reason: &str) -> Said;
+    /// Writes the whole question to the terminal, when there is one. It is easier to read there, and the pages do without it.
+    fn show(&mut self, text: &str);
+    fn dialog(&mut self, pages: &Pages) -> Said;
+    /// The window makes the same pages of `reason`.
+    fn window(&mut self, reason: &str, pages: &Pages) -> Said;
     /// `None`: there is no terminal.
     fn password(&mut self, question: &Question) -> Option<Said>;
     fn typed(&mut self, text: &str) -> Option<bool>;
@@ -138,8 +145,14 @@ fn of_the_test() -> Option<Answer> {
 fn by(way: Way, question: &Question, caller: &Caller, means: &mut dyn Means) -> Answer {
     let nobody = |why: &str| Answer::Nobody(why.to_string());
     let said = match way {
-        Way::Dialog => means.dialog(&question.reason),
-        Way::Window => means.window(&question.reason),
+        Way::Dialog | Way::Window => {
+            let pages = match Pages::of(&question.reason) {
+                Ok(pages) => pages,
+                Err(too_long) => return Answer::TooLong(format!("{too_long}: {}", question.instead)),
+            };
+            means.show(&question.text);
+            if way == Way::Dialog { means.dialog(&pages) } else { means.window(&question.reason, &pages) }
+        }
         Way::Password => match means.password(question) {
             Some(said) => said,
             None => return nobody("a person confirms this at a terminal"),
@@ -166,17 +179,22 @@ fn by(way: Way, question: &Question, caller: &Caller, means: &mut dyn Means) -> 
 struct Here;
 
 impl Means for Here {
-    fn dialog(&mut self, reason: &str) -> Said {
-        dialog::ask(reason, PATIENCE)
+    fn show(&mut self, text: &str) {
+        crate::secrets::show_on_the_terminal(text);
     }
 
-    fn window(&mut self, reason: &str) -> Said {
+    fn dialog(&mut self, pages: &Pages) -> Said {
+        dialog::ask(pages, PATIENCE)
+    }
+
+    fn window(&mut self, reason: &str, _: &Pages) -> Said {
         window::ask(reason)
     }
 
     fn password(&mut self, question: &Question) -> Option<Said> {
         let mut terminal = Terminal::of_this_run()?;
-        Some(password_at(&mut |line| terminal.ask_hidden(line, PATIENCE), question, &OfTheSystem))
+        let text = Question { text: crate::terminal::plain(&question.text), ..question.clone() };
+        Some(password_at(&mut |line| terminal.ask_hidden(line, PATIENCE), &text, &OfTheSystem))
     }
 
     fn typed(&mut self, text: &str) -> Option<bool> {
@@ -211,7 +229,7 @@ pub mod window {
         process::{Command, Stdio},
     };
 
-    use super::{Said, Write};
+    use super::{Pages, Said, Write};
 
     /// The exit codes of the process: none of them is one that a program ends with by chance.
     pub const YES: u8 = 71;
@@ -219,7 +237,8 @@ pub mod window {
     pub const NOT_HIM: u8 = 73;
     pub const NO_ANSWER: u8 = 74;
     pub const NOT_ASKED: u8 = 75;
-    const MOST_REASON_BYTES: u64 = 4096;
+    /// More than the most pages of a question have, with four bytes for each character. The window opens for no question that is cut here.
+    const MOST_REASON_BYTES: usize = 16 << 10;
 
     pub fn code(said: Said) -> u8 {
         match said {
@@ -246,11 +265,16 @@ pub mod window {
         }
     }
 
+    /// All of the question that `from` gives, in its pages.
+    pub fn read(from: impl Read) -> Option<Pages> {
+        let mut reason = String::new();
+        from.take(MOST_REASON_BYTES as u64 + 1).read_to_string(&mut reason).ok()?;
+        if reason.len() > MOST_REASON_BYTES { None } else { Pages::of(&reason).ok() }
+    }
+
     /// `azci __person`
     pub fn command() -> u8 {
-        let mut reason = String::new();
-        let is_read = std::io::stdin().take(MOST_REASON_BYTES).read_to_string(&mut reason).is_ok();
-        code(if is_read { crate::keychain::person_at_the_window(reason) } else { Said::NotAsked })
+        code(read(std::io::stdin()).map_or(Said::NotAsked, crate::keychain::person_at_the_window))
     }
 }
 

@@ -17,7 +17,7 @@ use serde_json::{json, Map, Value};
 
 use crate::{
     approval::{self, Approval, HasFile, Holds, Hosts, Loaded, Shut, Withheld},
-    azci_json::{self, Ask, Rules},
+    azci_json::{self, told, Ask, Groups, JobRules, Rules, Who},
     branches::{Branches, Stands, Unseen},
     ci_ref::RunRef,
     git::{Repository, Trouble},
@@ -315,10 +315,16 @@ fn look(store: &Path, root: &Path, clone: &Path, pull: Option<Option<&RunRef>>, 
         fetched = (fetch == Fetch::Now).then_some(done);
     }
     let file = match pull {
-        None => azci_json::of(root)?,
+        None => {
+            let file = azci_json::of(root)?;
+            file.iter().try_for_each(|file| file.check_jobs(&azci_json::text_in(root)))?;
+            file
+        }
         Some(at) => match at.and_then(RunRef::base).and_then(|base| Some((base, base_commit(root, base)?))) {
             Some((base, commit)) => {
                 let file = azci_json::text_at(root, &commit)?.map(|text| azci_json::read(&text)).transpose()?;
+                // the jobs of the branch that the change goes to: the change can have others
+                file.iter().try_for_each(|file| file.check_jobs(&azci_json::text_in_commit(root, &commit)))?;
                 if file.is_some() {
                     notes.push(format!("the azci.json of {base} counts for a pull request into it"));
                 }
@@ -335,9 +341,11 @@ fn look(store: &Path, root: &Path, clone: &Path, pull: Option<Option<&RunRef>>, 
     let counted = approval::count(found.as_ref().map(Option::as_ref).map_err(Clone::clone), branches.as_ref(), file.as_ref());
     let approval = found.ok().flatten();
     let rules = Rules::of(file.as_ref(), counted.met, &counted.once);
+    let groups = file.as_ref().map(|file| file.groups.clone()).unwrap_or_default();
     if !rules.waiting.is_empty() {
-        let text = |lines: Vec<&Ask>| lines.into_iter().map(Ask::to_string).collect::<Vec<_>>().join("; ");
-        let (on_main, elsewhere): (Vec<&Ask>, Vec<&Ask>) = rules.waiting.iter().partition(|ask| counted.new_on_main.contains(ask));
+        // every host by its name: the group of a file that nobody has approved says nothing
+        let text = |lines: BTreeSet<Ask>| told(&lines, &Groups::new()).lines.join("; ");
+        let (on_main, elsewhere): (BTreeSet<Ask>, BTreeSet<Ask>) = rules.waiting.iter().cloned().partition(|ask| counted.new_on_main.contains(ask));
         match (&counted.shut, &approval) {
             (Some(Shut::NoRecord), _) => notes.push("azci.json waits for approval (azci config approve)".to_string()),
             (Some(shut), _) => notes.push(format!("azci.json is closed: {shut}")),
@@ -361,7 +369,7 @@ fn look(store: &Path, root: &Path, clone: &Path, pull: Option<Option<&RunRef>>, 
         let main = was_approved.map_or("the main branch", |approval| approval.main.as_str());
         notes.push(format!("every host is closed: {main} has an azci.json, and these files lack it"));
     }
-    let loaded = Loaded { file: has(file.is_some()), rules, repository, known, shut: counted.shut, hosts: Hosts::NotRead, withheld: Vec::new(), notes, kept_for: KeptFor::Unsaid, commit_status };
+    let loaded = Loaded { file: has(file.is_some()), rules, repository, known, shut: counted.shut, hosts: Hosts::NotRead, withheld: Vec::new(), notes, kept_for: KeptFor::Unsaid, commit_status, groups };
     Ok((loaded, Seen { main: approval.map(|approval| approval.main), branches, fetched }))
 }
 
@@ -399,13 +407,18 @@ pub struct Sent {
     pub file: Option<String>,
     /// Whether the main branch has one there: a job without it opens nothing then.
     pub known: HasFile,
-    /// What counts there.
+    /// What counts there for this job. The hosts of the other jobs stay where they are.
     pub asks: BTreeSet<Ask>,
     /// The secrets that a person gave to this run by their names.
     pub by_person: BTreeSet<String>,
 }
 
 impl Sent {
+    /// What goes with one job: the lines of the run without the hosts of the other jobs.
+    pub fn of_job(&self, rules: &Rules, who: &Who) -> Sent {
+        Sent { asks: rules.of_job(who).asks.clone(), ..self.clone() }
+    }
+
     /// Its commit becomes a word of a command line.
     pub fn check(&self) -> Result<(), String> {
         let is_id = matches!(self.commit.len(), 40 | 64) && self.commit.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
@@ -445,20 +458,26 @@ impl From<String> for NotTaken {
     }
 }
 
-/// The rules of a job that another machine sent, worked out from its files in `root`, before a step runs. `secrets` are the names of those that came with
-/// it. A job that would get less than it needs is not taken: the machine that sent it runs it elsewhere.
-pub fn for_sent(store: &Path, root: &Path, sent: &Sent, secrets: &[String]) -> Result<Loaded, NotTaken> {
-    for_sent_with(store, root, sent, secrets, &recorded)
+/// The rules of the job `who` that another machine sent, worked out from its files in `root`, before a step runs. `who` is what this machine runs, and not
+/// what the other one says of it. `secrets` are the names of those that came with it. A job that would get less than it needs is not taken: the machine that
+/// sent it runs it elsewhere.
+pub fn for_sent(store: &Path, root: &Path, sent: &Sent, who: &Who, secrets: &[String]) -> Result<Loaded<JobRules>, NotTaken> {
+    for_sent_with(store, root, sent, who, secrets, &recorded)
 }
 
 /// [`for_sent`] with the approvals that `find` gives.
-pub fn for_sent_with(store: &Path, root: &Path, sent: &Sent, secrets: &[String], find: Find) -> Result<Loaded, NotTaken> {
+pub fn for_sent_with(store: &Path, root: &Path, sent: &Sent, who: &Who, secrets: &[String], find: Find) -> Result<Loaded<JobRules>, NotTaken> {
+    for_sent_run(store, root, sent, secrets, find).map(|loaded| loaded.of_job(who))
+}
+
+fn for_sent_run(store: &Path, root: &Path, sent: &Sent, secrets: &[String], find: Find) -> Result<Loaded, NotTaken> {
     let text = azci_json::text_of(root)?;
     let here = text.as_deref().map(azci_json::digest_of);
     if here != sent.file {
         return Err(NotTaken::Shut(Shut::OtherFile { said: sent.file.clone(), here }));
     }
     let file = text.as_deref().map(azci_json::read).transpose()?;
+    file.iter().try_for_each(|file| file.check_jobs(&azci_json::text_in(root)))?;
     let has = |is_there: bool| if is_there { HasFile::Yes } else { HasFile::No };
     let mut loaded = Loaded { file: has(file.is_some()), repository: sent.repository.clone(), ..Loaded::default() };
     let found = find(&sent.repository);
@@ -559,6 +578,8 @@ pub struct Proposal {
     /// The secrets that an approved file closed, and that this one says nothing about.
     pub freed: BTreeSet<String>,
     pub was: Option<Approval>,
+    /// The groups of the file. What is approved are the hosts, for each job by itself.
+    groups: Groups,
     next: Approval,
 }
 
@@ -577,7 +598,8 @@ impl Proposal {
     /// For a repository that nobody has added yet. `text`: the azci.json of its main branch at `commit`.
     pub fn first(repository: &str, holds: Holds, main: &str, commit: &str, text: Option<&str>) -> Result<Proposal, String> {
         let next = Approval::of(repository, main, commit, text)?;
-        Ok(Proposal { repository: repository.to_string(), holds, main: main.to_string(), main_was: None, changed: None, not_asked: None, new: next.asks.clone(), counts: BTreeSet::new(), freed: BTreeSet::new(), was: None, next })
+        let groups = text.map(azci_json::read).transpose()?.unwrap_or_default().groups;
+        Ok(Proposal { repository: repository.to_string(), holds, main: main.to_string(), main_was: None, changed: None, not_asked: None, new: next.asks.clone(), counts: BTreeSet::new(), freed: BTreeSet::new(), was: None, groups, next })
     }
 
     /// The commit of the main branch that is approved.
@@ -604,21 +626,27 @@ impl Proposal {
         }
     }
 
-    /// What the person says yes to.
+    /// What the person says yes to. The dialog shows all that the yes adds, page after page, and leaves out only what counts already.
     pub fn question(&self) -> Question {
+        let told = told(&self.new, &self.groups);
+        let main = format!("main branch {}", self.main);
         let freed = self.freed.iter().map(|name| format!("no longer hold back the secret {name}"));
-        let new: Vec<String> = self.main_was.iter().map(|_| format!("main branch {}", self.main)).chain(self.new.iter().map(Ask::to_string)).chain(freed).collect();
-        let what = if new.is_empty() { format!("main branch {}", self.main) } else { new.join("; ") };
-        Question::new(self.sheet(), &format!("approve {}: {what}", self.repository))
+        // what a name stands for is said before it is used
+        let groups = told.groups.into_iter().map(|group| format!("the group {group}"));
+        let what: Vec<String> = [main].into_iter().chain(self.about_the_file()).chain(freed).chain(groups).chain(told.lines).collect();
+        Question::new(self.sheet(), &format!("approve {} for {}: {}", self.repository, self.for_whom(), what.join("; "))).or("approve it in AzWorkspace, or make the azci.json shorter")
     }
 
-    /// What it opens, in short: the hosts, the secrets and where they go, the branches, the size of a job.
-    pub fn sheet(&self) -> String {
-        let holds = match self.holds {
+    fn for_whom(&self) -> &'static str {
+        match self.holds {
             Holds::Here => "this machine",
             Holds::Network => "every machine of the network",
-        };
-        let mut out = vec![format!("{}, main branch {}, for {holds}", self.repository, self.main)];
+        }
+    }
+
+    /// Where the file comes from, and what a repository without one gets.
+    fn about_the_file(&self) -> Vec<String> {
+        let mut out = Vec::new();
         match (&self.next.file, &self.changed) {
             (None, _) => out.push("no azci.json: the jobs reach the hosts that the workflows name, and the secrets go to the commits of the main branch".to_string()),
             (Some(_), Some((commit, who))) => out.push(format!("azci.json of {commit} by {who}")),
@@ -630,6 +658,13 @@ impl Proposal {
         if let Some(why) = &self.not_asked {
             out.push(format!("as this clone fetched it last: {why}"));
         }
+        out
+    }
+
+    /// What it opens, in short: the hosts, the secrets and where they go, the branches, the size of a job.
+    pub fn sheet(&self) -> String {
+        let mut out = vec![format!("{}, main branch {}, for {}", self.repository, self.main, self.for_whom())];
+        out.extend(self.about_the_file());
         let mut part = |title: &str, lines: Vec<String>| {
             if !lines.is_empty() {
                 out.push(title.to_string());
@@ -637,8 +672,11 @@ impl Proposal {
             }
         };
         let freed = self.freed.iter().map(|name| format!("no longer hold back the secret {name}"));
-        part("new:", self.new.iter().map(Ask::to_string).chain(freed).collect());
-        part("approved:", self.counts.iter().map(Ask::to_string).collect());
+        let (new, counts) = (told(&self.new, &self.groups), told(&self.counts, &self.groups));
+        // what a name stands for is said before it is used
+        part("groups:", new.groups.into_iter().chain(counts.groups).collect::<BTreeSet<_>>().into_iter().collect());
+        part("new:", freed.chain(new.lines).collect());
+        part("approved:", counts.lines);
         out.join("\n")
     }
 }
@@ -673,6 +711,7 @@ fn propose_with(store: &Path, clone: &Path, holds: Holds, find: Find) -> Result<
     let text = branches.text_at(&tip)?;
     let first = Proposal::first(&repository, holds, &main, &tip, text.as_deref())?;
     let file = text.as_deref().map(azci_json::read).transpose()?.unwrap_or_default();
+    file.check_jobs(&|path| branches.text_of(None, &tip, path))?;
     let counted = match &was {
         Some(was) if main_was.is_none() => approval::count(Ok(Some(was)), Some(&branches), Some(&file)),
         // the lines of another branch open nothing on this one, and what they closed is shown when this one leaves it out
@@ -763,6 +802,7 @@ pub fn add(store: &Store, clone: &Path, ask: AskPerson) -> Added {
         Answer::Yes => accept_here(store, &proposal).map_or_else(Added::Waits, |()| Added::Approved),
         Answer::No => Added::Refused,
         Answer::Nobody(why) => Added::Waits(format!("{why}: a person approves it (azci config approve)\n{}", proposal.sheet())),
+        Answer::TooLong(why) => Added::Waits(format!("{why}\n{}", proposal.sheet())),
     }
 }
 
@@ -790,8 +830,10 @@ fn sheet(loaded: &Loaded, show: ShowClosed) -> String {
             out.extend(lines.into_iter().map(|line| format!("  {line}")));
         }
     };
-    part("new:", loaded.rules.waiting.iter().map(Ask::to_string).collect());
-    part("approved:", loaded.rules.asks.iter().map(Ask::to_string).collect());
+    let (new, counts) = (told(&loaded.rules.waiting, &loaded.groups), told(&loaded.rules.asks, &loaded.groups));
+    part("groups:", new.groups.into_iter().chain(counts.groups).collect::<BTreeSet<_>>().into_iter().collect());
+    part("new:", new.lines);
+    part("approved:", counts.lines);
     let closed = closed(&loaded.rules);
     match (show, closed.len()) {
         (_, 0) if out.len() == 1 => out.push("every host is closed".to_string()),
@@ -883,13 +925,14 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                     Answer::Yes => accept_here(store, &proposal)?,
                     Answer::No => return Err("the approval stays as it was".to_string()),
                     Answer::Nobody(why) => return Err(format!("{why}: a person approves this at a terminal (azci config approve)\n{}", proposal.sheet())),
+                    Answer::TooLong(why) => return Err(format!("{why}\n{}", proposal.sheet())),
                 },
             }
             Ok(0)
         }
         ["check"] => {
             let loaded = load(&store.root, &root, None)?;
-            loaded.rules.waiting.iter().for_each(|line| crate::say(&format!("waits for approval: {line}")));
+            told(&loaded.rules.waiting, &Groups::new()).lines.iter().for_each(|line| crate::say(&format!("waits for approval: {line}")));
             match loaded.file {
                 HasFile::No => crate::say(MISSING),
                 HasFile::Yes if loaded.rules.waiting.is_empty() => crate::say("azci.json: 0 lines wait for approval"),
@@ -922,7 +965,7 @@ fn forget(store: &Store, root: &Path, agent: bool, find: Find, home: &dyn Fn() -
     let repository = &switches.repository;
     let found = find(repository);
     let list: Vec<String> = match &found {
-        Ok(approval) => approval.iter().flat_map(|approval| std::iter::once(format!("the main branch {}", approval.main)).chain(approval.asks.iter().map(Ask::to_string))).chain(switches.commit_status.map(switched_line)).collect(),
+        Ok(approval) => approval.iter().flat_map(|approval| std::iter::once(format!("the main branch {}", approval.main)).chain(told(&approval.asks, &Groups::new()).lines)).chain(switches.commit_status.map(switched_line)).collect(),
         // a record that cannot be read any more holds nothing that could be shown
         Err(shut) => vec![format!("every approval of this machine: {shut}")],
     };

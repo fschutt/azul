@@ -13,7 +13,7 @@ mkdir -p "$W/repo/.github/workflows" "$W/home" "$W/persons-cache"; W=$(realpath 
 if [ -n "$BOX" ]; then mkdir -p "$BOX"; ln -s "$(realpath "$BOX")" "$W/home/box"; fi
 cd "$W/repo" || exit 2
 export AZCI_HOME=$W/home AZCI_CACHE_DIR=$W/persons-cache AZCI_NATIVE_MOST="cpus=1 memory=768" XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-echo '{ "version": 1, "network": { "allow": ["archive.ubuntu.com", "security.ubuntu.com", "static.crates.io"] }, "native": { "cpus": 1, "memory": 1, "disk": 10, "minutes": 60 } }' > azci.json
+echo '{ "version": 1, "network": { "groups": { "all": ["archive.ubuntu.com", "security.ubuntu.com", "static.crates.io"] }, "jobs": { "layers.yml": { "under": ["all"], "runs": ["all"] } } }, "native": { "cpus": 1, "memory": 1, "disk": 10, "minutes": 60 } }' > azci.json
 cp "$HERE/native-box-layers.py" layers.py
 cat > .github/workflows/layers.yml <<'Y'
 on: workflow_dispatch

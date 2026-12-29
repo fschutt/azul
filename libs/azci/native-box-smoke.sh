@@ -37,8 +37,8 @@ for _ in $(seq 50); do PORT=$(sed -n 's/.* port \([0-9]*\) .*/\1/p' "$W/port" 2>
 [ -n "${PORT:-}" ] || { sleep 1; PORT=$(ss -ltnp 2>/dev/null | sed -n "s/.*127.0.0.1:\([0-9]*\).*pid=$SERVER,.*/\1/p" | head -1); }
 [ -n "$PORT" ] || { echo "the server of the test did not start"; exit 2; }
 
-# every job begins without a network: these hosts are open, and no other
-echo '{ "version": 1, "network": { "allow": ["archive.ubuntu.com", "security.ubuntu.com", "static.crates.io"] }, "native": { "cpus": 1, "memory": 1, "disk": 10, "minutes": 60 } }' > azci.json
+# every job begins without a network: these hosts are open for the job `hostile`, and none for the others
+echo '{ "version": 1, "network": { "jobs": { "hostile.yml": { "hostile": ["archive.ubuntu.com", "security.ubuntu.com", "static.crates.io"] } } }, "native": { "cpus": 1, "memory": 1, "disk": 10, "minutes": 60 } }' > azci.json
 cat > try.sh <<'T'
 #!/bin/bash
 # try.sh NAME refused|works COMMAND: the line of one try; `bad` exists when one went the wrong way
@@ -129,6 +129,8 @@ jobs:
     steps:
       # the box of the job before wrote until it was gone, and this place was made ready behind that
       - run: sleep 1; [ ! -e late ]
+      # static.crates.io is open for the job `hostile` of the same file
+      - run: if curl -fsS -m 30 -o /dev/null https://static.crates.io/crates/libc/libc-0.2.0.crate; then exit 1; fi
 Y
 cat > .github/workflows/eaters.yml <<'Y'
 on: workflow_dispatch

@@ -193,7 +193,8 @@ impl Local {
     /// `git/tags/SHA`: a tag with a message, by its own object.
     fn tag_object(&self, sha: &str) -> Said {
         let is_sha = sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit());
-        let text = is_sha.then(|| self.git_line(&["cat-file", "tag", sha])).flatten().ok_or_else(missing)?;
+        let is_told = is_sha && self.git_line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{sha}^{{commit}}")]).is_some_and(|commit| self.is_told(&commit));
+        let text = is_told.then(|| self.git_line(&["cat-file", "tag", sha])).flatten().ok_or_else(missing)?;
         let (head, message) = text.split_once("\n\n").unwrap_or((&text, ""));
         let field = |name: &str| head.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')).unwrap_or("");
         let tagger = field("tagger");
