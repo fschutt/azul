@@ -530,7 +530,7 @@ fn an_address_that_does_something_is_asked_by_its_visitor_alone() {
         assert!(matches!(make(&kept, &app, &id(&site, page), T), End::Private(Why::NoLook)), "{page}");
     }
     assert_eq!(app.count(), 0, "nobody but the visitor asks for them");
-    for page in ["/", "/join", "/2026/12/hello-world/", "/phone-15-pro-max", "/item/7f3a9b1c2d4e5f60718293a4b5c6d7e8"] {
+    for page in ["/", "/join", "/2026/12/hello-world/", "/phone-15-pro-max", "/chunks/4f9a21c07be35d18.js", "/item/7f3a9b1c2d4e5f60718293a4b5c6d7e8"] {
         assert!(matches!(make(&kept, &app, &id(&site, page), T), End::Kept(_)), "{page}");
     }
     assert!(kept.keeps(&site.root, "/like/18", "").is_err(), "the button of a deed is a link too");
