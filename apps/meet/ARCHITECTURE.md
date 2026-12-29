@@ -219,8 +219,9 @@ window).
   and the list of people shows the words with each of them ("Show safety words"). Two people with
   the same name, or one with the name of this computer's person, are shown with the beginning of
   their endpoint id behind it (`direct::same_name`). A name with brackets always is
-  (`direct::needs_id`), so nobody can write an id of their own there. Letters that look alike
-  count as the same ones (`azlin_lookalike::name_as_read`): a Cyrillic "a" in "Carl", or a capital "I"
+  (`direct::needs_id`), so nobody can write an id of their own there. So is a name with a blank sign
+  that takes up room (U+2800, U+3164), which would push the rest of the name out of a tile.
+  Letters that look alike count as the same ones (`azlin_lookalike::name_as_read`): a Cyrillic "a" in "Carl", or a capital "I"
   for the "l". Accents do not count either, so "Zoë" and "Zoe" get their ids in a call that has both.
   Alone, "Zoë", "Иван" and "Jürgen" stand as they are.
 - **Recent calls.** The screen lists the last ten direct calls (who, when, which way) with Call

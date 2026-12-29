@@ -237,10 +237,11 @@ pub fn split_at_id(words: &str) -> Option<(&str, &str)> {
 }
 
 /// Whether `name` stands with a part of the id behind it even when nobody else has the same one: it has a bracket, so it could end like a
-/// name that AzMeet put an id behind ("Carl (1398f62c6d)"), or it shows nothing.
+/// name that AzMeet put an id behind ("Carl (1398f62c6d)"); it has signs that show nothing and take up room, which push what comes
+/// behind them out of a tile ("Carl", 19 of them, "x"); or it shows nothing.
 #[must_use]
 pub fn needs_id(name: &str) -> bool {
-    name.chars().any(is_bracket) || shows_nothing(beginning(name))
+    name.chars().any(|c| is_bracket(c) || azlin_lookalike::is_blank(c)) || shows_nothing(beginning(name))
 }
 
 /// Which form of this computer's address the dialog shows, and with it how this computer is connected to everybody.

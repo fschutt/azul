@@ -112,10 +112,10 @@ fn a_call_asks_about_a_few_people_and_about_each_once() {
 fn a_name_is_the_same_in_small_letters_with_a_dot_and_with_somebodys_id_behind_it() {
     let with_brackets = ["Carl (1398f62c6d)", "carl\u{ff08}1398f62c6d\u{ff09}", "Carl \u{2768}1398f62c6d\u{2769}", "Carl [1398f62c6d]"];
     // (U+3164 is a letter that shows nothing)
-    let blank = ["Carl\u{ad}", "Carl\u{3164}", "\u{ffa0}Carl", "Ca\u{115f}rl", "Carl\u{2800}\u{fe0f}"];
+    let blank = ["Carl\u{3164}", "\u{ffa0}Carl", "Ca\u{115f}rl", "Carl\u{2800}\u{fe0f}"];
     // (a Cyrillic С and а, a capital i, a one, full-width letters)
     let alike = ["Саrl", "CarI", "Car1", "\u{ff23}\u{ff41}\u{ff52}\u{ff4c}"];
-    for other in ["carl", " CARL ", "Carl.", "C a r l"].into_iter().chain(with_brackets).chain(blank).chain(alike) {
+    for other in ["carl", " CARL ", "Carl.", "C a r l", "Carl\u{ad}"].into_iter().chain(with_brackets).chain(blank).chain(alike) {
         assert!(same_name("Carl", other), "{other:?}");
     }
     for other in ["Carla", "Karl", "", "\u{1f642}"] {
@@ -124,11 +124,13 @@ fn a_name_is_the_same_in_small_letters_with_a_dot_and_with_somebodys_id_behind_i
     // names without a letter, and one that is all in brackets
     assert!(same_name("\u{1f642}", "\u{1f642}\u{fe0f}") && !same_name("\u{1f642}", "\u{1f389}"));
     assert!(same_name("(Carl)", "Carl") && !same_name("(Carl)", "(Ben)"));
-    // what looks like an id behind a name, and a name that nobody sees, never stand alone
-    for name in with_brackets.into_iter().chain(["Carl (Sales)", "\u{3164}", "\u{2800} \u{200b}"]) {
+    // what looks like an id behind a name, a name with room in it that no letter fills, and one that nobody sees never stand alone
+    let far = format!("Carl{}x", "\u{2800}".repeat(19));
+    assert!(!same_name("Carl", &far), "the comparison alone does not see it");
+    for name in with_brackets.into_iter().chain(blank).chain([far.as_str(), "Carl (Sales)", "\u{3164}", "\u{ad}", "\u{2800} \u{200b}"]) {
         assert!(needs_id(name), "{name:?}");
     }
-    for name in ["Carl", "Carl O\u{2019}Brien-M\u{fc}ller", "\u{201e}Charly\u{201c}", "\u{1f642}"].into_iter().chain(blank) {
+    for name in ["Carl", "Carl O\u{2019}Brien-M\u{fc}ller", "\u{201e}Charly\u{201c}", "\u{1f642}", "Carl\u{ad}"] {
         assert!(!needs_id(name), "{name:?}");
     }
 }
