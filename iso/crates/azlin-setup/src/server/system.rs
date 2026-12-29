@@ -132,7 +132,7 @@ mod linux {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub fn read_from(_disk: &File, _from: From) -> io::Result<()> {
+    pub fn read_from(_disk: &File, _from: Source) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
