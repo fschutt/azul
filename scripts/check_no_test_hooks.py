@@ -19,8 +19,9 @@ constant, so its binary does not hold the bytes.
 
 `scripts/sign-release.sh release` refuses an artifact that holds one, and so do, through this file, all that packs, signs
 or uploads the programs for servers and the apps: libs/azci-tools/install/release.sh (before the manifest is written and
-again before it is signed), libs/azci-tools/upload.py, libs/azci-tools/release_check.py and scripts/sign_apps.py. A
-packed file does not show the marker of what is in it: ask for the program before it is packed.
+again before it is signed), libs/azci/release-record.sh (with the release key), libs/azci-tools/upload.py,
+libs/azci-tools/release_check.py and scripts/sign_apps.py. A packed file does not show the marker of what is in it: ask for
+the program before it is packed.
 
 CI builds the shipped binary and the test binary of the bridge and checks both ways (`--expect-marker` is the negative
 control: a check that cannot fail checks nothing; `--expect-marker=NAME` is the one for a single feature, which a build
