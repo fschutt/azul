@@ -3776,10 +3776,10 @@ fn reconcile_node(
             .zip(old_tree_idx)
             .and_then(|(tree, index)| {
                 let index = LayoutNodeId::new(index);
-                Some((tree.get(index)?.formatting_context, tree.warm(index)?.computed_style.display))
+                Some((tree.get(index)?.formatting_context, &tree.warm(index)?.computed_style))
             })
-            .is_some_and(|(was, display)| {
-                super::layout_tree::holds_another_kind_of_content(styled_dom, new_dom_id, was, display)
+            .is_some_and(|(was, style)| {
+                new_tree_builder.holds_another_kind_of_content(styled_dom, new_dom_id, new_parent_idx, was, style)
             })
     };
     let dirty_flag = if css_relayout_here
