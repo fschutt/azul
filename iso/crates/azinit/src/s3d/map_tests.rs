@@ -341,6 +341,9 @@ fn x_delta_edge_10_a_node_whose_clock_is_a_year_behind_does_not_take_a_retired_g
 /// the damaged file and `MapState::judge`: epoch 4 signed by the retired generation is refused with the
 /// clock a year behind; the good epoch 4, signed by the generation that signs the chain, is taken. RED by
 /// the memory written without its generation: epoch 4 is taken, signed by generation 0.
+///
+/// The database lists epoch 3 as well, the map that the memory is of. So the node has it whole again after that poll, and goes on with
+/// it. It takes no other map for that.
 #[test]
 fn x_delta_node5_11_a_node_that_holds_only_the_memory_of_its_map_still_refuses_a_retired_generations_next_epoch(
 ) {
@@ -374,9 +377,11 @@ fn x_delta_node5_11_a_node_that_holds_only_the_memory_of_its_map_still_refuses_a
     listed.push(k0.sign(&maps[3].0).unwrap());
     let report = s.judge(&keys, &listed, now);
     assert_eq!(
-        report.took, None,
-        "the retired generation's next epoch was taken with only the memory of the map held"
+        report.took,
+        Some(3),
+        "the same map counts again, and the retired generation's next epoch is not taken"
     );
+    assert_eq!(s.memory().map(|m| (m.epoch, m.key_gen)), Some((3, 1)));
     assert!(
         report
             .refused
@@ -385,12 +390,10 @@ fn x_delta_node5_11_a_node_that_holds_only_the_memory_of_its_map_still_refuses_a
         "{:?}",
         report.refused
     );
-    assert_eq!(
-        s.memory().map(|m| m.epoch),
-        Some(3),
-        "the node kept its epoch"
-    );
-    // control: the good epoch 4, signed by generation 1, is taken at that clock
+    // control: the good epoch 4, signed by generation 1, is taken at that clock, also when nothing but the memory is left
+    change_file(dir.path(), |doc| doc["row"]["body"] = "{}".into());
+    let s = load();
+    assert!(s.current().is_none(), "only the memory of epoch 3 is left");
     let mut good = rows.clone();
     good.push(k1.sign(&maps[3].0).unwrap());
     assert_eq!(s.judge(&keys, &good, now).took, Some(4));
