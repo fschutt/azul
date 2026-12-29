@@ -28,8 +28,8 @@ pub const ANCHOR_WINDOWS_MAX: usize = 64;
 /// a day inside its window stays valid, what a revoked key signed from its revocation on does not
 /// (decision D-W1S9E3, drift row X-DELTA-W1S9E-5).
 ///
-/// Implements planning/architecture.md section 2.4 (the identity key certifies each credential key;
-/// the previous key stays valid for one more period) and section 2.11 (anchors).
+/// Implements planning/architecture.md section 2.4 (the map names the identity key, which certifies
+/// each credential key) and section 2.11 (anchors).
 ///
 /// Caller: [`AnchorSet`], S9e (certificate and entitlement verification), S9f (the identity key
 /// must be the one the map names), S42b (`anchors_from_map`), S9d and S9i (fill `revoked_from` from

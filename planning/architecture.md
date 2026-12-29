@@ -672,8 +672,19 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
   So a compromised non-voter cannot mint credentials, and a stolen credential stops at revocation. The voters hold the
   identity key and the credential key, both sealed[^sealed-box] to each voter through the Raft[^raft] log. The
-  credential key rotates[^key-rotation] every 30 days without a map signature: the identity key certifies the new one,
-  and the previous key stays valid for one more period.
+  credential key rotates[^key-rotation] every 30 days without a map signature: the identity key certifies the new one.
+  - **A new key is tried first.** It is made 7 days before its turn, and it takes over only after every voter has
+    checked a signature it made (`azlin-key-probe-v1`). If it does not work, the old key goes on and the status line
+    says why.
+  - **The previous key** signs nothing from the change on, and its sealed copies are wiped in the same step. What it
+    signed counts until its last credential has ended (12 hours, and 30 seconds for clocks).
+  - **The numbers of these keys never go back.** Each voter keeps two of them outside the registry's database: the
+    highest number ever given out, and the lowest that may still sign. An example: the database is restored from last
+    week's copy, in which a key is active that was revoked since. No voter opens that key, and the next one gets a
+    number above all that were given out. A voter without these two numbers opens no key.
+  - **A certificate alone is not enough.** A node also looks for the key in its copy of the registry: the same number,
+    the same key, and in use. A voter that was removed may remember the identity key and certify a key of its own, but it
+    cannot write the row.
 - **Raft gives the per-request state the four things it needs at once**: linearizable[^linearizability] heads (of two
   devices committing at once, exactly one wins), acknowledged writes that survive a dead server, failover in seconds
   with nobody awake, and metadata that stays inside the cluster (a home cluster has no Turso[^turso]). The map and the
@@ -952,7 +963,8 @@ Every default is an estimate (est.). There are eleven limits, each with its own 
 
 **Signed structures**, each with its own domain string[^domain-string]: `azlin-entitlement-v2`, `azlin-team-log-v1`,
 `azlin-space-chain-v1`, `azlin-sso-attest-v1`, `azlin-member-assert-v1`, `azlin-audit-seg-v1`, `azlin-credential-v2`,
-plus the map, delegation and seed-list formats. `azlin-contract` goes to contract 4 with all of them as CBOR schemas and
+`azlin-credential-cert-v1` (the identity key's certificate of a credential key, 2.4), `azlin-key-probe-v1` (2.4), plus
+the map, delegation and seed-list formats. `azlin-contract` goes to contract 4 with all of them as CBOR schemas and
 golden fixtures[^golden-fixtures].
 
 ### 2.6 Write modes (a), (b), (c)
@@ -1990,7 +2002,7 @@ The keys that can change the cluster belong to the owner, on the owner's Mac, an
   signed image, where the server has one. Without a TPM it lies on the data disks, readable by whoever holds them, which
   is the provider, who can already read the memory. Everything else on disk is sealed to the seed.
 - **Deleted once used**: the join code at approval; a database token at rotation; a voter's previous credential key
-  after its overlap. The preshared WireGuard keys[^preshared-key] are never written at all.
+  at the moment the next one signs. The preshared WireGuard keys[^preshared-key] are never written at all.
 - `node.json` stays where the operator put it (the kernel line[^kernel-command-line], a provider's
   user-data[^user-data]), so it carries nothing that grants anything (2.2). AzCtl reminds the operator to remove
   user-data after approval.
@@ -3360,8 +3372,8 @@ flowchart TB
   Enclave[^secure-enclave], TPMs[^tpm] and StrongBox[^strongbox] all hold. A copied keychain[^keychain] item opens
   nothing.
 - **Member key**: one pair of suite 3 keys (signing and receiving) per person per account, wrapped to each of the
-  person's devices. Adding a device wraps one key, not every space. Different accounts use different member keys, so two accounts cannot be linked
-  by a device key.
+  person's devices. Adding a device wraps one key, not every space. Different accounts use different member keys, so two
+  accounts cannot be linked by a device key.
 - **Group key**, per epoch[^epoch]: wrapped to each member of the group. Spaces granted to a group wrap their key to the
   group key (removal cost: 5.6). An MLS-style tree (MLS stands for Messaging Layer Security[^mls]) can come later behind
   the same envelope.
@@ -5645,7 +5657,7 @@ Vault[^vault]. It is never a Worker: a Worker secret is readable by anyone who c
 - **A cluster's root key** is held in its recovery kit only, offline (2.19). It never rotates; it vouches for each new
   map key.
 - **A metadata group's identity and credential keys** are held by the voters, sealed through the Raft[^raft] log (2.4).
-  The credential key rotates every 30 days, certified by the identity key.
+  The credential key rotates every 30 days, certified by the identity key and tried before it is used.
 
 ### 7.9 Storage for teams
 
