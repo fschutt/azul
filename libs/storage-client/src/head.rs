@@ -74,6 +74,11 @@ pub enum Ours {
     /// stays this until a step says what became of it, also when `root` is that of `after` again.
     /// Example: Anna adds `a.txt`, the answer gets lost, and she deletes it. The files are as before,
     /// and the storage may have `a.txt`. With [`Ours::At`] nobody would see that she has deleted it.
+    ///
+    /// The client keeps in its own folder what it has sent after `after`. So this and the files belong
+    /// into the same backup as that folder ([`ClientSettings::folder`](crate::ClientSettings::folder)).
+    /// Example: an entry with `a.txt` was sent, and then only the program gets its files of yesterday
+    /// back. `a.txt` is not among them, and that looks as if it was deleted here.
     Unsent {
         after: Option<Remembered>,
         root: FilesRoot,
@@ -233,6 +238,11 @@ pub enum HeadStep {
     Forward { theirs: Theirs },
     /// The storage stands where this device built on. There is nothing to take, and ours is to be
     /// sent.
+    ///
+    /// `ours` can be the same files as those of `theirs`. Example: Anna adds `a.txt`, the answer to her
+    /// entry gets lost, and she deletes the file again. The entry may still be on its way. With another
+    /// one after the same base the storage takes the first of the two only, and in both cases `a.txt`
+    /// is gone in the end.
     Ahead { ours: FilesRoot, theirs: Theirs },
     /// Both have gone on. They have to be merged into new work on top of theirs.
     ///
@@ -481,6 +491,15 @@ pub(crate) struct Accepted {
     /// An entry that this device has sent for its work, and that is in the history of the head: only
     /// the answer got lost. The work stands on it, and not on the one before it.
     pub(crate) arrived: Option<EntryRef>,
+    pub(crate) under_way: UnderWay,
+}
+
+/// Whether an entry may still arrive that this device has sent for its work, and of which it has not
+/// heard anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnderWay {
+    Nothing,
+    Maybe,
 }
 
 /// The step for a head that was accepted.
@@ -492,6 +511,7 @@ pub(crate) fn step(accepted: Accepted) -> HeadStep {
         stands,
         ours,
         arrived: _,
+        under_way,
     } = accepted;
     let theirs = theirs.map(|entry| Theirs {
         entry,
@@ -554,9 +574,15 @@ pub(crate) fn step(accepted: Accepted) -> HeadStep {
     match ours {
         Ours::At(_) if is_on_theirs => HeadStep::Same(base),
         Ours::At(_) => HeadStep::Forward { theirs },
-        // Somebody else had the same files.
+        Ours::Unsent { root, .. } if is_on_theirs => {
+            let is_like_theirs = root == *theirs.entry.root();
+            match under_way {
+                UnderWay::Nothing if is_like_theirs => HeadStep::Same(base),
+                UnderWay::Nothing | UnderWay::Maybe => HeadStep::Ahead { ours: root, theirs },
+            }
+        }
+        // Somebody else had the same files. What was sent after an older entry never arrives now.
         Ours::Unsent { root, .. } if root == *theirs.entry.root() => HeadStep::Same(base),
-        Ours::Unsent { root, .. } if is_on_theirs => HeadStep::Ahead { ours: root, theirs },
         Ours::Unsent { after, root } => HeadStep::Merge {
             after,
             ours: root,

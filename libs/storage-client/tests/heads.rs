@@ -165,10 +165,11 @@ async fn a_lost_answer_is_not_a_second_head() {
     }
 }
 
-/// Work of a device that nobody else has, on top of what the storage has.
+/// Work of a device that nobody else has, on top of what the storage has. That may be nothing.
 async fn ahead(device: &Device) -> Base {
     match device.look(None).await {
         HeadStep::Ahead { theirs, .. } => theirs.base().clone(),
+        HeadStep::NoneYet(base) => base,
         other => panic!("new work, and nobody else has any: {other:?}"),
     }
 }
@@ -256,6 +257,107 @@ async fn an_entry_that_arrives_late_is_not_taken_for_a_strangers() {
     let bob = Device::new(&storage, &shared, BOB).await;
     bob.sync(None).await.unwrap();
     assert_eq!(bob.files(), ["2.txt"]);
+}
+
+/// Anna has sent `2.txt` and has heard that it is there. Then the data of her program comes back from an
+/// older backup, and the folder of the client stays as it is. The program has never had `2.txt` now. A
+/// client that takes her new work for work after that entry deletes the file for everybody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_from_a_backup_has_deleted_nothing() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 1).await;
+    let of_the_backup = anna.ours();
+    anna.add("2.txt");
+    anna.sync(None).await.unwrap();
+
+    anna.remove("2.txt");
+    anna.set_ours(of_the_backup);
+    anna.add("3.txt");
+    match anna.look(None).await {
+        HeadStep::Merge {
+            after: Some(after), ..
+        } => assert_eq!(after.entry(), &entry_of(&heads[0])),
+        other => panic!("{other:?}"),
+    }
+    anna.sync(None).await.unwrap();
+    assert_eq!(anna.files(), ["1.txt", "2.txt", "3.txt"]);
+}
+
+/// The same with an entry that is still stuck on the way when the program looks. The look has seen that
+/// the program goes by the first entry, so the one that arrives later is a stranger's to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_from_a_backup_forgets_what_was_sent() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 1).await;
+    let of_the_backup = anna.ours();
+    anna.add("2.txt");
+    sent_and_not_heard(&storage, &anna, Fate::Late).await;
+    anna.remove("2.txt");
+    anna.set_ours(of_the_backup);
+    assert!(matches!(anna.look(None).await, HeadStep::Same(_)));
+
+    // Right before Bob's entry hers arrives.
+    let bob = Device::new(&storage, &shared, BOB).await;
+    bob.sync(None).await.unwrap();
+    bob.add("bob.txt");
+    bob.sync(None).await.unwrap();
+    assert_eq!(bob.files(), ["1.txt", "2.txt", "bob.txt"]);
+    anna.add("3.txt");
+    match anna.look(None).await {
+        HeadStep::Merge {
+            after: Some(after), ..
+        } => assert_eq!(after.entry(), &entry_of(&heads[0])),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Anna's first entry with `1.txt` has arrived, and once she has heard of it and once not. She takes the
+/// space off her computer, adds it again, and puts a file there before the program has looked. It has no
+/// `1.txt`, and nobody has deleted that one. A client that still goes by what it has sent sends a list
+/// without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_that_is_added_again_deletes_nothing() {
+    for is_heard in [true, false] {
+        let (storage, shared) = (Storage::start(1), Shared::default());
+        let anna = Device::new(&storage, &shared, ANNA).await;
+        anna.add("1.txt");
+        if is_heard {
+            anna.sync(None).await.unwrap();
+        } else {
+            sent_and_not_heard(&storage, &anna, Fate::AnswerLost).await;
+        }
+        assert_eq!(storage.state().moves, 1);
+
+        anna.begins_anew().await;
+        anna.add("new.txt");
+        anna.sync(None).await.unwrap();
+        let bob = Device::new(&storage, &shared, BOB).await;
+        bob.sync(None).await.unwrap();
+        for device in [&anna, &bob] {
+            assert_eq!(device.files(), ["1.txt", "new.txt"], "{is_heard}");
+        }
+    }
+}
+
+/// Anna's entry with `2.txt` is stuck on the way, and she deletes the file again. Her files are those of
+/// the old head now, and the storage still shows that one. A client that calls this the same is done with
+/// it, and then the entry arrives and brings the file to everybody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_was_taken_back_on_the_way_stays_away() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 1).await;
+    anna.add("2.txt");
+    sent_and_not_heard(&storage, &anna, Fate::Late).await;
+    anna.remove("2.txt");
+    anna.sync(None).await.unwrap();
+    // Hers with the file, which arrives now, and the one after it without the file.
+    assert_eq!(storage.state().moves, 3);
+    let bob = Device::new(&storage, &shared, BOB).await;
+    bob.sync(None).await.unwrap();
+    for device in [&anna, &bob] {
+        assert_eq!(device.files(), ["1.txt"]);
+        assert!(matches!(device.look(None).await, HeadStep::Same(_)));
+    }
 }
 
 /// Anna adds `2.txt`, Bob deletes it, and she puts it back. Her files are the same as in the entry that

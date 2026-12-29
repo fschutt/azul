@@ -42,7 +42,7 @@ use crate::{
         step, Accepted, At, Base, Common, Fell, Halt, HeadStep, History, Misled, Moved, NotReady,
         Ours, Refusal, Stands, Theirs, Unsure,
     },
-    memory::{BadHead, Memory, Shown, Tried, Weighed},
+    memory::{BadHead, Memory, Shown, Told, Tried, Weighed},
     node::NodeId,
     nodes::Whom,
     objects::Found,
@@ -96,8 +96,13 @@ impl<H: History> Beside<'_, H> {
 
 impl Client {
     /// Begins with a space on this device: a person has added it, or this device has made it. From
-    /// then on the device remembers the newest head that it has accepted there. For a space that is
-    /// known already nothing changes.
+    /// then on the device remembers the newest head that it has accepted there. When the space is known
+    /// already, it goes on remembering that.
+    ///
+    /// Whoever takes a space off a device and adds it again later calls this again, before he puts files
+    /// there. Then the client no longer goes by what it has sent. Example: an entry with `a.txt` was
+    /// sent, and the answer got lost. The program begins anew without any file, and that `a.txt` is not
+    /// there does not say that somebody has deleted it.
     ///
     /// It is not a call for each start of the program. A device whose folder was lost would forget
     /// what it has seen, and would take an old state of the storage for the newest. Without this
@@ -117,7 +122,13 @@ impl Client {
         self.until_stopped(async {
             let _turn = self.heads.take(space).await;
             match self.memory(space).await? {
-                Read::Known(_) => Ok(()),
+                Read::Known(memory) => {
+                    let settled = memory.settled(None);
+                    if settled == memory {
+                        return Ok(());
+                    }
+                    self.remember(space, settled).await
+                }
                 Read::NotThere => self.remember(space, Memory::fresh(restore, space)).await,
                 Read::NotKnown(why) => Err(NotDone::Disk(Trouble::NotReadable(why))),
             }
@@ -380,6 +391,7 @@ impl Client {
         let tried = Tried {
             entry: mine.note.clone(),
             root: *mine.entry.root(),
+            told: Told::Nothing,
         };
         let memory = known.trying(base.entry(), tried);
         if memory != known {
@@ -485,8 +497,9 @@ impl Client {
             value: said.hash,
             entry: mine.note.clone(),
         };
-        self.remember(beside.space, memory.after(weighed, Some(head.clone())))
-            .await?;
+        let after = memory.after(weighed, Some(head.clone()));
+        let after = after.told(mine.note.entry());
+        self.remember(beside.space, after).await?;
         let next = Taken::Newest(mine.entry.clone()).next();
         Ok(Sent::Yes(Base::at(beside.space, head, next)))
     }
@@ -892,6 +905,12 @@ fn needs_earlier_restores(
 /// Only what was sent after the same entry as the work of now can be meant. Without that question a
 /// file is lost another way: Anna adds `2.txt`, Bob deletes it, she takes that, and puts the file back.
 /// Her files are the same as in her entry 2, which has arrived long ago, and still nobody has the file.
+///
+/// And only an entry of which the caller has not heard that it is there. Example: Anna's program sends
+/// entry 2 with `2.txt` and hears "yes". Then she gets the folder of the program back from the backup of
+/// yesterday, and it goes on by entry 1 again. It has never had `2.txt` now, and a client that said "you
+/// have deleted it" would delete it for everybody. Only when the files are those of the entry itself it
+/// does not matter: then a crash has come between the answer and the disk.
 async fn arrived<H: History>(
     beside: Beside<'_, H>,
     memory: &Memory,
@@ -901,9 +920,14 @@ async fn arrived<H: History>(
     let Some(Ours::Unsent { after, root }) = ours else {
         return Ok(None);
     };
-    for Tried { entry, root: sent } in memory.tried(after.as_ref()) {
+    for tried in memory.tried(after.as_ref()) {
+        let Tried { entry, told, .. } = tried;
+        let is_the_same_work = tried.root == *root;
+        if *told == Told::ItIsThere && !is_the_same_work {
+            continue;
+        }
         if let Walked::Yes(_) = walked(beside, entry, theirs).await? {
-            let ours = if sent == root {
+            let ours = if is_the_same_work {
                 Ours::At(entry.clone())
             } else {
                 Ours::Unsent {
@@ -927,6 +951,7 @@ async fn weigh<H: History>(
     patience: Duration,
 ) -> Result<(Memory, Accepted), Halt> {
     let Beside { space, restore, .. } = beside;
+    let memory = &memory.settled(ours);
     let mut weighed = memory.weigh(shown, restore, space);
     let Shown::Head {
         number,
@@ -946,6 +971,7 @@ async fn weigh<H: History>(
             stands: Stands::Sound(Common::Nothing),
             ours: ours.cloned(),
             arrived: None,
+            under_way: memory.under_way(ours),
         };
         return Ok((memory.after(weighed, None), accepted));
     };
@@ -1044,10 +1070,15 @@ async fn weigh<H: History>(
         theirs: Some(theirs.clone()),
         open: weighed.open,
         stands,
+        under_way: memory.under_way(ours.as_ref()),
         ours,
         arrived,
     };
-    Ok((memory.after(weighed, Some(at)), accepted))
+    let mut after = memory.after(weighed, Some(at));
+    if let (Some(entry), Some(Ours::At(_))) = (&accepted.arrived, &accepted.ours) {
+        after = after.told(entry);
+    }
+    Ok((after, accepted))
 }
 
 /// What the caller hears when the head cannot be looked at after a `head_set`. "No node" alone would

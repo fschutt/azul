@@ -229,6 +229,16 @@ impl Device {
         self.kept().hangs = Some(entry);
     }
 
+    /// A person takes the space off this device and adds it again. The files are gone here.
+    pub async fn begins_anew(&self) {
+        {
+            let mut kept = self.kept();
+            kept.files.clear();
+            kept.ours = None;
+        }
+        self.client.join(self.space, None).await.unwrap();
+    }
+
     /// A person puts a file into the folder. The storage hears of it with the next [`Device::sync`].
     pub fn add(&self, file: &str) {
         self.change(|files| {
