@@ -92,7 +92,7 @@ use crate::args::{Choice, ChoiceOf, LanguagePref, LookChange, ModePref, TextSize
 // Where the file is, and its `trust` section: a crate of its own, which the programs with a TLS client and without the
 // app kit read too.
 pub use azlin_trust::{
-    config_path, shared_trust, TrustPems, TrustSection, CONFIG_DIR, CONFIG_FILE, CONFIG_VAR, TRUST_KEY,
+    config_path, config_path_of_this_person, shared_trust, TrustPems, TrustSection, CONFIG_DIR, CONFIG_FILE, CONFIG_VAR, TRUST_KEY,
 };
 
 /// The key of the app theme.
