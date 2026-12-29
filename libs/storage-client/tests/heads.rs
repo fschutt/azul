@@ -17,8 +17,8 @@ use azlin_known::Why;
 use azlin_regbase::LeaderTime;
 use azlin_seams::{ChainSeq, Epoch, RestoreEpoch, SpaceId, VerifyError};
 use azlin_space_log::{
-    self as log, testkit::at, Before, Contradiction, EntryNumber, EntryRef, KeyChange, Unknown,
-    UpTo,
+    self as log, testkit::at, Before, Contradiction, Deletions, EntryNumber, EntryRef, KeyChange,
+    Unknown, UpTo,
 };
 use azlin_sync_node::HeadValue;
 use azlin_wire::{
@@ -323,12 +323,13 @@ async fn a_signed_restore_is_the_one_exception_and_keeps_what_only_we_have() {
     match anna.look(Some(&notice)).await {
         HeadStep::Restored {
             epoch,
-            common: Common::Entry(common),
+            common: Common::Entry { entry, deletions },
             theirs: Survivor::Head(theirs),
             ..
         } => {
             assert_eq!(epoch, RestoreEpoch::new(1));
-            assert_eq!(common.entry(), &entry_of(&heads[0]));
+            assert_eq!(entry.entry(), &entry_of(&heads[0]));
+            assert_eq!(deletions, Deletions::Offered);
             assert_eq!(theirs.entry().entry(), &entry_of(&heads[0]));
         }
         other => panic!("{other:?}"),
@@ -569,12 +570,12 @@ async fn a_restore_is_no_alarm_after_the_folder_was_lost() {
         match anna.look(Some(&notice)).await {
             HeadStep::Restored {
                 epoch,
-                common: Common::Entry(common),
+                common: Common::Entry { entry, .. },
                 ours: still,
                 theirs: Survivor::Head(theirs),
             } => {
                 assert_eq!((epoch, still), (number, ours.clone()));
-                assert_eq!(common.entry(), &entry_of(&heads[0]));
+                assert_eq!(entry.entry(), &entry_of(&heads[0]));
                 assert_eq!(theirs.entry().entry(), &entry_of(&heads[0]));
             }
             other => panic!("{other:?}"),
@@ -683,17 +684,18 @@ async fn a_history_that_leaves_out_the_copy_is_refused() {
     }
 }
 
-/// Expects a restore with this number, and that this head has the newest entry that the device and the
-/// storage both have.
-fn is_restored(step: &HeadStep, restore: u64, both_have: &Head) {
+/// Expects a restore with this number, that this head has the newest entry that the device and the
+/// storage both have, and that the program may offer deletions or not.
+fn is_restored(step: &HeadStep, restore: u64, both_have: &Head, may_delete: Deletions) {
     match step {
         HeadStep::Restored {
             epoch,
-            common: Common::Entry(common),
+            common: Common::Entry { entry, deletions },
             ..
         } => {
             assert_eq!(*epoch, RestoreEpoch::new(restore));
-            assert_eq!(common.entry(), &entry_of(both_have));
+            assert_eq!(entry.entry(), &entry_of(both_have));
+            assert_eq!(*deletions, may_delete);
         }
         other => panic!("{other:?}"),
     }
@@ -734,7 +736,8 @@ async fn a_device_that_was_off_during_two_restores_hears_of_both() {
 
     // The entry between the two is gone, as after a prune. With both notices nobody needs it.
     is_gone(&storage, &anna, &entry_of(&heads[1]));
-    is_restored(&anna.look(Some(&second)).await, 2, &heads[0]);
+    let step = anna.look(Some(&second)).await;
+    is_restored(&step, 2, &heads[0], Deletions::Offered);
     anna.sync(Some(&second)).await.unwrap();
     assert_eq!(anna.files(), ["1.txt", "2.txt", "3.txt", "bob.txt"]);
 }
@@ -761,7 +764,8 @@ async fn a_better_copy_has_files_that_this_device_never_had() {
 
     set_back_with(&storage, &heads[1], 3);
     let third = announced_with(&storage, &bob, SPACE, end_of(&heads[1]), 3).await;
-    is_restored(&bob.look(Some(&third)).await, 3, &heads[0]);
+    let step = bob.look(Some(&third)).await;
+    is_restored(&step, 3, &heads[0], Deletions::NotOffered);
     bob.sync(Some(&third)).await.unwrap();
     assert_eq!(bob.files(), ["1.txt", "2.txt", "bob.txt"]);
 }
@@ -903,7 +907,8 @@ async fn a_device_that_came_before_a_restore_knows_what_both_have() {
     bob.sync(None).await.unwrap();
     set_back(&storage, &heads[1]);
     let notice = announced(&storage, &bob, SPACE, end_of(&heads[1])).await;
-    is_restored(&bob.look(Some(&notice)).await, 1, &heads[1]);
+    let step = bob.look(Some(&notice)).await;
+    is_restored(&step, 1, &heads[1], Deletions::Offered);
 }
 
 /// The same, and for the first entry no answer comes. A person waits for the list of files, so the
@@ -938,7 +943,7 @@ async fn a_new_device_does_not_wait_for_an_old_entry() {
     set_back(&storage, &heads[1]);
     let notice = announced(&storage, &bob, SPACE, end_of(&heads[1])).await;
     let step = client.look(SPACE, Some(&notice), &log).await.unwrap();
-    is_restored(&step, 1, &heads[1]);
+    is_restored(&step, 1, &heads[1], Deletions::Offered);
 }
 
 /// The storage is set back while a device makes its entry. The entry is not sent, because it stands
@@ -1220,9 +1225,9 @@ async fn a_file_that_a_false_entry_took_away_comes_back() {
     assert_eq!(head(&storage).number.get(), 3);
 }
 
-/// The storage was restored too before Carl looks. First he hears that the entry was false. With the
-/// restore alone his program would offer again what it "changed", and `1.txt` would be gone for
-/// everybody.
+/// The storage was restored too before Carl looks. The copy has another entry 2 than the one that he
+/// was shown, so first he hears that. With the restore alone his program would offer again what it
+/// "changed", and `1.txt` would be gone for everybody.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_does_not_hide_a_false_entry() {
     let (storage, shared) = (Storage::start(1), Shared::default());
@@ -1230,7 +1235,17 @@ async fn a_restore_does_not_hide_a_false_entry() {
     let copy = head(&storage);
     set_back(&storage, &copy);
     let notice = announced(&storage, &carl, SPACE, end_of(&copy)).await;
-    is_false(&carl.look(Some(&notice)).await, &first);
+    match carl.look(Some(&notice)).await {
+        HeadStep::OnAnotherHistory {
+            set_back_to,
+            common: Some(common),
+            ..
+        } => {
+            assert_eq!(set_back_to, entry_of(&copy).point);
+            assert_eq!(common.entry(), &entry_of(&first));
+        }
+        other => panic!("{other:?}"),
+    }
     carl.sync(Some(&notice)).await.unwrap();
     let step = carl.look(Some(&notice)).await;
     assert!(matches!(step, HeadStep::Restored { .. }), "{step:?}");

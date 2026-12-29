@@ -30,8 +30,8 @@ use std::{fmt, future::Future};
 use azlin_known::{Read, Why};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
-    self as log, check::Next, Before, Checked, EntryNumber, EntryRef, FilesRoot, LogPoint, Members,
-    Remembered, Unknown,
+    self as log, check::Next, Before, Checked, Deletions, EntryNumber, EntryRef, FilesRoot,
+    LogPoint, Members, Remembered, Unknown,
 };
 use azlin_sync_node::Version;
 
@@ -201,10 +201,15 @@ pub enum Survivor {
 pub enum Common {
     /// The one on which this device stands: [`Ours`] names it. The storage lost nothing that this
     /// device had taken from there. It may not have the entry itself any more, only later ones that
-    /// name it.
+    /// name it. What the person has changed or deleted since then is offered as on any other day.
     Ours,
     /// This one. The storage lost what came after it.
-    Entry(Checked),
+    Entry {
+        entry: Checked,
+        /// Whether a file that this entry has and that is gone here may be deleted in the storage.
+        /// Otherwise it comes back.
+        deletions: Deletions,
+    },
     /// There is none, so everything on this device counts as new.
     Nothing,
 }
@@ -232,7 +237,8 @@ pub enum HeadStep {
     /// files of this device stand on an entry that the storage lost, it is not done, whatever was
     /// reported.
     ///
-    /// What this device has changed since the entry in `common` is what it offers.
+    /// What this device has added and changed since the entry in `common` is what it offers. Whether
+    /// that goes for files that are gone here too stands beside the entry ([`Common::Entry`]).
     Restored {
         epoch: RestoreEpoch,
         common: Common,

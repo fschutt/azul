@@ -22,8 +22,8 @@ use azlin_chain::{LogEnd, VerifiedRestore};
 use azlin_known::Read;
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
-    self as log, check, Checked, EntryNumber, EntryRef, GoesOn, LookBack, Part, Parting, Place,
-    Remembered, ShownHead, Space, Taken, Walk,
+    self as log, check, Checked, Deletions, EntryNumber, EntryRef, GoesOn, LookBack, Part, Parting,
+    Place, Remembered, ShownHead, Space, Taken, Walk,
 };
 use azlin_sync_node::{HeadValue, Version};
 use azlin_wire::{
@@ -709,6 +709,7 @@ enum Became {
     Lost {
         epoch: RestoreEpoch,
         common: Option<Checked>,
+        deletions: Deletions,
     },
     /// The storage lost it with a restore, and it lies on another history than the one of the others.
     Misled(Misled),
@@ -733,9 +734,17 @@ async fn came_from<H: History>(
     };
     let (Part { common, ours: left }, note) = parted(beside, ours, theirs).await?;
     let ours = match (left, missing) {
-        (log::Ours::Lost { epoch }, _) | (log::Ours::Count, Missing::SetBack { epoch }) => {
-            Became::Lost { epoch, common }
-        }
+        (log::Ours::Lost { epoch, deletions }, _) => Became::Lost {
+            epoch,
+            common,
+            deletions,
+        },
+        // Nobody has looked whether the entry that both have is the last one of the copy.
+        (log::Ours::Count, Missing::SetBack { epoch }) => Became::Lost {
+            epoch,
+            common,
+            deletions: Deletions::NotOffered,
+        },
         (log::Ours::OnAnotherHistory { epoch, set_back_to }, _) => Became::Misled(Misled {
             epoch,
             set_back_to,
@@ -907,9 +916,16 @@ async fn weigh<H: History>(
         None => Stands::Sound(Common::Nothing),
         Some(Became::There) => Stands::Sound(Common::Ours),
         Some(Became::False(fell)) => Stands::Fell(fell),
-        Some(Became::Lost { epoch, common }) => {
+        Some(Became::Lost {
+            epoch,
+            common,
+            deletions,
+        }) => {
             weighed.open = weighed.open.max(Some(epoch));
-            Stands::Sound(common.map_or(Common::Nothing, Common::Entry))
+            Stands::Sound(match common {
+                Some(entry) => Common::Entry { entry, deletions },
+                None => Common::Nothing,
+            })
         }
         Some(Became::Misled(misled)) => {
             weighed.open = weighed.open.max(Some(misled.epoch));
