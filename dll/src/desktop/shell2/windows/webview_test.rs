@@ -1,16 +1,19 @@
 //! Unit tests for Windows `WebView2` placement conversions and unavailable-runtime diagnostics.
 
+use core::{cell::RefCell, ffi::c_void, ptr};
+
 use azul_core::{
     geom::{LogicalPosition, LogicalRect, LogicalSize},
     webview::WebViewStorage,
 };
-use azul_layout::managers::webview::{WebViewPlacement, WebViewPlatform};
+use azul_layout::managers::webview::{WebViewId, WebViewPlacement, WebViewPlatform};
 
 use super::{
-    dlopen::RECT,
+    dlopen::{HRESULT, HWND, RECT},
     webview::{
-        is_quiet_failure, layout_in_container, physical, platform, unavailable_reason,
-        user_data_folder, wide, WebView2, WEBVIEW2_LOADER,
+        create_controller, is_quiet_failure, layout_in_container, physical, platform,
+        unavailable_reason, user_data_folder, wide, Guid, WantedView, WebView2, IID_ENVIRONMENT_10,
+        WEBVIEW2_LOADER,
     },
 };
 use crate::desktop::shell2::common::DlError;
@@ -87,21 +90,125 @@ fn a_wide_string_ends_in_a_nul() {
 }
 
 #[test]
-fn an_ephemeral_store_is_a_folder_of_its_own_and_a_persistent_one_is_the_apps() {
-    let persistent = user_data_folder(
-        WebViewStorage::Persistent,
-        r"C:\Users\u\AppData\Local",
-        r"C:\Temp",
-        "AzDrive",
-        42,
+fn the_web_views_of_an_app_have_a_folder_of_the_app() {
+    assert_eq!(
+        user_data_folder(r"C:\Users\u\AppData\Local", "AzDrive"),
+        r"C:\Users\u\AppData\Local\AzDrive\WebView2"
     );
-    assert_eq!(persistent, r"C:\Users\u\AppData\Local\AzDrive\WebView2");
-    let ephemeral = user_data_folder(
-        WebViewStorage::Ephemeral,
-        r"C:\Users\u\AppData\Local",
-        r"C:\Temp",
-        "AzDrive",
-        42,
+}
+
+/// What a stand-in for `WebView2`'s environment was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    PlainController,
+    Options,
+    InPrivate(i32),
+    ControllerWithOptions,
+}
+
+thread_local! {
+    static ASKED: RefCell<Vec<Asked>> = const { RefCell::new(Vec::new()) };
+}
+
+fn note(asked: Asked) -> HRESULT {
+    ASKED.with(|all| all.borrow_mut().push(asked));
+    0
+}
+
+unsafe extern "system" fn has_options(
+    this: *mut c_void,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    unsafe {
+        assert!(*iid == IID_ENVIRONMENT_10);
+        // One object stands for both interfaces and for the options.
+        *out = this;
+    }
+    0
+}
+
+unsafe extern "system" fn has_no_options(
+    _this: *mut c_void,
+    _iid: *const Guid,
+    _out: *mut *mut c_void,
+) -> HRESULT {
+    -1
+}
+
+unsafe extern "system" fn count(_this: *mut c_void) -> u32 {
+    1
+}
+
+unsafe extern "system" fn plain(_this: *mut c_void, _on: HWND, _then: *mut c_void) -> HRESULT {
+    note(Asked::PlainController)
+}
+
+unsafe extern "system" fn options(this: *mut c_void, out: *mut *mut c_void) -> HRESULT {
+    unsafe { *out = this };
+    note(Asked::Options)
+}
+
+unsafe extern "system" fn in_private(_this: *mut c_void, on: i32) -> HRESULT {
+    note(Asked::InPrivate(on))
+}
+
+unsafe extern "system" fn with_options(
+    _this: *mut c_void,
+    _on: HWND,
+    _options: *mut c_void,
+    _then: *mut c_void,
+) -> HRESULT {
+    note(Asked::ControllerWithOptions)
+}
+
+type Query = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HRESULT;
+
+/// Asks an environment that answers `query` for a view of `storage`, and what it was asked then.
+fn ask_for(storage: WebViewStorage, query: Query) -> (Result<(), String>, Vec<Asked>) {
+    let mut table = [0_usize; 23];
+    table[0] = query as *const () as usize;
+    table[1] = count as *const () as usize;
+    table[2] = count as *const () as usize;
+    table[3] = plain as *const () as usize;
+    table[6] = in_private as *const () as usize;
+    table[20] = options as *const () as usize;
+    table[21] = with_options as *const () as usize;
+    let object = table.as_ptr();
+    let view = WantedView {
+        storage,
+        window: ptr::null_mut(),
+        id: WebViewId(1),
+        container: ptr::null_mut(),
+    };
+    ASKED.with(|all| all.borrow_mut().clear());
+    let env = ptr::from_ref(&object).cast_mut().cast::<c_void>();
+    let made = unsafe { create_controller(env, view) };
+    (made, ASKED.with(RefCell::take))
+}
+
+/// The cookies of an ephemeral view stayed in a folder under `%TEMP%` after the app had ended.
+#[test]
+fn an_ephemeral_view_is_private_and_a_persistent_one_is_not() {
+    let (made, asked) = ask_for(WebViewStorage::Ephemeral, has_options);
+    assert_eq!(made, Ok(()));
+    assert_eq!(
+        asked,
+        [
+            Asked::Options,
+            Asked::InPrivate(1),
+            Asked::ControllerWithOptions
+        ]
     );
-    assert_eq!(ephemeral, r"C:\Temp\azul-webview-AzDrive-42");
+    let (made, asked) = ask_for(WebViewStorage::Persistent, has_options);
+    assert_eq!(made, Ok(()));
+    assert_eq!(asked, [Asked::PlainController]);
+}
+
+#[test]
+fn a_runtime_without_private_views_shows_no_ephemeral_one() {
+    let (made, asked) = ask_for(WebViewStorage::Ephemeral, has_no_options);
+    let reason = made.expect_err("no view, rather than one that keeps the cookies");
+    assert!(reason.contains("too old"), "{reason}");
+    assert!(asked.is_empty(), "{asked:?}");
 }

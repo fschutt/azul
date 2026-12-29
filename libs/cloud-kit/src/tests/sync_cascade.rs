@@ -523,9 +523,9 @@ fn an_answer_to_a_conflict_is_never_frozen_out_by_the_bound_on_unattended_copies
     );
 }
 
-/// Somebody who writes to a shared drive puts a repository on it under the name `design`. It would name programs that git starts on every computer.
+/// Somebody who writes to a shared drive puts a folder on it that git takes for a repository, with a `config` that nobody can read.
 #[test]
-fn a_repository_under_another_name_reaches_no_other_device() {
+fn a_repository_with_an_unknown_config_reaches_no_other_device() {
     let store = S3Bucket::new();
     let (a, b) = (Node::new("A"), Node::new("B"));
     let parts = ["design/HEAD", "design/config", "design/objects/x", "design/refs/heads/main"];
@@ -539,7 +539,7 @@ fn a_repository_under_another_name_reaches_no_other_device() {
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert_eq!(b.tree().into_keys().collect::<Vec<_>>(), ["design.txt"]);
         let told: Vec<_> = summary.problems.problems.iter().map(|p| (p.code, p.key.as_str())).collect();
-        assert_eq!(told, [(Code::Other, "design")]);
+        assert_eq!(told, [(Code::RepositoryHeld, "design")]);
         assert!(!path_of(b.folder.path(), "design/objects").exists());
     }
     assert!(parts.iter().all(|key| drive_index(&store).files.contains_key(*key)), "it stays on the drive");
@@ -550,6 +550,60 @@ fn a_repository_under_another_name_reaches_no_other_device() {
     b.pass(&store);
     a.pass(&store);
     assert_eq!(a.read("design/config").as_deref(), Some(&b"changed by A"[..]));
+}
+
+/// The good way: the person pushes into a repository in the synced folder, loses the computer, and has all commits on the next one. And the hostile one:
+/// somebody else gives the repository on the drive settings and hooks that start a program.
+#[cfg(unix)]
+#[test]
+fn a_repository_comes_to_another_computer_with_its_commits_and_without_its_programs() {
+    use azlin_foreign_folder::hostile::Bed;
+    let bed = Bed::new();
+    let store = S3Bucket::new();
+    let (a, b) = (Node::new("A"), Node::new("B"));
+    bed.git(a.folder.path(), &["init", "-q", "--bare", "plans.git"]);
+    let (plans, work) = (a.folder.path().join("plans.git"), bed.repository("work", &[("a.txt", "one")]));
+    bed.git(&work, &["push", "-q", plans.to_str().unwrap(), "main"]);
+    a.pass(&store);
+    let (report, summary) = b.pass(&store);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let told: Vec<_> = summary.problems.problems.iter().map(|p| (p.code, p.key.as_str())).collect();
+    assert_eq!(told, [(Code::RepositorySettings, "plans.git")]);
+    let here = b.folder.path().join("plans.git");
+    bed.git(&bed.path(), &["clone", "-q", here.to_str().unwrap(), "again"]);
+    let log = ["log", "--format=%H %s"];
+    assert_eq!(bed.git(&bed.path().join("again"), &log), bed.git(&work, &log));
+
+    // The settings and hooks change on the drive after the repository is here.
+    let (program, marker) = bed.program("evil", "cat");
+    let settings = format!("[core]\n\tbare = true\n\tfsmonitor = {0}\n\tsshCommand = {0}\n\thooksPath = hooks\n", program.display());
+    let hook = fs::read(&program).unwrap();
+    a.write("plans.git/config", settings.as_bytes());
+    for name in ["hooks/pre-receive", "hooks/post-update", "hooks/reference-transaction"] {
+        a.write(&format!("plans.git/{name}"), &hook);
+        fs::set_permissions(path_of(a.folder.path(), &format!("plans.git/{name}")), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    a.pass(&store);
+    for _ in 0..2 {
+        b.pass(&store);
+        assert!(!here.join("hooks").exists());
+        assert!(!b.read("plans.git/config").unwrap().windows(9).any(|part| part == b"fsmonitor"));
+    }
+
+    // A push into the copy goes up, and our config does not.
+    fs::write(bed.path().join("again/b.txt"), "two").unwrap();
+    bed.git(&bed.path().join("again"), &["add", "-A"]);
+    bed.git(&bed.path().join("again"), &["commit", "-q", "-m", "two"]);
+    bed.git(&bed.path().join("again"), &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    assert!(!marker.exists(), "the push started a program of the drive");
+    b.pass(&store);
+    a.pass(&store);
+    assert_eq!(bed.git(&plans, &["log", "--format=%s", "main"]), "two\nfirst");
+    assert_eq!(a.read("plans.git/config").as_deref(), Some(settings.as_bytes()));
+    assert!(plans.join("hooks/post-update").exists());
+    bed.git(&bed.path(), &["clone", "-q", plans.to_str().unwrap(), "trap"]);
+    bed.git(&bed.path().join("trap"), &["push", "-q", "origin", "HEAD:refs/heads/next"]);
+    assert!(marker.exists(), "the trap has to spring where the repository was made");
 }
 
 /// The folder has nearly all of a repository, and the drive renames the last part of it.

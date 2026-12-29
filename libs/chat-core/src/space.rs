@@ -6,7 +6,11 @@
 
 use std::collections::BTreeSet;
 
-use azul_room_core::{crypto::is_id, entry::Kind, limits::AHEAD_MS};
+use azul_room_core::{
+    crypto::is_id,
+    entry::Kind,
+    limits::{dated, Dated},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::limits::{MAX_SPACES, MAX_TEAMS};
@@ -115,7 +119,7 @@ impl Space {
     /// Moves the read marker to `end` ([`crate::log::Log::marker_at_end`]): forward, and back only from a time that is still to come.
     pub fn read_to(&mut self, end: Marker, now_ms: u64) -> Mark {
         let forward = (end.ts, end.id.as_str()) > (self.read.ts, self.read.id.as_str());
-        if !forward && self.read.ts <= now_ms.saturating_add(AHEAD_MS) {
+        if !forward && dated(self.read.ts, now_ms) == Dated::Honest {
             return Mark::Stays;
         }
         self.read = end;

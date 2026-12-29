@@ -1407,6 +1407,20 @@ impl Chain {
         out
     }
 
+    /// All keys that the histories of this list which gave way gave the space, whoever signed them, each with its epoch. An index under one of them is
+    /// not the index of this space, unless it can be taken over ([`Chain::keys_that_gave_way`]).
+    pub(crate) fn keys_of_other_histories(&self) -> Vec<(u32, [u8; 32])> {
+        if self.fork.is_some() || self.unmended.is_some() {
+            return Vec::new();
+        }
+        let named = self.named_keys();
+        let key_in = |bytes: &[u8]| {
+            let (_, _, body) = parse_entry("", bytes).ok()?;
+            key_made(&serde_json::from_value::<ChainOp>(body.what).ok()?).filter(|made| !named.contains(made))
+        };
+        self.kept.noted_keys(&hex(self.space.as_bytes())).iter().filter_map(|(_, bytes)| key_in(bytes)).collect()
+    }
+
     /// The index lies under the newest key. From now on it is never taken over from a key of a history that gave way: somebody who is out can have such a
     /// key, and could put an index of their own there.
     pub(crate) fn forget_keys_that_gave_way(&self) {

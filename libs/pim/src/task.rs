@@ -52,6 +52,7 @@ use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    ahead::{dated_by_wall_clock, Dated},
     dates::{in_the_calendar, weekday_from_key, weekday_key},
     repeat::{self, Repeat, Unit},
 };
@@ -261,10 +262,14 @@ impl Task {
         }
     }
 
-    /// The task was changed at `now`. The stamp never goes back: a device whose clock is behind still
-    /// marks its change as newer than the version it changed.
+    /// The task was changed at `now`. A device whose clock is a little behind still marks its change as
+    /// newer than the version it changed. A stamp that is still to come (another device's clock is
+    /// wrong) goes: every later change would have it too, and nobody could tell which is newer.
     pub fn touch(&mut self, now: NaiveDateTime) {
-        self.modified = self.modified.max(now);
+        self.modified = match dated_by_wall_clock(self.modified, now) {
+            Dated::Honest => self.modified.max(now),
+            Dated::StillToCome => now,
+        };
     }
 
     /// The id of the occurrence that follows this one: the same on every device, so that two that

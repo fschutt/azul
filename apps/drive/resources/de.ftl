@@ -776,6 +776,8 @@ azdrive-sync-problem = { $code ->
         [type-conflict] Hier eine Datei, auf dem Laufwerk ein Ordner (oder umgekehrt)
         [through-link] Innerhalb eines Links: Aus Sicherheitsgründen übersprungen
         [link-refused] Ein Link oder eine Verknüpfung an einen anderen Ort (bleibt auf dem Laufwerk)
+        [repository-settings] Einstellungen und Hooks dieses Repositorys bleiben auf dem Laufwerk. Sie können Programme starten.
+        [repository-held] Dieses Git-Repository ist hier nicht vollständig
         [mount-point] Ein anderer Datenträger im Ordner
         [hardlink] Ein harter Link auf eine Datei außerhalb des Ordners
         [unreadable] Nicht lesbar

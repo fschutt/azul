@@ -778,6 +778,8 @@ azdrive-sync-problem = { $code ->
         [type-conflict] A file here, a folder on the drive (or the other way round)
         [through-link] Inside a symlink: skipped for safety
         [link-refused] A link or a shortcut that leads to another place (stays on the drive)
+        [repository-settings] Settings and hooks of this repository stay on the drive. They can start programs.
+        [repository-held] This git repository is not complete here
         [mount-point] Another disk inside the folder
         [hardlink] A hard link to a file outside the folder
         [unreadable] Can't be read

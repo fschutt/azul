@@ -204,7 +204,7 @@ fn the_other_languages_have_their_cases() {
 
 /// Prints a register of what is there now, with the rows of the register that is there: to begin with, or after a finder has changed.
 #[test]
-#[ignore = "it prints; start it by hand"]
+#[cfg_attr(not(feature = "tests-by-hand"), ignore = "it prints the register; start it by hand")]
 fn print_the_register() {
     let text = std::fs::read_to_string(workspace().join(REGISTER.file)).unwrap_or_default();
     let register = Register::parse(&text).unwrap_or_else(|wrong| panic!("{}: {wrong}", REGISTER.file));
@@ -220,7 +220,7 @@ fn print_the_register() {
 
 /// Writes lower numbers into the register, and takes out the files that have no such place any more. It never writes a higher number.
 #[test]
-#[ignore = "it changes shell_text.txt; start it by hand after a place has gone"]
+#[cfg_attr(not(feature = "tests-by-hand"), ignore = "it changes shell_text.txt; start it by hand after a place has gone")]
 fn write_the_lower_numbers() {
     REGISTER.write_the_lower_numbers();
 }

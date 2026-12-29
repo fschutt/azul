@@ -91,6 +91,8 @@ impl From<Code> for SyncProblemCode {
         Code::TypeConflict => SyncProblemCode::TypeConflict,
         Code::ThroughLink => SyncProblemCode::ThroughLink,
         Code::LinkRefused => SyncProblemCode::LinkRefused,
+        // The C API has no code of its own for them, and the sentence says it.
+        Code::RepositorySettings | Code::RepositoryHeld => SyncProblemCode::Other,
         Code::MountPoint => SyncProblemCode::MountPoint,
         Code::Hardlink => SyncProblemCode::Hardlink,
         Code::Unreadable => SyncProblemCode::Unreadable,

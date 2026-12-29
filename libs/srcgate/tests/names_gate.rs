@@ -921,6 +921,19 @@ const ALLOWED: &[Allow] = &[
          synced name (ARCH29 C6c)",
     ),
     Allow::exactly(
+        "libs/cloud-kit/src/sync/repositories.rs",
+        WALK_EXISTING,
+        1,
+        "author_here: the `config` of a repository on this disk, read to tell whether a pass wrote it (S0616)",
+    ),
+    Allow::exactly(
+        "libs/cloud-kit/src/sync/repositories.rs",
+        MAKE_PARENT_OF,
+        1,
+        "settle: our own `config`, `objects` and `refs` in a repository that a pass brings, made after the rows of a \
+         synced name (S0616)",
+    ),
+    Allow::exactly(
         "libs/cloud-kit/src/sync/guard.rs",
         WALK_EXISTING,
         1,

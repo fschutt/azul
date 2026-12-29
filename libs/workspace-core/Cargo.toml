@@ -77,6 +77,9 @@ real-sshd-tests = []
 # Enables the test that checks passwords with PAM of this computer (`pam_of_this_computer_answers`). It enters a wrong password, which the
 # system counts as a failed login. Off by default.
 real-pam-tests = []
+# The tests that a person starts by name: one changes the key files of the server it runs on and has to be root (`on_this_server_as_root`), one writes
+# the scripts of a mail server into a folder (`the_scripts_of_an_install_as_files`). Off, they are ignored.
+tests-by-hand = []
 russh = ["dep:russh", "dep:tokio", "dep:ssh-key"]
 
 [dev-dependencies]

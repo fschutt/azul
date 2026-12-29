@@ -77,6 +77,8 @@ libc = "0.2"
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).
 azlin-storage = { path = "../storage", features = ["testing"] }
+# Repositories with settings and hooks that start a program (sync_cascade.rs), with the git of the machine.
+azlin-foreign-folder = { path = "../foreign-folder", features = ["testing"] }
 # The tests resolve the token server through the layers (file, environment, switches) with an
 # environment of their own; a shipped build takes the token server from its constants alone
 # (azul_appkit_config::anchors).
