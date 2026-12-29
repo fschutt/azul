@@ -248,13 +248,19 @@ fn a_head_has_one_form() {
 
 #[test]
 fn a_note_comes_back_as_it_was_and_a_damaged_one_does_not() {
-    let guest = Person::guest(4, 6, 12).unwrap();
     let mut world = World::new();
-    world.people.let_in(&guest, 0);
-    let mut body = world.log.change(&guest);
-    body.position = at(3, 9);
-    let entry = world.log.add(&guest, &body).unwrap();
-    let note = world.taken(&entry).remember();
+    let first = world.anna_writes(1);
+    let first = world.taken(&first).remember();
+    let mut newest = None;
+    for (person, account, place) in [(4, 6, 12), (4, 6, 14), (5, 8, 3)] {
+        let guest = Person::guest(person, account, place).unwrap();
+        world.people.let_in(&guest, 0);
+        let mut body = world.log.change(&guest);
+        body.position = at(3, 9);
+        newest = Some(world.log.add(&guest, &body).unwrap());
+    }
+    let newest = world.taken(&newest.unwrap());
+    let note = world.walk(&first, &newest, |walk| walk.remember()).unwrap();
     let bytes = note.to_bytes();
     assert_eq!(Remembered::from_bytes(&bytes).as_ref(), Ok(&note));
     for end in 0..bytes.len() {

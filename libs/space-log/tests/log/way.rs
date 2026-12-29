@@ -5,8 +5,8 @@ use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_space_log::testkit::{at, Person};
 use azlin_space_log::walk::to_list;
 use azlin_space_log::{
-    goes_on, part, Checked, Entries, EntryRef, GoesOn, Kind, Next, NotTaken, Ours, Part, Place,
-    Refusal, Remembered, Sealed, Step, Unknown, UpTo, Walk,
+    goes_on, part, Body, Checked, Entries, EntryRef, GoesOn, Kind, Next, NotTaken, Ours, Part,
+    Parting, Place, Refusal, Remembered, Sealed, Step, Unknown, UpTo, Walk,
 };
 
 use crate::world::{number, restored_to, second_key, World, SPACE};
@@ -30,6 +30,33 @@ impl World {
             }
             with(&walk)
         })
+    }
+
+    /// What the device writes down when it goes on from where the two part.
+    fn note_after_parting(&self, ours: &Remembered, theirs: &Checked) -> Option<Remembered> {
+        self.in_space(|space| {
+            let mut parting = Parting::new(space, ours, theirs);
+            while let Step::Open(entry) = parting.step() {
+                let opened = self.log.opened(&entry);
+                parting.give(opened.as_ref().map(Vec::as_slice));
+            }
+            parting.remember()
+        })
+    }
+
+    /// A guest writes on top of the newest entry, after a hand was put to the change.
+    fn guest_writes(&mut self, guest: &Person, change: impl FnOnce(&mut Body)) -> EntryRef {
+        self.people.let_in(guest, 0);
+        let mut body = self.log.change(guest);
+        change(&mut body);
+        self.log.add(guest, &body).unwrap()
+    }
+
+    /// The newest entry, as a head shows it after so many restores.
+    fn newest_after(&self, restores: u64) -> Checked {
+        let entry = self.log.newest().unwrap();
+        let head = self.head(entry.number().get(), restores, entry);
+        self.look_at(&head).unwrap().entry().clone()
     }
 
     /// Anna writes a checkpoint that lists everything after `start`.
@@ -488,6 +515,7 @@ fn a_restore_is_no_reason_for_a_history_that_does_not_go_on_from_it() {
     let third = world.anna_writes(2);
     let fifth = world.anna_writes(2);
     let ours = world.taken(&fifth).remember();
+    let stands_on_the_first = world.taken(&first).remember();
     world.restores.push(restored_to(SPACE, 1, &third));
     world.log.go_back_to(&first);
     let write = |world: &mut World, at: u64, kind: Option<Kind>| {
@@ -500,13 +528,52 @@ fn a_restore_is_no_reason_for_a_history_that_does_not_go_on_from_it() {
         })
     };
     let false_one = write(&mut world, 8, None);
-    let hides_it = write(
+    write(
         &mut world,
         9,
         Some(checkpoint(&first, vec![false_one.hash()])),
     );
-    let head = world.head(9, 1, &hides_it);
-    let theirs = world.look_at(&head).unwrap().entry().clone();
+    let theirs = world.newest_after(1);
+    assert_eq!(world.goes_on(&ours, &theirs), GoesOn::No);
+    // The list of the checkpoint leaves out the entry that the signed restore names. A computer that stands on entry 1 sees that too.
+    let left_out = Refusal::NotOnTheRestored {
+        number: number(9),
+        epoch: RestoreEpoch::new(1),
+        set_back_to: UpTo::Entry(third.point),
+    };
+    assert_eq!(world.part(&ours, &theirs), Err(left_out.into()));
+    assert_eq!(
+        world.goes_on(&stands_on_the_first, &theirs),
+        GoesOn::Refused(left_out)
+    );
+}
+
+/// The same with two restores. The list has the entry that the second one names, and leaves out the one of the first. For what lies in
+/// between there is only the word of the one who made the checkpoint, so the computer on entry 5 finds another history than its own.
+#[test]
+fn a_second_restore_is_no_reason_for_a_history_that_leaves_out_the_first() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let third = world.anna_writes(2);
+    let fifth = world.anna_writes(2);
+    let ours = world.taken(&fifth).remember();
+    world.log.go_back_to(&first);
+    let write = |world: &mut World, at: u64, epoch: u64, kind: Option<Kind>| {
+        world.anna_writes_with(|body| {
+            body.number = number(at);
+            body.restore_epoch = RestoreEpoch::new(epoch);
+            if let Some(kind) = kind {
+                body.kind = kind;
+            }
+        })
+    };
+    let false_one = write(&mut world, 7, 1, None);
+    let on_top = write(&mut world, 8, 1, None);
+    let listed = vec![false_one.hash(), on_top.hash()];
+    write(&mut world, 12, 2, Some(checkpoint(&first, listed)));
+    world.restores.push(restored_to(SPACE, 1, &third));
+    world.restores.push(restored_to(SPACE, 2, &on_top));
+    let theirs = world.newest_after(2);
     assert_eq!(world.goes_on(&ours, &theirs), GoesOn::No);
     let part = world.part(&ours, &theirs).unwrap();
     assert_eq!(part.common.unwrap().entry(), &first);
@@ -561,6 +628,143 @@ fn a_place_that_only_a_lost_entry_has_named_does_not_count() {
     let theirs = world.look_at(&head).unwrap().entry().clone();
     let epoch = RestoreEpoch::new(1);
     assert_eq!(world.goes_on(&ours, &theirs), GoesOn::SetBack { epoch });
+}
+
+/// The guest's account has taken out the old laptop, which stands at place 11 of its log. Entry 2 names place 12, so everybody knows.
+/// Entry 4 names place 14. The storage is set back to entry 3, and now the old laptop tries again.
+#[test]
+fn a_restore_does_not_let_a_guests_old_device_back_in() {
+    let mut world = World::new();
+    let new_laptop = Person::guest(4, 6, 12).unwrap();
+    let old_laptop = Person::guest(5, 6, 11).unwrap();
+    let first = world.anna_writes(1);
+    world.guest_writes(&new_laptop, |_| {});
+    let third = world.anna_writes(1);
+    let lost = world.guest_writes(&Person::guest(4, 6, 14).unwrap(), |_| {});
+    let (first, lost) = (world.taken(&first).remember(), world.taken(&lost));
+    let ours = world.walk(&first, &lost, |walk| walk.remember()).unwrap();
+
+    world.restores.push(restored_to(SPACE, 1, &third));
+    let epoch = RestoreEpoch::new(1);
+    let after_the_restore = |at: u64| {
+        move |body: &mut Body| {
+            body.number = number(at);
+            body.restore_epoch = epoch;
+        }
+    };
+    let fell = |at: u64, before: u64| Refusal::GuestFell {
+        number: number(at),
+        named: azlin_seams::ChainSeq::new(11),
+        before: azlin_seams::ChainSeq::new(before),
+    };
+    world.log.go_back_to(&third);
+    world.guest_writes(&old_laptop, after_the_restore(6));
+    let by_the_old = world.newest_after(1);
+    assert_eq!(world.goes_on(&ours, &by_the_old), GoesOn::SetBack { epoch });
+    assert_eq!(world.part(&ours, &by_the_old), Err(fell(6, 12).into()));
+    assert_eq!(world.note_after_parting(&ours, &by_the_old), None);
+
+    // Only the lost entry has named place 14. An entry with place 13 is as good here as on every other computer.
+    world.log.go_back_to(&third);
+    let one_more = Person::guest(6, 6, 13).unwrap();
+    world.guest_writes(&one_more, after_the_restore(6));
+    let by_one_more = world.newest_after(1);
+    assert_eq!(
+        world.goes_on(&ours, &by_one_more),
+        GoesOn::SetBack { epoch }
+    );
+    let note = world.note_after_parting(&ours, &by_one_more).unwrap();
+    assert_eq!(note.entry(), by_one_more.entry());
+    world.guest_writes(&old_laptop, |body| body.restore_epoch = epoch);
+    let by_the_old = world.newest_after(1);
+    let refused = GoesOn::Refused(fell(7, 13));
+    assert_eq!(world.goes_on(&note, &by_the_old), refused);
+}
+
+/// Restore 1 goes back to entry 2, and restore 2 brings a better copy with four entries. The entry with place 12 was lost once and is there
+/// again, so the place counts again.
+#[test]
+fn a_place_that_a_second_restore_brings_back_counts() {
+    let mut world = World::new();
+    let old_laptop = Person::guest(5, 6, 11).unwrap();
+    let first = world.anna_writes(1);
+    let second = world.anna_writes(1);
+    world.guest_writes(&Person::guest(4, 6, 12).unwrap(), |_| {});
+    let fourth = world.anna_writes(1);
+    let (first, newest) = (world.taken(&first).remember(), world.taken(&fourth));
+    let ours = world.walk(&first, &newest, |walk| walk.remember()).unwrap();
+    world.restores.push(restored_to(SPACE, 1, &second));
+    world.restores.push(restored_to(SPACE, 2, &fourth));
+    world.guest_writes(&old_laptop, |body| {
+        body.number = number(7);
+        body.restore_epoch = RestoreEpoch::new(2);
+    });
+    let by_the_old = world.newest_after(2);
+    let fell = Refusal::GuestFell {
+        number: number(7),
+        named: azlin_seams::ChainSeq::new(11),
+        before: azlin_seams::ChainSeq::new(12),
+    };
+    assert_eq!(world.goes_on(&ours, &by_the_old), GoesOn::Refused(fell));
+}
+
+/// This computer has taken an entry of Bob that does not count, and goes on from the one before it. What the entries up to there have said
+/// about the guest's account stays true.
+#[test]
+fn a_false_entry_does_not_let_a_guests_old_device_back_in() {
+    let mut world = World::new();
+    let new_laptop = Person::guest(4, 6, 12).unwrap();
+    let old_laptop = Person::guest(5, 6, 11).unwrap();
+    let first = world.anna_writes(1);
+    let by_the_new = world.guest_writes(&new_laptop, |_| {});
+    let false_one = world.bob_writes_with(|body| body.position = at(5, 0));
+    let (first, false_one) = (world.taken(&first).remember(), world.taken(&false_one));
+    let ours = world
+        .walk(&first, &false_one, |walk| walk.remember())
+        .unwrap();
+    world.log.go_back_to(&by_the_new);
+    let true_one = world.anna_writes(1);
+    world.bob_is_out_and_the_new_key_names(&true_one);
+    let true_one = world.taken(&true_one);
+    let fell = |at: u64| Refusal::GuestFell {
+        number: number(at),
+        named: azlin_seams::ChainSeq::new(11),
+        before: azlin_seams::ChainSeq::new(12),
+    };
+
+    assert!(matches!(
+        world.goes_on(&ours, &true_one),
+        GoesOn::OursFell(_)
+    ));
+    let note = world.note_after_parting(&ours, &true_one).unwrap();
+    assert_eq!(note.entry(), true_one.entry());
+    let by_the_old = world.guest_writes(&old_laptop, |_| {});
+    let by_the_old = world.taken(&by_the_old);
+    assert_eq!(world.goes_on(&note, &by_the_old), GoesOn::Refused(fell(4)));
+    // Also when the storage shows the entry of the old laptop at once.
+    assert_eq!(world.part(&ours, &by_the_old), Err(fell(4).into()));
+}
+
+/// A guest's laptop has read its account's log up to place 14, and a server shows the entry of this laptop to one computer only. Everybody
+/// else goes on with another entry 2, and a manager names that history. There the guest's other laptop names place 13. Nobody but this
+/// computer has ever seen the 14, so it must not refuse the 13.
+#[test]
+fn a_place_that_only_a_false_entry_has_named_does_not_count() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let beside = world.guest_writes(&Person::guest(4, 6, 14).unwrap(), |_| {});
+    let ours = world.taken(&beside).remember();
+    world.log.go_back_to(&first);
+    let named = world.anna_writes(2);
+    world.people.new_key(second_key(UpTo::Entry(named.point)));
+    let by_the_other = world.guest_writes(&Person::guest(5, 6, 13).unwrap(), |_| {});
+    let theirs = world.taken(&by_the_other);
+    let fell = Refusal::OtherHistory { number: number(2) };
+    assert_eq!(world.goes_on(&ours, &theirs), GoesOn::OursFell(fell));
+    let part = world.part(&ours, &theirs).unwrap();
+    assert_eq!(part.common.unwrap().entry(), &first);
+    assert_eq!(part.ours, Ours::Fell(fell));
+    assert!(world.note_after_parting(&ours, &theirs).is_some());
 }
 
 /// Two computers write into a shared folder at the same moment. A third entry brings both together, and both computers go on from there.

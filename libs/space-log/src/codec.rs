@@ -16,10 +16,11 @@ use crate::body::{
     MOST_PACKS,
 };
 use crate::check::{NotTaken, Refusal, Unknown};
+use crate::guests::{GuestPlace, GuestPlaces, MOST_GUESTS, MOST_PLACES};
 use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
 use crate::origins::{Page, MOST_PAGES};
 use crate::versions::{ListFault, VersionId, MOST_VERSIONS};
-use crate::walk::{Remembered, MOST_GUESTS};
+use crate::walk::Remembered;
 
 /// The form of an entry, of a list and of a table that this program writes.
 const FORM: u64 = 1;
@@ -45,12 +46,13 @@ const HEAD: Limits = Limits {
     max_text: 64,
 };
 
-/// The note of a device about the last entry that it took, with the places of up to [`MOST_GUESTS`] accounts.
+/// The note of a device about the last entry that it took, with up to [`MOST_PLACES`] places for each of [`MOST_GUESTS`] accounts. A place
+/// takes four items and at most 36 bytes, and the rest less than a thousand bytes.
 const NOTE: Limits = Limits {
-    max_input: 64 * 1024,
+    max_input: 256 * 1024,
     max_depth: 4,
-    max_items: 2_048,
-    max_total_items: 8_192,
+    max_items: (MOST_GUESTS * MOST_PLACES) as u32,
+    max_total_items: 20_480,
     max_text: 64,
 };
 
@@ -205,8 +207,12 @@ pub(crate) fn write_head_value(entry: &EntryRef) -> Vec<u8> {
 }
 
 pub(crate) fn write_remembered(last: &Remembered) -> Vec<u8> {
-    let guest = |(account, log): (&AccountId, &ChainSeq)| {
-        Value::Array(vec![bytes(account.as_bytes()), Value::Uint(log.get())])
+    let guest = |(account, place): (&AccountId, &GuestPlace)| {
+        Value::Array(vec![
+            bytes(account.as_bytes()),
+            Value::Uint(place.log.get()),
+            Value::Uint(place.named_by.get()),
+        ])
     };
     let value = Value::Array(vec![
         Value::Uint(FORM),
@@ -475,23 +481,23 @@ pub(crate) fn read_remembered(bytes: &[u8]) -> Result<Remembered, Unknown> {
         let [Value::Uint(FORM), entry, by, at, restore_epoch, guests] = list(&value)? else {
             return Err(Unreadable);
         };
-        let guest = |value: &Value| {
-            let [account, log] = list(value)? else {
+        let mut places = GuestPlaces::default();
+        for value in list(guests)? {
+            let [account, log, named_by] = list(value)? else {
                 return Err(Unreadable);
             };
-            let account = AccountId::from_bytes(exactly(account)?);
-            Ok((account, ChainSeq::new(number(log)?)))
-        };
+            let place = GuestPlace {
+                log: ChainSeq::new(number(log)?),
+                named_by: EntryNumber::new(number(named_by)?).ok_or(Unreadable)?,
+            };
+            places.note(AccountId::from_bytes(exactly(account)?), place);
+        }
         Ok(Remembered {
             entry: entry_ref(entry)?,
             author: author(by)?,
             position: position(at)?,
             restore_epoch: RestoreEpoch::new(number(restore_epoch)?),
-            guests: list(guests)?
-                .iter()
-                .take(MOST_GUESTS)
-                .map(guest)
-                .collect::<Part<_>>()?,
+            guests: places,
         })
     };
     read(bytes).map_err(|_| Unknown::Note)

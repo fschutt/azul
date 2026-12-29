@@ -14,19 +14,18 @@ use std::collections::BTreeMap;
 use azlin_known::Read;
 use azlin_seams::{AccountId, ChainSeq, Hash48, RestoreEpoch};
 
-use crate::body::{Author, Body, Home, Kind, Position};
+use crate::body::{Author, Body, Kind, Position};
 use crate::check::{
     check_named, history_is_named, still_counts, Checked, Claim, NotTaken, Refusal, Unknown,
 };
 use crate::codec;
-use crate::names::{EntryNumber, EntryRef, LogPoint};
+use crate::guests::GuestPlaces;
+pub use crate::guests::{MOST_GUESTS, MOST_PLACES};
+use crate::names::{EntryNumber, EntryRef, LogPoint, UpTo};
 use crate::space::{Cut, Place, Space};
 
 /// The most entries that one walk opens. With checkpoints that is a history of many millions of entries.
 pub const MOST_OPENED: usize = 16_384;
-
-/// The most accounts of guests whose places a device keeps. It takes entries of further ones and does not notice when their place falls.
-pub const MOST_GUESTS: usize = 1_024;
 
 /// What a device writes down about the last entry that it took. It lies on the device, so nobody else can change it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,8 +34,8 @@ pub struct Remembered {
     pub(crate) author: Author,
     pub(crate) position: Position,
     pub(crate) restore_epoch: RestoreEpoch,
-    /// For each account of a guest, the newest place of its own team log that an entry has named.
-    pub(crate) guests: BTreeMap<AccountId, ChainSeq>,
+    /// The places that guests have named in the logs of their own accounts.
+    pub(crate) guests: GuestPlaces,
 }
 
 impl Checked {
@@ -45,22 +44,14 @@ impl Checked {
     #[must_use]
     pub fn remember(&self) -> Remembered {
         let body = self.body();
+        let mut guests = GuestPlaces::default();
+        guests.note_entry(body);
         Remembered {
             entry: *self.entry(),
             author: body.author,
             position: body.position,
             restore_epoch: body.restore_epoch,
-            guests: body.author.guest_place().into_iter().collect(),
-        }
-    }
-}
-
-impl Author {
-    /// The account of a guest and the place that he names in its team log.
-    fn guest_place(&self) -> Option<(AccountId, ChainSeq)> {
-        match self.home {
-            Home::Here => None,
-            Home::Elsewhere { account, log } => Some((account, log)),
+            guests,
         }
     }
 }
@@ -126,7 +117,8 @@ pub enum GoesOn {
     /// which entry on this device has something that the storage has lost, and the program offers it again.
     ///
     /// Whether that entry still counts is not asked. After a restore of a whole server the signed lists are shorter too: at the place that
-    /// the entry names stands nothing now, and later something else.
+    /// the entry names stands nothing now, and later something else. Whether a guest has gone back in the log of his account is said by
+    /// [`crate::part()`], which knows how far the notes of this device still count.
     SetBack {
         /// The number of the restore.
         epoch: RestoreEpoch,
@@ -178,7 +170,10 @@ enum Named {
     /// As the entry before it.
     Before { with_a_gap: bool },
     /// In the list of a checkpoint. What lies in between was checked by the one who made the checkpoint.
-    InAList,
+    InAList {
+        /// The entry that the restore of the checkpoint's epoch names, when the list does not have it.
+        misses: Option<UpTo>,
+    },
 }
 
 /// What an entry says about itself, as far as it counts for the ones around it.
@@ -222,7 +217,16 @@ impl Link {
                 before: earlier.number.get(),
                 number: later.number,
             }),
-            Named::Before { .. } | Named::InAList => Ok(()),
+            // Between the two the storage was set back. The entries after that go on from the one that the restore names, so an honest list
+            // has it.
+            Named::InAList {
+                misses: Some(set_back_to),
+            } if restored => Err(Refusal::NotOnTheRestored {
+                number: later.number,
+                epoch: later.restore_epoch,
+                set_back_to,
+            }),
+            Named::Before { .. } | Named::InAList { .. } => Ok(()),
         }
     }
 }
@@ -240,12 +244,17 @@ fn before(body: &Body) -> impl Iterator<Item = (EntryRef, Link)> + '_ {
 
 /// The entries from which the way back goes on, each with what the body says about it: the ones before it, or the start of a checkpoint's
 /// list.
-pub(crate) fn named_by(body: &Body) -> Vec<(EntryRef, Link)> {
+pub(crate) fn named_by(body: &Body, space: &Space<'_>) -> Vec<(EntryRef, Link)> {
     match &body.kind {
-        Kind::Checkpoint { start, .. } => {
+        Kind::Checkpoint { start, listed, .. } => {
+            let set_back_to = space.set_back_by(body.restore_epoch);
+            let misses = set_back_to.filter(|end| match end {
+                UpTo::Entry(end) => start.point != *end && !listed.contains(&end.hash),
+                UpTo::Nothing => true,
+            });
             let link = Link {
                 later: Facts::of(body),
-                named: Named::InAList,
+                named: Named::InAList { misses },
             };
             vec![(*start, link)]
         }
@@ -320,6 +329,22 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// The answer when ours was met: yes, unless an entry on the way names an earlier place of a guest than this device had noted.
+    ///
+    /// What it noted counts only here. When ours is not in the history, the entry that named the later place can be false or lost. Then all
+    /// other devices take an earlier one, and a device that held on to the later one would refuse the space for ever.
+    /// [`crate::Parting`] finds out which places are left.
+    fn goes_on_from_ours(&self) -> GoesOn {
+        match self.space.place {
+            Place::AtTheSameTime => GoesOn::Yes,
+            Place::OneAfterTheOther => {
+                let mut bodies = self.way.iter().map(Checked::body);
+                let falls = bodies.find_map(|body| self.from.guests.check(body).err());
+                falls.map_or(GoesOn::Yes, GoesOn::Refused)
+            }
+        }
+    }
+
     /// What it needs next. Until [`Walk::give`] is called the answer stays the same.
     pub fn step(&mut self) -> Step<GoesOn> {
         if let Some(answer) = self.answer {
@@ -347,9 +372,11 @@ impl<'a> Walk<'a> {
             return Step::Open(entry);
         }
         let answer = match (self.met, self.set_back) {
-            (true, None) => GoesOn::Yes,
+            (true, None) => self.goes_on_from_ours(),
             // It is in the copy, and so are the lists as far as it names them.
-            (true, Some(_)) => self.ours_falls().unwrap_or(GoesOn::Yes),
+            (true, Some(_)) => self
+                .ours_falls()
+                .unwrap_or_else(|| self.goes_on_from_ours()),
             (false, Some(epoch)) if self.unseen.is_empty() => GoesOn::SetBack { epoch },
             (false, Some(_) | None) => self.not_met(),
         };
@@ -383,26 +410,19 @@ impl<'a> Walk<'a> {
             .any(|entry| entry.entry().point == *point || entry.lists(point))
     }
 
-    /// What the device writes down when it takes the new entry; `None` when the answer was not [`GoesOn::Yes`].
+    /// What the device writes down when it takes the new entry; `None` when the answer was not [`GoesOn::Yes`]. Without its last entry in
+    /// the history the note comes from [`crate::Parting::remember`].
     #[must_use]
     pub fn remember(&self) -> Option<Remembered> {
         let (Some(GoesOn::Yes), Some(newest)) = (self.answer, self.way.first()) else {
             return None;
         };
         let mut last = newest.remember();
-        let mut guests = match self.set_back {
-            None => self.from.guests.clone(),
-            Some(_) => BTreeMap::new(),
-        };
-        // The way begins with the newest entry, so the last one that is put in here has to be that one.
+        last.guests = self.from.guests.clone();
+        // The way begins with the newest entry.
         for entry in self.way.iter().rev() {
-            if let Some((account, log)) = entry.body().author.guest_place() {
-                if guests.len() < MOST_GUESTS || guests.contains_key(&account) {
-                    guests.insert(account, log);
-                }
-            }
+            last.guests.note_entry(entry.body());
         }
-        last.guests = guests;
         Some(last)
     }
 
@@ -460,40 +480,29 @@ impl<'a> Walk<'a> {
             // Also when this is a checkpoint: what ours says is known without a look into the storage.
             self.meet(&[link])?;
             self.want_all(
-                named_by(entry.body())
+                named_by(entry.body(), &self.space)
                     .into_iter()
                     .filter(|(at, _)| at.point != ours),
             );
         } else if entry.lists(&ours) {
-            for (_, link) in named_by(entry.body()) {
+            for (_, link) in named_by(entry.body(), &self.space) {
                 self.meet(&[link])?;
             }
         } else {
-            self.want_all(named_by(entry.body()));
+            self.want_all(named_by(entry.body(), &self.space));
         }
         self.way.push(entry);
         Ok(())
     }
 
-    /// The place that a guest names in the log of his own account does not fall either, among the entries of that account. Where entries
-    /// can stand side by side the numbers do not say which one is later, so there nothing is compared.
+    /// The place that a guest names in the log of his own account does not fall either, among the entries of that account on the way. Where
+    /// entries can stand side by side the numbers do not say which one is later, so there nothing is compared.
     fn guest(&mut self, body: &Body) -> Result<(), Refusal> {
         let Some((account, log)) = body.author.guest_place() else {
             return Ok(());
         };
         if self.space.place == Place::AtTheSameTime {
             return Ok(());
-        }
-        // The places that this device has seen say nothing after a restore. The entry that named the later place can be lost, and then all
-        // others take an earlier one. That goes for the restore of this one space too, where the logs of the guests' accounts stay.
-        let is_new = body.number > self.from.entry.number() && self.set_back.is_none();
-        let known = self.from.guests.get(&account);
-        if let Some(known) = known.filter(|known| is_new && log < **known) {
-            return Err(Refusal::GuestFell {
-                number: body.number,
-                named: log,
-                before: *known,
-            });
         }
         if let Some((later, number)) = self.guests.insert(account, (log, body.number)) {
             if later < log {

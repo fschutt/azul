@@ -3706,7 +3706,8 @@ that entry (`azlin-space-entry-v1`, suite 3).
   entry of the copy. A head or an entry that leaves out more is refused. Otherwise one false number near the highest one
   there is would be the last entry that the space ever gets.
 - The first entry after a restore stands on the entry that the signed record names (2.17). One that stands on another is
-  refused. Otherwise a member and a hacked server could leave out changes under cover of a true restore.
+  refused. Otherwise a member and a hacked server could leave out changes under cover of a true restore. A checkpoint
+  whose list reaches back over the restore has to list that entry too, or begin at it.
 - An entry names, by length and sum, a sealed list of the versions of files that it brought. A version is the SHA-384
   hash of its pointer (5.7).
 - Compactions and checkpoints name a sealed table. It says for every version that the space keeps which entry brought
@@ -3953,6 +3954,10 @@ of band (through another channel; exists: `azlin-contact:`).
   says which devices it has. When the guest's account removes a device, entries that this device signs under an older
   place of that team log still count in the space. That ends when another entry of the same account names a newer place,
   or when the owner of the space ends the guest's grant.
+  - A device notes each newer place together with the entry that named it. After a restore the places up to the newest
+    entry that both have stay, and later ones are forgotten. Example: entry 88 names place 25, entry 91 names place 26,
+    and the storage is set back to entry 90. A removed device that names place 10 is still refused. An honest one that
+    names 25 is taken, because nobody else knows of the 26.
 
 ### 5.13 Sync: events, watch, push, append logs, peers
 

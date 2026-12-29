@@ -202,8 +202,8 @@ pub enum Refusal {
         /// The number of the entry that was shown.
         shown: EntryNumber,
     },
-    /// The first entry after a restore stands on the one that the signed restore names. This one stands on another, so the entries between
-    /// the two would be gone, and the log would say that they never were there.
+    /// The first entry after a restore stands on the one that the signed restore names. This one stands on another, or it is a checkpoint
+    /// and its list leaves that one out. So entries would be gone, and the log would say that they never were there.
     #[error("entry {number} was made after the announced restore {epoch}, and does not stand on {set_back_to}, which that restore names")]
     NotOnTheRestored {
         /// The number of the entry.
