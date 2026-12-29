@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/keys/holder.rs b/iso/crates/azlin-registry/src/keys/holder.rs
 --- a/iso/crates/azlin-registry/src/keys/holder.rs
 +++ b/iso/crates/azlin-registry/src/keys/holder.rs
-@@ -278,7 +278,7 @@
+@@ -279,7 +279,7 @@
          return Err(KeyError::NotAVoter);
      }
      let pin = pins.pin(kind);

@@ -687,7 +687,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     its disk before the entry counts as applied, and before a snapshot counts as installed. A server without them opens
     no key and lets nobody in. One that an older map named already does not take them from the map again, because the
     map's numbers are behind the log's; the operator is told.
-  - **A key is sealed only to a server that the newest map names in `meta_eligible`** and that was not removed. The
+  - **A key is sealed only to a server that may vote by the newest map** (`ClusterMap::eligible()`): a member that was
+    not removed and that `meta_eligible` names. An empty `meta_eligible` means that every member may vote. The
     registry's own list of voters does not decide this, because it goes back with the database.
   - **After a restore** the leader writes the anchors of the newest map first, then the list of voters, then it makes a
     new key. While the registry has the anchors of an older map than a server has seen, that server opens no key and

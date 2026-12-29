@@ -95,11 +95,12 @@ pub enum HolderError {
 ///
 /// An implementation keeps three rules.
 ///
-/// - It seals only to a server that the NEWEST signed cluster map it has seen names as a member and in
-///   `meta_eligible`. Any other is [`HolderError::UnknownVoter`]. The registry's list of voters does not decide
-///   this: it goes back with the database. An example: server 3 was removed, the database is restored from
-///   last week's copy, and its list has server 3 again. The map still has a row of server 3 with its key, so
-///   "the map has a key of it" is not enough either.
+/// - It seals only to a server that `ClusterMap::eligible()` gives for the NEWEST signed map it has seen. Any
+///   other is [`HolderError::UnknownVoter`]. It does not compare with the list `meta_eligible` itself: an empty
+///   list means that every member may vote, and that is the usual case. The registry's list of voters does not
+///   decide this either: it goes back with the database. An example: server 3 was removed, the database is
+///   restored from last week's copy, and its list has server 3 again. The map still has a row of server 3 with
+///   its key, so "the map has a key of it" is not enough.
 /// - The key it seals to is the server's in that map. It never comes from the caller or from a database.
 /// - [`SealLabel::to_bytes`] is bound into every seal.
 ///
