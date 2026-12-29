@@ -534,6 +534,8 @@ fn every_platform_with_a_touch_screen_tells_the_first_finger_here() {
                 );
             }
             assert!(code.contains("first_finger::the_button_is_lost("));
+            // A pan can end without a word from Windows: the finger that lands next is alone all the same.
+            assert!(code.contains(".first_touch_down("));
             // One finger is one press for the gestures: every sample of the mouse goes through the method that asks.
             assert!(code.contains("first_finger::is_recorded_as_a_finger("));
             assert_eq!(

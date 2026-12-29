@@ -1505,6 +1505,26 @@ impl GestureAndDragManager {
         self.touch_sessions.insert(touch_id, session_id);
     }
 
+    /// The first finger lands: the system says that no other is down. A touch that is still open belongs to a finger whose end
+    /// nobody told, and would be the second finger of a pinch or a turn. It is cancelled.
+    pub fn first_touch_down(
+        &mut self,
+        touch_id: u64,
+        position: LogicalPosition,
+        timestamp: CoreInstant,
+        window_position: WindowPosition,
+        screen_position: LogicalPosition,
+    ) {
+        self.touch_cancel_all();
+        self.touch_down(
+            touch_id,
+            position,
+            timestamp,
+            window_position,
+            screen_position,
+        );
+    }
+
     /// A finger moved: record into ITS OWN session — never `last_mut()`,
     /// two concurrent fingers must not interleave into one session (that
     /// would corrupt both the drag heuristics and pinch/rotate distances).
@@ -4170,6 +4190,33 @@ mod autotest_generated {
         assert!(m.touch_sessions.is_empty());
         assert!(m.input_sessions.iter().all(|s| s.ended));
         assert!(!m.touch_move(1, pos(0.0, 0.0), ts(9), pos(0.0, 0.0)));
+    }
+
+    /// A pan whose end nobody told, and then one finger that moves: it zooms and turns nothing. Two fingers still do.
+    ///
+    /// Mutation: `touch_down` for the first finger: it makes a pair with the one that is long gone.
+    #[test]
+    fn a_finger_whose_end_nobody_told_is_no_second_finger() {
+        let land = |m: &mut GestureAndDragManager, id: u64, x: f32, at: u64, first: bool| {
+            let (at, unset) = (ts(at), WindowPosition::Uninitialized);
+            if first {
+                m.first_touch_down(id, pos(x, 0.0), at, unset, pos(x, 0.0));
+            } else {
+                m.touch_down(id, pos(x, 0.0), at, unset, pos(x, 0.0));
+            }
+        };
+        let mut m = GestureAndDragManager::new();
+        land(&mut m, 7, 0.0, 0, true);
+        assert!(m.touch_move(7, pos(40.0, 0.0), ts(10), pos(40.0, 0.0)));
+
+        land(&mut m, 8, 100.0, 20, true);
+        assert!(m.touch_move(8, pos(200.0, 60.0), ts(30), pos(200.0, 60.0)));
+        assert!(m.detect_pinch().is_none(), "one finger zooms nothing");
+        assert!(m.detect_rotation().is_none(), "one finger turns nothing");
+
+        land(&mut m, 9, 0.0, 40, false);
+        assert!(m.touch_move(9, pos(-200.0, 0.0), ts(50), pos(-200.0, 0.0)));
+        assert!(m.detect_pinch().is_some(), "premise: two fingers zoom");
     }
 
     /// A fast finger that the system takes away: the release that follows is no swipe. The same finger that lifts is one.

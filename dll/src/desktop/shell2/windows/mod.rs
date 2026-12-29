@@ -3415,8 +3415,8 @@ impl Win32Window {
     /// Returns `true` if input state changed so the caller runs a state-diff pass.
     unsafe fn feed_pointer(&mut self, hwnd: HWND, pointer_id: u32, phase: TouchPhase) -> bool {
         use winapi::um::winuser::{
-            PEN_FLAG_BARREL, PEN_FLAG_ERASER, POINTER_FLAG_INCONTACT, POINTER_PEN_INFO,
-            POINTER_TOUCH_INFO, PT_PEN, PT_TOUCH,
+            PEN_FLAG_BARREL, PEN_FLAG_ERASER, POINTER_FLAG_INCONTACT, POINTER_FLAG_PRIMARY,
+            POINTER_PEN_INFO, POINTER_TOUCH_INFO, PT_PEN, PT_TOUCH,
         };
         let get_type = match self.win32.user32.GetPointerType {
             Some(f) => f,
@@ -3540,11 +3540,17 @@ impl Win32Window {
                 if let Some(lw) = self.common.layout_window.as_mut() {
                     let gid = pointer_id as u64;
                     let gestures = &mut lw.gesture_drag_manager;
+                    // The primary finger is the one that lands while no other is down. Windows does not tell every end: a touch
+                    // that it takes over (a pan) can go without `WM_POINTERUP`.
+                    let is_first = ti.pointerInfo.pointerFlags & POINTER_FLAG_PRIMARY != 0;
                     match phase {
                         TouchPhase::Ended => gestures.touch_up(gid, pos, now, screen),
                         TouchPhase::Cancelled => gestures.touch_cancel(gid),
                         TouchPhase::Began | TouchPhase::Moved if was_present => {
                             gestures.touch_move(gid, pos, now, screen);
+                        }
+                        TouchPhase::Began | TouchPhase::Moved if is_first => {
+                            gestures.first_touch_down(gid, pos, now, window_position, screen)
                         }
                         TouchPhase::Began | TouchPhase::Moved => {
                             gestures.touch_down(gid, pos, now, window_position, screen)
