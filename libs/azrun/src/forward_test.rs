@@ -1,4 +1,9 @@
-use std::{io::Cursor, sync::Arc, thread, time::Instant};
+use std::{
+    io::Cursor,
+    sync::{atomic::Ordering, Arc},
+    thread,
+    time::Instant,
+};
 
 use super::*;
 use crate::{
@@ -427,6 +432,119 @@ fn who_comes_when_the_process_has_ended_and_nobody_has_looked_yet_gets_the_next_
     runner.shutdown();
 }
 
+/// The body of a visitor during which the process of the app ends.
+struct EndsTheApp<'a> {
+    body: Cursor<Vec<u8>>,
+    end: Option<Box<dyn FnOnce() + 'a>>,
+}
+
+impl std::io::Read for EndsTheApp<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(end) = self.end.take() {
+            end();
+        }
+        self.body.read(buffer)
+    }
+}
+
+/// An app that has admitted a request owes it an answer: found and admitted are one step. When the process ends
+/// afterwards, the visitor waits for the next process and is not turned away.
+#[test]
+fn a_request_that_was_let_in_gets_the_next_process_when_the_first_one_ends_during_its_body() {
+    let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
+    let runner = live(&rig, "memory_mb = 64");
+    let instance = runner.lookup("blog.test", None).unwrap();
+    let pid = u32::try_from(instance.view()["pid"].as_u64().unwrap()).unwrap();
+    let end = || {
+        assert_eq!(instance.in_flight(), 1, "it counts from the moment it was found");
+        crate::sys::signal_group(pid, true);
+        // Until the supervisor has seen it: the look-up and the admission of before lay on two sides of this moment.
+        let until = Instant::now() + Duration::from_secs(20);
+        while instance.stands() == Stands::Started && instance.view()["pid"].as_u64() == Some(u64::from(pid)) {
+            assert!(Instant::now() < until, "nobody saw the end of the process");
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let mut body = std::io::BufReader::new(EndsTheApp { body: Cursor::new(b"a=1".to_vec()), end: Some(Box::new(end)) });
+    let mut out = Vec::new();
+    assert!(serve(&runner, &request("POST", "/ok", &[(crate::bridge::PATIENT, "1"), ("Content-Length", "3")]), &mut body, &mut out));
+    let head = String::from_utf8_lossy(&out).into_owned();
+    assert_eq!(status_of(&head), 200, "{head}");
+    assert_eq!((instance.view()["restarts"].as_u64(), instance.in_flight()), (Some(1), 0));
+    runner.shutdown();
+}
+
+/// The bodies that the runner reads, and whether they come now.
+#[derive(Default)]
+struct Word {
+    read: std::sync::atomic::AtomicUsize,
+    given: std::sync::atomic::AtomicBool,
+}
+
+/// A body whose first byte comes only when the test says so.
+struct Slow<'a>(Option<&'a Word>, Cursor<Vec<u8>>);
+
+impl std::io::Read for Slow<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(word) = self.0.take() {
+            word.read.fetch_add(1, Ordering::SeqCst);
+            let end = Instant::now() + Duration::from_secs(25);
+            while !word.given.load(Ordering::SeqCst) && Instant::now() < end {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.1.read(buffer)
+    }
+}
+
+/// The app has one place, and as many slow bodies come as a site may have: none of them holds the place, and whoever reads is answered at once.
+#[test]
+fn slow_bodies_up_to_the_limit_keep_nobody_from_an_answer() {
+    let rig = rig(Limits { connections: 64, instances: 4, start_waiting: 0, ..test_limits() });
+    let most = rig.ctx.limits.bodies();
+    assert_eq!((most.of_a_site, most.of_an_address), (8, 2));
+    let runner = live(&rig, "memory_mb = 64");
+    let post = |address: &str| request("POST", "/echo", &[("Content-Length", "3"), ("X-Forwarded-For", address)]);
+    let word = Word::default();
+    thread::scope(|scope| {
+        let slow = |address: String| {
+            let (runner, word, post) = (&runner, &word, &post);
+            scope.spawn(move || {
+                let mut out = Vec::new();
+                serve(runner, &post(&address), &mut std::io::BufReader::new(Slow(Some(word), Cursor::new(b"abc".to_vec()))), &mut out);
+                String::from_utf8_lossy(&out).into_owned()
+            })
+        };
+        let until = |count: usize| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while word.read.load(Ordering::SeqCst) != count {
+                assert!(Instant::now() < end, "{word_read} of {count} came in", word_read = word.read.load(Ordering::SeqCst));
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let mut all: Vec<_> = (0..2).map(|_| slow("203.0.113.1".to_string())).collect();
+        until(2);
+        let (head, body, _) = visit(&runner, &post("203.0.113.1"), b"abc");
+        assert!(status_of(&head) == 503 && String::from_utf8_lossy(&body).contains("from your address"), "{head}");
+        assert_eq!(status_of(&visit(&runner, &post("203.0.113.2"), b"abc").0), 200, "another address still sends");
+        all.extend((0..most.of_a_site - 2).map(|at| slow(format!("203.0.113.{}", 10 + at))));
+        until(most.of_a_site);
+        let began = Instant::now();
+        for address in ["203.0.113.1", "203.0.113.200"] {
+            assert_eq!(status_of(&visit(&runner, &request("GET", "/ok", &[("X-Forwarded-For", address)]), b"").0), 200);
+        }
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+        assert_eq!(status_of(&visit(&runner, &post("203.0.113.200"), b"abc").0), 503, "the site has as many as it gets");
+        word.given.store(true, Ordering::SeqCst);
+        for one in all {
+            let head = one.join().unwrap();
+            assert_eq!(status_of(&head), 200, "{head}");
+        }
+    });
+    assert_eq!(status_of(&visit(&runner, &post("203.0.113.1"), b"abc").0), 200, "the places are free again");
+    runner.shutdown();
+}
+
 #[test]
 fn a_request_that_cannot_be_served_gets_a_status_and_a_sentence() {
     let rig = rig(test_limits());
@@ -470,12 +588,13 @@ fn a_busy_site_turns_a_visitor_away_when_the_queue_is_full_or_the_wait_is_over()
 fn the_log_has_one_line_for_each_request_without_the_query() {
     let rig = rig(test_limits());
     let runner = live(&rig, "memory_mb = 64");
-    let _ = visit(&runner, &request("GET", "/echo?token=hunter2", &[("Cookie", "session=abc"), ("X-Forwarded-For", "203.0.113.9")]), b"");
+    let _ = visit(&runner, &request("GET", "/echo?token=hunter2", &[("Cookie", "session=not-in-hex"), ("X-Forwarded-For", "203.0.113.9")]), b"");
     let instance = runner.lookup("blog.test", None).unwrap();
     let lines = instance.logs().tail(50);
     let line = lines.iter().find(|line| line.contains(" request ") && line.contains("GET /echo 200")).unwrap_or_else(|| panic!("{lines:?}"));
     assert!(line.contains("ms ") && line.contains("B v1"), "{line}");
-    for secret in ["hunter2", "abc", "203.0.113.9"] {
+    // None of them can be a piece of the random id of the request.
+    for secret in ["hunter2", "not-in-hex", "203.0.113.9"] {
         assert!(!lines.iter().any(|line| line.contains(secret)), "{secret} is not logged: {lines:?}");
     }
     runner.shutdown();

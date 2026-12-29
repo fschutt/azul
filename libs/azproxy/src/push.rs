@@ -321,6 +321,7 @@ pub(crate) mod remote_push {
         // Before anything is sent: a name that is no host is a failure here and leaves nothing on the server.
         let script = accept_script(&stage, &record.server()?, site, limits, put)?;
         remote.run_ok(&stage_script(&stage), SCRIPT_SECONDS, "making a private folder on the server")?;
+        let mut staged = crate::remote::Stage::new(&remote, &stage);
         say(err, format!("[2/3] copying {} ({size} bytes) to {name}", file.display()));
         remote.copy(file, &format!("{stage}/push.sdt"))?;
         say(err, "[3/3] the proxy checks the file and switches to it".to_string());
@@ -329,6 +330,7 @@ pub(crate) mod remote_push {
         for host in hosts.iter().filter(|host| site.is_none_or(|site| site == host.as_str())) {
             crate::visitor::known::went_out(home, host)?;
         }
+        staged.is_taken();
         let output = remote.run_ok(&script, SCRIPT_SECONDS, "push")?;
         let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(1);
         let note = pick(&output, "AZ-NOTE").unwrap_or_default();

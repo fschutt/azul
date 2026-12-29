@@ -258,7 +258,8 @@ impl Hub {
     /// last answer is not waited for: its next look at this server says what it missed.
     fn tell_all(&self, word: &str) {
         let told: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && self.way_to(peer) == Way::Numbers).collect();
-        let tell = |peer: &Arc<Peer>| match self.reply_of(peer, word, 1024) {
+        // A fault of this program at one of them counts as no answer.
+        let tell = |peer: &Arc<Peer>| match azlin_contain::on_this_thread(|| self.reply_of(peer, word, 1024)).unwrap_or(Reply::Silent) {
             Reply::Yes(_) => {}
             // Also one that was started again meanwhile with a version that knows no numbers: it is told by counts from now on, and first that it
             // missed something.
