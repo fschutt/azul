@@ -123,5 +123,5 @@ azmusic-files-unread = { $count ->
  }
 azmusic-not-played = { $title } could not be played.
 azmusic-no-output = This computer has no sound output.
-azmusic-library-stays = The library file could not be read and stays as it is. Please start AzMusic again.
+azmusic-library-stays = The library file could not be read and stays as it is. Start AzMusic again.
 azmusic-library-unread = The library file could not be read. Scan the music folder again.

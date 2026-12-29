@@ -574,6 +574,7 @@ fn take_exception_text(env: &mut JNIEnv<'_>) -> Option<String> {
         return None;
     }
     let throwable = env.exception_occurred().ok()?;
+    // drop: it fails only without an environment of Java, and this one answered just now
     let _ = env.exception_clear();
     to_text(env, &throwable)
 }

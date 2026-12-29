@@ -8,6 +8,7 @@
 1 apps/drive/src/bar_commands.rs | the name of a command that the person types
 1 apps/drive/src/command_line.rs | reads what the person typed
 1 apps/drive/src/jobs.rs | one file that the person opens, in a folder of its own
+1 apps/drive/src/ui_command_bar.rs | git with words of ours, for `/log` and a switch to a branch, after `git_start::may_start` has looked at the settings
 1 apps/drive/src/ui_git.rs | the person checks out a pull request, after `before_git` has looked at the settings
 1 apps/review/build.rs | our own checkout, when the app is built
 2 apps/review/src/whiteboard_git.rs | git gets no filter and no watcher of the folder (azlin_run_program::git), and one is the scheme of an address

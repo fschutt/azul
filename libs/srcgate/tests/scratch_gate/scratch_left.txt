@@ -152,7 +152,6 @@ temp-dir 2 layout/examples/telemetry_grafana.rs
 temp-dir 1 layout/examples/verify_update_manifest.rs
 temp-dir 1 layout/src/cpu_backend_test.rs
 temp-dir 1 layout/src/cpurender/pixmap.rs
-temp-dir 1 layout/src/desktop/dialogs.rs
 temp-dir 1 layout/src/desktop/dialogs_export_test.rs
 temp-dir 1 layout/src/desktop/file_picker.rs
 temp-dir 1 layout/src/documents_test.rs
@@ -202,7 +201,6 @@ temp-dir 1 libs/azci/src/lock_try_test.rs
 temp-dir 1 libs/azci/src/mesh/net.rs
 temp-dir 1 libs/azci/src/native_policy.rs
 temp-dir 2 libs/azci/src/native_sent_test.rs
-temp-dir 3 libs/azci/src/own_box_test.rs
 temp-dir 1 libs/azci/src/own_jail_linux_test.rs
 temp-dir 1 libs/azci/src/own_sources_test.rs
 temp-dir 1 libs/azci/src/processor_test.rs
