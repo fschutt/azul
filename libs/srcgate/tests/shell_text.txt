@@ -12,7 +12,6 @@
 2 iso/crates/azctl/src/ctl/daily.rs | SH075
 1 iso/crates/azctl/src/ctl/devenv.rs | SH075
 2 iso/crates/azctl/src/ctl/fleet.rs | SH035
-6 iso/crates/azctl/src/ctl/keychain.rs | SH003
 1 iso/crates/azctl/src/ctl/secrets.rs | SH068: stays
 1 iso/crates/azctl/src/ctl/servers.rs | SH075
 1 libs/appkit/src/login_item.rs | SH043
@@ -80,7 +79,7 @@
 1 libs/metrics/src/host.rs | SH048
 1 libs/php-client/runtime/build.sh | SH057
 1 libs/sdt/src/browser_check.rs | SH071: stays
-5 libs/workspace-core/src/access/mail.rs | SH005, SH006
+6 libs/workspace-core/src/access/mail.rs | SH005, SH006
 1 libs/workspace-core/src/access/model.rs | SH075
 1 libs/workspace-core/src/access/password.rs | SH006
 1 libs/workspace-core/src/access/shell.rs | SH007
@@ -98,7 +97,7 @@
 1 libs/workspace-core/src/ssh_russh.rs | SH008
 2 libs/workspace-core/src/ssh_upgrade.rs | SH011
 2 libs/workspace-core/src/stalwart_doors.rs | SH061
-1 libs/workspace-core/src/stalwart_plan.rs | SH004, SH008, SH018, SH061
+2 libs/workspace-core/src/stalwart_plan.rs | SH004, SH008, SH018, SH061
 1 libs/workspace-core/src/stalwart_postmaster.rs | SH061
 1 libs/workspace-core/src/stalwart_ssh.rs | SH008
 1 libs/workspace-core/src/test_mail.rs | SH017
