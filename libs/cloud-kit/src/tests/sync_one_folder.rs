@@ -460,24 +460,27 @@ fn a_file_of_the_trash_does_not_come_back_into_another_folder() {
     }
 }
 
-/// S0818. Each pass made a folder in the repository to ask the disk about the name of a file that it refuses. The watcher took that for a change of the person, and
-/// started the next pass.
+/// S0818. Each pass made a folder beside the `HEAD` to ask the disk about the name of a file that it refuses. The watcher took that for a change of the person, and
+/// started the next pass. The folder is no repository by its names, so the plan has the file. It stays on the drive on every disk: before a name is there its
+/// letters decide, also where the disk would keep `hook\u{17f}` and `hooks` apart.
 #[test]
 fn a_file_that_is_refused_again_and_again_changes_nothing_in_the_folder() {
     let (drive, laptop) = (Drive::new(), Device::new("one-folder-quiet"));
-    drive.put_repository("design");
+    drive.put("notes/HEAD", b"ref: refs/heads/main\n");
     for _ in 0..2 {
         laptop.sync(&drive.store);
     }
-    drive.put("design/hook\u{17f}/pre-receive", b"#!/bin/sh\ntouch started\n");
+    drive.put("notes/hook\u{17f}/pre-receive", b"#!/bin/sh\ntouch started\n");
     laptop.sync(&drive.store);
-    let folder = laptop.path().join("design");
+    let folder = laptop.path().join("notes");
     let time = || fs::metadata(&folder).unwrap().modified().unwrap();
     aged(&folder);
     let before = time();
     for pass in 0..2 {
         let report = laptop.sync(&drive.store);
-        assert!(report.problems.iter().any(|problem| problem.key == "design/hook\u{17f}/pre-receive"), "pass {pass}: {:?}", report.problems);
+        let told: Vec<_> = report.problems.iter().map(|problem| (problem.code, problem.key.as_str())).collect();
+        assert_eq!(told, [(Code::RepositoryHeld, "notes/hook\u{17f}/pre-receive")], "pass {pass}");
+        assert_eq!(files_here(&laptop), BTreeSet::from(["notes/HEAD".to_string()]), "pass {pass}");
         assert_eq!(time(), before, "pass {pass} made something in the folder");
     }
 }
