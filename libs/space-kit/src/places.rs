@@ -54,7 +54,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_seams::{hash32, DeviceId, Hash32};
+use azlin_seams::{hash48, DeviceId, Hash48};
 use azul_crypto::hash::blake3_256;
 use azul_storage::{ByteRange, Drive, DriveError, Limit, Precondition};
 
@@ -84,13 +84,13 @@ pub(crate) fn place(drive: &dyn Drive, key: &str, limit: Limit) -> Result<Option
 }
 
 /// The hash after a place that is passed over.
-pub(crate) fn passed_over(before: &Hash32, bytes: &[u8]) -> Hash32 {
-    hash32(PASSED_OVER, &[before.as_bytes(), bytes])
+pub(crate) fn passed_over(before: &Hash48, bytes: &[u8]) -> Hash48 {
+    hash48(PASSED_OVER, &[before.as_bytes(), bytes])
 }
 
 /// What an entry calls a file that names a state that never was.
 pub(crate) fn file_hash(bytes: &[u8]) -> String {
-    hex(hash32(FILE_HASH, &[bytes]).as_bytes())
+    hex(hash48(FILE_HASH, &[bytes]).as_bytes())
 }
 
 /// A file with the name of a place.
@@ -287,7 +287,7 @@ pub(crate) trait Places: Clone {
     fn key(&self, place: u64) -> String;
     /// Whether an entry lies at `place` that holds: not one that was passed over, and not one that was refused.
     fn counts(&self, place: u64) -> bool;
-    fn hash_after(&self, place: u64) -> Option<Hash32>;
+    fn hash_after(&self, place: u64) -> Option<Hash48>;
     /// The newest places that were passed over, at most `most`.
     fn passed(&self, most: usize) -> Vec<u64>;
     /// Counts a place that does not hold.
@@ -300,8 +300,8 @@ pub(crate) trait Places: Clone {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Loose {
     pub(crate) by: DeviceId,
-    pub(crate) prev: Hash32,
-    pub(crate) hash: Hash32,
+    pub(crate) prev: Hash48,
+    pub(crate) hash: Hash48,
 }
 
 /// What the bytes of the next place are.
@@ -359,7 +359,7 @@ pub(crate) fn read_on<L: Places>(log: &mut L, drive: &dyn Drive, kept: &Kept, ju
     let (mut grew, mut is_doubted) = (false, false);
     let (mut files, mut loose, mut ahead, mut cut) = (Vec::new(), Vec::new(), Vec::new(), None);
     // The hash after the places since the last entry that did not follow, as whoever signed that one saw it.
-    let mut left: Option<Hash32> = None;
+    let mut left: Option<Hash48> = None;
     loop {
         let key = now.key(now.next());
         match judge(&mut now, &bytes)? {
@@ -545,7 +545,7 @@ pub(crate) struct Side {
     /// What speaks for it where all else is equal: that it takes a right from somebody.
     pub(crate) grade: u8,
     /// The hash of what it has where the two part.
-    pub(crate) hash: Hash32,
+    pub(crate) hash: Hash48,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -683,8 +683,8 @@ pub(crate) fn fix<L: Places>(
     let my_entries = (first..mine.next()).filter(|number| mine.counts(*number)).filter_map(|number| kept.get(&mine.key(number))).collect();
     let two = Two { before: &before, mine, theirs: &theirs, my_entries, their_entries, first };
     let [my_side, their_side] = says(&two);
-    let my_side = Side { has_first: mine.counts(first), hash: mine.hash_after(first).unwrap_or(Hash32::ZERO), ..my_side };
-    let their_side = Side { has_first, hash: theirs.hash_after(first).unwrap_or(Hash32::ZERO), ..their_side };
+    let my_side = Side { has_first: mine.counts(first), hash: mine.hash_after(first).unwrap_or(Hash48::ZERO), ..my_side };
+    let their_side = Side { has_first, hash: theirs.hash_after(first).unwrap_or(Hash48::ZERO), ..their_side };
     match choose(&my_side, &their_side) {
         Choice::Mine => Ok(impose(mine, first, drive, kept).map_or(Fixed::Whole, Fixed::Refused)),
         Choice::Theirs => {

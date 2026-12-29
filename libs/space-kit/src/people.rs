@@ -40,7 +40,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_seams::{hash32, AccountId, DeviceId, Domain, Hash32, MemberId, SpaceId};
+use azlin_seams::{hash48, AccountId, DeviceId, Domain, Hash48, MemberId, SpaceId};
 use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
 
@@ -221,7 +221,7 @@ pub(crate) struct SpaceRecord {
     /// The name, sealed under the account's name key.
     pub(crate) name: String,
     /// The hash of the first entry of its chain.
-    pub(crate) first: Hash32,
+    pub(crate) first: Hash48,
 }
 
 /// A time the account was locked down: the entries `[from, to)`, and the one device that went on.
@@ -239,9 +239,9 @@ pub(crate) struct People {
     /// The device that made the account.
     pub(crate) founder: DeviceId,
     pub(crate) next: u64,
-    pub(crate) head: Hash32,
+    pub(crate) head: Hash48,
     /// The hash after each place, as it was checked.
-    hashes: Vec<Hash32>,
+    hashes: Vec<Hash48>,
     /// The places that were passed over, and those whose entry was refused.
     passed: BTreeSet<u64>,
     refused: BTreeSet<u64>,
@@ -293,8 +293,8 @@ pub(crate) fn key_of(seq: u64) -> String {
     format!("people/{seq:012}.json")
 }
 
-fn hash_of(body: &[u8]) -> Hash32 {
-    hash32(PEOPLE_HASH, &[body])
+fn hash_of(body: &[u8]) -> Hash48 {
+    hash48(PEOPLE_HASH, &[body])
 }
 
 /// The entry, the bytes that were signed, and what they say. It may be a kind of entry that this program does not know.
@@ -321,7 +321,7 @@ impl Places for People {
         place < self.next && !self.passed.contains(&place) && !self.refused.contains(&place)
     }
 
-    fn hash_after(&self, place: u64) -> Option<Hash32> {
+    fn hash_after(&self, place: u64) -> Option<Hash48> {
         self.head_as_of(place + 1)
     }
 
@@ -342,7 +342,7 @@ impl Places for People {
             self.passed.remove(&self.next);
             self.hashes.pop();
         }
-        self.head = self.hashes.last().copied().unwrap_or(Hash32::ZERO);
+        self.head = self.hashes.last().copied().unwrap_or(Hash48::ZERO);
     }
 }
 
@@ -534,7 +534,7 @@ impl People {
         let side = |acts: &[Act], own: &People, others: &[Act]| {
             // Nobody can say again that the code is another one, and its owner relies on the one that he has.
             let grade = if own.code_set_since(two.first) { 2 } else { u8::from(own.lost.is_some_and(|lost| lost >= two.first)) };
-            Side { is_there: !acts.is_empty(), said: places::weigh(acts, others), disputed: Settles::Nobody, key: 0, has_first: false, grade, hash: Hash32::ZERO }
+            Side { is_there: !acts.is_empty(), said: places::weigh(acts, others), disputed: Settles::Nobody, key: 0, has_first: false, grade, hash: Hash48::ZERO }
         };
         [side(&my_acts, two.mine, &their_acts), side(&their_acts, two.theirs, &my_acts)]
     }
@@ -592,7 +592,7 @@ impl People {
         let key = key_of(number);
         let (entry, raw, body) = parse_entry(&key, bytes).ok().filter(|(_, _, body)| body.seq == number)?;
         let (by, _) = self.signer(&key, &body.by, &raw, &unb64(&key, &entry.sig).ok()?).ok()?;
-        Some(Loose { by, prev: Hash32::from_bytes(unhex::<32>(&key, &body.prev).ok()?), hash: hash_of(&raw) })
+        Some(Loose { by, prev: Hash48::from_bytes(unhex::<48>(&key, &body.prev).ok()?), hash: hash_of(&raw) })
     }
 
     /// The device that signed `raw`, which may act now, and its member.
@@ -609,10 +609,16 @@ impl People {
             return Err(corrupt(key, "the first entry does not found an account"));
         };
         let device = keys.id()?;
-        if body.v != 1 || body.seq != 0 || !body.prev.is_empty() || body.by != hex(device.as_bytes()) {
-            return Err(corrupt(key, "the first entry is not about its own device"));
+        if body.v != 1 || body.seq != 0 || !body.prev.is_empty() {
+            return Err(corrupt(key, "the first entry is not the beginning of a list"));
         }
         keys.verify(key, PEOPLE_DOMAIN, &raw, &unb64(key, &entry.sig)?)?;
+        // The founder signed another id than his keys have. An older version made the ids with another hash, and nothing in such an account can be checked here.
+        if body.by != hex(device.as_bytes()) {
+            return Err(DriveError::Unsupported(String::from(
+                "an older version of this program made this account, and this version cannot open it. It has changed nothing",
+            )));
+        }
         let head = hash_of(&raw);
         let mut account = [0u8; 16];
         account.copy_from_slice(head.as_bytes().get(..16).unwrap_or(&[0; 16]));
@@ -739,7 +745,7 @@ impl People {
         if self.held >= ENTRIES_MAX {
             return Err(corrupt(&key, format!("the log has more than {ENTRIES_MAX} entries")));
         }
-        if body.seq != self.next || unhex::<32>(&key, &body.prev)? != *self.head.as_bytes() {
+        if body.seq != self.next || unhex::<48>(&key, &body.prev)? != *self.head.as_bytes() {
             return Err(corrupt(&key, "it does not follow the entry before it"));
         }
         let sig = unb64(&key, &entry.sig)?;
@@ -838,7 +844,7 @@ impl People {
     }
 
     /// The hash of the newest entry when the log had `len` entries.
-    pub(crate) fn head_as_of(&self, len: u64) -> Option<Hash32> {
+    pub(crate) fn head_as_of(&self, len: u64) -> Option<Hash48> {
         self.hashes.get(usize::try_from(len.checked_sub(1)?).ok()?).copied()
     }
 
@@ -1006,7 +1012,7 @@ impl People {
             PeopleOp::Space { space, tag, name, first } => {
                 let id = SpaceId::from_bytes(id16(key, space)?);
                 unhex::<32>(key, tag)?;
-                let record = SpaceRecord { name: name.clone(), first: Hash32::from_bytes(unhex::<32>(key, first)?) };
+                let record = SpaceRecord { name: name.clone(), first: Hash48::from_bytes(unhex::<48>(key, first)?) };
                 if self.tags.contains_key(tag) || self.spaces.contains_key(&id) {
                     return Err(conflict("the space (another device made it just now)"));
                 }
@@ -1112,7 +1118,7 @@ impl People {
                 close(&mut self.invites, |invite| invite.is_over(at));
             }
             PeopleOp::Never { files } => {
-                if files.is_empty() || files.len() > places::LOOKED_AT_MAX || files.iter().any(|file| unhex::<32>(key, file).is_err()) {
+                if files.is_empty() || files.len() > places::LOOKED_AT_MAX || files.iter().any(|file| unhex::<48>(key, file).is_err()) {
                     return Err(corrupt(key, "it names files as nobody does"));
                 }
                 for file in files {

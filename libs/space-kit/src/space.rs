@@ -54,7 +54,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_seams::{DeviceId, Hash32, MemberId, SpaceId};
+use azlin_seams::{DeviceId, Hash48, MemberId, SpaceId};
 use azlin_spaces::{role_caps, RekeyReason, SpaceRole};
 use azul_crypto::kdf::{blake3_derive_key, blake3_keyed};
 use azul_storage::{
@@ -313,12 +313,12 @@ enum Closing {
 pub(crate) struct Moment {
     /// How many entries the chain of the space has, and the hash of the newest one.
     pub(crate) chain: u64,
-    pub(crate) chain_head: Hash32,
+    pub(crate) chain_head: Hash48,
     /// How many it had after the last one that took a role from somebody, or a part of it; 0 without one.
     pub(crate) chain_loss: u64,
     /// The same of the people log, and of the last entry that took a device, a member or a rank away.
     pub(crate) people: u64,
-    pub(crate) people_head: Hash32,
+    pub(crate) people_head: Hash48,
     pub(crate) people_loss: u64,
 }
 
@@ -822,7 +822,7 @@ impl Space {
             let owner = people.members.get(&me).is_some_and(crate::people::Member::is_owner);
             let lost = (chain.lost, people.lost.map_or(0, |at| at + 1));
             // With their hashes: the numbers could be those of a history that was not the right one (`places`).
-            let hash = |hash: Option<Hash32>| hash.map(|hash| hex(hash.as_bytes())).unwrap_or_default();
+            let hash = |hash: Option<Hash48>| hash.map(|hash| hex(hash.as_bytes())).unwrap_or_default();
             let loss = format!("{} {} {} {}", lost.0, hash(chain.head_as_of(lost.0)), lost.1, hash(people.head_as_of(lost.1)));
             let is_old = chain.is_old(people);
             Ok((people.format > 1 && (manages || owner), is_old, manages && is_old && !chain.has_noted_logs(), lost != (0, 0), loss))

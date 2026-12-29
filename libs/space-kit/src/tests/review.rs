@@ -74,7 +74,7 @@ fn one_entry_behind_a_gap_and_nobody_removes_him_or_locks_the_account() {
     lab.owner.set_recovery_code(&Service::new_recovery_code().unwrap(), None).unwrap();
     let mut people = lab.people();
     people.pass_over(b"x");
-    people_test::write(&lab.drive(), &people, &lab.ben.inner.me.keys, 1, now(), &"ab".repeat(32), &PeopleOp::Expire);
+    people_test::write(&lab.drive(), &people, &lab.ben.inner.me.keys, 1, now(), &"ab".repeat(48), &PeopleOp::Expire);
     let (lockdown, removal) = (lab.owner.lockdown(), lab.owner.remove_member("ben", true));
     assert!(removal.is_ok(), "he stays in: {removal:?}; {lockdown:?}");
 }
@@ -86,7 +86,7 @@ fn a_viewer_does_the_same_to_a_space() {
         let phone = Computer::new(lab.dir.path(), "phone").join(&lab.owner.invite_device().unwrap()).unwrap();
         let (mut chain, len) = lab.books.with_chain(|chain, people| Ok((chain.clone(), people.next))).unwrap();
         chain.pass_over(b"x");
-        chain_test::write(&lab.drive(), &chain, &lab.ben.inner.me.keys, len, now(), &"ab".repeat(32), &ChainOp::Seen);
+        chain_test::write(&lab.drive(), &chain, &lab.ben.inner.me.keys, len, now(), &"ab".repeat(48), &ChainOp::Seen);
         let (opened, revoked) = (phone.space("books", false).map(|_| ()), lab.books.revoke("ben"));
         assert!(revoked.is_ok() && opened.is_ok(), "{role:?}: {revoked:?}; {opened:?}");
     }
@@ -96,7 +96,7 @@ fn a_viewer_does_the_same_to_a_space() {
 fn two_members_sign_what_does_not_follow_and_neither_is_removed() {
     let lab = lab(None);
     for who in [&lab.anna, &lab.anna, &lab.ben] {
-        people_test::write(&lab.drive(), &lab.people(), &who.inner.me.keys, 1, now(), &"ab".repeat(32), &PeopleOp::Expire);
+        people_test::write(&lab.drive(), &lab.people(), &who.inner.me.keys, 1, now(), &"ab".repeat(48), &PeopleOp::Expire);
     }
     let removed = lab.owner.remove_member("ben", true).and_then(|_| lab.owner.remove_member("anna", true));
     let other = lab.owner.remove_member("anna", true);

@@ -64,7 +64,7 @@ pub struct Hash48([u8; 48]);
 /// the secret) and section 5.15 (a capability grant holds the hash of its secret).
 ///
 /// Caller: azlin-teamlog (`invite_hash`), azlin-spaces (`capability_hash`), azlin-enroll (the phrase),
-/// azlin-links (`seen_by`), azlin-space-kit (the number of a document key), the sums of azlin-sim.
+/// azlin-links (`seen_by`), the draws and sums of azlin-sim.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hash32([u8; 32]);
 
@@ -245,9 +245,8 @@ pub fn hash48(domain: &str, parts: &[&[u8]]) -> Hash48 {
 /// Implements planning/architecture.md section 5.9 (the log holds the hash of an invite secret) and
 /// section 2.5 (a domain string per structure).
 ///
-/// Caller: azlin-teamlog (`invite_hash`), azlin-enroll (the phrase), azlin-links (`seen_by`),
-/// azlin-space-kit (the number of a document key), azlin-sim (its draws and the sums that compare two
-/// runs).
+/// Caller: azlin-teamlog (`invite_hash`), azlin-enroll (the phrase), azlin-links (`seen_by`), azlin-sim
+/// (its draws and the sums that compare two runs).
 pub fn hash32(domain: &str, parts: &[&[u8]]) -> Hash32 {
     if mutant!("seams_hash_ignores_domain") {
         let mut hasher = Blake3Hasher::new();

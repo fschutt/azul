@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_seams::{AccountId, DeviceId, Hash32, MemberId, SpaceId};
+use azlin_seams::{AccountId, DeviceId, Hash48, MemberId, SpaceId};
 use azul_crypto::{hash::blake3_256, kdf::blake3_derive_key, recovery_code};
 use azul_storage::{
     keyring::{KeyringError, KeyringStore},
@@ -499,7 +499,7 @@ fn open_name(names: &[u8; 32], member: &MemberId, sealed: &str) -> Result<String
 
 /// The remembered head `(number, hash)` is the one that the log has at that number: `found`, as it was
 /// computed from the places up to there.
-pub(crate) fn check_pin(what: &str, pin: &(u64, String), found: Option<Hash32>) -> Result<()> {
+pub(crate) fn check_pin(what: &str, pin: &(u64, String), found: Option<Hash48>) -> Result<()> {
     match found {
         Some(hash) if hex(hash.as_bytes()) == pin.1 => Ok(()),
         _ => Err(corrupt(
@@ -1518,7 +1518,7 @@ impl Inner {
         Ok(load_seen(&self.host)?.spaces.get(&hex(space.as_bytes())).cloned())
     }
 
-    pub(crate) fn remember_space(&self, space: &SpaceId, seq: u64, head: &Hash32) -> Result<()> {
+    pub(crate) fn remember_space(&self, space: &SpaceId, seq: u64, head: &Hash48) -> Result<()> {
         let (space, pin) = (hex(space.as_bytes()), (seq, hex(head.as_bytes())));
         change_seen(&self.host, |seen| {
             if seen.spaces.get(&space).is_none_or(|have| have.0 <= pin.0) {

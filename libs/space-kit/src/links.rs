@@ -42,7 +42,7 @@ use azlin_links::{
 use azlin_linkkit::{open_key, LinkUrl};
 use azlin_linkpass::{answer, register, Challenge, GuessLedger, PassError, Record, COST_PHONE};
 use azlin_policy::LinkPolicy;
-use azlin_seams::{hash32, ByteCount, DeviceId, Domain, KeyId, MemberId, OsEntropy, SpaceId, Span, UnixTime};
+use azlin_seams::{hash48, ByteCount, DeviceId, Domain, KeyId, MemberId, OsEntropy, SpaceId, Span, UnixTime};
 use azul_crypto::{hash::blake3_256, kdf::blake3_derive_key, rng::OsRng};
 use azul_storage::{
     crypto::{
@@ -314,13 +314,13 @@ struct Doc {
 }
 
 /// What the key of the content is bound to.
-fn binding(terms: &[u8]) -> [u8; 32] {
-    *hash32("azlin-space-kit link terms v1", &[terms]).as_bytes()
+fn binding(terms: &[u8]) -> [u8; 48] {
+    *hash48("azlin-space-kit link terms v1", &[terms]).as_bytes()
 }
 
 /// What the device of the maker signs.
-fn signed(terms: &[u8], sealed: &[u8]) -> [u8; 32] {
-    *hash32("azlin-space-kit link signed v1", &[terms, sealed]).as_bytes()
+fn signed(terms: &[u8], sealed: &[u8]) -> [u8; 48] {
+    *hash48("azlin-space-kit link signed v1", &[terms, sealed]).as_bytes()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -374,7 +374,7 @@ fn stamp(secs: u64) -> UnixTime {
 
 /// The request id of a link that takes files or asks: the rules only want to know it is there.
 fn request_of(id: &PublicLinkId) -> RequestId {
-    let hash = hash32("azlin-space-kit link request v1", &[id.as_bytes()]);
+    let hash = hash48("azlin-space-kit link request v1", &[id.as_bytes()]);
     let mut out = [0u8; 16];
     out.copy_from_slice(hash.as_bytes().get(..16).unwrap_or(&[0; 16]));
     RequestId::from_bytes(out)
@@ -487,7 +487,7 @@ impl Doc {
             space: SpaceId::from_bytes(id16(what, &self.made.space)?),
             created_by: MemberId::from_bytes(id16(what, &self.made.by)?),
             options: self.options()?,
-            manifest_object: ObjectRef::from_hash(hash32("azlin-space-kit share v1", &[self.made.share.as_bytes()])),
+            manifest_object: ObjectRef::from_hash(hash48("azlin-space-kit share v1", &[self.made.share.as_bytes()])),
             grants: self.grants()?,
             opaque_record: password,
             wraps,
@@ -527,7 +527,7 @@ impl Doc {
 }
 
 fn object_ref(id: &ObjectId) -> ObjectRef {
-    ObjectRef::from_hash(hash32("azlin-space-kit shared object v1", &[&id.0]))
+    ObjectRef::from_hash(hash48("azlin-space-kit shared object v1", &[&id.0]))
 }
 
 /// A refusal in the words a visitor reads.
@@ -1335,7 +1335,7 @@ pub(crate) fn history_of(space: &Space) -> Result<Vec<LinkHistory>> {
 
 /// The links of the space that take files, made by this member on `device`: what each one signed. Asked
 /// before the device is removed. Afterwards whoever has it can sign more.
-pub(crate) fn links_made_on(space: &Space, device: &DeviceId) -> Result<Vec<(PublicLinkId, [u8; 32])>> {
+pub(crate) fn links_made_on(space: &Space, device: &DeviceId) -> Result<Vec<(PublicLinkId, [u8; 48])>> {
     let (device, me) = (hex(device.as_bytes()), hex(space.svc.me.member.as_bytes()));
     let all = links_of(space)?;
     let people = space.svc.people()?;
@@ -1348,7 +1348,7 @@ pub(crate) fn links_made_on(space: &Space, device: &DeviceId) -> Result<Vec<(Pub
 }
 
 /// Signs these links with this device in place of the one that is gone, so that they go on taking files.
-pub(crate) fn take_over_links(space: &Space, links: &[(PublicLinkId, [u8; 32])]) -> Result<()> {
+pub(crate) fn take_over_links(space: &Space, links: &[(PublicLinkId, [u8; 48])]) -> Result<()> {
     let mine = hex(space.svc.device_id().as_bytes());
     for (id, known) in links {
         let sig = space.svc.me.keys.sign(LINK_DOMAIN, known)?;

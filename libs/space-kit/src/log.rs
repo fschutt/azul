@@ -46,7 +46,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_seams::{hash32, DeviceId, Domain, Hash32, MemberId};
+use azlin_seams::{hash48, DeviceId, Domain, Hash48, MemberId};
 use azul_crypto::kdf::blake3_derive_key;
 use azul_storage::{crypto::DriveKey, DriveError, Limit};
 use serde::{Deserialize, Serialize};
@@ -265,26 +265,26 @@ pub(crate) struct Reached {
     /// How many places.
     pub(crate) lines: u64,
     /// The running hash before the last of them, and after it.
-    before: Hash32,
-    hash: Hash32,
+    before: Hash48,
+    hash: Hash48,
     /// The newest state that a line names, or that in which the log began.
     chain: u64,
     people: u64,
     /// While there are lines of version 1 only: the hash of the signed bytes of the last one, and the newest key of one.
-    old: Option<(Hash32, u32)>,
+    old: Option<(Hash48, u32)>,
 }
 
 impl Reached {
-    const START: Reached = Reached { lines: 0, before: Hash32::ZERO, hash: Hash32::ZERO, chain: 0, people: 0, old: None };
+    const START: Reached = Reached { lines: 0, before: Hash48::ZERO, hash: Hash48::ZERO, chain: 0, people: 0, old: None };
 
     fn after(&self, bytes: &[u8]) -> Reached {
-        Reached { lines: self.lines + 1, before: self.hash, hash: hash32(PLACE_HASH, &[self.hash.as_bytes(), bytes]), ..*self }
+        Reached { lines: self.lines + 1, before: self.hash, hash: hash48(PLACE_HASH, &[self.hash.as_bytes(), bytes]), ..*self }
     }
 
     /// After the places up to `to`, which are gone.
     fn after_hole(&self, to: u64) -> Reached {
         let hole = [(self.lines + 1).to_le_bytes(), to.to_le_bytes()].concat();
-        Reached { lines: to, before: self.hash, hash: hash32(GONE, &[self.hash.as_bytes(), &hole]), ..*self }
+        Reached { lines: to, before: self.hash, hash: hash48(GONE, &[self.hash.as_bytes(), &hole]), ..*self }
     }
 }
 
@@ -303,12 +303,12 @@ pub(crate) struct Seen {
 
 impl Seen {
     fn of(at: &Reached, heads: String) -> Seen {
-        let text = |hash: &Hash32| hex(hash.as_bytes());
+        let text = |hash: &Hash48| hex(hash.as_bytes());
         Seen { heads, number: at.lines, before: text(&at.before), hash: text(&at.hash), chain: at.chain, people: at.people, old: at.old.map(|(hash, epoch)| (text(&hash), epoch)) }
     }
 
     fn reached(&self) -> Result<Reached> {
-        let hash = |text: &str| unhex::<32>("what this device has read of a log", text).map(Hash32::from_bytes);
+        let hash = |text: &str| unhex::<48>("what this device has read of a log", text).map(Hash48::from_bytes);
         let old = self.old.as_ref().map(|(text, epoch)| hash(text).map(|hash| (hash, *epoch))).transpose()?;
         Ok(Reached {
             lines: self.number,
@@ -326,7 +326,7 @@ enum Judged {
     /// Nothing that ever counts.
     Foreign,
     /// Signed for this place by this device of somebody who writes here now, and it does not follow what lies before it, but this hash.
-    Loose(DeviceId, Hash32),
+    Loose(DeviceId, Hash48),
     /// It names a state that this device does not see, and nobody is known who signed it.
     Ahead,
     /// It names a state that this device does not see, and this device signed it, which is known and not out.
@@ -343,7 +343,7 @@ struct Signed {
 }
 
 enum Kind {
-    Old { raw: Hash32, epoch: u32, text: String },
+    Old { raw: Hash48, epoch: u32, text: String },
     New { chain: u64, people: u64, text: Option<(u32, String)> },
 }
 
@@ -553,7 +553,7 @@ impl Log<'_> {
     /// What this device knows of the log. Asks first whether the last line that it has read is still there, and puts back what is gone.
     fn known(&self) -> Result<Known> {
         let (start, accepted) = self.space.facts(|chain, people| {
-            let old = chain.is_old(people).then_some((Hash32::ZERO, 0));
+            let old = chain.is_old(people).then_some((Hash48::ZERO, 0));
             let start = match chain.log_begun(&self.folder) {
                 Some(begun) => Some(Reached { chain: begun.chain, people: begun.people, old, ..Reached::START }),
                 None => old.filter(|_| !chain.has_noted_logs()).map(|old| Reached { old: Some(old), ..Reached::START }),
@@ -667,7 +667,7 @@ impl Log<'_> {
 
     /// The hashes of the state that the lines up to a place have reached.
     fn heads(&self, at: &Reached) -> String {
-        let text = |hash: Option<Hash32>| hash.map(|hash| hex(hash.as_bytes())).unwrap_or_default();
+        let text = |hash: Option<Hash48>| hash.map(|hash| hex(hash.as_bytes())).unwrap_or_default();
         self.space.facts_known(|chain, people| format!("{} {}", text(chain.head_as_of(at.chain)), text(people.head_as_of(at.people))))
     }
 
@@ -717,7 +717,7 @@ impl Log<'_> {
             key: 0,
             has_first: of.first().is_some_and(|word| word.number == first),
             grade: of.first().map_or(0, |word| word.grade),
-            hash: hash32(PLACE_HASH, &[&bytes.unwrap_or_default()]),
+            hash: hash48(PLACE_HASH, &[&bytes.unwrap_or_default()]),
         };
         let (my_side, their_side) = (side(&mine, self.bytes(known, first)?), side(&theirs, self.bytes(&without, first)?));
         let (my_late, my_left) = self.unsaid(&mine, &theirs, &before);
@@ -910,8 +910,8 @@ impl Log<'_> {
             let device = people.devices.get(&id)?;
             (is_known || device.keys.verify(&key, LINE_DOMAIN, &raw, &sig).is_ok()).then_some((id, device.member))
         };
-        let loose = |(id, member): (DeviceId, MemberId), prev: &str| match unhex::<32>(&key, prev) {
-            Ok(prev) if writes_now(chain, people, &id, &member) => Judged::Loose(id, Hash32::from_bytes(prev)),
+        let loose = |(id, member): (DeviceId, MemberId), prev: &str| match unhex::<48>(&key, prev) {
+            Ok(prev) if writes_now(chain, people, &id, &member) => Judged::Loose(id, Hash48::from_bytes(prev)),
             _ => Judged::Foreign,
         };
         if let Ok(body) = serde_json::from_slice::<OldBody>(&raw) {
@@ -921,7 +921,7 @@ impl Log<'_> {
             if body.prev != hex(last.as_bytes()) && !may_be_loose {
                 return loose((device, member), &body.prev);
             }
-            let kind = Kind::Old { raw: hash32(LINE_HASH, &[&raw]), epoch: body.epoch, text: body.text };
+            let kind = Kind::Old { raw: hash48(LINE_HASH, &[&raw]), epoch: body.epoch, text: body.text };
             return Judged::Line(Box::new(Signed { device, member, at: body.at, kind }));
         }
         let Ok(body) = serde_json::from_slice::<Body>(&raw) else { return Judged::Foreign };
@@ -951,7 +951,7 @@ impl Log<'_> {
         let Some(device) = device else { return Judged::Foreign };
         // A state that is none of these histories says nothing: the line is judged by what the lines before it have reached. So it counts no more than one
         // that names an older state, and no less: the histories can have been put right since it was written (`places`).
-        let is = |hash: Option<Hash32>, named: &str| hash.is_some_and(|hash| hex(hash.as_bytes()) == named);
+        let is = |hash: Option<Hash48>, named: &str| hash.is_some_and(|hash| hex(hash.as_bytes()) == named);
         let names_chain = if is(chain.head_as_of(body.chain), &body.chain_head) { body.chain } else { 0 };
         let names_people = if is(people.head_as_of(body.people), &body.people_head) { body.people } else { 0 };
         if body.prev != hex(before.hash.as_bytes()) && !may_be_loose {
@@ -994,7 +994,7 @@ impl Log<'_> {
         walk.is_end = known.open.is_some();
         let mut read: Vec<(u64, Vec<u8>)> = Vec::new();
         // The running hash as whoever wrote the last line saw it that did not follow.
-        let mut left: Option<Hash32> = None;
+        let mut left: Option<Hash48> = None;
         while walk.at.lines < to {
             let before = walk.at;
             let number = before.lines + 1;
@@ -1057,7 +1057,7 @@ impl Log<'_> {
                     }
                 }
             }
-            left = left.map(|left| hash32(PLACE_HASH, &[left.as_bytes(), &bytes]));
+            left = left.map(|left| hash48(PLACE_HASH, &[left.as_bytes(), &bytes]));
             if walk.sure.lines == number {
                 left = None;
             }
@@ -1141,7 +1141,7 @@ impl Log<'_> {
         for number in behind_a_gap(self.space.bucket.as_ref(), &folder, last + 1, near.is_some(), |number| self.key_of(number))? {
             let Some(bytes) = place(self.space.bucket.as_ref(), &self.key_of(number), LINE_LIMIT)? else { continue };
             // Nothing is known of what lies before it. So it does not follow, when somebody who writes here signed it.
-            let before = Reached { lines: number - 1, old: Some((Hash32::ZERO, 0)), ..Reached::START };
+            let before = Reached { lines: number - 1, old: Some((Hash48::ZERO, 0)), ..Reached::START };
             // One of its own, left from a history that was not the right one: it takes it away.
             if known.was_known && self.is_own(number, &bytes) && self.take_back(known, number, &bytes)? {
                 continue;

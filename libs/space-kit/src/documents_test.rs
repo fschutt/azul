@@ -597,7 +597,7 @@ fn a_line_that_names_what_will_be_there_tomorrow_says_nothing_to_anybody() {
     // A line under another key than the list says for its state: whoever was put out could have that key.
     let prev = ben.hash_of_line(3).unwrap().unwrap();
     ben.refresh().unwrap();
-    let (listed, other) = (ben.name_at(ben.chain.next).unwrap(), KeyName { space_key: ben.names[0].1.space_key, ended: [9; 32] });
+    let (listed, other) = (ben.name_at(ben.chain.next).unwrap(), KeyName { space_key: ben.names[0].1.space_key, ended: [9; 48] });
     assert!(ben.work_out(&other));
     ben.names.push((ben.chain.next, other));
     let line = ben.line_file(4, prev, b"under another key").unwrap();
@@ -617,7 +617,7 @@ fn a_key_that_opens_for_nobody_shuts_nobody_out() {
     let link = anna.make_link(Right::Edit, 0).unwrap();
     ben.refresh().unwrap();
     let real = ben.newest_key();
-    let made_up = KeyName { space_key: [7; 32], ended: [0; 32] };
+    let made_up = KeyName { space_key: [7; 32], ended: [0; 48] };
     let id = ben.id_of(&made_up);
     ben.keys.insert(id, (made_up, DocKey { bytes: Zeroizing::new([7; 32]) }));
     ben.names.push((ben.chain.next, made_up));
@@ -844,7 +844,7 @@ fn a_file_behind_the_end_that_nobody_signed_stops_nobody() {
     // Ben may read, and his program writes into the folder all the same: rubbish, and a line that he signed.
     let mut ben = w.doc(&w.ben);
     w.drive().put(&anna.line_at(3), b"rubbish").unwrap();
-    let signed = ben.line_file(4, Hash32::ZERO, b"ben").unwrap();
+    let signed = ben.line_file(4, Hash48::ZERO, b"ben").unwrap();
     w.drive().put(&anna.line_at(4), &signed).unwrap();
     assert_eq!(anna.read(1, 9).unwrap().len(), 1);
     assert_eq!((anna.add(0, b"two").unwrap(), anna.add(0, b"three").unwrap()), (2, 5));
