@@ -80,6 +80,7 @@ while [ "$i" -lt {tries} ]; do
     echo "AZ-TEST-ARRIVED=$NONCE"
     echo "AZ-TEST-WAITED=$((i * 2))"
     if [ -n "$ID" ]; then
+      # drop: the question was whether the mail arrives. A mail that could not be deleted stays in the mailbox
       ask -H 'Content-Type: application/json' -d '{{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail"],"methodCalls":[["Email/set",{{"accountId":"'"$ACCOUNT"'","destroy":["'"$ID"'"]}},"d"]]}}' "$JMAP" >/dev/null 2>&1 || true
     fi
     exit 0

@@ -632,7 +632,7 @@ answers() {{
 swap new
 if ! answers; then
   swap old
-  if answers; then echo 'the new password was not taken' >&2; else mail_server_listens || true; echo 'the server does not answer' >&2; fi
+  if answers; then echo 'the new password was not taken' >&2; elif mail_server_listens; then echo 'the server does not answer' >&2; fi
   exit 1
 fi
 KEY=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
@@ -644,8 +644,8 @@ curl -sS --noproxy '*' --max-time 60 -K "$TMP/auth" -H 'Content-Type: applicatio
 if ! grep -q '"updated":{{"singleton"' "$TMP/keyed"; then echo 'the server took no new key for its tokens' >&2; exit 1; fi
 $SUDO systemctl restart stalwart.service
 if answers; then echo 'AZ-ADMIN=new'; exit 0; fi
-mail_server_listens || true
-echo 'the server does not answer' >&2
+# mail_server_listens says by itself when another program or none listens
+if mail_server_listens; then echo 'the server does not answer' >&2; fi
 exit 1
 "#
     )

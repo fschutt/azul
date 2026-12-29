@@ -746,7 +746,7 @@ echo "SERVICE=$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)"
 CODE=000
 for _ in $(seq 1 @@WAIT@@); do
   # an answer counts only when it comes from the mail server
-  if [ "$(admin_port)" = own ]; then CODE=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true); fi
+  if [ "$(admin_port)" = own ]; then CODE=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null); fi
   [ "$CODE" = 200 ] && break
   sleep 1
 done
