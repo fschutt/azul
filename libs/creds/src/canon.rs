@@ -4,7 +4,7 @@
 //!
 //! THE SIGNING RULE: every signature of a set is made over `domain || 0x00 || bytes` (azlin-keys'
 //! `signing_input`, never framed here a second time), and the bytes are the ONE canonical encoding of the structure,
-//! written and read with `azlin-cbor`. Four structures, four domains:
+//! written and read with `azlin-cbor`. Five structures, five domains:
 //!
 //! | domain | structure | signed by |
 //! |---|---|---|
@@ -12,6 +12,7 @@
 //! | [`MEMBER_ASSERT_V1`] | the claims of a member assertion | the metadata group's credential key |
 //! | [`ENTITLEMENT_V2`] | the claims of an entitlement | the payments key |
 //! | [`CREDENTIAL_CERT_V1`] | the body of a certificate | the metadata group's identity key |
+//! | [`KEY_PROBE_V1`] | the probe of a new key of the metadata group | the new key itself |
 //!
 //! `azlin-credential-cert-v1` is new (DRIFT D-11): section 2.5's list has no certificate. Every domain
 //! is a constant ([`ALL_DOMAINS`] lists them, and a test runs `Domain::is_wellformed` over the list).
@@ -44,7 +45,11 @@ pub const ENTITLEMENT_V2: Domain = Domain::new("azlin-entitlement-v2");
 /// list names no certificate, so S5b registers it as `Proposed` (W1/CONFLICTS.md C-12).
 pub const CREDENTIAL_CERT_V1: Domain = Domain::new("azlin-credential-cert-v1");
 
-/// The four signature domains this crate defines. It defines no other.
+/// The domain of the probe of a new key: `azlin-key-probe-v1`. A domain of its own, so that a probe is
+/// never a certificate or a credential.
+pub const KEY_PROBE_V1: Domain = Domain::new("azlin-key-probe-v1");
+
+/// The five signature domains this crate defines. It defines no other.
 ///
 /// Caller: the test that runs `Domain::is_wellformed` over the list and checks it has no duplicate;
 /// INT-WIRE (the comparison with azlin-contract's `SIGNED_DOMAINS`).
@@ -53,6 +58,7 @@ pub const ALL_DOMAINS: &[Domain] = &[
     MEMBER_ASSERT_V1,
     ENTITLEMENT_V2,
     CREDENTIAL_CERT_V1,
+    KEY_PROBE_V1,
 ];
 
 /// A structure that has canonical bytes and a signature domain: the seam between the typed values and

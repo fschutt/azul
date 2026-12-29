@@ -5,7 +5,7 @@
 //!
 //! | module | what |
 //! |---|---|
-//! | [`canon`] | the four signature domains, the [`Canonical`] seam (the bytes that are signed), the codec's limits |
+//! | [`canon`] | the five signature domains, the [`Canonical`] seam (the bytes that are signed), the codec's limits |
 //! | [`cert`] | [`Certificate`]: the identity key certifies a credential key; `certify`, `verify_cert` |
 //! | [`claims`] | [`CredentialClaims`], [`GrantClaims`], [`AssertionClaims`], [`SsoClaim`], [`Holder`] and their wire form |
 //! | [`credential`] | [`Credential`], [`VerifiedCredential`], `verify_credential` |
@@ -18,6 +18,7 @@
 //! | [`groups`] | [`AccountGroups`], [`InstalledAccount`]: which metadata group an account lives on, a required parameter of the verifiers (D-W1S9E3) |
 //! | [`verify`] | [`VerifierNow`], [`ClockTrust`], [`VerifyRules`]: who judges time (D-12) |
 //! | [`issuer`] | [`CredentialIssuer`], [`AssertionIssuer`]: made only after a probe verified (section 1.4 rule 9) |
+//! | [`probe`] | [`KeyProbe`]: a new key of the metadata group proves that somebody holds it and that it signs |
 //! | [`error`] | the typed refusals |
 //!
 //! THE SIGNING RULE: every document carries a signature SET, a classical signature (Ed25519) and a
@@ -71,6 +72,7 @@ pub mod error;
 pub mod groups;
 pub mod issuer;
 pub mod order;
+pub mod probe;
 pub mod refresh;
 pub mod scopes;
 pub mod signer;
@@ -81,7 +83,7 @@ pub use assertion::{
 };
 pub use canon::{
     signing_preimage, Canonical, ALL_DOMAINS, CREDENTIAL_CERT_V1, CREDENTIAL_V2, DOCUMENT_MAX,
-    ENTITLEMENT_V2, MEMBER_ASSERT_V1,
+    ENTITLEMENT_V2, KEY_PROBE_V1, MEMBER_ASSERT_V1,
 };
 pub use cert::{certify, verify_cert, CertBody, Certificate, MAX_CERT_SPAN};
 pub use claims::{AssertionClaims, CredentialClaims, GrantClaims, Holder, SsoClaim, MAX_GROUPS};
@@ -100,6 +102,7 @@ pub use error::{
 pub use groups::{AccountGroups, InstalledAccount};
 pub use issuer::{AssertionIssuer, CredentialIssuer};
 pub use order::{SignFor, SignOrder};
+pub use probe::{sign_probe, verify_probe, KeyProbe, ProbedKey};
 pub use refresh::{
     FamilyToken, RefreshAnswerWire, RefreshProof, RefreshRequest, RefreshSubject, CREDENTIAL_MAX,
     MAX_NOTICES,

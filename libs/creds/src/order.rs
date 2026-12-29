@@ -23,6 +23,7 @@ use azlin_regbase::{
 
 use crate::canon::{domain_of, Canonical, Short};
 use crate::error::CanonicalError;
+use crate::probe::ProbedKey;
 
 /// What a signature is for, about whom, and which number it has.
 ///
@@ -61,6 +62,15 @@ pub enum SignFor {
         /// The version: it grows with every entitlement of the account.
         version: u64,
     },
+    /// The probe of a new key of a metadata group, signed by that key itself.
+    Probe {
+        /// Which key of the group.
+        of: ProbedKey,
+        /// The metadata group.
+        group: MetaGroupId,
+        /// The number of the key.
+        epoch: KeyEpoch,
+    },
 }
 
 /// The ids as four bytes and `..`.
@@ -94,13 +104,16 @@ impl fmt::Debug for SignFor {
                 "Entitlement({:?}, version {version})",
                 Short(account.as_bytes())
             ),
+            SignFor::Probe { of, group, epoch } => {
+                write!(f, "Probe({of:?}, {group:?}, {epoch:?})")
+            }
         }
     }
 }
 
 /// One document to sign: what it is, and its canonical bytes.
 ///
-/// Caller: `Signer::sign`; made by `certify`, `sign_entitlement` and the issuers.
+/// Caller: `Signer::sign`; made by `certify`, `sign_entitlement`, `sign_probe` and the issuers.
 pub struct SignOrder {
     what: SignFor,
     domain: Domain,

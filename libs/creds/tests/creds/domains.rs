@@ -3,19 +3,20 @@
 
 use azlin_creds::{
     signing_preimage, AssertionClaims, Canonical, Certificate, CredentialClaims, Signer,
-    ALL_DOMAINS, CREDENTIAL_CERT_V1, CREDENTIAL_V2, ENTITLEMENT_V2, MEMBER_ASSERT_V1,
+    ALL_DOMAINS, CREDENTIAL_CERT_V1, CREDENTIAL_V2, ENTITLEMENT_V2, KEY_PROBE_V1, MEMBER_ASSERT_V1,
 };
 use azlin_regbase::{signing_input, Domain};
 
 use crate::support::*;
 
 #[test]
-fn s9e_08_the_four_domains_are_distinct_well_formed_and_listed_literally() {
+fn s9e_08_the_five_domains_are_distinct_well_formed_and_listed_literally() {
     let literal = [
         "azlin-credential-v2",
         "azlin-member-assert-v1",
         "azlin-entitlement-v2",
         "azlin-credential-cert-v1",
+        "azlin-key-probe-v1",
     ];
     let listed: Vec<&str> = ALL_DOMAINS.iter().map(|d| d.as_str()).collect();
     assert_eq!(listed, literal, "the list, in order");
@@ -31,6 +32,7 @@ fn s9e_08_the_four_domains_are_distinct_well_formed_and_listed_literally() {
     assert_eq!(MEMBER_ASSERT_V1.as_str(), "azlin-member-assert-v1");
     assert_eq!(ENTITLEMENT_V2.as_str(), "azlin-entitlement-v2");
     assert_eq!(CREDENTIAL_CERT_V1.as_str(), "azlin-credential-cert-v1");
+    assert_eq!(KEY_PROBE_V1.as_str(), "azlin-key-probe-v1");
 }
 
 #[test]

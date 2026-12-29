@@ -337,12 +337,13 @@ fn s9b_14_a_key_proof_must_be_this_devices_signature_over_this_exact_thing() {
         assert!(changes_nothing(&applied), "{what}");
     }
     // the control: the good proof is accepted
-    let ok = run(&fx.reg, &fx, NOW, &key_cmd(&fx, device, good, &new, drawn));
+    let cmd = key_cmd(&fx, device, good, &new, drawn);
+    let ok = run(&fx.reg, &fx, NOW, &cmd);
     assert!(matches!(ok.reply, RefreshOutcome::Granted(_)));
 
     // a revoked device with a valid proof is not authorized either
     edit_device(&mut fx, device, |row| row.state = DeviceState::Revoked);
-    let revoked = run(&fx.reg, &fx, NOW, &key_cmd(&fx, device, good, &new, drawn));
+    let revoked = run(&fx.reg, &fx, NOW, &cmd);
     assert_eq!(refusal_of(&revoked), RefreshRefusal::Unauthorized);
     assert!(changes_nothing(&revoked));
 }

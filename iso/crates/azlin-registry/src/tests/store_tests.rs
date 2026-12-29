@@ -616,6 +616,17 @@ fn s9a_05_overlay_sees_its_writes_and_leaves_the_base_alone() {
         KeyKind::Identity,
         1,
     )));
+    // one key row of the base removed, one written and removed again, one that was never there
+    let mut written = key_row(MetaGroupId::FIRST, KeyKind::Identity, 4);
+    changes.push(Change::PutKeyEpoch(written.clone()));
+    changes.push(Change::DeleteKeyEpoch(KeyEpochKey::of(&written)));
+    changes.push(Change::DeleteKeyEpoch(KeyEpochKey::of(&key_row(
+        MetaGroupId::FIRST,
+        KeyKind::Credential,
+        1,
+    ))));
+    written.epoch = KeyEpoch::new(9);
+    changes.push(Change::DeleteKeyEpoch(KeyEpochKey::of(&written)));
     // the order of the changes is part of the test: shuffle the independent halves, not the lot
     let tail = changes.split_off(changes.len() / 2);
     let mut halves = [changes, tail];
@@ -624,6 +635,17 @@ fn s9a_05_overlay_sees_its_writes_and_leaves_the_base_alone() {
 
     let mut committed = base.clone();
     committed.commit(&changes).unwrap();
+    let numbers: Vec<KeyEpoch> = committed
+        .key_epochs(MetaGroupId::FIRST)
+        .unwrap()
+        .iter()
+        .map(|row| row.epoch)
+        .collect();
+    assert_eq!(
+        numbers,
+        [KeyEpoch::new(2), KeyEpoch::new(3)],
+        "the removed key rows are gone"
+    );
     let mut overlay = Overlay::new(&base);
     assert_same_views("empty overlay", &overlay, &base);
     overlay.push(&changes);

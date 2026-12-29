@@ -80,9 +80,9 @@ pub enum MapKeyRefusal {
 /// the signature of EVERY algorithm verifies; an unknown generation is [`MapKeyRefusal::UnknownKey`], a retired
 /// one [`MapKeyRefusal::NotValid`].
 ///
-/// Seam: first caller is S42-INT, which implements it over `azlin_proto::placement::sign` (the map key chain,
-/// `KEY_OVERLAP_SECS`) once S42 gives that chain the root's vouching for each generation. The tests of this
-/// crate use a double that knows a few keys.
+/// Seam: first caller is S42-INT, which implements it over `azlin_proto::placement::sign::key_trust`: it says
+/// which generations of the map key the offline root vouches for, and until when an older one holds
+/// (`KEY_OVERLAP_SECS`). The tests of this crate use a double that knows a few keys.
 pub trait MapKeys {
     /// Whether map key generation `voucher` signed `domain || 0x00 || message` with `sig`, valid at `at`.
     ///
