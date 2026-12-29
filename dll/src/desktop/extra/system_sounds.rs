@@ -116,7 +116,7 @@ fn play_effect(name: &str) -> SoundOutcome {
     };
     // SAFETY: `MessageBeep` of user32.dll is `BOOL MessageBeep(UINT)`; the library outlives the call.
     unsafe {
-        let lib = match libloading::Library::new("user32.dll") {
+        let lib = match crate::desktop::system_library("user32.dll") {
             Ok(lib) => lib,
             Err(e) => return SoundOutcome::Failed(format!("cannot open user32.dll: {e}")),
         };
