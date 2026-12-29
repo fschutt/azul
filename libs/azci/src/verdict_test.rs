@@ -2,6 +2,8 @@ use std::path::Path;
 
 use super::*;
 use crate::{
+    apt,
+    catalogue::Catalogue,
     check::{check, Report},
     workflow::{self, Options},
 };
