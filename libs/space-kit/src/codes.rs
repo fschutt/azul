@@ -13,8 +13,8 @@ use crate::{
     keys::{id16, SecretKeys},
     people::{InviteState, People},
     places::Kept,
-    service::{opened_code, Host, Service},
-    util::{b64, corrupt, hex, invalid, missing, now, read, unb64, Result},
+    service::{check_empty, opened_code, Host, Service},
+    util::{b64, corrupt, hex, invalid, missing, now, of_the_drive, read, unb64, Result},
 };
 
 const NOTE_DOMAIN: Domain = Domain::new("azlin-space-kit-second-use-v1");
@@ -104,10 +104,14 @@ impl Service {
     ///
     /// # Errors
     ///
-    /// `InvalidConfig` for a text that is no code, `NotFound` when there is no account in this place, and what the drive says.
+    /// `InvalidConfig` for a text that is no code, `NotFound` when there is no account in this place, `NotArrived` when only a part of one is there yet, and what
+    /// the drive says.
     pub fn code_state(host: &Host, code: &str) -> Result<CodeState> {
         let (account, invite) = opened_code(code)?;
-        let people = People::load(host.drive.as_ref(), Kept::default())?.ok_or_else(|| missing("the account"))?;
+        let Some(people) = People::load(host.drive.as_ref(), Kept::default())? else {
+            check_empty(host.drive.as_ref())?;
+            return Err(missing("the account"));
+        };
         if hex(people.account.as_bytes()) != account {
             return Ok(CodeState::NotOfThisAccount);
         }
@@ -132,8 +136,16 @@ impl Service {
             if invite.state != InviteState::Used || !people.is_member(&invite.member, people.next) || out.len() == NOTES_MAX {
                 continue;
             }
-            // drop: a note that somebody made unreadable hides no other one
-            let Some(note) = read(drive, &object.key, NOTE_LIMIT).ok().flatten().and_then(|bytes| serde_json::from_slice::<Note>(&bytes).ok()) else { continue };
+            let note = match read(drive, &object.key, NOTE_LIMIT) {
+                Ok(Some(bytes)) => serde_json::from_slice::<Note>(&bytes),
+                // Somebody has read it meanwhile.
+                Ok(None) => continue,
+                Err(e) if of_the_drive(&e) => return Err(e),
+                // One that somebody made too long hides no other one.
+                Err(_) => continue,
+            };
+            // The same for one that is none.
+            let Ok(note) = note else { continue };
             let is_signed = unb64("a note", &note.sig).and_then(|sig| invite.keys.verify("a note", NOTE_DOMAIN, &signed(&account, id, note.at), &sig)).is_ok();
             if note.v == 1 && is_signed {
                 out.push(SecondUse { id: id.to_string(), member: hex(invite.member.as_bytes()), at: note.at });

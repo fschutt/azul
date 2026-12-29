@@ -74,6 +74,8 @@ pub(crate) struct Table {
     pub lists: Option<Lists>,
     /// Another number than before: the lists have another history, and what was read by the old one is to be read again.
     pub history: u64,
+    /// Another number than before: that is so because of a line ([`Document::exchanges`]).
+    pub exchanges: u64,
 }
 
 pub(crate) enum News {
@@ -277,7 +279,7 @@ impl Worker {
             if self.over {
                 writers.remove(&doc.writer());
             }
-            self.tell(News::Table(Table { state: Some(now.state), writers, names, lists: doc.lists(), history: now.history }));
+            self.tell(News::Table(Table { state: Some(now.state), writers, names, lists: doc.lists(), history: now.history, exchanges: doc.exchanges() }));
         }
     }
 

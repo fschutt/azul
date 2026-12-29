@@ -5,7 +5,7 @@ use azul_crypto::hash::{hash_role, HashRole};
 use super::*;
 use crate::{
     op::{Attrs, Change, Op, Owner, What},
-    sim::{body, members, person, tick, World},
+    sim::{body, members, person, tick, Files, World},
     Replica,
 };
 
@@ -612,4 +612,85 @@ fn what_a_device_wrote_is_written_again_when_its_line_does_not_count_any_more() 
     w.crash(1);
     w.settle();
     assert_eq!(text(w.replica(2)), "hello Ben", "it was tried again when the document was opened");
+}
+
+/// Takes the last line of site `who` that has steps out of the log: another file lies there, or a damaged one.
+fn lose_last_line_of(w: &World, who: u8) {
+    let mut s = w.shared.borrow_mut();
+    let line = s.log.iter_mut().rev().find(|e| e.by == person(who) && matches!(Line::decode(&e.body), Ok(Line::Changes(_))));
+    line.expect("a line of theirs").body.clear();
+}
+
+/// Two people type in a folder that a program copies between their computers. Each time both have written the line with the same number, and the file of the
+/// other one stays. Ben's words come into a new line each time, however often it happens.
+#[test]
+fn words_whose_line_was_exchanged_are_written_again_each_time() {
+    let mut w = World::new(43, 2);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    let mut want = String::from("hello");
+    for n in 1..=4 {
+        let end = want.chars().count() as u64;
+        write(&mut w, 1, end, &format!(" Ben{n}"));
+        want.push_str(&format!(" Ben{n}"));
+        w.settle();
+        lose_last_line_of(&w, 1);
+        w.sites.iter_mut().for_each(|site| site.session.read_exchanged());
+        w.settle();
+        for site in 0..2 {
+            assert_eq!(text(w.replica(site)), want, "site {site}, time {n}");
+        }
+    }
+    w.check();
+}
+
+/// Everybody has read Ben's line, and then it is damaged. A third device opens the document for the first time and does not see the line. All come to the
+/// same document, Ben's words are in it, and nobody's snapshots are called false for ever.
+#[test]
+fn a_line_that_was_damaged_after_it_was_read_does_not_part_the_copies() {
+    let mut w = World::new(44, 3);
+    w.set_pace(Pace { snapshot_every: 4, ..Pace::default() });
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    write(&mut w, 1, 5, " Ben");
+    w.settle();
+    lose_last_line_of(&w, 1);
+    w.sites[2].files = Files::default();
+    w.crash(2);
+    w.settle();
+    assert_eq!((text(w.replica(0)).as_str(), text(w.replica(2)).as_str()), ("hello Ben", "hello"), "so it is before anybody compares");
+    for n in 0..12 {
+        write(&mut w, 2 * (n % 2), 0, "x");
+        rounds(&mut w, &[], 2, 5_000);
+    }
+    w.settle();
+    w.check();
+    assert_eq!(text(w.replica(0)), format!("{}hello Ben", "x".repeat(12)));
+    let rejects = |w: &World| w.shared.borrow().log.iter().filter(|e| matches!(Line::decode(&e.body), Ok(Line::Reject { .. }))).count();
+    let before = rejects(&w);
+    for _ in 0..12 {
+        write(&mut w, 0, 0, "y");
+        rounds(&mut w, &[], 2, 5_000);
+    }
+    w.settle();
+    assert_eq!(rejects(&w), before, "from then on nobody rejects anything");
+}
+
+/// Site 1 names a false snapshot again and again. The others say so each time, and they do not read the whole log for each.
+#[test]
+fn false_snapshots_do_not_make_everybody_read_the_log_all_the_time() {
+    let mut w = World::new(45, 2);
+    w.set_pace(Pace { snapshot_every: 1_000, ..Pace::default() });
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    for n in 0..6u8 {
+        let covers = w.replica(0).line();
+        let digest = hash_role(HashRole::Content, &[n]);
+        w.shared.borrow_mut().store.insert(snapshot_name(covers, &digest), vec![n]);
+        sign(&w, 1, 0, &Line::Mark { covers, digest: digest.clone(), floor: 0 });
+        rounds(&mut w, &[1], 3, 5_000);
+        let is_rejected = w.shared.borrow().log.iter().any(|e| Line::decode(&e.body) == Ok(Line::Reject { digest: digest.clone() }));
+        assert!(is_rejected, "the snapshot {n}");
+    }
+    assert_eq!(w.replica(0).counts[0], 1, "the log was read again once");
 }

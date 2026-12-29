@@ -161,6 +161,12 @@ impl World {
         Ok(())
     }
 
+    /// Types it at the beginning, as soon as the document is there.
+    fn type_in_when_open(&mut self, n: usize, text: &str) {
+        self.until("the document is open", |w| w.it(n).document().is_some() && w.it(n).is_read());
+        self.type_in(n, 0, text).unwrap();
+    }
+
     fn all_have(&mut self, text: &str, who: &[usize]) {
         let who = who.to_vec();
         self.until(text, |w| who.iter().all(|n| w.text(*n).as_deref() == Some(text)));
@@ -565,4 +571,39 @@ fn a_copy_that_does_not_say_whose_it_is_is_none_that_may_go() {
     assert!(matches!(left_copy(&mut files), LeftCopy::Nothing));
     files.save(FILE_STEPS, b"steps").unwrap();
     assert!(matches!(left_copy(&mut files), LeftCopy::Unreadable(_)));
+}
+
+/// The files of the lines in the folder all share, in their order.
+fn lines_of(w: &World) -> Vec<PathBuf> {
+    fn below(at: &std::path::Path, all: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                below(&path, all);
+            } else if path.extension().is_some_and(|end| end == "rec") && path.components().any(|part| part.as_os_str() == "d") {
+                all.push(path);
+            }
+        }
+    }
+    let mut all = Vec::new();
+    below(w.root.path(), &mut all);
+    all.sort();
+    all
+}
+
+/// Anna's words are in the log, and Ben has read them. Then another file lies where her line was, as when a program copies the folder between two computers
+/// and keeps the file of the other one. Her program notices it by itself and writes the words into a new line, and whoever comes later reads them.
+#[test]
+fn words_whose_line_was_exchanged_on_the_drive_are_written_once_more() {
+    let mut w = World::new();
+    let (anna, ben) = members(&w, SpaceRole::Editor);
+    let (a, b) = (w.add(on_drive(&anna), "a"), w.add(on_drive(&ben), "b"));
+    w.type_in_when_open(a, "one ");
+    w.all_have("one ", &[a, b]);
+    w.until("it is in the log", |w| w.it(a).is_read() && w.it(a).document().unwrap().is_saved());
+    let lines = lines_of(&w);
+    std::fs::write(lines.last().unwrap(), b"another file").unwrap();
+    w.until("the words are in a new line", |w| lines_of(w).len() > lines.len());
+    let c = w.add(on_drive(&ben), "c");
+    w.all_have("one ", &[a, b, c]);
 }
