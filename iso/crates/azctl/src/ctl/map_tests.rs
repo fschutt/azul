@@ -322,6 +322,51 @@ fn three_servers_vote_as_soon_as_there_are_three() {
     assert_eq!(five.voting(), [7, 8, 9]);
 }
 
+/// The operator chose server 7 alone to vote. Without it nobody would be chosen, and that means that every server may vote and gets
+/// the keys of the metadata group. So it goes only after he has chosen others. A new machine in its place is chosen like it was.
+#[test]
+fn the_last_server_that_was_chosen_to_vote_is_not_removed() {
+    let mut chosen = draft_with_server(&Seed([3; 32])).map;
+    let dc = chosen.servers[0].dc;
+    for id in [8, 9, 10] {
+        map::put_server(&mut chosen, fixture::server(id, dc)).unwrap();
+    }
+    map::set_voters(&mut chosen, 1, &[7]).unwrap();
+
+    let mut next = chosen.clone();
+    assert_eq!(
+        map::remove_server(None, &mut next, 7, true),
+        Err(map::StaysIn::OnlyVoter { server: 7 })
+    );
+    assert_eq!(next, chosen, "a refusal changes nothing");
+    map::remove_server(None, &mut next, 8, true).unwrap();
+    assert_eq!(next.voting(), [7], "another one goes");
+    map::set_voters(&mut next, 1, &[9]).unwrap();
+    map::remove_server(None, &mut next, 7, true).unwrap();
+    assert_eq!((next.voting(), next.meta_eligible), (vec![9], vec![9]));
+
+    let mut replaced = chosen;
+    map::replace_server(None, &mut replaced, 7, fixture::server(11, dc)).unwrap();
+    assert_eq!(
+        (replaced.voting(), &replaced.meta_eligible),
+        (vec![11], &vec![11])
+    );
+    replaced.validate().expect("a map that can be published");
+}
+
+/// Five servers vote by the operator's word. One is lost and a new machine takes its place: five still vote.
+#[test]
+fn a_replaced_server_leaves_five_voters_five() {
+    let mut five = draft_with_server(&Seed([3; 32])).map;
+    let dc = five.servers[0].dc;
+    for id in [8, 9, 10, 11] {
+        map::put_server(&mut five, fixture::server(id, dc)).unwrap();
+    }
+    map::set_voters(&mut five, 5, &[]).unwrap();
+    map::replace_server(None, &mut five, 8, fixture::server(12, dc)).unwrap();
+    assert_eq!(five.voting(), [7, 9, 10, 11, 12]);
+}
+
 /// S0573: a server that was removed does not come back, and its number and its keys go to no other machine.
 #[test]
 fn a_removed_server_is_not_put_back() {
@@ -1032,20 +1077,60 @@ fn the_epochs_a_restored_database_lacks_are_named_until_every_one_is_kept() {
         })
         .map(|rows| rows.iter().map(|r| r.epoch).collect::<Vec<u64>>())
     };
+    let missing = |epochs: &[u64]| Err(map::NoWayBack::Missing(epochs.to_vec()));
     let [e1, e5, e6, e7] = [&ours[0], &ours[4], &ours[5], &ours[6]];
     assert_eq!(back(4, 7, None, &[e5, e6, e7]), Ok(vec![5, 6, 7]));
-    assert_eq!(back(4, 7, None, &[e5, e7]), Err(vec![6]));
-    assert_eq!(back(4, 7, None, &[]), Err(vec![5, 6, 7]));
+    assert_eq!(back(4, 7, None, &[e5, e7]), missing(&[6]));
+    assert_eq!(back(4, 7, None, &[]), missing(&[5, 6, 7]));
     assert_eq!(back(7, 7, None, &[]), Ok(vec![]), "not behind");
     assert_eq!(back(0, 1, None, &[e1]), Ok(vec![1]));
     // a copy of a map that lost a race, which no server has: it is not the one that epoch 7 names
-    assert_eq!(back(4, 7, None, &[e5, &fork[5], e7]), Err(vec![6]));
+    assert_eq!(back(4, 7, None, &[e5, &fork[5], e7]), missing(&[6]));
     // nor is it the newest one that this computer has seen
     let held = MapMemory::of(&e7.0, &e7.1);
     assert_eq!(back(4, 7, Some(&held), &[e5, e6, e7]), Ok(vec![5, 6, 7]));
-    assert_eq!(back(4, 7, Some(&held), &[e5, e6, &fork[6]]), Err(vec![7]));
+    assert_eq!(back(4, 7, Some(&held), &[e5, e6, &fork[6]]), missing(&[7]));
     // a record lives under the environment, one file per cluster and epoch
     assert!(map::records_dir("trial").ends_with("trial/maps"));
+}
+
+/// The hostile act: somebody runs server 8 and lets its heartbeat say that it holds map 9,223,372,036,854,775,807. Nobody signs a
+/// heartbeat. `map apply` answers at once instead of looking for that many maps, it names the server, and a draft that removes it is
+/// not held up by what it says.
+#[test]
+fn a_server_that_says_a_huge_map_number_is_named_and_can_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let key = map::map_key("trial").unwrap();
+        let mut second = first.successor(T0);
+        let dc = second.servers[0].dc;
+        map::put_server(&mut second, fixture::server(8, dc)).unwrap();
+        map::publish(&ctl, &key.sign(&second).unwrap())
+            .await
+            .unwrap();
+        let now = azlin_proto::control::DB_NOW_SQL;
+        ctl.client
+            .execute(
+                &format!("insert into node_status (node_id, received_at, reported_at, map_epoch) values (8, {now}, {now}, ?)"),
+                azlin_proto::args![i64::MAX],
+            )
+            .await
+            .unwrap();
+        let mut draft = Draft::on(&second, T0);
+        draft.map.operator = "Nord".into();
+        map::save_draft("trial", &draft).unwrap();
+        let plan = || map::apply(&ctl, "trial", "eu1", 1, true, true, false, None);
+        let why = format!(
+            "{:#}",
+            plan().await.expect_err("it says more than there is")
+        );
+        assert!(why.contains("server 8 says that it holds"), "{why}");
+        assert!(why.contains("azctl server remove 8 --force"), "{why}");
+
+        map::remove_server(Some(&second), &mut draft.map, 8, true).unwrap();
+        map::save_draft("trial", &draft).unwrap();
+        plan().await.expect("the server that says so is not asked");
+    });
 }
 
 /// A key store in memory whose writes of one name fail while `refuse` names it: the keychain
@@ -1249,7 +1334,7 @@ fn a_rerun_without_the_published_generations_key_is_refused_and_changes_nothing(
 
 /// `f` with the stand-in database holding generation 0 of the map key and a first epoch of
 /// cluster `eu1` signed with it; `f` gets the epoch.
-fn with_a_published_epoch<F, Fut>(dir: &std::path::Path, f: F)
+pub(super) fn with_a_published_epoch<F, Fut>(dir: &std::path::Path, f: F)
 where
     F: FnOnce(super::control::Ctl, ClusterMap) -> Fut,
     Fut: std::future::Future<Output = ()>,
@@ -1269,11 +1354,18 @@ where
             k.state = DiskState::In;
         }
         let first = d.map.clone();
-        map::publish(&ctl, &key.sign(&first).unwrap())
-            .await
-            .unwrap();
+        let row = key.sign(&first).unwrap();
+        map::publish(&ctl, &row).await.unwrap();
+        ctl.seen.change(|seen| seen.signed_map(&row)).await.unwrap();
         f(ctl, first).await
     });
+}
+
+/// `map key rotate --yes` with the root key at hand.
+async fn rotate(ctl: &super::control::Ctl) -> anyhow::Result<super::out::Action> {
+    let root = fixture::root();
+    let ask = map::NotSignedHere::Ask;
+    map::rotate(ctl, "trial", map::Root::Open(&root), ask, true, false).await
 }
 
 /// `map show` says what the draft on this computer changes, in the words of `map plan`: here one server is
@@ -1299,44 +1391,16 @@ fn map_show_lists_what_the_draft_changes_as_the_plan_does() {
     });
 }
 
-/// REVIEW28 WO-9: `map key rotate` (the command and the setup window each held a copy) signed the
-/// published map again with the new generation as its next epoch, published it, and kept no copy
-/// of it on this computer as `map apply` does for every epoch. A control database restored from an
-/// older export then lacked an epoch the servers hold, and the restore named it as lost. Through
-/// the setup window's entry, which shares the one `rotate_and_resign` with the command: the epoch
-/// is kept; a cluster with no map published has no epoch and keeps nothing.
+/// REVIEW28 WO-9: `map key rotate` signed the published map again with the new generation as its next epoch, and kept no copy of it on
+/// this computer as `map apply` does for every epoch. A control database restored from an older export then lacked an epoch the servers
+/// hold, and the restore named it as lost.
 #[test]
 fn wo_9_a_map_key_rotation_keeps_the_epoch_it_re_signed_with_the_new_key() {
     let dir = tempfile::tempdir().unwrap();
     with_a_published_epoch(dir.path(), |ctl, first| async move {
-        // a cluster with no map: a new generation, no epoch, nothing kept
-        let none = super::setup::map_key_rotate_with(
-            &ctl,
-            "trial",
-            "us1",
-            map::Root::Open(&fixture::root()),
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(none.result["gen"], 1);
-        assert!(none.result["resigned_epoch"].is_null(), "{:?}", none.result);
-        assert!(
-            !map::records_dir("trial").exists(),
-            "something was kept for an epoch that does not exist"
-        );
-        // a cluster with one: the next epoch, signed with generation 2, published and kept
-        let a = super::setup::map_key_rotate_with(
-            &ctl,
-            "trial",
-            "eu1",
-            map::Root::Open(&fixture::root()),
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(a.result["gen"], 2);
-        assert_eq!(a.result["resigned_epoch"], first.epoch + 1);
+        let a = rotate(&ctl).await.unwrap();
+        assert_eq!(a.result["gen"], 1);
+        assert_eq!(a.result["epochs"]["eu1"], first.epoch + 1);
         assert!(
             !a.warnings.iter().any(|w| w.contains("was not kept")),
             "{:?}",
@@ -1346,12 +1410,12 @@ fn wo_9_a_map_key_rotation_keeps_the_epoch_it_re_signed_with_the_new_key() {
             .await
             .unwrap()
             .expect("the re-signed epoch is published");
-        assert_eq!((row.epoch, row.key_gen), (first.epoch + 1, 2));
+        assert_eq!((row.epoch, row.key_gen), (first.epoch + 1, 1));
         let kept = map::kept_record("trial", "eu1", row.epoch)
             .expect("the re-signed epoch was published but not kept on this computer");
         assert_eq!(
             (kept.hash.as_str(), kept.sig.as_str(), kept.key_gen),
-            (row.hash.as_str(), row.sig.as_str(), 2)
+            (row.hash.as_str(), row.sig.as_str(), 1)
         );
     });
 }
@@ -1370,15 +1434,9 @@ fn wo_9_an_epoch_that_cannot_be_kept_is_a_warning_and_stands_published() {
             b"a file where the folder for the epochs should be",
         )
         .unwrap();
-        let a = super::setup::map_key_rotate_with(
-            &ctl,
-            "trial",
-            "eu1",
-            map::Root::Open(&fixture::root()),
-            false,
-        )
-        .await
-        .expect("a publish that happened is not undone by a copy that failed");
+        let a = rotate(&ctl)
+            .await
+            .expect("a publish that happened is not undone by a copy that failed");
         let epoch = first.epoch + 1;
         assert!(
             a.warnings
@@ -1693,11 +1751,20 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
         );
         assert_eq!(map::unsettled(&ctl, &published).await.unwrap(), vec![5]);
         assert_eq!(
-            map::servers_epoch(&ctl, None).await.unwrap(),
+            map::servers_epoch(&ctl, &[1, 2, 3])
+                .await
+                .unwrap()
+                .map(|held| held.epoch),
             Some(5),
             "the dead server's epoch 9 counted"
         );
-        assert_eq!(map::servers_epoch(&ctl, Some(&[1])).await.unwrap(), Some(5));
+        assert_eq!(
+            map::servers_epoch(&ctl, &[1]).await.unwrap(),
+            Some(map::HeldEpoch {
+                epoch: 5,
+                by: map::Holder::Server(1)
+            })
+        );
 
         // every heartbeat 700 s old by the database: nobody vouches for epoch 5
         ctl.client
@@ -1730,7 +1797,8 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
             Some(vec![5]),
             "the apply is held"
         );
-        assert_eq!(map::servers_epoch(&ctl, None).await.unwrap(), None);
+        let nobody = map::servers_epoch(&ctl, &[1, 2, 3]).await.unwrap();
+        assert_eq!(nobody, None);
     });
 }
 
@@ -1839,6 +1907,8 @@ fn x_delta_ops_cmd_19_a_refused_publish_drops_its_copy_and_brings_back_the_earli
             .expect("published");
         let same_epoch = key.sign(&first).unwrap();
         assert_eq!(same_epoch.epoch, published.epoch, "setup: the same epoch");
+        // the look above kept a copy of the newest map
+        std::fs::remove_dir_all(map::records_dir("trial")).unwrap();
         // no record before: none after a refusal
         let e = map::publish_keeping(&ctl, "trial", &same_epoch)
             .await

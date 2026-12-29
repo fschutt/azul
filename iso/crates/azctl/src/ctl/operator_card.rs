@@ -14,7 +14,6 @@
 
 use anyhow::{anyhow, bail};
 use azlin_proto::args;
-use azlin_proto::placement::sign::MapKey;
 use azlin_token::tiers::{MAX_OPERATOR_CARD, OPERATOR_CARD_KEY};
 use azul_crypto::registry::SUITE_STRONG_1024;
 use azul_crypto::rng::{OsRng, Rng};
@@ -35,7 +34,8 @@ use super::{keychain, map, out};
 const CARD_DOMAIN: &str = "azlin-operator-card-v1";
 const ID_WORDS: &[u8] = b"azlin-operator-id-v1";
 
-/// The most price keys of one card (the reader's limit): the current one, the next, and the one before. One is 3,500 characters long.
+/// The most price keys that a reader takes on one card. azctl names one: the map key that has signed the price lists. One is 3,500
+/// characters long.
 const MAX_PRICE_KEYS: usize = 3;
 
 /// What the operator says of itself.
@@ -64,7 +64,7 @@ pub struct CardDoc {
 }
 
 /// The card in the database is somebody else's.
-const NOT_OWN: &str = "the card in the database is not signed with this keychain's key: do not give it to anybody; `azctl operator-card publish` stores your own again";
+pub(super) const NOT_OWN: &str = "the card in the database is not signed with this keychain's key: do not give it to anybody; `azctl operator-card publish` stores your own again";
 
 fn key_name(env: &str) -> String {
     secret_name(env, "operator-card-key")
@@ -122,8 +122,7 @@ fn is_this_computer(url: &str) -> bool {
     matches!(host, "127.0.0.1" | "[::1]" | "localhost")
 }
 
-/// The card of `words`, number `serial`, naming the price keys `prices` (the map key and the generations before it that
-/// still sign a ladder on sale), signed with `keys`.
+/// The card of `words`, number `serial`, naming the price keys `prices`, signed with `keys`.
 ///
 /// # Errors
 ///
@@ -288,30 +287,10 @@ pub async fn published_name(ctl: &Ctl, env: &str) -> anyhow::Result<Option<Strin
     }
 }
 
-/// The price keys of a new card: this keychain's map key, then the ones the card before named, newest first, so a
-/// ladder signed before a rotation still checks. `before`: the body of that card, signed by this operator.
-fn price_keys(own: &MapKey, before: Option<&Value>) -> Vec<(u32, String)> {
-    let mut keys = vec![(own.gen, own.public().to_string())];
-    for key in before
-        .and_then(|body| body["price_keys"].as_array())
-        .into_iter()
-        .flatten()
-    {
-        let generation = key["generation"]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok());
-        if let (Some(generation), Some(text)) = (generation, key["key"].as_str()) {
-            if generation < own.gen && !keys.iter().any(|(known, _)| *known == generation) {
-                keys.push((generation, text.to_string()));
-            }
-        }
-    }
-    keys.sort_by_key(|(generation, _)| std::cmp::Reverse(*generation));
-    keys.truncate(MAX_PRICE_KEYS);
-    keys
-}
-
 /// `operator-card publish`: a new card with the words given, stored for the token server.
+///
+/// It names this keychain's map key as the only one for prices. A rotation of that key signs every price list again, so no list needs
+/// an older key; and when the older one was stolen, an app that has the new card takes no price from the thief.
 pub async fn publish(ctl: &Ctl, env: &str, words: &Words) -> anyhow::Result<(CardDoc, bool)> {
     let own = map::map_key(env).ok_or_else(|| {
         out::err(
@@ -333,7 +312,7 @@ pub async fn publish(ctl: &Ctl, env: &str, words: &Words) -> anyhow::Result<(Car
         &keys,
         words,
         serial,
-        &price_keys(&own, before.as_ref()),
+        &[(own.gen, own.public().to_string())],
         &mut OsRng,
     )?;
     ctl.client
@@ -343,6 +322,50 @@ pub async fn publish(ctl: &Ctl, env: &str, words: &Words) -> anyhow::Result<(Car
         )
         .await?;
     Ok((doc, made))
+}
+
+/// What became of the card when the map key was replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renewed {
+    /// The operator has published none.
+    NoCard,
+    /// It names the new key.
+    Card { serial: i64 },
+    /// The key that signs the card is on another computer.
+    OtherComputer,
+    /// The card in the database is somebody else's. It stays as it is.
+    NotOwn,
+}
+
+/// Publishes the card once more with the words that it has, so that it names the map key of now.
+///
+/// # Errors
+/// The database or the keychain does not answer, or as [`publish`].
+pub async fn renew(ctl: &Ctl, env: &str) -> anyhow::Result<Renewed> {
+    let Some(text) = stored_text(ctl).await? else {
+        return Ok(Renewed::NoCard);
+    };
+    let keys = match keychain::seen(&key_name(env), "the operator card key")? {
+        keychain::Seen::Found(entry, _) => keys_from(&entry)?,
+        keychain::Seen::Absent(_) => return Ok(Renewed::OtherComputer),
+    };
+    let Some(body) = own_body(&keys, &text) else {
+        return Ok(Renewed::NotOwn);
+    };
+    let word = |field: &str| body[field].as_str().unwrap_or_default().to_string();
+    let hosts = body["hosts"].as_array().into_iter().flatten();
+    let words = Words {
+        name: word("name"),
+        token_server: word("token_server"),
+        hosts: hosts
+            .filter_map(|host| host.as_str().map(str::to_string))
+            .collect(),
+        contact: word("contact"),
+    };
+    let (card, _) = publish(ctl, env, &words).await?;
+    Ok(Renewed::Card {
+        serial: card.serial,
+    })
 }
 
 #[cfg(test)]

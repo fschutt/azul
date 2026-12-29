@@ -360,7 +360,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     local("map draft").on(MAP),
     change("map key init").on(MAP),
     read("map key show"),
-    change("map key rotate").on(MAP),
+    change("map key rotate").on(MAP).plan(),
     change("server add").on(SERVER).plan(),
     read("server status"),
     change("server confirm").on(MAP).plan(),
@@ -420,6 +420,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     // without `--ecb`, `--set` or `--reset` it shows the rates and asks nothing: the arm asks for an update
     money("prices rates").on(PRICES).plan().arm(),
     money("prices schedule").on(PRICES).plan(),
+    destructive("prices remove-refused").on(PRICES).plan(),
     read("prices competitors show"),
     change("prices competitors seed").on(PRICES).plan(),
     change("prices competitors apply").on(PRICES).plan(),

@@ -12,7 +12,8 @@
 //! which only goes down. The bypass list is empty and stays so.
 
 /// The crates' source trees the gate reads, by path from `iso/crates/`. azlin-pair is not among them: the app
-/// on the phone links it, so it depends on no crate of ours and has no unit types; all its times are seconds.
+/// on the phone links it, so it depends on no crate of ours and has no unit types; all its times are seconds. Neither is
+/// `libs/cluster-map`, the signed map, for the same reason: the apps read the map with it.
 const SCANNED: &[&str] = &[
     "azlin-proto/src",
     "azlin-tax/src",
@@ -183,7 +184,10 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
 /// and azctl's name the clock they stamp from - `drives::revocation`, `ban_drive` and
 /// `received_share_revocations` take a `UnixSecs<C>` instead of a raw `now`, so the operator's path
 /// no longer types its second as the Worker's.
-const LEFT: usize = 889;
+///
+/// 889 to 879 on 2026-12-29: the map of the storage cluster and its signature went from azlin-proto into a crate of their own,
+/// `libs/cluster-map`, and ten raw time stamps with them.
+const LEFT: usize = 879;
 
 /// The ratchet's cap: [`LEFT`] must EQUAL it, never sit below it (X-DELTA-INTEGRITY3-16). The cap was
 /// `LEFT <= 915` from 2026-11-04 on, while the count fell to 910 and then to 907: a cap above the count
@@ -191,7 +195,7 @@ const LEFT: usize = 889;
 /// of that line. Equal, every move of `LEFT` - a lowering as much as a raise - is an edit of this line
 /// too, and a raise is a number going UP on a line that says it never does. 915 to 907 on 2026-11-12,
 /// the count then (the table's own, read by `rf8_the_files_left_to_convert_each_hold_exactly_their_count`).
-const LEFT_CAP: usize = 889;
+const LEFT_CAP: usize = 879;
 
 /// Whether the ratchet `name` is tight: its count EQUALS its cap. A cap above the count is room for
 /// a raise to hide in; a count above the cap is the raise itself (X-DELTA-INTEGRITY3-16).

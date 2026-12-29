@@ -213,5 +213,5 @@ create table if not exists credit_methods (    -- the way to pay an account keep
   paid_event integer not null,          -- the payment it came from (payment_events.id): a later one replaces it, an earlier one never
   gen integer not null,                 -- the token-master generation of the tag and the seal
   day integer not null);
-create table if not exists credit_marks (      -- what the tick keeps between its runs: `events`, how far it read payment_events for top-ups; `day`, the last day it checked. `map_epoch:<cluster>`: the highest epoch of the cluster map that was taken, so a restored `ctl` brings no older map back
+create table if not exists credit_marks (      -- what the tick keeps between its runs: `events`, how far it read payment_events for top-ups; `day`, the last day it checked. `map_epoch:<root>:<cluster>`: the highest epoch of the cluster map that was taken; `map_key_gen:<root>`: the highest generation of the map key that was believed: a restored or changed `ctl` brings no older map and no replaced key back
   name text primary key, value integer not null);

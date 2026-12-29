@@ -893,6 +893,10 @@ pub enum EditError {
     StillHoldsData {
         server: String,
     },
+    /// It is the only server that was chosen to vote.
+    OnlyVoter {
+        server: String,
+    },
     /// The server has no disk that takes data.
     NothingToEmpty {
         server: String,
@@ -1013,8 +1017,11 @@ pub fn apply_edit(
                 });
             }
             let name = server_name(m, *server);
-            map::remove_server(published, m, *server, *dead)
-                .map_err(|_| EditError::StillHoldsData { server: name })?;
+            map::remove_server(published, m, *server, *dead).map_err(|why| match why {
+                map::StaysIn::NotInTheMap { server } => EditError::NoServer { server },
+                map::StaysIn::HoldsShards { .. } => EditError::StillHoldsData { server: name },
+                map::StaysIn::OnlyVoter { .. } => EditError::OnlyVoter { server: name },
+            })?;
         }
         Edit::Discard | Edit::Undo => return Ok(false),
     }
@@ -1201,6 +1208,8 @@ pub struct Preview {
     /// The fingerprint of the draft this preview shows ([`map::draft_hash`]): Apply publishes
     /// that draft or nothing (TESTREVIEW27 mapedit_tests.rs:516).
     pub draft_hash: String,
+    /// What the published map says that was not signed on this computer: Apply signs it as well.
+    pub unread: Option<map::UnreadMap>,
 }
 
 /// The preview of `draft` against `published`: `plan` is `map plan`'s dry run of it, `stopped`
@@ -1268,6 +1277,7 @@ pub fn preview(
         ok,
         confirm_word: drops.then(|| draft.map.cluster.clone()),
         draft_hash: String::new(),
+        unread: None,
     }
 }
 
@@ -1404,6 +1414,9 @@ pub async fn preview_of(ctl: &Ctl, env: &str, link: u64) -> anyhow::Result<Previ
         &unsettled,
     );
     p.draft_hash = fingerprint;
+    if let Some(map) = &published {
+        p.unread = map::unread(ctl, env, map)?;
+    }
     Ok(p)
 }
 

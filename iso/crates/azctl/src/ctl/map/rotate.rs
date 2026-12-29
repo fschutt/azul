@@ -1,0 +1,403 @@
+//! `azctl map key rotate`: the next map key, and a signature of it under everything the operator has signed.
+//!
+//! The key before it signs for one more day. After that, what is only under its signature counts for nobody who reads it for the
+//! first time: a new server takes no map, and a token server that is started again sells nothing. So the rotation signs the newest
+//! map of every cluster again, and every price list, and the operator's card then names the new key.
+//!
+//! A map key is often replaced because it was stolen, and by then the thief may have signed something with it. So a map or a list
+//! that was not signed on this computer is shown first ([`super::unread()`]). The rotation signs it only when the person says that it
+//! is right; or it leaves such things out, and they end with the old key.
+//!
+//! A run that is cut off is run again: it goes on with the key that is there already and makes no further one.
+
+use std::collections::BTreeMap;
+
+use azlin_proto::placement::map::ClusterMap;
+use azlin_proto::placement::names::RootId;
+use azlin_proto::placement::sign::{map_hash, MapKey};
+use serde_json::json;
+
+use azinit::util::now;
+
+use super::super::config::confirm;
+use super::super::control::Ctl;
+use super::super::env::Env;
+use super::super::operator_card::{self, Renewed};
+use super::super::out::{self, Action};
+use super::super::seen::Seen;
+use super::super::signed_lists::{self, SignedList};
+use super::super::target::{Target, TargetKind, Targets};
+use super::keys::{self, key_rotate_with, own_card_checked, own_trust, signing_key, Root};
+use super::unread::{unread, UnreadMap};
+use super::{clusters, found, look_by, publish_keeping, same_as_planned};
+
+/// What the person says about maps and price lists that were not signed on this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotSignedHere<'a> {
+    /// Nothing yet. The rotation shows them and changes nothing.
+    Ask,
+    /// They are right: he has read them in the plan with this `plan_hash`.
+    Read(&'a str),
+    /// They stay as they are, and end with the old key.
+    LeaveOut,
+}
+
+/// The key that everything is signed with in the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// A new one.
+    Make { gen: u32 },
+    /// The one that a run before this one made, which was cut off.
+    GoOn { gen: u32 },
+}
+
+impl Step {
+    const fn gen(self) -> u32 {
+        match self {
+            Step::Make { gen } | Step::GoOn { gen } => gen,
+        }
+    }
+}
+
+/// The newest map of a cluster, under an older key than the one of the [`Step`].
+struct OldMap {
+    map: ClusterMap,
+    /// What is in it that was not signed on this computer.
+    unread: Option<UnreadMap>,
+}
+
+/// What a rotation finds, before it changes anything.
+struct Found {
+    step: Step,
+    maps: Vec<OldMap>,
+    /// The price lists that were signed on this computer.
+    lists: Vec<SignedList>,
+    /// The ones that were not.
+    unread_lists: Vec<SignedList>,
+    /// Why the newest map of a cluster does not count: no key can sign such a map again.
+    bad_maps: Vec<String>,
+    /// The price lists that were not signed here and whose key has ended, a sentence for each.
+    ended: Vec<String>,
+}
+
+impl Found {
+    /// Reads what there is. `root`: the cluster's root key, when this computer has no map key that names it.
+    async fn read(ctl: &Ctl, env: &str, root: Option<RootId>) -> anyhow::Result<Found> {
+        let trust = match root {
+            Some(root) => keys::trust_from(ctl, &root).await?,
+            None => own_trust(ctl, env).await?,
+        };
+        let own = own_card_checked(env)?.map(|card| card.gen);
+        let cut_off = ctl.seen.read(Seen::rotation)?;
+        let step = match (own, trust.newest()) {
+            (Some(own), _) if cut_off == Some(own) => Step::GoOn { gen: own },
+            // its row is there, and the run that wrote it ended before this computer took the key as its own
+            (Some(own), Some(newest)) if newest > own => Step::Make { gen: newest },
+            (Some(newest), _) | (None, Some(newest)) => Step::Make {
+                gen: newest.saturating_add(1),
+            },
+            (None, None) => return Err(keys::no_key_of_this_root(root)),
+        };
+
+        let (mut maps, mut bad_maps) = (Vec::new(), Vec::new());
+        for cluster in clusters(ctl).await? {
+            let published = look_by(ctl, env, &cluster, root).await;
+            match published.and_then(|published| found(&cluster, published)) {
+                Ok(Some((row, map))) if row.key_gen < step.gen() => {
+                    let unread = unread(ctl, env, &map)?;
+                    maps.push(OldMap { map, unread });
+                }
+                Ok(Some(_) | None) => {}
+                Err(e) if out::kind_of(&e) == out::REFUSED => {
+                    bad_maps.push(format!("the map of cluster {cluster}: {e:#}"));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+
+        let (mut lists, mut unread_lists, mut ended) = (Vec::new(), Vec::new(), Vec::new());
+        for list in signed_lists::read(ctl, &trust).await? {
+            if list.key_gen >= step.gen() {
+                continue;
+            }
+            let own = |seen: &Seen| seen.is_own_list(&list.name(), list.hash());
+            if Env::of(env).is_dev() || ctl.seen.read(own)? {
+                lists.push(list);
+            } else if trust.accepts(list.key_gen, now()) {
+                unread_lists.push(list);
+            } else {
+                ended.push(format!(
+                    "{list}: this was not signed on this computer, and its key has ended. It stays as it is"
+                ));
+            }
+        }
+        Ok(Found {
+            step,
+            maps,
+            lists,
+            unread_lists,
+            bad_maps,
+            ended,
+        })
+    }
+
+    /// What the person has to read before it is signed again.
+    fn unread_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for old in &self.maps {
+            if let Some(unread) = &old.unread {
+                lines.push(format!("the map of cluster {}:", old.map.cluster));
+                lines.extend(unread.lines().iter().map(|line| format!("  {line}")));
+            }
+        }
+        for list in &self.unread_lists {
+            lines.push(format!("{list}: this was not signed on this computer"));
+        }
+        lines
+    }
+
+    /// Stands for exactly those maps and lists. Another one that comes in after the person has read them gives another hash.
+    fn plan_hash(&self) -> String {
+        let unread = self.maps.iter().filter(|old| old.unread.is_some());
+        let maps: Vec<String> = unread.map(|old| map_hash(&old.map).to_string()).collect();
+        let lists: Vec<(String, &str)> = self
+            .unread_lists
+            .iter()
+            .map(|list| (list.name(), list.hash()))
+            .collect();
+        blake3::hash(json!([maps, lists]).to_string().as_bytes())
+            .to_hex()
+            .to_string()
+    }
+
+    fn steps(&self, leave_out: bool) -> Vec<String> {
+        let mut steps = match self.step {
+            Step::Make { gen } => vec![
+                format!("make generation {gen}, which the root key vouches for"),
+                "keep the old key in this computer's key store, beside the new one".to_string(),
+            ],
+            Step::GoOn { gen } => vec![format!(
+                "go on with generation {gen}: the run that made it was cut off"
+            )],
+        };
+        for old in &self.maps {
+            if old.unread.is_none() || !leave_out {
+                steps.push(format!(
+                    "sign the map of cluster {} again, as epoch {}",
+                    old.map.cluster,
+                    old.map.epoch.saturating_add(1)
+                ));
+            }
+        }
+        let unread: &[SignedList] = if leave_out {
+            &[]
+        } else {
+            &self.unread_lists[..]
+        };
+        for list in self.lists.iter().chain(unread) {
+            steps.push(format!("sign {} again", list.name()));
+        }
+        steps.push("publish the operator's card with the new key, when there is one".to_string());
+        steps
+    }
+}
+
+/// What has the new signature.
+#[derive(Default)]
+struct Signed {
+    /// The new epoch of each cluster.
+    epochs: BTreeMap<String, u64>,
+    lists: Vec<String>,
+    warnings: Vec<String>,
+}
+
+/// Signs what was found with `key`. It stops at the first thing that fails: the next run goes on with the rest.
+async fn sign_again(
+    ctl: &Ctl,
+    env: &str,
+    key: &MapKey,
+    found: &Found,
+    leave_out: bool,
+) -> anyhow::Result<Signed> {
+    let mut signed = Signed::default();
+    for old in &found.maps {
+        let cluster = &old.map.cluster;
+        if old.unread.is_some() && leave_out {
+            signed.warnings.push(format!(
+                "epoch {} of cluster {cluster} keeps the signature of the old key, which ends in a day. Correct the map and publish it before that: `azctl map plan --cluster {cluster}`, `azctl map apply --cluster {cluster}`",
+                old.map.epoch
+            ));
+            continue;
+        }
+        let row = key
+            .sign(&old.map.successor(now()))
+            .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+        signed
+            .warnings
+            .extend(publish_keeping(ctl, env, &row).await?);
+        signed.epochs.insert(cluster.clone(), row.epoch);
+    }
+    let unread: &[SignedList] = if leave_out {
+        for list in &found.unread_lists {
+            signed.warnings.push(format!(
+                "{} keeps the signature of the old key, which ends in a day. `azctl prices remove-refused` then takes it out of the database",
+                list.name()
+            ));
+        }
+        &[]
+    } else {
+        &found.unread_lists[..]
+    };
+    for list in found.lists.iter().chain(unread) {
+        list.sign_again(ctl, key).await?;
+        signed.lists.push(list.name());
+    }
+    // the lists first: an app that has the new card finds them under the key that the card names
+    match operator_card::renew(ctl, env).await? {
+        Renewed::NoCard | Renewed::Card { .. } => {}
+        Renewed::OtherComputer => signed.warnings.push(
+            "the operator's card still names the old key, and this computer has no key to sign the card with: copy the new map key to the computer that has it, and run `azctl operator-card publish` there".to_string(),
+        ),
+        Renewed::NotOwn => signed.warnings.push(operator_card::NOT_OWN.to_string()),
+    }
+    Ok(signed)
+}
+
+/// `map key rotate`: the next map key, for which `root` vouches, and its signature under every map and every price list. The plan
+/// (`dry_run`) changes nothing and unlocks no key.
+///
+/// # Errors
+/// The root key is needed and not named. There is a map or a price list that was not signed on this computer, and `not_signed_here` does
+/// not say what becomes of it; then nothing was changed. The keychain or the database does not answer; when the new key was made
+/// already, the next run goes on with it.
+pub async fn rotate(
+    ctl: &Ctl,
+    env: &str,
+    root: Root<'_>,
+    not_signed_here: NotSignedHere<'_>,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    root.named(env, keys::ROTATE)?;
+    // without a map key in the keychain the root key says whose maps are good; it is opened once
+    let opened = match (&root, own_card_checked(env)?) {
+        (Root::File(file), None) => Some(super::root::open(file)?),
+        (Root::Open(_) | Root::NotNamed, _) | (Root::File(_), Some(_)) => None,
+    };
+    let root = opened.as_ref().map_or(root, Root::Open);
+    let known = match root {
+        Root::Open(key) => Some(key.id()),
+        Root::NotNamed | Root::File(_) => None,
+    };
+    let found = Found::read(ctl, env, known).await?;
+    let gen = found.step.gen();
+    let leave_out = not_signed_here == NotSignedHere::LeaveOut;
+
+    let mut a = Action::destructive(
+        "map key rotate",
+        dry_run,
+        format!("replace the cluster-map key of {env} with generation {gen}"),
+        Targets::one(Target::own(
+            TargetKind::Key,
+            format!("the cluster-map key of {env}: generation {gen} takes its place"),
+        )),
+    );
+    a.steps = found.steps(leave_out);
+    a.warnings.push("the servers take the old key for one more day, and then the new one alone: copy the new key to every computer that publishes maps".to_string());
+    let lines = found.unread_lines();
+    a.warnings.extend(lines.iter().cloned());
+    a.warnings.extend(found.bad_maps.iter().cloned());
+    a.warnings.extend(found.ended.iter().cloned());
+    a.details = json!({ "gen": gen, "unread": lines, "plan_hash": found.plan_hash() });
+    if dry_run {
+        return Ok(a);
+    }
+
+    if !found.bad_maps.is_empty() && !leave_out {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "nothing was changed. This does not count, and no key can sign it again:\n{}\n`--leave-unread` goes on without it",
+                found.bad_maps.join("\n")
+            ),
+        ));
+    }
+    match not_signed_here {
+        NotSignedHere::Read(hash) => {
+            same_as_planned(Some(hash), &found.plan_hash(), "what was not signed here")?;
+        }
+        NotSignedHere::Ask if yes && !lines.is_empty() => {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "nothing was changed. Nobody has said here that this is right:\n{}\n`--plan-hash {}` says that you have read it, and it gets the new signature. `--leave-unread` signs the rest, and this ends with the old key",
+                    lines.join("\n"),
+                    found.plan_hash()
+                ),
+            ));
+        }
+        NotSignedHere::Ask => {
+            for line in &lines {
+                say!("{line}");
+            }
+        }
+        NotSignedHere::LeaveOut => {}
+    }
+    let question =
+        format!("replace the map key with generation {gen} and sign everything again with it?");
+    if !confirm(&question, yes)? {
+        return Err(out::err(out::REFUSED, "cancelled"));
+    }
+
+    let key = match found.step {
+        Step::Make { .. } => key_rotate_with(ctl, env, root).await?,
+        Step::GoOn { .. } => signing_key(ctl, env).await?,
+    };
+    let signed = sign_again(ctl, env, &key, &found, leave_out)
+        .await
+        .map_err(|e| {
+            e.context(format!(
+                "map key g{} is there, but not everything has its signature yet. Run the command again: it goes on from here",
+                key.gen
+            ))
+        })?;
+    ctl.seen.change(Seen::rotation_ends).await?;
+    a.warnings.extend(signed.warnings);
+    a.finish(json!({
+        "gen": key.gen,
+        "new_key": matches!(found.step, Step::Make { .. }),
+        "root": key.root(),
+        "epochs": signed.epochs,
+        "lists": signed.lists,
+    }));
+    Ok(a)
+}
+
+/// What the command prints when it is done: `map key g1 signs now: cluster eu1 at epoch 9, 4 price lists`. A run that only finished the
+/// one before says so in its last line: whoever wants to replace a stolen key must not think that it is done.
+#[must_use]
+pub fn rotate_text(a: &Action) -> String {
+    let mut signed: Vec<String> = a.result["epochs"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(cluster, epoch)| format!("cluster {cluster} at epoch {epoch}"))
+        .collect();
+    let lists = a.result["lists"].as_array().map_or(0, Vec::len);
+    if lists > 0 {
+        signed.push(format!("{lists} price lists"));
+    }
+    let what = if signed.is_empty() {
+        "there was nothing else to sign".to_string()
+    } else {
+        signed.join(", ")
+    };
+    let gen = &a.result["gen"];
+    let mut said = format!("map key g{gen} signs now: {what}\n");
+    if a.result["new_key"] == false {
+        said.push_str(&format!(
+            "no new key was made: a run before this one had made g{gen} and was cut off. To replace g{gen} as well, run the command again\n"
+        ));
+    }
+    said
+}

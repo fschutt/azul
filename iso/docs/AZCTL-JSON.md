@@ -1776,6 +1776,7 @@ Each answers with the action document; `details` and `result` per command:
 | `authority respond <id> --decision .. --provided .. [--notes ..]` | `{"id","authority","decision","provided","gag_order","deadline","overdue"}` | `{"responded_at"}` |
 | `prices apply <draft> [--from D] [--until D]` | the plan of `prices plan` (refused when it is not ok) | `{"version","hash","key_gen","issuer_keys":{"done","summary"} or {"error"} or null,"next":"azctl secrets push token-server" or null}` |
 | `prices schedule --from-version F --to-version T --effective D [--announce D] [--tiers 1TB,2TB] [--note ..]` | the change: `{"id","from_version","to_version","tiers","announced_at","effective_at","note"}` (refused with less than 60 days' notice for a change that costs customers more) | `{"id","hash"}` |
+| `prices remove-refused <row> ...` | `{"rows":[a line for each: its name and why it does not count]}` (destructive; a row is named like `price_ladders:3`; refused for a row that counts and for one that was signed on this computer) | `{"removed":[names]}` |
 | `prices draft seed` | `{}` (the steps name each draft added or kept) | `{"added":[names]}` |
 | `prices draft compute <name> [the compute flags]` | `{"ladder","params","competitors_version"}` | `{"name"}` |
 | `prices draft set <name> --file LADDER.json` / `prices draft delete <name>` | `{}` | `{"name"}` / `{"deleted":n}` |

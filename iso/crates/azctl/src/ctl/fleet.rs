@@ -4027,18 +4027,9 @@ fn old_copy_checks(bucket: &str, old_block_id: i64, knob: &str, raw: &str) -> Ve
 /// so is one that this computer has seen and that is gone or older now. Its servers would look like servers of no cluster, and a move
 /// between two names of one cluster deletes the only copy.
 async fn published_maps(ctl: &Ctl) -> Result<Vec<azlin_proto::placement::map::ClusterMap>, String> {
-    let sql = "select distinct cluster from cluster_maps";
-    let rows = ctl
-        .client
-        .query(sql, vec![])
+    let clusters = super::map::clusters(ctl)
         .await
-        .map_err(|e| format!("the cluster maps: {e}"))?;
-    let seen = ctl
-        .seen
-        .read(super::seen::Seen::maps)
-        .map_err(|e| format!("{e:#}"))?;
-    let mut clusters: std::collections::BTreeSet<String> = seen.into_keys().collect();
-    clusters.extend(rows.iter().map(|r| r.str("cluster")));
+        .map_err(|e| format!("the cluster maps: {e:#}"))?;
     let mut maps = Vec::new();
     for cluster in clusters {
         let there = super::map::published(ctl, &ctl.env, &cluster)

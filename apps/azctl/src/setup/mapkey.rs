@@ -12,7 +12,6 @@ use super::{
     SetupAct, SetupAction, SetupScreen, SetupStep, StepStatus,
 };
 use crate::l10n::{t, t_args, tr, Arg};
-use crate::pages::{Fetch, Filters};
 use crate::ui::{card_help, facts_words, form_row, quiet, vcol};
 use crate::AzCtl;
 
@@ -34,14 +33,10 @@ static ACTIONS: [SetupAction; 2] = [
     },
 ];
 
-fn fetches(_f: &Filters) -> Vec<Fetch> {
-    vec![Fetch::new(crate::setup::MAP_KEY, &["map", "show"])]
-}
-
 /// The cluster-map key's screen.
 #[must_use]
 pub fn screen() -> SetupScreen {
-    SetupScreen { id: ID, shown: super::always, fetches, view, act, actions: &ACTIONS }
+    SetupScreen { id: ID, shown: super::always, fetches: no_fetches, view, act, actions: &ACTIONS }
 }
 
 /// The checklist's line.
@@ -92,13 +87,6 @@ fn status(s: &AzCtl) -> StepStatus {
         ),
         None => StepStatus::unknown(""),
     }
-}
-
-/// The cluster whose published map a new key signs again: the map's, when there is one.
-fn cluster(s: &AzCtl) -> String {
-    crate::servers::map_doc_at(s, crate::setup::MAP_KEY)
-        .map(|d| d.cluster.clone())
-        .unwrap_or_default()
 }
 
 fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
@@ -155,10 +143,7 @@ fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: &SetupAct) {
     match a.action {
         "make" => plan_call(app, s, info, &SetupCall::MapKeyInit { dry_run: true }),
-        "replace" => {
-            let cluster = cluster(s);
-            plan_call(app, s, info, &SetupCall::MapKeyRotate { cluster, dry_run: true });
-        }
+        "replace" => plan_call(app, s, info, &SetupCall::MapKeyRotate { dry_run: true }),
         _ => {}
     }
 }

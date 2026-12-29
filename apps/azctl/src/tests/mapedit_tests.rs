@@ -352,6 +352,9 @@ fn every_problem_and_every_refusal_has_words_of_its_own() {
         },
         EditError::ShareTooHigh,
         EditError::RuleLimits,
+        EditError::OnlyVoter {
+            server: "s1".into(),
+        },
         EditError::NothingToEmpty {
             server: "s1".into(),
         },

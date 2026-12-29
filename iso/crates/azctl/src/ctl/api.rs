@@ -31,6 +31,7 @@ pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
 /// The key store a run reads its secrets from, with the gate that unlocks the signing keys only
 /// for an operation that signs ([`Io::with_keyring`]).
 pub use super::keychain::{KeyStore, Keyring, UNLOCK_FOR};
+pub use super::map::UnreadMap;
 /// The cluster-map editor: its view, steps, rules, space and preview (`map_editor`, `map_edit`,
 /// `map_preview`), and what a layout survives, computed here without Turso.
 pub use super::mapedit::{
@@ -814,15 +815,9 @@ pub fn silence_expire(io: Io, env: Option<&str>, id: i64) -> Result<Action, Fail
     )
 }
 
-/// Replaces the environment's cluster-map key and signs `cluster`'s published map again with it;
-/// its plan (`dry_run`) changes nothing.
-pub fn setup_map_key_rotate(
-    io: Io,
-    env: Option<&str>,
-    cluster: &str,
-    dry_run: bool,
-) -> Result<Action, Failure> {
-    let cluster = cluster.to_string();
+/// Replaces the environment's cluster-map key and signs the published maps and the price lists again
+/// with it; its plan (`dry_run`) changes nothing.
+pub fn setup_map_key_rotate(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {
     call(
         io,
         env,
@@ -830,7 +825,7 @@ pub fn setup_map_key_rotate(
         dry_run,
         move |cfg, env, _admitted| async move {
             let ctl = super::ctl_for(&cfg, &env).await?;
-            super::setup::map_key_rotate(&ctl, &env, &cluster, dry_run).await
+            super::setup::map_key_rotate(&ctl, &env, dry_run).await
         },
     )
 }

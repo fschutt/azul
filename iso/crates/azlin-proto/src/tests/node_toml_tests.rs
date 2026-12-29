@@ -212,7 +212,10 @@ fn the_root_of_the_map_is_a_whole_name_or_none() {
     assert_eq!(again.map.root, Some(root));
     let none = with("[map]\n").unwrap();
     assert_eq!(none.map.root, None);
-    assert!(!none.to_toml().contains("root"), "{}", none.to_toml());
+    let text = none.to_toml();
+    let written: toml::Table = text.parse().unwrap();
+    let map = written.get("map").and_then(toml::Value::as_table);
+    assert!(!map.is_some_and(|map| map.contains_key("root")), "{text}");
     for wrong in [&name[1..], &name.to_uppercase(), ""] {
         assert!(
             with(&format!("[map]\nroot = \"{wrong}\"\n")).is_err(),

@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::fixture::{even, grid, link, map_key, map_key_of, root, root_of, vouched, vouched_by};
-use crate::map::{Classes, GroupKey, KeyNumbers, PaymentsKey, Rule, StorageClass, VoterCount};
+use crate::map::{
+    Classes, GroupKey, KeyNumbers, PaymentsKey, Rule, StorageClass, VoterCount, MAX_TEXT,
+};
 use crate::names::RootId;
 
 const T0: i64 = 1_760_000_000;
@@ -420,9 +422,12 @@ fn a_map_of_a_later_form_asks_for_an_update_only_when_it_is_signed() {
     let key = map_key(0);
     let trust = anchored(&key);
     let later = r#"{"form":2,"map":{"overrides":[]},"more":true}"#;
+    let later_form = Refusal::NewerRelease {
+        raised: LaterRelease::Form(2),
+    };
     assert_eq!(
         verify_row(&trust, &signed_text(&key, 4, later), T0),
-        Err(Refusal::NewerForm { form: 2 })
+        Err(later_form.clone())
     );
     let thief = map_key_of(&root(), 0, 9);
     let forged = signed_text(&thief, 4, later);
@@ -436,7 +441,7 @@ fn a_map_of_a_later_form_asks_for_an_update_only_when_it_is_signed() {
     let out = accept(&trust, Some(&memory(&maps[0].0)), "eu1", &rows, T0);
     assert_eq!(
         (taken(&out), refused(&out)),
-        (Some((2, 0)), vec![(4, Refusal::NewerForm { form: 2 })])
+        (Some((2, 0)), vec![(4, later_form)])
     );
     // the form before the first one is not read either
     assert!(matches!(
@@ -445,19 +450,37 @@ fn a_map_of_a_later_form_asks_for_an_update_only_when_it_is_signed() {
     ));
 }
 
-/// A map with a placement function that this program does not have: it would look for every piece in the wrong place.
+/// A map with a placement function that this program does not have, or of a cluster whose servers write formats that it cannot read:
+/// the program would look for every piece in the wrong place, or read half of what was written. It says that it needs an update, also
+/// when the later release has other rules for the rest of the map (here a name that is too long for this one). Unsigned it says nothing
+/// of the kind.
 #[test]
-fn a_map_that_places_in_another_way_is_refused() {
+fn a_map_of_a_later_version_asks_for_an_update_only_when_it_is_signed() {
     let key = map_key(0);
-    let mut map = chain(&key, 1).remove(0).0;
-    map.placement_version = 2;
-    assert!(key.sign(&map).is_err());
-    let row = signed_text(&key, 1, &text_of(&map));
-    let refusal = verify_row(&anchored(&key), &row, T0).expect_err("another function");
-    assert!(
-        refusal.to_string().contains("version 2 of the placement"),
-        "{refusal}"
-    );
+    let trust = anchored(&key);
+    let map = chain(&key, 1).remove(0).0;
+    let mut places = map.clone();
+    places.placement_version = 2;
+    let mut writes = map;
+    writes.cluster_version = 2;
+    writes.operator = "x".repeat(MAX_TEXT + 1);
+    for (map, raised) in [
+        (places, LaterRelease::PlacementVersion(2)),
+        (writes, LaterRelease::ClusterVersion(2)),
+    ] {
+        assert_eq!(map.validate(), Err(MapError::Newer(raised)));
+        assert!(key.sign(&map).is_err(), "azctl does not sign it either");
+        let text = text_of(&map);
+        assert_eq!(
+            verify_row(&trust, &signed_text(&key, 1, &text), T0),
+            Err(Refusal::NewerRelease { raised })
+        );
+        let thief = map_key_of(&root(), 0, 9);
+        assert_eq!(
+            verify_row(&trust, &signed_text(&thief, 1, &text), T0),
+            Err(Refusal::BadSignature { key_gen: 0 })
+        );
+    }
 }
 
 /// Servers 1 to 3 with one disk each; server 2 taken out in epoch 2.
@@ -557,13 +580,14 @@ fn a_server_never_gets_other_keys_under_its_number() {
 }
 
 /// What was written in a new format cannot be read by the release before: the number never goes back, also when only the memory is left.
+/// The held map is one of a later release here: the server was set back to this one afterwards.
 #[test]
 fn the_cluster_version_never_goes_back() {
     let key = map_key(0);
     let trust = anchored(&key);
     let mut first = chain(&key, 1).remove(0).0;
     first.cluster_version = 2;
-    let row = key.sign(&first).expect("signs");
+    let row = signed_text(&key, 1, &text_of(&first));
     let memory = MapMemory::of(&row, &first);
     let mut next = first.successor(T0);
     next.cluster_version = 1;

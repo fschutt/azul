@@ -1420,9 +1420,11 @@ pub struct State {
     pub prices: Option<std::sync::Arc<tiers::PriceView>>,
     /// When reading the price view last failed (the last good one serves meanwhile).
     pub prices_failed_at: i64,
-    /// The highest ladder version this server took: a lower newest version later means rows were
-    /// deleted, and the view it had stays.
-    pub ladder_high_water: u64,
+    /// The highest ladder version this server took under each map key: a lower newest version later means rows were
+    /// deleted, and what it had read stays.
+    pub ladder_marks: tiers::ListMarks,
+    /// The rows of the map keys this server believed: a row that is deleted later still counts here.
+    pub map_key_rows: Vec<azlin_proto::placement::sign::KeyRow>,
     /// The newest cluster-map epoch this server took, so deleted rows cannot roll it back.
     pub map_memory: Option<azlin_proto::placement::sign::MapMemory>,
     /// The usable capacity of that map: what the capacity gate sells against.
