@@ -1,5 +1,6 @@
 //! The head of a space, the one value that says which files it has now: `head_get`, `head_cas`.
 
+use azlin_contract::native::Verb;
 use azlin_regbase::{LeaderTime, SpaceId};
 use azlin_seams::RestoreEpoch;
 
@@ -36,14 +37,14 @@ choice! {
     HeadNow {
         /// Nobody has written one yet.
         1 Never,
-        /// The body is the signed head, and `hash` is `azlin_sync_node::HeadValue::hash` of it. `restores` says how often the metadata was brought
-        /// back from a copy.
+        /// The body is the head, a reference to the newest entry of the space's log, and `hash` is `azlin_sync_node::HeadValue::hash` of it. What is
+        /// signed stands in the log and not here. `restores` says how often the metadata was brought back from a copy.
         2 At { number: HeadNumber, hash: HeadHash, restores: RestoreEpoch },
     }
 }
 
 impl HeadNow {
-    /// The body that goes with it: the signed head, when there is one.
+    /// The body that goes with it: the head, when there is one.
     pub const fn body(&self) -> BodyLength {
         match self {
             HeadNow::Never => BodyLength::None,
@@ -70,6 +71,7 @@ header! {
 }
 
 impl Ask for HeadGet {
+    const VERB: Verb = Verb::HeadGet;
     type Answer = HeadGetAnswer;
 }
 
@@ -91,8 +93,8 @@ choice! {
 }
 
 header! {
-    /// Puts a new head in the place of the expected one. The body is the new head with its signature. When another device was faster, the answer is
-    /// `conflict` with the head that is there ([`crate::refuse::Lost::Head`]).
+    /// Puts a new head in the place of the expected one. The body is the new head. When another device was faster, the answer is `conflict` with the
+    /// head that is there ([`crate::refuse::Lost::Head`]).
     HeadCas {
         1 must space: SpaceId,
         2 must expected: Expected,
@@ -110,6 +112,7 @@ header! {
 }
 
 impl Ask for HeadCas {
+    const VERB: Verb = Verb::HeadCas;
     type Answer = HeadCasAnswer;
 
     fn body(&self) -> BodyLength {
