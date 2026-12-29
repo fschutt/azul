@@ -8,7 +8,7 @@
 //! This is what the window offers. It holds nobody who changes the program: what holds then is a key (the control key of the pages, the owner key
 //! of the runners, a token, an SSH login).
 
-use azworkspace_core::{admin_model::Action, words::Words};
+use azworkspace_core::{admin_model::Action, team_file::Standing, words::Words};
 
 use crate::{
     ws::{Field, Ws}, ws_guide::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
@@ -244,7 +244,11 @@ impl Ws {
             if !self.is_of_the_team() {
                 return Words::new("azworkspace-team-other-account");
             }
-            return if file.state.read == 0 { Words::new("azworkspace-team-waiting").arg("code", azworkspace_core::account::short_id(&file.member)) } else { Words::new("azworkspace-team-ended") };
+            return match file.standing {
+                Standing::In if file.state.read == 0 => Words::new("azworkspace-team-waiting").arg("code", azworkspace_core::account::short_id(&file.member)),
+                Standing::In | Standing::Closed => Words::new("azworkspace-team-ended"),
+                Standing::Out => Words::new("azworkspace-team-out"),
+            };
         }
         Words::new("azworkspace-who-unknown").arg("code", self.login.account_label().unwrap_or_default())
     }

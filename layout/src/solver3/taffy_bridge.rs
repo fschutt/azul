@@ -1667,8 +1667,16 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                 })
             },
         );
-        // CSS spec: default justify-content is "normal". Taffy handles
-        // this internally when justify_content is None.
+        // The default of `justify-content` is `normal`. In a grid it stretches the `auto` tracks (CSS Align 3
+        // §5.1.1): the only column of a 300 px wide grid is 300 px wide. The compact cache returns `flex-start` as
+        // the default, which is only correct for a flex container. So for a grid, check in the cascade whether the
+        // property is declared, and otherwise pass `None` to taffy, which means `normal`.
+        if taffy_style.display == Display::Grid
+            && matches!(taffy_style.justify_content, Some(JustifyContent::Start | JustifyContent::FlexStart))
+            && cache.get_property(node_data, &id, node_state, &CssPropertyType::JustifyContent).is_none()
+        {
+            taffy_style.justify_content = None;
+        }
         // COMPACT FAST PATH: flex_grow stored as u16 × 100
         taffy_style.flex_grow = {
             let compact = if node_state.is_normal() {

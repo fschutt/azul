@@ -172,7 +172,7 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     text.push_str(&format!("\ncommand = {}\nport = \"auto\"\nworkdir = {}\nnetwork = \"loopback\"\n", list(&command), toml_string(&docroot)));
     text.push_str(&frameworks::of_template(detection).run);
     // An app waits until each secret that it names is set, so it names the password of a database only when it has one.
-    let has_database = spec.uses_database || platform.is_some_and(|platform| !platform.database_by_code);
+    let has_database = spec.uses_database || ready.is_some() || platform.is_some_and(|platform| !platform.database_by_code);
     let secrets: Vec<String> = own(platform.map_or(&[PASSWORD_NAME], |platform| platform.secrets)).into_iter().filter(|name| has_database || name != PASSWORD_NAME).collect();
     text.push_str(&format!(
         "# The names of the secrets the app reads with getenv(). Set each on the servers: azproxy set --site HOST --secret NAME --network NAME\n{}secrets = {}\n",

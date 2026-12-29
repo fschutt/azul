@@ -28,6 +28,23 @@ fn the_unit_limits_the_system_calls_and_hides_what_the_program_has_no_use_for() 
 }
 
 #[test]
+fn both_units_take_out_the_calls_where_the_holes_were_and_have_limits() {
+    for mode in [Mode::System, Mode::User] {
+        let text = unit_text("/var/lib/azproxy", &Instance::default().in_mode(mode)).unwrap();
+        for line in ["SystemCallArchitectures=native", "SystemCallErrorNumber=ENOSYS", "RestrictNamespaces=true", "RestrictRealtime=true", "TasksMax=8192", "MemoryMax=80%"] {
+            assert_eq!(text.lines().filter(|l| *l == line).count(), 1, "{line}\n{text}");
+        }
+        // The list that is open comes first: systemd takes the kind of the first line for the whole.
+        let (open, taken) = (text.find("SystemCallFilter=@system-service").unwrap(), text.find("SystemCallFilter=~").unwrap());
+        assert!(open < taken, "{text}");
+        let taken = text[taken..].lines().next().unwrap();
+        for call in ["@aio", "@keyring", " splice", " vmsplice", " userfaultfd", " process_vm_readv"] {
+            assert!(taken.contains(call), "{call}: {taken}");
+        }
+    }
+}
+
+#[test]
 fn a_root_that_could_change_a_line_of_the_unit_is_refused() {
     for bad in ["", "var/lib/azproxy", "/var/lib/my proxy", "/var/../etc", "/var/lib/%h", "/a\nExecStart=/bin/sh", "/x;y"] {
         assert_eq!(unit_text(bad, &Instance::default()).unwrap_err().exit, 64, "{bad:?}");

@@ -1,6 +1,6 @@
 === block flow, sizing and centering
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x365 ov=800x365 bl=367 ic=500/500
+n0 root d0 Block { establishes_new_context: true } @0,0 800x365 ov=800x375 bl=367 ic=500/500
 n1 p0 d1 Block { establishes_new_context: false } @0,10 800x365 ov=800x365 mt=10 mb=0 bl=357 ic=500/500 rel=0,10
 n2 p1 d2 Inline @238,10 324x54 ov=63.203125x16 bl=13 ic=300/300 rel=238,0
 n3 p2 d3 Inline @250,17 -x- ic=35.203125/63.203125
@@ -74,7 +74,7 @@ n28 p1 d29 Block { establishes_new_context: false } @0,370 500x5 ov=0x0 ic=500/5
   dl41 PopStackingContext
 === margin collapsing
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x504 ov=800x504 bl=442 ic=59.203125/100
+n0 root d0 Block { establishes_new_context: true } @0,0 800x504 ov=800x524 bl=442 ic=59.203125/100
 n1 p0 d1 Block { establishes_new_context: false } @0,20 800x504 ov=800x504 mt=20 mb=0 bl=422 ic=59.203125/100 rel=0,20
 n2 p1 d2 Inline @0,20 800x16 ov=8x16 bl=13 ic=8/8 rel=0,0
 n3 p2 d3 Inline @0,20 -x- ic=8/8
@@ -98,12 +98,12 @@ n20 p19 d20 Inline @0,313 800x16 ov=60x16 bl=13 ic=32/60 rel=0,30
 n21 p20 d21 Inline @0,313 -x- ic=32/60
 n22 p1 d22 Inline @0,359 800x20 ov=79.203125x16 bl=13 ic=48/79.203125 rel=0,339
 n23 p22 d23 Inline @0,359 -x- ic=48/79.203125
-n24 p1 d24 Block { establishes_new_context: false } @0,429 800x0 ov=800x10 mt=22 mb=0 bl=13 ic=16/16 rel=0,409
+n24 p1 d24 Block { establishes_new_context: false } @0,429 800x0 ov=800x16 mt=22 mb=0 bl=13 ic=16/16 rel=0,409
 n25 p24 d25 Inline @0,429 800x10 ov=16x16 bl=13 ic=16/16 rel=0,0
 n26 p25 d26 Inline @0,429 -x- ic=16/16
-n27 p1 d27 Block { establishes_new_context: false } @0,429 800x24 ov=0x16 ic=0/0 rel=0,409
+n27 p1 d27 Block { establishes_new_context: false } @0,429 800x24 ov=792x16 ic=0/0 rel=0,409
 n28 p27 d28 Block { establishes_new_context: false } @4,449 792x0 ov=0x0 ic=0/0 rel=0,16
-n29 p1 d29 Block { establishes_new_context: false } @0,463 800x25 ov=0x25 mt=10 ic=0/0 rel=0,443
+n29 p1 d29 Block { establishes_new_context: false } @0,463 800x25 ov=800x25 mt=10 ic=0/0 rel=0,443
 n30 p29 d30 Block { establishes_new_context: false } @0,463 800x0 ov=0x0 ic=0/0 rel=0,0
 n31 p29 d31 Block { establishes_new_context: false } @0,488 800x0 ov=0x0 ic=0/0 rel=0,25
 n32 p1 d32 Flex @0,488 800x36 ov=74.8125x26 ic=53.609375/84.8125 rel=0,468
@@ -146,7 +146,7 @@ n34 p33 d34 Inline @10,498 -x- ic=33.609375/64.8125
   dl34 PopStackingContext
 === floats, clearance and shapes
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x422 ov=400x422 bl=335 ic=400/400
+n0 root d0 Block { establishes_new_context: true } @0,0 800x422 ov=800x436 bl=335 ic=400/400
 n1 p0 d1 Block { establishes_new_context: false } @0,14 400x422 ov=800x422 mt=14 mb=0 bl=321 ic=400/400 rel=0,14
 n2 p1 d2 Inline @5,19 100x60 ov=23.796875x14 bl=11 ic=100/100 rel=5,5
 n3 p2 d3 Inline @5,19 -x- ic=23.8125/23.8125
@@ -165,7 +165,7 @@ n15 p1 d15 Block { establishes_new_context: true } @0,202 400x80 ov=400x80 bl=11
 n16 p15 d16 Block { establishes_new_context: true } @0,202 30x80 ov=0x0 ic=30/30 rel=0,0
 n17 p15 d- Inline anon=InlineWrapper @0,202 400x14 ov=93.09375x14 bl=11 ic=58.8125/93.109375 rel=0,0
 n18 p17 d17 Inline @0,202 -x- ic=58.8125/93.109375
-n19 p1 d18 Block { establishes_new_context: false } @0,282 400x14 ov=400x14 mt=0 mb=0 bl=11 ic=49/90.3125 rel=0,268
+n19 p1 d18 Block { establishes_new_context: false } @0,282 400x14 ov=400x80 mt=0 mb=0 bl=11 ic=49/90.3125 rel=0,268
 n20 p19 d19 Block { establishes_new_context: true } @370,282 30x40 ov=0x0 ic=30/30 rel=370,0
 n21 p19 d20 Block { establishes_new_context: true } @370,322 30x40 ov=0x0 ic=30/30 rel=370,40
 n22 p19 d- Inline anon=InlineWrapper @0,282 400x14 ov=90.296875x14 bl=11 ic=49/90.3125 rel=0,0
@@ -230,8 +230,8 @@ n32 p31 d30 Inline @503,419 -x- ic=37.8125/113.40625
   dl48 PopStackingContext
 === inline text, white space and breaking
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x1064.5313 ov=320x1064.5313 sb=v bl=1077.5313 ic=320/320
-n1 p0 d1 Block { establishes_new_context: false } @0,16 320x1064.5313 ov=320x1064.5313 mt=16 mb=0 bl=1061.5313 ic=320/320 rel=0,16
+n0 root d0 Block { establishes_new_context: true } @0,0 800x1064.5313 ov=516x1080.5313 sb=v bl=1077.5313 ic=320/320
+n1 p0 d1 Block { establishes_new_context: false } @0,16 320x1064.5313 ov=516x1064.5313 mt=16 mb=0 bl=1061.5313 ic=320/320 rel=0,16
 n2 p1 d2 Inline @0,16 320x64 ov=315.20313x64 bl=61 ic=51.203125/1036.0156 rel=0,0
 n3 p2 d3 Inline @0,16 -x- ic=51.203125/1036.0156
 n4 p1 d4 Inline @0,96 320x40.53125 ov=194.40625x40.53125 bl=26.328125 ic=43.203125/194.40625 rel=0,80
@@ -314,7 +314,7 @@ n71 p70 d70 Inline @0,1048.5313 -x- ic=35.203125/35.203125
 n72 p67 d- Inline anon=InlineWrapper @0,1064.5313 320x16 ov=72.796875x16 bl=13 ic=35.203125/72.8125 rel=0,32
 n73 p72 d71 Inline @0,1064.5313 -x- ic=35.203125/72.8125
   dl0 PushStackingContext 0,0 800x1064.5313
-  dl1 PushScrollFrame 0,0 800x600 content=800x1064.5313
+  dl1 PushScrollFrame 0,0 800x600 content=800x1080.5313
   dl2 HitTestArea 0,16 320x64
   dl3 Text -16,16 352x64 glyphs=43 fs=16
   dl4 Text -16,16 352x64 glyphs=43 fs=16
@@ -483,7 +483,7 @@ n9 p8 d9 Inline @0,96 -x- ic=70.40625/93.609375
 n10 p6 d10 Inline @0,96 -x- ic=22.40625/22.40625
 n11 p1 d11 Inline @0,128 300x16 ov=165.59375x16 bl=13 ic=48/165.60938 rel=0,112
 n12 p11 d12 Inline @0,128 -x- ic=48/165.60938
-n13 p1 d13 Block { establishes_new_context: false } @0,160 300x10 ov=300x10 mt=0 mb=0 bl=13 ic=100/100 rel=0,144
+n13 p1 d13 Block { establishes_new_context: false } @0,160 300x10 ov=300x16 mt=0 mb=0 bl=13 ic=100/100 rel=0,144
 n14 p13 d14 Inline @200,160 100x10 ov=19.203125x16 bl=13 ic=100/100 rel=200,0
 n15 p14 d15 Inline @200,160 -x- ic=19.203125/19.203125
 n16 p1 d16 Inline @0,186 300x16 ov=97.59375x16 bl=13 ic=46.40625/97.609375 rel=0,170
@@ -579,9 +579,9 @@ n39 p38 d28 Block { establishes_new_context: false } @40,256 760x30 ov=760x30 mt
 n40 p39 d28 Inline pseudo=Marker @40,256 -x- ic=0/0
 n41 p39 d29 Inline @40,256 760x30 ov=80x16 bl=13 ic=35.203125/60.8125 rel=0,0
 n42 p41 d30 Inline @40,256 -x- ic=35.203125/60.8125
-n43 p38 d31 Block { establishes_new_context: false } @40,286 760x16 ov=0x16 bl=13 ic=0/0 rel=0,30
+n43 p38 d31 Block { establishes_new_context: false } @40,286 760x16 ov=760x16 bl=13 ic=0/0 rel=0,30
 n44 p43 d31 Inline pseudo=Marker @40,286 760x16 ov=15.203125x16 bl=13 ic=0/0 rel=0,0
-n45 p38 d32 Block { establishes_new_context: false } @40,302 760x22 ov=66.8125x22 mt=0 mb=0 bl=13 ic=41.203125/66.8125 rel=0,46
+n45 p38 d32 Block { establishes_new_context: false } @40,302 760x22 ov=760x22 mt=0 mb=0 bl=13 ic=41.203125/66.8125 rel=0,46
 n46 p45 d32 Inline pseudo=Marker @40,302 760x16 ov=15.203125x16 bl=13 ic=0/0 rel=0,0
 n47 p45 d33 Table @40,302 66.8125x22 ov=66.8125x22 ic=41.203125/66.8125 rel=0,0
 n48 p47 d34 TableRow @42,304 62.8125x18 ic=37.203125/62.8125 rel=2,2
@@ -590,7 +590,7 @@ n50 p49 d36 Inline @43,305 -x- ic=35.203125/60.8125
 n51 p1 d37 Block { establishes_new_context: false } @0,340 800x16 ov=760x16 mt=16 mb=16 bl=13 ic=54.40625/74.40625 rel=0,324
 n52 p51 d38 Inline @40,340 760x16 ov=74.40625x16 bl=13 ic=54.40625/74.40625 rel=0,0
 n53 p52 d39 Inline @40,340 -x- ic=54.40625/74.40625
-n54 p1 d40 Block { establishes_new_context: false } @0,372 800x0 ov=0x0 ic=51.203125/88.8125 rel=0,356
+n54 p1 d40 Block { establishes_new_context: false } @0,372 800x0 ov=100.796875x16 ic=51.203125/88.8125 rel=0,356
 n55 p54 d41 Inline @40,372 88.8125x16 ov=100.796875x16 bl=13 ic=51.203125/88.8125 rel=0,0
 n56 p55 d41 Inline pseudo=Marker @40,372 -x- ic=0/0
 n57 p55 d42 Inline @40,372 -x- ic=51.203125/88.8125
@@ -996,13 +996,13 @@ n9 p2 d9 Inline @0,24 202.67188x16 ov=8x16 bl=13 ic=8/8 rel=0,24
 n10 p9 d10 Inline @0,24 -x- ic=8/8
 n11 p2 d11 Inline @210.67188,24 189.32813x16 ov=8x16 bl=13 ic=8/8 rel=210.67188,24
 n12 p11 d12 Inline @210.67188,24 -x- ic=8/8
-n13 p1 d13 Grid @0,40 800x46 ov=22.40625x46 ic=22.40625/22.40625 rel=0,40
-n14 p13 d14 Inline @0,40 0x46 ov=22.40625x16 bl=13 ic=22.40625/22.40625 rel=0,0
+n13 p1 d13 Grid @0,40 800x46 ov=400x46 ic=22.40625/22.40625 rel=0,40
+n14 p13 d14 Inline @0,40 400x46 ov=22.40625x16 bl=13 ic=22.40625/22.40625 rel=0,0
 n15 p14 d15 Inline @0,40 -x- ic=22.40625/22.40625
-n16 p13 d16 Inline @0,40 0x30 ov=16x16 bl=13 ic=16/16 rel=0,0
-n17 p16 d17 Inline @0,40 -x- ic=16/16
-n18 p13 d18 Inline @0,70 0x16 ov=16x16 bl=13 ic=16/16 rel=0,30
-n19 p18 d19 Inline @0,70 -x- ic=16/16
+n16 p13 d16 Inline @400,40 400x30 ov=16x16 bl=13 ic=16/16 rel=400,0
+n17 p16 d17 Inline @400,40 -x- ic=16/16
+n18 p13 d18 Inline @400,70 400x16 ov=16x16 bl=13 ic=16/16 rel=400,30
+n19 p18 d19 Inline @400,70 -x- ic=16/16
 n20 p1 d20 Grid @0,86 800x80 ov=16x80 ic=16/16 rel=0,86
 n21 p20 d21 Inline @0,86 8x80 ov=8x16 bl=13 ic=8/8 rel=0,0
 n22 p21 d22 Inline @0,86 -x- ic=8/8
@@ -1024,15 +1024,15 @@ n24 p23 d24 Inline @8,86 -x- ic=16/16
   dl13 HitTestArea 210.67188,24 189.32813x16
   dl14 Text 194.67188,24 221.32813x16 glyphs=1 fs=16
   dl15 HitTestArea 210.67188,24.203125 8x16
-  dl16 HitTestArea 0,40 0x0
-  dl17 Text -16,40 54.40625x0 glyphs=4 fs=16
+  dl16 HitTestArea 0,40 400x46
+  dl17 Text -16,40 432x46 glyphs=4 fs=16
   dl18 HitTestArea 0,40.203125 22.40625x16
-  dl19 HitTestArea 0,40 0x0
-  dl20 Text -16,40 48x0 glyphs=2 fs=16
-  dl21 HitTestArea 0,40.203125 16x16
-  dl22 HitTestArea 0,70 0x0
-  dl23 Text -16,70 48x0 glyphs=2 fs=16
-  dl24 HitTestArea 0,70.203125 16x16
+  dl19 HitTestArea 400,40 400x30
+  dl20 Text 384,40 432x30 glyphs=2 fs=16
+  dl21 HitTestArea 400,40.203125 16x16
+  dl22 HitTestArea 400,70 400x16
+  dl23 Text 384,70 432x16 glyphs=2 fs=16
+  dl24 HitTestArea 400,70.203125 16x16
   dl25 HitTestArea 0,86 8x80
   dl26 Text -16,86 40x80 glyphs=1 fs=16
   dl27 HitTestArea 0,86.203125 8x16
@@ -1258,7 +1258,7 @@ n23 p22 d23 Inline @0,390 -x- ic=8/8
   dl29 PopScrollFrame
   dl30 PopClip
   dl31 PushClip 0,200 150x16
-  dl32 PushScrollFrame 0,200 150x16 content=464.79688x16
+  dl32 PushScrollFrame 0,200 150x16 content=464.79688x28
   dl33 Text 0,200 150x28 glyphs=66 fs=16
   dl34 HitTestArea 0,200.20313 464.79688x16
   dl35 PopScrollFrame
@@ -1287,7 +1287,7 @@ n23 p22 d23 Inline @0,390 -x- ic=8/8
   dl58 PopStackingContext
 === text-overflow
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x98 ov=800x98 bl=109 ic=150/150
+n0 root d0 Block { establishes_new_context: true } @0,0 800x98 ov=800x112 bl=109 ic=150/150
 n1 p0 d1 Block { establishes_new_context: false } @0,14 800x98 ov=150x98 mt=14 mb=0 bl=95 ic=150/150 rel=0,14
 n2 p1 d2 Inline @0,14 120x14 ov=451.5x14 bl=11 ic=120/120 rel=0,0
 n3 p2 d3 Inline @0,14 -x- ic=451.5/451.5
@@ -1397,11 +1397,11 @@ n24 p23 d23 Inline @0,144 -x- ic=38.40625/38.40625
   dl42 PopStackingContext
 === writing modes
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x466 ov=800x466 bl=591 ic=100/284.8125
-n1 p0 d1 Block { establishes_new_context: false } @0,0 800x466 ov=800x466 mt=0 mb=0 bl=591 ic=100/284.8125 rel=0,0
+n0 root d0 Block { establishes_new_context: true } @0,0 800x466 ov=800x640 sb=v bl=591 ic=100/284.8125
+n1 p0 d1 Block { establishes_new_context: false } @0,0 800x466 ov=800x640 mt=0 mb=0 bl=591 ic=100/284.8125 rel=0,0
 n2 p1 d2 Inline @0,0 800x200 ov=16x640 bl=637 ic=57.609375/284.8125 rel=0,0
 n3 p2 d3 Inline @0,0 -x- ic=57.609375/284.8125
-n4 p1 d4 Block { establishes_new_context: true } @0,200 800x150 ov=90x20 bl=13 ic=100/100 rel=0,200
+n4 p1 d4 Block { establishes_new_context: true } @0,200 800x150 ov=90x26 bl=13 ic=100/100 rel=0,200
 n5 p4 d5 Inline @10,210 30x0 ov=16x16 bl=13 ic=30/30 rel=10,10
 n6 p5 d6 Inline @10,210 -x- ic=8/8
 n7 p4 d7 Inline @50,200 40x0 ov=16x16 bl=13 ic=40/40 rel=50,0
@@ -1416,8 +1416,8 @@ n14 p13 d14 Inline @0,466 -x- ic=16/16
 n15 p14 d15 Inline @0,466 -x- ic=16/16
 n16 p13 d16 Inline @0,466 -x- ic=57.609375/57.609375
   dl0 PushStackingContext 0,0 800x466
-  dl1 HitTestArea 0,0 800x200
-  dl2 Text -16,0 832x640 glyphs=1 fs=16
+  dl1 PushScrollFrame 0,0 800x600 content=800x640
+  dl2 HitTestArea 0,0 800x200
   dl3 Text -16,0 832x640 glyphs=1 fs=16
   dl4 Text -16,0 832x640 glyphs=1 fs=16
   dl5 Text -16,0 832x640 glyphs=1 fs=16
@@ -1457,88 +1457,91 @@ n16 p13 d16 Inline @0,466 -x- ic=57.609375/57.609375
   dl39 Text -16,0 832x640 glyphs=1 fs=16
   dl40 Text -16,0 832x640 glyphs=1 fs=16
   dl41 Text -16,0 832x640 glyphs=1 fs=16
-  dl42 HitTestArea 0,0.203125 8x16
-  dl43 HitTestArea 0,16.203125 8x16
-  dl44 HitTestArea 0,32.203125 8x16
-  dl45 HitTestArea 0,48.203125 8x16
-  dl46 HitTestArea 0,64.203125 3.203125x16
-  dl47 HitTestArea 0,80.203125 8x16
-  dl48 HitTestArea 0,96.203125 8x16
-  dl49 HitTestArea 0,112.203125 3.203125x16
-  dl50 HitTestArea 0,128.20313 4x16
-  dl51 HitTestArea 0,144.20313 8x16
-  dl52 HitTestArea 0,160.20313 3.203125x16
-  dl53 HitTestArea 0,176.20313 4x16
-  dl54 HitTestArea 0,192.20313 8x16
-  dl55 HitTestArea 0,208.20313 8x16
-  dl56 HitTestArea 0,224.20313 8x16
-  dl57 HitTestArea 0,240.20313 8x16
-  dl58 HitTestArea 0,256.20313 4x16
-  dl59 HitTestArea 0,272.20313 8x16
-  dl60 HitTestArea 0,288.20313 8x16
-  dl61 HitTestArea 0,304.20313 8x16
-  dl62 HitTestArea 0,320.20313 8x16
-  dl63 HitTestArea 0,336.20313 4x16
-  dl64 HitTestArea 0,352.20313 14.40625x16
-  dl65 HitTestArea 0,368.20313 8x16
-  dl66 HitTestArea 0,384.20313 8x16
-  dl67 HitTestArea 0,400.20313 8x16
-  dl68 HitTestArea 0,416.20313 8x16
-  dl69 HitTestArea 0,432.20313 4x16
-  dl70 HitTestArea 0,448.20313 3.203125x16
-  dl71 HitTestArea 0,464.20313 8x16
-  dl72 HitTestArea 0,480.20313 8x16
-  dl73 HitTestArea 0,496.20313 8x16
-  dl74 HitTestArea 0,512.2031 4x16
-  dl75 HitTestArea 0,528.2031 8x16
-  dl76 HitTestArea 0,544.2031 8x16
-  dl77 HitTestArea 0,560.2031 3.203125x16
-  dl78 HitTestArea 0,576.2031 8x16
-  dl79 HitTestArea 0,592.2031 14.40625x16
-  dl80 HitTestArea 0,608.2031 8x16
-  dl81 HitTestArea 0,624.2031 8x16
-  dl82 HitTestArea 10,210 0x0
-  dl83 Text -6,210 32x16 glyphs=1 fs=16
-  dl84 HitTestArea 10,210.20313 8x16
-  dl85 HitTestArea 50,200 0x0
-  dl86 Text 34,200 32x16 glyphs=1 fs=16
-  dl87 HitTestArea 50,200.20313 8x16
-  dl88 HitTestArea 0,350 800x16
-  dl89 Text -16,350 832x16 glyphs=10 fs=16
-  dl90 HitTestArea 0,350.20313 70.40625x16
-  dl91 HitTestArea 0,366 800x100
-  dl92 Text -16,366 832x112 glyphs=1 fs=16
+  dl42 Text -16,0 832x640 glyphs=1 fs=16
+  dl43 HitTestArea 0,0.203125 8x16
+  dl44 HitTestArea 0,16.203125 8x16
+  dl45 HitTestArea 0,32.203125 8x16
+  dl46 HitTestArea 0,48.203125 8x16
+  dl47 HitTestArea 0,64.203125 3.203125x16
+  dl48 HitTestArea 0,80.203125 8x16
+  dl49 HitTestArea 0,96.203125 8x16
+  dl50 HitTestArea 0,112.203125 3.203125x16
+  dl51 HitTestArea 0,128.20313 4x16
+  dl52 HitTestArea 0,144.20313 8x16
+  dl53 HitTestArea 0,160.20313 3.203125x16
+  dl54 HitTestArea 0,176.20313 4x16
+  dl55 HitTestArea 0,192.20313 8x16
+  dl56 HitTestArea 0,208.20313 8x16
+  dl57 HitTestArea 0,224.20313 8x16
+  dl58 HitTestArea 0,240.20313 8x16
+  dl59 HitTestArea 0,256.20313 4x16
+  dl60 HitTestArea 0,272.20313 8x16
+  dl61 HitTestArea 0,288.20313 8x16
+  dl62 HitTestArea 0,304.20313 8x16
+  dl63 HitTestArea 0,320.20313 8x16
+  dl64 HitTestArea 0,336.20313 4x16
+  dl65 HitTestArea 0,352.20313 14.40625x16
+  dl66 HitTestArea 0,368.20313 8x16
+  dl67 HitTestArea 0,384.20313 8x16
+  dl68 HitTestArea 0,400.20313 8x16
+  dl69 HitTestArea 0,416.20313 8x16
+  dl70 HitTestArea 0,432.20313 4x16
+  dl71 HitTestArea 0,448.20313 3.203125x16
+  dl72 HitTestArea 0,464.20313 8x16
+  dl73 HitTestArea 0,480.20313 8x16
+  dl74 HitTestArea 0,496.20313 8x16
+  dl75 HitTestArea 0,512.2031 4x16
+  dl76 HitTestArea 0,528.2031 8x16
+  dl77 HitTestArea 0,544.2031 8x16
+  dl78 HitTestArea 0,560.2031 3.203125x16
+  dl79 HitTestArea 0,576.2031 8x16
+  dl80 HitTestArea 0,592.2031 14.40625x16
+  dl81 HitTestArea 0,608.2031 8x16
+  dl82 HitTestArea 0,624.2031 8x16
+  dl83 HitTestArea 10,210 0x0
+  dl84 Text -6,210 32x16 glyphs=1 fs=16
+  dl85 HitTestArea 10,210.20313 8x16
+  dl86 HitTestArea 50,200 0x0
+  dl87 Text 34,200 32x16 glyphs=1 fs=16
+  dl88 HitTestArea 50,200.20313 8x16
+  dl89 HitTestArea 0,350 800x16
+  dl90 Text -16,350 832x16 glyphs=10 fs=16
+  dl91 HitTestArea 0,350.20313 70.40625x16
+  dl92 HitTestArea 0,366 800x100
   dl93 Text -16,366 832x112 glyphs=1 fs=16
   dl94 Text -16,366 832x112 glyphs=1 fs=16
   dl95 Text -16,366 832x112 glyphs=1 fs=16
   dl96 Text -16,366 832x112 glyphs=1 fs=16
   dl97 Text -16,366 832x112 glyphs=1 fs=16
   dl98 Text -16,366 832x112 glyphs=1 fs=16
-  dl99 HitTestArea 0,366.20313 8x16
-  dl100 HitTestArea 0,382.20313 8x16
-  dl101 HitTestArea 0,398.20313 8x16
-  dl102 HitTestArea 0,414.20313 3.203125x16
-  dl103 HitTestArea 0,430.20313 8x16
-  dl104 HitTestArea 0,446.20313 8x16
-  dl105 HitTestArea 0,462.20313 8x16
-  dl106 HitTestArea 0,466 21x128
-  dl107 Text -16,466 53x128 glyphs=2 fs=16
-  dl108 Text -16,466 53x128 glyphs=1 fs=16
+  dl99 Text -16,366 832x112 glyphs=1 fs=16
+  dl100 HitTestArea 0,366.20313 8x16
+  dl101 HitTestArea 0,382.20313 8x16
+  dl102 HitTestArea 0,398.20313 8x16
+  dl103 HitTestArea 0,414.20313 3.203125x16
+  dl104 HitTestArea 0,430.20313 8x16
+  dl105 HitTestArea 0,446.20313 8x16
+  dl106 HitTestArea 0,462.20313 8x16
+  dl107 HitTestArea 0,466 21x128
+  dl108 Text -16,466 53x128 glyphs=2 fs=16
   dl109 Text -16,466 53x128 glyphs=1 fs=16
   dl110 Text -16,466 53x128 glyphs=1 fs=16
   dl111 Text -16,466 53x128 glyphs=1 fs=16
   dl112 Text -16,466 53x128 glyphs=1 fs=16
   dl113 Text -16,466 53x128 glyphs=1 fs=16
   dl114 Text -16,466 53x128 glyphs=1 fs=16
-  dl115 HitTestArea 0,482.20313 8x16
-  dl116 HitTestArea 0,498.20313 8x16
-  dl117 HitTestArea 0,514.2031 14.40625x16
-  dl118 HitTestArea 0,530.2031 8x16
-  dl119 HitTestArea 0,546.2031 3.203125x16
-  dl120 HitTestArea 0,562.2031 8x16
-  dl121 HitTestArea 0,578.2031 8x16
-  dl122 HitTestArea 0,466 0x0
-  dl123 PopStackingContext
+  dl115 Text -16,466 53x128 glyphs=1 fs=16
+  dl116 HitTestArea 0,482.20313 8x16
+  dl117 HitTestArea 0,498.20313 8x16
+  dl118 HitTestArea 0,514.2031 14.40625x16
+  dl119 HitTestArea 0,530.2031 8x16
+  dl120 HitTestArea 0,546.2031 3.203125x16
+  dl121 HitTestArea 0,562.2031 8x16
+  dl122 HitTestArea 0,578.2031 8x16
+  dl123 HitTestArea 0,466 0x0
+  dl124 PopScrollFrame
+  dl125 PopStackingContext
+  dl126 ScrollBarStyled 788,0 12x600
 === deep nesting
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x124 ov=800x124 bl=105 ic=114.40625/348.8125
@@ -1693,7 +1696,7 @@ n28 p27 d26 Inline @0,94 -x- ic=11.203125/11.203125
   dl37 PopStackingContext
 === initial letter, text-box-trim and replaced boxes
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x282.20313 ov=800x282.20313 bl=294.35938 ic=300/564.0156
+n0 root d0 Block { establishes_new_context: true } @0,0 800x282.20313 ov=800x298.20313 bl=294.35938 ic=300/564.0156
 n1 p0 d1 Block { establishes_new_context: false } @0,16 800x282.20313 ov=800x282.20313 mt=16 mb=0 bl=278.35938 ic=300/564.0156 rel=0,16
 n2 p1 d2 Inline @0,16 800x16 ov=564x16 bl=13 ic=72/564.0156 rel=0,0
 n3 p2 d3 Inline @0,16 -x- ic=8/8
@@ -1782,7 +1785,7 @@ n14 p13 d14 Inline @0,182 -x- ic=52.8125/52.8125
   dl32 PopStackingContext
 === percentages and auto heights
 dom DomId { inner: 0 }
-n0 root d0 Block { establishes_new_context: true } @0,0 800x600 ov=800x600 bl=1173 ic=40/73.609375
+n0 root d0 Block { establishes_new_context: true } @0,0 800x600 ov=800x1260 sb=v bl=1173 ic=40/73.609375
 n1 p0 d1 Block { establishes_new_context: false } @0,0 800x600 ov=800x1260 mt=0 mb=0 bl=1173 ic=40/73.609375 rel=0,0
 n2 p1 d2 Block { establishes_new_context: false } @0,0 800x300 ov=800x300 mt=0 mb=0 bl=13 ic=27.203125/73.609375 rel=0,0
 n3 p2 d3 Inline @0,0 800x300 ov=73.59375x16 bl=13 ic=27.203125/73.609375 rel=0,0
@@ -1797,17 +1800,20 @@ n10 p1 d9 Block { establishes_new_context: false } @0,1160 800x100 ov=800x25 mt=
 n11 p10 d10 Inline @0,1160 800x25 ov=8x16 bl=13 ic=8/8 rel=0,0
 n12 p11 d11 Inline @0,1160 -x- ic=8/8
   dl0 PushStackingContext 0,0 800x600
-  dl1 HitTestArea 0,0 800x300
-  dl2 Text -16,0 832x300 glyphs=12 fs=16
-  dl3 HitTestArea 0,0.203125 73.59375x16
-  dl4 HitTestArea 0,300 40x600
+  dl1 PushScrollFrame 0,0 800x600 content=800x1260
+  dl2 HitTestArea 0,0 800x300
+  dl3 Text -16,0 832x300 glyphs=12 fs=16
+  dl4 HitTestArea 0,0.203125 73.59375x16
   dl5 HitTestArea 0,300 40x600
-  dl6 Text -16,300 72x16 glyphs=5 fs=16
-  dl7 HitTestArea 0,300.20313 40x16
-  dl8 HitTestArea 0,900 800x180
-  dl9 Text -16,900 832x180 glyphs=3 fs=16
-  dl10 HitTestArea 0,900.2031 25.59375x16
-  dl11 HitTestArea 0,1160 800x25
-  dl12 Text -16,1160 832x25 glyphs=1 fs=16
-  dl13 HitTestArea 0,1160.2031 8x16
-  dl14 PopStackingContext
+  dl6 HitTestArea 0,300 40x600
+  dl7 Text -16,300 72x16 glyphs=5 fs=16
+  dl8 HitTestArea 0,300.20313 40x16
+  dl9 HitTestArea 0,900 800x180
+  dl10 Text -16,900 832x180 glyphs=3 fs=16
+  dl11 HitTestArea 0,900.2031 25.59375x16
+  dl12 HitTestArea 0,1160 800x25
+  dl13 Text -16,1160 832x25 glyphs=1 fs=16
+  dl14 HitTestArea 0,1160.2031 8x16
+  dl15 PopScrollFrame
+  dl16 PopStackingContext
+  dl17 ScrollBarStyled 788,0 12x600

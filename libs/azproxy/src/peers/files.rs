@@ -404,7 +404,7 @@ impl Files {
         let told: Vec<Arc<Peer>> = hub.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(app).is_some())).collect();
         let tell = |peer: &Arc<Peer>| {
             // drop: one that does not take them now finds them at its next comparison
-            let _ = peer.ask(hub.me(), &word, 1024, WRITE_TIME);
+            crate::fault::hold(&azlin_contain::Wall::new(), "the word of one change", || drop(peer.ask(hub.me(), &word, 1024, WRITE_TIME)));
         };
         thread::scope(|scope| {
             for (at, peer) in told.iter().enumerate().skip(1) {
@@ -506,12 +506,14 @@ impl Files {
                 }
             }
         };
+        // What one of them has a fault with is found missing at the next comparison.
+        let held = || crate::fault::hold(&azlin_contain::Wall::new(), "a part of the copies of files", fetch_some);
         thread::scope(|scope| {
             for _ in 1..FETCHES.min(work.len()) {
-                // A system that gives no thread makes it slower, not impossible: this one works in any case.
-                let _ = thread::Builder::new().name("azproxy-files".to_string()).spawn_scoped(scope, fetch_some);
+                // drop: a system that gives no thread makes it slower, not impossible: this one works in any case.
+                let _ = thread::Builder::new().name("azproxy-files".to_string()).spawn_scoped(scope, held);
             }
-            fetch_some();
+            held();
         });
         if let Some(index) = lock(&self.folders).get(&folder.name) {
             if let Err(why) = Files::save(hub, app, &folder.name, index) {

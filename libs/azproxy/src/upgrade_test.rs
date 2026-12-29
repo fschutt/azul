@@ -909,6 +909,35 @@ fn a_computer_without_servers_is_told_how_to_add_one() {
     assert!(failure.message.contains("azproxy install USER@HOST"), "{}", failure.message);
 }
 
+/// A network of two processors, and a release with an app runner for ARM and no engine (0.3.2 was one): the update names the file, and the server that
+/// could be updated is left alone too.
+#[test]
+fn a_file_that_the_release_lacks_for_one_processor_is_named_before_any_server_changes() {
+    let ssh = Scripted::new(7).answering(Vec::new());
+    let mut world = World::new(&ssh);
+    let text = format!("azlin-install-manifest 2\nprogram azproxy\nversion 0.3.2\nserial 9\nissued {NOW}\nnext azproxy --help\nfile server-x86_64-linux a {0} 64\nfile runner-x86_64-linux b {0} 64\nfile engine-x86_64-linux c {0} 64\nfile server-aarch64-linux d {0} 64\nfile runner-aarch64-linux e {0} 64\nfile package-php f {0} 64\n", world.new);
+    let release = crate::server_program::parse_release(&text, NOW).unwrap();
+    let arm = "aarch64-unknown-linux-musl";
+    assert_eq!(release.lacks(&[Part::Proxy, Part::Runner, Part::Engine, Part::Php], arm), ["engine-aarch64-linux"]);
+    release.has_all(&[Part::Proxy, Part::Runner, Part::Engine, Part::Php], "x86_64-unknown-linux-musl").unwrap();
+    let on_arm = |apps: bool| output(0, &format!("ARCH=aarch64\nAZPROXY_ACTIVE=active\nAZPROXY_SHA={OLD_SHA}\nAZPROXY_VERSION=azproxy 0.3.1\n{}", if apps { format!("AZRUN_ACTIVE=active\nAZRUN_SHA={OLD_SHA}\nAZRUN_VERSION=azrun 0.3.1\n") } else { String::new() }), "");
+    let way = |apps: bool| Way::of(Ok(crate::fleet::parse_look(&on_arm(apps).unwrap())), &release);
+    let Way::Lacks(words) = way(true) else { panic!("{:?}", way(true)) };
+    assert!(words.contains("engine-aarch64-linux") && words.contains("aarch64)") && words.contains("Nothing was changed"), "{words}");
+    assert!(matches!(way(false), Way::Forward(_)), "a server without apps needs no engine");
+    // One server alone.
+    world.release = release;
+    let one = Scripted::new(7).answering(vec![on_arm(true)]);
+    let refused = world.upgrade(&one).unwrap_err();
+    assert_eq!((refused.code.as_str(), one.scripts().len(), one.copies().len()), ("no-server-build", 1, 0));
+    // The whole command, with a release that has nothing for ARM.
+    let both = Scripted::new(7).answering(vec![look_of(OLD_SHA), on_arm(false)]);
+    let (status, out, _) = told(&world, &both, &["a", "b"], Wish::Update, false);
+    assert_eq!(status.unwrap(), exit::REFUSED, "{out}");
+    assert!(out.contains("server-aarch64-linux") && out.contains("No server was changed, because b would stay behind"), "{out}");
+    assert_eq!((both.scripts().len(), both.copies().len()), (2, 0));
+}
+
 /// The runner is one step with its engine and its PHP; a server without it has only azproxy to bring forward.
 #[test]
 fn every_way_a_server_can_stand_has_its_word() {
@@ -921,6 +950,6 @@ fn every_way_a_server_can_stand_has_its_word() {
     assert_eq!(of(&format!("ARCH=x86_64\nAZPROXY_SHA={OLD_SHA}\nAZPROXY_VERSION=azproxy 0.3.0\n")), Way::Forward("azproxy 0.3.0 -> another build of 0.3.0".to_string()));
     assert_eq!(of("ARCH=x86_64\n"), Way::NoProgram, "azproxy is not there");
     assert_eq!(of("ARCH=riscv64\nAZPROXY_VERSION=azproxy 0.2.0\n"), Way::NoProgram);
-    let words: Vec<&str> = [Way::Newest, Way::Forward(String::new()), Way::NoProgram, Way::Silent(Failure::new(exit::TRY_LATER, "ssh", "off"))].iter().map(Way::word).collect();
-    assert_eq!(words, ["current", "outdated", "no-program", "no-answer"]);
+    let words: Vec<&str> = [Way::Newest, Way::Forward(String::new()), Way::NoProgram, Way::Lacks(String::new()), Way::Silent(Failure::new(exit::TRY_LATER, "ssh", "off"))].iter().map(Way::word).collect();
+    assert_eq!(words, ["current", "outdated", "no-program", "file-missing", "no-answer"]);
 }

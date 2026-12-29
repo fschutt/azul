@@ -16,12 +16,14 @@
 //!     earlier job left in the checkout leads nowhere (the mount races of runc: CVE-2025-31133, CVE-2025-52565, CVE-2025-52881). A mount gets
 //!     read-only, no set-id programs and no devices before anybody can see it. No program of a job runs yet.
 //!  7. /proc is that of the new process namespace. What it can change of the machine is read-only, what it tells of the kernel's memory is covered.
-//!     The devices are six handles of the machine that are looked at by their numbers first.
+//!     The devices are six handles of the machine that are looked at by their numbers first. The box gets an empty list of handlers for programs of
+//!     other processors (binfmt_misc, Linux 6.7): the kernel asks the list of the nearest user namespace that has one, so no qemu of the machine runs
+//!     such a program for the box. It is mounted below /dev and covered by it, and no program of a job can open it.
 //!  8. The new root becomes the root and the old one is taken off. Before the next program starts, the working folder is `/` and every handle but
 //!     the four that are named here is closed: a handle or a folder of the machine that is left open is a way out (CVE-2024-21626).
 //!  9. The network of the box is a loopback.
 //! 10. No program gets new rights, and then all rights go, also those that a later program could get back. After the mounts, which need them.
-//! 11. The filter of system calls (`own_filter.rs`), last: it closes what the steps above used.
+//! 11. The filter of system calls (`libs/syscalls`), last: it closes what the steps above used.
 //! 12. The next program is the azci in the folder of the box, on a read-only mount: whatever a job does to `/proc/1/exe`, it is not the file of the machine
 //!     (CVE-2019-5736). It looks at the walls from inside before it says that the box stands ([`crate::own_box`]).
 //!
@@ -51,10 +53,21 @@ pub struct Plan {
     pub open: u64,
     pub shm_mb: u64,
     pub cpus: u64,
+    pub handlers: Handlers,
     /// The socket that takes the steps, outside of the box.
     pub socket: PathBuf,
     /// The first program inside with its words.
     pub first: Vec<String>,
+}
+
+/// What the kernel does in the box with a program that is built for another processor (`processor.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Handlers {
+    /// The box has a list of handlers of its own, and it is empty: the program does not start.
+    #[default]
+    Empty,
+    /// The job asks for emulation: the handlers of the machine count in the box too.
+    OfTheMachine,
 }
 
 /// What the first process of a box is asked.

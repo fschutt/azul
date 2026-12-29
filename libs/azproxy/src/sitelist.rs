@@ -961,6 +961,30 @@ impl Listing {
         Some((row, missing.is_empty() && groups.iter().all(|group| group.reference.holding() == row.holding())))
     }
 
+    /// Who leaves and who gets what when everybody goes back ([`SiteInfo::way_back`]), to a version that every server that answered has: a server that came
+    /// later, or was off, may lack the one just before. Then it is the next older one, with the servers that the nearer one is not on.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when there is no older version, or none that all of them have.
+    pub fn way_back(&self, host: &str) -> Result<(WayBack, Vec<String>), String> {
+        let row = self.main_row(host).ok_or_else(|| format!("no server that answered has a site {host}"))?;
+        let nearest = row.way_back()?;
+        let without = |root: &str| -> Vec<String> {
+            let lacks = |info: &SiteInfo| !info.live.iter().chain(&info.staged).chain(&info.older).any(|one| one.root == root);
+            self.proxies.iter().filter(|proxy| Listing::row(proxy, host).is_some_and(&lacks)).map(|proxy| proxy.proxy.clone()).collect()
+        };
+        let lacking = without(&nearest.to_root);
+        if lacking.is_empty() {
+            return Ok((nearest, lacking));
+        }
+        let older = row.older.iter().rev().filter(|one| nearest.to_number.is_none_or(|number| one.version < number));
+        match older.into_iter().find(|one| without(&one.root).is_empty()) {
+            Some(one) => Ok((WayBack { to_root: one.root.clone(), to_number: Some(one.version), ..nearest }, lacking)),
+            None => Err(format!("{} is not on {}, and no older version is on every server. Going back would give the visitors two versions. Deploy the one you want from its folder: azproxy deploy FOLDER --site {host}", named(nearest.to_number), lacking.join(", "))),
+        }
+    }
+
     /// The certificate of `host` on every server that answered: the one that ends first, and the servers that have none in use.
     #[must_use]
     pub fn certificate_round(&self, host: &str) -> CertificateRound {

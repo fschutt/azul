@@ -1582,6 +1582,7 @@ impl Server {
         }
         let slot = Slot(Arc::clone(&self.draining));
         let _ = thread::Builder::new().name("azproxy-refused".to_string()).spawn(move || {
+            // Only reads bytes and counts them, which cannot panic: so it runs without the guard against faults that other threads have.
             let _slot = slot;
             let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
             let (deadline, mut sink, mut total) = (Instant::now() + Duration::from_secs(1), [0u8; 4096], 0usize);
@@ -1638,6 +1639,7 @@ impl Server {
 
     /// One accepting thread. The one that sees the flag of [`Stop`] wakes the next before it ends.
     fn accept_from(&self, listener: &TcpListener, lane: &Arc<Lane>) {
+        let wall = azlin_contain::Wall::new();
         for stream in listener.incoming() {
             if self.stop.load(Ordering::SeqCst) {
                 wake(self.addr());
@@ -1647,46 +1649,52 @@ impl Server {
                 thread::sleep(Duration::from_millis(50));
                 continue;
             };
-            let peer = stream.peer_addr().ok().map(|peer| peer.ip());
-            // The links of the other servers of the network are not visitors: they have a cap of their own, and a flood of visitors on this
-            // port does not keep them out. What is over that cap counts as a visitor.
-            let of_server = matches!(self.mode, Mode::Redirect { .. }) && peer.is_some_and(|ip| self.sites.hub().is_some_and(|hub| hub.is_server_at(ip)));
-            if let Some(held) = peer.filter(|_| of_server).and_then(|ip| AddressCounts::enter(&self.server_links, ip, MOST_SERVER_LINKS)) {
-                let origin = Origin { address: peer, local: stream.local_addr().ok(), _slot: None, _own: Some(held) };
-                lane.link(stream, origin);
-                continue;
+            // A connection that this program has a fault with is closed, and the next one is taken.
+            crate::fault::hold(&wall, "the arrival of one connection", || self.arrived(stream, lane));
+        }
+    }
+
+    /// Counts a new connection and hands it on.
+    fn arrived(&self, stream: TcpStream, lane: &Arc<Lane>) {
+        let peer = stream.peer_addr().ok().map(|peer| peer.ip());
+        // The links of the other servers of the network are not visitors: they have a cap of their own, and a flood of visitors on this
+        // port does not keep them out. What is over that cap counts as a visitor.
+        let of_server = matches!(self.mode, Mode::Redirect { .. }) && peer.is_some_and(|ip| self.sites.hub().is_some_and(|hub| hub.is_server_at(ip)));
+        if let Some(held) = peer.filter(|_| of_server).and_then(|ip| AddressCounts::enter(&self.server_links, ip, MOST_SERVER_LINKS)) {
+            let origin = Origin { address: peer, local: stream.local_addr().ok(), _slot: None, _own: Some(held) };
+            lane.link(stream, origin);
+            return;
+        }
+        let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        let slot = Slot(Arc::clone(&self.active));
+        if count > self.limits.connections {
+            // A TLS client cannot read a plain answer, so over HTTPS the connection is closed without a sentence.
+            if !self.mode.is_tls() {
+                self.refuse(stream, &self.limits.connections_sentence());
             }
-            let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
-            let slot = Slot(Arc::clone(&self.active));
-            if count > self.limits.connections {
-                // A TLS client cannot read a plain answer, so over HTTPS the connection is closed and nothing else.
-                if !self.mode.is_tls() {
-                    self.refuse(stream, &self.limits.connections_sentence());
-                }
-                drop(slot);
-                continue;
-            }
-            // A balancer's own address is not a visitor: its connections are counted by the address in their PROXY header, in the thread
-            // of the connection (the header has not arrived yet).
-            let behind = peer.is_some_and(|ip| self.trusted.contains(ip)).then(|| Arc::clone(&self.per_address));
-            let own = match peer {
-                Some(ip) if behind.is_none() => match AddressCounts::enter(&self.per_address, ip, self.limits.per_address) {
-                    Some(held) => Some(held),
-                    None => {
-                        if !self.mode.is_tls() {
-                            self.refuse(stream, &self.limits.per_address_sentence());
-                        }
-                        drop(slot);
-                        continue;
+            drop(slot);
+            return;
+        }
+        // A balancer's own address is not a visitor: its connections are counted by the address in their PROXY header, in the thread
+        // of the connection (the header has not arrived yet).
+        let behind = peer.is_some_and(|ip| self.trusted.contains(ip)).then(|| Arc::clone(&self.per_address));
+        let own = match peer {
+            Some(ip) if behind.is_none() => match AddressCounts::enter(&self.per_address, ip, self.limits.per_address) {
+                Some(held) => Some(held),
+                None => {
+                    if !self.mode.is_tls() {
+                        self.refuse(stream, &self.limits.per_address_sentence());
                     }
-                },
-                _ => None,
-            };
-            let origin = Origin { address: peer, local: stream.local_addr().ok(), _slot: Some(slot), _own: own };
-            if let Err(stream) = lane.begin(stream, origin, behind) {
-                if !self.mode.is_tls() {
-                    self.refuse(stream, &self.limits.requests_sentence());
+                    drop(slot);
+                    return;
                 }
+            },
+            _ => None,
+        };
+        let origin = Origin { address: peer, local: stream.local_addr().ok(), _slot: Some(slot), _own: own };
+        if let Err(stream) = lane.begin(stream, origin, behind) {
+            if !self.mode.is_tls() {
+                self.refuse(stream, &self.limits.requests_sentence());
             }
         }
     }

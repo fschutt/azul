@@ -115,8 +115,8 @@ wait "$announcer" || true
 cat "$base/announce.log"
 has 'answered' "$base/announce.log"
 
-echo "== remove: refused while the proxy is in a network, then stopped and kept on the server"
-"$azproxy" network create main one two > "$base/network.log" 2>&1
+echo "== remove: refused while the proxy is in a network, then taken away with nothing left but what is kept"
+"$azproxy" network add main two > "$base/network.log" 2>&1
 if "$azproxy" remove one --yes > "$base/remove-refused.log" 2>&1; then echo "FAIL: a proxy of a network was removed"; exit 1; fi
 cat "$base/remove-refused.log"
 has 'azproxy network remove main one' "$base/remove-refused.log"
@@ -124,31 +124,27 @@ test "$(active azproxy.service)" = active
 "$azproxy" network remove main one two > "$base/network-remove.log" 2>&1
 "$azproxy" remove two --yes > "$base/remove2.log" 2>&1 || { cat "$base/remove2.log"; exit 1; }
 cat "$base/remove2.log"
-has 'azproxy-two.service on' "$base/remove2.log"
-has 'is stopped and will not start again' "$base/remove2.log"
-test "$(active azproxy-two.service)" != active
-test "$(systemctl is-enabled azproxy-two.service 2>/dev/null || true)" != enabled
+has 'the service azproxy-two.service' "$base/remove2.log"
+has 'the program /usr/local/bin/azproxy stays: another azproxy of this server uses it' "$base/remove2.log"
+for left in /var/lib/azproxy-two /etc/azproxy/azproxy-two.conf /etc/systemd/system/azproxy-two.service; do
+  if sudo test -e "$left"; then echo "FAIL: $left is still there after remove"; exit 1; fi
+done
 test "$(active azproxy.service)" = active
-sudo test -d /var/lib/azproxy-two
-sudo test -f /etc/azproxy/azproxy-two.conf
-"$azproxy" remove one --yes --uninstall --json > "$base/remove1.json" 2>&1 || { cat "$base/remove1.json"; exit 1; }
-cat "$base/remove1.json"
-has '"stopped": "stopped"' "$base/remove1.json"
-has '"uninstalled": true' "$base/remove1.json"
-test "$(active azproxy.service)" != active
-if sudo test -e /var/lib/azproxy; then echo "FAIL: the folder of the proxy is still there after --uninstall"; exit 1; fi
-if sudo test -e /etc/azproxy/azproxy.conf; then echo "FAIL: the settings are still there after --uninstall"; exit 1; fi
-if sudo test -e /etc/systemd/system/azproxy.service; then echo "FAIL: the unit is still there after --uninstall"; exit 1; fi
-if id azproxy >/dev/null 2>&1; then echo "FAIL: the user is still there after --uninstall"; exit 1; fi
-# the program stays: the proxy that was only stopped on this server uses it
-sudo test -x /usr/local/bin/azproxy
-has 'another proxy of this server uses it' "$base/remove1.json"
-sudo test -d /var/lib/azproxy-two
+test "$(active azproxy.service)" = active
+"$azproxy" remove one --yes --json > "$base/remove1.json" 2> "$base/remove1.log" || { cat "$base/remove1.log" "$base/remove1.json"; exit 1; }
+cat "$base/remove1.log" "$base/remove1.json"
+has '"state": "gone"' "$base/remove1.json"
+for left in /var/lib/azproxy /var/lib/azrun /etc/azproxy /etc/systemd/system/azproxy.service /etc/systemd/system/azrun.service /usr/local/bin/azproxy /usr/local/bin/azrun /usr/local/lib/azrun; do
+  if sudo test -e "$left"; then echo "FAIL: $left is still there after remove"; exit 1; fi
+done
+for user in azproxy azrun azproxy-two; do
+  if id "$user" >/dev/null 2>&1; then echo "FAIL: the user $user is still there after remove"; exit 1; fi
+done
 "$azproxy" list | tee "$base/list-after.log"
 has 'no proxies yet' "$base/list-after.log"
 ls "$AZPROXY_HOME/removed-proxies" | tee "$base/removed.log"
 has 'one-' "$base/removed.log"
 has 'two-' "$base/removed.log"
-if "$azproxy" remove one --yes > "$base/remove-again.log" 2>&1; then echo "FAIL: a proxy that was removed was removed again"; exit 1; fi
-has 'there is no proxy' "$base/remove-again.log"
-echo "ok: install without --key, with --lan and with --server, list --json, status (short, json and long), discover and announce, remove, and remove --uninstall"
+"$azproxy" remove one --yes > "$base/remove-again.log" 2>&1 || { cat "$base/remove-again.log"; exit 1; }
+has 'has nothing of azproxy' "$base/remove-again.log"
+echo "ok: install without --key, with --lan and with --server, list --json, status (short, json and long), discover and announce, and remove"

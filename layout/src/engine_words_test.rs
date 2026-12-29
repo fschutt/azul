@@ -269,6 +269,12 @@ static NO_WORDS: &[(&str, &str)] = &[
     ("widgets/action_sheet.rs", "ActionSheet: "),
     ("widgets/capture_common.rs", "the bundle id "),
     ("widgets/capture_common.rs", "more than {MAX_EXCLUDED_APPS}"),
+    // the reasons why a camera or microphone cannot be opened (`DeviceClosed`), printed for the developer; the user
+    // sees the translated text of the tile
+    ("widgets/capture_common.rs", "it is not allowed"),
+    ("widgets/capture_common.rs", "there is none"),
+    ("widgets/capture_common.rs", "this run has no devices"),
+    ("widgets/capture_common.rs", "a picture of no size"),
     ("widgets/combobox.rs", "ComboBox: "),
     ("widgets/location_bar.rs", "LocationBar: "),
     ("widgets/preview.rs", "Preview: "),

@@ -130,6 +130,20 @@ impl Seen {
         }
     }
 
+    /// The files that `release` does not have for the processor of this server and that its programs need, by name: with the app runner of a release
+    /// goes its engine. Empty for a processor that no release has programs for ([`Standing::Unknown`]).
+    #[must_use]
+    pub fn lacks(&self, release: &Release) -> Vec<&'static str> {
+        let mut parts = Vec::new();
+        if self.azproxy.is_some() {
+            parts.push(Part::Proxy);
+        }
+        if self.azrun.is_some() {
+            parts.extend([Part::Runner, Part::Engine]);
+        }
+        release.lacks(&parts, &self.triple)
+    }
+
     /// Whether a program of the server is not the one of `release`.
     #[must_use]
     pub fn outdated(&self, release: &Release) -> bool {
@@ -548,19 +562,17 @@ fn adopt_at(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &I
 ///
 /// A damaged record of the network (78), more members than a network has (2), the disk (74).
 pub fn join(home: &Home, list: &ProxyList) -> Result<Network, Failure> {
-    let failed = |error: &azlin_sdt::SdtError| proxy_failure(error);
-    let there = home.network_names().contains(&list.network);
-    let mut network = if there { home.network(&list.network)? } else { Network::new(&list.network).map_err(|error| failed(&error))? };
+    let _turn = home.turn(&list.network)?;
+    let _is_new = home.make_network(&Network::new(&list.network).map_err(|error| proxy_failure(&error))?)?;
     let mine = proxylist::saved(home, &list.network)?.list().filter(|mine| mine.serial >= list.serial);
-    let before = network.members.len();
-    for member in &mine.as_ref().unwrap_or(list).members {
-        if home.record(&member.name).is_ok_and(|record| crate::records::fingerprint(&record.bridge_public) == member.id) {
-            network.add(&member.name).map_err(|error| failed(&error))?;
+    let (network, ()) = home.change_network(&list.network, |network| {
+        for member in &mine.as_ref().unwrap_or(list).members {
+            if home.record(&member.name).is_ok_and(|record| crate::records::fingerprint(&record.bridge_public) == member.id) {
+                network.add(&member.name).map_err(|error| proxy_failure(&error))?;
+            }
         }
-    }
-    if !there || network.members.len() != before {
-        home.save_network(&network)?;
-    }
+        Ok(())
+    })?;
     Ok(network)
 }
 
@@ -578,10 +590,7 @@ pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Resul
         let caught = proxylist::catch_up(ssh, home, &network, About::Without(name), now, &mut std::io::sink(), &mut std::io::sink())?;
         // whatever stops the rest, the next list that is signed goes without it
         proxylist::will_leave(home, &network, &[name])?;
-        let mut members = home.network(&network)?;
-        if members.remove(name).map_err(|error| proxy_failure(&error))? {
-            home.save_network(&members)?;
-        }
+        let (members, _) = home.change_network(&network, |members| members.remove(name).map_err(|error| proxy_failure(&error)))?;
         // the servers that stay, the ones without a login here too; a list that was never signed is known to no server
         let stay: Vec<String> = proxylist::members(home, &network).into_iter().filter(|server| server != name).collect();
         if !stay.is_empty() && (proxylist::saved(home, &network)? != Kept::Nothing || matches!(caught.found, proxylist::Found::Nobody(_))) {
@@ -596,7 +605,7 @@ pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Resul
             }
         }
     }
-    remove(ssh, home, name, How::Forget, now)?;
+    remove(ssh, home, name, How::Forget, None, now)?;
     let (_, host) = split_login(&record.login)?;
     forget_host(home, host, record.ssh_port)?;
     missed.sort();

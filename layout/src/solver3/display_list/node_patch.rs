@@ -634,6 +634,41 @@ fn extend_piece(places: &mut BTreeMap<usize, core::ops::Range<usize>>, index: us
     follows
 }
 
+/// Whether the display list contains only text runs for the box at `index`, like for `<span>`. If the
+/// box also has a clip (`overflow: hidden`), a transform, an SVG stroke or an embedded view, its text
+/// cannot be replaced on its own, and the function returns `false`.
+fn is_its_runs_alone<T: ParsedFontTrait + Sync + 'static>(
+    generator: &DisplayListGenerator<'_, '_, T>,
+    index: usize,
+) -> bool {
+    let tree = generator.positioned_tree.tree;
+    let Some(hot) = tree.get(LayoutNodeId::new(index)) else {
+        return false;
+    };
+    if generator.establishes_stacking_context(index)
+        || generator.paints_as_positioned_box(index)
+        || generator.is_being_dragged(index)
+    {
+        return false;
+    }
+    let mut beside = DisplayListBuilder::with_debug(false);
+    if generator.push_node_clips(&mut beside, index, hot) || generator.push_image_mask_clip(&mut beside, index) {
+        return false;
+    }
+    generator.paint_svg_stroke(&mut beside, index);
+    if let Some(node) = hot.dom_node_id {
+        let size = hot.used_size.unwrap_or_default();
+        let in_a_frame = generator.gpu_value_cache.is_some_and(|cache| {
+            cache.reference_frame_at(generator.ctx.styled_dom, node, (size.width, size.height)).is_some()
+        });
+        if in_a_frame || generator.is_virtual_view_node(node) {
+            return false;
+        }
+        generator.maybe_push_webview(&mut beside, node, index);
+    }
+    beside.items.is_empty()
+}
+
 /// What `list` has to change when the texts of the boxes `edited` were laid out anew and no box
 /// moved, or when only the carets and the selection moved (`edited` is empty). `None`: the
 /// change does not stay in these pieces (or it cannot be proven), and the caller builds the
@@ -721,18 +756,27 @@ pub(crate) fn plan_texts<T: ParsedFontTrait + Sync + 'static>(
             return None;
         }
     }
+    // A box inside an edited line, for example a mention, has its own text run after the run of the
+    // line. If the user types in front of it, it moves. So its run is replaced together with the line,
+    // provided that it and the boxes around it consist of text runs only (`is_its_runs_alone`).
+    let mut on_the_lines: BTreeSet<usize> = BTreeSet::new();
     for index in edited {
-        let mut open: Vec<usize> = tree.children(*index).to_vec();
-        while let Some(at) = open.pop() {
+        let mut open: Vec<(usize, bool)> = tree.children(*index).iter().map(|at| (*at, true)).collect();
+        while let Some((at, runs_alone_around)) = open.pop() {
             if inside.len() > MAX_SUBTREE {
                 return None;
             }
             if inside.insert(at) {
-                open.extend_from_slice(tree.children(at));
+                let runs_alone = runs_alone_around && is_its_runs_alone(&generator, at);
+                if runs_alone {
+                    on_the_lines.insert(at);
+                }
+                open.extend(tree.children(at).iter().map(|below| (*below, runs_alone)));
             }
         }
     }
     with_bars.extend(&around);
+    texts.extend(&on_the_lines);
 
     // The scroll frames of the boxes around the edited texts, as a build pushes them now.
     // (And no prompt of an editor that is empty now.)

@@ -533,6 +533,39 @@ impl Service {
         Service::known(host, &stored, people)
     }
 
+    /// Deletes the keys of this device and its copies of the account and the spaces, after the device was removed from the account. It can join again with
+    /// a new code, and then gets new keys. If the function returns an error, call it again: parts that are already deleted are skipped.
+    ///
+    /// # Errors
+    ///
+    /// `Denied` if the device is still in the account, also during a lockdown. `Conflict` if the list of the account has two different histories and no
+    /// owner has decided which one is right. Also the errors of the drive, the keyring and the disk.
+    pub fn forget_device(&self) -> Result<()> {
+        let inner = &self.inner;
+        let mut people = inner.lock();
+        people.refresh(inner.host.drive.as_ref())?;
+        if !people.is_removed(&inner.me.keys.id) {
+            return Err(denied("this device is still in the account"));
+        }
+        // If the list has two histories, the device may still be a member in the other one, so it keeps its keys until an owner has decided.
+        people.is_mended()?;
+        if people.is_forked() {
+            return Err(conflict(String::from("the list of the account, which has two histories")));
+        }
+        let host = &inner.host;
+        let entry = entry_of(&host.service);
+        let kept = host.state.join(format!("kept-{}", entry.rsplit('/').next().unwrap_or(&entry)));
+        let cache = host.cache.as_ref().map(|dir| dir.join(hex(inner.me.account.as_bytes())));
+        for folder in std::iter::once(kept).chain(cache) {
+            match std::fs::remove_dir_all(&folder) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(DriveError::Io(format!("{}: {e}", folder.display()))),
+                Ok(()) | Err(_) => {}
+            }
+        }
+        // Delete the keys last: they are needed to connect, and so to call this function again after an error.
+        host.keyring.delete(&entry).map_err(keyring)
+    }
+
     /// The connection of a device that has the keys `stored`.
     fn known(host: Host, stored: &Stored, people: People) -> Result<Service> {
         if stored.account != hex(people.account.as_bytes()) {

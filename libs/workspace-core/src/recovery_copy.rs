@@ -186,8 +186,9 @@ pub struct Made {
 /// [`crate::team_file::load`].
 fn of_one_person(dir: &Path, account: &str) -> Outcome<Option<Vec<u8>>> {
     let Some(team) = crate::team_file::load(dir)? else { return Ok(None) };
-    if team.ended {
-        return Err(Words::new("azworkspace-team-ended"));
+    match team.standing {
+        crate::team_file::Standing::In => {}
+        crate::team_file::Standing::Closed | crate::team_file::Standing::Out => return Err(Words::new("azworkspace-team-ended")),
     }
     if !team.account.is_empty() && team.account != account {
         return Err(Words::new("azworkspace-team-other-account"));

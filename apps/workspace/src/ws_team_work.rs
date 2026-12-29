@@ -6,7 +6,7 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use azlin_space_kit::{CodeState, Host, MemberInfo, Rank, Role as SpaceRole, Service, ServiceFolder, Space, Unfinished, Work, Written};
+use azlin_space_kit::{AccountInfo, CodeState, Host, MemberInfo, Rank, Role as SpaceRole, Service, ServiceFolder, Space, Unfinished, Work, Written};
 use azul_storage::{
     config::{keyring_key, DriveAuth, DriveEntry, DriveLocation, DrivesFile},
     keyring::KeyringStore,
@@ -18,7 +18,7 @@ use azworkspace_core::{
     admin_model::{Id, Role},
     secret_stores::Zeroizing,
     team::{self, Change, Key, Said, Team},
-    team_file::{Place, TeamFile},
+    team_file::{Place, Standing, TeamFile},
     words::Words,
 };
 
@@ -359,6 +359,32 @@ pub(crate) struct Found {
     pub(crate) problem: Option<Stop>,
 }
 
+impl Found {
+    /// The result before the first step: the list as it is in `file`, and the door is open.
+    fn new(file: TeamFile, service: Service) -> Found {
+        Found {
+            file,
+            service,
+            waits: false,
+            arrivals: Vec::new(),
+            strangers: Vec::new(),
+            codes: Vec::new(),
+            tried: Vec::new(),
+            ran_out: Vec::new(),
+            computers: Vec::new(),
+            undone: Vec::new(),
+            sent: Vec::new(),
+            unread: Vec::new(),
+            signed: Vec::new(),
+            overtaken: Vec::new(),
+            history: History::GoesOn,
+            door: Door::Open,
+            code: None,
+            problem: None,
+        }
+    }
+}
+
 impl std::fmt::Debug for Found {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Found(line {}, waits: {}, arrivals: {:?}, code: {})", self.file.state.read, self.waits, self.arrivals, self.code.is_some())
@@ -495,6 +521,11 @@ fn work(job: &Job) -> Result<Found, Stop> {
         })?,
     };
     let info = service.info()?;
+    // This computer was removed, or the account is locked. Stop here, because all following steps need its keys.
+    if !info.active {
+        let file = job.file.clone().ok_or_else(|| Words::new("azworkspace-team-nobody"))?;
+        return Ok(ended(job, &service, &info, file));
+    }
     let members = service.members()?;
     let mut file = match &job.file {
         Some(file) => file.clone(),
@@ -507,32 +538,9 @@ fn work(job: &Job) -> Result<Found, Stop> {
             TeamFile::new(job.place.clone(), &me.id, account)
         }
     };
-    file.ended = !info.active;
+    file.standing = Standing::In;
     let is_owner = members.iter().any(|member| member.id == file.member && member.rank == Rank::Owner);
-    let mut found = Found {
-        file,
-        service: service.clone(),
-        waits: false,
-        arrivals: Vec::new(),
-        strangers: Vec::new(),
-        codes: Vec::new(),
-        tried: Vec::new(),
-        ran_out: Vec::new(),
-        computers: Vec::new(),
-        undone: Vec::new(),
-        sent: Vec::new(),
-        unread: Vec::new(),
-        signed: Vec::new(),
-        overtaken: Vec::new(),
-        history: History::GoesOn,
-        door: Door::Open,
-        code: None,
-        problem: None,
-    };
-    if found.file.ended {
-        found.file.read_at = job.now;
-        return Ok(found);
-    }
+    let mut found = Found::new(file, service.clone());
     let is_new = found.file.state.read == 0;
     let mut space = service.space(team::SPACE, is_share);
     let mut taken = TakenOut::Nobody;
@@ -560,7 +568,8 @@ fn work(job: &Job) -> Result<Found, Stop> {
         }
         Err(DriveError::NotFound { .. } | DriveError::Denied { .. }) => {
             // Before the first line: nobody let him in yet. After it: the role was taken.
-            (found.waits, found.file.ended, found.file.read_at) = (is_new, !is_new, job.now);
+            found.file.standing = if is_new { Standing::In } else { Standing::Closed };
+            (found.waits, found.file.read_at) = (is_new, job.now);
             return Ok(found);
         }
         Err(e) => return Err(Stop::Drive(e)),
@@ -619,6 +628,21 @@ fn work(job: &Job) -> Result<Found, Stop> {
     trouble.of(ended);
     found.problem = trouble.0.or_else(|| service.unfinished().into_iter().next().map(Stop::Unfinished));
     Ok(found)
+}
+
+/// The result for a computer that may not act in the account any more. If it was removed, its keys are deleted. Only then it counts as `Standing::Out`: if
+/// the keyring reports an error, the standing is `Closed`, and the next look tries to delete the keys again.
+fn ended(job: &Job, service: &Service, info: &AccountInfo, file: TeamFile) -> Found {
+    let mut found = Found::new(file, service.clone());
+    found.file.read_at = job.now;
+    found.file.standing = Standing::Closed;
+    if !info.locked_down {
+        match service.forget_device() {
+            Ok(()) => found.file.standing = Standing::Out,
+            Err(why) => found.problem = Some(Stop::Drive(why)),
+        }
+    }
+    found
 }
 
 /// Two histories that contradict each other, and nobody has decided which one is right.
@@ -772,8 +796,14 @@ fn take_out(job: &Job, service: &Service, file: &TeamFile) -> TakenOut {
             (of_whom, remove_computer(service, device))
         }
         Call::TakeOut { member } if file.state.person_of(member).is_none() => {
-            let of_whom = service.members().ok().and_then(|all| all.into_iter().find(|one| one.id == *member)).map(|one| one.name);
-            (of_whom, remove_person(service, member))
+            let there = match service.members() {
+                Ok(all) => all.into_iter().find(|one| one.id == *member),
+                Err(why) => return TakenOut::Failed(why),
+            };
+            // The person is already removed, by another owner or earlier in this look. The look gets here twice if the space is closed and its list
+            // has no key.
+            let Some(stranger) = there else { return taken };
+            (Some(stranger.name), remove_person(service, member))
         }
         Call::Share { .. } | Call::Join { .. } | Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::TakeOut { .. } | Call::ForgetTried { .. } => return taken,
     };

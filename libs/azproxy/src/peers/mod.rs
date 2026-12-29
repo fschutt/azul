@@ -14,7 +14,8 @@
 //!
 //! **Trust.** The servers of one network trust each other with the visitors of every app and the secrets that azproxy made for it. A server
 //! that is taken over can say that a visitor has signed in with it and read what an app shows him, can say it is ready and idle and get
-//! visitors of the others, and can say that an app with files runs on it, so that the others stop theirs. It cannot get secrets that a person set, the password of a database or a key of a certificate, cannot read or
+//! visitors of the others, and can say that an app with files runs on it, so that the others stop theirs. It has the certificates of the sites
+//! of the network with their keys, as each server that shows them has. It cannot get secrets that a person set, or the password of a database, cannot read or
 //! change the files an app stores on another server but the ones of a folder that every server has (it can add, replace and take away uploads
 //! there, never one that runs as code, and what it takes away is kept for thirty days), and cannot bring a version that the publisher did not
 //! sign. That is why a server in

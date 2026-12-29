@@ -347,7 +347,8 @@ pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Sectio
         Some("settings") => (Section::Settings, 0),
         Some("requests") => (Section::Pages, Section::Pages.views().iter().position(|view| *view == ws_nav::View::Requests).unwrap_or(0)),
         _ if applying => updates(View::Apps),
-        _ => (Section::Overview, 0),
+        Some(name) => (Section::all().find(|section| section.name() == name).unwrap_or(Section::Overview), 0),
+        None => (Section::Overview, 0),
     }
 }
 
@@ -537,6 +538,7 @@ impl Manager {
     /// the tests of the screens build them from.
     #[cfg(test)]
     pub(crate) fn for_test(config: PathBuf, updates: UpdatesSection) -> Manager {
+        l10n::in_english_as_a_callback();
         let places = places_for(config, &updates);
         let azlin_dir = places.azlin_dir.clone();
         Manager {

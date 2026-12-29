@@ -1032,7 +1032,7 @@ impl Hub {
         // One that missed its last answer is not waited for: it hears of the change when it answers again.
         let told: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && self.way_to(peer) == Way::Counts && peer.report().is_some_and(|report| report.site(name).is_some())).collect();
         let tell = |peer: &Arc<Peer>| {
-            if peer.ask(&self.me, &word, 1024, WORD_TIME).is_err() {
+            if !azlin_contain::on_this_thread(|| peer.ask(&self.me, &word, 1024, WORD_TIME).is_ok()).unwrap_or(false) {
                 peer.look_soon();
             }
         };
@@ -1495,8 +1495,11 @@ impl Hub {
     /// apps have a thread of their own: a runner that hangs must not keep a server that was taken off the list in the network.
     pub fn run(self: &Arc<Hub>, stop: &AtomicBool, log: &mut dyn FnMut(&str)) {
         let ended = Arc::new(AtomicBool::new(false));
+        // Dropped also after a fault. It stops the threads below before `run` begins anew, so that there are never two that look at the same apps.
+        let _ends = Ends(Arc::clone(&ended));
         let (apps, flag) = (Arc::downgrade(self), Arc::clone(&ended));
-        let looks = move || {
+        let own = Arc::clone(&ended);
+        let looks = move || crate::fault::again("the look at the apps", &|| own.load(Ordering::SeqCst), &mut || {
             let mut round = 0u64;
             while !flag.load(Ordering::SeqCst) {
                 let Some(hub) = apps.upgrade() else { return };
@@ -1505,24 +1508,25 @@ impl Hub {
                 round = round.wrapping_add(1);
                 rest(1000, &flag);
             }
-        };
+        });
         if let Err(error) = thread::Builder::new().name("azproxy-apps".to_string()).spawn(looks) {
             log(&format!("no thread for the apps: {error}"));
         }
         // The files have a thread of their own, too: a large one takes its time.
         let (hub, flag) = (Arc::downgrade(self), Arc::clone(&ended));
-        let copies = move || {
+        let own = Arc::clone(&ended);
+        let copies = move || crate::fault::again("the copies of files", &|| own.load(Ordering::SeqCst), &mut || {
             while !flag.load(Ordering::SeqCst) {
                 let Some(hub) = hub.upgrade() else { return };
                 hub.look_at_files();
                 drop(hub);
                 rest(1000, &flag);
             }
-        };
+        });
         if let Err(error) = thread::Builder::new().name("azproxy-files".to_string()).spawn(copies) {
             log(&format!("no thread for the files: {error}"));
         }
-        let mut watched: Vec<(Arc<Peer>, Arc<AtomicBool>)> = Vec::new();
+        let mut watched = Watched(Vec::new());
         let mut written = crate::serve::Trouble::new("the state of the network");
         let mut stamp: Option<Vec<(String, Option<SystemTime>)>> = None;
         let mut unread = false;
@@ -1540,18 +1544,23 @@ impl Hub {
             }
             // Before the others were asked for a newer list nobody is asked for anything else: a server may have been taken out meanwhile.
             let peers = if self.door().is_some() { self.peers() } else { Vec::new() };
-            watched.retain(|(peer, ended)| {
+            watched.0.retain(|(peer, ended)| {
                 let stays = peers.iter().any(|have| Arc::ptr_eq(have, peer));
                 if !stays {
                     ended.store(true, Ordering::SeqCst);
                 }
                 stays
             });
-            for peer in peers.iter().filter(|peer| !watched.iter().any(|(have, _)| Arc::ptr_eq(have, peer))).cloned().collect::<Vec<_>>() {
+            for peer in peers.iter().filter(|peer| !watched.0.iter().any(|(have, _)| Arc::ptr_eq(have, peer))).cloned().collect::<Vec<_>>() {
                 let ended = Arc::new(AtomicBool::new(false));
-                watched.push((Arc::clone(&peer), Arc::clone(&ended)));
                 let hub = Arc::downgrade(self);
-                let _ = thread::Builder::new().name("azproxy-peer".to_string()).spawn(move || watch(&hub, &peer, &ended));
+                let kept = (Arc::clone(&peer), Arc::clone(&ended));
+                let begun = thread::Builder::new().name("azproxy-peer".to_string()).spawn(move || crate::fault::again("the watch of one server of the network", &|| ended.load(Ordering::SeqCst), &mut || watch(&hub, &peer, &ended)));
+                match begun {
+                    Ok(_) => watched.0.push(kept),
+                    // It is not among the watched ones, so the next round tries again.
+                    Err(error) => log(&format!("the system gave no thread to watch one server of the network: {error}")),
+                }
             }
             if round % 5 == 0 {
                 let text = self.status().to_string();
@@ -1566,8 +1575,24 @@ impl Hub {
             round = round.wrapping_add(1);
             rest(1000, stop);
         }
-        ended.store(true, Ordering::SeqCst);
-        for (peer, ended) in watched {
+    }
+}
+
+/// Ends the threads of one run of [`Hub::run`].
+struct Ends(Arc<AtomicBool>);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The servers that a thread watches, each with the flag that ends its thread.
+struct Watched(Vec<(Arc<Peer>, Arc<AtomicBool>)>);
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        for (peer, ended) in &self.0 {
             ended.store(true, Ordering::SeqCst);
             peer.cut();
         }

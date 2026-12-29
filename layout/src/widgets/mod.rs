@@ -2391,24 +2391,20 @@ mod theme_pairs {
                 continue;
             }
             let ty = twin.property.get_type();
-            let states = twin.pseudo_state_conditions();
-            // A dark twin's light half is the same property, in the same
-            // states AND the same app theme: a flora dark value paired with
-            // a flat light one is no pair.
-            let themes = twin.theme_names();
+            // The light counterpart has the same property and the same other
+            // conditions: a dark `:hover` background of the flora theme
+            // needs a light `:hover` background of the flora theme.
+            let when = twin.beside_the_mode();
             let counterpart_at = props.iter().position(|p| {
-                p.property.get_type() == ty
-                    && p.is_light_half()
-                    && p.pseudo_state_conditions() == states
-                    && p.theme_names() == themes
+                p.property.get_type() == ty && !p.is_dark_twin() && p.beside_the_mode() == when
             });
             match counterpart_at {
                 None => out.push(format!(
-                    "{widget}: node {path} declares a dark twin for {ty:?} (states {states:?}) \
+                    "{widget}: node {path} declares a dark twin for {ty:?} (when {when:?}) \
                      with NO light counterpart — the light window gets the UA default here"
                 )),
                 Some(j) if j > i => out.push(format!(
-                    "{widget}: node {path} pushes the dark twin for {ty:?} (states {states:?}) \
+                    "{widget}: node {path} pushes the dark twin for {ty:?} (when {when:?}) \
                      at #{i}, BEFORE its light value at #{j} — dead under the dark theme \
                      (last match wins)"
                 )),

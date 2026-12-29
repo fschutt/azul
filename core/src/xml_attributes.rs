@@ -560,25 +560,34 @@ pub fn apply_settings(
 /// The static declarations of a `style` attribute (`key: value; ...`).
 #[must_use]
 pub fn style_declarations(style: &str, css_key_map: &CssKeyMap) -> Vec<CssPropertyWithConditions> {
-    let mut parsed = Vec::new();
     // Declarations end at a top-level `;` (ignoring semicolons inside parens/quotes
     // such as `url(data:image/png;base64,...)`).
-    for decl in azul_css::props::basic::parse::split_top_level(style, |b| b == b';') {
+    azul_css::props::basic::parse::split_top_level(style, |b| b == b';')
+        .into_iter()
         // Key ends at the first colon; value keeps later colons (`url(https://...)`).
-        let Some((key, value)) = decl.split_once(':') else {
-            continue;
-        };
-        // Called for its side effect (writes the parsed declarations into
-        // `parsed`); the returned value is intentionally discarded.
-        drop(azul_css::parser2::parse_css_declaration(
-            key.trim(),
-            value.trim(),
-            azul_css::parser2::ErrorLocationRange::default(),
-            css_key_map,
-            &mut Vec::new(),
-            &mut parsed,
-        ));
-    }
+        .filter_map(|decl| decl.split_once(':'))
+        .flat_map(|(key, value)| declaration(key, value, css_key_map))
+        .collect()
+}
+
+/// Parses one CSS declaration with the same parser as a stylesheet: the key `fill` with the value
+/// `red` gives the properties of `fill: red`. Returns an empty list if the value is invalid.
+///
+/// SVG presentation attributes are parsed with this function, too: `fill="red"` is the declaration
+/// `fill: red`. Such an attribute contains exactly one value, so `fill="red; stroke: blue"` is
+/// invalid as a whole and returns an empty list.
+pub fn declaration(key: &str, value: &str, css_key_map: &CssKeyMap) -> Vec<CssPropertyWithConditions> {
+    let mut parsed = Vec::new();
+    // Called for its side effect (writes the parsed declarations into
+    // `parsed`); the returned value is intentionally discarded.
+    drop(azul_css::parser2::parse_css_declaration(
+        key.trim(),
+        value.trim(),
+        azul_css::parser2::ErrorLocationRange::default(),
+        css_key_map,
+        &mut Vec::new(),
+        &mut parsed,
+    ));
     parsed
         .into_iter()
         .filter_map(|d| match d {

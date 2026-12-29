@@ -13,7 +13,7 @@ use azworkspace_core::{
     admin_model::{Id, Role},
     secret_stores::Zeroizing,
     team::{self, Change, Merged, Team},
-    team_file::{Place, TeamFile},
+    team_file::{Place, Standing, TeamFile},
     words::Words,
 };
 
@@ -202,7 +202,7 @@ fn start(ws: &mut Ws, call: Call, place: Place, send: Vec<Change>, out: &mut Vec
 
 /// A look at the list of this workspace, with something to do in it.
 fn look(ws: &mut Ws, call: Call, out: &mut Vec<Effect>) {
-    if !ws.is_of_the_team() {
+    if !ws.is_of_the_team() || is_out(ws) {
         return;
     }
     if let Some(place) = ws.team.file.as_ref().map(|file| file.place.clone()) {
@@ -381,6 +381,12 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     ws.team.file = Some(TeamFile { news: Vec::new(), ..found.file });
     // Whoever signed out meanwhile left nothing open, and somebody else can have signed in: the list is taken, and no key, no code and no sheet comes back.
     let is_locked = is_signed_out || !ws.is_of_the_team();
+    if is_out(ws) {
+        forget_all(ws);
+        let words = found.problem.map(|why| why.words(&|person| person.to_string()));
+        ws.team.problem = words.filter(|_| !is_signed_out);
+        return Next::save();
+    }
     if is_locked {
         found.code = None;
     } else {
@@ -481,6 +487,17 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         ws.team.code = Some(made);
     }
     Next { act: crate::ws_invite::still_to_ask(ws), ..Next::save() }
+}
+
+/// Deletes the shared workspace from this computer after it was removed from the team: people, servers, invitations and the connection. `team.json` keeps the
+/// place and the account, so that the window can explain why the workspace is empty. Example: Anna removes Ben. At the next look, Ben's window shows
+/// an empty workspace and "This computer was taken out of the workspace".
+fn forget_all(ws: &mut Ws) {
+    // `take_list` returns notices about own changes that were replaced by the list. They only matter to members, so drop them.
+    drop(take_list(ws, &Team::default()));
+    let file = ws.team.file.take().map(|file| TeamFile { state: Team::default(), news: Vec::new(), ..file });
+    ws.team = TeamUi { file, asked_at: ws.team.asked_at, ..TeamUi::default() };
+    ws.groups_ui.role_ask = None;
 }
 
 /// The member of the person whom the open question about a role is about.
@@ -655,9 +672,14 @@ fn take_list(ws: &mut Ws, state: &Team) -> Vec<Words> {
     gives_way.then(|| Words::new(OTHER_STATE)).into_iter().collect()
 }
 
+/// Whether this computer was removed from the team. Its keys are deleted, so it can no longer read the shared list.
+pub(crate) fn is_out(ws: &Ws) -> bool {
+    ws.team.file.as_ref().is_some_and(|file| file.standing == Standing::Out)
+}
+
 /// Whether the timer looks now: the key of the account was proven in this run, and the list is a minute old, or the person here changed something.
 pub(crate) fn due(ws: &Ws, now: u64) -> bool {
-    if ws.unreadable.is_some() || ws.team.file.is_none() || !ws.is_of_the_team() || ws.team.busy || !matches!(ws.login.step, Step::SignedIn(_)) || !ws.services.gate.is_open() {
+    if ws.unreadable.is_some() || ws.team.file.is_none() || !ws.is_of_the_team() || is_out(ws) || ws.team.busy || !matches!(ws.login.step, Step::SignedIn(_)) || !ws.services.gate.is_open() {
         return false;
     }
     let rested = now.saturating_sub(ws.team.asked_at);
