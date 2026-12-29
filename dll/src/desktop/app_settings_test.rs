@@ -155,6 +155,7 @@ fn an_app_with_a_key_for_its_server_runs_the_tests_of_others() {
 
     let with_key = RemoteControlConfig { require_key: true, ..RemoteControlConfig::default() };
     let whose = |env: &MapEnv, server: &RemoteControlConfig| AppSettings::from_lookup(env).for_server(server).layout.e2e.scenarios;
+    assert_eq!(AppSettings::default().layout.e2e.scenarios, Scenarios::OfOthers, "nobody has said whose they are");
     assert_eq!(whose(&MapEnv::new(), &with_key), Scenarios::OfOthers);
     assert_eq!(whose(&MapEnv::new().with("AZ_DEBUG", "8765"), &with_key), Scenarios::OfOthers);
     assert_eq!(whose(&MapEnv::new().with("AZ_DEBUG", "8765"), &RemoteControlConfig::default()), Scenarios::Own);

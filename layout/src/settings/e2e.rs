@@ -28,11 +28,12 @@ pub const SHOT_DIR_VAR: &str = "AZ_E2E_SHOT_DIR";
 /// Who wrote the scenarios that this app runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Scenarios {
-    /// The developer who started the run: `AZ_E2E=save.json`, or the debug server of their own app.
-    #[default]
+    /// The developer who started the run: `AZ_E2E=save.json`, the debug server of their own app, a test suite of the repository. A host says
+    /// so by name (`LayoutSettings::for_own_scenarios`); its scenarios open files and folders as a command in the developer's terminal does.
     Own,
-    /// Perhaps somebody else. `AzBuilder` opens projects that other people made, and a project brings its tests with it. A step of such a
-    /// test drives the window and reaches nothing beyond it (`e2e/reach.rs`).
+    /// Perhaps somebody else: what a host gets that says nothing. `AzBuilder` opens projects that other people made, and a project brings its
+    /// tests with it. A step of such a test drives the window and reaches nothing beyond it (`e2e/reach.rs`).
+    #[default]
     OfOthers,
 }
 
@@ -78,8 +79,7 @@ pub struct E2eSettings {
     /// text; `0` reads without a limit. Unset, or not a number: [`DEFAULT_FILE_READ_CAP`]. Read it through
     /// [`E2eSettings::file_read_limit`].
     pub file_read_cap: Option<u64>,
-    /// Whose scenarios run here. No variable sets it: the app does, by asking for a debug server with a key
-    /// (`RemoteControlConfig::require_key`).
+    /// Whose scenarios run here. No variable sets it: the host does (`LayoutSettings::for_own_scenarios`).
     pub scenarios: Scenarios,
 }
 
@@ -120,7 +120,7 @@ impl E2eSettings {
                 .filter(|dir| !dir.is_empty())
                 .map(PathBuf::from),
             file_read_cap: env.var("AZ_E2E_FILE_READ_CAP").and_then(|bytes| bytes.trim().parse().ok()),
-            scenarios: Scenarios::Own,
+            scenarios: Scenarios::OfOthers,
         }
     }
 

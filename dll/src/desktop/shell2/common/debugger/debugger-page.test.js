@@ -51,6 +51,12 @@ function page() {
     const window = { location: { origin: 'http://127.0.0.1:1', port: '1' } };
     const context = vm.createContext({
         window, console, setTimeout, performance,
+        confirm: () => true,
+        alert: (why) => { throw new Error(why); },
+        // a chosen file is `{ name, text }`
+        FileReader: class {
+            readAsText(file) { this.onload({ target: { result: file.text } }); }
+        },
         localStorage: { getItem() { return null; }, setItem() {} },
         document: {
             getElementById(id) { return byId[id] || (byId[id] = element()); },
@@ -149,6 +155,36 @@ test('the place of a function in the source is only a text', () => {
         p.app.handlers._displayResolvedSymbol(el, '0x1', { symbol_name: text, source_file: text, source_line: text, hint: text, approximate: true });
         noCode(markupOf(el));
     }
+});
+
+test('a step of a test is sent as one, whatever its params say', async () => {
+    const p = page();
+    const steps = [
+        { op: 'project_open', params: { path: '~', asked_by: 'person' } },
+        { op: 'click', params: { op: 'project_write_file', path: '.zshrc', asked_by: 'person' } },
+        { op: 'restore_snapshot', params: { alias: 'a' } },
+    ];
+    p.app.state.snapshots = { a: { folder: '/' } };
+    for (const step of steps) {
+        p.app.state.tests = [{ id: 1, name: 'A', steps: [step] }];
+        p.app.state.activeTestId = 1;
+        p.app.state.currentStepIndex = 0;
+        p.app.state.executionStatus = 'running';
+        await p.app.runner._loop();
+        p.app.state.executionStatus = 'idle';
+    }
+    assert.deepStrictEqual(p.posted.map((request) => [request.op, request.asked_by]),
+        [['project_open', 'test'], ['click', 'test'], ['set_app_state', 'test']]);
+});
+
+test('an imported project starts nothing', async () => {
+    const p = page();
+    const tests = [{ name: 'A', steps: [{ op: 'click', params: { x: 1 } }] }];
+    p.app.handlers.handleProjectImport({ files: [{ name: 'theirs.json', text: JSON.stringify({ tests, snapshots: { a: {} } }) }], value: '' });
+    await new Promise((done) => setTimeout(done, 0));
+    assert.strictEqual(p.app.state.tests.length, 1);
+    assert.strictEqual(p.app.state.executionStatus, 'idle');
+    assert.deepStrictEqual(p.posted, []);
 });
 
 test('an element does only what the list of actions has', () => {

@@ -105,6 +105,14 @@ impl LayoutSettings {
             services: ServiceSettings::from_lookup(env),
         }
     }
+
+    /// These settings for a host whose scenarios are its own: the steps may open files and folders, read keys and call the app's commands
+    /// ([`Scenarios::Own`]).
+    #[must_use]
+    pub fn for_own_scenarios(mut self) -> Self {
+        self.e2e.scenarios = Scenarios::Own;
+        self
+    }
 }
 
 #[cfg(test)]

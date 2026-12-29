@@ -187,6 +187,8 @@ impl TargetHints {
 pub struct DebugRequest {
     pub request_id: u64,
     pub event: DebugEvent,
+    /// Who asks: a step of a test may reach less than a person (`e2e/reach.rs`).
+    pub asked_by: super::reach::AskedBy,
     pub window_id: Option<String>,
     pub wait_for_render: bool,
     /// Which DOM the op addresses. `None` = the root DOM (0), which is what
@@ -6419,11 +6421,11 @@ fn scratch(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The files that an op of this window may name.
+/// What a request to this window may touch.
 #[cfg(feature = "std")]
-fn files_of(callback_info: &azul_layout::callbacks::CallbackInfo) -> super::reach::Files {
+fn may_of(callback_info: &azul_layout::callbacks::CallbackInfo, asked_by: super::reach::AskedBy) -> super::reach::May {
     let scenarios = callback_info.get_layout_window().settings.e2e.scenarios;
-    super::reach::Files::of(scenarios, scratch(callback_info).project.folder())
+    super::reach::May::of(asked_by, scenarios, scratch(callback_info).project.folder())
 }
 
 /// This window's frame report AS AN ASSERTION MUST READ IT — with a pending
@@ -7465,6 +7467,7 @@ pub fn queue_e2e_tests(tests: Vec<E2eTest>, frozen_clock: bool) -> mpsc::Receive
             snapshots: None,
             frozen_clock,
         },
+        asked_by: super::reach::AskedBy::Person,
         window_id: None,
         wait_for_render: false,
         dom_id: None,
@@ -7867,7 +7870,7 @@ const LIFECYCLE_EVENT_NAMES: &str = "paused, resumed, low_memory, will_terminate
 /// The open request a `simulate_open` step describes: the working copies are the files it names (they must exist), the links and
 /// texts ride along as items of their own.
 fn open_request_from_op(
-    may_name: &super::reach::Files,
+    may: &super::reach::May,
     action: Option<&str>,
     files: &[String],
     urls: &[String],
@@ -7887,7 +7890,7 @@ fn open_request_from_op(
     };
     let mut items = Vec::new();
     for path in files {
-        let place = may_name.place("simulate_open", path)?;
+        let place = may.place("simulate_open", path)?;
         let path: &str = &place.to_string_lossy();
         let meta = std::fs::metadata(&place).map_err(|e| format!("{path}: {e}"))?;
         if !meta.is_file() {
@@ -8340,6 +8343,8 @@ pub fn handle_event_request(
     // an app op (a name no engine op has) gets only its own arguments.
     struct EventRequest {
         event: DebugEvent,
+        /// `"asked_by": "test"` marks a step of a test; without the key a person asks.
+        asked_by: super::reach::AskedBy,
         window_id: Option<String>,
         wait_for_render: bool,
         /// The DOM this op addresses; omitted = the root DOM (0).
@@ -8368,9 +8373,14 @@ pub fn handle_event_request(
             let dom_id = fields.remove("dom_id").and_then(|v| v.as_u64());
             let hints = TargetHints::take_from(&mut fields);
             let timeout_secs = fields.remove("timeout_secs").and_then(|v| v.as_u64());
+            let asked_by = match fields.remove("asked_by") {
+                None => super::reach::AskedBy::Person,
+                Some(who) => serde_json::from_value(who).map_err(|e| format!("asked_by: {e}"))?,
+            };
             let event = parse_debug_event(serde_json::Value::Object(fields))?;
             Ok(EventRequest {
                 event,
+                asked_by,
                 window_id,
                 wait_for_render,
                 dom_id,
@@ -8388,6 +8398,7 @@ pub fn handle_event_request(
             let request = DebugRequest {
                 request_id,
                 event: req.event,
+                asked_by: req.asked_by,
                 window_id: req.window_id,
                 wait_for_render: req.wait_for_render,
                 dom_id: req.dom_id,
@@ -8854,6 +8865,10 @@ pub fn evaluate_assertion(
         format!("[E2E] evaluate_assertion: op='{op}', params={params}"),
         None,
     );
+    let may = may_of(callback_info, super::reach::AskedBy::Test);
+    if let Err(why) = may.check(op) {
+        return AssertionResult::fail(why);
+    }
     let result = match op {
         "assert_text" => eval_assert_text(params, callback_info),
         "assert_exists" => eval_assert_exists(params, callback_info),
@@ -8868,7 +8883,7 @@ pub fn evaluate_assertion(
         "assert_above_keyboard" => eval_assert_above_keyboard(params, callback_info),
         "assert_caret" => eval_assert_caret(params, callback_info),
         "assert_tooltip" => eval_assert_tooltip(params, callback_info),
-        "assert_screenshot" => eval_assert_screenshot(params, callback_info),
+        "assert_screenshot" => eval_assert_screenshot(params, callback_info, &may),
         // Damage / frame-work / resource observability (see FrameReport)
         "assert_damage" => eval_assert_damage(params, callback_info),
         "assert_changed" => eval_assert_changed(params, callback_info),
@@ -10701,6 +10716,7 @@ const fn e2e_record_mode(callback_info: &azul_layout::callbacks::CallbackInfo) -
 fn eval_assert_screenshot(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
+    may: &super::reach::May,
 ) -> AssertionResult {
     if let Some(bad) = reject_unknown_params(
         "assert_screenshot",
@@ -10720,10 +10736,9 @@ fn eval_assert_screenshot(
             Some(s) if !s.is_empty() => s,
             _ => return AssertionResult::fail("assert_screenshot: missing 'reference' path"),
         };
-        let files = files_of(callback_info);
         let save_actual = params.get("save_actual").and_then(|v| v.as_str());
-        let placed = files.place("assert_screenshot", reference_path).and_then(|reference| {
-            let actual = save_actual.map(|path| files.place("assert_screenshot", path)).transpose()?;
+        let placed = may.place("assert_screenshot", reference_path).and_then(|reference| {
+            let actual = save_actual.map(|path| may.place("assert_screenshot", path)).transpose()?;
             Ok((reference, actual))
         });
         let (reference_file, actual_file) = match placed {
@@ -17693,6 +17708,7 @@ fn resume_e2e_continuation_inner(
                         let req = DebugRequest {
                             request_id: process_debug_hub().mint_request_id(),
                             event: ev,
+                            asked_by: super::reach::AskedBy::Test,
                             window_id: cont.window_id.clone(),
                             wait_for_render: false,
                             dom_id: None,
@@ -18332,12 +18348,7 @@ fn resume_e2e_continuation_inner(
                     cmd.remove("timeout_ms");
                 }
                 let cmd_json = serde_json::Value::Object(cmd);
-                let scenarios = callback_info.get_layout_window().settings.e2e.scenarios;
-                let event = parse_debug_event(cmd_json).and_then(|event| {
-                    super::reach::step_may(scenarios, op, &event)?;
-                    Ok(event)
-                });
-                match event {
+                match parse_debug_event(cmd_json) {
                     Ok(mut debug_event) => {
                         // A step that names its target by a selector, a text or an accessible name waits for it to be
                         // there ([`OPS_WAITING_FOR_TARGET`]): the loop turns until the op finds its target or the
@@ -18400,6 +18411,7 @@ fn resume_e2e_continuation_inner(
                         let step_request = DebugRequest {
                             request_id: process_debug_hub().mint_request_id(),
                             event: debug_event,
+                            asked_by: super::reach::AskedBy::Test,
                             window_id: cont.window_id.clone(),
                             wait_for_render: false,
                             dom_id: step_dom_id,
@@ -20850,7 +20862,15 @@ pub fn process_debug_event(
     // process-global continuation.
     session: &mut E2eSession,
 ) -> bool {
-    let needs_update = serve_debug_event(request, callback_info, app_data, component_map, session);
+    // The one door of every op: what the page asks for, a step of a test, its setup.
+    let may = may_of(callback_info, request.asked_by);
+    let needs_update = match may.run(&request.event) {
+        Ok(()) => serve_debug_event(request, &may, callback_info, app_data, component_map, session),
+        Err(why) => {
+            send_err(request, why);
+            false
+        }
+    };
     // What the op answered with is what `print_response` shows next, in THIS window's session.
     if let Some(answered) = request
         .answered
@@ -20866,6 +20886,7 @@ pub fn process_debug_event(
 /// The op dispatcher behind [`process_debug_event`]: answers `request` through its channel.
 fn serve_debug_event(
     request: &DebugRequest,
+    may: &super::reach::May,
     callback_info: &mut azul_layout::callbacks::CallbackInfo,
     app_data: &mut azul_core::refany::RefAny,
     component_map: &Arc<Mutex<azul_core::xml::ComponentMap>>,
@@ -22348,7 +22369,7 @@ fn serve_debug_event(
             }
             #[cfg(feature = "cpurender")]
             {
-                let place = match files_of(callback_info).place("capture_damage_png", path) {
+                let place = match may.place("capture_damage_png", path) {
                     Ok(place) => place,
                     Err(why) => {
                         send_err(request, why);
@@ -22884,9 +22905,8 @@ fn serve_debug_event(
             if let Some(title) = title {
                 share_request = share_request.with_title(title.as_str().into());
             }
-            let may_name = files_of(callback_info);
             for file in files {
-                let place = match may_name.place("share", file) {
+                let place = match may.place("share", file) {
                     Ok(place) => place,
                     Err(why) => {
                         send_err(request, why);
@@ -22934,7 +22954,7 @@ fn serve_debug_event(
             uri,
             launched_app,
         } => match open_request_from_op(
-            &files_of(callback_info),
+            may,
             action.as_deref(),
             files,
             urls,
@@ -27736,14 +27756,10 @@ fn serve_debug_event(
         }
 
         DebugEvent::OpenFile { file, line } => {
-            // The page of `AzBuilder` shows texts of projects that others made, and `open` starts a program when the file is one.
-            let named_here = scratch(callback_info).named_sources.contains(file.as_str());
-            match callback_info.get_layout_window().settings.e2e.scenarios {
-                azul_layout::settings::Scenarios::OfOthers if !named_here => {
-                    send_err(request, format!("open_file: {file:?} is refused: it is no source file of this program"));
-                    return needs_update;
-                }
-                azul_layout::settings::Scenarios::OfOthers | azul_layout::settings::Scenarios::Own => {}
+            let allowed = may.open_source(file, &scratch(callback_info).named_sources);
+            if let Err(why) = allowed {
+                send_err(request, why);
+                return needs_update;
             }
             // The file opens in its default app, which is told no line number.
             let whole = std::path::absolute(file.as_str()).unwrap_or_else(|_| file.as_str().into());
@@ -29987,6 +30003,7 @@ mod dom_id_envelope_tests {
         DebugRequest {
             request_id: 1,
             event: DebugEvent::GetState,
+            asked_by: super::super::reach::AskedBy::Person,
             window_id: None,
             wait_for_render: false,
             dom_id,
@@ -30277,6 +30294,7 @@ mod debug_routing_tests {
             DebugRequest {
                 request_id: id,
                 event: DebugEvent::GetState,
+                asked_by: super::super::reach::AskedBy::Person,
                 window_id: Some(String::from("azmail-compose-1")),
                 wait_for_render: false,
                 dom_id: None,

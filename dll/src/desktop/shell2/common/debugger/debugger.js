@@ -4783,7 +4783,7 @@ const app = {
                     var alias = (step.params && step.params.alias) || '';
                     var snapshot = app.state.snapshots[alias];
                     if (!snapshot) throw new Error('Snapshot not found: ' + alias);
-                    res = await app.api.post({ op: 'set_app_state', state: snapshot });
+                    res = await app.api.post({ op: 'set_app_state', state: snapshot, asked_by: 'test' });
                 } else if (step.op.indexOf('assert_') === 0) {
                     // An assertion is no op of its own: the engine checks it as a test of one step
                     var checked = await app.api.postE2e({ name: step.op, steps: [Object.assign({ op: step.op }, step.params || {})] });
@@ -4791,7 +4791,9 @@ const app = {
                     if (!said) throw new Error(checked.message || 'The assertion was not checked');
                     res = { status: 'ok', data: { type: 'assertion', value: { passed: said.status === 'pass', message: said.error } } };
                 } else {
-                    res = await app.api.post({ op: step.op, ...step.params });
+                    // A test can be a stranger's: the mark is what keeps its step in the window (layout/src/e2e/reach.rs). The page itself
+                    // may open folders and write files, so the mark and the op stand last, over the params.
+                    res = await app.api.post({ ...step.params, op: step.op, asked_by: 'test' });
                 }
                 step.lastResponse = res;
                 step.duration_ms = Math.round(performance.now() - t0);
