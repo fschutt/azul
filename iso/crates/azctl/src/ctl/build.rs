@@ -627,14 +627,14 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     }
     if all || o.kernels || o.images {
         say!("== kernels and images");
-        let mut args = vec![];
-        if o.kernels && !o.images && !all {
-            args.push("kernels".to_string());
+        let (what, built) = if o.kernels && !o.images && !all {
+            ("kernels", Built::Kernel)
         } else if o.images && !o.kernels && !all {
-            args.push("images".to_string());
+            ("images", Built::KernelAndMedia)
         } else {
-            args.push("all".to_string());
-        }
+            ("all", Built::KernelAndMedia)
+        };
+        let mut args = vec![what.to_string()];
         let lines = image_lines(&o.image_slugs)?;
         for line in &lines {
             write_image_inputs(&out, line)?;
@@ -643,7 +643,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
         run_image_build(&iso, &cache, &args, &env)?;
         for line in &lines {
             let release_build = image_control_url().is_some();
-            let m = write_image_manifest(&out, &iso, line, sde, release_build)?;
+            let m = write_image_manifest(&out, &iso, line, built, sde, release_build)?;
             say!(
                 "   {}/images/{line}/manifest.json: {} {}",
                 out.display(),
@@ -1116,12 +1116,36 @@ pub fn assemble_manifest(
     Ok(m)
 }
 
-/// `out/images/<image>/manifest.json` and `SHA256SUMS` from what `image/build.sh` wrote there:
-/// the kernel, and for x86 the ISO and the disk image.
+/// What a run of `image/build.sh` made of an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Built {
+    /// `--kernels`: the kernel, which is all that a virtual machine of the drills needs. An ISO and a disk
+    /// image in the folder are of an earlier run and carry another kernel.
+    Kernel,
+    /// The kernel, the ISO and the disk image, for each processor.
+    KernelAndMedia,
+}
+
+impl Built {
+    /// The names and files of the image that this run made.
+    fn files(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Built::Kernel => &super::image::FILES[..1],
+            Built::KernelAndMedia => &super::image::FILES,
+        }
+    }
+}
+
+/// `out/images/<image>/manifest.json` and `SHA256SUMS` from what `image/build.sh` wrote there.
+///
+/// # Errors
+/// One of the files that were `built` cannot be read. A manifest without its ISO would be signed, and
+/// that the image cannot be put on a server would come out there.
 pub fn write_image_manifest(
     out: &Path,
     iso: &Path,
     image_slug: &str,
+    built: Built,
     sde: i64,
     release_build: bool,
 ) -> anyhow::Result<azlin_proto::image::ImageManifest> {
@@ -1129,16 +1153,7 @@ pub fn write_image_manifest(
     let version = image_version(iso);
     let release_file =
         std::fs::read_to_string(iso.join("releases").join(&version).join("release.toml")).ok();
-    let mut artifacts = Vec::new();
-    for (name, file) in [
-        ("kernel", "kernel"),
-        ("iso", "iso"),
-        ("disk", "disk.img.zst"),
-    ] {
-        if let Ok(bytes) = std::fs::read(dir.join(file)) {
-            artifacts.push(azlin_proto::image::Artifact::of(name, &bytes));
-        }
-    }
+    let artifacts = artifacts_of(&dir, built)?;
     let m = assemble_manifest(ManifestParts {
         image_slug,
         version: &version,
@@ -1153,22 +1168,32 @@ pub fn write_image_manifest(
     let bytes = m.to_bytes();
     std::fs::write(dir.join("manifest.json"), &bytes)?;
     let mut sums = Vec::new();
-    for file in ["kernel", "iso", "disk.img.zst", "manifest.json"] {
-        let p = dir.join(file);
-        // a file that cannot be looked at is an error: the list of checksums of an image is not written
-        // without one of its files, unsaid (ARCH30-3)
-        if super::look::file(&p)? {
-            sums.push(azlin_proto::release::SumEntry {
-                sha256: sha256_file(&p)?,
-                file: file.to_string(),
-            });
-        }
+    let files = built.files().iter().map(|(_, file)| *file);
+    for file in files.chain(["manifest.json"]) {
+        sums.push(azlin_proto::release::SumEntry {
+            sha256: sha256_file(&dir.join(file))?,
+            file: file.to_string(),
+        });
     }
     std::fs::write(
         dir.join("SHA256SUMS"),
         azlin_proto::release::format_sums(&sums),
     )?;
     Ok(m)
+}
+
+/// The files in `dir` that were `built`, as the manifest lists them.
+fn artifacts_of(dir: &Path, built: Built) -> anyhow::Result<Vec<azlin_proto::image::Artifact>> {
+    built
+        .files()
+        .iter()
+        .map(|(name, file)| {
+            let path = dir.join(file);
+            let bytes = std::fs::read(&path)
+                .map_err(|e| anyhow::anyhow!("the image has no {name}: {}: {e}", path.display()))?;
+            Ok(azlin_proto::image::Artifact::of(name, &bytes))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1553,6 +1578,27 @@ mod tests {
             (dev.channel, dev.floor.clone(), dev.approvers_min),
             (azlin_proto::image::Channel::Dev, None, 0)
         );
+    }
+
+    /// An image of either processor is a kernel, an ISO and a disk image. One of them missing stops the
+    /// build: `image/build.sh` left the media of ARM64 out for a long time, and the manifest listed the
+    /// kernel alone without a word. A run for the kernel alone lists no ISO of an earlier run beside it.
+    #[test]
+    fn an_image_without_one_of_its_files_gets_no_manifest() {
+        use super::Built;
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["kernel", "disk.img.zst"] {
+            std::fs::write(dir.path().join(file), file).unwrap();
+        }
+        let why = super::artifacts_of(dir.path(), Built::KernelAndMedia).unwrap_err();
+        assert!(why.to_string().contains("the image has no iso"), "{why}");
+        std::fs::write(dir.path().join("iso"), "iso").unwrap();
+        let names = |built| -> Vec<String> {
+            let all = super::artifacts_of(dir.path(), built).unwrap();
+            all.into_iter().map(|a| a.name).collect()
+        };
+        assert_eq!(names(Built::KernelAndMedia), azlin_proto::image::ARTIFACTS);
+        assert_eq!(names(Built::Kernel), ["kernel"]);
     }
 
     /// The second copy of the kernel in slot B costs almost nothing with a 128 MiB window: the disk

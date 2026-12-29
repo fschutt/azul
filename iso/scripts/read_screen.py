@@ -13,7 +13,7 @@ the page must say that; without a network it must say that there is no address.
 
     x86-64  disk  BIOS  std         the text screen's letters, out of the machine's memory
     x86-64  disk  UEFI  std         a picture, read with the kernel's own font
-    ARM64   disk  UEFI  virtio-gpu  the same
+    ARM64   disk  UEFI  virtio-gpu  the same, with ACPI tables and with a device tree only
 
 It needs qemu, the UEFI firmware (Debian: ovmf, qemu-efi-aarch64) and zstd, and no rights beyond a normal
 user's. The fonts come from the sources that the image was built from (--work). The pictures of a machine that
@@ -163,7 +163,7 @@ def missing(text, wanted):
 @dataclasses.dataclass(frozen=True)
 class Machine:
     processor: str  # x86 | arm64
-    firmware: str  # bios | uefi
+    firmware: str  # bios | uefi | uefi-devicetree: without ACPI tables
     medium: str  # disk | iso
     screen: str  # the screen's device in QEMU
     network: bool
@@ -181,7 +181,8 @@ def machines(processor, media):
     starts = {
         # the last two: rented servers have virtio's card, in the form that is a PC's screen as well
         "x86": [("bios", "VGA"), ("uefi", "VGA"), ("bios", "virtio-vga"), ("uefi", "virtio-vga")],
-        "arm64": [("uefi", "virtio-gpu-pci")],
+        # QEMU's firmware tells the kernel by ACPI what is there; a rented server had a device tree only
+        "arm64": [("uefi", "virtio-gpu-pci"), ("uefi-devicetree", "virtio-gpu-pci")],
     }[processor]
     return [
         Machine(processor, firmware, medium, screen, network)
@@ -203,14 +204,15 @@ def command(machine, medium, folder):
     """QEMU's command line for `machine`, started from the file `medium`. `folder` takes what it writes."""
     x86 = machine.processor == "x86"
     cmd = ["qemu-system-x86_64", "-machine", "q35"] if x86 else [
-        "qemu-system-aarch64", "-machine", "virt,gic-version=3", "-cpu", "neoverse-n1"]
+        "qemu-system-aarch64", "-cpu", "neoverse-n1", "-machine",
+        "virt,gic-version=3" + (",acpi=off" if machine.firmware == "uefi-devicetree" else "")]
     native = {"x86": "x86_64", "arm64": "aarch64"}[machine.processor] == os.uname().machine
     if native and os.access("/dev/kvm", os.R_OK | os.W_OK):
         cmd += ["-accel", "kvm"]
     cmd += ["-accel", "tcg", "-smp", "2", "-m", "1536", "-nodefaults", "-no-reboot", "-display", "none",
             "-serial", "none", "-parallel", "none", "-rtc", "clock=vm", "-device", machine.screen,
             "-qmp", f"unix:{folder}/qmp,server=on,wait=off"]
-    if machine.firmware == "uefi":
+    if machine.firmware != "bios":
         pair = next((p for p in FIRMWARE[machine.processor] if all(os.path.exists(f) for f in p)), None)
         if pair is None:
             raise FileNotFoundError(f"no UEFI firmware for {machine.processor}: {FIRMWARE[machine.processor]}")
@@ -339,7 +341,7 @@ def unpacked(disk, out):
 def main():
     p = argparse.ArgumentParser(description="Reads the screen of an image in a machine without a serial port.")
     p.add_argument("images", nargs="+", type=pathlib.Path, help="out/images/<image>, with disk.img.zst and iso")
-    p.add_argument("--work", required=True, type=pathlib.Path, help="the build's work folder: linux-* and limine-src")
+    p.add_argument("--work", required=True, type=pathlib.Path, help="the build's work folder: linux-* and limine*-src")
     p.add_argument("--out", type=pathlib.Path, default=pathlib.Path("read-screen"), help="where the pictures go")
     p.add_argument("--limit", type=int, default=600, help="seconds for each machine (without KVM a start takes minutes)")
     p.add_argument("--only", default="", help="only the machines whose name has these words, like `uefi iso`")
@@ -347,8 +349,12 @@ def main():
     kernels = sorted(a.work.glob("linux-*/lib/fonts/font_8x16.c"))
     if not kernels:
         p.error(f"{a.work}: no linux-*/lib/fonts/font_8x16.c")
+    # the boot loader is built once for each processor, from the same source
+    loaders = sorted(a.work.glob("limine*-src/common/lib/gterm.c"))
+    if not loaders:
+        p.error(f"{a.work}: no limine*-src/common/lib/gterm.c")
     kernel = (font_of(kernels[-1], "fontdata_8x16 = {"), (8,))
-    loader = (font_of(a.work / "limine-src/common/lib/gterm.c", "builtin_font[] = {"), (9,))
+    loader = (font_of(loaders[-1], "builtin_font[] = {"), (9,))
     a.out.mkdir(parents=True, exist_ok=True)
     failed = 0
     for image in a.images:

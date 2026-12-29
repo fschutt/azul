@@ -81,7 +81,7 @@ class ReadScreen(unittest.TestCase):
     def test_no_machine_has_a_serial_port_and_every_medium_is_started_with_every_firmware(self):
         with tempfile.TemporaryDirectory() as folder:
             rs.FIRMWARE = {p: [(__file__, __file__)] for p in ("x86", "arm64")}
-            for processor, firmwares in (("x86", {"bios", "uefi"}), ("arm64", {"uefi"})):
+            for processor, firmwares in (("x86", {"bios", "uefi"}), ("arm64", {"uefi", "uefi-devicetree"})):
                 seen = rs.machines(processor, ["disk", "iso"])
                 for medium in ("disk", "iso"):
                     self.assertEqual({m.firmware for m in seen if m.medium == medium}, firmwares)
