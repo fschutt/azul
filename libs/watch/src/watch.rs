@@ -348,8 +348,10 @@ pub struct Watch {
     is_whole: bool,
     processes: BTreeMap<u32, Process>,
     services: BTreeMap<u32, usize>,
-    /// The processes of the ssh service where nobody is in yet.
-    doors: BTreeSet<u32>,
+    /// The processes that were new in the last look, or had another name than before. They are read again until two looks read the same.
+    young: BTreeSet<u32>,
+    /// The processes that the next look judges once more: those of the ssh service where nobody is in yet, and those that may not run their own program yet.
+    undecided: BTreeSet<u32>,
     first: First,
     /// Changes that were explained by something the owner signed.
     known: Items,
@@ -464,7 +466,8 @@ impl Watch {
             is_whole: false,
             processes: BTreeMap::new(),
             services: BTreeMap::new(),
-            doors: BTreeSet::new(),
+            young: BTreeSet::new(),
+            undecided: BTreeSet::new(),
             first: first.unwrap_or_default(),
             known: read_json(&own.join("known.json")).unwrap_or_default(),
             changes: read_json(&own.join(CHANGES)).unwrap_or_default(),
@@ -874,20 +877,26 @@ impl Watch {
         self.set_short(List::Processes, left);
         self.processes.retain(|id, _| ids.contains_key(id));
         self.services.retain(|id, _| ids.contains_key(id));
-        // One that was just made still has the name of its parent until it starts its own program, so those of our services are read again.
+        // One that was just made does not run its own program yet: it has the words of its parent, and one that systemd starts is called `(NAME)` for up to
+        // a tenth of a second. So a new process is read again, and those of our services with each look.
         let of_ours: Vec<u32> = self.processes.keys().copied().filter(|id| self.service_above(*id).is_some()).collect();
-        // So is one of the ssh service, until somebody is in.
-        let doors = std::mem::take(&mut self.doors);
-        let new: BTreeSet<u32> = ids.into_keys().filter(|id| !self.processes.contains_key(id) || doors.contains(id)).chain(of_ours).collect();
+        let (young, undecided) = (std::mem::take(&mut self.young), std::mem::take(&mut self.undecided));
+        let new: BTreeSet<u32> = ids.into_keys().filter(|id| !self.processes.contains_key(id) || young.contains(id) || undecided.contains(id)).chain(of_ours).collect();
         let mut fresh = Vec::new();
         for id in new {
             let Some(process) = self.proc.process(id) else { continue };
-            if self.processes.get(&id) == Some(&process) && !doors.contains(&id) {
+            let is_same = self.processes.get(&id) == Some(&process);
+            if !is_same || process.name.starts_with('(') {
+                self.young.insert(id);
+            }
+            if is_same && !undecided.contains(&id) {
                 continue;
             }
-            if let Some(at) = self.setup.services.iter().position(|service| service.is(&process.name, &process.words)) {
-                self.services.insert(id, at);
-            }
+            match self.setup.services.iter().position(|service| service.is(&process.name, &process.words)) {
+                Some(at) => self.services.insert(id, at),
+                // what looked like the service was a child of it that had not begun its own program
+                None => self.services.remove(&id),
+            };
             self.processes.insert(id, process);
             fresh.push(id);
         }
@@ -896,6 +905,8 @@ impl Watch {
             let Some(process) = self.processes.get(&id) else { continue };
             match self.proc.door(&self.setup.root, process, self.processes.get(&process.parent)) {
                 Door::In { user, from } => {
+                    // it gets its terminal in its name a moment later, and that is the same sign-in
+                    self.young.remove(&id);
                     let has_shell = self.has_shell(&user);
                     // the same account from two addresses in one minute is told twice
                     let name = format!("{user} {}", from.words());
@@ -903,17 +914,27 @@ impl Watch {
                     continue;
                 }
                 Door::NotYet => {
-                    self.doors.insert(id);
+                    self.undecided.insert(id);
                     continue;
                 }
                 Door::Other => {}
             }
-            if let Some((service, program)) = self.stranger(id) {
-                let service = service.program.to_string();
-                news.extend(self.quiet.tell(Group::Child { service: service.clone() }, program.clone(), What::Child { service, program, process: id }, now));
+            let Some((service, program)) = self.stranger(id) else { continue };
+            let service = service.program.to_string();
+            if self.has_words_of_parent(id) && !undecided.contains(&id) {
+                self.undecided.insert(id);
+                continue;
             }
+            news.extend(self.quiet.tell(Group::Child { service: service.clone() }, program.clone(), What::Child { service, program, process: id }, now));
         }
         news
+    }
+
+    /// Whether a process looks as if it did not run its own program yet. A thread of azrun that starts an app gives the new process its own name and the
+    /// words of azrun for a moment. A stranger can copy these words, so this counts for one look only.
+    fn has_words_of_parent(&self, id: u32) -> bool {
+        let words = |id: u32| self.processes.get(&id).map(|process| (process.words.as_str(), process.parent));
+        words(id).is_some_and(|(own, parent)| words(parent).is_some_and(|(of_parent, _)| own == of_parent))
     }
 
     fn has_shell(&self, user: &str) -> bool {

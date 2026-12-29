@@ -140,8 +140,8 @@ fn a_sign_in_is_told_once_whenever_its_process_gets_its_name() {
     assert_eq!(looks(&mut watch, NOW + 2_000, 1), vec![]);
     // in, but without a terminal: ssh -N
     server.process_of(1_000, 802, "sshd-session", 801, "sshd-session: felix");
-    assert_eq!(sentences(&looks(&mut watch, NOW + 4_000, 1)), ["note sign-in"]);
-    // the terminal comes later on the same connection: that is no second sign-in
+    assert_eq!(sentences(&watch.look(NOW + 4_000)), ["note sign-in"]);
+    // the terminal comes a moment later on the same connection: that is no second sign-in
     server.process_of(1_000, 802, "sshd-session", 801, "sshd-session: felix@pts/0");
     assert_eq!(looks(&mut watch, NOW + 6_000, 120), vec![]);
 }
@@ -460,6 +460,41 @@ fn a_program_that_the_owner_named_and_what_it_starts_are_not_told() {
     server.process(203, "curl", 200, "curl https://evil.example.org");
     server.process(101, "hook.sh", 100, "/bin/sh /opt/hook.sh present example.org abc");
     assert_eq!(sentences(&looks(&mut watch, NOW + 2_000, 1)), ["critical child", "critical child"]);
+}
+
+#[test]
+fn a_service_that_a_look_sees_before_its_program_begins_is_known_and_so_is_what_it_starts() {
+    for before in ["/usr/lib/systemd/systemd-executor --deserialize 33", "(azproxy)"] {
+        let server = Server::new();
+        let (mut watch, _) = server.begin(NOW);
+        // as systemd has it for up to 0.1 s; with much work on the server it can be longer
+        server.process(200, before.split(' ').next().unwrap().rsplit('/').next().unwrap(), 1, before);
+        let count = if before.starts_with('(') { 4 } else { 1 };
+        (1..=count).for_each(|step| assert_eq!(watch.look(NOW + step * 500), vec![]));
+        server.process(200, "azproxy", 1, "azproxy serve");
+        assert_eq!(watch.look(NOW + 3_000), vec![]);
+        server.process(201, "sh", 200, "sh -i");
+        assert_eq!(sentences(&watch.look(NOW + 3_500)), ["critical child"], "{before}");
+    }
+}
+
+#[test]
+fn a_child_of_a_service_that_does_not_run_its_program_yet_is_judged_with_the_next_look() {
+    let server = Server::new();
+    server.process(200, "azproxy", 1, "azproxy serve");
+    let (mut watch, _) = server.begin(NOW);
+    // the first has the name of a thread and the second looks like the service itself: one becomes `ps`, the other a script that the owner named
+    server.process(201, "app-3", 200, "azproxy serve");
+    server.process(202, "azproxy", 200, "azproxy serve");
+    assert_eq!(watch.look(NOW + 500), vec![]);
+    server.process(201, "ps", 200, "ps -o pid=");
+    server.process(202, "hook.sh", 200, "/bin/sh /opt/hook.sh present example.org abc");
+    assert_eq!(looks(&mut watch, NOW + 500, 2), vec![]);
+    // a stranger that copies the words of the service is told half a second later, and once
+    server.process(203, "nc", 200, "azproxy serve");
+    assert_eq!(watch.look(NOW + 3_000), vec![]);
+    assert!(matches!(&watch.look(NOW + 3_500)[..], [Alert { what: What::Child { program, process: 203, .. }, .. }] if program == "nc"));
+    assert_eq!(looks(&mut watch, NOW + 3_500, 2), vec![]);
 }
 
 #[test]
