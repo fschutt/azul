@@ -35,6 +35,7 @@ use azlin_proto::prices::{
     self, Book, Capacity, Closed, FillSample, FillTrend, Gate, Ladder, LadderTier, RowRefusal,
     SignedRow, Sold, SoldTier, TierState,
 };
+use azlin_proto::units::{UnixSecs, WorkerClock};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -136,9 +137,41 @@ pub struct PriceView {
     pub s3_permitted: BTreeSet<String>,
     /// The signed rows of the versions in `book`: what an app checks the prices with.
     pub signed: BTreeMap<u64, SignedLadderWire>,
+    /// The rows that `book` was read from. When rows are deleted, these are read once more, by the keys that count by then.
+    pub rows: PriceRows,
     /// The operator's card (`azctl operator-card`), as it was stored; none: this server has no
     /// other operator's customers to introduce itself to.
     pub operator_card: Option<String>,
+}
+
+/// The rows of the price lists and of their changes, as the database gave them out.
+#[derive(Debug, Clone, Default)]
+pub struct PriceRows {
+    ladders: Vec<SignedRow>,
+    changes: Vec<SignedRow>,
+}
+
+/// The highest version of the price list that this server took, for each root key and each generation of its map keys.
+///
+/// When the database suddenly ends with a lower version, rows were deleted, or a backup was restored; then the server goes on with what
+/// it has read before. But a version counts here only as long as its key: somebody who stole map key 0 signed list 900 with it, the
+/// operator replaced the key and left list 900 out. A day later key 0 has ended, and list 8 of the operator is the newest one again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListMarks(BTreeMap<(RootId, u32), u64>);
+
+impl ListMarks {
+    /// The highest version under a key that signs at `now`; 0 when there is none.
+    fn taken(&self, trust: &MapTrust, now: UnixSecs<WorkerClock>) -> u64 {
+        let counts =
+            |root: &RootId, gen: u32| trust.root() == Some(root) && trust.accepts(gen, now.get());
+        let taken = self.0.iter().filter(|((root, gen), _)| counts(root, *gen));
+        taken.map(|(_, version)| *version).max().unwrap_or(0)
+    }
+
+    fn keep(&mut self, root: RootId, key_gen: u32, version: u64) {
+        let highest = self.0.entry((root, key_gen)).or_default();
+        *highest = version.max(*highest);
+    }
 }
 
 /// The capacity a dev server without a signed map sells against: no limit.
@@ -417,14 +450,24 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         Some(root) => marks(svc, root, &cluster).await?,
         None => Marks::default(),
     };
-    let mut trust = mapsign::key_trust(root.as_ref(), &[], &key_rows);
+    let held = {
+        let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.map_key_rows.clone()
+    };
+    let listed = mapsign::key_trust(root.as_ref(), &[], &key_rows).newest();
+    let mut trust = mapsign::key_trust(root.as_ref(), &held, &key_rows);
     let newest_key = trust.newest().unwrap_or(0);
+    let highest = marks.key_gen.max(newest_key);
+    if listed.unwrap_or(0) < highest {
+        problems.push(format!(
+            "map key generation {highest} was taken before, and the control database has none after generation {}: rows were deleted from map_keys, or a backup was restored. `azctl map key init`, on the computer with the map key, puts the row back",
+            listed.unwrap_or(0)
+        ));
+    }
+    // a server that was started after the row had gone does not know the key itself, only that there was one
     let key_missing = newest_key < marks.key_gen;
     if key_missing {
-        problems.push(format!(
-            "map key generation {} was taken before, and the control database has none after generation {newest_key}: rows were deleted from map_keys, or a backup was restored. No price ladder and no map counts until `azctl map key init`, on the computer with the map key, has put the row back",
-            marks.key_gen
-        ));
+        problems.push("no price ladder and no map counts until then, nothing is sold".to_string());
         trust = MapTrust::default();
     }
     if let Some(root) = root.as_ref().filter(|_| newest_key > marks.key_gen) {
@@ -443,13 +486,14 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         ),
         MapRoot::NotNamed | MapRoot::Named(_) => {}
     }
-    let ladder_rows: Vec<SignedRow> = ladders.iter().map(|r| signed_row(&r, "version")).collect();
-    let change_rows: Vec<SignedRow> = changes.iter().map(|r| signed_row(&r, "id")).collect();
-    let (mut book, refused) = prices::Book::from_rows(&trust, &ladder_rows, &change_rows, now);
+    let mut read = PriceRows {
+        ladders: ladders.iter().map(|r| signed_row(&r, "version")).collect(),
+        changes: changes.iter().map(|r| signed_row(&r, "id")).collect(),
+    };
+    let (mut book, refused) = prices::Book::from_rows(&trust, &read.ladders, &read.changes, now);
     for r in &refused {
         problems.push(format!("{} row {} refused: {}", r.table, r.id, r.refusal));
     }
-    let mut signed = azlin_priceview::signed_rows(&book, &ladder_rows);
     let map_rows: Vec<MapRow> = maps.iter().map(rows::map_row).collect();
 
     let held = {
@@ -485,19 +529,27 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         st.map_memory = Some(MapMemory::of(&row, &map));
         st.capacity = Some(prices::capacity_of(&map));
     }
+    if trusted {
+        st.map_key_rows = trust.rows().to_vec();
+    }
     // a lower newest version than one taken before: rows were deleted; keep what was taken
     let top = book.newest().map_or(0, |l| l.version);
-    if top < st.ladder_high_water {
+    let taken = st.ladder_marks.taken(&trust, UnixSecs::new(now));
+    if top < taken {
         problems.push(format!(
-            "the newest signed price ladder is version {top}, but version {} was taken before: rows were deleted; the earlier view stays",
-            st.ladder_high_water
+            "the newest signed price ladder is version {top}, but version {taken} was taken before: rows were deleted; the rows read before stay"
         ));
         if let Some(prev) = &st.prices {
-            book = prev.book.clone();
-            signed = prev.signed.clone();
+            read = prev.rows.clone();
+            // by the keys of now: what a replaced key signed ends with it, also here
+            (book, _) = prices::Book::from_rows(&trust, &read.ladders, &read.changes, now);
         }
-    } else {
-        st.ladder_high_water = top;
+    }
+    let signed = azlin_priceview::signed_rows(&book, &read.ladders);
+    if let Some(root) = trust.root() {
+        for (version, row) in &signed {
+            st.ladder_marks.keep(*root, row.key_gen, *version);
+        }
     }
     Ok(PriceView {
         fetched_at: now,
@@ -513,6 +565,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         problems,
         s3_permitted,
         signed,
+        rows: read,
         operator_card,
     })
 }
@@ -645,7 +698,7 @@ pub fn legal() -> serde_json::Value {
 /// text. 404 `no_operator_card` on a server without one.
 pub async fn operator_card<H: HttpPost>(
     svc: &Service<H>,
-    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+    now: UnixSecs<WorkerClock>,
 ) -> Result<Response, Response> {
     let view = view(svc, now.get()).await;
     let card = view

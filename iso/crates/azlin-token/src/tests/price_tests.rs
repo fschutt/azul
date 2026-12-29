@@ -51,7 +51,11 @@ pub(crate) fn with_price(mut l: Ladder, tier: &str, month: i64, year: i64) -> La
 }
 
 fn ladder_row(l: &Ladder, signed: bool) -> Row {
-    let r = prices::sign_ladder(&operator_key(), l, 0).expect("signs");
+    ladder_row_by(&operator_key(), l, signed)
+}
+
+fn ladder_row_by(key: &MapKey, l: &Ladder, signed: bool) -> Row {
+    let r = prices::sign_ladder(key, l, 0).expect("signs");
     let (gen, sig) = if signed {
         (json!(r.key_gen), json!(r.sig))
     } else {
@@ -315,6 +319,63 @@ fn a_replaced_map_key_does_not_count_again_after_a_restart() {
     // a week later the row alone is enough to end it
     let (view, _) = started(vec![key_row(), next()], Some(1), T0 + 7 * DAY);
     assert!(view.map.is_none() && view.book.newest().is_none());
+}
+
+/// The hostile act: map key 0 was stolen, and the thief signs price list 3 with it. The operator replaces the key: lists 1 and 2 have the
+/// signature of key 1, and list 3 is left out. The token server runs all the time. Two days later key 0 has ended, and list 3 with it,
+/// although 3 is the highest number that the server has seen.
+///
+/// What the server remembers is still good for what it is there for: somebody deletes list 2, and then the row of key 1. The server goes
+/// on with both and says what is missing.
+#[test]
+fn a_running_server_stops_selling_by_the_list_of_a_replaced_key() {
+    const DAY: i64 = 86_400;
+    let (old, new) = (operator_key(), fixture::map_key(1));
+    let list = |key: &MapKey, version: u64| ladder_row_by(key, &decided(version, 0), true);
+    let says = |lists: Vec<Row>, keys: Vec<Row>| {
+        let mut answers = priced_answers(&[]);
+        for (query, rows) in &mut answers {
+            match *query {
+                "from price_ladders" => rows.clone_from(&lists),
+                "from map_keys" => rows.clone_from(&keys),
+                _ => {}
+            }
+        }
+        priced(answers).0
+    };
+    // the same server a while later: it remembers what it knew, and the database gives other answers
+    let goes_on = |before: &Service<Scripted>, now: Service<Scripted>| {
+        *now.state.lock().unwrap() = std::mem::take(&mut *before.state.lock().unwrap());
+        now
+    };
+    let sold = |svc: &Service<Scripted>, now: i64| {
+        let view = ready(tiers::view(svc, now));
+        let mut versions: Vec<u64> = view.book.ladders.iter().map(|l| l.version).collect();
+        versions.sort_unstable();
+        assert!(view.signed.keys().eq(&versions), "{:?}", view.signed.keys());
+        (versions, view.problems.join(" "))
+    };
+    let both = || vec![key_row(), key_row_of(&new, T0)];
+
+    let svc = says((1..=3).map(|v| list(&old, v)).collect(), vec![key_row()]);
+    assert_eq!(sold(&svc, T0).0, [1, 2, 3]);
+
+    let lists = vec![list(&new, 1), list(&new, 2), list(&old, 3)];
+    let svc = goes_on(&svc, says(lists, both()));
+    let (versions, said) = sold(&svc, T0 + 2 * DAY);
+    assert_eq!(versions, [1, 2], "{said}");
+    assert!(!said.contains("rows were deleted"), "{said}");
+
+    let svc = goes_on(&svc, says(vec![list(&new, 1)], both()));
+    let (versions, said) = sold(&svc, T0 + 3 * DAY);
+    assert_eq!(versions, [1, 2], "{said}");
+    assert!(said.contains("version 2 was taken before"), "{said}");
+
+    let lists = vec![list(&new, 1), list(&new, 2)];
+    let svc = goes_on(&svc, says(lists, vec![key_row()]));
+    let (versions, said) = sold(&svc, T0 + 4 * DAY);
+    assert_eq!(versions, [1, 2], "{said}");
+    assert!(said.contains("map key generation 1 was taken"), "{said}");
 }
 
 /// Whose word counts is the setting's, not the database's: with another root key, and with one that does not read, a signed ladder and
