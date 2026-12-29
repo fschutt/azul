@@ -32,7 +32,7 @@ use ironrdp_connector::{
 use ironrdp_core::{Decode, ReadCursor, WriteBuf};
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::{
-    basic_output::fast_path::{FastPathHeader, FastPathUpdatePdu, Fragmentation},
+    fast_path::{FastPathHeader, FastPathUpdatePdu, Fragmentation},
     gcc::{ChannelName, ConnectionType, KeyboardType, RdpVersion},
     input::fast_path::FastPathInputEvent,
     nego::{FailureCode, NegoRequestData},
