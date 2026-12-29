@@ -2791,6 +2791,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-testroom"
+version = "0.1.0"
+
+[[package]]
 name = "azlin-tlog"
 version = "0.1.0"
 dependencies = [
@@ -2798,10 +2802,6 @@ dependencies = [
  "azlin-merkle",
  "base64 0.22.1",
 ]
-
-[[package]]
-name = "azlin-testroom"
-version = "0.1.0"
 
 [[package]]
 name = "azlin-tls"

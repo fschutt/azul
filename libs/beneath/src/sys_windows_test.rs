@@ -26,7 +26,7 @@ use windows_sys::Win32::{
 
 use super::{win, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, JUNCTION};
 use crate::{
-    theirs::{Folder, Refused, Step},
+    theirs::{Cleared, Folder, Refused, Step},
     Foreign, Kind, Modes, Rel, Walked, Who,
 };
 
@@ -360,7 +360,7 @@ fn a_job_does_not_lead_a_copy_out_of_its_folder() {
     assert_eq!(fs::read(dir.path().join("own\\sub\\deep\\new.txt")).unwrap(), b"text");
     job.write(&rel("reports"), &mut "a file now".as_bytes(), modes).unwrap();
     assert_eq!(fs::read(dir.path().join("own\\reports")).unwrap(), b"a file now");
-    job.clear(&rel("sub")).unwrap();
+    assert_eq!(job.clear(&rel("sub"), 100).unwrap(), Cleared::All);
     assert!(!dir.path().join("own\\sub").exists());
     assert!(untouched(&dir));
 }
@@ -390,6 +390,7 @@ fn a_file_with_a_name_that_windows_reads_otherwise_is_left_out_and_can_be_taken_
     let folder = own.folder(OsStr::new("sub")).unwrap();
     assert_eq!(text(&folder, "end."), "x");
     folder.remove_file(OsStr::new("end.")).unwrap();
-    job.clear(&Rel::parse("sub").unwrap()).unwrap();
-    assert!(!sub.exists());
+    // the last two go with everything in the folder, and the folder stays
+    assert_eq!(job.folder(&Rel::parse("sub").unwrap()).unwrap().empty(100).unwrap(), Cleared::All);
+    assert_eq!(fs::read_dir(&sub).unwrap().count(), 0);
 }
