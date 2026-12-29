@@ -223,6 +223,23 @@ fn names_lists_every_entry_and_a_second_listing_lists_them_again() {
 }
 
 #[test]
+fn a_listing_stops_at_the_number_that_was_asked_for_and_says_so() {
+    let w = World::new("names-up-to");
+    for name in ["a", "b", "c"] {
+        fs::write(w.root.path().join(name), name).unwrap();
+    }
+    let top = Root::open(w.root.path()).unwrap().top().unwrap();
+    let count = |most: usize| match top.names_up_to(most).unwrap() {
+        beneath::Names::All(names) => ("all", names.len()),
+        beneath::Names::First(names) => ("first", names.len()),
+    };
+    assert_eq!(count(2), ("first", 2));
+    assert_eq!(count(3), ("all", 3), "as many as there are is no cut");
+    assert_eq!(count(100), ("all", 3));
+    assert_eq!(count(0), ("first", 0));
+}
+
+#[test]
 fn a_temp_name_of_a_long_name_is_still_a_valid_name() {
     let long = "n".repeat(250);
     let tmp = beneath::temp_name(&long);

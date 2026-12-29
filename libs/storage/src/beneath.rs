@@ -470,6 +470,15 @@ impl fmt::Debug for Root {
     }
 }
 
+/// What [`Dir::names_up_to`] read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Names {
+    /// Every name in the folder.
+    All(Vec<OsString>),
+    /// As many as were asked for; the folder has more.
+    First(Vec<OsString>),
+}
+
 /// How a [`Dir`] was reached, for the folders the code's own walks make: it may make names in it. The default of
 /// [`Dir`]'s parameter: a `Dir` is a `Dir<Made>` wherever nothing else is said.
 #[derive(Debug, Clone, Copy)]
@@ -964,6 +973,36 @@ impl<K> Dir<K> {
             self.still_here().map_err(io_of_beneath)?;
             Ok(out)
         }
+    }
+
+    /// The names in the folder, `most` at the most: for a folder that another program fills too, which can put millions of names
+    /// there. `most` names take that much memory and no more.
+    ///
+    /// # Errors
+    ///
+    /// When the folder cannot be read.
+    pub fn names_up_to(&self, most: usize) -> io::Result<Names> {
+        #[cfg(unix)]
+        let (names, all) = sys::list_up_to(&self.fd, most)?;
+        #[cfg(not(unix))]
+        let (names, all) = {
+            // As in [`Dir::names`]: the folder is still the one that was opened, before and after.
+            #[cfg(windows)]
+            self.still_here().map_err(io_of_beneath)?;
+            let mut names = Vec::new();
+            let mut all = true;
+            for entry in std::fs::read_dir(&self.path)? {
+                if names.len() == most {
+                    all = false;
+                    break;
+                }
+                names.push(entry?.file_name());
+            }
+            #[cfg(windows)]
+            self.still_here().map_err(io_of_beneath)?;
+            (names, all)
+        };
+        Ok(if all { Names::All(names) } else { Names::First(names) })
     }
 
     /// The target of the link `name`.
@@ -2059,6 +2098,11 @@ mod sys {
     }
 
     pub fn list(dir: &OwnedFd) -> io::Result<Vec<OsString>> {
+        list_up_to(dir, usize::MAX).map(|(names, _)| names)
+    }
+
+    /// The names in the folder, `most` at the most, and whether these are all of them.
+    pub fn list_up_to(dir: &OwnedFd, most: usize) -> io::Result<(Vec<OsString>, bool)> {
         // A copy of the descriptor for the stream (closedir closes it); it shares the offset,
         // so the stream starts again from the first entry.
         // SAFETY: an open descriptor.
@@ -2081,19 +2125,22 @@ mod sys {
             if entry.is_null() {
                 let e = io::Error::last_os_error();
                 break match e.raw_os_error() {
-                    Some(0) | None => Ok(()),
+                    Some(0) | None => Ok(true),
                     Some(_) => Err(e),
                 };
             }
             // SAFETY: d_name is a NUL-terminated name inside the entry.
             let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
             if name != b"." && name != b".." {
+                if out.len() == most {
+                    break Ok(false);
+                }
                 out.push(OsString::from_vec(name.to_vec()));
             }
         };
         // SAFETY: a valid stream, closed once (it closes `dup`).
         unsafe { libc::closedir(stream) };
-        result.map(|()| out)
+        result.map(|all| (out, all))
     }
 
     /// The file system's type name (`apfs`, `msdos`, `exfat`).

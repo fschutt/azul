@@ -149,6 +149,7 @@ The deliver side writes, the sync side uploads, the deliver side deletes. Files 
 | `<name>.ack` | sync (mode 0640) | JSON `{"object","size","sha256","at"}`: uploaded to `.azlin/drop/<name>` and READ BACK, the hash of what was read equals the hash of the file |
 | `<name>.err` | sync (mode 0640) | JSON `{"code","at","tries"}`: why it is not done (informational) |
 
+- Both sides write in this folder, so each of them reads it as a folder that somebody else fills (`azlin_deliver::spool`, one code for both). A side opens the folder once per pass and reaches every file from there. A link is never followed: a link named `<name>.azx` is not uploaded, and a new note or ack takes the place of a link and leaves the file behind it as it was. A new file is written under a random name (`.tmp-` and 16 digits) that must not exist yet, flushed, and renamed.
 - The sync side never deletes a `.azx`. The deliver side reads an `.ack`, hashes its own `.azx` again, compares size and sha256, writes `verified` to the journal and only then removes both files.
 - An ack whose hash or size differs from the program's own hash of its file is not believed: the ack is removed, the sync side uploads and checks again, and `ack-mismatch` is reported.
 - A message is deleted from Stalwart only if: the journal shows `verified`, the delay since then has passed, the rule says so (the backlog rule for old mail), no `hold` flag is set, and `drive.json` still names a suite this version knows. A message that is not verified is never deleted.

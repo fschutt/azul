@@ -9,7 +9,7 @@ use crate::{
     jmap::JmapConnect,
     dropfile,
     rules::{self, mailbox_id, Rules},
-    spool::Spool,
+    spool::{Spool, Usage},
 };
 
 /// What the check found.
@@ -125,7 +125,8 @@ pub fn check(paths: &Paths, online: Option<&dyn JmapConnect>, free: Option<u64>)
         },
     }
     if let Some(rules) = &rules {
-        let usage = Spool::new(&paths.spool).usage();
+        // a folder that is not there holds nothing
+        let usage = Spool::open(&paths.spool).map_or_else(|_| Usage::default(), |spool| spool.usage());
         if usage.bytes >= rules.spool_max_bytes {
             drift.push("spool-full".to_string());
         }
