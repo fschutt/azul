@@ -417,11 +417,11 @@
         return after;
     }
 
-    /** What is said about components whose Rust code is only in the window; empty without one. */
+    /** What is said about components of the program whose typed Rust code no project file takes; empty without one. */
     function rustNotSaved(names) {
         if (!names || !names.length) return '';
-        return names.join(', ') + ': not fully saved, because a project file cannot hold Rust code yet. '
-            + 'Copy the code from "Edit render_fn", and the CSS, to keep them.';
+        return names.join(', ') + ': not fully saved, because the program itself draws this. '
+            + 'Copy the code from "Edit render_fn" to keep it.';
     }
 
     /** `known` after `files` were saved, the first `tabs` of them open tabs. A test or snapshot whose file went to another text (one is
@@ -537,7 +537,8 @@
         selected: null,          // selected tree path
         tabs: [],                // {path, lang, content, text, dirty, binary, size}
         active: null,            // active tab path
-        rustNotSaved: [],        // components (library:name) whose Rust code is only in the window
+        withRust: [],            // components (library:name) that have Rust code in the place of a template
+        rustNotSaved: [],        // components (library:name) of the program whose Rust code no file takes
         known: {},               // path -> text: the tests and snapshots loaded from or saved into this project last
         last: null,              // the project to re-open after a reload
         recent: [],
@@ -590,11 +591,12 @@
             throw new Error((res && res.message) || ('"' + msg.op + '" failed'));
         }
         var value = res.data && res.data.value !== undefined ? res.data.value : res.data || null;
+        if (value && Array.isArray(value.with_rust)) S.withRust = value.with_rust;
         if (value && Array.isArray(value.rust_not_saved)) S.rustNotSaved = value.rust_not_saved;
         return value;
     }
 
-    /** Asks the window which components have Rust code that is in no file. */
+    /** Asks the window which components have Rust code, and which of it no file takes. */
     async function lookForRust() {
         try {
             await call({ op: 'project_info' });
@@ -657,8 +659,7 @@
         if (!isOpen()) return;
         if (!confirmDiscard()) return;
         try {
-            var info = await callAsking({ op: 'project_close' }, 'These are not fully saved, because a project file cannot hold Rust code yet. '
-                + 'Copy the code from "Edit render_fn", and the CSS, to keep them. Close the project?', 'Close project');
+            var info = await callAsking({ op: 'project_close' }, 'These have changes that are not saved. Close the project?', 'Close project');
             if (!info) return;
             S.tabs = [];
             S.active = null;

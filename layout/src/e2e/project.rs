@@ -95,7 +95,7 @@ pub(super) enum ProjectOp<'a> {
         create: bool,
     },
     Close {
-        /// Whether it closes although the window has Rust code in it that is in no file.
+        /// Whether it closes although the window has something in it that is in no file as it is now.
         replace: Replace,
     },
     List,
@@ -170,6 +170,7 @@ pub(super) fn handle(
     let reply = match op {
         ProjectOp::Info => {
             let mut json = project.info_json();
+            json["with_rust"] = json!(with_rust(map));
             json["rust_not_saved"] = json!(project.rust_not_saved(map));
             Ok(keep(json))
         }
@@ -181,7 +182,7 @@ pub(super) fn handle(
             Ok(BuilderReply { json, remount })
         }
         ProjectOp::Close { replace } => {
-            if let Some(question) = replace.question(project.rust_not_saved(map)) {
+            if let Some(question) = replace.question(project.not_saved(builder, map)) {
                 return Ok(Outcome::WouldReplace(question));
             }
             project.root = None;
@@ -253,7 +254,8 @@ pub(super) struct ProjectSession {
     root: Option<PathBuf>,
     /// By its canonical path, each file that the window would save something into and has loaded or saved.
     known: HashMap<PathBuf, Known>,
-    /// By `library:name`, the Rust that was typed into "Edit `render_fn`". A component file has no place for it yet.
+    /// By `library:name`, the Rust that was typed into "Edit `render_fn`". It is in the component file, except for a component of the
+    /// program ([`builder::fits_in_a_file`]).
     typed: HashMap<String, Content>,
 }
 
@@ -439,14 +441,44 @@ impl ProjectSession {
         self.typed.insert(format!("{library}:{name}"), Content::of(source.as_bytes()));
     }
 
-    /// Whether the component still has the Rust that was typed into it. (A template is typed there too, and that is in its file.)
+    /// Whether this is a component of the program that still has the Rust that was typed into it. Its file does not have that: the
+    /// function that draws it is in the program.
     fn has_typed_rust(&self, library: &str, def: &ComponentDef) -> bool {
         let typed = self.typed.get(&format!("{library}:{}", def.id.name.as_str()));
         let is_typed = |source: &AzString| typed == Some(&Content::of(source.as_str().as_bytes()));
-        builder::template_of(def).is_none() && def.render_fn_source.as_ref().is_some_and(is_typed)
+        !builder::fits_in_a_file(def) && def.render_fn_source.as_ref().is_some_and(is_typed)
     }
 
-    /// The components whose Rust is only in the window, as `library:name`.
+    /// What the window has that is in no file as it is now: its document, and its components as `library:name`.
+    fn not_saved(&self, builder: &BuilderSession, map: &ComponentMap) -> Vec<String> {
+        let known = |rel: &str| self.file_there(rel).ok().and_then(|(path, _, _)| self.known.get(&path)).map(|known| known.window);
+        let is_saved = |rel: &str, now: &Value| json_text(now).is_ok_and(|text| known(rel) == Some(Content::of(text.as_bytes())));
+        let mut names = Vec::new();
+        if builder.has_work_in_its_document() {
+            let (rel, now) = document_file(builder, None);
+            if !is_saved(&rel, &now) {
+                names.push(DOCUMENT.to_string());
+            }
+        }
+        for lib in map.libraries.as_ref().iter().filter(|lib| lib.modifiable) {
+            let library = lib.name.as_str();
+            for def in lib.components.as_ref() {
+                let rel = component_path(library, def.id.name.as_str());
+                // (a component of the program that nobody has changed comes back with the program)
+                let only_here = if builder::fits_in_a_file(def) || known(&rel).is_some() {
+                    !is_saved(&rel, &component_file_json(library, def)) || self.has_typed_rust(library, def)
+                } else {
+                    self.has_typed_rust(library, def)
+                };
+                if only_here {
+                    names.push(format!("{library}:{}", def.id.name.as_str()));
+                }
+            }
+        }
+        names
+    }
+
+    /// The components whose Rust no file takes, as `library:name`.
     fn rust_not_saved(&self, map: &ComponentMap) -> Vec<String> {
         let mut names = Vec::new();
         for lib in map.libraries.as_ref().iter().filter(|lib| lib.modifiable) {
@@ -732,7 +764,7 @@ impl ProjectSession {
             for (rel, json) in files_of_the_window(&root, builder, map, live, &mut errors) {
                 let text = json_text(&json)?;
                 let (path, name, there) = self.file_there(&rel)?;
-                // (the template in the file would be gone, and the Rust that took its place is not in it)
+                // (the template in the file would be gone, and the Rust that took its place would not be in it)
                 let has_typed_rust = typed.iter().filter_map(|key| key.split_once(':')).any(|(library, name)| component_path(library, name) == rel);
                 if has_typed_rust && read_json(&path).is_ok_and(|(file, _)| file["template"].is_string()) {
                     continue;
@@ -777,6 +809,7 @@ impl ProjectSession {
                 "written": written,
                 "files": applied,
                 "errors": errors,
+                "with_rust": with_rust(map),
                 "rust_not_saved": self.rust_not_saved(map),
                 "tree": tree(&root),
             }),
@@ -875,6 +908,7 @@ impl ProjectSession {
                 "components": components,
                 "stylesheets": stylesheets,
                 "errors": errors,
+                "with_rust": with_rust(map),
                 "rust_not_saved": self.rust_not_saved(map),
             }),
             remount,
@@ -1436,8 +1470,39 @@ fn component_file_json(library: &str, def: &ComponentDef) -> Value {
     });
     if let Some(t) = builder::template_of(def) {
         v["template"] = json!(t);
+    } else if let Some(source) = def.render_fn_source.as_ref().filter(|_| builder::fits_in_a_file(def)) {
+        v["render_fn"] = json!(source.as_str());
     }
     v
+}
+
+/// How a component is drawn, as its file says it.
+enum Drawn<'a> {
+    /// `"template"`: markup, with the fields of the component in it.
+    Template(&'a str),
+    /// `"render_fn"`: Rust that a person typed. It is kept and never run.
+    Rust(&'a str),
+    /// The file says nothing about it.
+    NotSaid,
+}
+
+impl<'a> Drawn<'a> {
+    fn of_file(file: &'a serde_json::Map<String, Value>) -> Result<Self, String> {
+        let text = |name: &str| match file.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.as_str())),
+            Some(_) => Err(format!("{name:?} is not a text")),
+        };
+        match (text("template")?, text("render_fn")?) {
+            (Some(_), Some(_)) => Err("it has a \"template\" and a \"render_fn\", and a component is drawn by one of them".to_string()),
+            (Some(template), None) => Ok(Self::Template(template)),
+            (None, Some(rust)) if rust.trim_start().starts_with(builder::TEMPLATE_MARKER) => {
+                Err("its \"render_fn\" is a template; that belongs into \"template\"".to_string())
+            }
+            (None, Some(rust)) => Ok(Self::Rust(rust)),
+            (None, None) => Ok(Self::NotSaid),
+        }
+    }
 }
 
 /// The component a project file describes, and its library. `from_path` is
@@ -1478,8 +1543,9 @@ fn read_component(v: &Value, from_path: Option<(String, String)>) -> Result<(Str
     let description = text("description");
     let css = text("css");
 
-    let def = match obj.get("template").and_then(Value::as_str) {
-        Some(template) => {
+    let drawn = Drawn::of_file(obj)?;
+    let def = match drawn {
+        Drawn::Template(template) => {
             let def = builder::template_component_def(
                 &library,
                 &name,
@@ -1494,7 +1560,7 @@ fn read_component(v: &Value, from_path: Option<(String, String)>) -> Result<(Str
             }
             def
         }
-        None => ComponentDef {
+        Drawn::Rust(_) | Drawn::NotSaid => ComponentDef {
             id: ComponentId::new(&library, &name),
             display_name: AzString::from(display.as_str()),
             description: AzString::from(description.as_str()),
@@ -1507,7 +1573,10 @@ fn read_component(v: &Value, from_path: Option<(String, String)>) -> Result<(Str
             },
             render_fn: azul_core::xml::user_defined_render_fn,
             codegen: azul_core::xml::ComponentCodegen::RenderFunction,
-            render_fn_source: None.into(),
+            render_fn_source: match drawn {
+                Drawn::Rust(source) => Some(AzString::from(source)).into(),
+                Drawn::Template(_) | Drawn::NotSaid => None.into(),
+            },
         },
     };
     Ok((library, def))
@@ -1521,6 +1590,16 @@ fn apply_component(map: &mut ComponentMap, v: &Value, from_path: Option<(String,
     Ok((library, name))
 }
 
+/// The components of the window that have Rust in the place of a template, as `library:name`: a template that comes there replaces it.
+fn with_rust(map: &ComponentMap) -> Vec<String> {
+    let mut names = Vec::new();
+    for lib in map.libraries.as_ref().iter().filter(|lib| lib.modifiable) {
+        let has_rust = |def: &&ComponentDef| def.render_fn_source.as_ref().is_some() && builder::template_of(def).is_none();
+        names.extend(lib.components.as_ref().iter().filter(has_rust).map(|def| format!("{}:{}", lib.name.as_str(), def.id.name.as_str())));
+    }
+    names
+}
+
 /// The component of the window that has this library and name.
 fn component_there<'a>(map: &'a ComponentMap, library: &str, name: &str) -> Option<&'a ComponentDef> {
     let libraries = map.libraries.as_ref().iter().filter(|lib| lib.modifiable && lib.name.as_str() == library);
@@ -1530,9 +1609,13 @@ fn component_there<'a>(map: &'a ComponentMap, library: &str, name: &str) -> Opti
 /// What goes into the place of `there` when a file brings `new`; `None` when the file says nothing else. A component of the program keeps
 /// what no file has, above all its render function, unless the file brings a template to render instead.
 fn in_place_of(library: &str, there: &ComponentDef, new: &ComponentDef) -> Option<ComponentDef> {
-    let keeps_its_own = new.render_fn_source.is_none() && !builder::fits_in_a_file(there);
+    let keeps_its_own = builder::template_of(new).is_none() && !builder::fits_in_a_file(there);
     let same_source = keeps_its_own || there.render_fn_source == new.render_fn_source;
-    let (here, file) = (component_file_json(library, there), component_file_json(library, new));
+    let (here, mut file) = (component_file_json(library, there), component_file_json(library, new));
+    if let Some(file) = file.as_object_mut().filter(|_| keeps_its_own) {
+        // (Rust in a file does not run, so it takes the place of no function that does)
+        file.remove("render_fn");
+    }
     if same_source && here == file {
         return None;
     }
@@ -1730,6 +1813,28 @@ mod tests {
         assert_eq!(lib.components.as_ref().len(), 1);
     }
 
+    /// A file that says two things, or something that is no text, is not read as a component without either.
+    #[test]
+    fn a_component_file_that_does_not_say_how_it_is_drawn_is_refused() {
+        let file = |more: Value| {
+            let mut file = json!({ "library": "user", "name": "card" });
+            for (name, value) in more.as_object().expect("an object") {
+                file[name] = value.clone();
+            }
+            read_component(&file, None).map(|(_, def)| def.render_fn_source.as_ref().map(|source| source.as_str().to_string()))
+        };
+        assert_eq!(file(json!({ "render_fn": "fn card() {}" })), Ok(Some("fn card() {}".to_string())));
+        assert_eq!(file(json!({ "render_fn": null, "template": null })), Ok(None));
+        for wrong in [
+            json!({ "render_fn": "fn card() {}", "template": "<p/>" }),
+            json!({ "render_fn": ["fn card() {}"] }),
+            json!({ "template": 7 }),
+            json!({ "render_fn": format!("{}\n<p/>", builder::TEMPLATE_MARKER) }),
+        ] {
+            assert!(file(wrong.clone()).is_err(), "{wrong}");
+        }
+    }
+
     #[test]
     fn a_component_file_names_its_library_or_its_path_does() {
         let mut map = ComponentMap::default();
@@ -1774,6 +1879,25 @@ mod tests {
         upsert_component(&mut map, "app", other).expect("joined");
         assert_eq!(there(&map).css.as_str(), "a { color: blue; }", "what a person wrote into the file is not lost at the next save");
         assert!(is_own(&map) && there(&map).data_model.name.as_str() == "ChartProps");
+
+        let rust = json!({ "library": "app", "name": "chart", "css": "a { color: blue; }", "render_fn": "fn chart() {}" });
+        let rust = read_component(&rust, None).expect("a component").1;
+        assert!(asked(&map, &rust).is_empty(), "Rust in a file does not run, so the function of the program stays");
+        upsert_component(&mut map, "app", rust).expect("nothing to do");
+        assert!(is_own(&map));
+
+        // What is typed over the function of the program is in no file, and a person hears that.
+        let mut typed = there(&map);
+        typed.render_fn_source = Some(AzString::from("fn chart() { /* mine */ }")).into();
+        assert!(component_file_json("app", &typed).get("render_fn").is_none());
+        let mut with_typed = ComponentMap::default();
+        upsert_component(&mut with_typed, "app", typed).expect("nothing is there yet");
+        let mut project = ProjectSession::default();
+        let builder = BuilderSession::default();
+        assert!(project.not_saved(&builder, &with_typed).is_empty(), "the program brings it back");
+        project.typed_render_fn("app", "chart", "fn chart() { /* mine */ }");
+        assert_eq!(project.rust_not_saved(&with_typed), ["app:chart"]);
+        assert_eq!(project.not_saved(&builder, &with_typed), ["app:chart"]);
 
         let drawn = read("a { color: blue; }", Some("<p>mine</p>"));
         assert_eq!(asked(&map, &drawn), ["app:chart"]);
