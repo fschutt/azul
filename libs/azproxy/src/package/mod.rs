@@ -59,6 +59,7 @@ use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
+use azlin_sdt::text::{visible_line, visible_lines};
 use azul_crypto::{rng::OsRng, Rng};
 
 use crate::{
@@ -68,6 +69,7 @@ use crate::{
     limits::Limits,
     packager::{file_valid_days, package_folder, say_made, FolderRequest, PhpRequest, Runtime},
     relay::backend::{BackendKind, ENGINES},
+    repofolder::{Readers, RepoFolder},
 };
 
 use self::{
@@ -199,13 +201,6 @@ pub(super) const BUILD_MARKER: &str = ".azproxy-build";
 
 fn io(path: &Path, error: &std::io::Error) -> Failure {
     Failure::io(&path.display().to_string(), error)
-}
-
-fn write(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| io(parent, &error))?;
-    }
-    fs::write(path, bytes).map_err(|error| io(path, &error))
 }
 
 /// The folders of the docroot that the proxy sends itself, for `[[routes.static]]`: without PHP, hidden files or copies of an editor, and
@@ -402,7 +397,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     let mut cleanup_plan = cleanup::Plan::default();
     if !live.is_empty() {
         let in_history = live.iter().any(|finding| finding.commit.is_some());
-        let shown: Vec<String> = live.iter().take(8).map(|finding| format!("{} ({})", finding.place(), finding.kind)).collect();
+        let shown: Vec<String> = live.iter().take(8).map(|finding| format!("{} ({})", visible_line(&finding.place()), finding.kind)).collect();
         let mut fix = "rotate each one, move its value to the secret file of the site on the proxy and read it with getenv(NAME) (the report has the commands); or, when one is public by design, mark it with --secret-ok PATH:LINE".to_string();
         if detection.framework.platform().is_some_and(|platform| platform.id == "joomla") && live.iter().any(|finding| finding.path.ends_with("configuration.php")) {
             fix = format!("rotate each one; {}; or, when one is public by design, mark it with --secret-ok PATH:LINE", without_password(&detection.framework));
@@ -668,23 +663,23 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
 
 /// Writes `.azproxy/`: the report and the relay files always, the build folder when nothing was refused.
 fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome: &mut Outcome) -> Result<(), Failure> {
-    let out_dir = outcome.out_dir.clone();
-    let build_dir = outcome.build_dir.clone();
-    write(&out_dir.join(".gitignore"), b"# Written by azproxy package: the build and the SQL text stay on this computer.\nbuild/\nrelay/statements.text.toml\nfix-history.sh\n")?;
+    let repo = RepoFolder::open(request.repo)?;
+    let out = repo.folder(OUT_DIR)?;
+    let write = |at: &str, text: &str| out.write(at, text.as_bytes(), Readers::Everybody);
+    write(".gitignore", "# Written by azproxy package: the build and the SQL text stay on this computer.\nbuild/\nrelay/statements.text.toml\nfix-history.sh\n")?;
     if request.fix_history && !outcome.cleanup.script.is_empty() {
-        let path = out_dir.join("fix-history.sh");
-        perm::write_file(&path, outcome.cleanup.script.as_bytes(), 0o600, true)?;
-        outcome.fix_script = Some(path);
+        out.write("fix-history.sh", outcome.cleanup.script.as_bytes(), Readers::Owner)?;
+        outcome.fix_script = Some(out.path_of("fix-history.sh"));
     }
     let (manifest, texts) = outcome.planner.halves();
-    write(&out_dir.join("relay/statements.toml"), manifest.as_bytes())?;
-    write(&out_dir.join("relay/statements.text.toml"), texts.as_bytes())?;
-    write(&out_dir.join("relay/mode.toml"), report::mode_toml(outcome.sql).as_bytes())?;
-    if build_dir.exists() {
-        if !build_dir.join(BUILD_MARKER).is_file() {
-            return Err(Failure::new(exit::REFUSED, "pkg-build-folder", format!("{} is there and azproxy did not write it: move it away and package again", build_dir.display())));
+    write("relay/statements.toml", &manifest)?;
+    write("relay/statements.text.toml", &texts)?;
+    write("relay/mode.toml", &report::mode_toml(outcome.sql))?;
+    if out.kind("build")?.is_some() {
+        if out.kind(&format!("build/{BUILD_MARKER}"))? != Some(azlin_beneath::Kind::File) {
+            return Err(Failure::new(exit::REFUSED, "pkg-build-folder", format!("{} is there and azproxy did not write it: move it away and package again", outcome.build_dir.display())));
         }
-        fs::remove_dir_all(&build_dir).map_err(|error| io(&build_dir, &error))?;
+        out.clear("build")?;
     }
     let detection = &outcome.detection;
     let docroot_rel = if detection.docroot.is_empty() { String::new() } else { format!("{}/", detection.docroot) };
@@ -709,25 +704,28 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         outcome.warnings.push(format!("the package has no setup step for the WordPress in {dir}/, and its installer is left out: it needs its wp-config.php and a database that is set up"));
     }
     let generated = sitejson::of_tables(&sdtwrite::sdt_toml(&spec))?;
-    let (taken_over, is_kept) = sitejson::write_both(&out_dir, &generated)?;
+    let (taken_over, is_kept) = sitejson::write_both(&out, &generated)?;
     outcome.warnings.extend(taken_over);
     if is_kept {
         // A folder that the proxy may send itself: the build has none where only one folder of the app is served, and a person may name them.
         let clean = static_dirs(tree, overlay, docroot_tree.trim_end_matches('/'), &outcome.rules);
-        let (refused, notes) = old_settings(&out_dir, &generated, &clean)?;
+        let (refused, notes) = old_settings(&out, &generated, &clean)?;
         outcome.refusals.extend(refused);
         outcome.warnings.extend(notes);
     }
-    outcome.loud = passwords::left_open(&outcome.under_overlay, &sitejson::edited(&out_dir)?.meta);
+    outcome.loud = passwords::left_open(&outcome.under_overlay, &sitejson::edited(&out)?.meta);
     let mut written = 0usize;
     if outcome.refusals.is_empty() {
-        let app_dir = build_dir.join("app");
-        write(&build_dir.join(BUILD_MARKER), b"azproxy package\n")?;
-        let mut sdt_text = sitejson::edited(&out_dir)?.signed.into_bytes();
+        let build = out.folder("build")?;
+        let in_build = |at: &str, text: &str| build.write(at, text.as_bytes(), Readers::Everybody);
+        in_build(BUILD_MARKER, "azproxy package\n")?;
+        let app = build.folder("app")?;
+        let in_app = |at: &str, text: &str| app.write(at, text.as_bytes(), Readers::Everybody);
+        let mut sdt_text = sitejson::edited(&out)?.signed.into_bytes();
         let include_relay = outcome.sql == SqlMode::Handles || !outcome.planner.entries.is_empty();
         if include_relay {
             // Copy only the handle-only manifest into build/; statements.text.toml stays strictly outside build/ and .sdt.
-            write(&build_dir.join("statements.toml"), manifest.as_bytes())?;
+            in_build("statements.toml", &manifest)?;
             let sdt_str = String::from_utf8_lossy(&sdt_text);
             let has_relay = sdt_str.lines().any(|line| line.trim() == "[relay]");
             if !has_relay {
@@ -735,7 +733,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
             }
             sdt_text = sdtwrite::for_relay(&String::from_utf8_lossy(&sdt_text)).into_bytes();
         }
-        write(&build_dir.join(azlin_sdt::sitefile::FILE), sitejson::of_tables(&String::from_utf8_lossy(&sdt_text))?.as_bytes())?;
+        in_build(azlin_sdt::sitefile::FILE, &sitejson::of_tables(&String::from_utf8_lossy(&sdt_text))?)?;
         let rewrite = outcome.sql == SqlMode::Handles;
         // Only the release's own files may be dumps: the tables of an installer.
         let asked = |path: &str| path.strip_prefix(&app_tree_prefix).is_some_and(|inside| request.allow.iter().any(|allowed| allowed.trim_start_matches('/') == inside));
@@ -766,33 +764,22 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         };
         for file in tree.files.iter().filter(|file| file.path.starts_with(&app_tree_prefix) && !left_out(&file.path)) {
             let relative = &file.path[app_tree_prefix.len()..];
-            let target = app_dir.join(relative);
             let handles = if rewrite && file.path.ends_with(".php") { tree.read(&file.path).and_then(|bytes| outcome.planner.rewrite(&file.path, &bytes)) } else { None };
             let rewritten = modern(&file.path, handles.clone(), tree).or(handles);
             match rewritten {
-                Some(bytes) => write(&target, &bytes)?,
-                None => {
-                    if let Some(parent) = target.parent() {
-                        fs::create_dir_all(parent).map_err(|error| io(parent, &error))?;
-                    }
-                    fs::copy(tree.root.join(&file.path), &target).map_err(|error| io(&target, &error))?;
-                }
+                Some(bytes) => app.write(relative, &bytes, Readers::Everybody)?,
+                None => app.copy(&repo, &file.path, relative)?,
             }
             written += 1;
         }
         if let Some(overlay) = overlay {
+            let laid = RepoFolder::open(&overlay.root)?;
             for file in overlay.files.iter().filter(|file| !left_out(&file.path)) {
                 match file.path.strip_prefix(&app_tree_prefix) {
                     Some(relative) => {
-                        let target = app_dir.join(relative);
-                        if let Some(parent) = target.parent() {
-                            fs::create_dir_all(parent).map_err(|error| io(parent, &error))?;
-                        }
                         match modern(&file.path, None, overlay) {
-                            Some(bytes) => write(&target, &bytes)?,
-                            None => {
-                                fs::copy(overlay.root.join(&file.path), &target).map_err(|error| io(&target, &error))?;
-                            }
+                            Some(bytes) => app.write(relative, &bytes, Readers::Everybody)?,
+                            None => app.copy(&laid, &file.path, relative)?,
                         }
                         written += 1;
                     }
@@ -803,7 +790,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         let used_lenient = counts.contains_key("--lenient");
         (outcome.old_php.counts, outcome.old_php.changed) = (counts, changed);
         if let Some(platform) = platform {
-            settle(&app_dir, tree, overlay, &outcome.detection, platform, &mut outcome.warnings)?;
+            settle(&app, tree, overlay, &outcome.detection, platform, &mut outcome.warnings)?;
         }
         let mut ini = sdtwrite::ini_text(&outcome.detection, &outcome.rules);
         let mut start = Start::of(platform);
@@ -811,49 +798,48 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
             start.add_legacy(&outcome.old_php.facts, used_lenient, &outcome.old_php.escaping);
         }
         if let Some((name, text)) = frameworks::of_template(&outcome.detection).first {
-            write(&app_dir.join(name), text.as_bytes())?;
+            in_app(name, text)?;
             start.of_template = Some(name);
         }
         if start.library.is_some() {
-            write(&app_dir.join(compat::LIBRARY_NAME), compat::LIBRARY.as_bytes())?;
+            in_app(compat::LIBRARY_NAME, compat::LIBRARY)?;
         }
         if start.is_needed() {
             start.then = take_prepend(&mut ini);
-            write(&app_dir.join("azrun-start.php"), compat::start_php(&start).as_bytes())?;
+            in_app("azrun-start.php", &compat::start_php(&start))?;
             ini.push_str("auto_prepend_file = /app/azrun-start.php\n");
         }
         if let Some(script) = browser_check_script(&sdt_text) {
             let name = azlin_sdt::browser_check::file_name(&script);
-            write(&app_dir.join(format!("{docroot_rel}{name}")), script.as_bytes())?;
+            in_app(&format!("{docroot_rel}{name}"), &script)?;
             let old = take_prepend(&mut ini);
             let tag = azlin_sdt::browser_check::tag(&script, "/");
-            write(&app_dir.join("azrun-prepend.php"), sdtwrite::prepend_php(&tag, "azl-check.", old.as_deref()).as_bytes())?;
+            in_app("azrun-prepend.php", &sdtwrite::prepend_php(&tag, "azl-check.", old.as_deref()))?;
             ini.push_str("auto_prepend_file = /app/azrun-prepend.php\n");
             outcome.warnings.push(format!("the bars for old browsers and for a busy database are in the HTML of the app: {name} (\"browser_check\": false and \"busy_banner\": false under package in .azproxy/azproxy.json turn them off)"));
         }
-        write(&app_dir.join("azrun.ini"), ini.as_bytes())?;
+        in_app("azrun.ini", &ini)?;
         let meta = author_part(&sdt_text);
         let (deny, preview_only) = meta.as_ref().map_or((&outcome.rules.deny[..], &[][..]), |meta| (&meta.routes.deny[..], &meta.routes.preview_only[..]));
         let router = sdtwrite::router_php(&outcome.rules, deny, preview_only, platform.map_or(&[], |platform| platform.scripts), &outcome.detection.docroot, &start.escaping);
-        write(&app_dir.join(format!("{docroot_rel}{}", sdtwrite::ROUTER_NAME)), router.as_bytes())?;
-        write(&app_dir.join(sdtwrite::ROUTE_LIBRARY_NAME), sdtwrite::ROUTE_LIBRARY.as_bytes())?;
+        in_app(&format!("{docroot_rel}{}", sdtwrite::ROUTER_NAME), &router)?;
+        in_app(sdtwrite::ROUTE_LIBRARY_NAME, sdtwrite::ROUTE_LIBRARY)?;
         if let Some(ready) = frameworks::setup_of(&outcome.detection) {
-            write(&app_dir.join(azlin_sdt::setups::FILE), ready.text.as_bytes())?;
+            in_app(azlin_sdt::setups::FILE, &ready.text)?;
         }
-        outcome.warnings.push(format!("the build has {written} files of the app in {}", app_dir.display()));
+        outcome.warnings.push(format!("the build has {written} files of the app in {}", outcome.build_dir.join("app").display()));
     }
-    write(&out_dir.join("relay/migration.md"), report::migration(outcome).as_bytes())?;
+    write("relay/migration.md", &report::migration(outcome))?;
     if outcome.old_php.code == OldCode::LookedAt || !outcome.old_php.review.counts.is_empty() {
-        write(&out_dir.join("php-review.md"), review::text(&outcome.old_php.review).as_bytes())?;
+        write("php-review.md", &review::text(&outcome.old_php.review))?;
     }
-    write(&out_dir.join("report.txt"), report::text(outcome).as_bytes())?;
-    Ok(())
+    write("report.txt", &report::text(outcome))
 }
 
 /// What an `azproxy.json` that a person changed has to say before it is packed again: the router has to be asked, and the proxy must not send
 /// a folder by itself that has rules or scripts now (`clean` are the ones without). Refusals, and notes for what it does not have.
-fn old_settings(out_dir: &Path, generated: &str, clean: &[String]) -> Result<(Vec<Refusal>, Vec<String>), Failure> {
-    let kept = sitejson::edited(out_dir)?.meta;
+fn old_settings(out: &RepoFolder, generated: &str, clean: &[String]) -> Result<(Vec<Refusal>, Vec<String>), Failure> {
+    let kept = sitejson::edited(out)?.meta;
     let mut refused = Vec::new();
     let new = match azlin_sdt::sitefile::parse(generated, azlin_sdt::pack::AZPROXY_VERSION) {
         Ok(site) => site.meta,
@@ -863,8 +849,7 @@ fn old_settings(out_dir: &Path, generated: &str, clean: &[String]) -> Result<(Ve
             return Ok((refused, Vec::new()));
         }
     };
-    let path = out_dir.join(azlin_sdt::sitefile::FILE);
-    let text = fs::read_to_string(&path).map_err(|error| io(&path, &error))?;
+    let text = out.text(azlin_sdt::sitefile::FILE)?.unwrap_or_default();
     let mut refuse = |text: String| refused.push(Refusal { code: "pkg-old-settings", text, fix: format!("take the lines from .azproxy/{}, or delete .azproxy/azproxy.json: the next run writes it anew", sitejson::GENERATED) });
     let line_of = |part: &str| text.lines().position(|line| line.contains(part)).map_or(0, |at| at + 1);
     let asks = |meta: &azlin_sdt::sitemeta::SiteMeta| meta.run.as_ref().is_some_and(|run| run.command.iter().any(|word| word.ends_with(sdtwrite::ROUTER_NAME)));
@@ -946,22 +931,21 @@ fn without_password(framework: &Framework) -> &'static str {
 
 /// The settings of a framework in the build: the file with the database (written when the site has none), the lines that name the
 /// folders outside the app, and the patches of its row.
-fn settle(app_dir: &Path, tree: &Tree, overlay: Option<&Tree>, detection: &Detection, platform: &frameworks::Platform, warnings: &mut Vec<String>) -> Result<(), Failure> {
-    let served = if detection.docroot.is_empty() { app_dir.to_path_buf() } else { app_dir.join(&detection.docroot) };
+fn settle(app: &RepoFolder, tree: &Tree, overlay: Option<&Tree>, detection: &Detection, platform: &frameworks::Platform, warnings: &mut Vec<String>) -> Result<(), Failure> {
+    let served = if detection.docroot.is_empty() { String::new() } else { format!("{}/", detection.docroot) };
     let set_up = frameworks::is_set_up(tree, overlay, detection);
     for settings in platform.settings {
-        let base = if settings.in_app { app_dir } else { served.as_path() };
-        let path = base.join(settings.path);
-        let text = match (set_up, settings.written) {
-            (true, _) if path.is_file() => fs::read(&path).map_err(|error| io(&path, &error))?,
-            (false, Some(written)) => {
+        let path = format!("{}{}", if settings.in_app { "" } else { served.as_str() }, settings.path);
+        let text = match (if set_up { app.read(&path)? } else { None }, settings.written) {
+            (Some(there), _) => there,
+            (None, Some(written)) if !set_up => {
                 warnings.push(format!("{}: written into the build, it reads the database from the environment (DB_HOST, DB_NAME, DB_USER in run.env, the secret DB_PASSWORD)", settings.path));
                 written.as_bytes().to_vec()
             }
             _ => continue,
         };
         let text = settings.tail.map_or_else(|| text.clone(), |tail| frameworks::with_tail(&text, tail));
-        write(&path, &text)?;
+        app.write(&path, &text, Readers::Everybody)?;
     }
     if platform.env.iter().any(|(name, _)| ["MAIL_HOST", "MAILER_DSN"].contains(name)) {
         warnings.push("the app sends its mails through the mail server that you name with azproxy mail set; until then each mail is an error in the app".to_string());
@@ -976,10 +960,9 @@ fn settle(app_dir: &Path, tree: &Tree, overlay: Option<&Tree>, detection: &Detec
         }
     }
     for patch in platform.patches {
-        let path = app_dir.join(patch.path);
-        let Ok(text) = fs::read(&path) else { continue };
+        let Some(text) = app.read(patch.path)? else { continue };
         match frameworks::patched(&text, patch) {
-            Some(text) => write(&path, &text)?,
+            Some(text) => app.write(patch.path, &text, Readers::Everybody)?,
             None => warnings.push(format!("{}: no line starts with {:?}, so the folder for what the app writes was not set there", patch.path, patch.before)),
         }
     }
@@ -1077,7 +1060,7 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
     };
     let outcome = prepare(&request)?;
     say(out, &report::text(&outcome))?;
-    for line in &outcome.loud {
+    for line in outcome.loud.iter().map(|line| visible_lines(line)) {
         // drop: a reader that went away ends no command that is under way, and the report has the line too
         let _ = writeln!(err, "{}", env.red(&format!("azproxy: {line}")));
     }
@@ -1086,7 +1069,7 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
         return Err(Failure::new(
             exit::REFUSED,
             first.code,
-            format!("{} ({} refused; the report is {}): {}. Way out: {}", from, outcome.refusals.len(), report_path.display(), first.text, first.fix),
+            visible_lines(&format!("{} ({} refused; the report is {}): {}. Way out: {}", from, outcome.refusals.len(), report_path.display(), first.text, first.fix)),
         ));
     }
     let Some(to) = to.filter(|_| !parsed.has("dry-run")) else {

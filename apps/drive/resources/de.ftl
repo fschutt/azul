@@ -1197,8 +1197,6 @@ azdrive-presence-name-what = Sie wollen { $action }. Da dieser Computer keinen F
 azdrive-presence-name-label = Name des Laufwerks eingeben: { $name }
 azdrive-presence-name-wrong = Falscher Laufwerksname. Es wurde nichts geändert.
 azdrive-presence-name-confirm = Bestätigen
-azdrive-os-cannot-open = Das System konnte { $path } nicht öffnen.
-azdrive-os-not-a-url = { $url } ist keine URL: { $detail }
 azdrive-list-folder-failed = Der Ordner konnte nicht geöffnet werden:
 azdrive-deleted-for-good = { $count ->
         [one] Ein Element wurde endgültig gelöscht.

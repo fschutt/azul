@@ -14,7 +14,6 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -195,8 +194,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let pack = build(&folder.unwrap_or_else(|| PathBuf::from(".")), max)?;
     if let Some(file) = out {
         // a file that is there stays: a pack is never written over something
-        let mut made = fs::OpenOptions::new().write(true).create_new(true).open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        made.write_all(pack.text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
+        crate::step_place::write_first(&file, &pack.text)?;
     }
     say(&pack.summary()?);
     Ok(0)

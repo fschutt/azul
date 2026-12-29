@@ -9,7 +9,7 @@ use crate::{
 };
 
 fn spec(command: &str, packages: &[&str]) -> Spec {
-    Spec { command: command.to_string(), packages: packages.iter().map(|package| package.to_string()).collect(), ..Spec::default() }
+    Spec { command: command.to_string(), packages: packages.iter().map(|path| Package::File(path.to_string())).collect(), ..Spec::default() }
 }
 
 #[test]
@@ -44,6 +44,7 @@ fn a_host_is_open_only_when_this_machine_noted_it_beside_the_job() {
     // a file of that name inside the job opens nothing
     fs::write(work.join("hosts"), "evil.example:443\n").unwrap();
     assert_eq!(net(), None);
+    assert!(note_hosts(&work, &["a.example:443\nb.example:443".to_string()]).is_err());
     note_hosts(&work, &api_hosts(Some("https://api.github.com"))).unwrap();
     assert_eq!(net().as_deref(), Some("--net=dns:allow=api.github.com:443,dns:allow=uploads.github.com:443"));
     fs::write(job.join("hosts"), "*:*\na.example:443,ipv4:allow=*:*\nlocalhost:80\nok.example:8443\nx.example:0\n").unwrap();

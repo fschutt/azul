@@ -24,6 +24,8 @@ use azul::{
     vec::StyledTextRunVec,
     widgets::{CodeViewPosition, CodeViewView},
 };
+use azlin_foreign_folder::formatter::{self, NoRun};
+use azlin_run_program::{End, Printed, Ran, Rest};
 use azul_appkit::ui as kit;
 
 use azul_appkit::l10n::{label, t_args, Arg};
@@ -33,7 +35,6 @@ use crate::{
     app::{AppState, Doc, FolderSearch, FormatJob, GitState, IndexState, Palette, PaletteKind, PanelTab, PendingSave, Side, TaskState},
     buffer::Pos,
     compile::{self, Step, Tool, Walk},
-    filter::{self, Filter},
     format, git,
     highlight::HighlightJob,
     ids, keyfile,
@@ -1129,7 +1130,7 @@ fn start_format(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index:
         return false;
     };
     let path = doc.root.folder().join(&doc.key);
-    let Some(plan) = format::plan_for(&path) else {
+    let Some(tool) = format::tool_for(&path) else {
         return false;
     };
     if st.format.jobs.iter().any(|j| j.ident == doc.ident) {
@@ -1146,16 +1147,15 @@ fn start_format(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index:
     st.format.next += 1;
     let generation = st.format.next;
     st.format.jobs.push(FormatJob { generation, ident: doc.ident.clone(), name: doc.name.clone(), revision, then_save });
-    let request = Filter {
-        program: plan.program,
-        args: plan.args,
-        folder: plan.folder,
-        path: st.compile.shell_path.clone(),
-        input: text.into_bytes(),
-        time: filter::TIME,
-        max_output: filter::MAX_OUTPUT,
+    let job = formatter::Job {
+        tool,
+        file: path,
+        text: text.into_bytes(),
+        path: st.compile.shell_path.clone().map(Into::into),
+        time: format::TIME,
+        most: format::MAX_OUTPUT,
     };
-    procrun::spawn_filter(info, request, generation, app.clone(), on_format_chunk);
+    procrun::spawn_formatter(info, job, generation, app.clone(), on_format_chunk);
     true
 }
 
@@ -1165,7 +1165,7 @@ pub fn format_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         return;
     };
     let name = doc.name.clone();
-    if format::plan_for(&doc.root.folder().join(&doc.key)).is_none() {
+    if format::tool_for(&doc.root.folder().join(&doc.key)).is_none() {
         st.notice = t_args("azcode-format-none", &[("name", Arg::from(name))]);
         return;
     }
@@ -1185,7 +1185,7 @@ pub extern "C" fn on_format_chunk(mut app: RefAny, mut msg: RefAny, mut info: Ca
     let st = &mut *guard;
     match chunk {
         procrun::Chunk::Path(path) => st.compile.shell_path = Some(path),
-        procrun::Chunk::Filtered { end, stdout, stderr } => finish_format(st, &mut info, &handle, generation, end, stdout, &stderr),
+        procrun::Chunk::Formatted(came) => finish_format(st, &mut info, &handle, generation, came),
         procrun::Chunk::Lines(_) | procrun::Chunk::Ended { .. } => {}
     }
     Update::RefreshDom
@@ -1208,17 +1208,19 @@ fn finish_format(
     info: &mut CallbackInfo,
     app: &RefAny,
     generation: u64,
-    end: filter::FilterEnd,
-    stdout: Vec<u8>,
-    stderr: &str,
+    came: Result<Ran, NoRun>,
 ) {
     let Some(at) = st.format.jobs.iter().position(|j| j.generation == generation) else {
         return;
     };
     let job = st.format.jobs.remove(at);
     let name = Arg::from(job.name.as_str());
-    let problem = match end {
-        filter::FilterEnd::Exited(Some(0)) => match String::from_utf8(stdout) {
+    let problem = match came {
+        Err(why) => Some(t_args("azcode-format-missing", &[("why", Arg::from(why.to_string()))])),
+        Ok(Ran { end: End::OverTime(_) | End::Quiet(_), .. }) => Some(t_args("azcode-format-timeout", &[("name", name)])),
+        Ok(Ran { end: End::TooMuch, .. }) => Some(t_args("azcode-format-output-large", &[("name", name)])),
+        // an output that is not whole would cut the file
+        Ok(Ran { end: End::Code(0), out: Printed { bytes, rest: Rest::Complete }, .. }) => match String::from_utf8(bytes) {
             Ok(text) => {
                 let index = st.tabs.docs.iter().position(|d| d.ident == job.ident);
                 match index.and_then(|i| st.tabs.docs.get_mut(i)) {
@@ -1234,10 +1236,10 @@ fn finish_format(
             }
             Err(_) => Some(t_args("azcode-format-not-text", &[("name", name)])),
         },
-        filter::FilterEnd::Exited(_) => Some(t_args("azcode-format-failed", &[("name", name), ("message", Arg::from(said(stderr)))])),
-        filter::FilterEnd::NotStarted(why) => Some(t_args("azcode-format-missing", &[("why", Arg::from(why))])),
-        filter::FilterEnd::TimedOut => Some(t_args("azcode-format-timeout", &[("name", name)])),
-        filter::FilterEnd::TooLarge => Some(t_args("azcode-format-output-large", &[("name", name)])),
+        Ok(Ran { end: end @ (End::Code(_) | End::Signal(_) | End::Stopped | End::NotKnown(_)), err, .. }) => {
+            let message = Some(said(&err.text())).filter(|words| !words.is_empty()).unwrap_or_else(|| end.to_string());
+            Some(t_args("azcode-format-failed", &[("name", name), ("message", Arg::from(message))]))
+        }
     };
     if let Some(message) = problem {
         st.fail(message, Some(job.name.as_str()));
@@ -1352,7 +1354,7 @@ pub extern "C" fn on_compile_chunk(mut app: RefAny, mut msg: RefAny, _info: Call
             let lines: Vec<(String, bool)> = lines.into_iter().map(|l| (l.text, l.stderr)).collect();
             st.compile.take_lines(generation, &lines);
         }
-        procrun::Chunk::Filtered { .. } => {}
+        procrun::Chunk::Formatted(_) => {}
         procrun::Chunk::Ended { code, failure } => {
             st.compile.take_end(generation, code, failure.as_deref());
             if let Some(run) = st.compile.run.as_ref().filter(|r| r.generation == generation) {

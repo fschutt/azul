@@ -98,7 +98,7 @@ fn a_native_job_brings_no_secret_and_no_tool() {
     for pack in [&b"TOKEN\0hush\0"[..], b"no pack"] {
         assert_eq!(brings_nothing(&spec, pack), Err(Refusal::NativeBrings { what: Brings::Secrets }));
     }
-    for with in [Spec { packages: vec!["python".to_string()], ..spec.clone() }, Spec { variables: vec![("LD_PRELOAD".to_string(), "x".to_string())], ..spec }] {
+    for with in [Spec { packages: vec![crate::package::Package::File("/home/me/python.webc".to_string())], ..spec.clone() }, Spec { variables: vec![("LD_PRELOAD".to_string(), "x".to_string())], ..spec }] {
         assert_eq!(brings_nothing(&with, &[]), Err(Refusal::NativeBrings { what: Brings::Tools }));
     }
 }

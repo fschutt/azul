@@ -8,7 +8,8 @@
 # 0 is a number that nobody has measured yet: the row is red until `--note` has run once with every test green.
 # `libazul`: the crate links the library, so AZ_LINK_PATH has to name its folder. Without it the row is red and not left out.
 # sim: its tests are the files in tests/; the library and the program have none, and an empty test binary is red.
-storage     | 1757 | -       | -p azlin-storage --features encryption,sealed-stream,index-cache,testing
+beneath     | 50 | -       | -p azlin-beneath
+storage     | 1742 | -       | -p azlin-storage --features encryption,sealed-stream,index-cache,testing
 cloud-kit   | 1168 | -       | -p azlin-cloud-kit --features encryption,state-db
 drive       | 1092 | libazul | -p azlin-drive --lib
 drive-cli   | 394 | -       | -p azlin-drive-cli

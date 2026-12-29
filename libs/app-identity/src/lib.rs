@@ -93,6 +93,7 @@ impl AppIdentity {
     /// program that runs without a package, and with an interface that is no text ([`with_a_frame`]).
     #[must_use]
     pub fn create_app(&self, data: RefAny, config: AppConfig) -> App {
+        system_folder_only();
         // the shared config's word is the last one
         let mut config = with_shared_trust(with_a_frame(config.with_app_id(self.id())));
         let icon = shows_its_own_icon() && self.register_icon(&mut config);
@@ -122,6 +123,14 @@ impl AppIdentity {
 #[must_use]
 pub fn with_a_frame(config: AppConfig) -> AppConfig {
     config.with_user_select(StyleUserSelect::None)
+}
+
+/// Windows: from now on a library is looked for in the folder of Windows only. A `dxgi.dll` that a web page put into the Downloads folder is not
+/// loaded by an app that is started from there. [`AppIdentity::create_app`] calls it; a program without an `app.toml` calls it at its start.
+pub fn system_folder_only() {
+    if let Err(error) = azlin_system_dll::system_folder_only() {
+        eprintln!("[azlin] Windows refused to take its libraries from its own folder only (error {error})");
+    }
 }
 
 /// `config` with what this person's shared config says about certificates: every connection of the app follows it.

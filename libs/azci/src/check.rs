@@ -603,7 +603,7 @@ fn checkout_text(root: Option<&Path>, path: &str) -> Option<String> {
     if outside || path.is_empty() {
         return None;
     }
-    crate::fsio::read_text_capped(&root.join(path), LARGEST_SCRIPT).ok()
+    crate::step_read::text_inside(root, path, LARGEST_SCRIPT)
 }
 
 fn checkout_path_state(root: Option<&Path>, path: &str) -> PathState {
@@ -613,16 +613,13 @@ fn checkout_path_state(root: Option<&Path>, path: &str) -> PathState {
     if outside || trimmed.is_empty() {
         return PathState::Missing;
     }
-    let file = root.join(trimmed);
-    match fs::metadata(&file) {
-        Ok(meta) if meta.is_file() => {
-            if checkout_text(Some(root), trimmed).is_some() {
-                PathState::Script
-            } else {
-                PathState::Binary
-            }
-        }
-        _ => PathState::Missing,
+    // a link that leads out of the checkout names no file of it
+    if crate::step_read::file_inside(root, trimmed).is_none() {
+        PathState::Missing
+    } else if checkout_text(Some(root), trimmed).is_some() {
+        PathState::Script
+    } else {
+        PathState::Binary
     }
 }
 
@@ -946,7 +943,7 @@ impl Checker<'_> {
         if outside {
             return None;
         }
-        let text = crate::fsio::read_text_capped(&root.join(path), LARGEST_SCRIPT).ok()?;
+        let text = crate::step_read::text_inside(root, path, LARGEST_SCRIPT)?;
         let first = text.lines().next().unwrap_or("");
         let shell = if first.starts_with("#!") && first.contains("python") {
             Shell::Interpreter("python")

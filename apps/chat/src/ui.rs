@@ -1272,6 +1272,10 @@ impl azul_appkit::notice::NoticeHost for ChatApp {
     fn clear_notice(&mut self) {
         self.notice.clear();
     }
+
+    fn say(&mut self, sentence: String) {
+        self.notice = sentence;
+    }
 }
 
 /// Runs `f` on the app's state; the window is rebuilt afterwards.

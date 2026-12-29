@@ -16,7 +16,7 @@ fn run(
     remote: &str,
 ) -> Result<Checkout, ForgeError> {
     let dir = PathBuf::from("/work/api");
-    let local = Local { spawner, dir: &dir, program: "git" };
+    let local = Local { spawner, dir: &dir, program: "git", before: &Before::default() };
     checkout_change(&local, remote, forge, number)
 }
 
@@ -52,11 +52,11 @@ fn a_new_change_is_fetched_to_our_own_ref_and_switched_to_as_a_new_branch() {
     assert_eq!(
         args(&s),
         vec![
-            words(&["-C", "/work/api", "status", "--porcelain"]),
+            words(&["-C", "/work/api", "status", "--porcelain", "--ignore-submodules=all"]),
             words(&["-C", "/work/api", "fetch", "--no-tags", "--", "origin", "+refs/pull/7/head:refs/forge/changes/7"]),
             words(&["-C", "/work/api", "rev-parse", "--verify", "refs/forge/changes/7^{commit}"]),
             words(&["-C", "/work/api", "rev-parse", "--verify", "--quiet", "refs/heads/pr-7^{commit}"]),
-            words(&["-C", "/work/api", "switch", "--create", "pr-7", "refs/forge/changes/7"]),
+            words(&["-C", "/work/api", "switch", "--quiet", "--create", "pr-7", "refs/forge/changes/7"]),
         ]
     );
 }
@@ -97,8 +97,8 @@ fn a_branch_that_is_behind_the_change_follows_it() {
         tail,
         vec![
             words(&["-C", "/work/api", "merge-base", "--is-ancestor", "refs/heads/pr-7", "refs/forge/changes/7"]),
-            words(&["-C", "/work/api", "switch", "pr-7"]),
-            words(&["-C", "/work/api", "merge", "--ff-only", "refs/forge/changes/7"]),
+            words(&["-C", "/work/api", "switch", "--quiet", "pr-7"]),
+            words(&["-C", "/work/api", "merge", "--quiet", "--no-stat", "--ff-only", "refs/forge/changes/7"]),
         ]
     );
 }
@@ -113,7 +113,7 @@ fn a_branch_already_at_the_head_is_only_switched_to() {
     s.push_output(0, "", "");
     run(&s, ForgeKind::Github, 7, "origin").expect("checkout");
     assert_eq!(s.jobs().len(), 5);
-    assert_eq!(args(&s)[4], words(&["-C", "/work/api", "switch", "pr-7"]));
+    assert_eq!(args(&s)[4], words(&["-C", "/work/api", "switch", "--quiet", "pr-7"]));
 }
 
 #[test]
@@ -174,4 +174,43 @@ fn a_bad_remote_a_zero_number_or_a_host_without_change_refs_runs_nothing() {
     assert!(matches!(run(&s, ForgeKind::Github, 0, "origin"), Err(ForgeError::Limit(_))));
     assert!(matches!(run(&s, ForgeKind::Bitbucket, 7, "origin"), Err(ForgeError::Limit(_))));
     assert!(s.jobs().is_empty());
+}
+
+/// The folder can come from a shared drive, and its settings can name programs.
+#[cfg(unix)]
+#[test]
+fn a_check_out_starts_no_program_that_the_folder_names() {
+    use azlin_foreign_folder::hostile;
+    let bed = hostile::Bed::new();
+    let spawner = crate::cli::ProcessSpawner::default();
+    for act in hostile::repositories(&bed) {
+        assert!(act.springs(), "{}: git itself starts no program", act.name);
+        let done = before_git(&act.folder).and_then(|before| {
+            let local = Local { spawner: &spawner, dir: &act.folder, program: "git", before: &before };
+            checkout_change(&local, "origin", ForgeKind::Github, 7)
+        });
+        assert!(done.is_err(), "{}: there is no such change", act.name);
+        assert!(!act.started(), "{}", act.name);
+    }
+}
+
+#[test]
+fn a_change_is_checked_out_with_the_real_git() {
+    let bed = azlin_foreign_folder::hostile::Bed::new();
+    let from = bed.repository("from", &[("a", "one\n")]);
+    bed.git(&from, &["switch", "-q", "-c", "work"]);
+    bed.git(&from, &["commit", "-q", "--allow-empty", "-m", "the change"]);
+    let commit = bed.git(&from, &["rev-parse", "HEAD"]);
+    bed.git(&from, &["update-ref", "refs/pull/7/head", "HEAD"]);
+    bed.git(&from, &["switch", "-q", "main"]);
+    bed.git(&bed.path(), &["clone", "-q", "from", "mine"]);
+    let mine = bed.path().join("mine");
+    let before = before_git(&mine).expect("a usual clone");
+    let spawner = crate::cli::ProcessSpawner::default();
+    let local = Local { spawner: &spawner, dir: &mine, program: "git", before: &before };
+    let first = checkout_change(&local, "origin", ForgeKind::Github, 7).expect("checkout");
+    assert_eq!((first.branch.as_str(), first.created, first.commit.as_str()), ("pr-7", true, commit.as_str()));
+    let again = checkout_change(&local, "origin", ForgeKind::Github, 7).expect("checkout");
+    assert!(!again.created);
+    assert_eq!(bed.git(&mine, &["branch", "--show-current"]), "pr-7");
 }

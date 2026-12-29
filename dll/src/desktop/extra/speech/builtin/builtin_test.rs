@@ -433,6 +433,8 @@ fn the_files_are_looked_for_next_to_the_program_and_in_the_bundle() {
             PathBuf::from("/Applications/AzReview.app/Contents/MacOS/../Resources/speech"),
         ]
     );
+    // a web page can save a file beside a program in the Downloads folder, and it cannot make a folder there
+    assert_eq!(default_places(Path::new("/home/ida/Downloads")), vec![PathBuf::from("/home/ida/Downloads/speech")]);
     assert_eq!(engine_file_name("macos"), "libcactus.dylib");
     assert_eq!(engine_file_name("linux"), "libcactus.so");
     assert_eq!(engine_file_name("windows"), "libcactus.dll");

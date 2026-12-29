@@ -400,7 +400,7 @@ fn yaml(text: &str) -> String {
 
 /// The file name of a note's asset: AzNotes' own form, letters, digits and `._-`, a number first.
 fn asset_file(n: usize, name: &str) -> String {
-    let clean: String = file_name(name).chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect();
+    let clean: String = file_name(name).as_str().chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect();
     let (stem, ext) = split_ext(&clean);
     let stem: String = stem.chars().take(60).collect();
     if ext.is_empty() {
@@ -1011,7 +1011,7 @@ fn files(plan: &mut Plan, mut found: Vec<FileItem>, bundle: &mut Bundle, places:
             }
         }
         let mut parts: Vec<String> = vec![file.service.label().to_string()];
-        parts.extend(file.folders.iter().filter(|f| !f.trim().is_empty()).map(|f| file_name(f)));
+        parts.extend(file.folders.iter().filter(|f| !f.trim().is_empty()).map(|f| file_name(f).into()));
         let dir = parts.join("/");
         let name = file_name(&file.name);
         let mut state = State::New;
@@ -1041,7 +1041,7 @@ fn files(plan: &mut Plan, mut found: Vec<FileItem>, bundle: &mut Bundle, places:
             };
             match taken {
                 None | Some(true) => break,
-                Some(false) => key = format!("{dir}/{}", numbered(&name, n)),
+                Some(false) => key = format!("{dir}/{}", numbered(name.as_str(), n)),
             }
         }
         if again {

@@ -12,7 +12,7 @@ use std::{
 use azlin_space_kit::{Answer, FrameKeys, Question};
 use azlin_together::{
     doc_sync::{
-        Attrs, Device, Entry, Journal, LinkError, Links, Log, Message, Peers, Person, Rights, Role, Session, Store,
+        Added, Attrs, Device, Entry, Journal, LinkError, Links, Log, Message, Peers, Person, Rights, Role, Session, Store,
     },
     invite::Invite,
     Document, Setup,
@@ -51,6 +51,9 @@ impl Log for Nowhere {
     }
     fn add(&mut self, _: &[u8]) -> Result<(), LinkError> {
         Err(LinkError(String::new()))
+    }
+    fn added(&mut self) -> Added {
+        Added::Counts
     }
 }
 

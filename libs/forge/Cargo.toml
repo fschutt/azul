@@ -17,6 +17,8 @@ publish = false
 [dependencies]
 # Runs `gh`, `glab` and `git`: a time limit, caps, and the end of what they started.
 azlin-run-program = { path = "../run-program" }
+# Which repository a folder is in, its remotes, and whether git may start there: the folder can come from somebody else.
+azlin-foreign-folder = { path = "../foreign-folder", features = ["changes"] }
 # azlin-storage (the `Transport` and `KeyringStore` seams, `durable`), serde and serde_json are in
 # Cargo.lock already.
 azlin-storage = { path = "../storage" }
@@ -32,6 +34,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+# Folders whose settings name a program (`hostile`).
+azlin-foreign-folder = { path = "../foreign-folder", features = ["changes", "testing"] }
 # A folder and a closed port of each test alone.
 azlin-testroom = { path = "../testroom" }
 # `MemoryKeyring` for the tests' keyring.

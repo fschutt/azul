@@ -1,6 +1,7 @@
 //! What a server that joins a network needs to serve what the other servers of the network serve (`azproxy install --network NAME`):
 //! for each site of the network, the plan reads one server that has it live and says what the new server gets. A site that follows a
-//! public link is followed on the new server too. A site that was put on the servers as a file is sent again from the build that this
+//! public link is followed on the new server too when the owner's own key signs what lies there, or a key that he approved: the link is the word of the
+//! other server, and one that was taken over would name a page of its own. A site that was put on the servers as a file is sent again from the build that this
 //! computer keeps (`builds/HOST.sdt`) when that build is the version that is live, so the new server never serves a version the others
 //! do not. A site whose versions need an approval ([`crate::approval`]) is brought only when this computer signed the approval that the
 //! other server holds: it goes to the new server first. Everything else is a step that is left out, with the reason.
@@ -41,6 +42,9 @@ pub enum Step {
 pub enum Skipped {
     /// Its versions need an approval, and what the server `other` holds is not the approval of this computer.
     Approval { other: String },
+    /// The server `from` follows a public link. `publisher` signs what lies there: neither the owner nor somebody whose build he approved for the site.
+    /// `None`: the server did not name the whole link.
+    ForeignLink { from: String, publisher: Option<[u8; 32]> },
     /// The server `from` follows a place of a drive.
     PlaceOfDrive { from: String, object: String },
     /// The build of the version that is live on `from` is not the one that this computer keeps.
@@ -64,6 +68,10 @@ impl Skipped {
     pub fn words(&self, host: &str, network: &str) -> String {
         match self {
             Skipped::Approval { other } => format!("its versions need an approval, and what {other} holds is not the approval of this computer: azproxy site approve {host} FILE.sdt --network {network}, then azproxy deploy FILE.sdt --network {network}"),
+            Skipped::ForeignLink { from, publisher } => {
+                let whose = publisher.as_ref().map_or_else(|| "and does not say which one".to_string(), |key| format!("of {}, which is not your key and which you did not approve for {host}", crate::changes::publisher(key)));
+                format!("{from} follows a public link {whose}. With the link that you know to be right: azproxy follow LINK --site {host} --network {network}")
+            }
             Skipped::PlaceOfDrive { from, object } => format!("{from} follows {object}, a place of a drive: connect the new server to it with azproxy connect"),
             Skipped::OtherBuild { from, version } => format!("version {version} is live on {from}, and the build of it is not on this computer: azproxy deploy FOLDER --site {host} --network {network}"),
             Skipped::NoBuild { from, version } => format!("version {version} is live on {from}, and this computer keeps no build of {host}: azproxy deploy FOLDER --site {host} --network {network}"),
@@ -80,7 +88,7 @@ impl Skipped {
         match self {
             Skipped::NowhereLive | Skipped::TakenAway { .. } => End::Done,
             Skipped::NoteUnread { .. } => End::NotKnown,
-            Skipped::Approval { .. } | Skipped::PlaceOfDrive { .. } | Skipped::OtherBuild { .. } | Skipped::NoBuild { .. } | Skipped::TooMany => End::NotDone,
+            Skipped::Approval { .. } | Skipped::ForeignLink { .. } | Skipped::PlaceOfDrive { .. } | Skipped::OtherBuild { .. } | Skipped::NoBuild { .. } | Skipped::TooMany => End::NotDone,
         }
     }
 }
@@ -130,10 +138,10 @@ pub fn unread(listing: &Listing, new: &str) -> Vec<(String, String)> {
 }
 
 /// The plan for the server `new` of a network. `kept` gives, for a host, the build file of this computer and its root (64 hexadecimal digits).
-/// `approved` gives the approval of a host that this computer signed, as [`crate::approval::word_of`] writes it. `spreads` says whether the
-/// servers of the network know the host as a site of it.
+/// `approved` gives the approval of a host that this computer signed, as [`crate::approval::word_of`] writes it. `ours` says whether a publisher is one of
+/// the owner for a host ([`crate::approval::is_ours`]). `spreads` says whether the servers of the network know the host as a site of it.
 #[must_use]
-pub fn plan(listing: &Listing, new: &str, kept: &dyn Fn(&str) -> Option<(PathBuf, String)>, approved: &dyn Fn(&str) -> Option<String>, spreads: &dyn Fn(&str) -> bool) -> Vec<Step> {
+pub fn plan(listing: &Listing, new: &str, kept: &dyn Fn(&str) -> Option<(PathBuf, String)>, approved: &dyn Fn(&str) -> Option<String>, ours: &dyn Fn(&str, &[u8; 32]) -> bool, spreads: &dyn Fn(&str) -> bool) -> Vec<Step> {
     let on_new = |host: &str| -> Option<SiteInfo> { listing.proxies.iter().find(|proxy| proxy.proxy == new)?.sites.as_ref().ok()?.iter().find(|site| site.host == host).cloned() };
     let mut steps: Vec<Step> = Vec::new();
     let mut silent: Vec<String> = Vec::new();
@@ -154,8 +162,8 @@ pub fn plan(listing: &Listing, new: &str, kept: &dyn Fn(&str) -> Option<(PathBuf
             // What another server says is never signed: a server that lies would have its approval on the new one.
             // Every server is asked, because one of them may have missed the record.
             let held: Vec<(&str, &String)> = listing.proxies.iter().filter(|proxy| proxy.proxy != new).filter_map(|proxy| Some((proxy.proxy.as_str(), proxy.sites.as_ref().ok()?.iter().find(|site| site.host == host)?.approval.as_ref()?))).collect();
-            let ours = approved(&host);
-            let other = held.iter().find(|(_, word)| Some(*word) != ours.as_ref()).map(|(name, _)| *name).or_else(|| (ours.is_some() && held.is_empty()).then_some(proxy.proxy.as_str()));
+            let signed = approved(&host);
+            let other = held.iter().find(|(_, word)| Some(*word) != signed.as_ref()).map(|(name, _)| *name).or_else(|| (signed.is_some() && held.is_empty()).then_some(proxy.proxy.as_str()));
             if let Some(other) = other {
                 let why = Skipped::Approval { other: other.to_string() };
                 steps.push(Step::Skip { host, why });
@@ -178,7 +186,12 @@ pub fn plan(listing: &Listing, new: &str, kept: &dyn Fn(&str) -> Option<(PathBuf
                 continue;
             }
             let step = match (&site.follows, kept(&host)) {
-                (Some(link), _) if link.starts_with("https://") || link.starts_with("http://") => Step::Follow { host, link: link.clone(), from },
+                // The new server takes what the publisher in the link signed, and shows it under the name of the site.
+                (Some(link), _) if link.is_empty() || link.contains("://") => match crate::link::parse_pinned(link) {
+                    Ok((_, publisher)) if ours(&host, &publisher) => Step::Follow { host, link: link.clone(), from },
+                    Ok((_, publisher)) => Step::Skip { host, why: Skipped::ForeignLink { from, publisher: Some(publisher) } },
+                    Err(_) => Step::Skip { host, why: Skipped::ForeignLink { from, publisher: None } },
+                },
                 (Some(object), _) => Step::Skip { why: Skipped::PlaceOfDrive { from, object: object.clone() }, host },
                 (None, Some((file, root))) if root == live.root => {
                     let put = match address_in(listing, new, &host) {

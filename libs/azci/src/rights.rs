@@ -731,7 +731,7 @@ pub fn kinds_of_job(workflow: &Workflow, key: &str, root: &Path) -> Result<Kinds
     let read = |path: &str| {
         let path = Path::new(path.trim_start_matches("./"));
         let inside = path.components().all(|part| matches!(part, std::path::Component::Normal(_)));
-        if inside { crate::fsio::read_text_capped(&root.join(path), LARGEST_SCRIPT).ok() } else { None }
+        if inside { crate::step_read::text_inside(root, path.to_str()?, LARGEST_SCRIPT) } else { None }
     };
     for job in workflow.jobs.iter().filter(|job| job.key == key) {
         labels(&job.runs_on, &mut kinds);

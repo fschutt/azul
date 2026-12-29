@@ -82,8 +82,8 @@ fn user32() -> Option<&'static User32> {
     static USER32: OnceLock<Option<User32>> = OnceLock::new();
     USER32
         .get_or_init(|| unsafe {
-            let user = libloading::Library::new("user32.dll").ok()?;
-            let kernel = libloading::Library::new("kernel32.dll").ok()?;
+            let user = crate::desktop::system_library("user32.dll").ok()?;
+            let kernel = crate::desktop::system_library("kernel32.dll").ok()?;
             let fns = User32 {
                 register_hot_key: *user
                     .get::<unsafe extern "system" fn(Hwnd, i32, u32, u32) -> i32>(

@@ -140,7 +140,7 @@ pub fn programs(root: &Path, path: &str) -> BTreeSet<String> {
         if seen.len() >= MOST_FILES || !seen.insert(file.clone()) {
             continue;
         }
-        let Ok(text) = crate::fsio::read_text_capped(&root.join(&file), LARGEST) else { continue };
+        let Some(text) = crate::step_read::text_inside(root, &file.to_string_lossy(), LARGEST) else { continue };
         if file.extension().is_some_and(|e| e == "sh") {
             out.extend(shell::commands(&text, Shell::Bash).into_iter().filter(|c| c.kind == Kind::Program).map(|c| shell::program_base(&c.program).to_string()));
             continue;

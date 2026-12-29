@@ -18,7 +18,7 @@ use std::{
 use azul_storage::{ops::list_all, ByteRange, Drive, DriveError, ListPage, ListRequest, ObjectInfo, Precondition};
 
 use crate::{
-    documents::{is_snapshot_name, note_name, Document, Writer, LINE_FILE_MAX, NOTES_MAX, NOTE_FILE_MAX},
+    documents::{is_snapshot_name, key_in, note_name, Document, KeyId, Writer, LINE_FILE_MAX, NOTES_MAX, NOTE_FILE_MAX},
     util::{create, denied, hex, invalid, unhex, Result},
 };
 
@@ -33,6 +33,30 @@ const WORD_FOR: Duration = Duration::from_secs(180);
 /// The most guests a desk keeps the budget of.
 const GUESTS_MAX: usize = 256;
 
+/// Which key of the document a question is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhichKey {
+    /// The one that is written under now. The guest does not know its number yet: that follows from the signed lists, which are asked for in the same moment.
+    Newest,
+    Number(KeyId),
+}
+
+impl WhichKey {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            WhichKey::Newest => &[],
+            WhichKey::Number(id) => id,
+        }
+    }
+
+    fn of_bytes(bytes: &[u8]) -> Option<WhichKey> {
+        if bytes.is_empty() {
+            return Some(WhichKey::Newest);
+        }
+        bytes.try_into().ok().map(WhichKey::Number)
+    }
+}
+
 /// What a guest may ask for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Question {
@@ -40,10 +64,10 @@ pub enum Question {
     People(u64),
     /// An entry of the chain of the space.
     Chain(u64),
-    /// A key of the document, as it is signed.
-    Key(u32),
+    /// The file for guests with a key of the document, as it is signed.
+    Key(WhichKey),
     /// The same key for the link of whoever asks.
-    LinkKey(u32),
+    LinkKey(WhichKey),
     Line(u64),
     /// The names of the snapshots.
     Snapshots,
@@ -83,8 +107,8 @@ impl Question {
         let (kind, number, rest): (u8, u64, &[u8]) = match self {
             Question::People(n) => (1, *n, &[]),
             Question::Chain(n) => (2, *n, &[]),
-            Question::Key(n) => (3, u64::from(*n), &[]),
-            Question::LinkKey(n) => (4, u64::from(*n), &[]),
+            Question::Key(which) => (3, 0, which.bytes()),
+            Question::LinkKey(which) => (4, 0, which.bytes()),
             Question::Line(n) => (5, *n, &[]),
             Question::Snapshots => (6, 0, &[]),
             Question::Snapshot(name) => (7, 0, name.as_bytes()),
@@ -111,12 +135,11 @@ impl Question {
         let (number, rest) = rest.split_first_chunk::<8>()?;
         let (from, rest) = rest.split_first_chunk::<8>()?;
         let (n, from) = (u64::from_le_bytes(*number), u64::from_le_bytes(*from));
-        let small = u32::try_from(n).ok();
         let question = match kind {
             1 => Question::People(n),
             2 => Question::Chain(n),
-            3 => Question::Key(small?),
-            4 => Question::LinkKey(small?),
+            3 => Question::Key(WhichKey::of_bytes(rest)?),
+            4 => Question::LinkKey(WhichKey::of_bytes(rest)?),
             5 => Question::Line(n),
             6 => Question::Snapshots,
             7 => Question::Snapshot(std::str::from_utf8(rest).ok().filter(|name| is_snapshot_name(name))?.to_string()),
@@ -127,7 +150,7 @@ impl Question {
             12 => Question::SayGone,
             _ => return None,
         };
-        let has_rest = matches!(question, Question::Snapshot(_) | Question::Note(_));
+        let has_rest = matches!(question, Question::Snapshot(_) | Question::Note(_) | Question::Key(_) | Question::LinkKey(_));
         (has_rest || rest.is_empty()).then_some((question, from))
     }
 }
@@ -276,11 +299,18 @@ impl Desk {
         let key = match question {
             Question::People(n) => format!("people/{n:012}.json"),
             Question::Chain(n) => format!("s/{}/c/{n:012}.json", hex(self.doc.space_id().as_bytes())),
-            Question::Key(n) => folder(&self.doc, &format!("k/{n:08}.json")),
-            Question::LinkKey(n) => match by {
-                Writer::Link { link, .. } => folder(&self.doc, &format!("k/{n:08}-{}.box", hex(link))),
-                Writer::Device(_) => return Ok(Answer::Refused),
-            },
+            Question::Key(which) | Question::LinkKey(which) => {
+                let id = match which {
+                    WhichKey::Number(id) => Some(*id),
+                    WhichKey::Newest => self.doc.newest_key(),
+                };
+                let Some(id) = id else { return Ok(Answer::Nothing) };
+                match (question, by) {
+                    (Question::LinkKey(_), Writer::Link { link, .. }) => folder(&self.doc, &format!("k/{}-{}.box", hex(&id), hex(link))),
+                    (Question::LinkKey(_), Writer::Device(_)) => return Ok(Answer::Refused),
+                    _ => folder(&self.doc, &format!("k/{}.json", hex(&id))),
+                }
+            }
             Question::Line(n) => folder(&self.doc, &format!("l/{n:012}.rec")),
             Question::Snapshot(name) if is_snapshot_name(name) => folder(&self.doc, &format!("n/{name}")),
             Question::Snapshot(_) => return Ok(Answer::Refused),
@@ -358,22 +388,35 @@ pub type Ask = std::sync::Arc<dyn Fn(&Question, u64) -> Result<Answer> + Send + 
 
 /// So many things of each kind are asked for at once when a document is opened.
 const EARLY: u64 = 6;
+/// So many entries of a list are asked for at once while it is read.
+const AHEAD: u64 = 12;
 /// The most bytes of an entry of the lists or of a key that is taken along.
 const EARLY_MAX: u64 = 1 << 20;
 /// How long an answer that came early counts.
 const EARLY_FOR: Duration = Duration::from_secs(2);
 
-/// Answers that came before they were needed: `None` for a thing that is not there.
-type Early = Vec<(Question, Option<Vec<u8>>)>;
+/// An answer that came before it was needed.
+struct Early {
+    question: Question,
+    /// `None` for a thing that is not there.
+    file: Option<Vec<u8>>,
+    at: Instant,
+}
+
+impl Early {
+    fn is_fresh(&self) -> bool {
+        self.at.elapsed() < EARLY_FOR
+    }
+}
 
 /// The folder of a document on somebody else's device, as a drive.
 pub struct FarFolder {
     space: [u8; 16],
     folder: [u8; 16],
     ask: Ask,
-    /// A document is opened by reading one small file after the other, and each would be a way to the other device
-    /// and back: the first question takes the next ones along. Each answer is used once.
-    early: Mutex<Option<(Instant, Early)>>,
+    /// A document is opened by reading one small file after the other, and each would be a way to the other device and back. So the first question takes the
+    /// next ones along, and an entry of a list the ones behind it. Example: a list of 30 entries takes 3 ways and not 30. `None` before the first question.
+    early: Mutex<Option<Vec<Early>>>,
 }
 
 impl std::fmt::Debug for FarFolder {
@@ -393,32 +436,66 @@ impl FarFolder {
         Ok(FarFolder { space: ticket.space, folder: ticket.folder, ask, early: Mutex::new(None) })
     }
 
-    /// The answer to `question` that came early.
+    /// The answer to `question` that came early. It counts for a moment ([`EARLY_FOR`]), also when the same file is read again.
     fn early(&self, question: &Question) -> Option<Option<Vec<u8>>> {
         if !matches!(question, Question::People(_) | Question::Chain(_) | Question::Key(_) | Question::LinkKey(_) | Question::Line(_)) {
             return None;
         }
         let mut early = self.early.lock().unwrap_or_else(PoisonError::into_inner);
-        let (_, there) = early.get_or_insert_with(|| {
-            let few = |from: u64| from..from + EARLY;
-            let mut all: Vec<Question> = few(0).map(Question::People).chain(few(0).map(Question::Chain)).collect();
-            all.extend((1..=3).flat_map(|n| [Question::Key(n), Question::LinkKey(n)]));
-            all.extend(few(1).map(Question::Line));
-            let most = |q: &Question| if matches!(q, Question::Line(_)) { LINE_FILE_MAX } else { EARLY_MAX };
-            let answers = std::thread::scope(|scope| {
-                let all: Vec<_> = all.iter().map(|q| scope.spawn(move || self.all("early", q, most(q)))).collect();
-                all.into_iter().map(|t| t.join().ok()).collect::<Vec<_>>()
-            });
-            let there = all.into_iter().zip(answers).filter_map(|(question, answer)| match answer {
-                Some(Ok(bytes)) => Some((question, Some(bytes))),
-                Some(Err(DriveError::NotFound { .. })) => Some((question, None)),
-                _ => None,
-            });
-            (Instant::now(), there.collect())
+        let there = match early.as_mut() {
+            Some(there) => {
+                there.retain(Early::is_fresh);
+                there
+            }
+            None => {
+                let few = |from: u64| from..from + EARLY;
+                let mut all: Vec<Question> = few(0).map(Question::People).chain(few(0).map(Question::Chain)).collect();
+                all.extend([Question::Key(WhichKey::Newest), Question::LinkKey(WhichKey::Newest)]);
+                all.extend(few(1).map(Question::Line));
+                early.insert(self.with_number(self.at_once(all)))
+            }
+        };
+        let answer = |there: &[Early]| there.iter().find(|early| early.question == *question).map(|early| early.file.clone());
+        if answer(there).is_none() {
+            // The entry before this one was read just now: the list is being read, and there may be many more.
+            let is_read = |before: &Question| there.iter().any(|early| early.question == *before && early.file.is_some());
+            let more: Vec<Question> = match question {
+                Question::People(n) if *n > 0 && is_read(&Question::People(n - 1)) => (*n..n + AHEAD).map(Question::People).collect(),
+                Question::Chain(n) if *n > 0 && is_read(&Question::Chain(n - 1)) => (*n..n + AHEAD).map(Question::Chain).collect(),
+                _ => Vec::new(),
+            };
+            there.extend(self.at_once(more));
+        }
+        answer(there)
+    }
+
+    /// Asks all of this at the same time. What got no answer is not among the answers and is asked again when it is needed.
+    fn at_once(&self, all: Vec<Question>) -> Vec<Early> {
+        let most = |q: &Question| if matches!(q, Question::Line(_)) { LINE_FILE_MAX } else { EARLY_MAX };
+        let answers = std::thread::scope(|scope| {
+            let all: Vec<_> = all.iter().map(|q| scope.spawn(move || self.all("early", q, most(q)))).collect();
+            all.into_iter().map(|t| t.join().ok()).collect::<Vec<_>>()
         });
-        let at = there.iter().position(|(q, _)| q == question)?;
-        let answer = there.swap_remove(at).1;
-        early.as_ref().is_some_and(|(at, _)| at.elapsed() < EARLY_FOR).then_some(answer)
+        let there = all.into_iter().zip(answers).filter_map(|(question, answer)| match answer {
+            Some(Ok(bytes)) => Some((question, Some(bytes))),
+            Some(Err(DriveError::NotFound { .. })) => Some((question, None)),
+            _ => None,
+        });
+        there.map(|(question, file)| Early { question, file, at: Instant::now() }).collect()
+    }
+
+    /// The same answers, and those about the newest key under its number: it is in the file with the key, and it is what the document asks for next.
+    fn with_number(&self, mut there: Vec<Early>) -> Vec<Early> {
+        let number = there.iter().find_map(|early| match (&early.question, &early.file) {
+            (Question::Key(WhichKey::Newest), Some(file)) => key_in(&self.space, &self.folder, file),
+            _ => None,
+        });
+        for early in &mut there {
+            if let (Question::Key(which) | Question::LinkKey(which), Some(number)) = (&mut early.question, number) {
+                *which = WhichKey::Number(number);
+            }
+        }
+        there
     }
 
     /// The question for the object `key`; `None`: this folder has no such name.
@@ -437,10 +514,14 @@ impl FarFolder {
         let rest = rest.strip_prefix(&format!("d/{}/", hex(&self.folder)))?;
         let (kind, name) = rest.split_once('/')?;
         match kind {
-            "k" => match name.split_once('-') {
-                None => number(name, 8, ".json").and_then(|n| u32::try_from(n).ok()).map(Question::Key),
-                Some((n, _)) => number(n, 8, "").and_then(|n| u32::try_from(n).ok()).map(Question::LinkKey),
-            },
+            "k" => {
+                let id = |text: &str| unhex::<16>("a key", text).ok().map(WhichKey::Number);
+                match (name.strip_suffix(".json"), name.split_once('-')) {
+                    (Some(name), _) => id(name).map(Question::Key),
+                    (None, Some((name, _))) => id(name).map(Question::LinkKey),
+                    (None, None) => None,
+                }
+            }
             "l" => number(name, 12, ".rec").map(Question::Line),
             "n" => is_snapshot_name(name).then(|| Question::Snapshot(name.to_string())),
             "h" => unhex::<16>("a word", name).ok().map(Question::Note),
@@ -465,7 +546,14 @@ impl FarFolder {
     }
 
     fn write(&self, key: &str, bytes: &[u8]) -> Result<bool> {
-        match (self.ask)(&self.put_question(key, bytes)?, 0)? {
+        let question = self.put_question(key, bytes)?;
+        if matches!(question, Question::AddLine(..)) {
+            // What was not there a moment ago is there now.
+            if let Some(there) = self.early.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+                there.retain(|early| !matches!(early.question, Question::Line(_)));
+            }
+        }
+        match (self.ask)(&question, 0)? {
             Answer::Done => Ok(true),
             Answer::Taken => Ok(false),
             Answer::Later => Err(DriveError::Transport(String::from("too much at once"))),

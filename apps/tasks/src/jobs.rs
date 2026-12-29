@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
 };
 
-use azul::{prelude::*, url::Url};
+use azul::prelude::*;
 use azul_appkit::arrive::{self, Refusal};
 use azul_pim::{lookout, shared_files::Stamp, task_merge, task_sync};
 use azul_storage::{watcher::Watcher, Drive, DriveError};
@@ -127,7 +127,7 @@ fn run(drive: &dyn Drive, job: Job) -> Outcome {
         Job::Open { key, dir } => Outcome::Opened(
             store::fetch_file(drive, &key, &dir)
                 .map_err(|e| e.to_string())
-                .and_then(|path| open_with_os(&path).map(|()| path)),
+                .and_then(|path| azul_appkit::files::open_file(&path).map(|()| path)),
         ),
         Job::MoveFiles(moves) => Outcome::Files(moves.iter().try_fold(0, |n, (from, to)| {
             store::move_files(drive, from, to).map(|m| n + m)
@@ -141,36 +141,6 @@ fn run(drive: &dyn Drive, job: Job) -> Outcome {
             let result = arrive::read_text(&path, MAX_IMPORT_BYTES).map(|file| file.text);
             Outcome::ImportRead { path, result }
         }
-    }
-}
-
-/// `file:///...` of a local path. The twin of AzDrive's `browse::file_url` (named in the
-/// report: it belongs in azlin-storage, next to `uri_encode`).
-fn file_url(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    let bytes = text.as_bytes();
-    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
-        return format!(
-            "file:///{}{}",
-            &text[..2],
-            azul_storage::sigv4::uri_encode(&text[2..], false)
-        );
-    }
-    let absolute = if text.starts_with('/') {
-        text
-    } else {
-        format!("/{text}")
-    };
-    format!("file://{}", azul_storage::sigv4::uri_encode(&absolute, false))
-}
-
-/// Opens `path` with the OS's default app.
-fn open_with_os(path: &Path) -> Result<(), String> {
-    let url = file_url(path);
-    match Url::parse(url.as_str()).into_result() {
-        Ok(url) if url.open() => Ok(()),
-        Ok(_) => Err(format!("the system could not open {}", path.display())),
-        Err(e) => Err(format!("{url} is not a URL: {}", e.message.as_str())),
     }
 }
 
@@ -460,17 +430,4 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
 pub(crate) fn show_drafts(info: &mut CallbackInfo) {
     let revision = info.get_document_text_revision();
     info.mark_text_revision_synced(revision);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_local_path_becomes_a_file_url_with_its_spaces_encoded() {
-        assert_eq!(
-            file_url(Path::new("/tmp/AzTasks open/a b.pdf")),
-            "file:///tmp/AzTasks%20open/a%20b.pdf"
-        );
-    }
 }

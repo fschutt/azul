@@ -251,8 +251,11 @@ def windows_res(meta, version="", build="1", icons=None):
 
 def windows_link_args(res):
     """The linker settings of a release program on Windows: no console window opens with it, and it carries its icon and version. A program
-    that is used from a terminal writes to that terminal (libs/start-mode takes the console of the process that started it)."""
-    return ["-C", "link-arg=/SUBSYSTEM:WINDOWS", "-C", "link-arg=/ENTRY:mainCRTStartup", "-C", f"link-arg={res}"]
+    that is used from a terminal writes to that terminal (libs/start-mode takes the console of the process that started it).
+    /DEPENDENTLOADFLAG:0x800: Windows takes the libraries of the import list from System32 only, and not a `version.dll` that lies beside the
+    program in the Downloads folder (scripts/ci/windows_imports.py)."""
+    return ["-C", "link-arg=/SUBSYSTEM:WINDOWS", "-C", "link-arg=/ENTRY:mainCRTStartup", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800", "-C",
+            f"link-arg={res}"]
 
 
 # ---------------------------------------------------------------------------------------------

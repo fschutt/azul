@@ -7,7 +7,7 @@ type Flag = (&'static str, &'static str, &'static str);
 
 const JSON: Flag = ("--json", "", "print the answer as one JSON document");
 const NODE: Flag = ("--node", "NAME", "do it on that machine: this one, an ssh node, a member of the mesh or a forge node (see list)");
-const USE: Flag = ("--use", "PKG", "add a Wasmer package, for example python/python");
+const USE: Flag = ("--use", "FILE.webc", "add the programs of a Wasmer package, one file of this machine; --tool takes them from the tool store");
 const TOOL: Flag = ("--tool", "NAME", "add a program of the tool store; a patched one is named before it runs");
 const ENGINE: Flag = ("--engine", "E", "wasmer:cranelift (the default), wasmer:singlepass, wasmer:llvm or wasmer:v8");
 const SECRET: Flag = ("--secret", "NAME", "give the job the secret NAME as an environment variable, once for each secret");
@@ -137,7 +137,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("the pages of the workflow to your own servers", "azci run ci:push --pages-to home/www.example.org"),
             ("show the log until the job ends", "azci run --attach -- 'cargo test'"),
             ("a short job, answered in one call", "azci run --and-wait -- 'cargo test'"),
-            ("the job of a Python script", "azci run --use python/python -- 'python3 build.py'"),
+            ("the job of a Python script", "azci run --tool python -- 'python3 build.py'"),
         ],
         flags: &[
             JSON,
@@ -1377,7 +1377,7 @@ pub static COMMANDS: &[Cmd] = &[
         sentence: "Records what the steps of a file read and write, and says how much time starting them early would save.",
         usages: &[
             "azci trace record STEPS.txt --out DIR",
-            "azci trace record STEPS.txt --out DIR --overhead --use PKG --tool NAME --engine E",
+            "azci trace record STEPS.txt --out DIR --overhead --use FILE.webc --tool NAME --engine E",
             "azci trace replay DIR",
             "azci trace replay DIR -j 4 --ahead 2 --ignore TEXT --json",
             "azci trace static STEPS.txt",
@@ -1409,15 +1409,15 @@ pub static COMMANDS: &[Cmd] = &[
         ],
         sentence: "Runs the cases that guard azci against the Wasmer builds you name.",
         usages: &[
-            "azci regress run",
-            "azci regress run --engine W --stock W --candidate W --case ID --strict --json --keep",
-            "azci regress tools",
-            "azci regress tools --engine W --case ID --strict --json --keep",
-            "azci regress baseline --update --yes",
-            "azci regress baseline --update --yes --engine W --case ID",
+            "azci regress run --dir FOLDER",
+            "azci regress run --dir FOLDER --engine W --stock W --candidate W --case ID --strict --json --keep",
+            "azci regress tools --dir FOLDER",
+            "azci regress tools --dir FOLDER --engine W --case ID --strict --json --keep",
+            "azci regress baseline --update --yes --dir FOLDER",
+            "azci regress baseline --update --yes --dir FOLDER --engine W --case ID",
             "azci regress list",
         ],
-        examples: &[("the cases", "azci regress list"), ("one case against one engine", "azci regress run --engine ./wasmer --case smoke"), ("the tool smokes", "azci regress tools")],
+        examples: &[("the cases", "azci regress list"), ("one case against one engine", "azci regress run --dir regress --engine ./wasmer --case smoke"), ("the tool smokes", "azci regress tools --dir regress")],
         flags: &[
             ("--engine", "W", "the Wasmer to test (the default is AZCI_ENGINE_PATCHED, then AZCI_WASMER)"),
             ("--stock", "W", "the stock Wasmer (the default is AZCI_ENGINE_STOCK)"),
@@ -1428,7 +1428,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--keep", "", "keep the work folder"),
             ("--update", "", "with baseline: write the new baseline"),
             ("--yes", "", "with baseline: confirm"),
-            ("--dir", "FOLDER", "the folder of the cases (regress/cases)"),
+            ("--dir", "FOLDER", "the folder that holds cases/. Its scripts run as you. Without it azci shows the scripts of ./regress and starts none"),
             ("--work", "FOLDER", "the work folder"),
         ],
         notes: &["run prints one matrix: ok, REGRESSION, DROPPABLE, STILL-NEEDED or SKIP for each case, and exits with 1 on a REGRESSION. baseline --update is the way to change baseline.toml."],

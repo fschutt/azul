@@ -89,6 +89,7 @@ pub mod quarantine;
 // What a drive synced by name cannot keep in its own index: times, executable bits, deletes.
 pub mod record;
 pub mod remote;
+mod repositories;
 pub mod retry;
 pub mod root;
 pub mod rules;
@@ -3775,10 +3776,18 @@ fn align_folders(
         ));
     }
     if !found.here.is_empty() {
-        if backup || !moves_fit(&present_here(scan), &found.here) {
+        let present = present_here(scan);
+        if backup || !moves_fit(&present, &found.here) {
             report.notes.push(String::from(
                 "a folder renamed on the drive cannot be renamed here (its new name is taken); \
                  its files follow one by one",
+            ));
+            return none();
+        }
+        if repositories::appear(&present, &found.here) {
+            report.notes.push(String::from(
+                "a folder renamed on the drive is not renamed here: git would take the folder around \
+                 it for a repository; its files follow one by one",
             ));
             return none();
         }
@@ -5117,6 +5126,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
         hooks.observe_plan(&mut actions, &readable, base, &mut report.problems);
         // The conflicts that are left make their copies: those names are asked of this disk now.
         hold_unnameable_copies(&mut actions, &names::Policy::here(volume), &mut report);
+        repositories::hold(&mut actions, &present_here(&scan), &readable, &mut report);
         // The deletes the user confirmed in this pass: the keys the question named, when the
         // answer given is for exactly them (S8 - an answer is for the question it was given to,
         // not for whatever a later pass finds).

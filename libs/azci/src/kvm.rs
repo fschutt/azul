@@ -386,7 +386,7 @@ fn in_group_of(_: &Path, _: &str) -> Option<bool> {
 
 /// The two lines `azci __facts` adds: a node says whether it can take a job that needs `/dev/kvm`.
 pub fn facts_lines(probe: &Probe) -> String {
-    format!("kvm={}\nkvm_why={}\n", if probe.usable { "yes" } else { "no" }, probe.why)
+    format!("kvm={}\nkvm_why={}\n", if probe.usable { "yes" } else { "no" }, crate::textfmt::one_line(&probe.why, 300))
 }
 
 // ---------------------------------------------------------------------------------------------

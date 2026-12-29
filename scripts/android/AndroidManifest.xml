@@ -65,9 +65,14 @@
 
     <!-- The activity's theme (res/values*/azul_theme.xml): the window is the engine's own default colour per night
          mode, so the system's starting window is followed by that colour, not by the platform's default dark window
-         while the engine draws its first frame. -->
+         while the engine draws its first frame.
+
+         allowBackup and dataExtractionRules (res/xml/azul_data_rules.xml): Android's default copies the files and settings of an app into the
+         cloud account of the phone's owner. Mails, notes and the texts of planned notifications are such files. So both are off for every app. -->
     <application
         android:label="@LABEL@"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/azul_data_rules"
         android:theme="@style/AzulTheme"
         android:enableOnBackInvokedCallback="true"
         @ICON_ATTR@

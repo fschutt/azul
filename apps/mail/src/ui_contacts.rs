@@ -366,7 +366,7 @@ extern "C" fn on_person(mut data: RefAny, mut info: CallbackInfo) -> Update {
 /// The contact's file in the app the system opens vCards with: AzContacts registers for them.
 fn open_file(data_root: &Path, uid: &str) -> Result<(), String> {
     let path = azul_appkit::data::local_path(data_root, &files::contact_key(uid));
-    azul_appkit::files::open_external(&path.to_string_lossy())
+    azul_appkit::files::open_file(&path)
 }
 
 #[cfg(test)]

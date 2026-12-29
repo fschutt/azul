@@ -5,9 +5,9 @@
 //!
 //! * The runtime, one library: `libazul_localai_candle.so` (Linux, Android), `libazul_localai_candle.dylib` (macOS, iOS) or
 //!   `azul_localai_candle.dll` (Windows). It is built from `libs/localai-candle` (`scripts/ci/localai_runtime.sh`) and ships
-//!   with the app: in the archive of a desktop app next to the program, in `lib/<abi>/` of an Android app, in `Frameworks/` of an iOS app.
-//!   It is looked for in the variable [`RUNTIME_VAR`], next to the executable, in `Frameworks/` next to the executable, in `runtime/` of
-//!   the models folder and, on Android, in the library folder of the app (the loader finds it by its name).
+//!   with the app: in the archive of a desktop app in `runtime/` next to the program, in a macOS `.app` next to the program, in `lib/<abi>/` of
+//!   an Android app, in `Frameworks/` of an iOS app. It is looked for in the variable [`RUNTIME_VAR`], in those places, in `runtime/` of the
+//!   models folder and, on Android, in the library folder of the app (the loader finds it by its name).
 //! * The writers (Qwen3 0.6B, 1.7B, 4B): the Download button of the On-device AI page. The files are pinned in the catalog.
 //! * The Kev classifier: [`KEV_0_6B_GGUF`]. It has a Download button once `catalog::KEV_GGUF_URL` names where it is. It is made from the
 //!   public adapter and the public base model by `scripts/publish_model.sh`; a file that was made or fetched by hand is installed with
@@ -36,7 +36,7 @@ use crate::{
 
 /// The variable that names the runtime library (a path to the file), before any other place.
 pub const RUNTIME_VAR: &str = "AZLIN_LOCALAI_RUNTIME";
-/// The folder of the models folder where the runtime may be.
+/// The folder where the runtime is: next to the program of a Windows or Linux app, and in the models folder.
 pub const RUNTIME_DIR: &str = "runtime";
 /// The folder next to the executable where an iOS app keeps the libraries it ships (the system only loads code from there).
 pub const FRAMEWORKS_DIR: &str = "Frameworks";
@@ -58,8 +58,12 @@ pub const fn runtime_file_name() -> &'static str {
     }
 }
 
-/// The places the runtime is looked for, in order: the variable, the folder of the executable, `Frameworks/` next to the executable,
-/// `runtime/` of the models folder. (An Android app has one more place that is no file path: [`ANDROID_LIBRARY_FOLDER`].)
+/// The places the runtime is looked for, in order: the variable, the folder of the executable inside a macOS `.app`, else `runtime/` next to the
+/// executable, `Frameworks/` next to the executable, `runtime/` of the models folder. (An Android app has one more place that is no file path:
+/// [`ANDROID_LIBRARY_FOLDER`].)
+///
+/// A library that lies loose beside the program is not taken: a program that was started from the Downloads folder would run one that a web page
+/// saved there. A web page cannot save into a folder of its own choice.
 #[must_use]
 pub fn runtime_candidates(var: Option<&str>, exe_dir: Option<&Path>, models_root: &Path) -> Vec<PathBuf> {
     let mut places = Vec::new();
@@ -67,7 +71,8 @@ pub fn runtime_candidates(var: Option<&str>, exe_dir: Option<&Path>, models_root
         places.push(PathBuf::from(path));
     }
     if let Some(dir) = exe_dir {
-        places.push(dir.join(runtime_file_name()));
+        let is_in_app = dir.ends_with("Contents/MacOS");
+        places.push(if is_in_app { dir.to_path_buf() } else { dir.join(RUNTIME_DIR) }.join(runtime_file_name()));
         places.push(dir.join(FRAMEWORKS_DIR).join(runtime_file_name()));
     }
     places.push(models_root.join(RUNTIME_DIR).join(runtime_file_name()));

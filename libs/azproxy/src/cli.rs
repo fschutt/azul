@@ -2365,8 +2365,10 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
         say(out, &format!("{server} did not say which sites it has, so one that only {server} has is not brought to {new}: {why}\n"))?;
         whole = whole.and(End::NotKnown);
     }
-    let spreads = tell_listing(env, home, &listing, network, new, err);
-    for step in crate::bring::plan(&listing, new, &kept, &|host| approved(host).map(|build| crate::approval::word_of(&build)), &|host| spreads.iter().any(|told| told == host)) {
+    let own = home.owner_keys(false).ok().map(|keys| keys.publisher());
+    let ours = |host: &str, publisher: &[u8; 32]| crate::approval::is_ours(publisher, own.as_ref(), approved(host).as_ref());
+    let spreads = tell_listing(env, home, &listing, network, new, own.as_ref(), err);
+    for step in crate::bring::plan(&listing, new, &kept, &|host| approved(host).map(|build| crate::approval::word_of(&build)), &ours, &|host| spreads.iter().any(|told| told == host)) {
         // What the commands inside say goes to the error output only when the step fails.
         let mut quiet: Vec<u8> = Vec::new();
         let scoped = args::parse(deploy, &["--proxy".to_string(), new.to_string()])?;
@@ -2541,12 +2543,11 @@ fn leave_out_gone(home: &Home, listing: &mut sitelist::Listing, network: &str, n
 
 /// Signs the sites of `listing` that the servers of `network` do not know as sites of the network (they were put there by an earlier azproxy).
 /// A server that joins takes them from the others then. Only sites that this computer deployed to `network` ([`folders::of_network`]) and whose
-/// publisher is the key of this computer, or the one that it approved: what a server says about its sites and their publishers is not signed,
+/// publisher is the key of this computer (`own`), or the one that it approved: what a server says about its sites and their publishers is not signed,
 /// and a site that the owner gave to one server stays there. The mode is the one that this computer noted. Returns the hosts that the servers know.
 #[cfg(feature = "install")]
-fn tell_listing(env: &Env, home: &Home, listing: &sitelist::Listing, network: &str, new: &str, err: &mut dyn Write) -> Vec<String> {
+fn tell_listing(env: &Env, home: &Home, listing: &sitelist::Listing, network: &str, new: &str, own: Option<&[u8; 32]>, err: &mut dyn Write) -> Vec<String> {
     let mut known: Vec<String> = Vec::new();
-    let own = home.owner_keys(false).ok().map(|keys| keys.publisher());
     let Ok(members) = home.network(network).map(|network| network.members) else { return known };
     let ours = match folders::of_network(home, network) {
         Ok(ours) => ours,
@@ -2568,7 +2569,7 @@ fn tell_listing(env: &Env, home: &Home, listing: &sitelist::Listing, network: &s
         };
         let approval = crate::approval::remembered(home, &site.host);
         let publisher = site.publisher.as_deref().and_then(azlin_sdt::text::unhex::<32>);
-        let Some(publisher) = publisher.filter(|key| Some(*key) == own || approval.as_ref().is_some_and(|build| build.publisher == *key)) else { continue };
+        let Some(publisher) = publisher.filter(|key| crate::approval::is_ours(key, own, approval.as_ref())) else { continue };
         if there {
             known.push(site.host.clone());
             continue;

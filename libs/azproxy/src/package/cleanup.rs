@@ -10,10 +10,15 @@
 //! 4. After it: the reflog and gc, the force push as a command (never run), and that every other clone must be cloned again.
 //!
 //! `--fix-history` writes the same commands into `.azproxy/fix-history.sh` for review. Nothing here runs any of them.
+//!
+//! A person copies these commands or runs the script, and the names in them were chosen by the authors of the repository. In a command a name
+//! stands in single quotes ([`sh`]). In a comment a line end in a name would end the comment, and the rest of the name would be a command: there
+//! it is written out ([`visible_line`]).
 
 use std::path::{Path, PathBuf};
 
 use azdrive_cli::tools::{exit::Failure, perm};
+use azlin_sdt::text::visible_line;
 
 use super::secrets::{Finding, Values};
 
@@ -151,7 +156,7 @@ pub fn plan(input: &Input<'_>) -> Result<Plan, Failure> {
     let tree: Vec<&Finding> = input.findings.iter().copied().filter(|finding| finding.commit.is_none()).collect();
     let past: Vec<&Finding> = input.findings.iter().copied().filter(|finding| finding.commit.is_some()).collect();
     let mut text = format!("Clean-up of {repo}: {} secrets that look live, {} of them in the history. Nothing here was run.\n", input.findings.len(), past.len());
-    let mut script = format!("#!/bin/sh\n# Written by azproxy package for {repo}. Read it first: azproxy never runs it.\n# The steps that need a person (rotation, the edit of the code) are comments.\nset -eu\necho 'Read this file first, then delete this line and the next one.' >&2\nexit 1\n");
+    let mut script = format!("#!/bin/sh\n# Written by azproxy package for {}. Read it first: azproxy never runs it.\n# The steps that need a person (rotation, the edit of the code) are comments.\nset -eu\necho 'Read this file first, then delete this line and the next one.' >&2\nexit 1\n", visible_line(&repo));
 
     // 1. Rotate.
     text.push_str("\n1. Rotate first. Rewriting the history does not un-leak a secret that was pushed: whoever cloned, forked or fetched the\n   repository keeps the old value. Make a new one and revoke the old one:\n");
@@ -162,7 +167,7 @@ pub fn plan(input: &Input<'_>) -> Result<Plan, Failure> {
         }
     }
     for kind in &kinds {
-        let places: Vec<String> = input.findings.iter().filter(|finding| finding.kind == *kind).take(4).map(|finding| finding.place()).collect();
+        let places: Vec<String> = input.findings.iter().filter(|finding| finding.kind == *kind).take(4).map(|finding| visible_line(&finding.place())).collect();
         let more = input.findings.iter().filter(|finding| finding.kind == *kind).count().saturating_sub(places.len());
         let line = format!("   - {kind} ({}{}): {}\n", places.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }, rotation(kind));
         text.push_str(&line);
@@ -184,7 +189,7 @@ pub fn plan(input: &Input<'_>) -> Result<Plan, Failure> {
                 continue;
             }
             let name = secret_name(finding.kind);
-            let line = format!("   # {}:{} ({}): read it with getenv('{name}') instead of the value, or delete the line\n", finding.path, finding.line, finding.kind);
+            let line = format!("   # {}:{} ({}): read it with getenv('{name}') instead of the value, or delete the line\n", visible_line(&finding.path), finding.line, finding.kind);
             text.push_str(&line);
             script.push_str(&format!("#{}", &line[4..]));
             if !names.contains(&name) {
@@ -298,7 +303,7 @@ pub fn plan(input: &Input<'_>) -> Result<Plan, Failure> {
         }
 
         // 4. After it.
-        let url = input.remote.as_ref().map_or_else(|| "URL".to_string(), |(url, _)| sh(url));
+        let url = input.remote.as_ref().map_or_else(|| "URL".to_string(), |(url, _)| visible_line(&sh(url)));
         let mut after = String::from("\n4. After the rewrite, in the same folder:\n   git reflog expire --expire=now --all && git gc -q --prune=now --aggressive\n");
         after.push_str("   # Every branch and tag above was rewritten. The push replaces them at the remote. That is your decision; azproxy never runs it:\n");
         after.push_str(&format!("   git push --force --all {url} && git push --force --tags {url}\n"));

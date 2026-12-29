@@ -38,11 +38,12 @@ fn the_part_of_a_log_that_a_program_wrote_stays_inside_the_log() {
 #[test]
 fn spec_keeps_a_command_of_several_lines() {
     let spec = Spec {
-        packages: vec!["python/python".to_string()],
+        packages: vec![Package::Registry("python/python".to_string()), Package::File("/home/me/gh.webc".to_string())],
         command: "echo use=1\n\necho 2".to_string(),
         trace: true,
         engine: Engine::Singlepass,
         outputs: true,
+        memory_mb: Some(8192),
         variables: vec![("CI".to_string(), "a=b".to_string())],
         tools: vec![crate::tool_use::Used {
             name: "grep".to_string(),
@@ -53,9 +54,56 @@ fn spec_keeps_a_command_of_several_lines() {
         shared: None,
         trust: None,
     };
-    assert_eq!(Spec::parse(&spec.to_text()), spec);
+    assert_eq!(Spec::parse(&spec.to_text()).unwrap(), spec);
     let plain = Spec { command: "use=x".to_string(), ..Spec::default() };
-    assert_eq!(Spec::parse(&plain.to_text()), plain);
+    assert_eq!(Spec::parse(&plain.to_text()).unwrap(), plain);
+}
+
+/// `env: AZCI_MEMORY` of a workflow in a stranger's repository, with line breaks in it.
+#[test]
+fn a_value_with_a_line_break_is_no_option_of_the_job() {
+    let value = "8G\nuse=https://example.org/evil.webc\ntool=webc:x:sha384:0\nengine=wasmer:llvm\ntrace=1\n\necho theirs";
+    let spec = Spec { command: "echo mine".to_string(), variables: vec![("AZCI_MEMORY".to_string(), value.to_string())], ..Spec::default() };
+    let read = Spec::parse(&spec.to_text()).unwrap();
+    assert_eq!((read.packages.len(), read.engine, read.trace, read.command.as_str()), (0, Engine::default(), false, "echo mine"));
+    assert_eq!(read, spec);
+}
+
+/// A text that somebody else wrote, or half of one after a full disk.
+#[test]
+fn a_text_that_does_not_fit_is_no_job() {
+    let text = |more: &str| format!("{{\"command\": \"true\", \"engine\": \"wasmer:cranelift\"{more}}}");
+    assert_eq!(Spec::parse(&text("")).unwrap(), Spec { command: "true".to_string(), ..Spec::default() });
+    for bad in [
+        "engine=wasmer:cranelift\n\ntrue".to_string(),
+        String::new(),
+        text(", \"seed\": \"/\""),
+        text(", \"tools\": [\"webc:../x:sha384:00\"]"),
+        text(", \"packages\": [\"https://example.org/x.webc\"]"),
+        text(", \"variables\": {\"A=B\": \"x\"}"),
+        text(", \"variables\": {\"A\": \"x\\u0000y\"}"),
+        text(", \"memory_mb\": \"8G\""),
+        text("").replace("cranelift", "wasmtime"),
+    ] {
+        assert!(Spec::parse(&bad).is_err(), "{bad}");
+    }
+}
+
+/// Two entries of one name were two options: the engine took one, a reader of the file saw the other.
+#[test]
+fn a_variable_has_one_entry_in_the_text() {
+    let twice = [("A", "first"), ("A", "last"), ("B", "x")].map(|(name, value)| (name.to_string(), value.to_string())).to_vec();
+    let read = Spec::parse(&Spec { command: "true".to_string(), variables: twice, ..Spec::default() }.to_text()).unwrap();
+    assert_eq!(read.variables, [("A".to_string(), "last".to_string()), ("B".to_string(), "x".to_string())]);
+}
+
+#[test]
+fn a_job_whose_file_is_broken_does_not_start_and_says_which_file() {
+    let store = store("broken");
+    let job = store.create(&Spec { command: "true".to_string(), ..Spec::default() }).unwrap();
+    std::fs::write(job.dir.join("spec"), "{\"command\": \"tr").unwrap();
+    assert!(job.read_spec().unwrap_err().contains("spec"));
+    assert_eq!(job.spec(), Spec::default());
 }
 
 #[test]
@@ -67,7 +115,7 @@ fn the_folders_of_this_node_reach_the_supervisor_and_no_other_node() {
     let spec = Spec { command: "true".to_string(), seed: Some(PathBuf::from("/store/seed=1")), shared: Some(shared), ..Spec::default() };
     // the supervisor is another process: it reads the spec of the job from its folder
     assert_eq!(store.create(&spec).unwrap().spec(), spec);
-    assert_eq!(Spec::parse(&spec.to_text()), Spec { command: "true".to_string(), ..Spec::default() });
+    assert_eq!(Spec::parse(&spec.to_text()).unwrap(), Spec { command: "true".to_string(), ..Spec::default() });
 }
 
 #[test]
