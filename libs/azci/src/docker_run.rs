@@ -171,7 +171,11 @@ pub fn of_job(table: &Table, image: &str, options: &[String]) -> Result<(Vec<Str
 pub fn take_lines(work: &Path, file: &str) -> Vec<String> {
     let text = match step_read::file_if_there(work, file) {
         Ok(None) => return Vec::new(),
-        Ok(Some(open)) => open.text(64 << 10).unwrap_or_default(),
+        // a file that cannot be read, for example one with more than 64 KB, is a line that says so
+        Ok(Some(open)) => match open.text(64 << 10) {
+            Ok(text) => text,
+            Err(why) => why,
+        },
         Err(why) => return vec![why],
     };
     // drop: the next step has a file of its own
