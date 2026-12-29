@@ -9,7 +9,7 @@ use std::{
 
 use azlin_doc_sync::Line;
 use azlin_space_kit::{
-    documents::{Document, DocumentLine, FrameKeys, Here, KeyId, Lists, Right, State, Writer},
+    documents::{Document, DocumentLine, DocumentLinkInfo, FrameKeys, Here, KeyId, Lists, Right, State, Writer},
     Answer, Desk, Question,
 };
 use azul_storage::DriveError;
@@ -74,6 +74,8 @@ pub(crate) struct Table {
     pub writers: BTreeMap<Writer, ([u8; 16], Right)>,
     /// The names of members, for members.
     pub names: BTreeMap<[u8; 16], String>,
+    /// The links that stand, whoever made them. (One whose end has come is among them: it is the clock that ends it.)
+    pub links: Vec<DocumentLinkInfo>,
     pub lists: Option<Lists>,
     /// Another number than before: the lists have another history, and what was read by the old one is to be read again.
     pub history: u64,
@@ -284,7 +286,7 @@ impl Worker {
             if self.over {
                 writers.remove(&doc.writer());
             }
-            self.tell(News::Table(Table { state: Some(now.state), writers, names, lists: doc.lists(), history: now.history, exchanges: doc.exchanges() }));
+            self.tell(News::Table(Table { state: Some(now.state), writers, names, links: doc.links(), lists: doc.lists(), history: now.history, exchanges: doc.exchanges() }));
         }
     }
 

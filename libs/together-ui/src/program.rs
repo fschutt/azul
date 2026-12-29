@@ -215,12 +215,13 @@ impl WithOthers {
         }
     }
 
-    /// The sentence for the status bar: the state of `id`, else who has it open.
+    /// The sentences for the status bar: the state of `id` and of its text, else who has it open.
     #[must_use]
     pub fn status(&self, id: &str) -> Option<String> {
         let live = self.of(id)?;
-        if let Some(key) = share::state_key(live.says()) {
-            return Some(t(key));
+        let state = share::state_words(live.says(), &live.source());
+        if !state.is_empty() {
+            return Some(state.join(" "));
         }
         let names: Vec<String> = live.people().iter().map(share::person_words).collect();
         (!names.is_empty()).then(|| names.join(", "))
@@ -401,7 +402,7 @@ pub fn sheet<P: Program>(app: &P, data: &RefAny) -> Option<Dom> {
         Some(id) if is_guest(id) => Whose::Guest,
         Some(_) => Whose::Own,
     };
-    all.share.open.then(|| share::sheet::<P>(&all.share, shown.and_then(|id| all.of(&id)), whose, data))
+    all.share.open.then(|| share::sheet::<P>(&all.share, shown.and_then(|id| all.of(&id)), whose, now(), data))
 }
 
 impl<P: Program> ShareHost for P {
@@ -492,6 +493,8 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
             match trouble {
                 Trouble::NoLink => app.share().said = Some("azshare-not-made"),
                 Trouble::LeftBehind(folder) => app.say(t_args("azshare-left-behind", &[("folder", Arg::from(folder.display().to_string().as_str()))])),
+                Trouble::CopyDiffers(from) => app.say(share::differs_words(&from, None)),
+                Trouble::CopyLeftBehind { from, at } => app.say(share::differs_words(&from, Some(&at))),
             }
         }
         if script && now.saturating_sub(app.with_others().told) >= 1_000 {

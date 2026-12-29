@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use azlin_together::doc_sync::Person;
 use azul_storage::{keyring::MemoryKeyring, testing::TempDir};
 
 use super::*;
@@ -399,6 +400,50 @@ fn what_is_gone_when_the_log_was_read_once_more_lies_beside() {
 }
 
 #[test]
+fn what_only_the_copy_of_somebody_had_lies_beside_and_the_person_hears_whose_it_was() {
+    let w = World::new();
+    let (mut a, _) = w.begun("a", "one");
+    let node = |markdown: &str| to_node(&doc_of(markdown));
+    let basis = Basis::Copy { by: Person([9; 16]), read: 3, lines: 3 };
+    a.was_read_again(&Reread { was: node("one\n\nforged"), basis, is: node("one") });
+    let troubles = a.take_troubles();
+    let [Trouble::CopyLeftBehind { from: Maker::Unknown, at }] = troubles.as_slice() else { panic!("{troubles:?}") };
+    assert_eq!(std::fs::read_to_string(at).unwrap().trim_end(), "one\n\nforged");
+    // The copy left a sentence out. The document has it now, and nothing lies beside.
+    a.was_read_again(&Reread { was: node("one"), basis, is: node("one\n\ntwo") });
+    assert_eq!(a.take_troubles(), [Trouble::CopyDiffers(Maker::Unknown)]);
+    a.was_read_again(&Reread { was: node("one"), basis, is: node("one") });
+    assert_eq!(a.take_troubles(), []);
+}
+
+#[test]
+fn a_link_that_lets_people_comment_has_its_end_and_can_be_turned_off() {
+    let w = World::new();
+    let (mut a, _) = w.begun("a", "one");
+    assert!(a.tells_news(0) && !a.tells_news(0));
+    let end = w.now() / 1_000 + 86_400;
+    // Another program of this person makes it.
+    a.live.together.change_rights(move |doc| doc.make_link(Right::Comment, end).map(|_| ()));
+    w.until(&mut a, "the link is in the list", |a| a.links(Right::Comment, 0) == Links::Until(end));
+    assert!(a.tells_news(0), "the window is built again");
+    assert_eq!([Right::Read, Right::Edit].map(|right| a.links(right, 0)), [Links::Missing, Links::Missing]);
+    assert_eq!(a.links(Right::Comment, end * 1_000), Links::Missing, "it has come to its end");
+    a.stop_links(Right::Comment);
+    assert_eq!(a.links(Right::Comment, 0), Links::Ending, "it opens the document until the folder has it");
+    w.until(&mut a, "it is off", |a| a.links(Right::Comment, 0) == Links::Missing);
+}
+
+#[test]
+fn the_last_link_to_end_counts_and_one_without_an_end_counts_most() {
+    let link = |right, until| DocumentLinkInfo { id: String::from("00"), right, until };
+    let all = [link(Right::Read, 20), link(Right::Read, 30), link(Right::Read, 10), link(Right::Edit, 40), link(Right::Edit, 0), link(Right::Edit, 50)];
+    assert_eq!(links_to(&all, Right::Read, 5_000), Links::Until(30));
+    assert_eq!(links_to(&all, Right::Read, 30_000), Links::Missing);
+    assert_eq!(links_to(&all, Right::Edit, 60_000), Links::UntilTurnedOff);
+    assert_eq!(links_to(&all, Right::Comment, 0), Links::Missing);
+}
+
+#[test]
 fn what_is_written_when_the_document_is_not_open_to_the_person_any_more_goes_in_when_it_is_again() {
     let w = World::new();
     let (mut a, _) = w.begun("a", "one\n\ntwo");
@@ -428,6 +473,7 @@ fn what_is_written_when_the_document_is_not_open_to_the_person_any_more_goes_in_
     let beside = |trouble: &Trouble| match trouble {
         Trouble::LeftBehind(at) => std::fs::read_to_string(at).unwrap().trim_end().to_string(),
         Trouble::NoLink => panic!("nobody asked for a link"),
+        Trouble::CopyDiffers(_) | Trouble::CopyLeftBehind { .. } => panic!("nobody made a copy"),
     };
     let troubles = a.take_troubles();
     assert_eq!(troubles.iter().map(beside).collect::<Vec<_>>(), [text_of(&mine), text_of(&late)]);
