@@ -55,6 +55,11 @@ pub enum Event<'a> {
         up: Up,
         head: Option<&'a Head>,
     },
+    /// A second client was shown a head that was there before the confirmed one, and looks again.
+    HeadLate {
+        client: &'a str,
+        head: Option<&'a Head>,
+    },
     /// A second client has read a pack.
     PackFound {
         client: &'a str,

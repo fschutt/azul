@@ -32,10 +32,12 @@ use super::plan::{plan, Back, Kill, When, Whom};
 use super::relay::{Passed, Passes, Relay};
 use super::report::Event;
 use super::verdict::{kept_at, Ledger, Outcome, Up};
-use super::{all_done, Args, Bench};
+use super::{all_done, millis, Args, Bench};
 
 /// How long the writer tries one step. Within it a node starts again and a reader looks.
 const WRITER_PATIENCE: Duration = Duration::from_secs(300);
+/// How long a node may take for the connection of the writer, as in the apps.
+const WRITER_CONNECT: Duration = Duration::from_secs(10);
 /// How long a reader tries while a node is down. What needs that node does not come sooner by waiting.
 const READER_PATIENCE: Duration = Duration::from_secs(30);
 /// How long the moment of a kill may take to come.
@@ -141,7 +143,7 @@ impl Round<'_, '_> {
             Back::AfterTheClient => Up::AllButOne,
         };
         let reader = format!("{name}-after");
-        let after = self.look(&reader, kill, &victim, up).await?;
+        let after = self.look(&reader, kill, up, Reach::AnyNode).await?;
 
         wires.let_pass(Passes::All);
         if kill.when == When::BeforeTheCommit {
@@ -161,7 +163,9 @@ impl Round<'_, '_> {
             self.comes_back(&victim).await?;
         }
         let reader = format!("{name}-end");
-        let end = self.look(&reader, kill, &victim, Up::All).await?;
+        // from the node that was killed, which has to have everything again
+        let from = Reach::Only(&victim);
+        let end = self.look(&reader, kill, Up::All, from).await?;
         let moves = u64::from(kill.number) + 1;
         if end != Outcome::Kept || self.ledger.moves() != moves {
             return Err(format!(
@@ -181,10 +185,12 @@ impl Round<'_, '_> {
         Ok(Orders {
             // the same folder at each kill: the device goes on where its last process has ended
             folder: self.bench.files.device(&format!("{}-writer", self.name))?,
+            root: self.bench.nodes.root()?,
             nodes: wires.known.clone(),
             device: self.writer.clone(),
             space: self.space.to_string(),
             patience_secs: WRITER_PATIENCE.as_secs(),
+            connect_ms: millis(WRITER_CONNECT),
             steps: vec![
                 Step::Store {
                     pack: kill.number,
@@ -298,30 +304,45 @@ impl Round<'_, '_> {
         self.bench.nodes.behind_their_locks().map(|_| ())
     }
 
-    /// Reads the head and the pack of this kill on a new device, at the nodes themselves. With all nodes up
-    /// the killed one is asked first, else one that runs.
+    /// Reads the head and the pack of this kill on a new device.
     async fn look(
         &mut self,
         name: &str,
         kill: &Kill,
-        victim: &str,
         up: Up,
+        from: Reach<'_>,
     ) -> Result<Outcome, String> {
-        let device = self.bench.keys.device(self.space, Flaw::None)?;
-        let mut orders = self.bench.orders(&device, name, self.space, vec![])?;
-        orders.nodes = self.bench.known(victim)?;
-        if up == Up::AllButOne {
-            orders.nodes.rotate_left(1);
-            orders.patience_secs = READER_PATIENCE.as_secs();
-        }
         let mut packs = self.ledger.packs();
         packs.retain(|(pack, ..)| *pack == kill.number);
-        let look = self.bench.look(name, orders, &packs, &mut self.ledger, up);
-        let found = look.await?;
+        let found = self.read(name, &packs, up, from).await?;
         found
             .first()
             .copied()
             .ok_or_else(|| format!("{name}: the writer had sealed no pack"))
+    }
+
+    /// Reads the head and `packs` on a new device, and judges what comes.
+    async fn read(
+        &mut self,
+        name: &str,
+        packs: &[(u32, String, PathBuf)],
+        up: Up,
+        from: Reach<'_>,
+    ) -> Result<Vec<Outcome>, String> {
+        let device = self.bench.keys.device(self.space, Flaw::None)?;
+        let mut orders = self.bench.orders(&device, name, self.space, vec![])?;
+        if up == Up::AllButOne {
+            orders.patience_secs = READER_PATIENCE.as_secs();
+        }
+        // they swallow what is for the other nodes until the look is over
+        let mut relays = Vec::new();
+        if let Reach::Only(node) = from {
+            (orders.nodes, relays) = self.bench.only(node).await?;
+        }
+        let look = self.bench.look(name, orders, packs, &mut self.ledger, up);
+        let found = look.await;
+        drop(relays);
+        found
     }
 
     /// Reads everything that the round has written, from each node alone.
@@ -329,20 +350,22 @@ impl Round<'_, '_> {
         let packs = self.ledger.packs();
         for node in self.bench.nodes.names() {
             let name = format!("{}-all-from-{node}", self.name);
-            let device = self.bench.keys.device(self.space, Flaw::None)?;
-            let mut orders = self.bench.orders(&device, &name, self.space, vec![])?;
-            orders.nodes = self.bench.known(&node)?;
-            orders.nodes.truncate(1);
-            let look = self
-                .bench
-                .look(&name, orders, &packs, &mut self.ledger, Up::All);
-            let found = look.await?;
+            let found = self
+                .read(&name, &packs, Up::All, Reach::Only(&node))
+                .await?;
             if found.len() != packs.len() || found.iter().any(|found| *found != Outcome::Kept) {
                 return Err(format!("{name}: {found:?}"));
             }
         }
         Ok(())
     }
+}
+
+/// Which node a reader reaches.
+#[derive(Clone, Copy)]
+enum Reach<'a> {
+    AnyNode,
+    Only(&'a str),
 }
 
 /// The lines between the writer and the nodes: one relay for each node, new at each kill.
@@ -353,17 +376,14 @@ struct Wires {
 }
 
 impl Wires {
-    /// Lays the lines. For a kill in the middle each of them lets through only a part of the pack. The
-    /// writer asks another node first at each kill, so that the leader is hit and the others are too.
+    /// Lays the lines. For a kill in the middle each of them lets through only a part of the pack. Which
+    /// node the writer takes is up to the client library: it begins at another one each time.
     async fn to(nodes: &Nodes, kill: &Kill) -> Result<Wires, String> {
-        let mut names = nodes.names();
-        let count = names.len().max(1);
-        names.rotate_left(usize::try_from(kill.number).map_err(|e| e.to_string())? % count);
         let mut wires = Wires {
             relays: Vec::new(),
             known: Vec::new(),
         };
-        for name in names {
+        for name in nodes.names() {
             let door = nodes.door(&name)?;
             let relay = Relay::start(door.address).await;
             let relay = relay.map_err(|e| format!("a relay to {name}: {e}"))?;

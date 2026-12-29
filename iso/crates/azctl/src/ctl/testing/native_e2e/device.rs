@@ -17,10 +17,15 @@ use azlin_client::{
     NodeId, NotDone, Survivor, Uploads,
 };
 use azlin_content::PackId;
+use azlin_creds::refresh::RefreshRequest;
+use azlin_proto::placement::names::RootId;
+use azlin_proto::placement::open::Anchors;
 use azlin_regbase::{
-    sign_hello_proof, AccountId, DeviceId, DocumentKey, Exporter, HelloFrom, HelloProof, SpaceId,
+    sign_hello_proof, AccountId, Challenge, ClientVersion, DeviceId, DocumentKey, Exporter,
+    HelloFrom, SpaceId,
 };
-use azlin_wire::values::CredentialBytes;
+use azlin_wire::values::{CredentialBytes, PublicKey, Signatures};
+use azlin_wire::verbs::{HelloBody, Platform, Proof};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 
@@ -93,10 +98,22 @@ impl Process {
     async fn start(orders: Orders, voice: Voice) -> anyhow::Result<Process> {
         let space = SpaceId::from_str(&orders.space).map_err(|e| anyhow::anyhow!("{e}"))?;
         let nodes = orders.nodes.iter().map(node_at).collect::<Result<_, _>>()?;
+        let folder = orders.folder.join("client");
+        let is_new = !crate::ctl::look::present(&folder)?;
         let settings = ClientSettings {
-            folder: orders.folder.join("client"),
+            folder,
+            // as from an `azlin://` text: the first map says the name of the cluster
+            anchors: Anchors {
+                root: RootId::parse(&orders.root)?,
+                cluster: None,
+            },
             nodes,
-            limits: Limits::STANDARD,
+            version: ClientVersion::new(0, 1, 0),
+            platform: Platform::Server,
+            limits: Limits {
+                connect: Duration::from_millis(orders.connect_ms),
+                ..Limits::STANDARD
+            },
             provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
             uploads: Some(Arc::new(Steps {
                 voice,
@@ -107,6 +124,10 @@ impl Process {
         let newest = Newest::open(orders.folder.join("newest")).map_err(anyhow::Error::msg)?;
         let client = Client::start(settings).await?;
         client.sign_in(Arc::new(Person::read(&orders.device)?));
+        if is_new {
+            // a device joins a space once. A folder that lost its note would be a fault, and stay one
+            client.join(space, None).await?;
+        }
         Ok(Process {
             orders,
             client,
@@ -153,7 +174,7 @@ impl Process {
             bytes: u64::from(sealed.len().get()),
         });
         match self.client.store(self.space, sealed).await {
-            Ok(()) => {
+            Ok(_) => {
                 self.voice.say(Told::Committed { pack: number });
                 Try::Done(())
             }
@@ -271,21 +292,30 @@ fn tried<T>(why: &NotDone) -> Try<T> {
         NotDone::NoNode(NoLink::OtherNode | NoLink::NoProof(_)) => {
             Try::Never(failure(FailureKind::OtherNode))
         }
-        NotDone::NoNode(NoLink::TurnedAway(status)) if NotDone::Refused(*status).is_final() => {
+        // the node says no with an answer and then ends the connection with the same status
+        NotDone::NoNode(NoLink::Refused(refusal)) if why.is_final() => {
+            let status = refusal.status().name().to_string();
+            Try::Never(failure(FailureKind::TurnedAway(status)))
+        }
+        NotDone::NoNode(NoLink::TurnedAway(status)) if why.is_final() => {
             Try::Never(failure(FailureKind::TurnedAway(status.name().to_string())))
         }
-        NotDone::Refused(status) => {
-            Try::Never(failure(FailureKind::Refused(status.name().to_string())))
+        NotDone::Refused(refusal) => {
+            let status = refusal.status().name().to_string();
+            Try::Never(failure(FailureKind::Refused(status)))
         }
-        NotDone::NoNode(_) | NotDone::Later { .. } | NotDone::Unknown(_) => {
+        NotDone::NoNode(_) | NotDone::Later { .. } | NotDone::Unknown(_) | NotDone::NoMapYet => {
             Try::Again(failure(FailureKind::NoAnswer))
         }
-        NotDone::Stopped | NotDone::Disk(_) => Try::Never(failure(FailureKind::Other)),
+        NotDone::Map(_) | NotDone::Stopped | NotDone::Disk(_) => {
+            Try::Never(failure(FailureKind::Other))
+        }
     }
 }
 
 fn node_at(node: &KnownNode) -> anyhow::Result<NodeAt> {
-    let id = NodeId::from_str(&node.id).map_err(|e| anyhow::anyhow!("{}: {e}", node.id))?;
+    let id = NodeId::parse(&node.id);
+    let id = id.ok_or_else(|| anyhow::anyhow!("{} is no id of a node", node.id))?;
     Ok(NodeAt {
         id,
         address: node.address,
@@ -371,11 +401,7 @@ impl Person {
 }
 
 impl Account for Person {
-    fn credential(&self) -> Result<CredentialBytes, NoCredential> {
-        CredentialBytes::new(self.credential.clone()).ok_or(NoCredential)
-    }
-
-    fn prove(&self, exporter: &Exporter) -> Result<HelloProof, NoCredential> {
+    fn hello(&self, exporter: &Exporter) -> Result<HelloBody, NoCredential> {
         let exporter = match self.signs {
             Signs::ThisConnection => *exporter,
             // no two connections have the same one, so this one belongs to none
@@ -383,6 +409,21 @@ impl Account for Person {
         };
         let from = HelloFrom::Device(self.id);
         let rng = &mut azlin_keys::OsEntropy;
-        sign_hello_proof(&from, &self.account, &exporter, &self.key, rng).map_err(|_| NoCredential)
+        let proof = sign_hello_proof(&from, &self.account, &exporter, &self.key, rng);
+        let proof = proof.map_err(|_| NoCredential)?;
+        let public = PublicKey::new(proof.public.to_bytes()).ok_or(NoCredential)?;
+        let signatures = Signatures::new(proof.signature.as_bytes().to_vec());
+        Ok(HelloBody {
+            credential: CredentialBytes::new(self.credential.clone()).ok_or(NoCredential)?,
+            proof: Proof::Key {
+                public,
+                signatures: signatures.ok_or(NoCredential)?,
+            },
+        })
+    }
+
+    /// The credential of the orders lives longer than the run, and there is no token beside it.
+    fn renewal(&self, _challenge: &Challenge) -> Result<RefreshRequest, NoCredential> {
+        Err(NoCredential)
     }
 }

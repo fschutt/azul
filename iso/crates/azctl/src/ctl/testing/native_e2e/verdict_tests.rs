@@ -69,9 +69,9 @@ fn what_was_seen_once_may_not_be_gone_the_next_time() {
     assert!(matches!(judged, Err(Wrong::Lost(_))), "{judged:?}");
 
     let mut ledger = after(&[Told::HeadAsked { head: head(1) }]);
-    assert_eq!(ledger.judge_head(None), Ok(()));
-    assert_eq!(ledger.judge_head(Some(&head(1))), Ok(()));
-    assert!(matches!(ledger.judge_head(None), Err(Wrong::Head(_))));
+    assert_eq!(ledger.judge_head(None), Ok(HeadIs::Right));
+    assert_eq!(ledger.judge_head(Some(&head(1))), Ok(HeadIs::Right));
+    assert_eq!(ledger.judge_head(None), Ok(HeadIs::Late));
 }
 
 #[test]
@@ -82,14 +82,15 @@ fn the_head_is_the_confirmed_one_or_the_one_that_was_asked_for() {
         Told::HeadAsked { head: head(2) },
     ];
     for may in [1, 2] {
-        assert_eq!(after(&moved).judge_head(Some(&head(may))), Ok(()));
+        let judged = after(&moved).judge_head(Some(&head(may)));
+        assert_eq!(judged, Ok(HeadIs::Right));
     }
     let same_number = Head {
         number: 2,
         hash: "00".to_string(),
     };
-    for never in [None, Some(&head(3)), Some(&same_number)] {
-        let judged = after(&moved).judge_head(never);
+    for never in [head(3), same_number] {
+        let judged = after(&moved).judge_head(Some(&never));
         assert!(
             matches!(judged, Err(Wrong::Head(_))),
             "{never:?}: {judged:?}"
@@ -100,7 +101,10 @@ fn the_head_is_the_confirmed_one_or_the_one_that_was_asked_for() {
     ledger
         .hear(&Told::HeadMoved { head: head(2) }, Path::new("/kept"))
         .unwrap();
-    assert!(ledger.judge_head(Some(&head(1))).is_err());
+    for past in [None, Some(&head(1))] {
+        assert_eq!(ledger.judge_head(past), Ok(HeadIs::Late), "{past:?}");
+    }
+    assert_eq!(ledger.judge_head(Some(&head(2))), Ok(HeadIs::Right));
 }
 
 /// Only "not now" is excused by a node that is down. "Not there" and other bytes are not.

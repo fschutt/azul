@@ -157,6 +157,15 @@ impl Nodes {
         Ok(())
     }
 
+    /// The name of the root key of the cluster, from dev.json.
+    ///
+    /// # Errors
+    /// The cluster has no signed map.
+    pub fn root(&self) -> Result<String, String> {
+        let root = self.view.dev.map_root.clone();
+        root.ok_or_else(|| "dev.json names no root key of the map".to_string())
+    }
+
     pub fn names(&self) -> Vec<String> {
         self.view.nodes.iter().map(|n| n.name.clone()).collect()
     }

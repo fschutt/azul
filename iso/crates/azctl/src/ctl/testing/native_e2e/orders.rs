@@ -26,7 +26,10 @@ pub struct Orders {
     /// The folder of the device: the journal of its uploads and the newest head it has seen. The next
     /// process of the same device gets the same folder, as an app that was started again.
     pub folder: PathBuf,
-    /// The nodes that the client knows, the one to ask first at the front.
+    /// The name of the root key of the storage, as an `azlin://` text has it: by it the client believes
+    /// the signed map, which says what nodes there are.
+    pub root: String,
+    /// Where the client reaches each node. An address here goes before the one in the map.
     pub nodes: Vec<KnownNode>,
     /// Who the client says it is.
     pub device: Device,
@@ -34,6 +37,8 @@ pub struct Orders {
     pub space: String,
     /// How long the client tries one step again before it gives up.
     pub patience_secs: u64,
+    /// How long a node may take for a new connection, in milliseconds.
+    pub connect_ms: u64,
     pub steps: Vec<Step>,
 }
 

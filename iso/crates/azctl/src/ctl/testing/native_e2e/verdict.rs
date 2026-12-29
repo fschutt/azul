@@ -15,7 +15,9 @@
 //! there" and other bytes are wrong at any time, and everything has to be read once all nodes are back.
 //!
 //! The head is the one that was confirmed last, or the one that was asked for and not confirmed. Whatever a
-//! reader has seen once counts as confirmed from then on.
+//! reader has seen once counts as confirmed from then on. An earlier one is no loss by itself: a node that
+//! does not lead its group may be late, and says so. The reader has to look again, and in a few seconds the
+//! right one has to be there.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -132,12 +134,23 @@ pub enum Outcome {
     WaitsForItsNode,
 }
 
+/// How a head that a reader found stands to the confirmed one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadIs {
+    /// The one that has to be there.
+    Right,
+    /// One that was there before it.
+    Late,
+}
+
 /// Everything that clients were told in one run.
 #[derive(Debug, Default)]
 pub struct Ledger {
     packs: BTreeMap<u32, Pack>,
     /// The head that was confirmed last; none: the space had no head.
     head: Option<Head>,
+    /// Those that were confirmed before it.
+    earlier: Vec<Head>,
     /// The head that was asked for and not confirmed.
     asked: Option<Head>,
 }
@@ -178,8 +191,7 @@ impl Ledger {
                 if self.asked.as_ref() != Some(head) && self.head.as_ref() != Some(head) {
                     return Err(Wrong::Story(format!("nobody asked for the head {head:?}")));
                 }
-                self.head = Some(head.clone());
-                self.asked = None;
+                self.is_now(head.clone());
             }
             // what a reader found is judged by `judge_head` and `judge_pack`; a failure is no promise
             Told::HeadIs { .. }
@@ -189,6 +201,13 @@ impl Ledger {
             | Told::GaveUp { .. } => {}
         }
         Ok(())
+    }
+
+    fn is_now(&mut self, head: Head) {
+        self.asked = None;
+        if self.head.as_ref() != Some(&head) {
+            self.earlier.extend(self.head.replace(head));
+        }
     }
 
     fn raise(&mut self, pack: u32, word: Word) -> Result<(), Wrong> {
@@ -243,17 +262,24 @@ impl Ledger {
     /// Compares the head that was found with those it may be.
     ///
     /// # Errors
-    /// [`Wrong::Head`].
-    pub fn judge_head(&mut self, found: Option<&Head>) -> Result<(), Wrong> {
+    /// [`Wrong::Head`]: it is none that ever was one.
+    pub fn judge_head(&mut self, found: Option<&Head>) -> Result<HeadIs, Wrong> {
         if found == self.head.as_ref() {
-            return Ok(());
+            return Ok(HeadIs::Right);
         }
-        if found.is_some() && found == self.asked.as_ref() {
-            self.head = self.asked.take();
-            return Ok(());
+        let Some(head) = found else {
+            // the space had none before its first one
+            return Ok(HeadIs::Late);
+        };
+        if self.asked.as_ref() == Some(head) {
+            self.is_now(head.clone());
+            return Ok(HeadIs::Right);
+        }
+        if self.earlier.contains(head) {
+            return Ok(HeadIs::Late);
         }
         Err(Wrong::Head(format!(
-            "found {found:?}, confirmed {:?}, asked for {:?}",
+            "found {head:?}, confirmed {:?}, asked for {:?}",
             self.head, self.asked
         )))
     }

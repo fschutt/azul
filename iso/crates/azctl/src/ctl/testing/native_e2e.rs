@@ -47,9 +47,9 @@ use client::{Client, End};
 use keys::{Flaw, Keys};
 use nodes::{Locks, Nodes};
 use orders::{Device, FailureKind, KnownNode, Line, Orders, Pause, Step, Told};
-use relay::{Passed, Relay};
+use relay::{Passed, Passes, Relay};
 use report::{Event, Files};
-use verdict::{kept_at, Found, Ledger, Outcome, Up};
+use verdict::{kept_at, Found, HeadIs, Ledger, Outcome, Up};
 
 use super::Suite;
 use crate::ctl::dev;
@@ -91,6 +91,10 @@ pub struct Args {
 
 /// How long a client may take for its steps when nothing is in its way.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How long a node may take for the connection of a client that only reads. All nodes are on this computer.
+const CONNECT: Duration = Duration::from_secs(2);
+/// How long a node that does not lead its group may show an earlier head.
+const LATE: Duration = Duration::from_secs(20);
 /// How long the process of a client may live longer than its patience: it seals packs and says goodbye.
 const TO_END: Duration = Duration::from_secs(60);
 /// About how long the pack of the first and the third test is.
@@ -203,10 +207,9 @@ impl Bench<'_> {
         true
     }
 
-    /// The nodes with their own addresses, `first` before the others.
-    pub fn known(&self, first: &str) -> Result<Vec<KnownNode>, String> {
-        let mut names = self.nodes.names();
-        names.sort_by_key(|name| name != first);
+    /// The nodes with their own addresses.
+    fn known(&self) -> Result<Vec<KnownNode>, String> {
+        let names = self.nodes.names();
         let known = names.iter().map(|name| {
             let door = self.nodes.door(name)?;
             Ok(KnownNode {
@@ -215,6 +218,21 @@ impl Bench<'_> {
             })
         });
         known.collect()
+    }
+
+    /// The nodes as a client knows them that reaches only `only`. Whatever it sends to the others is lost in
+    /// a relay, for as long as the caller keeps the relays.
+    pub async fn only(&self, only: &str) -> Result<(Vec<KnownNode>, Vec<Relay>), String> {
+        let (mut known, mut relays) = (self.known()?, Vec::new());
+        let id = &self.nodes.door(only)?.node;
+        for node in known.iter_mut().filter(|node| node.id != *id) {
+            let relay = Relay::start(node.address).await;
+            let relay = relay.map_err(|e| format!("the relay: {e}"))?;
+            relay.let_pass(Passes::Nothing);
+            node.address = relay.address();
+            relays.push(relay);
+        }
+        Ok((known, relays))
     }
 
     /// Runs one client to its end and passes what it was told to `hear`.
@@ -258,13 +276,14 @@ impl Bench<'_> {
         space: SpaceId,
         steps: Vec<Step>,
     ) -> Result<Orders, String> {
-        let first = self.nodes.names().into_iter().next();
         Ok(Orders {
             folder: self.files.device(folder)?,
-            nodes: self.known(&first.ok_or("the cluster has no node")?)?,
+            root: self.nodes.root()?,
+            nodes: self.known()?,
             device: device.clone(),
             space: space.to_string(),
             patience_secs: PATIENCE.as_secs(),
+            connect_ms: millis(CONNECT),
             steps,
         })
     }
@@ -287,13 +306,6 @@ impl Bench<'_> {
             });
         }
         orders.steps = steps;
-        let mut told = Vec::new();
-        let end = self
-            .client(name, &orders, |line| {
-                told.push(line.told.clone());
-                Ok(())
-            })
-            .await?;
         let wrong = |why: String| {
             let said = self.files.say(&Event::Wrong {
                 client: name,
@@ -301,18 +313,40 @@ impl Bench<'_> {
             });
             said.err().unwrap_or(why)
         };
-        let head = told.iter().find_map(|told| match told {
-            Told::HeadIs { head } => Some(head.as_ref()),
-            _ => None,
-        });
-        let head = head.ok_or_else(|| wrong(format!("{name} could not read the head: {end:?}")))?;
-        self.files.say(&Event::HeadFound {
-            client: name,
-            up,
-            head,
-        })?;
-        let judged = ledger.judge_head(head);
-        judged.map_err(|why| wrong(format!("{name}: {why}")))?;
+        let deadline = Instant::now() + LATE;
+        let (told, end) = loop {
+            let mut told = Vec::new();
+            let hear = |line: &Line| {
+                told.push(line.told.clone());
+                Ok(())
+            };
+            let end = self.client(name, &orders, hear).await?;
+            let head = told.iter().find_map(|told| match told {
+                Told::HeadIs { head } => Some(head.as_ref()),
+                _ => None,
+            });
+            let head =
+                head.ok_or_else(|| wrong(format!("{name} could not read the head: {end:?}")))?;
+            let judged = ledger.judge_head(head);
+            match judged.map_err(|why| wrong(format!("{name}: {why}")))? {
+                HeadIs::Right => {
+                    self.files.say(&Event::HeadFound {
+                        client: name,
+                        up,
+                        head,
+                    })?;
+                    break (told, end);
+                }
+                HeadIs::Late if Instant::now() < deadline => {
+                    self.files.say(&Event::HeadLate { client: name, head })?;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                HeadIs::Late => {
+                    let secs = LATE.as_secs();
+                    return Err(wrong(format!("{name} is shown {head:?} for {secs} s now")));
+                }
+            }
+        };
         let mut outcomes = Vec::new();
         for (pack, id, kept) in packs {
             let into = self.files.read(name, *pack);
@@ -537,6 +571,10 @@ impl Bench<'_> {
         }
         Ok(())
     }
+}
+
+fn millis(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Whether a client got something from the storage with this line.
