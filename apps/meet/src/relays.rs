@@ -22,6 +22,12 @@ pub struct UnknownRelay(String);
 const HOST_CHARS: usize = 60;
 
 impl UnknownRelay {
+    /// The relay at `url`, for a scenario (`e2e_ops.rs`) that shows the question about it.
+    #[must_use]
+    pub fn shown(url: &str) -> Self {
+        Self(url.to_string())
+    }
+
     /// Its host, and the port when it has one of its own: "relay.example.com:8443". A very long one is cut in front, because its end
     /// says whose it is.
     #[must_use]

@@ -1,7 +1,7 @@
 [
  {
   "name": "azmeet_names_desktop",
-  "description": "Who is called like somebody else in a direct call stands with a part of their id: on the tiles, in the list of people, in the strip of a recording and in the recent calls.",
+  "description": "Who is called like somebody else in a direct call stands with a part of their id: on the tiles, in the list of people, in the strip of a recording and in the recent calls. Then the question about a relay that is not known here.",
   "only_on": [
    "linux",
    "macos",
@@ -273,6 +273,38 @@
    {
     "op": "print",
     "text": "picture: names, desktop: the recent calls with the same ids"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_demo_direct",
+    "relay": "https://relay.example.com"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_direct_accept"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "relay.example.com"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: relay, desktop: one question that names the relay, Connect once and Cancel"
    },
    {
     "op": "take_screenshot"

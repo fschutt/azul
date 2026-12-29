@@ -135,6 +135,11 @@ fn the_demo_direct_call_shows_the_ids_that_tell_names_apart_and_the_recent_calls
     assert!(matches!(view.screen, ui::UiScreen::Direct) && !view.recording.runs && s.direct.people.is_empty());
     shown.reverse();
     assert_eq!(view.direct.recents.iter().map(|call| call.name.clone()).collect::<Vec<_>>(), shown, "the newest first");
+    show_relay_question(&mut s, "https://relay.example.com/");
+    let asked = snapshot(&s).incoming.expect("the question").headline();
+    assert_eq!(asked, format!("{} uses the relay relay.example.com. Its operator will see your IP address.", direct::with_id("Carl", IDS[0])));
+    reset(&mut s);
+    assert!(snapshot(&s).incoming.is_none());
 }
 
 #[test]
