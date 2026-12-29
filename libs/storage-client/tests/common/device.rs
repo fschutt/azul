@@ -26,6 +26,9 @@ use azul_testroom::Room;
 
 use super::{person::Random, seal::Seals, storage::Storage, LIMITS, SPACE};
 
+/// The account from which the guests come.
+const GUESTS: u8 = 60;
+
 /// The names of the files in a space.
 pub type Files = BTreeSet<String>;
 
@@ -126,7 +129,19 @@ impl Device {
 
     /// The same, and nobody has let its person into the space.
     pub async fn of_a_stranger(storage: &Storage, shared: &Shared, number: u8) -> Device {
-        let who = Arc::new(Person::new(number).unwrap());
+        Device::of(storage, shared, Person::new(number).unwrap()).await
+    }
+
+    /// The device of a guest from another account, whose team log it has read up to `log`.
+    pub async fn of_a_guest(storage: &Storage, shared: &Shared, number: u8, log: u64) -> Device {
+        let who = Person::guest(number, GUESTS, log).unwrap();
+        let device = Device::of(storage, shared, who).await;
+        shared.team.add(&device.who);
+        device
+    }
+
+    async fn of(storage: &Storage, shared: &Shared, who: Person) -> Device {
+        let who = Arc::new(who);
         let kept = Kept {
             ours: None,
             files: Files::new(),

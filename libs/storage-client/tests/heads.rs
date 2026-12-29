@@ -15,7 +15,7 @@ use azlin_cluster_map::fixture::{map_key, map_key_of, root};
 use azlin_contract::native::{Status, Verb};
 use azlin_known::Why;
 use azlin_regbase::LeaderTime;
-use azlin_seams::{Epoch, RestoreEpoch, SpaceId, VerifyError};
+use azlin_seams::{ChainSeq, Epoch, RestoreEpoch, SpaceId, VerifyError};
 use azlin_space_log::{
     self as log, testkit::at, Before, Contradiction, EntryNumber, EntryRef, KeyChange, Unknown,
     UpTo,
@@ -790,6 +790,44 @@ async fn a_restore_does_not_ask_for_an_entry_that_a_prune_took() {
         ),
         "{step:?}"
     );
+}
+
+/// A guest's account has taken an old laptop out of its team log at place 12. The guest's new laptop
+/// names that place in entry 2, so everybody in the space knows. The storage is set back to entry 3,
+/// and the old laptop tries again. Carl was ahead of the copy, and he still knows of place 12.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_does_not_let_the_old_device_of_a_guest_back_in() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 1).await;
+    let carl = Device::new(&storage, &shared, CARL).await;
+    carl.sync(None).await.unwrap();
+    let new_laptop = Device::of_a_guest(&storage, &shared, 4, 12).await;
+    new_laptop.sync(None).await.unwrap();
+    new_laptop.add("guest.txt");
+    new_laptop.sync(None).await.unwrap();
+    let mut heads = Vec::new();
+    for file in ["3.txt", "4.txt"] {
+        anna.sync(None).await.unwrap();
+        anna.add(file);
+        anna.sync(None).await.unwrap();
+        heads.push(head(&storage));
+    }
+    carl.sync(None).await.unwrap();
+
+    set_back(&storage, &heads[0]);
+    let notice = announced(&storage, &carl, SPACE, end_of(&heads[0])).await;
+    carl.sync(Some(&notice)).await.unwrap();
+    assert_eq!(head(&storage).number.get(), 6);
+    let old_laptop = Device::of_a_guest(&storage, &shared, 5, 11).await;
+    old_laptop.sync(Some(&notice)).await.unwrap();
+    old_laptop.add("old.txt");
+    old_laptop.sync(Some(&notice)).await.unwrap();
+    let fell = log::Refusal::GuestFell {
+        number: number(7),
+        named: ChainSeq::new(11),
+        before: ChainSeq::new(12),
+    };
+    hears(&carl, Some(&notice), refused(fell)).await;
 }
 
 /// The storage is set back while a device makes its entry. The entry is not sent, because it stands
