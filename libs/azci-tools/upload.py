@@ -8,7 +8,8 @@ A tool is a row in `tools`. Its bytes are rows in `chunks`, keyed by the digest 
 
 A package file that is not in OUT_DIR is fetched from its URL in tools.json into memory. So
 ingest.json and the built .tar.gz files of a run are enough. Either way the bytes must have
-the sha256 that ingest.sh tested.
+the sha256 that ingest.sh tested. A program of ours that was built for tests or for a trial
+carries a mark (scripts/check_no_test_hooks.py) and stops the upload.
 
 Every tool needs a provenance, which goes into the JSON column of that name:
   {"base": {"repo": .., "ref": .., "commit": ..},
@@ -79,6 +80,9 @@ CHUNK = 512 * 1024
 TARGET = "wasm32-wasix"
 REPO = pathlib.Path(__file__).resolve().parents[2]
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(REPO / "scripts"))
+import check_no_test_hooks  # noqa: E402
+
 PROVENANCE = "provenance TEXT CHECK (provenance IS NULL OR json_valid(provenance))"
 ENV = "env TEXT CHECK (env IS NULL OR json_valid(env))"
 ENCODING = "encoding TEXT NOT NULL DEFAULT 'identity' CHECK (encoding IN ('identity', 'azc1', 'zstd'))"
@@ -575,6 +579,9 @@ def plain_bytes(kind_table, t, out):
         data = contents(t, out)
         if hashlib.sha256(data).hexdigest() != t["sha256"]:
             sys.exit(f"{t['name']} {t['version']}: these are not the bytes that were tested (sha256 differs)")
+        marks = check_no_test_hooks.markers_of(data)
+        if marks:
+            sys.exit(f"{t['name']} {t['version']}: this is a test build ({check_no_test_hooks.named(marks)}). Nothing was uploaded.")
         check_engine(t, data)
         return data
     return (out / t["file"]).read_bytes()

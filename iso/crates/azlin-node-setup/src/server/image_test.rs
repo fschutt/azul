@@ -76,31 +76,42 @@ fn only_the_release_can_sign_an_image() {
         ),
         no(ImageNo::NotSigned)
     );
-    bed.owned.work.borrow_mut().keys.clear();
+    bed.owned.work.borrow_mut().trust = Trust::Trial(vec![]);
     assert_eq!(refused(&bed, good, &packed), no(ImageNo::NoKey));
 }
 
+/// An image for tests has never been through a release, and what a trial writes must not be taken for one.
 #[test]
-fn a_test_image_is_never_a_release() {
+fn a_release_and_a_trial_take_their_own_images_only() {
     let (bed, packed) = (bed("image-test-key"), pack(&image()));
-    assert_eq!(
-        refused(
-            &bed,
-            signed(&bed.key, Channel::Release, here(), &packed),
-            &packed
-        ),
-        no(ImageNo::ForTests)
-    );
     let (release, public) = fixture(Purpose::Release, 3);
-    bed.owned.work.borrow_mut().keys.push(public);
-    assert_eq!(
-        refused(
-            &bed,
-            signed(&release, Channel::Dev, here(), &packed),
-            &packed
-        ),
-        no(ImageNo::ForTests)
-    );
+    let (_, test_public) = fixture(Purpose::Test, 1);
+    // both keys are in the list, so it is not for the signature that an image is refused
+    let keys = vec![public, test_public];
+    for (trust, key, channel) in [
+        (Trust::Release(keys.clone()), &release, Channel::Release),
+        (Trust::Trial(keys.clone()), &bed.key, Channel::Dev),
+    ] {
+        assert!(
+            list(&signed(key, channel, here(), &packed), &trust).is_ok(),
+            "{trust:?}"
+        );
+    }
+    for (trust, key, channel) in [
+        (Trust::Release(keys.clone()), &bed.key, Channel::Dev),
+        (Trust::Release(keys.clone()), &bed.key, Channel::Release),
+        (Trust::Release(keys.clone()), &release, Channel::Dev),
+        (Trust::Trial(keys.clone()), &release, Channel::Release),
+        (Trust::Trial(keys.clone()), &release, Channel::Dev),
+        (Trust::Trial(keys), &bed.key, Channel::Release),
+    ] {
+        bed.owned.work.borrow_mut().trust = trust;
+        assert_eq!(
+            refused(&bed, signed(key, channel, here(), &packed), &packed),
+            no(ImageNo::ForTests),
+            "{channel:?}"
+        );
+    }
 }
 
 #[test]

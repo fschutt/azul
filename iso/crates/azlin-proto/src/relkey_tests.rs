@@ -88,6 +88,32 @@ fn a_test_key_is_never_a_release_key() {
 }
 
 #[test]
+fn a_list_for_a_trial_has_test_keys_and_no_other_ones() {
+    let ((_, release), (_, one), (_, two)) = (
+        fixture(Purpose::Release, 1),
+        fixture(Purpose::Test, 1),
+        fixture(Purpose::Test, 2),
+    );
+    for good in [one.clone(), format!("{one},{two}")] {
+        assert!(names_only_test_keys(&good), "{good}");
+    }
+    for bad in [
+        String::new(),
+        release.clone(),
+        format!("{one},{release}"),
+        format!("{release},{one}"),
+        format!("{one},"),
+        format!(",{one}"),
+        format!("{one},,{two}"),
+        format!(" {one}"),
+        "azlin-test-key-1".into(),
+        "nonsense".into(),
+    ] {
+        assert!(!names_only_test_keys(&bad), "{bad}");
+    }
+}
+
+#[test]
 fn what_is_no_key_has_no_usable_id() {
     let ed25519 = crate::b64(&[5u8; 32]);
     for text in [

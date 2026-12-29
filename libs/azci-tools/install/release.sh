@@ -4,10 +4,11 @@
 #   release.sh prepare OUT_DIR PROGRAM VERSION SERIAL COMMIT NEXT PLATFORM[@LEVEL]=FILE...
 #       Makes OUT_DIR (it must not exist): PROGRAM/manifest (format 2, with its issued line), the program files, the text of the record of each
 #       program for Linux and macOS (FILE.release, what `azci node add` checks), and rows.json. Signs nothing, needs no key and no network.
-#       It stops before it writes anything when a file is missing for one of the two processors of Linux, or is built for the other one
-#       (release_rows.py: a release of azproxy has server, runner, root and engine for both, the PHP package and the licences).
+#       It stops before it writes anything when a file is missing for one of the two processors of Linux, is built for the other one, or is a
+#       test build (release_rows.py: a release of azproxy has server, runner, root and engine for both, the PHP package and the licences).
 #   release.sh finish OUT_DIR RELEASE_SIGN
-#       For the holder of the release key: RELEASE_SIGN FILE SIG signs the manifest and each record. Then every signature is checked with
+#       For the holder of the release key. It looks once more for test builds (scripts/check_no_test_hooks.py): one of them, and nothing is signed.
+#       RELEASE_SIGN FILE SIG signs the manifest and each record. Then every signature is checked with
 #       azlin-verify and the release key (release_check.py), and the folder of the upload is made (OUT_DIR/upload). It uploads nothing and prints the commands.
 #
 #   release.sh fetched OUT_DIR PROGRAM
@@ -55,6 +56,8 @@ finish() {
   while read -r want file; do
     [ "$(sha384_of "$out/$file")" = "$want" ] || die "$file changed after it was prepared: nothing was signed"
   done < "$out/to-sign.sha384"
+  # a manifest that is signed says that everybody can start these files as root
+  find "$out" -type f -exec python3 -B -I "$REPO/scripts/check_no_test_hooks.py" {} + || die "a file of the release is a test build: nothing was signed"
   while read -r want file; do
     [ -e "$out/$file.sig" ] || "$sign" "$out/$file" "$out/$file.sig"
     python3 "$REPO/libs/azci-tools/release_check.py" ${RELEASE_KEY_FILE:+--key "$RELEASE_KEY_FILE"} file "$out/$file" "$out/$file.sig"

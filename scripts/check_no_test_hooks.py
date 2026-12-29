@@ -5,22 +5,28 @@
     scripts/check_no_test_hooks.py --expect-marker FILE...       fail when a file holds NO build marker
     scripts/check_no_test_hooks.py --expect-marker=NAME FILE...  fail when a file does not hold the marker of the feature NAME
 
-A build of an Azlin app with a cargo feature that is for tests only puts a marker into its binary: the bytes
-`AZLIN-BUILD-MARKER:<feature>:` and a sentence saying what the build is. Two features have one today -
+A build of an Azlin program with a cargo feature that is for tests only puts a marker into its binary: the bytes
+`AZLIN-BUILD-MARKER:<feature>:` and a sentence saying what the build is. Three features have one today -
 `test-hooks` (azul-appkit's `anchors::TEST_HOOKS_MARKER` and libazul's `run_mode::TEST_HOOKS_MARKER`: the update
-anchor, the endpoints and the token server a drive token goes to come from files, variables and switches) and
+anchor, the endpoints and the token server a drive token goes to come from files, variables and switches),
 `memory-keyring` (azul-storage-azul's `azul_keyring::MEMORY_KEYRING_MARKER`: the Azlin keyring is a map of the process
-and every drive key is gone at exit). cargo unifies features across the packages of one build, so
+and every drive key is gone at exit) and `trial` (azlin-node-setup's `server::trial::MARKER`: as root it writes system
+images that a test key signed). cargo unifies features across the packages of one build, so
 `cargo build --release --workspace --all-targets` can turn a dev-dependency's feature on for a binary that is meant
 to ship. ANY string that starts with `AZLIN-BUILD-MARKER:` makes a file a test build, whatever the feature's name:
 a feature that gets its marker tomorrow is refused with no change here. A shipped build never refers to a marker's
 constant, so its binary does not hold the bytes.
 
-`scripts/sign-release.sh release` refuses an artifact that holds one, and CI builds the shipped binary and the test
-binary of the bridge and checks both ways (`--expect-marker` is the negative control: a check that cannot fail
-checks nothing; `--expect-marker=NAME` is the one for a single feature, which a build with another marker does not
-satisfy). X-DELTA-AZDRIVE-KEYS-37, X-DELTA-STRUCT3-5; tested by scripts/test_sign_release.py.
+`scripts/sign-release.sh release` refuses an artifact that holds one, and so do, through this file, all that packs, signs
+or uploads the programs for servers and the apps: libs/azci-tools/install/release.sh (before the manifest is written and
+again before it is signed), libs/azci-tools/upload.py, libs/azci-tools/release_check.py and scripts/sign_apps.py. A
+packed file does not show the marker of what is in it: ask for the program before it is packed.
+
+CI builds the shipped binary and the test binary of the bridge and checks both ways (`--expect-marker` is the negative
+control: a check that cannot fail checks nothing; `--expect-marker=NAME` is the one for a single feature, which a build
+with another marker does not satisfy). X-DELTA-AZDRIVE-KEYS-37, X-DELTA-STRUCT3-5; tested by scripts/test_sign_release.py.
 """
+import itertools
 import re
 import sys
 
@@ -38,21 +44,28 @@ def build_markers(path):
     """The names of the build markers the file at `path` holds ('' for one with no readable name), each once, in the
     order they are first met. The file is read in chunks; a marker cut by a chunk's end is found, and its name is read
     whole."""
+    with open(path, "rb") as f:
+        return _markers_in(iter(lambda: f.read(CHUNK), b""))
+
+
+def markers_of(data):
+    """The same for a file that is in memory."""
+    return _markers_in([data])
+
+
+def _markers_in(chunks):
     names = []
     tail = b""
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(CHUNK)
-            data = tail + chunk
-            for found in MARKER.finditer(data):
-                if chunk and found.end() == len(data):
-                    break  # its name may go on in the next chunk: it is read again with it
-                name = found.group(1).decode("ascii")
-                if name not in names:
-                    names.append(name)
-            if not chunk:
-                return names
-            tail = data[-WINDOW:]
+    for chunk in itertools.chain(chunks, [b""]):  # the empty one is the end
+        data = tail + chunk
+        for found in MARKER.finditer(data):
+            if chunk and found.end() == len(data):
+                break  # its name may go on in the next chunk: it is read again with it
+            name = found.group(1).decode("ascii")
+            if name not in names:
+                names.append(name)
+        tail = data[-WINDOW:]
+    return names
 
 
 def named(names):
