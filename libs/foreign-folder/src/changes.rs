@@ -531,7 +531,7 @@ fn change_of(item: gix::status::Item) -> Option<Change> {
         diff::index::ChangeRef,
         status::index_worktree::{iter::Summary, Item},
     };
-    let path = item.location().to_string();
+    let mut path = item.location().to_string();
     let (between, how) = match item {
         gix::status::Item::TreeIndex(change) => (Between::CommitAndIndex, match change {
             ChangeRef::Addition { .. } => How::Added,
@@ -541,6 +541,9 @@ fn change_of(item: gix::status::Item) -> Option<Change> {
             ChangeRef::Rewrite { source_location, copy: false, .. } => How::Renamed { from: source_location.to_string() },
         }),
         gix::status::Item::IndexWorktree(change) => {
+            if matches!(&change, Item::DirectoryContents { entry, .. } if matches!(entry.disk_kind, Some(gix::dir::entry::Kind::Directory | gix::dir::entry::Kind::Repository))) {
+                path.push('/');
+            }
             let how = match (change.summary()?, &change) {
                 (Summary::Removed, _) => How::Deleted,
                 (Summary::Added, _) => How::New,

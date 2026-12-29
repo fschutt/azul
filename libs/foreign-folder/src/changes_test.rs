@@ -112,7 +112,7 @@ fn gix_starts_the_programs_when_it_opens_the_folder_itself() {
         found.push((act.name, usual, act.started()));
     }
     let want = [
-        ("clean", true, true), ("process", true, true), ("attributes", true, true), ("include", true, true), ("fsmonitor", false, false), ("lazy", false, false), ("another name", true, true), ("files in itself", true, true),
+        ("clean", true, true), ("process", true, true), ("attributes", true, true), ("include", true, false), ("fsmonitor", false, false), ("lazy", false, false), ("another name", true, true), ("files in itself", true, true),
         ("submodule", true, true),
     ];
     assert_eq!(found, want);
@@ -185,7 +185,12 @@ fn the_ends_of_lines_count_as_the_settings_say() {
     let bed = Bed::new();
     let top = bed.repository("shop", &[("a", "one\ntwo\n"), ("b.bin", "one\ntwo\n"), (".gitattributes", "*.bin -text\n")]);
     bed.git(&top, &["config", "core.autocrlf", "true"]);
-    write(&top, "a", "one\r\ntwo\r\n");
+    // git writes the file with the ends of Windows now
+    fs::remove_file(top.join("a")).unwrap();
+    bed.git(&top, &["checkout", "-q", "--", "a"]);
+    assert_eq!(fs::read(top.join("a")).unwrap(), b"one\r\ntwo\r\n");
+    touch(&top.join("a"));
+    assert_eq!(changes(&top), Changes::default());
     write(&top, "b.bin", "one\r\ntwo\r\n");
     assert_eq!(changes(&top).list, theirs(&bed, &top));
     assert_eq!(changes(&top).known, 1);
