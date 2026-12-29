@@ -29,21 +29,40 @@ fn a_name_that_points_here_is_ok_and_the_next_step_is_the_deploy() {
     assert_eq!(page.status, 421);
     assert!(text.contains("<title>No site for www.example.org on this server</title>"), "{text}");
     assert!(text.contains("No site on it answers to www.example.org.") && text.contains("<code>azproxy deploy --site www.example.org</code>"), "{text}");
-    assert!(text.contains("<h2>Self-check</h2>") && text.contains("DNS: www.example.org resolves to 203.0.113.10, 2001:db8::1; ok: it includes this server"), "{text}");
+    assert!(text.contains("<h2>Self-check</h2>") && text.contains("DNS: www.example.org points to this server: yes"), "{text}");
     assert!(text.contains("reached by: plain HTTP, port 80") && text.contains("next step: azproxy deploy --site www.example.org"), "{text}");
     assert!(text.contains("<a href=\"https://proxy.azlin.io\">") && !text.contains("<script"), "{text}");
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
 
+/// `db.internal.example` stands in the hosts file of the server, or in the name server of its provider. A stranger asks for it.
 #[test]
-fn a_name_that_points_elsewhere_names_the_record_to_set() {
-    let (check, _) = counting(Ok(vec!["192.0.2.7".parse().unwrap()]));
-    let text = body(&page(&check, &asked(Some("shop.example.org"), "198.51.100.1", 1000)));
-    assert!(text.contains("resolves to 192.0.2.7; not ok: set the record A shop.example.org 203.0.113.10"), "{text}");
-    assert!(text.contains("next step: set the record, then azproxy deploy --site shop.example.org"), "{text}");
-    let (none, _) = counting(Err("no such name".to_string()));
-    let text = body(&page(&none, &asked(Some("shop.example.org"), "198.51.100.1", 1000)));
-    assert!(text.contains("could not be resolved (no such name)"), "{text}");
+fn a_name_of_the_inner_network_reads_as_a_name_that_does_not_exist_and_no_page_has_an_address() {
+    let host = "db.internal.example";
+    let pages: Vec<String> = [Ok(vec!["10.0.0.5".parse().unwrap(), "fd00::5".parse().unwrap()]), Ok(vec!["192.0.2.7".parse().unwrap()]), Ok(Vec::new()), Err("name server 10.0.0.2 does not answer".to_string())]
+        .into_iter()
+        .map(|answer| body(&page(&counting(answer).0, &asked(Some(host), "198.51.100.1", 1000))))
+        .collect();
+    assert!(pages.iter().all(|page| *page == pages[0]), "{pages:?}");
+    assert!(pages[0].contains(&format!("DNS: {host} points to this server: no")) && pages[0].contains(&format!("next step: set the record A (or AAAA) of {host} to the address of this server, then azproxy deploy --site {host}")), "{}", pages[0]);
+    let points_here = body(&page(&counting(Ok(vec![HERE.parse().unwrap()])).0, &asked(Some(host), "198.51.100.1", 1000)));
+    let bare = body(&page(&counting(Ok(Vec::new())).0, &asked(None, "198.51.100.1", 1000)));
+    for page in [&pages[0], &points_here, &bare] {
+        for address in ["10.0.0.", "fd00:", "192.0.2.7", HERE] {
+            assert!(!page.contains(address), "{address}: {page}");
+        }
+    }
+}
+
+/// The server stands behind a router with one address for many computers. It neither shows its own address nor claims that the name is wrong.
+#[test]
+fn a_server_with_a_private_address_asks_nothing_and_does_not_show_it() {
+    let (check, count) = counting(Ok(vec!["10.0.0.4".parse().unwrap()]));
+    for host in [Some("www.example.org"), None] {
+        let text = body(&page(&check, &Asked { local: Some("10.0.0.4".parse().unwrap()), ..asked(host, "198.51.100.1", 1000) }));
+        assert!(!text.contains("10.0.0.4") && !text.contains("Self-check"), "{text}");
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -54,7 +73,7 @@ fn the_bare_address_is_200_and_never_looked_up() {
         let text = body(&page);
         assert_eq!(page.status, 200, "{host:?}");
         assert!(text.contains("<h1>No site for this address on this server</h1>") && text.contains("No site on it answers to this address."), "{text}");
-        assert!(text.contains("point its DNS at this server (203.0.113.10)") && !text.contains("Self-check"), "{text}");
+        assert!(text.contains("point its DNS at this server, then run") && !text.contains(HERE) && !text.contains("Self-check"), "{text}");
     }
     assert_eq!(count.load(Ordering::SeqCst), 0);
 }
@@ -91,7 +110,7 @@ fn a_lookup_that_hangs_is_given_up_and_names_that_are_no_host_names_are_not_aske
     let begun = std::time::Instant::now();
     let text = body(&page(&check, &asked(Some("slow.example.org"), "198.51.100.1", 1000)));
     assert!(begun.elapsed() < Duration::from_secs(LOOKUP_SECONDS + 1), "waited {:?}", begun.elapsed());
-    assert!(text.contains("could not be resolved (no answer in 2 seconds)"), "{text}");
+    assert!(text.contains("points to this server: no"), "{text}");
     for bad in ["-a.example.org", "a..example.org", "nodot", "a_b.example.org"] {
         assert!(!is_name(bad), "{bad}");
     }
