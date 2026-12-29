@@ -501,7 +501,7 @@ impl Chain {
             epoch_people: 0,
             sealed: 0,
             index: 0,
-            name_rule: NameRule::FirstKey,
+            name_rule: NameRule::Unsaid,
             carried: Carried::Unsaid,
             done: Vec::new(),
             arrived: BTreeMap::new(),

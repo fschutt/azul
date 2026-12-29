@@ -135,7 +135,7 @@ pub const AUDIT: &str = "audit";
 const LINE_LIMIT: Limit = Limit::new("a line of a log", 256 * 1024);
 const LINE_DOMAIN: Domain = Domain::new("azlin-space-kit-log-v1");
 const LINE_HASH: &str = "azlin-space-kit log line v1";
-pub(crate) const LINE_KEY: &str = "azlin-space-kit space key: logs v1";
+const LINE_KEY: &str = "azlin-space-kit space key: logs v1";
 const PLACE_HASH: &str = "azlin-space-kit place of a log v2";
 const GONE: &str = "azlin-space-kit place of a log that is gone v2";
 /// The version of the form of a line.

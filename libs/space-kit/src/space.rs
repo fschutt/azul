@@ -1337,7 +1337,7 @@ impl Space {
         self.bucket.put(&older_at(next, &commitment(&key)), &sealed)?;
         let names = match &old.names {
             Names::NameKey(names) => names.carried(&self.id, next, &key)?,
-            Names::FirstKey(_) => Carried::Unsaid,
+            Names::OlderVersion => Carried::Unsaid,
             Names::NotArrived { file } => return Err(not_arrived(file)),
         };
         let what = ChainOp::Rekey {

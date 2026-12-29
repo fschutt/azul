@@ -17,8 +17,8 @@
 //! The entry that makes the space holds a commitment to the name key. A manager who puts another key into the entry of a key change leads nobody into an
 //! empty second "plan": that key is not taken.
 //!
-//! A space that an older version of this library made has no such commitment. Its folders are named by the first key itself, and it needs the file with the
-//! older keys to find them.
+//! A space that an older version of this library made has no such commitment, and its folders have other names. It says so when somebody opens a log or a
+//! document of it: whoever looked for "plan" under the name of today would find an empty one. Its files are found and read as ever.
 
 use azlin_seams::SpaceId;
 use azul_crypto::kdf::{blake3_derive_key, blake3_keyed};
@@ -27,10 +27,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
-    documents::FOLDER_KEY,
-    log::LINE_KEY,
     older::{not_arrived, Older},
-    util::{b64, hex, key32, seal, unb64, unseal, Result},
+    util::{b64, denied, hex, key32, seal, unb64, unseal, Result},
 };
 
 const NAME_KEY: &str = "azlin-space-kit space key: names v1";
@@ -44,9 +42,9 @@ const WHAT: &str = "the name key of a space";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum NameRule {
-    /// The first key itself: the space was made by an older version of this library.
+    /// The entry says nothing of it: an older version of this library made the space.
     #[default]
-    FirstKey,
+    Unsaid,
     /// The name key with this commitment.
     NameKey(String),
 }
@@ -55,7 +53,7 @@ pub(crate) enum NameRule {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Carried {
-    /// The entry is about a space whose folders are named by the first key.
+    /// The entry is of a space that an older version of this library made.
     #[default]
     Unsaid,
     /// Sealed under the key of the entry.
@@ -63,7 +61,7 @@ pub(crate) enum Carried {
 }
 
 impl Carried {
-    /// (Such an entry is written without the field, as older versions of this library know it.)
+    /// (Such an entry is written without the field.)
     pub(crate) fn is_unsaid(&self) -> bool {
         match self {
             Carried::Unsaid => true,
@@ -106,9 +104,9 @@ fn context(space: &SpaceId, epoch: u32) -> Vec<u8> {
 #[derive(Clone)]
 pub(crate) enum Names {
     NameKey(NameKey),
-    /// The first key itself, in a space of an older version.
-    FirstKey(DriveKey),
-    /// Neither is known until the file `file` with the older keys arrives.
+    /// An older version of this library made the space, and named its folders in another way.
+    OlderVersion,
+    /// It is known when the file `file` with the older keys arrives.
     NotArrived { file: String },
 }
 
@@ -116,9 +114,8 @@ impl Names {
     /// The names of `space` in `epoch`, whose key is `key`. `carried` is from the entry of this key.
     pub(crate) fn find((space, epoch): (&SpaceId, u32), key: &DriveKey, older: &Older, rule: &NameRule, carried: &Carried) -> Names {
         match (older, rule) {
-            (Older::All(older), NameRule::FirstKey) => Names::FirstKey(older.last().unwrap_or(key).clone()),
+            (Older::All(_) | Older::NotArrived { .. }, NameRule::Unsaid) => Names::OlderVersion,
             (Older::All(older), NameRule::NameKey(_)) => Names::NameKey(NameKey::of(older.last().unwrap_or(key))),
-            (Older::NotArrived { file }, NameRule::FirstKey) => Names::NotArrived { file: file.clone() },
             (Older::NotArrived { file }, NameRule::NameKey(commitment)) => match carried {
                 Carried::Unsaid => Names::NotArrived { file: file.clone() },
                 Carried::Under(sealed) => {
@@ -139,13 +136,15 @@ impl Names {
     ///
     /// # Errors
     ///
-    /// The older keys have not arrived yet.
+    /// `NotArrived` while the name key is only in the file with the older keys, and that file is still on its way. `Denied` for a space that an older
+    /// version of this library made.
     pub(crate) fn folder(&self, what: Named, name: &str) -> Result<[u8; 16]> {
         let tag = match (self, what) {
             (Names::NameKey(key), Named::Log) => blake3_keyed(&key.0, &[LOG, name.as_bytes()].concat()),
             (Names::NameKey(key), Named::Document) => blake3_keyed(&key.0, &[DOCUMENT, name.as_bytes()].concat()),
-            (Names::FirstKey(first), Named::Log) => blake3_keyed(&blake3_derive_key(LINE_KEY, first.as_bytes()), name.as_bytes()),
-            (Names::FirstKey(first), Named::Document) => blake3_keyed(&blake3_derive_key(FOLDER_KEY, first.as_bytes()), name.as_bytes()),
+            (Names::OlderVersion, Named::Log | Named::Document) => {
+                return Err(denied("this space was made by an older version: its files open here, its logs and documents do not. Make a new space and copy the files there"))
+            }
             (Names::NotArrived { file }, Named::Log | Named::Document) => return Err(not_arrived(file)),
         };
         let mut folder = [0u8; 16];

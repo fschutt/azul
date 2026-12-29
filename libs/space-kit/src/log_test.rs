@@ -7,7 +7,7 @@ use crate::{
     older::KeyOf,
     space::{Moment, Ready},
     util::{b64, hex, now, seal},
-    Service,
+    Service, Space,
 };
 
 /// The key that the lines of `epoch` are sealed with.
@@ -17,6 +17,13 @@ fn key_in(ready: &Ready, epoch: u32) -> Zeroizing<[u8; 32]> {
         KeyOf::NotArrived { file } => panic!("the key of epoch {epoch} is in {file}, which is not there"),
         KeyOf::Unknown => panic!("the space has no epoch {epoch}"),
     }
+}
+
+/// The log `name` of a space that an older version made, in the folder that this version gave it: a hash of the name under the first key of the space.
+/// [`Space::log`] says of such a space that an older version made it.
+pub(crate) fn old_log<'a>(space: &'a Space, name: &str) -> Log<'a> {
+    let tag = azul_crypto::kdf::blake3_keyed(&key_in(&space.ready().unwrap(), 1), name.as_bytes());
+    space.log_in(&hex(&tag[..16]))
 }
 
 /// The last place and the running hash, as anybody works them out who can read the drive.

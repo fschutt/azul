@@ -98,7 +98,6 @@ const PROOF_DOMAIN: Domain = Domain::new("azlin-space-kit-document-proof-v1");
 const FILE_HASH: &str = "azlin-space-kit document file v1";
 const STATE_HASH: &str = "azlin-space-kit document state v1";
 const COMMITMENT: &str = "azlin-space-kit document key: commitment v1";
-pub(crate) const FOLDER_KEY: &str = "azlin-space-kit space key: documents v1";
 const SPACE_BOX: &str = "azlin-space-kit space key: document keys v1";
 const LINES_KEY: &str = "azlin-space-kit document key: lines v1";
 const SNAPSHOTS_KEY: &str = "azlin-space-kit document key: snapshots v1";
