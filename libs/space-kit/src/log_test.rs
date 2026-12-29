@@ -4,6 +4,7 @@ use zeroize::Zeroizing;
 
 use super::{line_key, place, Body, Entry, Log, OldBody, Reached, LINE_DOMAIN, LINE_HASH, LINE_LIMIT, LINE_VERSION};
 use crate::{
+    chain::ChainOp,
     older::KeyOf,
     space::{Moment, Ready},
     util::{b64, hex, now, seal},

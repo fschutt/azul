@@ -474,6 +474,8 @@ fn whoever_was_put_out_cannot_work_the_new_key_out() {
     anna.add(0, b"one").unwrap();
     assert_eq!(texts(&mut cleos), [Some("one".to_string())]);
     space.revoke("Cleo").unwrap();
+    // (An open document asks for the lists again after a few seconds. Here it does so now.)
+    anna.refresh().unwrap();
     anna.add(1, b"two").unwrap();
     // Her program goes on with everything it has: the lists as they are now, and each key that follows from the one she had.
     assert!(cleos.refresh().is_err());
@@ -520,6 +522,8 @@ fn a_line_that_names_what_will_be_there_tomorrow_says_nothing_to_anybody() {
     let mut tomorrow = w.doc(&w.ben);
     tomorrow.drive = Arc::new(crate::ServiceFolder::new(copy.path()));
     tomorrow.append(&ChainOp::LinkEnd { link: link.id.clone(), boxes: BTreeMap::new() }).unwrap();
+    // The end of the link gives the document another key, and he works it out.
+    tomorrow.read_keys().unwrap();
     let prev = ben.hash_of_line(1).unwrap().unwrap();
     let line = tomorrow.line_file(2, prev, b"from tomorrow").unwrap();
     w.drive().put(&ben.line_at(2), &line).unwrap();
@@ -620,9 +624,19 @@ fn a_line_stays_when_the_list_it_names_is_exchanged_for_another_one() {
     assert_eq!((texts(&mut anna).len(), texts(&mut w.doc(&services[0]))[2].clone()), (3, Some("three".into())));
 }
 
+/// Two computers, each with a folder of its own that begins as the same one.
+struct Apart {
+    w: World,
+    /// Ben's computer, and the folder that it works in.
+    bens: Computer,
+    copy: TempDir,
+    /// Cleo and Dora.
+    out: Vec<Service>,
+}
+
 /// Anna and Ben are managers, and neither has a network. Anna puts Cleo out and writes in "letter". Ben puts Dora out and writes in "plan". Each of the two
-/// computers has made a new key, and each key was sealed for somebody who is out by the list of the other computer. Then the two folders come together.
-fn two_are_put_out_at_the_same_time(is_ben_first: bool) {
+/// computers has made a new key, and each key was sealed for somebody who is out by the list of the other computer.
+fn two_apart() -> Apart {
     let w = world(Role::Manager);
     let space = w.anna.space("team", false).unwrap();
     let out: Vec<Service> = ["Cleo", "Dora"].map(|name| {
@@ -630,7 +644,7 @@ fn two_are_put_out_at_the_same_time(is_ben_first: bool) {
         space.grant(name, Role::Editor).unwrap();
         service
     }).into();
-    let doc = |service: &Service, name: &str| service.space("team", false).unwrap().document(name).unwrap();
+    space.drive().unwrap().put("before.txt", b"before").unwrap();
     for name in ["letter", "plan"] {
         doc(&w.anna, name).add(0, b"one").unwrap();
         assert_eq!(texts(&mut doc(&w.computers[1].connect().unwrap(), name)), [Some("one".to_string())]);
@@ -643,10 +657,17 @@ fn two_are_put_out_at_the_same_time(is_ben_first: bool) {
     doc(&ben, "plan").add(1, b"by Ben").unwrap();
     space.revoke("Cleo").unwrap();
     doc(&w.anna, "letter").add(1, b"by Anna").unwrap();
+    Apart { w, bens, copy, out }
+}
 
+fn doc(service: &Service, name: &str) -> Document {
+    service.space("team", false).unwrap().document(name).unwrap()
+}
+
+/// The folder of Ben comes to lie in that of Anna. Then each of the two computers looks some times, as programs do that are open.
+fn together(Apart { w, bens, copy, .. }: &Apart, is_ben_first: bool) -> [Service; 2] {
     crate::tests::come_together(copy.path(), w.root.path(), is_ben_first);
     let pcs = [w.computers[0].at_copy(w.root.path()), bens.at_copy(w.root.path())];
-    // Each of them looks some times, as programs do that are open.
     for _ in 0..3 {
         for (name, pc) in ["Anna", "Ben"].iter().zip(&pcs) {
             let space = pc.connect().unwrap().space("team", false).unwrap();
@@ -657,7 +678,13 @@ fn two_are_put_out_at_the_same_time(is_ben_first: bool) {
             }
         }
     }
-    let [anna, ben] = pcs.map(|pc| pc.connect().unwrap());
+    pcs.map(|pc| pc.connect().unwrap())
+}
+
+fn two_are_put_out_at_the_same_time(is_ben_first: bool) {
+    let apart = two_apart();
+    let [anna, ben] = together(&apart, is_ben_first);
+    let Apart { w, out, .. } = &apart;
     doc(&anna, "letter").add(2, b"after").unwrap();
     doc(&ben, "plan").add(2, b"after").unwrap();
     let want = |by: &str| ["one", by, "after"].map(|text| Some(text.to_string()));
@@ -666,9 +693,9 @@ fn two_are_put_out_at_the_same_time(is_ben_first: bool) {
     }
     // Neither Cleo nor Dora has a box with the key that the last lines are under.
     let newest = doc(&anna, "letter").names.last().unwrap().1.space_key;
-    let boxes = below(&w, &format!("-{}/", hex(&newest[..16])));
+    let boxes = below(w, &format!("-{}/", hex(&newest[..16])));
     assert!(boxes.iter().any(|at| at.contains(&hex(anna.inner.me.keys.id.as_bytes()))), "{boxes:?}");
-    for service in &out {
+    for service in out {
         assert!(!boxes.iter().any(|at| at.contains(&hex(service.inner.me.keys.id.as_bytes()))), "Ben first: {is_ben_first}: {boxes:?}");
         assert!(service.space("team", false).and_then(|space| space.document("letter")).is_err());
     }
@@ -690,6 +717,60 @@ fn two_are_put_out_at_the_same_time_and_neither_reads_on() {
 #[test]
 fn the_same_when_the_other_list_arrives_first() {
     two_are_put_out_at_the_same_time(true);
+}
+
+/// The list of one of the two computers holds, and the index that lies there afterwards is that of the first folder. Where the two do not belong together,
+/// the next computer takes the index over with a new key. Everybody reads the files that are in it, and an index from before is refused from then on.
+///
+/// Which list holds is decided by the hashes of its entries. So this goes on until both have happened: the list of the first folder, and the other one.
+fn the_index_goes_with_the_list(is_ben_first: bool) {
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..24 {
+        let apart = two_apart();
+        let ben = apart.bens.connect().unwrap();
+        for (service, by) in [(&ben, "ben"), (&apart.w.anna, "anna"), (&apart.w.anna, "anna again")] {
+            service.space("team", false).unwrap().drive().unwrap().put(&format!("{by}.txt"), by.as_bytes()).unwrap();
+        }
+        let old = TempDir::new("space-kit-copy");
+        crate::tests::copy_tree(if is_ben_first { apart.copy.path() } else { apart.w.root.path() }, old.path());
+        let [anna, ben] = together(&apart, is_ben_first);
+        let epoch = anna.space("team", false).unwrap().ready().unwrap().epoch;
+        let case = format!("Ben first: {is_ben_first}, key {epoch}");
+        // Each of the two made the second key. The third one is for the member whom the other list has put out, and one more is made with the index.
+        assert!((3..=4).contains(&epoch), "{case}");
+        let erin = Computer::new(apart.w.root.path(), "Erin").join(&anna.invite_member("Erin").unwrap()).unwrap();
+        anna.space("team", false).unwrap().grant("Erin", Role::Editor).unwrap();
+        for (service, name) in [(&anna, "Anna"), (&ben, "Ben"), (&erin, "Erin")] {
+            let drive = service.space("team", false).unwrap().drive().unwrap();
+            for by in if is_ben_first { &["before", "ben"][..] } else { &["before", "anna", "anna again"] } {
+                assert_eq!(drive.get(&format!("{by}.txt")).unwrap(), by.as_bytes(), "{case}: {name} reads {by}.txt");
+            }
+            drive.put(&format!("then {name}.txt"), b"x").unwrap();
+        }
+        for service in &apart.out {
+            assert!(service.space("team", false).and_then(|space| space.ready().map(drop)).is_err(), "{case}");
+        }
+        // Somebody who is out and had the key of before puts the index of before there.
+        let index = format!("s/{}/.azlin", hex(anna.space("team", false).unwrap().id.as_bytes()));
+        crate::tests::come_together(&old.path().join(&index), &apart.w.root.path().join(&index), true);
+        let pc = apart.w.computers[0].at_copy(apart.w.root.path());
+        assert!(pc.connect().unwrap().space("team", false).and_then(|space| space.ready().map(drop)).is_err(), "{case}: an index of before");
+        seen.insert(epoch);
+        if seen.len() == 2 {
+            return;
+        }
+    }
+    panic!("Ben first: {is_ben_first}: only this happened: {seen:?}");
+}
+
+#[test]
+fn the_index_of_the_first_folder_goes_with_the_list_that_holds() {
+    the_index_goes_with_the_list(false);
+}
+
+#[test]
+fn the_index_of_the_other_folder_goes_with_the_list_that_holds() {
+    the_index_goes_with_the_list(true);
 }
 
 #[test]

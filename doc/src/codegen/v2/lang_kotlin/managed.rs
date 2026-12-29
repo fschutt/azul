@@ -20,7 +20,7 @@ use super::{
         managed_host_invoker::{has_return, host_invoker_kinds, wrapper_name},
         managed_lang_helpers::{has_delete_function, has_wrapper_class, is_refany_type},
     },
-    ffi_type_name, kotlin_class_name, user_enum_type_name, LIBRARY_NAME,
+    ffi_type_name, kotlin_class_name, user_enum_type_name,
 };
 
 // `LayoutCallback` -> `layoutCallback`: the invoker/field naming used by both
@@ -41,10 +41,7 @@ pub fn emit(builder: &mut CodeBuilder, ir: &CodegenIR) {
     // C-ABI exports (same `Native.register` shape as the per-module objects).
     builder.line("object AzulNativeManaged {");
     builder.indent();
-    builder.line(&format!(
-        "init {{ Native.register(AzulNativeManaged::class.java, \"{}\") }}",
-        LIBRARY_NAME
-    ));
+    builder.line("init { Native.register(AzulNativeManaged::class.java, AzulLibrary.path) }");
     builder.blank();
 
     builder.line("fun interface HostHandleReleaserCallback : JnaCallback {");

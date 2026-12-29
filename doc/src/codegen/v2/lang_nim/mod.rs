@@ -15,7 +15,7 @@
 //! - C `enum`s map to size-pinned Nim enums (`{.size: 4.}` — a C `enum` is `int`-wide; tagged-union
 //!   *tags* are a separate `uint8` field, modelled faithfully below).
 //! - Every `AzFoo_bar` C function is imported with `{.importc: "AzFoo_bar", cdecl, dynlib:
-//!   azulLib.}` — the `importc` string carries the real symbol so Nim's identifier
+//!   azulLibrary().}` — the `importc` string carries the real symbol so Nim's identifier
 //!   style-insensitivity never mangles it, and `dynlib` dlopens the shared library at run time (no
 //!   link flags required).
 //! - CRUCIALLY: a top-level `proc (data: AzRefAny; info: AzCallbackInfo): AzUpdate {.cdecl.}` is a
@@ -24,7 +24,7 @@
 //!
 //! # Output layout
 //!
-//! 1. A banner + the per-OS `azulLib` dynlib constant.
+//! 1. A banner + the proc `azulLibrary` that finds the library (`library_search.rs`).
 //! 2. One big `type` section (Nim resolves forward references within a single `type` block, so
 //!    declaration order is irrelevant): enums, `{.cdecl.}` proc-type callback typedefs, POD
 //!    `object` records, and tagged unions modelled as per-variant `{tag: uint8, payload…}` structs
@@ -52,16 +52,13 @@ pub mod fields;
 pub mod types;
 pub mod wrappers;
 
-/// Base library name. Nim's `dynlib` const resolves the platform file
-/// name (`azul.dll` / `libazul.so` / `libazul.dylib`) at run time.
-pub const LIB_NAME: &str = "azul";
-
 /// Public entry point. Produces the full `azul.nim` module source.
 pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
     let mut builder = CodeBuilder::new("  "); // Nim idiom: 2-space indent.
 
     emit_header(&mut builder);
-    emit_dynlib_const(&mut builder);
+    super::library_search::nim_library(&mut builder);
+    builder.blank();
 
     // Single `type` section — order-independent inside the block.
     builder.line("type");
@@ -110,7 +107,7 @@ fn emit_header(b: &mut CodeBuilder) {
     b.line("#     members are scoped, so reference them as `AzUpdate.RefreshDom`");
     b.line("#     (NOT `AzUpdate_RefreshDom`). `{.pure.}` avoids Nim's style-");
     b.line("#     insensitive clash between `AzShape_Ellipse` and struct `AzShapeEllipse`.");
-    b.line("#   * functions  -> `{.importc, cdecl, dynlib: azulLib.}` procs");
+    b.line("#   * functions  -> `{.importc, cdecl, dynlib: azulLibrary().}` procs");
     b.line("#");
     b.line("# A top-level `proc (...) {.cdecl.}` is a real C function pointer, so");
     b.line("# callbacks pass straight to e.g. `AzButton_setOnClick` — no trampoline,");
@@ -119,19 +116,6 @@ fn emit_header(b: &mut CodeBuilder) {
     b.line("# The `Az`-prefixed procs below are the raw C-ABI layer. Idiomatic");
     b.line("# non-prefixed wrappers (dropping `Az`) follow at the bottom of the file.");
     b.line("# ============================================================================");
-    b.blank();
-}
-
-/// Per-OS shared-library name for the `dynlib` pragma. Nim dlopens this
-/// at run time, so no `--passL` link flag is strictly required (the
-/// library only has to be discoverable, e.g. via `LD_LIBRARY_PATH=.`).
-fn emit_dynlib_const(b: &mut CodeBuilder) {
-    b.line("when defined(windows):");
-    b.line("  const azulLib* = \"azul.dll\"");
-    b.line("elif defined(macosx):");
-    b.line("  const azulLib* = \"libazul.dylib\"");
-    b.line("else:");
-    b.line("  const azulLib* = \"libazul.so\"");
     b.blank();
 }
 

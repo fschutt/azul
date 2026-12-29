@@ -1055,7 +1055,7 @@ fn planned(
 /// [`git_repo::plan_switch`] none to the name. Whoever wrote the repository chose the name of the branch, and it may hold `$`, `;`, `%` or quotes. So it
 /// is one argument of git, and no shell reads it. Submodules stay as they are: a git that goes into one obeys the settings there.
 pub(crate) fn switch_to(branch: &str) -> Vec<String> {
-    let before = IN_A_TERMINAL.split(' ').skip(1);
+    let before = IN_A_TERMINAL.split_whitespace().skip(1);
     before.chain(["switch", "--quiet", "--no-recurse-submodules", branch]).map(str::to_string).collect()
 }
 

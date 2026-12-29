@@ -281,6 +281,65 @@ fn a_snapshot_nobody_named_or_somebody_rejected_is_not_opened() {
     assert!(!text(w.replica(0)).contains("FORGED"));
 }
 
+/// A long document, which site 2 opens for the first time while site 0 is away: 30 words, and then the newest copy, made by site 1.
+fn opened_from_a_copy(forged: &str) -> World {
+    let mut w = World::new(46, 3);
+    w.set_pace(Pace { page: 4, snapshot_every: 1_000, ..Pace::default() });
+    for k in 0..30 {
+        write(&mut w, k % 2, 0, "word ");
+        rounds(&mut w, &[2], 2, 5_000);
+    }
+    w.settle();
+    let mut state = w.replica(1).settled().clone();
+    let covers = state.line;
+    if !forged.is_empty() {
+        let place = body();
+        let at = state.places.get(&place).map(|s| s.at(0)).expect("a text");
+        let me = crate::Actor { person: person(1), session: 77 };
+        let ops = vec![Op::Insert { place, at, what: What::Text(forged.into()), attrs: Attrs::default(), block: None }];
+        state.apply(&Change { actor: me, start: 0, base: covers, extra: Vec::new(), stamp: 6, ops }, covers);
+    }
+    let bytes = state.encode();
+    let digest = hash_role(HashRole::Content, &bytes);
+    w.shared.borrow_mut().store.insert(snapshot_name(covers, &digest), bytes);
+    sign(&w, 1, 0, &Line::Mark { covers, digest, floor: 0 });
+    w.sites[2].files = Files::default();
+    w.crash(2);
+    w
+}
+
+/// The newcomer hears whose copy it is as long as nobody has compared it, and then reads the log: the false words go, and the copy is called false.
+#[test]
+fn the_false_copy_of_one_editor_is_shown_as_theirs_and_found_out() {
+    let mut w = opened_from_a_copy("FORGED ");
+    let honest = text(w.replica(0));
+    rounds(&mut w, &[0, 1], 1, 100);
+    assert_eq!(text(w.replica(2)), format!("FORGED {honest}"), "nobody else is there, and the copy is signed");
+    assert_eq!(w.sites[2].session.basis(), Basis::Copy { by: person(1) });
+    // The program is closed before it is through. The next start still knows whose copy it is.
+    w.crash(2);
+    assert_eq!(w.sites[2].session.basis(), Basis::Copy { by: person(1) });
+    rounds(&mut w, &[0, 1], 60, 1_000);
+    assert_eq!((text(w.replica(2)), w.sites[2].session.basis()), (honest, Basis::Log));
+    assert!(w.sites[2].session.take_reread().is_some(), "the window says that the text was another one");
+    assert!(w.shared.borrow().log.iter().any(|e| matches!(Line::decode(&e.body), Ok(Line::Reject { .. }))));
+}
+
+#[test]
+fn an_honest_copy_is_compared_once_and_nothing_moves() {
+    let mut w = opened_from_a_copy("");
+    let honest = text(w.replica(0));
+    rounds(&mut w, &[0, 1], 1, 100);
+    assert_eq!((text(w.replica(2)), w.sites[2].session.basis()), (honest.clone(), Basis::Copy { by: person(1) }));
+    let began = w.replica(2).counts[0];
+    rounds(&mut w, &[0, 1], 60, 1_000);
+    assert_eq!((text(w.replica(2)), w.sites[2].session.basis()), (honest, Basis::Log));
+    assert_eq!(w.replica(2).counts[0], began, "the log was not read once more for the screen");
+    assert!(w.sites[2].session.take_reread().is_none());
+    w.crash(2);
+    assert_eq!(w.sites[2].session.basis(), Basis::Log, "the next start knows it");
+}
+
 #[test]
 fn a_copied_device_does_not_write_over_the_other() {
     let mut w = World::new(19, 3);

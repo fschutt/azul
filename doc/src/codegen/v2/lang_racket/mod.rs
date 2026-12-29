@@ -69,11 +69,6 @@ use anyhow::Result;
 
 use super::{config::CodegenConfig, generator::CodeBuilder, ir::CodegenIR};
 
-/// Library base name used in `ffi-lib`. Racket's `ffi-lib` appends the
-/// platform-specific extension (`.so` / `.dylib` / `.dll`) and tries the
-/// `lib`-prefixed and bare forms automatically.
-pub const LIB_NAME: &str = "azul";
-
 /// Public entry point. Produces the complete `azul.rkt` source as a
 /// `String`. The caller writes it to disk (e.g.
 /// `target/codegen/azul.rkt`) and emits the accompanying `info.rkt`

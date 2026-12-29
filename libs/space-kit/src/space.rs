@@ -34,6 +34,10 @@
 //! under the key before, and write nothing. From 4 on an index under an older key is one that somebody
 //! put back, and is refused.
 //!
+//! There is one case more. Two managers can change the key at the same time, both without a network. Then one of the two lists holds, and the index that
+//! lies there can be the one that the other manager sealed under his key. A signed entry of him names that key ([`Chain::keys_that_gave_way`]), and the
+//! next manager's device makes a new key and goes on with 3 from there.
+//!
 //! 3 and 4 need the file with the older keys. While it is missing the change stays open and the boxes of older epochs
 //! stay where they are, because one of them may hold the last copy of a key.
 
@@ -62,7 +66,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
-    chain::{Chain, ChainOp, Outside, Whose, NOTED_MAX},
+    chain::{Chain, ChainOp, GaveWay, Outside, Whose, NOTED_MAX},
     guard::GuardedDrive,
     held::Looked,
     keys::{id16, PublicKeys, SecretKeys},
@@ -157,6 +161,8 @@ pub struct SpaceMember {
 pub(crate) struct KeyNote {
     epoch: u32,
     key: String,
+    /// The number and the hash of the newest signed entry of the space that the inviting device has seen.
+    pub(crate) newest: (u64, String),
 }
 
 impl KeyNote {
@@ -1001,7 +1007,8 @@ impl Space {
             self.svc.end_old_codes()?;
             match &open.older {
                 Older::All(older) => {
-                    self.rekey(live, &open, older)?;
+                    let index = self.index_revision(&open.key, live.chain.index_floor())?;
+                    self.rekey(live, (open.epoch, &open.key, &open.names), older, index)?;
                     open = self.opened(live, role)?;
                 }
                 // The new key would lose them for good.
@@ -1292,14 +1299,33 @@ impl Space {
         let epoch = live.chain.epoch();
         let older = self.older_keys(&live.chain, &key)?;
         let names = Names::find((&self.id, epoch), &key, &older, &live.chain.name_rule, &live.chain.carried);
+        let gave_way = live.chain.keys_that_gave_way(&*self.svc.people()?);
         // The index only grows, through a key change too. This device may have seen more than the
-        // entry of the change says.
-        let floor = older.known().first().map_or(0, |previous| self.seen_revision(previous)).max(live.chain.index_floor());
-        if epoch > 1 {
+        // entry of the change says. (Not when the index can be the one of another history: it has a count of its own.)
+        let seen = older.known().first().filter(|_| gave_way.is_empty()).map_or(0, |previous| self.seen_revision(previous));
+        let floor = seen.max(live.chain.index_floor());
+        if epoch > 1 || !gave_way.is_empty() {
             if let Err(e) = self.index_revision(&key, floor) {
-                if !self.finish_change(live, (&key, older.known()), floor, role, e)? {
+                if let Some((under, revision)) = self.index_that_gave_way(&gave_way)? {
+                    if role != Role::Manager {
+                        return Err(waiting(&self.name, &Waits::Unfinished));
+                    }
+                    // Some devices have read another index under the newest key, and hold this one for an older state of it. So this one gets a new key, and
+                    // the entry of that key says which revision it has.
+                    if live.chain.sealed() >= epoch || revision < live.chain.index_floor() {
+                        match &older {
+                            Older::All(older) => self.rekey(live, (epoch, &key, &names), older, revision)?,
+                            Older::NotArrived { file } => return Err(not_arrived(file)),
+                        }
+                        return self.opened(live, role);
+                    }
+                    self.provider.rekey(&drive, Arc::clone(&self.bucket), &under, &key)?;
+                } else if !self.finish_change(live, (&key, older.known()), floor, role, e)? {
                     return self.open_behind(epoch, key, older, names);
                 }
+            }
+            if !gave_way.is_empty() {
+                live.chain.forget_keys_that_gave_way();
             }
         }
         let index = self.provider.open_index(&drive, Arc::clone(&self.bucket), &key)?;
@@ -1307,7 +1333,9 @@ impl Space {
             match &older {
                 Older::All(older) => {
                     if let Some((previous, before)) = older.split_first() {
-                        rewrap_index_with(index.as_ref(), previous, before, &key)?;
+                        // (The files of an index that was taken over have their keys under the key that gave way.)
+                        let strays = self.strays_beside((epoch, &key), &live.chain.named_keys())?;
+                        rewrap_index_with(index.as_ref(), previous, &[before, &strays].concat(), &key)?;
                     }
                     self.sign_in(live, |chain, _| {
                         Ok((chain.epoch() == epoch && chain.sealed() < epoch).then_some(ChainOp::Sealed { epoch }))
@@ -1325,6 +1353,18 @@ impl Space {
                 .with_reclaim(self.provider.reclaim_mode(&drive)),
         );
         Ok(Open { epoch, key, older, names, files, behind: false })
+    }
+
+    /// The key that the index lies under, when it is one of `gave_way` and this device has it, and the revision of the index.
+    fn index_that_gave_way(&self, gave_way: &[GaveWay]) -> Result<Option<(DriveKey, u64)>> {
+        for one in gave_way {
+            let Some(key) = self.boxed(one.epoch, &file_name(one.epoch, &one.key))?.filter(|key| commitment(key) == one.key) else { continue };
+            // One that does not open under this key lies under another one.
+            if let Ok(revision) = self.index_revision(&key, one.index) {
+                return Ok(Some((key, revision)));
+            }
+        }
+        Ok(None)
     }
 
     /// Opens the space for a member that waits for a manager to finish a key change: the index as it was
@@ -1381,12 +1421,11 @@ impl Space {
     }
 
     /// Makes a new key and signs the entry that makes it the space's (1 and 2 of the module
-    /// documentation). What is written before the entry has names of its own, so two devices that do
-    /// this at once do not touch each other's files.
-    fn rekey(&self, live: &mut Live, old: &Open, older: &[DriveKey]) -> Result<()> {
-        let next = old.epoch + 1;
+    /// documentation). `index` is the revision that the index has. What is written before the entry has
+    /// names of its own, so two devices that do this at once do not touch each other's files.
+    fn rekey(&self, live: &mut Live, (epoch, old, names): (u32, &DriveKey, &Names), older: &[DriveKey], index: u64) -> Result<()> {
+        let next = epoch + 1;
         let key = DriveKey::generate().map_err(|e| corrupt("a new space key", e.to_string()))?;
-        let index = self.index_revision(&old.key, live.chain.index_floor())?;
         let sealed_for = {
             let people = self.svc.people()?;
             for (holder, to) in Space::holders(&live.chain, &people) {
@@ -1394,17 +1433,17 @@ impl Space {
             }
             (live.chain.next, people.next)
         };
-        let mut plain = Zeroizing::new(Vec::with_capacity(32 * old.epoch as usize));
-        for key in std::iter::once(&old.key).chain(older) {
+        let mut plain = Zeroizing::new(Vec::with_capacity(32 * epoch as usize));
+        for key in std::iter::once(old).chain(older) {
             plain.extend_from_slice(key.as_bytes());
         }
         let under = blake3_derive_key(OLDER_KEY, key.as_bytes());
         let sealed = seal("the older keys of a space", &under, &older_context(&self.id, next), &plain)?;
         self.bucket.put(&older_at(next, &commitment(&key)), &sealed)?;
-        for stray in self.strays_under(old.epoch, &old.key)? {
+        for stray in self.strays_under(epoch, old)? {
             self.put_stray(next, &key, &stray)?;
         }
-        let names = match &old.names {
+        let names = match names {
             Names::NameKey(names) => names.carried(&self.id, next, &key)?,
             Names::OlderVersion => Carried::Unsaid,
             Names::NotArrived { file } => return Err(not_arrived(file)),
@@ -1462,24 +1501,21 @@ impl Space {
     /// newest one ([`Space::share_stray`]).
     pub(crate) fn strays(&self) -> Result<Vec<DriveKey>> {
         let ready = self.ready()?;
-        let mut out = self.strays_under(ready.epoch, &ready.key)?;
         let named = self.facts_known(|chain, _| chain.named_keys());
+        self.strays_beside((ready.epoch, &ready.key), &named)
+    }
+
+    /// [`Space::strays`], where the newest key is `key`, the one of `epoch`, and the list names the keys `named`.
+    fn strays_beside(&self, (epoch, key): (u32, &DriveKey), named: &[(u32, [u8; 32])]) -> Result<Vec<DriveKey>> {
+        let mut out = self.strays_under(epoch, key)?;
         let named: BTreeSet<String> = named.iter().map(|(epoch, key)| file_name(*epoch, key)).collect();
-        let me = hex(self.svc.device_id().as_bytes());
-        let mine = format!("/{me}.box");
+        let mine = format!("/{}.box", hex(self.svc.device_id().as_bytes()));
         let boxes = list_all(self.bucket.as_ref(), "k/")?;
         let of = |key: &str| key.strip_prefix("k/").and_then(|key| key.strip_suffix(&mine)).map(str::to_string);
         // (The newest first.)
         for name in boxes.iter().rev().filter_map(|object| of(&object.key)).filter(|name| !named.contains(name)).take(STRAYS_MAX) {
             let Some(epoch) = name.get(..8).and_then(|epoch| epoch.parse::<u32>().ok()) else { continue };
-            let Some(sealed) = read(self.bucket.as_ref(), &format!("k/{name}{mine}"), KEY_LIMIT)? else { continue };
-            let Ok(key) = self.svc.me.keys.open("a space key", &key_context(&self.id, epoch, &me), &sealed).and_then(|key| key32("a space key", &key)) else {
-                continue;
-            };
-            let key = DriveKey::from_bytes(*key);
-            if file_name(epoch, &commitment(&key)) != name {
-                continue;
-            }
+            let Some(key) = self.boxed(epoch, &name)? else { continue };
             // The keys before that one: some of them can be of that history, too.
             if let Some(sealed) = read(self.bucket.as_ref(), &older_at(epoch, &commitment(&key)), OLDER_LIMIT)? {
                 out.extend(self.open_older(epoch, &key, &sealed).unwrap_or_default());
@@ -1487,6 +1523,14 @@ impl Space {
             out.push(key);
         }
         Ok(out)
+    }
+
+    /// The key in the box of this device in the folder `k/<name>/`, when it is the key of `epoch` that the folder is named by.
+    fn boxed(&self, epoch: u32, name: &str) -> Result<Option<DriveKey>> {
+        let me = hex(self.svc.device_id().as_bytes());
+        let Some(sealed) = read(self.bucket.as_ref(), &format!("k/{name}/{me}.box"), KEY_LIMIT)? else { return Ok(None) };
+        let key = self.svc.me.keys.open("a space key", &key_context(&self.id, epoch, &me), &sealed).and_then(|key| key32("a space key", &key));
+        Ok(key.ok().map(|key| DriveKey::from_bytes(*key)).filter(|key| file_name(epoch, &commitment(key)) == name))
     }
 
     /// The stray keys that are sealed under `key`, the one of `epoch`.
@@ -1549,7 +1593,11 @@ impl Space {
             return Ok(None);
         }
         let ready = self.ready()?;
-        Ok(Some(KeyNote { epoch: ready.epoch, key: hex(ready.key.as_bytes()) }))
+        let newest = {
+            let live = self.lock();
+            (live.chain.next - 1, hex(live.chain.head.as_bytes()))
+        };
+        Ok(Some(KeyNote { epoch: ready.epoch, key: hex(ready.key.as_bytes()), newest }))
     }
 
     /// Seals the key to every device that should have it and does not, with the key from the recovery

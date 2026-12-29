@@ -449,7 +449,7 @@ pub fn setup_interactive(settings: &ToolSettings) -> Result<(), String> {
 
     println!("Step 2: Pair with your account");
     println!("------------------------------");
-    let mut pairing = Pairing::new(&mut azlin_crypto::rng::OsRng)?;
+    let mut pairing = Pairing::new(&mut azul_crypto::rng::OsRng)?;
     println!("  Open this link on your phone and tap Start:");
     println!("    https://t.me/{}?start={}", username, pairing.code());
     println!("  Or send the code {} to @{}.", pairing.code(), username);

@@ -40,6 +40,7 @@ fn loaders() -> Vec<(&'static str, String)> {
         ("Racket", "azul.rkt"),
         ("Lisp", "azul.lisp"),
         ("Nim", "azul.nim"),
+        ("Julia", "azul.jl"),
         ("Kotlin", "kotlin/Azul.kt"),
     ]
     .into_iter()
@@ -90,6 +91,9 @@ fn macos_and_windows_get_no_bare_name() {
         ("azul.lua", "if windows or macos then", "error('azul: '", "ffi.load('azul')"),
         ("Azul.php", "if (\\PHP_OS_FAMILY === 'Darwin' || \\PHP_OS_FAMILY === 'Windows') {", "throw new", "return $file;"),
         ("azul.rb", "if windows || macos", "raise LoadError,", "found << file"),
+        ("azul.lisp", "(if (or windows macos)", "(error \"azul: ", "\n            file))))"),
+        ("azul.nim", "when defined(macosx) or defined(windows):", "quit(\"azul: ", "return file\n"),
+        ("azul.jl", "(Sys.iswindows() || Sys.isapple())", "&& return joinpath(@__DIR__, file)", "return file\n"),
         ("azul.rkt", "(if (memq system '(macosx windows))", "(error 'azul", "(system-ffi-lib file)"),
     ] {
         let text = generated(file);
@@ -98,6 +102,18 @@ fn macos_and_windows_get_no_bare_name() {
         let (ends, asks) = (after.find(stop), after.find(bare));
         assert!(ends.is_some() && ends < asks, "{file}: nothing found is an error on the two systems, and the others ask for `{bare}`");
         assert_eq!(text.matches(bare).count(), 1, "{file}: one place asks for a name without a folder");
+    }
+
+    // JNA gets the path that `AzulLibrary` has found, never the name.
+    let java: String = generated_tree("java", &["java"]).into_iter().map(|(_, text)| text).collect();
+    assert!(java.contains("if (!windows && !macos) return \"azul\";"), "the bare name is for the other systems");
+    let kotlin = generated("kotlin/Azul.kt");
+    let systems = kotlin.find("windows -> split(System.getenv(\"PATH\"))").expect("the folders of Windows");
+    assert!(kotlin[systems..].find("else -> return \"azul\"").is_some(), "the bare name is for the other systems");
+    for (language, text) in [("Java", java), ("Kotlin", kotlin)] {
+        for named in ["Native.register(\"", "Native.load(\"", "::class.java, \"azul"] {
+            assert!(!text.contains(named), "{language}: {named}");
+        }
     }
 }
 

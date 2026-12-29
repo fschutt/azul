@@ -1502,7 +1502,8 @@ async fn check_row(
     }
     match (wanted, manifest.channel) {
         (Wanted::File, Channel::Release | Channel::Dev) => {}
-        (Wanted::Server, Channel::Dev) if cfg!(feature = "dev") => {}
+        // the servers of the local environment run dev builds, all others release builds, which refuse it
+        (Wanted::Server, Channel::Dev) if super::env::Env::of(&ctl.env).is_dev() => {}
         (Wanted::Server, Channel::Dev) => {
             return Err(refuse(
                 "it is a dev image, which our servers do not start".into(),
@@ -1524,11 +1525,11 @@ async fn check_row(
     Ok(CheckedImage { manifest })
 }
 
-/// Whether one of the stored `approvals` of the release image `m` still holds, as a server checks it
-/// before it installs the image.
+/// Whether one of the stored `approvals` of the release image `m`, whose manifest was `signed` as this
+/// text, still holds, as a server checks it before it installs the image.
 fn approved(
     approvals: &[String],
-    bytes: &[u8],
+    signed: &[u8],
     m: &ImageManifest,
     kid: &str,
     lists: &[azlin_proto::approval::ListRow],
@@ -1541,7 +1542,7 @@ fn approved(
         m.approvers_min,
     )?;
     let now = azinit::util::now();
-    azlin_proto::approval::check_activation(approvals, bytes, m, kid, &set, now)
+    azlin_proto::approval::check_activation(approvals, signed, m, kid, &set, now)
 }
 
 /// The file `artifact` (`iso` or `disk`) of a checked image, from the control database into the local

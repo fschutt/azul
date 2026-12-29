@@ -123,6 +123,41 @@ fn turning_off_asks_while_mail_waits() {
     drop(instance);
 }
 
+/// The settings are damaged: "Turn off" and "Remove" still ask about the mail that waits, and "Set up" takes it along.
+#[test]
+fn settings_that_cannot_be_read_lose_no_mail_and_stop_nobody() {
+    let dir = TempDir::new("bridge-damaged");
+    let (options, _, before) = set_up_bridge(&dir);
+    let spool = dir.0.join(config::SPOOL_DIR);
+    let outbox = |account: &str| spool.join(account).join(azmail_core::send::OUTBOX_DIR);
+    // AzMail's name of the account, which only the settings knew
+    std::fs::create_dir_all(outbox("a7")).unwrap();
+    std::fs::create_dir_all(outbox("ada@example.org")).unwrap();
+    std::fs::write(outbox("a7").join("1.json"), b"{}").unwrap();
+    std::fs::write(outbox("a7").join("1.eml"), b"Subject: Hi\r\n\r\n").unwrap();
+    std::fs::write(dir.0.join(config::CONFIG_FILE), b"{\"format\": ").unwrap();
+    assert!(matches!(turn_off(&options, OffWith::NoMail), Ok(Off::MailWaits(left)) if left.mails == 1));
+
+    let secrets = open_state(&options).unwrap().secrets;
+    let (password, config) = configure(&options, &dir.0, &*secrets, KeyringChoice::File).unwrap();
+    assert_eq!((password, password_now(&options)), (None, before), "the other programs keep their password");
+    assert_eq!(BridgeConfig::load(&dir.0).unwrap(), Some(config));
+    assert_eq!(std::fs::read(dir.0.join("bridge.json.unreadable")).unwrap(), b"{\"format\": ");
+    assert!(outbox("ada@example.org").join("1.eml").is_file() && !outbox("a7").join("1.json").exists());
+    assert_eq!(waiting(&options).unwrap().mails, 1);
+}
+
+/// The receiver refused the mail, and the drive does not answer: the bridge that ends now is the only one that knows.
+#[test]
+fn a_report_that_waits_for_the_drive_is_mail_that_waits() {
+    let dir = TempDir::new("bridge-report-waits");
+    let (options, config, _) = set_up_bridge(&dir);
+    let reports = dir.0.join(config::SPOOL_DIR).join(&config.account).join(REPORTS_DIR);
+    std::fs::create_dir_all(&reports).unwrap();
+    std::fs::write(reports.join("000000000001-10.eml"), b"Subject: Undelivered mail: Hi\r\n\r\n").unwrap();
+    assert!(matches!(turn_off(&options, OffWith::NoMail), Ok(Off::MailWaits(left)) if left.mails == 1));
+}
+
 /// A bridge that is set up again while another program has its port gets a new port, and that is not silent: a mail program
 /// may have sent the password there, so the next start makes a new one, and both ports are written down for the window.
 #[test]

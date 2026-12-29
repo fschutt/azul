@@ -18,6 +18,11 @@ fn temp_root(tag: &str) -> PathBuf {
     dir
 }
 
+/// The bytes of a picture, as far as its kind goes.
+fn png(rest: &[u8]) -> Vec<u8> {
+    [b"\x89PNG\r\n\x1a\n", rest].concat()
+}
+
 fn options(id: &str) -> ImportOptions {
     ImportOptions { id: id.to_string(), theme: Theme::office(), default_title: String::from("Untitled") }
 }
@@ -37,8 +42,8 @@ fn deck_with_pictures(drive: &dyn Drive) -> Deck {
     deck.slides[1].element_mut(id).expect("element").kind =
         ElementKind::Image { media: String::from("media/photo.png"), fit: ImageFit::Contain };
     deck.slides[1].background_image = Some(crate::model::BackgroundImage { media: String::from("media/ground.png"), fit: ImageFit::Cover });
-    drive.put(&media_key("deck-1", "media/photo.png"), &[1u8, 2, 3]).expect("put");
-    drive.put(&media_key("deck-1", "media/ground.png"), &[4u8, 5, 6, 7]).expect("put");
+    drive.put(&media_key("deck-1", "media/photo.png"), &png(&[1, 2, 3])).expect("put");
+    drive.put(&media_key("deck-1", "media/ground.png"), &png(&[4, 5, 6, 7])).expect("put");
     deck
 }
 
@@ -52,8 +57,8 @@ fn a_deck_goes_out_as_a_folder_with_its_pictures_and_comes_in_as_a_deck_of_its_o
     assert_eq!(out.pictures_missing, 0);
     let folder = root.join("show").join("exports").join("my-talk-part-1");
     assert!(folder.join("deck.md").is_file());
-    assert_eq!(std::fs::read(folder.join("media").join("photo.png")).expect("photo"), [1u8, 2, 3]);
-    assert_eq!(std::fs::read(folder.join("media").join("ground.png")).expect("ground"), [4u8, 5, 6, 7]);
+    assert_eq!(std::fs::read(folder.join("media").join("photo.png")).expect("photo"), png(&[1, 2, 3]));
+    assert_eq!(std::fs::read(folder.join("media").join("ground.png")).expect("ground"), png(&[4, 5, 6, 7]));
     // another data folder reads the folder back
     let other = local_drive(temp_root("md-trip-other"));
     let made = import_markdown(&other, &folder.join("deck.md"), &options("deck-2")).expect("imported");
@@ -70,7 +75,7 @@ fn a_deck_goes_out_as_a_folder_with_its_pictures_and_comes_in_as_a_deck_of_its_o
         assert_eq!(&other.get(&media_key("deck-2", key)).expect("the picture is in the deck's folder"), bytes);
     }
     let photo = keys.iter().find(|k| k.ends_with("photo.png")).expect("the photo");
-    assert_eq!(pictures.iter().find(|(k, _)| k == photo).expect("bytes").1, [1u8, 2, 3]);
+    assert_eq!(pictures.iter().find(|(k, _)| k == photo).expect("bytes").1, png(&[1, 2, 3]));
     // the deck itself is written
     assert!(other.get(&deck_key("deck-2")).is_ok());
     assert_eq!(Deck::from_json(&String::from_utf8(other.get(&deck_key("deck-2")).expect("deck")).expect("utf8")).expect("a deck").slides.len(), 2);
@@ -80,10 +85,10 @@ fn a_deck_goes_out_as_a_folder_with_its_pictures_and_comes_in_as_a_deck_of_its_o
 fn a_picture_the_folder_lacks_is_counted_and_a_path_that_leaves_the_folder_is_refused_and_never_read() {
     let root = temp_root("md-missing");
     let drive = local_drive(root.clone());
-    std::fs::write(root.join("secret.png"), [9u8, 9]).expect("written");
+    std::fs::write(root.join("secret.png"), png(&[9, 9])).expect("written");
     let folder = root.join("talk");
     std::fs::create_dir_all(folder.join("pics")).expect("folder");
-    std::fs::write(folder.join("pics").join("here.png"), [1u8]).expect("written");
+    std::fs::write(folder.join("pics").join("here.png"), png(&[1])).expect("written");
     let text = "# A\n\n![](pics/here.png)\n\n---\n\n# B\n\n![](pics/gone.png)\n\n![](../secret.png)\n";
     std::fs::write(folder.join("deck.md"), text).expect("written");
     let made = import_markdown(&drive, &folder.join("deck.md"), &options("deck-9")).expect("imported");
@@ -91,11 +96,66 @@ fn a_picture_the_folder_lacks_is_counted_and_a_path_that_leaves_the_folder_is_re
     assert!(made.report.diagnostics.contains(&Diag::MediaRefused(1)), "{:?}", made.report.diagnostics);
     let (deck, pictures) = made.loaded;
     assert_eq!(pictures.len(), 1);
-    assert_eq!(pictures[0].1, [1u8]);
+    assert_eq!(pictures[0].1, png(&[1]));
     assert!(pictures[0].0.starts_with("media/md-000-here"), "{}", pictures[0].0);
     assert!(deck.slides.len() == 2);
     // nothing of the folder above was copied
     assert!(drive.get(&media_key("deck-9", "media/secret.png")).is_err());
+}
+
+/// The text of somebody else names a file that lies beside it, for example in Downloads. The person imports the text and sends the deck back:
+/// the file must not travel in it, whatever it is called.
+#[test]
+fn a_file_beside_the_text_that_is_no_picture_does_not_travel_in_the_deck() {
+    let root = temp_root("md-private");
+    let drive = local_drive(root.join("data"));
+    let folder = root.join("Downloads");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("taxes-2025.pdf"), b"%PDF-1.7 private").expect("written");
+    std::fs::write(folder.join("keys.png"), b"-----BEGIN private").expect("written");
+    std::fs::write(folder.join("page.svg"), b"<html>private <svg></svg></html>").expect("written");
+    std::fs::write(folder.join("here.png"), png(&[1])).expect("written");
+    std::fs::write(folder.join("deck.md"), "# A\n\n![](taxes-2025.pdf)\n\n![](keys.png)\n\n![](page.svg)\n\n![](here.png)\n").expect("written");
+    let made = import_markdown(&drive, &folder.join("deck.md"), &options("deck-9")).expect("imported");
+    let (deck, pictures) = made.loaded;
+    assert_eq!(pictures.iter().map(|(_, bytes)| bytes.clone()).collect::<Vec<_>>(), [png(&[1])]);
+    assert_eq!(made.pictures_missing, 3, "the person is told");
+    for object in azul_storage::ops::list_folder_all(&drive, "show/deck-9/media/").expect("listed").objects {
+        assert_eq!(drive.get(&object.key).expect("read"), png(&[1]), "{}", object.key);
+    }
+    assert!(!deck.to_json().contains("private"));
+}
+
+/// The folder came with the text (an archive that was unpacked), and a name in it is a link to a picture of the person.
+#[cfg(unix)]
+#[test]
+fn a_link_beside_the_text_is_not_followed() {
+    let root = temp_root("md-link");
+    let drive = local_drive(root.join("data"));
+    std::fs::create_dir_all(root.join("Pictures")).expect("folder");
+    std::fs::write(root.join("Pictures").join("passport.png"), png(b"private")).expect("written");
+    let folder = root.join("talk");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::os::unix::fs::symlink(root.join("Pictures").join("passport.png"), folder.join("a.png")).expect("a link");
+    std::os::unix::fs::symlink(root.join("Pictures"), folder.join("pics")).expect("a link");
+    std::fs::write(folder.join("deck.md"), "# A\n\n![](a.png)\n\n![](pics/passport.png)\n").expect("written");
+    let made = import_markdown(&drive, &folder.join("deck.md"), &options("deck-9")).expect("imported");
+    assert!(made.loaded.1.is_empty());
+    assert_eq!(made.pictures_missing, 2);
+}
+
+#[test]
+fn a_picture_is_known_by_what_is_in_it() {
+    let svg = "<?xml version=\"1.0\"?>\n<!-- a > b -->\n<!DOCTYPE svg>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+    for picture in [png(&[]), b"\xff\xd8\xff\xe0".to_vec(), b"GIF89a".to_vec(), b"RIFF\x10\0\0\0WEBPVP8 ".to_vec(), b"BM\x46\0\0\0\0\0\0\0".to_vec(), svg.into()] {
+        assert_eq!(content_of(&picture), Content::Picture, "{}", String::from_utf8_lossy(&picture));
+    }
+    for video in [b"\0\0\0\x18ftypmp42".to_vec(), b"\x1a\x45\xdf\xa3webm".to_vec()] {
+        assert_eq!(content_of(&video), Content::Video, "{}", String::from_utf8_lossy(&video));
+    }
+    for other in [&b"%PDF-1.7"[..], b"PK\x03\x04", b"BM is a text", b"<html><svg/></html>", b"<!-- never closed <svg", b""] {
+        assert_eq!(content_of(other), Content::Other, "{}", String::from_utf8_lossy(other));
+    }
 }
 
 #[test]

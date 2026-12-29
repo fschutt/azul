@@ -188,8 +188,23 @@ impl Kept {
 
     /// What was lost in the log `of`, in its order, each with the key to [`Kept::forget`] it by.
     pub(crate) fn lost(&self, of: &str) -> Vec<(String, Vec<u8>)> {
-        let Some(files) = self.folder.as_ref().and_then(|folder| std::fs::read_dir(folder.join("lost").join(of)).ok()) else { return Vec::new() };
-        let mut keys: Vec<String> = files.flatten().filter_map(|file| Some(format!("lost/{of}/{}", file.file_name().to_str()?))).collect();
+        self.all_in(&format!("lost/{of}"))
+    }
+
+    /// Keeps an entry of a space that gives it a key and lies behind a place where two histories part: the key of the history that gives way may be the
+    /// one that the index lies under (`Chain::keys_that_gave_way`).
+    pub(crate) fn note_key(&self, of: &str, bytes: &[u8]) -> Result<()> {
+        self.put(&format!("keys/{of}/{}", file_hash(bytes).get(..16).unwrap_or_default()), bytes)
+    }
+
+    /// The entries that [`Kept::note_key`] keeps for the space `of`, each with the key to [`Kept::forget`] it by.
+    pub(crate) fn noted_keys(&self, of: &str) -> Vec<(String, Vec<u8>)> {
+        self.all_in(&format!("keys/{of}"))
+    }
+
+    fn all_in(&self, part: &str) -> Vec<(String, Vec<u8>)> {
+        let Some(files) = self.folder.as_ref().and_then(|folder| std::fs::read_dir(folder.join(part)).ok()) else { return Vec::new() };
+        let mut keys: Vec<String> = files.flatten().filter_map(|file| Some(format!("{part}/{}", file.file_name().to_str()?))).collect();
         keys.sort();
         keys.into_iter().filter_map(|key| self.get(&key).map(|bytes| (key, bytes))).collect()
     }

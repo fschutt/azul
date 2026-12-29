@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-use azlin_crypto::Rng;
+use azul_crypto::Rng;
 use serde_derive::{Deserialize, Serialize};
 use serde_json::Value;
 

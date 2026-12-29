@@ -16,13 +16,18 @@
 use std::path::{Path, PathBuf};
 
 use azcloud_kit::sync::session::SyncSetup;
-use azlin_foreign_folder::{start::NoStart, NoPlace, Repository};
+use azlin_foreign_folder::{
+    start::{NoStart, IN_A_TERMINAL},
+    NoPlace, Repository,
+};
 use azul_appkit::l10n::{Phrase, Text};
+
+use crate::command_line::{git_calls, leaves_the_folder};
 
 /// Whose words git gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Words {
-    /// A line that AzDrive wrote. It is the name of a command of git, so no alias counts, and it leaves submodules alone.
+    /// A line that AzDrive wrote. It has a command of git itself, so no alias counts, and it leaves submodules alone.
     Ours,
     /// What the person typed.
     Typed,
@@ -52,12 +57,10 @@ impl Start {
 pub(crate) enum NoGit {
     /// The folder, or the repository it belongs to, is in this folder that is synced with a drive.
     Synced(PathBuf),
-    /// The settings of the folder give a typed word a meaning of their own: `alias.st = !program`.
-    Alias(String),
-    /// The repository has submodules. Each has settings of its own, and a typed `git status` obeys those too.
-    Submodules,
-    /// The settings can start a program, or they were not read.
-    Settings(NoStart),
+    /// The line goes to another folder first, and nobody has looked at that one.
+    AnotherFolder,
+    /// The settings of the repository can start a program, or they were not read.
+    Repository(NoStart),
 }
 
 impl NoGit {
@@ -65,9 +68,9 @@ impl NoGit {
     pub(crate) fn text(&self) -> Text {
         match self {
             NoGit::Synced(_) => Text::key("azdrive-git-none-synced"),
-            NoGit::Alias(name) => Phrase::new("azdrive-git-none-alias").arg("name", name.clone()).into(),
-            NoGit::Submodules => Text::key("azdrive-git-none-submodules"),
-            NoGit::Settings(why) => Phrase::new("azdrive-git-none-settings").arg("why", why.to_string()).into(),
+            NoGit::AnotherFolder => Text::key("azdrive-git-none-another-folder"),
+            NoGit::Repository(NoStart::Inside(_)) => Text::key("azdrive-git-none-inside"),
+            NoGit::Repository(why) => Phrase::new("azdrive-git-none-settings").arg("why", why.to_string()).into(),
         }
     }
 }
@@ -94,36 +97,40 @@ fn not_synced(at: &Path, synced: &[PathBuf]) -> Result<(), NoGit> {
 /// Why it may not.
 pub(crate) fn may_start(dir: &Path, synced: &[PathBuf], line: &str, words: Words) -> Result<(), NoGit> {
     not_synced(dir, synced)?;
+    if words == Words::Typed && leaves_the_folder(line) {
+        return Err(NoGit::AnotherFolder);
+    }
     let repository = match Repository::around(dir) {
         Ok(found) => found,
         // `git clone` and `git init`. A repository without the name `.git` is found by no git that AzDrive starts (`safe.bareRepository`).
         Err(NoPlace::None(_)) => return Ok(()),
-        Err(why) => return Err(NoGit::Settings(NoStart::Place(why))),
+        Err(why) => return Err(NoGit::Repository(NoStart::Place(why))),
     };
     // a worktree can belong to a repository in another folder
     not_synced(&repository.place.folder, synced)?;
     not_synced(&repository.place.common, synced)?;
-    repository.before_git().map_err(NoGit::Settings)?;
+    // drop: what git is told before its words stands in the line already (`IN_A_TERMINAL`), or in the variables of the shell
     match words {
-        Words::Ours => Ok(()),
-        Words::Typed => obeys_no_other_settings(&repository, line),
-    }
-}
-
-/// What still counts when the person chooses the words: an alias of the repository, and the settings of its submodules.
-fn obeys_no_other_settings(repository: &Repository, line: &str) -> Result<(), NoGit> {
-    let aliases = repository.settings.0.iter().filter(|one| one.section == "alias").map(|one| one.part.as_ref().unwrap_or(&one.name));
-    for alias in aliases {
-        if line.split_whitespace().any(|word| word.eq_ignore_ascii_case(alias)) {
-            return Err(NoGit::Alias(alias.clone()));
+        Words::Ours => drop(repository.before_git().map_err(NoGit::Repository)?),
+        Words::Typed => {
+            for command in typed_commands(line) {
+                drop(repository.before_typed(command).map_err(NoGit::Repository)?);
+            }
         }
     }
-    let is_there = |path: PathBuf| std::fs::symlink_metadata(path).is_ok();
-    let listed = repository.place.top.as_ref().is_some_and(|top| is_there(top.join(".gitmodules")));
-    if listed || is_there(repository.place.common.join("modules")) {
-        return Err(NoGit::Submodules);
-    }
     Ok(())
+}
+
+/// The first word that the person typed behind each `git` of a line. `/git fetch` puts words of ours in between.
+fn typed_commands(line: &str) -> Vec<&str> {
+    let ours: Vec<&str> = IN_A_TERMINAL.split_whitespace().skip(1).collect();
+    let mut commands = Vec::new();
+    for call in git_calls(line) {
+        let typed = call.strip_prefix(ours.as_slice()).unwrap_or(call.as_slice());
+        // git alone prints its help
+        commands.push(typed.first().copied().unwrap_or("help"));
+    }
+    commands
 }
 
 #[cfg(all(test, unix))]

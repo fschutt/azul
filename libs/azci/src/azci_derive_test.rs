@@ -29,11 +29,12 @@ fn repository(name: &str) -> (Scratch, PathBuf, PathBuf) {
     write(&work, "scripts/get.sh", "#!/bin/bash\ncurl https://good.example.com/x\ngit fetch origin\nmake\n");
     write(&work, "Makefile", "all:\n\tcargo build\n");
     write(&work, "Cargo.lock", "version = 4\n");
+    write(&work, "go.sum", "");
     git(&work, &["add", "."]);
     git(&work, &["commit", "-q", "-m", "one"]);
     git(&work, &["checkout", "-q", "-b", "change"]);
-    write(&work, "scripts/get.sh", "#!/bin/bash\ncurl https://evil.example.net/x\n");
-    write(&work, "Makefile", "all:\n\techo no cargo\n");
+    write(&work, "scripts/get.sh", "#!/bin/bash\ncurl https://evil.example.net/x\nmake\n");
+    write(&work, "Makefile", "all:\n\tgo build ./...\n");
     write(&work, ".github/workflows/new.yml", &flow("curl https://new.example.net"));
     write(&work, ".npmrc", "registry=https://npm.example.net/\n");
     git(&work, &["add", "."]);
@@ -73,6 +74,25 @@ fn a_pull_request_opens_what_the_branch_that_it_goes_to_names() {
         let derived = of_run(&store, &work, &files, Some(at.as_ref()));
         assert!(derived.hosts.is_empty() && derived.first.starts_with("no host is open") && derived.first.contains("--base BRANCH"), "{derived:?}");
     }
+}
+
+/// The change writes `go build` into the Makefile, where `main` has `cargo build`. A run of the change itself gets the hosts of go. Its pull request gets
+/// those of cargo, because the Makefile of `main` counts there.
+#[test]
+fn a_makefile_that_a_pull_request_changes_or_brings_opens_no_host() {
+    let (_root, store, work) = repository("makefile");
+    let files = [work.join(".github/workflows/ci.yml")];
+    let (cargo, go) = ("index.crates.io", "proxy.golang.org");
+    let own = of_run(&store, &work, &files, None);
+    assert!(own.hosts.contains(go) && !own.hosts.contains(cargo), "{own:?}");
+    let at = RunRef::parse("refs/pull/7/merge").unwrap().between(Some("main"), Some("change")).unwrap();
+    let pull = || of_run(&store, &work, &files, Some(Some(&at)));
+    assert!(pull().hosts.contains(cargo) && !pull().hosts.contains(go), "changed: {:?}", pull());
+    // make takes a GNUmakefile before a Makefile, and `main` has none
+    write(&work, "GNUmakefile", "all:\n\tgo build ./...\n");
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "three"]);
+    assert!(pull().hosts.contains(cargo) && !pull().hosts.contains(go), "brought: {:?}", pull());
 }
 
 #[test]

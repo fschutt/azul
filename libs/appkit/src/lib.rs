@@ -167,6 +167,7 @@ pub mod migrate;
 pub mod notice_rules;
 pub mod oauth_clients;
 pub mod one_program;
+pub mod opened_from;
 pub mod options;
 pub mod qr;
 pub mod said;

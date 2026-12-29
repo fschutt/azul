@@ -1410,11 +1410,7 @@ mod tests {
                 "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(1, 1, 0, 'n1', 'c2lnbg==', '{}', '10.0.0.1:7000', 'http://n1.test', 1)",
                 BoxKey::generate().public_b64()
             ));
-            let first = azlin_proto::rowsig::Signer {
-                master: &m,
-                counts: std::slice::from_ref(&m),
-            };
-            ready(azlin_proto::rowsig::update_node(&client, first, 1, 1, |_| {})).unwrap();
+            db.sign_rows();
             if fenced {
                 db.interleave("into node_tokens", "delete from nodes where id = 1");
             }
