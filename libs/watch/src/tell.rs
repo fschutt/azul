@@ -52,6 +52,17 @@ impl Waiting {
     fn has_place(&self, by: By) -> bool {
         self.alerts.iter().filter(|letter| letter.by == by).count() < MOST_WAITING / 2
     }
+
+    /// The alert that goes next. What any program can cause waits for the others: an app that fills its places on purpose holds up no sign-in, and whoever
+    /// signed in has no time to stop the watch before it is told.
+    fn first(&self) -> Option<&Arc<Letter>> {
+        self.alerts.iter().find(|letter| letter.by == By::Rights).or_else(|| self.alerts.front())
+    }
+
+    /// The server has the alert, or will never take it. Another one may stand in front meanwhile.
+    fn is_through(&mut self, letter: &Arc<Letter>) {
+        self.alerts.retain(|waiting| !Arc::ptr_eq(waiting, letter));
+    }
 }
 
 #[derive(Default)]
@@ -177,8 +188,9 @@ fn next(mail: &Mail) -> Option<Next> {
         if waiting.is_over {
             return None;
         }
-        // an alert stays in front until the server has it
-        if let Some(letter) = waiting.alerts.front() {
+        // An alert stays until the server has it. The sign of life comes behind all of them: it says how many there were, so none is called missing that only
+        // waits.
+        if let Some(letter) = waiting.first() {
             return Some(Next::Alert(Arc::clone(letter)));
         }
         if let Some(beat) = waiting.beat.take() {
@@ -199,14 +211,14 @@ fn send(line: &dyn Line, say: &(dyn Fn(&str) + Send + Sync), mail: &Mail, server
         let said = line.ask(server, words, ANSWER_TIME).and_then(|reply| serde_json::from_slice::<Reply>(&reply).map_err(|error| error.to_string()));
         let failed = match (said, &next) {
             (Ok(Reply::Taken), Next::Alert(letter)) => {
-                mail.lock().alerts.pop_front();
+                mail.lock().is_through(letter);
                 say(&format!("alert {} is at {short} after {} ms", letter.name, now_ms().saturating_sub(letter.at_ms)));
                 None
             }
             (Ok(Reply::Taken), Next::Beat(_)) => None,
             // it will not take it the next time either
             (Ok(Reply::Refused { why }), Next::Alert(letter)) => {
-                mail.lock().alerts.pop_front();
+                mail.lock().is_through(letter);
                 say(&format!("alert {} is not taken by {short}: {why}", letter.name));
                 None
             }

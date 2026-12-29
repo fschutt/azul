@@ -44,7 +44,7 @@ pub enum Turn {
     /// Higher than all before.
     New,
     /// Lower than the highest one, and it was never here. It is kept and rings: otherwise one alert with a very high number, signed by somebody who has
-    /// the key of the server, would make its real watch unheard.
+    /// the key of the server, would make its real watch unheard. What any program can cause comes late too, when a sign-in went ahead of it.
     Late,
     /// It was here, and may have gone since.
     Before,
