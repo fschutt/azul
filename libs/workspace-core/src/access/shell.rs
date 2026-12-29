@@ -41,7 +41,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 
 use crate::{
     access::{
-        model::{outside_name, Account, AccountUse, Ends, Entry, Names, Passwords, Ref, RefKind, Seen, Sessions, Stops, MAX_OUTSIDE, MAX_REFS},
+        model::{outside_name, Account, AccountUse, Aside, Ends, Entry, Names, Passwords, Ref, RefKind, Seen, Sessions, Stops, MAX_OUTSIDE, MAX_REFS},
         seam::{Off, Taken},
     },
     as_user::AS_USER,
@@ -801,7 +801,7 @@ impl ShellAccess<'_> {
             let nameless = |name: &str| Account { name: name.to_string(), usage: AccountUse::Ours, keys: Vec::new(), stops: Stops::default() };
             taken.back = back.iter().map(|name| known.iter().find(|a| a.name == *name).cloned().unwrap_or_else(|| nameless(name))).collect();
         }
-        taken.kept = named("AZ-ASIDE=").into_iter().map(outside_name).collect();
+        taken.kept = named("AZ-ASIDE=").into_iter().map(|folder| Aside::Folder(outside_name(folder))).collect();
         let (remains, unread) = (named("AZ-REMAINS="), named("AZ-REMAINS-UNREAD="));
         if !remains.is_empty() {
             taken.open = Some(Words::new("azworkspace-access-open-remains").arg("names", outside_name(&remains.join(", "))));

@@ -14,6 +14,8 @@ mod administrator;
 #[cfg(test)]
 mod fake;
 mod link;
+#[cfg(test)]
+mod live_test;
 mod lock;
 mod password;
 mod sending;

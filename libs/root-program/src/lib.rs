@@ -18,6 +18,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod accounts;
 pub mod app;
 pub mod mail;
 #[cfg(unix)]
@@ -26,7 +27,7 @@ pub mod server;
 use std::collections::BTreeSet;
 
 use azlin_orders::{OrderSet, Release};
-pub use azlin_orders::Seen;
+pub use azlin_orders::{Seen, Shown};
 use serde::{Deserialize, Serialize};
 
 /// The orders of this program. The ones that every program has (look, keep, another version, another owner) are in [`azlin_orders::frame`].
@@ -48,6 +49,8 @@ pub enum Order {
     SecurityUpdates,
     /// Something about the mail server.
     Mail(mail::Order),
+    /// Something about the accounts of the server and the keys that sign in to them.
+    Accounts(accounts::Order),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -80,6 +83,7 @@ pub enum Done {
     PortClosed,
     UpdatesOn,
     Mail(mail::Done),
+    Accounts(accounts::Done),
 }
 
 /// How the server stands. Each part says for itself when it could not be read.
@@ -174,6 +178,7 @@ pub enum No {
     NotLockedDown,
     Updates(UpdatesNo),
     Mail(mail::No),
+    Accounts(accounts::No),
 }
 
 /// What is wrong with the settings for signing in.
@@ -255,6 +260,7 @@ impl OrderSet for Order {
             Order::ClosePort { .. } => "close-port",
             Order::SecurityUpdates => "security-updates",
             Order::Mail(order) => order.word(),
+            Order::Accounts(order) => order.word(),
         }
     }
 }

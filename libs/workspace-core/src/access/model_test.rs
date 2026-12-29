@@ -46,3 +46,16 @@ fn a_label_from_another_machine_is_plain_and_short() {
     assert!(!item.label.contains('\n') && !item.label.contains('\u{202e}'));
     assert!(item.label.chars().count() <= 80);
 }
+
+#[test]
+fn a_step_says_what_was_stopped() {
+    let step = |kept| Step { id: 1, work: Work::Look { place: Place::Mesh, items: Vec::new() }, state: StepState::Waiting, tries: 0, more: false, kept };
+    let words = |kept| step(kept).kept_words();
+    assert_eq!(words(Vec::new()), None);
+    let account = |stopped| Aside::Account { name: "clara".to_string(), stopped };
+    let site = Names::Of(vec!["site.service".to_string(), "site.timer".to_string()]);
+    assert_eq!(words(vec![account(site)]), Some(Words::new("azworkspace-access-stopped").arg("names", "site.service, site.timer")));
+    assert_eq!(words(vec![account(Names::NotKnown)]), Some(Words::new("azworkspace-access-stopped").arg("names", "clara")));
+    let folder = words(vec![Aside::Folder("/var/lib/azlin-ended/clara".to_string())]).unwrap();
+    assert_eq!(folder.get("commands"), Some("sudo sh /var/lib/azlin-ended/clara/back.sh"));
+}

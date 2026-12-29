@@ -49,6 +49,7 @@
 1 libs/mail-crypt/Cargo.toml#tests-by-hand | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/office-core/Cargo.toml#real-documents | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/office-core/Cargo.toml#slow-tests | tests that a person starts: they need a machine, an account or a program that no job has
+1 libs/root-program/Cargo.toml#real-stalwart-tests | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/sdt/Cargo.toml#slow-tests | tests that a person starts: they need a machine, an account or a program that no job has
 1 libs/srcgate/Cargo.toml#tests-by-hand | tools that a person starts: they write lower numbers into a register, or print one
 1 libs/storage/Cargo.toml#release-gate | tests that a person starts: they need a machine, an account or a program that no job has

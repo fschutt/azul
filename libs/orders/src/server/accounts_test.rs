@@ -1,7 +1,7 @@
 use azul_testroom::Room;
 
-use super::{super::kernel, *};
-use crate::testing::content;
+use super::*;
+use crate::{server::kernel, testing::content};
 
 fn place(name: &str, passwd: &str) -> (Room, Place) {
     let room = Room::new(name);

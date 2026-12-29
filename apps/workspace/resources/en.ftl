@@ -5497,6 +5497,7 @@ azworkspace-access-stops-sites-unread = The websites of { $name } could not be r
 azworkspace-access-stops-root-jobs = Change these cron files yourself: { $names }
 azworkspace-access-stops-none = { $name } runs no services, jobs or websites
 azworkspace-access-kept = Stopped until you start it again. Files: { $folders }. Command: { $commands }
+azworkspace-access-stopped = Stopped until you start it again: { $names }
 azworkspace-access-open-remains = Still runs or can start again: { $names }
 azworkspace-access-open-remains-unread = It could not be checked what still runs as { $names }.
 azworkspace-access-hand-wrote-back = The key came back. A program writes it again: { $names }

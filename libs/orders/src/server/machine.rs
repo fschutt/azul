@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 use super::{
     kernel::{self, Limit, Moment, Right},
     place::{Content, Place},
+    session::CameBy,
 };
 use crate::{
     frame::{Facts, PROGRAM_MOST},
@@ -55,6 +56,8 @@ pub trait Machine {
     fn connected(&self) -> Read<Moment>;
     /// At which port of this machine that connection came in. A firewall has to leave it open.
     fn way_in(&self) -> Read<BTreeSet<u16>>;
+    /// The process of that connection, and who signed in. An order that ends connections has to leave this one open.
+    fn came_by(&self) -> Read<CameBy>;
     /// The file of the running program.
     fn own_file(&self) -> Read<Zeroizing<Vec<u8>>>;
     fn limit(&self, limit: Limit);
@@ -166,6 +169,10 @@ impl Machine for Real {
 
     fn way_in(&self) -> Read<BTreeSet<u16>> {
         super::session::way_in()
+    }
+
+    fn came_by(&self) -> Read<CameBy> {
+        super::session::came_by()
     }
 
     fn own_file(&self) -> Read<Zeroizing<Vec<u8>>> {

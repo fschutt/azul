@@ -95,7 +95,8 @@ impl OwnedServer<'_> {
             | azlin_root::Done::LockedDown { .. }
             | azlin_root::Done::PortOpen { .. }
             | azlin_root::Done::PortClosed
-            | azlin_root::Done::UpdatesOn => Err(self.no_answer()),
+            | azlin_root::Done::UpdatesOn
+            | azlin_root::Done::Accounts(_) => Err(self.no_answer()),
         }
     }
 

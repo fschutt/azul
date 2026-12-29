@@ -24,6 +24,7 @@ use super::{
     kernel::{Limit, Right},
     machine::{Fails, Machine},
     place::{Content, Place},
+    session::CameBy,
     undo::{settle, Again, NoUndo, Phase, Undoable, Undone},
 };
 use crate::{
@@ -90,6 +91,17 @@ impl<'a, W: Work> Desk<'a, W> {
     /// At which port of this machine the connection came in over which the order came.
     pub fn way_in(&self) -> Read<std::collections::BTreeSet<u16>> {
         self.machine.way_in()
+    }
+
+    /// The SSH connection over which the order came.
+    pub fn came_by(&self) -> Read<CameBy> {
+        self.machine.came_by()
+    }
+
+    /// The folder in which the program keeps what it has to remember.
+    #[must_use]
+    pub fn folder(&self) -> std::path::PathBuf {
+        self.home.folder()
     }
 
     #[must_use]

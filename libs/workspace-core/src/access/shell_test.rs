@@ -724,7 +724,7 @@ fn an_ended_account_does_not_start_again_after_a_restart() {
     assert_eq!((&taken.gone, &taken.left, &taken.open), (&vec![key(CLARA), everything()], &vec![], &None));
     assert!(!bed.dir.path().join("linger/deploy").exists() && !crontab.exists());
     assert_eq!((bed.noted("enabled"), bed.noted("active")), (String::new(), String::new()));
-    let [folder] = &taken.kept[..] else { panic!("{taken:?}") };
+    let [Aside::Folder(folder)] = &taken.kept[..] else { panic!("{taken:?}") };
     assert!(folder.ends_with("azlin-ended/deploy"));
     let back = bed.noted("azlin-ended/deploy/back.sh");
     for command in ["systemctl enable --now 'site.timer'", "systemctl start 'site.service'", "loginctl enable-linger 'deploy'"] {

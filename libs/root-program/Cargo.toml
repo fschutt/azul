@@ -21,6 +21,7 @@ azlin-crypto = { path = "../crypto" }
 azlin-known = { path = "../known" }
 azlin-run-program = { path = "../run-program" }
 base64 = "0.22"
+libc = "0.2"
 serde_json = "1"
 zeroize = { version = "1.8", features = ["alloc"] }
 
@@ -28,6 +29,10 @@ zeroize = { version = "1.8", features = ["alloc"] }
 azlin-orders = { path = "../orders", features = ["testing"] }
 azlin-testroom = { path = "../testroom" }
 serde_json = "1"
+
+[features]
+# The orders about the mail server run against a real one, that a person started (`AZ_ACCESS_STALWART`). Off, these tests are ignored.
+real-stalwart-tests = []
 
 [lib]
 name = "azlin_root"

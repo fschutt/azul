@@ -11,6 +11,10 @@
 //! updates            switches the security updates on
 //! open PORT          lets one more port in
 //! stranger           tries everything with another key, which has to be refused
+//! accounts           prints the accounts with their keys, what runs for them, and the open sessions
+//! take-key FILE..    takes the public keys in these files away, and ends their sessions
+//! end NAME..         ends everything that runs for these accounts
+//! bring-back NAME..  starts it again
 //! ```
 //!
 //! It uses the code of the app from the connection to the last answer. The computer is changed for real: use one that is meant for it. The work folder
@@ -36,13 +40,16 @@ use azul_crypto::{
     sig::{sig_keygen, SigningKeys},
 };
 use azworkspace_core::{
+    access::model::{Ref, RefKind},
     orders::ToServer,
     server_orders::{OwnedServer, Taken},
     ssh::{check_host_key, pin, HostTrust, OpenSsh, Target},
+    ssh_keys::fingerprint_of_line,
     words::{Outcome, Words},
 };
 
-const HELP: &str = "azworkspace-vmorders USER@HOST --port N --key FILE --work DIR --program FILE take|look|lock-down|no-yes|standing|updates|open|stranger [PORT..]";
+const HELP: &str = "azworkspace-vmorders USER@HOST --port N --key FILE --work DIR --program FILE STEP [WORD..]\n\
+    STEP: take | look | lock-down [PORT..] | no-yes [PORT..] | standing | updates | open PORT.. | stranger | accounts | take-key FILE.. | end NAME.. | bring-back NAME..";
 /// How long one order may take. The first lock down can install a package.
 const LIMIT: Duration = Duration::from_secs(600);
 
@@ -51,6 +58,14 @@ struct Trial {
     work: PathBuf,
     program: PathBuf,
     ssh: OpenSsh,
+}
+
+fn ports(words: &[String]) -> Result<BTreeSet<Port>, String> {
+    words.iter().map(|word| word.parse().map(|number| Port { protocol: Protocol::Tcp, number }).map_err(|_| format!("{word} is no port"))).collect()
+}
+
+fn text_of(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn new_keys(rng: &mut dyn Rng) -> Result<SigningKeys, String> {
@@ -112,7 +127,36 @@ impl Trial {
         }
     }
 
-    fn step(&self, step: &str, ports: BTreeSet<Port>) -> Result<(), String> {
+    /// Who may sign in at the server, and taking that away. The key of this tool is in the file beside the private one, as ssh-keygen writes it.
+    fn accounts(&self, step: &str, server: &OwnedServer<'_>, known: &mut Known, names: &[String]) -> Result<(), String> {
+        let mut own = self.target.key_path.clone().into_os_string();
+        own.push(".pub");
+        let own = text_of(Path::new(&own))?;
+        let items = match step {
+            "accounts" => {
+                let seen = server.look_at_accounts(known, &own, &mut OsRng).map_err(|off| off.why.to_string())?;
+                println!("{seen:#?}");
+                return Ok(());
+            }
+            "bring-back" => {
+                for name in names {
+                    let away = server.bring_back(known, name, &mut OsRng).map_err(|off| off.why.to_string())?;
+                    println!("{name}: did not start: {away:?}");
+                }
+                return Ok(());
+            }
+            "end" => names.iter().map(|name| Ref::new(RefKind::ServerAccount, name.as_str(), "")).collect::<Vec<Ref>>(),
+            _ => {
+                let print = |file: &String| fingerprint_of_line(&text_of(Path::new(file))?).map_err(|words| words.to_string());
+                names.iter().map(|file| print(file).map(|print| Ref::new(RefKind::SshKey, print, ""))).collect::<Result<Vec<Ref>, String>>()?
+            }
+        };
+        let taken = server.take_from_accounts(known, &own, &items, &mut OsRng).map_err(|off| off.why.to_string())?;
+        println!("{taken:#?}");
+        Ok(())
+    }
+
+    fn step(&self, step: &str, rest: &[String]) -> Result<(), String> {
         let keys = owner(&self.work)?;
         let fetch = |processor| self.fetch(processor);
         let server = OwnedServer { ssh: &self.ssh, target: &self.target, keys: &keys, program: &fetch, limit: LIMIT };
@@ -128,10 +172,10 @@ impl Trial {
         let sender = Sender { way: &way, login: Login::of(&self.target.user), keys: &keys };
         let done = match step {
             "look" => server.look_around(&mut known, &mut OsRng).map(|around| println!("{around:#?}")).map_err(words),
-            "lock-down" => server.lock_down(&mut known, ports, &mut OsRng, &mut std::thread::sleep).map(|locked| println!("{locked:#?}")).map_err(words),
+            "lock-down" => server.lock_down(&mut known, ports(rest)?, &mut OsRng, &mut std::thread::sleep).map(|locked| println!("{locked:#?}")).map_err(words),
             "updates" => server.security_updates(&mut known, &mut OsRng).map(|()| println!("the security updates are on")).map_err(words),
             "no-yes" => {
-                println!("{:#?}", sender.own(&mut known, Order::LockDown { open: ports }, &[], &mut OsRng));
+                println!("{:#?}", sender.own(&mut known, Order::LockDown { open: ports(rest)? }, &[], &mut OsRng));
                 Ok(())
             }
             "standing" => {
@@ -139,12 +183,13 @@ impl Trial {
                 Ok(())
             }
             "open" => {
-                for port in ports {
+                for port in ports(rest)? {
                     println!("{:#?}", sender.own(&mut known, Order::OpenPort { port }, &[], &mut OsRng));
                 }
                 Ok(())
             }
             "stranger" => self.stranger(&way, known),
+            "accounts" | "take-key" | "end" | "bring-back" => self.accounts(step, &server, &mut known, rest),
             _ => Err(HELP.to_string()),
         };
         // the number has risen whatever came of the order
@@ -183,12 +228,10 @@ fn run() -> Result<(), String> {
     let port = named("--port")?.parse().map_err(|_| "--port needs a number".to_string())?;
     let (key, work, program) = (named("--key")?, PathBuf::from(named("--work")?), PathBuf::from(named("--program")?));
     let step = next("STEP")?;
-    let ports = words
-        .map(|word| word.parse().map(|number| Port { protocol: Protocol::Tcp, number }).map_err(|_| format!("{word} is no port")))
-        .collect::<Result<BTreeSet<Port>, String>>()?;
+    let rest: Vec<String> = words.collect();
     fs::create_dir_all(&work).map_err(|error| format!("{}: {error}", work.display()))?;
     let target = Target { host: host.to_string(), port, user: user.to_string(), key_path: PathBuf::from(key), known_hosts: work.join("known_hosts") };
-    Trial { target, work, program, ssh: OpenSsh::default() }.step(&step, ports)
+    Trial { target, work, program, ssh: OpenSsh::default() }.step(&step, &rest)
 }
 
 fn main() -> ExitCode {
