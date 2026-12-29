@@ -1194,8 +1194,8 @@ reviewed = ["0.8.12:abb91802cb404cd1de46270f4b278856419dbc84d510b48ffa09d59b13a3
 allow = true
 risk = "low"
 review = "audited"
-reason = "0.14 probes rustc >= 1.41 via version_check for cfg(relaxed_coherence); 0.12/0.13 have no build code"
-reviewed = ["0.14.7:420bf749af19079a86c6261d5133f305fd4b935a8ce6188e0de2050df20c9087"]
+reason = "0.14 probes rustc >= 1.41 via version_check for cfg(relaxed_coherence) and is linked into the build script of azul-dll (sha2). 0.12, 0.13 and 1.4 have no build code; the gate asks for them too, because it follows build dependencies by name. They are no_std libraries of array types, searched for files, environment, network and processes (none), not read line by line"
+reviewed = ["0.12.4:c6f32892d39b9698872a2c406e7a390054d2124ba5b97807f535ca51b43c2246", "0.13.3:a2ac3cd36ee67b7d8f29842b596029492fb8c716fd7af94ae2e6d43cdd04bf23", "0.14.7:420bf749af19079a86c6261d5133f305fd4b935a8ce6188e0de2050df20c9087", "1.4.5:7e81a12d419a157764a0769b93c2cb1b0aa5ac74aa93c29eef8e06b00fd134ae"]
 
 [crate."getrandom"]  # build-dependency/build-script
 allow = true
