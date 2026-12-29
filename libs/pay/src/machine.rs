@@ -124,18 +124,19 @@ impl Notice {
             ),
             Notice::ProviderError(text) => text.clone(),
             Notice::TryAnotherMethod => String::from(
-                "The payment was not confirmed three times. Try another payment method.",
+                "Confirming the payment failed three times. Try another payment method.",
             ),
             Notice::FieldsIncomplete => String::from("Fill in the payment details first."),
             Notice::LoadFailed { host } => {
-                format!("Could not load the payment page for {host}; trying another method.")
+                format!("The payment page of {host} could not be loaded. AzDrive tries another method.")
             }
             Notice::ProviderUnavailable { provider } => {
                 format!("{provider} is not reachable. Try another payment method.")
             }
             Notice::Cancelled => String::from("Payment canceled; you were not charged."),
             Notice::SettlesInDays => String::from(
-                "We'll add the drive when your bank confirms. You can close AzDrive.",
+                "AzDrive adds the drive once your bank confirms the payment. You can close AzDrive until \
+                 then.",
             ),
             Notice::StoppedWaiting => String::from(
                 "Stopped waiting. If payment still goes through, the drive will be added \
@@ -149,8 +150,8 @@ impl Notice {
                 format!("The payment could not be moved to the browser: {why}")
             }
             Notice::WaitingForLetter => String::from(
-                "Waiting for postal cash. AzDrive checks once per day with no separate \
-                 notification; check back in a few days.",
+                "Waiting for your letter. AzDrive checks once a day and sends no notification, so look \
+                 again in a few days.",
             ),
             Notice::IdentityIncomplete(fields) => format!(
                 "This payment method needs your {} first. They are sent once with the order \
@@ -165,8 +166,8 @@ impl Notice {
                 "Your last order is paid: its drive arrives as soon as the payment is confirmed.",
             ),
             Notice::EarlierOrderOpen => String::from(
-                "Your last order could not be closed and may still be paid. Its drive comes if \
-                 it is; try a new order again in a moment.",
+                "Your last order could not be closed and may still be paid. If it is, its drive \
+                 arrives. Try a new order in a moment.",
             ),
         }
     }
