@@ -193,7 +193,7 @@ fn allows() -> Vec<Allow> {
         Allow::exactly("iso/crates/azinit/src/init/netx.rs", "std::fs::", 1, "node.toml's copy in /run (tmpfs): its length and time"),
         Allow::exactly("iso/crates/azinit/src/init/supervisor.rs", "std::fs::", 2, "/proc/<pid>/status of a child just started, and the pipe with its settings"),
         Allow::exactly("iso/crates/azinit/src/init/supervisor.rs", "rustix::fs::", 1, "that pipe does not block"),
-        Allow::exactly("iso/crates/azinit/src/init/sys.rs", "std::fs::", 5, TMPFS),
+        Allow::exactly("iso/crates/azinit/src/init/sys.rs", "std::fs::", 3, TMPFS),
         Allow::exactly("iso/crates/azinit/src/init/sys.rs", "File::open", 1, "syncfs of a mount point (a job of the disk worker or the shutdown)"),
         Allow::exactly("iso/crates/azinit/src/init/sys.rs", "rustix::fs::", 3, "chown of tmpfs paths, the shutdown's global flush (sync_all), syncfs of one mount"),
     ]
@@ -428,7 +428,8 @@ fn b7_10_root_mutates_nothing_in_a_tree_s3d_owns_by_path() {
         "root's own path: a mount point made on the RAM root, or a directory of /run";
     const REQUEST: &str = "the final name of a request s3d left in a directory under /run/azlin, which s3d cannot move (its parent is root's): an unlink never follows a link";
     let allows = [
-        Allow::exactly("iso/crates/azinit/src/init/log.rs", "OpenOptions::new", 2, DEVICE),
+        Allow::exactly("iso/crates/azinit/src/init/log.rs", "OpenOptions::new", 1, DEVICE),
+        Allow::exactly("iso/crates/azinit/src/init/consoles.rs", "OpenOptions::new", 1, "the device of a console under /dev (devtmpfs, root's): its name comes from the kernel and has letters and digits only"),
         Allow::exactly("iso/crates/azinit/src/init/panic.rs", "OpenOptions::new", 1, DEVICE),
         Allow::exactly("iso/crates/azinit/src/init/watchdog.rs", "OpenOptions::new", 1, DEVICE),
         Allow::exactly("iso/crates/azinit/src/init/disks.rs", "create_dir_all", 4, MOUNT),

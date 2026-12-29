@@ -19,6 +19,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -146,7 +147,7 @@ pub fn open_console(path: &Path) -> std::io::Result<File> {
         .custom_flags(open_flags(OFlags::NONBLOCK | OFlags::NOCTTY))
         .open(path)?;
     // A pipe or a file is not a terminal (ENOTTY) and has no such settings.
-    let _ = super::sys::console_for_output(&f);
+    let _ = super::sys::console_for_output(f.as_fd());
     Ok(f)
 }
 
@@ -201,7 +202,7 @@ fn finish(file: &mut File, mut rest: &[u8], end: Instant) -> Taking {
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero()
             || !super::sys::wait_writable(
-                file,
+                file.as_fd(),
                 Some(azlin_proto::units::Millis::from_duration(left)),
             )
         {
@@ -324,7 +325,7 @@ impl Consoles {
             let Kind::Screen(painter) = &mut c.kind else {
                 continue;
             };
-            let size = super::sys::terminal_size(&c.file).unwrap_or(Size::PC);
+            let size = super::sys::terminal_size(c.file.as_fd()).unwrap_or(Size::PC);
             let text = painter.paint(facts, size);
             match send(&mut c.file, text.as_bytes()) {
                 Sent::Whole => {}
