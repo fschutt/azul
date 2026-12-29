@@ -5,8 +5,9 @@
 //! mask the caller gives (a umask); the owner, the group and the extended attributes of the stream are left out.
 
 use std::{
+    cell::Cell,
     fs,
-    io::Read,
+    io::{self, Read},
     path::{Component, Path, PathBuf},
 };
 
@@ -130,14 +131,35 @@ pub fn unpack_system(reader: impl Read, to: &Path) -> Result<Unpacked, String> {
     unpacked(reader, to, 0o022, Limits::default(), Rule::System)
 }
 
+/// The size of a block: a header is one, and the bytes of a file fill whole ones.
+const BLOCK: u64 = 512;
+
+/// Counts the bytes that were read.
+struct Counted<'a, R> {
+    from: R,
+    read: &'a Cell<u64>,
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let got = self.from.read(into)?;
+        self.read.set(self.read.get() + got as u64);
+        Ok(got)
+    }
+}
+
 fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule) -> Result<Unpacked, String> {
-    let mut archive = Archive::new(reader);
+    let read = Cell::new(0);
+    // where the last entry ends
+    let mut end = 0;
+    let mut archive = Archive::new(Counted { from: reader, read: &read });
     archive.set_preserve_permissions(false);
     archive.set_preserve_ownerships(false);
     archive.set_unpack_xattrs(false);
     let mut done = Unpacked::default();
     for entry in archive.entries().map_err(|e| format!("the stream of files reads as damaged from its first block: {e}"))? {
         let mut entry = entry.map_err(|e| format!("the stream of files is cut or damaged: {e}"))?;
+        end = entry.raw_file_position().saturating_add(entry.size().div_ceil(BLOCK).saturating_mul(BLOCK));
         let kind = entry.header().entry_type();
         if kind.is_pax_global_extensions() {
             continue;
@@ -187,6 +209,10 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
             }
             other => return Err(format!("{name}: an entry of the kind {other:?} is refused; files, folders and links come through")),
         }
+    }
+    // the library takes a connection that broke between two files for the end of the stream, and a job would start with half of its files
+    if read.get() < end.saturating_add(BLOCK) {
+        return Err(format!("the stream of files breaks off after {} entries: the block that ends it is missing", done.entries));
     }
     Ok(done)
 }

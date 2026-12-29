@@ -271,3 +271,19 @@ fn the_git_folder_in_the_results_of_a_job_stays_out_and_is_counted() {
     unpack(bytes.as_slice(), &to, 0o077, Limits::default()).unwrap();
     assert_eq!(fs::read_to_string(to.join(".git/config")).unwrap(), "of the job");
 }
+
+#[test]
+fn a_stream_that_breaks_off_between_two_files_is_an_error() {
+    let bytes = stream(|b| {
+        entry(b, "first", EntryType::Regular, None, 0o644, b"whole");
+        entry(b, "second", EntryType::Regular, None, 0o644, &[7u8; 1024]);
+    });
+    // a block for the header and the blocks of the bytes, for each of the two
+    for end in [0, 1024, 1024 + 512 + 1024] {
+        let to = scratch("breaks-off");
+        let error = unpack(&bytes[..end], &to, 0o022, Limits::default()).unwrap_err();
+        assert!(error.contains("breaks off"), "{end}: {error}");
+        // one block of zeros ends a stream
+        unpack(&bytes[..end].iter().copied().chain([0; 512]).collect::<Vec<u8>>()[..], &to, 0o022, Limits::default()).unwrap();
+    }
+}
