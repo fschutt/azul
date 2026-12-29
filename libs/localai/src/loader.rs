@@ -126,7 +126,7 @@ mod sys {
     };
 
     extern "system" {
-        fn LoadLibraryW(name: *const u16) -> *mut c_void;
+        fn LoadLibraryExW(name: *const u16, reserved: *mut c_void, flags: u32) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
         fn GetLastError() -> u32;
     }
@@ -136,18 +136,20 @@ mod sys {
     impl Lib {
         pub fn open(path: &Path) -> Result<Self, String> {
             let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            /// For a full path: what the library itself needs is looked for in its own folder, and not beside the program.
+            const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x8;
             // SAFETY: `wide` is a NUL-terminated UTF-16 path.
-            let h = unsafe { LoadLibraryW(wide.as_ptr()) };
+            let h = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
             if h.is_null() {
                 // SAFETY: no precondition.
-                Err(format!("LoadLibraryW failed with error {}", unsafe { GetLastError() }))
+                Err(format!("Windows refused the library with error {}", unsafe { GetLastError() }))
             } else {
                 Ok(Self(h))
             }
         }
 
         pub fn symbol(&self, name: &CStr) -> Option<*mut c_void> {
-            // SAFETY: the handle came from LoadLibraryW and is never freed; `name` is NUL-terminated.
+            // SAFETY: the handle came from LoadLibraryExW and is never freed; `name` is NUL-terminated.
             let p = unsafe { GetProcAddress(self.0, name.as_ptr()) };
             (!p.is_null()).then_some(p)
         }

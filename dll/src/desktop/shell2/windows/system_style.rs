@@ -117,7 +117,7 @@ fn color_from_sys(u32: &FnGetSysColor, index: i32) -> ColorU {
 
 // Public entry point
 
-/// Discover Windows system style via LoadLibrary.
+/// Discover Windows system style; the libraries are loaded at run time.
 ///
 /// Falls back to `defaults::windows_11_light()` if any DLL fails to load.
 pub(crate) fn discover(known_languages: &[azul_css::system::SystemLanguage]) -> azul_css::system::SystemStyle {
