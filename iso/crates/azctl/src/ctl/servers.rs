@@ -1,6 +1,6 @@
 //! "I bought a server, here are the details: configure!": the operator flow around the map.
 //!
-//! - `server add` registers the node (its `nodes` row and node.toml with the map-key anchor),
+//! - `server add` registers the node (its `nodes` row and node.toml with the name of the cluster's root key),
 //!   keeps the IPMI credentials in the secrets repo, the provider details and the costs sealed to
 //!   the operator's inventory key (`operator_inventory`, `assets`), puts the server into the map
 //!   draft as waiting, and writes the provisioning plan and the boot instructions.
@@ -271,7 +271,7 @@ pub fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
         spec.profile
     ));
     s.push(format!(
-        "write {}/node.toml with the map key anchor and cluster {}",
+        "write {}/node.toml with the name of the root key and cluster {}",
         spec.out_dir.display(),
         spec.cluster
     ));
@@ -390,15 +390,11 @@ pub async fn add(
     }
     let mut progress = out::Progress::new();
     let key = inventory_key_announced(ctl, env).await?;
-    let map_key = match map::map_key(env) {
-        Some(k) => k,
-        None if !super::env::Env::of(env).is_live() => map::key_init(ctl, env).await?.0,
-        None => {
-            return Err(out::err(
-                out::NOT_CONFIGURED,
-                "no map key in this keychain: `azctl map key init` first",
-            ))
-        }
+    // the local cluster makes its keys by itself; another one has its map key before its first server
+    let root = if super::env::Env::of(env).is_dev() {
+        map::key_init(ctl, env).await?.0.root()
+    } else {
+        map::own_root(env)?
     };
     let (block, box_key, slot, beyond_layout) = match &replacing {
         Some((old, p)) => {
@@ -474,7 +470,7 @@ pub async fn add(
         node.name, spec.profile
     ));
     progress.next(format!("azctl server add --name {} ... again finishes it from the kept seed: node.toml, secrets, draft", spec.name));
-    toml.map.keys = vec![map_key.anchor()];
+    toml.map.root = Some(root);
     toml.map.cluster = spec.cluster.clone();
     toml.offsite = super::offsite::complete_for_node(cfg, env, offsite)?;
     std::fs::create_dir_all(&spec.out_dir)?;
@@ -537,7 +533,8 @@ pub async fn add(
         }
     }
     let dc = map::ensure_dc(&mut d.map, &spec.dc, &spec.metro);
-    map::put_server(&mut d.map, map::server_from_node(&node, dc))?;
+    let server = map::server_from_node(&node, dc, map::udp_of(&node))?;
+    map::put_server(&mut d.map, server)?;
     let id = u32::try_from(sid).unwrap_or(u32::MAX);
     if !d.pending.iter().any(|p| p.id == id) {
         d.pending.push(PendingServer {
@@ -558,7 +555,7 @@ pub async fn add(
         "block": block.name,
         "node_toml": toml_path,
         "boot": boot,
-        "map_key_anchor": map_key.anchor(),
+        "map_root": root,
     }));
     Ok(a)
 }
@@ -1148,7 +1145,8 @@ pub async fn adopt(
     let node = ctl.signed_node(i64::from(server)).await?;
     let (mut d, _) = map::draft(ctl, env, cluster).await?;
     let dc_id = map::ensure_dc(&mut d.map, dc, metro);
-    map::put_server(&mut d.map, map::server_from_node(&node, dc_id))?;
+    let joins = map::server_from_node(&node, dc_id, map::udp_of(&node))?;
+    map::put_server(&mut d.map, joins)?;
     if !d.pending.iter().any(|p| p.id == server) && d.map.disks_of(server).next().is_none() {
         d.pending.push(PendingServer {
             id: server,

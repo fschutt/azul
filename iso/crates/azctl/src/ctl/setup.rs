@@ -7,12 +7,14 @@
 //! an argument. Reading never unlocks a signing key: the token master and the map key are seen
 //! through the public halves the key store keeps beside them.
 
+use azlin_proto::placement::sign::{MapKeyCard, PublicKeys};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::config::{secret_name, CtlConfig};
 use super::control::Ctl;
 use super::keychain::{self, Read};
+use super::map::Root;
 use super::out::{self, Action};
 use super::target::{Target, TargetKind, Targets};
 
@@ -186,14 +188,14 @@ const COLUMNS_SQL: &str = "select m.name as t, p.name as c from sqlite_master m 
 pub async fn status(cfg: &CtlConfig, env: &str) -> SetupDoc {
     let (control, map_keys) = control_state(cfg, env).await;
     let secrets = secrets_state(cfg, env);
-    let anchor = super::map::own_anchor(env);
+    let card = super::map::own_card(env);
     let master = keychain::read_public(&secret_name(env, "token-master"));
     let keys = KeysState {
         token_master: matches!(master, Read::Found(_)),
         problem: master.failure().map(unread_key_store),
-        map_key: anchor.as_ref().map(|p| p.gen),
+        map_key: card.as_ref().map(|k| k.gen),
         map_key_db: map_keys.iter().map(|(g, _)| *g).max(),
-        map_key_same: map_key_same(anchor.as_ref(), &map_keys),
+        map_key_same: map_key_same(card.as_ref(), &map_keys),
     };
     let encryption = encryption_rows(&control, &secrets, &keys);
     SetupDoc {
@@ -206,15 +208,12 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> SetupDoc {
     }
 }
 
-/// Whether `map_keys` (generation, public half) holds `anchor`'s generation with its public half;
-/// none without an anchor or without that generation's row.
-pub fn map_key_same(
-    anchor: Option<&azlin_proto::master::Pin>,
-    map_keys: &[(u32, String)],
-) -> Option<bool> {
-    let a = anchor?;
-    let (_, pubkey) = map_keys.iter().find(|(g, _)| *g == a.gen)?;
-    Some(pubkey.trim() == a.pubkey.trim())
+/// Whether `map_keys` (generation, public key) holds this computer's map key, whose open half is
+/// `card`; none without a key here or without that generation's row.
+pub fn map_key_same(card: Option<&MapKeyCard>, map_keys: &[(u32, String)]) -> Option<bool> {
+    let card = card?;
+    let (_, pubkey) = map_keys.iter().find(|(g, _)| *g == card.gen)?;
+    Some(PublicKeys::parse(pubkey.trim()).is_ok_and(|k| k.map_key_id() == card.key))
 }
 
 async fn control_state(cfg: &CtlConfig, env: &str) -> (ControlState, Vec<(u32, String)>) {
@@ -1041,14 +1040,28 @@ pub fn secrets_set(cfg: &CtlConfig, env: &str, values: &str) -> anyhow::Result<A
 
 // ---- the cluster-map key -------------------------------------------------------------------------
 
-/// Makes `env`'s first cluster-map key (generation 0) in this computer's key store and its root
-/// row in the control database (`map key init`). A key this computer has stays. The plan
-/// (`dry_run`) reads only public halves and the database.
+/// [`map_key_init_with`] for the setup window, which names no root key.
 ///
 /// # Errors
-/// The database knows a key this computer does not have (another computer made it), or refuses.
+/// As [`map_key_init_with`].
 pub async fn map_key_init(ctl: &Ctl, env: &str, dry_run: bool) -> anyhow::Result<Action> {
-    let here = super::map::own_anchor(env);
+    map_key_init_with(ctl, env, Root::NotNamed, dry_run).await
+}
+
+/// Makes `env`'s first cluster-map key (generation 0) in this computer's key store and puts the root
+/// key's word for it into the control database (`map key init`). A key this computer has stays. The
+/// plan (`dry_run`) reads only public halves and the database.
+///
+/// # Errors
+/// The database knows a key this computer does not have (another computer made it), or refuses; or the
+/// root key is needed, and nobody named it: the plan says so already.
+pub async fn map_key_init_with(
+    ctl: &Ctl,
+    env: &str,
+    root: Root<'_>,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let here = super::map::own_card_checked(env)?;
     let rows = super::map::key_rows(ctl).await?;
     let mut a = Action::new(
         "setup map-key-init",
@@ -1067,41 +1080,58 @@ pub async fn map_key_init(ctl: &Ctl, env: &str, dry_run: bool) -> anyhow::Result
             ))
         }
         (None, None) => {
+            root.named(env, super::map::keys::INIT)?;
+            a.steps.push("make the root key of the cluster, or open the one that is there".to_string());
             a.steps.push("make a new cluster-map key (generation 0) in this computer's key store".to_string());
-            a.steps.push("write its public half into the control database, where the servers find it".to_string());
+            a.steps.push("write its public half into the control database, with the root key's word for it, where the servers find it".to_string());
         }
-        (Some(p), _) if !rows.iter().any(|r| r.gen == p.gen) => {
-            a.steps.push(format!("write the public half of generation {} into the control database", p.gen));
+        (Some(k), _) if !rows.iter().any(|r| r.gen == k.gen) => {
+            a.steps.push(format!("write the public half of generation {} into the control database", k.gen));
         }
-        (Some(p), _) => a.steps.push(format!("nothing to do: generation {} is here and in the database", p.gen)),
+        (Some(k), _) => a.steps.push(format!("nothing to do: generation {} is here and in the database", k.gen)),
     }
     if dry_run {
         a.finish(serde_json::Value::Null);
         return Ok(a);
     }
-    let (k, made) = super::map::key_init(ctl, env).await?;
+    let (k, made) = super::map::key_init_with(ctl, env, root).await?;
     a.finish(json!({ "gen": k.gen, "made": made }));
     Ok(a)
 }
 
-/// Replaces `env`'s cluster-map key with its next generation, vouched for by the current one, and
-/// signs the published map of `cluster` again with it as the next epoch (`map key rotate`). The
-/// plan (`dry_run`) changes nothing and unlocks no key.
+/// [`map_key_rotate_with`] for the setup window, which names no root key.
 ///
 /// # Errors
-/// No map key on this computer, the control database refusing.
+/// As [`map_key_rotate_with`].
 pub async fn map_key_rotate(
     ctl: &Ctl,
     env: &str,
     cluster: &str,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
-    let current = super::map::own_anchor(env).ok_or_else(|| {
+    map_key_rotate_with(ctl, env, cluster, Root::NotNamed, dry_run).await
+}
+
+/// Replaces `env`'s cluster-map key with its next generation, which the root key vouches for, and
+/// signs the published map of `cluster` again with it as the next epoch (`map key rotate`). The
+/// plan (`dry_run`) changes nothing and unlocks no key.
+///
+/// # Errors
+/// No map key on this computer, no root key named, the control database refusing.
+pub async fn map_key_rotate_with(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+    root: Root<'_>,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let current = super::map::own_card_checked(env)?.ok_or_else(|| {
         out::err(
             out::NOT_CONFIGURED,
             "this computer holds no cluster-map key for the environment",
         )
     })?;
+    root.named(env, super::map::keys::ROTATE)?;
     let mut a = Action::destructive(
         "setup map-key-rotate",
         dry_run,
@@ -1117,19 +1147,18 @@ pub async fn map_key_rotate(
     );
     a.steps = vec![
         format!(
-            "make generation {}, vouched for by generation {}",
-            current.gen + 1,
-            current.gen
+            "make generation {}, which the root key vouches for",
+            current.gen + 1
         ),
         "keep the old key in this computer's key store, beside the new one".to_string(),
         format!("sign the published map of {cluster} again with the new key, as its next version"),
     ];
-    a.warnings.push("servers pinned to the old key's generation take the new one from the vouch; copy the new key to every computer that publishes maps".to_string());
+    a.warnings.push(format!("the servers take generation {} for one more day, and then the new one alone: copy the new key to every computer that publishes maps", current.gen));
     if dry_run {
         a.finish(serde_json::Value::Null);
         return Ok(a);
     }
-    let r = super::map::rotate_and_resign(ctl, env, cluster).await?;
+    let r = super::map::rotate_and_resign(ctl, env, cluster, root).await?;
     a.warnings.extend(r.warning);
     a.finish(json!({ "gen": r.key.gen, "resigned_epoch": r.epoch }));
     Ok(a)
