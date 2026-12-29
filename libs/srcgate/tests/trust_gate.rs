@@ -124,6 +124,12 @@ const ALLOWED: &[Allow] = &[
         "build_tls_config: `ClientTls::blocking` with `Blocked::read_of_this_person` (mysql_test.rs, the same test); the mail to visitors takes it too",
     ),
     Allow::exactly(
+        "libs/azproxy/src/peers/mod.rs",
+        CLIENT,
+        1,
+        "me_of: hands the provider to `Me::new` of azlin-mesh, for links between the servers of one owner. They have no certificate (libs/mesh/src/me.rs)",
+    ),
+    Allow::exactly(
         "libs/mail-core/src/tls.rs",
         CLIENT,
         1,
