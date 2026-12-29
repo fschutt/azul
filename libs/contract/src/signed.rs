@@ -3,6 +3,10 @@
 //! signature of one structure is no signature of another; the construction itself is the CBOR codec's and
 //! the signing helpers' (azlin-cbor, azlin-keys). This is the list. A test looks through the sources: each
 //! domain that a program signs with stands here, so nobody takes one for a second structure.
+//!
+//! The rows of [`DomainSource::Program`] are not part of azlin/1. Some of them are older than the rule above: there
+//! a line end follows the domain, or the first field follows it without a byte between them. They stand here so that
+//! a name is taken once. A row stays when its program is gone, because old signatures stay.
 
 /// Where a domain string comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,6 +16,9 @@ pub enum DomainSource {
     /// Proposed by the units that build the structure, because the plan gives it a signature and no domain
     /// (X-DELTA-W1S5-9): it moves to `Plan` when 2.5's list names it.
     Proposed,
+    /// A program of ours signs with it, and it is not a structure of azlin/1: the image of a server, the groups
+    /// of a workspace.
+    Program,
 }
 
 /// One signed structure.
@@ -39,8 +46,17 @@ const fn proposed(domain: &'static str, structure: &'static str) -> SignedDomain
     }
 }
 
-/// 2.5's list, in its order, then the proposals. "...plus the map, delegation and seed-list formats" are
-/// not strings here: the plan names those formats without a domain (X-DELTA-W1S5-5).
+const fn program(domain: &'static str, structure: &'static str) -> SignedDomain {
+    SignedDomain {
+        domain,
+        structure,
+        source: DomainSource::Program,
+    }
+}
+
+/// 2.5's list, in its order, then the proposals, then the names of programs outside of azlin/1. The plan also
+/// lists "the map, delegation and seed-list formats" without a domain (X-DELTA-W1S5-5): `azlin-map-v1`,
+/// `azlin-key-v1` and `azlin-seeds-v1` are theirs.
 pub const SIGNED_DOMAINS: &[SignedDomain] = &[
     plan(
         "azlin-entitlement-v2",
@@ -61,9 +77,21 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "azlin-credential-v2",
         "a credential (5.11), signed by the metadata group's credential key",
     ),
+    plan(
+        "azlin-credential-cert-v1",
+        "the certificate of the key that signs credentials (2.4), signed by the identity key of the metadata group, which the map names",
+    ),
+    plan(
+        "azlin-key-probe-v1",
+        "a new identity key or credential key of a metadata group shows that it signs, before it is used (2.4)",
+    ),
     proposed(
         "azlin-envelope-v2",
         "an envelope's `sig` (5.5): `signer`, `sig`",
+    ),
+    proposed(
+        "azlin-strong-envelope-v1",
+        "an envelope that is sealed with P-384 and ML-KEM-1024 (5.5), signed over the signer, the context and the sealed body",
     ),
     proposed(
         "azlin-pointer-v2",
@@ -93,17 +121,22 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "azlin-app-hello-v1",
         "an app shows its key on a new connection, over the exporter of the connection (2.5)",
     ),
+    proposed("azlin-map-v1", "the map of a cluster, signed by a map key"),
     proposed(
-        "azlin-credential-cert-v1",
-        "the certificate of the key that signs credentials (5.11), signed by the operator",
+        "azlin-seeds-v1",
+        "the list of the first servers that a program asks, made from a map and signed by the same map key",
+    ),
+    proposed(
+        "azlin-root-vouch-v1",
+        "the root key says which map key has a generation, and from when",
     ),
     proposed(
         "azlin-key-v1",
-        "the certificate of a key that signs the map, signed by the offline root",
+        "the certificate of a key below the map keys, such as the payments key, signed by a map key",
     ),
     proposed(
         "azlin-key-revoke-v1",
-        "takes such a certificate back, signed by the offline root",
+        "takes such a certificate back, signed by a map key",
     ),
     proposed(
         "azlin-space-entry-v1",
@@ -151,4 +184,65 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "azlin-space-kit-document-proof-v1",
         "space-kit: two devices that have such a document open and are connected directly show who they are",
     ),
+    program(
+        "azlin-operator-document-v1",
+        "a document of the storage operator that is no map, such as its price list",
+    ),
+    program(
+        "azlin-operator-card-v1",
+        "the card that a storage operator hands out: its name, its servers and its price keys",
+    ),
+    program("azlin-tlog-note-log-v1", "the signature of a public log under the state of its tree"),
+    program(
+        "azlin-tlog-note-cosignature-v1",
+        "the signature of a witness under the same state, with the time",
+    ),
+    program("azlin-image-v1", "the list of the files of a server image, signed by the release key"),
+    program("azlin-downgrade-v1", "permits an older image, signed by the release key"),
+    program("azlin-activate-v1", "a phone approves that an image goes live"),
+    program("azlin-key-change-v1", "a phone approves another release key"),
+    program("azlin-refuse-v1", "a phone says no to one of these requests"),
+    program("azlin-approvers-sig-v1", "the list of the phones that may approve"),
+    program(
+        "azlin-row-v1",
+        "a row of the control database: a server, a bucket, a setting, a price ladder",
+    ),
+    program("azlin-access-key-row-v1", "a row of an access key that reads, or reads and writes"),
+    program(
+        "azlin-access-key-row-v2",
+        "a row of an access key with another right, such as only to add",
+    ),
+    program("azlin-block-secret-row-v1", "a row with the secret of a block of customers"),
+    program(
+        "azlin-control-token-v1",
+        "the operator hands a server its token for the control database",
+    ),
+    program("azlin-master-vouch-v1", "a token master names the next one"),
+    program(
+        "azlin-admin-token-renewal-v1",
+        "a new admin token for a server whose old one has ended",
+    ),
+    program("azlin-receipt-v1", "a server says that a shard is on its disk"),
+    program(
+        "azlin-audit-v1",
+        "a line of the operator's log of actions; the signature covers its hash",
+    ),
+    program(
+        "azlin-filing-anchor-v1",
+        "a tax return as it was filed; the signature covers its hash",
+    ),
+    program(
+        "azlin-period-v1",
+        "a paid month, signed blind: the token server does not see for whom",
+    ),
+    program(
+        "azlin-archive-restore-v1",
+        "a device asks for the files of a drive that was put into the archive",
+    ),
+    program("azlin-device-key-v1", "a device shows the key that it registers for a drive"),
+    program("azlin-credits-request-v1", "a machine asks for credits"),
+    program("azlin-credits-hold-v1", "the ticket for credits that are set aside for a run"),
+    program("azlin-groups-settings-v1", "the groups of a workspace"),
+    program("azlin-workspace-login-v1", "a person shows the key of an account of a workspace"),
+    program("azlin-workspace-recovery-v1", "the key of a recovery code belongs to this account"),
 ];
