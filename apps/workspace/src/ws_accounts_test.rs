@@ -428,6 +428,33 @@ fn a_key_that_went_with_an_error_is_gone() {
     assert!(!two.has_berta() && two.has_anna());
 }
 
+/// The keychain breaks down while it removes the key: the account stays listed, and nobody can show its key any more. Whoever showed it at the first
+/// try can remove the rest at the next one. An account whose key went in another way stays.
+#[test]
+fn an_account_whose_key_went_with_its_removal_can_still_go() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-key-may-be-gone");
+    let (anna, berta) = (two.anna.clone(), two.berta.clone());
+    login(&mut two.ws, LoginAct::Forget(berta.clone()));
+    two.mac.breaks_down();
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert_eq!(refusal(&two.ws), "azworkspace-forget-key-unknown");
+    assert!(AccountsHere::load(two.home.path()).get(&berta).is_some() && folder_of(two.home.path(), &berta).join("workspace.json").exists());
+    two.mac.is_up();
+    assert!(two.mac.peek(&own_entry(&berta)).is_none(), "the key went");
+    // the program was closed in between
+    let mut ws = two.mac.start(&two.home);
+    login(&mut ws, LoginAct::Forget(berta.clone()));
+    assert!(matches!(stage(&ws), Stage::Sure(_)), "{:?}", stage(&ws));
+    login(&mut ws, LoginAct::ForgetNow);
+    assert!(AccountsHere::load(two.home.path()).get(&berta).is_none() && !folder_of(two.home.path(), &berta).exists());
+
+    two.mac.drop_entry(ACCOUNT_KEY_NAME);
+    login(&mut ws, LoginAct::Forget(anna.clone()));
+    assert_eq!(refusal(&ws), "azworkspace-login-key-gone");
+    assert!(AccountsHere::load(two.home.path()).get(&anna).is_some());
+}
+
 /// Anna shows with her recovery code that the account is hers, and in its entry lies the key of somebody else by now: that one stays.
 #[test]
 fn a_removal_with_the_code_leaves_the_key_of_another_account() {

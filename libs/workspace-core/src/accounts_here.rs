@@ -34,6 +34,20 @@ pub const MOST_NAME: usize = 40;
 const MOST_ACCOUNTS: usize = 50;
 const MOST_BYTES: u64 = 4 << 20;
 
+/// How far the removal of an account from this computer is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Removal {
+    /// Nobody removes it.
+    #[default]
+    None,
+    /// The person removed it, and what is left of it goes. It is not listed.
+    Going,
+    /// The person showed that it is his and said yes, and the keyring did not say whether the key went. It is listed. When its key is not there at
+    /// the next try, that is no reason to refuse: the key went with this removal, and nobody could show it once more.
+    KeyMayBeGone,
+}
+
 /// An account this computer knows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Known {
@@ -56,9 +70,8 @@ pub struct Known {
     /// Its workspace has a folder of its own, not the home folder.
     #[serde(default)]
     pub is_apart: bool,
-    /// The person removed it, and what is left of it goes.
     #[serde(default)]
-    pub is_going: bool,
+    pub removal: Removal,
 }
 
 impl Known {
@@ -208,7 +221,7 @@ impl AccountsHere {
 
     /// The accounts, the one that was used last first.
     pub fn all(&self) -> impl Iterator<Item = &Known> {
-        self.accounts.iter().filter(|known| !known.is_going)
+        self.accounts.iter().filter(|known| known.removal != Removal::Going)
     }
 
     /// The account `id`.
@@ -219,7 +232,7 @@ impl AccountsHere {
 
     /// The accounts that were removed and of which something may be left.
     pub fn going(&self) -> impl Iterator<Item = &Known> {
-        self.accounts.iter().filter(|known| known.is_going)
+        self.accounts.iter().filter(|known| known.removal == Removal::Going)
     }
 
     /// Whether the home folder is the workspace of an account.
@@ -231,14 +244,21 @@ impl AccountsHere {
     /// The account `id` goes: it is not listed any more. Written before the first thing of it is removed.
     pub fn removes(&mut self, id: &str) {
         if let Some(known) = self.get_mut(id) {
-            known.is_going = true;
+            known.removal = Removal::Going;
         }
     }
 
     /// Nothing of the account `id` went: it is listed as before.
     pub fn keeps(&mut self, id: &str) {
         if let Some(known) = self.get_mut(id) {
-            known.is_going = false;
+            known.removal = Removal::None;
+        }
+    }
+
+    /// The account `id` is listed again, and its key may be gone ([`Removal::KeyMayBeGone`]).
+    pub fn key_may_be_gone(&mut self, id: &str) {
+        if let Some(known) = self.get_mut(id) {
+            known.removal = Removal::KeyMayBeGone;
         }
     }
 
@@ -265,9 +285,9 @@ impl AccountsHere {
             known.account = account.clone();
             known.entry = entry.to_string();
             known.is_apart = is_apart;
-            known.is_going = false;
+            known.removal = Removal::None;
         } else if self.accounts.len() < MOST_ACCOUNTS {
-            self.accounts.push(Known { account: account.clone(), name: None, labelled: None, entry: entry.to_string(), made_here, last_used: None, is_apart, is_going: false });
+            self.accounts.push(Known { account: account.clone(), name: None, labelled: None, entry: entry.to_string(), made_here, last_used: None, is_apart, removal: Removal::None });
         }
     }
 

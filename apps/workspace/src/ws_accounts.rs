@@ -28,7 +28,7 @@ use azul_storage::{
 use azworkspace_core::{
     account::{self, Account, AccountFile, ACCOUNT_KEY_NAME},
     account_remove,
-    accounts_here::{AccountsHere, Known, Told},
+    accounts_here::{AccountsHere, Known, Removal as Mark, Told},
     checks::Level,
     limits::Limits,
     secret_stores::Zeroizing,
@@ -572,6 +572,8 @@ fn prove(job: &Job) -> Came {
         // it came in silence: that is nobody's proof
         Holds::His if !is_asked => Came::HasToAsk(Guard::Nobody),
         Holds::His => is_his(job),
+        // he showed the key at the first try, and it went with that
+        Holds::Nothing if AccountsHere::load(&job.home).get(job.account.key_id()).is_some_and(|known| known.removal == Mark::KeyMayBeGone) => is_his(job),
         Holds::Nothing => refused(Refusal::KeyGone),
         Holds::Another => refused(Refusal::OtherKey),
         Holds::Damaged => refused(Refusal::KeyDamaged),
@@ -679,7 +681,10 @@ fn remove(job: &Job, by: By, limits: &Limits) -> Came {
     if let Some(stays) = stays {
         // the list as it is now: another window may have written it while the system asked
         let mut accounts = AccountsHere::load(&job.home);
-        accounts.keeps(id);
+        match stays {
+            Stays::KeyNotKnown(_) => accounts.key_may_be_gone(id),
+            Stays::KeyKept(_) | Stays::KeyThere | Stays::NoLogin(_) | Stays::NotItsTurn(_) | Stays::NotMarked(_) | Stays::NotListed => accounts.keeps(id),
+        }
         return match accounts.save(&job.home, limits) {
             Ok(()) => Came::Refused(stays),
             Err(words) => Came::Gone(Left::Everything(words)),
