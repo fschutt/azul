@@ -412,16 +412,20 @@ fn a_native_job_has_tcp_udp_and_ping_and_no_page_of_a_file_goes_into_a_socket() 
 #[test]
 fn the_engine_of_an_app_has_tcp_alone_and_no_send_connects() {
     for machine in [Machine::X86_64, Machine::Arm64] {
+        // compiled once: that reads both lists, and there are 2400 sockets
+        let filters = [Told::ToTheWatch, Told::Nobody].map(|told| compiled(machine, Who::Engine, told));
+        let socket = number(machine, "socket");
+        let ask = |arguments: [u64; 3]| filters.each_ref().map(|filter| run(filter, machine.way(), socket, [arguments[0], arguments[1], arguments[2], 0, 0, 0]));
         for flags in [0, 0o4000 | 0o2000000] {
             for family in [2, 10] {
                 for protocol in 0..300 {
-                    let right = if [0, 6].contains(&protocol) { (OPEN, OPEN) } else { (TELL, NO_SUCH_SOCKET) };
-                    assert_eq!(engine(machine, Who::Engine, "socket", [family, 1 | flags, protocol]), right, "stream {protocol}");
+                    let right = if [0, 6].contains(&protocol) { [OPEN, OPEN] } else { [TELL, NO_SUCH_SOCKET] };
+                    assert_eq!(ask([family, 1 | flags, protocol]), right, "stream {protocol}");
                     // the C libraries ask for these two when they sort the addresses of a name, and go on without: no alarm
                     let told = if [0, 17].contains(&protocol) { NO_SUCH_SOCKET } else { TELL };
-                    assert_eq!(engine(machine, Who::Engine, "socket", [family, 2 | flags, protocol]), (told, NO_SUCH_SOCKET), "datagram {protocol}");
+                    assert_eq!(ask([family, 2 | flags, protocol]), [told, NO_SUCH_SOCKET], "datagram {protocol}");
                 }
-                assert_eq!([3, 4, 5, 6].map(|kind| engine(machine, Who::Engine, "socket", [family, kind | flags, 0])), [(TELL, NO_SUCH_SOCKET); 4]);
+                assert_eq!([3, 4, 5, 6].map(|kind| ask([family, kind | flags, 0])), [[TELL, NO_SUCH_SOCKET]; 4]);
             }
         }
         for who in [Who::Engine, Who::Host] {
@@ -441,14 +445,16 @@ fn the_engine_of_an_app_has_tcp_alone_and_no_send_connects() {
 fn the_engine_of_a_step_has_no_other_protocol_over_the_internet() {
     for machine in [Machine::X86_64, Machine::Arm64] {
         for (internet, tcp, udp) in [(Internet::Closed, false, false), (Internet::Tcp, true, false), (Internet::TcpAndUdp, true, true)] {
-            let who = Who::CiEngine(Sockets { local: Local::Open, internet });
+            let filter = compiled(machine, Who::CiEngine(Sockets { local: Local::Open, internet }), Told::Nobody);
+            let socket = number(machine, "socket");
+            let ask = |arguments: [u64; 3]| run(&filter, machine.way(), socket, [arguments[0], arguments[1], arguments[2], 0, 0, 0]);
             for family in [2, 10] {
                 for protocol in 0..300 {
-                    assert_eq!(engine(machine, who, "socket", [family, 1, protocol]).1 == OPEN, tcp && [0, 6].contains(&protocol), "{internet:?} stream {protocol}");
-                    assert_eq!(engine(machine, who, "socket", [family, 2, protocol]).1 == OPEN, udp && [0, 17].contains(&protocol), "{internet:?} datagram {protocol}");
+                    assert_eq!(ask([family, 1, protocol]) == OPEN, tcp && [0, 6].contains(&protocol), "{internet:?} stream {protocol}");
+                    assert_eq!(ask([family, 2, protocol]) == OPEN, udp && [0, 17].contains(&protocol), "{internet:?} datagram {protocol}");
                 }
             }
-            assert_eq!(engine(machine, who, "socket", [1, 1, 0]).1, OPEN, "the network inside of the job");
+            assert_eq!(ask([1, 1, 0]), OPEN, "the network inside of the job");
         }
     }
 }
