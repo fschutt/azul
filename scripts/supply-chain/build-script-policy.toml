@@ -1755,7 +1755,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "links a system sqlite3 (pkg-config, vcpkg or SQLITE3_LIB_DIR) or, under bundled, compiles the shipped sqlite3.c with cc; copies prebuilt bindgen bindings to OUT_DIR (bindgen runs only under buildtime_bindgen); reads build-config env (SQLITE_MAX_*, LIBSQLITE3_FLAGS, OPENSSL_DIR); no net"
-reviewed = ["0.30.1:7c473d1d3decb3c9c65ec1962f6b6cf7bf6dd64a0019b955a97f0878c20f4e2c"]
+reviewed = ["0.39.1:b2a1af723685d347314b0cb588378d4bec62d1728704ff4d8f47834dc1fa66cf"]
 
 [crate."linkme"]  # build-script
 allow = true
@@ -2798,7 +2798,7 @@ allow = true
 risk = "medium"
 review = "audited"
 reason = "proc-macro: with this tree's features (mysql, postgres, sqlite; no macros, derive or migrate) it exports no macro and runs nothing. Under sqlx's macros feature query!() reads DATABASE_URL (env or .env) and CONNECTS to that database at compile time unless SQLX_OFFLINE: keep macros off, or build with SQLX_OFFLINE=true"
-reviewed = ["0.8.6:fb162de19adfe6ae3abeb8491975275daf0c45c64323b8adcd8953139fbac610"]
+reviewed = ["0.9.1:f4f95408e10b347677683c7ed5e0f3332eb55fb0115001b62ebc9bbb5f85b0e8"]
 
 [crate."ssimulacra2"]  # build-script
 allow = true
