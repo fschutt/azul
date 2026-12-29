@@ -308,7 +308,7 @@ create table if not exists price_ladders (     -- one signed version per row; ne
   version integer primary key,
   body text not null,                                      -- the ladder as JSON (prices::Ladder)
   hash text not null,                                      -- hex BLAKE3 of its canonical bytes
-  key_gen integer, sig text,                               -- the operator key's generation and signature
+  key_gen integer, sig text,                               -- the map key's generation, and both of its signatures (Ed25519 and ML-DSA-87)
   created_at integer not null);
 create table if not exists price_changes (     -- signed: from effective_at, renewals of one version pay another's prices
   id integer primary key, body text not null, hash text not null, key_gen integer, sig text,
@@ -397,20 +397,21 @@ create index if not exists node_logs_at on node_logs(at);
 
 -- The cluster map (azlin_proto::placement): which disks hold which placement groups. Append-only:
 -- `azctl map apply` inserts one row per epoch and never changes one; nodes read the newest rows,
--- check the operator map key's signature and the hash chain, and remember what they took.
+-- check both signatures of the map key and the hash chain, and keep the highest epoch they took on
+-- their own disks, so an older table does not bring an older map back.
 create table if not exists cluster_maps (
   cluster text not null,                -- eu1: one chain of maps per cluster
   epoch integer not null,               -- strictly increasing
-  body text not null,                   -- the map as JSON (placement::ClusterMap)
-  hash text not null,                   -- hex BLAKE3 of the canonical bytes; the next epoch's prev
+  body text not null,                   -- the map as JSON with the number of its form (libs/cluster-map), the text that is signed
+  hash text not null,                   -- hex SHA-384 of that text; the next epoch's prev
   key_gen integer not null,             -- the map-key generation that signed it
-  sig text not null,                    -- Ed25519 over the canonical bytes (placement::sign)
+  sig text not null,                    -- <for the map>.<for the list of seeds made from it>, each Ed25519 and ML-DSA-87
   created_at integer not null,
   primary key (cluster, epoch));
-create table if not exists map_keys (   -- the operator's map keys: one generation vouches for the next
+create table if not exists map_keys (   -- the operator's map keys: the cluster's root key vouches for each
   gen integer primary key,
-  pubkey text not null,                 -- Ed25519, base64; node.toml [map] keys anchors the first
-  vouched_by integer, vouch text,       -- the previous generation's signature (null: the root)
+  pubkey text not null,                 -- its open half: Ed25519 and ML-DSA-87
+  vouched_by integer, vouch text,       -- always null; <the root key's open half>.<its signatures>: node.toml [map] root names that key
   activated_at integer not null, created_at integer not null);
 create table if not exists node_inventory (   -- a node's hardware report, newest only; the node writes its own row
   node_id integer primary key,

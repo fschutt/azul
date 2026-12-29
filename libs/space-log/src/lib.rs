@@ -16,14 +16,20 @@
 //! | [`space`] | what the check has to know of a space: who may write there, its new keys, its restores |
 //! | [`mod@check`] | from the opened bytes and the head to a [`Checked`], or a refusal |
 //! | [`walk`] | whether a newer entry goes on from the one that this device took last |
-//! | [`testkit`] | people with keys and a log in memory, for the tests of this crate and of those that use it |
+//! | [`mod@part`] | the newest entry that two histories have in common |
+//! | [`new_key`] | what a node asks before it takes a new key of the space |
+//! | `testkit` | people with keys and a log in memory, for tests; only with the feature of that name |
 //!
 //! # What a device does with a head
 //!
 //! 1. It fetches the entry that the head names, opens it with the key of the space and gives the bytes to [`check()`]. The answer is a
 //!    [`Taken`] with a [`Checked`] in it, a [`Refusal`], or [`Unknown`] when something could not be read. Unknown is never "nothing new".
 //! 2. It asks [`goes_on`] whether the entry has the last one that this device took ([`Remembered`]) in its history.
-//! 3. It takes the files, and keeps [`Checked::remember`] for the next time.
+//! 3. It takes the files, and keeps [`Walk::remember`] for the next time.
+//!
+//! When the last entry that it took does not count any more, or is in no history of the new one, it asks [`part()`] for the newest entry
+//! that both have. From there it goes on, and what only this device has is offered again. So a file that a false entry took away comes
+//! back.
 //!
 //! # What this cannot do
 //!
@@ -31,6 +37,10 @@
 //! number: the entry is real, and only a newer one would prove that it is old. The device knows of a newer one as far as the signed head of
 //! the space's member list says so, which is at most ten minutes old (planning/architecture.md 5.9). A device that has taken an entry
 //! before refuses every older one.
+//!
+//! A guest writes with a device of his own account, and that account says in its own log which devices it has. When it takes a device out,
+//! entries that this device signs under an old place of that log still count in the space, until another entry of the same account names a
+//! newer place, or until the owner of the space ends the guest's right.
 //!
 //! The time in an entry is what the clock of its author said. Nothing is decided by it.
 //!
@@ -56,15 +66,20 @@ pub mod check;
 mod codec;
 pub mod entry;
 pub mod names;
+pub mod new_key;
+pub mod part;
 pub mod space;
+#[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 pub mod walk;
 
 pub use body::{
     Author, Before, Body, FilesRoot, Flaw, Home, Kind, Pack, Position, Sealed, Versions,
 };
-pub use check::{check, Checked, Contradiction, NotTaken, Refusal, Taken, Unknown};
+pub use check::{check, Checked, Contradiction, Next, NotTaken, Refusal, Taken, Unknown};
 pub use entry::{MakeError, Written, ENTRY_V1};
 pub use names::{EntryName, EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
+pub use new_key::{may_name, HeadMove, MayWrite, NameAnother};
+pub use part::{part, Part, Parting};
 pub use space::{KeyChange, Members, Place, Space, Writer};
 pub use walk::{goes_on, Entries, GoesOn, Remembered, Step, Walk};

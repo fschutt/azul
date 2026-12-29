@@ -97,6 +97,7 @@ fn crate_hygiene() {
         "azlin-seams",
         "azlin-chain",
         "azlin-policy",
+        "azlin-space-log",
         "azlin-keys",
         "azlin-crypto",
         "subtle",
@@ -691,6 +692,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "forward_space_grant_creates_a_rekey_due_obligation_and_a_rekey_clears_it",
     ),
     (
+        "spaces_rekey_entry_goes_back",
+        "a_later_key_names_no_earlier_entry",
+    ),
+    (
         "spaces_rekey_epoch_unchecked",
         "rekey_must_be_current_plus_one",
     ),
@@ -705,6 +710,14 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "spaces_rekey_needs_no_manage",
         "grant_by_editor_viewer_uploader_refused",
+    ),
+    (
+        "spaces_rekey_removal_unread",
+        "a_new_key_from_before_a_removal_is_refused",
+    ),
+    (
+        "spaces_rekey_team_log_ahead",
+        "a_new_key_that_names_an_unread_place_is_not_judged",
     ),
     (
         "spaces_rekey_wraps_revoked",

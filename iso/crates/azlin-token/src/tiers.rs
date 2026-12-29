@@ -25,8 +25,12 @@ use std::sync::Arc;
 use azlin_proto::args;
 use azlin_proto::hrana::{HranaError, HttpPost, Rows, Stmt};
 use azlin_proto::ladder::{self, GB};
-use azlin_proto::master::{GenerationRow, Pin};
-use azlin_proto::placement::sign::{self as mapsign, MapMemory, MapRow};
+use azlin_proto::placement::map::ClusterMap;
+use azlin_proto::placement::names::RootId;
+use azlin_proto::placement::rows;
+use azlin_proto::placement::sign::{
+    self as mapsign, KeyRow, MapMemory, MapRefusal, MapRow, Refusal,
+};
 use azlin_proto::prices::{
     self, Book, Capacity, Closed, FillSample, FillTrend, Gate, Ladder, LadderTier, RowRefusal,
     SignedRow, Sold, SoldTier, TierState,
@@ -52,13 +56,43 @@ pub const OPERATOR_CARD_KEY: &str = "operator_card";
 /// The longest card an app reads.
 pub const MAX_OPERATOR_CARD: usize = 32 * 1024;
 
-/// What the server is told about prices besides the database: the operator key's anchors and the
+/// Whose map key counts here: the setting `MAP_ROOT`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MapRoot {
+    /// Not set. On a production server nothing verifies then, so nothing is sold; a dev server believes the root key that the first
+    /// row of `map_keys` names.
+    #[default]
+    NotNamed,
+    /// The name of the root key, as `[map] root` of node.toml: the map keys that this key vouches for sign the prices and the map.
+    Named(RootId),
+    /// Something is set, and it is no name of a root key: nothing counts, on a dev server neither.
+    Unreadable,
+}
+
+impl MapRoot {
+    #[must_use]
+    pub fn read(text: &str) -> MapRoot {
+        match text.trim() {
+            "" => MapRoot::NotNamed,
+            name => RootId::parse(name).map_or(MapRoot::Unreadable, MapRoot::Named),
+        }
+    }
+
+    /// The root key to believe, given the rows of `map_keys`.
+    fn believed(self, dev: bool, rows: &[KeyRow]) -> Option<RootId> {
+        match self {
+            MapRoot::Named(root) => Some(root),
+            MapRoot::NotNamed if dev => rows.iter().find_map(KeyRow::claimed_root),
+            MapRoot::NotNamed | MapRoot::Unreadable => None,
+        }
+    }
+}
+
+/// What the server is told about prices besides the database: the operator's root key and the
 /// cluster whose signed map sizes the gate.
 #[derive(Debug, Clone, Default)]
 pub struct PriceConfig {
-    /// The operator's map key anchors (`g<N>:<base64 public key>`), as node.toml's `[map] keys`.
-    /// Without one nothing verifies on a production server, so nothing is sold.
-    pub map_keys: Vec<String>,
+    pub map_root: MapRoot,
     /// The cluster of the map (`eu1`); empty: `eu1`.
     pub cluster: String,
 }
@@ -268,6 +302,36 @@ fn signed_row(r: &azlin_proto::hrana::Row, id: &str) -> SignedRow {
     }
 }
 
+/// The highest epoch of `cluster`'s map that this server ever took; 0 before the first. It is kept in `biz`, because the maps come from
+/// `ctl`: a restored `ctl` that ends with epoch 5 does not bring epoch 5 back once epoch 7 was taken, also not after a restart. The sale
+/// waits until `azctl map apply` has put the newer maps back.
+async fn highest_epoch<H: HttpPost>(svc: &Service<H>, cluster: &str) -> Result<u64, HranaError> {
+    let sql = "select value from credit_marks where name = ?";
+    let rows = rows_or_empty(&svc.dbs.biz, sql, args![epoch_mark(cluster)]).await?;
+    let epoch = rows.first().map_or(0, |r| r.i64("value"));
+    Ok(u64::try_from(epoch).unwrap_or(0))
+}
+
+/// The row of `credit_marks` for [`highest_epoch`].
+fn epoch_mark(cluster: &str) -> String {
+    format!("map_epoch:{cluster}")
+}
+
+/// Keeps `epoch` for [`highest_epoch`]. Two servers may write at the same time, so the number only rises.
+async fn keep_epoch<H: HttpPost>(
+    svc: &Service<H>,
+    cluster: &str,
+    epoch: u64,
+) -> Result<(), HranaError> {
+    let sql = "insert into credit_marks(name, value) values(?, ?) on conflict(name) do update set value = max(credit_marks.value, excluded.value)";
+    let value = i64::try_from(epoch).unwrap_or(i64::MAX);
+    svc.dbs
+        .biz
+        .execute(sql, args![epoch_mark(cluster), value])
+        .await
+        .map(|_| ())
+}
+
 /// Reads and verifies everything the view holds.
 async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, HranaError> {
     let cfg = svc.config();
@@ -294,10 +358,11 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     .await?;
     let maps_sql = format!(
         "select cluster, epoch, case when length(body) <= ? then body else '' end as body, hash, key_gen, sig, created_at from cluster_maps where cluster = ? order by epoch desc limit {}",
-        mapsign::POLL_ROWS
+        rows::POLL_ROWS
     );
     let body_max = i64::try_from(mapsign::MAX_BODY).unwrap_or(i64::MAX);
     let maps = rows_or_empty(&svc.dbs.ctl, &maps_sql, args![body_max, cluster.clone()]).await?;
+    let highest = highest_epoch(svc, &cluster).await?;
     let (sold, slots) = sold_now(svc).await?;
     let like = format!("{}%", crate::tax::S3_PERMISSION_PREFIX);
     let permits = rows_or_empty(
@@ -322,24 +387,20 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         .filter(|card| !card.is_empty() && card.len() <= MAX_OPERATOR_CARD);
 
     let mut problems = Vec::new();
-    let mut anchors: Vec<Pin> = Vec::new();
-    for a in &pc.map_keys {
-        match Pin::parse_anchor(a) {
-            Ok(p) => anchors.push(p),
-            Err(e) => problems.push(format!("MAP_KEYS: {e}")),
-        }
-    }
-    let key_rows: Vec<GenerationRow> = keys
-        .iter()
-        .filter_map(azlin_proto::control::rows::row_generation)
-        .collect();
-    // a dev server trusts the first map key it sees, as a dev node does
-    let trust = mapsign::key_trust(&anchors, &[], &key_rows, cfg.dev);
-    if trust.trusted.is_empty() && !cfg.dev {
-        problems.push(
-            "no operator key is trusted (MAP_KEYS): no price ladder and no map counts, nothing is sold"
+    let key_rows: Vec<KeyRow> = keys.iter().filter_map(rows::key_row).collect();
+    let root = pc.map_root.believed(cfg.dev, &key_rows);
+    let trust = mapsign::key_trust(root.as_ref(), &[], &key_rows);
+    let trusted = !trust.trusted().is_empty();
+    match pc.map_root {
+        MapRoot::Unreadable => problems.push(
+            "MAP_ROOT is no name of a root key (`azctl map key show` prints it): no price ladder and no map counts, nothing is sold"
                 .to_string(),
-        );
+        ),
+        MapRoot::NotNamed | MapRoot::Named(_) if !trusted && !cfg.dev => problems.push(
+            "no operator key is trusted (MAP_ROOT): no price ladder and no map counts, nothing is sold"
+                .to_string(),
+        ),
+        MapRoot::NotNamed | MapRoot::Named(_) => {}
     }
     let ladder_rows: Vec<SignedRow> = ladders.iter().map(|r| signed_row(&r, "version")).collect();
     let change_rows: Vec<SignedRow> = changes.iter().map(|r| signed_row(&r, "id")).collect();
@@ -348,22 +409,23 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         problems.push(format!("{} row {} refused: {}", r.table, r.id, r.refusal));
     }
     let mut signed = azlin_priceview::signed_rows(&book, &ladder_rows);
-    let map_rows: Vec<MapRow> = maps
-        .iter()
-        .map(|r| MapRow {
-            cluster: r.str("cluster"),
-            epoch: u64::try_from(r.i64("epoch")).unwrap_or(0),
-            body: r.str("body"),
-            hash: r.str("hash"),
-            key_gen: u32::try_from(r.i64("key_gen")).unwrap_or(u32::MAX),
-            sig: r.str("sig"),
-            created_at: r.i64("created_at"),
-        })
-        .collect();
+    let map_rows: Vec<MapRow> = maps.iter().map(rows::map_row).collect();
 
-    let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-    let held: Option<MapMemory> = st.map_memory.clone();
-    let outcome = mapsign::accept(&trust, held.as_ref(), &cluster, &map_rows, now);
+    let held = {
+        let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.map_memory.clone()
+    };
+    let mut outcome = mapsign::accept(&trust, held.as_ref(), &cluster, &map_rows, now);
+    if let Some((row, _)) = outcome.take.take_if(|(_, map)| map.epoch < highest) {
+        outcome.refused.push(MapRefusal {
+            epoch: row.epoch,
+            refusal: Refusal::Older { held: highest },
+        });
+    }
+    if let Some((_, map)) = outcome.take.as_ref().filter(|(_, m)| m.epoch > highest) {
+        // kept before the map counts: were it not kept, a restart could go back behind it
+        keep_epoch(svc, &cluster, map.epoch).await?;
+    }
     let map_refused: Vec<String> = outcome
         .refused
         .iter()
@@ -375,15 +437,11 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
             r.epoch, r.refusal
         ));
     }
-    if let Some((row, map)) = outcome.take {
-        st.map_memory = Some(MapMemory {
-            cluster: cluster.clone(),
-            epoch: row.epoch,
-            hash: row.hash.trim().to_ascii_lowercase(),
-            // this server judges by `accept` and keeps no generation: the node's own guard is its own
-            // (X-DELTA-NODE5-11)
-            key_gen: None,
-        });
+    let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+    // another read may have taken a newer map meanwhile
+    let newer = |m: &ClusterMap| st.map_memory.as_ref().is_none_or(|h| h.epoch <= m.epoch);
+    if let Some((row, map)) = outcome.take.filter(|(_, map)| newer(map)) {
+        st.map_memory = Some(MapMemory::of(&row, &map));
         st.capacity = Some(prices::capacity_of(&map));
     }
     // a lower newest version than one taken before: rows were deleted; keep what was taken
@@ -407,7 +465,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         capacity: st.capacity.clone(),
         map: st.map_memory.clone(),
         map_refused,
-        trusted: !trust.trusted.is_empty(),
+        trusted,
         sold,
         slots,
         dev: cfg.dev,

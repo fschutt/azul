@@ -1275,7 +1275,7 @@ fn shutdown(
 /// The NTP servers init asks: node.toml's `ntp` as this build takes it (`["off"]` only in a dev
 /// build, [`crate::s3d::BUILD`]), and whether it ignored an `off`.
 fn time_servers(configured: &[String]) -> (Vec<String>, bool) {
-    azlin_proto::node_toml::ntp_servers_for(configured, !crate::s3d::dev_build())
+    azlin_proto::node_toml::ntp_servers_for(configured, !crate::s3d::BUILD.is_dev())
 }
 
 #[cfg(test)]

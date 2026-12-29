@@ -2,6 +2,7 @@
 //! names the signed rows give it, published again only when something changed.
 
 use super::*;
+use crate::s3d::{BuildKind, Intervals};
 use azlin_proto::control::{Block, ControlSnapshot, Node as NodeRow};
 use rcgen::PublicKeyData;
 
@@ -174,23 +175,22 @@ fn a_request_is_written_again_only_for_a_new_key_new_names_or_after_a_day() {
 
 #[test]
 fn the_certificate_is_looked_for_every_poll_while_the_node_waits_and_then_every_five_minutes() {
-    assert!(fetch_due(None, true, 1_000), "the first poll");
+    let every = fetch_every(&Intervals::of(BuildKind::Release));
+    assert_eq!(every, 300);
+    assert!(fetch_due(every, None, true, 1_000), "the first poll");
     assert!(
-        fetch_due(Some(1_000), false, 1_010),
+        fetch_due(every, Some(1_000), false, 1_010),
         "no own certificate yet: every poll"
     );
-    assert!(!fetch_due(Some(1_000), true, 1_000 + fetch_every() - 1));
-    assert!(fetch_due(Some(1_000), true, 1_000 + fetch_every()));
+    assert!(!fetch_due(every, Some(1_000), true, 1_000 + every - 1));
+    assert!(fetch_due(every, Some(1_000), true, 1_000 + every));
 }
 
 /// CHAOSBLOCK28 tls-renewal: a dev node looks for its renewed certificate well within the minute
-/// the chaos run waits for it to be served (it looked every 5 minutes); a release build every 5.
+/// the chaos run waits for it to be served (it looked every 5 minutes).
 #[test]
 fn a_dev_node_looks_for_its_renewed_certificate_within_the_chaos_runs_minute() {
-    if cfg!(feature = "dev") {
-        assert!(fetch_every() <= 15, "{}", fetch_every());
-        assert!(fetch_due(Some(1_000), true, 1_015));
-    } else {
-        assert_eq!(fetch_every(), FETCH_SECS.to_i64());
-    }
+    let every = fetch_every(&Intervals::of(BuildKind::Dev));
+    assert!(every <= 15, "{every}");
+    assert!(fetch_due(every, Some(1_000), true, 1_015));
 }

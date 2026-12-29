@@ -24,7 +24,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use azinit::util::human_bytes;
-use azlin_proto::placement::map::{ClusterMap, DcId, DiskId, DiskState, Server, ServerId};
+use azlin_proto::placement::map::{
+    ClusterMap, DcId, DiskId, DiskState, Founding, Server, ServerId,
+};
+use azlin_proto::placement::names::RootId;
 use azlin_proto::placement::sign::MapKey;
 use azlin_proto::placement::SHARDS;
 use serde::{Deserialize, Serialize};
@@ -1190,10 +1193,11 @@ pub async fn node_add(dc: Option<&str>) -> anyhow::Result<NodeAdded> {
     let row = ctl.node_by_name(&nd.name).await?;
     let (key, published) = next_epoch_base(&ctl).await?;
     let tags: Vec<String> = disks.into_iter().map(|(_, tag)| tag).collect();
+    let udp = dev::udp_of(&nd, &row);
     let next = with_server(
         &published,
         dc,
-        |dc_id| super::map::server_from_node(&row, dc_id),
+        |dc_id| super::map::server_from_node(&row, dc_id, udp),
         &tags,
         dev::STAGE0_DISK_GB,
         azinit::util::now(),
@@ -1238,19 +1242,26 @@ fn take_in(m: &mut ClusterMap, id: DiskId) -> anyhow::Result<()> {
 
 /// The first epoch of a cluster map: one datacenter named `dc`, every server of `servers` in it
 /// (its `dc` field is set here) with its disks' tags, every disk `In` at full weight, under
-/// `rule`. No named voters: every server of the map votes.
+/// `rule`. `root` is the key that vouches for it. Every server may vote.
 ///
 /// # Errors
 /// A server or a disk the map refuses (a server twice, a tag twice).
 pub fn first_map_of(
     cluster: &str,
     dc: &str,
+    root: RootId,
     rule: azlin_proto::placement::map::Rule,
     now: i64,
     capacity_gb: u32,
     servers: Vec<(Server, Vec<String>)>,
 ) -> anyhow::Result<ClusterMap> {
-    let mut m = ClusterMap::first(cluster, rule, now);
+    let mut m = ClusterMap::first(Founding {
+        cluster,
+        operator: "Local cluster",
+        root,
+        rule,
+        created_at: now,
+    });
     let dc_id = super::map::ensure_dc(&mut m, dc, "dev");
     for (mut server, tags) in servers {
         server.dc = dc_id;
@@ -1268,25 +1279,26 @@ pub fn first_map_of(
             });
         }
     }
+    super::map::settle_voters(&mut m);
     Ok(m)
 }
 
 /// The new server (`make` it for its datacenter's id) and its disks in the next epoch, in the
-/// datacenter named `dc`. The rule stays.
+/// datacenter named `dc`. The rule stays; how many servers vote follows from how many there are now.
 ///
 /// # Errors
-/// The server is in the map already (`refused`).
+/// The server is in the map already (`refused`), or `make` could not make it.
 pub fn with_server(
     map: &ClusterMap,
     dc: &str,
-    make: impl FnOnce(DcId) -> Server,
+    make: impl FnOnce(DcId) -> anyhow::Result<Server>,
     tags: &[String],
     capacity_gb: u32,
     now: i64,
 ) -> anyhow::Result<ClusterMap> {
     let mut next = map.successor(now);
     let dc_id = super::map::ensure_dc(&mut next, dc, "dev");
-    let server = make(dc_id);
+    let server = make(dc_id)?;
     if next.server(server.id).is_some() {
         return Err(out::err(
             out::REFUSED,
@@ -1302,6 +1314,7 @@ pub fn with_server(
         let disk = super::map::add_disk(&mut next, id, tag, capacity_gb, 1000)?;
         take_in(&mut next, disk)?;
     }
+    super::map::settle_voters(&mut next);
     Ok(next)
 }
 

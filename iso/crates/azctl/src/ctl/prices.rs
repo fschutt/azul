@@ -77,8 +77,7 @@ async fn price_rows(
 /// The signed ladders and price changes as the token server sees them, verified with the
 /// operator's own key chain ([`map::own_trust`]), and the rows that did not verify.
 pub async fn book(ctl: &Ctl, env: &str) -> anyhow::Result<(Book, Vec<RowRefusal>)> {
-    let keys = map::key_rows(ctl).await?;
-    let trust = map::own_trust(env, &keys)?;
+    let trust = map::own_trust(ctl, env).await?;
     let max = i64::try_from(prices::MAX_ROWS).unwrap_or(256);
     let ladders = price_rows(
         ctl,
@@ -152,8 +151,7 @@ pub async fn competitor_tables(
     ctl: &Ctl,
     env: &str,
 ) -> anyhow::Result<(Vec<Competitors>, Vec<RowRefusal>)> {
-    let keys = map::key_rows(ctl).await?;
-    let trust = map::own_trust(env, &keys)?;
+    let trust = map::own_trust(ctl, env).await?;
     let rows = price_rows(
         ctl,
         "select version, body, hash, key_gen, sig, created_at from competitor_tables order by version desc limit 32",
@@ -181,12 +179,11 @@ async fn sold(ctl: &Ctl) -> anyhow::Result<Sold> {
     Ok(azlin_token::tiers::sold_from(&drives, &pool).0)
 }
 
-/// The usable capacity of the newest signed map of the cluster.
-async fn capacity(ctl: &Ctl, env: &str) -> Option<Capacity> {
-    match map::published(ctl, env, map::DEFAULT_CLUSTER).await {
-        Ok(Some((_, m))) => Some(prices::capacity_of(&m)),
-        _ => None,
-    }
+/// The usable capacity of the newest signed map of the cluster; none while there is no map. A map that
+/// cannot be read is an error: taken for none, it would show every tier open.
+async fn capacity(ctl: &Ctl, env: &str) -> anyhow::Result<Option<Capacity>> {
+    let map = map::published(ctl, env, map::DEFAULT_CLUSTER).await?;
+    Ok(map.map(|(_, m)| prices::capacity_of(&m)))
 }
 
 /// The tiers whose issuer key for `year` the token server has served (`issuer_keys`).
@@ -1278,7 +1275,7 @@ async fn plan_of(
         Some(f) => when(f, t)?,
         None => t,
     };
-    let cap = capacity(ctl, env).await;
+    let cap = capacity(ctl, env).await?;
     // a capacity gate from sales that did not read would show every tier open (K5)
     let sold = sold(ctl).await?;
     let year = this_year();
@@ -1334,21 +1331,10 @@ pub fn plan_text(p: &PlanDoc) -> String {
 
 // ---- apply and schedule -----------------------------------------------------------------------
 
-/// The operator's key from the keychain: what signs ladders, competitor tables and changes. The
-/// dev environment makes one on first use, as `map apply` does.
+/// The operator's key from the keychain: what signs ladders, competitor tables and changes. Its row in
+/// `map_keys` is there afterwards, so the token server can follow the root's word to it.
 async fn operator_key(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
-    match map::map_key(env) {
-        Some(k) => {
-            // its row in map_keys, so the token server can follow the chain to it
-            map::key_init(ctl, env).await?;
-            Ok(k)
-        }
-        None if super::env::Env::of(env).is_dev() => Ok(map::key_init(ctl, env).await?.0),
-        None => Err(out::err(
-            out::NOT_CONFIGURED,
-            "no operator key in this keychain: `azctl map key init` (or copy it from the machine that has it)",
-        )),
-    }
+    map::signing_key(ctl, env).await
 }
 
 /// `prices apply <draft>`: the plan, then the draft signed as the next version and stored; the

@@ -387,7 +387,20 @@ name = "azlin-chain"
 version = "0.1.0"
 dependencies = [
  "azlin-keys",
+ "azlin-merkle",
  "azlin-seams",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-cluster-map"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "zeroize",
 ]
@@ -527,6 +540,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-merkle"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+]
+
+[[package]]
 name = "azlin-mesh"
 version = "0.1.0"
 dependencies = [
@@ -586,6 +606,7 @@ dependencies = [
 name = "azlin-proto"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-contract",
  "azlin-crypto",
  "azlin-pair",
@@ -698,11 +719,13 @@ name = "azlin-wire"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
+ "azlin-chain",
  "azlin-content",
  "azlin-contract",
  "azlin-creds",
  "azlin-known",
  "azlin-links",
+ "azlin-merkle",
  "azlin-regbase",
  "azlin-seams",
  "azlin-sync-node",

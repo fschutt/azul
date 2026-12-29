@@ -19,6 +19,20 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()>
         .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
 }
 
+/// Writes the node.toml of a node as [`write_private`] does: it holds the seed and the database token.
+///
+/// # Errors
+/// The node could not start with it ([`azinit::contract::started::fits`]), for example because it names
+/// twenty public keys of 3.5 KB each. Said here, a person reads it. Said by a server that starts, only its console has it.
+pub fn write_node_toml(
+    path: &std::path::Path,
+    node: &azlin_proto::node_toml::NodeToml,
+) -> anyhow::Result<()> {
+    azinit::contract::started::fits(node)
+        .map_err(|why| anyhow::anyhow!("{} is not written: {why}", path.display()))?;
+    write_private(path, node.to_toml().as_bytes())
+}
+
 /// A secret argument: `-` reads it from stdin (one line, seen by nothing else), anything else is
 /// the secret itself, flagged `true`: it came on the command line, which the shell keeps in its
 /// history and `ps` shows while azctl runs.
@@ -712,6 +726,29 @@ mod tests {
             ..Default::default()
         };
         assert!(!off.node_firewall_on(), "an explicit off stays off");
+    }
+
+    /// The node reads its settings once, at the start, and takes 64 KiB. A node.toml with more is refused here,
+    /// and the file that was there stays.
+    #[test]
+    fn a_node_toml_that_the_node_could_not_start_with_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.toml");
+        let mut node = azlin_proto::node_toml::NodeToml::parse(&format!(
+            "node_id = 7\nseed = \"base64:{}=\"\ncontrol_token = \"t\"\n",
+            "A".repeat(43)
+        ))
+        .unwrap();
+        super::write_node_toml(&path, &node).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(String::from_utf8_lossy(&before), node.to_toml());
+
+        node.tls.extra_roots = vec!["x".repeat(azinit::contract::started::SETTINGS_MAX)];
+        let why = super::write_node_toml(&path, &node)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("at most 65536"), "{why}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     use super::*;

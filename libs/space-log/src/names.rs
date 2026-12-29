@@ -4,7 +4,7 @@ use core::fmt;
 use core::num::NonZeroU64;
 
 use azlin_cbor::Value;
-
+use azlin_chain::LogEnd;
 use azlin_seams::{Entropy, EntropyError, Hash48, RestoreEpoch};
 
 use crate::check::Unknown;
@@ -117,6 +117,28 @@ pub enum UpTo {
     Nothing,
     /// It had come to this entry.
     Entry(LogPoint),
+}
+
+/// Where a signed restore says that the log of a space ends.
+impl From<LogEnd> for UpTo {
+    fn from(end: LogEnd) -> UpTo {
+        match end {
+            LogEnd::Empty => UpTo::Nothing,
+            LogEnd::Entry { number, hash } => UpTo::Entry(LogPoint {
+                number: EntryNumber(number),
+                hash,
+            }),
+        }
+    }
+}
+
+impl fmt::Display for UpTo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            UpTo::Nothing => write!(f, "the time before the first entry"),
+            UpTo::Entry(point) => write!(f, "entry {}", point.number),
+        }
+    }
 }
 
 /// An entry and where it lies. The value of a head is exactly this, and an entry names the one before it in the same way, so whoever has

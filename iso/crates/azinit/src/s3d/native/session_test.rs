@@ -1,0 +1,397 @@
+//! Who gets in, and how far.
+
+use azlin_creds::{GrantClaims, Scope, Scopes};
+use azlin_proto::contract4::native::Status;
+use azlin_regbase::{ClientVersion, DeviceId, HelloFrom, LeaderTime};
+use azlin_seams::RestoreEpoch;
+use azlin_wire::ids::{HeadNumber, UploadId};
+use azlin_wire::refuse::{
+    BadRequest, ClientTooOld, Forbidden, Overloaded, Refusal, RetryAfter, Revoked, WhatRevoked,
+    WhyBad, WhyForbidden,
+};
+use azlin_wire::values::{Count, List, ReadBytes};
+use azlin_wire::verbs::*;
+
+use super::super::between::After as Then;
+use super::super::test_bed::*;
+use super::super::verbs::Rules;
+use super::*;
+
+fn forbidden(why: WhyForbidden) -> Refusal {
+    Forbidden { why }.into()
+}
+
+fn head(space: SpaceId) -> HeadGet {
+    HeadGet {
+        space,
+        newest: Newest::Never,
+    }
+}
+
+const ALL: AppPerms = AppPerms::READ.union(AppPerms::WRITE);
+
+/// Each question about a space, with the body that belongs to it.
+fn questions(bed: &Bed, space: SpaceId) -> Vec<(azlin_wire::question::Question, Vec<u8>)> {
+    let bytes = pack(1000);
+    let name = name_of(&bytes);
+    let names = List::new(vec![name.clone()]).unwrap();
+    let upload = UploadId::from_bytes([1; 16]);
+    let key_epoch = azlin_seams::Epoch::new(1).unwrap();
+    vec![
+        (bed.put(space, &bytes).into(), bytes),
+        (commit(space, upload, name.clone()).into(), vec![]),
+        (
+            ObjectGet {
+                space,
+                object: name.into(),
+                from: ReadBytes::new(0).unwrap(),
+                much: HowMuch::ToTheEnd,
+            }
+            .into(),
+            vec![],
+        ),
+        (
+            Delete { space }.into(),
+            DeleteBody { names }.encode().unwrap(),
+        ),
+        (
+            ObjectList {
+                space,
+                class: ObjectClass::Pack,
+                after: After::Start,
+                most: Count::new(1).unwrap(),
+            }
+            .into(),
+            vec![],
+        ),
+        (head(space).into(), vec![]),
+        (
+            HeadCas {
+                space,
+                expected: Expected::Never,
+                key_epoch,
+            }
+            .into(),
+            b"a head".to_vec(),
+        ),
+    ]
+}
+
+/// RED when `enter` does not look at the scopes: Alice then reads and writes under the id of a space that she
+/// knows and was never given.
+#[tokio::test]
+async fn a_space_of_another_account_is_forbidden() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let bob = bed.authority.app(BOB, &[(HIS, ALL)]);
+    let bob = bed.guest(&bob).await;
+    let (name, _) = bed.store(&bob, HIS, &pack(1000)).await;
+    let before = bed.desk.entries();
+    for (question, body) in questions(&bed, HIS) {
+        let got = bed.ask(&alice, question.clone(), &body).await;
+        assert_eq!(got.refused(), forbidden(WhyForbidden::Role), "{question:?}");
+    }
+    assert_eq!(bed.desk.entries(), before, "something was written");
+
+    // Somebody signed the id of Bob's space into a credential of Alice. It leads into her own account, and there
+    // is nothing.
+    let wrong = bed.authority.app(ALICE, &[(HIS, ALL)]);
+    let wrong = bed.guest(&wrong).await;
+    let names = List::new(vec![name]).unwrap();
+    let body = DeleteBody { names }.encode().unwrap();
+    let got = bed.ask(&wrong, Delete { space: HIS }, &body).await;
+    let gone = Deletions::decode(&got.body).unwrap();
+    assert_eq!(gone.outcomes.as_slice(), [Deleted::NotThere]);
+}
+
+/// RED when reading is enough to write.
+#[tokio::test]
+async fn whoever_may_read_may_not_write() {
+    let bed = Bed::new();
+    let reader = bed.authority.app(ALICE, &[(HERS, AppPerms::READ)]);
+    let reader = bed.guest(&reader).await;
+    for (question, body) in questions(&bed, HERS) {
+        let reads = matches!(
+            question.verb(),
+            azlin_proto::contract4::native::Verb::ObjectGet
+                | azlin_proto::contract4::native::Verb::ObjectList
+                | azlin_proto::contract4::native::Verb::HeadGet
+        );
+        let got = bed.ask(&reader, question.clone(), &body).await;
+        let refused = got.status() == Status::Forbidden;
+        assert_eq!(refused, !reads, "{question:?}: {got:?}");
+    }
+    assert!(bed.desk.entries().is_empty());
+}
+
+/// What a stranger hears of everything but the map and himself.
+#[tokio::test]
+async fn a_stranger_gets_the_seeds_and_no_more() {
+    let bed = Bed::new();
+    let (guest, _) = bed.stranger();
+    for (question, body) in questions(&bed, HERS) {
+        let got = bed.ask(&guest, question, &body).await;
+        assert_eq!(got.refused(), forbidden(WhyForbidden::Stranger));
+    }
+    let cancel = Cancel {
+        upload: UploadId::from_bytes([1; 16]),
+    };
+    let got = bed.ask(&guest, cancel, b"").await;
+    assert_eq!(got.refused(), forbidden(WhyForbidden::Stranger));
+
+    let (got, then) = bed
+        .ask_after(&guest, hello(Caller::Stranger), b"", None)
+        .await;
+    assert_eq!(then, Then::Same, "he is still a stranger");
+    assert_eq!(got.done::<HelloAnswer>().challenge, guest.challenge);
+    let got = bed.ask(&guest, Map { has: HasMap::Never }, b"").await;
+    let map = got.done::<MapAnswer>();
+    assert_eq!(map.body, MapBody::Seeds);
+    assert_eq!(got.body, b"the signed seeds");
+
+    let has = HasMap::Epoch { epoch: map.epoch };
+    let alice = bed.alice().await;
+    let got = bed.ask(&alice, Map { has: HasMap::Never }, b"").await;
+    assert_eq!(got.done::<MapAnswer>().body, MapBody::Map);
+    let got = bed.ask(&alice, Map { has }, b"").await;
+    assert_eq!(got.done::<MapAnswer>().body, MapBody::Same);
+}
+
+/// Somebody copied a credential and has no key. RED when `hello` hands the credential on without the proof.
+#[tokio::test]
+async fn a_credential_without_the_signature_of_its_key_is_refused() {
+    let bed = Bed::new();
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let (guest, exporter) = bed.stranger();
+    let shown = HelloBody {
+        proof: Proof::None,
+        ..alice.shows(exporter)
+    };
+    let (got, then) = bed.hello(&guest, &shown).await;
+    assert_eq!(got.refused(), forbidden(WhyForbidden::NotProven));
+    assert_eq!(then, Then::End(Status::Forbidden));
+    assert!(guest.session().is_none());
+}
+
+/// Somebody recorded a whole `hello` and sends it once more, on a connection of his own. RED when the proof is not
+/// checked against the exporter of this connection.
+#[tokio::test]
+async fn a_proof_holds_on_its_own_connection_only() {
+    let bed = Bed::new();
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let (_, hers) = bed.stranger();
+    let recorded = alice.shows(hers);
+    let (thief, _) = bed.stranger();
+    let (got, _) = bed.hello(&thief, &recorded).await;
+    assert_eq!(got.refused(), forbidden(WhyForbidden::NotProven));
+}
+
+/// RED when the certificate is not checked against node.toml.
+#[tokio::test]
+async fn a_credential_of_another_cluster_is_refused() {
+    let bed = Bed::new();
+    let other = Authority::new().app(ALICE, &[(HERS, ALL)]);
+    let (guest, exporter) = bed.stranger();
+    let (got, _) = bed.hello(&guest, &other.shows(exporter)).await;
+    assert_eq!(got.refused(), forbidden(WhyForbidden::NotProven));
+}
+
+/// A connection can stay open for days, and a credential does not. RED when its time is looked at in `hello` only.
+#[tokio::test]
+async fn a_credential_ends_on_an_open_connection() {
+    let bed = Bed::new();
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let (guest, exporter) = bed.stranger();
+    bed.hello(&guest, &alice.shows(exporter)).await;
+    bed.desk.around().now = NOW + HOUR - 1;
+    let got = bed.ask(&guest, head(HERS), b"").await;
+    assert_eq!(got.status(), Status::Ok);
+    bed.desk.around().now = NOW + HOUR;
+    let got = bed.ask(&guest, head(HERS), b"").await;
+    assert_eq!(got.refused(), forbidden(WhyForbidden::Expired));
+
+    // the same credential does not help, and the connection stays for a new one
+    let (got, then) = bed.hello(&guest, &alice.shows(exporter)).await;
+    assert_eq!(got.refused(), forbidden(WhyForbidden::Expired));
+    assert_eq!(then, Then::Same);
+    let app = Scope::App(azlin_creds::AppScope {
+        space: HERS,
+        perms: ALL,
+    });
+    let claims = GrantClaims {
+        issued_at: LeaderTime::from_secs(NOW + HOUR),
+        expires_at: LeaderTime::from_secs(NOW + 2 * HOUR),
+        scopes: Some(Scopes::new(vec![app]).unwrap()),
+        ..alice.claims()
+    };
+    let credential = bed.authority.sign(claims);
+    let alice = alice.with(credential);
+    let (got, then) = bed.hello(&guest, &alice.shows(exporter)).await;
+    assert_eq!((got.status(), then), (Status::Ok, Then::Known));
+    let got = bed.ask(&guest, head(HERS), b"").await;
+    assert_eq!(got.status(), Status::Ok);
+}
+
+/// Whoever is on a connection stays the one he is. RED when a second credential simply takes the place of the first.
+#[tokio::test]
+async fn a_connection_belongs_to_one() {
+    let bed = Bed::new();
+    let bob = bed.authority.app(BOB, &[(HIS, ALL)]);
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let (guest, exporter) = bed.stranger();
+    bed.hello(&guest, &alice.shows(exporter)).await;
+    let (got, then) = bed.hello(&guest, &bob.shows(exporter)).await;
+    let order = Refusal::from(BadRequest { why: WhyBad::Order });
+    assert_eq!(got.refused(), order);
+    assert_eq!(then, Then::Same);
+    let got = bed.ask(&guest, hello(Caller::Stranger), b"").await;
+    assert_eq!(got.refused(), order);
+    assert_eq!(guest.session().unwrap().who.account, ALICE);
+}
+
+/// RED when a renewed credential takes a second place, or when a place is not given back.
+#[tokio::test]
+async fn a_device_has_so_many_connections() {
+    let bed = Bed::with(Rules {
+        connections_per_device: 2,
+        ..Rules::STANDARD
+    });
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let first = bed.guest(&alice).await;
+    let (second, exporter) = bed.stranger();
+    for _ in 0..3 {
+        let (got, _) = bed.hello(&second, &alice.shows(exporter)).await;
+        assert_eq!(got.status(), Status::Ok);
+    }
+    let (third, exporter) = bed.stranger();
+    let (got, then) = bed.hello(&third, &alice.shows(exporter)).await;
+    let others = List::new(vec![]).unwrap();
+    assert_eq!(got.refused(), Overloaded { others }.into());
+    assert_eq!(then, Then::End(Status::Overloaded));
+    drop(first);
+    bed.guest(&alice).await;
+}
+
+/// Which device it is says the credential, and what it may do says the registry, which this node does not have yet.
+/// RED when "no scopes" is taken for "everything".
+#[tokio::test]
+async fn a_device_may_nothing_without_a_registry() {
+    let bed = Bed::new();
+    let device = bed.authority.device(ALICE);
+    let (guest, exporter) = bed.stranger();
+    let from = HelloFrom::Device(DeviceId::from_bytes([7; 16]));
+    let (got, _) = bed.hello(&guest, &device.shows_as(from, exporter)).await;
+    assert_eq!(got.status(), Status::Ok, "{got:?}");
+    let got = bed.ask(&guest, head(HERS), b"").await;
+    assert_eq!(got.refused(), forbidden(WhyForbidden::Role));
+}
+
+#[tokio::test]
+async fn an_account_that_was_made_a_moment_ago_is_known() {
+    let bed = Bed::new();
+    let hers = ALICE.to_string();
+    let row = bed.desk.around().accounts.remove(&hers).unwrap();
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let (guest, exporter) = bed.stranger();
+    let (got, _) = bed.hello(&guest, &alice.shows(exporter)).await;
+    assert_eq!(got.refused(), forbidden(WhyForbidden::NotProven));
+
+    bed.desk.around().late.push(row);
+    bed.guest(&alice).await;
+}
+
+/// "I cannot look" is not "you may not": a device that hears the second one throws its credential away. RED when a
+/// failed read is taken for an account that is not there.
+#[tokio::test]
+async fn without_the_control_database_nobody_is_turned_away() {
+    let bed = Bed::new();
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let known = bed.guest(&alice).await;
+    bed.desk.around().heard = false;
+    let (guest, exporter) = bed.stranger();
+    let (got, _) = bed.hello(&guest, &alice.shows(exporter)).await;
+    assert!(matches!(
+        got.refused(),
+        Refusal::RetryAfter(RetryAfter { .. })
+    ));
+    let got = bed.ask(&known, head(HERS), b"").await;
+    assert_eq!(got.status(), Status::RetryAfter);
+}
+
+#[tokio::test]
+async fn a_node_that_leaves_or_hears_nothing_takes_no_writes() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let bytes = pack(1000);
+    for (standing, read, write) in [
+        (Standing::Works, Status::Ok, Status::Ok),
+        (Standing::Draining, Status::Ok, Status::Overloaded),
+        (Standing::RowsTooOld, Status::Ok, Status::RetryAfter),
+        (Standing::Left, Status::Overloaded, Status::Overloaded),
+    ] {
+        bed.desk.around().standing = standing;
+        let got = bed.ask(&alice, head(HERS), b"").await;
+        assert_eq!(got.status(), read, "{standing:?}");
+        let got = bed.ask(&alice, bed.put(HERS, &bytes), &bytes).await;
+        assert_eq!(got.status(), write, "{standing:?}");
+    }
+}
+
+/// The states themselves are in account_test.rs; this is that every verb asks.
+#[tokio::test]
+async fn a_closed_account_is_closed_for_every_question() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let what = WhatRevoked::Account;
+    bed.desk.change(&ALICE, |row| row.ban_until = Some(1));
+    for (question, body) in questions(&bed, HERS) {
+        let got = bed.ask(&alice, question.clone(), &body).await;
+        assert_eq!(got.refused(), Revoked { what }.into(), "{question:?}");
+    }
+    assert!(bed.desk.entries().is_empty());
+}
+
+#[tokio::test]
+async fn an_app_that_is_too_old_hears_which_one_it_needs() {
+    let smallest = ClientVersion::new(1, 2, 0);
+    let bed = Bed::with(Rules {
+        smallest,
+        ..Rules::STANDARD
+    });
+    let (guest, _) = bed.stranger();
+    let (got, then) = bed
+        .ask_after(&guest, hello(Caller::Stranger), b"", None)
+        .await;
+    assert_eq!(got.refused(), ClientTooOld { smallest }.into());
+    assert_eq!(then, Then::End(Status::ClientTooOld));
+}
+
+/// Without a map nobody knows where a shard belongs.
+#[tokio::test]
+async fn a_node_without_a_map_says_so() {
+    let bed = Bed::new();
+    bed.desk.around().map = None;
+    let (guest, _) = bed.stranger();
+    let got = bed.ask(&guest, hello(Caller::Stranger), b"").await;
+    assert_eq!(got.status(), Status::NotReady);
+    let got = bed.ask(&guest, Map { has: HasMap::Never }, b"").await;
+    assert_eq!(got.status(), Status::NotReady);
+}
+
+/// The head that a device has seen is newer than the one here. The leader has read it, so `lagging` would send the
+/// device on a search for a server that does not exist.
+#[tokio::test]
+async fn a_head_that_went_back_is_shown_as_it_is() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let ask = HeadGet {
+        space: HERS,
+        newest: Newest::Head {
+            number: HeadNumber::new(9).unwrap(),
+        },
+    };
+    let got = bed.ask(&alice, ask, b"").await.done::<HeadGetAnswer>();
+    let restores = RestoreEpoch::ZERO;
+    let never = HeadNow::Never { restores };
+    assert_eq!((got.head, got.seen), (never, Seen::Leader));
+}

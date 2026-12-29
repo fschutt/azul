@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use azlin_proto::ladder::{self, LadderParams};
-use azlin_proto::placement::sign::MapKey;
+use azlin_proto::placement::fixture;
 use azlin_proto::prices::{self, Book, Ladder, Sold, SoldTier};
 
 use super::prices::*;
@@ -23,9 +23,12 @@ fn decided(version: u64, from: i64) -> Ladder {
 
 /// The book of `ladders`, each signed with one key.
 fn book(ladders: &[Ladder]) -> Book {
-    let key = MapKey::from_seed(0, [3; 32]);
-    let trust =
-        azlin_proto::placement::sign::key_trust(&[key.pin(0)], &[], &[key.root_row(0)], false);
+    let key = fixture::map_key(0);
+    let trust = azlin_proto::placement::sign::key_trust(
+        Some(&key.root()),
+        &[],
+        &[fixture::vouched(&key, 0)],
+    );
     let rows: Vec<_> = ladders
         .iter()
         .map(|l| prices::sign_ladder(&key, l, 0).expect("signs"))
@@ -104,11 +107,7 @@ fn the_plan_of_a_draft_names_its_version_its_changes_and_the_keys_new_tiers_need
 fn a_plan_warns_about_tiers_that_lose_money_at_full_fill_and_tiers_that_do_not_fit() {
     let b = book(&[decided(1, 0)]);
     let map = {
-        let mut m = azlin_proto::placement::map::ClusterMap::first(
-            "eu1",
-            azlin_proto::placement::map::Rule::ONE_SERVER,
-            0,
-        );
+        let mut m = fixture::first("eu1", azlin_proto::placement::map::Rule::ONE_SERVER, 0);
         m.dcs.push(azlin_proto::placement::map::Dc {
             id: 1,
             name: "ams1".into(),
@@ -119,9 +118,8 @@ fn a_plan_warns_about_tiers_that_lose_money_at_full_fill_and_tiers_that_do_not_f
             dc: 1,
             name: "s1".into(),
             sign_pubkey: "c2lnbg==".into(),
-            state: Default::default(),
             cluster_addr: "10.0.0.1:7000".into(),
-            public_url: String::new(),
+            ..fixture::server(1, 1)
         });
         for id in 1..=12 {
             m.disks.push(azlin_proto::placement::map::Disk {

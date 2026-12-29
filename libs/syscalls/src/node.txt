@@ -152,7 +152,8 @@ shutdown both 1 among 0-2
 socket logs 0 kinds 2:1:0,6 10:1:0,6 2:2:0,17 10:2:0,17
 socketpair both 0 kinds 1:1:0
 # SO_REUSEADDR, SO_KEEPALIVE; TCP_NODELAY, TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_KEEPCNT, TCP_USER_TIMEOUT; IPV6_V6ONLY, for which musl asks when a name server has an IPv6
-# address
+# address. Not TCP_FASTOPEN_CONNECT (6:30), which makes the first send connect: musl asks for it when a DNS answer comes over TCP, and
+# goes on without it.
 setsockopt logs 1 pairs 1:2,9 6:1,4-6,18 41:26
 
 # The store. Its files: blocks past the memory of the kernel (O_DIRECT above), room that is taken for a volume, and SQLite.
@@ -178,8 +179,8 @@ listen store
 recvmmsg store 1 pointer the flags in each message are written by the kernel
 recvmmsg store 3 bits 0x40004062
 # as for logs, and SO_SNDBUF, SO_RCVBUF, SO_REUSEPORT; IP_PKTINFO, IP_MTU_DISCOVER, IP_RECVTOS; UDP_SEGMENT, UDP_GRO; IPV6_MTU_DISCOVER, IPV6_V6ONLY,
-# IPV6_RECVPKTINFO, IPV6_RECVTCLASS
-setsockopt store 1 pairs 0:8,10,13 1:2,7-9,15 6:1,4-6,18 17:103,104 41:23,26,49,66
+# IPV6_RECVPKTINFO, IPV6_DONTFRAG (without it noq never tries packets of more than 1,200 bytes), IPV6_RECVTCLASS
+setsockopt store 1 pairs 0:8,10,13 1:2,7-9,15 6:1,4-6,18 17:103,104 41:23,26,49,62,66
 # as for logs, and NETLINK_ROUTE: iroh asks for the addresses of the machine and hears when they change. It goes away with iroh.
 socket store 0 kinds 2:1:0,6 10:1:0,6 2:2:0,17 10:2:0,17 16:2:0 16:3:0
 [quiet]

@@ -255,7 +255,7 @@ fn a_site_of_files_only_has_functions_of_a_module() {
     let [begin, paid] = web.functions.as_slice() else { panic!("{:?}", web.functions) };
     assert_eq!(begin.code, Code::Module { file: "files/server/pay.wasm".to_string(), function: "checkout_begin".to_string() });
     assert_eq!(begin.limits.memory_bytes, 64 * MB);
-    assert_eq!(paid.hook, ["Stripe-Signature"]);
+    assert_eq!(paid.hook, Some(vec!["Stripe-Signature".to_string()]));
     // An app and an app of its own have them as well, and no other kind of site is needed to run them.
     let one = r#""server_functions": [{ "name": "a", "code": "files/pay.wasm::pay" }]"#;
     for text in [app(one), files(one), php(one), format!("{{ \"format\": 3, \"site\": {{ \"name\": \"T\", \"hosts\": [\"t.test\"], \"kind\": \"wasix\" }}, \"run\": {{ \"module\": \"files/app.wasm\", \"command\": [\"app\"] }}, {one} }}")] {

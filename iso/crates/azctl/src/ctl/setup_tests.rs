@@ -527,26 +527,29 @@ fn c6_17_a_token_in_the_user_part_of_a_web_address_is_refused_and_an_ssh_user_is
         .expect("an ssh user is a name");
 }
 
-/// TESTREVIEW27 (setup_mapkey_tests.rs:34): this computer's key is the database's only when the
-/// row of its generation holds its public half - the same generation with another key (made on
-/// another computer, or a row changed) is not; no anchor or no such row says nothing.
+/// This computer's key is the database's only when the row of its generation holds its open half. The same generation with another key
+/// (made on another computer, or a row that was changed) is not; no key here or no such row says nothing.
 #[test]
 fn a_map_key_of_the_databases_generation_with_another_public_half_is_not_the_same() {
-    let pin = |gen: u32, pubkey: &str| azlin_proto::master::Pin {
-        gen,
-        pubkey: pubkey.to_string(),
-        activated_at: 0,
-    };
-    let rows = vec![(0, "AAA=".to_string()), (1, "BBB=".to_string())];
-    assert_eq!(map_key_same(Some(&pin(1, "BBB=")), &rows), Some(true));
-    assert_eq!(map_key_same(Some(&pin(1, "CCC=")), &rows), Some(false));
+    use azlin_proto::placement::fixture;
+    let (first, second) = (fixture::map_key(0), fixture::map_key(1));
+    let rows = vec![
+        (0, first.public().to_string()),
+        (1, second.public().to_string()),
+    ];
+    assert_eq!(map_key_same(Some(&second.card()), &rows), Some(true));
     assert_eq!(
-        map_key_same(Some(&pin(0, "AAA=")), &rows),
+        map_key_same(Some(&first.card()), &rows),
         Some(true),
         "an older generation"
     );
+    let another = fixture::map_key_of(&fixture::root(), 1, 9);
+    assert_eq!(map_key_same(Some(&another.card()), &rows), Some(false));
+    let changed = vec![(1, "BBB=".to_string())];
+    assert_eq!(map_key_same(Some(&second.card()), &changed), Some(false));
+    let third = fixture::map_key(2);
     assert_eq!(
-        map_key_same(Some(&pin(2, "BBB=")), &rows),
+        map_key_same(Some(&third.card()), &rows),
         None,
         "no row of it"
     );

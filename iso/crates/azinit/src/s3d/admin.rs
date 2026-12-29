@@ -153,7 +153,7 @@ pub fn request_id() -> String {
     azlin_proto::random_id("r")
 }
 
-/// node.toml and a request are small: read at most this much.
+/// A request and its answer are small: read at most this much.
 const SMALL_FILE: u64 = 64 * 1024;
 
 /// The node.toml files a change goes into.
@@ -192,18 +192,22 @@ impl Files {
 /// Every target with `req` applied, all or nothing (K3-7): all texts are made before the first
 /// file is written, and every new file is written and synced on its ESP before the first is renamed
 /// ([`crate::util::durable::replace_all`]), so an ESP that does not take the write leaves every
-/// node.toml as it was, and the 409 the caller answers holds: nothing changed. Mode 0600, because
+/// node.toml as it was, and the 409 the caller answers holds: nothing changed. A change that the store
+/// could not start with is refused ([`crate::contract::started::fits`]). Mode 0600, because
 /// node.toml holds the seed. Should a rename itself fail after others, the old texts are put back.
 fn apply_all(targets: &Files, req: &ConfigRequest) -> Result<usize, String> {
     use crate::util::durable::{replace_all, DurableFile};
     let read = |t: &PathBuf| {
-        crate::util::safe_fs::read_regular_string(t, SMALL_FILE)
+        crate::util::safe_fs::read_regular_string(t, crate::contract::files::NODE_TOML_MAX)
             .map_err(|e| format!("{}: {e}", t.display()))
     };
     let mut of_this = Vec::new();
     for t in &targets.of_this_release {
         let text = read(t)?;
         let new = req.apply(&text)?;
+        let node = azlin_proto::node_toml::NodeToml::parse(&new)
+            .map_err(|e| format!("{}: {e}", t.display()))?;
+        crate::contract::started::fits(&node)?;
         of_this.push((DurableFile::secret(t), text, new));
     }
     let Some((_, before, after)) = of_this.last() else {
@@ -651,6 +655,23 @@ mod tests {
             of_others: vec![of_other],
         };
         assert!(apply_all(&only_others, &req).is_err());
+    }
+
+    /// The store that runs has its settings already, so a node.toml that is too large showed only when it
+    /// started again, and then it did not start any more.
+    #[test]
+    fn a_change_that_the_store_could_not_start_with_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = node_toml(dir.path(), "old");
+        let before = std::fs::read(&target).unwrap();
+        let req = ConfigRequest {
+            id: "r1".into(),
+            control_token: Some("t".repeat(crate::contract::started::SETTINGS_MAX).into()),
+            ..Default::default()
+        };
+        let why = apply_all(&Files::only(&target), &req).unwrap_err();
+        assert!(why.contains("at most 65536"), "{why}");
+        assert_eq!(std::fs::read(&target).unwrap(), before);
     }
 
     /// init (root) answers requests s3d left in its directory. A symlink s3d planted where the

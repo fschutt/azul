@@ -168,7 +168,28 @@ impl StateFile {
                     .map(Some)
                     .map_err(|e| format!("{}: {e}", self.name()))
             }
-            StateFile::MasterGenerations | StateFile::MapKeys => {
+            StateFile::MapKeys => {
+                // every copy's rows; the root key decides each time which of them count, and of two under one number the first
+                let all = decoded::<Vec<azlin_proto::placement::sign::KeyRow>>(
+                    self.name(),
+                    copies,
+                    strict,
+                )?;
+                if all.is_empty() {
+                    return Ok(None);
+                }
+                let mut merged = Vec::new();
+                for row in all.into_iter().flatten() {
+                    if !merged.contains(&row) {
+                        merged.push(row);
+                    }
+                }
+                merged.sort_by_key(|row| row.gen);
+                serde_json::to_vec_pretty(&merged)
+                    .map(Some)
+                    .map_err(|e| format!("{}: {e}", self.name()))
+            }
+            StateFile::MasterGenerations => {
                 let all = decoded::<Vec<azlin_proto::master::GenerationRow>>(
                     self.name(),
                     copies,

@@ -404,6 +404,7 @@ dependencies = [
  "azlin-proto",
  "azlin-regbase",
  "azlin-run-program",
+ "azlin-space-log",
  "azlin-tax",
  "azlin-token",
  "azlin-wire",
@@ -564,6 +565,7 @@ name = "azlin-chain"
 version = "0.1.0"
 dependencies = [
  "azlin-keys",
+ "azlin-merkle",
  "azlin-seams",
  "thiserror 2.0.21",
  "zeroize",
@@ -781,7 +783,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-keys",
  "azlin-proto",
- "ed25519-dalek 3.0.0",
+ "azlin-regbase",
  "thiserror 2.0.21",
 ]
 
@@ -808,6 +810,13 @@ dependencies = [
  "azlin-seams",
  "subtle",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-merkle"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
 ]
 
 [[package]]
@@ -970,6 +979,7 @@ dependencies = [
 name = "azlin-proto"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-contract",
  "azlin-crypto",
  "azlin-pair",
@@ -1166,11 +1176,13 @@ name = "azlin-wire"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
+ "azlin-chain",
  "azlin-content",
  "azlin-contract",
  "azlin-creds",
  "azlin-known",
  "azlin-links",
+ "azlin-merkle",
  "azlin-regbase",
  "azlin-seams",
  "azlin-sync-node",

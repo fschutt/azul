@@ -98,7 +98,11 @@ fn a_local_vm_connects_to_the_ports_of_its_peers() {
         panic!("{reach:?}")
     };
     for port in [17002, 18002] {
-        assert_eq!(connects.contains(&port), crate::s3d::dev_build(), "{port}");
+        assert_eq!(
+            connects.contains(&port),
+            crate::s3d::BUILD.is_dev(),
+            "{port}"
+        );
     }
     assert!(!connects.contains(&17003));
 }

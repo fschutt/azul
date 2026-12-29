@@ -19,7 +19,7 @@
 //! client.sign_in(account);
 //! client.store(space, pack).await?;
 //! match client.look(space, None, &history).await? {
-//!     HeadStep::Forward { theirs } => println!("take entry {}", theirs.entry().entry().number.get()),
+//!     HeadStep::Forward { theirs } => println!("take entry {}", theirs.entry().entry().number()),
 //!     HeadStep::Merge { .. } => println!("both have gone on"),
 //!     step => println!("{step:?}"),
 //! }
@@ -36,7 +36,7 @@
 //! - **A lost answer is not a second commit.** After a fault the client first finds out what the
 //!   storage has.
 //! - **A head is a hint where to look, never a fact.** The entry behind it is signed, and it is
-//!   checked here. A head without the work of this device in its history is merged and never taken.
+//!   checked here with [`azlin_space_log`]. A head without the work of this device in its history is merged and never taken.
 //! - **What this device has accepted, it does not forget.** An older state is refused, also after a
 //!   restart, until a signed notice says that the storage was restored from a copy.
 //! - **All settings come from the caller**, in one value at the start. The crate reads no
@@ -52,7 +52,7 @@
 //! | `repeat` | what is asked again, where and when |
 //! | `uploads`, `journal` | a pack on its way, and the note that survives a crash |
 //! | `objects` | reading, listing, deleting |
-//! | `heads`, `head`, `entry`, `memory` | the newest state of a space, and what this device knows of it |
+//! | `heads`, `head`, `memory` | the newest state of a space, and what this device knows of it |
 //! | `disk`, `tasks`, `turns` | small files, the tasks of this client, one after the other |
 
 #![forbid(unsafe_code)]
@@ -61,7 +61,6 @@ mod account;
 mod chart;
 mod client;
 mod disk;
-mod entry;
 mod fault;
 mod head;
 mod heads;
@@ -83,11 +82,8 @@ pub use account::{Account, Holder, Introduction, NoCredential};
 pub use azlin_cluster_map::open::{Anchors, Refused as NoMap};
 pub use client::{Client, NoStart};
 pub use disk::Trouble;
-pub use entry::{BadEntry, Checked, Draft, EntryRef, Field, Members, Root, Wrote};
 pub use fault::{Lost, NoLink, NotDone};
-pub use head::{
-    Base, Gap, HeadStep, History, Moved, NotReady, Ours, Refusal, Survivor, Theirs, Unsure,
-};
+pub use head::{Base, HeadStep, History, Moved, NotReady, Ours, Refusal, Survivor, Theirs, Unsure};
 pub use memory::BadHead;
 pub use node::{NodeAt, NodeId};
 pub use objects::{Found, Page, Part};

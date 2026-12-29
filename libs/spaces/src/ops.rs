@@ -6,7 +6,8 @@
 //! changes, is `admit` and `apply`; the byte-exact encoding of an op is the glue's (azlin-cbor, S5's
 //! contract types), never this crate's.
 
-use azlin_seams::{ByteCount, Epoch, KeyId, MemberId};
+use azlin_seams::{ByteCount, ChainSeq, Epoch, KeyId, MemberId};
+use azlin_space_log::UpTo;
 
 use crate::grant::{Grantee, Payer};
 use crate::kind::{HistoryMode, SpaceKind};
@@ -45,7 +46,9 @@ words!(
 /// - `Grant`: gives a grantee a role, with the owner's per-share cap and the payer; a grant to a
 ///   grantee who already holds one replaces it.
 /// - `Revoke`: ends a grantee's grant (a grantee revoking its own is leaving).
-/// - `Rekey`: commits the next epoch's key id.
+/// - `Rekey`: commits the next epoch's key id, and says how far its author had read the log of the
+///   space and the log of the team. Somebody who was taken out still has the old key, and nothing that
+///   he writes with it after these two places counts.
 /// - `History`: switches the history mode for the members who join later.
 ///
 /// Implements planning/architecture.md section 5.9 ("Space chains ... `space_create`, `space_grant`,
@@ -92,6 +95,12 @@ pub enum SpaceOp {
         key_id: KeyId,
         /// Why the key rotates.
         reason: RekeyReason,
+        /// The last entry of the log of the space that the author had seen. An entry after it counts
+        /// only when whoever made it still had the right to write when the key changed. The space may
+        /// have newer entries already: a busy space gets its new key too.
+        after: UpTo,
+        /// The place in the log of the team up to which the author had read.
+        team_log: ChainSeq,
     },
     /// A switch of the history mode.
     History {

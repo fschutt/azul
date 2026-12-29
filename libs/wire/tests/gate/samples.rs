@@ -1,15 +1,31 @@
-//! One header or more of each kind, with small values that a person can find again in the bytes.
+//! One header or more of each kind, with small values that a person can find again in the bytes. Here are the first verbs and the refusals, in the
+//! files beside it the others.
+
+mod chain;
+mod devices;
+mod durability;
+mod heads;
+mod links;
+mod logs;
+mod region;
+mod requests;
+mod shards;
+mod team;
+mod watch;
 
 use azlin_content::{PackId, PackName};
 use azlin_contract::native::Status;
-use azlin_regbase::{Challenge, ClientVersion, Features, LeaderTime, LogIndex, SmallText, SpaceId};
-use azlin_seams::{Epoch, RestoreEpoch};
+use azlin_regbase::{
+    AccountId, Challenge, ClientVersion, DeviceId, Features, LeaderTime, LogIndex, MemberId,
+    SmallText, SpaceId, UserGroupId,
+};
+use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, RestoreEpoch};
 use azlin_wire::{
     bad::Bad,
     head::Header,
     ids::{
         HardwareSignature, HeadHash, HeadNumber, LogName, MapEpoch, NodeId, ObjectName,
-        ObjectVersion, RecordNumber, RepositoryName, UploadId,
+        ObjectVersion, PricesNumber, RecordNumber, RepositoryName, RequestId, TreeHash, UploadId,
     },
     question::{Ask, Question},
     refuse::*,
@@ -22,6 +38,8 @@ use azlin_wire::{
 pub struct Row {
     /// Its line in `golden.txt`: the verb or the status, and what it is.
     pub name: String,
+    /// The name of its type.
+    pub document: &'static str,
     pub bytes: Vec<u8>,
     pub fields: &'static [Field],
     pub most: u64,
@@ -35,6 +53,7 @@ fn row<H: Header>(name: String, header: &H) -> Row {
     }
     Row {
         name,
+        document: H::NAME,
         bytes: header.encode().unwrap(),
         fields: H::FIELDS,
         most: H::MOST,
@@ -83,11 +102,103 @@ fn time(seconds: u64) -> LeaderTime {
     LeaderTime::from_secs(seconds)
 }
 
+/// The time at which most samples happen.
+const NOW: u64 = 1_798_520_400;
+
+fn account() -> AccountId {
+    AccountId::from_bytes([0x11; 16])
+}
+
+fn member() -> MemberId {
+    MemberId::from_bytes([0x12; 16])
+}
+
+fn device() -> DeviceId {
+    DeviceId::from_bytes([0x13; 16])
+}
+
+fn group() -> UserGroupId {
+    UserGroupId::from_bytes([0x14; 16])
+}
+
+fn key() -> KeyId {
+    KeyId::from_bytes([0x15; 32])
+}
+
+fn request() -> RequestId {
+    RequestId::from_bytes([0x16; 16])
+}
+
+fn log() -> LogName {
+    LogName::from_bytes([8; 16])
+}
+
+fn signatures() -> Signatures {
+    Signatures::new(vec![0xa0]).unwrap()
+}
+
+fn envelope() -> Envelope {
+    Envelope::new(vec![0xe0, 0xe1]).unwrap()
+}
+
+fn list<T, const LEAST: u32, const MOST: u32>(values: Vec<T>) -> List<T, LEAST, MOST> {
+    List::new(values).unwrap()
+}
+
 pub fn head_now() -> HeadNow {
     HeadNow::At {
         number: HeadNumber::new(6).unwrap(),
         hash: head_hash(),
         restores: RestoreEpoch::new(1),
+    }
+}
+
+/// A restore with five rows, of which a member gets those of one space.
+fn restore() -> SignedRestore {
+    let hash = |byte| TreeHash::from_bytes([byte; 48]);
+    let row = |row, place, path| RestoredRow {
+        row,
+        place: TreePlace::new(place).unwrap(),
+        path: list(path),
+    };
+    SignedRestore {
+        number: RestoreEpoch::new(1),
+        time: time(NOW),
+        rows: TreeRows::new(5).unwrap(),
+        root: hash(0x50),
+        signed: list(vec![RestoreSigned {
+            key: Hash48::from_bytes([0x58; 48]),
+            signatures: signatures(),
+        }]),
+        shown: list(vec![
+            row(
+                Survived::TeamLog {
+                    account: account(),
+                    seq: ChainSeq::new(6),
+                    hash: Hash48::from_bytes([0x17; 48]),
+                },
+                0,
+                vec![hash(0x51), hash(0x52), hash(0x53)],
+            ),
+            row(
+                Survived::SpaceChain {
+                    space: space(),
+                    seq: ChainSeq::new(2),
+                    hash: Hash48::from_bytes([0x17; 48]),
+                },
+                2,
+                vec![hash(0x54), hash(0x55), hash(0x53)],
+            ),
+            row(
+                Survived::SpaceLog {
+                    space: space(),
+                    number: HeadNumber::new(6).unwrap(),
+                    hash: Hash48::from_bytes([0x57; 48]),
+                },
+                4,
+                vec![hash(0x56)],
+            ),
+        ]),
     }
 }
 
@@ -122,6 +233,17 @@ fn of_the_verbs() -> Rows {
     session(&mut rows);
     data(&mut rows);
     spaces(&mut rows);
+    heads::rows(&mut rows);
+    chain::rows(&mut rows);
+    logs::rows(&mut rows);
+    shards::rows(&mut rows);
+    devices::rows(&mut rows);
+    team::rows(&mut rows);
+    watch::rows(&mut rows);
+    links::rows(&mut rows);
+    requests::rows(&mut rows);
+    durability::rows(&mut rows);
+    region::rows(&mut rows);
     rows
 }
 
@@ -181,7 +303,6 @@ fn session(rows: &mut Rows) {
     );
     let credential = || CredentialBytes::new(vec![0xc0, 0xc1]).unwrap();
     let public = || PublicKey::new(vec![0xb0, 0xb1, 0xb2]).unwrap();
-    let signatures = || Signatures::new(vec![0xa0]).unwrap();
     let hardware = Hardware::P256 {
         signature: HardwareSignature::from_bytes([7; 64]),
     };
@@ -252,6 +373,17 @@ fn session(rows: &mut Rows) {
         },
     );
 
+    rows.ask(Prices {});
+    rows.answer::<Prices>(
+        "",
+        &PricesAnswer {
+            sign_up: SignUp::Paid,
+            list: PriceList::Signed {
+                number: PricesNumber::new(12).unwrap(),
+            },
+        },
+    );
+
     rows.ask(Refresh {});
     rows.answer::<Refresh>("", &RefreshAnswer {});
 }
@@ -264,6 +396,7 @@ fn data(rows: &mut Rows) {
         length: ObjectLength::new(4_194_304).unwrap(),
         hash,
         map: MapEpoch::new(25).unwrap(),
+        class: ObjectClass::Pack,
     });
     rows.answer::<PackPut>(
         "",
@@ -281,7 +414,7 @@ fn data(rows: &mut Rows) {
             version: ObjectVersion::new(2).unwrap(),
         },
         covers: Covers::Log {
-            log: LogName::from_bytes([8; 16]),
+            log: log(),
             through: RecordNumber::new(40).unwrap(),
         },
     });
@@ -310,6 +443,7 @@ fn data(rows: &mut Rows) {
             length: ReadBytes::new(65_536).unwrap(),
         },
     );
+    rows.add("object_get", "body of the answer for a restore", &restore());
 
     rows.ask(Delete { space: space() });
     rows.add(
@@ -392,7 +526,9 @@ fn spaces(rows: &mut Rows) {
     rows.answer::<HeadGet>(
         " without a head",
         &HeadGetAnswer {
-            head: HeadNow::Never,
+            head: HeadNow::Never {
+                restores: RestoreEpoch::new(1),
+            },
             seen: Seen::Leader,
         },
     );

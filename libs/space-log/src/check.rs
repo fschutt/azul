@@ -11,6 +11,7 @@
 //! | the hash, the number or the restore epoch of the head is not that of the entry | [`Refusal::Contradiction`] |
 //! | it belongs to another space | [`Refusal::OtherSpace`] |
 //! | the head stands in a restore epoch that nobody announced, or in one before the last restore | [`Refusal::NotAnnounced`], [`Refusal::BeforeTheRestore`] |
+//! | the storage was set back, and it shows another entry than the one that the signed restore names | [`Refusal::NotTheRestored`] |
 //! | it brings two entries together on a storage that lets nobody write at the same time | [`Refusal::MergedHere`] |
 //! | its number leaves a gap and nothing was restored | [`Refusal::Numbers`] |
 //! | the signed member list names a newer entry, or another one with this number | [`Refusal::Behind`], [`Refusal::OtherHistory`] |
@@ -23,7 +24,9 @@ use core::cmp::Ordering;
 
 use azlin_known::{Read, Why};
 use azlin_regbase::{document_verifier, SetError, SignerPublic};
-use azlin_seams::{DeviceId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, VerifyError};
+use azlin_seams::{
+    ChainSeq, DeviceId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, VerifyError,
+};
 
 use crate::body::{Author, Before, Body, FilesRoot, Flaw, Kind, Position};
 use crate::codec::{self, RawEntry};
@@ -82,11 +85,10 @@ pub enum Taken {
     /// The head stands under the number of its entry, as after every write.
     Newest(Checked),
     /// The storage was set back to a copy, and the restore was announced with the signature that counts. The head points to an entry from
-    /// before, under a new and higher number. What only this device has is not in there; it stays on the device and is offered again.
-    ///
-    /// The announcement says that the space was set back, and not to which entry. That it is this one is the word of the server.
+    /// before, under a new and higher number, and the signed restore names this very entry. What only this device has is not in there; it
+    /// stays on the device and is offered again.
     Restored {
-        /// The entry that was the newest one in the copy, or an older one.
+        /// The entry that was the newest one in the copy.
         entry: Checked,
         /// The number under which the head stands now. The next entry gets the one after it.
         number: EntryNumber,
@@ -181,6 +183,17 @@ pub enum Refusal {
         /// The epoch of the newest announcement.
         announced: RestoreEpoch,
     },
+    /// The storage was set back, and shows another entry than the one that the signed restore names: an older one, or one that came later
+    /// and is not in the copy.
+    #[error("the announced restore {epoch} set the space back to {set_back_to}, and the storage shows entry {shown}")]
+    NotTheRestored {
+        /// The restore epoch.
+        epoch: RestoreEpoch,
+        /// What the signed restore says.
+        set_back_to: UpTo,
+        /// The number of the entry that was shown.
+        shown: EntryNumber,
+    },
     /// It brings two entries together, and on this storage no two can stand side by side.
     #[error("the entry brings two states together, and on this storage there is only ever one")]
     MergedHere,
@@ -262,6 +275,16 @@ pub enum Refusal {
         used: Epoch,
         /// The key epoch of the entry before it.
         before: Epoch,
+    },
+    /// A guest names an earlier place in the team log of his own account than an entry of the same account before it.
+    #[error("entry {number} was looked up at place {named} of the log of its guest's account, and an entry before it at place {before}")]
+    GuestFell {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// The place that it names.
+        named: ChainSeq,
+        /// The place that the entry before it names.
+        before: ChainSeq,
     },
     /// An entry stands in an earlier restore epoch than the one before it.
     #[error(
@@ -445,16 +468,30 @@ fn compare(head: &ShownHead, body: &Body, space: &Space<'_>) -> Result<Stands, R
         (_, Ordering::Equal) | (Ordering::Less, Ordering::Greater) => return Err(numbers.into()),
         (Ordering::Equal, _) | (_, Ordering::Less) => return Err(epochs.into()),
     };
-    let announced = space.newest_restore();
-    match head.restore_epoch.cmp(&announced) {
-        Ordering::Equal => Ok(stands),
-        Ordering::Greater => Err(Refusal::NotAnnounced {
-            epoch: head.restore_epoch,
-        }),
-        Ordering::Less => Err(Refusal::BeforeTheRestore {
-            head: head.restore_epoch,
-            announced,
-        }),
+    let epoch = head.restore_epoch;
+    let (announced, set_back_to) = match space.set_back() {
+        Some((announced, set_back_to)) => (announced, Some(set_back_to)),
+        None => (RestoreEpoch::ZERO, None),
+    };
+    match epoch.cmp(&announced) {
+        Ordering::Equal => {}
+        Ordering::Greater => return Err(Refusal::NotAnnounced { epoch }),
+        Ordering::Less => {
+            return Err(Refusal::BeforeTheRestore {
+                head: epoch,
+                announced,
+            });
+        }
+    }
+    match (stands, set_back_to) {
+        (Stands::SetBack, Some(set_back_to)) if set_back_to != UpTo::Entry(head.entry.point) => {
+            Err(Refusal::NotTheRestored {
+                epoch,
+                set_back_to,
+                shown: body.number,
+            })
+        }
+        (Stands::SetBack | Stands::AtItsEntry, _) => Ok(stands),
     }
 }
 
@@ -489,6 +526,8 @@ pub(crate) enum Shown {
     Alone,
     /// An entry after it that was checked, or this device itself, which took it earlier.
     ByALaterOne,
+    /// This device took it earlier, and the storage does not have it in its history.
+    InNoHistory,
 }
 
 /// What decides whether an entry counts, without the rest of it.
@@ -550,7 +589,8 @@ fn place_of_the_entry(body: &Body, space: &Space<'_>) -> Result<(), Refusal> {
             number: body.number,
         });
     }
-    // An older restore needs no announcement of its own: the newest one has a higher number, and nobody announces the second before the first.
+    // An older restore needs no announcement of its own: the newest one has a higher number, and nobody announces the second before the
+    // first.
     if body.restore_epoch > space.newest_restore() {
         return Err(Refusal::NotAnnounced {
             epoch: body.restore_epoch,
@@ -632,6 +672,9 @@ fn comes_after(
     if point == named {
         return Ok(false);
     }
+    if shown == Shown::InNoHistory {
+        return Ok(true);
+    }
     match (point.number.cmp(&named.number), place) {
         (Ordering::Greater, _) => Ok(true),
         (Ordering::Equal, Place::OneAfterTheOther) => Err(Refusal::OtherHistory {
@@ -646,4 +689,33 @@ fn comes_after(
 pub(crate) fn still_counts(space: &Space<'_>, claim: &Claim<'_>) -> Result<(), NotTaken> {
     let changes = key_changes(space)?;
     may_write(space, changes, claim, Shown::ByALaterOne).map(|_| ())
+}
+
+/// The same for an entry that is not in the history of the storage: its author needs the right at each new key, whatever its number says.
+pub(crate) fn counts_in_no_history(space: &Space<'_>, claim: &Claim<'_>) -> Result<(), NotTaken> {
+    let changes = key_changes(space)?;
+    may_write(space, changes, claim, Shown::InNoHistory).map(|_| ())
+}
+
+/// Reads an entry that this device took earlier, without the question who wrote it.
+pub(crate) fn read_ours(
+    opened: Read<&[u8]>,
+    space: &Space<'_>,
+    entry: &EntryRef,
+) -> Result<Body, NotTaken> {
+    read(opened, space, entry).map(|raw| raw.body)
+}
+
+/// Whether the signed member list says that a history is the true one: a new key names an entry of it with this number or a higher one.
+/// Then an entry with this number that is not in that history is a false one, whoever wrote it.
+pub(crate) fn history_is_named(
+    space: &Space<'_>,
+    number: EntryNumber,
+    has: impl Fn(&LogPoint) -> bool,
+) -> Result<bool, Unknown> {
+    let named = |change: &KeyChange| match change.after {
+        UpTo::Entry(named) => named.number >= number && has(&named),
+        UpTo::Nothing => false,
+    };
+    Ok(key_changes(space)?.iter().any(named))
 }

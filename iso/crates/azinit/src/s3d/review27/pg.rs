@@ -235,7 +235,7 @@ async fn r11_a_full_disk_gets_its_space_back_from_volumes_without_live_shards() 
 /// Three datacenters with one server each, 4 disks per server: disks 1-4 on server 1 (this one),
 /// 5-8 on server 2, 9-12 on server 3. Every group has 2 shards on each server.
 fn map3() -> ClusterMap {
-    let mut m = ClusterMap::first("t", Rule::THREE_DCS_ONE_SERVER, 0);
+    let mut m = azlin_proto::placement::fixture::first("t", Rule::THREE_DCS_ONE_SERVER, 0);
     for id in 1..=3u32 {
         m.dcs.push(Dc {
             id,
@@ -246,10 +246,7 @@ fn map3() -> ClusterMap {
             id,
             dc: id,
             name: format!("s{id}"),
-            sign_pubkey: String::new(),
-            state: Default::default(),
-            cluster_addr: String::new(),
-            public_url: String::new(),
+            ..azlin_proto::placement::fixture::server(id, id)
         });
     }
     for id in 1..=12u32 {

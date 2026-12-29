@@ -178,3 +178,49 @@ fn a_change_is_carried_into_the_node_toml_of_another_release() {
     let why = carry_over("control_token = \"secret", before, after).unwrap_err();
     assert!(!why.contains("secret"), "{why}");
 }
+
+/// init says at a boot where a change by hand stands that does not count. It names the names and no value.
+#[test]
+fn the_names_that_differ_are_said_without_their_values() {
+    let text = "control_token = \"secret-a\"\nnode_id = 1\n[firewall]\nenabled = true\nadmin_from = [\"198.51.100.7/32\"]\n[vswitch]\nvlan_id = 4000\n";
+    let other =
+        "control_token = \"secret-b\"\nnode_id = 1\nof_other = 1\n[firewall]\nenabled = true\n";
+    let mut names = names_that_differ(text, other).unwrap();
+    names.sort();
+    assert_eq!(names, ["control_token", "firewall.admin_from", "vswitch"]);
+    // what only the other one has is not said
+    assert_eq!(
+        names_that_differ(other, text).unwrap(),
+        ["control_token", "of_other"]
+    );
+    assert_eq!(names_that_differ(text, text).unwrap(), [""; 0]);
+
+    let pasted = "\"eyJhbGciOi.Secret-Part\" = 1\n[firewall]\n\"Another.Secret\" = 1\n";
+    let mut names = names_that_differ(pasted, "[firewall]\nenabled = true\n").unwrap();
+    names.sort();
+    assert_eq!(names, ["<value>", "firewall.<value>"]);
+    let why = names_that_differ("control_token = \"secret", other).unwrap_err();
+    assert!(!why.contains("secret"), "{why}");
+}
+
+/// The name of the root key decides whose maps count, so a text that is almost one stops the start: one digit short, capital letters, an
+/// empty text, and the keys that stood here before. A good one is written back as it was read.
+#[test]
+fn the_root_of_the_map_is_a_whole_name_or_none() {
+    let name = "0a".repeat(48);
+    let toml = with(&format!("[map]\nroot = \"{name}\"\n")).unwrap();
+    let root = toml.map.root.expect("a root");
+    assert_eq!(root.to_string(), name);
+    let again = NodeToml::parse(&toml.to_toml()).unwrap();
+    assert_eq!(again.map.root, Some(root));
+    let none = with("[map]\n").unwrap();
+    assert_eq!(none.map.root, None);
+    assert!(!none.to_toml().contains("root"), "{}", none.to_toml());
+    for wrong in [&name[1..], &name.to_uppercase(), ""] {
+        assert!(
+            with(&format!("[map]\nroot = \"{wrong}\"\n")).is_err(),
+            "{wrong}"
+        );
+    }
+    assert!(with("[map]\nkeys = [\"g0:AAAA\"]\n").is_err());
+}

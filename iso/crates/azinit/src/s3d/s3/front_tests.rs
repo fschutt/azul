@@ -203,7 +203,7 @@ async fn testround29_a_refusal_before_the_body_is_read_by_the_client_not_reset()
 /// old test; the listeners serve with `service_config()`.
 #[tokio::test]
 async fn b6_ts9_a_put_that_declares_more_than_5_gib_is_refused_before_the_store() {
-    let (svc, seen) = front(crate::s3d::service_config());
+    let (svc, seen) = front(crate::s3d::service_config(crate::s3d::BUILD));
     let date = now_amz();
     let mut big = signed("PUT", "/drive-a/big", &[], &[], b"x", &date);
     big.headers_mut().insert(
@@ -533,8 +533,8 @@ async fn a_refusal_names_its_reason_in_a_header_for_a_head_as_for_a_get() {
 #[test]
 fn a_client_s_older_map_epoch_is_answered_with_the_newer_one() {
     use super::{map_epoch_answer, MapAnswer};
-    let held = Some((7u64, [0xab; 32]));
-    let newer = format!("7 {}", azlin_proto::hex(&[0xab; 32]));
+    let held = Some((7u64, super::MapHash::from_bytes([0xab; 48])));
+    let newer = format!("7 {}", "ab".repeat(48));
     assert_eq!(map_epoch_answer(Some("6"), held), MapAnswer::Stale(newer));
     assert_eq!(map_epoch_answer(Some("7"), held), MapAnswer::Serve);
     assert_eq!(map_epoch_answer(Some(" 9 "), held), MapAnswer::Newer(9));
@@ -557,8 +557,8 @@ fn a_client_s_older_map_epoch_is_answered_with_the_newer_one() {
 async fn the_front_answers_an_older_map_epoch_before_the_store_sees_it() {
     struct Held;
     impl crate::s3d::cluster::shards::MapView for Held {
-        fn current(&self) -> Option<(u64, [u8; 32])> {
-            Some((7, [1; 32]))
+        fn current(&self) -> Option<(u64, super::MapHash)> {
+            Some((7, super::MapHash::from_bytes([1; 48])))
         }
         fn pg_of(&self, _chunk: &[u8; 16]) -> u32 {
             0

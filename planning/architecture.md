@@ -626,7 +626,9 @@ The app then fetches the prices from that storage (`prices`, signed) and shows t
   the client, which also keeps its cached map and node addresses.
 - **First contact**: a stranger's `map` returns the seed list signed with the map key. The client verifies it, and the
   node's own key, against its anchors **before it sends any token or claim**. Otherwise a spoofed resolver could
-  take a first refresh[^refresh-token] or a signup claim.
+  take a first refresh[^refresh-token] or a signup claim. The list is made from the map and signed together with it
+  (`libs/cluster-map/src/seeds.rs`): who runs the cluster, and the key and the addresses of each seed. It names its map, so a client
+  that has seen map 7 takes no list of map 6.
 - **The full map goes only to credentialed callers.** A paying attacker still learns it; nothing in section 3 relies on
   it being secret.
 - **Who a node is.** The key of the TLS connection (a raw public key[^raw-public-key-tls]) proves nothing. The node proves
@@ -678,8 +680,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   control data stay out of Raft.
 - **How the metadata group's Raft works** (openraft[^openraft]):
   - **Voters**: the map names the servers allowed to vote (`meta_eligible`, signed by the map key) and the number of
-    voters (1, 3 or 5). The group picks its voters among the eligible servers, in different datacenters. Every other
-    node is a learner[^learner] or not in the group.
+    voters (1, 3 or 5). The group picks its voters among the eligible servers, in different datacenters where there are
+    several. Every other node is a learner[^learner] or not in the group.
   - **A dead voter is replaced without the operator**: when a voter has been out for an hour (est.), the remaining
     majority promotes an eligible learner through a Raft membership change, which needs only that majority. The operator
     signs nothing; AzCtl reports it.
@@ -724,7 +726,11 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     a restore epoch tells devices to send again anything committed after its last entry (V3).
   - **At the start** one server is one voter, its own majority, so it writes (stage 0, once its off-site copy works,
     2.17). A second server joins as a learner, because with two voters every write would need both. The group grows to
-    three voters once three eligible servers stand in three places.
+    three voters as soon as the map names three servers that may vote, also when they stand in one datacenter (stage 1, 2.17):
+    three in one place already survive the loss of one. Five vote only when the operator says so (`azctl map voters 5`).
+  - **A server votes only when it is there.** The leader asks a new voter whether it answers, then sends it the log, and gives it
+    its vote once it holds an entry that was written after it was asked. Until then the voters stay as they are, so no write waits
+    for a server that is still being installed.
   - Snapshots[^snapshot] of `meta.db` cut the log short; they go into the off-site copy.
   - Non-voters read the registry from a voter, and cache it for the per-connection checks.
   - **Transport**: inside the WireGuard[^wireguard] tunnel `wg0`, as framed remote procedure calls (RPC)[^rpc] over TCP
@@ -849,12 +855,18 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`.
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
   (ranged), `locate` (direct shard reads), `delete`, `cancel`, `object_list`.
+  - **`pack_put`** says which class of object the pack will be: a pack of files, an object of the repository or a drop.
+    A full account can still record a deletion, because the node takes objects of the repository up to 64 MiB beyond the
+    quota, and it refuses a file before the body comes. A `pack_commit` with a name of another class is refused.
   - **`cancel`**: uploads, deletes and copies can be cancelled at any time; unfinished data becomes garbage at once and is
     never visible.
   - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a
     broken upload left, and builds a lost chunk index again.
 - **0x02 space**: `head_get`, `head_cas`, `head_history`, `restore_as_of`, `space_keys_get`, `space_create`,
   `space_rekey`, `log_append`, `log_read`, `retention_set`, `space_chain_get`, `space_history`.
+  - `head_get` names beside the head the newest restore whose signed record has a row for this space, 0 when there is
+    none, also for a space without a head. The number counts for the space: one that was made after a restore stands in
+    no record, so it says 0. The device believes a higher number only with the record, which it reads with `object_get`.
   - `space_chain_get` returns the entries of the space's own chain and its signed head (5.9). It is a verb apart from
     `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
   - `space_history` says whether somebody who joins gets the older keys (5.4). It is no part of `space_rekey`: an app may
@@ -1191,29 +1203,42 @@ flowchart TB
 
 ### 2.11 The map in detail
 
-**Contents** (`azlin-proto/src/placement/map.rs`): a tree **provider > datacenter > server > disk**, plus:
-- `cluster` (one map per cluster, `eu1`), `epoch` (strictly increasing), `prev` (BLAKE3[^blake3] of the previous epoch's
-  canonical bytes[^canonical-bytes], so nobody can fork the chain quietly[^hash-chain]) and `created_at`;
+**Contents** (`libs/cluster-map/src/map.rs`, a crate of its own, so that the apps check a map with the same code as the servers):
+a tree **datacenter > server > disk**, plus:
+- **the number of the form**, which stands before everything else. A program reads it before the fields and gives two different
+  answers: "this map is newer than this program, update it" and "broken, or not ours". The first one it gives only after the signature
+  was checked, or anybody could stop a program with a high number. The form is number 1. A field more is a new form; no program reads
+  an older one, and a field that the form does not have is refused;
+- `cluster` (one map per cluster, `eu1`), `epoch` (strictly increasing), `prev` (SHA-384 of the previous epoch's signed text,
+  so nobody can fork the chain quietly[^hash-chain]) and `created_at`;
+- `operator` (who runs the cluster, as an app shows it) and `root` (the hash of the root key, the same one that stands in an `azlin://`
+  text; it never changes along the chain);
 - `pg_bits` (14: 16,384 placement groups[^placement-group]), the storage classes with their rules (2.10),
   `meta_eligible` and the voter count (2.4);
 - `cluster_version` (the formats nodes may write, raised only by a finalize, 2.20) and `placement_version` (which
   placement function readers and writers use; it changes only with a planned map change);
-- the metadata groups' identity keys (2.4);
-- servers: id, datacenter, node key, WireGuard[^wireguard] key, addresses;
-- disks: id (never reused), server, serial (ties the map to the physical disk and the disk ledger), capacity,
-  `weight_milli` (1000 = a full share for its capacity; lower for an old or suspect disk);
-- `overrides`: explicit `(pg, position) -> disk` pins for balancing, empty until the balancer exists.
+- the metadata groups' identity keys (2.4), the payments keys, and the seeds (2.3);
+- servers: id, datacenter, signing key, the hash of its key for links and `azlin/1`, addresses (between the servers, and over UDP
+  for apps), and whether it was removed. A removed server stays listed: it never becomes a server again, and its key joins under no
+  other number;
+- disks: id (never reused), server, a tag that only the node can tell the serial from, capacity, `weight_milli` (1000 = a full share
+  for its capacity; lower for an old or suspect disk).
+
+A later form brings what has no use yet: `overrides` (explicit `(pg, position) -> disk` pins) comes with the balancer, the provider as
+a level above the datacenter with the first class that counts by it, and the anchors of a second region (2.10) with that region.
 
 A disk's weight is `capacity × weight_milli / 1000` while the disk is `In`, and 0 otherwise. A server's weight is the
 sum of its disks' weights, and a datacenter's weight is the sum of its servers' weights. A map of 3 datacenters × 3
 servers × 12 disks is about 15 KB and always travels whole.
 
 **Epochs and distribution**:
-- The map key (Ed25519[^ed25519], in AzCtl's Keychain[^keychain]) signs the canonical bytes under the domain
-  `azlin-map-v1`[^domain-string]. The offline root that signs releases vouches for each map-key generation. The payments
-  key never signs maps, so a stolen payments key cannot add a server.
+- The map key (suite 3: Ed25519[^ed25519] and ML-DSA-87, and both signatures must hold; in AzCtl's Keychain[^keychain]) signs the
+  text of the map, byte for byte as it travels, under the domain `azlin-map-v1`[^domain-string]. The root key vouches for each map-key
+  generation itself, so a stolen map key cannot name its successor. The payments key never signs maps, so a stolen payments key cannot
+  add a server.
 - Every reader checks the signature, that the epoch is higher than the last accepted one, and that `prev` matches. A map
-  that fails is ignored.
+  that fails is ignored. A node keeps the highest epoch and its hash on its own disks, not in the database that delivers the maps, so a
+  database restored from an old backup brings no old map back. "The database lists no map" and "the map cannot be read" are two answers.
 - AzCtl writes each signed epoch into the `ctl` database (4.1). Nodes read it there and cache the newest good map on
   their first data disk.
 - Every request and every node-to-node message carries the sender's epoch. A message with an older epoch gets
@@ -1825,9 +1850,19 @@ against growing one box further.
   the objects through the normal write path. The Storage Boxes set the pace (~1 Gbit/s per box): about 3 days at 100
   users, 10 days for a full server; several boxes in parallel may approach 10 Gbit/s (to measure).
 - **What a restore re-anchors**: a restore moves back more than space heads.
-  - The metadata group signs a **restore record** that lists, per account, the positions that survived: space heads,
-    team-log and space-chain positions, append-log[^append-log] sequence numbers, the event cursors' group epoch[^epoch]
-    (5.13), key epochs and rekey wraps, and the entitlement[^entitlement].
+  - The metadata group writes a **restore record** of the positions that survived: the last entry of the log of every
+    space, team-log and space-chain positions, append-log[^append-log] sequence numbers, the event cursors' group
+    epoch[^epoch] (5.13), key epochs and rekey wraps, and the entitlement[^entitlement].
+  - **The operator signs it with the map key.** The group's own signature counts for nothing here (E4): whoever holds the
+    servers has that key too, and could take back whatever he likes.
+  - Signed are the number of the restore, the time, the number of rows and the root of a Merkle tree[^merkle-tree] over the
+    rows (SHA-384). A row is the head of a chain, or the number and the hash of the last entry of a space's log. A device
+    gets the record and only the rows that it may see, each with the proof that it stands in the tree. So a guest does not
+    learn which other spaces there are. A row that is missing means that this restore does not cover the chain or the
+    space, and the device goes on refusing what is older than its own.
+  - The head of a space carries the number of the newest restore that has a row for the log of this space, and 0 when
+    there is none. So a space that somebody makes after the restore begins with 0. The signed head of a team log or a
+    space chain carries the number of the metadata group's newest restore.
   - Devices re-anchor every one of them and send again whatever they hold beyond them (V3), so chat never reuses a
     sequence number and no fork appears.
   - The payments service submits again every entitlement it issued after the snapshot's time.
@@ -3389,6 +3424,17 @@ flowchart TB
   new epoch per affected space wrapped to the new group key: members + spaces wraps. All of them are small `reg_wrap`
   rows, not objects.
 - A key agent (7.6) or any remaining manager's device does this work.
+- **The removal works at once, the new key follows.** From the moment the nodes have the removal they refuse every write
+  of that person, whatever key it is sealed with.
+- **What a new key says.** Somebody who was taken out keeps the old key. With the help of a server he could show the
+  others an entry of a space's log (5.9) that looks as if it came from before the removal. So a `space_rekey` names two
+  more things: the last entry of the log that its author had seen, and how far the author had read the team log. An entry
+  after the named one counts only when whoever made it still had the right to write when the key changed.
+  - The named entry need not be the newest, so a space where somebody writes all the time gets its new key too. A node
+    sends the key back when somebody who may not write any more wrote a later entry, because that one was honest work.
+  - Nodes and devices refuse a new key whose place in the team log lies before the removal of somebody who had a right in
+    the space. The author reads the team log again and signs the key anew.
+  - After the new key a head below the named entry is refused.
 
 ### 5.7 Content: chunks, packs, delta sync
 
@@ -3563,6 +3609,19 @@ until `hold_until` (7.5).
 **Space chains**: each space has its own short signed membership chain (`space_create`, `space_grant`, `space_revoke`,
 `space_rekey`, `space_history`), signed by its managers. Members may create conversation spaces where policy allows.
 The account log's policy bounds what chains may do (for example, external members only if `external_sharing` allows).
+
+**The log of a space** says how its files came to be what they are (libs/space-log). The head of a space has no
+signature, so it only says where to look. It points to an entry, and the device that moved the head has made and signed
+that entry (`azlin-space-entry-v1`, suite 3).
+- An entry says its number, the hash (SHA-384) of the entry before it, the root of the files, the new packs with their
+  lengths and sums, who made it, and the places in the space chain and in the team log at which the right to write is
+  looked up. These places never fall along the log.
+- A device takes a head only when the entry holds: the numbers and hashes fit, both signatures verify, and the author had
+  the right to write there. Everything else is refused, and the window says why. When something cannot be read, the
+  answer is "not known" and never "nothing new".
+- Example: Bob left on Monday and still has the old key. On Tuesday he and a server put up a head without the file
+  `contract.pdf`. Every device asks who signed the entry, and keeps the file.
+- A device that was away reads the checkpoints. Each names all entries since the one before it.
 
 ### 5.10 The account policy (set by `policy_set`; groups inherit and may only tighten)
 
@@ -3795,6 +3854,10 @@ The link options, by group; each option names its values and its strength (full 
 **External members**: an external member is a `reg_grant` row with a member of another account. The share caps and
 payer rule apply. "Share by handle" waits for a directory service (open question). Until then, contact keys travel out
 of band (through another channel; exists: `azlin-contact:`).
+- **What stays open for guests**: a guest writes with the devices of his own account, and only that account's team log
+  says which devices it has. When the guest's account removes a device, entries that this device signs under an older
+  place of that team log still count in the space. That ends when another entry of the same account names a newer place,
+  or when the owner of the space ends the guest's grant.
 
 ### 5.13 Sync: events, watch, push, append logs, peers
 
@@ -3915,8 +3978,15 @@ and a duplicate is recognized by its index.
     (5.11), and the serving device checks it against the space's chain.
   - Peers are found through `peer_online` and the iroh ids devices publish (`p2p_id`, 5.3).
 - **A head never goes backwards.** A device refuses a space head older than the newest it has seen. The only way back
-  is a restore (`restore_as_of`), which the metadata group announces signed; devices heal from that announcement only.
-  A restore from the off-site copy re-anchors every position at once through its signed restore record (2.17).
+  is an announced restore (`restore_as_of` for one space, the off-site copy for a server). The metadata group writes the
+  record of it and the operator signs it with the map key; devices heal from that announcement only. A restore from the
+  off-site copy re-anchors every position at once through its restore record (2.17), and the head of a space may then
+  point only to the entry that the record names. An owner who sets one space back to yesterday needs none of this: he
+  writes an ordinary new entry with yesterday's files.
+- **What a device cannot notice**: a device that remembers nothing, on its first day for example, takes an older entry
+  with its own old number, because the entry is real and only a newer one would prove that it is old. It knows of a newer
+  one as far as the signed head of the space's chain says so, which is at most ten minutes old (5.9). A device that has
+  taken an entry before refuses every older one.
 
 ### 5.14 Audit
 
@@ -4941,8 +5011,8 @@ every client:
     victim's own work still syncs.
 - **S15. A malicious server.**
   - Bytes that do not match the hash and short bodies are refused and the old version stays.
-  - A space head older than the last one seen is refused, unless the metadata group's signed restore announcement raised
-    the restore epoch (V3).
+  - A space head older than the last one seen is refused, unless a restore that the operator announced with the map key
+    raised the restore epoch and names the entry that the head points to (V3).
 - **S16. Ignore-file changes by others are shown:** files that stop syncing because someone changed the shared ignore
   file are listed, never quietly left behind.
 - **S17. The engine's own bookkeeping** (`.azlin/` at the root: the marker, the trash) cannot be named by a remote key,
@@ -4966,8 +5036,8 @@ them from the client's side.
   2.12); the client retries until its commit lands.
 - **V2. A partition[^network-partition] between datacenters** (2.10) makes writes wait and retry; the client never sees
   a delete.
-- **V3. A restore from the off-site copy is announced** (a restore epoch the metadata group signs) and heals from the
-  clients.
+- **V3. A restore from the off-site copy is announced** (a record with the next restore epoch, which the metadata group
+  writes and the operator signs with the map key, 2.17) and heals from the clients.
   - Files committed during the copy's lag are sent again by the devices that hold them, never deleted.
   - An unannounced older head is still refused (S15).
 - **V4. A restore onto a replacement** (`azctl server approve --replaces`, the restore drill), point-in-time
@@ -6738,9 +6808,6 @@ this design.
 
 [^canary-rollout]: A canary rollout releases a new version to a small share of the machines first and watches for
     errors before it goes to all of them. If the canary machines show problems, the rollout stops.
-
-[^canonical-bytes]: Canonical bytes are the one agreed byte representation of a data structure. When a signature or a
-    hash is computed over the canonical bytes, every party computes it over exactly the same bytes.
 
 [^capability]: In security, a capability is a token, or a signed statement, that gives whoever holds it one specific
     right, for example to read one object. Access is granted by handing out the capability instead of listing the

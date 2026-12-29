@@ -10,15 +10,16 @@ use azlin_cbor::{decode, encode, IntMap, IntMapBuilder, Limits as Form, Value};
 use azlin_chain::VerifiedRestore;
 use azlin_known::{Read, Why};
 use azlin_seams::{Hash48, RestoreEpoch, SpaceId};
+use azlin_space_log::{FilesRoot, Remembered, ShownHead, Unknown};
 use azlin_sync_node::{judge, judge_none, NoHead, Seen, Served, Standing, Version};
 
-use crate::{entry::EntryRef, head::At};
+use crate::head::At;
 
 /// The number of this form of the note. Another number is not read.
 const FORM: u64 = 1;
 
 /// The note about one space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Memory {
     /// The newest head whose entry was checked and accepted. None before the first one.
     newest: Option<At>,
@@ -26,6 +27,25 @@ pub(crate) struct Memory {
     epoch: RestoreEpoch,
     /// A restore that this device has accepted, and whose loss the caller has not made good yet.
     open: Option<RestoreEpoch>,
+    /// The entry that this device tried last to make the head. It stands here before it is sent,
+    /// so a lost answer does not matter: a later look finds the entry in the history or does not.
+    tried: Option<Tried>,
+}
+
+/// An entry of this device on its way, and the files that it stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Tried {
+    pub(crate) entry: Remembered,
+    pub(crate) root: FilesRoot,
+}
+
+/// What is right about a head, measured against the note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Weighed {
+    /// How often the storage was set back to a copy.
+    pub(crate) epoch: RestoreEpoch,
+    /// The restore that is still to be made good.
+    pub(crate) open: Option<RestoreEpoch>,
 }
 
 /// Why a head is not taken. Nothing is changed, here or on the server, and the person has to know:
@@ -53,8 +73,18 @@ pub enum BadHead {
 /// What a node says about the head of a space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shown {
-    Nothing,
-    Head { at: At, restores: RestoreEpoch },
+    /// There is no head.
+    Nothing {
+        /// The restore after which there is none any more, as the node says it. 0: there never was one.
+        restores: RestoreEpoch,
+    },
+    Head {
+        number: Version,
+        value: Hash48,
+        restores: RestoreEpoch,
+        /// Where its entry lies. A newer program may write heads that this one cannot read.
+        head: Result<ShownHead, Unknown>,
+    },
 }
 
 impl Memory {
@@ -65,6 +95,7 @@ impl Memory {
             newest: None,
             epoch: Seen::fresh(restore, space).restore_epoch,
             open: None,
+            tried: None,
         }
     }
 
@@ -81,14 +112,45 @@ impl Memory {
         self.open
     }
 
+    /// The entry that this device tried last to make the head.
+    pub(crate) const fn tried(&self) -> Option<&Tried> {
+        self.tried.as_ref()
+    }
+
+    /// The note before this entry is sent.
+    pub(crate) fn trying(&self, tried: Tried) -> Memory {
+        Memory {
+            tried: Some(tried),
+            ..self.clone()
+        }
+    }
+
+    /// The note without the newest head, because its entry does not count any more.
+    pub(crate) fn without_newest(&self) -> Memory {
+        Memory {
+            newest: None,
+            ..self.clone()
+        }
+    }
+
+    /// The note after this head was accepted.
+    pub(crate) fn after(&self, weighed: Weighed, newest: Option<At>) -> Memory {
+        Memory {
+            newest,
+            epoch: weighed.epoch,
+            open: weighed.open,
+            tried: self.tried.clone(),
+        }
+    }
+
     fn seen(&self) -> Seen {
         Seen {
-            version: self.newest.map(|head| head.number),
+            version: self.newest.as_ref().map(|head| head.number),
             restore_epoch: self.epoch,
         }
     }
 
-    /// Measures what a node shows. Gives the note as it is to be from now on.
+    /// Measures what a node shows.
     ///
     /// # Errors
     ///
@@ -98,47 +160,46 @@ impl Memory {
         shown: &Shown,
         restore: Option<&VerifiedRestore>,
         space: SpaceId,
-    ) -> Result<Memory, BadHead> {
+    ) -> Result<Weighed, BadHead> {
         let seen = self.seen();
-        let (at, served) = match shown {
-            Shown::Head { at, restores } => (
-                at,
-                Served {
-                    version: at.number,
-                    restore_epoch: *restores,
-                    value_hash: at.value,
-                },
-            ),
-            Shown::Nothing => {
-                return match judge_none(&seen, restore, space) {
-                    NoHead::NeverSeen => Ok(*self),
+        let as_before = Weighed {
+            epoch: self.epoch,
+            open: self.open,
+        };
+        let restored = |epoch| Weighed {
+            epoch,
+            open: Some(epoch),
+        };
+        let (number, value, restores) = match *shown {
+            Shown::Head {
+                number,
+                value,
+                restores,
+                ..
+            } => (number, value, restores),
+            Shown::Nothing { restores } => {
+                return match judge_none(&seen, restores, restore, space) {
+                    NoHead::NeverSeen => Ok(as_before),
                     NoHead::Vanished => Err(BadHead::Vanished),
-                    NoHead::Restored { epoch } => Ok(Memory {
-                        newest: None,
-                        epoch,
-                        open: Some(epoch),
-                    }),
+                    NoHead::Restored { epoch } => Ok(restored(epoch)),
+                    NoHead::Rollback => Err(BadHead::Rollback),
+                    NoHead::UnannouncedEpoch => Err(BadHead::UnannouncedRestore { restores }),
                 };
             }
         };
-        let hash = self.newest.map(|head| head.value);
-        let standing = judge(&seen, &served, hash, restore, space);
-        let open = match standing {
-            Standing::InSync | Standing::Behind => self.open,
-            Standing::Restored { epoch } => Some(epoch),
-            Standing::Rollback => return Err(BadHead::Rollback),
-            Standing::Equivocation => return Err(BadHead::TwoHeads),
-            Standing::UnannouncedEpoch => {
-                return Err(BadHead::UnannouncedRestore {
-                    restores: served.restore_epoch,
-                });
-            }
+        let served = Served {
+            version: number,
+            restore_epoch: restores,
+            value_hash: value,
         };
-        Ok(Memory {
-            newest: Some(*at),
-            epoch: seen.after(&standing, &served).restore_epoch,
-            open,
-        })
+        let hash = self.newest.as_ref().map(|head| head.value);
+        match judge(&seen, &served, hash, restore, space) {
+            Standing::InSync | Standing::Behind => Ok(as_before),
+            Standing::Restored { epoch } => Ok(restored(epoch)),
+            Standing::Rollback => Err(BadHead::Rollback),
+            Standing::Equivocation => Err(BadHead::TwoHeads),
+            Standing::UnannouncedEpoch => Err(BadHead::UnannouncedRestore { restores }),
+        }
     }
 
     /// The note after the caller has made good the restore `epoch`. Another one that came meanwhile
@@ -146,11 +207,11 @@ impl Memory {
     pub(crate) fn healed(&self, epoch: RestoreEpoch) -> Memory {
         Memory {
             open: self.open.filter(|open| *open != epoch),
-            ..*self
+            ..self.clone()
         }
     }
 
-    pub(crate) fn to_bytes(self) -> Result<Vec<u8>, Why> {
+    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, Why> {
         let mut map = IntMapBuilder::new()
             .put(1, Value::Uint(FORM))
             .put(2, Value::Uint(self.epoch.get()));
@@ -158,16 +219,20 @@ impl Memory {
             number,
             value,
             entry,
-        }) = self.newest
+        }) = &self.newest
         {
             map = map
                 .put(3, Value::Uint(number.get()))
                 .put(4, Value::Bytes(value.as_bytes().to_vec()))
-                .put(6, Value::Uint(entry.number.get()))
-                .put(7, Value::Bytes(entry.hash.as_bytes().to_vec()));
+                .put(6, Value::Bytes(entry.to_bytes()));
         }
         if let Some(open) = self.open {
             map = map.put(5, Value::Uint(open.get()));
+        }
+        if let Some(Tried { entry, root }) = &self.tried {
+            map = map
+                .put(7, Value::Bytes(entry.to_bytes()))
+                .put(8, Value::Bytes(root.as_bytes().to_vec()));
         }
         let value = map.build().map_err(|_| Why::Unreadable)?;
         encode(&value, &Form::OBJECT).map_err(|_| Why::Unreadable)
@@ -192,23 +257,29 @@ impl Memory {
         let number = map.opt_u64(3).ok()?;
         let value = map.opt_bytes_n(4).ok()?;
         let open = map.opt_u64(5).ok()?.map(RestoreEpoch::new);
-        let entry = (map.opt_u64(6).ok()?, map.opt_bytes_n(7).ok()?);
+        let entry = map.opt_bytes(6).ok()?;
         let newest = match (number, value, entry) {
-            (Some(number), Some(value), (Some(of_entry), Some(hash))) => Some(At {
+            (Some(number), Some(value), Some(entry)) => Some(At {
                 number: Version::new(number)?,
                 value: Hash48::from_bytes(value),
-                entry: EntryRef {
-                    number: Version::new(of_entry)?,
-                    hash: Hash48::from_bytes(hash),
-                },
+                entry: Remembered::from_bytes(entry).ok()?,
             }),
-            (None, None, (None, None)) => None,
+            (None, None, None) => None,
             _ => return None,
+        };
+        let tried = match (map.opt_bytes(7).ok()?, map.opt_bytes_n(8).ok()?) {
+            (Some(entry), Some(root)) => Some(Tried {
+                entry: Remembered::from_bytes(entry).ok()?,
+                root: FilesRoot::from_bytes(root),
+            }),
+            (None, None) => None,
+            (Some(_), None) | (None, Some(_)) => return None,
         };
         map.finish().ok()?.is_empty().then_some(Memory {
             newest,
             epoch,
             open,
+            tried,
         })
     }
 }

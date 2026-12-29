@@ -1,7 +1,7 @@
 //! Azlin chain: the generic signed, hash-chained log machinery of planning/architecture.md section 5.9
 //! "The team log and the space chains", shared by the team log (S17c) and every space chain (S16b),
 //! and the device's memory of heads (section 5.13 "A head never goes backwards", section 2.17 "What a
-//! restore re-anchors", section 6.10 V3 "a restore epoch the metadata group signs"); build unit S17,
+//! restore re-anchors", section 6.10 V3 "a restore is announced"); build unit S17,
 //! lane W1-S17a.
 //!
 //! No I/O, no transport, no database, no clock: every function takes the leader's stamp (`Stamp`) or
@@ -77,9 +77,10 @@ pub use link::{verify_from_genesis, Admitted, Chain, ChainRefusal, Placement, Re
 pub use peers::{compare_peer, PeerVerdict};
 pub use pin::{HeadPin, HeadRefusal, PinVerdict, MAX_PINNED_CHAINS};
 pub use restore::{
-    reanchor, rollback_alarm, verify_record, GroupAloneTrust, Kept, Moved, Reanchored, ResendRange,
-    RestoreRecord, RestoreRefusal, RestoreSig, RestoreSigVerifier, RestoreSigner, RestoreTrust,
-    StrictTrust, VerifiedRestore,
+    reanchor, rollback_alarm, verify_record, Kept, LogEnd, Moved, Reanchored, ResendRange,
+    RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow, RestoreRows, RestoreSig,
+    RestoreSigVerifier, RestoreSigner, RestoreTrust, RowName, RowsError, ShownRow, StrictTrust,
+    VerifiedRestore, MAX_SHOWN_ROWS, RESTORE_RECORD_V1,
 };
 
 #[cfg(test)]

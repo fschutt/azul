@@ -553,6 +553,21 @@ pub fn change_words(c: &Change) -> String {
             "azctl-mapedit-change-rule",
             &[("from", Arg::from(rule_words(*from))), ("to", Arg::from(rule_words(*to)))],
         ),
+        Change::Operator { from, to } => t_args(
+            "azctl-mapedit-change-operator",
+            &[("from", Arg::from(from)), ("to", Arg::from(to))],
+        ),
+        Change::Voters { servers } => t_args(
+            "azctl-mapedit-change-voters",
+            &[("count", Arg::from(servers.len())), ("servers", Arg::from(servers.join(", ")))],
+        ),
+        Change::Seeds { servers } => t_args(
+            "azctl-mapedit-change-seeds",
+            &[("servers", Arg::from(servers.join(", ")))],
+        ),
+        Change::ServerMoves { name } => {
+            t_args("azctl-mapedit-change-address", &[("name", Arg::from(name))])
+        }
         Change::DcJoins { name, metro } if metro.is_empty() => {
             t_args("azctl-mapedit-change-dc", &[("name", Arg::from(name))])
         }

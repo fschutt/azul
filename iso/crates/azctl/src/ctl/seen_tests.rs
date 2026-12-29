@@ -38,10 +38,22 @@ fn a_removed_server_stays_away_at_any_version() {
     seen.remove(3);
     assert_eq!(seen.row(3, 10), Err(NotOurs::Removed));
     assert_eq!(seen.row(3, 99), Err(NotOurs::Removed));
-    // the owner set the database back and says so
-    seen.take_back(3, 10);
-    assert_eq!(seen.row(3, 10), Ok(()));
-    assert_eq!(seen.row(3, 9), Err(NotOurs::Older));
+}
+
+/// Server 3 was removed, and later the owner sets the database back to a day before that. The row of server 3 is there again with a
+/// good signature, and azctl would hand it the keys of the cluster once more.
+#[test]
+fn a_removed_server_stays_removed_when_the_owner_sets_the_database_back() {
+    let mut seen = Seen::default();
+    assert_eq!((seen.row(3, 10), seen.row(4, 10)), (Ok(()), Ok(())));
+    seen.remove(3);
+    for id in [3, 4] {
+        seen.restored(id, 5);
+        seen.take_back(id, 5);
+    }
+    assert_eq!(seen.row(3, 5), Err(NotOurs::Removed));
+    assert_eq!(seen.row(4, 5), Ok(()));
+    assert_eq!(seen.row(4, 4), Err(NotOurs::Older));
 }
 
 #[test]
@@ -85,24 +97,34 @@ fn a_line_is_new_once_in_a_run() {
     assert!(!memory.is_new("the row n9"));
 }
 
+fn memory_of(cluster: &str, epoch: u64) -> MapMemory {
+    use azlin_proto::placement::fixture;
+    let mut map = fixture::first(cluster, azlin_proto::placement::Rule::ONE_SERVER, 1);
+    map.epoch = epoch;
+    let row = fixture::map_key(0).sign(&map).expect("signed");
+    MapMemory::of(&row, &map)
+}
+
+/// A backup that is restored brings older maps. The servers kept the newer ones, and so does this computer.
 #[test]
-fn the_newest_map_of_a_cluster_is_remembered_until_a_backup_is_restored() {
+fn a_restored_backup_does_not_lower_the_newest_map() {
     let dir = tempfile::tempdir().expect("a folder");
     run(async {
         let first = on_disk(dir.path());
-        first
-            .change(|s| {
-                s.map("eu1", 7);
-                s.map("eu1", 5);
-                s.map("eu2", 1);
-            })
-            .await
-            .expect("kept");
+        let maps = [("eu1", 7), ("eu1", 5), ("eu2", 1)].map(|(c, epoch)| memory_of(c, epoch));
+        for map in &maps {
+            first.change(|s| s.map(map)).await.expect("kept");
+        }
         let next = on_disk(dir.path());
-        let maps = next.read(Seen::maps).expect("read");
-        let newest = BTreeMap::from([("eu1".to_string(), 7), ("eu2".to_string(), 1)]);
-        assert_eq!(maps, newest);
-        next.change(Seen::maps_restored).await.expect("kept");
-        assert!(next.read(Seen::maps).expect("read").is_empty());
+        next.change(|s| {
+            s.restored(3, 1);
+            s.map(&maps[1]);
+        })
+        .await
+        .expect("kept");
+        let newest = next.read(Seen::maps).expect("read");
+        let epochs: Vec<(&str, u64)> = newest.iter().map(|(c, m)| (c.as_str(), m.epoch)).collect();
+        assert_eq!(epochs, [("eu1", 7), ("eu2", 1)]);
+        assert_eq!(newest.get("eu1"), Some(&maps[0]));
     });
 }

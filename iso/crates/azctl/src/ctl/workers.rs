@@ -8,8 +8,8 @@
 //! so no checkout is needed), and the environment's own Worker settings in azctl's configuration
 //! override them
 //! (`envs.<env>.worker_vars`): the challenge zone of the certificates, the payment providers, a
-//! domain of the operator's own. The token server's `MAP_KEYS`, when nothing sets it, is the
-//! cluster-map key of this computer: without it a production token server sells nothing.
+//! domain of the operator's own. The token server's `MAP_ROOT`, when nothing sets it, is the
+//! root key that this computer's map key names: without it a production token server sells nothing.
 //!
 //! Secrets never pass through anything that prints: a dry run lists their names and sizes, a
 //! real run sends each one as its own request body and keeps no copy.
@@ -817,10 +817,10 @@ pub async fn deploy(
     let mac = mac_requirement_problem(worker, &c);
     let modules = bundle_modules(&dir, &c.main_module)?;
     let build = build_id(&modules);
-    // the token server sells only what the cluster-map key signed: this computer's key, unless set
-    if worker == Worker::TokenServer && c.vars.get("MAP_KEYS").is_none_or(|v| v.trim().is_empty()) {
-        if let Some(k) = super::map::map_key(env) {
-            c.vars.insert("MAP_KEYS".to_string(), k.anchor());
+    // the token server sells only what the operator's map key signed: the root key of this computer's map key, unless one is set
+    if lacks_map_root(worker, &c) {
+        if let Some(card) = super::map::own_card(env) {
+            c.vars.insert(MAP_ROOT.to_string(), card.root.to_string());
         }
     }
     let mut a = Action::new(
@@ -855,9 +855,10 @@ pub async fn deploy(
         a.warnings
             .push(format!("the token server's MAC requirement: {why}"));
     }
-    if worker == Worker::TokenServer && c.vars.get("MAP_KEYS").is_none_or(|v| v.trim().is_empty()) {
+    if lacks_map_root(worker, &c) {
         a.warnings.push(
-            "no cluster-map key: the token server sells nothing until it has one".to_string(),
+            "no root key of the cluster map (MAP_ROOT): the token server sells nothing until it has one"
+                .to_string(),
         );
     }
     a.details = json!({ "worker": worker.name(), "script": c.script, "build": build, "domains": c.domains });
@@ -912,6 +913,14 @@ pub async fn deploy(
     }
     a.finish(json!({ "build": build, "script": c.script }));
     Ok(a)
+}
+
+/// The setting of the token server that names the operator's root key.
+const MAP_ROOT: &str = "MAP_ROOT";
+
+/// Whether `c` is the token server without a root key: it would sell nothing.
+fn lacks_map_root(worker: Worker, c: &WorkerConfig) -> bool {
+    worker == Worker::TokenServer && c.vars.get(MAP_ROOT).is_none_or(|v| v.trim().is_empty())
 }
 
 /// The token server's rate-limiting bindings `c` lacks (none for another Worker): a binding counts

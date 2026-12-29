@@ -39,6 +39,14 @@ pub struct RuleBody {
     pub whole_server: bool,
 }
 
+/// A storage class: its name and how its pieces are spread.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ClassBody {
+    pub name: String,
+    pub rule: RuleBody,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DcBody {
@@ -84,12 +92,22 @@ pub struct MapBody {
     /// The cluster and the epoch.
     pub cluster: String,
     pub epoch: u64,
-    /// The rule the tree card states.
-    pub rule: RuleBody,
+    /// The storage classes, `standard` first.
+    pub classes: Vec<ClassBody>,
     /// The tree: datacenters, servers, disks.
     pub dcs: Vec<DcBody>,
     pub servers: Vec<ServerBody>,
     pub disks: Vec<DiskBody>,
+}
+
+impl MapBody {
+    /// How the pieces of a chunk are spread: the rule of the class `standard`.
+    pub fn rule(&self) -> RuleBody {
+        self.classes
+            .first()
+            .map(|c| c.rule.clone())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

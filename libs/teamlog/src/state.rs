@@ -371,9 +371,8 @@ impl TeamState {
     /// the state at the position the record lists for this account is the glue's (CHAIN-GLUE): an entry
     /// that does not chain from the survivor is refused as a gap or a fork.
     ///
-    /// Implements planning/architecture.md section 5.13 ("The only way back is a restore, which the
-    /// metadata group announces signed") and section 6.10 V3 ("a restore epoch the metadata group
-    /// signs").
+    /// Implements planning/architecture.md section 5.13 ("The only way back is an announced restore")
+    /// and section 6.10 V3 (the operator signs the restore epoch with the map key).
     ///
     /// Caller: the registry glue's restore handler (CHAIN-GLUE, TEAMLOG-APPLY): it calls
     /// `azlin_chain::reanchor`, then this for the team log of every account of the group; for a NEW

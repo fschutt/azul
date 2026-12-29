@@ -2,6 +2,8 @@
 //! wait, the config disk written from a server's node.toml, what a challenge zone and a voucher
 //! sheet must be.
 
+use azlin_proto::placement::{fixture, Rule};
+
 use super::*;
 use crate::ctx::{begin, Io};
 
@@ -24,7 +26,8 @@ fn every_server_with_a_node_toml_here_is_a_source_and_the_drafts_pending_ones_wa
     }
     // a folder without a node.toml is no source
     std::fs::create_dir_all(server_dir("trial", "s9")).unwrap();
-    let mut draft = super::super::map::Draft::on(None, "eu1", 1);
+    let first = fixture::first("eu1", Rule::ONE_SERVER, 1);
+    let mut draft = super::super::map::Draft::first(first);
     draft.pending.push(super::super::map::PendingServer {
         id: 2,
         name: "s2".to_string(),

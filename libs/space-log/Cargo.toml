@@ -15,6 +15,15 @@ publish = false
 name = "azlin_space_log"
 path = "src/lib.rs"
 
+[features]
+# People with keys and a log in memory, for tests. No program turns it on.
+testkit = []
+
+[[test]]
+name = "log"
+path = "tests/log/main.rs"
+required-features = ["testkit"]
+
 [dependencies]
 # The one codec of what is signed.
 azlin-cbor = { path = "../cbor" }

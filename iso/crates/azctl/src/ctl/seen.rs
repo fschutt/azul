@@ -15,20 +15,25 @@
 //! azctl also remembers which servers and clusters there were, and a step that needs all of them stops when one
 //! is missing.
 //!
-//! It remembers the newest map of every cluster for the same reason. The map says which servers
-//! belong together. Without it two addresses of one cluster look like two clusters.
+//! It remembers the newest map of every cluster for the same reason, and the map keys that the root
+//! key vouches for. The map says which servers belong together. Without it two addresses of one
+//! cluster look like two clusters, and a new map on top of an older one would bring back a server
+//! that was removed. This memory never goes down, also not with a database that the owner sets back:
+//! the servers kept the newer map, and azctl puts it back into the database (`azctl map apply`).
 //!
 //! A computer that sees an environment for the first time takes every row with a good signature: it
 //! has seen no newer one yet.
 //!
 //! The owner may set the database back himself, with a backup of its provider. Then older rows are
-//! right, and `azctl node strangers --take-back` takes them ([`Seen::take_back`]).
+//! right, and `azctl node strangers --take-back` takes them ([`Seen::take_back`]). A server that was
+//! removed stays removed: its row may be right for the day of the backup, and the server still is out.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use azlin_proto::placement::sign::{KeyRow, MapMemory};
 use serde::{Deserialize, Serialize};
 
 use super::config;
@@ -53,9 +58,12 @@ pub struct Seen {
     /// For every line of images the lowest version that a signed image still allows.
     #[serde(default)]
     floors: BTreeMap<String, String>,
-    /// The highest epoch of each cluster's published map, by the name of the cluster in the map.
+    /// The newest map of each cluster, by the name of the cluster in the map.
     #[serde(default)]
-    maps: BTreeMap<String, u64>,
+    maps: BTreeMap<String, MapMemory>,
+    /// The rows of the map keys that the root key vouches for.
+    #[serde(default)]
+    map_keys: Vec<KeyRow>,
 }
 
 impl Seen {
@@ -153,21 +161,32 @@ impl Seen {
         self.floors.get(slug).cloned()
     }
 
-    /// Takes in the published map of `cluster` at `epoch`, which has a good signature.
-    pub fn map(&mut self, cluster: &str, epoch: u64) {
-        let highest = self.maps.entry(cluster.to_string()).or_insert(epoch);
-        *highest = epoch.max(*highest);
+    /// Takes in a published map that has a good signature. An older one than the newest changes nothing.
+    pub fn map(&mut self, map: &MapMemory) {
+        let older = |held: &MapMemory| held.epoch < map.epoch;
+        if self.maps.get(&map.cluster).is_none_or(older) {
+            self.maps.insert(map.cluster.clone(), map.clone());
+        }
     }
 
-    /// The highest epoch of each cluster's map that this computer has seen.
+    /// The newest map of each cluster that this computer has seen.
     #[must_use]
-    pub fn maps(&self) -> BTreeMap<String, u64> {
+    pub fn maps(&self) -> BTreeMap<String, MapMemory> {
         self.maps.clone()
     }
 
-    /// A backup was restored: its maps are the newest ones from now on.
-    pub fn maps_restored(&mut self) {
-        self.maps.clear();
+    /// Takes in the rows of map keys that the root key vouches for.
+    pub fn keep_map_keys(&mut self, rows: &[KeyRow]) {
+        for row in rows {
+            if !self.map_keys.contains(row) {
+                self.map_keys.push(row.clone());
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn map_keys(&self) -> Vec<KeyRow> {
+        self.map_keys.clone()
     }
 
     /// A backup was restored whose row of server `id` has `version`: that one counts from now on. A
@@ -178,11 +197,11 @@ impl Seen {
         }
     }
 
-    /// The row of server `id` at `version` counts again, although this computer saw a newer one or
-    /// the server's removal: the owner set the database back.
+    /// The row of server `id` at `version` counts again, although this computer saw a newer one: the
+    /// owner set the database back. A server that was removed stays removed, as with
+    /// [`Seen::restored`].
     pub fn take_back(&mut self, id: i64, version: i64) {
-        self.removed.remove(&id);
-        self.versions.insert(id, version);
+        self.restored(id, version);
     }
 }
 

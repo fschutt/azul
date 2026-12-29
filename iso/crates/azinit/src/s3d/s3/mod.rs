@@ -35,6 +35,7 @@ use std::time::Instant;
 use azlin_proto::budget::{Budget, Over};
 use azlin_proto::errors::AzlinError;
 use azlin_proto::outcome::ReadFailed;
+use azlin_proto::placement::names::MapHash;
 use azlin_proto::raft::{
     ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes, MAX_OBJECT_SIZE, MAX_PARTS,
     MAX_PUT_SIZE,
@@ -962,7 +963,7 @@ impl S3 for AzlinS3 {
     ) -> S3Result<S3Response<CreateBucketOutput>> {
         let cx = self.ctx(&req, "CreateBucket")?;
         let r = async {
-            if !auth::test_hooks() || cx.caller.bucket != "*" {
+            if !self.node.control.test_hooks() || cx.caller.bucket != "*" {
                 return Err(errors::plain(S3ErrorCode::NotImplemented, "buckets come from the token server", &cx.rid));
             }
             let st = self.node.control.get();
@@ -998,7 +999,7 @@ impl S3 for AzlinS3 {
     ) -> S3Result<S3Response<DeleteBucketOutput>> {
         let cx = self.ctx(&req, "DeleteBucket")?;
         let r = async {
-            if !auth::test_hooks() || cx.caller.bucket != "*" {
+            if !self.node.control.test_hooks() || cx.caller.bucket != "*" {
                 return Err(errors::plain(
                     S3ErrorCode::NotImplemented,
                     "buckets come from the token server",
@@ -2214,7 +2215,7 @@ pub enum MapAnswer {
 
 /// The answer to a client's `x-azlin-map` header against the map this node `held` (its epoch
 /// and hash). A header that names no epoch, or a node without a map yet, lets the request go on.
-pub fn map_epoch_answer(header: Option<&str>, held: Option<(u64, [u8; 32])>) -> MapAnswer {
+pub fn map_epoch_answer(header: Option<&str>, held: Option<(u64, MapHash)>) -> MapAnswer {
     let (Some(asked), Some((epoch, hash))) =
         (header.and_then(|h| h.trim().parse::<u64>().ok()), held)
     else {
@@ -2222,7 +2223,7 @@ pub fn map_epoch_answer(header: Option<&str>, held: Option<(u64, [u8; 32])>) -> 
     };
     match asked.cmp(&epoch) {
         std::cmp::Ordering::Less => {
-            MapAnswer::Stale(format!("{epoch} {}", azlin_proto::hex(&hash)))
+            MapAnswer::Stale(format!("{epoch} {hash}"))
         }
         std::cmp::Ordering::Equal => MapAnswer::Serve,
         std::cmp::Ordering::Greater => MapAnswer::Newer(asked),

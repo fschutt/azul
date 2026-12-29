@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use crate::keys::{
-    key_trust, KeyFault, KeyRefusal, KeyRow, MapKey, MapPin, MapTrust, PublicKeys, Purpose,
-    RootKey, KEY_OVERLAP_SECS,
+    key_trust, KeyFault, KeyRefusal, KeyRow, MapKey, MapKeyCard, MapPin, MapTrust, PublicKeys,
+    Purpose, RootKey, KEY_OVERLAP_SECS,
 };
 use crate::map::{ClusterMap, DiskId, DiskState, MapError, ServerId, ServerState, FORM};
 use crate::names::{LinkId, MapHash};

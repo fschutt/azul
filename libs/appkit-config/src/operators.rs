@@ -11,7 +11,7 @@
 //!
 //! { "name": "Nordlicht Storage", "token_server": "https://token.nordlicht.example",
 //!   "hosts": [".s3.nordlicht.example"], "contact": "support@nordlicht.example", "serial": 3,
-//!   "price_keys": [ { "generation": 1, "alg": "ed25519", "key": "<base64>" } ] }
+//!   "price_keys": [ { "generation": 1, "suite": 3, "key": "<base64>" } ] }
 //! ```
 //!
 //! The body is signed as the bytes it was written as, in the domain [`CARD_DOMAIN`], under suite 3 (Ed25519 and
@@ -52,8 +52,8 @@ pub const CARD_VERSION: u32 = 1;
 pub const CARD_DOMAIN: &str = "azlin-operator-card-v1";
 /// The longest card.
 pub const MAX_CARD_BYTES: usize = 32 * 1024;
-/// The longest body in it, before base64.
-pub const MAX_BODY_BYTES: usize = 8 * 1024;
+/// The longest body in it, before base64: three price keys of 3,500 characters and the other words.
+pub const MAX_BODY_BYTES: usize = 16 * 1024;
 /// What a card's short form starts with.
 pub const LINK_PREFIX: &str = "azlin-operator:";
 /// The path a token server answers its operator's card at.
@@ -135,8 +135,9 @@ impl std::error::Error for CardError {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PriceKeyText {
     pub generation: u32,
-    /// `ed25519`. A key of a kind this build does not know is passed over, not an error.
-    pub alg: String,
+    /// The suite it signs under: 3, Ed25519 and ML-DSA-87. A key of a suite this build does not know is passed over, not an
+    /// error.
+    pub suite: u16,
     /// The public key, base64.
     pub key: String,
 }
@@ -273,15 +274,21 @@ pub fn skeleton(name: &str) -> String {
 /// them and may stand beside each ("さくら Cloud").
 fn alphabet(c: char) -> Option<u8> {
     // a to z with their accents, and the few Latin letters European names have besides
-    let base = std::iter::once(c).nfkd().next().map(|b| b.to_ascii_lowercase());
+    let base = std::iter::once(c)
+        .nfkd()
+        .next()
+        .map(|b| b.to_ascii_lowercase());
     let plain = matches!(u32::from(c), 0x41..=0x5A | 0x61..=0x7A | 0xC0..=0x24F | 0x1E00..=0x1EFF);
-    if (plain && base.is_some_and(|b| b.is_ascii_lowercase())) || "æœøłđðþßıÆŒØŁĐÐÞẞ".contains(c) {
+    if (plain && base.is_some_and(|b| b.is_ascii_lowercase())) || "æœøłđðþßıÆŒØŁĐÐÞẞ".contains(c)
+    {
         return Some(1);
     }
     match u32::from(c) {
         0x370..=0x3FF | 0x1F00..=0x1FFF => Some(2),
         0x400..=0x52F => Some(3),
-        0x3041..=0x3096 | 0x30A1..=0x30FC | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7A3 => None,
+        0x3041..=0x3096 | 0x30A1..=0x30FC | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7A3 => {
+            None
+        }
         _ => Some(4),
     }
 }
@@ -289,7 +296,10 @@ fn alphabet(c: char) -> Option<u8> {
 /// A letter by its class that is a bare stroke (the click letters, a Chinese one), or shows nothing (the fillers of
 /// Hangul), and a digit of another script.
 fn no_letter_to_an_eye(c: char) -> bool {
-    let stroke = matches!(u32::from(c), 0x1C0..=0x1C3 | 0x115F | 0x1160 | 0x3164 | 0x4E28 | 0xFFA0);
+    let stroke = matches!(
+        u32::from(c),
+        0x1C0..=0x1C3 | 0x115F | 0x1160 | 0x3164 | 0x4E28 | 0xFFA0
+    );
     stroke || (c.is_numeric() && !c.is_ascii_digit())
 }
 
@@ -313,7 +323,11 @@ fn check_name(name: &str) -> Result<(), CardError> {
     if name.chars().filter(|c| c.is_alphabetic()).count() < 2 {
         return refused("has no letters");
     }
-    let mut alphabets: Vec<u8> = name.chars().filter(|c| c.is_alphabetic()).filter_map(alphabet).collect();
+    let mut alphabets: Vec<u8> = name
+        .chars()
+        .filter(|c| c.is_alphabetic())
+        .filter_map(alphabet)
+        .collect();
     alphabets.sort_unstable();
     alphabets.dedup();
     if alphabets.len() > 1 {
@@ -355,21 +369,19 @@ impl CardBody {
             )));
         }
         let mut keys: Vec<PriceKey> = Vec::new();
-        for key in self.price_keys.iter().filter(|key| key.alg == "ed25519") {
-            let bytes = decode("price key", &key.key)?;
-            let ed25519 = <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| {
-                CardError::Refused(String::from("a price key has the wrong length"))
-            })?;
+        for key in self
+            .price_keys
+            .iter()
+            .filter(|key| key.suite == SUITE_STRONG_1024.0)
+        {
+            let read = PriceKey::read(key.generation, &key.key).map_err(CardError::Refused)?;
             if keys.iter().any(|known| known.generation == key.generation) {
                 return Err(CardError::Refused(format!(
                     "it names two price keys number {}",
                     key.generation
                 )));
             }
-            keys.push(PriceKey {
-                generation: key.generation,
-                ed25519,
-            });
+            keys.push(read);
         }
         let trust = OperatorTrust::new(
             id,
@@ -597,7 +609,10 @@ impl OperatorLink {
     /// The link as [`OperatorLink::read`] takes it, made of what was read: nothing of the text it came from is in it.
     #[must_use]
     pub fn text(&self) -> String {
-        let host = self.token_server.split_once("://").map_or("", |(_, host)| host);
+        let host = self
+            .token_server
+            .split_once("://")
+            .map_or("", |(_, host)| host);
         format!("{LINK_PREFIX}{host}#{}", self.id)
     }
 
@@ -683,7 +698,10 @@ impl Pins {
             .map_err(|_| String::from("the keyring's list of storage operators does not read"))?;
         let sound = pins.version == 1
             && pins.pins.len() <= MAX_OPERATORS
-            && pins.pins.iter().all(|pin| is_operator_id(&pin.id) && pin.card.len() == MARK_HEX)
+            && pins
+                .pins
+                .iter()
+                .all(|pin| is_operator_id(&pin.id) && pin.card.len() == MARK_HEX)
             && pins
                 .pins
                 .iter()
@@ -746,7 +764,9 @@ pub fn judge(offered: &Operator, pins: &Pins) -> Result<Adding, CardError> {
             have: pin.serial,
             offered: offered.serial(),
         }),
-        Some(pin) if offered.serial() == pin.serial && offered.mark() == pin.card => Ok(Adding::Same),
+        Some(pin) if offered.serial() == pin.serial && offered.mark() == pin.card => {
+            Ok(Adding::Same)
+        }
         Some(pin) if offered.serial() == pin.serial => Err(CardError::SameNumber(pin.serial)),
         Some(_) => Ok(Adding::Newer),
         None if pins.pins.len() >= MAX_OPERATORS => Err(CardError::Full),

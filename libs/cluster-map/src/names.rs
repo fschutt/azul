@@ -116,6 +116,12 @@ name!(
 );
 
 name!(
+    /// Which map key: the hash of its public half, which is 2,624 bytes long and fits into no line that a person reads.
+    MapKeyId,
+    "the name of a map key"
+);
+
+name!(
     /// One state of the map: the hash of the text that was signed. The next map names it, so nobody can tell two histories.
     MapHash,
     "the hash of a map"

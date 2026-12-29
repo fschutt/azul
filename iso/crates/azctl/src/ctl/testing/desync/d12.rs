@@ -11,10 +11,11 @@
 //! old - code the target deletes with the S3 front, 2.5).
 
 use azinit::s3d::map::MapState;
-use azlin_proto::placement::sign::MapKey;
+use azinit::s3d::BuildKind;
+use azlin_proto::placement::fixture;
 use azlin_proto::rowsig;
 
-use super::d7::{history, T0};
+use super::d7::{history, put_map_key, T0};
 use super::*;
 
 const HOUR: i64 = 3_600;
@@ -104,20 +105,13 @@ fn d12_a_node_keeps_its_map_while_the_database_is_gone_and_takes_the_next_epoch_
         let t = Turso::start(1, false).await;
         let ctl = t.ctl();
         ctl.apply_schema().await.expect("the schema");
-        let key = MapKey::from_seed(0, [9; 32]);
-        let root = key.root_row(T0);
-        ctl.client
-            .execute(
-                "insert into map_keys (gen, pubkey, vouched_by, vouch, activated_at, created_at) values (?, ?, ?, ?, ?, ?)",
-                args![root.gen, root.pubkey.as_str(), root.vouched_by, root.vouch.clone(), root.activated_at, T0],
-            )
-            .await
-            .expect("the map key");
+        let key = fixture::map_key(0);
+        put_map_key(&ctl, &key).await;
         let maps = history(&key, 2, 0);
         crate::ctl::map::publish(&ctl, &maps[0])
             .await
             .expect("epoch 1");
-        let state = MapState::load("eu1", vec![key.pin(0)], false, None);
+        let state = MapState::load("eu1", Some(key.root()), BuildKind::Release, None);
         let node = t.client(Some(t.node_token("n1")));
         assert_eq!(state.poll(&node, T0 + 10).await.took, Some(1));
 

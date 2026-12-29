@@ -621,11 +621,10 @@ pub struct MetaToml {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct MapToml {
-    /// The operator's map keys, `g<N>:<base64 Ed25519 public key>` (`azctl map key show`). Empty:
-    /// a dev build trusts the first key it sees and pins it; a release build takes no map until
-    /// one is anchored.
-    #[serde(default)]
-    pub keys: Vec<String>,
+    /// The name of the root key of this cluster: 96 lowercase hex digits (`azctl map show`). It vouches for every map key, so a new
+    /// map key needs no new node.toml. Without it a release build takes no map; a dev build keeps the first root that it sees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<crate::placement::names::RootId>,
     /// The cluster whose maps this node reads (`eu1`).
     #[serde(default = "default_map_cluster")]
     pub cluster: String,
@@ -638,7 +637,7 @@ fn default_map_cluster() -> String {
 impl Default for MapToml {
     fn default() -> Self {
         MapToml {
-            keys: Vec::new(),
+            root: None,
             cluster: default_map_cluster(),
         }
     }
@@ -1080,15 +1079,19 @@ pub fn without_a_pasted_name(message: &str) -> String {
     else {
         return message.to_string();
     };
-    let ours = name.len() <= KEY_NAME_MAX
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    if ours {
+    if looks_like_ours(name) {
         message.to_string()
     } else {
         format!("unknown field <value>{rest}")
     }
+}
+
+/// Whether `name` is written like the names of node.toml.
+fn looks_like_ours(name: &str) -> bool {
+    name.len() <= KEY_NAME_MAX
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// `text` as a TOML table, its error as [`de_error`] says it.
@@ -1178,6 +1181,37 @@ fn carry(
     }
     for name in before.keys().filter(|name| !after.contains_key(*name)) {
         into.remove(name);
+    }
+}
+
+/// The names in the node.toml `text` that `other` lacks or has with another value, such as `control_token`
+/// or `firewall.admin_from`. What only `other` has is not in the list. The values are not said, and a name
+/// that is not written like one of ours is `<value>`: it can be a token on a line of its own.
+///
+/// # Errors
+/// One of the two is no TOML.
+pub fn names_that_differ(text: &str, other: &str) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    differ(&table_of(text)?, &table_of(other)?, "", &mut names);
+    Ok(names)
+}
+
+/// [`names_that_differ`] for one section, whose names begin with `path`.
+fn differ(of: &toml::Table, other: &toml::Table, path: &str, names: &mut Vec<String>) {
+    use toml::Value;
+    for (name, value) in of {
+        let name_said = if looks_like_ours(name) {
+            name
+        } else {
+            "<value>"
+        };
+        match (value, other.get(name)) {
+            (value, Some(same)) if value == same => {}
+            (Value::Table(of), Some(Value::Table(other))) => {
+                differ(of, other, &format!("{path}{name_said}."), names);
+            }
+            _ => names.push(format!("{path}{name_said}")),
+        }
     }
 }
 

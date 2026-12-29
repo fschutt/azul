@@ -2154,7 +2154,7 @@ async fn provision_steps(
     let toml_path = super::config::config_dir()
         .join("nodes")
         .join(format!("{name}.toml"));
-    super::config::write_private(&toml_path, toml.to_toml().as_bytes())?;
+    super::config::write_node_toml(&toml_path, &toml)?;
     ctl.node_toml_written(&name);
     p.did(format!("wrote {} (0600)", toml_path.display()));
     say!(
@@ -3814,12 +3814,11 @@ pub fn blocks_speak(
     })
 }
 
-/// The servers of a cluster map's metadata group: its voters (`meta_voters`, every server when it
-/// names none, as the nodes form the group) and every server it lists but a removed one: each applies the group's entries, and each takes a request for any bucket of
-/// the cluster, so each must read a move's entries and honour its freeze's knob.
+/// The servers of a cluster map's metadata group: every server it lists but a removed one, with a vote or without. Each applies the
+/// group's entries, and each takes a request for any bucket of the cluster, so each must read a move's entries and honour its freeze's
+/// knob.
 pub fn map_group(map: &azlin_proto::placement::map::ClusterMap) -> Vec<i64> {
-    let mut out: Vec<i64> = map.meta_voters.iter().map(|v| i64::from(*v)).collect();
-    out.extend(map.members().map(|s| i64::from(s.id)));
+    let mut out: Vec<i64> = map.members().map(|s| i64::from(s.id)).collect();
     out.sort_unstable();
     out.dedup();
     out
@@ -4022,10 +4021,11 @@ fn old_copy_checks(bucket: &str, old_block_id: i64, knob: &str, raw: &str) -> Ve
     ]
 }
 
-/// Every cluster's newest published map that verifies (the move's metadata groups).
+/// Every cluster's newest published map (the move's metadata groups).
 ///
-/// A map that this computer has seen and that is gone, or older now, is an error: somebody deleted
-/// it or put an older one back, and the servers it named would look like servers of no cluster.
+/// "There is no map" and "it cannot be read" are two answers here ([`super::map::look`]): a map that does not check is an error, and
+/// so is one that this computer has seen and that is gone or older now. Its servers would look like servers of no cluster, and a move
+/// between two names of one cluster deletes the only copy.
 async fn published_maps(ctl: &Ctl) -> Result<Vec<azlin_proto::placement::map::ClusterMap>, String> {
     let sql = "select distinct cluster from cluster_maps";
     let rows = ctl
@@ -4037,26 +4037,14 @@ async fn published_maps(ctl: &Ctl) -> Result<Vec<azlin_proto::placement::map::Cl
         .seen
         .read(super::seen::Seen::maps)
         .map_err(|e| format!("{e:#}"))?;
-    let mut clusters: std::collections::BTreeSet<String> = seen.keys().cloned().collect();
+    let mut clusters: std::collections::BTreeSet<String> = seen.into_keys().collect();
     clusters.extend(rows.iter().map(|r| r.str("cluster")));
     let mut maps = Vec::new();
     for cluster in clusters {
         let there = super::map::published(ctl, &ctl.env, &cluster)
             .await
-            .map_err(|e| format!("cluster {cluster}'s map: {e:#}"))?
-            .map(|(_, m)| m);
-        let lost = seen
-            .get(&cluster)
-            .filter(|newest| there.as_ref().is_none_or(|m| m.epoch < **newest));
-        if let Some(newest) = lost {
-            let has = there.map_or("no map of it".to_string(), |m| {
-                format!("only its epoch {}", m.epoch)
-            });
-            return Err(format!(
-                "this computer has seen epoch {newest} of cluster {cluster}'s map, and the control database has {has}: rows were deleted, or an older map was put back. `azctl map apply` publishes the lost epochs again, on the computer that published them"
-            ));
-        }
-        maps.extend(there);
+            .map_err(|e| format!("cluster {cluster}'s map: {e:#}"))?;
+        maps.extend(there.map(|(_, map)| map));
     }
     Ok(maps)
 }
@@ -5555,19 +5543,10 @@ mod move_tests {
     /// has its own.
     #[test]
     fn x_ar1_5_blocks_one_published_map_serves_share_a_cluster() {
-        use azlin_proto::placement::map::Server;
-        let server = |id: u32| Server {
-            id,
-            dc: 0,
-            name: format!("s{id}"),
-            sign_pubkey: String::new(),
-            state: Default::default(),
-            cluster_addr: String::new(),
-            public_url: String::new(),
-        };
+        use azlin_proto::placement::{fixture, map::Rule};
         let map = |cluster: &str, ids: &[u32]| {
-            let mut m = crate::ctl::map::Draft::on(None, cluster, 0).map;
-            m.servers = ids.iter().map(|i| server(*i)).collect();
+            let mut m = fixture::first(cluster, Rule::ONE_SERVER, 0);
+            m.servers = ids.iter().map(|id| fixture::server(*id, 0)).collect();
             m
         };
         let maps = [map("eu1", &[1, 2, 3, 10]), map("eu2", &[20, 21])];
@@ -5944,24 +5923,17 @@ mod move_tests {
     /// and every server it lists (a removed one aside), not only the two blocks' nodes; a block no
     /// map lists brings its own nodes.
     #[test]
-    fn a_move_waits_for_every_voter_of_the_clusters_of_both_blocks() {
-        use azlin_proto::placement::map::{Disk, DiskState, Server, ServerState};
-        let server = |id: u32| Server {
-            id,
-            dc: 0,
-            name: format!("s{id}"),
-            sign_pubkey: String::new(),
-            state: Default::default(),
-            cluster_addr: String::new(),
-            public_url: String::new(),
-        };
+    fn a_move_waits_for_every_server_of_the_clusters_of_both_blocks() {
+        use azlin_proto::placement::fixture;
+        use azlin_proto::placement::map::{Disk, DiskState, Rule, ServerState};
         let map = |cluster: &str, ids: &[u32]| {
-            let mut m = crate::ctl::map::Draft::on(None, cluster, 0).map;
-            m.servers = ids.iter().map(|i| server(*i)).collect();
+            let mut m = fixture::first(cluster, Rule::ONE_SERVER, 0);
+            m.servers = ids.iter().map(|id| fixture::server(*id, 0)).collect();
             m
         };
-        let mut a = map("eu1", &[1, 2, 3]);
-        a.meta_voters = vec![1, 2, 3, 4];
+        // 4 has no vote: it applies the entries like the others
+        let mut a = map("eu1", &[1, 2, 3, 4]);
+        a.meta_eligible = vec![1, 2, 3];
         let mut b = map("eu2", &[10, 11, 12, 13]);
         // 13 is removed. The only disk of 12 is out for another one, and it goes on
         b.disks = [(1, 13), (2, 12)]
@@ -5980,7 +5952,7 @@ mod move_tests {
         assert_eq!(
             move_members(&maps, &[1, 10]),
             vec![1, 2, 3, 4, 10, 11, 12],
-            "both clusters' voters and servers, nothing of eu3"
+            "every server of both clusters, nothing of eu3"
         );
         assert_eq!(
             move_members(&maps, &[30, 31]),

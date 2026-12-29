@@ -4,7 +4,8 @@
 //! Example: somebody wrote a row with his own server into the control database. Every command leaves
 //! the row out and says so, until the operator deletes it here with `--remove`. The other way round,
 //! `--take-back` is for a database that the owner himself set back to an older state: then this
-//! computer remembers newer rows than there are, and would leave its own servers out.
+//! computer remembers newer rows than there are, and would leave its own servers out. A server that was
+//! removed since then stays removed, whatever row the older database has of it.
 
 use azlin_proto::args;
 use azlin_proto::hrana::Stmt;
@@ -22,7 +23,8 @@ pub enum Step {
     List,
     /// Delete the rows that somebody else wrote.
     Remove,
-    /// Take the older rows of our servers, and forget the servers and clusters whose rows are gone.
+    /// Take the older rows of our servers, and forget the servers and clusters whose rows are gone. A
+    /// server that was removed gets no key again: its machine joins as a new server.
     TakeBack,
 }
 
@@ -118,8 +120,11 @@ fn takes(step: Step, s: &Stranger, knows: bool) -> bool {
         (Step::Remove, NotOurs::Signature | NotOurs::Name | NotOurs::Address) => !knows,
         (Step::Remove, NotOurs::Removed) => true,
         (Step::Remove, NotOurs::Older) => false,
-        (Step::TakeBack, NotOurs::Removed | NotOurs::Older) => true,
-        (Step::TakeBack, NotOurs::Signature | NotOurs::Name | NotOurs::Address) => false,
+        (Step::TakeBack, NotOurs::Older) => true,
+        (
+            Step::TakeBack,
+            NotOurs::Removed | NotOurs::Signature | NotOurs::Name | NotOurs::Address,
+        ) => false,
     }
 }
 
@@ -131,7 +136,7 @@ fn question(step: Step, env: &str, rows: &[Shown]) -> String {
             "Delete these rows from the control database of {env}: {named}? No server is cancelled or erased"
         ),
         Step::TakeBack => format!(
-            "Did you set the control database of {env} back yourself? If so, azctl takes these as the database now has them: {named}. If not, somebody put old rows back or deleted rows, and a server that you removed would get keys again"
+            "Did you set the control database of {env} back yourself? If so, azctl takes these as the database now has them: {named}. A server without a row counts as removed from then on, for good. If you did not, somebody put old rows back or deleted rows"
         ),
     }
 }

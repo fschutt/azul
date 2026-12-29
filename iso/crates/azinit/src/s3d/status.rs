@@ -339,8 +339,8 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
         node_id: node.node_id,
         name: node.name.clone(),
         release: node.release.clone(),
-        dev_build: super::dev_build(),
-        node_toml: super::NODE_TOML_PATH.get().cloned(),
+        dev_build: node.kind().is_dev(),
+        node_toml: Some(node.node_toml.display().to_string()),
         strong_box_pubkey: node.control.strong_public(),
         ready,
         reason,
@@ -1411,7 +1411,7 @@ async fn dispatch(
             reply(StatusCode::OK, "audit requested\n".into(), "text/plain")
         }
         Some(Route::Compact) => {
-            let raw_secs = if super::s3::auth::test_hooks() {
+            let raw_secs = if node.control.test_hooks() {
                 azlin_proto::admin_doc::parse_object::<azlin_proto::admin_doc::CompactRequest>(
                     &body,
                 )
@@ -1552,7 +1552,7 @@ async fn dispatch(
                 "text/plain",
             ),
         },
-        Some(Route::Fault) if super::s3::auth::test_hooks() => {
+        Some(Route::Fault) if node.control.test_hooks() => {
             // a field the request does not know is refused: a misspelled fault is an error, not
             // a no-op that lets a scenario pass with nothing injected (ARCH27 K13)
             let v: FaultRequest = match azlin_proto::admin_doc::parse_object(&body) {
@@ -3148,7 +3148,7 @@ impl Beats {
 }
 
 pub async fn heartbeat_loop(node: Arc<Node>) {
-    let interval = Duration::from_secs(super::Intervals::as_built().heartbeat);
+    let interval = Duration::from_secs(node.intervals().heartbeat);
     let mut last_disk = 0i64;
     let mut last_stats = 0i64;
     let mut last_quota = 0i64;

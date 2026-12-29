@@ -6,13 +6,16 @@
 //! same integer-only code, so they agree on every platform without asking anybody where a chunk
 //! is.
 //!
-//! - [`map`]: the map (datacenter > server > disk, weights, disk states, the rule) and its checks.
+//! - [`map`]: the map (datacenter > server > disk, weights, disk states, the rule) and its checks. It and
+//!   [`sign`] are the crate `azlin-cluster-map`, which the apps read the map with as well.
 //! - [`draw`]: the straw2 draw, in integer math only.
 //! - [`place`]: the placement, the candidate lists readers try, the substitutes writers use.
 //! - [`diff`]: what moves between two maps, and what a layout survives.
 //! - [`liveness`]: up, down, out and maintenance, and the out set a placement can leave out.
 //! - [`balance`]: the fill thresholds.
-//! - [`sign`]: the canonical bytes, the hash chain, the operator's map key and what a node accepts.
+//! - [`sign`]: the signature, the hash chain, the operator's map key and what a node accepts.
+//! - [`open`], [`seeds`]: the signed map as an app reads it, and the list that somebody without a credential gets.
+//! - [`rows`]: the tables `cluster_maps` and `map_keys` as a database answers them.
 //! - [`gate`]: the burn-in gate a disk passes before it becomes `In`.
 //!
 //! Everything here is pure: no clock, no I/O. Callers pass the time in.
@@ -23,25 +26,19 @@ pub mod draw;
 pub mod gate;
 pub mod liveness;
 pub mod locate;
-pub mod map;
 pub mod place;
-pub mod sign;
+pub mod rows;
 
+/// Keys and maps made up for tests.
+#[cfg(any(test, feature = "pins"))]
+pub use azlin_cluster_map::fixture;
+pub use azlin_cluster_map::{
+    map, names, open, seeds, sign, DATA_SHARDS, PARITY_SHARDS, PG_BITS, PG_COUNT, SHARDS,
+};
 pub use map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, MapError, Rule, Server, ServerId, ServerState,
 };
 pub use place::{candidates, place, substitutes, PlaceError, Placement, Placer};
-
-/// The placement groups: `pg_of` keeps this many low bits. Fixed for v1; changing it moves data.
-pub const PG_BITS: u8 = 14;
-/// 16,384 placement groups.
-pub const PG_COUNT: u32 = 1 << PG_BITS;
-/// Shards per chunk: 4 data shards and 2 parity shards; position i stores shard i.
-pub const SHARDS: usize = 6;
-/// Shards that rebuild a chunk.
-pub const DATA_SHARDS: usize = 4;
-/// Shards a chunk can lose and still be read.
-pub const PARITY_SHARDS: usize = 2;
 
 /// The placement group of a chunk: the low 14 bits of the first four bytes (little endian) of
 /// BLAKE3 over a fixed prefix and the chunk id. The prefix keeps this hash apart from the other
@@ -63,9 +60,6 @@ mod locate_tests;
 #[cfg(test)]
 #[path = "tests/place_tests.rs"]
 mod place_tests;
-#[cfg(test)]
-#[path = "tests/sign_tests.rs"]
-mod sign_tests;
 #[cfg(test)]
 #[path = "tests/sim_tests.rs"]
 mod sim_tests;

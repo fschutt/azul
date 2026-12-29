@@ -269,14 +269,6 @@ pub fn cred_refusal(e: &creds::CredError) -> Option<AzlinError> {
     }
 }
 
-/// A dev build ([`crate::s3d::BUILD`], the `dev` feature): the wildcard key, CreateBucket,
-/// `/admin/fault` and raw compaction exist only there (s3-tests, chaos). Decided by the build
-/// alone: a release image has none whatever its environment says (`AZLIN_TEST_HOOKS` is no
-/// longer read; ARCH27 RF7).
-pub fn test_hooks() -> bool {
-    crate::s3d::dev_build()
-}
-
 /// Whether a bucket is in a lockdown's delete pause at `now`: its `lockdown_until` is still
 /// ahead. Nothing is deleted meanwhile.
 pub fn delete_paused(lockdown_until: Option<i64>, now: i64) -> bool {
@@ -840,7 +832,7 @@ impl S3Access for Auth {
         if let Some(why) = only_adds_refusal(&op, key.as_deref(), &caller) {
             return Err(errors::plain(S3ErrorCode::AccessDenied, why, &rid));
         }
-        let wildcard = caller.bucket == "*" && test_hooks();
+        let wildcard = caller.bucket == "*" && self.node.control().test_hooks();
         if let Some(b) = &bucket {
             if *b != caller.bucket && !wildcard {
                 // Not this key's bucket. A bucket that lives on another block gets a redirect hint.

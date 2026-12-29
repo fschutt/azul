@@ -10,44 +10,23 @@
 
 use super::vectors::{even, grid};
 use crate::placement::diff::plan;
-use crate::placement::map::{ClusterMap, Disk, DiskState, Rule, Server};
+use crate::placement::fixture;
+use crate::placement::map::{ClusterMap, Disk, DiskState, Rule};
 
 fn with_disk(m: &ClusterMap, server: u32) -> ClusterMap {
     let mut n = m.successor(0);
     let id = n.next_disk_id();
-    n.disks.push(Disk {
-        id,
-        server,
-        tag: format!("t{id}"),
-        capacity_gb: 16_000,
-        state: DiskState::In,
-        weight_milli: 1000,
-    });
+    n.disks.push(fixture::disk(id, server));
     n
 }
 
 fn with_server(m: &ClusterMap, dc: u32) -> ClusterMap {
     let mut n = m.successor(0);
     let sid = n.servers.iter().map(|s| s.id).max().unwrap_or(0) + 1;
-    n.servers.push(Server {
-        id: sid,
-        dc,
-        name: format!("s{sid}"),
-        sign_pubkey: String::new(),
-        state: Default::default(),
-        cluster_addr: String::new(),
-        public_url: String::new(),
-    });
+    n.servers.push(fixture::server(sid, dc));
     for _ in 0..12 {
         let id = n.next_disk_id();
-        n.disks.push(Disk {
-            id,
-            server: sid,
-            tag: format!("t{id}"),
-            capacity_gb: 16_000,
-            state: DiskState::In,
-            weight_milli: 1000,
-        });
+        n.disks.push(fixture::disk(id, sid));
     }
     n
 }
