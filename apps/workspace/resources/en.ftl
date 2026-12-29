@@ -1767,6 +1767,7 @@ azworkspace-lock-gone = { $server } is no longer locked down.
 azworkspace-lock-other-server = The address { $host } was changed or removed in the meantime. Please look at the server again.
 azworkspace-lock-state-open = Not locked down
 azworkspace-lock-state-down = Locked down. This server still accepts scripts.
+azworkspace-orders-not-yet = { $host } takes no signed orders yet. Open the server and choose Lock down.
 azworkspace-orders-no-key = This computer has no key for orders to its servers. Get it back with your recovery code.
 azworkspace-orders-no-program = The program for the server could not be downloaded: { $reason }
 azworkspace-ssh-copy-failed = The file could not be copied to { $host }.

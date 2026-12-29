@@ -10,7 +10,12 @@
 //!        it is not there:       "the program goes to the server" -> Bring -> as above
 //! ```
 
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use azproxy::{home::Home, server_program::root_program};
 use azul_crypto::{rng::OsRng, sig::SigningKeys};
@@ -52,12 +57,19 @@ pub(crate) struct Place {
     pub(crate) orders: TakesOrders,
 }
 
-/// What came of an order, and what the window keeps of the server from now on. The caller keeps `orders` also when the result is an error: the number of
-/// the last order rose.
+/// What came of the orders of one piece of work, and what the window keeps of the server from now on. The caller keeps `orders` also when the result is an
+/// error: the number of the last order rose.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Came<T> {
     pub(crate) orders: TakesOrders,
     pub(crate) result: Outcome<T>,
+}
+
+impl<T> Came<Outcome<T>> {
+    /// An order that failed counts like a way that was closed.
+    fn flat(self) -> Came<T> {
+        Came { orders: self.orders, result: self.result.and_then(|result| result) }
+    }
 }
 
 /// How a server stands, and which program it has for orders.
@@ -115,8 +127,16 @@ impl RealDoor {
         root_program(&server_source(&home), triple).map_err(|failure| failed(&failure.message))
     }
 
+    /// Gives orders to a server that has the program. One that never had it is left as it is, because only a yes of a person brings the program there.
+    pub(crate) fn give<T>(&self, at: &Place, orders: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) -> Came<T> {
+        match at.orders {
+            TakesOrders::Yes { .. } => self.with(at, |server, known, _| orders(server, known)),
+            TakesOrders::NotYet => Came { orders: at.orders, result: Err(Words::new("azworkspace-orders-not-yet").arg("host", at.target.host.as_str())) },
+        }
+    }
+
     /// Makes the server take orders, and gives it those of `orders`.
-    fn with<T>(&self, at: &Place, orders: impl FnOnce(&OwnedServer<'_>, &mut Known, ProgramThere) -> Outcome<T>) -> Came<T> {
+    fn with<T>(&self, at: &Place, orders: impl FnOnce(&OwnedServer<'_>, &mut Known, ProgramThere) -> T) -> Came<T> {
         let not = |words| Came { orders: at.orders, result: Err(words) };
         let keys = match self.keys(at.orders) {
             Ok(keys) => keys,
@@ -135,7 +155,7 @@ impl RealDoor {
         // a server that was set up anew has another id, and nobody locked it down
         let lock = if kept.is_some_and(|kept| kept.server == known.server) { was } else { Lock::Open };
         let result = orders(&server, &mut known, program);
-        Came { orders: TakesOrders::Yes { known, lock }, result }
+        Came { orders: TakesOrders::Yes { known, lock }, result: Ok(result) }
     }
 }
 
@@ -160,7 +180,7 @@ fn with_lock(orders: TakesOrders, change: impl FnOnce(Lock) -> Lock) -> TakesOrd
 
 impl Door for RealDoor {
     fn look(&self, at: &Place) -> Came<Stands> {
-        let came = self.with(at, |server, known, program| server.look_around(known, &mut OsRng).map(|around| Stands { around, program }));
+        let came = self.with(at, |server, known, program| server.look_around(known, &mut OsRng).map(|around| Stands { around, program })).flat();
         match &came.result {
             Ok(stands) => Came { orders: with_lock(came.orders, |was| lock_of(&stands.around, was, azul_appkit::update::unix_now())), ..came },
             Err(_) => came,
@@ -168,10 +188,11 @@ impl Door for RealDoor {
     }
 
     fn lock(&self, at: &Place, open: BTreeSet<Port>) -> Came<Down> {
-        let came = self.with(at, |server, known, _| {
+        let lock = |server: &OwnedServer<'_>, known: &mut Known, _| -> Outcome<Down> {
             let locked = server.lock_down(known, open, &mut OsRng, &mut std::thread::sleep)?;
             Ok(Down { open: locked.open, updates: server.security_updates(known, &mut OsRng) })
-        });
+        };
+        let came = self.with(at, lock).flat();
         match &came.result {
             Ok(_) => Came { orders: with_lock(came.orders, |_| Lock::Down { at: azul_appkit::update::unix_now() }), ..came },
             // the old rules are back or come back, and they are the ones that were noted
@@ -180,7 +201,7 @@ impl Door for RealDoor {
     }
 
     fn open(&self, at: &Place, ports: &BTreeSet<Port>) -> Came<Opened> {
-        let came = self.with(at, |server, known, _| Ok(server.open_ports(known, ports, &mut OsRng)));
+        let came = self.with(at, |server, known, _| server.open_ports(known, ports, &mut OsRng));
         match &came.result {
             Ok(Opened::NotLockedDown) => Came { orders: with_lock(came.orders, |_| Lock::Open), ..came },
             Ok(Opened::Tried(_)) | Err(_) => came,
@@ -227,6 +248,47 @@ pub(crate) struct Whose {
     pub(crate) server: Id,
     pub(crate) host: String,
     pub(crate) port: u16,
+}
+
+/// What the servers said of themselves while a piece of work ran. The window keeps it ([`keep_all`]).
+#[derive(Default)]
+pub(crate) struct Heard(Mutex<Vec<(Whose, TakesOrders)>>);
+
+impl Heard {
+    fn note(&self, of: &Whose, orders: TakesOrders) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).push((of.clone(), orders));
+    }
+
+    /// What came since the last call.
+    pub(crate) fn take(&self) -> Vec<(Whose, TakesOrders)> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// One server during a piece of work that asks it more than once, also from several threads. Each order waits for the one before and counts on from its
+/// number.
+pub(crate) struct Served {
+    of: Whose,
+    place: Mutex<Place>,
+    heard: Arc<Heard>,
+}
+
+impl Served {
+    /// `None`: the app has no key for the server.
+    pub(crate) fn new(ws: &Ws, server: &str, heard: &Arc<Heard>) -> Option<Served> {
+        let (of, place) = place_of(ws, server)?;
+        Some(Served { of, place: Mutex::new(place), heard: heard.clone() })
+    }
+
+    pub(crate) fn give<T>(&self, door: &RealDoor, orders: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) -> Outcome<T> {
+        let mut place = self.place.lock().unwrap_or_else(PoisonError::into_inner);
+        let came = door.give(&place, orders);
+        if came.orders != place.orders {
+            place.orders = came.orders;
+            self.heard.note(&self.of, came.orders);
+        }
+        came.result
+    }
 }
 
 /// The work.
@@ -379,6 +441,14 @@ fn keep(ws: &mut Ws, of: &Whose, orders: TakesOrders) -> Option<String> {
     let server = ws.workspace.server_mut(&of.server).filter(|server| server.host == of.host && server.port == of.port)?;
     server.orders = newer(server.orders, orders);
     Some(server.name.clone())
+}
+
+/// Keeps what some work heard of servers.
+pub(crate) fn keep_all(ws: &mut Ws, heard: Vec<(Whose, TakesOrders)>) {
+    for (of, orders) in heard {
+        // drop: a server that is gone from the list, or has another address now, is not the one that was heard
+        let _ = keep(ws, &of, orders);
+    }
 }
 
 /// The next step of the sheet, or a line at the foot when the person closed it.

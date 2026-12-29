@@ -3,10 +3,11 @@
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
     access::{Cause, RefKind, Work},
-    admin_model::{self, Mailbox, Role},
+    admin_model::{self, Lock, Mailbox, Role},
     groups::day_of,
     groups_ops::sample_with_groups,
     limits::Limits,
+    server_orders::{Known, Number, ServerId},
 };
 
 use super::*;
@@ -96,6 +97,22 @@ impl Window {
         }
         self.ws.running = 0;
     }
+}
+
+/// Without it the next order would be one that the server has seen already.
+#[test]
+fn the_number_that_a_server_counts_from_is_kept_and_written() {
+    let mut w = Window::new("access-number");
+    let server = &w.ws.workspace.servers[0];
+    let of = Whose { server: server.id.clone(), host: server.host.clone(), port: server.port };
+    let orders = |last| TakesOrders::Yes { known: Known { server: ServerId([5; 32]), last: Number::new(last) }, lock: Lock::Open };
+    let next = apply(&mut w.ws, Answer::Heard(vec![(of.clone(), orders(8)), (of.clone(), orders(7))]));
+    assert!(next.save);
+    assert_eq!(w.ws.workspace.servers[0].orders, orders(8));
+    // the address is another one now, so it is another machine
+    w.ws.workspace.servers[0].host = "203.0.113.99".to_string();
+    let _next = apply(&mut w.ws, Answer::Heard(vec![(of, orders(9))]));
+    assert_eq!(w.ws.workspace.servers[0].orders, orders(8));
 }
 
 #[test]

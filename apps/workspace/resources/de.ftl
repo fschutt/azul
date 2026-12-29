@@ -1767,6 +1767,7 @@ azworkspace-lock-gone = { $server } ist nicht mehr abgesichert.
 azworkspace-lock-other-server = Die Adresse { $host } wurde inzwischen geändert oder entfernt. Bitte sehen Sie sich den Server erneut an.
 azworkspace-lock-state-open = Nicht abgesichert
 azworkspace-lock-state-down = Abgesichert. Dieser Server nimmt noch Skripte an.
+azworkspace-orders-not-yet = { $host } nimmt noch keine signierten Aufträge an. Öffnen Sie den Server und wählen Sie Absichern.
 azworkspace-orders-no-key = Auf diesem Computer fehlt der Schlüssel für Aufträge an die Server. Holen Sie ihn mit Ihrem Wiederherstellungscode zurück.
 azworkspace-orders-no-program = Das Programm für den Server konnte nicht geladen werden: { $reason }
 azworkspace-ssh-copy-failed = Die Datei konnte nicht nach { $host } kopiert werden.
