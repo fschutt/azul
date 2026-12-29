@@ -32,7 +32,7 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
-use crate::text3::cache::{BreakCursor, Hyphens, LineBreakStrictness, ShapedItem, WordBreak};
+use crate::text3::cache::{BreakCursor, BreakPosition};
 
 /// The resume state a fragmentainer boundary produced. `None` anywhere a
 /// token could appear means "finished — nothing to resume".
@@ -85,54 +85,36 @@ pub enum ChildBreakEntry {
 /// Owned snapshot of text3's [`BreakCursor`] — the inline resume state.
 ///
 /// `BreakCursor` borrows `&'a [ShapedItem]` and therefore cannot be stored
-/// across passes or compared as a value; this snapshot owns exactly the
-/// STATE (resume index + hyphenation remainder). The style knobs on the
+/// across passes; this snapshot holds where it stood. The style knobs on the
 /// cursor (`word_break` / `hyphens` / `line_break`) are deliberately NOT
 /// part of the token: they derive from style, not from layout progress —
-/// [`InlineBreakToken::resume`] takes them from the caller, who reads them
-/// from the same style the original cursor did.
-#[derive(Debug, Clone, PartialEq)]
+/// [`InlineBreakToken::resume`] resumes a cursor the caller made from the
+/// same style as the original one.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineBreakToken {
-    /// Index of the next *full* item to process in the IFC's shaped-item
-    /// sequence.
+    /// Index of the next item to process in the IFC's shaped-item sequence.
+    /// It can lie in the middle of a word the boundary line broke: the token
+    /// does not keep the word's breaks (`BreakCursor::word`), its rest is
+    /// hyphenated as a word of its own where the fragment resumes.
     pub next_item_index: usize,
-    /// The remainder of an item split by hyphenation on the boundary line —
-    /// the very first content of the resumed fragment.
-    pub partial_remainder: Vec<ShapedItem>,
 }
 
 impl InlineBreakToken {
     /// Snapshot a live cursor's resume state (pure; the cursor is untouched).
     #[must_use]
-    pub fn from_cursor(cursor: &BreakCursor<'_>) -> Self {
+    pub const fn from_cursor(cursor: &BreakCursor<'_>) -> Self {
         Self {
             next_item_index: cursor.next_item_index,
-            partial_remainder: cursor.partial_remainder.clone(),
         }
     }
 
-    /// Reconstruct a cursor over `items` positioned exactly where the
-    /// snapshotted one stopped. The style knobs come from the caller (they
-    /// are style-derived, not layout state — see the type docs).
-    #[must_use]
-    pub fn resume<'a>(
-        &self,
-        items: &'a [ShapedItem],
-        word_break: WordBreak,
-        hyphens: Hyphens,
-        line_break: LineBreakStrictness,
-    ) -> BreakCursor<'a> {
-        BreakCursor {
-            items,
+    /// Puts `cursor`, a new one over the same items, exactly where the
+    /// snapshotted one stopped.
+    pub fn resume(&self, cursor: &mut BreakCursor<'_>) {
+        cursor.restore(BreakPosition {
             next_item_index: self.next_item_index,
-            partial_remainder: self.partial_remainder.clone(),
-            // The token keeps no hyphenation breaks of the remainder: the rest
-            // of a word is hyphenated anew where the fragment resumes.
-            partial_remainder_breaks: None,
-            word_break,
-            hyphens,
-            line_break,
-        }
+            word: None,
+        });
     }
 
     /// True when resuming would start from the very beginning — such a
@@ -140,7 +122,7 @@ impl InlineBreakToken {
     /// progress guard treats it as a hard stop.
     #[must_use]
     pub const fn is_degenerate_start(&self) -> bool {
-        self.next_item_index == 0 && self.partial_remainder.is_empty()
+        self.next_item_index == 0
     }
 }
 
@@ -272,9 +254,7 @@ fn fnv_u64(mut hash: u64, value: u64) -> u64 {
 
 /// 64-bit structural fingerprint. Law: `a == b ⇒ fingerprint(a) ==
 /// fingerprint(b)` — guaranteed because it hashes a SUBSET of the fields
-/// `PartialEq` compares (float geometry inside `partial_remainder` items is
-/// summarized by count + source indices, never by the tolerant-compared
-/// floats themselves, so the law survives the rounding tolerance).
+/// `PartialEq` compares.
 /// Convergence checks use it to reject fast and MUST confirm with `==`.
 #[must_use]
 pub fn token_fingerprint(token: &BreakToken) -> u64 {
@@ -307,32 +287,9 @@ fn fingerprint_into(mut h: u64, token: &BreakToken) -> u64 {
         BreakToken::Inline(t) => {
             h = fnv(h, 0x04);
             h = fnv_u64(h, t.next_item_index as u64);
-            h = fnv_u64(h, t.partial_remainder.len() as u64);
-            // Source indices are integer-exact fields of the compared items
-            // (Rect floats are deliberately excluded — they compare with a
-            // rounding tolerance, hashing them would break the law).
-            for item in &t.partial_remainder {
-                if let Some(src) = shaped_item_source(item) {
-                    h = fnv_u64(h, u64::from(src.run_index));
-                    h = fnv_u64(h, u64::from(src.item_index));
-                }
-            }
         }
     }
     h
-}
-
-// Returns Option to mirror the other `*_source` accessors and to stay
-// source-compatible if a future `ShapedItem` variant has no content index.
-#[allow(clippy::unnecessary_wraps)]
-const fn shaped_item_source(item: &ShapedItem) -> Option<azul_core::selection::ContentIndex> {
-    match item {
-        ShapedItem::Cluster(c) => Some(c.source_content_index),
-        ShapedItem::CombinedBlock { source, .. }
-        | ShapedItem::Object { source, .. }
-        | ShapedItem::Tab { source, .. }
-        | ShapedItem::Break { source, .. } => Some(*source),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -341,30 +298,30 @@ const fn shaped_item_source(item: &ShapedItem) -> Option<azul_core::selection::C
 
 #[cfg(test)]
 mod break_token_laws {
-    use azul_core::selection::ContentIndex;
-
     use super::*;
-    use crate::text3::cache::Rect;
+    use crate::text3::cache::ShapedItem;
 
-    fn tab(run: u32, item: u32, w: f32) -> ShapedItem {
-        ShapedItem::Tab {
-            source: ContentIndex {
-                run_index: run,
-                item_index: item,
-            },
-            bounds: Rect {
-                x: 0.0,
-                y: 0.0,
-                width: w,
-                height: 16.0,
-            },
-        }
+    /// A run of `count` tabs, items that need no font.
+    fn tabs(count: u32) -> Vec<ShapedItem> {
+        (0..count)
+            .map(|item_index| ShapedItem::Tab {
+                source: azul_core::selection::ContentIndex {
+                    run_index: 0,
+                    item_index,
+                },
+                bounds: crate::text3::cache::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 16.0,
+                },
+            })
+            .collect()
     }
 
-    fn inline(next: usize, remainder: Vec<ShapedItem>) -> BreakToken {
+    const fn inline(next: usize) -> BreakToken {
         BreakToken::Inline(InlineBreakToken {
             next_item_index: next,
-            partial_remainder: remainder,
         })
     }
 
@@ -391,7 +348,7 @@ mod break_token_laws {
                 },
                 ChildBreakEntry::ResumeIn {
                     child: 2,
-                    token: Box::new(inline(4, vec![tab(0, 9, 12.0)])),
+                    token: Box::new(inline(4)),
                 },
             ],
         );
@@ -418,7 +375,7 @@ mod break_token_laws {
         let mut o = t.clone();
         if let BreakToken::Block(b) = &mut o {
             if let ChildBreakEntry::ResumeIn { token, .. } = &mut b.children[1] {
-                **token = inline(5, vec![tab(0, 9, 12.0)]);
+                **token = inline(5);
             }
         }
         assert_ne!(t, o);
@@ -427,15 +384,15 @@ mod break_token_laws {
     #[test]
     fn fingerprint_law_equal_tokens_have_equal_fingerprints() {
         let cases = [
-            inline(0, vec![]),
-            inline(3, vec![tab(1, 2, 8.0)]),
+            inline(0),
+            inline(3),
             block(0, 0.0, vec![]),
             block(
                 5,
                 33.25,
                 vec![ChildBreakEntry::ResumeIn {
                     child: 1,
-                    token: Box::new(inline(2, vec![])),
+                    token: Box::new(inline(2)),
                 }],
             ),
         ];
@@ -452,43 +409,22 @@ mod break_token_laws {
             token_fingerprint(&cases[2]),
             "inline(0) vs block(0) must not collide on the variant tag"
         );
-        assert_ne!(
-            token_fingerprint(&inline(1, vec![])),
-            token_fingerprint(&inline(2, vec![]))
-        );
-    }
-
-    #[test]
-    fn fingerprint_survives_the_tolerant_rect_compare() {
-        // text3's Rect PartialEq is rounding-tolerant: two tokens whose
-        // remainder Rects differ inside the tolerance are EQUAL — the
-        // fingerprint must agree (law: a == b ⇒ fp(a) == fp(b)). This is
-        // exactly why Rect floats are excluded from the fingerprint.
-        let a = inline(3, vec![tab(1, 2, 8.0)]);
-        let b = inline(3, vec![tab(1, 2, 8.000001)]);
-        if a == b {
-            assert_eq!(token_fingerprint(&a), token_fingerprint(&b));
-        } else {
-            // If the tolerance ever tightens to bit-exact this branch keeps
-            // the test meaningful instead of vacuous.
-            assert_ne!(a, b);
-        }
+        assert_ne!(token_fingerprint(&inline(1)), token_fingerprint(&inline(2)));
     }
 
     // -- Cursor bridge ----------------------------------------------------
 
     #[test]
     fn cursor_snapshot_resume_round_trips() {
-        let items = vec![tab(0, 0, 10.0), tab(0, 1, 10.0), tab(0, 2, 10.0)];
+        let items = tabs(3);
         let mut cursor = BreakCursor::new(&items);
-        cursor.next_item_index = 2;
-        cursor.partial_remainder = vec![tab(0, 1, 4.0)];
+        cursor.consume(2);
 
         let token = InlineBreakToken::from_cursor(&cursor);
-        let resumed = token.resume(&items, cursor.word_break, cursor.hyphens, cursor.line_break);
+        let mut resumed = BreakCursor::new(&items);
+        token.resume(&mut resumed);
 
-        assert_eq!(resumed.next_item_index, cursor.next_item_index);
-        assert_eq!(resumed.partial_remainder, cursor.partial_remainder);
+        assert_eq!(resumed.position(), cursor.position());
         assert!(!resumed.is_at_start());
         // And the snapshot round-trips through the snapshot again.
         assert_eq!(InlineBreakToken::from_cursor(&resumed), token);
@@ -496,21 +432,8 @@ mod break_token_laws {
 
     #[test]
     fn degenerate_start_token_is_detected() {
-        assert!(InlineBreakToken {
-            next_item_index: 0,
-            partial_remainder: vec![],
-        }
-        .is_degenerate_start());
-        assert!(!InlineBreakToken {
-            next_item_index: 0,
-            partial_remainder: vec![tab(0, 0, 1.0)],
-        }
-        .is_degenerate_start());
-        assert!(!InlineBreakToken {
-            next_item_index: 1,
-            partial_remainder: vec![],
-        }
-        .is_degenerate_start());
+        assert!(InlineBreakToken { next_item_index: 0 }.is_degenerate_start());
+        assert!(!InlineBreakToken { next_item_index: 1 }.is_degenerate_start());
     }
 
     // -- K30b decision helpers ---------------------------------------------
@@ -603,7 +526,7 @@ mod break_token_laws {
             vec![
                 ChildBreakEntry::ResumeIn {
                     child: 1,
-                    token: Box::new(inline(2, vec![])),
+                    token: Box::new(inline(2)),
                 },
                 ChildBreakEntry::BreakBefore {
                     child: 2,
@@ -616,7 +539,7 @@ mod break_token_laws {
             0.0,
             vec![ChildBreakEntry::ResumeIn {
                 child: 2,
-                token: Box::new(inline(0, vec![tab(0, 0, 1.0)])),
+                token: Box::new(inline(1)),
             }],
         );
         assert_ne!(before, after_child_finished);
@@ -627,7 +550,7 @@ mod break_token_laws {
             vec![
                 ChildBreakEntry::ResumeIn {
                     child: 1,
-                    token: Box::new(inline(3, vec![])),
+                    token: Box::new(inline(3)),
                 },
                 ChildBreakEntry::BreakBefore {
                     child: 2,

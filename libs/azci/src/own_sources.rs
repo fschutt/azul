@@ -95,6 +95,8 @@ pub enum Source {
     Cache,
     /// The objects that git reads in the clone.
     Objects(PathBuf),
+    /// The objects of the one commit that azci copied out of the clone (`own_commit.rs`).
+    Copied(PathBuf),
     /// The repository of a checkout whose files lie elsewhere. Its settings are covered.
     Repository(PathBuf),
     /// The pinned Node.
@@ -149,7 +151,8 @@ impl Sources<'_> {
             Source::Cargo(shared) => azcis(self.cargo.join(shared.folder())),
             Source::Cache => azcis(self.cache.to_path_buf()),
             Source::Node(path) => azcis(path.clone()),
-            Source::Objects(path) if path.file_name().is_none_or(|name| name != "objects") => Err(format!("{}: no folder of objects", path.display()).into()),
+            Source::Objects(path) | Source::Copied(path) if path.file_name().is_none_or(|name| name != "objects") => Err(format!("{}: no folder of objects", path.display()).into()),
+            Source::Copied(path) => azcis(path.clone()),
             Source::Objects(path) | Source::Repository(path) => self.private.look(&self.private.real(path)?),
             Source::Toolchains(path) if path.file_name().is_none_or(|name| name != TOOLCHAINS) => Err(format!("{}: no folder of toolchains", path.display()).into()),
             Source::Toolchains(path) => self.private.toolchains(path),

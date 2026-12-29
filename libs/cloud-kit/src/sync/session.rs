@@ -41,6 +41,7 @@ use azul_crypto::hash::blake3_256;
 use azul_storage::{
     docs::{merge_values, Doc, DocError, DocRead, Document},
     lock::LockDir,
+    shortcuts::FileServers,
     Drive, DriveError, ListRequest,
 };
 use serde::{Deserialize, Serialize};
@@ -205,6 +206,9 @@ pub struct SyncSetup {
     /// that is the same on both.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
+    /// The team's own file servers: a shortcut of another member to one of them is written here ([`azul_storage::shortcuts`]). None at the start.
+    #[serde(default, skip_serializing_if = "FileServers::is_empty")]
+    pub file_servers: FileServers,
 }
 
 /// The hex digits of a pairing's hash a state folder's name ends with.
@@ -240,6 +244,7 @@ impl SyncSetup {
             sync_on_metered: false,
             backup: false,
             exclude: Vec::new(),
+            file_servers: FileServers::default(),
         }
     }
 
@@ -1228,6 +1233,7 @@ impl SyncSession {
         for line in &self.setup.exclude {
             root.rules.add(line, "left out on this device (selective sync)");
         }
+        root.file_servers.clone_from(&self.setup.file_servers);
         root
     }
 

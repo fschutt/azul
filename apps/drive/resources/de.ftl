@@ -732,6 +732,7 @@ azdrive-sync-trash-refused = { $count ->
         [one] 1 Datei bleibt im Papierkorb: { $why }
        *[other] { $count } Dateien bleiben im Papierkorb: { $why }
     }
+azdrive-sync-trash-repository = git hält den Ordner für ein Repository, und dessen Einstellungen können Programme starten
 azdrive-sync-trash-more = …und { $count } weitere
 azdrive-sync-auto-everything = Alles
 azdrive-sync-auto-new-under = Neue Dateien unter { $mb } MB
@@ -741,6 +742,8 @@ azdrive-sync-auto-download = Automatisch herunterladen
 azdrive-sync-under-mb = Neue Dateien unter (MB)
 azdrive-sync-keep-gb = Lokale Kopien, höchstens (GB; leer: keine Grenze)
 azdrive-sync-keep-gb-note = Zuerst wird der Platz der am längsten nicht verwendeten Dateien freigegeben. Angeheftete Dateien bleiben.
+azdrive-sync-file-servers = Dateiserver Ihres Teams (zum Beispiel: files, nas)
+azdrive-sync-file-servers-note = Verknüpfungen anderer Mitglieder zu einem anderen Computer bleiben auf dem Laufwerk.
 azdrive-sync-local-copies = Lokale Kopien
 azdrive-sync-copies-decrypted = Entschlüsselt (schnell zu öffnen und zu durchsuchen)
 azdrive-sync-copies-encrypted = Verschlüsselt, beim Öffnen entschlüsselt
@@ -772,7 +775,7 @@ azdrive-sync-problem = { $code ->
         [name-collision] Dieser Datenträger hält zwei Namen für denselben
         [type-conflict] Hier eine Datei, auf dem Laufwerk ein Ordner (oder umgekehrt)
         [through-link] Innerhalb eines Links: Aus Sicherheitsgründen übersprungen
-        [link-refused] Ein Link von einem anderen Gerät (nicht angelegt)
+        [link-refused] Ein Link oder eine Verknüpfung an einen anderen Ort (bleibt auf dem Laufwerk)
         [mount-point] Ein anderer Datenträger im Ordner
         [hardlink] Ein harter Link auf eine Datei außerhalb des Ordners
         [unreadable] Nicht lesbar

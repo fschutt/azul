@@ -158,3 +158,60 @@ fn fifty_tables_inside_each_other_are_not_laid_out_for_ever() {
         assert!(drawn(&picture) > 0, "the innermost cell is drawn");
     }
 }
+
+/// The text in the engine's own font, ten pixels a letter: a line of the window holds 40, and there
+/// are 13 lines.
+fn page_of(css: &str, text: &str) -> String {
+    format!(
+        "<body style=\"margin:0\"><p lang=\"en\" style=\"margin:0;font-family:'Azul Mock Mono';\
+         font-size:20px;line-height:30px;{css}\">{text}</p>"
+    )
+}
+
+/// How many pixels are drawn in the lower half of the window: a text broken into lines gets there,
+/// one that runs out of the window on its first line does not.
+fn drawn_below(picture: &[u8]) -> usize {
+    drawn(&picture[picture.len() / 2..])
+}
+
+/// `letters` letters with a soft hyphen between any two of them: one word, that may be broken
+/// anywhere.
+fn hyphenated(letters: usize) -> String {
+    let mut word = "a\u{ad}".repeat(letters - 1);
+    word.push('a');
+    word
+}
+
+/// 100,000 letters with a soft hyphen between them, 300 KB of text. For each hyphen all letters
+/// before it and all letters after it were copied, and that again for each line of the word.
+#[test]
+fn a_word_with_a_hundred_thousand_soft_hyphens_fills_its_lines() {
+    for css in ["", "text-align:justify"] {
+        let page = page_of(css, &hyphenated(100_000));
+        let picture = within(SOON, 1_000 * MB, move || picture(&page));
+        assert!(drawn_below(&picture) > 0, "{css}: broken into lines");
+    }
+}
+
+/// The breaks of a balanced paragraph are looked at together, up to 3,000 letters and hyphens and
+/// ten lines.
+#[test]
+fn a_balanced_word_with_soft_hyphens_fills_its_lines() {
+    let page = page_of("text-wrap:balance;width:1600px", &hyphenated(1_499));
+    let picture = within(SOON, 400 * MB, move || picture(&page));
+    assert!(drawn_below(&picture) > 0, "broken into lines");
+}
+
+/// Columns too narrow for a letter and its hyphen: as many lines as letters, and the whole rest of
+/// the word was looked at for each.
+#[test]
+fn a_long_word_in_a_column_of_one_letter_is_broken_after_each() {
+    for css in [
+        "width:1px;overflow-wrap:anywhere",
+        "width:12px;overflow-wrap:anywhere;hyphens:auto",
+    ] {
+        let page = page_of(css, &hyphenated(20_000));
+        let picture = within(SOON, 1_000 * MB, move || picture(&page));
+        assert!(drawn_below(&picture) > 0, "{css}: broken into lines");
+    }
+}

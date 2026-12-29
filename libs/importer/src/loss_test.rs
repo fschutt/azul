@@ -9,7 +9,7 @@ use azul_appkit::job::Token;
 use azul_storage::{Drive, DriveError, Precondition};
 
 use crate::{
-    model::{Kind, Why},
+    model::{Kind, Left, Why},
     plan::{plan, Places},
     run::{apply, undo, Ended},
     testing::Bed,
@@ -409,6 +409,33 @@ fn fields_the_apps_do_not_have_are_in_the_notes_or_named() {
     assert_eq!(task.subtasks[0].title, "Tools: Brush (2027-02-03)");
     let left: Vec<(&str, &Why)> = found.left.iter().map(|l| (l.what.as_str(), &l.why)).collect();
     assert_eq!(left, vec![("House: Ideas", &Why::EmptyList), ("House", &Why::FieldsLeft("stickers, url".into()))]);
+}
+
+/// An event with more than an event may have is there as far as it goes, or it is left out: a line of the report says which.
+#[test]
+fn an_event_that_is_over_a_limit_is_named_with_what_became_of_it() {
+    let bed = Bed::new("limits");
+    let path = bed.path("c.ics");
+    let days: Vec<String> = (1..=31).chain(-31..=-1).map(|day: i32| day.to_string()).collect();
+    let guests: String = (0..3_000).map(|n| format!("ATTENDEE:mailto:guest{n}@example.org\r\n")).collect();
+    let events = [
+        ("Long", String::from("DTSTART;VALUE=DATE:20260101\r\nDTEND;VALUE=DATE:99991231\r\n")),
+        ("Often", format!("DTSTART:19000101T090000\r\nRRULE:FREQ=DAILY;COUNT=4000000000;BYMONTHDAY={}\r\n", days.join(","))),
+        ("Place", format!("DTSTART:20261224T170000\r\nLOCATION:{}\r\n", "x".repeat(6_000))),
+        ("Crowd", format!("DTSTART:20261224T170000\r\n{guests}")),
+        ("Early", String::from("DTSTART:20261224T170000\r\nBEGIN:VALARM\r\nTRIGGER:-P500D\r\nACTION:DISPLAY\r\nEND:VALARM\r\n")),
+        ("Party", String::from("DTSTART:20261224T170000\r\nDURATION:PT1H\r\n")),
+    ];
+    let events: String = events.iter().map(|(title, lines)| format!("BEGIN:VEVENT\r\nUID:{title}\r\nSUMMARY:{title}\r\n{lines}END:VEVENT\r\n")).collect();
+    std::fs::write(&path, format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:Work\r\n{events}END:VCALENDAR\r\n")).unwrap();
+    let (_, found) = bed.read(&[path], &Kind::ALL);
+    let titles: Vec<&str> = found.events.iter().map(|e| e.event.title.as_str()).collect();
+    assert_eq!(titles, ["Often", "Place", "Crowd", "Early", "Party"]);
+    for (title, why) in [("Long", Why::TooLong), ("Often", Why::FirstDateOnly), ("Place", Why::TextCut), ("Crowd", Why::GuestsLeft), ("Early", Why::NoReminder)] {
+        let what = format!("Work: {title}");
+        assert!(found.left.contains(&Left::one(what, why.clone())), "{title}: {:?}", found.left);
+        assert_eq!(why.is_lost(), title == "Long", "{title}");
+    }
 }
 
 /// Files that are small in the archive and huge in memory, or endless in time.

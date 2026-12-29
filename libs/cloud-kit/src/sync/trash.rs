@@ -20,6 +20,8 @@ use azul_storage::beneath::{self, Dir, Kind, Root};
 use super::{
     merge, names,
     oplog::{OpKind, OpLog},
+    remote::RemoteIndex,
+    repositories::{self, Repositories},
     root::{TRASH_DAYS, TRASH_DIR},
 };
 use crate::error::{CloudResult, Context};
@@ -255,17 +257,42 @@ fn stamp_time(path: &str) -> Option<i64> {
     ))
 }
 
-/// What [`untrash`] did: the keys it put back, and what it left in the trash because the name the file
-/// goes back to is one a synced folder refuses.
+/// Why a file stays in the trash when the rest comes back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stays {
+    /// A synced folder refuses its name, and why.
+    Name(String),
+    /// It would go into a folder that git takes for a repository with it, or already does.
+    Repository,
+}
+
+impl std::fmt::Display for Stays {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Stays::Name(why) => f.write_str(why),
+            Stays::Repository => f.write_str("git takes its folder for a repository, and the settings of one can start programs"),
+        }
+    }
+}
+
+/// What [`untrash`] did: the keys it put back, and what it left in the trash.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Untrashed {
     /// The keys put back (a copy's key as it is now), in order.
     pub back: Vec<String>,
-    /// What stays in the trash and in the list ([`trashed`]): each key and why its name is refused (a
+    /// What stays in the trash and in the list ([`trashed`]): each key and why (a
     /// protected name in any spelling - a log line, a copied folder or an older build can put one into the
     /// trash). The restore goes on with the rest: one refused name is no block for "restore all"
     /// (X-DELTA-STRUCT-DRIVE-5).
-    pub refused: Vec<(String, String)>,
+    pub refused: Vec<(String, Stays)>,
+}
+
+/// Whether `folder` has a `HEAD` on this disk.
+fn has_head(here: &BTreeSet<String>, folder: &str) -> bool {
+    here.iter().any(|key| {
+        let (above, name) = key.rsplit_once('/').unwrap_or(("", key));
+        above == folder && repositories::is_head(name)
+    })
 }
 
 /// Puts back what the passes of the pairing whose state folder is `state_dir` trashed of `key`
@@ -276,6 +303,10 @@ pub struct Untrashed {
 /// already is left in the trash. A file whose name the rows of a synced name refuse is left in the trash
 /// too, with its reason, and the restore goes on with the rest. The keys put back (a copy's key as it is
 /// now) and the items left.
+///
+/// git takes a folder with `HEAD`, `objects` and `refs` for a repository and starts the programs that its settings name, and somebody else can have put
+/// these files into a shared drive. So a `HEAD` that would make one comes back as `HEAD (deleted 2026-10-24)`: the folder is one with files, and the
+/// person can give the file its name again. When a `HEAD` is there already, the files stay in the trash.
 ///
 /// # Errors
 ///
@@ -297,10 +328,15 @@ pub fn untrash(root: &Path, state_dir: &Path, key: &str) -> CloudResult<Untrashe
     // folding does not matter for a file that was here): a protected name makes no folder, whoever
     // put the file into the trash (ARCH29 C6c).
     let policy = names::Policy::here(names::Volume::default());
-    for item in candidates(&tree, state_dir) {
-        if !under(&item.key) || already_back(root, &tree, &item) {
-            continue;
-        }
+    let items: Vec<Item> = candidates(&tree, state_dir)
+        .into_iter()
+        .filter(|item| under(&item.key) && !already_back(root, &tree, item))
+        .collect();
+    let keys = || items.iter().map(|item| item.key.as_str());
+    let here = repositories::names_around(&tree, keys())?;
+    let after = here.iter().cloned().chain(keys().map(str::to_string)).collect();
+    let after = Repositories::of(&after, &RemoteIndex::empty());
+    for item in &items {
         // The file in the trash is an entry of the trash's folders: walked to, never made.
         let Ok((source, from)) = names::walk_entry(&tree, &item.path) else {
             continue;
@@ -308,12 +344,18 @@ pub fn untrash(root: &Path, state_dir: &Path, key: &str) -> CloudResult<Untrashe
         // A name the rows refuse stays in the trash with its reason, and the restore goes on with the rest:
         // it fails nowhere and makes no folder (X-DELTA-STRUCT-DRIVE-5).
         if let Err(refusal) = names::admit_synced(&policy, &item.key) {
-            refused.push((item.key.clone(), refusal.why));
+            refused.push((item.key.clone(), Stays::Name(refusal.why)));
             continue;
         }
+        let repository = after.around(&item.key);
+        if repository.is_some_and(|folder| has_head(&here, folder)) {
+            refused.push((item.key.clone(), Stays::Repository));
+            continue;
+        }
+        let head = repository.is_some() && repositories::is_head(beneath::split_key(&item.key).1);
         let (target, to) =
             names::make_parent_of(&tree, &policy, &item.key).with_context(|| item.key.clone())?;
-        let (name, restored) = if target.lstat(&to).is_err() {
+        let (name, restored) = if !head && target.lstat(&to).is_err() {
             (to, item.key.clone())
         } else {
             let label = match stamp_time(&item.path).map(crate::rfc3339) {
@@ -370,6 +412,7 @@ mod tests {
         assert!(
             refused.refused[0]
                 .1
+                .to_string()
                 .contains("a version-control name (GIT~1)"),
             "{refused:?}"
         );
@@ -419,6 +462,30 @@ mod tests {
         let again = untrash(root.path(), state.path(), "").expect("and again");
         assert!(again.back.is_empty(), "{again:?}");
         assert_eq!(again.refused.len(), 1, "{again:?}");
+    }
+
+    /// S0615: a member puts a repository under another name into the drive and takes it out again, and "restore all" on the computer of somebody
+    /// else brought it back with its settings.
+    #[test]
+    fn no_folder_becomes_a_repository_by_a_restore() {
+        let root = TempDir::new("azcloud-untrash-git");
+        let state = TempDir::new("azcloud-untrash-git-state");
+        let put = |key: &str| {
+            let path = path_of(root.path(), key);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "x").unwrap();
+        };
+        // `a` was deleted as a whole. Of `b` its `HEAD` is still here, and `refs` would make it one.
+        for key in ["a/HEAD", "a/config", "a/objects/o", "a/refs/r", "b/refs/r", "c.txt"] {
+            put(&format!(".azlin/sync/trash/20261024-110000-aaaaaa/{key}"));
+        }
+        put("b/HEAD");
+        put("b/objects/o");
+        let done = untrash(root.path(), state.path(), "").unwrap();
+        assert_eq!(done.back, ["a/HEAD (deleted 2026-10-24)", "a/config", "a/objects/o", "a/refs/r", "c.txt"]);
+        assert_eq!(done.refused, [(String::from("b/refs/r"), Stays::Repository)]);
+        assert!(!root.path().join("a/HEAD").exists());
+        assert!(!root.path().join("b/refs").exists());
     }
 
     #[test]

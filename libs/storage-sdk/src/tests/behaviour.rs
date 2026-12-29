@@ -577,3 +577,12 @@ fn two_folders_keep_their_state_apart() {
     let states = states.filter(|e| !e.as_ref().unwrap().file_name().to_string_lossy().starts_with('.')).count();
     assert_eq!(states, 2, "one state folder each");
 }
+
+/// N363: the look at the file failed, and the error sounded as if the file was still held.
+#[test]
+fn a_held_file_that_was_taken_in_is_said_to_be_in_the_space() {
+    let offline = crate::SyncError::new(SyncErrorKind::Transport, "no network");
+    let said = crate::space::taken_in("in/a (2).txt", &offline);
+    assert_eq!(said.kind, SyncErrorKind::Transport);
+    assert_eq!(said.message.as_str(), "The file is in the space, at \"in/a (2).txt\". It cannot be shown now: no network");
+}

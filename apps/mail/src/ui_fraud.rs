@@ -24,7 +24,7 @@ use crate::{
     fraud_run::{self, Answer, Answers, Looked, Marks, NotLooked, NotRun, Pass},
     ids,
     kept::{self, Kept, Unusable},
-    phish::{self, html, iban::Memory, FileSign, Look, Note, Question, Shown, Sign, Surroundings, Warning},
+    phish::{self, html, iban::Memory, Attached, FileSign, Look, Note, Question, Shown, Sign, Surroundings, Warning},
     ui_ask::Ask,
     ui_main::{action_ref, on_action, Action},
     with_app, MailApp, OpenMessage,
@@ -43,7 +43,7 @@ pub(crate) struct Eyes {
     answers: Answers,
     marks: Marks,
     /// What the model on this computer said ([`crate::ai_run::suspects`]).
-    suspects: std::collections::BTreeSet<String>,
+    suspects: Vec<String>,
     /// The files of the look that cannot be used.
     unusable: Vec<Unusable>,
 }
@@ -67,6 +67,8 @@ pub(crate) enum NotChecked {
     OtherFolder,
     /// Some of the text, or all of it.
     TextNotRead,
+    /// A mail that is attached to it.
+    AttachedMail,
 }
 
 /// Whether the window shows a part of the open mail that came encrypted.
@@ -85,6 +87,10 @@ pub(crate) fn unchecked(s: &mut MailApp, folder: &str, uid: u32, bytes: &[u8], i
     let mut open: Vec<NotChecked> = eyes.unusable.iter().cloned().map(NotChecked::File).collect();
     if look.signs.contains(&Sign::Unreadable) || look.extent == html::Extent::Part {
         open.push(NotChecked::TextNotRead);
+    }
+    match look.attached {
+        Attached::NoMail => {}
+        Attached::Mail => open.push(NotChecked::AttachedMail),
     }
     // the sentence about the file says it already
     let has_no_pass = eyes.unusable.iter().any(|why| fraud_run::FILES.contains(&why.file()));
@@ -191,7 +197,7 @@ fn without(why: &Unusable) -> String {
 fn not_checked(why: &NotChecked) -> String {
     match why {
         NotChecked::File(why) => without(why),
-        NotChecked::NotYet => t("azmail-fraud-account-not-yet"),
+        NotChecked::NotYet | NotChecked::NotRun(NotRun::Another) => t("azmail-fraud-account-not-yet"),
         NotChecked::NotRun(NotRun::KeyringClosed(why)) => t_args("azmail-fraud-account-keyring", &[("why", Arg::from(why.as_str()))]),
         NotChecked::NotRun(NotRun::KeyLost) => t("azmail-fraud-account-key-lost"),
         NotChecked::NotRun(NotRun::Failed(why)) => t_args("azmail-fraud-account-failed", &[("why", Arg::from(why.as_str()))]),
@@ -200,6 +206,7 @@ fn not_checked(why: &NotChecked) -> String {
         NotChecked::NoSender => t("azmail-fraud-account-no-sender"),
         NotChecked::OtherFolder => t("azmail-fraud-account-other-folder"),
         NotChecked::TextNotRead => t("azmail-fraud-text-not-read"),
+        NotChecked::AttachedMail => t("azmail-fraud-attached-mail"),
     }
 }
 
@@ -208,8 +215,8 @@ fn ends_with_a_new_list(why: &NotChecked) -> bool {
     match why {
         NotChecked::File(why) => fraud_run::FILES.contains(&why.file()) && fraud_run::is_broken(why),
         NotChecked::NotRun(NotRun::KeyLost) => true,
-        NotChecked::NotRun(NotRun::KeyringClosed(_) | NotRun::Failed(_)) => false,
-        NotChecked::NotYet | NotChecked::Encrypted | NotChecked::OneOfThem | NotChecked::NoSender | NotChecked::OtherFolder | NotChecked::TextNotRead => false,
+        NotChecked::NotRun(NotRun::KeyringClosed(_) | NotRun::Failed(_) | NotRun::Another) => false,
+        NotChecked::NotYet | NotChecked::Encrypted | NotChecked::OneOfThem | NotChecked::NoSender | NotChecked::OtherFolder | NotChecked::TextNotRead | NotChecked::AttachedMail => false,
     }
 }
 

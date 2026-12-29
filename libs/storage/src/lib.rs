@@ -127,6 +127,8 @@ pub mod scratch;
 pub mod scrub;
 /// Where an object's bytes lie in an Azlin server's 4 + 2 code: chunks and data shards.
 pub mod shards;
+/// Shortcut files (`.lnk`, `.url`) that make Windows sign in at another computer.
+pub mod shortcuts;
 pub mod sigv4;
 /// Folders that nobody else may write into: the system starts programs from them.
 pub mod start_places;

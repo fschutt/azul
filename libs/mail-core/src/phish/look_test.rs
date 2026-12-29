@@ -929,3 +929,24 @@ fn a_number_that_only_the_drawn_page_shows_is_named() {
     assert_eq!(look_shown(mail, shown, &person()).named.shown, [GB]);
     assert_eq!(bank_of(mail).named.shown, Vec::<String>::new());
 }
+
+/// Nothing of a mail that is attached to a mail is looked at: the window says so.
+#[test]
+fn a_mail_that_is_attached_is_named() {
+    const INNER: &str = "From: b@elsewhere.example\r\nSubject: y\r\n\r\nPay to GB82 WEST 1234 5698 7654 32\r\n";
+    let with = |kind: &str| {
+        let head = "From: a@supplier.example\r\nSubject: x\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n";
+        format!("{head}--b\r\nContent-Type: text/plain\r\n\r\nSee the attached mail.\r\n--b\r\n{kind}\r\n\r\n{INNER}\r\n--b--\r\n")
+    };
+    let forwarded = with("Content-Type: message/rfc822");
+    for kind in ["Content-Type: message/rfc822", "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"Bill.EML\""] {
+        let look = look(with(kind).as_bytes(), &person(), &[]);
+        assert_eq!((look.attached, look.named.shown), (Attached::Mail, vec![]), "{kind}");
+    }
+    let other = with("Content-Type: text/plain\r\nContent-Disposition: attachment; filename=\"notes.txt\"");
+    assert_eq!(look(other.as_bytes(), &person(), &[]).attached, Attached::NoMail);
+    // one that stands in the encrypted part
+    let outside = b"From: a@supplier.example\r\nSubject: ...\r\n\r\nx\r\n";
+    let shown = Shown { documents: &[forwarded.as_bytes()], ..Shown::default() };
+    assert_eq!(look_shown(outside, shown, &person()).attached, Attached::Mail);
+}

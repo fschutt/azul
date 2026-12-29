@@ -939,6 +939,13 @@ azmail-spam-row-junk = { $from }: { $subject } (Junk)
 azmail-spam-send-receive-first = Press Send/Receive first to sign in.
 azmail-spam-error-write = Could not save your spam decision: { $why }
 azmail-spam-again = Check again
+azmail-spam-left-older = Only the newest { $most } mails of each folder were checked.
+azmail-spam-left-not-here =
+    { $count ->
+        [one] 1 mail is not on this computer and was not checked.
+       *[other] { $count } mails are not on this computer and were not checked.
+    }
+azmail-spam-left-full = The list ends at { $most }. Check again for more.
 
 # End-to-end encryption
 azmail-crypt-title = Encryption
@@ -1057,6 +1064,7 @@ azmail-fraud-account-other-folder = Bank accounts are not checked in this folder
 azmail-fraud-account-beside = This mail also names a bank account that is new for this sender.
 azmail-fraud-new-list-failed = AzMail cannot start a new list: { $why }
 azmail-fraud-text-not-read = AzMail cannot read all of this mail and has not checked it.
+azmail-fraud-attached-mail = The attached mail is not checked.
 azmail-fraud-stopped = the check stopped unexpectedly
 azmail-fraud-new-list = Start new list
 azmail-ask-link = Open { $target }?

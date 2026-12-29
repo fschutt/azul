@@ -408,12 +408,33 @@ pub(crate) enum WayBack {
     NotKnown,
 }
 
+/// The file on this computer that a recovery code of an account opens.
+#[must_use]
+#[derive(Clone, Debug)]
+pub(crate) enum CodeFile {
+    /// It has the key of the account. Whether its code is the newest one is another question ([`way_back`]).
+    IsHere(Box<recovery::RecoveryFile>),
+    /// There is none, or the one that lies here does not have the key of this account.
+    None,
+    /// What lies here cannot be read. It may be the only way back.
+    NotKnown,
+}
+
+/// Looks for the file of `account` in `dir`. Blocking.
+pub(crate) fn code_file(dir: &std::path::Path, account: &account::AccountFile) -> CodeFile {
+    match recovery::load(dir) {
+        Ok(Some(file)) if file.is_of(&account.public) && file.has(SHARED, ACCOUNT_KEY_NAME) => CodeFile::IsHere(Box::new(file)),
+        Ok(_) => CodeFile::None,
+        Err(_) => CodeFile::NotKnown,
+    }
+}
+
 /// Looked up before this computer forgets the account. The keyring asks the person nothing. Blocking.
 pub(crate) fn way_back(dir: &std::path::Path, account: &account::AccountFile, quiet: &dyn KeyringStore) -> WayBack {
-    let file = match recovery::load(dir) {
-        Ok(Some(file)) if file.is_of(&account.public) && file.has(SHARED, ACCOUNT_KEY_NAME) => file,
-        Ok(_) => return WayBack::None,
-        Err(_) => return WayBack::NotKnown,
+    let file = match code_file(dir, account) {
+        CodeFile::IsHere(file) => file,
+        CodeFile::None => return WayBack::None,
+        CodeFile::NotKnown => return WayBack::NotKnown,
     };
     match quiet.get(NEWEST).map(|newest| newest.map(|made| made.trim().parse::<u64>())) {
         // the file came here with a program that did not note it yet

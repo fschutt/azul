@@ -135,6 +135,35 @@ fn an_office_documents_text_is_a_line_per_paragraph() {
 }
 
 #[test]
+fn an_office_text_keeps_its_characters_and_leaves_out_what_is_no_text() {
+    let none = Extractors::default();
+    let page = "<!DOCTYPE html [<!ENTITY own \"x>y\">]>\n<html><head><style>p { color: red }</style><script/></head><!-- <p>note</p> -->\
+        <body><p title=\"a > b\">M&#252;ller &amp; S&#xf6;hne&nbsp;GmbH</p><p><![CDATA[1 < 2]]></p></body></html>";
+    let text = extract("book.epub", &zipped(&[("one.xhtml", page)]), &none).expect("its text");
+    assert_eq!(text.trim(), "M\u{fc}ller & S\u{f6}hne GmbH\n1 < 2");
+}
+
+/// S0006: these files are a few kB on the disk. As a tree of elements, or with the entities expanded, each of them needs gigabytes.
+#[test]
+fn a_small_office_file_that_unpacks_to_much_is_read_as_far_as_the_limit() {
+    let none = Extractors::default();
+    let read = |xml: &str| extract("a.docx", &zipped(&[("word/document.xml", xml)]), &none);
+    let first = "<w:document><w:p>First</w:p>";
+    let elements = format!("{first}{}", "<a/>".repeat(1_000_000));
+    assert_eq!(read(&elements).as_deref(), Some("First\n"));
+    let attributes = format!("{first}<b{}/>", " a=\"\"".repeat(500_000));
+    assert_eq!(read(&attributes).as_deref(), Some("First\n"));
+    let entity = "x".repeat(60_000);
+    let entities = format!("<!DOCTYPE d [<!ENTITY a \"{entity}\">]>{first}{}", "&a;".repeat(100_000));
+    let text = read(&entities).expect("its text");
+    assert!(text.starts_with("First") && !text.contains('x'));
+    // Together the parts have the limit of one.
+    let part = "<p>".repeat(6_000_000);
+    let parts = [("word/document.xml", part.as_str()), ("word/footnotes.xml", part.as_str()), ("word/header1.xml", "<w:p>late</w:p>")];
+    assert_eq!(extract("b.docx", &zipped(&parts), &none), None);
+}
+
+#[test]
 fn a_mails_subject_people_and_body_are_its_text() {
     let none = Extractors::default();
     let eml = b"From: Ada Lovelace <ada@example.org>\r\nTo: Bob <bob@example.org>\r\n\

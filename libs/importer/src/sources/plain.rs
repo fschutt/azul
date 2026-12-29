@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use azcal_core::ics::{self, ImportNote};
+use azcal_core::{
+    ics::{self, ImportNote},
+    limits::Limit,
+};
 use azul_appkit::job::Stop;
 use azul_pim::{
     content_line::{parse_line, unescape_text, unfold, ContentLine},
@@ -210,6 +213,17 @@ fn add_extras(notes: &mut String, extra: &Extra, names: &mut BTreeMap<&'static s
     }
 }
 
+/// What became of an event that has more of `limit` than an event may have.
+fn over(limit: Limit) -> Why {
+    match limit {
+        Limit::Days => Why::TooLong,
+        Limit::Repeat => Why::FirstDateOnly,
+        Limit::Title | Limit::Location | Limit::Notes => Why::TextCut,
+        Limit::Guests => Why::GuestsLeft,
+        Limit::Reminder => Why::NoReminder,
+    }
+}
+
 fn calendar(r: &mut Reader<'_>, index: usize, path: &str) -> Result<(), Stop> {
     let Some(text) = r.text(index, MAX_TEXT_BYTES) else { return Ok(()) };
     r.take(index);
@@ -241,6 +255,7 @@ fn calendar(r: &mut Reader<'_>, index: usize, path: &str) -> Result<(), Stop> {
             ImportNote::PastMidnight(title) => r.leave(&format!("{name}: {title}"), Why::PastMidnight),
             ImportNote::FirstDateOnly { title, why } => r.leave(&format!("{name}: {title} ({why})"), Why::FirstDateOnly),
             ImportNote::Cancelled(title) => r.leave(&format!("{name}: {title}"), Why::Trashed),
+            ImportNote::OverLimit { title, limit } => r.leave(&format!("{name}: {title}"), over(*limit)),
             // the to-dos of the file are read below, its journal entries are counted there
             ImportNote::NotEvents(_) => {}
         }
