@@ -22,7 +22,7 @@ use azul::{
     str::String as AzString,
 };
 use azul_appkit::l10n::{label, t_args, Phrase, Text};
-use azul_storage::{Drive, LocalDrive};
+use azul_storage::Drive;
 
 use crate::{
     actions::now_secs,
@@ -279,7 +279,7 @@ pub(crate) fn copy_everything(
         return;
     };
     let prefix = copy_prefix(&s.drive_name(&Place::folder(drive_id, "")));
-    let target: Arc<dyn Drive> = Arc::new(LocalDrive::without_manifest(folder.clone()));
+    let target: Arc<dyn Drive> = Arc::new(s.folder_drive(folder.clone()));
     println!("AZDRIVE_COPY_EVERYTHING {drive_id}");
     let everything = SourceItem {
         key: String::new(),

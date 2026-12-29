@@ -170,8 +170,7 @@ pub fn env_of(platform: Platform) -> &'static [(&'static str, &'static str)] {
 /// and AzDrive can lie in the Downloads folder.
 #[must_use]
 pub fn windows_program(below_system32: &str) -> String {
-    let root = std::env::var("SystemRoot").ok().filter(|root| Path::new(root).is_absolute());
-    format!("{}\\System32\\{below_system32}", root.as_deref().unwrap_or("C:\\Windows"))
+    format!("{}\\System32\\{below_system32}", azlin_run_program::windows_folder().display())
 }
 
 /// How `shell` (the user's: `$SHELL`, `%COMSPEC%`; `None` or empty for the system's) runs

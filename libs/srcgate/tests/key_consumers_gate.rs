@@ -101,8 +101,10 @@ const DATA_PATH: &[&str] = &[
     "libs/storage/src/encrypted.rs#open_reader",
     "libs/storage/src/encrypted.rs#opened",
     "libs/storage/src/encrypted.rs#unwrap_file_key",
+    // The content of one pack, for `repack_selected`, which writes the files of a removed member into new packs. It tries the
+    // entries of the pack one after the other, so a single bad one does not keep the others under the old key (S0455).
+    "libs/storage/src/packing.rs#open_pack",
     "libs/storage/src/packing.rs#read_packed",
-    "libs/storage/src/packing.rs#repack_selected",
     "libs/storage/src/packing.rs#seal_pack",
 ];
 

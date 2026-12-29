@@ -469,7 +469,7 @@ fn the_history_and_the_alerts_survive_a_restart_of_the_app_and_nobody_is_told_tw
             s.machine(|m| m.disks[0].used_kb = m.disks[0].total_kb / 100 * 97);
         }
     }, |_, _, events| told += events.iter().filter(|e| e.notify && e.kind == EventKind::Fired).count());
-    assert_eq!(told, 2, "disk-85 and disk-95 fire, one tell each");
+    assert_eq!(told, 1, "disk-95 fires after 5 minutes and is told; disk-85 after 10 minutes, and says less about the same disk");
     let series = engine.store().len();
     let newest = engine.store().newest(srv.now());
     engine.save_into(&mut monitor);

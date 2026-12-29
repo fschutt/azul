@@ -40,6 +40,7 @@ use crate::{
     config::{Config, NetworkPages, DEFAULT_ROOT},
     edge::At,
     firstrun,
+    given::{self, Given},
     http::{self, HostSaid},
     kept::{
         self,
@@ -216,7 +217,7 @@ pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Optio
             Err(error) => return Err(NoSecrets::Why(format!("{}: {error}", file.display()))),
         };
         // What the proxy made itself is no password of a database. Of everything else that cannot be told while the configuration is damaged.
-        if held.unsure && !kept.is_empty() && !(kept.len() == 64 && kept.bytes().all(|byte| byte.is_ascii_hexdigit())) {
+        if held.unsure && !kept.is_empty() && !is_made(root, host, name, &kept) {
             return Err(NoSecrets::Why(format!("the configuration of the database of {host} is damaged, and {name} may be its password: the app does not get it (azproxy relay bind or unbind)")));
         }
         if !kept.is_empty() {
@@ -243,13 +244,28 @@ pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Optio
         }
         // A file that is not there, or that a look that was cut short left empty: a new value is written whole under a temporary name and
         // renamed in place, so no look sees half of it.
-        let fresh = crate::random::hex_token(&mut azul_crypto::rng::OsRng, 32).map_err(|failure| failure.message)?;
+        let fresh = crate::random::key_text(&mut azul_crypto::rng::OsRng).map_err(|failure| failure.message)?;
         perm::write_file(&file, fresh.as_bytes(), 0o600, true).map_err(|failure| failure.message)?;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).map_err(|error| format!("{}: {error}", file.display()))?;
         crate::peers::secrets::mark_made(root, host, name, &fresh);
         out.push((name.clone(), fresh));
     }
     if unset.is_empty() { Ok(out) } else { Err(NoSecrets::Unset(unset)) }
+}
+
+/// Whether the proxy made this value itself: it has its mark, or the form of the ones that were made before there were marks.
+fn is_made(root: &Path, host: &str, name: &str, value: &str) -> bool {
+    crate::peers::secrets::is_marked(root, host, name, value) || (value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// The mark of the secrets that a program of `site` is started with now; `None` when one is not there. The passwords that its relay gives it are
+/// no part of it: a program that has another database is started again for that ([`RelayLink::id`]).
+fn mark_of(store: &Store, host: &str, site: &Site, relay: Option<&RelayLink>) -> Option<given::Mark> {
+    let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.as_slice()).unwrap_or_default();
+    let root = store.proxy_root();
+    let held = Store::new(root).site(host).map(|site| crate::relay::store::secrets_named(&site.relay_dir())).unwrap_or_default();
+    let own: Vec<&String> = names.iter().filter(|name| relay.is_none() || (name.as_str() != "DB_PASSWORD" && !held.names.contains(*name))).collect();
+    given::Mark::of(root, host, &own)
 }
 
 /// How the line starts that says that `state/app.txt` could not be written.
@@ -469,10 +485,15 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         let outside = crate::outside::link(store, &host, version, started, crate::outside::hosts_of(site));
         let other_ways = have.is_some_and(|known| outside.as_ref().is_ok_and(|now| known.outside.is_old(&known.state, now)));
         let other_database = have.is_some_and(|known| known.relay != wanted_relay);
-        let other = other_database || other_ways;
+        let given = mark_of(store, &host, site, relay.as_ref());
+        let other_secrets = match given::look(store.proxy_root(), &host, version, given.as_ref()) {
+            Given::Old => true,
+            Given::Same | Given::NotKnown => false,
+        };
+        let other = other_database || other_ways || other_secrets;
         if other && have.is_some_and(Known::is_up) {
-            // It was started with another database, before there was one, or as a preview and is on the site now: its environment is fixed, so it
-            // starts again.
+            // It was started with another database, before there was one, with a secret that was set anew since, or as a preview and is on the site
+            // now: its environment is fixed, so it starts again.
             link.stop(&host, version).map_err(|note| format!("app runner: {note}"))?;
             done.starting = true;
             if other_database {
@@ -481,7 +502,14 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
                     shared.kept.purge();
                 });
             }
-            done.lines.push(format!("app: version {version} of {host} starts again: {} another one", if other_database { "its database is" } else { "its login for its mail and its hosts is" }));
+            let why = if other_database {
+                "its database is another one"
+            } else if other_secrets {
+                "one of its secrets is another one"
+            } else {
+                "its login for its mail and its hosts is another one"
+            };
+            done.lines.push(format!("app: version {version} of {host} starts again: {why}"));
             continue;
         }
         // A preview that goes live or gets a share worked on a copy, and a version that is a preview again worked on the folders of the site:
@@ -520,7 +548,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
                 continue;
             }
             Some("draining") => continue,
-            // With another database it is another try: the one before may be why it failed.
+            // With another database or another secret it is another try: the one before may be why it failed.
             Some("failed") if !other && have.is_some_and(|known| known.seconds < FAILED_AGAIN_SECONDS) => {
                 shared.kept.app_is(&site.root, false);
                 if *mode == AppMode::Live {
@@ -564,6 +592,8 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
             done.lines.push(format!("app: version {version} of {host} starts without a way to its mail and its hosts: {why}"));
         }
         let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone(), outside: outside.ok(), apart: *mode == AppMode::Preview && crate::deploykey::take::is_beside(site.dir()) };
+        // Before the announcement: a program that runs and has no line here never hears of a secret that is set later.
+        given::note(store.proxy_root(), &host, version, mark_of(store, &host, site, relay.as_ref()).as_ref());
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
         done.starting = true;
         done.started.push(version);

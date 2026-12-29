@@ -125,6 +125,12 @@ pub fn mark_made(root: &Path, app: &str, name: &str, value: &str) {
     let _ = perm::write_file(&mark(root, app, name), mark_text(name, value).as_bytes(), 0o600, true);
 }
 
+/// Whether azproxy marked this value of `name` as made by itself.
+#[must_use]
+pub fn is_marked(root: &Path, app: &str, name: &str, value: &str) -> bool {
+    fs::read_to_string(mark(root, app, name)).is_ok_and(|text| text.trim() == mark_text(name, value))
+}
+
 impl Secret {
     /// The secret `name` of `app`; `None` when it is not there or empty.
     #[must_use]
@@ -137,7 +143,7 @@ impl Secret {
         if value.is_empty() {
             return None;
         }
-        let ours = fs::read_to_string(mark(root, app, name)).is_ok_and(|text| text.trim() == mark_text(name, &value));
+        let ours = is_marked(root, app, name, &value);
         let made = if ours { fs::metadata(&file).and_then(|meta| meta.modified()).ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(0, |at| at.as_secs()) } else { 0 };
         Some(Secret { name: name.to_string(), value, made })
     }

@@ -119,9 +119,9 @@ fn this_shipped_process_takes_nothing_from_its_environment() {
 #[test]
 fn a_mail_takes_no_picture_from_the_home_network() {
     use azul::http::HttpReach;
-    assert_eq!(picture_reach_in(false, &env(HEADLESS_STACK)), HttpReach::PublicInternet);
-    assert_eq!(picture_reach_in(true, &env(&[])), HttpReach::PublicInternet);
-    assert_eq!(picture_reach_in(true, &env(HEADLESS_STACK)), HttpReach::Anywhere);
+    assert_eq!(picture_reach_in(false, true), HttpReach::PublicInternet);
+    assert_eq!(picture_reach_in(true, false), HttpReach::PublicInternet);
+    assert_eq!(picture_reach_in(true, true), HttpReach::Anywhere);
 }
 
 /// Which name servers say whether a mail is signed is typed by a person: a variable, which another program or a shell profile can

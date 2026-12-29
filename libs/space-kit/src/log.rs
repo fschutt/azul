@@ -464,6 +464,8 @@ impl Space {
         let (now, mut last) = (now(), 0);
         // Whoever ends a link signs it once, and once more for the files that landed in that moment.
         let mut ends = BTreeSet::new();
+        // A link to a document that is signed once more goes on with another device of whoever made it.
+        let mut made = BTreeSet::new();
         let mut out: Vec<(u64, u64, (String, String), String)> = self.with_chain(|chain, people| {
             let name = |text: &str| -> Result<String> {
                 self.svc.name_of(people, &azlin_seams::MemberId::from_bytes(id16("the audit", text)?))
@@ -487,7 +489,8 @@ impl Space {
                         ChainOp::Rekey { epoch, .. } => format!("changed the key (key {epoch})"),
                         ChainOp::LinkEnd { link, .. } => format!("ended the link {link}"),
                         ChainOp::Accept { number, gone, .. } => format!("let a log go on up to the line {number}, {}", given_up(gone)),
-                        ChainOp::Link { right, .. } => format!("made a link to a document ({right})"),
+                        ChainOp::Link { link, right, .. } if made.insert(link.clone()) => format!("made a link to a document ({right})"),
+                        ChainOp::Link { right, .. } => format!("took over a link to a document ({right}) from another device"),
                         ChainOp::Sealed { .. }
                         | ChainOp::Seen
                         | ChainOp::Arrived { .. }

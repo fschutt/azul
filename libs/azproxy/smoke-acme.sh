@@ -233,7 +233,7 @@ refused "$base/wrong-port.log" "$azproxy" cert "$host" --acme --network main --a
 has "one: the redirect listener is on port $other_redirect and the authority asks only on port 80" "$base/wrong-port.log"
 has "two: the redirect listener is on port $other_redirect and the authority asks only on port 80" "$base/wrong-port.log"
 has 'nothing was changed on any of them' "$base/wrong-port.log"
-if sudo test -e /var/lib/azproxy/acme/account.key || sudo test -e /var/lib/azproxy-two/acme/account.key; then fail "an account key was put on a server that was not ready"; fi
+if [ -n "$(sudo find /var/lib/azproxy/acme /var/lib/azproxy-two/acme -name 'account-*')" ]; then fail "an account key was put on a server that was not ready"; fi
 if sudo test -e "/var/lib/azproxy/sites/$host" || sudo test -e "/var/lib/azproxy-two/sites/$host"; then fail "a site folder was made on a server that was not ready"; fi
 
 step "the redirect on port 80"
@@ -271,19 +271,20 @@ has 'you agreed to the terms of service' "$base/cert1.log"
 has 'one: ' "$base/cert1.log"
 has 'two: ' "$base/cert1.log"
 grep -q '^Next: azproxy status --network main' <<< "$(tail -n 1 "$base/cert1.log")" || fail "the last line is not the next step: $(tail -n 1 "$base/cert1.log")"
+account="$(ls "$AZPROXY_HOME"/acme/account-main-*.key | head -n 1)"
+key_name="$(basename "$account")"
 for root in /var/lib/azproxy /var/lib/azproxy-two; do
   user="$(basename "$root")"
   sudo test -f "$root/sites/$host/tls/bundle.pem" || fail "$root has no certificate for $host"
-  test "$(sudo stat -c '%a %U' "$root/acme/account.key")" = "600 $user" || fail "the account key of $root is not mode 600 and the service user's: $(sudo stat -c '%a %U' "$root/acme/account.key")"
+  test "$(sudo stat -c '%a %U' "$root/acme/$key_name")" = "600 $user" || fail "the account key of $root is not mode 600 and the service user's: $(sudo stat -c '%a %U' "$root/acme/$key_name")"
   test "$(sudo stat -c '%a' "$root/acme")" = 700 || fail "the folder of the account key of $root is not mode 700"
   test "$(sudo stat -c '%a %U' "$root/sites/$host/tls/bundle.pem")" = "600 $user" || fail "the certificate file of $root is not mode 600 and the service user's"
 done
-account="$(ls "$AZPROXY_HOME"/acme/account-main-*.key | head -n 1)"
 test "$(stat -c %a "$account")" = 600 || fail "the account key of this computer is not mode 600"
 account_sha="$(sha_of "$account")"
-{ [ "$(sha_of /var/lib/azproxy/acme/account.key)" = "$account_sha" ] && [ "$(sha_of /var/lib/azproxy-two/acme/account.key)" = "$account_sha" ]; } || fail "the account key is not the same on this computer and on both servers"
-thumbprint="$(sudo cat /var/lib/azproxy/acme/account.thumbprint)"
-[ "$thumbprint" = "$(sudo cat /var/lib/azproxy-two/acme/account.thumbprint)" ] || fail "the thumbprint differs between the servers"
+{ [ "$(sha_of /var/lib/azproxy/acme/$key_name)" = "$account_sha" ] && [ "$(sha_of /var/lib/azproxy-two/acme/$key_name)" = "$account_sha" ]; } || fail "the account key is not the same on this computer and on both servers"
+thumbprint="$(sudo cat "/var/lib/azproxy/acme/${key_name%.key}.thumbprint")"
+[ "$thumbprint" = "$(sudo cat "/var/lib/azproxy-two/acme/${key_name%.key}.thumbprint")" ] || fail "the thumbprint differs between the servers"
 first1="$(served_after 127.0.0.1 "$host" "")"
 first2="$(served_after 127.0.0.2 "$host" "")"
 if [ -z "$first1" ] || [ -z "$first2" ]; then fail "a server shows no certificate for $host"; fi
@@ -321,7 +322,7 @@ step "a new certificate on both servers, the authority asked only at the second 
 curl -fsS -X POST -d "{\"host\":\"$host\"}" "$dns/clear-a"
 curl -fsS -X POST -d "{\"host\":\"$host\",\"addresses\":[\"127.0.0.2\"]}" "$dns/add-a"
 good "$base/cert2.log" "$azproxy" cert "$host" --acme --network main --accept-terms --acme-directory "$directory" --renew --wait 120
-{ [ "$(sha_of "$account")" = "$account_sha" ] && [ "$(sha_of /var/lib/azproxy/acme/account.key)" = "$account_sha" ] && [ "$(sha_of /var/lib/azproxy-two/acme/account.key)" = "$account_sha" ]; } || fail "the account key changed in a renewal"
+{ [ "$(sha_of "$account")" = "$account_sha" ] && [ "$(sha_of /var/lib/azproxy/acme/$key_name)" = "$account_sha" ] && [ "$(sha_of /var/lib/azproxy-two/acme/$key_name)" = "$account_sha" ]; } || fail "the account key changed in a renewal"
 second1="$(served_after 127.0.0.1 "$host" "$first1")"
 second2="$(served_after 127.0.0.2 "$host" "$first2")"
 { [ "$second1" != "$first1" ] && [ "$second2" != "$first2" ]; } || fail "a certificate did not change after --renew: $first1 -> $second1, $first2 -> $second2"
@@ -350,5 +351,5 @@ has "Next: azproxy cert HOST --acme --network main --new-account" "$base/leave.l
 has 'the account key of the certificate authority is still on two' "$base/leave.log"
 good "$base/cert4.log" "$azproxy" cert "$host" --acme --network main --accept-terms --acme-directory "$directory" --new-account --wait 120
 [ "$(sha_of "$account")" != "$account_sha" ] || fail "--new-account kept the old key"
-[ "$(sha_of /var/lib/azproxy/acme/account.key)" = "$(sha_of "$account")" ] || fail "the server that stayed has not the new key"
-[ "$(sha_of /var/lib/azproxy-two/acme/account.key)" = "$account_sha" ] || fail "the server that left was given the new key"
+[ "$(sha_of /var/lib/azproxy/acme/$key_name)" = "$(sha_of "$account")" ] || fail "the server that stayed has not the new key"
+[ "$(sha_of /var/lib/azproxy-two/acme/$key_name)" = "$account_sha" ] || fail "the server that left was given the new key"

@@ -4726,8 +4726,8 @@ pub enum DebugEvent {
     },
     /// Close the project (its stylesheets leave the builder document).
     ProjectClose {
-        /// Whether it closes although Rust code typed into a component is in no file. Without it the answer is `would_replace` with the
-        /// names of these components then, and the project stays open.
+        /// Whether it closes although the window has something that is in no file as it is now. Without it the answer is
+        /// `would_replace` with the names of that (the document, the components), and the project stays open.
         #[serde(default)]
         replace: bool,
     },

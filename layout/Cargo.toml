@@ -450,6 +450,8 @@ accesskit_consumer = "0.39"
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
 # Test only: an app's typeface, registered the way an app does it.
 azlin-fonts-calmet = { path = "../libs/fonts-calmet" }
+# Test only: a folder that no other test has.
+azlin-testroom = { path = "../libs/testroom" }
 
 [[bench]]
 name = "fast_dom_bench"

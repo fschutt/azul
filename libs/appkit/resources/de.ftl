@@ -138,6 +138,7 @@ kit-data-note = Einfache Dateien in diesem Ordner, ein Ordner pro App.
 
 ## Die Einstellungsdatei
 kit-settings-read-partly = Die Einstellungsdatei konnte nicht vollständig gelesen werden ({ $problem }).
+kit-settings-kept-beside = Die Einstellungsdatei war beschädigt und liegt jetzt unter { $name }.
 kit-settings-unreadable = Die Einstellungsdatei konnte nicht gelesen werden: { $detail }
 kit-config-broken = Die gemeinsame Einstellungsdatei ist nicht lesbar ({ $problem }). Bis sie repariert ist, baut die App keine Verbindungen auf. Die Datei wurde nicht geändert.
 kit-settings-not-saved = Die Einstellungen konnten nicht gespeichert werden: { $detail }

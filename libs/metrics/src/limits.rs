@@ -5,7 +5,7 @@
 /// The caps. Every field says what it caps and its default.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Series in one store: 2000.
+    /// Series in one store: 2000. When they are used up, a server that has fewer than another one still gets new ones.
     pub series: usize,
     /// The name of a metric, in bytes: 64.
     pub name_bytes: usize,

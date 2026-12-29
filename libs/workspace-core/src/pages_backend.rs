@@ -41,6 +41,8 @@ pub enum PagesError {
     Unreachable,
     /// The machines refused, for a reason that has its own words.
     Refused(Words),
+    /// These servers of the network did not answer, and one of them may have a site at `host`. A person decides whether that is a reason to wait.
+    MayStand { host: String, silent: Vec<String> },
     /// This build has no real backend for the call (the stand-in says so for what is not built).
     NotBuilt(&'static str),
     /// Anything else; the text is for the log.
@@ -61,7 +63,7 @@ impl PagesError {
     pub fn notes(&self) -> &[String] {
         match self {
             PagesError::Beside { notes, .. } => notes,
-            PagesError::Unreachable | PagesError::Refused(_) | PagesError::NotBuilt(_) | PagesError::Failed(_) => &[],
+            PagesError::Unreachable | PagesError::Refused(_) | PagesError::MayStand { .. } | PagesError::NotBuilt(_) | PagesError::Failed(_) => &[],
         }
     }
 
@@ -71,7 +73,7 @@ impl PagesError {
         match self {
             PagesError::Failed(text) => Some(text),
             PagesError::Beside { why, .. } => why.log_text(),
-            PagesError::Unreachable | PagesError::Refused(_) | PagesError::NotBuilt(_) => None,
+            PagesError::Unreachable | PagesError::Refused(_) | PagesError::MayStand { .. } | PagesError::NotBuilt(_) => None,
         }
     }
 
@@ -81,6 +83,7 @@ impl PagesError {
         match self {
             PagesError::Unreachable => Words::new("azworkspace-pages-backend-unreachable"),
             PagesError::Refused(words) => words.clone(),
+            PagesError::MayStand { host, silent } => Words::new("azworkspace-newsite-may-stand").arg("servers", silent.join(", ")).arg("host", host),
             PagesError::NotBuilt(what) => Words::new("azworkspace-pages-backend-not-built").arg("what", what),
             PagesError::Failed(_) => Words::new("azworkspace-pages-backend-failed"),
             PagesError::Beside { why, .. } => why.words(),

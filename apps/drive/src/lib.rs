@@ -176,6 +176,9 @@ mod delete_tests;
 /// Which actions a picker and a browsed source refuse, and what a removed drive takes with it.
 #[cfg(test)]
 mod actions_test;
+/// A link of another member in a synced folder opens, prints and sends nothing of this person's.
+#[cfg(all(test, unix))]
+mod shared_links_test;
 /// The copies of an older AzDrive that stay on the computer, and what the start says about them (X-DELTA-SYNC9-11).
 #[cfg(test)]
 mod legacy_copies_tests;
@@ -1513,6 +1516,9 @@ pub(crate) struct DriveState {
     pub drives_file: Option<PathBuf>,
     /// The data tree (the data root) the view settings are written into.
     pub settings_drive: Option<LocalDrive>,
+    /// The folders of this computer that a drive writes into. Every drive that is open on a folder has this list
+    /// ([`DriveState::shared_folders`]).
+    pub(crate) shared: azul_storage::links::SharedFolders,
     pub downloads: PathBuf,
     /// Where the caches are kept (a cloud drive's last listing, the drives' indexes):
     /// `--cache-dir`, else AzDrive's folder in the user's cache folder; `None` in a `--shot` run
@@ -2031,19 +2037,49 @@ impl DriveState {
     }
 
     /// The folder on this computer that holds `prefix` of drive `index`, for a local drive (the
-    /// scan reads it with `read_dir`); `None` for a bucket.
+    /// scan reads it with `read_dir`); `None` for a bucket, and where [`DriveState::local_item`] refuses it: the
+    /// drive, asked for the same key, then says why.
     pub fn local_dir(&self, index: usize, prefix: &str) -> Option<PathBuf> {
-        match &self.slots.get(index)?.entry.location {
-            DriveLocation::Local { root } => Some(jobs::path_in(Path::new(root), prefix)),
-            DriveLocation::S3 { .. }
-            | DriveLocation::Opendal { .. }
-            | DriveLocation::Database { .. } => None,
+        self.local_item(index, prefix).ok().flatten()
+    }
+
+    /// The path of `key` of drive `index`, for whoever opens it without the drive: a window, a printer, a browser.
+    /// `None` for a bucket.
+    ///
+    /// # Errors
+    ///
+    /// A link on the way leads out of a synced folder. Another member can have made it, and what it leads to is this person's.
+    pub(crate) fn local_item(&self, index: usize, key: &str) -> Result<Option<PathBuf>, DriveError> {
+        use azul_storage::links::{Last, Links};
+        let Some(entry) = self.slots.get(index).map(|slot| &slot.entry) else {
+            return Ok(None);
+        };
+        let DriveLocation::Local { root } = &entry.location else {
+            return Ok(None);
+        };
+        let root = Path::new(root);
+        if !key.is_empty() {
+            let links = if entry.id == DATA_ID { Links::Inside } else { Links::Own(self.shared_folders()) };
+            links.follow(root, key, Last::Followed).map_err(|why| why.into_drive(key))?;
         }
+        Ok(Some(jobs::path_in(root, key)))
     }
 
     /// The root folder of drive `index` on this computer (`None` for a bucket).
     pub fn local_root(&self, index: usize) -> Option<PathBuf> {
         self.local_dir(index, "")
+    }
+
+    /// The folders of this computer that a drive writes into, as the settings have them now. The drives that are open read the same list.
+    pub(crate) fn shared_folders(&self) -> azul_storage::links::SharedFolders {
+        self.shared.set(git_start::synced_folders(&self.settings.synced));
+        self.shared.clone()
+    }
+
+    /// A folder of this computer as a drive: the home folder, one that was added, one that files are taken from or put into. The
+    /// person's own links are followed there, and none that leads out of a synced folder.
+    pub(crate) fn folder_drive(&self, folder: impl Into<PathBuf>) -> LocalDrive {
+        LocalDrive::without_manifest(folder).beside(self.shared_folders())
     }
 
     /// Prints the selection for scripts.
@@ -2065,6 +2101,8 @@ pub(crate) fn spawn(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, j
     if let jobs::KeyringUse::Person(why) = job.keyring_use(&s.keyrings) {
         s.open_keyring(why);
     }
+    // a folder can be synced since the drives were opened that the job reads
+    s.shared.set(git_start::synced_folders(&s.settings.synced));
     s.running += 1;
     // A job a close would cut off half done is counted from here until it ends.
     let inflight = job
@@ -2097,7 +2135,14 @@ pub(crate) fn open_slot(s: &mut DriveState, index: usize) -> Option<Arc<dyn Driv
     let token_url = s.token.url.clone();
     let relay = s.token.relay.clone();
     let keyring = s.keyrings.user().clone();
+    let folder = match &s.slots.get(index)?.entry.location {
+        DriveLocation::Local { root } => Some(s.folder_drive(root)),
+        DriveLocation::S3 { .. } | DriveLocation::Opendal { .. } | DriveLocation::Database { .. } => None,
+    };
     let slot = s.slots.get_mut(index)?;
+    if slot.drive.is_none() {
+        slot.drive = folder.map(|folder| connection(Arc::new(folder)));
+    }
     slot.operator = slot.entry.operator().and_then(|id| s.keyrings.operators().get(id));
     let opened = slot.open(
         &rotated,
@@ -4728,6 +4773,7 @@ impl DriveState {
             keyring_queue: VecDeque::new(),
             drives_file,
             settings_drive,
+            shared: azul_storage::links::SharedFolders::default(),
             downloads,
             sync: Arc::new(sync_lookup::NoSync),
             cache_dir,

@@ -311,10 +311,40 @@ fn only_a_path_with_a_token_of_the_alphabet_and_at_most_128_characters_is_a_chal
 fn proxy_with_account(dir: &TempDir, thumbprint: &str) -> Store {
     let proxy = Store::new(dir.path().join("state"));
     let site = proxy.ensure_site(HOST).unwrap();
-    perm::make_private_dir(&proxy.acme_dir()).unwrap();
-    perm::write_file(&proxy.acme_thumbprint_file(), format!("{thumbprint}\n").as_bytes(), 0o600, true).unwrap();
+    keep_account(&proxy, &main_account(), "", thumbprint).unwrap();
+    use_account(&site, &main_account()).unwrap();
     perm::write_file(&site.acme_file(), settings().to_text().as_bytes(), 0o600, true).unwrap();
     proxy
+}
+
+fn main_account() -> AccountName {
+    AccountName::of("main", acme::LETS_ENCRYPT).unwrap()
+}
+
+/// The hostile act: a server of the network `other` that somebody took over asks the authority for a certificate of `a.test`, which is a site
+/// of the network `main`. The authority then asks the server that is in both networks. With one account for both it answered with the
+/// thumbprint of `other`, and the certificate was issued.
+#[test]
+fn a_server_of_two_networks_answers_for_a_site_with_the_account_of_the_network_of_that_site_only() {
+    const OTHER: &str = "ZYXWVUTSRQPONMLKJIHGFEDCBA9876543210-_abcde";
+    let dir = TempDir::new("azproxy-acme-site");
+    let proxy = proxy_with_account(&dir, THUMB);
+    // `cert b.test --acme --network other` comes later, on the same server and at the same authority.
+    let (other, second) = (AccountName::of("other", acme::LETS_ENCRYPT).unwrap(), proxy.ensure_site("b.test").unwrap());
+    keep_account(&proxy, &other, "", OTHER).unwrap();
+    use_account(&second, &other).unwrap();
+    perm::write_file(&second.acme_file(), Settings { names: vec!["www.b.test".to_string()], ..settings() }.to_text().as_bytes(), 0o600, true).unwrap();
+    let responder = Responder::new(&proxy);
+    assert_eq!(responder.answer(HOST, "tok"), Some(format!("tok.{THUMB}")));
+    assert_eq!(responder.answer("b.test", "tok"), Some(format!("tok.{OTHER}")));
+    assert_eq!(responder.answer("www.b.test", "tok"), Some(format!("tok.{OTHER}")), "a further name goes with the site that names it");
+    // A site whose account is not known gets no answer with the one that is there.
+    std::fs::remove_file(second.acme_account_name_file()).unwrap();
+    assert_eq!(responder.answer("b.test", "tok"), None);
+    for bad in ["../../link/key", "account-", "account-a/b", "account-main-x\naccount-other-x", ""] {
+        perm::write_file(&second.acme_account_name_file(), bad.as_bytes(), 0o600, true).unwrap();
+        assert_eq!(responder.answer("b.test", "tok"), None, "{bad:?}");
+    }
 }
 
 #[test]
@@ -347,7 +377,7 @@ fn a_host_that_is_no_site_with_settings_and_a_proxy_without_an_account_answer_no
     for bad in ["A.test", "a.test/..", "", "a b.test", "../a.test"] {
         assert_eq!(responder.answer(bad, "tok"), None, "{bad:?}");
     }
-    std::fs::remove_file(proxy.acme_thumbprint_file()).unwrap();
+    std::fs::remove_file(proxy.acme_thumbprint_file(&main_account())).unwrap();
     assert_eq!(responder.answer(HOST, "tok"), None, "no account key: no answer");
 }
 
@@ -356,11 +386,11 @@ fn a_thumbprint_file_that_is_damaged_gives_no_answer_and_the_answer_of_another_a
     let dir = TempDir::new("azproxy-acme-site");
     let proxy = proxy_with_account(&dir, THUMB);
     for bad in ["short", "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG\nmore", "0123456789abcdefghijklmnopqrstuvwxyzABCDEF!", "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH"] {
-        perm::write_file(&proxy.acme_thumbprint_file(), bad.as_bytes(), 0o600, true).unwrap();
+        perm::write_file(&proxy.acme_thumbprint_file(&main_account()), bad.as_bytes(), 0o600, true).unwrap();
         assert_eq!(Responder::new(&proxy).answer(HOST, "tok"), None, "{bad:?}");
     }
     let second = "ZYXWVUTSRQPONMLKJIHGFEDCBA9876543210-_abcde";
-    perm::write_file(&proxy.acme_thumbprint_file(), format!("{second}\n").as_bytes(), 0o600, true).unwrap();
+    perm::write_file(&proxy.acme_thumbprint_file(&main_account()), format!("{second}\n").as_bytes(), 0o600, true).unwrap();
     let answer = Responder::new(&proxy).answer(HOST, "tok").unwrap();
     assert_eq!(answer, format!("tok.{second}"));
     assert_ne!(answer, format!("tok.{THUMB}"), "the authority asks for the key authorization of the account that ordered: another account's thumbprint fails");
@@ -425,7 +455,7 @@ fn a_site_that_leaves_acme_keeps_its_certificate_and_loses_everything_that_renew
     let proxy = proxy_with_account(&dir, THUMB);
     let site = proxy.site(HOST).unwrap();
     crate::acme_dns::Config::cloudflare(b"tok".to_vec(), 0).unwrap().save(&site).unwrap();
-    let gone = [site.acme_file(), crate::acme_dns::file(&site), site.acme_orderer_file(), site.acme_now_file(), Request::open_file(&site), site.acme_hold_file(), site.acme_state_file()];
+    let gone = [site.acme_file(), crate::acme_dns::file(&site), site.acme_account_name_file(), site.acme_orderer_file(), site.acme_now_file(), Request::open_file(&site), site.acme_hold_file(), site.acme_state_file()];
     perm::make_private_dir(&site.tls_dir()).unwrap();
     for path in gone.iter().skip(2).chain([&site.bundle_file()]) {
         std::fs::write(path, "x").unwrap();

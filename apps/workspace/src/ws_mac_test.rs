@@ -103,6 +103,9 @@ struct State {
     holds_on: bool,
     /// An entry that goes, and an error is said all the same.
     complains: bool,
+    /// An entry that goes with an error, and from then on every question about an entry gets one too.
+    breaks_down: bool,
+    is_down: bool,
     questions: usize,
     at_dialog: AtDialog,
     /// How often the dialog of this program was answered.
@@ -186,6 +189,17 @@ impl Mac {
 
     pub(crate) fn complains(&self, complains: bool) {
         self.state().complains = complains;
+    }
+
+    /// The next removal of an entry takes it, says an error, and then the keychain answers nobody.
+    pub(crate) fn breaks_down(&self) {
+        self.state().breaks_down = true;
+    }
+
+    /// The keychain answers again.
+    pub(crate) fn is_up(&self) {
+        let mut state = self.state();
+        (state.breaks_down, state.is_down) = (false, false);
     }
 
     pub(crate) fn meanwhile(&self, does: impl FnOnce() + Send + 'static) {
@@ -282,6 +296,9 @@ impl KeyringStore for Mac {
     }
 
     fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        if self.state().is_down {
+            return Err(KeyringError::Unavailable);
+        }
         if !self.state().is_locked && self.peek(key).is_none() {
             return Ok(None);
         }
@@ -302,7 +319,12 @@ impl KeyringStore for Mac {
                 self.drop_entry(key);
             }
         }
-        if self.state().complains {
+        let mut state = self.state();
+        if state.breaks_down {
+            state.is_down = true;
+            return Err(KeyringError::Unavailable);
+        }
+        if state.complains {
             return Err(KeyringError::Failed(String::from("the note beside the key could not be removed")));
         }
         Ok(())

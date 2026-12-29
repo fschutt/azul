@@ -49,10 +49,11 @@ fn a_text_written_elsewhere_is_a_version_before_it_is_written_over() {
     let temp = Temp::new("other");
     let drive = LocalDrive::new(&temp.0);
     let first = run_job(&drive, save("", "one"));
-    assert!(matches!(first, Outcome::Saved { result: Ok(()), other_kept: false, .. }), "{first:?}");
+    assert!(matches!(&first, Outcome::Saved { result: Ok(()), elsewhere, .. } if elsewhere.is_empty()), "{first:?}");
     drive.put(KEY, b"from the phone").expect("another device's edit");
     let second = run_job(&drive, save("one", "two"));
-    assert!(matches!(second, Outcome::Saved { result: Ok(()), other_kept: true, .. }), "{second:?}");
+    // the page takes it in when others have it open
+    assert!(matches!(&second, Outcome::Saved { result: Ok(()), elsewhere, .. } if *elsewhere == ["from the phone"]), "{second:?}");
     assert_eq!(drive.get(KEY).expect("the note"), b"two");
     let kept = versions(&drive);
     assert_eq!(kept.len(), 1);
@@ -65,7 +66,7 @@ fn a_file_the_app_knows_is_written_over_without_a_version() {
     let drive = LocalDrive::new(&temp.0);
     let _ = run_job(&drive, save("", "one"));
     let second = run_job(&drive, save("one", "two"));
-    assert!(matches!(second, Outcome::Saved { result: Ok(()), other_kept: false, .. }), "{second:?}");
+    assert!(matches!(&second, Outcome::Saved { result: Ok(()), elsewhere, .. } if elsewhere.is_empty()), "{second:?}");
     assert!(versions(&drive).is_empty());
 }
 
@@ -85,7 +86,7 @@ fn two_texts_of_one_second_are_both_kept() {
     };
     job.version = Some(model::history_key("a", time));
     let saved = run_job(&drive, Job::Save(job));
-    assert!(matches!(saved, Outcome::Saved { result: Ok(()), other_kept: true, .. }), "{saved:?}");
+    assert!(matches!(&saved, Outcome::Saved { result: Ok(()), elsewhere, .. } if elsewhere.len() == 1), "{saved:?}");
     let mut texts: Vec<Vec<u8>> = versions(&drive).iter().map(|v| drive.get(&v.key).expect("a version")).collect();
     texts.sort();
     assert_eq!(texts, [b"an older version".to_vec(), b"from the phone".to_vec(), b"two".to_vec()]);
@@ -104,7 +105,7 @@ fn a_moved_page_keeps_the_text_written_elsewhere_at_its_old_place() {
     job.key = "notes/Home/a.md".to_string();
     job.old_key = Some(KEY.to_string());
     let saved = run_job(&drive, Job::Save(job));
-    assert!(matches!(saved, Outcome::Saved { result: Ok(()), other_kept: true, .. }), "{saved:?}");
+    assert!(matches!(&saved, Outcome::Saved { result: Ok(()), elsewhere, .. } if elsewhere.len() == 1), "{saved:?}");
     assert_eq!(drive.get(&versions(&drive)[0].key).expect("the version"), b"from the phone");
     assert_eq!(drive.get("notes/Home/a.md").expect("the page"), b"two");
     assert!(drive.get(KEY).is_err());
@@ -124,7 +125,7 @@ fn a_page_moved_onto_another_devices_copy_keeps_that_text() {
     job.key = "notes/Home/a.md".to_string();
     job.old_key = Some(KEY.to_string());
     let saved = run_job(&drive, Job::Save(job));
-    assert!(matches!(saved, Outcome::Saved { result: Ok(()), other_kept: true, .. }), "{saved:?}");
+    assert!(matches!(&saved, Outcome::Saved { result: Ok(()), elsewhere, .. } if elsewhere.len() == 1), "{saved:?}");
     assert_eq!(drive.get("notes/Home/a.md").expect("the note"), b"two");
     assert!(drive.get(KEY).is_err());
     assert_eq!(drive.get(&versions(&drive)[0].key).expect("the version"), b"moved on the phone");
@@ -145,7 +146,7 @@ fn a_page_whose_version_was_not_written_is_written_all_the_same() {
     let saved = run_job(&drive, Job::Save(job));
     assert!(matches!(saved, Outcome::Saved { result: Err(_), written: true, .. }), "{saved:?}");
     let next = run_job(&drive, save("one", "two"));
-    assert!(matches!(next, Outcome::Saved { result: Ok(()), other_kept: false, .. }), "{next:?}");
+    assert!(matches!(&next, Outcome::Saved { result: Ok(()), elsewhere, .. } if elsewhere.is_empty()), "{next:?}");
 }
 
 /// Another device writes a page while its notebook moves: what it wrote is at the new place.
@@ -223,7 +224,8 @@ fn a_file_that_only_says_now_from_which_text_it_was_made_is_no_text_of_another_d
     drive.put(KEY, markdown::with_mark(&page("teh page"), mark).as_bytes()).expect("the page");
     let saved = run_job(&drive, save(&page("teh page"), &page("the page")));
     let wanted = markdown::with_mark(&page("the page"), mark);
-    let Outcome::Saved { result: Ok(()), other_kept: false, text, .. } = &saved else { panic!("{saved:?}") };
+    let Outcome::Saved { result: Ok(()), elsewhere, text, .. } = &saved else { panic!("{saved:?}") };
+    assert!(elsewhere.is_empty(), "{saved:?}");
     assert_eq!((text, drive.get(KEY).expect("the page")), (&wanted, wanted.clone().into_bytes()));
     assert!(versions(&drive).is_empty());
 }
@@ -238,7 +240,7 @@ fn a_page_that_is_written_together_here_keeps_its_own_mark() {
     drive.put(KEY, markdown::with_mark(&page("teh page"), mark("a")).as_bytes()).expect("the page");
     let wanted = markdown::with_mark(&page("the page"), mark("b"));
     let saved = run_job(&drive, save(&page("teh page"), &wanted));
-    assert!(matches!(&saved, Outcome::Saved { result: Ok(()), other_kept: false, text, .. } if *text == wanted), "{saved:?}");
+    assert!(matches!(&saved, Outcome::Saved { result: Ok(()), elsewhere, text, .. } if *text == wanted && elsewhere.is_empty()), "{saved:?}");
     assert_eq!(drive.get(KEY).expect("the page"), wanted.into_bytes());
     assert!(versions(&drive).is_empty());
 }

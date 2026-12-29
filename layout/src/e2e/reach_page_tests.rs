@@ -10,6 +10,7 @@ use std::{
 
 use azul_core::{dom::Dom, refany::RefAny, styled_dom::StyledDom, xml::ComponentMap};
 use azul_layout::callbacks::CallbackChange;
+use azul_testroom::Room;
 use serde_json::{json, Value};
 
 use super::Runner;
@@ -23,6 +24,8 @@ use crate::{
 
 /// The window of `AzBuilder`, with the project `dir/project` open and the person's file `dir/home/.zshrc` beside it.
 struct Editor {
+    _room: Room,
+    /// The room's folder, without a link in its path.
     dir: PathBuf,
     runner: Runner,
     session: E2eSession,
@@ -33,10 +36,9 @@ const ZSHRC: &str = "alias ll='ls -l'\n";
 
 impl Editor {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("azul-reach-page-{name}-{}", std::process::id()));
-        drop(std::fs::remove_dir_all(&dir));
-        std::fs::create_dir_all(dir.join("home")).expect("a folder for the test");
-        let dir = dir.canonicalize().expect("it is there");
+        let room = Room::new(name);
+        std::fs::create_dir(room.join("home")).expect("a folder for the test");
+        let dir = room.canonicalize().expect("it is there");
         std::fs::write(dir.join("home/.zshrc"), ZSHRC).expect("a file of the person");
         let mut dom = Dom::create_body();
         let (css, _) = azul_css::parser2::new_from_str("body { background: white; }");
@@ -44,7 +46,7 @@ impl Editor {
         let mut runner = Runner::new(200.0, 100.0, 96, false);
         runner.layout_window.set_settings(LayoutSettings::default());
         runner.layout(styled_dom, true);
-        let mut editor = Self { dir, runner, session: E2eSession::new(), changes: Arc::new(Mutex::new(Vec::new())) };
+        let mut editor = Self { _room: room, dir, runner, session: E2eSession::new(), changes: Arc::new(Mutex::new(Vec::new())) };
         let project = text(&editor.dir.join("project"));
         editor.ask(AskedBy::Person, json!({ "op": "project_open", "path": project, "create": true })).expect("a person opens a folder");
         editor

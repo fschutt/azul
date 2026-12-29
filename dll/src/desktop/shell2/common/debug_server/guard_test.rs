@@ -111,6 +111,12 @@ fn the_address_with_the_key_is_answered_with_the_same_address_without_it() {
     let target = format!("/debugger.js?a=1&key={KEY}&b=2");
     let text = request(&format!("GET {target} HTTP/1.1"), &["Host: 127.0.0.1:41000"], "");
     assert_eq!(guard.judge("GET", &target, &text), Access::Enter { to: "/debugger.js?a=1&b=2".to_string() });
+    // the person closed the tab and opens the link again: the browser still has the cookie, and gets the page, not an answer to `/?key=`
+    let target = format!("/?key={KEY}");
+    let cookie = guard.set_cookie().expect("a guard with a key");
+    let cookie = format!("Cookie: {}", cookie.split(';').next().expect("the pair"));
+    let text = request(&format!("GET {target} HTTP/1.1"), &["Host: 127.0.0.1:41000", &cookie], "");
+    assert_eq!(guard.judge("GET", &target, &text), Access::Enter { to: "/".to_string() });
     // only a GET trades the key in its address for the cookie: a POST must already hold it
     let target = format!("/?key={KEY}");
     let text = request(&format!("POST {target} HTTP/1.1"), &["Host: 127.0.0.1:41000"], "{}");

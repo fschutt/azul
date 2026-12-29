@@ -1382,14 +1382,14 @@ fn test_ca_in(hooks: bool, var: &dyn Fn(&str) -> Option<String>) -> Option<PathB
 /// Which servers the pictures, fonts and style sheets of a mail are fetched from: those of the public internet. The sender wrote the
 /// addresses, and `http://192.168.1.1/restart` would send the reader's computer to the router in the reader's home.
 pub(crate) fn picture_reach() -> azul::http::HttpReach {
-    picture_reach_in(cfg!(feature = "test-hooks"), &|name| std::env::var(name).ok())
+    picture_reach_in(cfg!(feature = "test-hooks"), azul_appkit::headless::is_headless())
 }
 
-/// [`picture_reach`] for a build that has the test hooks (`hooks`) or not, in the environment `var` reads: a headless run of a TEST
-/// build also takes pictures from this computer, where the web server of the test stands.
-fn picture_reach_in(hooks: bool, var: &dyn Fn(&str) -> Option<String>) -> azul::http::HttpReach {
+/// [`picture_reach`] for a build that has the test hooks (`hooks`) or not, and a run without a window (`headless`) or with one: a
+/// headless run of a TEST build also takes pictures from this computer, where the web server of the test stands.
+fn picture_reach_in(hooks: bool, headless: bool) -> azul::http::HttpReach {
     use azul::http::HttpReach;
-    if hooks && var("AZ_BACKEND").as_deref() == Some("headless") {
+    if hooks && headless {
         HttpReach::Anywhere
     } else {
         HttpReach::PublicInternet

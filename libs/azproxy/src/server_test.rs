@@ -565,8 +565,9 @@ mod https {
         proxy.ensure_site("shop.test").unwrap();
         perm::write_file(&site.acme_file(), b"azproxy-acme 1\n", 0o600, true).unwrap();
         if let Some(thumbprint) = thumbprint {
-            perm::make_private_dir(&proxy.acme_dir()).unwrap();
-            perm::write_file(&proxy.acme_thumbprint_file(), format!("{thumbprint}\n").as_bytes(), 0o600, true).unwrap();
+            let account = crate::acme::AccountName::of("main", crate::acme::LETS_ENCRYPT).unwrap();
+            crate::acme_site::keep_account(&proxy, &account, "", thumbprint).unwrap();
+            crate::acme_site::use_account(&site, &account).unwrap();
         }
         (proxy, sites_with(&[("example.test", Arc::new(Shared::new(None))), ("shop.test", Arc::new(Shared::new(None)))]))
     }

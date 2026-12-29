@@ -6,11 +6,19 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    time::Duration,
 };
+
+use azlin_run_program::{Cap, End, Env, NotStarted, Output, Program, Ran, Run, Time, NETWORK, SYSTEM};
 
 /// The most bytes of a `rust-toolchain.toml`.
 const LARGEST: u64 = 64 << 10;
+/// The most bytes of an answer. `cargo metadata` prints some megabytes for a large workspace.
+const LARGEST_ANSWER: usize = 256 << 20;
+/// rustup can fetch the toolchain first.
+const LIMIT: Duration = Duration::from_secs(600);
+/// Where cargo and rustup keep their files, and the toolchain that the person chose for this terminal.
+static OF_RUST: [&str; 3] = ["CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"];
 static FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
 
 /// The toolchain that a folder asks for.
@@ -43,20 +51,20 @@ impl Rust {
         Ok(Rust { cargo: program("CARGO", "cargo"), rustc: program("RUSTC", "rustc"), pinned, here: here.to_path_buf() })
     }
 
-    fn start(&self, program: &Path, args: &[&str]) -> std::io::Result<Output> {
-        let mut command = Command::new(program);
-        command.args(args).current_dir(of_the_system()).stdin(Stdio::null());
-        if let Pinned::Named(name) = &self.pinned {
-            command.env("RUSTUP_TOOLCHAIN", name);
-        }
-        command.output()
+    fn start(&self, program: &Path, args: &[&str]) -> Result<Ran, NotStarted> {
+        let program = if program.components().count() > 1 { Program::file(std::path::absolute(program).unwrap_or_else(|_| program.to_path_buf())) } else { Program::OnPath(program.display().to_string().into()) };
+        let run = Run::new(program, args, Env::ours(&[SYSTEM, NETWORK, &OF_RUST]), Time::AtMost(LIMIT)).folder(of_the_system()).out(Output::Kept(Cap::first(LARGEST_ANSWER).ends_over()));
+        let run = match &self.pinned {
+            Pinned::Named(name) => run.variable("RUSTUP_TOOLCHAIN", name),
+            Pinned::Nowhere => run,
+        };
+        run.run()
     }
 
     /// What rustc prints for these arguments.
     pub fn rustc(&self, args: &[&str]) -> Result<String, String> {
-        let shown = self.rustc.display();
-        let out = self.start(&self.rustc, args).map_err(|e| format!("{shown}: {e}"))?;
-        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(format!("{shown} {}: failed", args.join(" "))) }
+        let ran = self.start(&self.rustc, args).map_err(|why| why.to_string())?;
+        if ran.went_well() { Ok(ran.out.text().into_owned()) } else { Err(format!("{} {} {}", self.rustc.display(), args.join(" "), ran.end)) }
     }
 
     /// The answer of `cargo metadata` about the package or the workspace of the folder.
@@ -64,23 +72,21 @@ impl Rust {
         let shown = self.cargo.display().to_string();
         let manifest = self.here.ancestors().map(|folder| folder.join("Cargo.toml")).find(|file| file.is_file()).ok_or_else(|| format!("--graph: no Cargo.toml in {} or in a folder above it", self.here.display()))?;
         let manifest = manifest.to_str().ok_or_else(|| format!("--graph: {}: the path is not text", manifest.display()))?;
-        let out = self
+        let ran = self
             .start(&self.cargo, &["metadata", "--offline", "--format-version", "1", "--manifest-path", manifest])
             .map_err(|e| format!("--graph runs {shown} metadata and {shown} did not start ({e}); `azci cache pull --lock FILE` reads the packages of a Cargo.lock instead"))?;
-        if !out.status.success() {
-            return Err(crate::cache_pull::graph_failure(&shown, &String::from_utf8_lossy(&out.stderr)));
+        match ran.end {
+            End::Code(0) => Ok(ran.out.text().into_owned()),
+            End::Code(_) => Err(crate::cache_pull::graph_failure(&shown, &ran.err.text())),
+            // it says nothing about the packages when somebody else ended it
+            End::Signal(_) | End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => Err(format!("--graph: {shown} metadata {}", ran.end)),
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 }
 
 /// A folder where only the administrator writes, and with it every folder above it.
 fn of_the_system() -> PathBuf {
-    if cfg!(windows) {
-        std::env::var_os("SystemRoot").map(PathBuf::from).filter(|folder| folder.is_absolute()).unwrap_or_else(|| PathBuf::from("C:\\Windows"))
-    } else {
-        PathBuf::from("/")
-    }
+    if cfg!(windows) { azlin_run_program::windows_folder() } else { PathBuf::from("/") }
 }
 
 /// Reads the file that rustup would read for the folder `here`: the first one there or above it.

@@ -126,7 +126,7 @@ fn choice(app: &RefAny, label: &str, id: &str, lines: &[(String, VmAct)], select
         .with_on_choice_change(RefAny::new(ChoiceRef { app: app.clone(), acts }), on_choice as DropDownOnChoiceChangeCallbackType)
         .dom()
         .with_id(id);
-    pieces::column("gap: 3px; min-width: 160px; flex-grow: 1;", vec![pieces::block("font-size: 12px;", pieces::text(t(label))), menu])
+    crate::ws_look::labelled(label, menu, "gap: 3px; min-width: 160px; flex-grow: 1;")
 }
 
 // ---- 1: the vendors ----

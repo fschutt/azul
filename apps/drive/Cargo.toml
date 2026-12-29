@@ -45,6 +45,8 @@ azlin-search-index = { path = "../../libs/search-index" }
 # can come from somebody else: this crate starts no program that it names, and never talks to a remote. The switch itself runs `git switch` in the
 # command bar.
 azlin-foreign-folder = { path = "../../libs/foreign-folder", features = ["changes"] }
+# The folder of Windows itself, for the programs of Windows that are started with their full path.
+azlin-run-program = { path = "../../libs/run-program" }
 # The repository's page: the forge's views of the open folder's remote (azlin-forge-ui's place) over the accounts, the
 # keyring and the doors of azlin-forge. The words of the views are azlin-forge-ui's own, joined to AzDrive's (l10n.rs).
 azlin-forge = { path = "../../libs/forge" }

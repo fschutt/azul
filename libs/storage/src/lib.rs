@@ -85,6 +85,8 @@ pub mod keyring;
 pub mod keyring_places;
 /// Named maximums for numbers somebody else wrote: what an object may weigh before it is read.
 pub mod limits;
+/// Which symbolic links a folder on this computer is read and written through.
+pub mod links;
 pub mod local;
 /// Locks every process of this user shares: the OS's own file lock, dropped with its process.
 pub mod lock;

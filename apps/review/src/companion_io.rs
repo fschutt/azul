@@ -7,7 +7,7 @@
 //! Thread given a job, a write-back with the answer in an `Option` that the UI thread takes out whole).
 
 use std::{
-    io::{Read as _, Write as _},
+    io::Read as _,
     path::{Path, PathBuf},
 };
 
@@ -15,6 +15,7 @@ use azul::{
     callbacks::{CallbackInfo, RefAny, WriteBackCallbackType},
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
 };
+use azul_storage::durable;
 
 use crate::companion_store::MAX_FILE_BYTES;
 
@@ -49,8 +50,8 @@ pub fn look(path: &Path) -> Loaded {
     }
 }
 
-/// Writes `bytes` to `path` for the user only: the folder is made if need be, the bytes go to a file of their own beside it and that
-/// is renamed over `path`.
+/// Writes `bytes` to `path` for the user only: the folder is made if need be, the bytes go to a new file beside it and that is renamed
+/// over `path`.
 ///
 /// # Errors
 /// What the file system said, or that the bytes are longer than the companion's file may be.
@@ -58,45 +59,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(format!("the companion's file would be {} bytes: more than the {MAX_FILE_BYTES} it may be", bytes.len()));
     }
-    if let Some(dir) = path.parent() {
-        make_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("companion");
-    let beside = path.with_file_name(format!(".{name}.tmp"));
-    let written = open_private(&beside).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()
-    });
-    if let Err(e) = written {
-        let _gone = std::fs::remove_file(&beside);
-        return Err(format!("{}: {e}", beside.display()));
-    }
-    std::fs::rename(&beside, path).map_err(|e| {
-        let _gone = std::fs::remove_file(&beside);
-        format!("{}: {e}", path.display())
-    })
-}
-
-#[cfg(unix)]
-fn make_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
-}
-
-#[cfg(not(unix))]
-fn make_private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)
-}
-
-#[cfg(unix)]
-fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)
-}
-
-#[cfg(not(unix))]
-fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path)
+    durable::replace(path, bytes, durable::Mode::Private).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 // ---- the Threads
