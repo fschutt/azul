@@ -4,7 +4,7 @@
 //! (`\\files\team\a.ico`), Windows signs in there by itself, and that computer gets what it needs to guess the password. Everybody who writes to a shared
 //! drive could put such a file on the computers of the others. So a sync looks into a shortcut of somebody else before it writes it to the disk.
 
-use std::fmt;
+use std::{fmt, net::Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 
@@ -177,8 +177,9 @@ pub fn leads(kind: Kind, bytes: &[u8], ours: &FileServers) -> Leads {
     let texts = [narrow(bytes), wide(bytes), wide(bytes.get(1..).unwrap_or_default())];
     let found = texts.iter().find_map(|text| match kind {
         Kind::Link | Kind::Xml => first_host(kind, text, ours),
-        // A page in the web is opened by a browser, and its address may have `//` anywhere
-        Kind::Lines => text.lines().filter(|line| !is_web_address(line)).find_map(|line| first_host(kind, line, ours)),
+        // A page in the web is opened by a browser, and its address may have `//` anywhere. It ends at each control character: nobody knows
+        // which of them end a line for Windows, and what comes after one is looked at too.
+        Kind::Lines => text.split(char::is_control).filter(|line| !is_web_address(line)).find_map(|line| first_host(kind, line, ours)),
     });
     found.map_or(Leads::Here, Leads::To)
 }
@@ -234,7 +235,8 @@ fn first_host(kind: Kind, text: &str, ours: &FileServers) -> Option<String> {
 }
 
 fn is_this_computer(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost") || host.starts_with("127.")
+    // `127.example.org` is a name, and whoever owns it says which computer it is
+    host.eq_ignore_ascii_case("localhost") || host.parse::<Ipv4Addr>().is_ok_and(|address| address.is_loopback())
 }
 
 /// The computer that a way names where the separators `run` stand between `before` and `after`.

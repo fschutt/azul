@@ -125,14 +125,14 @@ pub(crate) struct Inner {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Work {
     /// To put back on the drive what is damaged or gone in the list of the members.
-    MendMembers,
+    FixMembers,
     /// The same in the signed entries of a space: its members and keys.
-    MendSpace {
+    FixSpace {
         /// The space.
         space: String,
     },
     /// The same in a log.
-    MendLog {
+    FixLog {
         /// The space.
         space: String,
         /// The log.
@@ -587,7 +587,7 @@ impl Service {
             return Err(denied("this device is still in the account"));
         }
         // If the list has two histories, the device may still be a member in the other one, so it keeps its keys until an owner has decided.
-        people.is_mended()?;
+        people.is_fixed()?;
         if people.is_forked() {
             return Err(conflict(String::from("the list of the account, which has two histories")));
         }
@@ -667,7 +667,7 @@ impl Service {
 
     fn over(host: Host, me: Me, people: People) -> Result<Service> {
         let service = Service { inner: Arc::new(Inner { host, me, people: Mutex::new(people), checked: Mutex::new(None), unfinished: Mutex::default() }) };
-        service.inner.note(Work::MendMembers, &service.inner.lock().is_mended());
+        service.inner.note(Work::FixMembers, &service.inner.lock().is_fixed());
         service.inner.remember_people()?;
         Ok(service)
     }
@@ -1472,7 +1472,7 @@ impl Inner {
             if people.refresh(self.host.drive.as_ref())? {
                 self.remember(&people)?;
             }
-            self.note(Work::MendMembers, &people.is_mended());
+            self.note(Work::FixMembers, &people.is_fixed());
             *checked = Some(Instant::now());
         }
         if !people.is_active(&self.me.keys.id, people.next) {

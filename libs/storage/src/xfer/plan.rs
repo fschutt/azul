@@ -10,6 +10,7 @@
 
 use super::{
     names::{copy_folder_name, copy_name},
+    repositories::{self, Coming, Stays},
     site::{overlap, Overlap, Site},
     targets::{volume_of, Claim, TargetSet},
 };
@@ -93,6 +94,10 @@ pub struct Plan {
     /// `(source key, why)`. The run lists each as a failure; nothing is made at the target for
     /// them and a move leaves them where they are (X-DELTA-AZDRIVE-FILES-32).
     pub refused: Vec<(String, String)>,
+    /// The git repositories that come from a drive ([`super::repositories`]). `HEAD` of each is after its other files.
+    pub repositories: Vec<Coming>,
+    /// What of a git repository stays on the drive.
+    pub stays: Vec<Stays>,
 }
 
 impl Plan {
@@ -166,6 +171,7 @@ impl Plan {
             && self.folders.is_empty()
             && self.moves.is_empty()
             && self.refused.is_empty()
+            && self.stays.is_empty()
     }
 }
 
@@ -602,6 +608,9 @@ pub fn plan(
             let landed = add_file(&mut plan, &mut targets, &item.key, &wanted, size, None)?;
             plan.tops.push(landed);
         }
+    }
+    if on_disk && items.iter().any(|item| source.local_path(&item.key).is_none()) {
+        repositories::only_data(&mut plan, source, target)?;
     }
     // The name "Keep both" gives each conflict is looked for last, when every name of the plan is
     // reserved: it never takes the name of a file of the batch (AZ X-AR5a-11).

@@ -133,7 +133,7 @@ fn the_old_recovery_code_opens_the_space_again() {
     let same = lab.people().head == phone.inner.people_now().unwrap().head;
     assert!(
         !opens(&old) && opens(&new) && stays,
-        "key {epoch}: opens with the old code {}, with the new one {}; the owner's computer mends the file {is_right}, it stays so {stays}; both have the same hash {same}",
+        "key {epoch}: opens with the old code {}, with the new one {}; the owner's computer fixes the file {is_right}, it stays so {stays}; both have the same hash {same}",
         opens(&old),
         opens(&new)
     );

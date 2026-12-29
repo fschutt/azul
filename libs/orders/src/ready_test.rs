@@ -7,8 +7,8 @@ use crate::{
     frame::Facts,
     send::Login,
     testing::keys,
-    testkit::{wire, Line, Toy, Wire},
-    ClaimNo,
+    testkit::{wire, Line, Program, Toy, Wire},
+    ClaimNo, Unsure,
 };
 
 /// Why the app has no program.
@@ -69,10 +69,85 @@ fn an_older_program_is_replaced_and_a_newer_one_stays() {
     // the answer about the new program goes through the same wire, so here it is as old as the one before
     wire.version.set(Toy::VERSION - 1);
     wire.bed.put("/usr/local/bin/toy", "an old program");
-    let facts = |orders| Facts { name: "toy".into(), orders, version: "0.0.2".into(), sha384: Digest::of(b"the new program") };
-    *wire.bed.machine.says.borrow_mut() = Ok(facts(Toy::VERSION));
+    *wire.bed.machine.file.borrow_mut() = b"an old program".to_vec();
+    *wire.bed.machine.says.borrow_mut() = Ok(facts(b"the new program"));
     assert_eq!(run(&wire, &keys, Some(known)), Ready::FileOlder { have: Toy::VERSION - 1 });
     assert_eq!(wire.bed.text("/usr/local/bin/toy"), "the new program");
+}
+
+fn facts(file: &[u8]) -> Facts {
+    Facts { name: "toy".into(), orders: Toy::VERSION, version: Toy::RELEASE, sha384: Digest::of(file) }
+}
+
+/// A correction in the program that changes no order.
+#[test]
+fn an_older_version_with_the_same_orders_is_replaced_too() {
+    let (wire, keys) = (wire("ready-release"), keys());
+    let (known, _) = takes(run(&wire, &keys, None));
+    let older = Release::read("0.0.1").unwrap();
+    let put = |text: &str| {
+        wire.used();
+        wire.release.set(older);
+        wire.bed.put("/usr/local/bin/toy", text);
+        *wire.bed.machine.file.borrow_mut() = text.as_bytes().to_vec();
+        *wire.bed.machine.says.borrow_mut() = Ok(facts(b"the new program"));
+    };
+    put("an old program");
+    let (known, came) = takes(run(&wire, &keys, Some(known)));
+    assert_eq!((came, wire.used()), (Came::Replaced, ["order", "-sm", "order"].map(str::to_string).to_vec()));
+    assert_eq!(wire.bed.text("/usr/local/bin/toy"), "the new program");
+
+    // the source has nothing newer yet: the same file does not go over the line again, and the machine takes orders
+    put("the new program");
+    let (known, came) = takes(run(&wire, &keys, Some(known)));
+    assert_eq!((came, wire.used()), (Came::Older { version: older }, ["order", "-sm"].map(str::to_string).to_vec()));
+
+    // the source cannot be reached
+    put("an old program");
+    let sender = Sender { way: &wire, login: Login::Root, keys: &keys };
+    let none = |_| Err::<Vec<u8>, NoFile>("no network");
+    let (known, came) = takes(ready::<Toy, _, _>(&sender, Some(known), &none, &mut OsRng));
+    assert_eq!(came, Came::Older { version: older });
+
+    // a newer one stays as it is
+    wire.release.set(Release::read("0.1.0").unwrap());
+    wire.used();
+    let (known, came) = takes(run(&wire, &keys, Some(known)));
+    assert_eq!((came, wire.used()), (Came::WasThere, vec!["order".to_string()]));
+
+    // with other orders the old one cannot go on
+    wire.version.set(Toy::VERSION - 1);
+    assert_eq!(ready::<Toy, _, _>(&sender, Some(known), &none, &mut OsRng), Ready::NoFile("no network"));
+}
+
+/// Somebody who signs in as another user than root starts the program through `sudo`, and `sudo` ends with 1 when there is none.
+#[test]
+fn a_machine_without_the_program_gets_it_also_through_sudo() {
+    let (wire, keys) = (wire("ready-sudo"), keys());
+    let sender = Sender { way: &wire, login: Login::Sudo, keys: &keys };
+    let file = |_| Ok::<_, NoFile>(b"the new program".to_vec());
+    let (known, _) = takes(ready::<Toy, _, _>(&sender, None, &file, &mut OsRng));
+    wire.used();
+    wire.program.set(Program::Missing);
+    let (known, came) = takes(ready::<Toy, _, _>(&sender, Some(known), &file, &mut OsRng));
+    assert_eq!(came, Came::WasThere, "the owner is still written down there");
+    assert_eq!(wire.used(), ["order", "missing", "-sm", "copy", "claim", "order", "order"]);
+
+    // it is there and does not answer: that says nothing about what it did, and nothing is copied over it
+    wire.program.set(Program::Mute);
+    assert_eq!(ready::<Toy, _, _>(&sender, Some(known), &file, &mut OsRng), Ready::NotLooked(Sent::Ended(Ended::NotKnown(Unsure::NoAnswer))));
+    assert_eq!(wire.used(), ["order", "missing"]);
+}
+
+#[test]
+fn a_version_is_three_numbers() {
+    let read = Release::read;
+    assert!(read("0.10.0") > read("0.9.12") && read("1.0.0") > read("0.99.99"));
+    assert_eq!(read("999999999.0.1").unwrap().to_string(), "999999999.0.1");
+    for bad in ["", "1", "1.2", "1.2.3.4", "1..3", ".1.2", "1.2.", "1.2.3-beta", "1.2.x", " 1.2.3", "+1.2.3", "9999999999.0.0"] {
+        assert_eq!(read(bad), None, "{bad}");
+        assert!(serde_json::from_value::<Release>(bad.into()).is_err(), "{bad}");
+    }
 }
 
 #[test]

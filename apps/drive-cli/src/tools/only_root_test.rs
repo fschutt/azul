@@ -17,6 +17,10 @@ fn disk(dir: &TestDir) -> Platform {
         fs::create_dir_all(root_dir.join(folder)).unwrap();
     }
     fs::write(root_dir.join("usr/bin/azdrive"), b"").unwrap();
+    // the modes of a real disk, whatever the umask of the user is
+    for path in ["", "usr", "usr/bin", "usr/bin/azdrive", "usr/local", "usr/local/bin", "home", "home/ada", "home/ada/bin"] {
+        fs::set_permissions(root_dir.join(path), fs::Permissions::from_mode(0o755)).unwrap();
+    }
     symlink("usr/bin", root_dir.join("bin")).unwrap();
     Platform { os: Os::Linux, root: RootIs::owner_of(&root_dir), root_dir, exe: Path::new("/usr/bin/azdrive").to_path_buf() }
 }

@@ -385,6 +385,11 @@ fn replacing_records_does_not_move_the_mail_and_moving_it_keeps_who_sends() {
     assert!(old.iter().all(|record| memory.records.lock().unwrap().contains(record)), "the mail still arrives where it did");
     assert!(report.written.held.contains(&"MX example.org".to_string()) && !report.written.created.iter().any(|label| label.starts_with("CNAME") || label.contains("_dmarc")), "{report:?}");
     assert!(report.written.created.contains(&"A mail.example.org".to_string()), "our server can be made ready");
+    // the move was agreed and its write did not get through: what is in the way is named, and still nothing of the mail is changed
+    let again = ProviderWriter { api: &memory, in_the_way: InTheWay::LeaveAndMoveMail }.write(&wanted()).unwrap().written;
+    assert!(old.iter().all(|record| memory.records.lock().unwrap().contains(record)) && again.replaced.is_empty());
+    assert!(again.conflicts.contains(&"MX example.org".to_string()) && !again.held.contains(&"MX example.org".to_string()), "{again:?}");
+    assert!(!again.created.iter().any(|label| label.starts_with("CNAME") || label.contains("_dmarc")), "{again:?}");
     let moved = ProviderWriter { api: &memory, in_the_way: InTheWay::ReplaceAndMoveMail }.write(&wanted()).unwrap();
     assert!(moved.written.held.is_empty() && moved.written.conflicts.is_empty(), "{moved:?}");
     let records = memory.records.lock().unwrap();

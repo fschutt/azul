@@ -37,8 +37,12 @@ impl Bed {
 
     /// Lays our `config` into the folder.
     fn with_ours(self, folder: &str) -> Bed {
+        self.with_config(folder, &Layout::default().text())
+    }
+
+    fn with_config(self, folder: &str, text: &str) -> Bed {
         std::fs::create_dir_all(self.folder.path().join(folder)).unwrap();
-        std::fs::write(self.folder.path().join(folder).join("config"), Layout::default().text()).unwrap();
+        std::fs::write(self.folder.path().join(folder).join("config"), text).unwrap();
         self
     }
 
@@ -90,6 +94,27 @@ fn settings_that_lie_here_already_get_no_data() {
     for here in [["b", "b/hooks", "b/hooks/post-update"].as_slice(), &["b", "b/config"], &["b/objects", "b/objects/info/alternates"], &["b/objects/x", "b/refs/y"]] {
         let (stay, rows) = Bed::new(here, &["b/HEAD", "b/objects/x", "b/refs/heads/main"]).files(vec![down("b/HEAD"), down("b/refs/heads/main"), down("c.txt")]);
         assert_eq!((stay, rows), (vec![down("c.txt")], told(Code::RepositoryHeld, "b")), "{here:?}");
+    }
+}
+
+/// A pass that was stopped has written our `config`. Every other one came as an ordinary file, also one with our first line.
+#[test]
+fn only_our_whole_config_lets_the_data_come() {
+    let ours = Layout::default().text();
+    let foreign = format!("{ours}\tfsmonitor = touch started\n");
+    for (config, comes) in [(&ours, true), (&foreign, false)] {
+        // without `objects` the folder is no repository, and nothing in it is held
+        let bed = Bed::new(&["b", "b/config"], &["b/HEAD", "b/objects/x", "b/refs/heads/main"]).with_config("b", config).knows(&["b/objects/x", "b/refs/heads/main"]);
+        let (stay, rows) = bed.files(vec![down("b/HEAD")]);
+        let want = if comes { (vec![down("b/HEAD")], Vec::new()) } else { (Vec::new(), told(Code::RepositoryHeld, "b")) };
+        assert_eq!((stay, rows), want, "{config}");
+        // the same for one file that is opened from the cloud
+        let tree = Root::open(bed.folder.path()).unwrap();
+        let fetch = |_: &str, _: &RemoteFile| Ok(bed.config.as_bytes().to_vec());
+        let mut places = Places::new(&tree, bed.here.clone(), &bed.there, &fetch);
+        let opened = places.open_one("b/HEAD", &names::Policy::here(names::Volume::default()), &bed.base);
+        assert_eq!(opened.is_ok(), comes, "{config}: {opened:?}");
+        assert_eq!(&std::fs::read_to_string(bed.folder.path().join("b/config")).unwrap(), config);
     }
 }
 

@@ -1,4 +1,4 @@
-//! What of a git repository a sync brings to this computer.
+//! What of a git repository comes from a drive to this computer: with a sync, and with a copy that the person asks for ([`crate::incoming`]).
 //!
 //! Everybody who writes to a shared drive can write into a repository that is on it, and git starts the programs that `config` and `hooks/` name. So a sync
 //! brings only the data of the repository: the objects, and the names of the branches and tags. It is a list of what comes, not of what stays, because git
@@ -8,7 +8,8 @@
 //! | --- | --- |
 //! | `objects/ab/cd…`, `objects/pack/pack-….pack` | the same |
 //! | `refs/heads/main`, `packed-refs`, `shallow`, `HEAD` | the same |
-//! | `config` | our own, for a folder without a checkout |
+//! | `config` | our own |
+//! | `index`, in the folder `.git` of a checkout | the same: which files of the checkout git knows |
 //! | `hooks/`, `info/`, `objects/info/alternates`, `modules/`, … | nothing |
 //!
 //! The objects come first and `HEAD` comes last ([`Step`]). Without a `HEAD` git does not take the folder for a repository, so half of one is a folder with files.
@@ -91,6 +92,40 @@ pub fn carried(way: &str, content: Content<'_>) -> Carried {
     };
     if content == Content::Unread || is_right(content) {
         Carried::Brought(step)
+    } else {
+        Carried::Held(Held::Content)
+    }
+}
+
+/// Which repository a folder is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Of {
+    /// It has no files beside it.
+    Bare,
+    /// The folder `.git` beside the files of a checkout.
+    Checkout,
+}
+
+impl Of {
+    /// By the last name of the folder. Other spellings of `.git` never come from a drive (`azul_storage::names`).
+    #[must_use]
+    pub fn folder(folder: &str) -> Of {
+        if folder.rsplit('/').next() == Some(".git") {
+            Of::Checkout
+        } else {
+            Of::Bare
+        }
+    }
+}
+
+/// [`carried`] with the `index` of a checkout. Without it git takes every file of the checkout for deleted.
+#[must_use]
+pub fn carried_of(of: Of, way: &str, content: Content<'_>) -> Carried {
+    if of == Of::Bare || way != "index" {
+        return carried(way, content);
+    }
+    if content == Content::Unread || starts(content, &[b"DIRC\0\0\0\x02", b"DIRC\0\0\0\x03", b"DIRC\0\0\0\x04"]) {
+        Carried::Brought(Step::Refs)
     } else {
         Carried::Held(Held::Content)
     }
@@ -259,9 +294,19 @@ impl Layout {
         }
     }
 
-    /// The `config` that is written here.
+    /// The `config` that is written here, for a folder without a checkout.
     #[must_use]
     pub fn text(self) -> String {
+        self.text_of(Of::Bare)
+    }
+
+    /// The same for each kind of folder. A drive does not keep which files are programs, so git must not take that for a change.
+    #[must_use]
+    pub fn text_of(self, of: Of) -> String {
+        let kind = match of {
+            Of::Bare => "bare = true",
+            Of::Checkout => "bare = false\n\tfilemode = false",
+        };
         let version = match self.version {
             Version::Zero => 0,
             Version::One => 1,
@@ -270,7 +315,7 @@ impl Layout {
             Format::Sha1 => "",
             Format::Sha256 => "[extensions]\n\tobjectformat = sha256\n",
         };
-        format!("{OWN}\n[core]\n\trepositoryformatversion = {version}\n\tbare = true\n{format}")
+        format!("{OWN}\n[core]\n\trepositoryformatversion = {version}\n\t{kind}\n{format}")
     }
 }
 
@@ -279,15 +324,25 @@ impl Layout {
 pub enum Author {
     /// git or a person: the repository was made here.
     Person,
-    /// A sync, so the repository came from a drive, and its settings and hooks are there. The person can have added lines.
+    /// We did: every byte is as a sync or a copy writes it ([`Layout::text_of`]).
     Sync,
+    /// It has our first line and other lines after it. In a folder that git takes for a repository already, the person can have added them. In any other folder
+    /// somebody can have put the whole file on the drive, with our first line and a program after it, and it came here as an ordinary file. So it is not ours there.
+    FirstLineOnly,
 }
 
-/// Tells it by the first line, which git keeps when it writes a setting.
+/// Tells it by all bytes, and else by the first line, which git keeps when it writes a setting.
 #[must_use]
 pub fn author(config: &[u8]) -> Author {
+    let mut ours = [Version::Zero, Version::One].into_iter().flat_map(|version| {
+        let layouts = [Format::Sha1, Format::Sha256].map(|format| Layout { version, format });
+        layouts.into_iter().flat_map(|layout| [Of::Bare, Of::Checkout].map(|of| layout.text_of(of)))
+    });
+    if ours.any(|text| text.as_bytes() == config) {
+        return Author::Sync;
+    }
     match config.strip_prefix(OWN.as_bytes()) {
-        Some([b'\n', ..] | [b'\r', b'\n', ..]) => Author::Sync,
+        Some([b'\n', ..] | [b'\r', b'\n', ..]) => Author::FirstLineOnly,
         Some(_) | None => Author::Person,
     }
 }

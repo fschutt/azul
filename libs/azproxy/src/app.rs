@@ -258,14 +258,12 @@ fn is_made(root: &Path, host: &str, name: &str, value: &str) -> bool {
     crate::peers::secrets::is_marked(root, host, name, value) || (value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-/// The mark of the secrets that a program of `site` is started with now; `None` when one is not there. The passwords that its relay gives it are
-/// no part of it: a program that has another database is started again for that ([`RelayLink::id`]).
-fn mark_of(store: &Store, host: &str, site: &Site, relay: Option<&RelayLink>) -> Option<given::Mark> {
+/// The names of the secrets of `site` that are in the mark of a program ([`given::Mark`]). The passwords that its relay gives it are no part of
+/// it: a program that has another database is started again for that ([`RelayLink::id`]).
+fn marked_names<'s>(store: &Store, host: &str, site: &'s Site, relay: Option<&RelayLink>) -> Vec<&'s String> {
     let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.as_slice()).unwrap_or_default();
-    let root = store.proxy_root();
-    let held = Store::new(root).site(host).map(|site| crate::relay::store::secrets_named(&site.relay_dir())).unwrap_or_default();
-    let own: Vec<&String> = names.iter().filter(|name| relay.is_none() || (name.as_str() != "DB_PASSWORD" && !held.names.contains(*name))).collect();
-    given::Mark::of(root, host, &own)
+    let held = Store::new(store.proxy_root()).site(host).map(|site| crate::relay::store::secrets_named(&site.relay_dir())).unwrap_or_default();
+    names.iter().filter(|name| relay.is_none() || (name.as_str() != "DB_PASSWORD" && !held.names.contains(*name))).collect()
 }
 
 /// How the line starts that says that `state/app.txt` could not be written.
@@ -485,8 +483,9 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         let outside = crate::outside::link(store, &host, version, started, crate::outside::hosts_of(site));
         let other_ways = have.is_some_and(|known| outside.as_ref().is_ok_and(|now| known.outside.is_old(&known.state, now)));
         let other_database = have.is_some_and(|known| known.relay != wanted_relay);
-        let given = mark_of(store, &host, site, relay.as_ref());
-        let other_secrets = match given::look(store.proxy_root(), &host, version, given.as_ref()) {
+        let marked = marked_names(store, &host, site, relay.as_ref());
+        let in_the_files = given::Mark::of(store.proxy_root(), &host, &marked);
+        let other_secrets = match given::look(store.proxy_root(), &host, version, in_the_files.as_ref()) {
             Given::Old => true,
             Given::Same | Given::NotKnown => false,
         };
@@ -591,9 +590,11 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         if let Err(why) = &outside {
             done.lines.push(format!("app: version {version} of {host} starts without a way to its mail and its hosts: {why}"));
         }
+        // Of the values that it gets: a secret that is set from here on is another one, and the next look starts the program again.
+        let mark = given::Mark::of_values(secrets.iter().filter(|(name, _)| marked.contains(&name)).map(|(name, value)| (name.as_str(), value.as_str())));
         let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone(), outside: outside.ok(), apart: *mode == AppMode::Preview && crate::deploykey::take::is_beside(site.dir()) };
         // Before the announcement: a program that runs and has no line here never hears of a secret that is set later.
-        given::note(store.proxy_root(), &host, version, mark_of(store, &host, site, relay.as_ref()).as_ref());
+        given::note(store.proxy_root(), &host, version, Some(&mark));
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
         done.starting = true;
         done.started.push(version);

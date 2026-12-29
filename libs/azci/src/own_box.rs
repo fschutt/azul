@@ -1114,7 +1114,7 @@ impl Sealed {
     }
 
     /// Makes the box without a look at the last test of its locks. Only the test itself uses this, since a box with a fault has to be tested
-    /// again after it is mended. The caller asks [`possible`] first.
+    /// again after it is fixed. The caller asks [`possible`] first.
     pub fn start_to_try(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
         // what the job may not see is said before anything is made for it
         let guarded = Private::of(outside.store);

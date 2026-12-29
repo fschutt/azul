@@ -17,6 +17,7 @@ azdrive-transfer-left = { $count ->
         [one] The folder “{ $name }” was kept because it is not empty.
        *[other] { $count } folders (for example “{ $name }”) were kept because they are not empty.
     }
+azdrive-transfer-git-settings = Settings and hooks of the git repository stay on the drive.
 
 ## The ribbon and the File menu
 azdrive-file-about = About AzDrive
@@ -745,7 +746,7 @@ azdrive-sync-under-mb = New files under (MB)
 azdrive-sync-keep-gb = Local copies, at most (GB; empty: no limit)
 azdrive-sync-keep-gb-note = The least recently used files are freed first. Pinned files stay.
 azdrive-sync-file-servers = Your team's file servers (for example: files, nas)
-azdrive-sync-file-servers-note = Shortcuts of other members to another computer stay on the drive.
+azdrive-sync-file-servers-info = Shortcuts of other members to another computer stay on the drive.
 azdrive-sync-local-copies = Local copies
 azdrive-sync-copies-decrypted = Decrypted (fast to open and search)
 azdrive-sync-copies-encrypted = Encrypted, decrypted when opened

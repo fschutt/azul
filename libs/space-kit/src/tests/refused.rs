@@ -84,10 +84,10 @@ fn a_removal_that_the_drive_does_not_take_back_is_told() {
         let id = hex(space.id.as_bytes());
         let (folder, work) = if which == "people" {
             owner.remove_member("ben", false).unwrap();
-            (dir.path().join("people"), Work::MendMembers)
+            (dir.path().join("people"), Work::FixMembers)
         } else {
             space.revoke("ben").unwrap();
-            (dir.path().join(format!("s/{id}/c")), Work::MendSpace { space: id })
+            (dir.path().join(format!("s/{id}/c")), Work::FixSpace { space: id })
         };
         let last = files(&folder).pop().unwrap();
         let entry = std::fs::read(&last).unwrap();
@@ -137,7 +137,7 @@ fn a_line_that_the_drive_does_not_take_back_is_told() {
     let space = owner.space("books", false).unwrap();
     let log = space.log("web").unwrap();
     assert_eq!(log.read(1, 10).unwrap().len(), 3, "it goes on with what it has read");
-    assert!(works(&owner).iter().any(|work| matches!(work, Work::MendLog { .. })), "{:?}", owner.unfinished());
+    assert!(works(&owner).iter().any(|work| matches!(work, Work::FixLog { .. })), "{:?}", owner.unfinished());
     assert!(matches!(log.add("four", None), Written::Refused(DriveError::Corrupt { .. })));
     *refused.lock().unwrap() = None;
     assert_eq!(log.add("four", None), Written::Done(4));

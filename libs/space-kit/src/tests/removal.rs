@@ -368,7 +368,7 @@ fn an_index_from_before_a_key_change_is_not_taken_back() {
 /// before a key change comes to lie there, her computer leaves it to the one of Ben to put the newest index back.
 #[test]
 fn an_index_that_lacks_what_its_computer_has_read_is_not_put_back() {
-    use super::apart::files;
+    use super::apart::{files, files_in};
     let dir = folder();
     let (annas, bens) = (Computer::with_cache(dir.path(), "Anna"), Computer::with_cache(dir.path(), "Ben"));
     let anna = annas.connect().unwrap();
@@ -385,13 +385,48 @@ fn an_index_that_lacks_what_its_computer_has_read_is_not_put_back() {
     space.revoke("Cleo").unwrap();
     space.drive().unwrap().put("two.txt", b"2").unwrap();
     ben.space("team", false).unwrap().drive().unwrap().put("three.txt", b"3").unwrap();
-    let all = files(&anna);
+    // Her program has the space open all the time. One that opens it now takes the index of Ben for its own copy.
+    let all = files_in(space.drive().unwrap().as_ref());
     assert_eq!(all.keys().collect::<Vec<_>>(), ["one.txt", "three.txt", "two.txt"]);
 
     copy_tree(before.path(), &index);
     let manifest = || std::fs::read(index.join("meta/manifest")).unwrap();
     let old = manifest();
     assert!(annas.connect().unwrap().space("team", false).and_then(|space| space.drive()).is_err());
+    assert_eq!(manifest(), old);
+    for pc in [&bens, &annas] {
+        assert_eq!(files(&pc.connect().unwrap()), all, "{}", pc.name);
+    }
+}
+
+/// The same without a new key. Anna's computer wrote "two.txt" and read "three.txt" of Ben, and then an index from before both comes to lie there. An index
+/// with only the files of Anna in it would look like the newest one to somebody who has not seen "three.txt". So her computer refuses the space until the one
+/// of Ben has brought the newest index in.
+#[test]
+fn an_index_that_lacks_what_its_computer_has_read_is_not_brought_in() {
+    use super::apart::{files, files_in};
+    let dir = folder();
+    let (annas, bens) = (Computer::with_cache(dir.path(), "Anna"), Computer::with_cache(dir.path(), "Ben"));
+    let anna = annas.connect().unwrap();
+    let space = anna.space("team", true).unwrap();
+    let ben = bens.join(&anna.invite_member("Ben").unwrap()).unwrap();
+    space.grant("Ben", Role::Editor).unwrap();
+    space.drive().unwrap().put("one.txt", b"1").unwrap();
+    let index = dir.path().join(format!("s/{}/.azlin", hex_id(&space)));
+    let before = folder();
+    copy_tree(&index, before.path());
+
+    space.drive().unwrap().put("two.txt", b"2").unwrap();
+    ben.space("team", false).unwrap().drive().unwrap().put("three.txt", b"3").unwrap();
+    // Her program has the space open all the time. One that opens it now takes the index of Ben for its own copy.
+    let all = files_in(space.drive().unwrap().as_ref());
+    assert_eq!(all.keys().collect::<Vec<_>>(), ["one.txt", "three.txt", "two.txt"]);
+
+    copy_tree(before.path(), &index);
+    let manifest = || std::fs::read(index.join("meta/manifest")).unwrap();
+    let old = manifest();
+    let drive = annas.connect().unwrap().space("team", false).and_then(|space| space.drive());
+    assert!(drive.and_then(|drive| drive.list(&ListRequest::recursive("").refreshed())).is_err());
     assert_eq!(manifest(), old);
     for pc in [&bens, &annas] {
         assert_eq!(files(&pc.connect().unwrap()), all, "{}", pc.name);

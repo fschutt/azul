@@ -1890,7 +1890,7 @@ pub enum CompetitorsCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum GoliveCmd {
-    /// The payments: every line is right, or says what mends it. Asks Stripe with the stored key and changes nothing.
+    /// The payments: every line is right, or says what fixes it. Asks Stripe with the stored key and changes nothing.
     Payments,
 }
 

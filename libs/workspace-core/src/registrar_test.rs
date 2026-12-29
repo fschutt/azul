@@ -418,7 +418,7 @@ fn a_server_error_is_not_retried_either() {
 }
 
 #[test]
-fn a_refusal_of_cloudflare_buys_nothing_and_says_what_the_user_can_mend() {
+fn a_refusal_of_cloudflare_buys_nothing_and_says_what_the_user_can_fix() {
     for (message, key) in [
         ("There is no payment method on this account", "azworkspace-reg-no-payment"),
         ("A registrant contact is required", "azworkspace-reg-no-contact"),

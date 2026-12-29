@@ -191,8 +191,7 @@ fn the_start_of_postgres_is_the_one_of_its_image() {
 #[cfg(unix)]
 #[test]
 fn what_a_workflow_says_of_a_service_is_no_part_of_its_script() {
-    let bed = Scratch::new(std::env::temp_dir().join(format!("azci-begin-{}", std::process::id())));
-    std::fs::create_dir_all(&*bed).unwrap();
+    let bed = Scratch::for_test("begin");
     let program = |name: &str, text: &str| crate::scratch::write_exe(&bed.join(name), &format!("#!/bin/sh\n{text}\n")).unwrap();
     program("valkey-server", "printf '<%s>' \"$@\"");
     program("initdb", "mkdir -p \"$PGDATA\"; printf 'initdb'; printf '<%s>' \"$@\"");

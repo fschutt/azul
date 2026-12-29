@@ -1326,7 +1326,7 @@ impl fmt::Display for FormProblem {
             FormProblem::Required(f) => write!(out, "\"{}\" is required.", f.label),
             FormProblem::NotAnAddress(f) => write!(
                 out,
-                "\"{}\" must be an address with its scheme, such as {}://...",
+                "\"{}\" must be a full address, such as {}://...",
                 f.label,
                 self.scheme()
             ),
@@ -1351,7 +1351,7 @@ impl fmt::Display for FormProblem {
             ),
             FormProblem::AddressHasLogin(f) => write!(
                 out,
-                "\"{}\" must not hold a user name or a password: type them in their own fields.",
+                "\"{}\" must not contain a user name or a password. Type them in their own fields.",
                 f.label
             ),
             FormProblem::SendsInClear(f) => write!(

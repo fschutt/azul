@@ -1196,7 +1196,7 @@ pub(crate) fn import_note(note: &ics::ImportNote) -> String {
 /// What an event has too much of, as the end of a sentence.
 pub(crate) fn limit_text(limit: Limit) -> String {
     t(match limit {
-        Limit::Title => "azcalendar-limit-title",
+        Limit::Title => "azcalendar-limit-title-length",
         Limit::Location => "azcalendar-limit-location",
         Limit::Notes => "azcalendar-limit-notes",
         Limit::Guests => "azcalendar-limit-guests",

@@ -1981,7 +1981,7 @@ fn require_data_dirs(dirs: Vec<PathBuf>) -> anyhow::Result<Vec<PathBuf>> {
 
 /// The raft log's purge point as the start takes it: a purge point that does not read is the
 /// disk's, an environment fault - not "never purged", which would keep a meta.db behind it, and not
-/// the release's, which a rollback would not mend.
+/// the release's, which a rollback would not fix.
 fn purge_point(read: Read<u64>) -> anyhow::Result<Option<u64>> {
     match read {
         Read::Found(i) => Ok(Some(i)),
@@ -2647,7 +2647,7 @@ fn settle_disks(
             "meta_corrupt",
             "the node does not start: its slot audit's mark does not read ({e}); whether a newcomer's first audit is owed is not known. Write {{\"newcomer\":true}} to it to audit the slot before serving"
         );
-        // the disk's or the operator's to mend, not the release's (X-DELTA-NODE-INIT-14)
+        // the disk's or the operator's to fix, not the release's (X-DELTA-NODE-INIT-14)
         Fault::environment(format!(
             "{}: the newcomer's audit mark: {e}",
             audit_path.display()

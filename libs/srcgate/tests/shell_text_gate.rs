@@ -187,7 +187,7 @@ fn the_other_languages_have_their_cases() {
             ],
         ),
         ("a.mjs", &["execSync(`git switch ${name}`)", "spawn(name, { shell: true })", "new Function(text)"], &["spawn(\"git\", [\"switch\", name])", "page.eval(text)"]),
-        ("a.php", &["eval($code);", "echo shell_exec($line);", "eval(\"function $name() { $code }\");"], &["$this->exec($x);", "function exec($x) {"]),
+        ("a.php", &["eval($code);", "echo shell_exec($line);", "eval(\"function $name() { $code }\");", "$f = create_function('$x', $code);"], &["$this->exec($x);", "function exec($x) {", "function create_function($args, $code)"]),
         ("a.ps1", &["Invoke-Expression $line", "irm $address | iex"], &["& $program $argument", "# irm x | iex"]),
     ];
     for (file, planted, clean) in cases {

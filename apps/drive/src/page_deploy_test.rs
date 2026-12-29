@@ -573,6 +573,6 @@ fn without_a_keyring_the_words_point_to_the_command_line_and_no_key_file_is_made
     );
     assert_eq!(
         line(DE),
-        "azdrive-page-no-keyring = Dieser Computer hat keinen Schlüsselbund für den Eigentümerschlüssel. Verpacken Sie die Website mit der Kommandozeile von azproxy, die den Schlüssel in einer Datei hält."
+        "azdrive-page-no-keyring = Dieser Computer hat keinen Schlüsselbund für den Eigentümerschlüssel. Verpacken Sie die Website mit der Kommandozeile von azproxy, die den Schlüssel in einer Datei speichert."
     );
 }

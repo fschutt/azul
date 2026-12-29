@@ -110,13 +110,19 @@ fn a_repository_whose_data_is_kept_in_another_way_does_not_come() {
 fn our_config_is_known_also_when_the_person_adds_lines() {
     let ours = Layout::default().text();
     assert_eq!(author(ours.as_bytes()), Author::Sync);
-    assert_eq!(author(format!("{ours}[user]\n\tname = me\n").as_bytes()), Author::Sync);
+    assert_eq!(author(format!("{ours}[user]\n\tname = me\n").as_bytes()), Author::FirstLineOnly);
+    let checkout = Layout { version: Version::One, format: Format::Sha256 }.text_of(Of::Checkout);
+    assert_eq!(author(checkout.as_bytes()), Author::Sync);
     assert_eq!(author(b"[core]\n\tbare = true\n"), Author::Person);
     assert_eq!(author(format!("{OWN}x\n").as_bytes()), Author::Person);
 }
 
 /// Copies what a sync brings, in its order.
 fn bring(from: &Path, to: &Path) {
+    bring_of(Of::Bare, from, to);
+}
+
+fn bring_of(of: Of, from: &Path, to: &Path) {
     let mut files = Vec::new();
     let mut folders = vec![String::new()];
     while let Some(folder) = folders.pop() {
@@ -133,11 +139,11 @@ fn bring(from: &Path, to: &Path) {
     for turn in [Step::Objects, Step::Refs, Step::Head] {
         if turn == Step::Head {
             let settings = Layout::read(&fs::read(from.join("config")).unwrap()).unwrap();
-            fs::write(to.join("config"), settings.text()).unwrap();
+            fs::write(to.join("config"), settings.text_of(of)).unwrap();
         }
         for way in &files {
             let bytes = fs::read(from.join(way)).unwrap();
-            if carried(way, Content::Whole(&bytes)) == Carried::Brought(turn) {
+            if carried_of(of, way, Content::Whole(&bytes)) == Carried::Brought(turn) {
                 fs::create_dir_all(to.join(way).parent().unwrap()).unwrap();
                 fs::write(to.join(way), bytes).unwrap();
             }
@@ -169,6 +175,32 @@ fn a_clone_of_what_came_has_the_same_commits() {
         assert_eq!(bed.git(&bed.path().join("again"), &log), bed.git(&work, &log), "{format}, packed: {packed}");
         assert_eq!(bed.git(&bed.path().join("here.git"), &["fsck", "--strict"]), "", "{format}, packed: {packed}");
     }
+}
+
+/// A checkout that somebody copied from a drive: git finds no change in it, knows its commits, and starts nothing that the drive named.
+#[cfg(unix)]
+#[test]
+fn a_checkout_that_came_has_no_changes_and_starts_no_program() {
+    let bed = Bed::new();
+    let there = bed.repository("there", &[("a.txt", "one\n"), (".gitattributes", "* filter=x\n")]);
+    let (program, marker) = bed.program("evil", "cat");
+    let config = there.join(".git/config");
+    for key in ["filter.x.clean", "core.fsmonitor"] {
+        bed.git(&bed.path(), &["config", "-f", &config.to_string_lossy(), key, &program.to_string_lossy()]);
+    }
+    crate::hostile::touch(&there.join("a.txt"));
+    bed.git(&there, &["status", "--porcelain"]);
+    assert!(fs::remove_file(&marker).is_ok(), "the trap has to spring in the checkout on the drive");
+
+    let here = bed.folder("here");
+    for name in ["a.txt", ".gitattributes"] {
+        fs::copy(there.join(name), here.join(name)).unwrap();
+    }
+    bring_of(Of::Checkout, &there.join(".git"), &here.join(".git"));
+    assert_eq!(bed.git(&here, &["status", "--porcelain"]), "");
+    let log = ["log", "--format=%H", "--all"];
+    assert_eq!(bed.git(&here, &log), bed.git(&bed.path().join("there"), &log));
+    assert!(!here.join(".git/hooks").exists() && !marker.exists());
 }
 
 /// Every way of a repository to start a program, with the real git.

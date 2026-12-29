@@ -15,6 +15,7 @@ use azul_storage::{
         stream::{copy_object, open_stream, put_stream, Copied, Opened, StreamOptions, Unopened},
         Control, OpsErrorKind,
     },
+    xfer::repositories::can_come,
 };
 use serde_json::json;
 
@@ -221,6 +222,7 @@ pub fn get(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let (got, shown_to) = match target {
         Target::Stdout => (read(&mut *cx.io.stdout)?, "-".to_string()),
         Target::File(path) => {
+            can_come(&path).map_err(|why| Failure::new(exit::REFUSED, "git-settings", format!("get: {} is not written: {why}", path.display())))?;
             let mut part = perm::PartFile::create(&path, 0o600, cx.parsed.has("force"))?;
             let got = read(part.writer())?;
             part.commit()?;

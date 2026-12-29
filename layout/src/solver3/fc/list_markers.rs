@@ -432,6 +432,26 @@ pub(super) fn generate_list_marker_text(
     }
 }
 
+/// Whether the marker of the list item `item` shows its number ("2.", "b."), which changes with the items before it,
+/// or the same sign for every item ("•").
+pub(crate) fn marker_shows_a_number(styled_dom: &StyledDom, item: NodeId) -> bool {
+    match get_list_style_type(styled_dom, Some(item)) {
+        StyleListStyleType::None
+        | StyleListStyleType::Disc
+        | StyleListStyleType::Circle
+        | StyleListStyleType::Square
+        | StyleListStyleType::String(_) => false,
+        StyleListStyleType::Decimal
+        | StyleListStyleType::DecimalLeadingZero
+        | StyleListStyleType::LowerRoman
+        | StyleListStyleType::UpperRoman
+        | StyleListStyleType::LowerGreek
+        | StyleListStyleType::UpperGreek
+        | StyleListStyleType::LowerAlpha
+        | StyleListStyleType::UpperAlpha => true,
+    }
+}
+
 /// The style a list item's marker is shaped in: the item's, with tabular
 /// numbers (CSS Lists 3's UA `::marker { font-variant-numeric: tabular-nums
 /// }`), so the numbers of a list line up.

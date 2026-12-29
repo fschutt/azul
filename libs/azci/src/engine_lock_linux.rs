@@ -9,11 +9,15 @@ use std::{
         unix::{ffi::OsStrExt, process::CommandExt},
     },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 use azlin_syscalls::{
-    linux::{self, Ear, Watching},
+    linux::{self, Ear, Ready, Watching},
     ways::{self, Internet, Ways},
     Local, Signals, Sockets, Who,
 };
@@ -172,13 +176,13 @@ fn close_the_rest(first: u32) -> io::Result<()> {
 }
 
 /// The answering side of the lock: it makes the connections of the engine once that runs.
-pub struct Watch {
+struct Watch {
     ear: Ear,
     ways: Ways,
 }
 
 impl Watch {
-    pub fn over(self, child: u32) -> io::Result<Watching> {
+    fn over(self, child: u32) -> io::Result<Watching> {
         let listener = self.ear.listener()?.ok_or_else(|| io::Error::other("the lock of the engine: the kernel gave no watch over its calls (another one stands above this azci)"))?;
         let mut told = 0u32;
         ways::serve(listener, child, self.ways, move |refused| {
@@ -191,8 +195,17 @@ impl Watch {
     }
 }
 
-/// Puts the lock on the process that `command` starts.
-pub fn put(command: &mut Command, program: &Path, version: u32, reach: &Reach) -> Result<Watch, String> {
+/// The lock of one engine, made ready before the fork: the folders of the job are open, the filter is compiled. [`Held::start`] closes it.
+pub struct Held {
+    rules: OwnedFd,
+    calls: Ready,
+    watch: Watch,
+    /// Whether the command has the lock on it. The new process looks here before the engine begins, and ends when it has not.
+    on: Arc<AtomicBool>,
+}
+
+/// Makes the lock of `program` ready. From here on `command` starts through [`Held::start`] only: `command.spawn()` ends with `EPERM`.
+pub fn ready(command: &mut Command, program: &Path, version: u32, reach: &Reach) -> Result<Held, String> {
     // Asked here first, with a number that no open file has, because an error between fork and exec has no sentence. A container can have a filter of its
     // own that does not know this call.
     close_the_rest(u32::MAX).map_err(|e| format!("the lock of the engine: the open files of azci cannot be closed for it (close_range: {e})"))?;
@@ -205,25 +218,54 @@ pub fn put(command: &mut Command, program: &Path, version: u32, reach: &Reach) -
     };
     let local = if reach.loopback.is_some() { Local::Open } else { Local::Closed };
     let (calls, ear) = linux::ready(Who::CiEngine(Sockets { local, internet: sockets }), Signals::of_landlock(version)).map_err(|e| format!("the lock of the engine: {e}"))?;
-    // SAFETY: the closure runs between fork and exec, takes no lock, allocates nothing and makes calls of the system only.
+    let on = Arc::new(AtomicBool::new(false));
+    let is_on = Arc::clone(&on);
+    // SAFETY: the closure runs between fork and exec and reads one value in memory.
     unsafe {
-        command.pre_exec(move || {
-            close_the_rest(3)?;
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // what the process may read of itself: its number is known from here on
-            let own = libc::open(c"/proc/self".as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
-            if own >= 0 {
-                let rule = Beneath { allowed: READ, parent: own };
-                libc::syscall(libc::SYS_landlock_add_rule, rules.as_raw_fd(), 1u32, &raw const rule, 0u32);
-                libc::close(own);
-            }
-            if libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0u32) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            calls.enter()
-        });
+        command.pre_exec(move || if is_on.load(Ordering::Relaxed) { Ok(()) } else { Err(io::Error::from_raw_os_error(libc::EPERM)) });
     }
-    Ok(Watch { ear, ways: Ways { internet, listen: Vec::new(), local: reach.loopback.clone(), sockets: reach.services.clone() } })
+    let watch = Watch { ear, ways: Ways { internet, listen: Vec::new(), local: reach.loopback.clone(), sockets: reach.services.clone() } };
+    Ok(Held { rules, calls, watch, on })
+}
+
+impl Held {
+    /// Starts `command` behind the lock. The steps between fork and exec run in the order in which they were added, so the lock closes after all that the
+    /// caller put on the command, for example [`crate::system::ends_with_us`], and right before the engine begins.
+    ///
+    /// It has to be the last step. A call that the filter does not know waits for the answer of azci, azci answers once `spawn` has returned, and `spawn`
+    /// returns when the engine has begun: a step behind the lock that makes such a call would hang, and azci with it.
+    pub fn start(self, mut command: Command) -> io::Result<(Child, Watching)> {
+        let Held { rules, calls, watch, on } = self;
+        // SAFETY: the closure runs between fork and exec, takes no lock, allocates nothing and makes calls of the system only.
+        unsafe {
+            command.pre_exec(move || {
+                close_the_rest(3)?;
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // what the process may read of itself: its number is known from here on
+                let own = libc::open(c"/proc/self".as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
+                if own >= 0 {
+                    let rule = Beneath { allowed: READ, parent: own };
+                    libc::syscall(libc::SYS_landlock_add_rule, rules.as_raw_fd(), 1u32, &raw const rule, 0u32);
+                    libc::close(own);
+                }
+                if libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0u32) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                calls.enter()
+            });
+        }
+        on.store(true, Ordering::Relaxed);
+        let mut child = command.spawn()?;
+        match watch.over(child.id()) {
+            Ok(ways) => Ok((child, ways)),
+            Err(why) => {
+                // drop: the engine waits for the watch that failed to start, so it is ended; the caller gets the reason of that failure
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(why)
+            }
+        }
+    }
 }

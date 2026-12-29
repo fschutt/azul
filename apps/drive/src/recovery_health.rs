@@ -1101,7 +1101,7 @@ mod tests {
         assert_eq!(state.health(NOW), Health::Yellow, "two methods, checked, but the older code");
         assert_eq!(state.methods().len(), 2, "the methods are as they were");
         let line = said(&health_line(&[state.clone()], "d_1", NOW).expect("a line"));
-        assert!(line.starts_with("Yellow") && line.contains("the older, shorter kind"), "{line}");
+        assert!(line.starts_with("Partly secured") && line.contains("the older, shorter kind"), "{line}");
         // a drive with one method says the older code first
         state.other_devices = 0;
         let line = said(&health_line(&[state.clone()], "d_1", NOW).expect("a line"));
@@ -1192,7 +1192,7 @@ mod tests {
             "a drive without a state"
         );
         let line = said(&health_line(&[state], "d_1", NOW).unwrap());
-        assert!(line.starts_with("Red"), "{line}");
+        assert!(line.starts_with("Not secured"), "{line}");
     }
 
     #[test]
@@ -1238,7 +1238,7 @@ mod tests {
             [MethodAction::CountAgain, MethodAction::Add]
         );
         assert!(!rows[3].present && rows[3].actions.is_empty());
-        assert!(said(&rows[3].status).contains("later"), "{}", rows[3].status);
+        assert!(said(&rows[3].status).contains("Not available yet"), "{}", rows[3].status);
         assert!(methods_warning(&state).is_some(), "one method");
 
         state.contacts = vec![

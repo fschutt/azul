@@ -208,6 +208,7 @@ azcalendar-azmeet-not-started = AzMeet konnte nicht gestartet werden ({ $why }),
 azcalendar-azmeet-no-handler = keine App auf diesem Gerät öffnet den Link
 azcalendar-join-other-server = Diese Besprechung ist auf { $host }, nicht auf Ihrem Besprechungsserver. Dort beitreten?
 azcalendar-join-open-server = { $host } hat keine verschlüsselte Verbindung. AzMeet tritt dort nicht bei.
+azcalendar-join-unusable-server = Die Adresse des Servers dieser Besprechung ist ungültig. AzMeet tritt dort nicht bei.
 
 ## The event window
 
@@ -288,7 +289,7 @@ azcalendar-import-no-start = „{ $title }“ hat keinen Beginn und wurde übers
 azcalendar-import-past-midnight = „{ $title }“ geht über Mitternacht hinaus: Hier endet es um 23:59 an seinem ersten Tag.
 azcalendar-import-first-date-only = „{ $title }“: { $why }; nur sein erster Termin wird importiert.
 azcalendar-import-in-part = „{ $title }“ wurde gekürzt: { $why }.
-azcalendar-limit-title = Der Titel ist zu lang
+azcalendar-limit-title-length = Der Titel ist zu lang
 azcalendar-limit-location = Der Ort ist zu lang
 azcalendar-limit-notes = Die Notizen sind zu lang
 azcalendar-limit-guests = Zu viele Teilnehmer

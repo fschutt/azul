@@ -159,7 +159,7 @@ def main():
     bad = [(name, line, rule) for name, text in files for rule, line in found(name, text)]
     for name, line, rule in bad: print(f"{SOURCE}/{name}:{line}: {rule}")
     for rule in sorted({rule for _, _, rule in bad}): print(f"  {rule}: {RULES[rule]}")
-    if bad: print(f"git_gate: {len(bad)} places. Mend them, or say why each is right: `// git: <reason>`."); sys.exit(1)
+    if bad: print(f"git_gate: {len(bad)} places. Fix them, or say why each is right: `// git: <reason>`."); sys.exit(1)
     print(f"git_gate: every git starts in {SOURCE}/{HOME}, {len(files)} files read")
 
 

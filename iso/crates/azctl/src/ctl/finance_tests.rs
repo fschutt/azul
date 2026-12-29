@@ -1324,7 +1324,7 @@ fn c6_4_record_filed_writes_the_same_filing_once() {
 }
 
 /// REVIEW28-delta MONEY-APPS-5: `finance filed ustva P --corrected --paid D`, repeated with a
-/// payment day (or a typo in the first `--paid` mended), plans an insert whatever the newest row
+/// payment day (or a typo in the first `--paid` fixed), plans an insert whatever the newest row
 /// says; the insert's key does not hold the payment day, so it found the identical row, wrote
 /// nothing, and the command reported success - `tax_payments_of` then booked no payment (or the old
 /// day). The row found must say the day the command names: refused with the command that adds the

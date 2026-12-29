@@ -3602,7 +3602,7 @@ impl<'a> Servers<'a> {
                 }
             }
             Some((row, true)) => Ok(row.clone()),
-            Some((_, false)) => Err(Failure::new(exit::REFUSED, "servers-differ", format!("{command}: the servers do not agree about {host} ({}). To mend it: {}. Or say the versions yourself with --version and --old", listing.agreement(host), listing.mend(host, &scope)))),
+            Some((_, false)) => Err(Failure::new(exit::REFUSED, "servers-differ", format!("{command}: the servers do not agree about {host} ({}). To fix it: {}. Or say the versions yourself with --version and --old", listing.agreement(host), listing.fix(host, &scope)))),
         }
     }
 

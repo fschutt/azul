@@ -21,7 +21,7 @@ use super::{
     merge, names,
     oplog::{OpKind, OpLog},
     remote::RemoteIndex,
-    repositories::{self, Repositories},
+    repositories,
     root::{TRASH_DAYS, TRASH_DIR},
 };
 use crate::error::{CloudResult, Context};
@@ -335,7 +335,7 @@ pub fn untrash(root: &Path, state_dir: &Path, key: &str) -> CloudResult<Untrashe
     let keys = || items.iter().map(|item| item.key.as_str());
     let here = repositories::names_around(&tree, keys())?;
     let after = here.iter().cloned().chain(keys().map(str::to_string)).collect();
-    let after = Repositories::of(&after, &RemoteIndex::empty());
+    let after = repositories::of(&after, &RemoteIndex::empty());
     for item in &items {
         // The file in the trash is an entry of the trash's folders: walked to, never made.
         let Ok((source, from)) = names::walk_entry(&tree, &item.path) else {

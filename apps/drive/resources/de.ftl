@@ -15,6 +15,7 @@ azdrive-transfer-left = { $count ->
         [one] Der Ordner „{ $name }“ bleibt, weil er nicht leer ist.
        *[other] { $count } Ordner (zum Beispiel „{ $name }“) bleiben, weil sie nicht leer sind.
     }
+azdrive-transfer-git-settings = Einstellungen und Hooks des Git-Repositorys bleiben auf dem Laufwerk.
 
 ## Menüband und Datei-Menü
 azdrive-file-about = Info zu AzDrive
@@ -743,7 +744,7 @@ azdrive-sync-under-mb = Neue Dateien unter (MB)
 azdrive-sync-keep-gb = Lokale Kopien, höchstens (GB; leer: keine Grenze)
 azdrive-sync-keep-gb-note = Zuerst wird der Platz der am längsten nicht verwendeten Dateien freigegeben. Angeheftete Dateien bleiben.
 azdrive-sync-file-servers = Dateiserver Ihres Teams (zum Beispiel: files, nas)
-azdrive-sync-file-servers-note = Verknüpfungen anderer Mitglieder zu einem anderen Computer bleiben auf dem Laufwerk.
+azdrive-sync-file-servers-info = Verknüpfungen anderer Mitglieder zu einem anderen Computer bleiben auf dem Laufwerk.
 azdrive-sync-local-copies = Lokale Kopien
 azdrive-sync-copies-decrypted = Entschlüsselt (schnell zu öffnen und zu durchsuchen)
 azdrive-sync-copies-encrypted = Verschlüsselt, beim Öffnen entschlüsselt

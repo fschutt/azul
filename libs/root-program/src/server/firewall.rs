@@ -10,11 +10,16 @@
 //! ```
 //!
 //! The program makes the whole file from that line. A file that is not exactly that was changed by hand, and is not written over.
+//!
+//! One rule carries a comment with a digest of that line. The kernel keeps it, so it can say which file its rules came from.
 
 use std::{collections::BTreeSet, fmt::Write as _, path::Path};
 
 use azlin_known::Read;
-use azlin_orders::server::{Content, Place};
+use azlin_orders::{
+    server::{Content, Place},
+    Digest,
+};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -44,7 +49,26 @@ fn list(ports: &BTreeSet<Port>, protocol: Protocol) -> Option<String> {
     if numbers.is_empty() { None } else { Some(numbers.join(", ")) }
 }
 
+/// The rules of the chain that let something in, as `nft` writes them: one in each line.
+fn accepting(chain: &str) -> usize {
+    chain.lines().filter(|line| line.split_whitespace().any(|word| word == "accept")).count()
+}
+
 impl Rules {
+    /// The comment by which the kernel names the file: `azlin-root 0123456789abcdef0123456789abcdef`. `nft` takes at most 128 bytes.
+    fn mark(line: &str) -> String {
+        let digest = Digest::of(line.as_bytes()).to_string();
+        format!("azlin-root {}", &digest[..32])
+    }
+
+    /// Whether the kernel has these rules, by its own words about the chain `input`.
+    fn are_in(&self, chain: &str) -> bool {
+        let Some(text) = self.text() else { return false };
+        let Some((_, ours)) = text.split_once("\tchain input {\n") else { return false };
+        let Some((ours, _)) = ours.split_once("\t}\n") else { return false };
+        serde_json::to_string(self).is_ok_and(|line| chain.contains(&format!("\"{}\"", Rules::mark(&line)))) && accepting(chain) == accepting(ours)
+    }
+
     /// Everything that comes in, with the ports of SSH.
     pub fn all(&self) -> BTreeSet<Port> {
         self.ssh.iter().map(|&number| Port { protocol: Protocol::Tcp, number }).chain(self.open.iter().copied()).collect()
@@ -53,14 +77,15 @@ impl Rules {
     /// The file. The first two lines about the table take an older one away, also when there is none, and `nft` does all of it in one step or not at
     /// all: there is no moment without a firewall.
     fn text(&self) -> Option<String> {
+        let line = serde_json::to_string(self).ok()?;
         let mut text = format!(
-            "# azlin-root {}\n# azlin-root writes this file anew at each change. It does not change a file that was changed by hand.\n\
+            "# azlin-root {line}\n# azlin-root writes this file anew at each change. It does not change a file that was changed by hand.\n\
             table inet azlin_root\ndelete table inet azlin_root\ntable inet azlin_root {{\n\
             \tchain input {{\n\t\ttype filter hook input priority -5; policy drop;\n\
-            \t\tct state established,related accept\n\t\tiif \"lo\" accept\n\t\tmeta l4proto {{ icmp, ipv6-icmp }} accept\n\
+            \t\tct state established,related accept comment \"{}\"\n\t\tiif \"lo\" accept\n\t\tmeta l4proto {{ icmp, ipv6-icmp }} accept\n\
             \t\t# the address of the server, when its network gives it out\n\
             \t\tudp sport 67 udp dport 68 accept\n\t\tip6 saddr fe80::/10 udp dport 546 accept\n",
-            serde_json::to_string(self).ok()?
+            Rules::mark(&line)
         );
         let all = self.all();
         let (tcp, udp) = (list(&all, Protocol::Tcp), list(&all, Protocol::Udp));
@@ -101,13 +126,16 @@ pub fn rules(place: &Place) -> Read<Result<Rules, FirewallNo>> {
 
 /// How the firewall stands: what the disk says and what the kernel has.
 pub fn stands(system: &dyn System, place: &Place) -> Firewall {
-    let open = match rules(place) {
+    let rules = match rules(place) {
         Read::NotThere => return Firewall::None,
-        Read::Known(Ok(rules)) => rules.all(),
+        Read::Known(Ok(rules)) => rules,
         Read::Known(Err(_)) | Read::NotKnown(_) => return Firewall::NotKnown,
     };
+    let open = rules.all();
     match system.ask("nft", &["list", "chain", "inet", "azlin_root", "input"]) {
-        Answered::Well(text) if text.contains("policy drop") => Firewall::On { open },
+        Answered::Well(chain) if chain.contains("policy drop") => {
+            if rules.are_in(&chain) { Firewall::On { open } } else { Firewall::Differs { open } }
+        }
         Answered::Well(_) | Answered::Badly => Firewall::Off { open },
         Answered::NotThere | Answered::NoAnswer => Firewall::NotKnown,
     }
@@ -126,7 +154,7 @@ pub fn load(system: &dyn System, place: &Place) -> Result<(), FirewallNo> {
     }
     match stands(system, place) {
         Firewall::On { .. } => Ok(()),
-        Firewall::None | Firewall::Off { .. } | Firewall::NotKnown => Err(FirewallNo::Refused),
+        Firewall::None | Firewall::Off { .. } | Firewall::Differs { .. } | Firewall::NotKnown => Err(FirewallNo::Refused),
     }
 }
 

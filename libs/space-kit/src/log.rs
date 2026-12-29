@@ -59,7 +59,7 @@ use crate::{
     names::Named,
     older::{not_arrived, KeyOf},
     people::{People, PeopleOp, Rank},
-    places::{self, behind_a_gap, choose, damaged, file_hash, numbers, place, Choice, Heavy, Settles, Side, There, Unmended, Weighed, LOOKED_AT_MAX},
+    places::{self, behind_a_gap, choose, damaged, file_hash, numbers, place, Choice, Heavy, Settles, Side, There, Unfixed, Weighed, LOOKED_AT_MAX},
     service::Work,
     space::{MayWrite, Moment, Ready, Role, Space},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, now, of_the_drive, seal, unb64, unhex, unseal, Result},
@@ -369,14 +369,14 @@ struct Known {
     /// and adds nothing.
     open: Option<u64>,
     /// What the drive did not take back of the lines that this device has read. It goes on with them, and adds nothing.
-    unmended: Option<Unmended>,
+    unfixed: Option<Unfixed>,
 }
 
 /// What a comparison with the drive says.
 enum Compared {
     Mine,
     /// This device is right, and the drive did not take back all that it has.
-    Refused(Unmended),
+    Refused(Unfixed),
     Theirs,
     /// Nobody can tell, from this place on. These are the lines that this device has read and the drive does not have.
     Open(u64, Vec<(u64, Vec<u8>)>),
@@ -574,7 +574,7 @@ impl Log<'_> {
         };
         let is_of_this_history = seen.lines == 0 || heads == self.heads(&seen);
         let seen = Reached { chain: seen.chain.max(begun.chain), people: seen.people.max(begun.people), ..seen };
-        let known = Known { start, accepted, id, seen, was_known: seen.lines > 0, open: None, unmended: None };
+        let known = Known { start, accepted, id, seen, was_known: seen.lines > 0, open: None, unfixed: None };
         if seen.lines == 0 {
             return Ok(known);
         }
@@ -608,7 +608,7 @@ impl Log<'_> {
             Compared::Refused(left) => {
                 // The next look compares again.
                 self.space.look_over_again(&known.id);
-                return Ok(Known { unmended: Some(left), ..known });
+                return Ok(Known { unfixed: Some(left), ..known });
             }
             Compared::Open(first, mine) => {
                 // The next look compares again.
@@ -618,7 +618,7 @@ impl Log<'_> {
                 }
                 // An owner decides: this history is the right one, and says so with a line that says nothing else.
                 if let Some(left) = self.put_back(&mine) {
-                    return Ok(Known { open: Some(first), unmended: Some(left), ..known });
+                    return Ok(Known { open: Some(first), unfixed: Some(left), ..known });
                 }
                 self.space.settles_log(&self.folder, true);
                 return Ok(known);
@@ -631,12 +631,12 @@ impl Log<'_> {
     }
 
     /// Puts these lines back. Answers the first one that the drive did not take.
-    fn put_back(&self, lines: &[(u64, Vec<u8>)]) -> Option<Unmended> {
+    fn put_back(&self, lines: &[(u64, Vec<u8>)]) -> Option<Unfixed> {
         let mut left = None;
         for (number, copy) in lines {
             let key = self.key_of(*number);
             if let Err(why) = places::put_back(self.space.bucket.as_ref(), &key, copy) {
-                left.get_or_insert_with(|| Unmended::now(&key, why));
+                left.get_or_insert_with(|| Unfixed::now(&key, why));
             }
         }
         left
@@ -849,7 +849,7 @@ impl Log<'_> {
     fn go_over(&self, mut walk: impl FnMut(&Known) -> Result<Walk>) -> Result<(Known, Walk)> {
         loop {
             let known = self.known()?;
-            self.space.svc.note(self.work(|space, log| Work::MendLog { space, log }), &places::is_mended(known.unmended.as_ref()));
+            self.space.svc.note(self.work(|space, log| Work::FixLog { space, log }), &places::is_fixed(known.unfixed.as_ref()));
             self.space.svc.note(self.work(|space, log| Work::SettleLog { space, log }), &self.is_decided(&known));
             if self.space.settles_log(&self.folder, false) {
                 if let Err(why) = self.write(None, None).number() {
@@ -863,7 +863,7 @@ impl Log<'_> {
             if known.open.is_some() {
                 return Ok((known, walked));
             }
-            // Something does not follow. Perhaps this device has passed over damage that another one has mended since.
+            // Something does not follow. Perhaps this device has passed over damage that another one has fixed since.
             if walked.doubt.is_some_and(|place| self.space.is_first_doubt(&known.id, place)) && known.seen.lines > 0 {
                 self.space.look_over_again(&known.id);
                 continue;
@@ -1159,7 +1159,7 @@ impl Log<'_> {
         for looks in 0..64 {
             let (known, walk) = self.to_the_end()?;
             // Behind a hole nobody else would read the line.
-            places::is_mended(known.unmended.as_ref())?;
+            places::is_fixed(known.unfixed.as_ref())?;
             self.is_decided(&known)?;
             self.check_end(&known, &walk)?;
             match walk.ahead {

@@ -105,6 +105,8 @@ mod xfer_delta;
 mod xfer_local;
 /// The plan of a transfer: the names a target holds and the names the plan reserves.
 mod xfer_plan;
+/// A git repository on a shared drive: a copy brings its data, and never its settings and hooks.
+mod xfer_repositories;
 /// The run of a plan: a file lands before its source is touched, a stop inside a file, a name
 /// made since the plan not replaced, a move deleting what it copied.
 mod xfer_run;

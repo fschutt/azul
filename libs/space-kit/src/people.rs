@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::{id16, PublicKeys, SecretKeys},
-    places::{self, is_newer, Act, Added, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, Unmended},
+    places::{self, is_newer, Act, Added, Behind, Fork, Kept, Loose, Fixed, Places, Settles, Side, Step, Two, Unfixed},
     util::{b64, conflict, corrupt, create, denied, hex, now, unb64, unhex, Result, RECORD_LIMIT},
 };
 
@@ -257,7 +257,7 @@ pub(crate) struct People {
     /// The place where the drive goes on with another history than this device has read. It adds nothing then.
     fork: Option<Fork>,
     /// What the drive did not take back when this device compared the log with it. It adds nothing then, either.
-    unmended: Option<Unmended>,
+    unfixed: Option<Unfixed>,
     /// The file behind the last entry that made this device compare the whole log with the drive.
     doubted: Option<String>,
     /// Whether this device had copies of the log.
@@ -371,7 +371,7 @@ impl People {
                 return Err(corrupt(&key, "it is not there any more"));
             }
             people = known.replayed()?;
-            people.mend(drive)?;
+            people.fix(drive)?;
             people.refresh(drive)?;
             return Ok(Some(people));
         }
@@ -392,8 +392,8 @@ impl People {
     }
 
     /// `Ok` when the drive has what this device has read, as far as that was compared.
-    pub(crate) fn is_mended(&self) -> Result<()> {
-        places::is_mended(self.unmended.as_ref())
+    pub(crate) fn is_fixed(&self) -> Result<()> {
+        places::is_fixed(self.unfixed.as_ref())
     }
 
     /// Whether one of the places behind the first one is on the drive as this device has read it: then the log is the one that it knows.
@@ -446,24 +446,24 @@ impl People {
         Ok(people)
     }
 
-    /// Compares what this device has read with the drive, and puts back there what is damaged or gone, or takes what the drive has ([`places::mend`]).
-    fn mend(&mut self, drive: &dyn Drive) -> Result<()> {
+    /// Compares what this device has read with the drive, and puts back there what is damaged or gone, or takes what the drive has ([`places::fix`]).
+    fn fix(&mut self, drive: &dyn Drive) -> Result<()> {
         let key = key_of(0);
         let Some(first) = self.kept.get(&key) else { return Ok(()) };
         let start = People { kept: self.kept.clone(), ..People::found(&key, &first)? };
-        let mut unmended = None;
+        let mut unfixed = None;
         if places::place(drive, &key, RECORD_LIMIT)?.as_ref() != Some(&first) {
-            unmended = places::put_back(drive, &key, &first).err().map(|why| Unmended::now(&key, why));
+            unfixed = places::put_back(drive, &key, &first).err().map(|why| Unfixed::now(&key, why));
         }
-        let mended = places::mend("people", (&start, self), drive, &self.kept, &mut People::judge, &People::words)?;
+        let fixed = places::fix("people", (&start, self), drive, &self.kept, &mut People::judge, &People::words)?;
         self.fork = None;
-        match mended {
-            Mended::Whole => {}
-            Mended::Refused(left) => unmended = unmended.or(Some(left)),
-            Mended::Theirs(people) => *self = People { was_known: self.was_known, was_wrong: true, doubted: self.doubted.take(), ..people },
-            Mended::Open(fork) => self.fork = Some(fork),
+        match fixed {
+            Fixed::Whole => {}
+            Fixed::Refused(left) => unfixed = unfixed.or(Some(left)),
+            Fixed::Theirs(people) => *self = People { was_known: self.was_known, was_wrong: true, doubted: self.doubted.take(), ..people },
+            Fixed::Open(fork) => self.fork = Some(fork),
         }
-        self.unmended = unmended;
+        self.unfixed = unfixed;
         Ok(())
     }
 
@@ -632,7 +632,7 @@ impl People {
             raised: None,
             behind: None,
             fork: None,
-            unmended: None,
+            unfixed: None,
             doubted: None,
             was_known: false,
             was_wrong: false,
@@ -662,9 +662,9 @@ impl People {
     pub(crate) fn refresh(&mut self, drive: &dyn Drive) -> Result<bool> {
         self.follow_other_windows(drive)?;
         let mut grew = false;
-        if self.unmended.as_ref().is_some_and(Unmended::is_due) {
+        if self.unfixed.as_ref().is_some_and(Unfixed::is_due) {
             let head = self.head;
-            self.mend(drive)?;
+            self.fix(drive)?;
             grew = self.head != head;
         }
         if let Some(fork) = &self.fork {
@@ -680,11 +680,11 @@ impl People {
             }
         }
         grew |= self.read_on(drive)?;
-        // Something does not follow. Perhaps this device has passed over damage that another one has mended since.
+        // Something does not follow. Perhaps this device has passed over damage that another one has fixed since.
         let doubted = self.behind.as_ref().filter(|behind| behind.is_doubted).and_then(|behind| behind.files.first()).map(|(_, bytes)| places::file_hash(bytes));
         if doubted.is_some() && doubted != self.doubted {
             self.doubted = doubted;
-            self.mend(drive)?;
+            self.fix(drive)?;
             if self.was_wrong && self.fork.is_none() {
                 grew |= self.read_on(drive)?;
             }
@@ -1288,15 +1288,15 @@ impl People {
     fn append_as(&mut self, drive: &dyn Drive, v: u32, what: &PeopleOp, keys: &SecretKeys, second: Option<&SecretKeys>) -> Result<Added> {
         for _ in 0..32 {
             self.refresh(drive)?;
-            if self.fork.is_some() || self.unmended.is_some() || !places::is_whole(self, drive, &self.kept)? {
+            if self.fork.is_some() || self.unfixed.is_some() || !places::is_whole(self, drive, &self.kept)? {
                 let next = self.next;
-                self.mend(drive)?;
+                self.fix(drive)?;
                 if self.next != next {
                     continue;
                 }
             }
             // Behind a hole nobody else would read it.
-            self.is_mended()?;
+            self.is_fixed()?;
             let by = self.devices.get(&keys.id).map_or(MemberId::from_bytes([0; 16]), |device| device.member);
             if let Some(fork) = self.fork.take() {
                 if fork.settles != Settles::Heaviest || !self.members.get(&by).is_some_and(Member::is_owner) {
@@ -1306,8 +1306,8 @@ impl People {
                 }
                 // With what he adds now this history has the word of an owner, and the other one has none.
                 if let Some(left) = places::impose(self, fork.first, drive, &self.kept) {
-                    (self.fork, self.unmended) = (Some(fork), Some(left));
-                    return self.is_mended().map(|()| Added::Done);
+                    (self.fork, self.unfixed) = (Some(fork), Some(left));
+                    return self.is_fixed().map(|()| Added::Done);
                 }
                 self.read_on(drive)?;
             }

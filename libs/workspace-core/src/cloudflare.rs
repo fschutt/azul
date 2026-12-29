@@ -142,6 +142,9 @@ pub enum Change {
 pub enum InTheWay {
     /// They stay, and the report names them.
     Leave,
+    /// They stay, and the report names those too that bring the mail to somebody else: the move was agreed, and they are still there because
+    /// the write of it did not get through. The mail moves with the next [`InTheWay::ReplaceAndMoveMail`], in one piece.
+    LeaveAndMoveMail,
     /// They are replaced, but none of those that bring the mail to somebody else.
     Replace,
     /// They are replaced, and from now on the mail comes to our server.
@@ -152,7 +155,7 @@ impl InTheWay {
     /// Whether a record in the way goes.
     pub(crate) const fn replaces(self) -> bool {
         match self {
-            InTheWay::Leave => false,
+            InTheWay::Leave | InTheWay::LeaveAndMoveMail => false,
             InTheWay::Replace | InTheWay::ReplaceAndMoveMail => true,
         }
     }
@@ -771,17 +774,19 @@ pub(crate) fn with_the_mail(plan: Vec<Change>, wanted: &[Expected], existing: &[
     let host_is_used = changes().any(|(record, change)| record.role == Role::MailExchanger && matches!(change, Change::Keep(_)))
         && changes().any(|(record, change)| record.role == Role::Address && matches!(change, Change::Conflict(..)));
     match in_the_way {
-        InTheWay::Leave | InTheWay::Replace if at_somebody_else || host_is_used => wanted
+        InTheWay::Leave | InTheWay::LeaveAndMoveMail | InTheWay::Replace if at_somebody_else || host_is_used => wanted
             .iter()
             .zip(plan)
             .map(|(record, change)| match change {
                 Change::Keep(label) => Change::Keep(label),
+                // named as in the way, so that the window offers to replace them; the new ones wait for that and go out in the same write
+                change @ Change::Conflict(..) if in_the_way == InTheWay::LeaveAndMoveMail => change,
                 Change::Conflict(..) if record.role == Role::Address => Change::Held(label_of(record)),
                 change if leaves_the_mail(record.role) => change,
                 Change::Create(_) | Change::Replace(..) | Change::Conflict(..) | Change::Held(_) => Change::Held(label_of(record)),
             })
             .collect(),
-        InTheWay::Leave | InTheWay::Replace => plan,
+        InTheWay::Leave | InTheWay::LeaveAndMoveMail | InTheWay::Replace => plan,
         InTheWay::ReplaceAndMoveMail => plan
             .into_iter()
             .map(|change| match change {

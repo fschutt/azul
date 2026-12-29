@@ -52,7 +52,7 @@ fn the_page_names_a_port_that_changed() {
 fn a_bridge_that_is_off_says_what_it_has_not_sent() {
     let mut view = BridgeView { unsent: Unsent::Mails { count: 3, why: String::new() }, ..BridgeView::default() };
     let says = said(&view);
-    assert!(says.iter().any(|line| line.contains("3 e-mails wait")), "{says:?}");
+    assert!(says.iter().any(|line| line.contains("3 emails wait")), "{says:?}");
     view.now = Now::Serves;
     assert_eq!(said(&view).len(), 1, "one that runs sends them");
     view.unsent = Unsent::NotKnown(String::from("no access"));
@@ -75,7 +75,7 @@ fn an_access_that_has_not_ended_is_said_with_its_reason() {
 fn mail_in_a_bridge_without_a_drive_is_said() {
     let _words = crate::l10n::in_english();
     let view = BridgeView { unsent: Unsent::Mails { count: 2, why: String::new() }, ..BridgeView::default() };
-    assert!(mail_in_it(&view).is_some_and(|text| azul_appkit::l10n::t_text(&text).contains("2 e-mails wait here")));
+    assert!(mail_in_it(&view).is_some_and(|text| azul_appkit::l10n::t_text(&text).contains("2 emails wait here")));
     assert_eq!(mail_in_it(&BridgeView { now: Now::Serves, ..view }), None);
 }
 

@@ -46,13 +46,33 @@ pub enum Door {
     Claim,
     /// Carry out one order.
     Order,
+    /// Say whether the program is there.
+    IsThere,
+}
+
+/// Whether `name` has letters, digits and `-` only, and at least one of them: `azlin-root` has, `a b` and `a;b` have not.
+const fn is_plain_name(name: &str) -> bool {
+    let (letters, mut at) = (name.as_bytes(), 0);
+    while at < letters.len() {
+        if !(letters[at].is_ascii_alphanumeric() || letters[at] == b'-') {
+            return false;
+        }
+        at += 1;
+    }
+    at > 0
 }
 
 impl Command {
+    /// The name of a program stands in the words for the shell of a machine ([`Command::text`]), so a name with a space or a quote does not compile.
+    fn of<S: OrderSet>(login: Login, door: Door) -> Command {
+        const { assert!(is_plain_name(S::NAME), "the name of a program has letters, digits and `-` only") };
+        Command { name: S::NAME, login, door }
+    }
+
     /// Asks which system and which processor the machine has, before a program for it is chosen.
     #[must_use]
     pub fn machine<S: OrderSet>() -> Command {
-        Command { name: S::NAME, login: Login::Root, door: Door::Machine }
+        Command::of::<S>(Login::Root, Door::Machine)
     }
 
     /// Writes the file of the program from the standard input into a folder that only root can open.
@@ -60,20 +80,26 @@ impl Command {
     /// It is a new file each time: `set -C` lets the shell write only where nothing is, so two copies at once never mix.
     #[must_use]
     pub fn place<S: OrderSet>(login: Login) -> Command {
-        Command { name: S::NAME, login, door: Door::Place }
+        Command::of::<S>(login, Door::Place)
     }
 
     /// Starts that file, which takes the owner of the machine. The file compares itself with the digest in the claim while it runs, so there is no
     /// moment between the look and the start in which it could become another one.
     #[must_use]
     pub fn claim<S: OrderSet>(login: Login) -> Command {
-        Command { name: S::NAME, login, door: Door::Claim }
+        Command::of::<S>(login, Door::Claim)
     }
 
     /// Starts the program for one order. A key that may do only this has the same command in `authorized_keys` ([`Command::text`]).
     #[must_use]
     pub fn order<S: OrderSet>(login: Login) -> Command {
-        Command { name: S::NAME, login, door: Door::Order }
+        Command::of::<S>(login, Door::Order)
+    }
+
+    /// Asks whether the program is there and can be started. Everybody may look into its folder, so this needs no `sudo`.
+    #[must_use]
+    pub fn is_there<S: OrderSet>() -> Command {
+        Command::of::<S>(Login::Root, Door::IsThere)
     }
 
     /// What it is for.
@@ -98,6 +124,7 @@ impl Command {
             }
             Door::Claim => format!("{sudo}{copied} claim"),
             Door::Order => format!("{sudo}{program} order"),
+            Door::IsThere => format!("test -x {program} && echo there || echo missing"),
         }
     }
 }
@@ -172,12 +199,34 @@ pub fn machine<S: OrderSet, W: Way>(way: &W) -> MachineIs<W::Error> {
         Reached::Ran { .. } | Reached::Broke(_) => return MachineIs::NotKnown,
         Reached::NotStarted(why) => return MachineIs::NotStarted(why),
     };
-    // the answer is the last line: a `.bashrc` can print a greeting before it
-    match String::from_utf8_lossy(&printed).lines().map(str::trim).rfind(|line| !line.is_empty()) {
+    match last_line(&printed).as_deref() {
         Some("Linux x86_64") => MachineIs::Linux(Processor::X86_64),
         Some("Linux aarch64") => MachineIs::Linux(Processor::Aarch64),
         Some(_) => MachineIs::Other,
         None => MachineIs::NotKnown,
+    }
+}
+
+/// The answer of a command: a `.bashrc` can print a greeting before it.
+fn last_line(printed: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(printed).lines().map(str::trim).rfind(|line| !line.is_empty()).map(str::to_string)
+}
+
+/// Whether the program is on a machine.
+enum There {
+    Yes,
+    No,
+    NotKnown,
+}
+
+fn there<S: OrderSet, W: Way>(way: &W) -> There {
+    match way.start(Command::is_there::<S>(), Zeroizing::new(Vec::new())) {
+        Reached::Ran { code: 0, printed } => match last_line(&printed).as_deref() {
+            Some("there") => There::Yes,
+            Some("missing") => There::No,
+            Some(_) | None => There::NotKnown,
+        },
+        Reached::Ran { .. } | Reached::NotStarted(_) | Reached::Broke(_) => There::NotKnown,
     }
 }
 
@@ -262,6 +311,12 @@ impl<W: Way> Sender<'_, W> {
                 (Ok(ended), _) => Sent::Ended(ended),
                 // what a shell ends with when there is no such program, or none that starts here
                 (Err(NoAnswer::None), 126 | 127) => Sent::NoProgram,
+                (Err(not), 0) => Sent::Ended(Ended::NotKnown(Unsure::from(not))),
+                // `sudo` ends with 1 when there is no such program, and with 1 when it wants a password. So the machine is asked
+                (Err(not @ NoAnswer::None), _) => match there::<S, W>(self.way) {
+                    There::No => Sent::NoProgram,
+                    There::Yes | There::NotKnown => Sent::Ended(Ended::NotKnown(Unsure::from(not))),
+                },
                 (Err(not), _) => Sent::Ended(Ended::NotKnown(Unsure::from(not))),
             },
             Reached::NotStarted(why) => Sent::NotStarted(why),

@@ -2716,6 +2716,7 @@ dependencies = [
  "azlin-contract",
  "azlin-crypto",
  "azlin-drop",
+ "azlin-foreign-folder",
  "azlin-run-program",
  "azlin-srcgate",
  "base64 0.22.1",

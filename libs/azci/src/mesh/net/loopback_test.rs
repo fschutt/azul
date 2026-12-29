@@ -1429,7 +1429,7 @@ async fn a_listener_that_finds_the_list_of_another_network_in_its_folder_lets_no
 
 /// Two computers of the owner sign the next list at the same moment: both lists have one number. No machine takes the other list, and the owner reads it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_lists_with_one_number_are_told_to_the_owner_and_the_next_change_mends_them() {
+async fn two_lists_with_one_number_are_told_to_the_owner_and_the_next_change_fixes_them() {
     let kept = founder_home_in("fork-lead", "home");
     let lead = serve(kept.clone(), "lead", ShellExecutor::new("fork-exec"), Duration::from_secs(60)).await;
     let (other, _keep_other) = join_serving(&lead, "fork-other").await;
