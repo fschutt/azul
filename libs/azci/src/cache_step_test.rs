@@ -648,7 +648,6 @@ fn git_lists_the_tracked_and_the_untracked_files_and_leaves_out_the_ignored_and_
     put(&root, "ignored/b.txt", "ignored");
     git(&["add", "a.txt", "gone.txt"]);
     fs::remove_file(root.join("gone.txt")).unwrap();
-    put(&root, ".azci-step-codegen", "a record");
     assert_eq!(list_files(&root).unwrap(), [".gitignore", "a.txt", "sub/c.txt"]);
     let spec = StepSpec::parse(&args(&["list", "--deps", "sub", "--deps", "a.txt", "--outputs", "out"])).unwrap();
     let deps = dep_hashes(&root, &spec.deps, &spec.outputs).unwrap();

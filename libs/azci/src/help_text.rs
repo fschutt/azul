@@ -1428,7 +1428,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--keep", "", "keep the work folder"),
             ("--update", "", "with baseline: write the new baseline"),
             ("--yes", "", "with baseline: confirm"),
-            ("--dir", "FOLDER", "the folder that holds cases/. Its scripts run as you. Without it azci shows the scripts of ./regress and starts none"),
+            ("--dir", "FOLDER", "the folder that holds cases/. Its scripts run as you. When you leave --dir out, azci lists the scripts of ./regress instead"),
             ("--work", "FOLDER", "the work folder"),
         ],
         notes: &["run prints one matrix: ok, REGRESSION, DROPPABLE, STILL-NEEDED or SKIP for each case, and exits with 1 on a REGRESSION. baseline --update is the way to change baseline.toml."],

@@ -103,7 +103,7 @@ fn go_sum_gives_one_pin_per_zip_line_with_the_hash_of_its_go_mod_line() {
     assert_eq!(parsed.notes.len(), 3, "{:?}", parsed.notes);
     assert!(parsed.notes.iter().any(|n| n.contains("three words")));
     assert!(parsed.notes.iter().any(|n| n.contains("no h1: hash")));
-    assert!(parsed.notes.iter().any(|n| n.contains("../evil")));
+    assert!(parsed.notes.iter().any(|n| n.contains("line 7: a module path")));
 }
 
 #[test]
@@ -118,9 +118,9 @@ fn requirements_join_continuations_and_give_one_pin_per_hash() {
     let pins: Vec<(&str, &str, &str)> = parsed.pins.iter().map(|p| (p.name.as_str(), p.version.as_str(), p.digest.as_str())).collect();
     let lower_b = b.to_ascii_lowercase();
     assert_eq!(pins, vec![("foo-bar", "1.0", a.as_str()), ("foo-bar", "1.0", lower_b.as_str()), ("zope-interface", "5.4.0", c.as_str())]);
-    assert!(parsed.notes.iter().any(|n| n.contains("unpinned")), "{:?}", parsed.notes);
+    assert!(parsed.notes.iter().any(|n| n.contains("line 8: the version is named with a sign other than ==")), "{:?}", parsed.notes);
     assert!(parsed.notes.iter().any(|n| n.contains("nohash==1.0 has no --hash")), "{:?}", parsed.notes);
-    assert!(parsed.notes.iter().any(|n| n.contains("md5:abc")), "{:?}", parsed.notes);
+    assert!(parsed.notes.iter().any(|n| n.contains("line 10: a hash that is no sha256 pin")), "{:?}", parsed.notes);
     assert_eq!(normalize_project("Zope.Interface__x"), "zope-interface-x");
 }
 

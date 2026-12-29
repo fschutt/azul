@@ -1770,7 +1770,7 @@ pub fn save(record: &Record, run: &StepRun, store: &dyn StepStore, signer: Optio
     let id = cache::file_id(HashRole::Content, &archive).map_err(|e| io_err(&archive, e))?;
     let mut entry = StepEntry {
         name: spec.name.clone(),
-        repo: run.repo.clone(),
+        repo: run.repo_in(run.scope),
         scope: run.scope,
         platform: run.platform.clone(),
         bust: spec.bust.clone(),
