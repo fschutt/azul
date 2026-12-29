@@ -279,7 +279,7 @@ enum There {
 }
 
 fn there<S: OrderSet, W: Way>(way: &W) -> There {
-    match way.start(Command::is_there::<S>(), Zeroizing::new(Vec::new())) {
+    match way.start(Command::is_there::<S>(), Input::of(Zeroizing::new(Vec::new()))) {
         Reached::Ran { code: 0, printed } => match last_line(&printed).as_deref() {
             Some("there") => There::Yes,
             Some("missing") => There::No,
