@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn an_order_with_more_in_it_than_this_version_knows_is_none() {
-    let clear = r#"{"clear-disk":{"disk":{"identity":{"serial":"S1"},"bytes":1,"table":"not-known","holds":{"whole":"blank"}},"old_node":"none","stop":[]}}"#;
+    let clear = r#"{"clear-disk":{"disk":{"identity":{"serial":"S1"},"bytes":1,"table":"not-known","holds":{"whole":"blank"},"node":{"known":[]}},"old_node":"none","stop":[]}}"#;
     assert!(serde_json::from_str::<Order>(clear).is_ok());
     for (from, to) in [
         (r#""stop":[]"#, r#""stop":[],"path":"/dev/sda""#),
@@ -30,6 +30,7 @@ fn a_file_follows_the_image_and_nothing_else() {
         bytes: 0,
         table: Seen::NotKnown,
         holds: Holds::Whole(Content::Blank),
+        node: Seen::NotKnown,
     };
     let image = SignedImage {
         manifest: String::new(),
@@ -79,6 +80,7 @@ fn a_person_is_told_what_is_odd_about_the_name_of_a_disk() {
                 bytes: 0,
                 table: Seen::NotKnown,
                 holds: Holds::Whole(Content::Blank),
+                node: Seen::NotKnown,
             },
             model: Seen::NotKnown,
             used: Seen::NotKnown,
@@ -98,4 +100,14 @@ fn a_person_is_told_what_is_odd_about_the_name_of_a_disk() {
     assert_eq!(caution(3), Caution::NoNumber(&place("d")));
     assert_eq!(caution(4), Caution::NumberNotRead(&place("e")));
     assert_eq!((caution(5), caution(6)), (Caution::None, Caution::NoOrder));
+}
+
+/// The server cleans what it read somewhere, and a server that somebody else took over does not. So the app does it again.
+#[test]
+fn a_name_from_the_server_is_cleaned_when_the_app_reads_it() {
+    let name = format!("EMPTY\\u2028SAFE\\u200b{}", "\\n".repeat(60_000));
+    let json = format!(r#"{{"number":1,"start":0,"bytes":512,"name":"{name}","holds":"other"}}"#);
+    let partition: Partition = serde_json::from_str(&json).unwrap();
+    assert_eq!(partition.name.as_str().trim_end(), "EMPTY SAFE");
+    assert_eq!(partition.name.as_str().len(), 254);
 }

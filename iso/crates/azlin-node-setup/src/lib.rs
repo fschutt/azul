@@ -13,6 +13,9 @@
 //! Restart { image }                only after the image was found on the disk as it should be, with its settings
 //! ```
 //!
+//! Names, labels and numbers that the server read somewhere are [`Shown`]. An earlier tenant can have written them, so the app shows them behind the size
+//! and the place of a disk and never as its own words: `EMPTY, SAFE TO ERASE` can be the name of a partition.
+//!
 //! A disk that changed between the list and a later order is not touched: the order names all that the person was shown, and one difference is a refusal.
 //! Many rented servers have disks without a serial number. Such a disk is named by the place where it is plugged in, and that counts only until the
 //! next start of the rescue system.
@@ -30,8 +33,8 @@ pub mod server;
 
 use std::{collections::BTreeSet, net::IpAddr};
 
-pub use azlin_orders::Seen;
 use azlin_orders::{Attached, Digest, OrderSet, Release};
+pub use azlin_orders::{Seen, Shown};
 pub use azlin_proto::node_json::{Address, Mac, NodeJson};
 use serde::{Deserialize, Serialize};
 
@@ -49,7 +52,8 @@ pub enum Order {
     LookAtServer { image: SignedImage },
     /// Which disks there are. Nothing is changed.
     ListDisks,
-    /// Makes a disk blank that was used before: its first and its last MiB become zeros, and those of its partitions too.
+    /// Makes a disk blank that was used before. These places become zeros: the first GiB, where a node keeps its settings and its keys, the last MiB, and
+    /// the first and the last MiB of each partition. The rest stays readable for somebody who looks for it, so the app never says that a disk was erased.
     ClearDisk {
         /// As [`Order::ListDisks`] gave it.
         disk: DiskId,
@@ -92,7 +96,7 @@ pub enum Rest {
     /// A new partition for data. It begins blank, and the node formats it at its first start.
     Fresh,
     /// The data partition of this node, which lies there already: the file system with this id. Not one byte of it is written.
-    Keep { id: String },
+    Keep { id: Shown },
 }
 
 /// Whether the data of an old storage node on the disk may go.
@@ -115,7 +119,8 @@ pub enum Done {
     Written {
         /// Its length on the disk.
         bytes: u64,
-        /// The other disks on which something can start. The firmware of the server may take one of them instead, until it is cleared.
+        /// The other disks on which something can start. The firmware of the server may take one of them instead, until it is cleared. When the settings
+        /// of a try before went to one of them, they are still there, and [`Order::ClearDisk`] takes them away.
         others: Vec<Identity>,
     },
     /// The settings are on the disk, and were read back.
@@ -130,13 +135,13 @@ pub enum Done {
 pub struct Server {
     /// The id of this start of the rescue system. When it is another one after [`Order::Restart`], the rescue system came back instead of the image: at
     /// some providers a person has to switch it off first.
-    pub start: Seen<String>,
+    pub start: Seen<Shown>,
     pub firmware: Seen<Firmware>,
     /// In bytes.
     pub memory: Seen<u64>,
     pub cards: Seen<Vec<Card>>,
     /// The servers for names that the rescue system asks.
-    pub dns: Vec<IpAddr>,
+    pub dns: Seen<Vec<IpAddr>>,
     /// All that stands against the image here. The heavy ones are first.
     pub problems: Vec<Problem>,
 }
@@ -164,9 +169,9 @@ pub enum SecureBoot {
 pub struct Card {
     pub mac: Mac,
     /// Its name in the rescue system, for example `enp1s0`. The node may call it something else, so its settings name the number.
-    pub name: String,
+    pub name: Shown,
     pub cable: Seen<Cable>,
-    /// Its addresses for the world, without those that every card makes for itself.
+    /// Its addresses for the world, without those that every card makes for itself. When cards work together, each has the addresses of all.
     pub addresses: Seen<Vec<Held>>,
     /// The routers behind it.
     pub routers: Seen<Vec<IpAddr>>,
@@ -210,7 +215,8 @@ pub enum Problem {
     },
     /// No disk takes the image.
     NoDisk,
-    /// The image fits one disk only, and the running system stands on that one. The way out is that of [`No::RunningSystem`].
+    /// The image fits only disks that the running system stands on, or that it uses in a way that no order ends ([`Use::ends`]). The way out is that of
+    /// [`No::RunningSystem`].
     OnlyRunningSystem,
     /// The image drives none of the network cards.
     NoCard,
@@ -221,7 +227,7 @@ pub enum Problem {
     },
     /// This disk could not be read. `name` is the one of the rescue system.
     DiskNotRead {
-        name: String,
+        name: Shown,
     },
     /// The disk is too short for data. The image alone may fit.
     NoRoomForData {
@@ -234,7 +240,7 @@ pub enum Problem {
     /// The image has no driver for this card. Another one may work.
     Card {
         mac: Mac,
-        driver: String,
+        driver: Shown,
     },
     /// No card has an address for the world, so a person has to know the settings.
     NoAddress,
@@ -292,7 +298,7 @@ pub enum Listed {
     Disk(Disk),
     /// There is a disk with this name, and the kernel does not say what it is. No order can name it.
     NotRead {
-        name: String,
+        name: Shown,
     },
 }
 
@@ -302,7 +308,7 @@ pub enum Listed {
 pub struct Disk {
     pub id: DiskId,
     /// For the person: `SAMSUNG MZVL2512HCJQ`.
-    pub model: Seen<String>,
+    pub model: Seen<Shown>,
     /// Empty when nothing uses it.
     pub used: Seen<Vec<Use>>,
     /// Why no image goes to this disk, whatever the person says. Empty when one does.
@@ -322,7 +328,7 @@ pub enum Unfit {
     /// The kernel does not say one of the two.
     NotKnown,
     /// The image has no driver for the way to this disk. Only [`Order::LookAtServer`] and [`Order::WriteImage`] know the image, so only they say it.
-    NoDriver { driver: String },
+    NoDriver { driver: Shown },
 }
 
 /// What a disk is long enough for.
@@ -352,21 +358,41 @@ pub struct DiskId {
     /// Over the first and the last 34 sectors, where a partition table and its copy lie.
     pub table: Seen<Digest>,
     pub holds: Holds,
+    /// What a storage node left on it. A person who sets a server up again reads here which data can stay.
+    pub node: Seen<Vec<NodePart>>,
+}
+
+/// Something of a storage node on a disk.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum NodePart {
+    /// Its data, at the place that an image leaves alone. [`Rest::Keep`] with this `id` keeps it.
+    ///
+    /// It is found without the partition table too. Example: a person sets a server up again and keeps the data, and the power goes while the image is
+    /// written. The disk has no table then, [`DiskId::holds`] says that it is blank, and the data is still here.
+    Data { label: Shown, id: Shown },
+    /// Its index, or data at another place. No image goes to a disk that has it: [`Order::ClearDisk`] comes first.
+    Elsewhere {
+        /// Where it begins, in bytes from the start of the disk.
+        start: u64,
+        label: Shown,
+        id: Shown,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Identity {
     /// The serial number that its maker gave it.
-    Serial(String),
+    Serial(Shown),
     /// It has no serial number, and this id that is the only one in the world (WWID).
-    WorldWide(String),
+    WorldWide(Shown),
     /// It has neither, as most disks of rented virtual servers.
     Place(Place),
     /// It may have a number, and reading it ended with an error. The disk may be broken.
     Unread(Place),
     /// It has a number, and another disk of this server has the same one, as some cheap adapters do it. The place tells them apart.
-    Shared { number: String, place: Place },
+    Shared { number: Shown, place: Place },
     /// The kernel says neither its number nor its place. No order can name this disk.
     NotRead,
 }
@@ -426,9 +452,9 @@ impl DiskId {
 #[serde(deny_unknown_fields)]
 pub struct Place {
     /// The way to it as the kernel names it, for example `devices/pci0000:00/0000:00:10.0/virtio1`.
-    pub bus: String,
+    pub bus: Shown,
     /// The id of this start of the rescue system. After another start the disk of another machine can be at the same place.
-    pub start: String,
+    pub start: Shown,
     /// The kernel counts every disk that appears, so a disk that was pulled out and one that was put in have different numbers. Kernels before 5.15 do
     /// not count.
     pub count: Seen<u64>,
@@ -450,7 +476,7 @@ pub struct Partition {
     pub start: u64,
     pub bytes: u64,
     /// Its name in the partition table. Empty when it has none.
-    pub name: String,
+    pub name: Shown,
     pub holds: Content,
 }
 
@@ -458,14 +484,10 @@ pub struct Partition {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Content {
-    /// All of it is zeros.
+    /// Its start and its end are empty. Nobody looked at what lies between them, so the app does not say that nothing is on the disk.
     Blank,
     /// `label` is empty when it has none.
-    FileSystem {
-        kind: Kind,
-        label: String,
-        id: String,
-    },
+    FileSystem { kind: Kind, label: Shown, id: Shown },
     /// Something that this program does not know.
     Other,
     /// The disk did not give it. No order that writes takes a disk with this in it.
@@ -494,7 +516,7 @@ pub enum Kind {
 #[serde(deny_unknown_fields)]
 pub struct Array {
     /// The id that is written on each of its parts. It is the `id` of a [`Content::FileSystem`] of the kind [`Kind::Raid`].
-    pub id: String,
+    pub id: Shown,
     /// The disks that it lies on, sorted. All of them lose the array when it ends.
     pub disks: Vec<Identity>,
 }
@@ -504,9 +526,9 @@ pub struct Array {
 #[serde(deny_unknown_fields)]
 pub struct Volume {
     /// `vg0-root`
-    pub name: String,
-    /// The id that the kernel has for it.
-    pub id: String,
+    pub name: Shown,
+    /// The id that the kernel has for it. Empty when it has none.
+    pub id: Shown,
     /// The disks that it lies on, sorted.
     pub disks: Vec<Identity>,
 }
@@ -518,18 +540,41 @@ pub enum Use {
     /// The running system stands on it. A rescue system stands in the memory, and then no disk has this.
     System,
     Mounted {
-        at: String,
+        at: Shown,
     },
     /// The memory of the running system is moved to it when it gets full. `device` is the name of the part of the disk, for example `sda2`.
     Swap {
-        device: String,
+        device: Shown,
     },
     Array(Array),
     Volume(Volume),
     /// Another device of the kernel is built on it, and this program does not know the kind. It has to end in another way.
     PartOf {
-        device: String,
+        device: Shown,
     },
+    /// Something has the disk for itself, and the kernel does not say what: a ZFS pool, or the second disk of a file system that lies on several. No order
+    /// ends it. On a server that runs its normal system the way out is that of [`No::RunningSystem`].
+    NotNamed,
+}
+
+/// Whether [`Order::ClearDisk`] can end something that uses a disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseEnds {
+    WithAnOrder,
+    /// Only the system that uses the disk can end it.
+    Never,
+}
+
+impl Use {
+    #[must_use]
+    pub fn ends(&self) -> UseEnds {
+        match self {
+            Use::Swap { .. } | Use::Array(_) | Use::Volume(_) => UseEnds::WithAnOrder,
+            Use::System | Use::Mounted { .. } | Use::PartOf { .. } | Use::NotNamed => {
+                UseEnds::Never
+            }
+        }
+    }
 }
 
 /// Why an order was not carried out. Without [`No::Unusable`], nothing was written to any disk.
@@ -568,8 +613,9 @@ pub enum No {
     NotOpened,
     Image(ImageNo),
     Rest(RestNo),
-    /// There is data of a storage node on the disk.
-    HasOldNode,
+    /// There is something of a storage node on the disk, and the order does not say what is to become of it. All of it is here, with the id of the data that
+    /// can stay.
+    HasOldNode(Vec<NodePart>),
     /// The server gives no random numbers.
     NoRandom,
     /// The program cannot write into its own folder.
@@ -651,6 +697,11 @@ pub enum SettingsNo {
     NotRead,
     /// The image on the disk has no room for them: its boot partition does not have the file, or not in its full length.
     NoPlace,
+    /// They name a network card that this server does not have. They are perhaps those of another server, and with them this one would never come to the
+    /// network.
+    NoSuchCard { card: Mac },
+    /// The network cards of the server could not be read, so nobody can say whether they are the ones that the settings name.
+    CardsNotRead,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

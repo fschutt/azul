@@ -45,14 +45,14 @@ fn the_file_goes_to_the_disk_and_comes_back() {
     assert_eq!(file.len(), MOST);
     assert_eq!(read(&file), Ok(Given::Here(full)));
 
-    let short = node(r#"{"v":1,"join_code":"c"}"#);
+    let short = node(r#"{"v":1,"join_code":"azlin-join-v1:c"}"#);
     assert_eq!((short.net.len(), short.dns.len()), (0, 0));
     assert_eq!(short.port_map, PortMap::Off);
     // what was not said is not written either
     assert!(short
         .to_file()
         .unwrap()
-        .starts_with(br#"{"v":1,"join_code":"c"} "#));
+        .starts_with(br#"{"v":1,"join_code":"azlin-join-v1:c"} "#));
 }
 
 #[test]
@@ -66,7 +66,8 @@ fn spaces_are_no_settings_yet() {
 fn what_is_too_much_is_refused() {
     assert_eq!(read(&[b' '; MOST + 1]), Err(Refused::TooLong));
     let mut node = node(FULL);
-    node.join_code = "x".repeat(MOST).into();
+    let long = format!("{}{}", JoinCode::BEGINS, "x".repeat(MOST));
+    node.join_code = JoinCode::try_from(long).unwrap();
     assert_eq!(node.to_file(), Err(Refused::TooLong));
 }
 
@@ -79,6 +80,12 @@ fn a_field_that_is_not_as_it_should_be_is_refused() {
     for (old, new) in [
         ("\"v\": 1", "\"v\": 2"),
         ("\"v\": 1", "\"v\": 1, \"run\": \"x\""),
+        ("azlin-join-v1:abc", ""),
+        ("azlin-join-v1:abc", "abc"),
+        ("azlin-join-v1:abc", "azlin-join-v1:"),
+        ("azlin-join-v1:abc", "azlin-join-v1:a b"),
+        ("azlin-join-v1:abc", "azlin-join-v1:abc\\n"),
+        ("azlin-join-v1:abc", "azlin-join-v2:abc"),
         ("\"gw\"", "\"route\""),
         ("96:00:03:A1:b2:c3", "eth0"),
         ("96:00:03:A1:b2:c3", ""),

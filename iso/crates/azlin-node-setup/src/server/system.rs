@@ -64,6 +64,13 @@ pub trait System {
     /// The kernel refused it. [`io::ErrorKind::ResourceBusy`]: the disk is in use.
     fn open_alone(&self, disk: &Path) -> io::Result<File>;
 
+    /// Whether nobody has this disk or partition for himself: it is opened for reading, as [`System::open_alone`] would, and closed again.
+    ///
+    /// # Errors
+    ///
+    /// [`io::ErrorKind::ResourceBusy`]: somebody has it. With another error nobody knows.
+    fn is_free(&self, device: &Path) -> io::Result<()>;
+
     /// The numbers of an open disk, for example `8:0`.
     ///
     /// # Errors
@@ -302,6 +309,10 @@ impl System for Real {
             libc::O_EXCL,
             disk,
         )
+    }
+
+    fn is_free(&self, device: &Path) -> io::Result<()> {
+        opened(OpenOptions::new().read(true), libc::O_EXCL, device).map(drop)
     }
 
     fn device(&self, disk: &File) -> io::Result<String> {
