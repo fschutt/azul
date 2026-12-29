@@ -1,0 +1,10 @@
+//! The tests of the headers of azlin/1. [`samples`] has at least one header of each kind; [`bytes`] writes headers out of the shapes with a
+//! small writer of its own, so that what the crate reads was not written by the crate.
+
+mod bytes;
+mod golden;
+mod hostile;
+mod memory;
+mod questions;
+mod samples;
+mod shapes;

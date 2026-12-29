@@ -1,0 +1,268 @@
+//! From the first bytes of a stream to a question and back.
+
+use azlin_content::{PackId, PackName};
+use azlin_contract::native::{
+    RequestPrefix, ResponsePrefix, Status, Verb, FLAG_IDEMPOTENT, REQUEST_PREFIX_BYTES,
+    RESPONSE_PREFIX_BYTES,
+};
+use azlin_known::{Read, Why};
+use azlin_wire::{
+    bad::{Bad, NotWritten},
+    body::BodyLength,
+    head::{Header, Worth},
+    ids::{NoName, ObjectName, ObjectVersion, RepositoryName},
+    open::End,
+    question::{room, Answered, Question},
+    refuse::{Refusal, WhyBad},
+    values::{Count, List, ObjectBytes, ObjectLength, Told},
+    verbs::*,
+};
+
+use crate::{
+    memory::taken_by,
+    samples::{pack, questions, refusals, repository, space},
+};
+
+/// What a node does with a stream.
+fn read(stream: &[u8]) -> Result<Question, Bad> {
+    let prefix = RequestPrefix::parse(stream).unwrap();
+    let end = REQUEST_PREFIX_BYTES + room(&prefix)?;
+    Question::decode(
+        prefix.verb,
+        stream.get(REQUEST_PREFIX_BYTES..end).ok_or(Bad::CutOff)?,
+    )
+}
+
+#[test]
+fn a_node_reads_the_question_that_a_client_wrote() {
+    for question in questions() {
+        let stream = question.start().unwrap();
+        assert_eq!(read(&stream), Ok(question));
+    }
+}
+
+#[test]
+fn a_client_cannot_say_that_a_change_of_a_head_may_be_repeated() {
+    for question in questions() {
+        let mut stream = question.start().unwrap();
+        let flags = u16::from_be_bytes([stream[2], stream[3]]);
+        assert_eq!(
+            flags & FLAG_IDEMPOTENT != 0,
+            question.verb() != Verb::HeadCas,
+            "{:?}",
+            question.verb()
+        );
+        stream[3] ^= u8::try_from(FLAG_IDEMPOTENT).unwrap();
+        assert_eq!(read(&stream), Err(Bad::Flags), "{:?}", question.verb());
+    }
+}
+
+#[test]
+fn a_header_that_is_too_long_for_its_verb_is_refused_at_the_prefix() {
+    for question in questions() {
+        let verb = question.verb();
+        let mut prefix = RequestPrefix::parse(&question.start().unwrap()).unwrap();
+        prefix.header_len = 16 * 1024;
+        let (taken, answer) = taken_by(|| room(&prefix));
+        assert!(
+            matches!(answer, Err(Bad::TooLong { bytes: 16_384, .. })),
+            "{verb:?}: {answer:?}"
+        );
+        assert_eq!(taken, 0);
+    }
+}
+
+fn read_answer<A: azlin_wire::question::Answer>(stream: &[u8]) -> Result<Answered<A>, Bad> {
+    let prefix = ResponsePrefix::parse(stream).unwrap();
+    let end = RESPONSE_PREFIX_BYTES + Answered::<A>::room(&prefix)?;
+    Answered::decode(prefix.status, &stream[RESPONSE_PREFIX_BYTES..end])
+}
+
+#[test]
+fn a_client_reads_the_answer_and_the_refusal_that_a_node_wrote() {
+    let done = Answered::Done(CancelAnswer {
+        outcome: Cancelled::Now,
+    });
+    assert_eq!(read_answer(&done.start().unwrap()), Ok(done));
+    for refusal in refusals() {
+        let refused: Answered<CancelAnswer> = refusal.into();
+        assert_eq!(read_answer(&refused.start().unwrap()), Ok(refused));
+    }
+    assert_eq!(Refusal::decode(Status::Ok, &[0xa0]), Err(Bad::NoRefusal));
+}
+
+#[test]
+fn bytes_that_are_no_question_get_the_refusal_that_says_why() {
+    let why = |bad: Bad| match Refusal::from(bad) {
+        Refusal::BadRequest(header) => Some(header.why),
+        _ => None,
+    };
+    assert_eq!(why(Bad::UnknownKey { key: 9 }), Some(WhyBad::UnknownKey));
+    assert_eq!(
+        why(Bad::OverLimit { field: "length" }),
+        Some(WhyBad::OverLimit)
+    );
+    assert_eq!(
+        Refusal::from(Bad::NoFields(Verb::Prices)).status(),
+        Status::UnsupportedVerb
+    );
+}
+
+#[test]
+fn a_pack_has_the_id_that_belongs_to_its_hash() {
+    let question = questions()
+        .into_iter()
+        .find(|question| question.verb() == Verb::PackPut)
+        .unwrap();
+    let Question::PackPut(mut put) = question else {
+        panic!("another question")
+    };
+    put.hash = PackName::from_bytes([9; 32]);
+    let wrong = Bad::NotAllowed { field: "pack" };
+    assert_eq!(
+        Question::from(put.clone()).start(),
+        Err(NotWritten::Bad(wrong)),
+        "a client does not send it"
+    );
+    assert_eq!(
+        Question::decode(Verb::PackPut, &put.encode().unwrap()),
+        Err(wrong),
+        "a node does not take it"
+    );
+}
+
+#[test]
+fn a_part_of_an_object_is_not_longer_than_the_object() {
+    let answer = |length| ObjectGetAnswer {
+        whole: ObjectLength::new(100).unwrap(),
+        hash: pack().0,
+        version: ObjectVersion::FIRST,
+        length: ObjectBytes::new(length).unwrap(),
+    };
+    let read =
+        |length| Answered::<ObjectGetAnswer>::decode(Status::Ok, &answer(length).encode().unwrap());
+    assert!(read(100).is_ok());
+    assert_eq!(read(101), Err(Bad::NotAllowed { field: "length" }));
+    assert_eq!(read(0).unwrap().body(), BodyLength::None);
+}
+
+#[test]
+fn a_list_goes_on_after_an_object_of_its_own_class() {
+    let list = |name| ObjectList {
+        space: space(),
+        class: ObjectClass::Pack,
+        after: After::Name { name },
+        most: Count::new(1).unwrap(),
+    };
+    let read =
+        |question: ObjectList| Question::decode(Verb::ObjectList, &question.encode().unwrap());
+    assert!(read(list(ObjectName::Pack {
+        id: PackId::from_bytes([1; 16])
+    }))
+    .is_ok());
+    assert_eq!(
+        read(list(repository("log/1"))),
+        Err(Bad::NotAllowed { field: "after" })
+    );
+}
+
+#[test]
+fn an_answer_to_delete_with_another_count_gives_no_pairs() {
+    let asked = DeleteBody {
+        names: List::new(vec![repository("log/1"), repository("log/2")]).unwrap(),
+    };
+    let answer = |outcomes: Vec<Deleted>| Deletions {
+        outcomes: List::new(outcomes).unwrap(),
+    };
+    let both = answer(vec![Deleted::Gone, Deleted::NotThere]);
+    assert_eq!(
+        both.pairs(&asked).unwrap()[1],
+        (&repository("log/2"), &Deleted::NotThere)
+    );
+    assert_eq!(
+        answer(vec![Deleted::Gone]).pairs(&asked),
+        Err(Bad::NotAllowed { field: "outcomes" })
+    );
+}
+
+#[test]
+fn the_name_of_a_stranger_cannot_leave_its_place() {
+    for good in ["a", "log/00000000000000a7-3f9c", "a/b/c/d", "v2.1_x"] {
+        assert_eq!(RepositoryName::parse(good).unwrap().as_str(), good);
+    }
+    let long = "a".repeat(161);
+    for (bad, why) in [
+        ("", NoName::Length),
+        (long.as_str(), NoName::Length),
+        ("a/b/c/d/e", NoName::Parts),
+        ("..", NoName::Begin),
+        ("log/../../etc", NoName::Begin),
+        ("/etc", NoName::Begin),
+        ("log/", NoName::Begin),
+        ("log//1", NoName::Begin),
+        (".hidden", NoName::Begin),
+        ("-rf", NoName::Begin),
+        ("Log", NoName::Begin),
+        ("lOG", NoName::Sign),
+        ("a\\b", NoName::Sign),
+        ("a\0", NoName::Sign),
+        ("a b", NoName::Sign),
+        ("a\u{e4}", NoName::Sign),
+    ] {
+        assert_eq!(RepositoryName::parse(bad), Err(why), "{bad:?}");
+    }
+    // The same rule for bytes that come over the wire: the choice `[2, ".."]`.
+    let value = azlin_cbor::Value::Array(vec![
+        azlin_cbor::Value::Uint(2),
+        azlin_cbor::Value::Text("..".to_string()),
+    ]);
+    assert_eq!(
+        ObjectName::from_value(&value, "object"),
+        Err(Bad::NotAllowed { field: "name" })
+    );
+}
+
+#[test]
+fn not_there_and_not_known_stay_two_answers() {
+    let told = [
+        Told::from(Read::Known(Count::new(3).unwrap())),
+        Told::from(Read::NotThere),
+        Told::from(Read::NotKnown(Why::NoAnswer)),
+        Told::SignedByAnother,
+    ];
+    for (at, one) in told.iter().enumerate() {
+        assert_eq!(Told::from_value(&one.to_value(), "last").as_ref(), Ok(one));
+        for other in &told[at + 1..] {
+            assert_ne!(one.to_value(), other.to_value());
+        }
+    }
+}
+
+#[test]
+fn a_body_has_the_length_that_its_header_promised() {
+    let too_long = |bytes, most| Err(Bad::TooLong { bytes, most });
+    for (body, length, answer) in [
+        (BodyLength::None, 0, Ok(())),
+        (BodyLength::None, 1, Err(Bad::Body)),
+        (BodyLength::Exactly(5), 4, Err(Bad::CutOff)),
+        (BodyLength::Exactly(5), 5, Ok(())),
+        (BodyLength::Exactly(5), 6, too_long(6, 5)),
+        (BodyLength::UpTo(5), 0, Err(Bad::Body)),
+        (BodyLength::UpTo(5), 1, Ok(())),
+        (BodyLength::UpTo(5), 6, too_long(6, 5)),
+    ] {
+        assert_eq!(body.fits(length), answer, "{body:?}, {length} bytes");
+    }
+}
+
+#[test]
+fn a_stream_ends_with_the_number_of_a_status() {
+    for status in Status::ALL {
+        let end = End::of(*status);
+        assert_eq!(End::from_number(u64::from(end.number())), Some(end));
+        assert_eq!(end == End::Ordinary, *status == Status::Ok);
+    }
+    for number in [16, 0x1_0000, u64::MAX] {
+        assert_eq!(End::from_number(number), None, "{number}");
+    }
+}
