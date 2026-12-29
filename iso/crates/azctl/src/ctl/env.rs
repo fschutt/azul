@@ -414,10 +414,6 @@ pub const VARS: &[EnvVar] = &[
         "AZLIN_DEV_META_SSD",
         "a directory as each dev node's metadata SSD",
     ),
-    test_only(
-        "AZLIN_DISK_TOTAL",
-        "a process-mode disk's size, handed to the node",
-    ),
     test_only("AZLIN_IROH_ADDR", "a dev node's iroh address, handed to it"),
     test_only("AZLIN_IROH_NODE", "a dev node's iroh id, handed to it"),
     test_only(

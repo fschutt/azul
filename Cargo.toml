@@ -61,6 +61,8 @@ members = [
     "libs/credits", # azlin-credits: prepaid credits of AzCI minutes and Azlin storage (balance in micro-units, holds before a cloud job, settle from the receipt, storage per GiB-day, monthly spend limits per account and project, 5.00 by default); a pure ledger, builds for wasm32
     "libs/contract", # azlin-contract: what the Azlin apps and services say to each other (contract version, client hello, ids and units, idempotency key, deadlines, error codes, golden fixtures); serde only
     "libs/cbor", # Strict deterministic CBOR: the one codec of the Azlin engine's wire and signed formats (W1-S14a)
+    "libs/wire", # azlin-wire: the fields of every question and answer of the storage protocol azlin/1, once for the server and the client; no socket, builds for wasm32
+    "libs/storage-client", # azlin-client: the one client of an Azlin storage server over azlin/1 (the proof of the server, the calls, the journal of an upload, the newest head seen); for the apps and azctl, no libazul
     "libs/orders", # azlin-orders: orders to a program on another machine (typed, signed by the owner, for one machine, each once), the claim of a new machine, and the half on the machine with the undo of changes that nobody confirmed
     "libs/root-program", # azlin-root: the one program of Azlin that runs as root on a server, and the types of its orders for the app
     "libs/known", # azlin-known: an answer that can say "not known" (Read<T>), the reading of a file where only "no such file" is empty, and the questions of a script with value and exit code; std only
@@ -161,6 +163,7 @@ members = [
     "libs/azproxy", # azlin-azproxy: the mini PageProxy (install over ssh, connect to a drive, serve the newest verified .sdt as static HTTP); the server side builds without the ssh layer
     "libs/tls-server", # azlin-tls-server: the HTTPS server side of azproxy and of azul's web backend (certificate files checked before use, TLS 1.3, the hybrid groups first)
     "libs/azrun", # azlin-azrun: the app runner of azproxy (starts the app of a wasix site under Wasmer on a loopback port, keeps it healthy, passes the requests of the proxy to it over a unix socket)
+    "libs/fn", # azlin-fn: the side of a site in a server function that is a WebAssembly program of its own; built for wasm32-wasip1, serde_json only
     "dll", # dll module with auto-gen C functions (optional pyO3 support), depends on layout, core and css
     "doc", # doc / test generator, depends on layout, core and css
     "layout", # layout depends on core + css

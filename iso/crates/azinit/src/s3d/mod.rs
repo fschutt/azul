@@ -69,6 +69,9 @@ use self::ec::Layout;
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
 use crate::contract::exit::Fault;
+#[cfg(feature = "local")]
+use crate::contract::started::{Handed, Settings, ToInit};
+use crate::contract::started::{Started, StoreSettings};
 use crate::util::now;
 use crate::util::serve;
 
@@ -163,13 +166,13 @@ impl Intervals {
     }
 }
 
-/// Set once, by [`main_local`], before the node starts: this process is a node of the local test
+/// Set once, by [`begin_local`], before the node starts: this process is a node of the local test
 /// cluster. Nothing else sets it, so a program that links this crate for its other parts (AzCtl)
 /// stays a release build in its own process.
 #[cfg(feature = "local")]
 static LOCAL_NODE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
-/// What this process runs as: [`BUILD`], and in a node of the local test cluster ([`main_local`])
+/// What this process runs as: [`BUILD`], and in a node of the local test cluster ([`begin_local`])
 /// [`BuildKind::Dev`].
 #[must_use]
 pub fn kind() -> BuildKind {
@@ -186,8 +189,8 @@ pub fn dev_build() -> bool {
     matches!(kind(), BuildKind::Dev)
 }
 
-/// The node.toml s3d read at start, for `/admin/status` `node_toml`: the security suite checks
-/// that it is one the guest cannot change (ARCH27 K9-3: it read a field nothing wrote).
+/// The node.toml this node's settings come from, for `/admin/status` `node_toml`: the security suite
+/// checks that it is one the guest cannot change (ARCH27 K9-3: it read a field nothing wrote).
 pub static NODE_TOML_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// The control URL a node uses, for s3d and for init's log shipping alike: the compiled-in one, or
@@ -325,26 +328,14 @@ pub(crate) fn mark_layout(layout: Option<Layout>) -> Result<Layout, ProposeError
 }
 
 /// The overrides of production a node runs with (ARCH28 RF29, REVIEW28 X-AR4-10): the ids of the
-/// rows of [`azlin_proto::shape::OVERRIDES`] its node.toml (as this build keeps it), its flags
-/// (`flags`, from [`Args::shape_flags`]) and its environment set, and `intervals-dev` when the loop
+/// rows of [`azlin_proto::shape::OVERRIDES`] its node.toml (as this build keeps it) and its flags
+/// (`flags`, from [`Args::shape_flags`]) set, and `intervals-dev` when the loop
 /// intervals are a dev build's: a node that is not in production shape says so, instead of every
 /// result of a suite resting on a shape nobody recorded.
 pub fn node_shape(cfg: &NodeToml, flags: &[String]) -> Vec<String> {
-    node_shape_in(cfg, flags, &|name| {
-        std::env::var(name).ok().filter(|v| !v.is_empty())
-    })
-}
-
-/// [`node_shape`] over an environment `env` of the caller's (a test passes its own).
-fn node_shape_in(
-    cfg: &NodeToml,
-    flags: &[String],
-    env: &dyn Fn(&str) -> Option<String>,
-) -> Vec<String> {
     let probe = azlin_proto::shape::Probe {
         node: cfg,
         args: flags,
-        env,
     };
     let mut ids: Vec<String> = azlin_proto::shape::active(&probe)
         .into_iter()
@@ -1651,10 +1642,12 @@ impl Node {
 
 // ---- startup --------------------------------------------------------------------------------------------
 
-/// `azinit s3d`'s command line.
+/// How a node is started, beside its node.toml. Under init: with the data disks that are mounted, and
+/// the rest as in production. In the local test cluster and in tests: from the command line.
 #[derive(Debug, Clone)]
 pub struct Args {
-    /// `--node-toml`: the node.toml to read.
+    /// `--node-toml`: where the settings come from. Under init that is init's copy, which this program
+    /// cannot read; in the local test cluster it reads and rewrites the file.
     pub node_toml: PathBuf,
     /// `--data-dir`, once per data disk. The first holds meta.db and the caches.
     pub data_dirs: Vec<PathBuf>,
@@ -1662,11 +1655,14 @@ pub struct Args {
     pub fast_raft: bool,
     /// `--max-volume-bytes`: where volumes rotate (tests use small ones).
     pub max_volume_bytes: u64,
+    /// `--release`: the version this node reports instead of the program's own. The keeper of the local
+    /// environment starts a node with it after an update ([`upgrade::NEXT_RELEASE`]).
+    pub release: Option<String>,
 }
 
 impl Args {
     /// The flags that make a node differ from production, as [`azlin_proto::shape`] reads them:
-    /// `--fast-raft`, and `--max-volume-bytes` when it is not the default.
+    /// `--fast-raft`, `--max-volume-bytes` when it is not the default, and `--release`.
     pub fn shape_flags(&self) -> Vec<String> {
         let mut flags = Vec::new();
         if self.fast_raft {
@@ -1675,27 +1671,35 @@ impl Args {
         if self.max_volume_bytes != store::DEFAULT_MAX_VOLUME {
             flags.push("--max-volume-bytes".to_string());
         }
+        if self.release.is_some() {
+            flags.push("--release".to_string());
+        }
         flags
     }
 }
 
 /// The flags only a dev build takes (REVIEW28 X-AR4-11): a release binary took them as well, so a
 /// node of production could be started with the tests' Raft timing or tiny volumes.
-const TEST_FLAGS: [&str; 2] = ["--fast-raft", "--max-volume-bytes"];
+#[cfg(any(test, feature = "local"))]
+const TEST_FLAGS: [&str; 3] = ["--fast-raft", "--max-volume-bytes", "--release"];
 
 /// The command line as this process takes it ([`kind`]).
+#[cfg(test)]
 pub(crate) fn parse_args(args: &[String]) -> anyhow::Result<Args> {
     parse_args_for(args, kind())
 }
 
 /// The command line as a build of `kind` takes it: a release build refuses [`TEST_FLAGS`] by name
-/// (both halves are tested in one run).
+/// (both halves are tested in one run). The image's s3d has none: init gives it its settings
+/// ([`StoreSettings`]).
+#[cfg(any(test, feature = "local"))]
 fn parse_args_for(args: &[String], kind: BuildKind) -> anyhow::Result<Args> {
     let mut out = Args {
         node_toml: PathBuf::from("/boot/azlin/node.toml"),
         data_dirs: vec![],
         fast_raft: false,
         max_volume_bytes: store::DEFAULT_MAX_VOLUME,
+        release: None,
     };
     let mut i = 0;
     while let Some(arg) = args.get(i) {
@@ -1723,6 +1727,16 @@ fn parse_args_for(args: &[String], kind: BuildKind) -> anyhow::Result<Args> {
                     .get(i + 1)
                     .and_then(|s| s.parse().ok())
                     .ok_or_else(|| anyhow::anyhow!("--max-volume-bytes needs a number"))?;
+                i += 1;
+            }
+            "--release" => {
+                let version = args
+                    .get(i + 1)
+                    .ok_or_else(|| anyhow::anyhow!("--release needs a version"))?;
+                out.release = Some(
+                    upgrade::next_release_of(version)
+                        .map_err(|_| anyhow::anyhow!("--release: {version:?} is no version"))?,
+                );
                 i += 1;
             }
             other => anyhow::bail!("unknown argument {other}"),
@@ -1783,45 +1797,177 @@ pub fn local_node_ok(cfg: &NodeToml) -> Result<(), String> {
     Ok(())
 }
 
-/// [`main`] as a node of the local test cluster, in a process of its own: what `azctl dev up`
-/// starts. The whole process then runs as a [`BuildKind::Dev`] node.
+/// Which nodes a program starts from a command line.
+#[cfg(feature = "local")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalNodes {
+    /// Those of the test cluster on this computer: what the program that ships starts.
+    OfThisComputer,
+    /// Any: a dev build, for the suites.
+    Any,
+}
+
+#[cfg(feature = "local")]
+impl LocalNodes {
+    /// What this build starts ([`BUILD`]).
+    #[must_use]
+    pub const fn as_built() -> LocalNodes {
+        match BUILD {
+            BuildKind::Dev => LocalNodes::Any,
+            BuildKind::Release => LocalNodes::OfThisComputer,
+        }
+    }
+}
+
+/// A node of the local test cluster that has read its settings, opened the sockets of its door and
+/// closed its locks ([`begin_local`]).
+#[cfg(feature = "local")]
+#[derive(Debug)]
+pub struct LocalNode {
+    args: Args,
+    started: Started<StoreSettings>,
+}
+
+/// The command line and the node.toml of a node of the local test cluster, checked. Nothing is opened
+/// or closed yet.
 ///
 /// # Errors
-/// Process 1 (the image's init never runs this), a node.toml that is not of this computer alone
-/// ([`local_node_ok`]), and what [`main`] returns.
+/// Process 1 (the image's init never runs this), a wrong command line, a node.toml that does not
+/// read, or one that is not of this computer alone ([`local_node_ok`]) while `which` asks for it.
 #[cfg(feature = "local")]
-pub async fn main_local(args: Vec<String>) -> anyhow::Result<i32> {
+fn read_local(args: &[String], which: LocalNodes) -> anyhow::Result<(Args, NodeToml)> {
     anyhow::ensure!(
         std::process::id() != 1,
         "a node of the local test cluster never runs as a server's first process"
     );
-    let a = parse_args_for(&args, BuildKind::Dev)?;
+    let a = parse_args_for(args, BuildKind::Dev)?;
     let cfg = load_node_toml(&a.node_toml)?;
-    local_node_ok(&cfg).map_err(|e| {
-        Fault::config(format!(
-            "{}: {e}: this program runs nodes of the local test cluster only",
-            a.node_toml.display()
-        ))
-    })?;
+    match which {
+        LocalNodes::Any => {}
+        LocalNodes::OfThisComputer => local_node_ok(&cfg).map_err(|e| {
+            Fault::config(format!(
+                "{}: {e}: this program runs nodes of the local test cluster only",
+                a.node_toml.display()
+            ))
+        })?,
+    }
+    Ok((a, cfg))
+}
+
+/// The start of a node of the local test cluster, in a process of its own: what `azctl dev up`
+/// starts. It does what init and `init::locks::begin` do for a node of the image: the settings, the
+/// sockets, and on Linux the locks. Call it in the first lines of `main`, with one thread, before the
+/// runtime. The whole process then runs as a [`BuildKind::Dev`] node.
+///
+/// # Errors
+/// What [`read_local`] refuses, a port that is not free, and a lock that does not close
+/// ([`Fault::Locks`]).
+#[cfg(feature = "local")]
+pub fn begin_local(args: &[String], which: LocalNodes) -> anyhow::Result<LocalNode> {
+    let (a, cfg) = read_local(args, which)?;
+    // what an earlier run left for the keeper no longer counts: this start is the answer to it
+    upgrade::forget_next_release(&a.node_toml)?;
+    let native = match &cfg.native {
+        None => Vec::new(),
+        Some(native) => crate::util::native_sockets::open(native).map_err(|e| {
+            Fault::environment(format!("UDP port {} of [native]: {e}", native.port))
+        })?,
+    };
+    let handed = Handed { native };
+    let settings = StoreSettings {
+        data_dirs: a.data_dirs.clone(),
+        ..StoreSettings::of(&cfg, &[])
+    };
+    settings
+        .check(&handed)
+        .map_err(|why| anyhow::anyhow!("the sockets of this node: {why}"))?;
+    #[cfg(target_os = "linux")]
+    let locks = crate::init::locks::close_local(&cfg, &local_folders(&a, &cfg)?)?;
+    #[cfg(not(target_os = "linux"))]
+    let locks = crate::contract::started::Locks::NotOnThisSystem;
     let _ = LOCAL_NODE.set(());
-    main_with(a, cfg).await
+    Ok(LocalNode {
+        args: a,
+        started: Started {
+            settings,
+            locks,
+            handed,
+            init: ToInit::Nobody,
+        },
+    })
 }
 
-pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
-    let a = parse_args(&args)?;
-    let cfg = load_node_toml(&a.node_toml)?;
-    main_with(a, cfg).await
+/// The folders a node of the local test cluster writes in: that of its node.toml, which it rewrites, and
+/// those around its disks, since a disk that is added later is a folder beside the others. Each is made
+/// when it is missing.
+#[cfg(all(feature = "local", target_os = "linux"))]
+fn local_folders(a: &Args, cfg: &NodeToml) -> anyhow::Result<Vec<PathBuf>> {
+    let disks = a.data_dirs.iter().cloned();
+    let disks = disks.chain(cfg.data_dirs.iter().map(PathBuf::from));
+    let disks = disks.chain(cfg.meta.dir.iter().map(PathBuf::from));
+    let mut folders = Vec::new();
+    for path in std::iter::once(a.node_toml.clone()).chain(disks) {
+        let path = std::path::absolute(&path)?;
+        let Some(around) = path.parent().map(PathBuf::from) else {
+            anyhow::bail!("{} lies in no folder", path.display());
+        };
+        std::fs::create_dir_all(&around)
+            .map_err(|e| Fault::environment(format!("{}: {e}", around.display())))?;
+        folders.push(around);
+    }
+    folders.sort();
+    folders.dedup();
+    Ok(folders)
 }
 
-/// [`main`] with its command line and its node.toml read: what was checked is what runs.
-async fn main_with(a: Args, mut cfg: NodeToml) -> anyhow::Result<i32> {
+/// A node of the local test cluster, from [`begin_local`] on.
+///
+/// # Errors
+/// What [`main`] returns.
+#[cfg(feature = "local")]
+pub async fn main_local(node: LocalNode) -> anyhow::Result<i32> {
+    main_with(node.args, node.started).await
+}
+
+/// `azinit s3d` under init, from `init::locks::begin` on: its settings read, its locks closed, its
+/// sockets there.
+///
+/// # Errors
+/// The start failed ([`start`]). `contract::exit` has the codes.
+pub async fn main(started: Started<StoreSettings>) -> anyhow::Result<i32> {
+    let a = Args {
+        node_toml: PathBuf::from(crate::contract::files::NODE_TOML),
+        data_dirs: started.settings.data_dirs.clone(),
+        fast_raft: false,
+        max_volume_bytes: store::DEFAULT_MAX_VOLUME,
+        release: None,
+    };
+    main_with(a, started).await
+}
+
+/// [`main`] and [`main_local`]: what was checked is what runs.
+async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i32> {
+    let Started {
+        settings: StoreSettings { node: mut cfg, .. },
+        locks,
+        // the sockets of the door for `azlin/1`, and the line to init: both stay open while the node runs
+        handed: _handed,
+        init,
+    } = started;
+    // A release build takes none of `[dev]`: no extra release keys, no short
+    // retention, overlap or intervals, no clock offset
+    let (knobs, dropped) = dev_knobs_as_built(std::mem::take(&mut cfg.dev));
+    cfg.dev = knobs;
+    // where this node runs, decided once from the knobs this build kept, before anything asks
+    platform::Platform::decide(platform::Platform::of(&init, cfg.dev.virtual_disks));
     let _ = NODE_TOML_PATH.set(a.node_toml.display().to_string());
     let name = format!("n{}", cfg.node_id);
     crate::util::logging::init(
         &format!("[{name}] "),
-        crate::util::logging::level_from_env(),
+        crate::util::logging::level_for(cfg.log_level),
         true,
     );
+    log::info!(target: "azlin::locks", "{locks}");
     // R05: the shard store's volume and index files and every S3 connection need more than the
     // inherited 1024 (under init, PID 1 raised the hard limit already)
     match crate::util::raise_nofile(crate::util::NOFILE) {
@@ -1830,16 +1976,10 @@ async fn main_with(a: Args, mut cfg: NodeToml) -> anyhow::Result<i32> {
             log::warn!(target: "azlin::limits", "{e}: under many connections the server may run short of files (its disks are not failed for it)")
         }
     }
-    // A release build takes none of `[dev]`: no extra release keys, no short
-    // retention, overlap or intervals, no clock offset
-    let (knobs, dropped) = dev_knobs_as_built(std::mem::take(&mut cfg.dev));
     if dropped {
         log::warn!("node.toml [dev] ignored: this is a release build");
     }
-    cfg.dev = knobs;
-    // where this node runs, decided once from the knobs this build kept (`start` asks the same);
     // the kernel log joins the ring under init only
-    platform::Platform::init(cfg.dev.virtual_disks);
     crate::util::logging::tail_kmsg();
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
     let node = start(cfg, a).await?;
@@ -1948,8 +2088,8 @@ fn usable_data_dirs(dirs: Vec<PathBuf>) -> anyhow::Result<Vec<PathBuf>> {
 }
 
 /// The data directories a node starts with: `--data-dir`'s, else node.toml's. In process mode
-/// a disk added at runtime is a directory next to them (`disk rescan`), and a restart or an
-/// upgrade's re-exec, which start from that list, keep it (CHAOSSTORE28
+/// a disk added at runtime is a directory next to them (`disk rescan`), and a restart or the start
+/// after an upgrade, which begin with that list, keep it (CHAOSSTORE28
 /// upgrade-during-backfill: the re-exec left the new azlin-data12 behind, and its groups were
 /// rebuilt elsewhere).
 fn data_dirs_at_start(cfg: &NodeToml, a: &Args, process_mode: bool) -> Vec<PathBuf> {
@@ -1981,7 +2121,7 @@ fn require_data_dirs(dirs: Vec<PathBuf>) -> anyhow::Result<Vec<PathBuf>> {
 
 /// The raft log's purge point as the start takes it: a purge point that does not read is the
 /// disk's, an environment fault - not "never purged", which would keep a meta.db behind it, and not
-/// the release's, which a rollback would not mend.
+/// the release's, which a rollback would not fix.
 fn purge_point(read: Read<u64>) -> anyhow::Result<Option<u64>> {
     match read {
         Read::Found(i) => Ok(Some(i)),
@@ -1994,8 +2134,9 @@ fn purge_point(read: Read<u64>) -> anyhow::Result<Option<u64>> {
 
 /// Builds and starts every part of the node. Used by `main` and by the in-process test clusters.
 pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
-    // where this node runs, decided once for the whole run (ARCH27 RF7)
-    let platform = platform::Platform::init(cfg.dev.virtual_disks);
+    // where this node runs, decided once for the whole run (ARCH27 RF7) by `main_with`; the nodes of a
+    // test cluster inside one process are plain processes
+    let platform = platform::Platform::current();
     log::info!(target: "azlin::platform", "platform: {platform:?}");
     let dirs = require_data_dirs(data_dirs_at_start(&cfg, &a, platform.is_process()))?;
     let node_id = cfg.node_id;
@@ -2005,8 +2146,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let dirs = usable_data_dirs(dirs).map_err(Fault::environment_err)?;
     // ARCH27 C36: only this node's disks; a node.toml of another server never starts on them
     let dirs = owner::owned_dirs(dirs, cfg.node_id).map_err(Fault::environment_err)?;
-    // process mode's disk size, read once (store::disk_total)
-    store::disk_totals_from_env(&dirs, platform);
+    // process mode's disk size (store::disk_total)
+    store::disk_totals(&dirs, platform, cfg.dev.disk_total_bytes);
     // REVIEW27 R01: the metadata where the disks hold it (the SSD by its label when it mounted),
     // and the node's own state beside it (the control cache, the trust pins, the release floor,
     // the node's TLS key, ...), never on whichever data disk happened to mount first
@@ -2042,17 +2183,12 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // first step has its budget too (the control plane's first polls)
     status::start_step(status::FIRST_START_STEP);
     let watch = StartWatch::begin(start_step_budget(&cfg.dev));
-    // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
+    // dev builds: node.toml's override, or the release the keeper started this node as after a test upgrade
     let release = cfg
         .dev
         .release_override
         .clone()
-        .or_else(|| {
-            dev_build()
-                .then(|| std::env::var("AZLIN_RELEASE_OVERRIDE").ok())
-                .flatten()
-                .filter(|s| !s.is_empty())
-        })
+        .or_else(|| a.release.clone().filter(|_| dev_build()))
         .unwrap_or_else(|| azlin_proto::version().to_string());
 
     // control plane: the compiled-in URL (a release build always has one); node.toml's `control_url`
@@ -2438,7 +2574,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(pg::compact::schedule_loop(node.clone()));
     // the delete queues: the shards of chunks nobody references leave the disks (M31)
     tokio::spawn(gc::gc_loop(node.clone()));
-    // what the previous run could not send (an upgrade's re-exec, a stop): queued again first
+    // what the previous run could not send (an upgrade, a stop): queued again first
     let carried = status::load_unsent(&status::unsent_path(&node));
     if carried > 0 {
         log::info!(target: "azlin::heartbeat", "{carried} event(s) the previous run did not send are queued again");
@@ -2647,7 +2783,7 @@ fn settle_disks(
             "meta_corrupt",
             "the node does not start: its slot audit's mark does not read ({e}); whether a newcomer's first audit is owed is not known. Write {{\"newcomer\":true}} to it to audit the slot before serving"
         );
-        // the disk's or the operator's to mend, not the release's (X-DELTA-NODE-INIT-14)
+        // the disk's or the operator's to fix, not the release's (X-DELTA-NODE-INIT-14)
         Fault::environment(format!(
             "{}: the newcomer's audit mark: {e}",
             audit_path.display()
@@ -3985,7 +4121,11 @@ mod tests {
     #[test]
     fn x_ar4_11_a_release_binary_takes_no_test_flag() {
         let words = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        for flags in [vec!["--fast-raft"], vec!["--max-volume-bytes", "4096"]] {
+        for flags in [
+            vec!["--fast-raft"],
+            vec!["--max-volume-bytes", "4096"],
+            vec!["--release", "9.9"],
+        ] {
             let refused = parse_args_for(&words(&flags), BuildKind::Release)
                 .err()
                 .map(|e| e.to_string())
@@ -4010,6 +4150,13 @@ mod tests {
         .unwrap();
         assert!(dev.fast_raft && dev.max_volume_bytes == 4096);
         assert_eq!(dev.shape_flags(), ["--fast-raft", "--max-volume-bytes"]);
+        let keeper = parse_args_for(&words(&["--release", "v-chaos-7"]), BuildKind::Dev).unwrap();
+        assert_eq!(keeper.release.as_deref(), Some("v-chaos-7"));
+        assert_eq!(keeper.shape_flags(), ["--release"]);
+        for wrong in ["", "two words", "../9"] {
+            let args = words(&["--release", wrong]);
+            assert!(parse_args_for(&args, BuildKind::Dev).is_err(), "{wrong:?}");
+        }
         // a flag nobody knows is refused in both
         for kind in [BuildKind::Release, BuildKind::Dev] {
             assert!(parse_args_for(&words(&["--turbo"]), kind).is_err());
@@ -4018,7 +4165,7 @@ mod tests {
 
     /// REVIEW28 X-AR4-10 (ARCH28 RF29): the node says which overrides of production it runs with.
     /// A node as production has it reports none (and `intervals-dev` only in a dev build, whose loop
-    /// intervals are the dev numbers); a flag or a variable it was started with, a dev knob in
+    /// intervals are the dev numbers); a flag it was started with, a dev knob in
     /// node.toml, is named by its row.
     #[test]
     fn x_ar4_10_the_node_reports_the_overrides_it_runs_with() {
@@ -4029,9 +4176,8 @@ mod tests {
             ))
             .unwrap()
         };
-        let no_env = |_: &str| None;
         let production = node("[tls]\nenabled = true\n");
-        let said = node_shape_in(&production, &[], &no_env);
+        let said = node_shape(&production, &[]);
         let dev_intervals = ["intervals-dev".to_string()];
         let expected: &[String] = if cfg!(feature = "dev") {
             &dev_intervals
@@ -4039,15 +4185,19 @@ mod tests {
             &[]
         };
         assert_eq!(said, expected, "a node as production has it");
-        // flags, a variable and a dev knob: each named by its row, the table's order kept
-        let env = |name: &str| (name == "AZLIN_DISK_TOTAL").then(|| "1".to_string());
-        let flagged = node_shape_in(
-            &node("[dev]\npoll_interval_secs = 2\n[tls]\nenabled = true\n"),
-            &["--fast-raft".to_string(), "--max-volume-bytes".to_string()],
-            &env,
+        // flags and dev knobs: each named by its row, the table's order kept
+        let flags = ["--fast-raft", "--max-volume-bytes", "--release"].map(String::from);
+        let flagged = node_shape(
+            &node("[dev]\npoll_interval_secs = 2\ndisk_total_bytes = 1\n[tls]\nenabled = true\n"),
+            &flags,
         );
-        let mut want = vec!["arg-fast-raft", "arg-max-volume-bytes", "env-disk-total"];
-        want.insert(0, "dev-poll-interval");
+        let want = [
+            "dev-poll-interval",
+            "dev-disk-total",
+            "arg-fast-raft",
+            "arg-max-volume-bytes",
+            "arg-release",
+        ];
         let said: Vec<&str> = flagged
             .iter()
             .map(String::as_str)
@@ -4154,7 +4304,7 @@ mod tests {
 
     /// CHAOSSTORE28 upgrade-during-backfill: a disk `disk rescan` took in at runtime
     /// (azlin-data2 next to node.toml's two) is a disk of the next start in process mode, so an
-    /// upgrade's re-exec does not leave it behind; a directory a disk was moved aside to is not
+    /// upgrade does not leave it behind; a directory a disk was moved aside to is not
     /// one, and the image's list stays init's.
     #[test]
     fn chaosstore28_a_start_keeps_the_disk_added_at_runtime() {
@@ -4216,6 +4366,9 @@ mod tests {
             meta: Default::default(),
             offsite: Default::default(),
             memory: Default::default(),
+            log_level: Default::default(),
+            native: None,
+            logs: None,
         }
     }
 
@@ -4231,6 +4384,7 @@ mod tests {
             data_dirs: vec![d.clone()],
             fast_raft: true,
             max_volume_bytes: 1 << 20,
+            release: None,
         };
         let refused = |r: anyhow::Result<Arc<Node>>| match r {
             Ok(_) => panic!("the start went on"),
@@ -4292,6 +4446,7 @@ mod tests {
             data_dirs: vec![foreign.clone()],
             fast_raft: true,
             max_volume_bytes: 1 << 20,
+            release: None,
         };
         // start_cfg is node 3's
         let err = match start(start_cfg(), args).await {
@@ -5488,7 +5643,7 @@ mod tests {
         )
     }
 
-    /// A program that links the node (AzCtl) is not one: only [`main_local`] makes its own process
+    /// A program that links the node (AzCtl) is not one: only [`begin_local`] makes its own process
     /// a node of the local test cluster, and it refuses a node.toml that reaches further.
     #[cfg(feature = "local")]
     #[test]
@@ -5537,16 +5692,18 @@ mod tests {
     /// The role the shipped program runs asks that question: a node.toml that reaches further starts
     /// nothing and does not make this process a dev node.
     #[cfg(feature = "local")]
-    #[tokio::test]
-    async fn the_shipped_node_role_refuses_a_node_toml_that_reaches_further() {
+    #[test]
+    fn the_shipped_node_role_refuses_a_node_toml_that_reaches_further() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.toml");
         let mut cfg = start_cfg();
         cfg.bind = Some("0.0.0.0".into());
         cfg.control_url = Some("libsql://127.0.0.1:9?tls=0".into());
         std::fs::write(&path, cfg.to_toml()).unwrap();
-        let args = vec!["--node-toml".to_string(), path.display().to_string()];
-        let why = main_local(args).await.unwrap_err().to_string();
+        let args = ["--node-toml".to_string(), path.display().to_string()];
+        let why = read_local(&args, LocalNodes::OfThisComputer)
+            .unwrap_err()
+            .to_string();
         assert!(
             why.contains("nodes of the local test cluster only"),
             "{why}"

@@ -37,6 +37,11 @@ that 6.18 does not know, or knows under another name, stops the build with
   console, FW_LOADER for the microcode). Written against the series in use, so 6.18 or 7.2 is the
   same work for them.
 
+One thing is new in 7.2 and missing in 6.18: Landlock's rules for UDP ports (version 10 of Landlock,
+`WITH_UDP` in `libs/syscalls/src/reach.rs`). s3d and logship of the image do not start without them,
+so a move to 6.18 needs a decision about UDP first. The build does not see this: the option
+`CONFIG_SECURITY_LANDLOCK` exists in both.
+
 The one place a difference is plausible is where 7.x renamed or split an option that a
 fragment names. The build's check finds that on the first run; the fix is the fragment line.
 

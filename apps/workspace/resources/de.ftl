@@ -1554,7 +1554,7 @@ azworkspace-cf-conflicts = { $count ->
 }
 azworkspace-cf-replace = DNS-Einträge ersetzen
 azworkspace-cf-held = Kommen beim Umstellen der Mail dazu: { $names }
-azworkspace-move-title = Ihre Mail läuft heute bei { $host }
+azworkspace-move-mail-title = Ihre Mail läuft heute bei { $host }
 azworkspace-move-text = Nach dem Umstellen kommt neue Mail auf Ihrem Server an.
 azworkspace-move-go = Mail umstellen
 azworkspace-move-needs-mailbox = Zuerst ein Postfach anlegen

@@ -1,0 +1,19 @@
+[package]
+name = "azlin-fn"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The side of a site in a server function that is a WebAssembly program of its own: it takes a call from the server as one JSON
+    value and gives one back. Built into the program of the site, for wasm32-wasip1; it runs inside the sandbox.
+"""
+publish = false
+
+[lib]
+name = "azlin_fn"
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = "1"

@@ -19,6 +19,47 @@ fn a_child_that_exited_and_was_not_reaped_is_not_alive_and_this_process_is() {
     assert!(!alive(u32::MAX), "no pid past the range");
 }
 
+/// The keeper of the local nodes waits for the end of a node that another process started. That process
+/// may collect its child much later, and until then the kernel keeps the number.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn another_process_child_that_ended_is_not_alive() {
+    // the shell starts a child, prints its number and never collects it
+    let mut shell = std::process::Command::new("/bin/sh")
+        .args(["-c", "/usr/bin/true & echo $!; exec /bin/sleep 20"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawns");
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(shell.stdout.take().expect("piped")),
+        &mut line,
+    )
+    .expect("the shell says the number");
+    let grandchild: u32 = line.trim().parse().expect("a number");
+    let mut ended = false;
+    for _ in 0..50 {
+        ended = !alive(grandchild);
+        if ended {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let shell_runs = alive(shell.id());
+    let _ = shell.kill();
+    let _ = shell.wait();
+    assert!(ended, "a zombie of another process is not a running one");
+    assert!(shell_runs, "its parent ran all the time");
+}
+
+#[test]
+fn the_state_of_a_process_is_read_after_its_name() {
+    assert!(ended_in("7 (azctl) Z 1 7 7 0"));
+    assert!(!ended_in("7 (a (Z) b) S 1 7 7 0"));
+    assert!(!ended_in("7 (azctl) T 1 7 7 0"), "a frozen process runs");
+    assert!(!ended_in(""));
+}
+
 /// A Worker runs as wrangler and the workerd it starts: a stop ends the whole group, so no
 /// workerd is left holding the port.
 #[cfg(unix)]

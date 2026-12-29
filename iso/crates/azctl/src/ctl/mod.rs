@@ -87,6 +87,15 @@ pub mod paysetup;
 pub mod prices;
 pub mod prices_charts;
 pub mod profiles;
+// starts a process-mode node again as the release it ended for (`azctl node-keeper`)
+#[cfg_attr(
+    not(feature = "local"),
+    allow(
+        dead_code,
+        reason = "only a build with `local` has the role; dev.rs uses the names"
+    )
+)]
+pub mod keeper;
 // the local environment's processes by pid: system calls, no kill, ps or sysctl
 pub mod procs;
 pub mod providers;
@@ -3844,12 +3853,6 @@ pub enum TestCmd {
         #[arg(long)]
         no_up: bool,
     },
-    /// The AzDrive client crate (`crates/azlin-client`) against the running environment (processes or `dev up --vms`).
-    Client {
-        /// Also run the "S3 over iroh" test (needs `azinit` and the crate built with the `iroh` feature).
-        #[arg(long)]
-        iroh: bool,
-    },
     /// Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button.
     Kernel {
         /// Profiles to boot, or `all` (default: every VM profile whose image's kernel is in out/); any
@@ -6008,45 +6011,6 @@ async fn run(
                 if started_here {
                     dev::down(true).await?;
                 }
-                return Ok(code);
-            }
-            TestCmd::Client { iroh } => {
-                let d = dev::load_dev().map_err(|_| {
-                    anyhow::anyhow!(
-                        "no running environment: `azctl dev up --processes` (or `--vms`) first"
-                    )
-                })?;
-                let iso = build::iso_dir()?;
-                let mut cmd = crate::ctx::command("cargo");
-                cmd.current_dir(&iso)
-                    .args(["test", "-p", "azlin-client"])
-                    .env("AZLIN_TOKEN_URL", &d.token_url)
-                    .env("CARGO_INCREMENTAL", "0");
-                if iroh {
-                    cmd.args(["--features", "iroh"]);
-                    // the first node's iroh id is its Ed25519 identity (sign_pubkey), reported by /admin/status
-                    let ops = ops_for(&cfg, dev::DEV_ENV).await?;
-                    if let Some(n) = ops.ctl.nodes(None).await?.first() {
-                        // the iroh tests need the node's id: a status that does not read stops
-                        // here, not in a test that dials nothing
-                        let v = ops
-                            .node_status(n)
-                            .await
-                            .map_err(|e| anyhow::anyhow!("{}: {e}", n.name))?;
-                        if let Some(id) = &v.iroh_id {
-                            cmd.env("AZLIN_IROH_NODE", id);
-                        }
-                        // the bound UDP socket, so the test dials directly instead of through discovery
-                        if let Some(a) = v.iroh_addrs.iter().find(|x| x.contains('.')) {
-                            let port = a.rsplit(':').next().unwrap_or("0");
-                            cmd.env("AZLIN_IROH_ADDR", format!("127.0.0.1:{port}"));
-                        }
-                    }
-                }
-                cmd.args(["--", "--ignored", "--nocapture", "--test-threads", "2"]);
-                let st = cmd.status()?;
-                let code = if st.success() { 0 } else { 1 };
-                record_suite("test-client", if iroh { "iroh" } else { "http" }, code).await;
                 return Ok(code);
             }
             TestCmd::Purchase { quick } => {

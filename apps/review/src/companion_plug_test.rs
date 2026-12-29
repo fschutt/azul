@@ -27,6 +27,20 @@ fn glue(stored: &Stored) -> Glue {
     g
 }
 
+/// The part of the page with this id.
+fn with_id<'a>(dom: &'a Dom, id: &azul::str::String) -> Option<&'a Dom> {
+    if dom.root.has_id(id.clone()) {
+        return Some(dom);
+    }
+    dom.children.as_slice().iter().find_map(|child| with_id(child, id))
+}
+
+/// The first words in `dom`.
+fn words_of(dom: &Dom) -> Option<String> {
+    let own = dom.root.node_type.get_text().into_option().map(|words| words.as_str().to_string());
+    own.or_else(|| dom.children.as_slice().iter().find_map(words_of))
+}
+
 fn on() -> Stored {
     let mut stored = Stored::default();
     stored.enabled = true;
@@ -248,14 +262,15 @@ fn what_is_written_is_what_is_kept_now_for_the_file_of_this_app() {
 }
 
 #[test]
-fn the_settings_page_has_the_switch_off_by_default_its_status_and_a_note() {
+fn the_settings_page_has_the_switch_and_says_that_it_is_off_by_default() {
     let _words = crate::l10n::in_english();
     let s = app_with_file();
     let section = settings_section(&s, &RefAny::new(0u8));
     assert_eq!(section.title.as_str(), "Phone companion");
     assert_eq!(section.category, 1, "its own category, so that the first screen can lead there");
-    assert_eq!(section.content.children.as_slice().len(), 3, "the switch, what it is doing, what it is");
-    assert_eq!(status_text(&Status::Off), "Off. Not listening on the network.");
+    assert!(with_id(&section.content, &ids::SETTING_COMPANION).is_some(), "the switch");
+    let status = with_id(&section.content, &ids::COMPANION_STATUS).expect("what it is doing");
+    assert_eq!(words_of(status).as_deref(), Some("Off. Not listening on the network."));
 }
 
 #[test]

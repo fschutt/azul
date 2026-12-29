@@ -52,8 +52,9 @@ pub use crate::util::logrec::{Level, Record, Source};
 /// A ring directory: `<root>/<order>-<boot>/<first seq>.ndjson` and `boot.json`. `<order>` counts
 /// the boots this root has seen, so the oldest boot sorts first whatever the clock said then.
 ///
-/// On a data disk the root is in a tree s3d owns, so everything root does in it goes through a
-/// handle on the root ([`Beneath`]): no symlink s3d plants is followed (REVIEW28 B7-10).
+/// On a data disk the root lies in a folder where s3d makes files too, and on a disk of an earlier
+/// release that folder was s3d's. So everything root does goes through a handle on the ring's root
+/// ([`Beneath`]): no symlink s3d plants is followed (REVIEW28 B7-10).
 pub struct Store {
     /// The ring's root, like `/run/azlin/log`. The cap counts every boot under it, and
     /// `enforce_cap` deletes old boots there.
@@ -383,7 +384,7 @@ fn segment_files(sub: &Beneath) -> std::io::Result<Vec<(u64, String, u64)>> {
 
 /// Logs a warning for each `panic-<run>.txt` that a panicking run of init left under `root` (see
 /// `panic.rs`), and renames the file to `.reported` so it is reported only once. `root` is a ring
-/// root, in a tree s3d owns when it is on a disk: the files are read and renamed through a handle.
+/// root, beside files of s3d when it is on a disk: the files are read and renamed through a handle.
 pub fn report_panics(root: &Path) {
     let Ok(tree) = Beneath::open(root) else {
         return;

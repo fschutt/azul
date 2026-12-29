@@ -157,7 +157,7 @@ fn the_scenes_of_the_reputation_tab_show_the_findings_their_names_say() {
         ("mail-reputation-good", true, 0, 0),
         ("mail-reputation-listed", true, 3, 0),
         ("mail-reputation-no-rdns", true, 1, 0),
-        ("mail-reputation-unsure", true, 0, 2),
+        ("mail-reputation-unsure", true, 0, 3),
         ("mail-reputation-relay", true, 0, 0),
         ("mail-reputation-down", true, 0, 0),
     ] {
@@ -167,6 +167,10 @@ fn the_scenes_of_the_reputation_tab_show_the_findings_their_names_say() {
         assert_eq!(rep["fails"], fails, "{name}: {rep}");
         assert_eq!(rep["warns"], warns, "{name}: {rep}");
     }
+    let (_, unsure) = shown_of("mail-reputation-unsure");
+    let findings = unsure["mail"]["reputation"]["domains"][0]["findings"].as_array().expect("the findings");
+    let warned: Vec<&str> = findings.iter().filter(|one| one["level"] == "warn").filter_map(|one| one["id"].as_str()).collect();
+    assert_eq!(warned, ["rep-rdns", "rep-dnsbl-spamcop", "rep-reports"]);
     let (ws, down) = shown_of("mail-reputation-down");
     assert!(ws.mail_ui.rep.looks.iter().all(|(_, l)| l.server.is_some()));
     assert_eq!(down["mail"]["reputation"]["domains"][0]["ip"], crate::ws_mail_fakes::IP_DOWN);

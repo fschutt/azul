@@ -326,7 +326,7 @@ impl Renewer<'_> {
         };
         let account = match acme_site::account_key_of_site(site) {
             Ok(account) => account,
-            Err(failure) => return fail(state, &format!("{} Run azproxy cert {host} --acme from the computer that manages this proxy.", failure.message), log),
+            Err(failure) => return fail(state, &format!("{}. Run azproxy cert {host} --acme from the computer that manages this proxy.", failure.message.trim_end_matches('.')), log),
         };
         // A certificate that cannot be written is lost with its key, and the authority gives five in a week.
         if let Err(failure) = room_for_bundle(site, self.limits) {

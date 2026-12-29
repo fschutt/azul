@@ -197,6 +197,50 @@ fn an_ignore_file_of_everything_is_never_up_to_date() {
     assert_eq!((found.why, found.count), (Why::Ignored, 0), "{found:?}");
 }
 
+/// An ignore file that cannot be read was taken for none, and the files it leaves out went to the drive.
+#[test]
+fn an_ignore_file_that_cannot_be_read_sends_nothing_that_was_left_out() {
+    let store = Arc::new(S3Bucket::new());
+    let (a, b) = (paired("standing-unread", &store, |_| {}), paired("standing-reads", &store, |_| {}));
+    a.write("open.txt", b"open");
+    a.write("plan.txt", b"plan");
+    a.write("private/shared.txt", b"once shared");
+    a.pass();
+    a.write(".azcloudignore", b"private/\n");
+    a.pass();
+    a.write("private/diary.txt", b"private");
+    a.write("private/shared.txt", b"private by now");
+    a.pass();
+
+    // The same line and one more, as an old editor saves it: Latin-1.
+    a.write(".azcloudignore", b"private/\nB\xFCcher/\n");
+    a.write("open.txt", b"open, edited");
+    a.write("new.txt", b"new");
+    fs::rename(a.folder.path().join("plan.txt"), a.folder.path().join("plan 2.txt")).unwrap();
+    let found = behind(&a.pass().0);
+    assert_eq!((found.why, found.names), (Why::Unreadable, vec![String::from(".azcloudignore")]));
+
+    b.pass();
+    let there = |key: &str| fs::read(b.folder.path().join(key)).ok();
+    assert_eq!(there("private/diary.txt"), None, "it was never sent");
+    let shared = there("private/shared.txt");
+    assert_eq!(shared.as_deref(), Some(b"once shared".as_slice()), "as it was before it was left out");
+    assert_eq!(there(".azcloudignore").as_deref(), Some(b"private/\n".as_slice()), "the bad one stays here");
+    assert_eq!(there("open.txt").as_deref(), Some(b"open, edited".as_slice()), "a synced file goes on");
+    assert_eq!(there("new.txt"), None, "it waits");
+    assert_eq!(there("plan.txt").as_deref(), Some(b"plan".as_slice()), "its new name waits, so the old one stays");
+
+    // Repaired: what waited goes, and what is left out stays.
+    a.write(".azcloudignore", "private/\nB\u{fc}cher/\n".as_bytes());
+    a.pass();
+    assert_eq!(a.pass().0.behind(), None);
+    b.pass();
+    assert_eq!(there("new.txt").as_deref(), Some(b"new".as_slice()));
+    assert_eq!(there("plan 2.txt").as_deref(), Some(b"plan".as_slice()));
+    assert_eq!(there("plan.txt"), None);
+    assert_eq!(there("private/diary.txt"), None);
+}
+
 #[test]
 fn a_file_the_user_left_out_himself_is_no_worry_and_one_somebody_else_left_out_is_when_it_changes() {
     let store = Arc::new(S3Bucket::new());

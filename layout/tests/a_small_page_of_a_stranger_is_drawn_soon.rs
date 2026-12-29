@@ -126,17 +126,25 @@ fn a_table_with_a_cell_in_the_last_column_loses_its_last_rows() {
     assert!(drawn(&picture) > 0, "the first cells are there");
 }
 
-/// `colspan=1000` is how pages write "across the whole table": none of its rows is lost to it.
+/// `colspan=1000` is how pages write "across the whole table": none of its rows is lost to it. 1,500
+/// rows of a thousand columns are more places than the limit, 1,500 rows of two are not.
 #[test]
 fn a_heading_over_a_thousand_columns_costs_a_table_no_row() {
-    let rows = 3_000;
+    // Two pixels each: the last one, 200 pixels high, begins about 100 pixels down the window. (Not
+    // by a margin: the layout tree holds none over 3,276 pixels, `PackedBoxProps`.)
+    let rows = 1_500;
     let mut page = String::from(
-        "<body style=\"margin:0\"><table style=\"border-spacing:0;margin-top:-300000px\">\
-         <tr><td colspan=1000>x</td></tr>",
+        "<body style=\"margin:0\"><div style=\"position:relative;top:-2900px\">\
+         <table style=\"border-spacing:0;font-size:1px;line-height:1px\">\
+         <tr><td colspan=1000 style=\"padding:0\">x</td></tr>",
     );
-    // A hundred pixels each: the last one lies in the window.
-    page.push_str(&"<tr style=\"height:100px\"><td>x</td><td>y</td></tr>".repeat(rows));
-    page.push_str("<tr><td style=\"background:#ff0000;height:200px\">z</td></tr></table>");
+    page.push_str(
+        &"<tr style=\"height:2px\"><td style=\"padding:0\">x</td><td style=\"padding:0\">y</td></tr>"
+            .repeat(rows),
+    );
+    page.push_str(
+        "<tr><td style=\"background:#ff0000;height:200px;width:50px\">z</td></tr></table></div>",
+    );
     let picture = within(SOON, 1_500 * MB, move || picture(&page));
     let red = picture
         .chunks_exact(4)

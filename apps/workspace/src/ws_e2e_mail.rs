@@ -31,7 +31,7 @@
 //! | `mail-reputation-good` | the look found nothing wrong: reverse name, block lists and delivery are fine |
 //! | `mail-reputation-listed` | Spamhaus lists the address, many mails bounce, SPF is missing |
 //! | `mail-reputation-no-rdns` | the address has no reverse name |
-//! | `mail-reputation-unsure` | the reverse name does not match, a list refuses the question, the server is too new for a rate |
+//! | `mail-reputation-unsure` | the reverse name does not match, a list refuses the question, the server is too new for a rate, its DMARC reports cannot be read |
 //! | `mail-reputation-relay` | the domain sends through a relay: the address checks are left out |
 //! | `mail-reputation-down` | the server cannot be asked: the page says so |
 //! | `mail-reputation-dmarc` | the reports of the server say that a part of the mail that passes DMARC is sent by another address |

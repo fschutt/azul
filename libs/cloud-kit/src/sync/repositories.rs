@@ -14,8 +14,10 @@ use std::{
 
 use azlin_foreign_folder::{
     carried::{author, carried, is_carried_folder, Author, Carried, Content, Layout, NoLayout, Step, CONFIG_BYTES},
+    incoming::{above, inside, is_in, way_in, SETTINGS_STAY},
     repositories_by_content,
 };
+pub(crate) use azlin_foreign_folder::incoming::Repositories;
 use azul_storage::beneath::{BeneathError, Root};
 
 use super::{
@@ -29,36 +31,9 @@ use super::{
 };
 use crate::error::CloudResult;
 
-/// What the report says of each repository that came without them.
-static SETTINGS_STAY: &str = "settings and hooks of this repository stay on the drive, because they can start programs";
-
-/// The folders of a pass that git takes for a repository.
-pub(crate) struct Repositories {
-    found: BTreeSet<String>,
-}
-
-impl Repositories {
-    /// `here` is every name on this disk: a drive can bring `HEAD` into a folder that has `objects` and `refs` already.
-    pub(crate) fn of(here: &BTreeSet<String>, there: &RemoteIndex) -> Repositories {
-        let names = here.iter().chain(there.files.keys()).chain(there.folders.keys());
-        let found = repositories_by_content(names.map(String::as_str));
-        Repositories { found: found.into_iter().map(str::to_string).collect() }
-    }
-
-    /// The one of them that `key` is in.
-    pub(crate) fn around(&self, key: &str) -> Option<&String> {
-        above(key).find_map(|folder| self.found.get(folder))
-    }
-
-    /// Why the file `key` with this content is not written here.
-    pub(crate) fn refused(&self, key: &str, content: Content<'_>) -> Option<String> {
-        let folder = self.around(key)?;
-        match carried(way_in(folder, key), content) {
-            Carried::Brought(_) => None,
-            Carried::OwnConfig => Some(SETTINGS_STAY.to_string()),
-            Carried::Held(_) => Some(String::from("it is no file of this name as git writes one; it stays on the drive")),
-        }
-    }
+/// The folders of a pass that git takes for a repository. `here` is every name on this disk.
+pub(crate) fn of(here: &BTreeSet<String>, there: &RemoteIndex) -> Repositories {
+    Repositories::among(here.iter().chain(there.files.keys()).chain(there.folders.keys()).map(String::as_str))
 }
 
 /// How a repository lies on this computer.
@@ -116,8 +91,8 @@ pub(crate) struct Places<'a> {
 
 impl<'a> Places<'a> {
     pub(crate) fn new(tree: &'a Root, here: BTreeSet<String>, there: &'a RemoteIndex, fetch: &'a Fetch<'a>) -> Places<'a> {
-        let all = Repositories::of(&here, there);
-        let whole_here = Repositories::of(&here, &RemoteIndex::empty());
+        let all = of(&here, there);
+        let whole_here = of(&here, &RemoteIndex::empty());
         Places { all, whole_here, tree, here, there, fetch, known: BTreeMap::new(), deleted: BTreeSet::new() }
     }
 
@@ -133,7 +108,7 @@ impl<'a> Places<'a> {
 
     fn look(&self, folder: &str) -> Result<Place, Why> {
         let written_by = self.author_here(folder)?;
-        if self.whole_here.found.contains(folder) {
+        if self.whole_here.folders().contains(folder) {
             return Ok(match written_by {
                 Some(Author::Sync) => Place::Brought,
                 Some(Author::Person) | None => Place::Own,
@@ -180,7 +155,7 @@ impl<'a> Places<'a> {
     /// Takes out of the plan what stays where it is: settings and hooks in both directions, except on the computer where the repository was made, and
     /// the data of a repository that cannot come.
     pub(crate) fn hold_files(&mut self, actions: &mut Vec<Action>, base: &BTreeMap<String, BaseEntry>, keeps_folders: bool, report: &mut SyncReport) {
-        if self.all.found.is_empty() {
+        if self.all.folders().is_empty() {
             return;
         }
         if keeps_folders {
@@ -213,7 +188,7 @@ impl<'a> Places<'a> {
         let is_gone = |folder: &&String| {
             !folder.is_empty() && heads.contains(inside(folder, "HEAD").as_str()) && !self.here.contains(*folder) && !self.here.iter().any(|key| is_in(folder, key))
         };
-        self.all.found.iter().filter(is_gone).cloned().collect()
+        self.all.folders().iter().filter(is_gone).cloned().collect()
     }
 
     /// What becomes of an action for a file with data.
@@ -391,33 +366,6 @@ fn say(report: &mut SyncReport, code: Code, key: &str, why: impl Into<String>) {
     if !report.problems.iter().any(|problem| problem.code == code && problem.key == key) {
         report.tell(code, key, why);
     }
-}
-
-/// The key of a file of `folder`, which can be the synced folder itself (`""`).
-pub(crate) fn inside(folder: &str, way: &str) -> String {
-    if folder.is_empty() {
-        way.to_string()
-    } else {
-        format!("{folder}/{way}")
-    }
-}
-
-fn is_in(folder: &str, key: &str) -> bool {
-    folder.is_empty() || key.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
-}
-
-/// `key` as the repository in `folder` names it.
-fn way_in<'k>(folder: &str, key: &'k str) -> &'k str {
-    if folder.is_empty() {
-        key
-    } else {
-        key.strip_prefix(folder).and_then(|rest| rest.strip_prefix('/')).unwrap_or("")
-    }
-}
-
-/// The folders that `key` is in, the synced folder (`""`) first.
-fn above(key: &str) -> impl Iterator<Item = &str> {
-    std::iter::once(0).chain(key.match_indices('/').map(|(at, _)| at)).map(move |end| &key[..end])
 }
 
 /// What lies on this disk in the folders above `keys`, for a file that comes here without a pass, so without a scan: one that is opened from the cloud or

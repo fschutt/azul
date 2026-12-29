@@ -3703,7 +3703,7 @@ pub struct EventQueue {
     last_picks: Vec<usize>,
 }
 
-/// The file in the state home where a node that re-executes or stops leaves the events it
+/// The file in the state home where a node that updates or stops leaves the events it
 /// has not sent; the next start queues them again (LEDGER ST-18).
 pub const UNSENT_FILE: &str = "events-unsent.json";
 
@@ -3714,7 +3714,7 @@ struct Unsent {
     events: Vec<QueuedEvent>,
 }
 
-/// The events the heartbeat has not sent yet: a static, so a re-exec or a stop can leave them on
+/// The events the heartbeat has not sent yet: a static, so an update or a stop can leave them on
 /// the first disk ([`save_unsent`]).
 static PENDING: Mutex<EventQueue> = Mutex::new(EventQueue::new());
 
@@ -3728,7 +3728,7 @@ pub fn unsent_path(node: &Node) -> std::path::PathBuf {
 }
 
 /// Moves every event not sent yet (queued for the heartbeat, and still in the log's and the status
-/// events' buffers) into `path`: the node re-executes as a new release or stops. How many.
+/// events' buffers) into `path`: the node ends for its new release or stops. How many.
 pub fn save_unsent(path: &std::path::Path) -> usize {
     let mut q = pending();
     for e in crate::util::logging::take_events()
@@ -4413,11 +4413,11 @@ mod tests {
             .any(|(t, c, _)| t == "node_status" && c == "conditions"));
     }
 
-    /// The events a node has not sent when it re-executes as a new release (process mode) or
+    /// The events a node has not sent when it ends for a new release (process mode) or
     /// stops come back with its next start, folded counts and the dropped count kept (LEDGER
-    /// ST-18: the "re-executing as release" event itself was lost).
+    /// ST-18: the event that names the new release was lost itself).
     #[test]
-    fn unsent_events_survive_a_re_exec_through_the_first_disk() {
+    fn unsent_events_survive_an_update_through_the_first_disk() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(UNSENT_FILE);
         let mut q = EventQueue::default();
@@ -4426,7 +4426,7 @@ mod tests {
         q.push(ev("disk", "disk 2 is slow"));
         let mut upgrade = ev(
             "upgrade",
-            "re-executing as release 2026.10.29 (process mode)",
+            "ending, to be started as release 2026.10.29 (process mode)",
         );
         upgrade.level = log::Level::Info;
         q.push(upgrade);

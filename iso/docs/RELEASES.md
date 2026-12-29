@@ -227,7 +227,7 @@ rescue system never fetches a URL.
 ## Testing without hardware
 
 `azctl test chaos --processes --scenario rolling-upgrade` publishes a dev image signed with the run's key and
-rolls it out across the process-mode nodes (they re-execute themselves instead of kexec). `bad-release`
+rolls it out across the process-mode nodes (each ends, and the keeper, `azctl node-keeper`, starts it as the new release; a server uses kexec). `bad-release`
 publishes one signed with a key nobody trusts and checks that no node moves. `azctl test e2e --only images`
 stores a 12 MiB file in the environment's sqld and reads it back two rows per query, and checks the images'
 guard rails on the real sqld. The real kexec path runs only on Linux (`azctl test kernel`, the VM drills).

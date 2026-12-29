@@ -157,7 +157,7 @@ fn the_sheet_says_what_the_code_is_at_and_what_changed_since_the_last_snapshot()
     assert!(words.iter().any(|w| w.contains("The code is at 0123456 on main")), "{words:?}");
     assert!(words.iter().any(|w| w.contains("The first snapshot of this whiteboard")), "{words:?}");
     assert!(words.iter().any(|w| w.starts_with("+ src/lib.rs:1-2")), "what is new is named: {words:?}");
-    assert!(words.iter().any(|w| w.contains("Why?")), "{words:?}");
+    assert!(words.iter().any(|w| w == "Reason"), "the box for the reason has its name over it: {words:?}");
     p.history_action(HistoryAction::SetWhy("one".to_string()));
     p.history_action(HistoryAction::Save);
     add(&mut p, 300.0);

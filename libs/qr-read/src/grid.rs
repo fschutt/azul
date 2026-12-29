@@ -128,8 +128,12 @@ fn fourth_mark(picture: &mut Picture, guess: Point, a: &Stone, c: &Stone) -> Opt
     let down = a.lies.map(u, v + 1.0)?.minus(guess);
     let (u, v) = c.lies.unmap(guess);
     let right = c.lies.map(u + 1.0, v)?.minus(guess);
-    let module = usize::try_from(down.side_of(right).unsigned_abs()).ok()?;
-    let area = i64::try_from(module).ok()?.checked_mul(AREAS)?;
+    // Where a module is three pixels wide, a corner that is one pixel off turns the view so far that the module there seems to have half
+    // of its pixels. So the modules of the two marks themselves count too.
+    let there = [down.side_of(right).abs(), a.module(), c.module()];
+    let (least, most) = (*there.iter().min()?, *there.iter().max()?);
+    let area = most.checked_mul(AREAS)?;
+    let pixels = usize::try_from(least / 2).ok()?..=usize::try_from(most.checked_mul(2)?).ok()?;
 
     let mut at = guess;
     let mut steps = 1_i64;
@@ -141,7 +145,7 @@ fn fourth_mark(picture: &mut Picture, guess: Point, a: &Stone, c: &Stone) -> Opt
         for _ in 0..steps {
             if picture.black_at(at) == Some(true) {
                 let (x, y) = (usize::try_from(at.x).ok()?, usize::try_from(at.y).ok()?);
-                if picture.patch(x, y).is_some_and(|p| (module / 2..=module * 2).contains(&p.pixels)) {
+                if picture.patch(x, y).is_some_and(|p| pixels.contains(&p.pixels)) {
                     return Some(at);
                 }
             }

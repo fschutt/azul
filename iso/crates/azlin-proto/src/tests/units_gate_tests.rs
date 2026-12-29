@@ -19,7 +19,6 @@ const SCANNED: &[&str] = &[
     "azlin-token/src",
     "azinit/src",
     "azctl/src",
-    "azlin-client/src",
 ];
 
 /// The files not converted to `azlin_proto::units` yet, each with the raw sizes, spans and time
@@ -656,10 +655,6 @@ const ROOTS: [Root; 6] = [
         dir: "iso/crates/azctl/src",
         min_files: 120,
     },
-    Root {
-        dir: "iso/crates/azlin-client/src",
-        min_files: 1,
-    },
 ];
 
 fn allowed(rel: &str) -> usize {
@@ -898,7 +893,7 @@ mod wider;
 /// The wider ratchet's cap, equal to `wider::WIDER_LEFT` for the reasons of [`LEFT_CAP`]
 /// (X-DELTA-INTEGRITY3-16): 575 on 2026-12-29, 589 on 2026-12-22, 590 on 2026-11-14 (591 earlier that day, 592 on 2026-11-12), the cap and the count the same
 /// since 6cf5cd289.
-const WIDER_LEFT_CAP: usize = 575;
+const WIDER_LEFT_CAP: usize = 574;
 
 fn wider_allowed(rel: &str) -> usize {
     wider::WIDER_NOT_CONVERTED

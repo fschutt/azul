@@ -12,8 +12,7 @@
 //! a hash, a sealed value, a file, an id, a time, a public key) is not one by [`looks_public`]; the
 //! few others are in [`NOT_SECRETS`] with why. [`BYPASSES`], secret fields knowingly left plain,
 //! is empty and stays empty. A newtype over a secret (`Seed`, `Secret32`, `RecoveryKey`) has no
-//! named field and redacts its own `Debug`. `credentials` of `azlin_client::DriveBundle` is a JSON
-//! value (no plain type): its struct leaves it out of its `Debug` by hand.
+//! named field and redacts its own `Debug`.
 //!
 //! Two more rules close what a name cannot say: [`MUST_BE_SECRET`] lists the secret fields whose
 //! names lack the words (an alert hook's URL, a provider call's bearer), and the type rule finds a
@@ -227,7 +226,6 @@ const ROOTS: &[Root] = &[
     root("iso/crates/azlin-tax", 20),
     root("iso/crates/azinit", 90),
     root("iso/crates/azctl", 100),
-    root("iso/crates/azlin-client", 1),
     root("iso/crates/azlin-pair", 5),
     root("iso/crates/azlin-registry", 1),
     root("iso/crates/azlin-metabatch", 1),
@@ -403,8 +401,18 @@ const MUST_BE_SECRET: &[(&str, &str, &str)] = &[
     ),
     ("iso/crates/azinit/src/s3d/offsite.rs", "DavClient", "auth"),
     (
-        "iso/crates/azinit/src/init/logship.rs",
-        "ShipConfig",
+        "iso/crates/azlin-proto/src/node_toml.rs",
+        "LogsToml",
+        "token",
+    ),
+    (
+        "iso/crates/azinit/src/contract/started.rs",
+        "LogDatabase::Own",
+        "token",
+    ),
+    (
+        "iso/crates/azinit/src/contract/started.rs",
+        "LogDatabase::Shared",
         "token",
     ),
     (
@@ -473,11 +481,6 @@ const MUST_BE_SECRET: &[(&str, &str, &str)] = &[
         "iso/crates/azlin-token/src/providers/stripe.rs",
         "Object",
         "client_secret",
-    ),
-    (
-        "iso/crates/azlin-client/src/lib.rs",
-        "DriveBundle",
-        "drive_token",
     ),
     (
         "iso/crates/azlin-pair/src/iroh_transport.rs",

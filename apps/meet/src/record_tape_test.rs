@@ -238,7 +238,7 @@ fn killed(path: &std::path::Path, turns: u64, named: u64) {
 
 #[test]
 fn a_recording_of_a_killed_program_keeps_its_last_second_and_gets_its_note() {
-    let place = Place::new("killed");
+    let place = Place::new("last-second");
     killed(&place.file(), 70, 50);
     let note = "Not recorded: Ben (12 s).";
     assert_eq!(finish(&place.file(), note).expect("ended"), 70 * TURN_MS);

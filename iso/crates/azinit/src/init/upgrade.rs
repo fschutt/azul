@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use rustix::mount::MountFlags;
 
-use super::config::ESP_MOUNT;
+use super::config::{ESP_FLAGS, ESP_MOUNT};
 use super::sys;
 use azlin_proto::outcome::Read;
 use azlin_proto::release::HandoverFloor;
@@ -31,7 +31,7 @@ const KERNEL_CAP: u64 = KERNEL_MAX as u64;
 /// `ready` and `file` hold one short line: a version or a file name.
 const SMALL_CAP: u64 = 256;
 
-fn current_slot() -> String {
+pub(super) fn current_slot() -> String {
     cmdline_value("azlin.slot").unwrap_or_else(|| "a".into())
 }
 
@@ -238,9 +238,9 @@ fn esp_flush() -> std::io::Result<()> {
 /// The mounted ESP read-write (`true`) or read-only again (`false`); only through [`ESP`].
 fn remount(rw: bool) -> std::io::Result<()> {
     let flags = if rw {
-        MountFlags::NOATIME
+        ESP_FLAGS
     } else {
-        MountFlags::NOATIME | MountFlags::RDONLY
+        ESP_FLAGS | MountFlags::RDONLY
     };
     sys::remount(ESP_MOUNT, flags, "")
 }
@@ -520,6 +520,8 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
                 crate::util::durable::DurableFile::new(slot_dir.join(SLOT_VERSION))
                     .replace(format!("{version}\n").as_bytes())
             })
+            // the new release starts with the settings of this one, in a file of its own
+            .and_then(|_| super::own_settings::copy(Path::new(ESP_MOUNT), &cur, next))
             .and_then(|_| {
                 crate::util::durable::DurableFile::new(esp.join(PENDING_EVIDENCE))
                     .replace(pending_evidence.as_bytes())

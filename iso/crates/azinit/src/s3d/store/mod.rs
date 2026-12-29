@@ -671,9 +671,8 @@ impl Store {
 
 /// Process mode's disk sizes, by data directory: its "disks" are directories on the developer's
 /// own filesystem, so the directory's size is what it uses and the size is given. Set once at
-/// s3d's start from `AZLIN_DISK_TOTAL` ([`disk_totals_from_env`]), or by a test for its own
-/// directory; never read from the environment at each call (ARCH27 K10: a test that set the
-/// variable changed every other test's disks).
+/// s3d's start from node.toml's `[dev] disk_total_bytes` ([`disk_totals`]), or by a test for its
+/// own directory.
 static DISK_TOTALS: Mutex<std::collections::BTreeMap<PathBuf, u64>> =
     Mutex::new(std::collections::BTreeMap::new());
 
@@ -699,33 +698,36 @@ pub fn disk_total(path: &Path) -> Option<u64> {
     path.ancestors().find_map(|a| m.get(a).copied())
 }
 
-/// At s3d's start, once: `AZLIN_DISK_TOTAL` (the dev stack's size of a process-mode disk) for
-/// every data directory.
-pub fn disk_totals_from_env(dirs: &[PathBuf], platform: super::platform::Platform) {
-    let given = std::env::var("AZLIN_DISK_TOTAL").ok();
-    disk_totals(dirs, platform, given.as_deref());
+/// What became of a size that node.toml gives every disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GivenSize {
+    /// node.toml gives none.
+    None,
+    /// Every data directory of this plain process has it now.
+    Taken,
+    /// This node has real disks, or those of a virtual machine: it measures them, whatever node.toml
+    /// says (TESTREVIEW27 store/mod.rs:724: a release node on real hardware once reported a size
+    /// that somebody had set).
+    PassedOver,
 }
 
-/// `given` (`AZLIN_DISK_TOTAL`) as every data directory's size, on a plain process's directories
-/// only: a node on real disks or a VM's measures its filesystems, whatever its environment says
-/// (TESTREVIEW27 store/mod.rs:724: every build on every platform took it, so a release node on
-/// real hardware reported a size someone set). Whether it was taken.
+/// At s3d's start, once: node.toml's `[dev] disk_total_bytes` as the size of every data directory.
 pub fn disk_totals(
     dirs: &[PathBuf],
     platform: super::platform::Platform,
-    given: Option<&str>,
-) -> bool {
-    let Some(t) = given.and_then(|s| s.parse::<u64>().ok()) else {
-        return false;
+    given: Option<azlin_proto::units::ByteSize>,
+) -> GivenSize {
+    let Some(size) = given else {
+        return GivenSize::None;
     };
     if platform != super::platform::Platform::Process {
-        log::warn!(target: "azlin::disk", "AZLIN_DISK_TOTAL is set but this node runs on {platform:?}: its disks' own sizes count");
-        return false;
+        log::warn!(target: "azlin::disk", "node.toml [dev] disk_total_bytes is set, but this node runs on {platform:?}: its disks' own sizes count");
+        return GivenSize::PassedOver;
     }
     for d in dirs {
-        set_disk_total(d, Some(t));
+        set_disk_total(d, Some(size.get()));
     }
-    true
+    GivenSize::Taken
 }
 
 /// `(used, total)` bytes of the filesystem a data disk is, as `df` counts them (statvfs), or a
@@ -1103,16 +1105,18 @@ mod tests {
         assert_ne!(fs_usage(a.path()).1, 1_000_000);
     }
 
-    /// TESTREVIEW27 store/mod.rs:724: `AZLIN_DISK_TOTAL` is a process-mode disk's size only. A
+    /// TESTREVIEW27 store/mod.rs:724: `disk_total_bytes` is a process-mode disk's size only. A
     /// process takes it; a node on real disks or a VM's ignores it and measures its filesystem.
     #[test]
     fn a_given_disk_size_counts_on_a_process_node_only() {
         use super::super::platform::Platform;
         let d = tempfile::tempdir().unwrap();
         let dirs = vec![d.path().to_path_buf()];
+        let given = Some(azlin_proto::units::ByteSize::new(1_000_000));
         for platform in [Platform::Hardware, Platform::Vm] {
-            assert!(
-                !disk_totals(&dirs, platform, Some("1000000")),
+            assert_eq!(
+                disk_totals(&dirs, platform, given),
+                GivenSize::PassedOver,
                 "{platform:?}"
             );
             assert_ne!(
@@ -1121,8 +1125,12 @@ mod tests {
                 "{platform:?} took the given size"
             );
         }
-        assert!(!disk_totals(&dirs, Platform::Process, Some("not a size")));
-        assert!(disk_totals(&dirs, Platform::Process, Some("1000000")));
+        assert_eq!(disk_totals(&dirs, Platform::Process, None), GivenSize::None);
+        assert_ne!(fs_usage(d.path()).1, 1_000_000);
+        assert_eq!(
+            disk_totals(&dirs, Platform::Process, given),
+            GivenSize::Taken
+        );
         assert_eq!(fs_usage(d.path()).1, 1_000_000);
         set_disk_total(d.path(), None);
     }

@@ -1,13 +1,13 @@
-//! `azctl dev up | down | status | logs` (§10): a local block of 3 (or 6) `s3d` processes, a local `sqld`
-//! standing in for Turso with JWT auth, the token server and the load balancer. State lives in
-//! `iso/dev/state/` (or `$AZLIN_DEV_STATE`), never committed.
+//! `azctl dev up | down | status | logs` (§10): servers of a cluster map as `s3d` processes (three of them
+//! when nothing else is asked for), a local database standing in for Turso with JWT auth, the token
+//! server and the load balancer. State lives in `iso/dev/state/` (or `$AZLIN_DEV_STATE`), never committed.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use azlin_proto::creds::Perms;
-use azlin_proto::node_toml::{Dev, Ports};
+use azlin_proto::node_toml::{AnchorsToml, Dev, ListenAddress, NativeToml, Ports};
 use serde::{Deserialize, Serialize};
 
 use super::control::{self, Ctl};
@@ -18,7 +18,7 @@ pub const DEV_ENV: &str = super::env::DEV;
 /// environment's waits on a poll count with (a bucket move's write freeze).
 pub const DEV_POLL_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(2);
 /// How long a dev node drains before it hands over to a new release (`[dev] drain_secs`); the drain
-/// adds 2 s to it. A server's maintenance flag stands that long before it re-executes, and the other
+/// adds 2 s to it. A server's maintenance flag stands that long before it ends for the update, and the other
 /// servers' liveness look (`Intervals::liveness`) has to fall inside it.
 pub const DEV_DRAIN_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(1);
 // The stack's ports on the default base: their one table is `crate::localcfg`.
@@ -214,6 +214,10 @@ pub struct DevJson {
     /// way whatever the settings say now; none in a dev.json from before (the settings then).
     #[serde(default)]
     pub db: Option<crate::localcfg::DbSettings>,
+    /// The keys whose credentials the nodes take over `azlin/1` ([`up_trusting`]). Each node gets them
+    /// at every start, also one that joins later. None: the nodes refuse every credential there.
+    #[serde(default)]
+    pub native_anchors: AnchorsToml,
 }
 
 fn yes() -> bool {
@@ -235,8 +239,8 @@ impl DevJson {
                 Source::Stack(_) => true,
                 Source::Arg("--fast-raft") => self.fast_raft,
                 Source::Arg(flag) => self.extra_node_args.iter().any(|a| a == flag),
-                Source::Env("AZLIN_DISK_TOTAL") => self.disk_bytes.is_some(),
-                Source::Env(_) | Source::Dev(_) | Source::Toml(_) => {
+                Source::Dev("disk_total_bytes") => self.disk_bytes.is_some(),
+                Source::Dev(_) | Source::Toml(_) => {
                     self.nodes.iter().any(|n| n.shape.iter().any(|s| s == o.id))
                 }
             })
@@ -290,6 +294,20 @@ pub struct DevNode {
     /// (REVIEW28 X-AR4-9): the ways it differs from a production node, written when it was made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shape: Vec<String>,
+    /// Where the node answers `azlin/1`, and with which key. None for a node in a VM, whose network
+    /// passes TCP only, and for one from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeDoor>,
+}
+
+/// What a client has to know of a node before it speaks `azlin/1` with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeDoor {
+    /// Its UDP address. A node that starts again has the same one.
+    pub address: std::net::SocketAddr,
+    /// The id of the key that the node proves on each connection: 96 hexadecimal digits, made from its
+    /// public keys, as the node's row has it (`mesh_id`).
+    pub node: String,
 }
 
 /// How long the dev nodes keep a superseded token-master generation (their node.toml `[dev]
@@ -730,8 +748,9 @@ pub struct UpOpts {
     pub canary_release: Option<String>,
     /// VM mode: the kernel target (`cloud-x86` on x86 hosts, `qemu-arm64` on Apple silicon).
     pub target: Option<String>,
-    /// The store the environment runs; none: told by its shape (one node with a larger layout
-    /// is the v1 store's stage 0, anything else the block store).
+    /// The store the environment runs. `dev up` always names one. None, as some suites start it: told
+    /// by its shape (one node with a larger layout is the v1 store's stage 0, anything else the block
+    /// store).
     pub store: Option<super::devsim::StoreKind>,
 }
 
@@ -963,6 +982,21 @@ pub async fn up_with(
     sizing: &super::devsim::Sizing,
     local: &crate::localcfg::LocalConfig,
 ) -> anyhow::Result<()> {
+    up_trusting(opts, sizing, local, &AnchorsToml::default()).await
+}
+
+/// [`up_with`] with the public keys whose credentials the nodes take over `azlin/1`: they go into the
+/// `[native.anchors]` of every node.toml, before the first start. The secret halves stay with the
+/// caller; the environment never sees them. An environment that is there already keeps its own.
+///
+/// # Errors
+/// What [`up_with`] returns.
+pub async fn up_trusting(
+    opts: UpOpts,
+    sizing: &super::devsim::Sizing,
+    local: &crate::localcfg::LocalConfig,
+    anchors: &AnchorsToml,
+) -> anyhow::Result<()> {
     if dev_json_present()? {
         // the environment is kept (as after a restart of the computer): what of it does not run
         // starts again with its data, nothing is planned again
@@ -978,7 +1012,7 @@ pub async fn up_with(
     super::statedir::StateDir::locate()?.make()?;
     let mode = if opts.processes { "processes" } else { "vms" };
     super::devenv::mark_starting(mode, &opts.layout);
-    let r = up_inner(opts, sizing, local).await;
+    let r = up_inner(opts, sizing, local, anchors).await;
     super::devenv::mark_done(&r);
     r
 }
@@ -987,6 +1021,7 @@ async fn up_inner(
     opts: UpOpts,
     sizing: &super::devsim::Sizing,
     local: &crate::localcfg::LocalConfig,
+    anchors: &AnchorsToml,
 ) -> anyhow::Result<()> {
     // the load balancer, the databases and the nodes are roles of this program: without them the nodes
     // came up and nothing listened on the endpoint
@@ -1216,6 +1251,7 @@ async fn up_inner(
         },
         load_balancer: run.lb,
         db: Some(db),
+        native_anchors: anchors.clone(),
     };
 
     // 3. the fault proxy and the relay, then the nodes
@@ -1577,7 +1613,8 @@ async fn first_map(
 pub struct NodeSpec {
     pub slot: u32,
     pub name: String,
-    /// The port index: s3 9001+idx, cluster 17001+idx, admin 9101+idx (on the default port base).
+    /// The port index: s3 9001+idx, cluster 17001+idx, admin 9101+idx, `azlin/1` 12611+idx on UDP (on
+    /// the default port base).
     pub idx: u16,
     pub proxy_port: Option<u16>,
     pub release_override: Option<String>,
@@ -1682,6 +1719,8 @@ pub async fn register_node(
     // policy: no mock CA root file is no mock CA
     let acme_root = std::fs::read_to_string(&root).ok();
     apply_stack_overrides(&mut toml, spec.vm, spec.iroh_relay.as_deref(), acme_root);
+    let (native, native_port) = native_of(spec.vm, spec.idx);
+    toml.native = Some(native);
     let shape = shape_of(&toml);
     super::config::write_private(&ndir.join("node.toml"), toml.to_toml().as_bytes())?;
     ctl.node_toml_written(&spec.name);
@@ -1697,7 +1736,36 @@ pub async fn register_node(
         admin_token_next: None,
         proxy_port: spec.proxy_port,
         shape,
+        native: native_port.map(|port| NativeDoor {
+            address: (std::net::Ipv4Addr::LOCALHOST, port).into(),
+            node: node.mesh_id.clone(),
+        }),
     })
+}
+
+/// The `[native]` of the node with the port index `idx`, and the UDP port of this computer at which it
+/// is reached. The keys whose credentials it takes come at its start ([`before_the_start`]).
+///
+/// A process listens on this computer alone, on a port of its own that stays the same over its
+/// restarts, so a client finds it again. A VM is a machine of its own and listens as a server does; it
+/// has no port here, because QEMU passes it the TCP ports of [`spawn_vm`] only.
+fn native_of(vm: bool, idx: u16) -> (NativeToml, Option<u16>) {
+    let anchors = AnchorsToml::default();
+    if vm {
+        let native = NativeToml {
+            address: ListenAddress::Every,
+            port: azlin_proto::node_toml::NATIVE_PORT,
+            anchors,
+        };
+        return (native, None);
+    }
+    let here = port(crate::localcfg::NODE_NATIVE_PORT) + idx;
+    let native = NativeToml {
+        address: ListenAddress::Only(std::net::Ipv4Addr::LOCALHOST.into()),
+        port: here,
+        anchors,
+    };
+    (native, Some(here))
 }
 
 /// What the local stack changes in a node's node.toml outside `[dev]`: each of these is a row of
@@ -1717,6 +1785,8 @@ fn apply_stack_overrides(
         // its data disks are QEMU's (no SMART, sparse files on this machine): judged as
         // process mode's directories, burned in with a sample
         toml.dev.virtual_disks = true;
+        // the other nodes are ports of this computer, and s3d connects only to ports it was told
+        toml.dev.peer_ports = peer_ports();
     } else {
         toml.bind = Some("127.0.0.1".into());
     }
@@ -1739,14 +1809,24 @@ fn apply_stack_overrides(
     toml.firewall.enabled = false;
 }
 
-/// The ids of the production overrides `toml` sets, in the table's order. The flags and variables
-/// the node is started with, and the stack's own rows, are [`DevJson::shape`]'s.
+/// The ports of this computer at which a VM may find another node: each node's cluster port, or the
+/// fault proxy in front of it. Nodes that join later have a port of these too.
+fn peer_ports() -> Vec<u16> {
+    use crate::localcfg::{NODE_CLUSTER_PORT, NODE_PORT_ROOM};
+    let first = [port(NODE_CLUSTER_PORT), port(PROXY_BASE_PORT)];
+    first
+        .into_iter()
+        .flat_map(|first| first..first.saturating_add(NODE_PORT_ROOM))
+        .collect()
+}
+
+/// The ids of the production overrides `toml` sets, in the table's order. The flags the node is
+/// started with, and the stack's own rows, are [`DevJson::shape`]'s.
 fn shape_of(toml: &azlin_proto::node_toml::NodeToml) -> Vec<String> {
     use azlin_proto::shape::{active, Probe};
     active(&Probe {
         node: toml,
         args: &[],
-        env: &|_| None,
     })
     .into_iter()
     .map(|o| o.id.to_string())
@@ -2159,7 +2239,31 @@ fn write_disk_total(nd: &DevNode, bytes: u64) -> anyhow::Result<()> {
     std::fs::write(&file, bytes.to_string()).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))
 }
 
-/// Starts one node's `s3d` process with the arguments `up` used.
+/// Writes what the environment decides into the node.toml at `path`, before the node starts and reads
+/// it: `anchors`, the keys whose credentials it takes over `azlin/1`, and for a process `disk_bytes`, the
+/// size its directory disks report.
+fn before_the_start(
+    path: &Path,
+    anchors: &AnchorsToml,
+    disk_bytes: Option<u64>,
+) -> anyhow::Result<()> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let was = azlin_proto::node_toml::NodeToml::parse(&text)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let mut node = was.clone();
+    if let Some(native) = &mut node.native {
+        native.anchors = anchors.clone();
+    }
+    if let Some(bytes) = disk_bytes {
+        node.dev.disk_total_bytes = Some(azlin_proto::units::ByteSize::new(bytes));
+    }
+    if node.native == was.native && node.dev.disk_total_bytes == was.dev.disk_total_bytes {
+        return Ok(());
+    }
+    super::config::write_private(path, node.to_toml().as_bytes())
+}
+
 /// The role a process-mode node runs as: azinit's own word, which azctl takes too.
 pub const NODE_ROLE: &str = "s3d";
 
@@ -2177,42 +2281,68 @@ pub fn node_program() -> anyhow::Result<Option<PathBuf>> {
 }
 
 pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
-    spawn_node_with(dev, nd, None)
+    spawn_node_with(dev, nd, &StartAs::default())
+}
+
+/// How one start of a process-mode node differs from the others.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartAs {
+    /// The soft limit of open files (a chaos test's fd shortage, REVIEW27 R05). Unix only.
+    pub nofile: Option<u64>,
+    /// The release the node reports: what it asked for before it ended for an update
+    /// ([`super::keeper`]).
+    pub release: Option<String>,
+}
+
+/// Starts the keeper of the process-mode nodes in `dir`, unless it runs ([`super::keeper`]).
+fn ensure_keeper(dir: &Path) -> anyhow::Result<()> {
+    use super::keeper::{PROCESS, ROLE};
+    if read_pid(dir, PROCESS).is_some_and(pid_alive) {
+        return Ok(());
+    }
+    let mut cmd = crate::ctx::self_command();
+    cmd.arg(ROLE);
+    spawn(dir, PROCESS, cmd).map(|_| ())
 }
 
 /// Runs a program with a soft limit of open files. Its arguments are the limit, the program and the words of the program.
 static WITH_FEWER_FILES: &str = "ulimit -S -n \"$1\" && shift && exec \"$@\"";
 
-/// [`spawn_node`] with the node's soft limit of open files set to `nofile` (a chaos test's fd
-/// shortage, REVIEW27 R05): the node starts through [`WITH_FEWER_FILES`], so its
-/// hard limit stays the one it inherits. Process mode on Unix only.
-pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, nofile: Option<u64>) -> anyhow::Result<()> {
+/// [`spawn_node`] with `start`'s differences, in process mode (a VM starts as it always does). With a
+/// limit of open files the node starts through [`WITH_FEWER_FILES`], so its hard limit stays the one it
+/// inherits.
+pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, start: &StartAs) -> anyhow::Result<()> {
     let ndir = PathBuf::from(&nd.dir);
+    let settings = ndir.join("node.toml");
     if dev.mode == "vms" {
+        before_the_start(&settings, &dev.native_anchors, None)?;
         return spawn_vm(dev, nd);
     }
+    ensure_keeper(&state_dir())?;
     let mut cmd = match node_program()? {
         Some(azinit) => crate::ctx::command(azinit),
         None => crate::ctx::self_command(),
     };
     cmd.arg(NODE_ROLE)
         .arg("--node-toml")
-        .arg(ndir.join("node.toml"))
+        .arg(&settings)
         .arg("--max-volume-bytes")
         .arg((256u64 * 1024 * 1024).to_string());
     if dev.fast_raft {
         cmd.arg("--fast-raft");
     }
     cmd.args(&dev.extra_node_args);
-    cmd.env("AZLIN_TEST_HOOKS", "1");
+    if let Some(release) = &start.release {
+        cmd.arg("--release").arg(release);
+    }
     // process-mode "disks" have no size; report 64 GiB each so capacity and placement see free
     // space, or the bytes in `<node dir>/disk-total`, which the tests that fill disks write
     let total = std::fs::read_to_string(ndir.join(DISK_TOTAL_FILE))
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(64u64 * 1024 * 1024 * 1024);
-    cmd.env("AZLIN_DISK_TOTAL", total.to_string());
-    if let Some(n) = nofile {
+    before_the_start(&settings, &dev.native_anchors, Some(total))?;
+    if let Some(n) = start.nofile {
         anyhow::ensure!(cfg!(unix), "a node's file limit is set on Unix only");
         let mut sh = crate::ctx::command("/bin/sh");
         sh.arg("-c")
@@ -2716,6 +2846,8 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
     // the proof before anything stops: a folder that is no state folder is refused with the
     // environment still running, and it is checked while dev.json and plan.json are there
     let proof = if wipe { Some(state.wipeable()?) } else { None };
+    // the keeper first: it starts a node that ended for an update
+    stop(&dir, super::keeper::PROCESS);
     if let Ok(dev) = load_dev() {
         for nd in &dev.nodes {
             say!("{}: stopping", nd.name);
@@ -2770,7 +2902,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
 
 /// The services of an environment besides its nodes, in the order the documents list them: `dev
 /// up`'s, then the local stack's (the apps' database, the Workers, the watcher's helpers).
-pub const SERVICES: [&str; 12] = [
+pub const SERVICES: [&str; 13] = [
     "sqld",
     "lb",
     "token",
@@ -2783,6 +2915,7 @@ pub const SERVICES: [&str; 12] = [
     "worker-watcher",
     "worker-meet",
     MOCKS,
+    super::keeper::PROCESS,
 ];
 
 /// Where a service of `dev` answers (`proxy`: its admin address).
@@ -3406,6 +3539,7 @@ mod tests {
             9001,
             9101,
             17001,
+            crate::localcfg::NODE_NATIVE_PORT,
             8797,
             8798,
             super::super::testing::acme_mock::ACME_PORT,

@@ -38,6 +38,22 @@ pub fn remount(target: &str, flags: MountFlags, data: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Shows the folder `src` a second time at `target`, to be read only. No program, no device and no
+/// file that gives rights counts there. The kernel takes the flags of a bind mount only in a second
+/// call; when that one fails, the mount is taken away again.
+pub fn bind_read_only(src: &str, target: &str) -> io::Result<()> {
+    rustix::mount::mount_bind(src, target)?;
+    let flags = MountFlags::BIND
+        | MountFlags::RDONLY
+        | MountFlags::NOSUID
+        | MountFlags::NODEV
+        | MountFlags::NOEXEC;
+    remount(target, flags, "").inspect_err(|_| {
+        // the error of the second call is the one that is told
+        let _ = umount(target);
+    })
+}
+
 /// Unmounts lazily (`MNT_DETACH`): the mount disappears at once, and the kernel lets go of the file
 /// system when its last user is gone. A file still open somewhere cannot make the call fail.
 pub fn umount(target: &str) -> io::Result<()> {

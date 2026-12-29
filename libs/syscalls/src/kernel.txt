@@ -3,6 +3,8 @@
 # symbols: more functions with the name of a call, for programs of 32 bit and for old forms.
 # prctl: name, value and who may ask for it: `engine` (everybody), `job`, `host` (a job, and the host of the server functions), `nobody`, or `value` for what is no operation but a word inside one.
 # ioctl: requests that every file or terminal takes. A job is refused the ones named in lib.rs, an engine has five.
+# details: for each call that calls.txt opens, the arguments that say what it does, from its parameters in the source of the kernel: their number and name, `!` when the
+# kernel reads all 64 bits, `*` for a structure in the memory of the program, and `-` when there is none. node.txt has to name the values for each of them.
 [calls]
 _sysctl 156 - ni_syscall
 accept 43 202 accept
@@ -976,3 +978,275 @@ FS_IOC_GETLBMD_CAP
 RWF_DONTCACHE
 RWF_NOSIGNAL
 PAGE_IS_GUARD
+[details]
+accept -
+accept4 3:flags
+access 1:mode
+adjtimex -
+alarm -
+arch_prctl 0:option
+bind -
+brk -
+capget -
+capset -
+chdir -
+chmod -
+clock_adjtime 0:which_clock
+clock_getres 0:which_clock
+clock_gettime 0:which_clock
+clock_nanosleep 0:which_clock 1:flags
+clone 0:clone_flags!
+close -
+close_range 2:flags
+connect -
+copy_file_range 5:flags
+creat -
+dup -
+dup2 -
+dup3 2:flags
+epoll_create -
+epoll_create1 0:flags
+epoll_ctl 1:op
+epoll_ctl_old -
+epoll_pwait -
+epoll_pwait2 -
+epoll_wait -
+epoll_wait_old -
+eventfd -
+eventfd2 1:flags
+execve -
+execveat 4:flags
+exit -
+exit_group -
+faccessat 2:mode
+faccessat2 2:mode 3:flags
+fadvise64 3:advice
+fallocate 1:mode
+fanotify_mark 1:flags
+fchdir -
+fchmod -
+fchmodat -
+fcntl 1:cmd
+fdatasync -
+fgetxattr -
+flistxattr -
+flock 1:cmd
+fork -
+fremovexattr -
+fsetxattr 4:flags
+fstat -
+fstatfs -
+fsync -
+ftruncate -
+futex 1:op
+futimesat -
+get_robust_list -
+get_thread_area -
+getcpu -
+getcwd -
+getdents -
+getdents64 -
+getegid -
+geteuid -
+getgid -
+getgroups -
+getitimer 0:which
+getpeername -
+getpgid -
+getpgrp -
+getpid -
+getppid -
+getpriority 0:which
+getrandom 2:flags
+getresgid -
+getresuid -
+getrlimit 0:resource
+getrusage -
+getsid -
+getsockname -
+getsockopt 1:level 2:optname
+gettid -
+gettimeofday -
+getuid -
+getxattr -
+inotify_add_watch -
+inotify_init -
+inotify_init1 0:flags
+inotify_rm_watch -
+io_cancel 1:iocb*
+io_destroy -
+io_getevents -
+io_setup -
+io_submit 2:iocbpp*
+ioctl 1:cmd
+ioprio_get 0:which
+ioprio_set 0:which
+kill -
+landlock_add_rule 1:rule_type 2:rule_attr* 3:flags
+landlock_create_ruleset 0:attr* 2:flags
+landlock_restrict_self 1:flags
+lgetxattr -
+link -
+linkat 4:flags
+listen -
+listxattr -
+llistxattr -
+lremovexattr -
+lseek 2:whence
+lsetxattr 4:flags
+lstat -
+madvise 2:behavior
+membarrier 0:cmd 1:flags
+memfd_create 1:flags
+memfd_secret 0:flags
+mincore -
+mkdir -
+mkdirat -
+mlock -
+mlock2 2:flags
+mlockall 0:flags
+mmap 2:prot! 3:flags!
+mprotect 2:prot!
+mq_getsetattr -
+mq_notify -
+mq_open 1:oflag
+mq_timedreceive -
+mq_timedsend -
+mq_unlink -
+mremap 3:flags!
+msgctl 1:cmd
+msgget 1:msgflg
+msgrcv 4:msgflg
+msgsnd 3:msgflg
+msync 2:flags
+munlock -
+munlockall -
+munmap -
+nanosleep -
+newfstatat 3:flag
+open 1:flags
+openat 2:flags
+openat2 2:how*
+pause -
+personality 0:personality
+pidfd_open 1:flags
+pidfd_send_signal 3:flags
+pipe -
+pipe2 1:flags
+pkey_alloc 0:flags!
+pkey_free -
+pkey_mprotect 2:prot!
+poll -
+ppoll -
+prctl 0:option
+pread64 -
+preadv -
+preadv2 5:flags
+prlimit64 1:resource
+process_mrelease 1:flags
+process_vm_readv 5:flags!
+process_vm_writev 5:flags!
+pselect6 -
+ptrace 0:request!
+pwrite64 -
+pwritev -
+pwritev2 5:flags
+read -
+readahead -
+readlink -
+readlinkat -
+readv -
+recvfrom 3:flags
+recvmmsg 1:mmsg* 3:flags
+recvmsg 1:msg* 2:flags
+remap_file_pages 2:prot! 4:flags!
+removexattr -
+rename -
+renameat -
+renameat2 4:flags
+restart_syscall -
+rmdir -
+rseq 2:flags
+rt_sigaction -
+rt_sigpending -
+rt_sigprocmask 0:how
+rt_sigqueueinfo -
+rt_sigreturn -
+rt_sigsuspend -
+rt_sigtimedwait -
+rt_tgsigqueueinfo -
+sched_get_priority_max 0:policy
+sched_get_priority_min 0:policy
+sched_getaffinity -
+sched_getattr 1:uattr* 3:flags
+sched_getparam -
+sched_getscheduler -
+sched_rr_get_interval -
+sched_setaffinity -
+sched_setattr 1:uattr* 2:flags
+sched_setparam -
+sched_setscheduler 1:policy
+sched_yield -
+seccomp 0:op 1:flags 2:uargs*
+select -
+semctl 2:cmd
+semget 2:semflg
+semop -
+semtimedop -
+sendmmsg 1:mmsg* 3:flags
+sendmsg 1:msg* 2:flags
+sendto 3:flags
+set_robust_list -
+set_thread_area -
+set_tid_address -
+setitimer 0:which
+setpgid -
+setpriority 0:which
+setrlimit 0:resource
+setsid -
+setsockopt 1:level 2:optname
+setxattr 4:flags
+shmat 2:shmflg
+shmctl 1:cmd
+shmdt -
+shmget 2:shmflg
+shutdown 1:how
+sigaltstack -
+signalfd -
+signalfd4 3:flags
+socket 0:family 1:type 2:protocol
+socketpair 0:family 1:type 2:protocol
+stat -
+statfs -
+statx 2:flags
+symlink -
+symlinkat -
+sync -
+sync_file_range 3:flags
+syncfs -
+sysinfo -
+tgkill -
+time -
+timer_create 0:which_clock
+timer_delete -
+timer_getoverrun -
+timer_gettime -
+timer_settime 1:flags
+timerfd_create 0:clockid 1:flags
+timerfd_gettime -
+timerfd_settime 1:flags
+times -
+tkill -
+truncate -
+umask -
+uname -
+unlink -
+unlinkat 2:flag
+utime -
+utimensat 3:flags
+utimes -
+vfork -
+wait4 2:options
+waitid 0:which 3:options
+write -
+writev -

@@ -6,6 +6,10 @@
 //! what is down when the logs matter most. init only writes files and logship only reads them, so
 //! logship never blocks init. When logship crashes, init restarts it, and it goes on from what
 //! Turso already has.
+//!
+//! It has a user of its own and sees neither the data disks nor node.toml: init reads its settings out
+//! of node.toml ([`settings_of`]) and writes them to its standard input, and binds the rings of the data
+//! disks where it may read them ([`ring_roots`]).
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -15,6 +19,7 @@ use std::time::{Duration, Instant};
 use azlin_proto::hrana::{HranaError, Stmt};
 
 use super::ring::{Level, Record};
+use crate::contract::started::{LogDatabase, LogSettings, Started};
 use crate::util::http::ControlClient;
 use crate::util::safe_fs;
 
@@ -27,89 +32,96 @@ pub const LOGS_KEPT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::n
 /// `node_boot` rows are kept this long.
 pub const BOOTS_KEPT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(90 * 86_400);
 
-/// What logship needs of node.toml.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShipConfig {
-    /// The node's id. Every row logship writes and every query it makes is keyed by it.
-    pub node_id: u64,
-    /// node.toml's `control_token`, the Turso token the HTTP client sends. Never empty. A
-    /// [`Secret`](azlin_proto::Secret): `Debug` never shows it (ARCH27 RF10).
-    pub token: azlin_proto::Secret<String>,
-    /// node.toml's `control_url`. [`control_url`] uses it only in a dev build; a release image has
-    /// its URL compiled in.
-    pub control_url: Option<String>,
-    /// node.toml's `[tls] control_roots`: the roots the control plane is trusted under, as s3d
-    /// trusts it (empty: the compiled-in Amazon roots).
-    pub control_roots: Vec<String>,
-}
-
-/// Reads the node id, Turso token and control URL from node.toml. It also works on a node.toml that
-/// does not parse as a whole, like a broken `[[net]]` table or a key from a newer release, because
-/// that is exactly when the logs matter most.
-pub fn ship_config(text: &str) -> Option<ShipConfig> {
-    let mut control_roots = Vec::new();
-    let (node_id, token, control_url) = match toml::from_str::<toml::Table>(text) {
-        Ok(t) => {
-            control_roots = t
-                .get("tls")
-                .and_then(|v| v.get("control_roots"))
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|r| r.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            (
-                t.get("node_id").and_then(|v| v.as_integer()),
-                t.get("control_token")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-                t.get("control_url")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-            )
-        }
-        // Not even valid TOML: look for the three top-level keys line by line.
-        Err(_) => {
-            let mut found = (None, None, None);
-            for line in text.lines() {
-                let Some((k, v)) = line.split_once('=') else {
-                    continue;
-                };
-                let v = v.trim();
-                let quoted = || {
-                    v.strip_prefix('"')
-                        .and_then(|v| v.strip_suffix('"'))
-                        .map(String::from)
-                };
-                match k.trim() {
-                    "node_id" => found.0 = v.parse::<i64>().ok(),
-                    "control_token" => found.1 = quoted(),
-                    "control_url" => found.2 = quoted(),
-                    _ => {}
-                }
-            }
-            found
-        }
+/// The settings of logship in the node.toml `text`; none without a node id or a token. It also works on
+/// a node.toml that does not parse as a whole, like a broken `[[net]]` table or a key from a newer
+/// release, because that is exactly when the logs matter most.
+pub fn settings_of(text: &str) -> Option<LogSettings> {
+    let mut found = match toml::from_str::<toml::Table>(text) {
+        Ok(table) => Found::in_table(&table),
+        Err(_) => Found::in_lines(text),
     };
-    let node_id = u64::try_from(node_id?).ok()?;
-    let token = token?.trim().to_string();
-    if token.is_empty() {
-        return None;
-    }
-    Some(ShipConfig {
+    let node_id = u64::try_from(found.node_id?).ok()?;
+    let own = found
+        .logs_address
+        .take()
+        .zip(token(found.logs_token.take()));
+    let database = match own {
+        Some((address, token)) => LogDatabase::Own { address, token },
+        None => LogDatabase::Shared {
+            control_url: found.control_url,
+            token: token(found.control_token)?,
+        },
+    };
+    Some(LogSettings {
         node_id,
-        token: token.into(),
-        control_url,
-        control_roots,
+        database,
+        control_roots: found.control_roots,
     })
 }
 
-/// The control URL, chosen exactly as s3d chooses it: the compiled-in URL, or in a dev build
-/// node.toml's first.
-pub fn control_url(cfg: &ShipConfig) -> Option<String> {
-    crate::s3d::control_url(cfg.control_url.as_deref())
+/// A token that is not empty.
+fn token(read: Option<String>) -> Option<azlin_proto::Secret<String>> {
+    let read = read?.trim().to_string();
+    (!read.is_empty()).then(|| read.into())
+}
+
+/// The values of node.toml that logship is made of, as far as they read.
+#[derive(Default)]
+struct Found {
+    node_id: Option<i64>,
+    control_token: Option<String>,
+    control_url: Option<String>,
+    control_roots: Vec<String>,
+    logs_address: Option<String>,
+    logs_token: Option<String>,
+}
+
+impl Found {
+    fn in_table(t: &toml::Table) -> Found {
+        let text = |v: Option<&toml::Value>| v.and_then(toml::Value::as_str).map(String::from);
+        let roots = t.get("tls").and_then(|v| v.get("control_roots"));
+        let roots = roots.and_then(toml::Value::as_array);
+        let logs = |key: &str| text(t.get("logs").and_then(|v| v.get(key)));
+        Found {
+            node_id: t.get("node_id").and_then(toml::Value::as_integer),
+            control_token: text(t.get("control_token")),
+            control_url: text(t.get("control_url")),
+            control_roots: roots
+                .map(|a| a.iter().filter_map(|r| text(Some(r))).collect())
+                .unwrap_or_default(),
+            logs_address: logs("address"),
+            logs_token: logs("token"),
+        }
+    }
+
+    /// The text is not even valid TOML: the keys are looked for line by line, each below its heading.
+    fn in_lines(text: &str) -> Found {
+        let mut found = Found::default();
+        let mut heading = "";
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                heading = line;
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim();
+            let quoted = || {
+                let inside = value.strip_prefix('"')?.strip_suffix('"')?;
+                Some(inside.to_string())
+            };
+            match (heading, key.trim()) {
+                ("", "node_id") => found.node_id = value.parse().ok(),
+                ("", "control_token") => found.control_token = quoted(),
+                ("", "control_url") => found.control_url = quoted(),
+                ("[logs]", "address") => found.logs_address = quoted(),
+                ("[logs]", "token") => found.logs_token = quoted(),
+                _ => {}
+            }
+        }
+        found
+    }
 }
 
 /// One `node_logs` row.
@@ -375,25 +387,26 @@ pub fn boot_stmt(node_id: u64, st: &BootStatus) -> Stmt {
     )
 }
 
-/// The ring's root directories: the one on tmpfs, then each data disk's, sorted.
+/// The ring's root directories: the one on tmpfs, then each data disk's, sorted. init binds those of the
+/// disks below [`DISK_RINGS`](crate::contract::files::DISK_RINGS), each under the label of its disk.
 pub fn ring_roots() -> Vec<PathBuf> {
     ring_roots_in(
         Path::new(super::ring::TMP_ROOT),
-        Path::new(super::disks::DATA_ROOT),
+        Path::new(crate::contract::files::DISK_RINGS),
     )
 }
 
-/// [`ring_roots`] for the tmpfs ring `tmp` and the data disks mounted under `data`.
-pub(crate) fn ring_roots_in(tmp: &Path, data: &Path) -> Vec<PathBuf> {
+/// [`ring_roots`] for the tmpfs ring `tmp` and the folder `disks` with one ring for each disk.
+pub(crate) fn ring_roots_in(tmp: &Path, disks: &Path) -> Vec<PathBuf> {
     let mut roots = vec![tmp.to_path_buf()];
-    if let Ok(rd) = std::fs::read_dir(data) {
+    if let Ok(rd) = std::fs::read_dir(disks) {
         #[expect(
             clippy::disallowed_methods,
             reason = "X-ARCH30-3A-17 B a disk's log ring whose folder cannot be looked at is left out of this round's list: the list is only read to ship lines, nothing is deleted or marked shipped for it, and the next round looks again"
         )]
         let mut disks: Vec<PathBuf> = rd
             .flatten()
-            .map(|e| e.path().join(super::ring::DISK_DIR))
+            .map(|e| e.path())
             .filter(|p| p.is_dir())
             .collect();
         disks.sort();
@@ -492,17 +505,11 @@ struct BootState {
 }
 
 struct Shipper {
-    /// The node.toml to read, re-read by `load_config` every minute.
-    node_toml: PathBuf,
-    /// What `load_config` read last. None when node.toml has no node id or token; then nothing is
-    /// shipped.
-    cfg: Option<ShipConfig>,
-    /// The HTTP client for Turso. None in a build without a control URL.
+    /// The node's id. Every row and every query is keyed by it.
+    node_id: u64,
+    /// The HTTP client for the database. None in a build without a control URL. init starts logship
+    /// again when the token was renewed.
     client: Option<ControlClient>,
-    /// The URL and token the client was built with. A renewed token gets a new client.
-    client_for: Option<(String, azlin_proto::Secret<String>)>,
-    /// When node.toml was read last.
-    config_read: Option<Instant>,
     /// Shipping state per boot key.
     boots: HashMap<String, BootState>,
     /// Limits the bytes per minute that go to Turso.
@@ -535,13 +542,18 @@ pub(crate) fn records_after(dirs: &[PathBuf], after: u64, limit: usize) -> Vec<R
 const ROUND_LINES: usize = 1000;
 
 impl Shipper {
-    fn new(node_toml: PathBuf) -> Shipper {
+    fn new(settings: &LogSettings) -> Shipper {
+        let client = settings.database.address().map(|url| {
+            crate::util::http::control_client_trusting(
+                &url,
+                Some(settings.database.token().expose_owned()),
+                None,
+                &settings.control_roots,
+            )
+        });
         Shipper {
-            node_toml,
-            cfg: None,
-            client: None,
-            client_for: None,
-            config_read: None,
+            node_id: settings.node_id,
+            client,
             boots: HashMap::new(),
             budget: Budget::default(),
             refilled: Instant::now(),
@@ -550,53 +562,6 @@ impl Shipper {
             pruned: None,
             allowed: None,
         }
-    }
-
-    /// Re-reads node.toml at most once a minute. s3d writes a renewed Turso token there, and
-    /// logship must pick it up.
-    fn load_config(&mut self) {
-        if self
-            .config_read
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
-        {
-            return;
-        }
-        self.config_read = Some(Instant::now());
-        let text = match safe_fs::read_regular_string(&self.node_toml, 1 << 20) {
-            Ok(t) => t,
-            Err(e) => {
-                say("WARN", &format!("{}: {e}", self.node_toml.display()));
-                return;
-            }
-        };
-        let Some(cfg) = ship_config(&text) else {
-            say(
-                "WARN",
-                "node.toml has no node id or no Turso token: nothing can be shipped",
-            );
-            self.cfg = None;
-            return;
-        };
-        let url = control_url(&cfg);
-        match url {
-            Some(url) => {
-                let key = (url.clone(), cfg.token.clone());
-                if self.client_for.as_ref() != Some(&key) {
-                    self.client = Some(crate::util::http::control_client_trusting(
-                        &url,
-                        Some(cfg.token.expose_owned()),
-                        None,
-                        &cfg.control_roots,
-                    ));
-                    self.client_for = Some(key);
-                }
-            }
-            None => {
-                self.client = None;
-                self.client_for = None;
-            }
-        }
-        self.cfg = Some(cfg);
     }
 
     async fn run(&mut self) {
@@ -619,11 +584,6 @@ impl Shipper {
     }
 
     async fn round(&mut self) -> Result<Mode, String> {
-        self.load_config();
-        let cfg = self
-            .cfg
-            .clone()
-            .ok_or("no node.toml with a node id and a Turso token")?;
         let client = self.client.clone().ok_or("no control URL in this build")?;
         let (dirs, order) = boots_on_disk();
         let current = current_boot();
@@ -649,7 +609,6 @@ impl Shipper {
             };
             self.ship_boot(
                 &client,
-                &cfg,
                 &boot,
                 boot_dirs,
                 current.as_deref() == Some(boot.as_str()),
@@ -667,14 +626,13 @@ impl Shipper {
             self.skipped = 0;
             self.skipped_told = Instant::now();
         }
-        self.upkeep(&client, &cfg).await;
+        self.upkeep(&client).await;
         Ok(mode)
     }
 
     async fn ship_boot(
         &mut self,
         client: &ControlClient,
-        cfg: &ShipConfig,
         boot: &str,
         dirs: &[PathBuf],
         current: bool,
@@ -686,7 +644,7 @@ impl Shipper {
                 let rows = client
                     .query(
                         "select coalesce(max(last_seq), 0) as n from node_logs where node_id = ? and boot_id = ?",
-                        azlin_proto::args![cfg.node_id, boot],
+                        azlin_proto::args![self.node_id, boot],
                     )
                     .await
                     .map_err(turso_error)?;
@@ -708,7 +666,7 @@ impl Shipper {
             .collect();
         let (go, skipped) = self.budget.select(fresh);
         self.skipped += skipped;
-        let mut stmts = log_stmts(cfg.node_id, boot, &chunks(&go));
+        let mut stmts = log_stmts(self.node_id, boot, &chunks(&go));
         let status = boot_status(dirs);
         let state = self.boots.entry(boot.to_string()).or_default();
         let status_due = status.as_ref().is_some_and(|(text, _)| {
@@ -720,7 +678,7 @@ impl Shipper {
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(60)))
         });
         if let (true, Some((_, st))) = (status_due, status.as_ref()) {
-            stmts.push(boot_stmt(cfg.node_id, st));
+            stmts.push(boot_stmt(self.node_id, st));
         }
         if !stmts.is_empty() {
             client.execute_many(&stmts).await.map_err(turso_error)?;
@@ -742,12 +700,12 @@ impl Shipper {
     /// Hourly chores. Deletes this node's rows that are past their retention, and writes the
     /// addresses of the block's nodes to [`ALLOW_FILE`] for init's scrubber. Those addresses are
     /// our own servers, not customers, so they may stay readable in the logs.
-    async fn upkeep(&mut self, client: &ControlClient, cfg: &ShipConfig) {
+    async fn upkeep(&mut self, client: &ControlClient) {
         let hour = Duration::from_secs(3600);
         if self.pruned.is_none_or(|t| t.elapsed() >= hour) {
             self.pruned = Some(Instant::now());
             let stmts = retention_stmts(
-                cfg.node_id,
+                self.node_id,
                 azlin_proto::units::UnixSecs::new(crate::util::now()),
             );
             if let Err(e) = client.execute_many(&stmts).await {
@@ -759,7 +717,7 @@ impl Shipper {
             let rows = client
                 .query(
                     "select ipv4, ipv6, cluster_addr from nodes where block_id = (select block_id from nodes where id = ?)",
-                    azlin_proto::args![cfg.node_id],
+                    azlin_proto::args![self.node_id],
                 )
                 .await;
             match rows {
@@ -826,28 +784,24 @@ fn turso_error(e: HranaError) -> String {
     format!("Turso: {e}")
 }
 
-/// The node.toml `azinit logship` reads: `--node-toml <path>`, else init's copy.
-pub(crate) fn node_toml_of(args: &[String]) -> PathBuf {
-    let mut node_toml = PathBuf::from(super::NODE_TOML);
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--node-toml" {
-            if let Some(p) = it.next() {
-                node_toml = PathBuf::from(p);
-            }
-        }
-    }
-    node_toml
-}
-
-/// `azinit logship [--node-toml <path>]`: runs until killed.
-pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
-    let node_toml = node_toml_of(&args);
+/// `azinit logship`, from `init::locks::begin` on: runs until init ends it.
+pub async fn main(started: Started<LogSettings>) -> anyhow::Result<i32> {
+    // `init` is the line to it, open for as long as this runs
+    let Started {
+        settings,
+        locks,
+        handed: _,
+        init: _init,
+    } = started;
+    let with = match settings.database {
+        LogDatabase::Own { .. } => "a token of its own",
+        LogDatabase::Shared { .. } => "the token of the node (node.toml has no [logs])",
+    };
     say(
         "INFO",
-        &format!("shipping the log ring of {}", node_toml.display()),
+        &format!("shipping the log ring with {with}; {locks}"),
     );
-    Shipper::new(node_toml).run().await;
+    Shipper::new(&settings).run().await;
     Ok(0)
 }
 
@@ -902,34 +856,56 @@ mod tests {
         assert!(turso_error(HranaError::Http(503, "x".into())).starts_with("Turso: "));
     }
 
+    fn shared(node_id: u64, token: &str, control_url: Option<&str>) -> Option<LogSettings> {
+        Some(LogSettings {
+            node_id,
+            database: LogDatabase::Shared {
+                control_url: control_url.map(String::from),
+                token: token.to_string().into(),
+            },
+            control_roots: vec![],
+        })
+    }
+
     #[test]
     fn the_token_and_node_id_come_out_of_a_node_toml_that_does_not_parse() {
         let good = "node_id = 4\nseed = \"base64:AAAA\"\ncontrol_token = \"eyJx\"\n";
-        assert_eq!(
-            ship_config(good),
-            Some(ShipConfig {
-                node_id: 4,
-                token: "eyJx".into(),
-                control_url: None,
-                control_roots: vec![],
-            })
-        );
+        assert_eq!(settings_of(good), shared(4, "eyJx", None));
         // [[net]] as a table instead of an array: NodeToml refuses it, logship still reports
         let broken = "node_id = 5\ncontrol_token = \"eyJy\"\ncontrol_url = \"http://10.0.0.1:8080\"\n[net]\niface = 3\n";
         assert!(azlin_proto::node_toml::NodeToml::parse(broken).is_err());
-        assert_eq!(
-            ship_config(broken),
-            Some(ShipConfig {
-                node_id: 5,
-                token: "eyJy".into(),
-                control_url: Some("http://10.0.0.1:8080".into()),
-                control_roots: vec![],
-            })
-        );
-        assert_eq!(ship_config("control_token = \"x\"\n"), None, "no node id");
-        assert_eq!(ship_config("node_id = 1\n"), None, "no token");
-        assert_eq!(ship_config("node_id = -1\ncontrol_token = \"x\"\n"), None);
-        assert_eq!(ship_config("not toml at all ["), None);
+        let url = Some("http://10.0.0.1:8080");
+        assert_eq!(settings_of(broken), shared(5, "eyJy", url));
+        // no TOML at all
+        let torn = format!("{broken}iface = \"eth0\ncontrol_token = \"of another table\"\n");
+        assert!(toml::from_str::<toml::Table>(&torn).is_err());
+        assert_eq!(settings_of(&torn), shared(5, "eyJy", url));
+        assert_eq!(settings_of("control_token = \"x\"\n"), None, "no node id");
+        assert_eq!(settings_of("node_id = 1\n"), None, "no token");
+        assert_eq!(settings_of("node_id = 1\ncontrol_token = \" \"\n"), None);
+        assert_eq!(settings_of("node_id = -1\ncontrol_token = \"x\"\n"), None);
+        assert_eq!(settings_of("not toml at all ["), None);
+    }
+
+    /// With a `[logs]` of its own logship never gets the token of the node: also not out of a file that
+    /// does not parse.
+    #[test]
+    fn with_a_token_of_its_own_the_token_of_the_node_stays_with_init() {
+        let text = "node_id = 4\nseed = \"base64:AAAA\"\ncontrol_token = \"of the node\"\n[logs]\naddress = \"libsql://logs.example.com\"\ntoken = \"of the log\"\n";
+        for text in [text.to_string(), format!("{text}[torn\n")] {
+            let settings = settings_of(&text).unwrap();
+            assert_eq!(
+                settings.database,
+                LogDatabase::Own {
+                    address: "libsql://logs.example.com".into(),
+                    token: "of the log".to_string().into(),
+                },
+                "{text}"
+            );
+            let given = crate::contract::started::settings_text(&settings).unwrap();
+            let given = String::from_utf8(given).unwrap();
+            assert!(!given.contains("of the node"), "{given}");
+        }
     }
 
     #[test]

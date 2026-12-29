@@ -10,6 +10,10 @@
 //! 1 apps/drive/src/command_line.rs | reads what the person typed
 //! ```
 //!
+//! A git repository on a shared drive comes to this computer without its settings and hooks. The sync and the copy of `azul_storage::xfer` see to that, so
+//! a call that writes a file of a drive to this disk by itself (`copy_object_guarded`, `download_guarded` and their relatives) is a place too: its reason
+//! says why no repository comes that way.
+//!
 //! What counts: `gix::open`, `gix::discover` and their relatives, and the words `"git"`, `"rustfmt"` and `"gofmt"` as a text, since a program can also be
 //! named in a list or a field. Tests are not read. azci has a gate of its own for the word (scripts/ci/git_gate.py), and doc works on our own checkout.
 
@@ -36,6 +40,22 @@ static NAMES: &str = "names a program that obeys the folder";
 /// What gix has for opening a repository.
 static OPENERS: [&str; 9] =
     ["open", "open_opts", "discover", "discover_opts", "discover_with_environment_overrides", "init", "init_bare", "ThreadSafeRepository", "prepare_clone"];
+
+static BRINGS: &str = "writes a file of a drive to this disk";
+/// The crate with these functions, and with the copy that takes only the data of a repository.
+static STORAGE: &str = "libs/storage/";
+
+static WRITERS: [&str; 8] = [
+    "copy_object_guarded", "copy_object_relayed", "copy_object_when", "copy_object_with_ctl", "download_guarded", "download_to_file", "download_with_ctl",
+    "download_with_progress",
+];
+
+/// The lines that call one of [`WRITERS`].
+fn brings(t: &[Located]) -> Vec<usize> {
+    let calls = |at: usize| t.get(at + 1).is_some_and(|x| x.tok.is_punct('(')) && !(at > 0 && t[at - 1].tok.is_ident("fn"));
+    let is_writer = |x: &Located| WRITERS.iter().any(|name| x.tok.is_ident(name));
+    t.iter().enumerate().filter(|(at, x)| is_writer(x) && calls(*at)).map(|(_, x)| x.line).collect()
+}
 
 /// The lines with `gix::open`, also inside of `use gix::{open, ObjectId}`.
 fn opens(t: &[Located]) -> Vec<usize> {
@@ -82,6 +102,12 @@ fn rules() -> Vec<Rule> {
             &["Program::usual(\"git\")", "Command::new(\"rustfmt\")", "Local { program: \"git\" }", "(\"gofmt\", &[\"-l\"])"],
             &["folder.join(\".git\")", "t(\"azcode-git-none\")", "let git = 1;"],
         ),
+        Rule::new(
+            BRINGS,
+            brings,
+            &["transfer::download_guarded(drive, key, None, &path, expect)", "copy_object_with_ctl(a, key, None, b, key, ctl)"],
+            &["fn download_guarded(drive: &dyn Drive) {}", "xfer::run(&plan, a, b, false, ctl, report)", "use azul_storage::transfer::download_guarded;"],
+        ),
     ]
 }
 
@@ -124,7 +150,8 @@ fn a_folder_of_somebody_else_is_opened_in_one_crate() {
     let read = files(&base, ROOTS, Orphans::Ignore).unwrap_or_else(|wrong| panic!("{}", wrong.join("\n")));
     let mut hits = hits(&read, &rules());
     assert!(hits.iter().any(|hit| hit.rel.starts_with(HOME) && hit.rule == OPENS), "the gate does not see how {HOME} opens a repository");
-    hits.retain(|hit| !hit.rel.starts_with(HOME) && !(hit.rule == NAMES && hit.rel.starts_with(AZCI)));
+    assert!(hits.iter().any(|hit| hit.rel.starts_with(STORAGE) && hit.rule == BRINGS), "the gate does not see how {STORAGE} writes a file of a drive");
+    hits.retain(|hit| !hit.rel.starts_with(HOME) && !(hit.rule == NAMES && hit.rel.starts_with(AZCI)) && !(hit.rule == BRINGS && hit.rel.starts_with(STORAGE)));
     let wrong = wrong(&places, &hits);
     assert!(
         wrong.is_empty(),

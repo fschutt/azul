@@ -1,31 +1,50 @@
-//! Starts and watches init's two children. Both are this same binary in another role:
+//! Starts and watches init's two children. Both are this same binary in another role, each with a user of
+//! its own:
 //!
-//! - `s3d`, the S3 server. It runs as uid 1000 with only `CAP_NET_BIND_SERVICE`, so it can listen
-//!   on ports below 1024.
-//! - `logship`, which ships the log ring and the boot status to Turso. It runs as uid 1000 without
-//!   any capability.
+//! - `s3d` (uid 1000), the S3 server and the store.
+//! - `logship` (uid 1001), which ships the log ring and the boot status to its database.
+//!
+//! A child begins with nothing: no capability, an empty environment, its own part of node.toml on
+//! standard input, and a line to init on handle 3. It closes its locks ([`super::locks`]) and says so on
+//! the line. init looks at it from outside ([`vet_started`]) and only then sends it the sockets that it
+//! opened for it. A child that says nothing within [`LOCKS_LIMIT`] is ended.
 //!
 //! A child that exits is restarted after a backoff. Its stdout and stderr are pipes that init reads
 //! into the log ring. On shutdown a child gets SIGTERM, a grace period, then SIGKILL, and init
 //! waits only a bounded time, so a child stuck in the kernel cannot hold up the shutdown.
 
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use rustix::fs::{fcntl_setfl, OFlags};
 use rustix::process::{Signal, WaitStatus};
 
+use azlin_proto::node_toml::NodeToml;
 use azlin_proto::units::Secs;
 
 use super::ring::Source;
 use crate::contract::exit::ExitClass;
 use crate::contract::roles;
+use crate::contract::started::{settings_text, Handed, StoreSettings, LOCKED, SETTINGS_MAX};
+use crate::util::sys_raw::RunAs;
 use crate::{initlog, initwarn};
 
-/// The unprivileged user (and group) both children run as.
+/// The user (and group) of the store.
 pub const S3D_UID: u32 = 1000;
+/// The user (and group) of the log shipper. It is another one than the store's, so that neither can
+/// read the files, the memory or the settings of the other.
+pub const LOGSHIP_UID: u32 = 1001;
 
-/// `CAP_NET_BIND_SERVICE` in a `/proc/<pid>/status` capability mask.
-const CAP_NET_BIND_SERVICE_MASK: u64 = 1 << 10;
+/// How long a child has to close its locks. It takes milliseconds; a machine that is short of memory
+/// takes longer.
+const LOCKS_LIMIT: Duration = Duration::from_secs(10);
+
+/// `Seccomp` in `/proc/<pid>/status`: a filter stands.
+const FILTERED: u32 = 2;
 
 /// What `/proc/<pid>/status` says about a process's credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +60,8 @@ pub struct ProcCreds {
     pub cap_eff: u64,
     /// `CapAmb`; none from a kernel that does not say.
     pub cap_amb: Option<u64>,
+    /// `Seccomp`: 2 with a filter; none from a kernel that has none.
+    pub seccomp: Option<u32>,
 }
 
 /// The credentials in a `/proc/<pid>/status` text; none when a line it needs is missing or does
@@ -69,46 +90,51 @@ pub fn proc_creds(status: &str) -> Option<ProcCreds> {
         cap_prm: mask("CapPrm")?,
         cap_eff: mask("CapEff")?,
         cap_amb: mask("CapAmb"),
+        seccomp: field("Seccomp").and_then(|v| v.parse().ok()),
     })
 }
 
-/// Why `c` is not a child dropped to `uid` (and gid `uid`) with no supplementary groups,
-/// no-new-privileges and no capability but `CAP_NET_BIND_SERVICE` (only with `bind_cap`): what
-/// the trust split rests on, s3d facing the internet without root (TESTREVIEW27 sys_raw.rs:719).
-pub fn privilege_problem(c: &ProcCreds, uid: u32, bind_cap: bool) -> Option<String> {
-    let allowed = if bind_cap {
-        CAP_NET_BIND_SERVICE_MASK
-    } else {
-        0
-    };
-    if c.uids.iter().any(|u| *u != uid) {
-        return Some(format!("uids {:?}, not {uid}", c.uids));
-    }
-    if c.gids.iter().any(|g| *g != uid) {
-        return Some(format!("gids {:?}, not {uid}", c.gids));
-    }
-    if !c.groups.is_empty() {
-        return Some(format!("supplementary groups {:?}", c.groups));
+/// Why `c` is not a child as init means it: the user `who` with the group of the same number and no
+/// other, no-new-privileges, no capability, and a filter of system calls. It is what the split rests on:
+/// a program that faces the internet has none of init's rights (TESTREVIEW27 sys_raw.rs:719). Landlock
+/// is not in the kernel's status; the program tries that lock itself.
+pub fn privilege_problem(c: &ProcCreds, who: RunAs) -> Option<String> {
+    match who {
+        RunAs::User(uid) => {
+            if c.uids.iter().any(|u| *u != uid) {
+                return Some(format!("uids {:?}, not {uid}", c.uids));
+            }
+            if c.gids.iter().any(|g| *g != uid) {
+                return Some(format!("gids {:?}, not {uid}", c.gids));
+            }
+            if !c.groups.is_empty() {
+                return Some(format!("supplementary groups {:?}", c.groups));
+            }
+        }
+        RunAs::WhoStartsIt => {}
     }
     if c.no_new_privs != Some(true) {
         return Some("no-new-privileges is not set".into());
+    }
+    if c.seccomp != Some(FILTERED) {
+        return Some(format!("no filter of system calls ({:?})", c.seccomp));
     }
     for (name, m) in [
         ("effective", c.cap_eff),
         ("permitted", c.cap_prm),
         ("ambient", c.cap_amb.unwrap_or(0)),
     ] {
-        if m & !allowed != 0 {
+        if m != 0 {
             return Some(format!("{name} capabilities {m:#x}"));
         }
     }
     None
 }
 
-/// What init does with a child it just started ([`vet_started`]).
+/// What init does with a child that says its locks are closed ([`vet_started`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Started {
-    /// Dropped as meant: it serves.
+pub enum Vetted {
+    /// It is as meant: it gets its sockets.
     Serves,
     /// Gone before its status was read (no status file): the reaper sees its exit.
     Gone,
@@ -116,31 +142,30 @@ pub enum Started {
     Killed(String),
 }
 
-/// The check of a child init just started as `pid`: its `/proc/<pid>/status` (`read`) must show
-/// it dropped to `uid` ([`privilege_problem`]). A child that kept a privilege is killed through
+/// The look at the child `pid` after it said that its locks are closed: its `/proc/<pid>/status`
+/// (`read`) must show it as init meant it ([`privilege_problem`]). A child that is not is killed through
 /// `kill` - that pid, the one read. So is one whose status reads but does not parse: credentials
 /// that cannot be checked are not left serving (decided TESTFIX28: it only warned before, and the
 /// child served unchecked). A status that is not there is a child already gone.
 pub fn vet_started(
     pid: u32,
-    uid: u32,
-    bind_cap: bool,
+    who: RunAs,
     read: impl FnOnce(u32) -> std::io::Result<String>,
     kill: impl FnOnce(u32, &str),
-) -> Started {
+) -> Vetted {
     let why = match read(pid) {
         Ok(text) => match proc_creds(&text) {
-            Some(creds) => match privilege_problem(&creds, uid, bind_cap) {
-                Some(why) => format!("started with privileges it must not have ({why})"),
-                None => return Started::Serves,
+            Some(creds) => match privilege_problem(&creds, who) {
+                Some(why) => format!("it is not locked as it must be ({why})"),
+                None => return Vetted::Serves,
             },
             None => "its /proc status does not read: its credentials cannot be checked".to_string(),
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Started::Gone,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vetted::Gone,
         Err(e) => format!("its /proc status: {e}: its credentials cannot be checked"),
     };
     kill(pid, &why);
-    Started::Killed(why)
+    Vetted::Killed(why)
 }
 
 pub use crate::contract::exit::{
@@ -186,6 +211,87 @@ fn exit_words(
     words
 }
 
+/// Which program a supervisor runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Program {
+    /// The store, with the data disks that are mounted now.
+    Store {
+        data_dirs: Vec<String>,
+    },
+    Logs,
+}
+
+impl Program {
+    /// The word it is started with (`roles`). It is its whole command line.
+    fn role(&self) -> &'static str {
+        match self {
+            Program::Store { .. } => roles::S3D,
+            Program::Logs => roles::LOGSHIP,
+        }
+    }
+}
+
+/// How far the child is.
+#[derive(Debug)]
+enum Stage {
+    /// None runs, or init has ended it and waits for its exit.
+    Down,
+    /// It closes its locks. It has read nothing from outside, and the sockets for it wait here.
+    Locking {
+        line: UnixStream,
+        since: Instant,
+        sockets: Handed,
+    },
+    /// Its locks are closed, init has looked at it, and it has its sockets. The line stays open for as
+    /// long as it runs.
+    Runs { _line: UnixStream },
+}
+
+/// Why a child was not started.
+enum NotStarted {
+    /// node.toml does not read, or a port is not free: the next try may work, and no other release
+    /// would do better.
+    NotReady(String),
+    /// The program itself.
+    Program(String),
+}
+
+/// What a child said on its line.
+#[derive(Debug, PartialEq, Eq)]
+enum Heard {
+    Nothing,
+    Locked,
+    /// It closed the line: it ended, and its exit code says why.
+    Ended,
+    Else(String),
+}
+
+fn heard(line: &UnixStream) -> Heard {
+    let mut text = [0u8; 64];
+    match (&*line).read(&mut text) {
+        Ok(0) => Heard::Ended,
+        Ok(n) => match text.get(..n) {
+            Some(said) if said == LOCKED.as_bytes() => Heard::Locked,
+            said => Heard::Else(String::from_utf8_lossy(said.unwrap_or_default()).into_owned()),
+        },
+        Err(e) => match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => Heard::Nothing,
+            std::io::ErrorKind::ConnectionReset => Heard::Ended,
+            _ => Heard::Else(e.to_string()),
+        },
+    }
+}
+
+/// A pipe that already holds `settings` and is closed for writing: the child reads them to the end, and
+/// they stand in no file. init never waits here: what does not fit is an error.
+fn pipe_with(settings: &[u8]) -> std::io::Result<OwnedFd> {
+    let (read, write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
+    rustix::pipe::fcntl_setpipe_size(&write, SETTINGS_MAX)?;
+    fcntl_setfl(&write, OFlags::NONBLOCK)?;
+    std::fs::File::from(write).write_all(settings)?;
+    Ok(read)
+}
+
 /// One supervised child: how to start it, and its restart state.
 pub struct Supervisor {
     /// `s3d` or `logship`, for log lines and thread names.
@@ -195,13 +301,18 @@ pub struct Supervisor {
     /// The panic hook's slot for this child's pid (`panic.rs`).
     slot: usize,
     /// This binary's path. The child is the same binary in another role.
-    exe: String,
-    /// The child's arguments. For s3d, `args[2]` is the node.toml path; `set_data_dirs` reads it.
-    args: Vec<String>,
-    /// Whether the child keeps `CAP_NET_BIND_SERVICE` (s3d only).
-    bind_cap: bool,
+    exe: PathBuf,
+    program: Program,
+    run_as: RunAs,
+    /// init's copy of node.toml. Each start gives the child its part of what stands there now.
+    node_toml: PathBuf,
+    /// The settings the running child got.
+    given: Vec<u8>,
     /// The running child. None while it is down.
     pub child: Option<Child>,
+    stage: Stage,
+    /// init ends the running child because its settings changed ([`Supervisor::renew`]).
+    renewing: bool,
     /// Failed starts in a row. Sets the backoff, and is reset after a run of over 10 minutes.
     failures: u32,
     /// When the child was started last, for the reset of `failures`.
@@ -223,37 +334,25 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    fn args_for(node_toml: &str, data_dirs: &[String]) -> Vec<String> {
-        let mut args = vec![
-            roles::S3D.to_string(),
-            "--node-toml".into(),
-            node_toml.to_string(),
-        ];
-        for d in data_dirs {
-            args.push("--data-dir".into());
-            args.push(d.clone());
-        }
-        args
-    }
-
     fn new(
-        name: &'static str,
         source: Source,
         slot: usize,
-        args: Vec<String>,
-        bind_cap: bool,
+        program: Program,
+        run_as: RunAs,
+        node_toml: &str,
     ) -> Supervisor {
-        let exe = std::env::current_exe()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| "/init".into());
         Supervisor {
-            name,
+            name: program.role(),
             source,
             slot,
-            exe,
-            args,
-            bind_cap,
+            exe: std::env::current_exe().unwrap_or_else(|_| "/init".into()),
+            program,
+            run_as,
+            node_toml: node_toml.into(),
+            given: Vec::new(),
             child: None,
+            stage: Stage::Down,
+            renewing: false,
             failures: 0,
             last_start: Instant::now(),
             restart_at: None,
@@ -264,111 +363,242 @@ impl Supervisor {
         }
     }
 
+    /// The store of the node whose node.toml lies at `node_toml` (init's copy), with the data disks
+    /// mounted now.
     pub fn s3d(node_toml: &str, data_dirs: &[String]) -> Supervisor {
         Supervisor::new(
-            roles::S3D,
             Source::S3d,
             super::panic::S3D,
-            Self::args_for(node_toml, data_dirs),
-            true,
+            Program::Store {
+                data_dirs: data_dirs.to_vec(),
+            },
+            RunAs::User(S3D_UID),
+            node_toml,
         )
     }
 
     pub fn logship(node_toml: &str) -> Supervisor {
         Supervisor::new(
-            roles::LOGSHIP,
             Source::Logship,
             super::panic::LOGSHIP,
-            vec![
-                roles::LOGSHIP.to_string(),
-                "--node-toml".into(),
-                node_toml.to_string(),
-            ],
-            false,
+            Program::Logs,
+            RunAs::User(LOGSHIP_UID),
+            node_toml,
         )
     }
 
-    /// The command line the child is started with after the program: its role (`roles`), then its
-    /// flags. The child's own parser takes exactly this (the `children` interface).
-    pub fn command_line(&self) -> &[String] {
-        &self.args
+    /// The same with the program `exe`, for a test. Only root can start a program as another user: a test
+    /// that is not root runs it as its own.
+    #[must_use]
+    pub fn for_a_test(self, exe: impl Into<PathBuf>) -> Supervisor {
+        let run_as = if rustix::process::getuid().is_root() {
+            self.run_as
+        } else {
+            RunAs::WhoStartsIt
+        };
+        Supervisor {
+            exe: exe.into(),
+            run_as,
+            ..self
+        }
     }
 
-    /// The environment of a child: nothing the kernel handed init as a command-line parameter, a
-    /// `PATH` that finds no program, s3d's own HOME ([`super::S3D_HOME`], since `/run/azlin` is
-    /// root's) and the log level the child reads ([`crate::util::logging::LOG_ENV`]).
-    pub fn child_env() -> [(&'static str, String); 3] {
-        [
-            ("PATH", "/".to_string()),
-            ("HOME", super::S3D_HOME.to_string()),
-            (crate::util::logging::LOG_ENV, "info".to_string()),
-        ]
+    /// The disks mounted since boot: the next start of s3d gets them.
+    pub fn set_data_dirs(&mut self, now: &[String]) {
+        match &mut self.program {
+            Program::Store { data_dirs } => *data_dirs = now.to_vec(),
+            Program::Logs => {}
+        }
     }
 
-    /// Updates the `--data-dir` arguments, so the next start of s3d sees the disks mounted since
-    /// boot.
-    pub fn set_data_dirs(&mut self, data_dirs: &[String]) {
-        let node_toml = self.args.get(2).cloned().unwrap_or_default();
-        self.args = Self::args_for(&node_toml, data_dirs);
+    /// What a child that starts now is given: its settings, and the sockets it asks for.
+    ///
+    /// # Errors
+    /// node.toml does not read, a value for this program is missing, or a port is not free.
+    pub(crate) fn given_now(&self) -> Result<(Vec<u8>, Handed), String> {
+        let at = self.node_toml.display();
+        let text = crate::util::safe_fs::read_regular_string(&self.node_toml, 1 << 20)
+            .map_err(|e| format!("{at}: {e}"))?;
+        match &self.program {
+            Program::Store { data_dirs } => {
+                let node = NodeToml::parse(&text).map_err(|e| format!("{at}: {e}"))?;
+                let native = match &node.native {
+                    None => Vec::new(),
+                    Some(native) => crate::util::native_sockets::open(native)
+                        .map_err(|e| format!("UDP port {} of [native]: {e}", native.port))?,
+                };
+                let settings = settings_text(&StoreSettings::of(&node, data_dirs))?;
+                Ok((settings, Handed { native }))
+            }
+            Program::Logs => {
+                let settings = super::logship::settings_of(&text)
+                    .ok_or_else(|| format!("{at} has no node id or no token for the log"))?;
+                Ok((settings_text(&settings)?, Handed::default()))
+            }
+        }
     }
 
-    /// Starts the child and says whether it spawned. A failed spawn counts as a failure and is
-    /// tried again after the backoff.
+    /// Starts the child and says whether it did. A start that failed is tried again after the backoff.
+    /// The child serves when [`Supervisor::look`] has heard from it.
     pub fn start(&mut self) -> bool {
-        // The kernel hands unknown command line parameters to init as environment variables, so
-        // the child gets a clean environment.
+        let why = match self.spawn() {
+            Ok(()) => return true,
+            Err(NotStarted::NotReady(why)) => why,
+            Err(NotStarted::Program(why)) => {
+                self.crashes.record(Secs::new(super::liveness::mono()));
+                why
+            }
+        };
+        self.failures = self.failures.saturating_add(1);
+        let wait = self.backoff();
+        self.restart_at = Some(Instant::now() + wait);
+        initwarn!(
+            "{} not started: {why}; next try in {} s",
+            self.name,
+            wait.as_secs()
+        );
+        false
+    }
+
+    fn spawn(&mut self) -> Result<(), NotStarted> {
+        let (settings, sockets) = self.given_now().map_err(NotStarted::NotReady)?;
+        let own =
+            |e: std::io::Error| NotStarted::NotReady(format!("its settings and its line: {e}"));
+        let input = pipe_with(&settings).map_err(own)?;
+        let (line, theirs) = UnixStream::pair().map_err(own)?;
+        line.set_nonblocking(true).map_err(own)?;
+        // The kernel hands unknown command line parameters to init as environment variables, so the
+        // child gets none at all.
         let mut cmd = Command::new(&self.exe);
-        cmd.args(&self.args)
+        cmd.arg(self.program.role())
             .env_clear()
-            .envs(Self::child_env())
-            .stdin(Stdio::null())
+            .stdin(Stdio::from(input))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let bind_cap = self.bind_cap;
-        crate::util::sys_raw::drop_privileges_at_exec(&mut cmd, S3D_UID, bind_cap);
-        match cmd.spawn() {
-            Ok(mut c) => {
-                initlog!("{} started (pid {})", self.name, c.id());
-                // the exec is done when spawn returns: the child's credentials are its own now.
-                // One that kept a privilege it must not have, or whose credentials do not read,
-                // is killed, never left serving
-                let name = self.name;
-                vet_started(
-                    c.id(),
-                    S3D_UID,
-                    bind_cap,
-                    |pid| std::fs::read_to_string(format!("/proc/{pid}/status")),
-                    |pid, why| {
-                        initwarn!("{name}: {why}: killed");
-                        if let Err(e) = super::sys::kill(pid as i32, Signal::KILL) {
-                            initwarn!("{name}: SIGKILL: {e}");
+        crate::util::sys_raw::begin_with(&mut cmd, self.run_as, theirs.into());
+        let mut c = cmd
+            .spawn()
+            .map_err(|e| NotStarted::Program(format!("spawn: {e}")))?;
+        // the child's end of the line: with it open here, the end of the child would not be heard
+        drop(cmd);
+        initlog!("{} started (pid {})", self.name, c.id());
+        if let Some(out) = c.stdout.take() {
+            super::log::forward(self.source, self.name, out);
+        }
+        if let Some(err) = c.stderr.take() {
+            super::log::forward(self.source, self.name, err);
+        }
+        super::panic::set_child(self.slot, Some(c.id()));
+        self.child = Some(c);
+        self.given = settings;
+        self.last_start = Instant::now();
+        self.stage = Stage::Locking {
+            line,
+            since: self.last_start,
+            sockets,
+        };
+        self.restart_at = None;
+        self.started.store(
+            super::liveness::mono().saturating_add(1),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        Ok(())
+    }
+
+    /// Whether the child is closing its locks: the main loop then comes back soon ([`Supervisor::look`]).
+    pub fn is_locking(&self) -> bool {
+        matches!(self.stage, Stage::Locking { .. })
+    }
+
+    /// Whether the child has its sockets and serves.
+    pub fn is_serving(&self) -> bool {
+        matches!(self.stage, Stage::Runs { .. })
+    }
+
+    /// Listens for the child's word that its locks are closed, looks at it from outside, and sends it its
+    /// sockets. It never waits. The main loop calls it at each pass.
+    pub fn look(&mut self) {
+        let Some(pid) = self.child.as_ref().map(Child::id) else {
+            return;
+        };
+        let (line, since, sockets) = match std::mem::replace(&mut self.stage, Stage::Down) {
+            Stage::Locking {
+                line,
+                since,
+                sockets,
+            } => (line, since, sockets),
+            other => {
+                self.stage = other;
+                return;
+            }
+        };
+        let name = self.name;
+        let kill = |pid: u32, why: &str| {
+            initwarn!("{name}: {why}: killed");
+            if let Err(e) = super::sys::kill(pid as i32, Signal::KILL) {
+                initwarn!("{name}: SIGKILL: {e}");
+            }
+        };
+        match heard(&line) {
+            // a child that ended closes the line too, and the reaper gets its exit code soon; one that
+            // goes on without the line is ended at the limit
+            Heard::Nothing | Heard::Ended if since.elapsed() < LOCKS_LIMIT => {
+                self.stage = Stage::Locking {
+                    line,
+                    since,
+                    sockets,
+                };
+            }
+            Heard::Nothing | Heard::Ended => kill(
+                pid,
+                &format!("its locks are not closed after {} s", LOCKS_LIMIT.as_secs()),
+            ),
+            Heard::Else(said) => kill(pid, &format!("it said {said:?} instead of its locks")),
+            Heard::Locked => {
+                let read = |pid| std::fs::read_to_string(format!("/proc/{pid}/status"));
+                match vet_started(pid, self.run_as, read, kill) {
+                    Vetted::Gone | Vetted::Killed(_) => {}
+                    Vetted::Serves => match super::locks::send(&line, &sockets) {
+                        Ok(()) => {
+                            initlog!(
+                                "{name}: its locks are closed after {} ms; it has {} socket(s)",
+                                since.elapsed().as_millis(),
+                                sockets.native.len()
+                            );
+                            self.stage = Stage::Runs { _line: line };
                         }
+                        Err(e) => kill(pid, &format!("its sockets could not be sent: {e}")),
                     },
-                );
-                if let Some(out) = c.stdout.take() {
-                    super::log::forward(self.source, self.name, out);
                 }
-                if let Some(err) = c.stderr.take() {
-                    super::log::forward(self.source, self.name, err);
-                }
-                super::panic::set_child(self.slot, Some(c.id()));
-                self.child = Some(c);
-                self.last_start = Instant::now();
-                self.restart_at = None;
-                self.started.store(
-                    super::liveness::mono().saturating_add(1),
-                    std::sync::atomic::Ordering::Relaxed,
+            }
+        }
+    }
+
+    /// init wrote a new node.toml. The log shipper has no way to it, so it ends and starts again with
+    /// the new values when its part is another one (the store renews the token of the control database,
+    /// which the log shipper uses as long as node.toml has no `[logs]`). The store made the change
+    /// itself, and gets the file at its next start.
+    pub fn renew(&mut self) {
+        match self.program {
+            Program::Store { .. } => return,
+            Program::Logs => {}
+        }
+        let Some(pid) = self.child.as_ref().map(Child::id) else {
+            return;
+        };
+        match self.given_now() {
+            Ok((settings, _)) if settings == self.given => {}
+            Ok(_) => {
+                initlog!(
+                    "{}: node.toml has other values for it: it starts again",
+                    self.name
                 );
-                true
+                match super::sys::kill(pid as i32, Signal::TERM) {
+                    Ok(()) => self.renewing = true,
+                    Err(e) => initwarn!("{}: SIGTERM: {e}", self.name),
+                }
             }
-            Err(e) => {
-                initwarn!("{}: spawn: {e}", self.name);
-                self.failures = self.failures.saturating_add(1);
-                self.crashes.record(Secs::new(super::liveness::mono()));
-                // a failed spawn is tried again after the backoff, as a crash is
-                self.restart_at = Some(Instant::now() + self.backoff());
-                false
-            }
+            Err(why) => initwarn!("{}: {why}; it goes on with the values it has", self.name),
         }
     }
 
@@ -394,8 +624,13 @@ impl Supervisor {
             return false;
         }
         self.child = None;
+        self.stage = Stage::Down;
         super::panic::set_child(self.slot, None);
         self.started.store(0, std::sync::atomic::Ordering::Relaxed);
+        if std::mem::take(&mut self.renewing) {
+            self.restart_at = Some(Instant::now());
+            return true;
+        }
         if self.last_start.elapsed() > Duration::from_secs(600) {
             self.failures = 0;
         }
@@ -464,6 +699,7 @@ impl Supervisor {
     /// SIGTERM, then up to `grace` for the drain, then SIGKILL and at most 10 s more.
     pub fn stop(&mut self, grace: Duration) {
         self.restart_at = None;
+        self.stage = Stage::Down;
         let Some(mut c) = self.child.take() else {
             return;
         };
@@ -510,10 +746,11 @@ fn wait_for(c: &mut Child, limit: Duration) -> bool {
 mod tests {
     use super::*;
 
-    /// A `/proc/<pid>/status` with the credentials given (the other lines as Linux prints them).
+    /// A `/proc/<pid>/status` with the credentials given and a filter of system calls (the other lines
+    /// as Linux prints them).
     fn status(uid: u32, gid: u32, groups: &str, nnp: &str, eff: &str) -> String {
         format!(
-            "Name:\tazinit\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t812\nPid:\t812\nPPid:\t1\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\nFDSize:\t64\nGroups:\t{groups}\nCapInh:\t{eff}\nCapPrm:\t{eff}\nCapEff:\t{eff}\nCapBnd:\t000001ffffffffff\nCapAmb:\t{eff}\nNoNewPrivs:\t{nnp}\nSeccomp:\t0\n"
+            "Name:\tazinit\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t812\nPid:\t812\nPPid:\t1\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\nFDSize:\t64\nGroups:\t{groups}\nCapInh:\t{eff}\nCapPrm:\t{eff}\nCapEff:\t{eff}\nCapBnd:\t000001ffffffffff\nCapAmb:\t{eff}\nNoNewPrivs:\t{nnp}\nSeccomp:\t2\n"
         )
     }
 
@@ -529,8 +766,7 @@ mod tests {
             let killed = RefCell::new(None);
             let verdict = vet_started(
                 4242,
-                S3D_UID,
-                true,
+                RunAs::User(S3D_UID),
                 |pid| {
                     *asked.borrow_mut() = Some(pid);
                     answer
@@ -542,85 +778,131 @@ mod tests {
         };
         let (v, killed) = run(Ok(status(0, 0, "", "0", "000001ffffffffff")));
         assert!(
-            matches!(&v, Started::Killed(why) if why.contains("uids")),
+            matches!(&v, Vetted::Killed(why) if why.contains("uids")),
             "{v:?}"
         );
         assert_eq!(killed.map(|k| k.0), Some(4242), "that pid is killed");
-        let (v, killed) = run(Ok(status(1000, 1000, "", "1", "0000000000000400")));
-        assert_eq!(v, Started::Serves);
+        let (v, killed) = run(Ok(status(1000, 1000, "", "1", "0000000000000000")));
+        assert_eq!(v, Vetted::Serves);
         assert_eq!(killed, None);
         let (v, killed) = run(Ok("Name:\ts3d\nUid:\tgarbled\n".into()));
-        assert!(matches!(v, Started::Killed(_)), "unparsable: {v:?}");
+        assert!(matches!(v, Vetted::Killed(_)), "unparsable: {v:?}");
         assert_eq!(killed.map(|k| k.0), Some(4242));
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         let (v, killed) = run(Err(denied));
-        assert!(matches!(v, Started::Killed(_)), "unreadable: {v:?}");
+        assert!(matches!(v, Vetted::Killed(_)), "unreadable: {v:?}");
         assert!(killed.is_some());
         let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
         let (v, killed) = run(Err(gone));
-        assert_eq!(v, Started::Gone);
+        assert_eq!(v, Vetted::Gone);
         assert_eq!(killed, None);
     }
 
-    /// TESTREVIEW27 (sys_raw.rs:719): what init checks of every child it starts. s3d dropped as
-    /// meant (uid and gid 1000, no groups, no-new-privileges, at most CAP_NET_BIND_SERVICE) passes;
-    /// root, a gid of 0, a supplementary group, no-new-privileges unset, or any other capability
-    /// is named, and init kills that child.
+    /// TESTREVIEW27 (sys_raw.rs:719): what init checks of every child it starts. s3d as meant (uid and
+    /// gid 1000, no groups, no-new-privileges, no capability, a filter) passes; root, the log shipper's
+    /// user, a gid of 0, a supplementary group, no-new-privileges unset, any capability, or no filter is
+    /// named, and init kills that child.
     #[test]
     fn a_child_that_kept_a_privilege_is_named() {
-        let ok = proc_creds(&status(1000, 1000, "", "1", "0000000000000400")).unwrap();
+        const NONE: &str = "0000000000000000";
+        let store = RunAs::User(S3D_UID);
+        let ok = proc_creds(&status(1000, 1000, "", "1", NONE)).unwrap();
         assert_eq!(ok.uids, vec![1000; 4]);
-        assert_eq!(ok.cap_eff, 0x400);
-        assert_eq!(privilege_problem(&ok, S3D_UID, true), None);
-        let none = proc_creds(&status(1000, 1000, "", "1", "0000000000000000")).unwrap();
-        assert_eq!(privilege_problem(&none, S3D_UID, false), None);
-        assert!(
-            privilege_problem(&ok, S3D_UID, false).is_some(),
-            "logship keeps no capability at all"
-        );
+        assert_eq!(privilege_problem(&ok, store), None);
+        assert_eq!(privilege_problem(&ok, RunAs::WhoStartsIt), None);
+        let without = |text: String| text.replace("Seccomp:\t2", "Seccomp:\t0");
         for (text, what) in [
-            (status(0, 0, "", "1", "0000000000000000"), "uids"),
-            (status(1000, 0, "", "1", "0000000000000000"), "gids"),
-            (status(1000, 1000, "0 6", "1", "0000000000000400"), "groups"),
+            (status(0, 0, "", "1", NONE), "uids"),
+            (status(1001, 1001, "", "1", NONE), "uids"),
+            (status(1000, 0, "", "1", NONE), "gids"),
+            (status(1000, 1000, "0 6", "1", NONE), "groups"),
+            (status(1000, 1000, "", "0", NONE), "no-new-privileges"),
             (
-                status(1000, 1000, "", "0", "0000000000000400"),
-                "no-new-privileges",
-            ),
-            (
-                status(1000, 1000, "", "1", "0000000000000401"),
+                status(1000, 1000, "", "1", "0000000000000400"),
                 "capabilities",
             ),
             (
                 status(1000, 1000, "", "1", "000001ffffffffff"),
                 "capabilities",
             ),
+            (without(status(1000, 1000, "", "1", NONE)), "filter"),
         ] {
             let c = proc_creds(&text).expect("reads");
-            let why = privilege_problem(&c, S3D_UID, true).unwrap_or_default();
+            let why = privilege_problem(&c, store).unwrap_or_default();
             assert!(why.contains(what), "{what}: {why:?}");
         }
         // a mixed uid (a saved uid of 0 kept) counts too
-        let mixed = status(1000, 1000, "", "1", "0")
+        let mixed = status(1000, 1000, "", "1", NONE)
             .replace("Uid:\t1000\t1000\t1000\t1000", "Uid:\t1000\t1000\t0\t1000");
         let c = proc_creds(&mixed).unwrap();
-        assert!(privilege_problem(&c, S3D_UID, true).is_some());
+        assert!(privilege_problem(&c, store).is_some());
         // this process's own status reads (the kernel's format, not only the one above)
         let own = std::fs::read_to_string("/proc/self/status").unwrap();
         assert!(proc_creds(&own).is_some(), "{own}");
         assert_eq!(proc_creds("Name:\tx\n"), None);
     }
 
-    /// TESTREVIEW27 (sys_raw.rs:719): a child started the way init starts s3d really runs
-    /// unprivileged. Needs root (the drop is a setuid): `cargo test -- --ignored` in the VM.
+    /// TESTREVIEW27 (sys_raw.rs:719): a child started the way init starts s3d has its user, no group and
+    /// no capability, and of the handles of init only the line, as number 3. Needs root (the drop is a
+    /// setuid): `cargo test -- --ignored` in the VM. (`ls` closes no filter: that half is
+    /// `tests/locks.rs`.)
     #[test]
     #[ignore = "needs root: run in the VM with --ignored"]
     fn a_child_started_as_s3d_runs_unprivileged() {
-        let mut cmd = Command::new("/bin/cat");
-        cmd.arg("/proc/self/status").stdout(Stdio::piped());
-        crate::util::sys_raw::drop_privileges_at_exec(&mut cmd, S3D_UID, true);
-        let out = cmd.output().expect("runs");
-        let creds = proc_creds(&String::from_utf8_lossy(&out.stdout)).expect("reads");
-        assert_eq!(privilege_problem(&creds, S3D_UID, true), None, "{creds:?}");
+        let started = |program: &str, words: &[&str]| {
+            let (_line, theirs) = UnixStream::pair().unwrap();
+            let mut cmd = Command::new(program);
+            cmd.args(words).stdout(Stdio::piped());
+            crate::util::sys_raw::begin_with(&mut cmd, RunAs::User(S3D_UID), theirs.into());
+            String::from_utf8(cmd.output().expect("runs").stdout).unwrap()
+        };
+        let mut creds = proc_creds(&started("/bin/cat", &["/proc/self/status"])).expect("reads");
+        creds.seccomp = Some(FILTERED);
+        assert_eq!(
+            privilege_problem(&creds, RunAs::User(S3D_UID)),
+            None,
+            "{creds:?}"
+        );
+        // 4 is the folder that `ls` reads
+        let handles = started("/bin/ls", &["-1", "/proc/self/fd"]);
+        assert_eq!(
+            handles.split_whitespace().collect::<Vec<_>>(),
+            ["0", "1", "2", "3", "4"]
+        );
+    }
+
+    /// What the child says decides: only the one word counts.
+    #[test]
+    fn only_the_word_that_the_locks_are_closed_counts() {
+        let said = |text: &[u8]| {
+            let (line, theirs) = UnixStream::pair().unwrap();
+            line.set_nonblocking(true).unwrap();
+            assert_eq!(heard(&line), Heard::Nothing);
+            (&theirs).write_all(text).unwrap();
+            heard(&line)
+        };
+        assert_eq!(said(LOCKED.as_bytes()), Heard::Locked);
+        assert_eq!(said(b"locked"), Heard::Else("locked".into()));
+        assert_eq!(
+            said(b"locked\nlocked\n"),
+            Heard::Else("locked\nlocked\n".into())
+        );
+        let (line, theirs) = UnixStream::pair().unwrap();
+        drop(theirs);
+        assert_eq!(heard(&line), Heard::Ended);
+    }
+
+    /// The pipe takes the largest settings there are at once, and a child reads them to the end.
+    #[test]
+    fn the_settings_wait_in_the_pipe_for_the_child() {
+        let settings = vec![b'x'; SETTINGS_MAX];
+        let mut read = Vec::new();
+        std::fs::File::from(pipe_with(&settings).unwrap())
+            .read_to_end(&mut read)
+            .unwrap();
+        assert_eq!(read, settings);
+        // more would make init wait for a child that is not there yet
+        assert!(pipe_with(&vec![b'x'; SETTINGS_MAX * 4]).is_err());
     }
 
     /// X-DELTA-NODE-INIT-14: `say_environment_exit` noted the explanation of an exit 75/78 and the
@@ -747,24 +1029,32 @@ mod tests {
         assert_eq!(env.crashes.rollback_due(now()), None);
     }
 
+    /// A program that is not there is a fault of the release and counts toward the rollback; a node.toml
+    /// that is not there is none, since the release before this one could not start with it either. Both
+    /// are tried again.
     #[test]
-    fn a_failed_spawn_is_tried_again_after_the_backoff() {
-        for mut s in [
-            Supervisor::s3d("/run/azlin/node.toml", &[]),
-            Supervisor::logship("/run/azlin/node.toml"),
-        ] {
-            s.exe = "/nonexistent/azinit".into();
-            let before = Instant::now();
-            assert!(!s.start(), "no such binary");
-            assert!(s.child.is_none());
-            let due = s
-                .next_due()
-                .expect("nothing runs: the next try is scheduled");
-            assert!(due >= before + s.backoff() - Duration::from_millis(50));
-            assert_eq!(
-                s.crashes.count(Secs::new(super::super::liveness::mono())),
-                1
-            );
+    fn a_failed_start_is_tried_again_after_the_backoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let node_toml = dir.path().join("node.toml");
+        let text = "node_id = 7\nseed = \"base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ncontrol_token = \"t\"\n";
+        std::fs::write(&node_toml, text).unwrap();
+        let there = node_toml.display().to_string();
+        for (node_toml, counted) in [(there.as_str(), 1), ("/nonexistent/node.toml", 0)] {
+            for s in [
+                Supervisor::s3d(node_toml, &[]),
+                Supervisor::logship(node_toml),
+            ] {
+                let mut s = s.for_a_test("/nonexistent/azinit");
+                let before = Instant::now();
+                assert!(!s.start(), "no such binary or no such settings");
+                assert!(s.child.is_none() && !s.is_locking());
+                let due = s
+                    .next_due()
+                    .expect("nothing runs: the next try is scheduled");
+                assert!(due >= before + s.backoff() - Duration::from_millis(50));
+                let now = Secs::new(super::super::liveness::mono());
+                assert_eq!(s.crashes.count(now), counted, "{node_toml}");
+            }
         }
     }
 }

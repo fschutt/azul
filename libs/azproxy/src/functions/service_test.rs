@@ -112,7 +112,9 @@ fn a_version_with_functions_is_announced_once_with_its_secrets_and_its_door() {
     assert_eq!((&call["site"], &call["version"], &call["live"], &call["guest"]), (&json!(HOST), &json!(1), &json!(true), &json!("/srv/app")));
     assert_eq!(call["functions"][1]["class"], "Shop\\Pay");
     assert_eq!(call["functions"][1]["reach"], json!([["api.pay.test", 443]]));
-    assert_eq!(call["secrets"]["PAY_SECRET"].as_str().unwrap().len(), 64);
+    // 32 letters and digits: 190 bits, and as many bytes as the key of a cipher has.
+    let secret = call["secrets"]["PAY_SECRET"].as_str().unwrap();
+    assert!(secret.len() == 32 && secret.bytes().all(|byte| byte.is_ascii_alphanumeric()), "{} bytes", secret.len());
     assert!(Path::new(call["reach_socket"].as_str().unwrap()).exists());
     // The runner itself reads the announcement.
     FunctionSet::from_json(&call.to_string()).unwrap();

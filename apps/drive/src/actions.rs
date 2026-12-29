@@ -2649,6 +2649,9 @@ pub(crate) fn transfer_ran(
                 .arg("name", key::last_segment(first.trim_end_matches('/'))),
         );
     }
+    if !report.without_settings.is_empty() && !report.cancelled {
+        s.info(Phrase::new("azdrive-transfer-git-settings"));
+    }
     if let Some(job) = &job {
         action_ended(
             s,

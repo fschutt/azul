@@ -13,7 +13,8 @@
 //!   release is rolled back);
 //! - [`files`]: the names under `/run/azlin` that s3d and init share;
 //! - [`requests`]: the commands s3d leaves for init, typed on both sides;
-//! - [`roles`]: the words the one binary is started with (`s3d`, `logship`, `poweroff`).
+//! - [`roles`]: the words the one binary is started with (`s3d`, `logship`, `poweroff`);
+//! - [`started`]: the settings each program gets, and what init hands it after its locks are closed.
 //!
 //! The registry of the interfaces, with the pair test that drives the real server and the real
 //! client of each, is `azlin_proto::interfaces::INTERFACES`: a new interface is a row there in
@@ -23,6 +24,7 @@ pub mod exit;
 pub mod files;
 pub mod requests;
 pub mod roles;
+pub mod started;
 
 pub use azlin_proto::interfaces::{Interface, INTERFACES};
 

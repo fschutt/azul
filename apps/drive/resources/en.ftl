@@ -17,6 +17,7 @@ azdrive-transfer-left = { $count ->
         [one] The folder “{ $name }” was kept because it is not empty.
        *[other] { $count } folders (for example “{ $name }”) were kept because they are not empty.
     }
+azdrive-transfer-git-settings = Settings and hooks of the git repository stay on the drive.
 
 ## The ribbon and the File menu
 azdrive-file-about = About AzDrive

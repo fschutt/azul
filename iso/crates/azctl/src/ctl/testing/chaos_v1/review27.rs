@@ -728,8 +728,11 @@ async fn r05(r: &Run<'_>, suite: &mut Suite) {
             || async {
                 let own = raise_own_nofile(4096);
                 r.stop().await?;
-                dev::spawn_node_with(&r.dev().dev, &r.node, Some(256))
-                    .map_err(|e| format!("{e:#}"))?;
+                let few = dev::StartAs {
+                    nofile: Some(256),
+                    ..dev::StartAs::default()
+                };
+                dev::spawn_node_with(&r.dev().dev, &r.node, &few).map_err(|e| format!("{e:#}"))?;
                 if !super::super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await
                 {
                     return Err("not healthy 120 s after its start".into());

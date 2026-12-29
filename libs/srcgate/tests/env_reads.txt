@@ -76,8 +76,6 @@
 2 iso/crates/azctl/src/ctl/offsite.rs
 2 iso/crates/azctl/src/ctl/providers.rs
 2 iso/crates/azctl/src/ctx.rs
-2 iso/crates/azinit/src/s3d/mod.rs
-1 iso/crates/azinit/src/s3d/store/mod.rs
 1 iso/crates/azinit/src/util/logging.rs
 1 iso/crates/azlin-proto/src/mutants.rs
 1 iso/crates/azlin-proto/src/pins.rs

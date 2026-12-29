@@ -6,7 +6,8 @@
 //! - the watchdog's timeout (`init/watchdog.rs`) and the SCSI pass-through of `s3d/smart.rs`;
 //! - the signal handler that feeds init's self-pipe (`init/power.rs`);
 //! - `SO_BINDTODEVICE`, `kexec_file_load`, `ioprio_set` and `execv`, which rustix does not offer;
-//! - dropping a child's privileges between fork and exec (`init/supervisor.rs`).
+//! - what a child of init gives up between fork and exec, and the handle it begins with
+//!   (`init/supervisor.rs`, `init/locks.rs`).
 //!
 //! The structs are the kernel's own layouts for 64-bit Linux (x86_64 and aarch64). The tests at
 //! the end check their sizes and field offsets against the values of the kernel headers, because
@@ -29,7 +30,8 @@
 use std::ffi::{CStr, CString};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
 use std::sync::OnceLock;
 
 use rustix::ioctl::{Ioctl, IoctlOutput, Opcode};
@@ -700,52 +702,104 @@ pub fn execv(path: &CStr, argv: &[CString]) -> io::Error {
     io::Error::last_os_error()
 }
 
-/// Makes the child of `cmd` drop its privileges (`drop_privileges`) between fork and exec.
-pub fn drop_privileges_at_exec(cmd: &mut std::process::Command, uid: u32, bind_cap: bool) {
+/// As whom a child of init runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunAs {
+    /// As this user, with the group of the same number and no other.
+    User(u32),
+    /// As the user that starts it. A test that does not run as root has no other.
+    WhoStartsIt,
+}
+
+/// The number of the line to init in a child: the first one after its standard input and outputs.
+const LINE: RawFd = 3;
+
+/// Makes the child of `cmd` begin with little: its standard input and outputs, `line` as handle 3, the
+/// user `who`, no group and no capability, and no way to more. Drop `cmd` after the start: it holds
+/// the child's end of the line, and init hears the end of the child only when nobody else has it.
+pub fn begin_with(cmd: &mut std::process::Command, who: RunAs, line: OwnedFd) {
     use std::os::unix::process::CommandExt;
     // SAFETY: the closure runs in the child between fork and exec, where only async-signal-safe
-    // calls are sound. `drop_privileges` makes system calls only, through rustix's raw backend (no
-    // allocation, no lock, no errno), and its error is an `io::Error` made from a raw errno, which
-    // does not allocate either.
+    // calls are sound. Both functions make system calls only (no allocation, no lock), and their
+    // errors are `io::Error`s made from a raw errno, which do not allocate either.
     unsafe {
-        cmd.pre_exec(move || drop_privileges(uid, bind_cap));
+        cmd.pre_exec(move || {
+            keep_only(&line)?;
+            drop_privileges(who)
+        });
     }
 }
 
-/// Drops to `uid` (and gid `uid`) with no supplementary groups. With `bind_cap` it keeps only
-/// `CAP_NET_BIND_SERVICE` (permitted, effective, inheritable and ambient), so s3d can listen on
-/// ports below 1024. It always sets no-new-privileges. It must stay async-signal-safe (see
-/// [`drop_privileges_at_exec`]): no allocation, no lock, only rustix's system calls.
-fn drop_privileges(uid: u32, bind_cap: bool) -> io::Result<()> {
-    use rustix::thread::{self, CapabilitySet, CapabilitySets, Gid, Uid};
-    // KEEPCAPS keeps the permitted set across setuid, so the bind capability can be raised again
-    // below.
-    if bind_cap {
-        thread::set_keep_capabilities(true)?;
-    }
-    // No supplementary groups. The gid goes before the uid: once the uid is dropped, the gid can no
-    // longer change. These calls change only the calling thread, which in the forked child is the
-    // only one.
-    thread::set_thread_groups(&[])?;
-    thread::set_thread_gid(Gid::from_raw_unchecked(uid))?;
-    thread::set_thread_uid(Uid::from_raw_unchecked(uid))?;
-    if bind_cap {
-        let bind = CapabilitySet::NET_BIND_SERVICE;
-        let sets = CapabilitySets {
-            effective: bind,
-            permitted: bind,
-            inheritable: bind,
-        };
-        // Neither result is fatal: ports above 1024 (the dev layout) need no capability, and
-        // nothing can be logged between fork and exec. The ambient set is what keeps the
-        // capability across the exec (see `man 7 capabilities`).
-        if thread::set_capabilities(None, sets).is_ok() {
-            let _ = thread::configure_capability_in_ambient_set(bind, true);
+/// Puts `line` at handle 3 and marks every later handle to be closed at the exec, whoever opened it.
+/// (The pipe on which the standard library reports a failed exec has a later number too: it asks for
+/// it after init opened its log and `line`. Had it number 3, a failed exec would be written into the
+/// line, and init ends a child that says something else than that its locks are closed.)
+fn keep_only(line: &OwnedFd) -> io::Result<()> {
+    if line.as_raw_fd() == LINE {
+        rustix::io::fcntl_setfd(line, rustix::io::FdFlags::empty())?;
+    } else {
+        // SAFETY: two numbers of handles; the call reads no memory of ours.
+        if unsafe { libc::dup2(line.as_raw_fd(), LINE) } != LINE {
+            return Err(io::Error::last_os_error());
         }
+    }
+    // SAFETY: three numbers; the call reads no memory of ours.
+    let marked = unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            LINE.cast_unsigned() + 1,
+            libc::c_uint::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        )
+    };
+    if marked != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Drops to the user of `who` (and the group of the same number), with no supplementary group. A
+/// process that was root has no capability after it: the kernel clears them with the last user id that
+/// was 0. It always sets no-new-privileges. It must stay async-signal-safe (see [`begin_with`]): no
+/// allocation, no lock, only rustix's system calls.
+fn drop_privileges(who: RunAs) -> io::Result<()> {
+    use rustix::thread::{self, Gid, Uid};
+    match who {
+        RunAs::User(uid) => {
+            // The gid goes before the uid: once the uid is dropped, the gid can no longer change.
+            // These calls change only the calling thread, which in the forked child is the only one.
+            thread::set_thread_groups(&[])?;
+            thread::set_thread_gid(Gid::from_raw_unchecked(uid))?;
+            thread::set_thread_uid(Uid::from_raw_unchecked(uid))?;
+        }
+        RunAs::WhoStartsIt => {}
     }
     // Nothing the child executes can gain privileges (setuid binaries, file capabilities).
     thread::set_no_new_privs(true)?;
     Ok(())
+}
+
+/// The line to init that this process was started with ([`begin_with`]): handle 3.
+///
+/// # Errors
+/// Handle 3 is no socket (somebody else than init started the program), or it was taken already.
+pub fn line_to_init() -> io::Result<UnixStream> {
+    /// A handle has one owner. This is a static because the number 3 belongs to the whole process.
+    static TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // SAFETY: the borrow ends with the next line, and a number without a handle behind it is an
+    // error of the call (EBADF) and nothing else.
+    let there = unsafe { BorrowedFd::borrow_raw(LINE) };
+    if rustix::net::sockopt::socket_domain(there)? != AddressFamily::UNIX {
+        return Err(io::Error::other("it is no line between two processes"));
+    }
+    if TAKEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Err(io::Error::other("it was taken already"));
+    }
+    // SAFETY: the handle is open, as the call above showed; the process was started with it and
+    // nothing in it has it yet, since only this function takes number 3, and only once.
+    let line = unsafe { OwnedFd::from_raw_fd(LINE) };
+    rustix::io::fcntl_setfd(&line, rustix::io::FdFlags::CLOEXEC)?;
+    Ok(UnixStream::from(line))
 }
 
 #[cfg(test)]

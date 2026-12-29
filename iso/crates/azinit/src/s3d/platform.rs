@@ -2,8 +2,14 @@
 //! once at s3d's start and asked by every check that differs between them. Before, each site
 //! asked its own predicate (`!under_init()`, `HealthFiles::process_mode`, `virtual_disks()`), at
 //! its own time: a process re-parented to PID 1 could turn into "under init" halfway through a run.
+//!
+//! Whether init runs the node is what the start itself knows: init gave it the line on handle 3
+//! ([`ToInit`]). It was a question to the system before (`getppid`, and whether init's folder is
+//! there), and behind the locks of the program that question gets no answer.
 
 use std::sync::OnceLock;
+
+use crate::contract::started::ToInit;
 
 /// The platform a node runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,8 +25,8 @@ pub enum Platform {
     Process,
 }
 
-/// A platform decided once: the first question decides it, every later one gets that answer and
-/// asks no probe ([`PLATFORM`] is this process's).
+/// A platform decided once ([`PLATFORM`] is this process's): the first decision stands, and a later one
+/// gets that answer.
 pub struct Decided(OnceLock<Platform>);
 
 impl Decided {
@@ -29,16 +35,14 @@ impl Decided {
         Decided(OnceLock::new())
     }
 
-    /// The platform decided here; the first call decides it with `under_init` (asked then only)
-    /// and `virtual_disks`.
-    pub fn get_or_decide(
-        &self,
-        under_init: impl FnOnce() -> bool,
-        virtual_disks: bool,
-    ) -> Platform {
-        *self
-            .0
-            .get_or_init(|| Platform::of(under_init(), virtual_disks))
+    pub fn decide(&self, platform: Platform) -> Platform {
+        *self.0.get_or_init(|| platform)
+    }
+
+    /// The platform; a plain process as long as none is decided.
+    #[must_use]
+    pub fn get(&self) -> Platform {
+        self.0.get().copied().unwrap_or(Platform::Process)
     }
 }
 
@@ -51,29 +55,29 @@ impl Default for Decided {
 static PLATFORM: Decided = Decided::new();
 
 impl Platform {
-    /// The platform of a node under the image's init (`under_init`) or not, with virtual disks
-    /// or not.
+    /// The platform of a node that started with this line to init, and with node.toml's `[dev]
+    /// virtual_disks`.
     #[must_use]
-    pub fn of(under_init: bool, virtual_disks: bool) -> Platform {
-        match (under_init, virtual_disks) {
-            (false, _) => Platform::Process,
-            (true, true) => Platform::Vm,
-            (true, false) => Platform::Hardware,
+    pub fn of(init: &ToInit, virtual_disks: bool) -> Platform {
+        match (init, virtual_disks) {
+            (ToInit::Nobody, _) => Platform::Process,
+            #[cfg(unix)]
+            (ToInit::Line(_), true) => Platform::Vm,
+            #[cfg(unix)]
+            (ToInit::Line(_), false) => Platform::Hardware,
         }
     }
 
-    /// Decides this process's platform, once, at s3d's start: under the image's init
-    /// ([`super::upgrade::under_init`]) and node.toml's `[dev] virtual_disks`. Every later call
-    /// keeps the first answer.
-    pub fn init(virtual_disks: bool) -> Platform {
-        PLATFORM.get_or_decide(probe_under_init, virtual_disks)
+    /// Decides this process's platform, once, at the start of its node.
+    pub fn decide(platform: Platform) -> Platform {
+        PLATFORM.decide(platform)
     }
 
-    /// This process's platform ([`Platform::init`]). A process that never started s3d (a tool, a
-    /// test) is decided at its first question, without virtual disks.
+    /// This process's platform. A process that starts no node of the image (a tool, a test, the
+    /// nodes of a test cluster inside one process) is a plain process.
     #[must_use]
     pub fn current() -> Platform {
-        Platform::init(false)
+        PLATFORM.get()
     }
 
     /// Whether the image's init runs this node (its requests go to init).
@@ -102,44 +106,8 @@ impl Platform {
     }
 }
 
-/// Whether s3d runs under the image's init (PID 1) rather than as a plain process: a Linux parent
-/// of pid 1 that made init's request directory. A plain process re-parented to pid 1 (launchd on
-/// macOS, once the `azctl` that started it exited) is not under init. The one probe, asked once
-/// by [`Platform::init`].
-fn probe_under_init() -> bool {
-    #[cfg(unix)]
-    {
-        cfg!(target_os = "linux")
-            && std::os::unix::process::parent_id() == 1
-            && config_dir_is_there(crate::util::present::dir(std::path::Path::new(
-                super::admin::CONFIG_DIR,
-            )))
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
-}
-
-/// The probe's last answer from the stat of init's folder: there is under init; not there is a plain process; a
-/// stat that FAILS is neither - the platform is decided ONCE for the life of the process, and a plain process
-/// judges its disks as directories (no SMART, no enterprise list, no burn-in). In doubt a process that Linux
-/// re-parented to PID 1 is under init: the stricter platform, said in the log (ARCH30-3; it was `is_dir()`).
-fn config_dir_is_there(looked: std::io::Result<bool>) -> bool {
-    match looked {
-        Ok(there) => there,
-        Err(e) => {
-            log::warn!(
-                target: "azlin::platform",
-                "init's folder cannot be looked at ({e}): this node is taken to run under init, and judged by the image's rules"
-            );
-            true
-        }
-    }
-}
-
 /// Whether this process is PID 1, the image's init: the binary's first question (`main` runs
-/// init then), asked here beside the other probes.
+/// init then), the one probe that is left.
 #[must_use]
 pub fn this_process_is_init() -> bool {
     std::process::id() == 1

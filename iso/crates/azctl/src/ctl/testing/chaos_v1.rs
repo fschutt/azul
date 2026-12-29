@@ -10914,7 +10914,7 @@ mod tests {
 
     /// TESTROUND29 upgrade-in-maintenance ("never seen in maintenance: [3] (seen: {1, 2})"): the other
     /// servers learn a server's maintenance flag on their next liveness look, and the chaos stack
-    /// re-executes a flagged server `DEV_DRAIN_SECS` and the 2 s the drain adds after it raised the
+    /// restarts a flagged server `DEV_DRAIN_SECS` and the 2 s the drain adds after it raised the
     /// flag. With a look every 10 s a peer's look fell into that window by chance; a dev build looks
     /// more often than the window is long, and a release keeps its drain many looks long.
     #[test]

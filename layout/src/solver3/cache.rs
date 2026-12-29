@@ -696,6 +696,13 @@ impl LayoutCacheMap {
     /// other new node starts with an empty entry and is laid out anew - an
     /// anonymous block built around another run of words is such a node,
     /// even though nothing inside it is dirty.
+    ///
+    /// The `::marker` box of a list item carries the item's DOM id, but every
+    /// reconcile makes a new one. It gets the old entry only together with
+    /// the old glyphs, so along `carried` as well. With the entry alone,
+    /// layout took the marker's size from the entry and left the new box
+    /// without glyphs. Example: an item that holds one empty block gets a
+    /// second one, and its bullet disappeared.
     #[must_use]
     pub fn remapped(
         mut self,
@@ -718,7 +725,11 @@ impl LayoutCacheMap {
                 continue;
             };
             for (new_idx, old_idx) in new_indices.iter().zip(old_indices) {
-                hand_over(old_idx.index(), new_idx.index());
+                let (new_idx, old_idx) = (new_idx.index(), old_idx.index());
+                if fc::is_marker_box(new_tree, new_idx) || fc::is_marker_box(old_tree, old_idx) {
+                    continue;
+                }
+                hand_over(old_idx, new_idx);
             }
         }
         for (&old_idx, &new_idx) in carried {
@@ -726,7 +737,7 @@ impl LayoutCacheMap {
                 .nodes
                 .get(new_idx)
                 .is_some_and(|n| n.dom_node_id.is_none());
-            if anonymous {
+            if anonymous || fc::is_marker_box(new_tree, new_idx) {
                 hand_over(old_idx, new_idx);
             }
         }
@@ -1473,8 +1484,10 @@ pub struct ReconciliationResult {
     /// `LayoutCache::dom_diff_clean`.
     pub fingerprint_skips: usize,
     /// Where the nodes this reconcile CARRIED over from the previous tree
-    /// went: old layout index -> new layout index, for every clone and every
-    /// matched anonymous block. A carried node keeps what the previous tree
+    /// went: old layout index -> new layout index, for every clone, every
+    /// matched anonymous block and the marker box of every list item that
+    /// stayed as it was (`unchanged_item_keeps_its_marker`). A carried node
+    /// keeps what the previous tree
     /// wrote into it, and some of that names other nodes by their OLD index
     /// (a text node's `ifc_membership` names its IFC root); the reconcile
     /// re-points those through this map.
@@ -2982,36 +2995,99 @@ fn try_reuse_anon_wrapper(
         // Unmatched, it is handed no cache and measured and laid out anew.
         return false;
     }
-    if let (Some(old_warm), Some(new_node)) = (
-        t.warm(LayoutNodeId::new(old_anon)),
-        new_tree_builder.get_mut(anon_idx),
-    ) {
-        // Carried unconditionally: `layout_ifc` re-checks the cache's OTHER
-        // precondition (that the atomic inline children it stands for are laid
-        // out in this tree) at the point of use, and re-collects if they are
-        // not. See `atomic_inline_children_are_laid_out` in `fc.rs`.
-        new_node
-            .inline_content_cache
-            .clone_from(&old_warm.inline_content_cache);
-        new_node.intrinsic_sizes = old_warm.intrinsic_sizes;
-        // The layout it last produced (see the doc comment).
-        new_node.used_size = t.get(LayoutNodeId::new(old_anon)).and_then(|h| h.used_size);
-        new_node
-            .inline_layout_result
-            .clone_from(&old_warm.inline_layout_result);
-        new_node
-            .inline_measure_layouts
-            .clone_from(&old_warm.inline_measure_layouts);
-        new_node.baseline = old_warm.baseline;
-        new_node.relative_position = old_warm.relative_position;
-        new_node.overflow_content_size = old_warm.overflow_content_size;
-        new_node.scrollbar_info = old_warm.scrollbar_info;
-        new_node.escaped_top_margin = old_warm.escaped_top_margin;
-        new_node.escaped_bottom_margin = old_warm.escaped_bottom_margin;
+    if let Some(new_node) = new_tree_builder.get_mut(anon_idx) {
+        hand_layout_over(t, old_anon, new_node);
         // The styles that inline layout was broken with.
         new_node.line_style = laid_out_with;
     }
     recon.carried_indices.insert(old_anon, anon_idx);
+    true
+}
+
+/// Gives `new_node`, a box this reconcile made, what the last layout left in the box `old_index` that it stands for:
+/// its size, its lines, its place in its parent.
+fn hand_layout_over(old_tree: &LayoutTree, old_index: usize, new_node: &mut LayoutNode) {
+    let Some(old_warm) = old_tree.warm(LayoutNodeId::new(old_index)) else {
+        return;
+    };
+    // Carried unconditionally: `layout_ifc` re-checks the cache's OTHER
+    // precondition (that the atomic inline children it stands for are laid
+    // out in this tree) at the point of use, and re-collects if they are
+    // not. See `atomic_inline_children_are_laid_out` in `fc.rs`.
+    new_node
+        .inline_content_cache
+        .clone_from(&old_warm.inline_content_cache);
+    new_node.intrinsic_sizes = old_warm.intrinsic_sizes;
+    // The layout it last produced.
+    new_node.used_size = old_tree
+        .get(LayoutNodeId::new(old_index))
+        .and_then(|h| h.used_size);
+    new_node
+        .inline_layout_result
+        .clone_from(&old_warm.inline_layout_result);
+    new_node
+        .inline_measure_layouts
+        .clone_from(&old_warm.inline_measure_layouts);
+    new_node.baseline = old_warm.baseline;
+    new_node.relative_position = old_warm.relative_position;
+    new_node.overflow_content_size = old_warm.overflow_content_size;
+    new_node.scrollbar_info = old_warm.scrollbar_info;
+    new_node.escaped_top_margin = old_warm.escaped_top_margin;
+    new_node.escaped_bottom_margin = old_warm.escaped_bottom_margin;
+}
+
+/// Whether the list item `new_item`, which holds what it held before, can stay as it was laid out. If so, the marker
+/// box that this reconcile made for it gets the layout of the old one.
+///
+/// The bullet of an item is painted with the item's first line. An item without a line of its own (it is empty, or it
+/// starts with a flex row) has its bullet laid out as a box of its own, and every reconcile makes that box anew.
+/// Example: a list with such an item and a heading below it. The heading gets another text, the item is not laid out
+/// again, and its bullet was gone.
+///
+/// The answer is `false`, and the item is laid out again, when the marker may look different now: it shows a number
+/// ("2." is "3." when an item before it appears), a style above it moved, or it was turned off.
+#[inline(never)]
+fn unchanged_item_keeps_its_marker(
+    styled_dom: &StyledDom,
+    new_dom_id: NodeId,
+    old_tree: Option<&LayoutTree>,
+    old_item: Option<usize>,
+    new_tree_builder: &mut LayoutTreeBuilder,
+    new_item: usize,
+    restyled: bool,
+    recon: &mut ReconciliationResult,
+) -> bool {
+    let (Some(old_tree), Some(old_item)) = (old_tree, old_item) else {
+        return true;
+    };
+    let old_marker = old_tree.children(old_item).iter().copied().find(|&child| {
+        fc::is_marker_box(old_tree, child)
+            && old_tree
+                .warm(LayoutNodeId::new(child))
+                .is_some_and(|marker| marker.inline_layout_result.is_some())
+    });
+    // No list item, or its marker is part of a line.
+    let Some(old_marker) = old_marker else {
+        return true;
+    };
+    if restyled || fc::marker_shows_a_number(styled_dom, new_dom_id) {
+        return false;
+    }
+    let new_marker = new_tree_builder.get(new_item).and_then(|item| {
+        item.children.iter().copied().find(|&child| {
+            new_tree_builder
+                .get(child)
+                .is_some_and(|c| c.pseudo_element == Some(super::layout_tree::PseudoElement::Marker))
+        })
+    });
+    let Some(new_marker) = new_marker else {
+        return false;
+    };
+    let Some(marker) = new_tree_builder.get_mut(new_marker) else {
+        return false;
+    };
+    hand_layout_over(old_tree, old_marker, marker);
+    recon.carried_indices.insert(old_marker, new_marker);
     true
 }
 
@@ -3459,6 +3535,19 @@ pub fn reconcile_recursive(
                 }
             } // end else (non-whitespace trailing run)
         }
+    }
+
+    if dirty_flag < DirtyFlag::Layout && !children_are_different {
+        children_are_different = !unchanged_item_keeps_its_marker(
+            styled_dom,
+            new_dom_id,
+            old_tree,
+            old_tree_idx,
+            new_tree_builder,
+            new_node_idx,
+            subtree.restyled,
+            recon,
+        );
     }
 
     classify_reconciled_node(

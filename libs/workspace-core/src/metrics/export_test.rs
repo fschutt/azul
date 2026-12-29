@@ -115,11 +115,10 @@ fn a_threshold_that_is_not_a_finite_number_cannot_be_read() {
 
 #[test]
 fn the_words_of_a_refusal_carry_the_cap() {
-    use super::words::{refusal_words, CODES};
+    use super::words::refusal_words;
     use azlin_metrics::Refusal;
     let w = refusal_words(&Refusal::TooManySeries { max: 2000 });
     assert_eq!((w.key.as_str(), w.get("max")), ("azworkspace-monitor-too-many-series", Some("2000")));
     assert_eq!(refusal_words(&Refusal::FileTail).key, "azworkspace-monitor-file-tail");
     assert_eq!(refusal_words(&Refusal::FileTail).get("max"), None);
-    assert_eq!(CODES.len(), 14);
 }

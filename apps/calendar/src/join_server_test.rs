@@ -12,7 +12,7 @@ fn server_in_a_file(server: &str) -> String {
          SUMMARY:Planning\r\nX-AZCAL-MEETING:azlin://meet/a2h859hyqkfaa11nhzxfh3gd7f\r\nX-AZCAL-MEETING-SERVER:{server}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
     );
     let read = ics::parse(&text, &chrono::Utc).expect("a calendar file");
-    let event = read.events.first().expect("the event").to_event("e1", "").expect("an event");
+    let event = read.events.first().expect("the event").to_event("00000000-0000-4000-8000-000000000001", "").expect("an event");
     event.meeting.expect("its meeting").server
 }
 

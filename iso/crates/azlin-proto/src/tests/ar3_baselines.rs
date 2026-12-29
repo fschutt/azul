@@ -56,12 +56,6 @@ pub const CLASSIFIER: &[Allow] = &[
         "RF13: classified by hand until Classified takes it",
     ),
     Allow::exactly(
-        "iso/crates/azlin-client/src/lib.rs",
-        "a status number decided on",
-        1,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
         "iso/crates/azlin-proto/src/acme/order.rs",
         "a status number decided on",
         4,

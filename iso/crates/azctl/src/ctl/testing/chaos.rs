@@ -216,7 +216,7 @@ pub const CATALOGUE: &[Scenario] = &[
     },
     Scenario {
         name: "rolling-upgrade",
-        about: "a signed test release rolls out node by node under load (M7): gate, drain, re-exec, soak",
+        about: "a signed test release rolls out node by node under load (M7): gate, drain, restart, soak",
         needs_proxy: false,
         quick: true,
     },

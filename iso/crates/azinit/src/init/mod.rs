@@ -12,6 +12,11 @@
 //!    looked at, the clock set and, in a release build, the firewall on - then s3d supervised, until
 //!    a power button, a signal or a kexec request ends the run.
 //!
+//! s3d and logship hold none of init's rights: each has a user of its own, gets its part of node.toml on
+//! standard input, and closes its locks before it reads the first byte from outside ([`supervisor`],
+//! [`locks`]). init does the few things that need root: it mounts, opens the sockets of the system's
+//! ports, writes the ESP and loads a new kernel.
+//!
 //! init must never panic, because the kernel panics when PID 1 dies. So every step returns a
 //! `Result` that is logged and then retried or skipped, and the lints below keep panic paths out of
 //! the code. A panic that still happens re-executes init (`panic.rs`). With nothing to run, init
@@ -35,6 +40,7 @@ pub mod census;
 pub mod config;
 pub mod config_source;
 pub mod consoles;
+pub mod data_disk;
 pub mod disk_reconcile;
 pub mod disks;
 pub mod firewall;
@@ -42,11 +48,13 @@ pub mod format;
 pub mod health;
 pub mod jobs;
 pub mod liveness;
+pub mod locks;
 pub mod log;
 pub mod logship;
 pub mod net;
 pub mod netx;
 pub mod nl;
+pub mod own_settings;
 pub mod page;
 pub mod panic;
 pub mod parse;
@@ -84,22 +92,18 @@ use crate::{initlog, initwarn};
 /// init's runtime directory on tmpfs. It stays root's; s3d gets its own subdirectories
 /// ([`S3D_DIRS`]).
 pub const RUN_DIR: &str = crate::contract::files::RUN_DIR;
-/// The node.toml s3d and logship read: init's copy, owned by s3d's user and read-only.
+/// init's copy of node.toml, which root alone reads. s3d and logship get their part of it at each start.
 pub const NODE_TOML: &str = crate::contract::files::NODE_TOML;
-/// s3d's HOME: its own directory, since `/run/azlin` itself is root's.
-pub const S3D_HOME: &str = crate::contract::files::S3D_HOME;
 /// logship's directory: what it shipped (`ring::SHIPPED_FILE`) and the block's addresses.
 pub const LOGSHIP_DIR: &str = crate::contract::files::LOGSHIP_DIR;
 
 /// The directories under `/run/azlin` that s3d writes, each its own (uid 1000, 0700). `/run/azlin`
 /// itself stays root's (0755), so s3d cannot replace node.toml, the ESP mount points or the log
 /// ring with a symlink. init reads what s3d leaves there only through `util::safe_fs`.
-pub const S3D_DIRS: [&str; 6] = [
+pub const S3D_DIRS: [&str; 4] = [
     crate::s3d::upgrade::NEXT_DIR,
     crate::s3d::disks::REQUEST_DIR,
     crate::s3d::admin::CONFIG_DIR,
-    S3D_HOME,
-    LOGSHIP_DIR,
     // The block's peers for the node firewall.
     firewall::PEERS_DIR,
 ];
@@ -119,32 +123,43 @@ pub fn make_dir(path: &str, uid: u32, mode: u32) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
-fn prepare_run_dirs() {
-    if let Err(e) = make_dir(RUN_DIR, 0, 0o755) {
-        initwarn!("{RUN_DIR}: {e}");
-    }
-    // root's, so s3d reads the disks' readings but cannot forge them
-    if let Err(e) = make_dir(crate::s3d::health::HEALTH_DIR, 0, 0o755) {
-        initwarn!("{}: {e}", crate::s3d::health::HEALTH_DIR);
-    }
-    for d in S3D_DIRS {
-        if let Err(e) = make_dir(d, supervisor::S3D_UID, 0o700) {
+/// The directories whose content only init changes: s3d and logship read them, and a mount goes below
+/// some of them.
+const ROOTS_DIRS: [&str; 5] = [
+    RUN_DIR,
+    // the ring, which its writer may not have made yet
+    crate::contract::files::LOG_RING,
+    // s3d reads the disks' readings and cannot forge them
+    crate::s3d::health::HEALTH_DIR,
+    // the rings on the data disks, for logship
+    crate::contract::files::DISK_RINGS,
+    // the data disks and the metadata SSD: it is there before s3d names it in its locks, also when the
+    // node has no disk yet
+    disks::DATA_ROOT,
+];
+
+/// Makes the folders of [`ROOTS_DIRS`], [`S3D_DIRS`] and logship, each with its owner. A folder that
+/// cannot be made is said: the program that names it in its locks does not start then.
+pub fn prepare_run_dirs() {
+    let roots = ROOTS_DIRS.map(|d| (d, 0, 0o755));
+    let s3ds = S3D_DIRS.map(|d| (d, supervisor::S3D_UID, 0o700));
+    let logships = [(LOGSHIP_DIR, supervisor::LOGSHIP_UID, 0o700)];
+    for (d, uid, mode) in roots.into_iter().chain(s3ds).chain(logships) {
+        if let Err(e) = make_dir(d, uid, mode) {
             initwarn!("{d}: {e}");
         }
     }
 }
 
-/// Writes `/run/azlin/node.toml` for s3d and logship. It is written atomically with mode 0600, so
-/// only root can read it while it is incomplete, and then it is given to s3d's user, read-only
-/// (0400).
+/// Writes `/run/azlin/node.toml`, init's copy, which each start of s3d and logship reads through init.
 fn install_node_toml(text: &str) -> std::io::Result<()> {
-    install_node_toml_as(NODE_TOML, text, S3D_OWNER)
+    install_node_toml_as(NODE_TOML, text, ROOT)
 }
 
-/// s3d's user and group (they are the same number): who owns node.toml in `/run/azlin`.
-const S3D_OWNER: (u32, u32) = (supervisor::S3D_UID, supervisor::S3D_UID);
+/// Root's user and group.
+const ROOT: (u32, u32) = (0, 0);
 
-/// [`install_node_toml`] for the file `path`, given to `owner` (user, group).
+/// [`install_node_toml`] for the file `path`, which belongs to `owner` (user, group).
 pub(crate) fn install_node_toml_as(
     path: &str,
     text: &str,
@@ -152,15 +167,14 @@ pub(crate) fn install_node_toml_as(
 ) -> std::io::Result<()> {
     crate::util::durable::DurableFile::secret(std::path::Path::new(path))
         .replace(text.as_bytes())?;
-    hand_to_s3d(path, owner)
+    keep_for_init(path, owner)
 }
 
-/// Gives the node.toml at `path` to s3d's user and group `owner`, read-only (0400): s3d and
-/// logship read it, and neither can change it - a change goes through init
-/// ([`config::answer_node_toml_changes`]). The one place that says who owns node.toml and with
-/// which mode: the install at boot and the rewrite for a change s3d asked for both end here (the
-/// image passes [`S3D_OWNER`]; a test passes its own).
-pub(crate) fn hand_to_s3d(path: &str, owner: (u32, u32)) -> std::io::Result<()> {
+/// Makes the node.toml at `path` a file that `owner` alone reads (0400). It holds the seed of the node,
+/// the token of the control database and the one of the log, and no other program needs all three. A
+/// change goes through init ([`config::answer_node_toml_changes`]). The install at boot and the rewrite
+/// for a change both end here (the image passes [`ROOT`]; a test passes its own user).
+pub(crate) fn keep_for_init(path: &str, owner: (u32, u32)) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     sys::chown(path, owner.0, owner.1)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400))
@@ -181,7 +195,8 @@ pub struct EarlyMount {
     pub data: &'static str,
 }
 
-/// What init mounts first, in this order. The flags are joined with `union`, because `|` on
+/// What init mounts first, in this order. A program starts from the image alone: what somebody writes
+/// into `/run`, `/tmp` or `/dev/shm` does not start. The flags are joined with `union`, because `|` on
 /// rustix's flag types is not available in a constant.
 pub const EARLY_MOUNTS: [EarlyMount; 6] = [
     EarlyMount {
@@ -213,21 +228,27 @@ pub const EARLY_MOUNTS: [EarlyMount; 6] = [
         source: "tmpfs",
         target: "/run",
         fstype: "tmpfs",
-        flags: MountFlags::NOSUID.union(MountFlags::NODEV),
+        flags: MountFlags::NOSUID
+            .union(MountFlags::NOEXEC)
+            .union(MountFlags::NODEV),
         data: "mode=0755",
     },
     EarlyMount {
         source: "tmpfs",
         target: "/tmp",
         fstype: "tmpfs",
-        flags: MountFlags::NOSUID.union(MountFlags::NODEV),
+        flags: MountFlags::NOSUID
+            .union(MountFlags::NOEXEC)
+            .union(MountFlags::NODEV),
         data: "mode=1777",
     },
     EarlyMount {
         source: "tmpfs",
         target: "/dev/shm",
         fstype: "tmpfs",
-        flags: MountFlags::NOSUID.union(MountFlags::NODEV),
+        flags: MountFlags::NOSUID
+            .union(MountFlags::NOEXEC)
+            .union(MountFlags::NODEV),
         data: "mode=1777",
     },
 ];
@@ -280,8 +301,9 @@ pub const SYSCTLS: [(&str, &str); 25] = [
     ("net.ipv4.tcp_rmem", "4096 262144 16777216"),
     ("net.ipv4.tcp_wmem", "4096 262144 16777216"),
     ("net.ipv4.tcp_notsent_lowat", "131072"),
-    // Ports below 1024 need CAP_NET_BIND_SERVICE, which only s3d gets.
-    ("net.ipv4.ip_unprivileged_port_start", "1024"),
+    // s3d opens 443 and 80 as an ordinary user: with the capability for it, it could do more than that.
+    // Ports below 80 stay root's, and its locks name the ports it opens (`locks`).
+    ("net.ipv4.ip_unprivileged_port_start", "80"),
     // Reboot 10 s after a kernel panic.
     ("kernel.panic", "10"),
     // An oops leaves a half-dead kernel serving. Panic and reboot instead; a new release that
@@ -903,12 +925,15 @@ pub fn main(args: &[String]) {
     // node.toml, and neither ever stops the boot: a failure is logged and tried again.
     let mut extras = netx::NetExtras::boot(node);
 
-    // node.toml for s3d and logship, even one that does not parse, so logship can still report.
+    // init's copy of node.toml, even of one that does not parse: logship's part is read all the same.
     let have_text = !cfg.text.trim().is_empty();
     if have_text {
         if let Err(e) = install_node_toml(&cfg.text) {
-            initwarn!("{NODE_TOML}: {e}: s3d and logship cannot read their configuration");
+            initwarn!("{NODE_TOML}: {e}: s3d and logship cannot get their settings");
         }
+    }
+    if node.is_some_and(|n| n.logs.is_none()) {
+        initwarn!("logs-share-the-token: node.toml has no [logs]: logship holds the token of the control database, and whoever takes logship over can do what the node can do there");
     }
     // logship starts before SNTP and the disks, so the logs ship as soon as the network and the
     // token allow.
@@ -1004,6 +1029,16 @@ pub fn main(args: &[String]) {
         } else {
             timeout.min(Duration::from_millis(500))
         };
+        // a child closes its locks within milliseconds, and serves when init has looked at it
+        let timeout = if [s3d.as_ref(), logship.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(supervisor::Supervisor::is_locking)
+        {
+            Duration::ZERO
+        } else {
+            timeout
+        };
         // the gate of s3d's start is asked four times a second
         let timeout = if s3d.is_none() && node.is_some() {
             timeout.min(Duration::from_millis(250))
@@ -1018,6 +1053,11 @@ pub fn main(args: &[String]) {
                 }
             }
             Ok(Request::Child) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                // a child that says its locks are closed gets its sockets; before the reaping, so that
+                // no other process can have its number yet
+                for s in [s3d.as_mut(), logship.as_mut()].into_iter().flatten() {
+                    s.look();
+                }
                 // the answer of the job on the disk worker, if it is there
                 match jobs.poll() {
                     Some(Reply::Handoff(version, Ok(()))) => {
@@ -1051,9 +1091,14 @@ pub fn main(args: &[String]) {
                     // a rollback that stays is asked for again after
                     // `contract::exit::ROLLBACK_RECHECK` (counted from the ask: `upgrade` holds
                     // when it was made)
+                    // node.toml is another one: logship's part of it may be too
+                    Some(Reply::Changes) => {
+                        if let Some(l) = logship.as_mut() {
+                            l.renew();
+                        }
+                    }
                     Some(
                         Reply::Rollback(None)
-                        | Reply::Changes
                         | Reply::Requests
                         | Reply::Formatted
                         | Reply::Reconciled,

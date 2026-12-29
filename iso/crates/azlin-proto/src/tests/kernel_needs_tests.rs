@@ -75,6 +75,19 @@ fn the_fragments_hold_every_need() {
     }
 }
 
+/// Landlock works only when it is in the list of security modules that the kernel starts, whatever
+/// `CONFIG_SECURITY_LANDLOCK` says.
+#[test]
+fn the_kernel_starts_landlock() {
+    for arch in ["x86", "arm64"] {
+        assert_eq!(
+            value_of(&merged(arch), "LSM"),
+            Some("\"landlock\""),
+            "{arch}"
+        );
+    }
+}
+
 /// (b) A built `.config` is judged by `missing`, which the harness calls after the kernel build.
 #[test]
 fn a_built_config_is_judged_by_the_needs() {

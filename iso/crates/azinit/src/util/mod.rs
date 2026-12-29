@@ -11,6 +11,7 @@ pub mod http;
 pub mod ioclass;
 pub mod logging;
 pub mod logrec;
+pub mod native_sockets;
 pub mod panics;
 pub mod present;
 pub mod safe_fs;

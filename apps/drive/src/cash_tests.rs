@@ -113,8 +113,8 @@ fn the_buyers_copy_says_what_was_bought_the_amount_and_the_checkout_and_holds_th
         "EUR 11.88",
         "eleven euros and eighty-eight cents",
         CHECKOUT,
-        "Keep this; AzDrive picks up your drive once the money arrived.",
-        "daily",
+        "Keep this page. AzDrive adds your drive once the money has arrived.",
+        "once a day",
         "Enter code",
     ] {
         assert!(text.contains(said), "{said:?} is not on the copy:\n{text}");

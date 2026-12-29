@@ -2115,6 +2115,7 @@ pub(crate) fn spawn(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, j
                 job: Some(job),
                 inflight,
                 keyrings: s.keyrings.clone(),
+                voice: azul_appkit::l10n::Voice::here(),
             }),
             app.clone(),
             jobs::job_thread,

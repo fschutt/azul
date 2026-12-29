@@ -6,7 +6,6 @@ members = [
     "crates/azlin-tax",
     "crates/azinit",
     "crates/azctl",
-    "crates/azlin-client",
     "crates/azlin-pair",
     "crates/azlin-registry",
     "crates/azlin-metabatch",
@@ -73,6 +72,17 @@ azlin-mesh = { path = "../libs/mesh" }
 azlin-seams = { path = "../libs/seams" }
 azlin-regbase = { path = "../libs/regbase" }
 azlin-creds = { path = "../libs/creds" }
+# The protocol azlin/1 between a storage server and its clients: the fields of each question and answer, and what they speak of
+# (packs, the heads of a space, an answer that can say "not known").
+azlin-wire = { path = "../libs/wire" }
+azlin-client = { path = "../libs/storage-client" }
+azlin-content = { path = "../libs/content" }
+azlin-sync-node = { path = "../libs/sync-node" }
+azlin-known = { path = "../libs/known" }
+# A file whose name comes from somebody else, a program that is started, the filter of system calls.
+azlin-beneath = { path = "../libs/beneath" }
+azlin-run-program = { path = "../libs/run-program" }
+azlin-syscalls = { path = "../libs/syscalls" }
 # W1-SCAF: azlin-registry and others write `zeroize = { workspace = true }` (azlin-proto still names its own line)
 zeroize = "1"
 # What the apps and the services say to each other (serde only).
@@ -98,6 +108,8 @@ http-body-util = "0.1"
 bytes = "1.10"
 futures = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json", "stream", "http2", "charset"] }
+# QUIC, for azlin/1. The cryptography is aws-lc-rs as everywhere here (deny.toml bans ring).
+noq = { version = "=1.7.0", default-features = false, features = ["aws-lc-rs", "runtime-tokio", "rustls"] }
 
 # S3 and consensus
 s3s = "=0.17.0"

@@ -349,5 +349,8 @@ fn x_delta_money7_7_a_look_that_keeps_failing_is_said_once_with_the_sixth_try_in
     assert_eq!(said.get("drive"), Some(&Arg::from("Work")));
     assert_eq!(said.get("tries"), Some(&Arg::Int(6)));
     assert_eq!(said.get("why"), Some(&Arg::from("the disk is full")));
-    assert!(crate::l10n::EN.contains("azdrive-period-not-bought = The next month of"));
+    for words in [crate::l10n::EN, crate::l10n::DE] {
+        let line = words.lines().find(|line| line.starts_with("azdrive-period-not-bought = ")).expect("its words");
+        assert!(["{ $drive }", "{ $tries }", "{ $why }"].iter().all(|name| line.contains(name)), "{line}");
+    }
 }

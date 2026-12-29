@@ -14,7 +14,7 @@
 //! - [`formatter::formatted`] gives a text to `rustfmt` or `gofmt`, in a folder of ours.
 //! - [`start::Before`] is for a fetch or a switch to another branch that the person asks for: the git of the person runs then, after a look at the settings.
 //! - [`repositories_by_content`] is for a sync: git takes a folder for a repository by what it holds, whatever its name is. [`carried::carried`] says what of
-//!   such a repository a sync brings to this computer: its data, and never its settings and hooks.
+//!   such a repository comes to this computer: its data, and never its settings and hooks. A sync and a copy ask it through [`incoming`].
 //!
 //! Nothing here opens a connection. The gate `libs/srcgate/tests/foreign_folder_gate.rs` refuses `gix::open`, the program git and `rustfmt` in
 //! the other crates.
@@ -34,6 +34,7 @@ pub mod changes;
 pub mod formatter;
 #[cfg(any(test, feature = "testing"))]
 pub mod hostile;
+pub mod incoming;
 pub mod own;
 #[cfg(feature = "changes")]
 pub mod person;

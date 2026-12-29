@@ -64,8 +64,8 @@ fn kmsg(line: &str) {
 }
 
 /// `panic-<run>.txt` in the ring's boot directory `dir` (`<ring root>/<boot>`), synced. On a data disk
-/// the ring is in a tree s3d owns (`.azlin-log` is s3d's to rename): a write by path made root create
-/// the file wherever a link s3d put there led. The root and the boot directory are opened through a
+/// the ring lies beside the files of s3d, which on a disk of an earlier release could rename
+/// `.azlin-log`: a write by path made root create the file wherever a link s3d put there led. The root and the boot directory are opened through a
 /// handle that follows no link, and the file is made in it, a new one with whatever was there
 /// unlinked (X-DELTA-NODE-INIT-20; `ring::report_panics` reads it back the same way).
 fn write_panic_file(dir: &std::path::Path, run: u32, msg: &[u8]) -> std::io::Result<()> {

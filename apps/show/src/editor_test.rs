@@ -94,6 +94,10 @@ fn undo_is_the_texts_while_the_newest_step_is_typing_and_the_decks_after_a_size(
     assert!(ed.newest_text().is_some());
     ed.grow_text(4.0);
     assert!(ed.newest_text().is_none(), "the size is a step of the deck: Undo takes it back first");
+    let mut moved = with_text(&state, "New");
+    moved.caret_byte = 1;
+    assert!(!ed.type_text(moved));
+    assert!(ed.newest_text().is_none(), "a caret that moves is no step: Undo still takes the size back first");
     assert!(ed.type_text(with_text(&state, "Newer")));
     assert!(ed.newest_text().is_some());
     ed.stop_editing();

@@ -25,7 +25,7 @@ fn the_start_of_a_day_is_what_compaction_computed() {
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn unix_now_is_the_clock_the_copies_read() {
-    // azinit/src/util/mod.rs (without the dev offset), azinit/src/init/sys.rs, azlin-client
+    // azinit/src/util/mod.rs (without the dev offset), azinit/src/init/sys.rs
     let by_hand = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

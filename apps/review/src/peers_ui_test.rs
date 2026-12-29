@@ -10,7 +10,7 @@ use azul_review_link::{
 };
 
 use super::*;
-use crate::{companion_io::Loaded, lib_test::app_with_file, peers::Project};
+use crate::{companion_io::Loaded, lib_test::{app_with_file, file_named}, peers::Project};
 
 fn nodes(dom: &Dom) -> Vec<&Dom> {
     let mut out = vec![dom];
@@ -27,6 +27,9 @@ fn has(doms: &[Dom], id: &str) -> bool {
 fn texts(doms: &[Dom]) -> Vec<String> {
     doms.iter().flat_map(nodes).filter_map(|n| n.root.node_type.get_text().into_option()).map(|t| t.as_str().to_string()).collect()
 }
+
+/// Where Anna's workspace is on their own computer: another person may see its name, not the way to it.
+const FOLDER: &str = "/home/anna/work/for-a-customer/parser";
 
 /// This window, and Ben's session on the same network.
 struct Pair {
@@ -47,7 +50,7 @@ fn pair() -> Pair {
     let (here, there) = (MockDiscovery::new(), MockDiscovery::new());
     here.appear(Nearby::from_announcement(&MockNet::key("ben"), &text("Desk", "Ben"), Vec::new()));
     there.appear(Nearby::from_announcement(&MockNet::key("anna"), &text("Mac", "Anna"), Vec::new()));
-    let s = app_with_file();
+    let s = AppState::create(FOLDER.into(), vec![file_named("f.rs")], RefAny::new(0u8), std::path::PathBuf::new());
     {
         let mut g = s.peers.borrow_mut();
         g.apply_loaded(Loaded { text: None, problem: None });
@@ -186,7 +189,9 @@ fn a_board_goes_out_when_there_is_one_and_comes_in_as_a_copy_with_its_sender_in_
     assert!(has(&p.bars(), "send-board"));
     let (name, request) = crate::whiteboard_plug::board_to_send(&p.s).expect("a board");
     let bytes = document(&request.data, &request.meta, &Pictures::Embedded).text.into_bytes();
-    assert!(!String::from_utf8_lossy(&bytes).contains(&p.s.root.display().to_string()), "nothing says where the folder is");
+    let sent = String::from_utf8_lossy(&bytes).into_owned();
+    assert!(sent.contains("\"parser\""), "the name of the folder is in it: {sent}");
+    assert!(!sent.contains("/home/anna") && !sent.contains("for-a-customer"), "nothing says where the folder is: {sent}");
 
     // the same document comes from Ben
     let now = p.now;

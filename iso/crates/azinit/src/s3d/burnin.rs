@@ -1120,7 +1120,7 @@ fn fs_space(dir: &Path) -> io::Result<(u64, u64)> {
     let total = super::store::disk_total(dir).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,
-            "this system has no statvfs and AZLIN_DISK_TOTAL is not set",
+            "this system has no statvfs, and node.toml [dev] disk_total_bytes is not set",
         )
     })?;
     let used = super::store::dir_size(dir);

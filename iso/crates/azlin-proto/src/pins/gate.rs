@@ -610,13 +610,13 @@ mod tests {
                 .map(|f| f.rel)
                 .collect()
         };
-        let package = rels("iso/crates/azlin-client");
-        let src = rels("iso/crates/azlin-client/src");
+        let package = rels("iso/crates/azlin-pair");
+        let src = rels("iso/crates/azlin-pair/src");
         assert!(package.is_superset(&src) && !src.is_empty());
         assert!(
             package
                 .iter()
-                .any(|r| r.starts_with("iso/crates/azlin-client/examples/")),
+                .any(|r| r.starts_with("iso/crates/azlin-pair/examples/")),
             "{package:?}"
         );
         let all = rels("iso/crates");

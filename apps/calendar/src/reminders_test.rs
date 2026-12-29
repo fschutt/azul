@@ -352,10 +352,15 @@ fn a_reminder_counts_as_told_only_where_somebody_rang_it() {
 
 #[test]
 fn a_reminder_of_any_length_is_no_crash() {
+    // no file gives an event such a day (`Event::check`): the reminders still do not reckon past the end of the dates
+    let on = |mut e: Event, date: NaiveDate| {
+        (e.date, e.last_day) = (date, date);
+        e
+    };
     let events = [
         event(1, "Late", day(2026, 9, 30), 9, Some(u32::MAX)),
-        event(2, "First day", NaiveDate::MIN, 9, Some(1440)),
-        event(3, "Last day", NaiveDate::MAX, 9, Some(1440)),
+        on(event(2, "First day", day(1, 1, 1), 9, Some(1440)), NaiveDate::MIN),
+        on(event(3, "Last day", day(9999, 12, 31), 9, Some(1440)), NaiveDate::MAX),
     ];
     assert!(Ring::of(&events[1], NaiveDate::MIN, &Utc).is_none(), "no day before the first");
     let _ = Ring::of(&events[2], NaiveDate::MAX, &Utc);

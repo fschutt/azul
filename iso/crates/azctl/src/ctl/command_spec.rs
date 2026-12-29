@@ -311,7 +311,6 @@ pub const COMMANDS: &[CommandSpec] = &[
     local("test overflow"),
     local("test providers"),
     local("test cli"),
-    local("test client"),
     local("test kernel"),
     #[cfg(feature = "dev")] // as the command itself: AzCtl for a customer has no simulation in it
     local("test sim"),

@@ -21,6 +21,15 @@ pub const UNDO_DEPTH: usize = 100;
 /// How far a paste moves its copy from the original, slide units.
 pub const PASTE_OFFSET: f32 = 20.0;
 
+/// The step of the deck's history that the text in edit has made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Typed {
+    /// None: the text is what it was when its box was entered.
+    Nothing,
+    /// The newest one was made when [`Editor::steps`] stood at this number.
+    At(u64),
+}
+
 /// An editing session.
 #[derive(Debug, Clone)]
 pub struct Editor {
@@ -52,8 +61,8 @@ pub struct Editor {
     /// Counts the changes of the deck and the steps through its history that do not come from the flow view: the flow view
     /// (`flow_view::FlowSession`) asks it whether its own undo steps are still the newest ones.
     pub steps: u64,
-    /// [`Self::steps`] when the text that is edited was last reported.
-    text_step: u64,
+    /// Whether the text that is edited has a step in the deck's history.
+    typed: Typed,
     /// The title the deck has since it became a version of its own ([`Self::part_as`]), until the person gives it another.
     parted: Option<String>,
 }
@@ -82,7 +91,7 @@ impl Editor {
             paste_count: 0,
             history: UndoHistory::new("Open").with_limit(UNDO_DEPTH),
             steps: 0,
-            text_step: 0,
+            typed: Typed::Nothing,
             parted: None,
         }
     }
@@ -146,9 +155,9 @@ impl Editor {
             if let Some(body) = self.edited_body_mut() {
                 let _ = crate::text::set_from_rich(body, &state.doc);
             }
+            self.typed = Typed::At(self.steps);
         }
         self.text = Some(state);
-        self.text_step = self.steps;
         changed
     }
 
@@ -156,7 +165,7 @@ impl Editor {
     /// step of the deck, and Undo takes that back first.
     #[must_use]
     pub fn newest_text(&self) -> Option<&RichTextEditorState> {
-        self.text.as_ref().filter(|_| self.editing.is_some() && self.text_step == self.steps)
+        self.text.as_ref().filter(|_| self.editing.is_some() && self.typed == Typed::At(self.steps))
     }
 
     #[must_use]
@@ -499,6 +508,7 @@ impl Editor {
     fn start_editing(&mut self, id: u64) {
         self.history.seal();
         self.editing = Some(id);
+        self.typed = Typed::Nothing;
         self.text = self.edited_body_mut().map(|body| crate::text::state_for(body, id, None));
     }
 
