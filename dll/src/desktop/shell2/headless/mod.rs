@@ -12677,6 +12677,10 @@ mod tests {
     // Permission-bearing node subscription under its own node id (`tests/permission_probe.rs`).
     mod permission_probe;
 
+    // A Linux window draws its own menu bar, on GNOME too (`tests/a_window_on_gnome_shows_its_menu_bar.rs`).
+    #[cfg(target_os = "linux")]
+    mod a_window_on_gnome_shows_its_menu_bar;
+
     // Native command keystroke dispatch (`tests/shortcut_keys.rs`).
     mod shortcut_keys;
 

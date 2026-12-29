@@ -17,6 +17,11 @@ edition = "2021"
 resolver = "2"
 autoexamples = false
 
+# `#[cfg(feature = "...")]` with a name that `[features]` does not have switches code off for good: that is an error here.
+# A cfg that comes from the compiler's command line is named in `check-cfg` (see layout/Cargo.toml).
+[lints.rust]
+unexpected_cfgs = "deny"
+
 [dependencies]
 # `azul_css::codegen` comes with the feature `codegen` below, its parser with `css_parser`.
 azul-css                = { version = "0.0.24", path = "../css", default-features = false }

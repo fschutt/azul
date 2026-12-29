@@ -24,6 +24,7 @@ Usage (from the azul repository, with the QA build of AzChat; scripts/ci/azchat_
 
     python3 scripts/azchat_p2p_proof.py --bin demo-out/apps/AzChat-e2e-linux [--out <dir>] [--debug-port 8781] [--timeout 240]
 
+AzChat has to be a test build (`--features test-hooks`, which the QA build has): the build for users ignores AZCHAT_IDENTITY_FILE.
 `pip install cryptography` lets the stand-in check the signatures; without it nothing is checked and the stand-in says so.
 """
 
@@ -43,6 +44,7 @@ import meet_standin  # noqa: E402
 from azlin_e2e import Failure  # noqa: E402
 
 P = "#__azchat_"
+TEST_BUILD = b"AZLIN-BUILD-MARKER:test-hooks"
 SIZE = "1280x800"
 
 
@@ -106,6 +108,9 @@ def standin_peers(url, room):
 
 def body(args, logs, out):
     binary = e2e.find_binary("AzChat", args.bin, "AZCHAT_BIN")
+    with open(binary, "rb") as program:
+        if TEST_BUILD not in program.read():
+            raise Failure("%s is no test build, so it ignores AZCHAT_IDENTITY_FILE: cargo build -p azlin-chat --features test-hooks" % binary)
     server, url = meet_standin.start(0, 120, os.path.join(logs, "standin.jsonl"), "127.0.0.1")
     service = server.service
     service.chat_over_peers = True

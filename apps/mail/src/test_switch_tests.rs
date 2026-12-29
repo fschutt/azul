@@ -3,7 +3,7 @@
 //! test-hooks`). A shipped AzMail takes neither - the certificate in particular would make the
 //! IMAP connection of a user's mail accept a stranger's server.
 
-use crate::{test_ca, test_ca_in, test_secret, test_secret_in};
+use crate::{args::MailArgs, dns_servers_of, test_ca, test_ca_in, test_secret, test_secret_in};
 
 /// The environment `pairs` describe.
 fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
@@ -112,6 +112,20 @@ fn this_shipped_process_takes_nothing_from_its_environment() {
         ca.is_none(),
         "a shipped AzMail trusted a certificate a variable named"
     );
+}
+
+/// Which name servers say whether a mail is signed is typed by a person: a variable, which another program or a shell profile can
+/// set, does not name them.
+#[test]
+fn the_name_servers_come_from_the_switch_and_not_from_a_variable() {
+    std::env::set_var("AZMAIL_DNS_SERVERS", "203.0.113.9");
+    let plain = dns_servers_of(&MailArgs::default());
+    std::env::remove_var("AZMAIL_DNS_SERVERS");
+    assert_eq!(plain, None);
+    let typed = MailArgs { dns_servers: Some(String::from("192.168.1.1")), ..MailArgs::default() };
+    assert_eq!(dns_servers_of(&typed).as_deref(), Some("192.168.1.1"));
+    let blank = MailArgs { dns_servers: Some(String::from("  ")), ..MailArgs::default() };
+    assert_eq!(dns_servers_of(&blank), None);
 }
 
 /// X-TESTFIX-AZUL2-4: the keyring AzMail's tests reach - `azlin_keyring`, the one place - is a map
