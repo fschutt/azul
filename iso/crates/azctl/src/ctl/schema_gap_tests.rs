@@ -98,10 +98,11 @@ fn x_ar3_n6_the_sealing_key_guard_is_not_off_on_a_database_without_generations()
             ),
         )
         .await;
+        crate::ctl::faulty_db_tests::sign_rows(&ctl).await;
         let block = ctl.block_by_name("b1").await.expect("the block row");
         ctl.check_sealing_key(&block)
             .await
-            .expect("setup: a fresh install holds no generation yet, the row's key is taken");
+            .expect("setup: the row's key is taken");
         run(&ctl, "drop table master_generations").await;
         let e = refused(
             ctl.check_sealing_key(&block).await,
@@ -393,7 +394,6 @@ fn x_ar3_n6_the_restore_count_reads_a_table_the_target_lacks_as_holding_no_rows(
         format: "azlin-export".into(),
         env: "trial".into(),
         made_at: 0,
-        schema: Vec::new(),
         tables: names
             .iter()
             .map(|n| TableDump::new(n, vec!["id".into()], &[]))

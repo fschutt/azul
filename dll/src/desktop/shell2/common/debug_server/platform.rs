@@ -268,6 +268,31 @@ pub fn debug_server_address() -> azul_css::OptionString {
 
 // HTTP Server
 
+/// What a browser may do with an answer of this server.
+///
+/// The page shows names and texts of a project that somebody else may have made, and whoever holds its cookie reads and writes the
+/// person's project. So the browser runs the files of the page and no script that stands in its text (`script-src 'self'`), and the page
+/// loads nothing from the internet and sends nothing there. The smoke tests of `scripts/debugger-ui` serve the page with the same line.
+#[cfg(feature = "std")]
+pub(super) const PAGE_POLICY: &str = include_str!("../debugger/content-security-policy.txt");
+
+/// The head of an answer. `more` are further lines, each with its line end.
+#[cfg(feature = "std")]
+fn answer_head(status: &str, content_type: &str, more: &str, len: usize) -> String {
+    format!(
+        "HTTP/1.0 {status}\r\nContent-Type: {content_type}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: \
+         nosniff\r\nCross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\n{more}Content-Length: \
+         {len}\r\nConnection: close\r\n\r\n",
+        PAGE_POLICY.trim()
+    )
+}
+
+/// Answers with `body`: every answer but the redirect and the "too many connections" goes through here.
+#[cfg(feature = "std")]
+fn answer(stream: &mut std::net::TcpStream, status: &str, content_type: &str, more: &str, body: &[u8]) {
+    serve_response(stream, &answer_head(status, content_type, more, body.len()), body);
+}
+
 #[cfg(feature = "std")]
 fn serve_response(stream: &mut std::net::TcpStream, header: &str, body: &[u8]) {
     use std::io::{Read, Write};
@@ -393,13 +418,7 @@ fn handle_http_connection(
             return;
         }
         Access::Refuse(why) => {
-            let header = format!(
-                "HTTP/1.0 403 Forbidden\r\nContent-Type: text/plain; \
-                 charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: \
-                 {}\r\nConnection: close\r\n\r\n",
-                why.len()
-            );
-            serve_response(stream, &header, why.as_bytes());
+            answer(stream, "403 Forbidden", "text/plain; charset=utf-8", "Cache-Control: no-store\r\n", why.as_bytes());
             return;
         }
     }
@@ -407,31 +426,17 @@ fn handle_http_connection(
     // Route: GET /startup -> startup timeline (AZ_STARTUP=1) as JSON
     if method == "GET" && path == "/startup" {
         let body = startup.to_json();
-        let header = format!(
-            "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        serve_response(stream, &header, body.as_bytes());
+        answer(stream, "200 OK", "application/json", "Cache-Control: no-store\r\n", body.as_bytes());
         return;
     }
 
     // Route: GET /material-icons.ttf -> serve embedded Material Icons font
     if method == "GET" && path == "/material-icons.ttf" {
         if let Some(font_bytes) = crate::desktop::material_icons::get_material_icons_font_bytes() {
-            let header = format!(
-                "HTTP/1.0 200 OK\r\nContent-Type: font/ttf\r\nCache-Control: public, \
-                 max-age=31536000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                font_bytes.len()
-            );
-            serve_response(stream, &header, font_bytes);
+            answer(stream, "200 OK", "font/ttf", "Cache-Control: public, max-age=31536000\r\n", font_bytes);
         } else {
             let body = b"Material Icons font not available (icons feature not enabled)";
-            let header = format!(
-                "HTTP/1.0 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: \
-                 {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            serve_response(stream, &header, body);
+            answer(stream, "404 Not Found", "text/plain", "", body);
         }
         return;
     }
@@ -440,13 +445,7 @@ fn handle_http_connection(
     if method == "GET" && path == "/debugger-project.js" {
         static DEBUGGER_PROJECT_JS_BR: &[u8] =
             include_bytes!(concat!(env!("OUT_DIR"), "/debugger-project.js.br"));
-        let header = format!(
-            "HTTP/1.0 200 OK\r\nContent-Type: application/javascript; \
-             charset=utf-8\r\nContent-Encoding: br\r\nContent-Length: {}\r\nConnection: \
-             close\r\n\r\n",
-            DEBUGGER_PROJECT_JS_BR.len()
-        );
-        serve_response(stream, &header, DEBUGGER_PROJECT_JS_BR);
+        answer(stream, "200 OK", "application/javascript; charset=utf-8", "Content-Encoding: br\r\n", DEBUGGER_PROJECT_JS_BR);
         return;
     }
 
@@ -462,59 +461,31 @@ fn handle_http_connection(
 
     // Route: GET /debugger.css -> serve brotli-compressed CSS
     if method == "GET" && path == "/debugger.css" {
-        let header = format!(
-            "HTTP/1.0 200 OK\r\nContent-Type: text/css; charset=utf-8\r\nContent-Encoding: \
-             br\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            DEBUGGER_CSS_BR.len()
-        );
-        serve_response(stream, &header, DEBUGGER_CSS_BR);
+        answer(stream, "200 OK", "text/css; charset=utf-8", "Content-Encoding: br\r\n", DEBUGGER_CSS_BR);
         return;
     }
 
     // Route: GET /debugger.js -> serve brotli-compressed JS
     if method == "GET" && path == "/debugger.js" {
-        let header = format!(
-            "HTTP/1.0 200 OK\r\nContent-Type: application/javascript; \
-             charset=utf-8\r\nContent-Encoding: br\r\nContent-Length: {}\r\nConnection: \
-             close\r\n\r\n",
-            DEBUGGER_JS_BR.len()
-        );
-        serve_response(stream, &header, DEBUGGER_JS_BR);
+        answer(stream, "200 OK", "application/javascript; charset=utf-8", "Content-Encoding: br\r\n", DEBUGGER_JS_BR);
         return;
     }
 
     // Route: GET /debugger-dnd.js -> builder drag and drop (AzBuilder)
     if method == "GET" && path == "/debugger-dnd.js" {
-        let header = format!(
-            "HTTP/1.0 200 OK\r\nContent-Type: application/javascript; \
-             charset=utf-8\r\nContent-Encoding: br\r\nContent-Length: {}\r\nConnection: \
-             close\r\n\r\n",
-            DEBUGGER_DND_JS_BR.len()
-        );
-        serve_response(stream, &header, DEBUGGER_DND_JS_BR);
+        answer(stream, "200 OK", "application/javascript; charset=utf-8", "Content-Encoding: br\r\n", DEBUGGER_DND_JS_BR);
         return;
     }
 
     // Route: GET /debugger-export.js -> builder quick export dialogs
     if method == "GET" && path == "/debugger-export.js" {
-        let header = format!(
-            "HTTP/1.0 200 OK\r\nContent-Type: application/javascript; \
-             charset=utf-8\r\nContent-Encoding: br\r\nContent-Length: {}\r\nConnection: \
-             close\r\n\r\n",
-            DEBUGGER_EXPORT_JS_BR.len()
-        );
-        serve_response(stream, &header, DEBUGGER_EXPORT_JS_BR);
+        answer(stream, "200 OK", "application/javascript; charset=utf-8", "Content-Encoding: br\r\n", DEBUGGER_EXPORT_JS_BR);
         return;
     }
 
     // Route: GET / -> serve brotli-compressed debugger HTML
     if method == "GET" && (path == "/" || path == "/index.html") {
-        let header = format!(
-            "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Encoding: \
-             br\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            DEBUGGER_HTML_BR.len()
-        );
-        serve_response(stream, &header, DEBUGGER_HTML_BR);
+        answer(stream, "200 OK", "text/html; charset=utf-8", "Content-Encoding: br\r\n", DEBUGGER_HTML_BR);
         return;
     }
 
@@ -598,12 +569,7 @@ fn handle_http_connection(
     };
 
     let body_bytes = response_json.as_bytes();
-    let header = format!(
-        "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: \
-         close\r\n\r\n",
-        body_bytes.len()
-    );
-    serve_response(stream, &header, body_bytes);
+    answer(stream, "200 OK", "application/json", "", body_bytes);
 }
 
 /// Compile a CSS source string into a standalone project for `lang` and stream
@@ -612,8 +578,6 @@ fn handle_http_connection(
 /// a useful message.
 #[cfg(feature = "std")]
 fn compile_and_send_zip(stream: &mut std::net::TcpStream, lang: &str, css_source: &str) {
-    use std::io::{Read, Write};
-
     use azul_css::codegen::{backend_for, supported_languages};
     use azul_layout::zip::{ZipFileEntry, ZipWriteConfig};
 
@@ -621,22 +585,7 @@ fn compile_and_send_zip(stream: &mut std::net::TcpStream, lang: &str, css_source
         Some(b) => b,
         None => {
             let body = format!("Unknown lang: {lang}. Supported: {}.", supported_languages());
-            let header = format!(
-                "HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: \
-                 {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            stream.set_nodelay(true).ok();
-            let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(body.as_bytes());
-            let _ = stream.flush();
-            let _ = stream.shutdown(std::net::Shutdown::Write);
-            let mut drain = [0u8; 64];
-            while let Ok(n) = stream.read(&mut drain) {
-                if n == 0 {
-                    break;
-                }
-            }
+            answer(stream, "400 Bad Request", "text/plain", "", body.as_bytes());
             return;
         }
     };
@@ -654,48 +603,13 @@ fn compile_and_send_zip(stream: &mut std::net::TcpStream, lang: &str, css_source
         Ok(b) => b,
         Err(e) => {
             let body = format!("ZIP write failed: {e:?}");
-            let header = format!(
-                "HTTP/1.0 500 Internal Server Error\r\nContent-Type: \
-                 text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            stream.set_nodelay(true).ok();
-            let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(body.as_bytes());
-            let _ = stream.flush();
-            let _ = stream.shutdown(std::net::Shutdown::Write);
-            let mut drain = [0u8; 64];
-            while let Ok(n) = stream.read(&mut drain) {
-                if n == 0 {
-                    break;
-                }
-            }
+            answer(stream, "500 Internal Server Error", "text/plain", "", body.as_bytes());
             return;
         }
     };
 
-    let header = format!(
-        "HTTP/1.0 200 OK\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; \
-         filename=\"azul-generated-{lang}.zip\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        zip_bytes.len()
-    );
-    stream.set_nodelay(true).ok();
-    if stream.write_all(header.as_bytes()).is_err() {
-        return;
-    }
-    for chunk in zip_bytes.chunks(8192) {
-        if stream.write_all(chunk).is_err() {
-            return;
-        }
-    }
-    let _ = stream.flush();
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    let mut drain = [0u8; 64];
-    while let Ok(n) = stream.read(&mut drain) {
-        if n == 0 {
-            break;
-        }
-    }
+    let more = format!("Content-Disposition: attachment; filename=\"azul-generated-{lang}.zip\"\r\n");
+    answer(stream, "200 OK", "application/zip", &more, &zip_bytes);
 }
 
 /// Registers a `DebugTimerData` polling timer on `window` when `AZ_DEBUG` or E2E mode is active.
@@ -823,3 +737,7 @@ pub fn install_e2e_host_hooks() {
         crate::desktop::loop_waker::wake,
     ));
 }
+
+#[cfg(all(test, feature = "std"))]
+#[path = "platform_test.rs"]
+mod tests;

@@ -182,7 +182,9 @@ pub fn run_tests_in_order(
 /// profile's `panic = "abort"` the process still ends, so run a corpus that
 /// hunts for panics with `--profile e2e-unwind`.
 fn run_caught(test: &E2eTest, layout: &LayoutSettings) -> E2eTestResult {
-    let run = std::panic::AssertUnwindSafe(|| run_e2e_test_with_settings(test, layout));
+    // The files are the repository's, or named by who runs the tool.
+    let settings = layout.clone().for_own_scenarios();
+    let run = std::panic::AssertUnwindSafe(|| run_e2e_test_with_settings(test, &settings));
     match std::panic::catch_unwind(run) {
         Ok(result) => result,
         Err(payload) => {

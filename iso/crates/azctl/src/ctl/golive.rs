@@ -128,7 +128,8 @@ pub async fn save_image_media(
     artifact: &str,
     dest: &Path,
 ) -> anyhow::Result<SavedMedia> {
-    let cached = super::image::media(ctl, image_slug, version, artifact).await?;
+    let image = super::image::checked(ctl, image_slug, version, super::image::Wanted::File).await?;
+    let cached = super::image::media(ctl, &image, artifact).await?;
     say!("{image_slug} {version}: {artifact} checked against its signed manifest");
     std::fs::copy(&cached, dest).map_err(|e| anyhow::anyhow!("{}: {e}", dest.display()))?;
     saved(dest)
@@ -325,8 +326,8 @@ pub async fn cert_enable(
 // ---- DNS -----------------------------------------------------------------------------------------------
 
 /// The DNS records made to match the control database (`lb sync`): its plan lists every record
-/// it would create, change or delete; the run does it. Without `yes` a terminal's person is asked
-/// before each delete (a window shows the plan and asks once instead).
+/// it would create, change or delete; the run does it. Without `yes` the person at the terminal sees
+/// that plan first and is asked once, as in the window: a new address in it sends customers there.
 pub async fn dns_sync(
     cfg: &CtlConfig,
     env: &str,
@@ -334,8 +335,19 @@ pub async fn dns_sync(
     dry_run: bool,
     yes: bool,
 ) -> anyhow::Result<Action> {
+    if !dry_run && !yes {
+        let plan = Box::pin(dns_sync(cfg, env, ctl, true, true)).await?;
+        for step in &plan.steps {
+            say!("{step}");
+        }
+        anyhow::ensure!(
+            plan.steps.is_empty()
+                || super::config::confirm("make these changes at the DNS provider?", false)?,
+            "cancelled"
+        );
+    }
     let api = super::providers::Api::new(cfg.clone(), env.to_string(), dry_run);
-    let plan = super::providers::lb_sync(&api, ctl, yes || dry_run)
+    let plan = super::providers::lb_sync(&api, ctl, true)
         .await
         .map_err(|err| api.halfway(err, "make the DNS records match again"))?;
     let logged = if dry_run {

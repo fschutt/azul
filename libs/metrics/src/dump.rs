@@ -15,6 +15,9 @@
 //! name and labels, so the reader can add a label of its own (the server's id) to everything it
 //! reads. A line that does not read is skipped and counted, never a failure. Reading the same dump
 //! twice changes nothing.
+//!
+//! The times in a dump are those of the server that wrote it. The reader compares them with its own clock and leaves out what is later by more
+//! than [`AHEAD_MAX`].
 
 use std::collections::BTreeMap;
 
@@ -22,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     limits::Limits,
-    model::{Key, Kind, Refusal, Time},
+    model::{Key, Kind, Refusal, Time, AHEAD_MAX},
     store::{Bucket, Store, TierId},
 };
 
@@ -94,6 +97,8 @@ pub struct Ingest {
     pub buckets: usize,
     /// Lines that did not read, or were refused.
     pub skipped: usize,
+    /// Of these, the lines whose time is later than our own clock ([`Refusal::InFuture`]).
+    pub ahead: usize,
     /// The dump says it stopped at the cap.
     pub truncated: bool,
     /// The newest time of any line that was read.
@@ -103,9 +108,11 @@ pub struct Ingest {
 }
 
 /// Reads a dump into `store`. Every key gets the labels in `extra` (a label of the same name in
-/// the dump is replaced).
-pub fn ingest(store: &mut Store, text: &str, extra: &[(&str, &str)]) -> Ingest {
+/// the dump is replaced). `now` is the clock of the reader.
+pub fn ingest(store: &mut Store, text: &str, extra: &[(&str, &str)], now: Time) -> Ingest {
     let mut out = Ingest::default();
+    store.set_clock(now);
+    let in_time = |t: Time| if t > now.saturating_add(AHEAD_MAX) { Err(Refusal::InFuture) } else { Ok(()) };
     let limits: Limits = store.limits.clone();
     for line in text.lines() {
         let line = line.trim();
@@ -127,6 +134,7 @@ pub fn ingest(store: &mut Store, text: &str, extra: &[(&str, &str)]) -> Ingest {
         let result = match row {
             Row::Point { t, n, l, k, v } => key_of(&n, &l, extra, &limits).and_then(|key| {
                 let kind = Kind::from_letter(&k).ok_or(Refusal::LineSkipped)?;
+                in_time(t)?;
                 store.push(&key, kind, t, v)?;
                 out.points += 1;
                 out.newest = out.newest.max(t);
@@ -135,6 +143,7 @@ pub fn ingest(store: &mut Store, text: &str, extra: &[(&str, &str)]) -> Ingest {
             Row::Bucket { x, t, n, l, k, mean, min, max, last, lt, c } => key_of(&n, &l, extra, &limits).and_then(|key| {
                 let kind = Kind::from_letter(&k).ok_or(Refusal::LineSkipped)?;
                 let tier = if x == 2 { TierId::Long } else { TierId::Middle };
+                in_time(t.max(lt))?;
                 store.merge_bucket(&key, kind, tier, Bucket { t, mean, min, max, last, last_t: lt, count: c })?;
                 out.buckets += 1;
                 out.newest = out.newest.max(lt);
@@ -143,6 +152,7 @@ pub fn ingest(store: &mut Store, text: &str, extra: &[(&str, &str)]) -> Ingest {
         };
         if let Err(refusal) = result {
             out.skipped += 1;
+            out.ahead += usize::from(refusal == Refusal::InFuture);
             if !out.notes.iter().any(|n| n.code() == refusal.code()) {
                 out.notes.push(refusal);
             }

@@ -185,6 +185,19 @@ impl_vec_debug!(HttpHeader, HttpHeaderVec);
 impl_vec_partialeq!(HttpHeader, HttpHeaderVec);
 impl_vec_mut!(HttpHeader, HttpHeaderVec);
 
+/// Which servers a request may reach (`HttpRequestConfig::reach`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[repr(C)]
+pub enum HttpReach {
+    /// Every server, also one on this computer or in the network at home.
+    Anywhere,
+    /// Servers on the public internet only.
+    ///
+    /// - For an address that somebody else wrote (a picture in a mail, a link in a message): loopback, private, link-local and reserved addresses are refused with `HttpError::ConnectionFailed`.
+    /// - The addresses are checked after the name is resolved and again for every redirect. A server that has one such address among public ones is refused.
+    PublicInternet,
+}
+
 /// HTTP request configuration (C-compatible)
 #[derive(Debug, Clone)]
 #[repr(C)]
@@ -220,6 +233,10 @@ pub struct HttpRequestConfig {
     /// Seconds the response body may take to arrive (0, the default: only the
     /// overall timeout applies). A ranged download sets it from its range.
     pub recv_timeout_secs: u64,
+    /// Which servers the request may reach (default: `HttpReach::Anywhere`).
+    ///
+    /// - `HttpReach::PublicInternet` needs a connection of its own: with a `client` the request is refused, as the connections of a client are shared. On web builds the browser decides which servers are reached.
+    pub reach: HttpReach,
     /// Disables TLS certificate verification (default: `false`).
     ///
     /// - Warning: exposes HTTPS connections to MITM attacks; use only for testing or self-signed certificates absent from the Mozilla root store.
@@ -235,6 +252,7 @@ impl Default for HttpRequestConfig {
             max_response_size: 100 * 1024 * 1024, // 100 MB
             send_timeout_secs: 0,
             recv_timeout_secs: 0,
+            reach: HttpReach::Anywhere,
             user_agent: AzString::from("azul-http/1.0".to_string()),
             headers: HttpHeaderVec::from_const_slice(&[]),
             disable_tls_cert_verification: false,
@@ -840,6 +858,21 @@ impl HttpRequestConfig {
     pub fn with_tls_classical_hosts(mut self, hosts: StringVec, reason: AzString) -> Self {
         self.tls_classical_hosts = hosts;
         self.tls_classical_reason = reason;
+        self
+    }
+
+    /// Set which servers the request may reach
+    ///
+    /// # Arguments
+    ///
+    /// * `reach` - `HttpReach::PublicInternet` for an address that somebody else wrote.
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpRequestConfig` with `reach` configured, allowing chained builder calls.
+    #[must_use]
+    pub const fn with_reach(mut self, reach: HttpReach) -> Self {
+        self.reach = reach;
         self
     }
 
@@ -1537,6 +1570,7 @@ fn make_agent(timeout_secs: u64, disable_tls_cert_verification: bool) -> ureq::A
         timeout_secs,
         disable_tls_cert_verification,
         app_root_certs(),
+        HttpReach::Anywhere,
     )
 }
 
@@ -1546,15 +1580,18 @@ fn make_agent_trusting(
     timeout_secs: u64,
     disable_tls_cert_verification: bool,
     roots: ureq::tls::RootCerts,
+    reach: HttpReach,
 ) -> ureq::Agent {
     use std::time::Duration;
 
+    let config = agent_config_trusting(disable_tls_cert_verification, roots)
+        .timeout_global(Some(Duration::from_secs(timeout_secs)))
+        .build();
+    let connector = crate::http_retry::connector().reaching(reach, &config);
     // The fallback resolver without addresses: a lookup error comes back as a DNS failure.
     ureq::Agent::with_parts(
-        agent_config_trusting(disable_tls_cert_verification, roots)
-            .timeout_global(Some(Duration::from_secs(timeout_secs)))
-            .build(),
-        crate::http_retry::connector(),
+        config,
+        connector,
         FallbackResolver {
             inner: ureq::unversioned::resolver::DefaultResolver::default(),
             fallback: FallbackAddresses::default(),
@@ -1570,14 +1607,18 @@ fn make_agent_allowing(
     disable_tls_cert_verification: bool,
     roots: ureq::tls::RootCerts,
     hosts: &alloc::sync::Arc<ClassicalHosts>,
+    reach: HttpReach,
 ) -> ureq::Agent {
     use std::time::Duration;
 
+    let config = agent_config_classical(disable_tls_cert_verification, roots)
+        .timeout_global(Some(Duration::from_secs(timeout_secs)))
+        .build();
+    let connector = crate::http_retry::connector_allowing(DEFAULT_TLS_MEMORY_HOSTS, alloc::sync::Arc::clone(hosts))
+        .reaching(reach, &config);
     ureq::Agent::with_parts(
-        agent_config_classical(disable_tls_cert_verification, roots)
-            .timeout_global(Some(Duration::from_secs(timeout_secs)))
-            .build(),
-        crate::http_retry::connector_allowing(DEFAULT_TLS_MEMORY_HOSTS, alloc::sync::Arc::clone(hosts)),
+        config,
+        connector,
         FallbackResolver {
             inner: ureq::unversioned::resolver::DefaultResolver::default(),
             fallback: FallbackAddresses::default(),
@@ -2145,6 +2186,11 @@ fn map_ureq_error(url: &str, e: &ureq::Error) -> HttpError {
         ureq::Error::Other(inner) if inner.downcast_ref::<TlsRefused>().is_some() => {
             HttpError::tls_error(inner.to_string().into())
         }
+        // A server on this computer or in a private network, for a request that reaches the public
+        // internet only.
+        ureq::Error::Other(inner) if inner.downcast_ref::<crate::http_reach::NotPublic>().is_some() => {
+            HttpError::connection_failed(inner.to_string().into())
+        }
         ureq::Error::ConnectionFailed => {
             HttpError::connection_failed(format!("Connection failed: {url}").into())
         }
@@ -2283,6 +2329,14 @@ pub fn http_request_with_config(
     // below sets it on itself; for a one-off agent that restates the same value.
     let agent = match &config.client {
         OptionHttpClient::Some(client) => {
+            match config.reach {
+                HttpReach::Anywhere => {}
+                HttpReach::PublicInternet => {
+                    return Err(HttpError::other(
+                        "a request with HttpReach::PublicInternet needs a connection of its own: leave out its HttpClient".into(),
+                    ));
+                }
+            }
             if let Some(why) = &client.ptr.trust_error {
                 return Err(HttpError::tls_error(AzString::from(why.clone())));
             }
@@ -2310,11 +2364,13 @@ pub fn http_request_with_config(
                     config.disable_tls_cert_verification,
                     roots,
                     &hosts,
+                    config.reach,
                 ),
                 None => make_agent_trusting(
                     config.timeout_secs,
                     config.disable_tls_cert_verification,
                     roots,
+                    config.reach,
                 ),
             }
         }
@@ -2528,7 +2584,7 @@ pub fn is_url_reachable(url: &str) -> bool {
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 fn url_reachable_trusting(url: &str, roots: ureq::tls::RootCerts) -> bool {
     const REACHABILITY_TIMEOUT_SECS: u64 = 10;
-    let agent = make_agent_trusting(REACHABILITY_TIMEOUT_SECS, false, roots);
+    let agent = make_agent_trusting(REACHABILITY_TIMEOUT_SECS, false, roots, HttpReach::Anywhere);
     match agent.head(url).call() {
         Ok(resp) => {
             let code = resp.status().as_u16();

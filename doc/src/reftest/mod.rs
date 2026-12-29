@@ -43,6 +43,7 @@ pub mod pipeline;
 pub mod regression;
 pub mod rewrite_source;
 pub mod telegram;
+pub mod telegram_pairing;
 
 /// Create a ureq Agent with pure-Rust TLS (rustls + rustls-rustcrypto).
 ///

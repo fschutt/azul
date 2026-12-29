@@ -1,9 +1,10 @@
 //! The test binary of a primary package: `rustc --test` of the package a step builds with `cargo test`.
 //!
 //! A miss compiles as always and writes the entry to `<cache>/pending/<run id>/`; the step that started cargo names its run in
-//! `AZCI_PENDING_RUN`. When that step ends green, [`settle`] runs [`promote`]: the binary of each pending entry lists its tests
-//! (`--list`), the list is compared with the one of the miss, and the entry is published to the local store. A red step or a
-//! `--no-run` drops the pending entries. A hit replaces the compile and the link; the tests run every time.
+//! `AZCI_PENDING_RUN`. The compile itself, where cargo is about to start the binary anyway, asks it for the list of its tests (`--list`).
+//! When that step ends green, [`settle`] runs [`promote`]: each file is compared with the digest in its entry, and the entry is published
+//! to the local store. A red step or a `--no-run` drops the pending entries. A hit replaces the compile and the link; the tests run every time.
+//! `promote` starts no program: it runs as the person and outside of the box, and the binary is a file that the job made.
 //!
 //! The key has its own first line, the linker, the platform and the digest of every native library file in the folders of `-L`.
 //! A compile that reads `CARGO_BIN_EXE_<name>` is compiled, because the file behind the variable is a product of the same run.
@@ -256,7 +257,7 @@ pub(super) fn drop_pending(config: &Config, run: &str, why: &str) {
     }
 }
 
-/// Publishes the pending entries of a run to the local store, each after its binary lists the tests of the miss again.
+/// Publishes the pending entries of a run to the local store, each with files that have the digests of the miss.
 pub(super) fn promote(config: &Config, run: &str) {
     let dir = pending_dir(config, run);
     if !dir.is_dir() {
@@ -289,19 +290,11 @@ fn promote_one(local: &LocalStore, dir: &Path, path: &Path) -> Result<String, St
         }
         blobs.push(data);
     }
-    let (count, digest) = entry
-        .action
-        .strip_prefix(ACTION_WORDS)
-        .and_then(|rest| rest.split_once(' '))
-        .and_then(|(count, digest)| Some((count.parse::<usize>().ok()?, digest.to_string())))
-        .ok_or("a pending entry without the list of its tests")?;
-    let at = entry.outputs.iter().position(|o| !o.name.ends_with(".d") && o.name != MESSAGES).ok_or("a pending entry without a binary")?;
-    let copy = dir.join(format!("{stem}.run"));
-    crate::fsio::write_whole(&copy, &blobs[at])?;
-    make_executable(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
-    let (now_count, now_digest) = list_of(&copy, dir).map_err(|why| format!("refused: no --list: {why}"))?;
-    if now_count != count || now_digest != digest {
-        return Err(format!("refused: list differs ({count} tests at the miss, {now_count} now)"));
+    if !entry.action.starts_with(ACTION_WORDS) {
+        return Err("a pending entry without the list of its tests".to_string());
+    }
+    if entry.outputs.iter().all(|o| o.name.ends_with(".d") || o.name == MESSAGES) {
+        return Err("a pending entry without a binary".to_string());
     }
     let name = entry.crate_name.clone();
     local.keep_made(entry, &blobs)?;

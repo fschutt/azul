@@ -1,0 +1,72 @@
+# Places that scripts/ci/temp_names_gate.py finds and that are right: `files | rule | words or * | reason`. The words are a part of the place's
+# own line or of the two lines after it. A row that fits no place any more makes the gate red.
+
+# the functions that hand out a safe folder, and those that name the shared one for the C API
+layout/src/own_folder.rs | asks-for-temp | std::env::temp_dir() | NewFolder makes a folder with a random name and the mode 0700 there
+layout/src/file.rs | asks-for-temp | * | the functions of the C API that tell an app where the folder is
+libs/storage/src/scratch.rs | asks-for-temp | std::env::temp_dir() | Scratch makes a folder of the user there and checks its owner at each use
+
+# a random name, or a file that is made only if the name is free
+iso/crates/azctl/src/ctl/secrets.rs | asks-for-temp | tempfile_in | the crate tempfile makes the file with a random name for this user only
+libs/foreign-folder/src/own.rs | asks-for-temp | absolute | the folder below it gets a new name and the mode 0700, and a name that is taken is refused
+libs/azci/src/action_fetch.rs | name-in-temp | azci-action- | create_dir on the next line refuses a name that is taken
+libs/azci/src/git.rs | asks-for-temp | absolute | the folder below it gets a random name and the mode 0700, and a name that is taken is refused
+libs/azci/src/repo_steps.rs | name-in-temp | azci-git- | create_new on the next line refuses a name that is taken
+libs/azci/src/services.rs | asks-for-temp | XDG_RUNTIME_DIR | the folder below it has a random name and the mode 0700
+libs/azci/src/services.rs | tmp-path | XDG_RUNTIME_DIR | the folder below it has a random name and the mode 0700
+libs/azci/src/update_host.rs | name-in-temp | door_secrets::word | a random name, and the folder gets the mode 0700
+libs/workspace-core/src/ssh_agent.rs | asks-for-temp | start_in | the folder of the agent below it has a random name and the mode 0700
+apps/drive-cli/src/tools/proof.rs | name-in-temp | join(base) | base ends with a random word, and the folder gets the mode 0700
+dll/src/web/lift_settings.rs | asks-for-temp | temp_dir: | the transpiler makes a new folder with a random name in it
+dll/src/web/lift_settings.rs | tmp-path | from("/tmp") | the transpiler makes a new folder with a random name in it
+libs/azci/src/node.rs | tmp-path | mktemp | mktemp makes a folder with a random name for this user only
+libs/workspace-core/src/upgrade_run.rs | tmp-path | mktemp | mktemp makes a folder with a random name for this user only
+libs/azci/src/install.rs | tmp-path | azlin-stage. | a random word on the server, made with the mode 0700; the second place removes what this user left
+libs/azproxy/src/*.rs | tmp-path | azlin-stage. | a random word on the server, made with the mode 0700; one place removes what this user left
+libs/workspace-core/src/server_files.rs | tmp-path | azlin-stage. | the front part of these names; the random word follows
+
+# macOS, iOS, Android and Windows give each user or each app a folder of its own
+dll/src/desktop/extra/file_picker/ios.rs | asks-for-temp | azul-export- | iOS gives each app a folder of its own
+dll/src/desktop/extra/share/apple.rs | asks-for-temp | AREA_FOLDER | macOS and iOS give each user a folder of their own
+dll/src/desktop/notifications/apple.rs | name-in-temp | temp_dir() | macOS and iOS give each user a folder of their own
+dll/src/desktop/shell2/android/mod.rs | asks-for-temp | get_temp_dir | Android gives each app a folder of its own
+iso/crates/azctl/src/ctl/statedir.rs | name-in-temp | azlin-no-state-folder | the branch for Windows, where each user has a folder of their own
+
+# the inside of a box or of another machine, with one user
+libs/azci/src/github.rs | tmp-path | "/tmp/github_ | the folder of one job inside of its box
+libs/azci/src/profile.rs | tmp-path | "/tmp" | the folder of one job inside of its box
+libs/azci/src/runner.rs | tmp-path | folder("tmp", "/tmp") | the folder of one job inside of its box
+libs/azci/src/services.rs | tmp-path | /tmp/pw | the folder of one service inside of its box
+libs/azci/src/own_jail_linux.rs | tmp-path | "/dev/shm" | the memory of one job inside of its box
+libs/azci/src/export.rs | tmp-path | RUNNER_TEMP | the script around the steps of one job, which names what the machine gives the job
+libs/azci/src/job_run.rs | tmp-path | RUNNER_TEMP | names what the machine gives the job; the steps choose their own names, as on GitHub
+libs/azrun/src/functions/inside.rs | tmp-path | "/tmp" | the folder of one function inside of its box
+apps/drive-cli/src/tools/snippets.rs | tmp-path | STATE_DIR | a path inside of the container that the person starts for the backup
+iso/crates/azctl/src/ctl/fleet.rs | tmp-path | /tmp/ | the rescue system of a new server, with root as its one user
+iso/crates/azctl/src/ctl/servers.rs | tmp-path | /tmp/node.toml | the rescue system of a new server, with root as its one user
+iso/crates/azinit/src/init/mod.rs | tmp-path | target: | the first program of our own system makes these folders
+libs/azproxy/src/package/frameworks.rs | tmp-path | /tmp | the folder of one site inside of its box, and an address that visitors do not get
+
+# `azci check` starts a program that tries to leave its box. The files that it looks for have a random word in their names
+libs/azci/src/lock_acts.rs | tmp-path | self.mark | the program tries to write there, and the name holds a random word
+libs/azci/src/lock_acts_linux.rs | tmp-path | baits.mark | the program tries to read the file with a random word in its name
+libs/azci/src/lock_acts_linux.rs | tmp-path | /tmp/.X11-unix | the program asks whether it reaches the screen of the person
+libs/azci/src/lock_try_linux.rs | tmp-path | self.baits.mark | the file has a random word in its name, and this is its end
+libs/azci/src/lock_try_linux.rs | tmp-path | sweep( | removes what an earlier try of this user left
+libs/azci/src/lock_try_linux.rs | tmp-path | other.join("kept") | a file with a random word in its name, which only this user can open
+
+# a folder that is named and in which this program makes no file
+libs/azci/src/forge.rs | asks-for-temp | current_dir | gh starts where no repository is; git refuses a repository of another user
+libs/azci/src/native_policy.rs | asks-for-temp | current_dir | gh starts where no repository is; git refuses a repository of another user
+libs/azci/src/own_sources.rs | tmp-path | TOPS | a list of folders that a source is never put on
+libs/azci/src/help_text.rs | tmp-path | HOME=/tmp | a sentence of the help about the inside of a box
+libs/azproxy/src/help.rs | tmp-path | examples: | examples of the help with files that the person has put there
+libs/azproxy/src/install.rs | tmp-path | cannot be made in /tmp | a sentence for the person
+
+# files for a test run
+libs/testroom/src/lib.rs | asks-for-temp | Room::under | the crate for tests: each folder is new, a name that is taken is passed over, and it gets the mode 0700
+apps/drive/src/e2e/a_store.rs | asks-for-temp | let tmp | the test looks whether something was left there
+apps/drive/src/e2e/mod.rs | asks-for-temp | unwrap_or_else | the folder of a test run; its name holds the time in nanoseconds
+apps/selftest/src/lib.rs | asks-for-temp | az-selftest-report.json | a program for tests of a device; the script that started it reads the report there
+apps/selftest/src/probes/files.rs | asks-for-temp | join(FOLDER) | a program for tests of a device; the script that started it reads the files there
+libs/cloud-kit/src/shared.rs | asks-for-temp | unwrap_or_else | empty lock files for a user without a home, which all programs of this user have to find; somebody else can hold them and read nothing

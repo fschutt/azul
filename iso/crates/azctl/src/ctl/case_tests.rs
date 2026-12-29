@@ -51,6 +51,7 @@ async fn customer(ctl: &Ctl, now: i64) {
     for s in sql {
         ctl.client.execute(&s, vec![]).await.unwrap();
     }
+    crate::ctl::faulty_db_tests::sign_rows(ctl).await;
 }
 
 fn key_mac(master: &MasterKey, drive: &str) -> String {

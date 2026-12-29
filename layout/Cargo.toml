@@ -160,7 +160,7 @@ allocator_mimalloc = ["dep:libmimalloc-sys"]
 allocator_jemalloc = ["dep:tikv-jemalloc-sys"]
 
 # Standard library support
-std = ["azul-core/std", "regex-lite?/std"]
+std = ["azul-core/std", "regex-lite?/std", "dep:libc"]
 
 # The mocked requests (`request::mock`) can be armed from the environment only in a build with this feature.
 test-hooks = ["std", "azul-core/test-hooks"]

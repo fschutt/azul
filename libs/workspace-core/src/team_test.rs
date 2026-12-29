@@ -396,6 +396,41 @@ fn two_changes_of_one_entry_come_together_as_far_as_they_go() {
     drop(anna);
 }
 
+/// Ben moved the server and Anna at the same time, which she hears; the name that she gave it went into the list with his address. Then her program
+/// was closed before it saved the end of that look, and says everything once more: the last line is hers, but the address in it is his.
+#[test]
+fn a_look_whose_end_was_not_saved_takes_nothing_back_that_somebody_else_said() {
+    let (_, _, base) = shared_by_anna();
+    let of = |state: &Team, change: &dyn Fn(&mut Value)| set(state, Kind::Server, "srv-1", |held| change(held));
+    let wanted = of(&base, &|held| {
+        held["host"] = "198.51.100.9".into();
+        held["name"] = "Website".into();
+    });
+    let newer = counts(&base, BEN, &[of(&base, &|held| held["host"] = "203.0.113.66".into())]).unwrap();
+    let (left, is_lost) = base.rebase(&newer, &wanted, ANNA);
+    let after = counts(&newer, ANNA, &[left.unwrap()]).unwrap();
+    let held = after.entry(Kind::Server, "srv-1").unwrap();
+    assert_eq!((is_lost, held.by.as_str(), &held.value["host"], &held.value["name"]), (true, ANNA, &"203.0.113.66".into(), &"Website".into()));
+    assert_eq!(base.rebase(&after, &wanted, ANNA), (None, true), "nothing is said again, and she hears once more that his address holds");
+    // what she herself said on another computer gives way to what she says now, also beside his address
+    let shop = counts(&after, ANNA, &[of(&after, &|held| held["name"] = "Shop".into())]).unwrap();
+    let (left, is_lost) = base.rebase(&shop, &of(&base, &|held| held["name"] = "Blog".into()), ANNA);
+    let value = left.unwrap().value.unwrap();
+    assert_eq!((&value["name"], &value["host"], is_lost), (&"Blog".into(), &"203.0.113.66".into(), false));
+    // each rule for groups is a field of a field
+    let rule = |state: &Team, name: &str, value: u32| {
+        let mut rules = state.entry(Kind::GroupRules, "").map_or_else(|| unsaid()[&(Kind::GroupRules, String::new())].clone(), |held| held.value.clone());
+        rules["policy"][name] = value.into();
+        Change { kind: Kind::GroupRules, id: String::new(), value: Some(rules) }
+    };
+    let newer = counts(&base, BEN, &[rule(&base, "max_devices", 7)]).unwrap();
+    let after = counts(&newer, ANNA, &[rule(&newer, "credential_hours", 9)]).unwrap();
+    assert_eq!(base.rebase(&after, &rule(&base, "max_devices", 11), ANNA), (None, true));
+    let (left, is_lost) = base.rebase(&after, &rule(&base, "credential_hours", 17), ANNA);
+    let rules = left.unwrap().value.unwrap();
+    assert_eq!((&rules["policy"]["max_devices"], &rules["policy"]["credential_hours"], is_lost), (&7.into(), &17.into(), false));
+}
+
 /// Emil was invited as a member. Ben lets in whoever came for him, and Anna makes him an administrator at the same time: nobody made that stranger one.
 #[test]
 fn whoever_comes_in_does_not_get_a_higher_role_of_the_same_moment() {

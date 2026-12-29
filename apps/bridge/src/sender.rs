@@ -41,7 +41,7 @@ use crate::{
 };
 
 /// The folder of the spool where delivery reports wait for the drive.
-const REPORTS_DIR: &str = "reports";
+pub(crate) const REPORTS_DIR: &str = "reports";
 
 /// The local Sent folder AzMail's path files a sent copy in (`mail/sent/...`).
 fn local_sent() -> &'static str {

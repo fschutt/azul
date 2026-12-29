@@ -467,6 +467,14 @@ impl Network {
         Ok((added, view.map_err(s)?))
     }
 
+    /// Whether the machine `id` was taken out: its keys never get in again.
+    pub fn is_removed(&self, id: &Id) -> Result<bool, String> {
+        match self.kept.held() {
+            Held::List(known) | Held::NotStored(known, _) | Held::Before(known, _) => Ok(known.list().is_removed(id)),
+            Held::NoFile | Held::NotRead(_) | Held::FoundedAgain => self.now().map(|_| false),
+        }
+    }
+
     /// Takes a member out, by its name or its id. The machine that holds the owner key stays.
     pub fn remove(&self, owner: &Owner, key: &str) -> Result<(Member, View), String> {
         let mut gone = None;

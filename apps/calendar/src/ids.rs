@@ -38,6 +38,9 @@ names! {
     PREVIEW_COPY = "preview-copy";
     PREVIEW_EDIT = "preview-edit";
     PREVIEW_DELETE = "preview-delete";
+    // ---- the question before a meeting on another server ----
+    JOIN_OTHER_SERVER = "join-other-server";
+    JOIN_CANCEL = "join-cancel";
     // ---- the backstage: Info, Open & Export ----
     INFO_SYNC = "info-sync";
     IMPORT_PATH = "import-path";

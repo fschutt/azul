@@ -110,6 +110,15 @@ pub const fn own_sql(db: Db) -> Option<&'static str> {
     }
 }
 
+/// The names of every table of the set: those an export holds and a restore fills.
+#[must_use]
+pub fn tables() -> std::collections::BTreeSet<String> {
+    crate::hrana::split_sql(all())
+        .iter()
+        .filter_map(|s| crate::hrana::table_of(s))
+        .collect()
+}
+
 /// The `create table` statement of `table` in `db`'s schema: the one definition of the token server's tables
 /// for the calls that make one in a database `schema apply` has not reached yet. None when `db`'s schema has
 /// no such table (a name another database's file has is a refusal for the caller, not a statement).

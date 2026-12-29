@@ -22,7 +22,8 @@ fn issuer() -> &'static Issuer {
 
 /// A server holding the issuer key of 100GB/2026 and of the retired 6TB/2026, on a database
 /// answering `answers`.
-fn server(answers: Vec<(&'static str, Vec<Row>)>) -> (Service<Scripted>, Probe) {
+fn server(mut answers: Vec<(&'static str, Vec<Row>)>) -> (Service<Scripted>, Probe) {
+    answers.push(crate::control_tests::generations());
     let cfg = crate::tests::service(false).config();
     let pem = issuer().to_pem().expect("pem");
     let db = Scripted::new(answers);

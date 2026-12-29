@@ -36,7 +36,7 @@ use super::{
     },
     emit_file, ffi_type_name, map_jvm_type, map_jvm_type_byvalue, sanitize_identifier,
     types::should_include_struct, user_enum_type_name,
-    wrappers::wrapper_class_name, LIBRARY_NAME,
+    wrappers::wrapper_class_name,
 };
 
 /// Generate `AzulNativeManaged.java` + `AzulHostInvoker.java` and append
@@ -56,10 +56,7 @@ pub fn emit_files(out: &mut String, ir: &CodegenIR, config: &CodegenConfig) -> R
             b.line(" */");
             b.line("public interface AzulNativeManaged extends Library {");
             b.indent();
-            b.line(&format!(
-                "AzulNativeManaged INSTANCE = Native.load(\"{}\", AzulNativeManaged.class);",
-                LIBRARY_NAME
-            ));
+            b.line("AzulNativeManaged INSTANCE = Native.load(AzulLibrary.PATH, AzulNativeManaged.class);");
             b.blank();
 
             // Releaser + RefAny new/get

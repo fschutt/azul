@@ -604,7 +604,7 @@ impl Server {
                 .map_or("null".into(), |v| format!("'{v}'"));
             let by = g.vouched_by.map_or("null".into(), |v| v.to_string());
             self.db.exec(&format!(
-                "insert into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values({}, '{}', {by}, {vouch}, {}, {})",
+                "insert or ignore into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values({}, '{}', {by}, {vouch}, {}, {})",
                 g.gen, g.pubkey, g.activated_at, g.activated_at
             ));
         }

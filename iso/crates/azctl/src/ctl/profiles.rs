@@ -14,6 +14,7 @@ use serde_json::json;
 
 use super::control::Ctl;
 use super::out::{self, Action};
+use super::signed::Signed;
 
 /// One checked-in profile: its slug, its file and its kernel fragment.
 pub struct ProfileSource {
@@ -190,7 +191,7 @@ pub fn merge_parts(
 pub fn resolve(
     named: Option<&str>,
     site: Option<&Site>,
-    node: Option<&Node>,
+    node: Option<&Signed<Node>>,
 ) -> anyhow::Result<String> {
     named
         .map(String::from)

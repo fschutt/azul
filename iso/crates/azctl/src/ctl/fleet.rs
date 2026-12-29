@@ -20,6 +20,8 @@ use super::control::Ctl;
 use super::operation::{self, Operation, Owned};
 use super::out::{self, Action, Progress};
 use super::providers::{self, Api, Capability, Configured, RentedServer, ServerKind};
+use super::rescue::Answer;
+use super::signed::Signed;
 use super::target::{self, Claim, Claimed, Intent, Target, TargetKind, Targets};
 
 pub struct ProvisionOpts {
@@ -431,19 +433,6 @@ pub fn health_probe(
     (url, pin)
 }
 
-/// The disk image a server gets: the newest active image covering its profile, read from the
-/// control database and checked against its signed manifest (`azctl image media`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImageRef {
-    pub image_slug: String,
-    pub version: String,
-    /// The SHA-256 of `disk.img.zst` as the signed manifest lists it: the rescue system checks the
-    /// file against it before a byte is written.
-    pub sha256: String,
-    /// Whether an active image covers the profile (else the run refuses).
-    pub found: bool,
-}
-
 /// Where a new node's Turso token comes from (§4.9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenSource {
@@ -509,7 +498,7 @@ pub async fn token_renew(
         .nodes(None)
         .await?
         .into_iter()
-        .map(|n| (n.id, n.box_pubkey))
+        .map(|n| (n.id, n.box_pubkey.clone()))
         .collect();
     let newest: Vec<(i64, i64)> = ctl
         .rows(
@@ -547,19 +536,9 @@ pub async fn token_renew(
         return Ok(a);
     }
     let http = azinit::util::http::Reqwest::turso_platform(std::time::Duration::from_secs(30));
-    // only nodes (and blocks) a master signed get a token (RCONTROL17 RC2); before generations
-    // every row counts, as on the nodes
-    let generations = !ctl.generations().await?.is_empty();
-    // K5: with generations, masters the keychain could not give stop the run; as none, every
-    // node would be told its row carries no signature of this keychain's master and get no token
-    let mut held = if generations {
-        ctl.token_masters()?
-    } else {
-        Vec::new()
-    };
-    held.extend(ctl.token_master_next());
-    let signers = generations.then_some(held.as_slice());
-    let done = upkeep::renew_node_tokens(&ctl.client, &http, &platform, signers, now)
+    // only nodes (and blocks) a master signed get a token (RCONTROL17 RC2)
+    let signers = ctl.row_signers().await?;
+    let done = upkeep::renew_node_tokens(&ctl.client, &http, &platform, &signers, now)
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
     for id in &done.refused {
@@ -818,34 +797,6 @@ pub async fn server_net(
     node_net(server, ip, ipv6, &gateway)
 }
 
-/// The image a server of `profile` boots: the newest active image covering it, with its disk
-/// image's SHA-256 from the manifest. Nothing else: no URL, no guess.
-pub async fn image_ref(ctl: &Ctl, profile: &str) -> ImageRef {
-    let rows = ctl
-        .rows(
-            "select i.image_slug, i.version, i.manifest from images i join image_profiles p on p.image_id = i.id \
-             where p.slug = ? and i.state = 'active' order by i.activated_at desc limit 1",
-            args![profile],
-        )
-        .await
-        .unwrap_or_default();
-    let found = rows.first().and_then(|r| {
-        let m = azlin_proto::image::ImageManifest::parse(r.get("manifest")?.as_bytes()).ok()?;
-        Some(ImageRef {
-            image_slug: r.get("image_slug")?.clone(),
-            version: r.get("version")?.clone(),
-            sha256: m.artifact("disk")?.sha256.clone(),
-            found: true,
-        })
-    });
-    found.unwrap_or(ImageRef {
-        image_slug: String::new(),
-        version: String::new(),
-        sha256: String::new(),
-        found: false,
-    })
-}
-
 /// The refusal when no active image covers a profile.
 pub fn no_image(profile: &str) -> String {
     format!("no active image with a disk image covers profile {profile}: `azctl image activate` one first")
@@ -868,10 +819,8 @@ pub const PROVISION_SCRIPT: &str = include_str!("../../../../image/provision-res
 /// The rescue system fetches nothing. SSH takes only
 /// the `host_keys` the provider named for the rescue system and refuses any other (n10); when it
 /// named none, the first key the rescue system shows holds for the rest of the run ([`rescue_ssh_opts`]),
-/// and before node.toml (its secrets) goes over it must be the key `host_key` names (the operator
-/// read it in the provider's console), or the operator confirms its fingerprint at the terminal;
-/// a run that cannot ask (`--yes`, `--json`, AzCtl) goes on and answers with the unverified
-/// fingerprint to compare (ARCH27 C43). OpenSSH's `scp` and `ssh` do the copying and the running
+/// and node.toml (its secrets) goes over only with a person's `answer` to that key
+/// ([`super::rescue::check`]). OpenSSH's `scp` and `ssh` do the copying and the running
 /// (ctl/tools.rs finds them, and names them when they are missing before anything waits for the
 /// server).
 #[allow(clippy::too_many_arguments)]
@@ -886,10 +835,9 @@ pub fn flash(
     walls: &Walls,
     password: &str,
     host_keys: &[String],
-    host_key: Option<&str>,
-    yes: bool,
+    answer: Answer<'_>,
     dry_run: bool,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<()> {
     use super::tools::{self, Program};
 
     let ip = server.ip();
@@ -917,7 +865,7 @@ pub fn flash(
             image.display(),
             toml_path.display(),
         );
-        return Ok(None);
+        return Ok(());
     }
     // both programs before the wait: a missing one is said at once, not after ten minutes
     let copy = "copy the disk image and node.toml to the rescue system";
@@ -925,20 +873,22 @@ pub fn flash(
     let mut copy_image = tools::command(Program::Scp, copy)?;
     let mut copy_toml = tools::command(Program::Scp, copy)?;
     let mut provision = tools::command(Program::Ssh, run)?;
-    let known = std::env::temp_dir().join(format!(
-        "azlin-rescue-{ip}-{}.known_hosts",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&known);
+    // a new folder with a random name, removed when this function returns: another user of the computer cannot put a list of hosts there
+    let folder = tempfile::Builder::new().prefix("azlin-rescue-").tempdir()?;
+    let known = folder.path().join("known_hosts");
     let pinned = !host_keys.is_empty();
     if pinned {
         std::fs::write(&known, known_hosts_text(ip, host_keys))?;
     }
-    let mut opts = rescue_ssh_opts(&known, pinned);
-    // a run nobody sits at (the GUI, `--json`, a script) never waits for a password prompt
-    if !crate::ctx::terminal() {
-        opts.extend(["-o".to_string(), "BatchMode=yes".to_string()]);
-    }
+    let ssh_opts = |pinned: bool| {
+        let mut opts = rescue_ssh_opts(&known, pinned);
+        // a run nobody sits at (the GUI, `--json`, a script) never waits for a password prompt
+        if !crate::ctx::terminal() {
+            opts.extend(["-o".to_string(), "BatchMode=yes".to_string()]);
+        }
+        opts
+    };
+    let mut opts = ssh_opts(pinned);
     // what a refused or failed copy says: a key other than the named ones is one reason
     let why = if pinned {
         format!(
@@ -965,7 +915,6 @@ pub fn flash(
         "scp of the disk image failed{why}{}",
         tools::said(&sent)
     );
-    let mut unverified = None;
     if !pinned {
         // the key the first copy took, checked before node.toml (its secrets) goes over
         let seen: Vec<String> = std::fs::read_to_string(&known)
@@ -973,41 +922,10 @@ pub fn flash(
             .lines()
             .filter_map(|l| l.split_once(' ').map(|(_, key)| key.to_string()))
             .collect();
-        let seen = fingerprints(&seen);
-        match unpinned_key(&seen, host_key) {
-            Err(why) => {
-                let _ = std::fs::remove_file(&known);
-                return Err(out::err(
-                    out::REFUSED,
-                    format!("the rescue system on {ip}: {why}"),
-                ));
-            }
-            Ok(true) => say!(
-                "the rescue system on {ip} shows the SSH host key you named ({})",
-                seen.join(", ")
-            ),
-            Ok(false) if !yes && !out::json() => {
-                let asked = format!(
-                    "the rescue system on {ip} shows SSH host key {} (the provider names none): is it the fingerprint its console shows for the rescue system? No: nothing secret goes over",
-                    seen.join(", ")
-                );
-                if !confirm(&asked, false)? {
-                    let _ = std::fs::remove_file(&known);
-                    return Err(out::err(
-                        out::REFUSED,
-                        format!("the rescue system on {ip} shows a host key you did not confirm: node.toml stayed here (only the public disk image went over)"),
-                    ));
-                }
-            }
-            Ok(false) => {
-                let w = format!(
-                    "the rescue system on {ip} showed SSH host key {} and the provider names none: it was taken unconfirmed. Compare it with the rescue system's fingerprint in the provider's console; if it differs, node.toml's secrets went elsewhere: give the node a new Turso token (`azctl node token give`) and admin token. `--host-key <fingerprint>` (read in the console first) checks it before anything secret goes",
-                    seen.join(", ")
-                );
-                say!("{w}");
-                unverified = Some(w);
-            }
-        }
+        let confirmed = super::rescue::check(server, &seen, answer)?;
+        // from here on ssh takes the confirmed key and no other one
+        std::fs::write(&known, known_hosts_text(ip, &confirmed))?;
+        opts = ssh_opts(true);
     }
     crate::ctx::checkpoint()?;
     copy_toml
@@ -1034,10 +952,10 @@ pub fn flash(
         echo: true,
     };
     let ran = tools::run_fed(&mut provision, Program::Ssh, run, PROVISION, feed);
-    let _ = std::fs::remove_file(&known);
     let done = ran?.finished(Program::Ssh, "(the provisioning script)", PROVISION)?;
     anyhow::ensure!(done.status.success(), "provisioning script failed{why}");
-    Ok(unverified)
+    // the script ended with the restart into the new image
+    super::rescue::forget(server)
 }
 
 /// `flash` ended in a program that the run's Stop cut in the middle (the copy of the image, the
@@ -1069,24 +987,6 @@ const PROVISION: super::tools::Limits =
     super::tools::Limits::overall(std::time::Duration::from_secs(90 * 60))
         .silent_for(std::time::Duration::from_secs(15 * 60));
 
-/// What a rescue system that the provider named no host key for showed (`seen`: OpenSSH
-/// fingerprints), against the fingerprint the operator named (`given`, read in the provider's
-/// console; with or without `SHA256:`): `Ok(true)` it is that one, `Ok(false)` none was named
-/// (the operator still has to compare), `Err` another key showed (ARCH27 C43).
-pub fn unpinned_key(seen: &[String], given: Option<&str>) -> Result<bool, String> {
-    let bare = |f: &str| f.trim().trim_start_matches("SHA256:").to_string();
-    let Some(given) = given.map(bare).filter(|g| !g.is_empty()) else {
-        return Ok(false);
-    };
-    if seen.iter().any(|s| bare(s.as_str()) == given) {
-        return Ok(true);
-    }
-    Err(format!(
-        "it shows SSH host key {}, not SHA256:{given} which you read in the provider's console: someone may stand between this computer and the server. node.toml stayed here (only the public disk image went over)",
-        if seen.is_empty() { "none".to_string() } else { seen.join(", ") }
-    ))
-}
-
 /// The SSH options of a rescue session, its known_hosts file at `known`: `pinned` (the file holds
 /// the host keys the provider named), any other key is refused; else the first key the rescue
 /// system shows is taken and holds for the run.
@@ -1097,6 +997,10 @@ pub fn rescue_ssh_opts(known: &Path, pinned: bool) -> Vec<String> {
         format!("StrictHostKeyChecking={check}"),
         "-o".to_string(),
         format!("UserKnownHostsFile={}", known.display()),
+        // ssh would otherwise write down every further key that the server names after the login, and
+        // nobody has seen those
+        "-o".to_string(),
+        "UpdateHostKeys=no".to_string(),
     ];
     // a server that stops answering ends the session in a minute, instead of holding the run
     // (REVIEW28 X-AR4-18)
@@ -1180,7 +1084,7 @@ pub async fn wait_health_at(
 }
 
 /// Whether `block` has a certificate in `tls_certs` (D13).
-pub async fn has_cert(ctl: &Ctl, block: &Block) -> bool {
+pub async fn has_cert(ctl: &Ctl, block: &Signed<Block>) -> bool {
     ctl.rows(
         "select block_id from tls_certs where block_id = ?",
         args![block.id],
@@ -1190,9 +1094,29 @@ pub async fn has_cert(ctl: &Ctl, block: &Block) -> bool {
     .unwrap_or(false)
 }
 
-/// Cancels the server with this IP at the next possible date (after a confirmation), at the
-/// provider that lists it; a provider that takes no cancellation through its API is said.
-pub async fn cancel_by_ip(api: &Api, ip: &str, yes: bool) -> anyhow::Result<()> {
+/// Cancels the server that `node` stood on at the next possible date (after a confirmation), at the
+/// provider that lists it; a provider that takes no cancellation through its API is said. The
+/// address comes out of the node's own signed row, and no other node of ours may stand on it.
+pub async fn cancel_server_of(
+    ctl: &Ctl,
+    api: &Api,
+    node: &Signed<Node>,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let Some(ip) = node.ipv4.as_deref() else {
+        say!("{} has no IPv4 in its row; no server cancelled", node.name);
+        return Ok(());
+    };
+    let others = ctl.all_nodes(None).await?;
+    if let Some(n) = others.iter().find(|n| n.ipv4.as_deref() == Some(ip)) {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "{ip} is the address of {} now: its server is not cancelled",
+                n.name
+            ),
+        ));
+    }
     let listed = providers::servers_by_provider(api).await;
     let Some((p, s)) = providers::server_at(&listed, ip) else {
         say!("no provider lists a server with IP {ip}; nothing cancelled");
@@ -1358,7 +1282,7 @@ pub(super) fn provision_node(name: Option<&str>, create: bool, server: &str) -> 
 /// Who holds `slot` of block `block_id`, except the node `replacing` names (`node replace`: its
 /// slot is free once it leaves).
 pub fn slot_holder(
-    nodes: &[Node],
+    nodes: &[Signed<Node>],
     block_id: i64,
     slot: u32,
     replacing: Option<&str>,
@@ -1374,7 +1298,7 @@ pub fn slot_holder(
 /// slot, and whether a node of that name (`exists`) is in the way. A node this computer is
 /// finishing (`resuming`: its seed kept, [`Ctl::kept_seed`]) is in neither's way in its own slot.
 pub fn registration(
-    nodes: &[Node],
+    nodes: &[Signed<Node>],
     block_id: i64,
     slot: u32,
     name: &str,
@@ -1461,11 +1385,11 @@ pub fn remove_node_stmts(node_id: i64) -> Vec<Stmt> {
 /// sealed to the holders left. Read after the removal, nothing says which blocks it held.
 #[derive(Debug, Clone)]
 pub struct Fence {
-    pub node: Node,
+    pub node: Signed<Node>,
     /// The node's own block, rekeyed first.
-    pub block: Block,
+    pub block: Signed<Block>,
     /// The cluster's other blocks whose key the node holds.
-    pub others: Vec<Block>,
+    pub others: Vec<Signed<Block>>,
 }
 
 /// The error of a removal whose COMMIT's answer was lost: the node's rows may be gone
@@ -1500,7 +1424,11 @@ pub fn removal_unknown(e: &anyhow::Error) -> bool {
 
 impl Fence {
     /// Before anything changes: the blocks `node` holds the key of, and every key checked.
-    pub async fn read(ctl: &Ctl, node: &Node, block: &Block) -> anyhow::Result<Fence> {
+    pub async fn read(
+        ctl: &Ctl,
+        node: &Signed<Node>,
+        block: &Signed<Block>,
+    ) -> anyhow::Result<Fence> {
         let others = ctl.held_cluster_blocks(node).await?;
         ctl.token_master()?;
         for b in std::iter::once(block).chain(others.iter()) {
@@ -1567,6 +1495,11 @@ impl Fence {
             } else {
                 e.into()
             });
+        }
+        // azctl's own memory of it: the signed word can be deleted from the database, this cannot
+        let id = self.node.id;
+        if let Err(e) = ctl.seen.change(|seen| seen.remove(id)).await {
+            say!("{}: its removal is not remembered on this computer ({e:#}); the signed word in the database says it", self.node.name);
         }
         p.did(format!(
             "fenced {}: removed from block {} slot {}, its rows are gone (it refuses S3 and stops copying; the peers drop it from Raft on their next poll)",
@@ -1774,7 +1707,7 @@ async fn provision_steps(
         Some(_) => (None, None),
         None => {
             let all = target::list_for_check(api, &provider).await;
-            let nodes = ctl.nodes(None).await?;
+            let nodes = ctl.all_nodes(None).await?;
             let check = target::check_server(
                 &provider.name,
                 &o.server,
@@ -1814,7 +1747,8 @@ async fn provision_steps(
     if !o.dry_run {
         super::profiles::require_registered(ctl, &target).await?;
     }
-    let image = image_ref(ctl, &target).await;
+    // checked before the plan is shown: it names the image and the version of the signed manifest
+    let image = super::image::for_profile(ctl, &target).await;
     let boot = boot_disk(&planned, o.boot_disk.as_deref(), o.no_boot_disk_data).map(|mut b| {
         b.meta = o.meta_disk.clone();
         b
@@ -1830,7 +1764,7 @@ async fn provision_steps(
     let tls_check = tls_preflight(cert, o.plain_http);
     let (ports, tls) = provisioned_tls(o.plain_http);
     let (slot_taken_by, name_taken) = registration(
-        &ctl.nodes(Some(block.id)).await?,
+        &ctl.all_nodes(Some(block.id)).await?,
         block.id,
         o.slot,
         &name,
@@ -1914,8 +1848,8 @@ async fn provision_steps(
     let wipe_labelled = o.wipe_labelled || checked.as_ref().is_some_and(|c| c.own);
     a.steps.push(format!(
         "over SSH into the rescue system: write the disk image of {} {} (profile {target}, checked against its signed manifest) to {boot_text}, node.toml and the profile's boot arguments to the ESP, XFS on {}; {}",
-        image.image_slug,
-        image.version,
+        image.as_ref().map_or("(no image)", |i| i.slug()),
+        image.as_ref().map_or("", |i| i.version()),
         if disks.is_empty() { "nothing else".to_string() } else { disks.join(", ") },
         if wipe_labelled {
             "a disk that carries a node's label is formatted too"
@@ -1953,9 +1887,8 @@ async fn provision_steps(
         Ok(None) => {}
         Err(e) => a.warnings.push(format!("{e}: the run refuses")),
     }
-    if !image.found {
-        a.warnings
-            .push(format!("{}: the run refuses", no_image(&target)));
+    if let Err(e) = &image {
+        a.warnings.push(format!("{e:#}: the run refuses"));
     }
     if let Some(c) = &checked {
         for r in &c.refuses {
@@ -1984,6 +1917,11 @@ async fn provision_steps(
         a.warnings
             .push("a virtual server is billed by the hour from its creation".into());
     }
+    let disk_sha256 = image
+        .as_ref()
+        .ok()
+        .and_then(|i| i.artifact("disk").ok())
+        .map(|disk| disk.sha256.clone());
     a.details = json!({
         "block": block.name,
         "slot": o.slot,
@@ -2005,8 +1943,8 @@ async fn provision_steps(
         // contract 1 keeps `target` (now the profile) and `image_url` (always null: no URL is handed out)
         "target": target,
         "image_url": Value::Null,
-        "image_sha256": image.found.then(|| image.sha256.clone()),
-        "image": if image.found { json!({"image_slug": image.image_slug, "version": image.version, "sha256": image.sha256}) } else { Value::Null },
+        "image_sha256": disk_sha256,
+        "image": image.as_ref().ok().map(|i| json!({"image_slug": i.slug(), "version": i.version(), "sha256": disk_sha256})),
         "boot_disk": boot.as_ref().ok().map(|b| json!({"device": b.device, "data_partition": b.data, "meta_disk": b.meta})),
         "data_disks": disks,
         "tls": {"port": ports.s3, "plain_port": tls.plain_port, "certificate": cert},
@@ -2052,8 +1990,8 @@ async fn provision_steps(
     if let Err(e) = &tls_check {
         refuses.push(e.clone());
     }
-    if !image.found {
-        refuses.push(no_image(&target));
+    if let Err(e) = &image {
+        refuses.push(format!("{e:#}"));
     }
     if ip.is_none() && listed.is_some() {
         refuses.push(format!(
@@ -2092,10 +2030,8 @@ async fn provision_steps(
     }
     check_disks(&boot, &disks)?;
     tls_check.map_err(|e| out::err(out::REFUSED, e))?;
-    if !image.found {
-        return Err(out::err(out::REFUSED, no_image(&target)));
-    }
-    let media = super::image::media(ctl, &image.image_slug, &image.version, "disk").await?;
+    let image = image?;
+    let media = super::image::media(ctl, &image, "disk").await?;
     anyhow::ensure!(confirm(&what, o.yes)?, "cancelled");
     // the question may have waited for hours: the run goes on only while its lease is its own,
     // here and before each step that cannot be taken back
@@ -2188,7 +2124,7 @@ async fn provision_steps(
         .await?
         .into_iter()
         .filter(|n| n.id != node.id)
-        .filter_map(|n| n.ipv4)
+        .filter_map(|n| n.ipv4.clone())
         .collect();
     toml.firewall = provision_firewall(env, env_cfg.node_firewall_on(), &env_cfg.admin_from, peers)
         .map_err(|e| anyhow::anyhow!(e))?;
@@ -2234,7 +2170,9 @@ async fn provision_steps(
         say!("  {why}");
         a.warnings.push(why.clone());
     }
-    let rescue = boot_rescue(api, &provider, &claim, o.ssh_key.as_deref()).await?;
+    let answer = Answer::of(o.host_key.as_deref(), o.yes);
+    let rescue =
+        super::rescue::session(api, &provider, &claim, o.ssh_key.as_deref(), answer).await?;
     p.did(format!("booted {server} into the rescue system"));
     let detail = format!("{name}: {} rescue + reset", claim.words());
     if let Some(w) = ctl.log_done("ctl", "node-provision", Some(&detail)).await {
@@ -2245,7 +2183,7 @@ async fn provision_steps(
     let flashed = flash(
         &claim,
         &media,
-        &image.sha256,
+        &image.artifact("disk")?.sha256,
         &boot_args,
         &toml_path,
         &boot,
@@ -2253,20 +2191,12 @@ async fn provision_steps(
         &walls,
         rescue.password.expose(),
         &rescue.host_keys,
-        o.host_key.as_deref(),
-        o.yes,
+        answer,
         false,
     );
-    let unverified = match flashed {
-        Ok(u) => u,
-        Err(e) => {
-            note_cut_flash(p, &e, &boot.device, &ip);
-            return Err(e);
-        }
-    };
-    if let Some(w) = unverified {
-        p.next(w.clone());
-        a.warnings.push(w);
+    if let Err(e) = flashed {
+        note_cut_flash(p, &e, &boot.device, &ip);
+        return Err(e);
     }
     p.did(format!(
         "wrote the image of profile {target} to {} on {ip} and rebooted",
@@ -2718,11 +2648,9 @@ pub async fn replace_held(
     let provisioned = p.check(r)?;
     let mut cancelled = false;
     if cancel_old {
-        if let Some(old_ip) = o.ipv4.as_deref() {
-            let r = cancel_by_ip(api, old_ip, yes).await;
-            p.check(r)?;
-            cancelled = true;
-        }
+        let r = cancel_server_of(ctl, api, &o, yes).await;
+        p.check(r)?;
+        cancelled = o.ipv4.is_some();
     }
     let detail = format!("{old} -> {new_name} (server {new_server})");
     let logged = ctl.log_done("ctl", "node-replace", Some(&detail)).await;
@@ -2826,8 +2754,8 @@ pub struct PlacementDoc {
 /// What `block placement` says of a block with no parity of its own (stage 0's 1+0 that a
 /// cluster's servers join past its slots): its slot is no statement about it, the cluster map
 /// places 4+2 over all of its servers ([`azlin_proto::control::dc_loss_claim`]).
-fn no_parity_verdict(block: &Block, nodes: &[Node], claim: Option<bool>) -> String {
-    let servers: Vec<&Node> = nodes.iter().filter(|n| n.block_id == block.id).collect();
+fn no_parity_verdict(block: &Block, nodes: &[Signed<Node>], claim: Option<bool>) -> String {
+    let servers: Vec<&Signed<Node>> = nodes.iter().filter(|n| n.block_id == block.id).collect();
     let unknown: Vec<&str> = servers
         .iter()
         .filter(|n| azlin_proto::control::failure_domain(n).is_none())
@@ -2872,7 +2800,7 @@ fn no_parity_verdict(block: &Block, nodes: &[Node], claim: Option<bool>) -> Stri
 /// servers: the slot verdict of a 1+0 block said "does NOT survive" of a cluster of three
 /// servers in three datacenters, while the watcher (rightly) made no such claim
 /// (REVIEW28 LANE-3-2, P2-2).
-pub fn placement_doc(block: &Block, nodes: &[Node], trial: bool) -> BlockPlacement {
+pub fn placement_doc(block: &Block, nodes: &[Signed<Node>], trial: bool) -> BlockPlacement {
     let p = azlin_proto::control::placement(block, nodes);
     let claim = azlin_proto::control::dc_loss_claim(block, nodes);
     let laid_out = block.m > 0;
@@ -3040,7 +2968,7 @@ fn finish_action(bucket: &str, old: &str, dry_run: bool) -> Action {
 /// X-AR1-5). The run and the plan ask this one function; `raw` is the move's knob as the database
 /// has it now, the text a cleanup compares against.
 struct FinishState {
-    old: Block,
+    old: Signed<Block>,
     raw: String,
 }
 
@@ -3706,7 +3634,7 @@ async fn copy_pass(
 fn move_client(
     ctl: &Ctl,
     master: &azlin_proto::master::MasterKey,
-    block: &Block,
+    block: &Signed<Block>,
     bucket: &str,
 ) -> S3Client {
     let creds = ctl.issue_creds(
@@ -3831,7 +3759,7 @@ pub fn shared_cluster<'a>(
 /// Refuses a move of a bucket between blocks one published cluster map serves, and `--finish` of
 /// such a move: the published maps are read now, and a map that cannot be read is a refusal, not
 /// "no map" (nothing is moved or deleted on a guess).
-async fn refuse_one_group(ctl: &Ctl, a: &Block, b: &Block) -> anyhow::Result<()> {
+async fn refuse_one_group(ctl: &Ctl, a: &Signed<Block>, b: &Signed<Block>) -> anyhow::Result<()> {
     let maps = published_maps(ctl).await.map_err(|why| {
         out::err(
             out::REFUSED,
@@ -3841,8 +3769,21 @@ async fn refuse_one_group(ctl: &Ctl, a: &Block, b: &Block) -> anyhow::Result<()>
             ),
         )
     })?;
-    let na: Vec<i64> = ctl.nodes(Some(a.id)).await?.iter().map(|n| n.id).collect();
-    let nb: Vec<i64> = ctl.nodes(Some(b.id)).await?.iter().map(|n| n.id).collect();
+    let na = ctl.all_nodes(Some(a.id)).await?;
+    let nb = ctl.all_nodes(Some(b.id)).await?;
+    // which map serves a cluster is read off its servers
+    for (block, nodes) in [(a, &na), (b, &nb)] {
+        if nodes.is_empty() {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "the control database names no server of block {}, so whether blocks {} and {} are served by one cluster is not known, and nothing is moved or deleted on a guess",
+                    block.name, a.name, b.name
+                ),
+            ));
+        }
+    }
+    let [na, nb] = [na, nb].map(|nodes| nodes.iter().map(|n| n.id).collect::<Vec<i64>>());
     match shared_cluster(&maps, &na, &nb) {
         Some(cluster) => Err(out::err(
             out::REFUSED,
@@ -3860,7 +3801,7 @@ async fn refuse_one_group(ctl: &Ctl, a: &Block, b: &Block) -> anyhow::Result<()>
 /// cut off, and have no refresh to learn the new endpoint), and `block rekey` of the destination,
 /// hence `node replace` of any of its nodes, fails for good until they are revoked (REVIEW28
 /// C1-4). The keys are revoked first and made again on the destination (refused, not re-sealed).
-async fn refuse_sealed_keys(ctl: &Ctl, bucket: &str, src: &Block) -> anyhow::Result<()> {
+async fn refuse_sealed_keys(ctl: &Ctl, bucket: &str, src: &Signed<Block>) -> anyhow::Result<()> {
     let rows = ctl
         .rows(
             "select id from access_keys where bucket = ? and revoked_at is null order by id",
@@ -4860,8 +4801,8 @@ async fn bucket_move_held(
 async fn refusal_of_move(
     ctl: &Ctl,
     bucket: &str,
-    src: &Block,
-    dst: &Block,
+    src: &Signed<Block>,
+    dst: &Signed<Block>,
     pending: Option<(i64, i64, Option<i64>)>,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(src.id != dst.id, "{bucket} is already on {}", dst.name);
@@ -5106,7 +5047,7 @@ mod move_tests {
 
         // the fence reads and checks before it removes anything
         let read = source
-            .find("pub async fn read(ctl: &Ctl, node: &Node")
+            .find("pub async fn read(ctl: &Ctl, node: &Signed<Node>")
             .expect("Fence::read");
         let run = source
             .find("pub async fn run(&self, ctl: &Ctl, p: &mut Progress)")
@@ -5168,42 +5109,11 @@ mod move_tests {
         );
     }
 
-    /// A host key the provider named for the rescue system is the only one its SSH session takes:
-    /// StrictHostKeyChecking=yes against a known_hosts file that holds the named keys alone (n10).
-    /// None named: the first key the rescue system shows holds for the run, its fingerprint said.
-    /// ARCH27 C43 (LEFTOVERS27): where the provider names no rescue host key, the pin was inert:
-    /// the first key held and its fingerprint was only said. The fingerprint the operator read in
-    /// the provider's console (`--host-key`, with or without `SHA256:`) must be the one the rescue
-    /// system shows before node.toml goes over; another refuses, none named leaves the operator to
-    /// confirm (the terminal asks; AzCtl gets the fingerprint as a warning).
+    /// The provider of a cloud server names no host key for its rescue system, and node.toml with the
+    /// server's secrets went over a key that nobody had checked. A person says yes to the key
+    /// (`rescue_tests.rs` has the answers), and the flash asks for that yes.
     #[test]
-    fn c43_a_rescue_system_without_named_keys_must_show_the_fingerprint_the_operator_read() {
-        let seen = vec!["SHA256:abcDEF123".to_string(), "SHA256:zzz".to_string()];
-        assert_eq!(unpinned_key(&seen, Some("SHA256:abcDEF123")), Ok(true));
-        assert_eq!(
-            unpinned_key(&seen, Some(" abcDEF123 ")),
-            Ok(true),
-            "bare, trimmed"
-        );
-        let err = unpinned_key(&seen, Some("SHA256:other")).unwrap_err();
-        assert!(
-            err.contains("SHA256:abcDEF123") && err.contains("SHA256:other"),
-            "both named: {err}"
-        );
-        assert!(err.contains("node.toml stayed here"), "{err}");
-        assert!(
-            unpinned_key(&seen, Some("abcdef123")).is_err(),
-            "a fingerprint is case-sensitive base64"
-        );
-        assert_eq!(
-            unpinned_key(&seen, None),
-            Ok(false),
-            "none named: still to confirm"
-        );
-        assert_eq!(unpinned_key(&seen, Some("  ")), Ok(false));
-        assert!(unpinned_key(&[], Some("SHA256:x"))
-            .unwrap_err()
-            .contains("none"));
+    fn c43_the_flash_asks_for_the_host_key_after_the_image_and_before_the_secrets() {
         // the flash checks it after the public image and before node.toml goes over. Read without
         // its white space, so a rustfmt that breaks a line differently moves nothing, and each
         // needle must be found: a miss was `unwrap_or(0)`, which made "image < check" true for
@@ -5216,7 +5126,7 @@ mod move_tests {
                 .unwrap_or_else(|| panic!("flash no longer has {needle}"))
         };
         let image = at("copy_image.args(&opts)");
-        let check = at("unpinned_key(&seen,host_key)");
+        let check = at("rescue::check(server,&seen,answer)");
         let toml = at("copy_toml.args(&opts)");
         assert!(
             image < check && check < toml,
@@ -5261,9 +5171,11 @@ mod move_tests {
             pinned.contains(&"UserKnownHostsFile=/tmp/rescue.known_hosts".to_string()),
             "{pinned:?}"
         );
-        assert!(
-            rescue_ssh_opts(known, false).contains(&"StrictHostKeyChecking=accept-new".to_string())
-        );
+        let first = rescue_ssh_opts(known, false);
+        assert!(first.contains(&"StrictHostKeyChecking=accept-new".to_string()));
+        for opts in [pinned, first] {
+            assert!(opts.contains(&"UpdateHostKeys=no".to_string()), "{opts:?}");
+        }
     }
 
     #[test]
@@ -5297,8 +5209,7 @@ mod move_tests {
             &Walls::of(Labelled::Stop, &claim, Vec::new(), Vec::new()),
             "",
             &[],
-            None,
-            false,
+            Answer::Nobody,
             true,
         )
         .expect("a dry run");

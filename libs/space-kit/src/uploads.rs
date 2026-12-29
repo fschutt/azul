@@ -11,7 +11,9 @@
 //!   and only when a device that may act now signed the link and its member writes here.
 //! - An uploader never replaces a file: a taken name gets a number. A visitor of a link that takes
 //!   files makes a new version, and the version before it stays in the history.
-//! - A box that is not taken stays where it is, or is put aside for a manager (`held`).
+//! - A box that is not taken is put aside for a manager (`held`), who sees why. One that nobody of the account and no link sent stays where it is.
+//! - A box is taken once. Whoever takes it in says so in the chain before the box is deleted. Example: the drive keeps a copy of a box with an offer, a member
+//!   replaces the offer by a corrected one, and the drive puts the copy back. The corrected offer stays.
 //! - A link that takes files ends with an entry of the chain, and what landed before it is named there.
 //!
 //! # When somebody goes
@@ -47,7 +49,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     chain::{AsOf, Noted, Whose, NOTED_MAX},
-    held,
+    held::{self, Why},
     keys::{id16, PublicKeys, SecretKeys},
     older::{not_arrived, KeyOf},
     space::{uploads_keys, waiting, Bucket, Ended, Files, Gate, Ready, Role, Space, Waits},
@@ -193,12 +195,19 @@ pub(crate) struct Sent {
     pub(crate) path: String,
     /// Whether it may replace a file.
     replace: bool,
-    /// Whether the sender may add it.
-    may: bool,
-    /// Whether the member ever sent files here.
-    pub(crate) once: bool,
-    /// Whether a manager decides about it, because the sender may not add it.
-    held: bool,
+    /// What becomes of it.
+    pub(crate) standing: Standing,
+}
+
+/// What becomes of an upload whose sender is who it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// It goes into the space.
+    Counts,
+    /// A manager decides.
+    Waits(Why),
+    /// Somebody of the account left it who never could send files here.
+    OfNobody,
 }
 
 /// Who sent an upload, and whether it may. `notes` are those of this very box: what the member has sent that one of
@@ -218,10 +227,12 @@ pub(crate) fn sent(space: &Space, ready: &Ready, at: &str, notes: &[Noted], open
                 let ended = notes.iter().filter(|noted| noted.whose == Whose::Member(known.member));
                 let mut ended = ended.filter(|noted| chain.note_counts(people, noted, None));
                 let may = sends(chain.now(people)) || ended.any(|noted| sends(noted.as_of));
-                // Not of somebody of the account who never sent files here.
-                let once = chain.ever_sent(&known.member);
-                let path = opened.note.path.clone();
-                Ok(Sent { by: known.member, link: None, path, replace: false, may, once, held: !may && once })
+                let standing = match (may, chain.ever_sent(&known.member)) {
+                    (true, _) => Standing::Counts,
+                    (false, true) => Standing::Waits(Why::SenderMayNotSend),
+                    (false, false) => Standing::OfNobody,
+                };
+                Ok(Sent { by: known.member, link: None, path: opened.note.path.clone(), replace: false, standing })
             })?
         }
         Sender::Link { id } => {
@@ -229,8 +240,7 @@ pub(crate) fn sent(space: &Space, ready: &Ready, at: &str, notes: &[Noted], open
             if !ct_eq(&blake3_keyed(&link.key, &opened.raw), &opened.proof) {
                 return Err(denied("this upload is not of the link it names"));
             }
-            let (path, may, held) = (link.path, link.takes, link.held);
-            Sent { by: link.by, link: Some(id.clone()), path, replace: true, may, once: true, held }
+            Sent { by: link.by, link: Some(id.clone()), path: link.path, replace: true, standing: link.standing }
         }
     };
     if Protected::in_bookkeeping(&sent.path) {
@@ -314,13 +324,17 @@ fn adopt_some(space: &Space, ready: &Ready, max: usize) -> Result<()> {
 /// notes stay for another device, or for later.
 fn adopt_noted(space: &Space, ready: &Ready) -> Result<()> {
     let noted = space.with_chain(|chain, _| Ok(chain.noted()))?;
-    let mut looked = Vec::new();
-    for (key, notes) in noted {
+    let (mut looked, mut came) = (Vec::new(), Came { space, boxes: Vec::new() });
+    let all = noted.into_iter().try_for_each(|(key, notes)| -> Result<()> {
         // Looked at since the logs changed last, and it stays.
         let done = if space.is_left(&key) {
             space.is_left_for_good(&key)
         } else {
             match adopt_one(space, ready, &key)? {
+                Adopted::In => {
+                    came.add(key.clone())?;
+                    true
+                }
                 Adopted::Done => true,
                 Adopted::Stays { for_good } => {
                     space.leave(key.clone(), for_good);
@@ -331,13 +345,51 @@ fn adopt_noted(space: &Space, ready: &Ready) -> Result<()> {
         if done {
             looked.push((key, notes));
         }
-    }
+        Ok(())
+    });
+    let ended = came.finish();
+    all.and(ended)?;
     space.sign_taken(&looked)
+}
+
+/// How many files are taken in before the chain says so.
+const TOGETHER: usize = 16;
+
+/// Files that are in the space now, and whose boxes are still there.
+struct Came<'a> {
+    space: &'a Space,
+    boxes: Vec<String>,
+}
+
+impl Came<'_> {
+    fn add(&mut self, key: String) -> Result<()> {
+        self.boxes.push(key);
+        if self.boxes.len() < TOGETHER {
+            return Ok(());
+        }
+        self.finish()
+    }
+
+    /// Says in the chain that they were taken in, and deletes the boxes after that: one that is gone and named nowhere could be put back.
+    fn finish(&mut self) -> Result<()> {
+        let boxes = std::mem::take(&mut self.boxes);
+        match self.space.sign_taken_in(&boxes) {
+            Ok(()) => boxes.iter().try_for_each(|key| remove(self.space, key)),
+            Err(e) if of_the_drive(&e) => Err(e),
+            // The chain takes no entry of this device now. The boxes stay, and the next look finds each file in its place.
+            Err(_) => {
+                boxes.into_iter().for_each(|key| self.space.leave(key, false));
+                Ok(())
+            }
+        }
+    }
 }
 
 /// What became of a box.
 enum Adopted {
-    /// It is in the space, or held, or gone.
+    /// Its file is in the space, and the box is still there.
+    In,
+    /// It is held, or gone, or was taken in before.
     Done,
     /// It stays where it is. `for_good`: it is no upload, or it may not come in. Else this device could not take it
     /// in: it lacks the key, or the file has no place now.
@@ -422,13 +474,19 @@ pub(crate) fn waiting_boxes(space: &Space) -> Result<Vec<String>> {
     Ok(boxes(space)?.into_iter().filter(|key| !space.is_left(key)).collect())
 }
 
-fn adopt_these(space: &Space, ready: &Ready, boxes: impl Iterator<Item = String>) -> Result<()> {
-    for key in boxes {
-        if let Adopted::Stays { for_good } = adopt_one(space, ready, &key)? {
-            space.leave(key, for_good);
+fn adopt_these(space: &Space, ready: &Ready, mut boxes: impl Iterator<Item = String>) -> Result<()> {
+    let mut came = Came { space, boxes: Vec::new() };
+    let all = boxes.try_for_each(|key| -> Result<()> {
+        match adopt_one(space, ready, &key)? {
+            Adopted::In => came.add(key)?,
+            Adopted::Done => {}
+            Adopted::Stays { for_good } => space.leave(key, for_good),
         }
-    }
-    Ok(())
+        Ok(())
+    });
+    // Also when the drive failed at one of them: those before it are in the space.
+    let ended = came.finish();
+    all.and(ended)
 }
 
 /// The sealed bytes of the box `key`. `None` when it is not there any more.
@@ -450,35 +508,49 @@ fn adopt_one(space: &Space, ready: &Ready, key: &str) -> Result<Adopted> {
         Err(_) => return Ok(Adopted::Stays { for_good: true }),
     };
     let (name, opened, sent) = match look_at(space, ready, key, &sealed) {
-        Ok(found) => found,
+        Ok(Found::New(name, opened, sent)) => (name, opened, sent),
+        // Somebody put it back, or its delete failed.
+        Ok(Found::TakenInBefore) => return remove(space, key).map(|()| Adopted::Done),
         Err(e) if of_the_drive(&e) => return Err(e),
         // This device lacks the key, or the key is still on its way.
         Err(DriveError::Locked { .. } | DriveError::NotArrived { .. }) => return Ok(Adopted::Stays { for_good: false }),
         Err(_) => return Ok(Adopted::Stays { for_good: true }),
     };
-    let moved = if sent.may {
-        put(&ready.files, &opened, &sent.path, sent.replace).map(|_| ())
-    } else if sent.held && ready.role == Role::Manager {
-        held::hold(space, name, &sealed)
-    } else {
-        return Ok(Adopted::Stays { for_good: true });
+    let moved = match sent.standing {
+        Standing::Counts => put(&ready.files, &opened, &sent.path, sent.replace).map(|_| Adopted::In),
+        Standing::Waits(_) if ready.role == Role::Manager => {
+            held::hold(space, name, &sealed).and_then(|()| remove(space, key)).map(|()| Adopted::Done)
+        }
+        Standing::Waits(_) | Standing::OfNobody => return Ok(Adopted::Stays { for_good: true }),
     };
     match moved {
-        Ok(()) => remove(space, key).map(|()| Adopted::Done),
+        Ok(adopted) => Ok(adopted),
         Err(e) if of_the_drive(&e) => Err(e),
         Err(_) => Ok(Adopted::Stays { for_good: false }),
     }
 }
 
+/// What a box is.
+enum Found<'a> {
+    /// An upload: its name, what is in it and who sent it.
+    New(&'a str, Opened, Sent),
+    /// One that was taken in or refused before.
+    TakenInBefore,
+}
+
 /// Opens the box that lies at `key` and looks who sent it, with the notes about these very bytes.
-fn look_at<'a>(space: &Space, ready: &Ready, key: &'a str, sealed: &[u8]) -> Result<(&'a str, Opened, Sent)> {
+fn look_at<'a>(space: &Space, ready: &Ready, key: &'a str, sealed: &[u8]) -> Result<Found<'a>> {
     let name = name_of(BOXES, key).ok_or_else(|| corrupt(key, "it is no upload"))?;
     let hash = hex(&blake3_256(sealed));
-    let notes: Vec<Noted> =
-        space.with_chain(|chain, _| Ok(chain.notes_of(key).iter().filter(|noted| noted.hash == hash).cloned().collect()))?;
+    let (is_taken_in, notes): (bool, Vec<Noted>) = space.with_chain(|chain, _| {
+        Ok((chain.is_taken_in(key), chain.notes_of(key).iter().filter(|noted| noted.hash == hash).cloned().collect()))
+    })?;
+    if is_taken_in {
+        return Ok(Found::TakenInBefore);
+    }
     let opened = open(space, ready, name, sealed)?;
     let sent = sent(space, ready, key, &notes, &opened)?;
-    Ok((name, opened, sent))
+    Ok(Found::New(name, opened, sent))
 }
 
 pub(crate) fn remove(space: &Space, key: &str) -> Result<()> {

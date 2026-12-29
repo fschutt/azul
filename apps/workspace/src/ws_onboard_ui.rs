@@ -318,6 +318,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
         Page::Done => {
             let domain = ws.workspace.onboarding.domain.as_str();
             let mut rows = vec![plain(&t_args("azworkspace-ob-done-text", &[("domain", Arg::from(domain))]))];
+            rows.extend(crate::ws_domains::move_card(ws, app, domain));
             rows.extend(sign_in(ws, domain));
             rows
         }
@@ -382,7 +383,7 @@ fn blocked(ws: &Ws, page: Page) -> Option<&'static str> {
         Page::WebAddress => crate::ws_picker::blocked(ws),
         Page::Waiting => {
             let domain = ws.workspace.onboarding.domain.as_str();
-            let ready = ws.workspace.domain(domain).is_some_and(|d| !d.records.is_empty() && azworkspace_core::dns_records::required_ready(&d.records));
+            let ready = ws.workspace.domain(domain).is_some_and(azworkspace_core::admin_model::Domain::lines_ready);
             (!ready).then_some("azworkspace-ob-waiting-needed")
         }
         Page::FirstAddress if ws.running > 0 => Some("azworkspace-busy"),

@@ -735,9 +735,8 @@ pub fn pick_master(held: &[MasterKey], rows: &[(u32, String)]) -> Option<MasterK
 /// nodes' rule: a generation counts from its listing in `master_generations` (`rows`, with its
 /// key) until its successor's activation plus the overlap. Only a successor this server holds,
 /// whose vouch verifies under the voucher's key, retires anything, so a Turso writer can neither
-/// retire a generation nor stretch one. Before generations (no rows), or when none of `held` is
-/// listed (a server not given the active generation: [`Service::current_master`] says so),
-/// every held master counts.
+/// retire a generation nor stretch one. A master that is not listed does not count, so with an empty
+/// table none does.
 pub fn counting_masters(
     held: &[MasterKey],
     rows: &[master::GenerationRow],
@@ -747,9 +746,6 @@ pub fn counting_masters(
         let key = m.public_b64();
         rows.iter().find(|r| r.gen == m.gen && r.pubkey == key)
     };
-    if rows.is_empty() || !held.iter().any(|m| listed(m).is_some()) {
-        return held.to_vec();
-    }
     // the activation of the next generation this server holds, its vouch checked
     let successor = |m: &MasterKey| -> Option<i64> {
         let vouched = |r: &&master::GenerationRow| {
@@ -1731,31 +1727,24 @@ impl<H: HttpPost> Service<H> {
             }
         };
         match self.current_master().await {
-            Ok(master) => {
-                match upkeep::seal_epochs(&self.dbs.ctl, &master, signers.as_deref(), now).await {
-                    Ok((n, refused)) => {
-                        if n > 0 {
-                            log_err(&format!("upkeep: {n} block secret(s) sealed ahead"));
-                        }
-                        if !refused.is_empty() {
-                            fail(format!(
+            Ok(master) => match upkeep::seal_epochs(&self.dbs.ctl, &master, &signers, now).await {
+                Ok((n, refused)) => {
+                    if n > 0 {
+                        log_err(&format!("upkeep: {n} block secret(s) sealed ahead"));
+                    }
+                    if !refused.is_empty() {
+                        fail(format!(
                                 "upkeep: no block secret sealed for block(s) {refused:?}: no master signed their rows"
                             ));
-                        }
                     }
-                    Err(e) => fail(format!("upkeep: block secrets: {e}")),
                 }
-            }
+                Err(e) => fail(format!("upkeep: block secrets: {e}")),
+            },
             Err(e) => fail(format!("upkeep: no master: {}", error_code(&e))),
         }
         if let Some(p) = &self.platform {
-            let renewed = upkeep::renew_node_tokens(
-                &self.dbs.ctl,
-                self.dbs.ctl.http(),
-                p,
-                signers.as_deref(),
-                now,
-            );
+            let renewed =
+                upkeep::renew_node_tokens(&self.dbs.ctl, self.dbs.ctl.http(), p, &signers, now);
             match renewed.await {
                 Ok(done) => {
                     if !done.renewed.is_empty() {
@@ -1777,13 +1766,8 @@ impl<H: HttpPost> Service<H> {
                 Err(e) => fail(format!("upkeep: node tokens: {e}")),
             }
             // B10: the read-only token of the daily export, for the nodes node_config names
-            let renewed = upkeep::renew_export_tokens(
-                &self.dbs.ctl,
-                self.dbs.ctl.http(),
-                p,
-                signers.as_deref(),
-                now,
-            );
+            let renewed =
+                upkeep::renew_export_tokens(&self.dbs.ctl, self.dbs.ctl.http(), p, &signers, now);
             match renewed.await {
                 Ok(done) => {
                     if !done.renewed.is_empty() {
@@ -1946,28 +1930,35 @@ impl<H: HttpPost> Service<H> {
         true
     }
 
-    /// `master_generations`; none while the table is empty (a database before generations). A
-    /// database without the table is behind the code (503) and no database before generations:
-    /// read as one, every row counted, signed or not (REVIEW28 X-AR3-N6).
+    /// `master_generations`; none while the table is empty. A database without the table is behind
+    /// the code (503, REVIEW28 X-AR3-N6).
     pub async fn generation_rows(&self) -> Result<Vec<master::GenerationRow>, Response> {
         let sql = "select * from master_generations order by gen";
         let rows = self.dbs.ctl.query(sql, vec![]).await.map_err(db_err)?;
         Ok(rows
             .iter()
-            .map(azlin_proto::control::rows::row_generation)
+            .filter_map(azlin_proto::control::rows::row_generation)
             .collect())
     }
 
     /// The masters whose signatures count for this server's own checks of node-trusted rows
-    /// (RCONTROL17 RC1): `None` for a database before generations, where no row is signed yet
-    /// and every row counts (as on the nodes); else the masters it holds that are not retired at
-    /// `now` ([`counting_masters`], RC3).
-    pub async fn signers(&self, now: i64) -> Result<Option<Vec<MasterKey>>, Response> {
+    /// (RCONTROL17 RC1): those it holds that are not retired at `now` ([`counting_masters`], RC3).
+    /// Where the table of the generations was emptied, no row counts and the server answers 503
+    /// ([`master::published`]).
+    pub async fn signers(&self, now: i64) -> Result<Vec<MasterKey>, Response> {
         let rows = self.generation_rows().await?;
-        if rows.is_empty() {
-            return Ok(None);
+        let held = self.config().masters();
+        if let Err(why) = master::published(&held, &rows) {
+            log_err(&format!(
+                "{why}: no row counts until `azctl` writes it again"
+            ));
+            return Err(Response::error(
+                503,
+                "not_verified",
+                "this is not verified yet; try again later",
+            ));
         }
-        Ok(Some(counting_masters(&self.config().masters(), &rows, now)))
+        Ok(counting_masters(&held, &rows, now))
     }
 
     /// Who signs a row this server changes, and whose signature the row must carry before
@@ -1984,13 +1975,9 @@ impl<H: HttpPost> Service<H> {
     }
 
     /// The masters whose MACs count at `now` (the token server's own rows: families, recovery
-    /// keys, claim tickets, bans; RCONTROL17 RC3): [`Service::signers`], and every held master
-    /// before generations (MACs came with AZLINSEC17 F25, signatures with fix 5; both adopt).
+    /// keys, claim tickets, bans; RCONTROL17 RC3): the same as [`Service::signers`].
     pub async fn verifying_masters(&self, now: i64) -> Result<Vec<MasterKey>, Response> {
-        Ok(self
-            .signers(now)
-            .await?
-            .unwrap_or_else(|| self.config().masters()))
+        self.signers(now).await
     }
 
     pub fn config(&self) -> Config {
@@ -3367,6 +3354,17 @@ mod tests {
             ("version", json!(azlin_proto::hrana::SCHEMA_VERSION)),
         ];
         db.answers.push(("from schema_meta", vec![version]));
+        // the first generation of the server's token master; a script that names other generations
+        // comes before this one
+        let root: Row = vec![
+            ("gen", json!(0)),
+            ("pubkey", json!(MasterKey::new(0, [7; 32]).public_b64())),
+            ("vouched_by", Value::Null),
+            ("vouch", Value::Null),
+            ("activated_at", json!(1)),
+            ("created_at", json!(1)),
+        ];
+        db.answers.push(("from master_generations", vec![root]));
         let cfg = service(false).config();
         Service::new(Client::new(db, "http://127.0.0.1:1", None), cfg)
     }

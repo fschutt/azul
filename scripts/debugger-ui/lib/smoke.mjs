@@ -19,6 +19,8 @@ import { Cdp, newTab } from '../../e2e-web/lib/cdp.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(HERE, '../../..');
 export const ASSETS = path.join(ROOT, 'dll/src/desktop/shell2/common/debugger');
+// The policy that the program sends with the page (debug_server/platform.rs, PAGE_POLICY).
+const PAGE_POLICY = fs.readFileSync(path.join(ASSETS, 'content-security-policy.txt'), 'utf8').trim();
 
 export const args = process.argv.slice(2);
 export const argVal = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
@@ -56,7 +58,10 @@ export function serveDebugger(handle) {
             const name = req.url === '/' ? 'debugger.html' : req.url.replace(/^\//, '');
             const file = path.join(ASSETS, path.basename(name));
             if (!fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
-            res.writeHead(200, { 'Content-Type': (types[path.extname(file)] || 'application/octet-stream') + '; charset=utf-8' });
+            res.writeHead(200, {
+                'Content-Type': (types[path.extname(file)] || 'application/octet-stream') + '; charset=utf-8',
+                'Content-Security-Policy': PAGE_POLICY,
+            });
             res.end(fs.readFileSync(file));
             return;
         }

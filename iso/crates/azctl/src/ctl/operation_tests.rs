@@ -618,8 +618,8 @@ const WITHOUT_PROOF: &[(&str, &str, &str)] = &[
     ),
     (
         "iso/crates/azctl/src/ctl/fleet.rs",
-        "cancel_by_ip",
-        "cancels a server at the provider on the operator's `yes`; it takes no claim of the server, and `--cancel-old` can name the node's own",
+        "cancel_server_of",
+        "cancels a server at the provider on the operator's `yes`; it takes the node's signed row, and refuses an address one of our nodes stands on",
     ),
 ];
 

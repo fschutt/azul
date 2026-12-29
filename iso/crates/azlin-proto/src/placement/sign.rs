@@ -262,6 +262,12 @@ pub fn key_trust(anchors: &[Pin], pins: &[Pin], rows: &[GenerationRow], allow_to
     master::evaluate_with_in(MAP_VOUCH, anchors, pins, rows, allow_tofu)
 }
 
+/// Whether `row` was vouched for by the older map key `voucher`: what the row says, its time included,
+/// then comes from somebody who held that key.
+pub fn vouched_by(row: &GenerationRow, voucher: &Pin) -> bool {
+    row.vouched_by == Some(voucher.gen) && row.vouch_verifies_in(MAP_VOUCH, &voucher.pubkey)
+}
+
 /// The key rows a node remembers (so deleting a newer key's row cannot bring back an older key).
 pub fn keys_to_remember(trust: &Trust, rows: &[GenerationRow]) -> Vec<GenerationRow> {
     trust.rows_to_remember_in(MAP_VOUCH, rows)

@@ -9,7 +9,7 @@
 use azworkspace_core::{
     admin_model::{Domain, Mailbox, Server, ServerRole, StepStatus, Workspace},
     checks::{Fix, Level},
-    dns_records::{Need, State},
+    dns_records::{first_host, Need, State},
     words::Words,
 };
 
@@ -217,7 +217,18 @@ fn server_lines(server: &Server, out: &mut Vec<Line>) {
 /// The lines of a domain that mail is in use at.
 fn domain_lines(domain: &Domain, out: &mut Vec<Line>) {
     let place = Place::Domain(domain.name.clone());
-    let required: Vec<_> = domain.records.iter().filter(|r| r.need == Need::Required && r.state != State::Found).collect();
+    let lines = domain.lines_to_have();
+    if let Some(found) = domain.mail_waits_at() {
+        out.push(Line {
+            id: format!("domain:{}:move", domain.name),
+            level: Level::Warn,
+            source: domain.name.clone(),
+            words: Words::new("azworkspace-line-mail-elsewhere").arg("host", first_host(&found)),
+            fix: None,
+            place: place.clone(),
+        });
+    }
+    let required: Vec<_> = lines.iter().filter(|r| r.need == Need::Required && r.state != State::Found).collect();
     let broken = required.iter().filter(|r| matches!(r.state, State::Missing | State::Wrong(_))).count();
     if broken > 0 {
         out.push(Line {
@@ -238,8 +249,7 @@ fn domain_lines(domain: &Domain, out: &mut Vec<Line>) {
             place: place.clone(),
         });
     }
-    let advised = domain
-        .records
+    let advised = lines
         .iter()
         .filter(|r| r.need == Need::Advised && matches!(r.state, State::Missing | State::Wrong(_)))
         .count();
@@ -415,7 +425,7 @@ pub(crate) fn setup_steps(workspace: &Workspace) -> Vec<SetupStep> {
         && workspace
             .domains
             .iter()
-            .any(|d| !d.records.is_empty() && azworkspace_core::dns_records::required_ready(&d.records));
+            .any(azworkspace_core::admin_model::Domain::lines_ready);
     // looked at, and no complaint about the certificate
     let certificate = names
         && server.is_some_and(|s| s.checked_at > 0 && !s.checks.iter().any(|c| c.id == "certificate" && c.level != Level::Ok));

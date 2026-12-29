@@ -766,6 +766,7 @@ pub async fn list(ctl: &Ctl, cfg: &CtlConfig, env: &str, days: u32) -> anyhow::R
     let silences =
         watcher::silences_from(&rows_or_none(ctl, watcher::SILENCES_SQL, args![now]).await?);
     let sites =
+        // gate:rows-of-servers allow: the site is only a word beside an alert in this list
         watcher::sites_from(&rows_or_none(ctl, "select id, site from nodes", vec![]).await?);
     let sql = "select reported_at from service_status where service = ?";
     let ran = rows_or_none(ctl, sql, args![watcher::SERVICE_WATCHER])

@@ -92,6 +92,8 @@ pub(crate) enum ChainOp {
     Arrived { whose: String, boxes: BTreeMap<String, String>, people: u64, before: u64 },
     /// `boxes`: whose notes are used up. One that is put there again is judged as of then.
     Taken { boxes: Vec<String> },
+    /// The files in these `boxes` are in the space, or a manager refused them. A box counts once: whoever kept a copy of one and puts it back changes nothing.
+    TakenIn { boxes: Vec<String> },
     /// `link`: the id of the link. `boxes` as in `Arrived`: files that were there when it ended. The end is the
     /// first such entry of its signer, a second one adds files that landed in that very moment.
     LinkEnd { link: String, boxes: BTreeMap<String, String> },
@@ -257,6 +259,10 @@ pub(crate) struct Chain {
     arrived: BTreeMap<String, Vec<Noted>>,
     /// How many notes there are.
     notes: usize,
+    /// The uploads that were taken in or refused, by the random part of their names.
+    taken_in: BTreeSet<[u8; 16]>,
+    /// How many entries say nothing but that: who may do what is the same after them.
+    only_taken_in: u64,
     /// The ends of links, by the id of the link: the first one of each signer.
     link_ends: BTreeMap<String, Vec<LinkEnd>>,
     /// The logs that were begun, by their folders, each with the state right after the entry that says so.
@@ -414,8 +420,13 @@ fn to_op(key: &str, op: &ChainOp) -> Result<Option<SpaceOp>> {
             key_id: KeyId::from_bytes(unhex::<32>(key, commitment)?),
             reason: why.parse::<RekeyReason>().map_err(|_| corrupt(key, format!("\"{why}\" is no reason")))?,
         },
-        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. } | ChainOp::Accept { .. } | ChainOp::Never { .. } | ChainOp::Link { .. } => return Ok(None),
+        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::TakenIn { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. } | ChainOp::Accept { .. } | ChainOp::Never { .. } | ChainOp::Link { .. } => return Ok(None),
     }))
+}
+
+/// The random part of the name of the upload that lies at `at`. No two uploads have the same.
+fn number_of(at: &str) -> Option<[u8; 16]> {
+    unhex::<16>(at, name_of(BOXES, at)?.split_once('-')?.1).ok()
 }
 
 /// What an entry says of the key that it makes the one of the space, and the epoch. (An entry holds only when this is a hash.)
@@ -426,6 +437,16 @@ fn key_made(what: &ChainOp) -> Option<(u32, [u8; 32])> {
         _ => return None,
     };
     Some((epoch, unhex::<32>("a space key", key).ok()?))
+}
+
+/// A key that a history of the list gave the space, where that history gave way to another one ([`Chain::keys_that_gave_way`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GaveWay {
+    pub(crate) epoch: u32,
+    /// What the signed entry says of the key.
+    pub(crate) key: [u8; 32],
+    /// The revision that the index had then.
+    pub(crate) index: u64,
 }
 
 /// The entry, the bytes that were signed, and what they say. It may be a kind of entry that this program does not know.
@@ -516,6 +537,8 @@ impl Chain {
             done: Vec::new(),
             arrived: BTreeMap::new(),
             notes: 0,
+            taken_in: BTreeSet::new(),
+            only_taken_in: 0,
             link_ends: BTreeMap::new(),
             never: BTreeMap::new(),
             doors: BTreeMap::new(),
@@ -587,7 +610,16 @@ impl Chain {
         let start = Chain { kept: self.kept.clone(), ..Chain::empty(self.space, people.account) };
         let people = std::cell::RefCell::new(people);
         let mut judge = |chain: &mut Chain, bytes: &[u8]| chain.judge(drive, &mut people.borrow_mut(), bytes);
-        let mended = places::mend(&hex(self.space.as_bytes()), (&start, self), drive, &self.kept, &mut judge, &|two| Chain::words(two, &people.borrow()))?;
+        let of = hex(self.space.as_bytes());
+        let says = |two: &Two<'_, Chain>| {
+            let makes_key = |bytes: &&Vec<u8>| parse_entry("", bytes).ok().and_then(|(_, _, body)| serde_json::from_value(body.what).ok()).and_then(|what| key_made(&what)).is_some();
+            for bytes in two.my_entries.iter().chain(&two.their_entries).filter(makes_key) {
+                // drop: without the note this device says that the index is damaged when it lies under this key, and another manager's device takes it over
+                let _ = two.mine.kept.note_key(&of, bytes);
+            }
+            Chain::words(two, &people.borrow())
+        };
+        let mended = places::mend(&of, (&start, self), drive, &self.kept, &mut judge, &says)?;
         (self.fork, self.unmended) = (None, None);
         match mended {
             Mended::Whole => {}
@@ -958,6 +990,10 @@ impl Chain {
                     self.notes -= self.arrived.remove(at).map_or(0, |notes| notes.len());
                 }
             }
+            ChainOp::TakenIn { boxes } => {
+                self.taken_in.extend(boxes.iter().filter_map(|at| number_of(at)));
+                self.only_taken_in += 1;
+            }
             ChainOp::LinkEnd { link, boxes } => {
                 let as_of = AsOf { people: view.len, chain: self.next };
                 let ends = self.link_ends.entry(link.clone()).or_default();
@@ -1061,6 +1097,13 @@ impl Chain {
             ChainOp::Taken { boxes } if manages => {
                 if boxes.is_empty() || boxes.len() > NOTED_MAX {
                     return Err(corrupt(key, "it uses up notes as nobody does"));
+                }
+                Ok(())
+            }
+            // Whoever writes here takes files in, and could delete each of them as well.
+            ChainOp::TakenIn { boxes } if self.role(&who.member).is_some_and(shares) => {
+                if boxes.is_empty() || boxes.len() > NOTED_MAX || boxes.iter().any(|at| number_of(at).is_none()) {
+                    return Err(corrupt(key, "it takes files in as nobody does"));
                 }
                 Ok(())
             }
@@ -1287,6 +1330,12 @@ impl Chain {
         self.accepted.get(log).cloned()
     }
 
+    /// The entries before `seq` that let the log in the folder `log` go on.
+    pub(crate) fn accepted_before(&self, log: &str, seq: u64) -> Vec<u64> {
+        let of_this = |done: &&Done| done.seq < seq && matches!(&done.what, ChainOp::Accept { log: of, .. } if of == log);
+        self.done.iter().filter(of_this).map(|done| done.seq).collect()
+    }
+
     /// Whether a signed entry says that the file with these bytes names a state of this chain, with `named` entries, that never was.
     pub(crate) fn never_was(&self, bytes: &[u8], named: u64) -> bool {
         !self.never.is_empty() && self.never.get(&places::file_hash(bytes)).is_some_and(|there_were| named > *there_were)
@@ -1306,6 +1355,41 @@ impl Chain {
     /// What the signed entries say of the keys that this space has had, each with its epoch.
     pub(crate) fn named_keys(&self) -> Vec<(u32, [u8; 32])> {
         self.done.iter().filter_map(|done| key_made(&done.what)).collect()
+    }
+
+    /// The keys of the histories of this list that gave way, as far as the index can lie under one of them; the newest first. A key counts when a signed
+    /// entry gave it to the space, whoever signed that manages the space by this list, too, and the index was not sealed under a later key since.
+    ///
+    /// Example: Anna and Ben are managers, and both are without a network. Anna puts Cleo out, Ben puts Dora out, and each of the two computers seals the
+    /// index under a key of its own. When the two folders come together, the list of Anna holds, and the index that lies there can be the one of Ben.
+    pub(crate) fn keys_that_gave_way(&self, people: &People) -> Vec<GaveWay> {
+        // (While it is open which history holds, no entry is added, and so no index is taken over.)
+        if self.fork.is_some() || self.unmended.is_some() {
+            return Vec::new();
+        }
+        let named = self.named_keys();
+        let key_in = |bytes: &[u8]| {
+            let (_, _, body) = parse_entry("", bytes).ok()?;
+            let by = DeviceId::from_bytes(id16("", &body.by).ok()?);
+            let member = people.devices.get(&by)?.member;
+            let what = serde_json::from_value::<ChainOp>(body.what).ok()?;
+            let (epoch, key) = key_made(&what)?;
+            let ChainOp::Rekey { index, .. } = what else { return None };
+            let manages = self.role(&member) == Some(SpaceRole::Manager) && people.is_active(&by, people.next);
+            (manages && epoch >= self.sealed && !named.contains(&(epoch, key))).then_some(GaveWay { epoch, key, index })
+        };
+        let mut out: Vec<GaveWay> = self.kept.noted_keys(&hex(self.space.as_bytes())).iter().filter_map(|(_, bytes)| key_in(bytes)).collect();
+        out.sort_unstable_by_key(|key| std::cmp::Reverse(key.epoch));
+        out
+    }
+
+    /// The index lies under the newest key. From now on it is never taken over from a key of a history that gave way: somebody who is out can have such a
+    /// key, and could put an index of their own there.
+    pub(crate) fn forget_keys_that_gave_way(&self) {
+        for (key, _) in self.kept.noted_keys(&hex(self.space.as_bytes())) {
+            // drop: a note that stays counts until the index is sealed under the next key
+            let _ = self.kept.forget(&key);
+        }
     }
 
     /// What the key of the document `doc` is worked out from, as the entries change it: each with the number of entries from which on it is so.
@@ -1485,6 +1569,16 @@ impl Chain {
     pub(crate) fn end_of(&self, id: &MemberId) -> Option<u64> {
         let id = hex(id.as_bytes());
         self.done.iter().rev().find(|done| matches!(&done.what, ChainOp::Revoke { member } if *member == id)).map(|done| done.seq)
+    }
+
+    /// Whether the upload that lies at `at` was taken in before, or refused.
+    pub(crate) fn is_taken_in(&self, at: &str) -> bool {
+        number_of(at).is_some_and(|number| self.taken_in.contains(&number))
+    }
+
+    /// How many entries there are that may change what becomes of an upload.
+    pub(crate) fn judging(&self) -> u64 {
+        self.next - self.only_taken_in
     }
 
     /// The notes of the file that lies at `at`.

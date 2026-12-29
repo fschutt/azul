@@ -16,9 +16,11 @@ use std::{
 };
 
 use azul_storage::{Drive, DriveError, Precondition};
+use serde::{Deserialize, Serialize};
 
 /// The mark of a file's content (its SHA-256).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Mark(String);
 
 impl Mark {

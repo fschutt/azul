@@ -34,6 +34,9 @@ use azul_layout::settings::LayoutSettings;
 pub const WORKSPACE_ROOT: &str = "AZ_WORKSPACE_ROOT";
 /// `scripts/build-android.sh`: build the APK, do not install it.
 pub const ANDROID_NO_DEPLOY: &str = "AZ_ANDROID_NO_DEPLOY";
+/// `scripts/build-android.sh`: this APK is for trying, so it may carry the debug key that stands in the repository. A key store
+/// that the caller names in `AZ_ANDROID_KEYSTORE` goes before it.
+pub const ANDROID_DEBUG_KEY: &str = "AZ_ANDROID_DEBUG_KEY";
 /// `scripts/build-android.sh`: more cargo features for the app (the tool also asks whether the
 /// caller set it, see [`ToolSettings::android_extra_features`]).
 pub const ANDROID_EXTRA_FEATURES: &str = "AZ_ANDROID_EXTRA_FEATURES";

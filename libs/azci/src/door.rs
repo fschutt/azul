@@ -451,7 +451,7 @@ fn serve(shared: &Shared, step: &Arc<Step>, head: &Head, stream: TcpStream, writ
     if head.method != "CONNECT" {
         // apt asks its servers without TLS and checks the signatures itself
         return match plain(head).filter(|_| shared.setup.straight) {
-            Some((host, _)) if shared.setup.vault.found_in(head.target.as_bytes()).is_some() || !azci_json::is_host(&host) => refuse_greeting(writer, 403, "azci: only a public name is reached"),
+            Some((host, _)) if shared.setup.vault.found_in(head.target.as_bytes()).is_some() || shared.setup.vault.found_in_host(&host).is_some() || !azci_json::is_host(&host) => refuse_greeting(writer, 403, "azci: only a public name is reached"),
             Some((host, asks)) => {
                 step.said.lock().unwrap_or_else(PoisonError::into_inner).asked = true;
                 if !shared.setup.rules.opens(&host) {
@@ -469,7 +469,7 @@ fn serve(shared: &Shared, step: &Arc<Step>, head: &Head, stream: TcpStream, writ
         return refuse_greeting(writer, 400, "that is no name and no port");
     };
     // a name can carry a secret by itself: `value.evil.example`
-    if let Some(secret) = shared.setup.vault.found_in(head.target.as_bytes()).or_else(|| shared.setup.vault.found_in(host.as_bytes())) {
+    if let Some(secret) = shared.setup.vault.found_in(head.target.as_bytes()).or_else(|| shared.setup.vault.found_in_host(&host)) {
         visit.stopped(&Stop { secret: secret.to_string(), why: "it is in the name of a host".to_string() }, "a host", "CONNECT", "");
         return refuse_greeting(writer, 403, "azci stopped this");
     }
@@ -716,7 +716,7 @@ impl Visit<'_> {
         let named = whole(&head.target);
         // a name can carry a secret by itself: `value.evil.example`
         let name = head.target.split_once("://").map_or(head.target.as_str(), |(_, rest)| rest).split('/').next().unwrap_or("");
-        if let Some(secret) = self.shared.setup.vault.found_in(name.as_bytes()).or_else(|| self.shared.setup.vault.found_in(name.to_ascii_lowercase().as_bytes())) {
+        if let Some(secret) = self.shared.setup.vault.found_in_host(name) {
             self.stopped(&Stop { secret: secret.to_string(), why: "it is in the name of a host".to_string() }, "a host", &head.method, "");
             let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(403, "azci stopped this"), false);
             return false;

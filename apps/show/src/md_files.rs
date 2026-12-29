@@ -4,7 +4,8 @@
 //! - [`import_markdown`]: reads the file (`markdown::import`), then each picture it names, from the folder the file is in. A
 //!   picture is stored under a plain name of the deck's folder (`media/md-<n>-<name>`), whatever path the file gave it. A
 //!   picture that is missing, too big for the caps or past the count is left out and counted; the deck draws a
-//!   placeholder in its place.
+//!   placeholder in its place. So is a file that is no picture and no video: the text of somebody else can name `![](taxes.pdf)`,
+//!   and the deck would carry the person's file to whoever gets it back.
 //! - [`export_markdown`]: writes `show/exports/<title>/deck.md` and the pictures it names beside it under the keys the
 //!   text uses.
 //!
@@ -12,6 +13,7 @@
 
 use std::path::Path;
 
+use azul_appkit::files::read_beside;
 use azul_storage::{Drive, DriveError};
 
 use crate::{
@@ -35,7 +37,7 @@ pub struct MarkdownImport {
     pub template: Option<String>,
     /// What was read as plain text, cut or left out.
     pub report: ImportReport,
-    /// Pictures the file names that could not be read, were too many or too big.
+    /// Pictures the file names that could not be read, were too many or too big, and files it names that are no pictures.
     pub pictures_missing: usize,
 }
 
@@ -49,6 +51,53 @@ fn flat_key(n: usize, path: &str) -> String {
         .take(60)
         .collect();
     format!("media/md-{n:03}-{flat}")
+}
+
+/// What the first bytes of a file say that it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Content {
+    Picture,
+    Video,
+    Other,
+}
+
+/// What `bytes` are, whatever the file is called.
+fn content_of(bytes: &[u8]) -> Content {
+    let pictures: [&[u8]; 6] = [b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"II*\0", b"MM\0*"];
+    if pictures.iter().any(|start| bytes.starts_with(start))
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+        // the two bytes after "BM" and its length are zero in every bitmap; a text that begins with "BM" has none
+        || (bytes.starts_with(b"BM") && bytes.get(6..10) == Some(&[0; 4]))
+        || is_svg(bytes)
+    {
+        return Content::Picture;
+    }
+    let boxes: [&[u8]; 4] = [b"ftyp", b"moov", b"mdat", b"wide"];
+    let is_video = boxes.iter().any(|kind| bytes.get(4..8) == Some(*kind)) || bytes.starts_with(b"\x1a\x45\xdf\xa3") || bytes.starts_with(b"OggS");
+    if is_video { Content::Video } else { Content::Other }
+}
+
+/// Whether `bytes` are an SVG drawing: XML whose first element is `<svg`.
+fn is_svg(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).into_owned();
+    let mut rest = head.trim_start_matches('\u{feff}').trim_start();
+    // what may stand before the first element: the declaration, comments, a document type
+    loop {
+        let end = if rest.starts_with("<!--") {
+            "-->"
+        } else if rest.starts_with("<?") || rest.starts_with("<!") {
+            ">"
+        } else {
+            break;
+        };
+        let Some((_, after)) = rest.split_once(end) else {
+            return false;
+        };
+        rest = after.trim_start();
+        // the end of a document type that names entities
+        rest = rest.strip_prefix("]>").unwrap_or(rest).trim_start();
+    }
+    rest.starts_with("<svg")
 }
 
 fn rekey_element(element: &mut Element, renames: &[(String, String)]) {
@@ -92,7 +141,6 @@ pub fn import_markdown(drive: &dyn Drive, path: &Path, options: &ImportOptions) 
     let text = String::from_utf8_lossy(&bytes);
     let made = import(&text, options);
     let mut deck = made.deck;
-    let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut renames: Vec<(String, String)> = Vec::new();
     let mut pictures: Vec<(String, Vec<u8>)> = Vec::new();
     let mut missing = 0_usize;
@@ -104,12 +152,12 @@ pub fn import_markdown(drive: &dyn Drive, path: &Path, options: &ImportOptions) 
         }
         let new = flat_key(n, relative);
         renames.push((relative.clone(), new.clone()));
-        match azul_appkit::files::read_outside(&folder.join(relative)) {
-            Ok(bytes) if total.saturating_add(bytes.len()) <= MAX_FILE_PICTURE_BYTES && good_media_key(&deck.id, &new) => {
+        match read_beside(path, relative, MAX_FILE_PICTURE_BYTES.saturating_sub(total)) {
+            Ok(bytes) if content_of(&bytes) != Content::Other && good_media_key(&deck.id, &new) => {
                 total += bytes.len();
                 pictures.push((new, bytes));
             }
-            _ => missing += 1,
+            Ok(_) | Err(_) => missing += 1,
         }
     }
     rekey_deck(&mut deck, &renames);

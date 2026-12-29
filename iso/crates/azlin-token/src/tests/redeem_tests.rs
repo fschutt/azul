@@ -8,7 +8,7 @@
 use super::*;
 use serde_json::{json, Value as J};
 
-use crate::drives::pending_tests::{body_of, call, rows, steps, T};
+use crate::drives::pending_tests::{body_of, call, rows, sign_buckets, steps, T};
 use crate::tests::{ready, scripted_failing, Row};
 
 /// One issuer key for every test here: generating an RSA key is slow.
@@ -222,7 +222,9 @@ fn k10_a_server_with_dev_on_a_public_base_url_refuses_the_test_vouchers() {
         ("https://token.azlin.io", false),
         ("http://127.0.0.1:8081", true),
     ] {
-        let db = crate::tests::Scripted::new(answers(T + 75 * 86_400));
+        let mut script = answers(T + 75 * 86_400);
+        script.push(crate::control_tests::generations());
+        let db = crate::tests::Scripted::new(script);
         let sent = db.sent.clone();
         let mut cfg = crate::tests::service(false).config();
         cfg.dev = true;
@@ -399,6 +401,7 @@ fn k1_1_a_token_redeemed_on_a_drive_the_operator_froze_leaves_it_frozen() {
             found[0].push(("read_only_holds", json!("operator,unpaid")));
         }
     }
+    sign_buckets(&mut a);
     let (svc, _, sent) = crate::tests::scripted_sent(a);
     let r = ready(svc.handle(redeem(&token()), T));
     assert_eq!(r.status, 200, "{}", body_of(&r));

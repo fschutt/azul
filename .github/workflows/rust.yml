@@ -1632,7 +1632,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked -p azlin-agent-kit -p azlin-azrun -p azlin-credits -p azlin-dns -p azlin-foreign-folder -p azlin-idtoken -p azlin-importer -p azlin-keyfind -p azlin-known -p azlin-lan -p azlin-local-account -p azlin-lookalike -p azlin-mail-crypt -p azlin-mesh-requests -p azlin-orders -p azlin-page-approval -p azlin-qr-read -p azlin-readcode -p azlin-root -p azlin-run-program \
-            -p azlin-service-parent -p azlin-start-mode -p azlin-syscalls -p azlin-testroom -p azlin-tls -p azlin-tls-server -p azlin-trust -p azlin-watch -p azlin-webauthn --no-fail-fast 2>&1 | tee azul-program-libraries-tests.txt
+            -p azlin-service-parent -p azlin-start-mode -p azlin-syscalls -p azlin-testroom -p azlin-tls -p azlin-tls-server -p azlin-trust -p azlin-watch -p azlin-webauthn --features azlin-foreign-folder/changes --no-fail-fast 2>&1 | tee azul-program-libraries-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-program-libraries-tests.txt
 
       - name: Run azlin-termkit tests
@@ -6318,6 +6318,10 @@ jobs:
           AZLIN_IMPRINT_TOML: ${{ secrets.AZLIN_IMPRINT_TOML }}
         run: azul-doc deploy
 
+      # deploy_pages takes this very file out of the skeleton and publishes it on crates.io, with the token and without compiling it.
+      - name: Pack and compile the crate azul
+        run: bash scripts/ci/try_crate.sh "doc/target/deploy/ui/release/${AZUL_VERSION}/azul-${AZUL_VERSION}.crate"
+
       - name: Debug - Tree before upload
         run: |
           sudo apt-get update -qq || true && sudo apt-get install -y tree
@@ -8466,11 +8470,10 @@ jobs:
           print("no [patch] on any dependency of azul-css / azul-core / azul-layout")
           PY
 
-      - name: cargo package --verify azul-css
-        run: cargo package -p azul-css --allow-dirty
-
-      - name: cargo check azul-core / azul-layout against the published dep graph
-        run: cargo check -p azul-core -p azul-layout
+      # One call for the three: cargo packs them, unpacks them again and compiles each against the packed form of the others, with the
+      # dependencies from crates.io. A file that the package lacks is an error here. publish-crates.sh compiles no more: it has the token.
+      - name: Pack azul-css / azul-core / azul-layout and compile what was packed
+        run: cargo package --allow-dirty -p azul-css -p azul-core -p azul-layout
 
       - name: Every include_bytes!/include_str! must live inside the package
         run: python3 scripts/check_package_includes.py

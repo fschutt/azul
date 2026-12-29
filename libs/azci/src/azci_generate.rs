@@ -894,6 +894,14 @@ pub fn names_packages(name: &str) -> bool {
     MANAGERS.iter().any(|manager| manager.names.iter().chain(manager.locks).any(|(known, _)| *known == name))
 }
 
+/// Whether a file of this name is a list of commands that a program of its own reads: a `Makefile` for make, a `package.json` for `npm run`.
+pub fn lists_commands(name: &str) -> bool {
+    match Starter::of(name) {
+        Starter::Rules | Starter::Package => true,
+        Starter::Program => false,
+    }
+}
+
 fn reader<'a>(root: &'a Path, origin: Option<&'a str>) -> Result<Reader<'a>, String> {
     let mut reader = Reader { root, files: BTreeSet::new(), known: Known::from_domains(WELL_KNOWN), registries: Vec::new(), npm_logins: Vec::new(), origin, found: Found::default() };
     reader.registries()?;

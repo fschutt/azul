@@ -33,7 +33,7 @@ impl Bed {
     /// A server that runs the old release with three files of mail, and the new release in its folder.
     fn new() -> Bed {
         let bed = Bed { dir: TempDir::new("upgrade-scripts") };
-        for folder in ["bin", "opt/releases", "backups", "lib/data", "etc/tls", "unit"] {
+        for folder in ["bin", "opt/releases", "backups", "lib/data", "etc/tls", "unit", "run"] {
             fs::create_dir_all(bed.at(folder)).unwrap();
         }
         for release in [OLD, NEW] {
@@ -53,8 +53,10 @@ impl Bed {
         // a start is written down with the program and the mail the server finds
         program(
             &bed.at("bin/systemctl"),
-            &format!("#!/bin/sh\ncase \"$1\" in\n  is-active) cat '{at}/service' ;;\n  stop) echo inactive > '{at}/service' ;;\n  start|restart) echo active > '{at}/service'; L=$(readlink '{at}/opt/bin'); echo \"$1 ${{L##*/}} $(cat '{at}'/lib/data/* 2>/dev/null | tr -d '\\n')\" >> '{at}/starts' ;;\n  show) cat '{at}/pid' 2>/dev/null || echo 0 ;;\nesac\n"),
+            &format!("#!/bin/sh\ncase \"$*\" in *azlin-upgrade-open*) exit 0 ;; set-property*) echo \"$*\" >> '{at}/lifted'; exit 0 ;; esac\ncase \"$1\" in\n  is-active) cat '{at}/service' ;;\n  stop) echo inactive > '{at}/service' ;;\n  start|restart) echo active > '{at}/service'; L=$(readlink '{at}/opt/bin'); echo \"$1 ${{L##*/}} $(cat '{at}'/lib/data/* 2>/dev/null | tr -d '\\n')\" >> '{at}/starts' ;;\n  show) cat '{at}/pid' 2>/dev/null || echo 0 ;;\nesac\n"),
         );
+        // what the server is to do by itself later is written down
+        program(&bed.at("bin/systemd-run"), &format!("#!/bin/sh\ncase \"$*\" in *--on-active=*) for L; do :; done; printf '%s' \"$L\" > '{at}/late' ;; esac\n"));
         // a disk without room, when the file `full` is there
         program(&bed.at("bin/df"), &format!("#!/bin/sh\nif [ -e '{at}/full' ]; then echo head; echo 'disk 1000 990 10 99% /'; else exec /bin/df \"$@\"; fi\n"));
         // a disk of its own for the folder that `mounted` names
@@ -113,7 +115,7 @@ impl Bed {
     }
 
     fn command(&self, script: &str) -> Command {
-        let mut script = script.replace("/etc/systemd/system/", &format!("{}/", self.at("unit").display())).replace("/run/azlin-upgrade.lock", &self.at("lock").display().to_string());
+        let mut script = script.replace("/etc/systemd/system/", &format!("{}/", self.at("unit").display())).replace("/run/azlin-upgrade", &self.at("lock").display().to_string()).replace("/run/systemd/system/stalwart.service.d", &self.at("run").display().to_string());
         for (from, to) in [("/var/backups/azlin", "backups"), ("/var/lib/stalwart", "lib"), ("/etc/stalwart", "etc"), ("/opt/stalwart", "opt")] {
             script = script.replace(from, &self.at(to).display().to_string());
         }
@@ -148,7 +150,11 @@ fn backup() -> String {
 }
 
 fn rollback(restore: &str) -> String {
-    Upgrade::script(ROLLBACK, &[("FROM", &sh_quote(OLD)), ("TO", &sh_quote(NEW)), ("RESTORE", restore)])
+    Upgrade::script(ROLLBACK, &[("FROM", &sh_quote(OLD)), ("TO", &sh_quote(NEW)), ("RESTORE", restore), ("ASKED", "person")])
+}
+
+fn rollback_by_the_app() -> String {
+    Upgrade::script(ROLLBACK, &[("FROM", &sh_quote(OLD)), ("TO", &sh_quote(NEW)), ("RESTORE", "1"), ("ASKED", "app")])
 }
 
 /// The guard, asked once.
@@ -235,6 +241,41 @@ fn a_start_leaves_the_new_program_alone_and_replaces_any_other() {
     assert_eq!(bed.starts().len(), 2);
 }
 
+/// A mail that the new version takes while it is tested is gone with the way back. So nobody reaches it then, and a server that nobody comes
+/// back to does not stay closed.
+#[test]
+fn nobody_reaches_the_new_version_until_it_was_tested_or_the_app_stayed_away() {
+    let begun = || {
+        let bed = Bed::copied();
+        bed.link(NEW);
+        bed.marker("replaced", &bed.backup_line());
+        bed.ok(&Upgrade::script(START, &[]));
+        assert_eq!(fs::read_to_string(bed.at("run/azlin-hold.conf")).unwrap(), "[Service]\nIPAddressDeny=any\nIPAddressAllow=localhost\n");
+        assert!(!bed.at("lifted").exists());
+        bed
+    };
+    // tested and bad: the app goes back, and the old version is open for everybody
+    let bed = begun();
+    bed.ok(&rollback_by_the_app());
+    assert_eq!((bed.linked(), bed.mail(), bed.at("run/azlin-hold.conf").exists()), (OLD.to_string(), "a=old b=old c=old".to_string(), false));
+    // tested and good
+    let bed = begun();
+    bed.ok(&Upgrade::script(OPEN, &[("RESULT", "'x'")]));
+    assert!(!bed.at("run/azlin-hold.conf").exists() && fs::read_to_string(bed.at("lifted")).unwrap().contains("IPAddressDeny= IPAddressAllow="));
+    // the app went away: the server opens by itself, and a mail comes in
+    let bed = begun();
+    let late = fs::read_to_string(bed.at("late")).unwrap();
+    bed.ok(&late);
+    assert!(!bed.at("run/azlin-hold.conf").exists() && bed.at("lifted").exists() && bed.at("backups/upgrade.state").exists());
+    fs::write(bed.at("lib/data/d"), "later").unwrap();
+    let ran = bed.run(&rollback_by_the_app());
+    assert_eq!((ran.code, bed.linked(), bed.mail()), (40, NEW.to_string(), "a=old b=old c=old d=later".to_string()), "{}", ran.said);
+    bed.ok(&late);
+    // a person may go back, and the mail is in the folder of the failed try
+    bed.ok(&rollback("1"));
+    assert_eq!(fs::read_to_string(bed.at("backups").join(format!("failed-{NEW}-{STARTED}/var-lib-stalwart/data/d"))).unwrap(), "later");
+}
+
 #[test]
 fn going_back_puts_the_copy_in_place_and_keeps_the_data_of_the_failed_try() {
     let bed = Bed::copied();
@@ -302,14 +343,19 @@ fn a_script_waits_for_another_one_and_changes_nothing_when_it_cannot_begin() {
     let bed = Bed::copied();
     let before = bed.marker_text();
     // another script holds the lock
-    let mut other = Command::new("flock").arg("-F").arg(bed.at("lock")).args(["sleep", "30"]).spawn().unwrap();
+    fs::create_dir_all(bed.at("lock")).unwrap();
+    let mut other = Command::new("flock").arg("-F").arg(bed.at("lock/lock")).args(["sleep", "30"]).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(300));
     let ran = bed.run(&rollback("0").replace("-w 60 ", "-w 1 "));
     assert!(ran.code == 34 && ran.said.contains("AZ-ERROR=busy"), "{}", ran.said);
     other.kill().unwrap();
     other.wait().unwrap();
+    // whoever can open the file of the lock can hold it, so its folder is closed, also one that was open before
+    fs::set_permissions(bed.at("lock"), fs::Permissions::from_mode(0o755)).unwrap();
+    bed.run(&rollback("0").replace("/var/backups/azlin", "/no-such-folder"));
+    assert_eq!(fs::metadata(bed.at("lock")).unwrap().permissions().mode() & 0o777, 0o700);
     // the lock cannot be made: an error at once, not a wait without an end
-    let ran = bed.run(&rollback("0").replace("/run/azlin-upgrade.lock", "/no-such-folder/lock"));
+    let ran = bed.run(&rollback("0").replace("/run/azlin-upgrade", "/proc/azlin-upgrade"));
     assert!(ran.code == 36 && ran.said.contains("AZ-ERROR=lock"), "{}", ran.said);
     // the way back is over: a second press that waited has nothing to do
     assert_eq!((bed.marker_text(), bed.starts().len()), (before.clone(), 0));

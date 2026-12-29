@@ -706,6 +706,50 @@ fn a_key_rotation_rewraps_packed_files_and_the_reencryption_repacks_them() {
     }
 }
 
+/// S0455. A member who may write puts two entries into the index before they are removed: one names a pack that is not there, the other names the
+/// pack of the others with a key that opens nothing. "Re-encrypt everything" ended there with an error, each time, and every small file stayed under the
+/// key that the removed member knows.
+#[test]
+fn bad_entries_of_a_removed_member_do_not_keep_the_files_under_the_old_key() {
+    let bucket = Arc::new(MemBucket::new());
+    let index: Arc<dyn NameIndex> = Arc::new(MemoryIndex::new());
+    let old = DriveKey::generate().unwrap();
+    let new = DriveKey::generate().unwrap();
+    let before = EncryptedDrive::new(Arc::clone(&bucket), old.clone(), Arc::clone(&index))
+        .with_packing(PackOptions::default());
+    let files = small_files(12, 1_500);
+    put_all(&before, &files);
+    let old_pack = data_objects(&bucket).remove(0);
+    crate::rotation::rewrap_index(index.as_ref(), &old, &new).unwrap();
+
+    let good = index.get(&files[0].0).unwrap().unwrap();
+    let bad = |id: u8, change: &dyn Fn(&mut crate::encrypted::StoredObject)| {
+        let mut entry = good.clone();
+        let object = entry.object.as_mut().unwrap();
+        // the first one that is looked at
+        object.id = ObjectId([id; crate::crypto::OBJECT_ID_LEN]);
+        change(object);
+        IndexChange::Put { path: format!("bad-{id}.txt"), entry, expect: crate::encrypted::Expect::Any }
+    };
+    let gone = bad(0, &|object| object.packed.as_mut().unwrap().pack.id = ObjectId::generate().unwrap());
+    let wrong_key = bad(1, &|object| object.wrapped_key.sealed[0] ^= 0xff);
+    index.apply(vec![gone, wrong_key]).unwrap();
+
+    let after = EncryptedDrive::new(Arc::clone(&bucket), new.clone(), Arc::clone(&index))
+        .with_packing(PackOptions::default());
+    let mut state = crate::rotation::ReencryptState::new(now_unix() + 10);
+    let done =
+        super::asked::reencrypt_pass_of_parts(&new, &after, &mut state, &mut |_| Ok(()), &|| false)
+            .unwrap();
+    assert!(done, "the pass comes to its end");
+    assert_eq!((state.failed, state.failed_paths.as_slice()), (1, &[String::from("bad-0.txt")][..]), "and says which file it left");
+    for (path, bytes) in &files {
+        let object = after.entry(path).unwrap().object.unwrap();
+        assert_ne!(object.bucket_object().bucket_key(), old_pack, "{path} left the old pack");
+        assert_eq!(&after.get(path).unwrap(), bytes);
+    }
+}
+
 #[test]
 fn the_drive_index_provider_packs_when_asked_and_keeps_its_journal_in_the_drive_cache() {
     use crate::{

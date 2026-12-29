@@ -1,6 +1,6 @@
 use crate::{
     dump::{dump, ingest},
-    model::{Key, Kind, Refusal},
+    model::{Key, Kind, Refusal, AHEAD_MAX},
     query::{run, Query, Range},
     Limits, Retention, Store,
 };
@@ -47,7 +47,7 @@ fn what_is_dumped_is_read_back_to_the_same_answer() {
     let store = filled();
     let d = dump(&store, 0, NOW);
     let mut copy = Store::standard();
-    let got = ingest(&mut copy, &d.text, &[]);
+    let got = ingest(&mut copy, &d.text, &[], NOW);
     assert_eq!(got.skipped, 0, "{:?}", got.notes);
     assert_eq!(got.points + got.buckets, d.lines);
     assert_eq!(all(&copy), all(&store));
@@ -65,7 +65,7 @@ fn the_day_tier_is_dumped_too() {
     let d = dump(&store, 0, NOW);
     assert!(d.text.contains("\"x\":2"));
     let mut copy = Store::standard();
-    ingest(&mut copy, &d.text, &[]);
+    ingest(&mut copy, &d.text, &[], NOW);
     assert_eq!(copy.get(&k).unwrap().long.len(), store.get(&k).unwrap().long.len());
 }
 
@@ -74,9 +74,9 @@ fn reading_the_same_dump_twice_changes_nothing() {
     let store = filled();
     let d = dump(&store, 0, NOW);
     let mut copy = Store::standard();
-    ingest(&mut copy, &d.text, &[]);
+    ingest(&mut copy, &d.text, &[], NOW);
     let once = all(&copy);
-    ingest(&mut copy, &d.text, &[]);
+    ingest(&mut copy, &d.text, &[], NOW);
     assert_eq!(all(&copy), once);
 }
 
@@ -85,7 +85,7 @@ fn since_leaves_out_what_the_reader_has() {
     let store = filled();
     let first = dump(&store, 0, NOW);
     let mut copy = Store::standard();
-    let got = ingest(&mut copy, &first.text, &[]);
+    let got = ingest(&mut copy, &first.text, &[], NOW);
     let again = dump(&store, got.newest, NOW);
     assert_eq!(again.lines, 0, "nothing is newer than the newest line");
     let mut more = store.clone();
@@ -99,7 +99,7 @@ fn the_reader_adds_its_own_label() {
     let store = filled();
     let d = dump(&store, 0, NOW);
     let mut copy = Store::standard();
-    ingest(&mut copy, &d.text, &[("server", "srv-1")]);
+    ingest(&mut copy, &d.text, &[("server", "srv-1")], NOW);
     let q = Query::of("server.disk.used.pct", Range::H6);
     let answer = run(&copy, &q, NOW);
     assert_eq!(answer.lines.len(), 1);
@@ -108,7 +108,7 @@ fn the_reader_adds_its_own_label() {
     // a label of the same name in the dump is replaced, not doubled
     let text = "{\"r\":\"p\",\"t\":1799999940,\"n\":\"a\",\"l\":{\"server\":\"x\"},\"k\":\"g\",\"v\":1.0}\n";
     let mut other = Store::standard();
-    ingest(&mut other, text, &[("server", "srv-2")]);
+    ingest(&mut other, text, &[("server", "srv-2")], NOW);
     let key = other.iter().next().unwrap().0.clone();
     assert_eq!(key.label("server"), Some("srv-2"));
     assert_eq!(key.labels.len(), 1);
@@ -128,7 +128,7 @@ fn the_dump_is_capped_and_says_so() {
     assert!(d.text.ends_with("AZ-COUNT=50\nAZ-TRUNCATED=1\n"));
     // the oldest come first, so the reader asks again from the newest it got
     let mut copy = Store::standard();
-    let got = ingest(&mut copy, &d.text, &[]);
+    let got = ingest(&mut copy, &d.text, &[], NOW);
     assert!(got.truncated);
     let next = dump(&store, got.newest, NOW);
     assert_eq!(next.lines, 50);
@@ -145,7 +145,7 @@ fn lines_that_do_not_read_are_skipped_and_counted() {
         {\"r\":\"p\",\"t\":1799999940,\"n\":\"c\",\"l\":{},\"k\":\"g\",\"v\":2.0}\n\
         AZ-COUNT=6\nAZ-TRUNCATED=0\n";
     let mut store = Store::standard();
-    let got = ingest(&mut store, text, &[]);
+    let got = ingest(&mut store, text, &[], NOW);
     assert_eq!(got.points, 2);
     assert_eq!(got.skipped, 4, "{:?}", got.notes);
     assert_eq!(store.len(), 2);
@@ -157,7 +157,7 @@ fn a_line_longer_than_the_cap_is_skipped() {
     let limits = Limits { dump_line_bytes: 40, ..Limits::default() };
     let mut store = Store::new(limits, Retention::default());
     let text = "{\"r\":\"p\",\"t\":1799999940,\"n\":\"a\",\"l\":{},\"k\":\"g\",\"v\":1.0}\n";
-    let got = ingest(&mut store, text, &[]);
+    let got = ingest(&mut store, text, &[], NOW);
     assert_eq!((got.points, got.skipped), (0, 1));
 }
 
@@ -166,7 +166,29 @@ fn a_value_that_is_not_a_number_never_gets_in() {
     let text = "{\"r\":\"p\",\"t\":1799999940,\"n\":\"a\",\"l\":{},\"k\":\"g\",\"v\":null}\n\
                 {\"r\":\"m\",\"x\":1,\"t\":1799990400,\"n\":\"a\",\"l\":{},\"k\":\"g\",\"mean\":1e999,\"min\":0,\"max\":1,\"last\":1,\"lt\":1799991299,\"c\":3}\n";
     let mut store = Store::standard();
-    let got = ingest(&mut store, text, &[]);
+    let got = ingest(&mut store, text, &[], NOW);
     assert_eq!(got.points + got.buckets, 0);
     assert_eq!(got.skipped, 2);
+}
+
+/// The clock of a server is wrong, or the server says a wrong time on purpose.
+#[test]
+fn a_line_of_the_year_2100_is_left_out_and_changes_nothing() {
+    let text = "{\"r\":\"p\",\"t\":4102444800,\"n\":\"server.cpu.pct\",\"l\":{},\"k\":\"g\",\"v\":1}\n\
+        {\"r\":\"m\",\"x\":1,\"t\":4102444800,\"n\":\"server.cpu.pct\",\"l\":{},\"k\":\"g\",\"mean\":1,\"min\":0,\"max\":1,\"last\":1,\"lt\":1799991299,\"c\":3}\n\
+        {\"r\":\"m\",\"x\":2,\"t\":1799971200,\"n\":\"server.cpu.pct\",\"l\":{},\"k\":\"g\",\"mean\":1,\"min\":0,\"max\":1,\"last\":1,\"lt\":18446744073709551615,\"c\":3}\n";
+    let mut store = filled();
+    let before = all(&store);
+    let got = ingest(&mut store, text, &[("server", "web-1")], NOW);
+    assert_eq!((got.points, got.buckets, got.skipped, got.ahead, got.newest), (0, 0, 3, 3, 0));
+    assert_eq!(got.notes, vec![Refusal::InFuture]);
+    assert_eq!((all(&store), store.newest(NOW)), (before, NOW - 60));
+}
+
+#[test]
+fn a_clock_that_is_a_little_ahead_is_no_wrong_clock() {
+    let line = |t: u64| format!("{{\"r\":\"p\",\"t\":{t},\"n\":\"a\",\"l\":{{}},\"k\":\"g\",\"v\":1}}\n");
+    let mut store = Store::standard();
+    let got = ingest(&mut store, &(line(NOW + AHEAD_MAX) + &line(NOW + AHEAD_MAX + 1)), &[], NOW);
+    assert_eq!((got.points, got.ahead, got.newest), (1, 1, NOW + AHEAD_MAX));
 }

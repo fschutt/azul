@@ -13,17 +13,17 @@
         <div class="menu-item" data-menu="import">
             Import
             <div class="menu-dropdown">
-                <div class="menu-dropdown-item" onclick="app.handlers.importProject()">
+                <div class="menu-dropdown-item" data-on-click="importProject">
                     <span class="material-icons mi">folder_open</span>
                     Project from JSON...
                 </div>
                 <div class="menu-dropdown-separator"></div>
-                <div class="menu-dropdown-item" onclick="app.handlers.importE2eTests()">
+                <div class="menu-dropdown-item" data-on-click="importE2eTests">
                     <span class="material-icons mi">note_add</span>
                     E2E Tests (append)...
                 </div>
                 <div class="menu-dropdown-separator"></div>
-                <div class="menu-dropdown-item" onclick="app.handlers.importComponentLibrary()">
+                <div class="menu-dropdown-item" data-on-click="importComponentLibrary">
                     <span class="material-icons mi">extension</span>
                     Component Library...
                 </div>
@@ -32,12 +32,12 @@
         <div class="menu-item" data-menu="export">
             Export
             <div class="menu-dropdown">
-                <div class="menu-dropdown-item" onclick="app.handlers.exportProject()">
+                <div class="menu-dropdown-item" data-on-click="exportProject">
                     <span class="material-icons mi">save</span>
                     Project as JSON
                 </div>
                 <div class="menu-dropdown-separator"></div>
-                <div class="menu-dropdown-item" onclick="app.handlers.exportE2eTests()">
+                <div class="menu-dropdown-item" data-on-click="exportE2eTests">
                     <span class="material-icons mi">save_alt</span>
                     E2E Tests (CLI format)
                 </div>
@@ -50,30 +50,30 @@
         <div style="flex:1"></div>
         <!-- The page's light / dark mode (debugger.js `app.mode`): Auto follows the desktop. -->
         <div class="mode-toggle" id="mode-toggle" role="radiogroup" aria-label="Light or dark mode">
-            <button type="button" role="radio" data-mode-choice="auto" aria-checked="true" onclick="app.mode.set('auto')" title="Follow the desktop's light / dark mode">Auto</button>
-            <button type="button" role="radio" data-mode-choice="light" aria-checked="false" onclick="app.mode.set('light')" title="Light mode">Light</button>
-            <button type="button" role="radio" data-mode-choice="dark" aria-checked="false" onclick="app.mode.set('dark')" title="Dark mode">Dark</button>
+            <button type="button" role="radio" data-mode-choice="auto" aria-checked="true" data-on-click="setMode" data-arg="auto" title="Follow the desktop's light / dark mode">Auto</button>
+            <button type="button" role="radio" data-mode-choice="light" aria-checked="false" data-on-click="setMode" data-arg="light" title="Light mode">Light</button>
+            <button type="button" role="radio" data-mode-choice="dark" aria-checked="false" data-on-click="setMode" data-arg="dark" title="Dark mode">Dark</button>
         </div>
         <div id="connection-status" style="padding:4px 8px; color: var(--warning); cursor:default; font-size:12px;">Disconnected</div>
     </div>
 
     <!-- Hidden file inputs -->
-    <input type="file" id="file-import-project" class="hidden" accept=".json" onchange="app.handlers.handleProjectImport(this)">
-    <input type="file" id="file-import-e2e" class="hidden" accept=".json" onchange="app.handlers.handleE2eImport(this)">
-    <input type="file" id="file-import-component-lib" class="hidden" accept=".json" onchange="app.handlers.handleComponentLibraryImport(this)">
+    <input type="file" id="file-import-project" class="hidden" accept=".json" data-on-change="handleProjectImport">
+    <input type="file" id="file-import-e2e" class="hidden" accept=".json" data-on-change="handleE2eImport">
+    <input type="file" id="file-import-component-lib" class="hidden" accept=".json" data-on-change="handleComponentLibraryImport">
 
     <!-- Main Workbench -->
     <div class="workbench">
 
         <!-- Activity Bar -->
         <div class="activity-bar">
-            <div class="activity-icon active" data-view="inspector" onclick="app.ui.switchView('inspector')" title="DOM Inspector">
+            <div class="activity-icon active" data-view="inspector" data-on-click="switchView" data-arg="inspector" title="DOM Inspector">
                 <span class="material-icons">account_tree</span>
             </div>
-            <div class="activity-icon" data-view="testing" onclick="app.ui.switchView('testing')" title="E2E Testing">
+            <div class="activity-icon" data-view="testing" data-on-click="switchView" data-arg="testing" title="E2E Testing">
                 <span class="material-icons">bug_report</span>
             </div>
-            <div class="activity-icon" data-view="components" onclick="app.ui.switchView('components')" title="Component Registry">
+            <div class="activity-icon" data-view="components" data-on-click="switchView" data-arg="components" title="Component Registry">
                 <span class="material-icons">widgets</span>
             </div>
         </div>
@@ -83,8 +83,8 @@
             <div class="sidebar-header">
                 <span>App State</span>
                 <div style="display:flex;gap:4px;align-items:center">
-                    <span class="material-icons clickable" style="font-size:16px" onclick="app.handlers.loadAppState()" title="Refresh">refresh</span>
-                    <span class="material-icons clickable" style="font-size:16px" onclick="app.handlers._saveSnapshot()" title="Save Snapshot">photo_camera</span>
+                    <span class="material-icons clickable" style="font-size:16px" data-on-click="loadAppState" title="Refresh">refresh</span>
+                    <span class="material-icons clickable" style="font-size:16px" data-on-click="saveSnapshot" title="Save Snapshot">photo_camera</span>
                 </div>
             </div>
             <div id="app-state-tree" class="sidebar-content" style="padding:0;">
@@ -95,7 +95,7 @@
             <div id="dataset-panel">
                 <div class="sidebar-header" style="border-top:1px solid var(--border)">
                     <span>Node Dataset</span>
-                    <span class="material-icons clickable" style="font-size:16px" onclick="app.handlers.loadNodeDataset()" title="Refresh">refresh</span>
+                    <span class="material-icons clickable" style="font-size:16px" data-on-click="loadNodeDataset" title="Refresh">refresh</span>
                 </div>
                 <div id="dataset-tree" class="sidebar-content" style="padding:0;">
                     <div class="placeholder-text">Select a node to inspect its dataset.</div>
@@ -106,7 +106,7 @@
                 <div class="sidebar-header" style="border-top:1px solid var(--border)">
                     <span>Window State</span>
                     <div style="display:flex;gap:4px;align-items:center">
-                        <span class="material-icons clickable" style="font-size:16px" onclick="app.handlers.loadWindowState()" title="Refresh">refresh</span>
+                        <span class="material-icons clickable" style="font-size:16px" data-on-click="loadWindowState" title="Refresh">refresh</span>
                     </div>
                 </div>
                 <div id="window-state-tree" class="sidebar-content" style="padding:0;">
@@ -120,7 +120,7 @@
         <div class="panel-col sidebar" id="sidebar-panel" style="width:280px">
             <div class="sidebar-header">
                 <span id="sidebar-title">DOM Explorer</span>
-                <span class="material-icons clickable" style="font-size:16px" onclick="app.handlers.refreshSidebar()" title="Refresh">refresh</span>
+                <span class="material-icons clickable" style="font-size:16px" data-on-click="refreshSidebar" title="Refresh">refresh</span>
             </div>
 
             <div id="sidebar-inspector" class="sidebar-content" style="display:flex;flex-direction:column;">
@@ -129,7 +129,7 @@
                 </div>
                 <!-- Component Palette (drag-and-drop source for the DOM tree) -->
                 <div id="inspector-component-palette" style="border-top:1px solid var(--border);">
-                    <div class="sidebar-header" style="cursor:pointer" onclick="app.ui.togglePalette()">
+                    <div class="sidebar-header" style="cursor:pointer" data-on-click="togglePalette">
                         <span>Components</span>
                         <span class="material-icons" style="font-size:14px" id="palette-toggle-icon">expand_less</span>
                     </div>
@@ -141,7 +141,7 @@
 
             <div id="sidebar-testing" class="sidebar-content hidden">
                 <div class="btn-row" style="padding:6px 10px;">
-                    <button class="btn-sm" onclick="app.handlers.newTest()">+ New Test</button>
+                    <button class="btn-sm" data-on-click="newTest">+ New Test</button>
                 </div>
                 <div id="test-list-container"></div>
                 <div id="run-status" class="hidden" style="padding:10px; text-align:center; color:var(--text-muted)">
@@ -153,15 +153,15 @@
                 <div style="padding:8px;">
                     <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;">
                         <label style="font-size:11px;color:var(--text-muted);white-space:nowrap;">Library:</label>
-                        <select id="library-selector" onchange="app.handlers.onLibraryChange(this.value)" style="flex:1;background:var(--bg-darker);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:2px 4px;font-size:12px;">
+                        <select id="library-selector" data-on-change="onLibraryChange" style="flex:1;background:var(--bg-darker);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:2px 4px;font-size:12px;">
                             <option value="">Loading...</option>
                         </select>
                     </div>
                     <div id="library-buttons" style="display:flex;gap:4px;margin-bottom:6px;">
-                        <button class="btn-sm" onclick="app.handlers.createLibrary()" title="Create new library">+ Library</button>
-                        <button class="btn-sm" onclick="app.handlers.createComponent()" title="Create new component">+ Component</button>
+                        <button class="btn-sm" data-on-click="createLibrary" title="Create new library">+ Library</button>
+                        <button class="btn-sm" data-on-click="createComponent" title="Create new component">+ Component</button>
                     </div>
-                    <input type="text" id="component-filter" placeholder="Filter components..." oninput="app.handlers.filterComponents(this.value)"
+                    <input type="text" id="component-filter" placeholder="Filter components..." data-on-input="filterComponents"
                         style="width:100%;box-sizing:border-box;background:var(--bg-darker);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:4px 6px;font-size:12px;margin-bottom:4px;">
                 </div>
                 <div id="component-list-container" style="padding:0 8px 8px 8px;">
@@ -190,15 +190,15 @@
                 <div id="view-testing" class="hidden" style="height:100%; display:flex; flex-direction:column;">
                     <!-- Toolbar (left-aligned, below tab) -->
                     <div class="test-toolbar">
-                        <button class="icon-btn success" title="Run" onclick="app.runner.run()"><span class="material-icons">play_arrow</span></button>
-                        <button class="icon-btn" title="Pause" onclick="app.runner.pause()"><span class="material-icons">pause</span></button>
-                        <button class="icon-btn" title="Step Over" onclick="app.runner.step()"><span class="material-icons">redo</span></button>
-                        <button class="icon-btn danger" title="Reset" onclick="app.runner.reset()"><span class="material-icons">stop</span></button>
+                        <button class="icon-btn success" title="Run" data-on-click="runTest"><span class="material-icons">play_arrow</span></button>
+                        <button class="icon-btn" title="Pause" data-on-click="pauseTest"><span class="material-icons">pause</span></button>
+                        <button class="icon-btn" title="Step Over" data-on-click="stepTest"><span class="material-icons">redo</span></button>
+                        <button class="icon-btn danger" title="Reset" data-on-click="resetTest"><span class="material-icons">stop</span></button>
                         <div class="toolbar-sep"></div>
-                        <button class="icon-btn" title="Run headless" onclick="app.runner.runServerSide()"><span class="material-icons">cloud_upload</span></button>
-                        <button class="icon-btn" title="Run all headless" onclick="app.runner.runAllServerSide()"><span class="material-icons">cloud_done</span></button>
+                        <button class="icon-btn" title="Run headless" data-on-click="runServerSide"><span class="material-icons">cloud_upload</span></button>
+                        <button class="icon-btn" title="Run all headless" data-on-click="runAllServerSide"><span class="material-icons">cloud_done</span></button>
                         <div class="toolbar-sep"></div>
-                        <button class="icon-btn" title="Add Step" onclick="app.ui.showAddStepInline()"><span class="material-icons">add</span></button>
+                        <button class="icon-btn" title="Add Step" data-on-click="showAddStepInline"><span class="material-icons">add</span></button>
                     </div>
                     <div style="display:flex; flex:1; overflow:hidden;">
                         <div id="steps-container" class="step-list" style="flex:1; overflow:auto;">
@@ -223,18 +223,18 @@
             <div class="bottom-panel" id="bottom-panel">
                 <div class="resizer-h" data-target="bottom-panel" data-min="80" data-max="500"></div>
                 <div class="panel-tabs">
-                    <div class="panel-tab active" data-panel="terminal" onclick="app.ui.switchPanel('terminal')">Terminal</div>
-                    <div class="panel-tab" data-panel="debug" onclick="app.ui.switchPanel('debug')">Debug Console</div>
+                    <div class="panel-tab active" data-panel="terminal" data-on-click="switchPanel" data-arg="terminal">Terminal</div>
+                    <div class="panel-tab" data-panel="debug" data-on-click="switchPanel" data-arg="debug">Debug Console</div>
                 </div>
                 <div id="panel-terminal" class="terminal-output"></div>
                 <div id="panel-debug" class="terminal-output hidden"></div>
                 <div class="terminal-input-row">
                     <span style="color:var(--accent); margin-right:5px;">&gt;</span>
                     <input type="text" id="terminal-cmd" class="terminal-input" placeholder='/get_state  or  {"op": "get_state"}'
-                        oninput="app.handlers.terminalInput(this)"
-                        onkeydown="app.handlers.terminalKeydown(event, this)"
-                        onfocus="if(this.value.startsWith('/')) app.handlers.terminalInput(this)"
-                        onblur="setTimeout(()=>app._hideAutocomplete(), 200)">
+                        data-on-input="terminalInput"
+                        data-on-keydown="terminalKeydown"
+                        data-on-focus="terminalFocus"
+                        data-on-blur="terminalBlur">
                 </div>
             </div>
         </div>
@@ -243,23 +243,23 @@
 
     <!-- Context Menu -->
     <div id="context-menu" class="context-menu hidden">
-        <div class="context-menu-item" onclick="app.handlers.ctxInsertChild('div')">Insert child div</div>
-        <div class="context-menu-item" onclick="app.handlers.ctxInsertChild('span')">Insert child span</div>
-        <div class="context-menu-item" onclick="app.handlers.ctxInsertChild('p')">Insert child p</div>
-        <div class="context-menu-item" onclick="app.handlers.ctxInsertChild('button')">Insert child button</div>
-        <div class="context-menu-item" onclick="app.handlers.ctxInsertChild('text')">Insert child (text)</div>
+        <div class="context-menu-item" data-on-click="ctxInsertChild" data-arg="div">Insert child div</div>
+        <div class="context-menu-item" data-on-click="ctxInsertChild" data-arg="span">Insert child span</div>
+        <div class="context-menu-item" data-on-click="ctxInsertChild" data-arg="p">Insert child p</div>
+        <div class="context-menu-item" data-on-click="ctxInsertChild" data-arg="button">Insert child button</div>
+        <div class="context-menu-item" data-on-click="ctxInsertChild" data-arg="text">Insert child (text)</div>
         <div class="context-menu-separator"></div>
-        <div class="context-menu-item" onclick="app.handlers.ctxCreateComponentFromSubtree()">Create component from subtree</div>
+        <div class="context-menu-item" data-on-click="ctxCreateComponentFromSubtree">Create component from subtree</div>
         <div class="context-menu-separator"></div>
-        <div class="context-menu-item" onclick="app.handlers.ctxDeleteNode()">Delete node</div>
+        <div class="context-menu-item" data-on-click="ctxDeleteNode">Delete node</div>
     </div>
 
     <!-- Screenshot Modal -->
-    <div id="screenshot-modal" class="modal" onclick="this.classList.remove('active')">
-        <div class="modal-content" onclick="event.stopPropagation()">
+    <div id="screenshot-modal" class="modal" data-on-click="closeScreenshot">
+        <div class="modal-content" data-on-click="stayOpen">
             <div class="modal-header">
                 <span>Screenshot</span>
-                <span class="material-icons clickable" onclick="document.getElementById('screenshot-modal').classList.remove('active')">close</span>
+                <span class="material-icons clickable" data-on-click="closeScreenshot">close</span>
             </div>
             <div class="modal-body" style="text-align:center; overflow:auto;">
                 <img id="screenshot-modal-img" style="max-width:100%;" />

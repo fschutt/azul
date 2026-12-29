@@ -34,7 +34,7 @@ use azworkspace_core::{
         Goes, Plan, Points, RecordsDone, Registration, Resolved, Serve, Step, Stop, Way, Yes, ZoneFound,
     },
     dns::DnsLookup,
-    domain_connect::{discover_pages, page_variables, Discovery, PagesDiscovery as DcDiscovery, TemplateState, UrlSigner},
+    domain_connect::{discover_pages, page_variables, site_of, Discovery, PageSite, PagesDiscovery as DcDiscovery, TemplateState, UrlSigner},
     fleet::{FleetBackend, Node, Step as UpdateStep},
     installs::Program,
     limits::Limits,
@@ -1347,7 +1347,11 @@ pub(crate) fn apply(st: &mut ConnectUi, model: &mut Workspace, f: &Facts<'_>, an
         Answer::DcLink(Ok(url)) => {
             st.dc_url = Some(url.clone());
             st.rows[index(Step::Records)] = Row::Running;
-            cmds.push(Cmd::Out(Out::OpenUrl(url)));
+            match site_of(&url) {
+                PageSite::Known(_) => cmds.push(Cmd::Out(Out::OpenUrl(url))),
+                // the row names the host, and the button beside it opens the page
+                PageSite::Other(_) => {}
+            }
             run_from(st, f, Step::Resolves, &mut cmds);
         }
         Answer::Resolves(Ok(Resolved::Done)) => {

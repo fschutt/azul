@@ -125,7 +125,7 @@ fn the_script_sends_to_the_address_and_reads_back_from_the_same_mailbox() {
     let script = &server.scripts()[0];
     assert!(script.contains("ADDRESS='anna+test@example.org'"));
     assert!(script.contains("--mail-rcpt \"$ADDRESS\""));
-    assert!(script.contains("-u \"$USERPASS\""), "the read-back uses the mailbox's own login");
+    assert!(script.contains("-K \"$TMP/auth\"") && script.contains("'user = \"anna+test@example.org:"), "the read-back uses the mailbox's own login");
     assert!(script.contains("Email/query") && script.contains("Email/set"), "it looks for the mail and deletes it again");
 }
 
@@ -135,7 +135,7 @@ fn the_password_is_quoted_in_the_script_and_in_no_result_no_problem_and_no_check
     let error = run(&server, "anna@example.org").unwrap_err();
     assert!(!format!("{error:?}").contains(PASSWORD), "{error:?}");
     let script = &server.scripts()[0];
-    assert!(script.contains("PASS='pa'\\''ss-word-that-must-stay-secret'"), "a quote in the password is escaped for the shell");
+    assert!(script.contains("'user = \"anna@example.org:pa'\\''ss-word-that-must-stay-secret\"'"), "a quote in the password is escaped for the shell");
     let server = Server::new(|nonce| out(format!("AZ-TEST-SENT=1\nAZ-TEST-ARRIVED={nonce}\nAZ-TEST-WAITED=1\n")));
     let result = run(&server, "anna@example.org").unwrap();
     let shown = format!("{result:?} {:?}", check_of(&result));

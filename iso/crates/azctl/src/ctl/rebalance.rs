@@ -637,7 +637,7 @@ pub async fn of_heartbeats(
         .nodes(None)
         .await?
         .into_iter()
-        .map(|n| (n.id, n.name))
+        .map(|n| (n.id, n.name.clone()))
         .collect();
     // the control database's clock beside each row: a report's age is read on it, never on this
     // computer's (ARCH27 K8-5); `*`, so a database without `received_at` still answers

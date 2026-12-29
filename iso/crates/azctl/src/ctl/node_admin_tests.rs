@@ -28,8 +28,8 @@ fn ops() -> Ops {
     }
 }
 
-fn a_node(name: &str) -> Node {
-    Node {
+fn a_node(name: &str) -> Signed<Node> {
+    Signed::for_test(Node {
         id: 1,
         block_id: 1,
         slot: 1,
@@ -46,7 +46,7 @@ fn a_node(name: &str) -> Node {
         site: None,
         profile: None,
         datacenter: None,
-    }
+    })
 }
 
 /// `n1` with a current admin token and an unfinished rotation's pending one, in `store`.

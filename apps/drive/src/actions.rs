@@ -28,6 +28,7 @@ use azul_storage_azul::{azul_transport::AzulTransport};
 
 use crate::{
     browse::{self, Column, Place},
+    command_line::{self, Platform},
     fileops::{self, ConflictChoice, Plan, SourceItem, TransferKind, TransferReport},
     go,
     jobs::{Job, PreviewContent},
@@ -37,7 +38,9 @@ use crate::{
     listing,
     model::{self, GroupBy, PaneShows, PaneWhen, ViewLayout},
     new_website::{self, NewIn},
-    open_current, open_drive, open_slot, place_up, preview, refresh, save_settings, spawn, transfer_actions,
+    open_current, open_drive, open_slot,
+    other_app::OtherApp,
+    place_up, preview, refresh, save_settings, spawn, transfer_actions,
     ui_preview, ui_view,
     website_folder::{self, Offer},
     with_state, ClipboardItems, DriveState, Popup, PreviewState, PropertiesState,
@@ -490,7 +493,7 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
             need_folder()
         }
         Action::OpenTerminal { azterm } => match s.current_drive() {
-            Some(i) if s.slots[i].is_local() => (*azterm && sibling_app("AzTerm").is_none())
+            Some(i) if s.slots[i].is_local() => (*azterm && OtherApp::AzTerm.program().is_none())
                 .then(|| String::from("azdrive-why-no-azterm")),
             Some(_) => Some(String::from("azdrive-why-terminal-cloud")),
             None => Some(String::from("azdrive-why-terminal-local")),
@@ -1098,19 +1101,6 @@ fn escape_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
 
 // ==== File menu, Print, Hide ====
 
-/// An app of the Azlin family next to AzDrive's own binary (`AzTerm`), if it is installed there.
-pub(crate) fn sibling_app(name: &str) -> Option<PathBuf> {
-    let me = std::env::current_exe().ok()?;
-    let dir = me.parent()?;
-    let file = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
-    };
-    let path = dir.join(file);
-    path.is_file().then_some(path)
-}
-
 /// File > Open new window: another AzDrive (a process of its own, as Explorer's "Open new
 /// process") at the open place, with this run's switches - the place in `--open`.
 fn open_new_window(s: &mut DriveState) {
@@ -1144,9 +1134,10 @@ fn open_terminal(s: &mut DriveState, azterm: bool) {
         return;
     };
     let spawned = if azterm {
-        match sibling_app("AzTerm") {
+        match OtherApp::AzTerm.program() {
             Some(program) => std::process::Command::new(program)
                 .current_dir(&dir)
+                .envs(command_line::env_of(Platform::this()).iter().copied())
                 .spawn()
                 .map(|_| ()),
             None => {
@@ -1179,9 +1170,12 @@ fn system_terminal(dir: &std::path::Path) -> std::io::Result<()> {
             .map(|_| ());
     }
     if cfg!(windows) {
-        return Command::new("cmd")
-            .args(["/C", "start", "cmd"])
+        let cmd = command_line::windows_program("cmd.exe");
+        // The first text after `start` is the title of the window.
+        return Command::new(&cmd)
+            .args(["/C", "start", "", &cmd])
             .current_dir(dir)
+            .envs(command_line::env_of(Platform::Windows).iter().copied())
             .spawn()
             .map(|_| ());
     }
@@ -1210,7 +1204,7 @@ pub(crate) const PRINT_FILE_VAR: &str = "AZDRIVE_PRINT_FILE";
 /// `$(calc)x.txt` (legal on NTFS; synced from a shared drive) as code (X-DELTA-AZDRIVE-FILES-11).
 /// A path is never put into a command string.
 pub(crate) fn windows_print_command(path: &Path) -> std::process::Command {
-    let mut command = std::process::Command::new("powershell");
+    let mut command = std::process::Command::new(command_line::windows_program("WindowsPowerShell\\v1.0\\powershell.exe"));
     command
         .args([
             "-NoProfile",

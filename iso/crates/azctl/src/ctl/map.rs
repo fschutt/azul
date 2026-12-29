@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use azlin_proto::args;
 use azlin_proto::control::{rows, Heard};
 use azlin_proto::inventory::{BurnInRecord, DiskRole, Inventory, Verdict};
-use azlin_proto::master::{GenerationRow, Trust};
+use azlin_proto::master::{GenerationRow, Pin, Trust};
 use azlin_proto::placement::diff::{self, Plan};
 use azlin_proto::placement::gate::{self, Evidence, Stopped};
 use azlin_proto::placement::map::{
@@ -508,7 +508,7 @@ pub async fn burnin_states(ctl: &Ctl, d: &Draft) -> anyhow::Result<Vec<(DiskId, 
         .nodes(None)
         .await?
         .into_iter()
-        .map(|n| (n.id, (n.name, n.sign_pubkey)))
+        .map(|n| (n.id, (n.name.clone(), n.sign_pubkey.clone())))
         .collect();
     let raw = ctl
         .rows(
@@ -610,6 +610,22 @@ fn still_votes(old: &ClusterMap, new: &ClusterMap, server: ServerId) -> bool {
     has_to_agree(u64::from(server), &Voters::Are(vec![ids(old)]), &ids(new))
 }
 
+/// What a server that stays is called, where it answers and which key it has, when the draft changes
+/// it: whoever holds the key and the address in the map is handed that server's part of the files.
+fn server_changes(was: &Server, is: &Server) -> Vec<String> {
+    let of = format!("server {} ({})", is.name, is.id);
+    [
+        ("name", &was.name, &is.name),
+        ("key", &was.sign_pubkey, &is.sign_pubkey),
+        ("address", &was.cluster_addr, &is.cluster_addr),
+        ("address for clients", &was.public_url, &is.public_url),
+    ]
+    .into_iter()
+    .filter(|(_, was, is)| was != is)
+    .map(|(what, was, is)| format!("{of}: its {what} changes from {was} to {is}"))
+    .collect()
+}
+
 /// One line of what the draft changes against the published map.
 fn changes(old: Option<&ClusterMap>, new: &ClusterMap) -> Vec<String> {
     let mut out = Vec::new();
@@ -627,9 +643,12 @@ fn changes(old: Option<&ClusterMap>, new: &ClusterMap) -> Vec<String> {
     }
     for s in &new.servers {
         match (old.server(s.id).map(|o| o.state), s.state) {
-            (Some(ServerState::Member), ServerState::Member)
-            | (Some(ServerState::Removed), ServerState::Removed)
-            | (None, ServerState::Removed) => {}
+            (Some(ServerState::Member), ServerState::Member) => {
+                if let Some(was) = old.server(s.id) {
+                    out.extend(server_changes(was, s));
+                }
+            }
+            (Some(ServerState::Removed), ServerState::Removed) | (None, ServerState::Removed) => {}
             (None, ServerState::Member) => out.push(format!("server {} ({}) joins", s.name, s.id)),
             (Some(ServerState::Member), ServerState::Removed) => {
                 let then = if still_votes(old, new, s.id) {
@@ -868,39 +887,68 @@ fn yes_no(b: bool) -> &'static str {
 
 // ---- Turso: the published map, the keys, burn-in records ---------------------------------------
 
-/// The map-key rows.
+/// The map-key rows. They say which newer keys an older one vouches for, never which key is ours
+/// ([`own_trust`]).
 pub async fn key_rows(ctl: &Ctl) -> anyhow::Result<Vec<GenerationRow>> {
     let r = ctl
         .client
+        // gate:rows-of-servers allow: the first key comes from the keychain, these rows only add the ones it vouches for
         .query("select * from map_keys order by gen", vec![])
         .await?;
-    Ok(r.iter().map(rows::row_generation).collect())
+    Ok(r.iter().filter_map(rows::row_generation).collect())
 }
 
-/// What azctl trusts: its own key's generations (the keychain's) as anchors, then the chain.
-pub fn own_trust(env: &str, key_rows: &[GenerationRow]) -> Trust {
-    let anchors: Vec<azlin_proto::master::Pin> = key_rows
-        .iter()
-        .filter(|r| r.vouched_by.is_none())
-        .take(1)
-        .map(|r| azlin_proto::master::Pin {
-            gen: r.gen,
-            pubkey: r.pubkey.clone(),
-            activated_at: r.activated_at,
-        })
-        .collect();
-    let mut t = sign::key_trust(&anchors, &[], key_rows, false);
-    // a root row that is not this keychain's key is no anchor of ours
-    if let Some(k) = own_anchor(env) {
-        let ours = key_rows
-            .iter()
-            .any(|r| r.gen == k.gen && r.pubkey == k.pubkey)
-            || t.trusted.iter().any(|p| p.pubkey == k.pubkey);
-        if !ours {
-            t.trusted.clear();
+/// The map keys whose signature counts for azctl: the one in this computer's keychain, the older
+/// ones that a rotation kept beside it, and every newer one that the newest of them vouches for
+/// (another computer rotated the key).
+///
+/// The first key never comes out of the table `map_keys`. Whoever can write that table put his own
+/// key in front, signed a map of the cluster in which server 3 was his computer, and azctl built
+/// the next map on it.
+///
+/// # Errors
+/// The keychain has no map key or could not be read: whose maps are good is not known then.
+pub fn own_trust(env: &str, key_rows: &[GenerationRow]) -> anyhow::Result<Trust> {
+    let kept = |name: &str| -> anyhow::Result<Option<Pin>> {
+        let unread = |why: String| keychain::not_read("the map key", &why);
+        match keychain::public_checked(name).map_err(unread)? {
+            Some(anchor) => Pin::parse_anchor(&anchor).map(Some).map_err(unread),
+            None => Ok(None),
+        }
+    };
+    let own = kept(&key_name(env))?.ok_or_else(|| {
+        out::err(
+            out::NOT_CONFIGURED,
+            format!(
+                "this computer's keychain has no map key of {env}, so whether a map of the cluster or a price list is ours cannot be checked. The computer that made the key has it (`azctl map key show`)"
+            ),
+        )
+    })?;
+    let mut anchors: Vec<Pin> = Vec::new();
+    for gen in 0..own.gen {
+        if let Some(pin) = kept(&kept_key_name(env, gen))? {
+            let pin = in_use_since(pin, &anchors, key_rows);
+            anchors.push(pin);
         }
     }
-    t
+    let own = in_use_since(own, &anchors, key_rows);
+    anchors.push(own);
+    Ok(sign::key_trust(&anchors, &[], key_rows, false))
+}
+
+/// The map key `pin` with the time since when it is in use, which ends the time of the ones before
+/// it. Only a row that one of the `older` keys vouched for says it: whoever writes the table could
+/// otherwise name a time far ahead and keep an older key good.
+fn in_use_since(mut pin: Pin, older: &[Pin], key_rows: &[GenerationRow]) -> Pin {
+    let says = key_rows.iter().find(|r| {
+        r.gen == pin.gen
+            && r.pubkey == pin.pubkey
+            && older.iter().any(|voucher| sign::vouched_by(r, voucher))
+    });
+    if let Some(row) = says {
+        pin.activated_at = row.activated_at;
+    }
+    pin
 }
 
 /// The newest published map of `cluster` that verifies, with its row.
@@ -909,8 +957,6 @@ pub async fn published(
     env: &str,
     cluster: &str,
 ) -> anyhow::Result<Option<(MapRow, ClusterMap)>> {
-    let keys = key_rows(ctl).await?;
-    let trust = own_trust(env, &keys);
     let r = ctl
         .client
         .query(
@@ -933,6 +979,7 @@ pub async fn published(
     let Some(newest) = rows.first() else {
         return Ok(None);
     };
+    let trust = own_trust(env, &key_rows(ctl).await?)?;
     let map = sign::verify_row(&trust, newest, now()).map_err(|e| {
         out::err(
             out::REFUSED,
@@ -1006,6 +1053,11 @@ pub async fn stored_bytes(ctl: &Ctl) -> anyhow::Result<u64> {
 
 fn key_name(env: &str) -> String {
     secret_name(env, "map-key")
+}
+
+/// Where a rotation keeps the map key of generation `gen` beside the current one.
+fn kept_key_name(env: &str, gen: u32) -> String {
+    secret_name(env, &format!("map-key-g{gen}"))
 }
 
 /// The public half of the operator's map key (`g<N>:<public key>`), read without unlocking it.
@@ -1104,11 +1156,11 @@ pub async fn key_rotate(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
         keychain::Read::Failed(why) => return Err(keychain::not_read("the map key", &why)),
     };
     let gen = old.gen.saturating_add(1);
-    let kept = secret_name(env, &format!("map-key-g{gen}"));
+    let kept = kept_key_name(env, gen);
     let keep = |name: &str, k: &MapKey| -> anyhow::Result<()> {
         keychain::put(name, &format!("the map key `{name}`"), &k.entry()).map(|_| ())
     };
-    keep(&secret_name(env, &format!("map-key-g{}", old.gen)), &old)?;
+    keep(&kept_key_name(env, old.gen), &old)?;
     let published = key_rows(ctl).await?.into_iter().find(|r| r.gen == gen);
     let next = match published {
         // a rotation cut off after its publish: its kept key is the published one
@@ -1512,6 +1564,39 @@ pub fn kept_record(env: &str, cluster: &str, epoch: u64) -> Option<MapRow> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// The newest epoch of `cluster` that this computer published. The database that holds an older one
+/// lost it: somebody deleted the newest rows, or the database was restored. None for the local
+/// stack, whose database is made anew all the time.
+///
+/// # Errors
+/// The folder is there and cannot be read.
+pub fn newest_kept(env: &str, cluster: &str) -> anyhow::Result<Option<u64>> {
+    if Env::of(env).is_dev() {
+        return Ok(None);
+    }
+    let dir = records_dir(env);
+    let unread = |e: std::io::Error| anyhow::anyhow!("{}: {e}", dir.display());
+    let files = match std::fs::read_dir(&dir) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(unread(e)),
+    };
+    let mut newest = None;
+    for file in files {
+        let name = file.map_err(unread)?.file_name();
+        let epoch = name
+            .to_str()
+            .and_then(|n| {
+                n.strip_suffix(".json")?
+                    .strip_prefix(cluster)?
+                    .strip_prefix('-')
+            })
+            .and_then(|epoch| epoch.parse::<u64>().ok());
+        newest = newest.max(epoch);
+    }
+    Ok(newest)
+}
+
 /// The epochs after `have` up to `theirs` that `kept` lacks, oldest first.
 pub fn missing_epochs(have: u64, theirs: u64, kept: &[u64]) -> Vec<u64> {
     (have.saturating_add(1)..=theirs)
@@ -1554,7 +1639,10 @@ async fn servers_ahead(
         Ok(k) => k,
         Err(e) => return e,
     };
-    let trust = own_trust(env, &keys);
+    let trust = match own_trust(env, &keys) {
+        Ok(t) => t,
+        Err(e) => return e,
+    };
     let kept: Vec<MapRow> = (have.saturating_add(1)..=theirs)
         .filter_map(|e| kept_record(env, cluster, e))
         .filter(|r| r.cluster == cluster && sign::verify_row(&trust, r, now()).is_ok())
@@ -1565,7 +1653,7 @@ async fn servers_ahead(
         return out::err(
             out::REFUSED,
             format!(
-                "the servers hold map epoch {theirs}, the control database only {have}: it was restored from an export made before epochs {}..={theirs} were applied, and a new epoch on {have} would fork from the servers' (they refuse it). This computer has not kept epochs {missing:?} ({}): restore an export made after epoch {theirs} was applied, or run `azctl map apply` on the computer that applied it (it keeps them there); the servers serve on with epoch {theirs} meanwhile",
+                "the servers hold map epoch {theirs} (or this computer published it), the control database only {have}: rows were deleted from it, or it was restored from an export made before epochs {}..={theirs} were applied, and a new epoch on {have} would fork from the servers' (they refuse it). This computer has not kept epochs {missing:?} ({}): restore an export made after epoch {theirs} was applied, or run `azctl map apply` on the computer that applied it (it keeps them there); the servers serve on with epoch {theirs} meanwhile",
                 have + 1,
                 records_dir(env).display()
             ),
@@ -1641,10 +1729,8 @@ pub async fn apply(
     let servers: Option<Vec<i64>> = published
         .as_ref()
         .map(|m| m.servers.iter().map(|s| i64::from(s.id)).collect());
-    if let Some(theirs) = servers_epoch(ctl, servers.as_deref())
-        .await?
-        .filter(|t| *t > have)
-    {
+    let held = servers_epoch(ctl, servers.as_deref()).await?;
+    if let Some(theirs) = held.max(newest_kept(env, cluster)?).filter(|t| *t > have) {
         return Err(servers_ahead(ctl, env, cluster, have, theirs).await);
     }
     if d.base_epoch != published.as_ref().map(|m| m.epoch).unwrap_or(0) {

@@ -2,8 +2,9 @@
 //! recent calls are `direct.rs`.
 //!
 //! A connection comes up three ways. The one this side dialed for its call says hello at once.
-//! One from an id the call expects (the roster) joins the call at once. Any other, while this
-//! side is in no meetings-service meeting, waits for its hello and then prompts. While this side
+//! One of a person whom somebody in the call brings in joins when the person at this computer
+//! said yes, and waits until then. Any other, while this side is in no meetings-service meeting,
+//! waits for its hello and then prompts. While this side
 //! is in such a meeting, a hello is answered "busy". Once a call is taken the connection is a
 //! peer like a meeting's (`accept_peer`), and the call screen, the routing and the media run as
 //! they do in a meeting; nothing is announced to a meetings service.
@@ -14,7 +15,7 @@
 //! `AZMEET_DIRECT_BUSY <name>`, `AZMEET_DIRECT_JOINED <name>`, `AZMEET_DIRECT_LEFT <name>`.
 
 use super::*;
-use crate::direct::{self, DirectMsg, Incoming, Knock, Outgoing, Recent, RosterPeer};
+use crate::direct::{self, Answer, DirectMsg, Incoming, Knock, Named, Outgoing, Question, Recent, RosterPeer, Way};
 
 /// This endpoint's id, empty while it is not bound.
 fn own_id(s: &MeetState) -> String {
@@ -73,14 +74,20 @@ fn remember_call(s: &mut MeetState, call: Recent) {
 /// a direct call (made, expected or perhaps coming in); `None` for a meeting's peers.
 pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Option<bool> {
     let now = now_ms(s);
-    // A newcomer the call expects (its roster): in at once, no prompt.
+    // A newcomer whom somebody in the call brings in: in when the person here said so.
     if s.direct.in_call {
-        if let Some(pos) = s.direct.expected.iter().position(|p| p.id.eq_ignore_ascii_case(node_id)) {
-            let person = s.direct.expected.remove(pos);
-            println!("AZMEET_DIRECT_JOINED {}", person.name);
-            eprintln!("[azmeet] {}: {} joined the direct call", s.name, person.name);
-            s.direct.people.push((handle, person));
-            return Some(accept_peer(s, handle, node_id.to_string()));
+        if let Some(answer) = s.direct.newcomer_mut(node_id).map(|newcomer| newcomer.answer) {
+            return Some(match answer {
+                Answer::LetIn => join(s, handle, node_id),
+                Answer::Open => {
+                    hold(s, handle, node_id);
+                    false
+                }
+                Answer::TurnedDown => {
+                    disconnect(s, handle);
+                    false
+                }
+            });
         }
     }
     // The call this side dials came up: say hello, and the safety words while it rings.
@@ -101,12 +108,9 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
         if ours {
             out.handle = Some(handle);
             out.id = Some(node_id.to_string());
-            // The words of version 2 now; the words of version 1 beside them until the callee
-            // answers and says which it shows.
-            out.words = direct::words_for(&me, node_id, direct::SAFETY_V2);
-            out.words_v1 = direct::words_for(&me, node_id, direct::SAFETY_V1);
+            out.words = direct::safety_words(&me, node_id);
             println!("AZMEET_DIRECT_RINGING {}", out.words);
-            send(s, handle, &DirectMsg::Hello { name, ticket, safety: direct::SAFETY_V2 });
+            send(s, handle, &DirectMsg::Hello { name, ticket });
             return Some(true);
         }
     }
@@ -131,6 +135,80 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
     Some(false)
 }
 
+/// The connection `handle` of a newcomer came before the answer about them: it is kept, and what
+/// it says about itself with it. It hears nothing meanwhile.
+fn hold(s: &mut MeetState, handle: u64, node_id: &str) {
+    let Some(newcomer) = s.direct.newcomer_mut(node_id) else {
+        return;
+    };
+    let before = newcomer.waits_on.replace(handle).filter(|older| *older != handle);
+    if let Some(older) = before {
+        s.pending.retain(|p| p.handle != older);
+        disconnect(s, older);
+    }
+    if !s.pending.iter().any(|p| p.handle == handle) {
+        s.pending.push(Pending { handle, node_id: node_id.to_string(), polls: 0, held: Vec::new() });
+    }
+}
+
+/// The newcomer `node_id`, whom the person at this computer lets in, is in the call on connection
+/// `handle`.
+fn join(s: &mut MeetState, handle: u64, node_id: &str) -> bool {
+    if s.direct.is_full() {
+        s.pending.retain(|p| p.handle != handle);
+        disconnect(s, handle);
+        return false;
+    }
+    let Some(pos) = s.direct.newcomers.iter().position(|n| n.person.id.eq_ignore_ascii_case(node_id)) else {
+        return false;
+    };
+    let person = s.direct.newcomers.remove(pos).person;
+    println!("AZMEET_DIRECT_JOINED {}", person.name);
+    eprintln!("[azmeet] {}: {} joined the direct call", s.name, person.name);
+    s.direct.people.push((handle, person));
+    let waited = s.pending.iter().position(|p| p.handle == handle).map(|pos| s.pending.remove(pos));
+    let mut changed = accept_peer(s, handle, node_id.to_string());
+    for bytes in waited.map(|p| p.held).unwrap_or_default() {
+        changed |= replay_held(s, handle, &bytes);
+    }
+    changed
+}
+
+/// The person at this computer lets the newcomer `node_id` in: this side dials them, or takes the
+/// connection that waits, or the one that will come.
+fn let_in(s: &mut MeetState, node_id: &str) {
+    let Some(newcomer) = s.direct.newcomer_mut(node_id) else {
+        return;
+    };
+    newcomer.answer = Answer::LetIn;
+    let (waits_on, way, ticket) = (newcomer.waits_on.take(), newcomer.way, newcomer.person.ticket.clone());
+    if let Some(handle) = waits_on {
+        join(s, handle, node_id);
+        return;
+    }
+    match way {
+        Way::TheyDial => {}
+        Way::WeDial => {
+            if let Some(endpoint) = s.endpoint.as_ref() {
+                // An address that cannot be dialed is nobody: the newcomer never connects.
+                let _dialing = endpoint.connect(ticket.as_str());
+            }
+        }
+    }
+}
+
+/// The person at this computer does not let the newcomer `node_id` in.
+fn turn_down(s: &mut MeetState, node_id: &str) {
+    let Some(newcomer) = s.direct.newcomer_mut(node_id) else {
+        return;
+    };
+    newcomer.answer = Answer::TurnedDown;
+    if let Some(handle) = newcomer.waits_on.take() {
+        s.pending.retain(|p| p.handle != handle);
+        disconnect(s, handle);
+    }
+}
+
 /// Connection `handle` is gone: a knock, the prompt it made, the call being made on it or its
 /// person in the call. True when the window changes.
 pub(crate) fn on_disconnected(s: &mut MeetState, handle: u64) -> bool {
@@ -146,6 +224,12 @@ pub(crate) fn on_disconnected(s: &mut MeetState, handle: u64) -> bool {
         if !out.id.as_deref().is_some_and(|id| out.crosses(id)) {
             s.direct.note = Text::key("azmeet-direct-no-answer");
         }
+        changed = true;
+    }
+    // A newcomer who hung up before the answer: nothing to ask any more, and not a second time.
+    if let Some(gone) = s.direct.newcomers.iter_mut().find(|n| n.waits_on == Some(handle)) {
+        gone.waits_on = None;
+        gone.answer = Answer::TurnedDown;
         changed = true;
     }
     if let Some(pos) = s.direct.people.iter().position(|(h, _)| *h == handle) {
@@ -169,17 +253,38 @@ pub(crate) fn end_if_alone(s: &mut MeetState) -> bool {
 /// A direct-call message on connection `handle`. True when the window changes.
 pub(crate) fn on_message(s: &mut MeetState, handle: u64, msg: DirectMsg) -> bool {
     match msg {
-        DirectMsg::Hello { name, ticket, safety } => on_hello(s, handle, &name, ticket, safety),
-        DirectMsg::Accept { name, ticket, safety } => on_accepted(s, handle, &name, ticket, safety),
+        DirectMsg::Hello { name, ticket } => on_hello(s, handle, &name, ticket),
+        DirectMsg::Accept { name, ticket } => on_accepted(s, handle, &name, ticket),
         DirectMsg::Decline { busy } => on_declined(s, handle, busy),
         DirectMsg::Roster { peers } => on_roster(s, handle, peers),
         DirectMsg::Expect { peer } => on_expect(s, handle, peer),
     }
 }
 
-/// A caller said hello (`safety`: the version of the safety words it shows): the prompt, unless
-/// this side is busy.
-fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String, safety: u8) -> bool {
+/// A direct-call message of another version on connection `handle`: a caller, or the one this side
+/// calls, has an AzMeet that does not check the call as this one does. There is no call with it.
+/// True when the window changes.
+pub(crate) fn on_other_version(s: &mut MeetState, handle: u64) -> bool {
+    if s.direct.in_call_with(handle) {
+        return false;
+    }
+    let knocked = s.direct.knocks.iter().any(|k| k.handle == handle);
+    let called = s.direct.outgoing.as_ref().is_some_and(|out| out.handle == Some(handle));
+    if !knocked && !called {
+        return false;
+    }
+    s.direct.knocks.retain(|k| k.handle != handle);
+    if called {
+        s.direct.outgoing = None;
+    }
+    s.chat_pending.retain(|(h, _)| *h != handle);
+    s.direct.note = Text::key("azmeet-direct-other-version");
+    disconnect(s, handle);
+    true
+}
+
+/// A caller said hello: the prompt, unless this side is busy.
+fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bool {
     let name = chatroom::clean_name(name);
     let id = match s.direct.knocks.iter().position(|k| k.handle == handle) {
         Some(pos) => s.direct.knocks.remove(pos).id,
@@ -193,7 +298,7 @@ fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String, safety: 
     s.chat_conns.retain(|c| c.handle != handle);
     s.chat_pending.retain(|(h, _)| *h != handle);
     let in_meeting = accepts_peers(s) && !s.direct.in_call;
-    if in_meeting || s.direct.incoming.is_some() || id.is_empty() {
+    if in_meeting || s.direct.incoming.is_some() || s.direct.is_full() || id.is_empty() {
         println!("AZMEET_DIRECT_BUSY {name}");
         send(s, handle, &DirectMsg::Decline { busy: true });
         // A meeting took it as a peer waiting for its announcement: it never comes.
@@ -201,9 +306,7 @@ fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String, safety: 
         disconnect(s, handle);
         return false;
     }
-    // Both sides show the version the older one knows: a caller of version 1 sees four words.
-    let old = safety < direct::SAFETY_V2;
-    let words = direct::words_for(&own_id(s), &id, safety);
+    let words = direct::safety_words(&own_id(s), &id);
     println!("AZMEET_DIRECT_INCOMING {words} {name}");
     eprintln!("[azmeet] {}: {name} calls directly ({})", s.name, short_id(&id));
     s.direct.incoming = Some(Incoming {
@@ -212,13 +315,12 @@ fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String, safety: 
         name,
         ticket,
         words,
-        old,
     });
     true
 }
 
-/// The call this side made was taken (`safety`: the version of the safety words the callee shows).
-fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String, safety: u8) -> bool {
+/// The call this side made was taken.
+fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String) -> bool {
     if s.direct.outgoing.as_ref().map(|o| o.handle) != Some(Some(handle)) {
         return false;
     }
@@ -226,8 +328,7 @@ fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String, safet
         return false;
     };
     let name = chatroom::clean_name(name);
-    // The callee of version 1 showed four words: the call goes on with those.
-    let words = out.words_after(safety).to_string();
+    let words = out.words.clone();
     let address = if ticket.is_empty() { out.address.clone() } else { ticket.clone() };
     remember_call(
         s,
@@ -269,33 +370,44 @@ fn on_declined(s: &mut MeetState, handle: u64, busy: bool) -> bool {
     true
 }
 
-/// From someone in the call: the others in it, which this side, the newcomer, dials.
+/// From someone in the call: the others in it. The person here is asked about each, and this side
+/// dials those who may come.
 fn on_roster(s: &mut MeetState, handle: u64, peers: Vec<RosterPeer>) -> bool {
-    if !s.direct.in_call || !s.direct.in_call_with(handle) {
-        return false;
-    }
-    let me = own_id(s);
+    let mut asks = false;
     for peer in peers {
-        let known = peer.id.eq_ignore_ascii_case(&me)
-            || s.direct.name_of(&peer.id).is_some()
-            || peer.ticket.is_empty();
-        if known {
-            continue;
-        }
-        if let Some(endpoint) = s.endpoint.as_ref() {
-            let _dialing = endpoint.connect(peer.ticket.as_str());
-        }
-        s.direct.expected.push(peer);
+        asks |= bring(s, handle, peer, Way::WeDial);
     }
-    false
+    asks
 }
 
-/// From someone in the call: a newcomer to expect, whose connection joins without a prompt.
+/// From someone in the call: a newcomer who will dial this side.
 fn on_expect(s: &mut MeetState, handle: u64, peer: RosterPeer) -> bool {
-    if s.direct.in_call && s.direct.in_call_with(handle) && s.direct.name_of(&peer.id).is_none() {
-        s.direct.expected.push(peer);
+    let id = peer.id.clone();
+    if !bring(s, handle, peer, Way::TheyDial) {
+        return false;
     }
-    false
+    // Their connection was faster than the word about them.
+    if let Some(pos) = s.direct.knocks.iter().position(|k| k.id.eq_ignore_ascii_case(&id)) {
+        let knock = s.direct.knocks.remove(pos);
+        hold(s, knock.handle, &knock.id);
+    }
+    true
+}
+
+/// The person on connection `handle` wants `person` in the call too. True when the dialog has
+/// one more to ask about.
+fn bring(s: &mut MeetState, handle: u64, mut person: RosterPeer, way: Way) -> bool {
+    if !s.direct.in_call || person.id.eq_ignore_ascii_case(&own_id(s)) {
+        return false;
+    }
+    let Some(by) = s.direct.people.iter().find(|(h, _)| *h == handle).map(|(_, p)| p.name.clone()) else {
+        return false;
+    };
+    person.name = chatroom::clean_name(&person.name);
+    match s.direct.brings(&by, person, way) {
+        Named::Asked => true,
+        Named::Known | Named::TooMany | Named::NoAddress => false,
+    }
 }
 
 /// Into the call with `person` on connection `handle` (`words`: their safety words): the call
@@ -403,25 +515,45 @@ pub(crate) fn view(s: &MeetState) -> ui::DirectView {
     }
 }
 
-/// What the screen says while a call rings: the safety words of version 2, and beside them the
-/// four words of version 1, which an older AzMeet on the other side shows.
+/// What the screen says while a call rings: the safety words.
 fn ringing_text(out: &Outgoing) -> String {
     let words = code_blocks::words_text(&out.words);
-    let mut text = t_args("azmeet-direct-ringing", &[("words", Arg::from(words.as_str()))]);
-    if !out.words_v1.is_empty() {
-        text.push(' ');
-        text.push_str(&t_args("azmeet-direct-ringing-old", &[("words", Arg::from(out.words_v1.as_str()))]));
-    }
-    text
+    t_args("azmeet-direct-ringing", &[("words", Arg::from(words.as_str()))])
 }
 
-/// The prompt of a call coming in.
+/// The prompt: a call coming in, else the next person whom somebody in the call brings in.
 pub(crate) fn incoming_view(s: &MeetState) -> Option<ui::IncomingView> {
-    s.direct.incoming.as_ref().map(|call| ui::IncomingView {
-        name: ui::person_name(&call.name),
-        words: code_blocks::words_text(&call.words),
-        old: call.old,
+    if let Some(call) = s.direct.incoming.as_ref() {
+        return Some(ui::IncomingView {
+            name: ui::person_name(&call.name),
+            words: code_blocks::words_text(&call.words),
+            comes: ui::Comes::Calls,
+            question: Question::Call(call.handle),
+        });
+    }
+    s.direct.asks_about().map(|newcomer| ui::IncomingView {
+        name: ui::person_name(&newcomer.person.name),
+        words: code_blocks::words_text(&direct::safety_words(&own_id(s), &newcomer.person.id)),
+        comes: ui::Comes::BroughtBy(ui::person_name(&newcomer.by)),
+        question: Question::Newcomer(newcomer.person.id.clone()),
     })
+}
+
+/// What a button of the prompt carries: the app and the question it stands under.
+struct AnswerTo {
+    app: RefAny,
+    question: Question,
+}
+
+/// The data of the prompt's buttons and of its close box.
+pub(crate) fn answer_data(app: &RefAny, question: &Question) -> RefAny {
+    RefAny::new(AnswerTo { app: app.clone(), question: question.clone() })
+}
+
+/// The app and the question a click on the prompt answers.
+fn answered(mut data: RefAny) -> Option<(RefAny, Question)> {
+    let answer = data.downcast_ref::<AnswerTo>()?;
+    Some((answer.app.clone(), answer.question.clone()))
 }
 
 // ==== The buttons ====
@@ -542,7 +674,6 @@ fn dial(s: &mut MeetState) -> Update {
         handle: None,
         id,
         words: String::new(),
-        words_v1: String::new(),
         since_ms: now_ms(s),
         accepted_meanwhile: Vec::new(),
     });
@@ -565,14 +696,31 @@ pub(crate) extern "C" fn on_cancel(mut data: RefAny, _info: CallbackInfo) -> Upd
     Update::RefreshDom
 }
 
-/// The prompt's "Accept": into the call. Someone else in it already: the newcomer gets the
-/// roster, the others expect the newcomer.
-pub(crate) extern "C" fn on_accept(mut data: RefAny, mut info: CallbackInfo) -> Update {
+/// The prompt's "Accept" or "Let in".
+pub(crate) extern "C" fn on_accept(data: RefAny, info: CallbackInfo) -> Update {
+    let Some((mut app, question)) = answered(data) else {
+        return Update::DoNothing;
+    };
+    match question {
+        Question::Call(handle) => take_call(app, info, handle),
+        Question::Newcomer(id) => {
+            let Some(mut guard) = app.downcast_mut::<MeetState>() else {
+                return Update::DoNothing;
+            };
+            let_in(&mut guard, &id);
+            Update::RefreshDom
+        }
+    }
+}
+
+/// Into the call with the caller on connection `handle`. Someone else in it already: the newcomer
+/// gets the roster, the others expect the newcomer.
+fn take_call(mut data: RefAny, mut info: CallbackInfo, handle: u64) -> Update {
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
     let s = &mut *guard;
-    let Some(call) = s.direct.incoming.take() else {
+    let Some(call) = s.direct.incoming.take_if(|call| call.handle == handle) else {
         return Update::DoNothing;
     };
     s.direct.accepted_here(call.handle, &call.id);
@@ -584,7 +732,6 @@ pub(crate) extern "C" fn on_accept(mut data: RefAny, mut info: CallbackInfo) -> 
         &DirectMsg::Accept {
             name: s.name.clone(),
             ticket: own_ticket(s),
-            safety: direct::SAFETY_V2,
         },
     );
     let newcomer = RosterPeer {
@@ -618,18 +765,26 @@ pub(crate) extern "C" fn on_accept(mut data: RefAny, mut info: CallbackInfo) -> 
     Update::RefreshDom
 }
 
-/// The prompt's "Decline".
-pub(crate) extern "C" fn on_decline(mut data: RefAny, _info: CallbackInfo) -> Update {
-    let Some(mut guard) = data.downcast_mut::<MeetState>() else {
+/// The prompt's "Decline", and its close box.
+pub(crate) extern "C" fn on_decline(data: RefAny, _info: CallbackInfo) -> Update {
+    let Some((mut app, question)) = answered(data) else {
+        return Update::DoNothing;
+    };
+    let Some(mut guard) = app.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
     let s = &mut *guard;
-    let Some(call) = s.direct.incoming.take() else {
-        return Update::DoNothing;
-    };
-    send(s, call.handle, &DirectMsg::Decline { busy: false });
-    disconnect(s, call.handle);
-    println!("AZMEET_DIRECT_DECLINED_HERE {}", call.name);
+    match question {
+        Question::Call(handle) => {
+            let Some(call) = s.direct.incoming.take_if(|call| call.handle == handle) else {
+                return Update::DoNothing;
+            };
+            send(s, call.handle, &DirectMsg::Decline { busy: false });
+            disconnect(s, call.handle);
+            println!("AZMEET_DIRECT_DECLINED_HERE {}", call.name);
+        }
+        Question::Newcomer(id) => turn_down(s, &id),
+    }
     Update::RefreshDom
 }
 

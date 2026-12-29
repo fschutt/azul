@@ -176,6 +176,7 @@ pub mod provider_ovh;
 pub mod provider_porkbun;
 pub mod providers;
 pub mod policy;
+mod mail_admin;
 pub mod mail_back;
 pub mod mail_relay;
 pub mod mail_relay_apply;

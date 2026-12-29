@@ -470,17 +470,17 @@ test checks the arithmetic (`code_blocks.rs`).
 
 ### The safety words of a direct call
 
-Two people who call each other directly compare words. Version 1 showed four words of a table of 256
-words: 32 bits. That is too little against a person who can generate keys until the words fit.
-Version 2 shows 16 words, 128 bits (CRYPTO-43d). They are the first 16 bytes of the SHA-384
+Two people who call each other directly compare 16 words of a table of 256 words: 128 bits
+(CRYPTO-43d). Fewer words are too little against a person who generates keys until the words fit:
+four of them take 65,000 tries. The words are the first 16 bytes of the SHA-384
 identifier hash of `azmeet/v2/direct-call\n`, the lower endpoint id, a new line, the higher id and
 a new line (ids in lower case). The same two ids give the same words on both sides, whoever calls.
 The words show in four blocks of four words, as the safety code shows in groups.
 
-The two sides agree on the version by a field of the call's first messages. `Hello` and `Accept`
-carry `safety` (2 for words of version 2). A peer that has no such field is a peer of version 1: both
-sides show the four words of version 1, and the prompt says so.
-
+Every call shows all sixteen, and nothing that the other side sends changes that. If it could,
+somebody between two callers would tell both that he shows four words, and find two keys that give
+the same four. The messages of a direct call have one version (`direct::DIRECT_VERSION`). A message
+of another version ends the call, and the window says that the other AzMeet is a different version.
 
 ### The invite secret is 260 bits
 
@@ -596,6 +596,11 @@ more. What it still needs of them comes from `azul_crypto::compat`, the fixed-pr
 - **No consistent roster**: the Worker can withhold a departure from a member that never saw it
   (section 7), or withhold anything else - an availability attack, not a confidentiality one.
 - **Knock names** are plain text: a knocker has no key the members could read it with.
+- **Who passes media on is trusted**: in a call of more than four people a few participants pass on the
+  sound and pictures of others. Only the peer that the routing plan names for a person is believed
+  (`forwarding::passes_on`), and in a call where everyone is connected to everyone nobody is. But a
+  frame has no signature of the person it comes from, so a participant who passes it on can change
+  it. A signature over the frames of each second by the device key would close that.
 - **The landing page** (`https://<worker>/rooms/<room>`) does not carry the fragment over into its
   "Open in AzMeet" link yet; opening it there is a knock.
 

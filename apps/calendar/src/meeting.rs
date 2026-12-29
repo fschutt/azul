@@ -310,19 +310,12 @@ pub fn sibling_program(
     Some(dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
 }
 
-/// The switches AzMeet is started with to join `meeting`: `--worker <server>` - this run's
-/// meeting server, over the one AzMeet saved (a link is only known to its own server) - and
-/// `--join <link>` (with its invite secret). [`join_env`] says the same for an AzMeet from before
-/// its switches.
+/// The switches AzMeet is started with to join `meeting`: `--worker <server>`, this run's
+/// meeting server, over the one AzMeet saved (a link is only known to its own server). The link
+/// itself is in [`join_env`]: it holds the invite secret, and every user of the computer can read
+/// the switches of a program with `ps`.
 pub fn join_args(meeting: &Meeting) -> Vec<String> {
-    let mut args = Vec::with_capacity(4);
-    if let Some(server) = meet_rooms::normalize_server(&meeting.server) {
-        args.push(String::from("--worker"));
-        args.push(server);
-    }
-    args.push(String::from("--join"));
-    args.push(meeting.link.clone());
-    args
+    meet_rooms::normalize_server(&meeting.server).map_or_else(Vec::new, |server| vec![String::from("--worker"), server])
 }
 
 /// The environment AzMeet is started with to join `meeting`: the link, and the server that
@@ -729,17 +722,11 @@ mod tests {
             ]
         );
         // The switches outrank the meeting server AzMeet saved (its variable does not).
-        assert_eq!(
-            join_args(&meeting),
-            vec!["--worker", SERVER, "--join", &format!("azlin://meet/{ROOM}")]
-        );
+        assert_eq!(join_args(&meeting), vec!["--worker", SERVER]);
         let no_server = Meeting {
             server: String::new(),
             ..meeting
         };
-        assert_eq!(
-            join_args(&no_server),
-            vec!["--join", &format!("azlin://meet/{ROOM}")]
-        );
+        assert!(join_args(&no_server).is_empty());
     }
 }

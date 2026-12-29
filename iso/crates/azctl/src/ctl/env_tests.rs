@@ -360,7 +360,7 @@ fn k10_the_env_gate_finds_each_comparison_and_nothing_else() {
 /// the two folder variables the review named are classified as locations and taken by live, with
 /// the reason in the table.
 #[test]
-fn x_ar4_23_the_old_thirteen_stay_refused_and_the_folder_variables_are_locations() {
+fn x_ar4_23_the_old_names_stay_refused_and_the_folder_variables_are_locations() {
     let refused: Vec<&str> = live_refused().collect();
     for name in [
         "AZLIN_TURSO_URL",
@@ -369,7 +369,6 @@ fn x_ar4_23_the_old_thirteen_stay_refused_and_the_folder_variables_are_locations
         "AZLIN_PROVIDER_API",
         "AZLIN_PROVIDER_FIXTURES",
         "AZLIN_DOMAIN",
-        "AZLIN_ADOPT_ROWS",
         "AZLIN_DISCORD_WEBHOOK",
         "AZLIN_ALERT_WEBHOOK",
         "AZLIN_HEALTHCHECKS_PING",
@@ -379,7 +378,7 @@ fn x_ar4_23_the_old_thirteen_stay_refused_and_the_folder_variables_are_locations
     ] {
         assert!(refused.contains(&name), "{name} is not refused in live");
     }
-    assert_eq!(refused.len(), 13, "{refused:?}");
+    assert_eq!(refused.len(), 12, "{refused:?}");
     for name in ["AZLIN_CONFIG_DIR", "AZLIN_SECRETS_REPO"] {
         let row = describe(name).expect(name);
         assert_eq!(row.class, Class::Location, "{name}");

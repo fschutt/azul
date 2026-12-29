@@ -7,8 +7,8 @@ use crate::{
     dns::{DnsLookup, Kind, StaticDns, SRV_PRESENT},
     domain_connect::Service,
     dns_records::{
-        checklist, conflicts, counts, dkim_public_key, mail_host, mail_records, page_records, quote_txt, required_ready, to_have, verify,
-        zone_text, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, Need, Role, State,
+        checklist, conflicts, counts, dkim_public_key, first_host, mail_host, mail_records, mail_today, page_records, quote_txt, required_ready, spf_beside,
+        to_have, verify, zone_text, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailMove, MailSpec, MailToday, Need, Role, State,
     },
     words::Outcome,
 };
@@ -191,7 +191,7 @@ fn whoever_sends_for_a_domain_today_goes_on_sending_when_a_relay_comes_in() {
         let mut dns = dns_with_everything(&records);
         dns.set("example.org", Kind::Txt, &[found]);
         verify(&dns, &mut records);
-        to_have(&records).into_iter().find(|r| r.role == Role::Spf).map(|r| r.value).expect("a line")
+        to_have(&records, MailMove::NotYet).into_iter().find(|r| r.role == Role::Spf).map(|r| r.value).expect("a line")
     };
     assert_eq!(line("v=spf1 include:_spf.google.com ~all"), "v=spf1 include:_spf.google.com include:mailgun.org ~all");
     assert_eq!(line("v=spf1 ip4:203.0.113.7 -ALL"), "v=spf1 ip4:203.0.113.7 include:mailgun.org -ALL");
@@ -200,6 +200,41 @@ fn whoever_sends_for_a_domain_today_goes_on_sending_when_a_relay_comes_in() {
     // nothing to keep, nothing to add
     assert_eq!(line("v=spf1 -all"), "v=spf1 mx include:mailgun.org ~all");
     assert_eq!(line("v=spf1 a include:mailgun.org -all"), "v=spf1 mx include:mailgun.org ~all");
+}
+
+/// Setting up the lines took the mail away from the old provider: from the change of the mail exchanger on, new mail came to a server on which
+/// nobody had a mailbox.
+#[test]
+fn while_the_mail_arrives_at_somebody_else_no_line_takes_it_away() {
+    let mut records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    assert_eq!(mail_today(&records), MailToday::NotKnown, "nobody asked");
+    dns.set("example.org", Kind::Mx, &["1 aspmx.l.google.com", "5 alt1.aspmx.l.google.com"]);
+    dns.set("example.org", Kind::Txt, &["v=spf1 include:_spf.google.com ~all"]);
+    dns.set("_dmarc.example.org", Kind::Txt, &[]);
+    dns.set("mail.example.org", Kind::A, &[]);
+    verify(&dns, &mut records);
+    assert!(matches!(mail_today(&records), MailToday::Elsewhere(found) if first_host(&found) == "aspmx.l.google.com"));
+    let roles = |mail: MailMove, records: &[Expected]| to_have(records, mail).iter().map(|line| line.role).collect::<Vec<Role>>();
+    assert_eq!(roles(MailMove::NotYet, &records), vec![Role::Address, Role::Dkim, Role::Dkim, Role::TlsReport]);
+    assert_eq!(to_have(&records, MailMove::Now).len(), records.len(), "a person said so");
+    // our mail exchanger's name is there already, and it is the machine of the old provider
+    dns.set("example.org", Kind::Mx, &["10 mail.example.org"]);
+    dns.set("mail.example.org", Kind::A, &["198.51.100.9"]);
+    verify(&dns, &mut records);
+    assert_eq!(mail_today(&records), MailToday::Elsewhere("198.51.100.9".to_string()));
+    assert_eq!(roles(MailMove::NotYet, &records), vec![Role::Dkim, Role::Dkim, Role::TlsReport]);
+    dns.set("example.org", Kind::Mx, &[]);
+    verify(&dns, &mut records);
+    assert_eq!((mail_today(&records), to_have(&records, MailMove::NotYet).len()), (MailToday::Nowhere, records.len()), "there is no mail to lose");
+}
+
+#[test]
+fn on_the_day_of_the_move_whoever_sent_for_the_domain_goes_on_sending() {
+    let beside = |there: &[&str]| spf_beside("v=spf1 mx include:mailgun.org ~all", &there.iter().map(|line| (*line).to_string()).collect::<Vec<_>>());
+    assert_eq!(beside(&["v=spf1 include:news.example.net -all"]).as_deref(), Some("v=spf1 include:news.example.net mx include:mailgun.org -all"));
+    assert_eq!(beside(&["v=spf1 +mx include:mailgun.org ~all"]).as_deref(), Some("v=spf1 +mx include:mailgun.org ~all"));
+    assert_eq!((beside(&["v=spf1 -all"]), beside(&["v=spf1 a ~all", "v=spf1 mx ~all"]), beside(&[])), (None, None, None));
 }
 
 #[test]

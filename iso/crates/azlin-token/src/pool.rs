@@ -305,6 +305,7 @@ pub async fn provision<H: HttpPost>(
             quota_bytes: drives::entitlement::quota(quota),
             status: "pool".into(),
             period_until: Some(drives::entitlement::day(until)),
+            recovery_keys: rowsig::RecoveryKeys::NeverHad,
         };
         stmts.push(azlin_proto::private::rows::drive_insert(
             &master,

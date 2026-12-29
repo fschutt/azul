@@ -108,6 +108,7 @@ mod e2e_ops;
 mod editor_ui;
 mod ids;
 mod import_other;
+mod join_server;
 mod nav;
 mod outside;
 mod print_ui;
@@ -136,10 +137,10 @@ pub mod meet_invite;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
     time::Instant,
 };
 
+use azlin_run_program::{Env, Program, Run, Time};
 use azul::{
     callbacks::CallbackType,
     dom::{ClipboardContent, DomId, VirtualKeyCode},
@@ -157,6 +158,7 @@ use azul_appkit::{
     args::{AppSpec, LanguagePref},
     at_login,
     login_item::Names,
+    said,
     shared_folder::SharedFolder,
     ui as kit, AboutInfo,
 };
@@ -343,6 +345,8 @@ pub(crate) struct CalState {
     pub(crate) ribbon_tab: usize,
     /// FILE is open on this page.
     pub(crate) backstage: Option<BackstagePage>,
+    /// The dialog that asks before AzMeet goes to a server the person never used.
+    pub(crate) join_asked: Option<join_server::Asked>,
     pub(crate) notice: azul_appkit::l10n::Text,
     /// The state of the search and command bar (row 3 of the Home tab).
     pub(crate) bar: azul_appkit::command_bar::BarState,
@@ -351,8 +355,6 @@ pub(crate) struct CalState {
     /// The events the bar's search found (indexes into `events`) and the one the view shows.
     pub(crate) search_hits: Vec<usize>,
     pub(crate) search_at: usize,
-    /// AzMeet / AzMail processes started here, until they end.
-    pub(crate) launched: Vec<Child>,
     // ---- the time grid (CAL2's week) ----
     /// The height of an hour, in logical px: the zoom.
     pub(crate) hour_px: f32,
@@ -563,9 +565,9 @@ impl CalState {
         let path = self.data_dir.join(&key);
         self.announce_on_landing(&key, format!("AZCAL_SAVED {}", path.display()));
         if let Some(m) = &event.meeting {
-            println!("AZCAL_LINK {}", m.link);
+            println!("AZCAL_LINK {}", said::link(&m.link));
         }
-        eprintln!("[azcalendar] \"{}\" goes to {key}", event.title);
+        eprintln!("[azcalendar] {} goes to {key}", said::words(&event.title));
         self.ringer.dirty = true;
         match self.event_index(&event.id) {
             Some(i) => self.events[i] = event,
@@ -1240,7 +1242,9 @@ pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny
     for job in jobs {
         eprintln!(
             "[azcalendar] registering azlin://meet/{} with {}: {}",
-            job.room_id, job.server, job.body
+            job.room_id,
+            job.server,
+            said::words(&job.body)
         );
         s.syncing.insert(job.event_id.clone());
         let init = RefAny::new(SyncInit {
@@ -1384,6 +1388,7 @@ extern "C" fn on_registered(mut data: RefAny, _info: CallbackInfo, result: RefAn
             // registering is idempotent.
             let event = event.clone();
             let key = event::object_key(&event.id);
+            let link = said::link(&link);
             eprintln!("[azcalendar] {server} registered {link}; {key} is rewritten");
             let _ = s.store_event(event);
             s.announce_on_landing(&key, format!("AZCAL_SYNCED {link}"));
@@ -1494,9 +1499,9 @@ pub(crate) struct EventRef {
     pub(crate) id: String,
 }
 
-/// Starts AzMeet to join `meeting`. The debug-server port is this app's own, so AzMeet does not
+/// Starts AzMeet to join `meeting`, and gives its number. The debug-server port is this app's own, so AzMeet does not
 /// inherit it.
-fn launch_azmeet(program: &Path, meet: &Meeting) -> std::io::Result<Child> {
+fn launch_azmeet(program: PathBuf, meet: &Meeting) -> std::io::Result<u32> {
     if !program.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -1509,12 +1514,11 @@ fn launch_azmeet(program: &Path, meet: &Meeting) -> std::io::Result<Child> {
             ),
         ));
     }
-    Command::new(program)
-        .args(meeting::join_args(meet))
-        .envs(meeting::join_env(meet))
-        .env_remove("AZ_DEBUG")
-        .stdin(Stdio::null())
-        .spawn()
+    let env = Env::WholeOfThePerson { because: "it is another app that the person opens" };
+    let run = Run::new(Program::File(program), meeting::join_args(meet), env, Time::NoLimit { because: "the person closes it" });
+    let run = meeting::join_env(meet).into_iter().fold(run, |run, (name, value)| run.variable(name, value));
+    let number = run.without("AZ_DEBUG").leave(|end| eprintln!("[azcalendar] AzMeet {end}"))?;
+    Ok(number)
 }
 
 pub(crate) extern "C" fn on_join_meeting(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -1559,14 +1563,14 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
     if ui_frame::phone_now(s) {
         let opened = azul_appkit::files::open_link(&meet.link).is_ok();
         if opened {
-            eprintln!("[azcalendar] the system opens {}", meet.link);
+            eprintln!("[azcalendar] the system opens {}", said::link(&meet.link));
             s.notice = l10n::say(
                 "azcalendar-opening-azmeet",
                 &[("title", azul_appkit::l10n::Arg::from(&title))],
             );
         } else {
             copy_text(info, &meet.link);
-            eprintln!("[azcalendar] no app opened {}; link copied", meet.link);
+            eprintln!("[azcalendar] no app opened {}; link copied", said::link(&meet.link));
             s.notice = l10n::say(
                 "azcalendar-azmeet-not-started",
                 &[
@@ -1577,33 +1581,36 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
         }
         return Update::RefreshDom;
     }
-    // Forget the AzMeet windows that were closed.
-    s.launched
-        .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+    match join_server::check(&meet.server, &s.server, &s.settings_text) {
+        join_server::Named::Known => {}
+        join_server::Named::Unknown(server) => {
+            s.join_asked = Some(join_server::Asked { event: id.to_string(), server });
+            return Update::RefreshDom;
+        }
+        join_server::Named::Open(server) => {
+            s.notice = join_server::refusal(&server);
+            return Update::RefreshDom;
+        }
+    }
     let program = meeting::azmeet_program(
         std::env::var(meeting::AZMEET_BIN_VAR).ok().as_deref(),
         std::env::current_exe().ok().as_deref(),
     );
     let launched = match program {
-        Some(program) => launch_azmeet(&program, &meet),
+        Some(program) => launch_azmeet(program, &meet),
         None => Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             azul_appkit::l10n::t("azcalendar-program-folder-unknown"),
         )),
     };
     match launched {
-        Ok(child) => {
-            println!("AZCAL_JOIN_PID {}", child.id());
-            eprintln!(
-                "[azcalendar] AzMeet joins {} (pid {})",
-                meet.link,
-                child.id()
-            );
+        Ok(number) => {
+            println!("AZCAL_JOIN_PID {number}");
+            eprintln!("[azcalendar] AzMeet joins {} (pid {number})", said::link(&meet.link));
             s.notice = l10n::say(
                 "azcalendar-opening-azmeet",
                 &[("title", azul_appkit::l10n::Arg::from(&title))],
             );
-            s.launched.push(child);
         }
         Err(e) => {
             copy_text(info, &meet.link);
@@ -1856,12 +1863,12 @@ pub fn start() {
         // File, the location, is the first tab and the one the window starts on
         ribbon_tab: 0,
         backstage,
+        join_asked: None,
         notice: azul_appkit::l10n::Text::default(),
         bar: azul_appkit::command_bar::BarState::default(),
         queued_commands: Vec::new(),
         search_hits: Vec::new(),
         search_at: 0,
-        launched: Vec::new(),
         hour_px,
         draft: None,
         drafts_made: 0,

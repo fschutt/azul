@@ -245,17 +245,65 @@ fn jmap_code(e: &JmapError, id: &str) -> String {
     }
 }
 
-/// The hash of the sealed file when the ack says what the file is.
-fn verify_ack(spool: &Spool, name: &str) -> Result<String, &'static str> {
-    let sealed = spool.read_sealed(name, MAX_SEALED as u64).map_err(|_| "ack-without-file")?;
-    let raw = spool.read_ack(name).map_err(|_| "ack-unreadable")?.ok_or("ack-gone")?;
-    let ack = Ack::parse(&raw).map_err(|_| "ack-bad")?;
-    let key = handover::object_key(name).map_err(|_| "ack-bad")?;
+/// What came of giving a message a new name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Again {
+    /// It has a new name and is sealed under it.
+    Waits,
+    /// It had [`MAX_RESEALS`] names in this run: it stays on the server and is not sealed again.
+    TooOften,
+}
+
+/// Why an ack is not believed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AckFault {
+    WithoutFile,
+    Unreadable,
+    Gone,
+    Bad,
+    /// The ack speaks of another object or other bytes than the file.
+    Mismatch,
+    /// The file in the spool is not the one this program sealed: what was uploaded is not the message.
+    FileChanged,
+}
+
+impl AckFault {
+    fn code(self) -> &'static str {
+        match self {
+            AckFault::WithoutFile => "ack-without-file",
+            AckFault::Unreadable => "ack-unreadable",
+            AckFault::Gone => "ack-gone",
+            AckFault::Bad => "ack-bad",
+            AckFault::Mismatch => "ack-mismatch",
+            AckFault::FileChanged => "file-changed",
+        }
+    }
+}
+
+/// The hash of the sealed file when the ack says what the file is and the file is the one with `digest`, the hash
+/// the journal noted when the message was sealed. The program that writes the ack can also write the file, so the
+/// two agreeing with each other says nothing about the message.
+fn verify_ack(spool: &Spool, name: &str, digest: Option<&str>) -> Result<String, AckFault> {
+    let sealed = spool.read_sealed(name, MAX_SEALED as u64).map_err(|_| AckFault::WithoutFile)?;
     let hash = sha256_hex(&sealed);
+    if digest != Some(hash.as_str()) {
+        return Err(AckFault::FileChanged);
+    }
+    let raw = spool.read_ack(name).map_err(|_| AckFault::Unreadable)?.ok_or(AckFault::Gone)?;
+    let ack = Ack::parse(&raw).map_err(|_| AckFault::Bad)?;
+    let key = handover::object_key(name).map_err(|_| AckFault::Bad)?;
     if ack.object != key || ack.size != sealed.len() as u64 || ack.sha256 != hash {
-        return Err("ack-mismatch");
+        return Err(AckFault::Mismatch);
     }
     Ok(hash)
+}
+
+/// Whether the file of a message in the spool is the one this program sealed for it.
+fn is_our_file(spool: &Spool, item: &Item) -> bool {
+    let (Some(name), Some(digest)) = (&item.object, &item.digest) else {
+        return false;
+    };
+    spool.read_sealed(name, MAX_SEALED as u64).is_ok_and(|sealed| sha256_hex(&sealed) == *digest)
 }
 
 /// Reads the bytes free on the disk at a path, `None` when it cannot.
@@ -562,7 +610,7 @@ impl Engine {
 
     /// A sealed message is sealed again under a new name when its object name is taken in the storage (the
     /// sync side's note says so) and, at the first pass of a run (`first`), when its file is not in the
-    /// spool any more (someone removed it).
+    /// spool any more (someone removed it) or the journal does not know what the file was.
     fn reconcile(&mut self, spool: &Spool, rules: &Rules, first: bool, report: &mut PassReport) {
         for rule in &rules.mailboxes {
             let id = mailbox_id(&rule.address);
@@ -570,44 +618,42 @@ impl Engine {
                 .journal
                 .items_where(&id, &[Step::Sealed], usize::MAX, |item| {
                     item.object.as_ref().is_some_and(|name| {
-                        (first && !spool.has_sealed(name))
+                        (first && (item.digest.is_none() || !spool.has_sealed(name)))
                             || spool.note_code(name).as_deref() == Some(handover::OBJECT_TAKEN)
                     })
                 });
             for (email, item) in lost {
-                let taken = item.object.as_ref().is_some_and(|name| spool.has_sealed(name));
-                if taken {
-                    // a name of 128 random bits is taken once in a lifetime: a storage that says so of every
-                    // name is not filled with copies of one message
-                    let times = self.resealed.entry((id.clone(), email.clone())).or_insert(0);
-                    if *times >= MAX_RESEALS {
-                        report.errors.push(format!("{}:{id}", handover::OBJECT_TAKEN));
-                        continue;
+                match self.seal_again(spool, &id, &email, &item) {
+                    Ok(Again::Waits) => {}
+                    Ok(Again::TooOften) => report.errors.push(format!("{}:{id}", handover::OBJECT_TAKEN)),
+                    Err(code) => {
+                        report.errors.push(code.to_string());
+                        return;
                     }
-                    *times += 1;
-                }
-                let Ok(name) = handover::new_name(&mut *self.entropy) else {
-                    report.errors.push("entropy-failed".to_string());
-                    return;
-                };
-                if let Some(old) = &item.object {
-                    spool.remove_all(old);
-                }
-                let now = self.clock.now();
-                if self
-                    .log(
-                        &Event::new(now, &id, Step::Sealing)
-                            .email(&email)
-                            .hash(&item.hash)
-                            .object(&name),
-                    )
-                    .is_err()
-                {
-                    report.errors.push("journal-write".to_string());
-                    return;
                 }
             }
         }
+    }
+
+    /// Takes the file of a message out of the spool and gives the message a new name: it is sealed again under
+    /// it in this pass or the next.
+    fn seal_again(&mut self, spool: &Spool, id: &str, email: &str, item: &Item) -> Result<Again, &'static str> {
+        if item.object.as_ref().is_some_and(|name| spool.has_sealed(name)) {
+            // a name of 128 random bits is taken once in a lifetime: a storage that says so of every
+            // name is not filled with copies of one message
+            let times = self.resealed.entry((id.to_string(), email.to_string())).or_insert(0);
+            if *times >= MAX_RESEALS {
+                return Ok(Again::TooOften);
+            }
+            *times += 1;
+        }
+        let name = handover::new_name(&mut *self.entropy).map_err(|_| "entropy-failed")?;
+        if let Some(old) = &item.object {
+            spool.remove_all(old);
+        }
+        let ev = Event::new(self.clock.now(), id, Step::Sealing).email(email).hash(&item.hash).object(&name);
+        self.log(&ev).map_err(|_| "journal-write")?;
+        Ok(Again::Waits)
     }
 
     /// A message whose bytes the server did not give is no lost message: it is tried again.
@@ -625,7 +671,8 @@ impl Engine {
         }
     }
 
-    /// Reads the acks: a message whose ack and own hash agree is `verified`.
+    /// Reads the acks: a message whose ack and own hash agree is `verified`. When the file is not the one this
+    /// program made, the message is sealed again.
     fn collect_acks(&mut self, spool: &Spool, report: &mut PassReport, status: &mut Status) {
         let now = self.clock.now();
         for name in spool.acked_names() {
@@ -640,15 +687,18 @@ impl Engine {
                 }
                 continue;
             };
-            match self.journal.item(&mailbox, &email).map(|i| i.step) {
-                Some(Step::Verified) => {
+            let Some(item) = self.journal.item(&mailbox, &email).cloned() else {
+                continue;
+            };
+            match item.step {
+                Step::Verified => {
                     spool.remove_all(&name);
                     continue;
                 }
-                Some(Step::Sealing | Step::Sealed) => {}
+                Step::Sealing | Step::Sealed => {}
                 _ => continue,
             }
-            match verify_ack(spool, &name) {
+            match verify_ack(spool, &name, item.digest.as_deref()) {
                 Ok(hash) => {
                     let ev = Event::new(self.clock.now(), &mailbox, Step::Verified)
                         .email(&email)
@@ -661,9 +711,16 @@ impl Engine {
                     spool.remove_all(&name);
                     report.verified += 1;
                 }
-                Err(code) => {
+                Err(fault) => {
                     spool.remove_ack(&name);
-                    report.errors.push(format!("{code}:{name}"));
+                    report.errors.push(format!("{}:{name}", fault.code()));
+                    if fault != AckFault::FileChanged {
+                        continue;
+                    }
+                    if let Err(code) = self.seal_again(spool, &mailbox, &email, &item) {
+                        report.errors.push(code.to_string());
+                        return;
+                    }
                 }
             }
         }
@@ -958,13 +1015,9 @@ impl Engine {
         for chunk in work.chunks(jmap::PAGE) {
             let mut need: Vec<(String, Item)> = Vec::new();
             for (email, item) in chunk {
-                // A crash between the file and its journal line: the file is there.
-                if item.step == Step::Sealing
-                    && item
-                        .object
-                        .as_ref()
-                        .is_some_and(|name| cx.spool.has_sealed(name))
-                {
+                // A crash between the file and its journal line: the file is there. Another file under the name
+                // is not ours, and ours takes its place.
+                if item.step == Step::Sealing && is_our_file(&cx.spool, item) {
                     let now = self.clock.now();
                     self.log(&Event::new(now, id, Step::Sealed).email(email))?;
                     report.sealed += 1;
@@ -1024,16 +1077,6 @@ impl Engine {
             _ => handover::new_name(&mut *self.entropy)
                 .map_err(|_| Stop::Pass("entropy-failed".to_string()))?,
         };
-        let now = self.clock.now();
-        let mut ev = Event::new(now, id, Step::Sealing)
-            .email(email)
-            .hash(&hash8(&hash))
-            .object(&name);
-        if jmap.max_upload().is_some_and(|max| info.size > max) {
-            // Stalwart takes in by SMTP what it would not take back from us: such a message is copied and stays
-            ev = ev.stays();
-        }
-        self.log(&ev)?;
         let in_junk = folders
             .junk
             .as_ref()
@@ -1060,6 +1103,18 @@ impl Engine {
             Err(DropError::Entropy) => return Err(Stop::Pass("entropy-failed".to_string())),
             Err(e) => return Err(Stop::Mailbox(format!("{}:{id}", e.code()))),
         };
+        // the name and the hash are on disk before the file is
+        let now = self.clock.now();
+        let mut ev = Event::new(now, id, Step::Sealing)
+            .email(email)
+            .hash(&hash8(&hash))
+            .object(&name)
+            .value(&sha256_hex(&sealed));
+        if jmap.max_upload().is_some_and(|max| info.size > max) {
+            // Stalwart takes in by SMTP what it would not take back from us: such a message is copied and stays
+            ev = ev.stays();
+        }
+        self.log(&ev)?;
         cx.spool
             .write_sealed(&name, &sealed)
             .map_err(|_| Stop::Pass("spool-write".to_string()))?;

@@ -364,7 +364,9 @@ impl Workspace {
         if self.server_stands(server) != Stand::Ready {
             return Stand::Behind(Thing::Server(server.id.clone()));
         }
-        let required = || domain.records.iter().filter(|record| record.need == dns_records::Need::Required);
+        // the lines that would take the mail from somebody else are no open point: a person says when
+        let lines = domain.lines_to_have();
+        let required = || lines.iter().filter(|record| record.need == dns_records::Need::Required);
         if required().any(|record| matches!(record.state, State::Missing | State::Wrong(_))) {
             return Stand::Asks(Press::AddRecords(domain.name.clone()));
         }

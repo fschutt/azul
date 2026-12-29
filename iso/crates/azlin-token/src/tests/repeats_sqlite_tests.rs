@@ -55,6 +55,10 @@ mod router_refusals_tests;
 #[path = "bridge_member_tests.rs"]
 mod bridge_member_tests;
 
+/// The first recovery key of a drive, and a drive whose keys somebody deleted.
+#[path = "first_key_tests.rs"]
+mod first_key_tests;
+
 /// Another idempotency key.
 const OTHER: &str = "DwwODQsKCQgHBgUEAwIBAA";
 

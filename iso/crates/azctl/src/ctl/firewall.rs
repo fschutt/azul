@@ -136,7 +136,7 @@ pub async fn sync(
         .into_iter()
         .filter(|b| only_block.is_none_or(|n| n == b.name))
         .collect();
-    let nodes = ctl.nodes(None).await?;
+    let nodes = ctl.all_nodes(None).await?;
     let listed = providers::servers_by_provider(api).await;
     let mut a = Action::new(
         "firewall sync",

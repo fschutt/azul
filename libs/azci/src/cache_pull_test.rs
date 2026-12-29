@@ -460,14 +460,16 @@ fn graph_asks_the_cargo_program_and_a_failure_of_it_is_named() {
         path.display().to_string()
     };
     let asked = Asked { all: false, locks: Vec::new(), graph: Some("app".to_string()), target: None, manifests: Vec::new(), max_mb: None, keep_free_mb: 0, dry: false, workers: 4, all_hosts: false };
+    fs::write(dir.join("Cargo.toml"), "").unwrap();
+    let rust = |cargo: &str| Rust::of(&|name| (name == "CARGO").then(|| cargo.to_string()), &dir).unwrap();
     let failing = script("failing", "echo 'error: failed to download `bit-set v0.11.1`' >&2; exit 101");
-    let words = wanted_of(&asked, &failing).unwrap_err();
+    let words = wanted_of(&asked, &rust(&failing)).unwrap_err();
     assert!(words.contains("`bit-set v0.11.1`") && words.contains("failing could not download"), "{words}");
     let metadata = r#"{"packages":[{"id":"a","name":"app","version":"1.0.0"}],"resolve":{"nodes":[{"id":"a","deps":[]}]}}"#;
     let working = script("working", &format!("echo '{metadata}'"));
-    assert_eq!(wanted_of(&asked, &working).unwrap(), Wanted::Pairs(BTreeSet::from([("app".to_string(), "1.0.0".to_string())])));
+    assert_eq!(wanted_of(&asked, &rust(&working)).unwrap(), Wanted::Pairs(BTreeSet::from([("app".to_string(), "1.0.0".to_string())])));
     let absent = dir.join("absent").display().to_string();
-    let words = wanted_of(&asked, &absent).unwrap_err();
+    let words = wanted_of(&asked, &rust(&absent)).unwrap_err();
     assert!(words.contains("did not start") && words.contains("--lock FILE"), "{words}");
     let _ = fs::remove_dir_all(&dir);
 }

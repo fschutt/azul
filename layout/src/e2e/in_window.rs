@@ -256,6 +256,7 @@ impl InWindowRun {
             DebugRequest {
                 request_id: hub.mint_request_id(),
                 event: DebugEvent::RunE2eTests { tests: vec![run], snapshots: None, frozen_clock: false },
+                asked_by: super::reach::AskedBy::Test,
                 window_id: Some(self.window_id.clone()),
                 wait_for_render: false,
                 dom_id: None,

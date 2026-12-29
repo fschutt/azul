@@ -10,13 +10,19 @@
 //! [`FileJob::PutIf`], an export with [`FileJob::PutNew`]
 //! ([`crate::safe_write`]). Errors come back as sentences for the user.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 use azul_pim::{
     shared_files::{self, Base, Checked},
     write_queue::{CloseHold, MainClose, Write},
 };
-use azul_storage::{Drive, DriveError};
+use azul_storage::{
+    beneath::{Foreign, NoRel, Rel, Stopped, Who},
+    Drive, DriveError,
+};
 
 use crate::safe_write::{self, Landed, Was};
 
@@ -250,6 +256,52 @@ pub fn read_outside(path: &Path) -> Result<Vec<u8>, String> {
             .error()
             .unwrap_or_else(|| format!("{} could not be read", path.display()))),
     }
+}
+
+/// Why a file that a document names beside itself was not read.
+#[derive(Debug)]
+pub enum NotBeside {
+    /// The name is no path below the document's folder: `../x`, `/etc/x`, `.git/config`.
+    Name(NoRel),
+    /// It is a link, a folder or a device, or it is not there.
+    Stopped(Stopped),
+    /// It is longer than the caller takes.
+    TooLong,
+    /// The disk could not read it to the end.
+    Disk(std::io::Error),
+}
+
+impl std::fmt::Display for NotBeside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Name(why) => write!(f, "{why}"),
+            Self::Stopped(why) => write!(f, "{why}"),
+            Self::TooLong => f.write_str("the file is too long"),
+            Self::Disk(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+/// Reads the file that the document `document` names as `named`, for example a picture of a Markdown file. Whoever wrote the document
+/// chose the name, and the folder may be theirs too: only a file below the folder is read, and no link in it is followed, for it can lead
+/// to any file of the person. `most`: the bytes the caller takes.
+///
+/// What was read is still a file that the document's author chose. The caller looks at what it is before it goes into anything that is
+/// sent on.
+///
+/// # Errors
+/// [`NotBeside`].
+pub fn read_beside(document: &Path, named: &str, most: usize) -> Result<Vec<u8>, NotBeside> {
+    let at = Rel::parse(named).map_err(NotBeside::Name)?;
+    let folder = document.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let (file, _) = Foreign::open_chosen(folder, Who::Stranger).and_then(|folder| folder.read(&at)).map_err(NotBeside::Stopped)?;
+    let mut bytes = Vec::new();
+    // one byte more than is taken: a file that is still written can be longer than its size says
+    file.take((most as u64).saturating_add(1)).read_to_end(&mut bytes).map_err(NotBeside::Disk)?;
+    if bytes.len() > most {
+        return Err(NotBeside::TooLong);
+    }
+    Ok(bytes)
 }
 
 /// Opens an address that stood in a text: a web address in the browser, a mail address in the mail program, a phone number on the

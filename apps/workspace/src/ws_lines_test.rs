@@ -51,6 +51,8 @@ fn missing_name_lines_are_counted_once_per_domain() {
     let records = &mut ws.domains[0].records;
     records[0].state = State::Missing;
     records[1].state = State::Wrong("other".to_string());
+    assert!(lines(&ws, 0).iter().any(|l| l.id.ends_with(":move") && l.level == Level::Warn), "mail that was never here is no fault");
+    ws.domains[0].mail_move = azworkspace_core::dns_records::MailMove::Now;
     let found = lines(&ws, 0);
     let line = found.iter().find(|l| l.id.ends_with(":required")).expect("a line for the required records");
     assert_eq!(line.level, Level::Fail);

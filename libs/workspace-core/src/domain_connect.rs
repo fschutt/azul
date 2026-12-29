@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     dns::{self, DnsLookup, Kind},
-    dns_records::{DkimAlgorithm, MailSpec},
+    dns_records::{mail_today, DkimAlgorithm, Expected, MailMove, MailSpec, MailToday, Role, State},
     limits::Limits,
     words::{Outcome, Words},
 };
@@ -75,6 +75,8 @@ pub struct KnownProvider {
     pub name_server_suffixes: &'static [&'static str],
     /// The host (and path) of its Domain Connect settings, as the TXT record names it.
     pub endpoint: &'static str,
+    /// The hosts of the page on which its customer signs in and approves the lines.
+    pub page_hosts: &'static [&'static str],
 }
 
 /// The providers whose endpoint was read from their live records.
@@ -83,13 +85,37 @@ pub static KNOWN_PROVIDERS: [KnownProvider; 2] = [
         name: "GoDaddy",
         name_server_suffixes: &["domaincontrol.com"],
         endpoint: "domainconnect.api.godaddy.com",
+        page_hosts: &["dcc.godaddy.com"],
     },
     KnownProvider {
         name: "Cloudflare",
         name_server_suffixes: &["ns.cloudflare.com"],
         endpoint: "api.cloudflare.com/client/v4/dns/domainconnect",
+        page_hosts: &["dash.cloudflare.com"],
     },
 ];
+
+/// Whose page a link leads to. Which service a domain has is asked in the DNS, and nobody signed the answer: in a foreign network it can name a page that
+/// looks like the one of the company and takes the password. What the page and its settings call themselves is no proof, their host is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageSite {
+    /// A page of this company, which this program knows ([`KNOWN_PROVIDERS`]). It may open by itself and inside the window.
+    Known(&'static str),
+    /// A page on this host. It opens in the browser only, after a press of the person who has read the host.
+    Other(String),
+}
+
+/// Whose page `link` is.
+#[must_use]
+pub fn site_of(link: &str) -> PageSite {
+    let link = https_url(link).unwrap_or_default();
+    let host = link.trim_start_matches("https://").split(['/', '?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+    let known = KNOWN_PROVIDERS.iter().find(|provider| provider.page_hosts.contains(&host.as_str()));
+    known.map_or(PageSite::Other(host), |provider| PageSite::Known(provider.name))
+}
+
+/// The most characters of the name that an unknown company gives itself.
+const CLAIMED_NAME_CHARS: usize = 40;
 
 /// What `GET https://<endpoint>/v2/<zone>/settings` answers (the fields this app reads).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +132,20 @@ pub struct ProviderSettings {
     pub url_sync_ux: Option<String>,
     #[serde(rename = "urlAsyncUX", default)]
     pub url_async_ux: Option<String>,
+}
+
+impl ProviderSettings {
+    /// What an unknown company is called: the name that it gives itself with the host beside it, or the host alone when it calls itself like a
+    /// company that this program knows.
+    fn claimed_name(&self, host: &str) -> String {
+        let plain = |name: &str| name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        let names = [self.provider_display_name.as_deref().unwrap_or_default(), self.provider_name.as_str()];
+        let name: String = names.into_iter().map(str::trim).find(|name| !name.is_empty()).unwrap_or_default().chars().filter(|c| !c.is_control()).take(CLAIMED_NAME_CHARS).collect();
+        if name.is_empty() || KNOWN_PROVIDERS.iter().any(|known| plain(&name).contains(&plain(known.name))) {
+            return host.to_string();
+        }
+        format!("{name} ({host})")
+    }
 }
 
 /// How the provider was found.
@@ -157,18 +197,17 @@ pub enum Route {
 }
 
 impl Discovery {
-    /// The provider's name for the user, when it is known.
+    /// The provider's name for the user, when it is known. A company that this program does not know stands there with its host ([`PageSite`]).
     #[must_use]
     pub fn provider_name(&self) -> Option<String> {
-        if let Some(settings) = &self.settings {
-            for name in [settings.provider_display_name.as_deref().unwrap_or_default(), settings.provider_name.as_str()] {
-                if !name.trim().is_empty() {
-                    return Some(name.trim().to_string());
-                }
-            }
+        let endpoint = self.endpoint.as_deref()?;
+        let by_endpoint = KNOWN_PROVIDERS.iter().find(|p| endpoint == p.endpoint).map(|p| p.name.to_string());
+        let Some(settings) = &self.settings else { return by_endpoint };
+        match settings.url_sync_ux.as_deref().filter(|page| !page.trim().is_empty()).map(site_of) {
+            Some(PageSite::Known(name)) => Some(name.to_string()),
+            Some(PageSite::Other(host)) => Some(settings.claimed_name(&host)),
+            None => by_endpoint.or_else(|| Some(settings.claimed_name(endpoint.split('/').next().unwrap_or(endpoint)))),
         }
-        let by_name_server = KNOWN_PROVIDERS.iter().find(|p| self.endpoint.as_deref() == Some(p.endpoint));
-        by_name_server.map(|p| p.name.to_string())
     }
 
     /// Automatic when the provider takes our template and a signature is available.
@@ -555,6 +594,18 @@ pub fn mail_variables(spec: &MailSpec) -> Outcome<Vec<(String, String)>> {
         ("dkimedkey".to_string(), ed.public_key.clone()),
         ("dmarcpolicy".to_string(), spec.dmarc.tag().to_string()),
     ])
+}
+
+/// The groups of the mail template that the company may add now; `None`: all of them. While the mail of the domain arrives at somebody else, or
+/// DNS did not say where, only those that leave it there: the page of a company replaces the old mail exchanger without saying what that means.
+#[must_use]
+pub fn mail_groups(records: &[Expected], mail: MailMove) -> Option<&'static str> {
+    let host_is_used = records.iter().any(|record| record.role == Role::Address && matches!(record.state, State::Wrong(_)));
+    match (mail_today(records), mail) {
+        (_, MailMove::Now) | (MailToday::Nowhere | MailToday::Here, MailMove::NotYet) => None,
+        (MailToday::NotKnown | MailToday::Elsewhere(_), MailMove::NotYet) if host_is_used => Some("dkim,reports"),
+        (MailToday::NotKnown | MailToday::Elsewhere(_), MailMove::NotYet) => Some("server,dkim,reports"),
+    }
 }
 
 /// The template and the variables for a page on one or two Pages servers (IPv4 addresses).

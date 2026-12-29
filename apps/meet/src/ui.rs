@@ -473,14 +473,44 @@ pub(crate) struct RecentRow {
     pub outgoing: bool,
 }
 
-/// The prompt of a direct call coming in.
+/// The prompt of a direct call coming in, or of one more person whom somebody in the call brings in.
 #[derive(Debug, Clone)]
 pub(crate) struct IncomingView {
     pub name: String,
     /// The safety words, in blocks that part between blocks only (`code_blocks::words_text`).
     pub words: String,
-    /// The caller shows the four words of version 1 only.
-    pub old: bool,
+    pub comes: Comes,
+    /// What the buttons answer.
+    pub question: crate::direct::Question,
+}
+
+/// How the person of the prompt comes to this computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Comes {
+    /// They call.
+    Calls,
+    /// Somebody in the call, by this name, brings them in.
+    BroughtBy(String),
+}
+
+impl IncomingView {
+    /// The line that says what is asked: "Ben calls you directly".
+    pub(crate) fn headline(&self) -> String {
+        match &self.comes {
+            Comes::Calls => t_args("azmeet-direct-calls-you", &[("name", Arg::from(self.name.as_str()))]),
+            Comes::BroughtBy(by) => {
+                t_args("azmeet-direct-brings", &[("by", Arg::from(by.as_str())), ("name", Arg::from(self.name.as_str()))])
+            }
+        }
+    }
+
+    /// The title of the dialog and of the notification.
+    pub(crate) fn title(&self) -> &'static str {
+        match self.comes {
+            Comes::Calls => "azmeet-incoming-title",
+            Comes::BroughtBy(_) => "azmeet-direct-title",
+        }
+    }
 }
 
 /// What the sound check does now, as its buttons say it.
@@ -1482,8 +1512,13 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
 }
 
 /// A direct call coming in: who calls, the safety words to read to each other, Accept and
-/// Decline.
+/// Decline. One more person for the call: who brings them, Let in and Decline.
 pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Actions) -> Dom {
+    let answer = crate::direct_call::answer_data(data, &call.question);
+    let (note, yes) = match call.comes {
+        Comes::Calls => ("azmeet-direct-words-note", "azmeet-direct-accept"),
+        Comes::BroughtBy(_) => ("azmeet-direct-words-note-newcomer", "azmeet-admit"),
+    };
     Dom::create_div()
         .with_css(
             "display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; padding: 10px \
@@ -1494,26 +1529,23 @@ pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Acti
         .with_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; margin-right: 8px;")
-                .with_child(text(
-                    &t_args("azmeet-direct-calls-you", &[("name", Arg::from(call.name.as_str()))]),
-                    "font-size: 0.9375rem; font-weight: bold;",
-                ))
+                .with_child(text(&call.headline(), "font-size: 0.9375rem; font-weight: bold;"))
                 .with_child(text(
                     &t_args("azmeet-direct-words", &[("words", Arg::from(call.words.as_str()))]),
                     "font-size: 0.8125rem; margin-top: 2px;",
                 ))
-                .with_child(text(&t(if call.old { "azmeet-direct-words-note-old" } else { "azmeet-direct-words-note" }), SECONDARY)),
+                .with_child(text(&t(note), SECONDARY)),
         )
         .with_child(
-            Button::with_type(label("azmeet-direct-accept"), ButtonType::Primary)
-                .with_on_click(data.clone(), actions.direct_accept)
+            Button::with_type(label(yes), ButtonType::Primary)
+                .with_on_click(answer.clone(), actions.direct_accept)
                 .dom()
                 .with_id(ids::DIRECT_ACCEPT)
                 .with_css("margin-right: 6px; flex-shrink: 0;"),
         )
         .with_child(
             Button::create(label("azmeet-direct-decline"))
-                .with_on_click(data.clone(), actions.direct_decline)
+                .with_on_click(answer, actions.direct_decline)
                 .dom()
                 .with_id(ids::DIRECT_DECLINE)
                 .with_css("flex-shrink: 0;"),

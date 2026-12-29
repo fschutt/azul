@@ -791,6 +791,7 @@ fn dev_server() -> (Service<Sqlite>, Sqlite) {
     svc.cfg.lock().unwrap().dev = true;
     db.exec("insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://127.0.0.1:9000', 'bk', 2, 1, 'local', 1)");
     db.exec("insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(1, 1, 0, 'n1', 'sign1', 'box1', '10.0.0.1:7000', 'http://10.0.0.1:9000', 100)");
+    db.sign_rows();
     let now = azlin_proto::control::DB_NOW_SQL;
     db.exec(&format!(
         "insert into node_status(node_id, ready, disk_used, disk_total, reported_at, received_at) values(1, 1, 10, 1000, {now}, {now})"

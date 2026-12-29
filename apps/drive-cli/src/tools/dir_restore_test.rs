@@ -52,3 +52,16 @@ fn an_old_folder_that_cannot_go_back_is_named_with_its_new_place() {
     assert!(told.message.starts_with("the disk is full. ") && told.message.contains("www.before-1 now"), "{}", told.message);
     assert_eq!((told.exit, told.code.as_str()), (exit::IO, "io"));
 }
+
+/// OS-19: a disk without links, a FAT stick for example. The restore said "ok" and left them out.
+#[test]
+fn a_restore_that_could_not_make_a_link_is_not_ok() {
+    let dir = TestDir::new("restore-no-links");
+    let link = Entry { link: Some(Name(b"index.html".to_vec())), ..Entry::new(Name(b"home".to_vec()), Kind::Link) };
+    let mut lacks = Lacks::default();
+    make_links(&[link], &dir.join(""), &How::default(), &mut lacks, |_, _| Err(io::ErrorKind::Unsupported.into()));
+    assert_eq!(lacks.links_missing, ["home"]);
+    let said = what_is_missing(&[], &lacks.links_missing).expect("the restore ends with code 3");
+    assert!(said.contains("1 link(s) could not be made") && said.contains("home"), "{said}");
+    assert_eq!(what_is_missing(&[], &[]), None);
+}

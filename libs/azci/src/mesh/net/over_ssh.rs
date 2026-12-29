@@ -11,6 +11,8 @@
 //! there -> here                  whether its listener runs, and on which port
 //! ```
 //!
+//! A machine that was taken out before is asked a second time, with `__join renew`: it makes new keys, because its old ones never get in again.
+//!
 //! In place of the two screens that a person compares (`pair.rs`) stands ssh: every call is a connection of its own, and all of them go to one host key. In
 //! AzWorkspace, and with `--host-key`, that is the key that the person confirmed; without `--host-key` it is the one that the first contact showed. The account
 //! that azci has there opened with the key of the person. The random bytes stand where `pair.rs` has the value of its TLS connection: an answer to another
@@ -38,7 +40,7 @@ use crate::{
 
 use super::{
     client,
-    keys::{self, DOMAIN_JOIN},
+    keys::{self, Gone, DOMAIN_JOIN},
     members::{self, clean_name, InFile, Member, Network, View},
     network,
     pair::{self, About, Asking},
@@ -223,6 +225,24 @@ fn answer(home: &Home, text: &str) -> Result<Value, String> {
     Ok(json!({"v": VERSION, "ask": asking.to_json()}))
 }
 
+/// `__join renew`: the owner took this machine out of the network and takes it back, over the ssh login. Its old keys stay shut out for good, so it makes
+/// new ones and answers with them. A machine of another network, and one that holds an owner key, keep what they have.
+fn renew(home: &Home, text: &str) -> Result<Value, String> {
+    let question = Question::read(text)?;
+    if let Some(have) = network::current(home)?.filter(|have| have.id() != question.id) {
+        return Ok(json!({"v": VERSION, "in": have.name()}));
+    }
+    if home.owner_key_file().is_file() {
+        return Err("this machine holds the owner key of a network and keeps its keys".to_string());
+    }
+    match keys::forget(home)? {
+        // the old key is of no use to anybody: the list of the members names it as taken out
+        Gone::All | Gone::EntryStays { .. } => {}
+    }
+    network::forget_rest(home)?;
+    answer(home, text)
+}
+
 /// `__join take`: this machine takes the list that has it, and what the owner signed for the machines. `listen` starts its listener.
 fn take(home: &Home, text: &str, listen: &mut dyn FnMut() -> Result<u16, String>) -> Result<Value, String> {
     let value = read(text)?;
@@ -256,16 +276,17 @@ fn take(home: &Home, text: &str, listen: &mut dyn FnMut() -> Result<u16, String>
     })
 }
 
-/// `azci __join ask` and `azci __join take`: the text is on standard input, the answer is one JSON document.
+/// `azci __join ask`, `azci __join renew` and `azci __join take`: the text is on standard input, the answer is one JSON document.
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut text = String::new();
     std::io::stdin().take(MAX_TEXT).read_to_string(&mut text).map_err(|why| format!("standard input: {why}"))?;
     let home = Home::open()?;
     let said = match args {
         [word] if word == "ask" => answer(&home, &text)?,
+        [word] if word == "renew" => renew(&home, &text)?,
         // nobody is there to be asked about the firewall
         [word] if word == "take" => take(&home, &text, &mut || listener::install_here(store, firewall::Mode::No).map(|(done, _, _)| done.port))?,
-        _ => return Err("usage: azci __join ask|take".to_string()),
+        _ => return Err("usage: azci __join ask|renew|take".to_string()),
     };
     crate::say_json(&said);
     Ok(0)
@@ -286,17 +307,27 @@ fn owned(home: &Home) -> Result<Owned, NotJoined> {
     }
 }
 
+/// What the machine answers to `question`, asked with `word`: who it is, when the answer holds.
+fn asked(question: &Question, word: &str, reach: &mut dyn FnMut(&[&str], &str) -> Result<String, NoReach>) -> Result<Member, NotJoined> {
+    let said = read(&reach(&["__join", word], &question.text()).map_err(NotJoined::Reach)?).map_err(NotJoined::Refused)?;
+    if let Some(other) = said["in"].as_str() {
+        return Err(NotJoined::InAnother(crate::terminal::plain(other).chars().take(64).collect()));
+    }
+    Asking::from_json(&said["ask"]).and_then(|asking| question.answered_by(&asking)).map_err(NotJoined::Refused)
+}
+
 /// The machine that `reach` reaches joins the network of this computer under `name`. `at`: its address for the others. One that is in this network already
 /// gets the newest list and settings.
 pub fn bring(home: &Home, name: &str, at: Option<IpAddr>, reach: Reach<'_>) -> Result<Brought, NotJoined> {
     let Owned { network, view, owner } = owned(home)?;
     let me = keys::load_or_create(home).map_err(here)?;
     let question = Question::new(&view, me.id(), me.dial(), name).map_err(here)?;
-    let said = read(&reach(&["__join", "ask"], &question.text()).map_err(NotJoined::Reach)?).map_err(NotJoined::Refused)?;
-    if let Some(other) = said["in"].as_str() {
-        return Err(NotJoined::InAnother(crate::terminal::plain(other).chars().take(64).collect()));
+    let mut member = asked(&question, "ask", reach)?;
+    if network.is_removed(&member.id).map_err(here)? {
+        // it was taken out and is added again: with new keys, to a question of its own
+        let question = Question::new(&view, me.id(), me.dial(), name).map_err(here)?;
+        member = asked(&question, "renew", reach)?;
     }
-    let member = Asking::from_json(&said["ask"]).and_then(|asking| question.answered_by(&asking)).map_err(NotJoined::Refused)?;
     let is_in = view.find(&member.id).is_some_and(|have| have.dial == member.dial);
     let (member, view) = if is_in { (view.find(&member.id).cloned().unwrap_or(member), view) } else { network.add(&owner, &member).map_err(here)? };
     // a list that is on no disk here would be forgotten, and the machine with it

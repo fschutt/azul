@@ -445,14 +445,51 @@ fn ops_cmd_2_the_plan_of_a_typed_change_is_dropped_like_a_read() {
 
 // ---- X-DELTA-OPS-CMD-7: AzCtl's restore into a new database ---------------------------------------
 
+/// `export` as the file that the computer of the run `io` makes for its secrets store `repo`.
+fn sealed_here(
+    io: Io,
+    repo: &std::path::Path,
+    export: &azlin_proto::backup::Export,
+) -> anyhow::Result<Vec<u8>> {
+    let (_run, _entered) = crate::ctx::begin(io);
+    let packed = super::super::backup::encode(export).unwrap();
+    let signed = super::super::backup::signed("trial", &packed).expect("signed by this computer");
+    super::super::secrets::encrypt(repo, &signed)
+}
+
+/// The table `drives` with two rows.
+fn two_drives() -> azlin_proto::backup::TableDump {
+    use azlin_proto::hrana::Value;
+    let row = |id: &str| {
+        vec![
+            Value::Text(format!("d_{id}")),
+            Value::Text(format!("d-{id}")),
+            Value::Integer(1),
+            Value::Text("100GB".into()),
+            Value::Integer(1),
+            Value::Integer(1),
+        ]
+    };
+    let cols = [
+        "id",
+        "bucket",
+        "block_id",
+        "tier",
+        "quota_bytes",
+        "created_at",
+    ]
+    .map(String::from)
+    .to_vec();
+    azlin_proto::backup::TableDump::new("drives", cols, &[row("alpha"), row("beta")])
+}
+
 /// The window's disaster restore (`golive_backup_restore`) into a new, empty database: the old
 /// code opened the control database through the plain schema gate, which refuses a database
 /// without tables ("not set up yet"), and, after a `schema apply`, counted `schema_meta` and the
 /// audit row as rows and refused for good. It plans and restores now, and refuses a database in use.
 #[test]
 fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_in_use() {
-    use azlin_proto::backup::{Export, SchemaRow, TableDump, FORMAT};
-    use azlin_proto::hrana::Value;
+    use azlin_proto::backup::{Export, FORMAT};
     let dir = tempfile::tempdir().unwrap();
     // the new database: a stand-in served by a runtime of its own
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -474,29 +511,14 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
     // the operator's secrets store (its identity opens the export)
     secrets_init(io_here(), Some("trial"), true).expect("secrets init");
     // an export of a used database, encrypted to the store's recipients
-    let rows = vec![
-        vec![Value::Integer(1), Value::Text("d_alpha".into())],
-        vec![Value::Integer(2), Value::Text("d_beta".into())],
-    ];
     let export = Export {
         format: FORMAT.into(),
         env: "trial".into(),
         made_at: 1_760_000_000,
-        schema: vec![SchemaRow {
-            kind: "table".into(),
-            name: "drives".into(),
-            sql: "create table drives(id integer primary key, name text)".into(),
-        }],
-        tables: vec![TableDump::new(
-            "drives",
-            vec!["id".to_string(), "name".to_string()],
-            &rows,
-        )],
+        tables: vec![two_drives()],
     };
     let repo = dir.path().join("config").join("secrets");
-    let sealed =
-        super::super::secrets::encrypt(&repo, &super::super::backup::encode(&export).unwrap())
-            .expect("encrypted to the store");
+    let sealed = sealed_here(io_here(), &repo, &export).expect("encrypted to the store");
     let file = dir.path().join("turso-trial-2026-11-06.azlb");
     std::fs::write(&file, sealed).unwrap();
 
@@ -596,9 +618,7 @@ fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_c
         "setup: the export carries the audit trail"
     );
     let repo = dir.path().join("config").join("secrets");
-    let sealed =
-        super::super::secrets::encrypt(&repo, &super::super::backup::encode(&export).unwrap())
-            .expect("encrypted to the store");
+    let sealed = sealed_here(io_at(&fresh), &repo, &export).expect("encrypted to the store");
     let file = dir.path().join("turso-trial-2026-11-06.azlb");
     std::fs::write(&file, sealed).unwrap();
     // the new database, under the name the old one had: `schema apply` made it, nothing else
@@ -669,7 +689,7 @@ fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_c
 /// and let the next connect refuse the database).
 #[test]
 fn x_delta_ops_cmd_7_the_typed_restore_refuses_an_export_of_a_newer_schema_and_writes_nothing() {
-    use azlin_proto::backup::{Export, SchemaRow, TableDump, FORMAT};
+    use azlin_proto::backup::{Export, TableDump, FORMAT};
     use azlin_proto::hrana::Value;
     let dir = tempfile::tempdir().unwrap();
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -687,24 +707,8 @@ fn x_delta_ops_cmd_7_the_typed_restore_refuses_an_export_of_a_newer_schema_and_w
         format: FORMAT.into(),
         env: "trial".into(),
         made_at: 1_760_000_000,
-        schema: vec![
-            SchemaRow {
-                kind: "table".into(),
-                name: "drives".into(),
-                sql: "create table drives(id integer primary key, name text)".into(),
-            },
-            SchemaRow {
-                kind: "table".into(),
-                name: "schema_meta".into(),
-                sql: "create table schema_meta(id integer primary key, epoch integer, version integer, applied_at integer)".into(),
-            },
-        ],
         tables: vec![
-            TableDump::new(
-                "drives",
-                vec!["id".to_string(), "name".to_string()],
-                &[vec![Value::Integer(1), Value::Text("d_alpha".into())]],
-            ),
+            two_drives(),
             TableDump::new(
                 "schema_meta",
                 ["id", "epoch", "version", "applied_at"]
@@ -720,9 +724,7 @@ fn x_delta_ops_cmd_7_the_typed_restore_refuses_an_export_of_a_newer_schema_and_w
         ],
     };
     let repo = dir.path().join("config").join("secrets");
-    let sealed =
-        super::super::secrets::encrypt(&repo, &super::super::backup::encode(&export).unwrap())
-            .expect("encrypted to the store");
+    let sealed = sealed_here(io_here(), &repo, &export).expect("encrypted to the store");
     let file = dir.path().join("turso-trial-2026-11-06.azlb");
     std::fs::write(&file, sealed).unwrap();
     for dry_run in [true, false] {
@@ -781,7 +783,7 @@ fn x_delta_ops_cmd_1_bucket_sweep_is_refused_while_a_move_of_the_bucket_holds_it
     let mover = rt.block_on(async {
         let ctl = Ctl::with_token(&url, None, "trial");
         ctl.apply_schema().await.unwrap();
-        // plain rows: this setup holds no token master to seal a block's key or sign a bucket with
+        // plain rows: the sweep asks for the lease before it reads them
         for sql in [
             "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1.test', 'a key', 1)",
             "insert into buckets(name, block_id, quota_bytes, created_at) values('d-x', 1, 1073741824, 1)",

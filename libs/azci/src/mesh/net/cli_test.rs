@@ -142,3 +142,29 @@ fn no_network_is_founded_beside_the_files_of_one_that_lost_its_name() {
         assert_eq!(home.owner_key_file().exists(), with_key);
     }
 }
+
+/// The window drew one request with its code. Before the person pressed the button another machine asked under the same name.
+#[test]
+fn a_button_decides_about_the_request_whose_code_stands_beside_it() {
+    let keep = crate::mesh::net::scratch("cli-exchanged");
+    let home = Home::at(keep.to_path_buf());
+    std::fs::create_dir_all(home.requests_dir()).unwrap();
+    let ask_as_laptop = |code: &str| {
+        let request = json!({"v": 1, "handle": "laptop", "name": "laptop", "code": code, "expires": now_s() + 600});
+        std::fs::write(home.requests_dir().join("laptop.json"), serde_json::to_vec(&request).unwrap()).unwrap();
+    };
+    let decision = || azlin_mesh_requests::Requests::of_mesh(&home.dir).take_decision("laptop");
+    ask_as_laptop("123 456");
+    assert_eq!(open_requests(&home).len(), 1);
+    let drawn = "123 456";
+
+    // act
+    ask_as_laptop("654 321");
+    let why = decide_in(&home, "laptop", "accept", drawn).unwrap_err();
+    assert!(why.contains("another code"), "{why}");
+    assert!(decision().is_none(), "no decision is written about the second machine");
+
+    decide_in(&home, "laptop", "accept", "654 321").unwrap();
+    let (verb, _, code) = decision().unwrap();
+    assert_eq!((verb, code.as_str()), ("accept", "654321"));
+}

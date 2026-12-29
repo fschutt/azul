@@ -3,14 +3,15 @@
 //!
 //! The caller dials the other computer's address (its full ticket, or its bare endpoint id, found
 //! through the relay) and, once connected, says hello: its name and its own ticket. The callee
-//! never takes the call by itself: it shows a prompt with the caller's name and four safety words
-//! made from both endpoint ids, which the two people read to each other, and answers Accept or
-//! Decline. iroh's connection is end-to-end encrypted and authenticated by both endpoint ids, so
+//! never takes the call by itself: it shows a prompt with the caller's name and sixteen safety
+//! words made from both endpoint ids, which the two people read to each other, and answers Accept
+//! or Decline. iroh's connection is end-to-end encrypted and authenticated by both endpoint ids, so
 //! the call needs no room key and nothing from a server.
 //!
 //! More than two: whoever takes a newcomer into a call hands it the roster (everyone else's id,
-//! name and ticket) and tells the others to expect it; the newcomer dials each, and a connection
-//! from an expected id joins without a prompt.
+//! name and ticket) and tells the others to expect it. Each side is asked about each person that
+//! somebody else brings in ([`Newcomer`]): the newcomer dials nobody, and nobody lets the newcomer
+//! in, before the person at that computer said yes.
 //!
 //! On the wire every direct-call message is a reliable message of kind [`KIND_DIRECT`]: the kind
 //! byte, a version byte, then JSON. This module is the pure part: the messages, the safety words,
@@ -22,8 +23,18 @@ use serde::{Deserialize, Serialize};
 /// Kind byte of a direct-call message (1 is the audio state, 2 to 5 video, 6 the sync, 7 the
 /// relay envelope, 8 is kept for chat records).
 pub const KIND_DIRECT: u8 = 9;
-/// Version byte of a direct-call message.
-pub const DIRECT_VERSION: u8 = 1;
+/// Version byte of a direct-call message. Both sides of a call have the same one: a message of
+/// another version ends the call ([`Decoded::OtherVersion`]), so nobody can talk this side into a
+/// weaker check of who is calling.
+pub const DIRECT_VERSION: u8 = 2;
+/// How many others a direct call has at most.
+pub const MOST_PEOPLE: usize = 8;
+/// How many people the others may ask this side about in one call. Those who were turned down
+/// count too, so a program in the call cannot go on asking.
+pub const MOST_NEWCOMERS: usize = 8;
+/// The longest ticket of a roster that is dialed. One of an endpoint with a relay and five
+/// addresses has about 250 characters; a longer one is a list of addresses to knock at.
+pub const MOST_TICKET_CHARS: usize = 1024;
 /// How many recent direct calls are kept.
 pub const RECENTS: usize = 10;
 /// How long an outgoing call rings before it is given up, ms.
@@ -40,38 +51,23 @@ pub struct RosterPeer {
     pub ticket: String,
 }
 
-/// The safety words of version 1: four words, 32 bits. Kept for a peer that shows no more.
-pub const SAFETY_V1: u8 = 1;
-/// The safety words of version 2: sixteen words, 128 bits of the two endpoint ids' digest.
-pub const SAFETY_V2: u8 = 2;
-/// How many words a call of [`SAFETY_V2`] shows: 16 words of 8 bits.
-pub const SAFETY_WORDS_V2: usize = 16;
+/// How many safety words a call shows: 16 words of 8 bits, 128 bits of the digest of both ids.
+pub const SAFETY_WORDS: usize = 16;
 
 /// A direct-call message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum DirectMsg {
-    /// The caller's first message on the connection it dialed: its name and its ticket, and the
-    /// version of the safety words it shows (`safety`; a peer of version 1 sends none, which reads
-    /// as 0 and means [`SAFETY_V1`]).
-    Hello {
-        name: String,
-        ticket: String,
-        #[serde(default)]
-        safety: u8,
-    },
-    /// The callee took the call: its name and its ticket, and the version of its safety words.
-    Accept {
-        name: String,
-        ticket: String,
-        #[serde(default)]
-        safety: u8,
-    },
+    /// The caller's first message on the connection it dialed: its name and its ticket.
+    Hello { name: String, ticket: String },
+    /// The callee took the call: its name and its ticket.
+    Accept { name: String, ticket: String },
     /// The callee said no; `busy`: it is in a meeting.
     Decline { busy: bool },
-    /// To a newcomer: everyone else in the call. It dials each of them.
+    /// To a newcomer: everyone else in the call. It asks its person about each, and dials those
+    /// who may come.
     Roster { peers: Vec<RosterPeer> },
-    /// To everyone else: a newcomer to expect. Its connection joins without a prompt.
+    /// To everyone else: a newcomer to expect. Its connection waits until the person said yes.
     Expect { peer: RosterPeer },
 }
 
@@ -83,12 +79,27 @@ pub fn encode(msg: &DirectMsg) -> Vec<u8> {
     bytes
 }
 
-/// A direct-call message read back; `None` for any other kind, another version, or bad JSON.
+/// What bytes from a connection are to a direct call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decoded {
+    /// Another kind of message.
+    NotDirect,
+    /// A direct-call message.
+    Message(DirectMsg),
+    /// A direct-call message of an AzMeet with another version of these messages.
+    OtherVersion,
+    /// A direct-call message that does not read.
+    Damaged,
+}
+
+/// Reads a direct-call message.
 #[must_use]
-pub fn decode(bytes: &[u8]) -> Option<DirectMsg> {
+pub fn decode(bytes: &[u8]) -> Decoded {
     match bytes {
-        [KIND_DIRECT, DIRECT_VERSION, json @ ..] => serde_json::from_slice(json).ok(),
-        _ => None,
+        [KIND_DIRECT, DIRECT_VERSION, json @ ..] => serde_json::from_slice(json).map_or(Decoded::Damaged, Decoded::Message),
+        [KIND_DIRECT, _, ..] => Decoded::OtherVersion,
+        [KIND_DIRECT] => Decoded::Damaged,
+        _ => Decoded::NotDirect,
     }
 }
 
@@ -122,50 +133,18 @@ pub const WORDS: [&str; 256] = [
     "reef", "ribbon", "ridge", "river", "robin", "rocket", "rose", "ruby", "saddle",
 ];
 
-/// The safety words of version 1 of a direct call between endpoints `a` and `b`: four words from a
-/// hash of both ids, the same on both sides whoever called. 32 bits: a caller that wants to
-/// look like someone else needs about 65,000 tries. A call shows them only to a peer that knows
-/// no more ([`words_for`]).
+/// The safety words of a direct call between endpoints `a` and `b`, in one line, the words apart
+/// by one space: sixteen words, one for each of the first 16 bytes of the SHA-384 digest of both
+/// ids, the same on both sides whoever called. A person reads them out in four groups of four.
+///
+/// Every call shows all sixteen. What the other side says has no part in it: whoever stands
+/// between two callers would else say to both "I show four words only", and four words are found
+/// again with 65,000 tries.
 #[must_use]
-pub fn safety_words(a: &str, b: &str) -> [&'static str; 4] {
-    let (low, high) = if a <= b { (a, b) } else { (b, a) };
-    let digest = crate::crypto::sha256(format!("azmeet/v1/direct-call\n{low}\n{high}").as_bytes());
-    [
-        WORDS[usize::from(digest[0])],
-        WORDS[usize::from(digest[1])],
-        WORDS[usize::from(digest[2])],
-        WORDS[usize::from(digest[3])],
-    ]
-}
-
-/// The safety words as one line: "maple orbit quill salmon".
-#[must_use]
-pub fn words_line(words: [&str; 4]) -> String {
-    words.join(" ")
-}
-
-/// The safety words of version 2 of a direct call between endpoints `a` and `b`: sixteen words,
-/// one for each of the first 16 bytes of the SHA-384 digest of both ids (128 bits), the same on
-/// both sides whoever called. A person reads them out in four groups of four.
-#[must_use]
-pub fn safety_words_v2(a: &str, b: &str) -> Vec<&'static str> {
+pub fn safety_words(a: &str, b: &str) -> String {
     let digest = azul_room_core::strong::direct_call_digest(a, b);
-    digest
-        .iter()
-        .take(SAFETY_WORDS_V2)
-        .map(|byte| WORDS[usize::from(*byte)])
-        .collect()
-}
-
-/// The safety words a call shows when the peer shows version `safety`: sixteen words from
-/// [`SAFETY_V2`] on, else the four words of version 1. One line, the words apart by one space.
-#[must_use]
-pub fn words_for(a: &str, b: &str, safety: u8) -> String {
-    if safety >= SAFETY_V2 {
-        safety_words_v2(a, b).join(" ")
-    } else {
-        words_line(safety_words(a, b))
-    }
+    let words: Vec<&str> = digest.iter().take(SAFETY_WORDS).map(|byte| WORDS[usize::from(*byte)]).collect();
+    words.join(" ")
 }
 
 /// Which form of this computer's address the dialog shows.
@@ -241,11 +220,8 @@ pub struct Outgoing {
     pub handle: Option<u64>,
     /// The callee's endpoint id: known at once from a bare id, else from the connection.
     pub id: Option<String>,
-    /// The safety words of version 2, once connected; empty before.
+    /// The safety words, once connected; empty before.
     pub words: String,
-    /// The words of version 1, once connected: what an older peer shows. Said beside the others
-    /// while the call rings, because the callee's version is known when it answers.
-    pub words_v1: String,
     /// When it was dialed (the window's clock, ms): it rings [`RING_MS`] at most.
     pub since_ms: u64,
     /// The endpoint ids of those whose own call was accepted here meanwhile.
@@ -275,18 +251,6 @@ impl Outgoing {
     pub fn crosses(&self, id: &str) -> bool {
         self.accepted_meanwhile.iter().any(|accepted| accepted.eq_ignore_ascii_case(id))
     }
-
-    /// The safety words the call goes on with once the callee answered and said, with `safety`,
-    /// which version of the words it shows. A callee of version 1 shows four words, so those are
-    /// the ones the header keeps.
-    #[must_use]
-    pub fn words_after(&self, safety: u8) -> &str {
-        if safety >= SAFETY_V2 {
-            &self.words
-        } else {
-            &self.words_v1
-        }
-    }
 }
 
 /// A call coming in, shown as a prompt until Accept or Decline.
@@ -300,10 +264,67 @@ pub struct Incoming {
     pub name: String,
     /// The caller's ticket: how a newcomer to the call dials it, and the recent call's address.
     pub ticket: String,
-    /// The safety words of both ids, in the version both sides know.
+    /// The safety words of both ids.
     pub words: String,
-    /// The caller shows the four words of version 1 only.
-    pub old: bool,
+}
+
+/// Somebody whom a person in the call wants to bring in. Until this side's person said yes nothing
+/// is dialed, and a connection of theirs hears nothing and is not heard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Newcomer {
+    /// Who it is, as the one who brings them says.
+    pub person: RosterPeer,
+    /// The name of the one in the call who brings them.
+    pub by: String,
+    /// Who dials.
+    pub way: Way,
+    /// What this side's person said.
+    pub answer: Answer,
+    /// Their connection, when it came before the answer.
+    pub waits_on: Option<u64>,
+}
+
+/// Which side dials a newcomer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// They dial this side ([`DirectMsg::Expect`]).
+    TheyDial,
+    /// This side dials them ([`DirectMsg::Roster`]).
+    WeDial,
+}
+
+/// What this side's person said about a newcomer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// Nothing yet: the dialog asks.
+    Open,
+    /// They may join.
+    LetIn,
+    /// They may not. They are not asked about again in this call.
+    TurnedDown,
+}
+
+/// What became of a person that somebody in the call named ([`DirectState::brings`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    /// The dialog asks about them.
+    Asked,
+    /// They are in the call, or were asked about before.
+    Known,
+    /// The call is full, or the others asked about too many.
+    TooMany,
+    /// No endpoint id, or a ticket that is no address of one computer.
+    NoAddress,
+}
+
+/// Which question the dialog asks. Its buttons answer this one, also when another came up while
+/// the person was about to click.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Question {
+    /// Somebody calls on this connection.
+    Call(u64),
+    /// Somebody in the call brings in the person with this endpoint id.
+    Newcomer(String),
 }
 
 /// A connection that came in while this side was in no meeting: a caller once it says hello,
@@ -336,8 +357,8 @@ pub struct DirectState {
     pub in_call: bool,
     /// The others in the call: their connection and who they are.
     pub people: Vec<(u64, RosterPeer)>,
-    /// Who the call expects (the roster): a connection from one of these ids joins at once.
-    pub expected: Vec<RosterPeer>,
+    /// Whom the others in the call want to bring in, and what this side's person said to it.
+    pub newcomers: Vec<Newcomer>,
     /// The safety words of the call with the first person in it, for the header.
     pub words: String,
     /// What the last call came to, under the Call field; empty for nothing. It is said in the language of the layout pass.
@@ -369,15 +390,53 @@ impl DirectState {
         }
     }
 
-    /// The name of the person with endpoint id `id` in (or expected by) the call.
+    /// The name of the person with endpoint id `id` in the call, or of one who is brought into it.
     #[must_use]
     pub fn name_of(&self, id: &str) -> Option<String> {
         self.people
             .iter()
             .map(|(_, p)| p)
-            .chain(self.expected.iter())
+            .chain(self.newcomers.iter().map(|n| &n.person))
             .find(|p| p.id.eq_ignore_ascii_case(id))
             .map(|p| p.name.clone())
+    }
+
+    /// Whether nobody else can come into the call.
+    #[must_use]
+    pub fn is_full(&self) -> bool {
+        self.people.len() >= MOST_PEOPLE
+    }
+
+    /// Somebody in the call, `by`, names `person` as one more: the person at this computer is
+    /// asked, once for each newcomer.
+    pub fn brings(&mut self, by: &str, person: RosterPeer, way: Way) -> Named {
+        let dialable = match way {
+            Way::TheyDial => true,
+            Way::WeDial => !person.ticket.is_empty() && person.ticket.len() <= MOST_TICKET_CHARS,
+        };
+        if !is_bare_id(&person.id) || !dialable {
+            return Named::NoAddress;
+        }
+        if self.name_of(&person.id).is_some() {
+            return Named::Known;
+        }
+        if self.is_full() || self.newcomers.len() >= MOST_NEWCOMERS {
+            return Named::TooMany;
+        }
+        let by = by.to_string();
+        self.newcomers.push(Newcomer { person, by, way, answer: Answer::Open, waits_on: None });
+        Named::Asked
+    }
+
+    /// The newcomer with endpoint id `id`.
+    pub fn newcomer_mut(&mut self, id: &str) -> Option<&mut Newcomer> {
+        self.newcomers.iter_mut().find(|n| n.person.id.eq_ignore_ascii_case(id))
+    }
+
+    /// The newcomer the dialog asks about: the first without an answer.
+    #[must_use]
+    pub fn asks_about(&self) -> Option<&Newcomer> {
+        self.newcomers.iter().find(|n| n.answer == Answer::Open)
     }
 
     /// Whether connection `handle` belongs to someone in the call.
@@ -386,11 +445,11 @@ impl DirectState {
         self.people.iter().any(|(h, _)| *h == handle)
     }
 
-    /// The call is over: nobody in it, nobody expected.
+    /// The call is over: nobody in it, nobody on the way into it.
     pub fn end_call(&mut self) {
         self.in_call = false;
         self.people.clear();
-        self.expected.clear();
+        self.newcomers.clear();
         self.words.clear();
     }
 }
@@ -407,48 +466,12 @@ mod tests {
     const BEN: &str = "a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7";
 
     #[test]
-    fn a_direct_call_message_reads_back_as_sent() {
-        let peer = RosterPeer { id: BEN.into(), name: "Ben".into(), ticket: "endpointabc".into() };
-        for msg in [
-            DirectMsg::Hello { name: "Ada".into(), ticket: "endpointxyz".into(), safety: SAFETY_V2 },
-            DirectMsg::Accept { name: "Ben".into(), ticket: "endpointabc".into(), safety: SAFETY_V2 },
-            DirectMsg::Decline { busy: true },
-            DirectMsg::Roster { peers: vec![peer.clone()] },
-            DirectMsg::Expect { peer },
-        ] {
-            let bytes = encode(&msg);
-            assert_eq!(&bytes[..2], &[KIND_DIRECT, DIRECT_VERSION]);
-            assert_eq!(decode(&bytes), Some(msg));
-        }
-    }
-
-    #[test]
-    fn another_kind_or_version_is_no_direct_call_message() {
-        let mut bytes = encode(&DirectMsg::Decline { busy: false });
-        assert!(decode(&bytes).is_some());
-        bytes[1] = DIRECT_VERSION + 1;
-        assert_eq!(decode(&bytes), None);
-        assert_eq!(decode(&[1, 0]), None, "the audio state");
-        assert_eq!(decode(&[KIND_DIRECT, DIRECT_VERSION, b'{']), None, "bad JSON");
-    }
-
-    #[test]
-    fn both_sides_see_the_same_four_safety_words_whoever_called() {
-        let ada_sees = safety_words(ADA, BEN);
-        let ben_sees = safety_words(BEN, ADA);
-        assert_eq!(ada_sees, ben_sees);
-        assert!(ada_sees.iter().all(|w| WORDS.contains(w)), "{ada_sees:?}");
-        assert_ne!(safety_words(ADA, BEN), safety_words(ADA, &BEN.replace('a', "b")), "another id, other words");
-    }
-
-    #[test]
     fn the_safety_words_are_256_different_plain_words() {
         let mut seen = std::collections::BTreeSet::new();
         for w in WORDS {
             assert!(!w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase()), "{w}");
             assert!(seen.insert(w), "{w} twice");
         }
-        assert_eq!(words_line(["maple", "orbit", "quill", "salmon"]), "maple orbit quill salmon");
     }
 
     #[test]
@@ -464,12 +487,13 @@ mod tests {
         let mut state = DirectState::new(Vec::new());
         state.in_call = true;
         state.people.push((7, RosterPeer { id: BEN.into(), name: "Ben".into(), ticket: "b".into() }));
-        state.expected.push(RosterPeer { id: ADA.into(), name: "Ada".into(), ticket: "a".into() });
+        let ada = RosterPeer { id: ADA.into(), name: "Ada".into(), ticket: "a".into() };
+        assert_eq!(state.brings("Ben", ada, Way::TheyDial), Named::Asked);
         assert_eq!(state.name_of(&BEN.to_uppercase()).as_deref(), Some("Ben"));
-        assert_eq!(state.name_of(ADA).as_deref(), Some("Ada"), "an expected newcomer's name is known");
+        assert_eq!(state.name_of(ADA).as_deref(), Some("Ada"), "a newcomer's name is known");
         assert!(state.in_call_with(7) && !state.in_call_with(8));
         state.end_call();
-        assert!(!state.in_call && state.people.is_empty() && state.expected.is_empty());
+        assert!(!state.in_call && state.people.is_empty() && state.newcomers.is_empty());
         assert_eq!(state.name_of(BEN), None);
     }
 

@@ -56,15 +56,6 @@ fn the_state_folder_is_under_the_data_home_the_platform_values_name() {
 }
 
 #[test]
-fn the_default_state_folder_falls_back_to_the_temp_folder_only_for_what_is_a_convenience() {
-    let none = PlatformEnv::default();
-    assert_eq!(
-        default_state_dir(&none, "azwriter"),
-        std::env::temp_dir().join("azwriter")
-    );
-}
-
-#[test]
 fn a_forced_cohort_is_answered_without_being_kept() {
     let mut state = UpdateState {
         forced_bucket: Some(7),

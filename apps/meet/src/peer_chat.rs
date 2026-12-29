@@ -102,7 +102,7 @@ pub(crate) fn on_record(s: &mut MeetState, endpoint: &IrohEndpoint, conn: u64, r
         chat.take_record(me, record.clone())
     };
     for m in &changes.arrived {
-        println!("AZMEET_PEER_CHAT {}: {}", member_name(&m.name), m.text);
+        println!("AZMEET_PEER_CHAT {}: {}", member_name(&m.name), azul_appkit::said::words(&m.text));
     }
     if s.chats.get(&room).is_some_and(|chat| chat.holds(&record.id, &record.sender)) {
         watch::took_record(s, &room, &record.sender, &record.id);

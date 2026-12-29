@@ -6,9 +6,8 @@
 //! image.
 //!
 //! The native shared library (`libazul.so`/`.dylib`/`.dll`) is **not**
-//! shipped through ASDF; CFFI loads it at runtime from the dynamic
-//! loader's search path (or from a path the user adds via
-//! `cffi:*foreign-library-directories*`).
+//! shipped through ASDF; `azul.lisp` loads it from the places of
+//! `library_search.rs`.
 
 /// Generate the contents of `azul.asd` as a `String`.
 pub fn generate_asd(version: &str) -> String {
@@ -23,7 +22,8 @@ pub fn generate_asd(version: &str) -> String {
 ;;;; cffi-libffi every such `defcfun`/`foreign-funcall` fails to compile
 ;;;; ("Unable to call structures by value without cffi-libffi loaded").
 ;;;; The native shared library `libazul.so` / `libazul.dylib` / `azul.dll`
-;;;; must be available on the dynamic loader's search path at load time.
+;;;; must lie next to azul.lisp, in the folder that AZ_LIB_DIR names, or in a
+;;;; folder of the system at load time.
 
 (asdf:defsystem #:azul
   :description     "CFFI bindings for the Azul GUI framework"

@@ -118,7 +118,7 @@ fn with_no_key_in_the_field_the_saved_token_is_taken_and_without_one_the_card_sa
     ws.services.keyring.set(&azworkspace_core::connect::zone_token_entry(CASE_CONNECT), SAMPLE_CF_TOKEN).expect("the keyring of the sample");
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
     assert!(matches!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Ready { .. }));
-    press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false });
+    press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: InTheWay::Leave });
     assert!(matches!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Done(_)));
     assert_eq!(ws.running, 0);
 }
@@ -128,7 +128,7 @@ fn the_lines_are_written_a_line_of_the_user_in_the_way_is_left_and_replacing_is_
     let mut ws = window();
     paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
-    press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false });
+    press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: InTheWay::Leave });
     let Cf::Done(first) = ws.domain_view_of(CASE_CONNECT).expect("a view").cf.clone() else {
         panic!("the lines should be written");
     };
@@ -136,7 +136,7 @@ fn the_lines_are_written_a_line_of_the_user_in_the_way_is_left_and_replacing_is_
     assert!(!first.created.is_empty());
     assert_eq!(first.conflicts.len(), 1, "the old SPF line of the user is in the way: {first:?}");
     assert!(first.replaced.is_empty());
-    press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: true });
+    press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: InTheWay::Replace });
     let Cf::Done(second) = ws.domain_view_of(CASE_CONNECT).expect("a view").cf.clone() else {
         panic!("the lines should be written");
     };
@@ -154,7 +154,7 @@ fn the_spf_line_that_is_written_keeps_who_sends_for_the_domain_today() {
     assert!(ws.workspace.set_spf_include(CASE_CONNECT, Some("mailgun.org")));
     let entry = ws.workspace.domain_mut(CASE_CONNECT).expect("the domain");
     entry.records.iter_mut().find(|r| r.role == Role::Spf).expect("a line").state = State::Wrong("v=spf1 include:_spf.google.com ~all".to_string());
-    let out = reduce(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: true });
+    let out = reduce(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: InTheWay::Replace });
     let written = out.iter().find_map(|effect| match effect {
         crate::ws_actions::Effect::Job(job) => match job.as_ref() {
             crate::ws_jobs::WsJob::CfWrite { records, .. } => records.iter().find(|r| r.role == Role::Spf).map(|r| r.value.clone()),
@@ -170,7 +170,7 @@ fn after_the_writing_the_lines_are_read_back_from_dns_and_turn_green() {
     let mut ws = window();
     paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
-    press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: true });
+    press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: InTheWay::Replace });
     let view = ws.domain_view_of(CASE_CONNECT).expect("a view");
     assert!(view.looked_at > 0, "the look came by itself");
     let entry = ws.workspace.domain(CASE_CONNECT).expect("the domain");
@@ -290,14 +290,14 @@ fn the_lines_of_a_domain_at_gandi_are_written_with_the_key_of_gandi() {
     paste(&mut ws, CASE_NO_TEMPLATE, GANDI_KEY);
     press(&mut ws, Act::CfCheck(CASE_NO_TEMPLATE.to_string()));
     assert_eq!(ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::ReadyAt { company: ProviderId::Gandi });
-    press(&mut ws, Act::CfWrite { domain: CASE_NO_TEMPLATE.to_string(), replace: false });
+    press(&mut ws, Act::CfWrite { domain: CASE_NO_TEMPLATE.to_string(), in_the_way: InTheWay::Leave });
     let Cf::Done(first) = ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf.clone() else {
         panic!("the lines should be written, not {:?}", ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf);
     };
     assert_eq!(first.written.conflicts.len(), 1, "the user's own SPF line is in the way: {first:?}");
     assert!(first.written.created.len() > 1, "{first:?}");
     assert!(gandi.sets.lock().expect("the sets")["@/TXT"].iter().any(|v| v.contains("_spf.old.example")), "it is left alone");
-    press(&mut ws, Act::CfWrite { domain: CASE_NO_TEMPLATE.to_string(), replace: true });
+    press(&mut ws, Act::CfWrite { domain: CASE_NO_TEMPLATE.to_string(), in_the_way: InTheWay::Replace });
     let Cf::Done(second) = ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf.clone() else {
         panic!("the lines should be written");
     };
@@ -344,7 +344,7 @@ fn a_key_is_sent_only_for_the_domain_and_to_the_company_it_was_pasted_for() {
     ws.workspace.domain_mut(CASE_NO_TEMPLATE).expect("the domain").provider = Some("Hetzner".to_string());
     assert_eq!(company_of(&ws, CASE_NO_TEMPLATE), Some(Company::Other(ProviderId::Hetzner)));
     assert!(token(&ws, CASE_NO_TEMPLATE).is_err(), "Hetzner does not get the key of Gandi");
-    assert!(reduce(&mut ws, Act::CfWrite { domain: CASE_NO_TEMPLATE.to_string(), replace: true }).is_empty());
+    assert!(reduce(&mut ws, Act::CfWrite { domain: CASE_NO_TEMPLATE.to_string(), in_the_way: InTheWay::Replace }).is_empty());
 }
 
 #[test]
@@ -386,7 +386,7 @@ fn a_key_that_was_not_checked_writes_nothing() {
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
     let key = token(&ws, CASE_CONNECT).expect("a key").1;
     paste(&mut ws, CASE_CONNECT, "");
-    let write = Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false };
+    let write = Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: InTheWay::Leave };
     assert!(reduce(&mut ws, write.clone()).is_empty());
     assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-cf-need-check"));
     let late = ws_jobs::WsResult::CfChecked { domain: CASE_CONNECT.to_string(), company: Company::Cloudflare, key, result: Ok(Works::At(ProviderId::Gandi)) };
@@ -402,7 +402,7 @@ fn after_a_write_another_key_is_checked_first() {
     let mut ws = window();
     paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
-    let write = Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false };
+    let write = Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: InTheWay::Leave };
     press(&mut ws, write.clone());
     assert!(ws.domain_view_of(CASE_CONNECT).is_some_and(may_write), "the same key once more");
     let _added = ws.workspace.add_domain(CASE_NO_TEMPLATE, &Limits::default());
@@ -471,7 +471,7 @@ fn a_changed_keychain_is_checked_again_before_anything_is_written() {
     let entry = azworkspace_core::connect::zone_token_entry(CASE_CONNECT);
     let mut ws = window();
     ws.services.keyring.set(&entry, SAMPLE_CF_TOKEN).expect("the keyring of the sample");
-    let write = Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false };
+    let write = Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: InTheWay::Leave };
     let answers = [
         crate::ws_zone::Answer::Removed(Ok(())),
         crate::ws_zone::Answer::Removed(Err(Words::new("azworkspace-zone-keychain"))),
@@ -491,4 +491,35 @@ fn a_changed_keychain_is_checked_again_before_anything_is_written() {
         ws_jobs::apply(&mut ws, late);
         assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write), "a check of the token that was there before");
     }
+}
+
+/// One press for the lines, one of its own for the mail.
+#[test]
+fn the_mail_moves_with_a_button_of_its_own() {
+    use azworkspace_core::{admin_model::Mailbox, dns_records::{MailMove, Role, State}};
+    let mut ws = window();
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    let entry = ws.workspace.domain_mut(CASE_CONNECT).expect("the domain");
+    entry.mail_move = MailMove::NotYet;
+    entry.records.iter_mut().find(|r| r.role == Role::MailExchanger).expect("a line").state = State::Wrong("1 aspmx.l.google.com".to_string());
+    let written = |ws: &mut Ws, act: Act| {
+        reduce(ws, act).into_iter().find_map(|effect| match effect {
+            Effect::Job(job) => match *job {
+                WsJob::CfWrite { records, in_the_way, .. } => Some((records.iter().any(|r| r.role == Role::MailExchanger), in_the_way)),
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+    let replace = Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: InTheWay::Replace };
+    assert_eq!(written(&mut ws, replace.clone()), Some((false, InTheWay::Replace)));
+    ws.workspace.people.iter_mut().filter_map(|p| p.mail.as_mut()).for_each(|mail| mail.mailbox = Mailbox::No);
+    assert_eq!(written(&mut ws, Act::MoveMail(CASE_CONNECT.to_string())), None, "nobody has a mailbox there");
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-move-no-mailbox"));
+    let person = ws.workspace.people.iter_mut().find_map(|p| p.mail.as_mut()).expect("somebody with an address");
+    person.domain = CASE_CONNECT.into();
+    person.mailbox = Mailbox::Yes;
+    assert_eq!(written(&mut ws, Act::MoveMail(CASE_CONNECT.to_string())), Some((true, InTheWay::ReplaceAndMoveMail)));
+    assert_eq!(written(&mut ws, replace), Some((true, InTheWay::ReplaceAndMoveMail)), "agreed once");
 }
