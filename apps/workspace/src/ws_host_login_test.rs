@@ -1,36 +1,50 @@
-//! The login screen inside the window: the start asks the keyring nothing, a press opens the gate and signs in.
+//! The login screen inside the window: the start asks the keyring nothing, and the gate opens when somebody signed in.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use azul_storage::{
-    keyring::{CountingKeyring, GatedKeyring, KeyringGate},
+    keyring::{CountingKeyring, GatedKeyring, KeyringGate, KeyringStore},
     testing::TempDir,
 };
 use azworkspace_core::{account, admin_model::Workspace, limits::Limits};
 
 use super::*;
 use crate::{
-    ws::Services,
+    ws::{Maker, Services},
     ws_actions::{reduce as reduce_act, Act},
     ws_e2e::press,
+    ws_keystore::OfAccount,
     ws_lock::Why,
     ws_login::{Refusal, Step},
 };
 
-/// The services of a real run over a keyring that counts what it is asked, behind a closed gate: the keyring of the
-/// person's actions opens the gate at its first operation, the one of the timer never does.
-fn counted() -> (Services, KeyringGate, Arc<GatedKeyring<CountingKeyring>>, Arc<GatedKeyring<CountingKeyring>>) {
-    let gate = KeyringGate::closed();
-    let person = Arc::new(GatedKeyring::new(CountingKeyring::new(), gate.clone()).opening_for("a workspace action"));
-    let timer = Arc::new(GatedKeyring::new(CountingKeyring::new(), gate.clone()));
-    let mut services = Services::sample();
-    services.keyring = person.clone();
-    services.timer_keyring = timer.clone();
-    services.gate = gate.clone();
-    services.secrets.system = Some(crate::ws_mac_test::somebody());
-    // a run that looks at the real world: the start path of a user's window
-    services.sample_dns = None;
+/// The services of a real run over two keyrings that count what they are asked, behind a closed gate: the one of what the person does, and
+/// the one of the timer.
+fn counted() -> (Services, KeyringGate, Arc<CountingKeyring>, Arc<CountingKeyring>) {
+    let (person, timer) = (Arc::new(CountingKeyring::new()), Arc::new(CountingKeyring::new()));
+    let services = over(person.clone(), timer.clone());
+    let gate = services.gate.clone();
     (services, gate, person, timer)
+}
+
+/// The same over these two keyrings.
+fn over(person: Arc<dyn KeyringStore>, timer: Arc<dyn KeyringStore>) -> Services {
+    let system = crate::ws_mac_test::somebody();
+    let maker: Maker = Arc::new(move |gate, _dir, entry| {
+        let behind = |keyring: &Arc<dyn KeyringStore>| OfAccount::new(Arc::new(GatedKeyring::new(keyring.clone(), gate.clone()).of_this_session()), entry);
+        let mut services = Services::sample();
+        services.keyring = behind(&person);
+        services.timer_keyring = behind(&timer);
+        services.gate = gate.clone();
+        services.secrets.system = Some(system.clone());
+        // a run that looks at the real world: the start path of a user's window
+        services.sample_dns = None;
+        services
+    });
+    Services { maker: Some(maker.clone()), ..maker(&KeyringGate::closed(), Path::new(""), account::ACCOUNT_KEY_NAME) }
 }
 
 #[test]
@@ -40,8 +54,8 @@ fn the_start_of_a_real_run_shows_the_login_and_asks_the_keyring_nothing() {
     let ws = Ws::open(dir.path().to_path_buf(), services);
     assert!(ws.login.shown(), "a real run starts on the login screen");
     assert_eq!(ws.login.step, Step::Idle);
-    assert_eq!(person.inner().operations(), 0, "the keyring of the person was not asked");
-    assert_eq!(timer.inner().operations(), 0, "the keyring of the timer was not asked");
+    assert_eq!(person.operations(), 0, "the keyring of the person was not asked");
+    assert_eq!(timer.operations(), 0, "the keyring of the timer was not asked");
     assert_eq!((gate.refused(), gate.admitted()), (0, 0), "nothing reached the gate, not even to be turned away");
     assert!(!gate.is_open());
 }
@@ -56,27 +70,25 @@ fn the_start_with_an_account_reads_the_file_and_still_asks_the_keyring_nothing()
     let ws = Ws::open(dir.path().to_path_buf(), services);
     assert_eq!(ws.login.file.as_ref().map(|f| f.key_id().to_string()), Some(made.key_id));
     assert_eq!(ws.login.leads(), crate::ws_login::Doing::LogIn);
-    assert_eq!(person.inner().operations(), 0);
+    assert_eq!(person.operations(), 0);
     assert_eq!((gate.refused(), gate.admitted()), (0, 0));
 }
 
 #[test]
-fn create_new_account_opens_the_gate_keeps_the_key_and_signs_in() {
+fn create_new_account_keeps_the_key_signs_in_and_opens_the_gate() {
     let dir = TempDir::new("login-create");
     let (services, gate, person, timer) = counted();
     let mut ws = Ws::open(dir.path().to_path_buf(), services);
     press(&mut ws, Act::Login(LoginAct::Create));
-    assert_eq!(gate.opened_by(), Some("create an account"), "the press opened the gate, before any operation");
-    assert!(person.inner().names().contains(&account::ACCOUNT_KEY_NAME.to_string()));
-    assert!(!timer.inner().names().contains(&account::ACCOUNT_KEY_NAME.to_string()), "the quiet one writes nothing");
+    assert_eq!(gate.opened_by(), Some("create an account"));
+    assert!(person.names().contains(&account::ACCOUNT_KEY_NAME.to_string()));
+    assert!(!timer.names().contains(&account::ACCOUNT_KEY_NAME.to_string()), "the quiet one writes nothing");
     let signed = ws.login.account().expect("signed in").clone();
     assert!(!ws.login.shown());
     assert_eq!(account::load_file(dir.path()).map(|f| f.public.key_id), Some(signed.key_id.clone()));
     assert!(ws.notice.is_none(), "no sentence says who signed in: {:?}", ws.notice);
     // the next start shows the screen: the file says there is an account, Log in opens it
-    let (mut services, _gate, _person, _timer) = counted();
-    services.keyring = ws.services.keyring.clone();
-    let mut next = Ws::open(dir.path().to_path_buf(), services);
+    let mut next = Ws::open(dir.path().to_path_buf(), over(person, timer));
     assert!(next.login.shown());
     press(&mut next, Act::Login(LoginAct::LogIn));
     assert_eq!(next.login.account().map(|a| a.key_id.clone()), Some(signed.key_id));
@@ -173,7 +185,7 @@ fn a_copy_of_the_folder_lets_nobody_in() {
     let (services, _gate, person, _timer) = counted();
     let mut ws = Ws::open(dir.path().to_path_buf(), services);
     assert!(ws.login.shown() && ws.actor_role().is_none());
-    assert_eq!(person.inner().operations(), 0, "a start asks for no key");
+    assert_eq!(person.operations(), 0, "a start asks for no key");
     let before = ws.workspace.clone();
     ws.drafts.person_local = "anna".to_string();
     assert!(reduce_act(&mut ws, Act::AddPerson).is_empty() && reduce_act(&mut ws, Act::AddServerSheet).is_empty());
@@ -276,13 +288,12 @@ impl azul_storage::keyring::KeyringStore for Refusing {
 #[test]
 fn a_quiet_refusal_is_followed_by_the_read_that_may_ask() {
     let dir = TempDir::new("login-asks-second");
-    let (services, _gate, _person, _timer) = counted();
-    let mut ws = Ws::open(dir.path().to_path_buf(), services.clone());
+    let (services, _gate, person, _timer) = counted();
+    let mut ws = Ws::open(dir.path().to_path_buf(), services);
     press(&mut ws, Act::Login(LoginAct::Create));
     assert!(ws.login.signed_in());
 
-    let services = Services { timer_keyring: Arc::new(Refusing), ..services };
-    let mut ws = Ws::open(dir.path().to_path_buf(), services);
+    let mut ws = Ws::open(dir.path().to_path_buf(), over(person, Arc::new(Refusing)));
     assert!(ws.login.shown());
     let first = reduce_act(&mut ws, Act::Login(LoginAct::LogIn)).into_iter().find_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }).expect("the quiet read");
     let answer = crate::ws_jobs::run(first, &Limits::default());

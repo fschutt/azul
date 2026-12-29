@@ -112,7 +112,7 @@ pub(crate) type Maker = Arc<dyn Fn(&KeyringGate, &Path, &str) -> Services + Send
 impl Services {
     /// The real world.
     pub(crate) fn real() -> Services {
-        // The start reaches for no credential: the gate opens with the person's first action that does.
+        // The start reaches for no credential: the gate opens when somebody signed in, and nothing else opens it.
         let maker: Maker = Arc::new(|gate, dir, entry| Services::real_behind(gate.clone(), Some(dir), entry).with_secret_stores(dir));
         Services { maker: Some(maker), ..Services::real_behind(KeyringGate::closed(), None, azworkspace_core::account::ACCOUNT_KEY_NAME) }
     }
@@ -120,10 +120,21 @@ impl Services {
     /// The services of the workspace in `dir`, whose account's key is `entry`: a key that is kept there is copied for its recovery code.
     /// Their keyrings belong to the session of the gate that runs now.
     pub(crate) fn at(&self, dir: &Path, entry: &str) -> Services {
+        self.behind(&self.gate, dir, entry)
+    }
+
+    /// The same for the work that finds out who sits here, and for that alone: as long as nobody has shown who they are, the gate lets only
+    /// these keyrings through ([`KeyringGate::open_for_proof`]).
+    pub(crate) fn for_proof(&self, dir: &Path, entry: &str) -> Services {
+        self.behind(&self.gate.for_proof(), dir, entry)
+    }
+
+    /// The services with keyrings behind `gate`, which is the one of these services.
+    fn behind(&self, gate: &KeyringGate, dir: &Path, entry: &str) -> Services {
         match &self.maker {
             Some(make) => {
                 // the signed list of the approved mail servers was read at the start or looked up since: it is the same for everybody
-                let mut next = Services { maker: self.maker.clone(), approved: self.approved.clone(), ..make(&self.gate, dir, entry) };
+                let mut next = Services { maker: self.maker.clone(), approved: self.approved.clone(), gate: self.gate.clone(), ..make(gate, dir, entry) };
                 next.secrets.keep_question(self.secrets.system.clone());
                 next
             }
@@ -148,10 +159,10 @@ impl Services {
         let ssh: Arc<dyn SshTransport> = if cfg!(any(target_os = "android", target_os = "ios")) { Arc::new(StoreSsh::scanner()) } else { Arc::new(crate::ws_keyssh::KeySsh::new(None)) };
         let http: Arc<dyn Transport> = Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace"));
         // Each belongs to the session that runs now: after a sign-out it reads nothing, also when somebody has signed in again. Work of
-        // somebody who left goes on with it.
+        // somebody who left goes on with it. None opens the gate: the sign-in does.
         let of_account = |keyring: Arc<dyn KeyringStore>| OfAccount::new(keyring, entry);
-        let keyring = of_account(Arc::new(azlin_keyring(&gate, Asking::User).opening_for("a workspace action").of_this_session()));
-        let owner_keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action").of_this_session());
+        let keyring = of_account(Arc::new(azlin_keyring(&gate, Asking::User).of_this_session()));
+        let owner_keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).of_this_session());
         let timer_keyring = of_account(Arc::new(azlin_keyring(&gate, Asking::Never).of_this_session()));
         let timer_owner: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::Never).of_this_session());
         let proven = crate::ws_recovery::Proven::default();
@@ -214,7 +225,7 @@ impl Services {
     /// The stores of secrets of the workspace in `dir`: they live in `<azlin folder>/ci`, where AzCI looks too.
     fn with_secret_stores(mut self, dir: &std::path::Path) -> Services {
         if self.is_real() {
-            let keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&self.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::User).opening_for("a workspace action").of_this_session());
+            let keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&self.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::User).of_this_session());
             let keyring = crate::ws_recovery::WithCopy::new(keyring, azworkspace_core::secret_stores_library::KEYRING_SERVICE, dir.to_path_buf(), self.proven.clone());
             self.ci_keyring = Some(keyring.clone());
             self.timer_ci = Some(Arc::new(azlin_keyring_of(&self.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::Never).of_this_session()));
@@ -234,7 +245,7 @@ impl Services {
         self.sample_dns.is_none().then(|| self.owner_keyring.clone())
     }
 
-    /// Whether a credential may be read: the person's action opened the gate (a sample run has none).
+    /// Whether a credential may be read: somebody signed in (the gate of a sample run is always open).
     pub(crate) fn keys_ready(&self) -> bool {
         self.gate.is_open()
     }

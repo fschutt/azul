@@ -265,6 +265,27 @@ fn a_removal_wants_the_login_anew_and_a_refusal_changes_nothing() {
     assert!(!two.home.path().join(account::ACCOUNT_FILE).exists());
 }
 
+/// Berta shows on the page that signs in that her account is hers, so that it goes from this computer. That is no sign-in: the window and its
+/// timers get nothing from the keychain, and whoever sits down before the click finds it closed.
+#[test]
+fn a_removal_opens_the_keychain_for_itself_alone() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-remove-gate");
+    let berta = two.berta.clone();
+    let is_shut = |ws: &Ws| {
+        assert!(ws.login.shown() && !ws.services.gate.is_open());
+        for keyring in [&ws.services.keyring, &ws.services.timer_keyring] {
+            assert_eq!(keyring.get(ACCOUNT_KEY_NAME), Err(KeyringError::Deferred));
+        }
+    };
+    login(&mut two.ws, LoginAct::Forget(berta));
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::None));
+    is_shut(&two.ws);
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert!(!two.has_berta() && two.has_anna());
+    is_shut(&two.ws);
+}
+
 /// Berta's line is chosen, and under her entry lies the key of somebody else, or something that is no key: nobody showed that the account is his,
 /// and nobody is asked for less.
 #[test]

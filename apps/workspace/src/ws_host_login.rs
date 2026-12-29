@@ -1,9 +1,10 @@
 //! The window as the host of the login screen (`ws_login`, `ws_login_ui`): what it hands the screen, and what it does
-//! with what the screen asks. A press opens the keyring's gate (it is the person's action) and sends the work to a
-//! worker with the key store of the device; its answer comes back through [`apply`].
+//! with what the screen asks. A press sends the work to a worker with the key store of the device, and until its answer comes back
+//! through [`apply`] the keyring's gate lets nothing else through: it opens when somebody signed in, and not with the press.
 
 use std::time::{Duration, Instant};
 
+use azul_storage::keyring::AfterProof;
 use azworkspace_core::{
     account::{self, AccountFile},
     account_remove,
@@ -40,21 +41,21 @@ fn is_home_free(ws: &Ws) -> bool {
 
 /// The accounts whose removal was cut off before all of them was gone.
 fn going(ws: &Ws) -> Vec<Going> {
-    let going = |known: &Known| Going { id: known.id().to_string(), entry: known.entry.clone(), quiet: ws.services.at(&known.dir_in(&ws.home), &known.entry).timer_keyring };
+    let going = |known: &Known| Going { id: known.id().to_string(), entry: known.entry.clone(), quiet: ws.services.for_proof(&known.dir_in(&ws.home), &known.entry).timer_keyring };
     ws.login.accounts.going().map(going).collect()
 }
 
-/// The work with the key of the account of `file`: the keyring's gate opens (it is the person's action). `question`: how the person is asked, and
-/// the screen says so already. `is_sure`: the person wants a new account although a key is here.
+/// The work with the key of the account of `file`, which has the keyring for itself until its answer is here. `question`: how the person is asked,
+/// and the screen says so already. `is_sure`: the person wants a new account although a key is here.
 fn job(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, question: Question, is_sure: bool) -> Job {
-    let _opened = ws.services.gate.open(match doing {
+    ws.services.gate.open_for_proof(match doing {
         Doing::Create => "create an account",
         Doing::LogIn => "log in",
     });
     // a sample run has one workspace and one keyring
     let is_first = doing == Doing::Create && (!ws.services.is_real() || (!is_sure && is_home_free(ws)));
     let (dir, entry) = if doing == Doing::Create { (ws.home.clone(), account::ACCOUNT_KEY_NAME.to_string()) } else { (ws.dir.clone(), ws.login.entry()) };
-    let services = if doing == Doing::Create { ws.services.at(&dir, &entry) } else { ws.services.clone() };
+    let services = ws.services.for_proof(&dir, &entry);
     let any_account = doing == Doing::LogIn && file.as_ref().is_some_and(|file| !ws.workspace.names(file.key_id())) && ws.login.accounts.all().count() < 2;
     if let Some(file) = &file {
         crate::ws_accounts::introduce(services.keyring.as_ref(), &ws.login.accounts, file.key_id(), &ws.system_language);
@@ -97,7 +98,7 @@ pub(crate) fn takes_copy(ws: &Ws) -> bool {
 /// this computer and left their file.
 fn ways(ws: &Ws) -> Vec<Way> {
     let way = |dir: std::path::PathBuf, entry: String| {
-        let services = ws.services.at(&dir, &entry);
+        let services = ws.services.for_proof(&dir, &entry);
         Way { keyrings: services.keyrings(), quiet: services.quiet_keyrings(), dir, entry }
     };
     if ws.recovery.asks == crate::ws_recovery::Asks::Copy {
@@ -144,7 +145,6 @@ fn missing(ws: &Ws) -> Option<Refusal> {
 
 /// The work with the code that was typed.
 fn recovery_job(ws: &mut Ws, question: Question) -> Job {
-    let _opened = ws.services.gate.open("recovery code");
     let code = azworkspace_core::secret_stores::Zeroizing::new(ws.drafts.recovery_code.to_string());
     let ways = ways(ws);
     let copy = match ws.recovery.asks {
@@ -205,7 +205,7 @@ pub(crate) fn choose(ws: &mut Ws, id: &str) {
     }
 }
 
-/// What the window does with what the screen asks only for itself: the gate opens, then the work goes to a worker.
+/// What the window does with what the screen asks only for itself.
 fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::Job { doing, file, is_sure } => start(ws, doing, file, is_sure, out),
@@ -452,6 +452,11 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     if !ws.login.is_busy() {
         return Next::nothing();
     }
+    // the keyring opens for the window now, and not before: whoever pressed the button showed who they are
+    let came = came.and_then(|signed| match ws.services.gate.proven() {
+        AfterProof::Opened => Ok(signed),
+        AfterProof::TooLate => Err(Refusal::NotAsked),
+    });
     let code_next = ws.accounts_ui.code_next;
     let (mut proof, mut person) = (None, Person::NotSeen);
     let was_locked = ws.login.locked.take();

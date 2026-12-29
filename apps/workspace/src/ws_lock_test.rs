@@ -85,6 +85,43 @@ fn whatever_took_the_person_away_the_window_locks_once() {
     }
 }
 
+/// Somebody else presses a button of the locked window. Before the question is answered, and after a wrong answer, the window and its timers get
+/// nothing from the keychain: the press opened it for the question alone. It opens when the person showed who they are.
+#[test]
+fn a_press_at_the_locked_window_opens_the_keychain_for_the_question_alone() {
+    let _english = crate::l10n::in_english();
+    let (mac, _home, mut ws, id) = signed_in("lock-press");
+    mac.put(SSH, "login of web");
+    let code = write_down(&mut ws);
+    assert!(ws.person_left(Why::Away));
+    let is_shut = |ws: &Ws| {
+        assert!(ws.login.shown() && !ws.services.gate.is_open());
+        for keyring in [&ws.services.keyring, &ws.services.timer_keyring] {
+            assert_eq!((keyring.get(SSH), keyring.get(ACCOUNT_KEY_NAME)), (Err(KeyringError::Deferred), Err(KeyringError::Deferred)));
+        }
+    };
+    mac.at_dialog(AtDialog::IsAnother);
+    for act in [LoginAct::LogIn, LoginAct::Create, LoginAct::Recover, LoginAct::Forget(id.clone())] {
+        login(&mut ws, LoginAct::AskCode);
+        ws.drafts.recovery_code = code.clone();
+        let quiet = begin(&mut ws, Act::Login(act)).expect("the work of the press");
+        is_shut(&ws);
+        let asked = arrives(&mut ws, quiet).expect("the work with the question");
+        is_shut(&ws);
+        assert!(arrives(&mut ws, asked).is_none());
+        is_shut(&ws);
+    }
+    login(&mut ws, LoginAct::Cancel);
+
+    mac.at_dialog(AtDialog::ShowsHimself);
+    let quiet = begin(&mut ws, Act::Login(LoginAct::LogIn)).expect("the work of the press");
+    let asked = arrives(&mut ws, quiet).expect("the work with the question");
+    is_shut(&ws);
+    let _what_follows_a_sign_in = arrives(&mut ws, asked);
+    assert!(ws.login.signed_in() && ws.services.gate.is_open());
+    assert_eq!(ws.services.keyring.get(SSH).unwrap().as_deref(), Some("login of web"));
+}
+
 /// Somebody else at the locked window has the recovery code from a note, or wants an account of his own: he is asked who he is, as with "Log
 /// in". The keyring holds more than the key of one account.
 #[test]

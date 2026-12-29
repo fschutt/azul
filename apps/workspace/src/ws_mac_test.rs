@@ -262,8 +262,7 @@ impl Mac {
         let (mac, person) = (self.clone(), self.person_there());
         let maker: Maker = Arc::new(move |gate, dir, entry| {
             let keyring = |service: &'static str, is_quiet: bool| -> Arc<dyn KeyringStore> {
-                let gated = GatedKeyring::new(Mac { is_quiet, ..mac.of(service) }, gate.clone()).of_this_session();
-                if is_quiet { Arc::new(gated) } else { Arc::new(gated.opening_for("a workspace action")) }
+                Arc::new(GatedKeyring::new(Mac { is_quiet, ..mac.of(service) }, gate.clone()).of_this_session())
             };
             let (proven, owner) = (Proven::default(), azproxy::keychain::OWNER_SERVICE);
             let with_copy = |keyring, service| WithCopy::new(keyring, service, dir.to_path_buf(), proven.clone());

@@ -485,8 +485,8 @@ pub(crate) enum LoginAct {
     ForgetCodeFirst,
 }
 
-/// What only this screen asks of its host: the work of a press. The host opens the keyring's gate (the press is the
-/// person's action), then gives the job the key store of the device and the folder of the workspace.
+/// What only this screen asks of its host: the work of a press. The host gives the job the key store of the device and the folder of the
+/// workspace. The keyring's gate opens for the job alone, and for the window when somebody signed in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Out {
     /// `is_sure`: the person wants a new account although there is a key.
@@ -631,7 +631,7 @@ pub(crate) struct Answer {
     pub(crate) stop: Stop,
 }
 
-/// The accounts whose removal was cut off go now: a press opened the keyring. The list on the disk says which ones: another window may have
+/// The accounts whose removal was cut off go now: a press gave this work the keyring. The list on the disk says which ones: another window may have
 /// brought one back since this one was drawn, or be at it this moment.
 fn finish_removals(job: &Job, limits: &Limits) {
     if job.going.is_empty() {

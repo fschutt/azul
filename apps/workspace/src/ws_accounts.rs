@@ -953,14 +953,15 @@ fn by_code(ws: &mut Ws, out: &mut Vec<Effect>) {
 /// The job for the account that is being removed.
 fn job(ws: &Ws, what: What, question: Question, stop: Stop) -> Option<Job> {
     let known = ws.login.accounts.get(&ws.accounts_ui.removal.as_ref()?.id)?;
-    let _opened = ws.services.gate.open("remove an account");
+    // the keyring is there for the removal alone: the window gets nothing of it, also after the person showed that the account is theirs
+    ws.services.gate.open_for_proof("remove an account");
     match what {
         // what this program remembers of the key is no proof, and does not say whether it is there: the system is asked again
         What::Prove | What::Confirm | What::RemoveWithoutKey => ws.services.gate.forget(&known.entry),
         What::Relabel | What::ProveByCode(_) | What::Remove(_) => {}
     }
     let dir = known.dir_in(&ws.home);
-    let services = ws.services.at(&dir, &known.entry);
+    let services = ws.services.for_proof(&dir, &known.entry);
     introduce(services.keyring.as_ref(), &ws.login.accounts, known.id(), &ws.system_language);
     let question = if ws.services.is_real() { question } else { Question::NotNeeded };
     Some(Job { what, pause: crate::ws_host_login::pause_before(&question), question, account: known.account.clone(), entry: known.entry.clone(), home: ws.home.clone(), dir, stop, keyring: services.keyring, quiet: services.timer_keyring })
@@ -1176,7 +1177,7 @@ fn gone(ws: &mut Ws, id: &str, left: Left) -> Next {
         crate::ws_host_login::cancel(ws);
     }
     if was_here || !(ws.login.signed_in() || ws.login.is_busy()) {
-        // the keyring was open for the removal only
+        // the keyring was there for the removal only
         ws.lock();
     }
     if was_here {
