@@ -2139,9 +2139,26 @@ pub(crate) mod sys {
     }
 
     pub fn list(dir: &OwnedFd) -> io::Result<Vec<OsString>> {
+        listed(dir)?.collect()
+    }
+
+    /// The names in the folder, `most` at the most, and whether these are all of them.
+    pub fn list_up_to(dir: &OwnedFd, most: usize) -> io::Result<(Vec<OsString>, bool)> {
+        let mut names = Vec::new();
+        for name in listed(dir)? {
+            let name = name?;
+            if names.len() == most {
+                return Ok((names, false));
+            }
+            names.push(name);
+        }
+        Ok((names, true))
+    }
+
+    /// The names of the folder from the first one, through a copy of the descriptor: the stream closes its own.
+    fn listed(dir: &OwnedFd) -> io::Result<List> {
         // SAFETY: an open descriptor.
-        let copy = owned(cvt(unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) })?);
-        List::over(copy)?.collect()
+        List::over(owned(cvt(unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) })?))
     }
 
     /// The names of a folder, one after the other. The system hands them out in pieces, so a folder with a million names takes no more memory than
