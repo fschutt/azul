@@ -1,0 +1,52 @@
+diff --git a/src/checkout/entry.rs b/src/checkout/entry.rs
+index f0d454e..a0f72a2 100644
+--- a/src/checkout/entry.rs
++++ b/src/checkout/entry.rs
+@@ -301,6 +301,16 @@ pub(crate) fn open_file(
+     } else {
+         ExecutableBitChange::Remove
+     };
++    #[cfg(target_os = "wasi")]
++    let executable_bit_change = if !fs_supports_executable_bit {
++        ExecutableBitChange::NoChange
++    } else if needs_executable_bit {
++        ExecutableBitChange::Set
++    } else if destination_is_initially_empty {
++        ExecutableBitChange::NoChange
++    } else {
++        ExecutableBitChange::Remove
++    };
+     //  not supported on windows
+     #[cfg(windows)]
+     let executable_bit_change = ExecutableBitChange::NoChange;
+@@ -330,7 +340,7 @@ pub(crate) fn finalize_entry(
+     #[cfg_attr(windows, allow(unused_variables))] executable_bit_change: ExecutableBitChange,
+ ) -> Result {
+     // For possibly existing, overwritten files, we must change the file mode explicitly to match the index.
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "wasi"))]
+     match executable_bit_change {
+         ExecutableBitChange::NoChange => {}
+         ExecutableBitChange::Set => adjust_executable_bits(&file, true).or_error()?,
+@@ -366,6 +376,21 @@ fn adjust_executable_bits(file: &std::fs::File, executable: bool) -> std::io::Re
+     Ok(())
+ }
+ 
++/// WASIX: `fchmod` of its C library, with the two modes that git knows.
++#[cfg(target_os = "wasi")]
++#[allow(unsafe_code)]
++fn adjust_executable_bits(file: &std::fs::File, executable: bool) -> std::io::Result<()> {
++    use std::os::fd::AsRawFd;
++    unsafe extern "C" {
++        fn fchmod(fd: i32, mode: u32) -> i32;
++    }
++    if unsafe { fchmod(file.as_raw_fd(), if executable { 0o755 } else { 0o644 }) } == 0 {
++        Ok(())
++    } else {
++        Err(std::io::Error::last_os_error())
++    }
++}
++
+ /// Given the st_mode of a regular file, compute the mode with executable bits safely adjusted.
+ ///
+ /// When making a file executable, this adds executable bits for whoever has read bits already. When making a file

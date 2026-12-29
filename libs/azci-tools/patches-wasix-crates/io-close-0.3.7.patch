@@ -1,0 +1,61 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index a530c9b..c5d9f5b 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -191,6 +191,56 @@ macro_rules! impl_close_into_inner {
+     };
+ }
+ 
++/// WASIX: files, sockets and pipes are closed by the C library's `close`, as on Unix.
++#[cfg(target_os = "wasi")]
++mod wasix {
++    use super::Close;
++    use std::io::{BufWriter, Error, ErrorKind, LineWriter, Result, Write};
++    use std::os::fd::IntoRawFd;
++
++    extern "C" {
++        #[link_name = "close"]
++        fn c_close(fd: i32) -> i32;
++    }
++
++    macro_rules! close_raw_fd {
++        ($($ty:ty),*) => {$(
++            impl Close for $ty {
++                fn close(mut self) -> Result<()> {
++                    self.flush()?;
++                    if unsafe { c_close(self.into_raw_fd()) } == 0 {
++                        return Ok(());
++                    }
++                    match Error::last_os_error() {
++                        e if e.kind() == ErrorKind::Interrupted => Ok(()),
++                        e => Err(e),
++                    }
++                }
++            }
++        )*};
++    }
++
++    close_raw_fd!(std::fs::File, std::net::TcpStream, std::process::ChildStdin);
++
++    impl Close for Vec<u8> {
++        fn close(self) -> Result<()> {
++            Ok(())
++        }
++    }
++
++    impl<W: Close> Close for BufWriter<W> {
++        fn close(self) -> Result<()> {
++            self.into_inner()?.close()
++        }
++    }
++
++    impl<W: Close> Close for LineWriter<W> {
++        fn close(self) -> Result<()> {
++            self.into_inner()?.close()
++        }
++    }
++}
++
+ // IMPLEMENTATIONS
+ //
+ // In the below macro implementations for Close the macro parameters use

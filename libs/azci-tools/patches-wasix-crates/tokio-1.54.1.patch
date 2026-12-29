@@ -1,0 +1,501 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 9f6a413..21f5ff4 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -978,7 +978,7 @@ default-features = false
+ [target.'cfg(any(not(target_family = "wasm"), target_os = "emscripten"))'.dev-dependencies.tempfile]
+ version = "3.1.0"
+ 
+-[target.'cfg(any(not(target_family = "wasm"), target_os = "emscripten", all(target_os = "wasi", not(target_env = "p1"))))'.dependencies.socket2]
++[target.'cfg(any(not(target_family = "wasm"), target_os = "emscripten", all(target_os = "wasi", any(not(target_env = "p1"), target_vendor = "wasmer"))))'.dependencies.socket2]
+ version = "0.6.3"
+ features = ["all"]
+ optional = true
+diff --git a/src/io/poll_evented.rs b/src/io/poll_evented.rs
+index 77f46de..e4ec1f1 100644
+--- a/src/io/poll_evented.rs
++++ b/src/io/poll_evented.rs
+@@ -151,7 +151,7 @@ impl<E: Source> PollEvented<E> {
+ }
+ 
+ feature! {
+-    #![any(feature = "net", all(unix, feature = "process"))]
++    #![any(feature = "net", all(any(unix, target_vendor = "wasmer"), feature = "process"))]
+ 
+     use crate::io::ReadBuf;
+     use std::task::{Context, Poll};
+diff --git a/src/lib.rs b/src/lib.rs
+index 8e125a2..de11c52 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -504,6 +504,7 @@ compile_error! {
+     not(tokio_unstable),
+     target_family = "wasm",
+     not(target_os = "emscripten"),
++    not(target_vendor = "wasmer"),
+     any(
+         feature = "fs",
+         feature = "io-std",
+diff --git a/src/macros/cfg.rs b/src/macros/cfg.rs
+index 8c6ec4e..adabd3d 100644
+--- a/src/macros/cfg.rs
++++ b/src/macros/cfg.rs
+@@ -151,7 +151,7 @@ macro_rules! cfg_io_driver {
+         $(
+             #[cfg(any(
+                 feature = "net",
+-                all(unix, feature = "process"),
++                all(any(unix, target_vendor = "wasmer"), feature = "process"),
+                 all(unix, feature = "signal"),
+                 all(
+                     tokio_unstable,
+@@ -163,7 +163,7 @@ macro_rules! cfg_io_driver {
+             ))]
+             #[cfg_attr(docsrs, doc(cfg(any(
+                 feature = "net",
+-                all(unix, feature = "process"),
++                all(any(unix, target_vendor = "wasmer"), feature = "process"),
+                 all(unix, feature = "signal"),
+                 all(
+                     tokio_unstable,
+@@ -183,7 +183,7 @@ macro_rules! cfg_io_driver_impl {
+         $(
+             #[cfg(any(
+                 feature = "net",
+-                all(unix, feature = "process"),
++                all(any(unix, target_vendor = "wasmer"), feature = "process"),
+                 all(unix, feature = "signal"),
+                 all(
+                     tokio_unstable,
+@@ -203,7 +203,7 @@ macro_rules! cfg_not_io_driver {
+         $(
+             #[cfg(not(any(
+                 feature = "net",
+-                all(unix, feature = "process"),
++                all(any(unix, target_vendor = "wasmer"), feature = "process"),
+                 all(unix, feature = "signal"),
+                 all(
+                     tokio_unstable,
+@@ -397,7 +397,7 @@ macro_rules! cfg_process {
+             #[cfg(feature = "process")]
+             #[cfg_attr(docsrs, doc(cfg(feature = "process")))]
+             #[cfg(not(loom))]
+-            #[cfg(not(target_os = "wasi"))]
++            #[cfg(not(all(target_os = "wasi", not(target_vendor = "wasmer"))))]
+             #[cfg(not(target_os = "emscripten"))]
+             $item
+         )*
+@@ -727,7 +727,7 @@ macro_rules! cfg_not_wasi {
+ macro_rules! cfg_not_wasip1 {
+     ($($item:item)*) => {
+         $(
+-            #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
++            #[cfg(not(all(target_os = "wasi", target_env = "p1", not(target_vendor = "wasmer"))))]
+             $item
+         )*
+     }
+diff --git a/src/net/tcp/listener.rs b/src/net/tcp/listener.rs
+index c7c788b..e8b200b 100644
+--- a/src/net/tcp/listener.rs
++++ b/src/net/tcp/listener.rs
+@@ -422,8 +422,8 @@ mod sys {
+     }
+ }
+ 
+-cfg_unstable! {
+-    #[cfg(target_os = "wasi")]
++#[cfg(all(any(tokio_unstable, target_vendor = "wasmer"), target_os = "wasi"))]
++cfg_net! {
+     mod sys {
+         use super::TcpListener;
+         use std::os::fd::{RawFd, BorrowedFd, AsRawFd, AsFd};
+diff --git a/src/net/tcp/stream.rs b/src/net/tcp/stream.rs
+index b453d78..280ef1e 100644
+--- a/src/net/tcp/stream.rs
++++ b/src/net/tcp/stream.rs
+@@ -1578,7 +1578,7 @@ cfg_windows! {
+     }
+ }
+ 
+-#[cfg(all(tokio_unstable, target_os = "wasi"))]
++#[cfg(all(any(tokio_unstable, target_vendor = "wasmer"), target_os = "wasi"))]
+ mod sys {
+     use super::TcpStream;
+     use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
+diff --git a/src/process/mod.rs b/src/process/mod.rs
+index 03f340b..6740fb9 100644
+--- a/src/process/mod.rs
++++ b/src/process/mod.rs
+@@ -239,6 +239,10 @@ pub(crate) mod unix {
+ #[cfg(windows)]
+ mod imp;
+ 
++#[path = "wasix.rs"]
++#[cfg(target_vendor = "wasmer")]
++mod imp;
++
+ mod kill;
+ 
+ use crate::io::{AsyncRead, AsyncWrite, ReadBuf};
+diff --git a/src/process/wasix.rs b/src/process/wasix.rs
+new file mode 100644
+index 0000000..6ce4f75
+--- /dev/null
++++ b/src/process/wasix.rs
+@@ -0,0 +1,240 @@
++//! Child processes on WASIX.
++//!
++//! The C library of WASIX has `waitpid` and pipes, and the standard library starts a child as on Unix. There is no
++//! signal driver for this target, so a thread of its own waits for each child and hands its end to the task that asks
++//! for it. The pipes go through the I/O driver, as on Unix.
++
++use crate::io::{AsyncRead, AsyncWrite, Interest, PollEvented, ReadBuf};
++use crate::process::kill::Kill;
++use crate::process::SpawnedChild;
++use crate::sync::oneshot;
++
++use mio::event::Source;
++use mio::wasi::pipe;
++use std::fmt;
++use std::fs::File;
++use std::future::Future;
++use std::io;
++use std::os::fd::{AsRawFd, OwnedFd};
++use std::pin::Pin;
++use std::process::{
++    Child as StdChild, ChildStderr as StdChildStderr, ChildStdin as StdChildStdin,
++    ChildStdout as StdChildStdout, ExitStatus, Stdio,
++};
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::Arc;
++use std::task::{Context, Poll};
++
++#[must_use = "futures do nothing unless polled"]
++pub(crate) struct Child {
++    pid: u32,
++    /// The thread has seen the end of the child: its number may belong to another process now.
++    ended: Arc<AtomicBool>,
++    end: oneshot::Receiver<io::Result<ExitStatus>>,
++}
++
++impl fmt::Debug for Child {
++    fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
++        fmt.debug_struct("Child").field("pid", &self.pid).finish()
++    }
++}
++
++pub(crate) fn build_child(mut child: StdChild) -> io::Result<SpawnedChild> {
++    let stdin = child.stdin.take().map(stdio).transpose()?;
++    let stdout = child.stdout.take().map(stdio).transpose()?;
++    let stderr = child.stderr.take().map(stdio).transpose()?;
++
++    let pid = child.id();
++    let ended = Arc::new(AtomicBool::new(false));
++    let (tell, end) = oneshot::channel();
++    let seen = ended.clone();
++    std::thread::Builder::new()
++        .name("tokio-process-wait".to_string())
++        .spawn(move || {
++            let status = child.wait();
++            seen.store(true, Ordering::Release);
++            // Without a receiver the `Child` was dropped, and nobody asks for this end.
++            drop(tell.send(status));
++        })?;
++
++    Ok(SpawnedChild {
++        child: Child { pid, ended, end },
++        stdin,
++        stdout,
++        stderr,
++    })
++}
++
++fn no_answer() -> io::Error {
++    io::Error::new(
++        io::ErrorKind::Other,
++        "the thread that waits for the child process is gone",
++    )
++}
++
++impl Child {
++    pub(crate) fn id(&self) -> u32 {
++        self.pid
++    }
++
++    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
++        match self.end.try_recv() {
++            Ok(status) => status.map(Some),
++            Err(oneshot::error::TryRecvError::Empty) => Ok(None),
++            Err(oneshot::error::TryRecvError::Closed) => Err(no_answer()),
++        }
++    }
++}
++
++impl Kill for Child {
++    fn kill(&mut self) -> io::Result<()> {
++        if self.ended.load(Ordering::Acquire) {
++            return Ok(());
++        }
++        if unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) } == 0 {
++            Ok(())
++        } else {
++            Err(io::Error::last_os_error())
++        }
++    }
++}
++
++impl Future for Child {
++    type Output = io::Result<ExitStatus>;
++
++    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
++        Pin::new(&mut self.end)
++            .poll(cx)
++            .map(|answer| answer.unwrap_or_else(|_| Err(no_answer())))
++    }
++}
++
++#[derive(Debug)]
++pub(crate) struct ChildStdin {
++    inner: PollEvented<pipe::Sender>,
++}
++
++#[derive(Debug)]
++pub(crate) struct ChildStdout {
++    inner: PollEvented<pipe::Receiver>,
++}
++
++pub(crate) type ChildStderr = ChildStdout;
++
++impl TryFrom<StdChildStdin> for ChildStdin {
++    type Error = io::Error;
++
++    fn try_from(io: StdChildStdin) -> io::Result<Self> {
++        let pipe = pipe::Sender::from(io);
++        set_nonblocking(&pipe, true)?;
++        PollEvented::new_with_interest(pipe, Interest::WRITABLE).map(|inner| Self { inner })
++    }
++}
++
++impl TryFrom<StdChildStdout> for ChildStdout {
++    type Error = io::Error;
++
++    fn try_from(io: StdChildStdout) -> io::Result<Self> {
++        let pipe = pipe::Receiver::from(io);
++        set_nonblocking(&pipe, true)?;
++        PollEvented::new_with_interest(pipe, Interest::READABLE).map(|inner| Self { inner })
++    }
++}
++
++impl TryFrom<StdChildStderr> for ChildStdout {
++    type Error = io::Error;
++
++    fn try_from(io: StdChildStderr) -> io::Result<Self> {
++        let pipe = pipe::Receiver::from(io);
++        set_nonblocking(&pipe, true)?;
++        PollEvented::new_with_interest(pipe, Interest::READABLE).map(|inner| Self { inner })
++    }
++}
++
++/// The pipe for another child process: most programs expect one that blocks.
++fn convert_to_stdio<T>(io: PollEvented<T>) -> io::Result<Stdio>
++where
++    T: Source + Into<OwnedFd>,
++{
++    let fd: OwnedFd = io.into_inner()?.into();
++    set_nonblocking(&fd, false)?;
++    Ok(Stdio::from(File::from(fd)))
++}
++
++impl ChildStdin {
++    pub(super) fn into_stdio(self) -> io::Result<Stdio> {
++        convert_to_stdio(self.inner)
++    }
++}
++
++impl ChildStdout {
++    pub(super) fn into_stdio(self) -> io::Result<Stdio> {
++        convert_to_stdio(self.inner)
++    }
++}
++
++impl AsyncWrite for ChildStdin {
++    fn poll_write(
++        self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        buf: &[u8],
++    ) -> Poll<io::Result<usize>> {
++        self.inner.poll_write(cx, buf)
++    }
++
++    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Poll::Ready(Ok(()))
++    }
++
++    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Poll::Ready(Ok(()))
++    }
++
++    fn poll_write_vectored(
++        self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        bufs: &[io::IoSlice<'_>],
++    ) -> Poll<Result<usize, io::Error>> {
++        self.inner.poll_write_vectored(cx, bufs)
++    }
++
++    fn is_write_vectored(&self) -> bool {
++        true
++    }
++}
++
++impl AsyncRead for ChildStdout {
++    fn poll_read(
++        self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        buf: &mut ReadBuf<'_>,
++    ) -> Poll<io::Result<()>> {
++        // SAFETY: Receiver reads into the buffer without inspecting uninitialized bytes.
++        unsafe { self.inner.poll_read(cx, buf) }
++    }
++}
++
++fn set_nonblocking<T: AsRawFd>(fd: &T, nonblocking: bool) -> io::Result<()> {
++    let fd = fd.as_raw_fd();
++    let before = unsafe { libc::fcntl(fd, libc::F_GETFL) };
++    if before == -1 {
++        return Err(io::Error::last_os_error());
++    }
++    let after = if nonblocking {
++        before | libc::O_NONBLOCK
++    } else {
++        before & !libc::O_NONBLOCK
++    };
++    if unsafe { libc::fcntl(fd, libc::F_SETFL, after) } == -1 {
++        return Err(io::Error::last_os_error());
++    }
++    Ok(())
++}
++
++pub(super) fn stdio<T, U>(io: T) -> io::Result<U>
++where
++    U: TryFrom<T, Error = io::Error>,
++{
++    // Set the fd to nonblocking before we pass it to the event loop
++    U::try_from(io)
++}
+diff --git a/src/runtime/builder.rs b/src/runtime/builder.rs
+index 75d4c94..45edf77 100644
+--- a/src/runtime/builder.rs
++++ b/src/runtime/builder.rs
+@@ -398,7 +398,7 @@ impl Builder {
+     pub fn enable_all(&mut self) -> &mut Self {
+         #[cfg(any(
+             feature = "net",
+-            all(unix, feature = "process"),
++            all(any(unix, target_vendor = "wasmer"), feature = "process"),
+             all(unix, feature = "signal")
+         ))]
+         self.enable_io();
+diff --git a/src/runtime/io/driver.rs b/src/runtime/io/driver.rs
+index d5ab700..93f0d8f 100644
+--- a/src/runtime/io/driver.rs
++++ b/src/runtime/io/driver.rs
+@@ -50,8 +50,8 @@ pub(crate) struct Handle {
+     synced: Mutex<registration_set::Synced>,
+ 
+     /// Used to wake up the reactor from a call to `turn`.
+-    /// Not supported on `Wasi` due to lack of threading support.
+-    #[cfg(not(target_os = "wasi"))]
++    /// Not supported on `Wasi` due to lack of threading support (WASIX has threads).
++    #[cfg(not(all(target_os = "wasi", not(target_vendor = "wasmer"))))]
+     waker: mio::Waker,
+ 
+     pub(crate) metrics: IoDriverMetrics,
+@@ -121,7 +121,7 @@ impl Driver {
+     /// creation.
+     pub(crate) fn new(nevents: usize, nevents_busy: Option<usize>) -> io::Result<(Driver, Handle)> {
+         let poll = mio::Poll::new()?;
+-        #[cfg(not(target_os = "wasi"))]
++        #[cfg(not(all(target_os = "wasi", not(target_vendor = "wasmer"))))]
+         let waker = mio::Waker::new(poll.registry(), TOKEN_WAKEUP)?;
+         let registry = poll.registry().try_clone()?;
+ 
+@@ -138,7 +138,7 @@ impl Driver {
+             registry,
+             registrations,
+             synced: Mutex::new(synced),
+-            #[cfg(not(target_os = "wasi"))]
++            #[cfg(not(all(target_os = "wasi", not(target_vendor = "wasmer"))))]
+             waker,
+             metrics: IoDriverMetrics::default(),
+             #[cfg(all(
+@@ -199,7 +199,7 @@ impl Driver {
+         match self.poll.poll(events, max_wait) {
+             Ok(()) => {}
+             Err(ref e) if e.kind() == io::ErrorKind::Interrupted => {}
+-            #[cfg(target_os = "wasi")]
++            #[cfg(all(target_os = "wasi", not(target_vendor = "wasmer")))]
+             Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
+                 // In case of wasm32_wasi this error happens, when trying to poll without subscriptions
+                 // just return from the park, as there would be nothing, which wakes us up.
+@@ -275,7 +275,7 @@ impl Handle {
+     /// blocked in `turn`, then the next call to `turn` will not block and
+     /// return immediately.
+     pub(crate) fn unpark(&self) {
+-        #[cfg(not(target_os = "wasi"))]
++        #[cfg(not(all(target_os = "wasi", not(target_vendor = "wasmer"))))]
+         self.waker.wake().expect("failed to wake I/O driver");
+     }
+ 
+diff --git a/src/runtime/io/registration.rs b/src/runtime/io/registration.rs
+index 3082ecc..9c469cd 100644
+--- a/src/runtime/io/registration.rs
++++ b/src/runtime/io/registration.rs
+@@ -129,7 +129,7 @@ impl Registration {
+ 
+     // Uses the poll path, requiring the caller to ensure mutual exclusion for
+     // correctness. Only the last task to call this function is notified.
+-    #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
++    #[cfg(not(all(target_os = "wasi", target_env = "p1", not(target_vendor = "wasmer"))))]
+     pub(crate) fn poll_read_io<R>(
+         &self,
+         cx: &mut Context<'_>,
+diff --git a/src/runtime/scheduler/mod.rs b/src/runtime/scheduler/mod.rs
+index f8d2162..ab74c5f 100644
+--- a/src/runtime/scheduler/mod.rs
++++ b/src/runtime/scheduler/mod.rs
+@@ -301,7 +301,7 @@ cfg_rt! {
+ cfg_not_rt! {
+     #[cfg(any(
+         feature = "net",
+-        all(unix, feature = "process"),
++        all(any(unix, target_vendor = "wasmer"), feature = "process"),
+         all(unix, feature = "signal"),
+         feature = "time",
+     ))]
+diff --git a/src/sync/mod.rs b/src/sync/mod.rs
+index 52bf650..8f288dd 100644
+--- a/src/sync/mod.rs
++++ b/src/sync/mod.rs
+@@ -504,7 +504,7 @@ cfg_not_sync! {
+         pub(crate) use mutex::Mutex;
+     }
+ 
+-    #[cfg(any(feature = "rt", feature = "signal", all(unix, feature = "process")))]
++    #[cfg(any(feature = "rt", feature = "signal", all(any(unix, target_vendor = "wasmer"), feature = "process")))]
+     pub(crate) mod notify;
+ 
+     #[cfg(any(feature = "rt", all(windows, feature = "process")))]
+diff --git a/src/util/linked_list.rs b/src/util/linked_list.rs
+index 602526a..287479f 100644
+--- a/src/util/linked_list.rs
++++ b/src/util/linked_list.rs
+@@ -246,7 +246,7 @@ impl<L: Link> fmt::Debug for LinkedList<L> {
+ #[cfg(any(
+     feature = "fs",
+     feature = "rt",
+-    all(unix, feature = "process"),
++    all(any(unix, target_vendor = "wasmer"), feature = "process"),
+     feature = "signal",
+     feature = "sync",
+ ))]

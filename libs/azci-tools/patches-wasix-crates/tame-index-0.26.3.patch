@@ -1,0 +1,104 @@
+diff --git a/src/utils/flock.rs b/src/utils/flock.rs
+index 1988cb7..f223cb0 100644
+--- a/src/utils/flock.rs
++++ b/src/utils/flock.rs
+@@ -5,6 +5,7 @@ use std::{fs, time::Duration};
+ 
+ #[cfg_attr(unix, path = "flock/unix.rs")]
+ #[cfg_attr(windows, path = "flock/windows.rs")]
++#[cfg_attr(target_os = "wasi", path = "flock/wasix.rs")]
+ mod sys;
+ 
+ /// An error pertaining to a failed file lock
+diff --git a/src/utils/flock/wasix.rs b/src/utils/flock/wasix.rs
+new file mode 100644
+index 0000000..3947788
+--- /dev/null
++++ b/src/utils/flock/wasix.rs
+@@ -0,0 +1,86 @@
++#![allow(unsafe_code)]
++
++//! WASIX: `flock` of its C library. A wait with an end asks again every 50 ms, instead of ending a thread by a signal as `unix.rs` does.
++
++use super::LockState;
++use std::{
++    fs::File,
++    io::Error,
++    os::fd::AsRawFd,
++    time::{Duration, Instant},
++};
++
++type Result = std::io::Result<()>;
++
++const LOCK_SH: i32 = 1;
++const LOCK_EX: i32 = 2;
++const LOCK_NB: i32 = 4;
++const LOCK_UN: i32 = 8;
++const PAUSE: Duration = Duration::from_millis(50);
++
++unsafe extern "C" {
++    #[link_name = "flock"]
++    fn c_flock(fd: i32, operation: i32) -> i32;
++}
++
++fn operation(state: LockState) -> i32 {
++    match state {
++        LockState::Shared => LOCK_SH,
++        LockState::Exclusive => LOCK_EX,
++        _ => unreachable!(),
++    }
++}
++
++fn flock(file: &File, operation: i32) -> Result {
++    if unsafe { c_flock(file.as_raw_fd(), operation) } == 0 {
++        Ok(())
++    } else {
++        Err(Error::last_os_error())
++    }
++}
++
++pub(super) fn open_opts(exclusive: bool) -> std::fs::OpenOptions {
++    let mut o = std::fs::OpenOptions::new();
++    o.read(true);
++    if exclusive {
++        o.write(true).create(true);
++    }
++    o
++}
++
++pub(super) fn try_lock(file: &File, state: LockState) -> Result {
++    flock(file, operation(state) | LOCK_NB)
++}
++
++pub(super) fn lock(file: &File, state: LockState, timeout: Option<Duration>) -> Result {
++    let Some(timeout) = timeout else {
++        return flock(file, operation(state));
++    };
++    let start = Instant::now();
++    loop {
++        match flock(file, operation(state) | LOCK_NB) {
++            Err(err) if is_contended(&err) => {}
++            done => return done,
++        }
++        let Some(left) = timeout.checked_sub(start.elapsed()) else {
++            return Err(std::io::ErrorKind::TimedOut.into());
++        };
++        std::thread::sleep(left.min(PAUSE));
++    }
++}
++
++pub(super) fn unlock(file: &File) -> Result {
++    flock(file, LOCK_UN)
++}
++
++pub(super) fn is_unsupported(err: &Error) -> bool {
++    err.kind() == std::io::ErrorKind::Unsupported
++}
++
++pub(super) fn is_contended(err: &Error) -> bool {
++    err.kind() == std::io::ErrorKind::WouldBlock
++}
++
++pub(super) fn is_timed_out(err: &Error) -> bool {
++    err.kind() == std::io::ErrorKind::TimedOut
++}

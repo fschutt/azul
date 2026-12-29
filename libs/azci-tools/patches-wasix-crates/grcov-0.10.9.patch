@@ -1,0 +1,35 @@
+diff --git a/src/symlink.rs b/src/symlink.rs
+index 62f923e..8b5168d 100644
+--- a/src/symlink.rs
++++ b/src/symlink.rs
+@@ -1,4 +1,4 @@
+-#[cfg(windows)]
++#[cfg(any(windows, target_os = "wasi"))]
+ use std::path::Path;
+ 
+ #[cfg(unix)]
+@@ -33,3 +33,24 @@ pub(crate) fn symlink_file<P: AsRef<Path>, Q: AsRef<Path>>(
+         }
+     )
+ }
++
++/// Creates a symbolic link to a file, with `symlink` of the C library of WASIX: the standard library has it for this target only in unstable form.
++#[cfg(target_os = "wasi")]
++pub(crate) fn symlink_file<P: AsRef<Path>, Q: AsRef<Path>>(
++    original: P,
++    link: Q,
++) -> std::io::Result<()> {
++    use std::ffi::{c_char, c_int, CString};
++
++    extern "C" {
++        fn symlink(original: *const c_char, link: *const c_char) -> c_int;
++    }
++
++    let name = |path: &Path| CString::new(path.as_os_str().as_encoded_bytes());
++    let (original, link) = (name(original.as_ref())?, name(link.as_ref())?);
++    if unsafe { symlink(original.as_ptr(), link.as_ptr()) } == 0 {
++        Ok(())
++    } else {
++        Err(std::io::Error::last_os_error())
++    }
++}
