@@ -1338,10 +1338,10 @@ fn a_run_that_deploys_its_pages_itself_opens_no_action_for_it() {
 #[test]
 fn a_script_has_one_name_however_its_path_is_written() {
     for path in ["x/s.sh", "./x/s.sh", "x//s.sh", "x/./s.sh"] {
-        assert_eq!(one_spelling(path), "x/s.sh");
+        assert_eq!(shell::one_spelling(path), "x/s.sh");
     }
-    assert_eq!(one_spelling("../x/s.sh"), "../x/s.sh");
-    assert_eq!(one_spelling("/x//s.sh"), "/x//s.sh");
+    assert_eq!(shell::one_spelling("../x/s.sh"), "../x/s.sh");
+    assert_eq!(shell::one_spelling("/x//s.sh"), "/x//s.sh");
 }
 
 #[test]
@@ -1358,6 +1358,30 @@ fn a_check_that_left_something_out_says_so() {
     assert!(with_root(&format!("on: push\njobs:\n{jobs}"), Some(&root)).is_cut);
 }
 
+#[test]
+fn the_commands_before_a_program_are_looked_through_until_the_room_is_used_up() {
+    let ran = |step: Option<usize>, text: &str| Evidence { job: "j".to_string(), cell: "j".to_string(), step, via: None, text: text.to_string(), judgement: Judgement::known(Class::Builder, "it builds"), counted: None };
+    let commands = [ran(Some(0), "make one"), ran(Some(1), "make two"), ran(None, "make three"), ran(Some(2), "ls")];
+    let look = Cell::new(1_000);
+    let last = |what: &str| last_before(&commands, &look, &|text, class| text.contains(what) && class == Some(Class::Builder));
+    assert_eq!((last("make"), last("one"), last("four")), (Some((1, "make two".to_string())), Some((0, "make one".to_string())), None));
+    // each of them took its bytes, and a program that is looked for later finds what made it no more
+    while look.get() > 0 {
+        let _ = last("four");
+    }
+    assert_eq!(last("make"), None);
+}
+
+/// Each step finds the programs of the Python script that it starts, and a line that starts it again finds them no second time.
+#[test]
+fn a_python_script_is_walked_once_for_each_step() {
+    let root = scripts("python-once", &[("a.py", "subprocess.run(['git', 'log'])\n")]);
+    let text = "jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: |\n          python3 a.py\n          python3 ./a.py --all\n      - run: python3 a.py\n";
+    let report = with_root(text, Some(&root));
+    let steps: Vec<_> = report.findings.iter().filter(|finding| finding.what == "git" && finding.via.as_deref() == Some("a.py")).map(|finding| finding.step).collect();
+    assert_eq!(steps, [Some(0), Some(1)]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_script_that_is_a_link_out_of_the_checkout_is_none_of_it() {
@@ -1366,8 +1390,7 @@ fn a_script_that_is_a_link_out_of_the_checkout_is_none_of_it() {
     fs::write(&*private, "the-secret-word\n").unwrap();
     std::os::unix::fs::symlink(&*private, root.join("out.sh")).unwrap();
     std::os::unix::fs::symlink("real.sh", root.join("in.sh")).unwrap();
-    assert_eq!(checkout_text(Some(&root), "out.sh"), None);
-    assert!(matches!(checkout_path_state(Some(&root), "out.sh"), PathState::Missing));
-    assert_eq!(checkout_text(Some(&root), "./in.sh").as_deref(), Some("make\n"));
-    assert!(matches!(checkout_path_state(Some(&root), "in.sh"), PathState::Script));
+    let files = Scripts::of(&root);
+    assert_eq!((files.text("out.sh"), files.state("out.sh")), (None, PathState::Missing));
+    assert_eq!((files.text("./in.sh").as_deref(), files.state("in.sh")), (Some("make\n"), PathState::Script));
 }

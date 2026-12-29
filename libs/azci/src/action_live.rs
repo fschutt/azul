@@ -25,6 +25,7 @@ use crate::{
     action_meta::{self as meta, Meta, Runs},
     ci_secrets,
     dircache::Listing,
+    job_scripts::Scripts,
     end::{Cause, StepEnd},
     export::{self, Unknown},
     expr::{self, Context, Tri, Value},
@@ -239,6 +240,10 @@ pub struct Live<'a> {
     /// Why the container of the job is not known: the first program that would run says it, and none runs.
     no_container: Option<String>,
     pub unresolved: Vec<String>,
+    /// The scripts of the checkout.
+    scripts: Scripts,
+    /// The line for scripts that were not read ([`Scripts::cut`]).
+    unread: Option<String>,
     /// What the steps wrote to `GITHUB_STEP_SUMMARY`.
     pub summary: String,
 }
@@ -279,6 +284,8 @@ impl<'a> Live<'a> {
             stuck: None,
             no_container: None,
             unresolved: Vec::new(),
+            scripts: Scripts::of(&plan.root),
+            unread: plan.unread.clone(),
             summary: String::new(),
         };
         live.read_job_env(job);
@@ -446,6 +453,16 @@ impl<'a> Live<'a> {
                 }
             }
         }
+    }
+
+    /// The scripts of the checkout, as the steps of a guest start them: they work in a copy, and the checkout stays as it is.
+    pub fn scripts(&self) -> &Scripts {
+        &self.scripts
+    }
+
+    /// The line for scripts of the job that were not read.
+    pub fn unread(&self) -> Option<String> {
+        self.unread.clone().or_else(|| self.scripts.cut())
     }
 
     /// Why the step that was handed out last is not run, when a step before it failed or could not run.
@@ -637,7 +654,18 @@ impl<'a> Live<'a> {
             What::Nothing => {}
         }
         // a secret in an input of an action that azci does itself (the token of a checkout) is not used
-        let act = job_run::act_of(&filled, &self.plan.root, &Listing::new(work), number)?;
+        let changed;
+        let scripts = match self.place {
+            Place::Guest => &self.scripts,
+            // the steps run in the checkout itself: the step before this one may have written the script
+            Place::Native => {
+                changed = Scripts::of(&self.plan.root);
+                &changed
+            }
+        };
+        let act = job_run::act_of(&filled, scripts, &Listing::new(work), number)?;
+        let cut = scripts.cut();
+        self.unread = self.unread.take().or(cut);
         match act {
             // a step that writes to GitHub gets what every script gets
             Act::Asks(run, cause, why, gh) => match *run {

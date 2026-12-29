@@ -16,7 +16,7 @@ use std::{
 
 use azul_crypto::hash::{HashAlg, Hasher};
 
-use crate::{job_run::glob_match, standing::KeptFor, step_read::{self, Stands}};
+use crate::{job_run::glob_match, job_scripts::Scripts, standing::KeptFor, step_read::{self, Stands}};
 
 /// The most bytes of one entry, and of all caches of this machine together: the oldest entries go when they are larger.
 pub const MOST_ENTRY_BYTES: u64 = 4 << 30;
@@ -118,6 +118,7 @@ pub struct Listing {
     root: PathBuf,
     files: OnceCell<Vec<String>>,
     digests: RefCell<BTreeMap<Vec<String>, String>>,
+    scripts: Scripts,
     answers: bool,
     gh: bool,
     pages: bool,
@@ -125,7 +126,7 @@ pub struct Listing {
 
 impl Listing {
     pub fn new(root: &Path) -> Listing {
-        Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()), answers: false, gh: false, pages: false }
+        Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()), scripts: Scripts::of(root), answers: false, gh: false, pages: false }
     }
 
     /// The files of a workflow that is in no repository: there are none.
@@ -159,6 +160,11 @@ impl Listing {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// What the scripts of the checkout do: the jobs of a run start the same ones.
+    pub fn scripts(&self) -> &Scripts {
+        &self.scripts
     }
 
     /// A digest of the files that match the patterns: the names and the contents, in the order of the names. No file, no digest.

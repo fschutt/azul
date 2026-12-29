@@ -11,7 +11,6 @@ use std::{collections::BTreeSet, fmt::Write as _, path::Path};
 use crate::{
     docker_cli::{self, Asked, Does, Run, Verb},
     docker_image::{self, Image, Row, Table},
-    job_run::plain_relative,
     shell::{self, Command, Script, Shell},
     step_read,
 };
@@ -45,19 +44,15 @@ static FUNCTIONS: [&str; 18] = [
     "azci_docker_none",
     "azci_docker_job",
 ];
-const DEEPEST_SCRIPT: usize = 2;
-const LARGEST_SCRIPT: u64 = 1 << 20;
 
 /// Whether a command is `docker` or `podman`.
 pub fn is_docker(command: &Command) -> bool {
     NAMES.contains(&shell::program_base(&command.program))
 }
 
-/// Whether a script, or a script of the checkout that it starts, calls `docker`.
-pub fn calls_docker(root: &Path, script: &str, kind: Shell) -> bool {
-    let read = |file: &str| if plain_relative(file) { step_read::text_inside(root, file, LARGEST_SCRIPT) } else { None };
-    let is = |command: &Command| is_docker(command) || command.wrappers.iter().any(|wrapper| NAMES.contains(&wrapper.as_str()));
-    shell::any_command(script, kind, DEEPEST_SCRIPT, &read, &is)
+/// Whether a command is `docker`, or one that `docker` starts.
+pub fn runs_docker(command: &Command) -> bool {
+    is_docker(command) || command.wrappers.iter().any(|wrapper| NAMES.contains(&wrapper.as_str()))
 }
 
 /// What a `docker` command of a script needs, before it runs.

@@ -6,16 +6,23 @@
 //! that it names. A name that is made up when the script runs is not found.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
+    rc::Rc,
 };
 
-use crate::shell::{self, Kind, Shell};
+use crate::{
+    job_scripts::Scripts,
+    shell::{self, Kind, Shell},
+    step_class::PathState,
+};
 
-/// A larger script is not read.
-const LARGEST: u64 = 1 << 20;
 /// More files than this are not read for one script.
 const MOST_FILES: usize = 64;
+/// More programs than this are not named for one script.
+const MOST_PROGRAMS: usize = 1_000;
+/// More scripts than this are not looked at.
+pub const MOST_SCRIPTS: usize = 2_000;
 /// The words in the name of a call that starts a program or looks for one.
 static CALLS: [&str; 7] = ["run", "which", "popen", "check_output", "check_call", "call", "cmd"];
 
@@ -130,34 +137,71 @@ fn inside(path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// The names of the programs that the script `path` of the checkout `root` starts, with those of the modules and the scripts next to it that
-/// it names.
-pub fn programs(root: &Path, path: &str) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut open: Vec<PathBuf> = inside(Path::new(path)).into_iter().collect();
-    while let Some(file) = open.pop() {
-        if seen.len() >= MOST_FILES || !seen.insert(file.clone()) {
-            continue;
+/// The programs that one script starts.
+pub enum Programs {
+    Known(Rc<BTreeSet<String>>),
+    /// [`MOST_SCRIPTS`] others were looked at before.
+    TooMany,
+}
+
+/// The Python scripts of a checkout: a text is taken apart once, whatever number of lines and scripts lead to it.
+#[derive(Default)]
+pub struct Python {
+    named: BTreeMap<PathBuf, Rc<Named>>,
+    programs: BTreeMap<String, Rc<BTreeSet<String>>>,
+}
+
+impl Python {
+    /// The names of the programs that the script `path` of the checkout starts, with those of the modules and the scripts next to it that it names.
+    pub fn programs(&mut self, files: &Scripts, path: &str) -> Programs {
+        if let Some(known) = self.programs.get(path) {
+            return Programs::Known(known.clone());
         }
-        let Some(text) = crate::step_read::text_inside(root, &file.to_string_lossy(), LARGEST) else { continue };
-        if file.extension().is_some_and(|e| e == "sh") {
-            out.extend(shell::commands(&text, Shell::Bash).into_iter().filter(|c| c.kind == Kind::Program).map(|c| shell::program_base(&c.program).to_string()));
-            continue;
+        if self.programs.len() >= MOST_SCRIPTS {
+            return Programs::TooMany;
         }
-        let found = named(&text);
-        out.extend(found.programs);
-        let folder = file.parent().unwrap_or(Path::new("")).to_path_buf();
-        let modules = found.modules.iter().map(|name| format!("{name}.py"));
-        for name in modules.chain(found.files.iter().cloned()) {
-            // a file is named from the top of the checkout or from the folder of the script
-            let places = [inside(&folder.join(&name)), inside(Path::new(&name))];
-            if let Some(there) = places.into_iter().flatten().find(|place| root.join(place).is_file()) {
-                open.push(there);
+        let mut out = BTreeSet::new();
+        let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut open: Vec<PathBuf> = inside(Path::new(path)).into_iter().collect();
+        while let Some(file) = open.pop() {
+            if seen.len() >= MOST_FILES || out.len() >= MOST_PROGRAMS {
+                break;
+            }
+            if !seen.insert(file.clone()) {
+                continue;
+            }
+            let Some(found) = self.named_in(files, &file) else { continue };
+            out.extend(found.programs.iter().take(MOST_PROGRAMS - out.len()).cloned());
+            let folder = file.parent().unwrap_or(Path::new(""));
+            let modules = found.modules.iter().map(|name| format!("{name}.py"));
+            for name in modules.chain(found.files.iter().cloned()) {
+                // a file is named from the top of the checkout or from the folder of the script
+                let places = [inside(&folder.join(&name)), inside(Path::new(&name))];
+                if let Some(there) = places.into_iter().flatten().find(|place| files.state(&place.to_string_lossy()) != PathState::Missing) {
+                    open.push(there);
+                }
             }
         }
+        let out = Rc::new(out);
+        self.programs.insert(path.to_string(), out.clone());
+        Programs::Known(out)
     }
-    out
+
+    fn named_in(&mut self, files: &Scripts, file: &Path) -> Option<Rc<Named>> {
+        if let Some(known) = self.named.get(file) {
+            return Some(known.clone());
+        }
+        let text = files.text(&file.to_string_lossy())?;
+        let found = if file.extension().is_some_and(|e| e == "sh") {
+            let programs = shell::commands(&text, Shell::Bash).into_iter().filter(|c| c.kind == Kind::Program).map(|c| shell::program_base(&c.program).to_string());
+            Named { programs: programs.collect(), ..Named::default() }
+        } else {
+            named(&text)
+        };
+        let found = Rc::new(found);
+        self.named.insert(file.to_path_buf(), found.clone());
+        Some(found)
+    }
 }
 
 #[cfg(test)]

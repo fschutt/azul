@@ -1938,9 +1938,10 @@ fn a_job_that_asks_the_repository_stays_on_the_machine_that_has_it() {
       - run: git diff --quiet
 ";
     let workflow = workflow::read(flow, "w.yml", &Options::default()).unwrap();
+    let listing = Listing::none();
     let stays = |key: &str, tools: &[&str]| {
         let job = workflow.jobs.iter().find(|j| j.key == key).unwrap();
-        job_run::stays_with_the_repository(&workflow, job, None, &tools.iter().map(ToString::to_string).collect())
+        job_run::stays_with_the_repository(&workflow, job, None, &tools.iter().map(ToString::to_string).collect(), listing.scripts())
     };
     assert_eq!(stays("plain", &["jq"]), None);
     assert!(stays("history", &["git"]).is_some_and(|why| why.contains("run git")));
