@@ -108,13 +108,22 @@ pub fn clear_nonblock(_file: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// What an open file is.
+///
+/// A file that Windows compressed, or that a cloud service holds, is [`Kind::Other`], so it is refused. This file opens every entry itself and not
+/// what its filter makes of it. Whether a read then gives the text or the compressed bytes has not been tried.
 pub fn fstat(file: &File) -> io::Result<Stat> {
-    win::fstat(file)
+    let info = win::info(file)?;
+    let mut stat = info.stat();
+    if stat.kind == Kind::File && info.attributes & win::ATTR_REPARSE_POINT != 0 {
+        stat.kind = Kind::Other;
+    }
+    Ok(stat)
 }
 
 /// What `name` is. A link is a link, whatever it leads to.
 pub fn fstatat(folder: &File, name: &One<'_>) -> io::Result<Stat> {
-    win::fstat(&open(folder, name, FILE_READ_ATTRIBUTES)?)
+    fstat(&open(folder, name, FILE_READ_ATTRIBUTES)?)
 }
 
 /// Makes the folder `name`, which is not there yet, and gives it back open. A name that is taken is `AlreadyExists`.
