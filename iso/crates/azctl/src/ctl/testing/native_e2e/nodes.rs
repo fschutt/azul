@@ -162,8 +162,9 @@ impl Nodes {
     /// # Errors
     /// The cluster has no signed map.
     pub fn root(&self) -> Result<String, String> {
-        let root = self.view.dev.map_root.clone();
-        root.ok_or_else(|| "dev.json names no root key of the map".to_string())
+        let root = self.view.dev.map_root;
+        let root = root.ok_or("dev.json names no root key of the map")?;
+        Ok(root.to_string())
     }
 
     pub fn names(&self) -> Vec<String> {
