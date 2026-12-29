@@ -135,9 +135,13 @@ class Bed:
         return self.note(f"the proxy serves {want!r}", False, body[:200])
 
     def stop(self, keep):
-        listing = self.azproxy("remove", "web1", "--uninstall", "--yes")
+        listing = self.azproxy("remove", "web1", "--yes")
         with open(f"{self.out}/remove.log", "w") as f:
             f.write(listing.stdout)
+        # the proxy ran as this user, so the test sites that the removal kept are in the home folder
+        kept = re.search(r"^kept there: (\S+)", listing.stdout, re.MULTILINE)
+        if kept and os.path.dirname(kept[1]) == os.path.expanduser("~/azproxy-kept"):
+            shutil.rmtree(kept[1], ignore_errors=True)
         if self.sshd:
             self.sshd.send_signal(signal.SIGTERM)
         if keep:

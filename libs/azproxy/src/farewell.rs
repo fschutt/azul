@@ -13,6 +13,7 @@ use azrun::unit::Names;
 use azworkspace_core::ssh::{HostKey, Output, SshTransport, Target};
 
 use crate::{
+    alert::STOP,
     app_install::ENGINE_PATH,
     home::{split_login, Home, ProxyRecord},
     machines::check_not_in_network,
@@ -54,6 +55,7 @@ fn runner_of(instance: &Instance) -> Result<Option<Names>, Failure> {
 enum Part {
     Service,
     Runner,
+    Watch,
     Settings,
     Folder,
     RunnerFolder,
@@ -64,12 +66,13 @@ enum Part {
 }
 
 impl Part {
-    const ALL: [Part; 9] = [Part::Service, Part::Runner, Part::Settings, Part::Folder, Part::RunnerFolder, Part::User, Part::RunnerUser, Part::Program, Part::RunnerProgram];
+    const ALL: [Part; 10] = [Part::Service, Part::Runner, Part::Watch, Part::Settings, Part::Folder, Part::RunnerFolder, Part::User, Part::RunnerUser, Part::Program, Part::RunnerProgram];
 
     const fn word(self) -> &'static str {
         match self {
             Part::Service => "unit",
             Part::Runner => "runner-unit",
+            Part::Watch => "watch-unit",
             Part::Settings => "settings",
             Part::Folder => "folder",
             Part::RunnerFolder => "runner-folder",
@@ -87,6 +90,7 @@ impl Part {
         match self {
             Part::Service => format!("the service {}", instance.service()),
             Part::Runner => format!("the service {}", names.service()),
+            Part::Watch => format!("the service {}", instance.watch_service()),
             Part::Settings => format!("the settings {}", shown(instance.config_path())),
             Part::Folder => format!("the folder {} with the keys of the server", shown(instance.root())),
             Part::RunnerFolder => format!("the folder {} of the apps", names.home()),
@@ -118,6 +122,7 @@ fn head(instance: &Instance) -> Result<String, Failure> {
          UNIT=\"{unit}\"; UNIT_DIR=$(dirname \"$UNIT\"); RUNIT=\"\"; if [ -n \"$RUNNER\" ]; then RUNIT=\"$UNIT_DIR/$RUNNER\"; fi\n\
          ctl() {{ {systemctl} \"$@\"; }}\n\
          is_there() {{ $SUDO test -e \"$1\" || $SUDO test -L \"$1\"; }}\n\
+         WATCH={watch}; WUNIT=\"$UNIT_DIR/$WATCH\"\n\
          {guard}\
          {HOLDS}{left}",
         privilege = instance.privilege(),
@@ -127,6 +132,7 @@ fn head(instance: &Instance) -> Result<String, Failure> {
         runner_binary = if runner.is_some() { azrun::unit::BINARY_PATH } else { "" },
         engine = if runner.is_some() { ENGINE_PATH.rsplit_once('/').map_or("", |(dir, _)| dir) } else { "" },
         service = instance.service(),
+        watch = instance.watch_service(),
         runner_service = of(Names::service),
         user = instance.user(),
         runner_user = of(Names::user),
@@ -145,6 +151,7 @@ static PARTS: &str = r#"others() { for F in "$UNIT_DIR"/$1*.service; do [ -e "$F
 parts() {
   if is_there "$UNIT"; then echo "$1=unit"; fi
   if [ -n "$RUNIT" ] && is_there "$RUNIT"; then echo "$1=runner-unit"; fi
+  if is_there "$WUNIT"; then echo "$1=watch-unit"; fi
   if is_there "$CONFIG"; then echo "$1=settings"; fi
   if holds "$ROOT" || is_there "$ROOT.going"; then echo "$1=folder"; fi
   if [ -n "$RHOME" ] && { holds "$RHOME" || is_there "$RHOME.going"; }; then echo "$1=runner-folder"; fi
@@ -186,7 +193,7 @@ pub fn remove_script(instance: &Instance) -> Result<String, Failure> {
     Ok(format!(
         r#"{head}trap '' PIPE
 {KEEP}RAN=''; ENABLED=''
-for S in $SERVICE $RUNNER; do
+for S in $SERVICE $RUNNER $WATCH; do
   if ctl is-enabled "$S" >/dev/null 2>&1; then ENABLED="$ENABLED $S"; fi
   case "$(ctl is-active "$S" 2>/dev/null)" in active|activating|reloading) RAN="$RAN $S";; esac
 done
@@ -196,8 +203,13 @@ again() {{
 }}
 # a connection that ends here leaves the server as it was
 trap 'again; exit 45' HUP INT TERM
-for S in $SERVICE $RUNNER; do
-  if [ "$S" = "$SERVICE" ]; then FILE="$UNIT"; else FILE="$RUNIT"; fi
+# The watch is told first that it ends: it takes the decoy files away that it put into the folders of keys, and tells the owner.
+if is_there "$WUNIT"; then
+  # drop: a watch that does not run says no goodbye
+  $AS "$BIN" alert {STOP} --root "$ROOT" </dev/null >/dev/null 2>&1 || true
+fi
+for S in $WATCH $SERVICE $RUNNER; do
+  case "$S" in "$SERVICE") FILE="$UNIT";; "$RUNNER") FILE="$RUNIT";; *) FILE="$WUNIT";; esac
   # without its file it is no service of this server, unless it still runs
   if ! is_there "$FILE"; then case "$(ctl is-active "$S" 2>/dev/null)" in inactive|failed|unknown) continue;; esac; fi
   if ! ctl disable --now "$S" >/dev/null 2>&1; then again; echo 'AZ-ERROR=stop' >&2; exit 42; fi
@@ -231,8 +243,9 @@ if [ -n "$RUNIT" ]; then
   $SUDO rm -f -- "$RUNIT" "$RUNIT.prev" "$UNIT.d/azrun.conf" "{share}"
   $SUDO rmdir -- "$UNIT.d" >/dev/null 2>&1
 fi
+$SUDO rm -f -- "$WUNIT"
 ctl daemon-reload >/dev/null 2>&1
-for S in $SERVICE $RUNNER; do ctl reset-failed "$S" >/dev/null 2>&1; done
+for S in $SERVICE $RUNNER $WATCH; do ctl reset-failed "$S" >/dev/null 2>&1; done
 if [ -z "$(others azproxy "$UNIT")" ]; then $SUDO rm -f -- "$BIN" "$BIN.prev" "$BIN.serial" "$BIN.new"; fi
 if [ -n "$RBIN" ] && [ -z "$(others azrun "$RUNIT")" ]; then
   $SUDO rm -f -- "$RBIN" "$RBIN.prev" "$RBIN.new"

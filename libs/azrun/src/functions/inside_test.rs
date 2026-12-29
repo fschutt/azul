@@ -35,3 +35,20 @@ fn the_command_line_needs_all_four_flags() {
     assert!(Args::parse(&words("--package a --program php --cache c")).is_err());
     assert!(Args::parse(&words("--package a --program php --cache c --socket s --more x")).is_err());
 }
+
+#[test]
+fn the_host_starts_again_by_the_path_of_the_program_while_the_same_file_is_there() {
+    let dir = crate::testkit::Scratch::new("again");
+    let (path, kept) = (dir.path().join("azrun"), dir.path().join("kept"));
+    fs::write(&path, "this version").unwrap();
+    // a second name for the same file, as /proc/self/exe is one
+    fs::hard_link(&path, &kept).unwrap();
+    assert_eq!(again_by(Some(path.clone()), &kept), path);
+    // an update puts the next version in its place
+    fs::write(dir.path().join("azrun.new"), "next version").unwrap();
+    fs::rename(dir.path().join("azrun.new"), &path).unwrap();
+    assert_eq!(again_by(Some(path.clone()), &kept), kept);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(again_by(Some(path), &kept), kept);
+    assert_eq!(again_by(None, &kept), kept);
+}

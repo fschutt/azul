@@ -448,6 +448,18 @@ fn a_program_that_two_proxies_share_is_not_changed() {
     assert_eq!(server.files(), before);
 }
 
+/// The unit of the watch lies beside the one of the proxy. It is no second proxy that shares the program.
+#[test]
+fn a_server_with_the_watch_on_is_updated_and_goes_back() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    for unit in [Instance::default().service(), Instance::default().watch_service()] {
+        fs::write(server.at(&unit), "").unwrap();
+    }
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(200, 200)));
+    assert_eq!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(site(200, 200)));
+}
+
 /// Finding 7: the server knows the serial it was updated to, whatever computer offers the older one.
 #[test]
 fn a_server_refuses_a_release_that_is_older_than_the_one_it_had() {

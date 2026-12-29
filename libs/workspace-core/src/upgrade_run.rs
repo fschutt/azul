@@ -501,11 +501,10 @@ echo 'AZ-STATE=changed'
 
 /// One script of an upgrade works at a time: one that was left over after a lost connection may still copy. The lock is a `flock` held by
 /// a helper that ends with this script, however the script ends (its input is a pipe only this script holds open). Both files are in
-/// memory, so a full disk does not stop it. The lock lies in a folder of root: whoever can open a file for reading can also lock it, so in a
-/// folder that others can enter any account could keep the upgrade from beginning.
+/// memory, so a full disk does not stop it. [`OPEN_LATE`] takes the same lock.
 const LOCK: &str = r#"T=$(mktemp -d -p /dev/shm 2>/dev/null || mktemp -d)
 mkfifo "$T/hold" "$T/said"
-$SUDO sh -c 'umask 077; mkdir -p /run/azlin-upgrade && chmod 0700 /run/azlin-upgrade && exec flock -E 34 -w @@LOCK_SECONDS@@ /run/azlin-upgrade/lock sh -c "echo held; exec cat >/dev/null"' < "$T/hold" > "$T/said" &
+$SUDO sh -c 'umask 077; mkdir -p @@LOCK_FOLDER@@ && chmod 0700 @@LOCK_FOLDER@@ && exec flock -E 34 -w @@LOCK_SECONDS@@ @@LOCK_FOLDER@@/lock sh -c "echo held; exec cat >/dev/null"' < "$T/hold" > "$T/said" &
 HOLDER=$!
 exec 8> "$T/hold"
 SAID=''
@@ -530,6 +529,9 @@ const ONWARD: &str = r#"if $SUDO grep -q '^ROLLBACK=1' "$STATE"; then echo 'AZ-E
 /// would be one of data the new server may have changed.
 const STILL_OLD: &str = r#"if [ "$(readlink /opt/stalwart/bin 2>/dev/null | sed 's#.*/##')" != "$OLD_RELEASE" ]; then echo 'AZ-ERROR=meanwhile' >&2; exit 37; fi
 "#;
+/// Where the lock lies: a folder of root. Whoever can open a file for reading can also lock it, so in a folder that others can enter any
+/// account could keep the upgrade from beginning, or the mail server closed.
+const LOCK_FOLDER: &str = "/run/azlin-upgrade";
 /// How long a script waits for another one of the upgrade, in seconds.
 const LOCK_SECONDS: &str = "60";
 
@@ -575,7 +577,9 @@ can_hold() {
 "#;
 
 /// Lets everybody in when the app did not come back: run by root on the server, once. The marker stays, and a person decides about the rest.
-const OPEN_LATE: &str = r#"exec 9>/run/azlin-upgrade.lock
+/// It waits for a script that works: a way back that has begun ends with the old version, and nothing is left to open then.
+const OPEN_LATE: &str = r#"(umask 077; mkdir -p @@LOCK_FOLDER@@ && chmod 0700 @@LOCK_FOLDER@@) || exit 1
+exec 9>@@LOCK_FOLDER@@/lock
 flock 9
 [ -f @@HOLD_FILE@@ ] || exit 0
 rm -f @@HOLD_FILE@@
@@ -590,8 +594,9 @@ systemctl set-property --runtime stalwart.service IPAddressDeny= IPAddressAllow=
 /// The functions that change something.
 const HELPERS: &str = r#"hold_on() {
   # whatever starts the service from now on: only this computer reaches it. The way out is there before the rule is
-  # drop: mostly there is no such timer; while one is there, systemd-run below refuses the name and the script ends
-  $SUDO systemctl stop @@OPEN_UNIT@@.timer >/dev/null 2>&1 || true
+  # one of an earlier start whose time has come waits for the lock of this script, and would open the new version as soon as it ends
+  # drop: mostly there is neither of the two; while one is there, systemd-run below refuses the name and the script ends
+  $SUDO systemctl stop @@OPEN_UNIT@@.timer @@OPEN_UNIT@@.service >/dev/null 2>&1 || true
   # drop: mostly there is no such service; while a failed one is there, systemd-run below refuses the name too
   $SUDO systemctl reset-failed @@OPEN_UNIT@@.service >/dev/null 2>&1 || true
   LATE=$(cat <<'AZLIN_LATE'
@@ -848,7 +853,7 @@ impl<'a> Upgrade<'a> {
     fn script(template: &str, values: &[(&str, &str)]) -> String {
         let open_after = OPEN_AFTER_SECS.to_string();
         // the parts first: they hold places of their own
-        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("MARKED", MARKED), ("ONWARD", ONWARD), ("STILL_OLD", STILL_OLD), ("LOOKS", LOOKS), ("CAN_HOLD", CAN_HOLD), ("HELPERS", HELPERS), ("OPEN_LATE", OPEN_LATE), ("HOLD_FILE", HOLD_FILE), ("OPEN_UNIT", OPEN_UNIT), ("OPEN_AFTER", &open_after), ("LOCK_SECONDS", LOCK_SECONDS), ("ROOM_KB", "65536"), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
+        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("MARKED", MARKED), ("ONWARD", ONWARD), ("STILL_OLD", STILL_OLD), ("LOOKS", LOOKS), ("CAN_HOLD", CAN_HOLD), ("HELPERS", HELPERS), ("OPEN_LATE", OPEN_LATE), ("HOLD_FILE", HOLD_FILE), ("OPEN_UNIT", OPEN_UNIT), ("OPEN_AFTER", &open_after), ("LOCK_FOLDER", LOCK_FOLDER), ("LOCK_SECONDS", LOCK_SECONDS), ("ROOM_KB", "65536"), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
         all.extend_from_slice(values);
         fill(template, &all)
     }

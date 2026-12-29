@@ -74,7 +74,7 @@ Prove the name with a DNS record when port 80 is not available. The hook is a pr
 azproxy cert www.example.org --acme --proxy pages --accept-terms --dns-hook ./hook.sh --dns-hook-env CF_TOKEN
 ```
 
-After a server left a network without `remove --uninstall`, make a new account key for the others:
+A server that left with `network remove` or `remove --forget` still has the account key. Make a new one for the others:
 
 ```bash
 azproxy cert www.example.org --acme --network main --accept-terms --new-account
@@ -119,7 +119,7 @@ The certificate and the key of a site are files of mode 0600 in `sites/HOST/tls/
 - The proof over HTTP needs port 80 to be open and taken by azproxy. A site needs a certificate for each exact host; a certificate for several names or a wildcard is not made.
 - A certificate from the DNS hook is a file. Run the command again before it ends.
 - Let's Encrypt gives certificates of 90 days now, 64 days from 10 February 2027 and 45 days from 16 February 2028. The server renews at a third of the lifetime that the certificate has.
-- The key of the ACME account is on every server of a network. `remove --uninstall` deletes it from a server that leaves.
+- The key of the ACME account is on every server of a network. `azproxy remove NAME` deletes it from a server that leaves.
 - A certificate you bring is not checked for a chain that leads to a root that browsers trust.
 - The connection to the directory of the authority may use a classical key exchange, because the authority takes no hybrid group. Each use is a line in the log.
 

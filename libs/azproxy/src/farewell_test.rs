@@ -63,6 +63,7 @@ struct Machine {
 
 static KEEPER: &str = r#"#!/bin/sh
 [ "$1" = version ] && exit 0
+[ "$1" = alert ] && { echo "azproxy $*" >> "@/asked"; exit 0; }
 [ -e "@/fails" ] && { echo "azproxy: the disk is full" >&2; exit 74; }
 TO=''; while [ $# -gt 0 ]; do if [ "$1" = --to ]; then TO="$2"; fi; shift; done
 if [ -z "$TO" ]; then echo 'KEEP={"sites":[]}'; exit 0; fi
@@ -80,10 +81,12 @@ impl Machine {
         ] {
             machine.write(path, text);
         }
+        machine.write("etc/systemd/system/alert-azproxy.service", &crate::alert::unit_text("/var/lib/azproxy", &Instance::default()));
         let at = machine.root();
         machine.program("usr/local/bin/azproxy", &KEEPER.replace('@', &at));
         machine.program("tools/sudo", "#!/bin/sh\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n");
         machine.program("tools/systemctl", &format!("#!/bin/sh\necho \"systemctl $*\" >> '{at}/asked'\ncase \"$1\" in is-active) echo active;; esac\n[ \"$1\" = disable ] && [ -e '{at}/no-stop' ] && exit 1\nexit 0\n"));
+        machine.program("tools/runuser", "#!/bin/sh\nshift 3\nexec \"$@\"\n");
         for name in ["userdel", "groupdel", "chown"] {
             machine.program(&format!("tools/{name}"), &format!("#!/bin/sh\necho \"{name} $*\" >> '{at}/asked'\n[ {name} = userdel ] && rm -f '{at}/users/'\"$1\"\nexit 0\n"));
         }
@@ -365,6 +368,41 @@ fn what_an_earlier_removal_kept_is_named() {
     pinned(&home, &ssh);
     let found = look(&ssh, &home, "one").unwrap();
     assert!(found.is_empty() && found.to_text().contains("is still in /var/backups/azproxy"), "{}", found.to_text());
+}
+
+/// The watch runs as the user of the proxy and with its program: it ends first, or both would stay on the server.
+#[test]
+fn the_watch_says_goodbye_and_stops_before_the_proxy_does() {
+    let machine = Machine::new();
+    let (code, said, err) = machine.run(&remove_script(&Instance::default()).unwrap());
+    assert_eq!(code, 0, "{said}{err}");
+    let asked = machine.asked();
+    let at = |line: &str| asked.lines().position(|asked| asked == line).unwrap_or_else(|| panic!("{line}: {asked}"));
+    let goodbye = at(&format!("azproxy alert stop --root {}/var/lib/azproxy", machine.root()));
+    let (watch, proxy) = (at("systemctl disable --now alert-azproxy.service"), at("systemctl disable --now azproxy.service"));
+    assert!(goodbye < watch && watch < proxy && proxy < at("userdel azproxy"), "{asked}");
+    assert!(!machine.there("etc/systemd/system/alert-azproxy.service") && !said.contains("SHARED="), "{said}");
+
+    // a service that does not stop: the watch runs again as well
+    let machine = Machine::new();
+    machine.write("no-stop", "");
+    let (code, said, err) = machine.run(&remove_script(&Instance::default()).unwrap());
+    assert_eq!(code, 42, "{said}{err}");
+    assert!(machine.there("etc/systemd/system/alert-azproxy.service") && machine.asked().contains("systemctl start alert-azproxy.service\n"), "{}", machine.asked());
+}
+
+/// An azproxy may be named "alert". Its service has another name than the watch of the default one, and stays.
+#[test]
+fn another_azproxy_that_is_named_alert_is_not_touched() {
+    let machine = Machine::new();
+    let other = Instance::new(Some("alert")).unwrap();
+    machine.write("etc/systemd/system/azproxy-alert.service", &crate::unit::unit_text("/var/lib/azproxy-alert", &other).unwrap());
+    let (code, said, err) = machine.run(&look_script(&Instance::default()).unwrap());
+    assert!(code == 0 && said.contains("HAS=watch-unit\n") && said.contains("SHARED=program\n"), "{said}{err}");
+    let (code, said, err) = machine.run(&remove_script(&Instance::default()).unwrap());
+    assert!(code == 0 && said.contains("SHARED=program\n") && !said.contains("STAYS="), "{said}{err}");
+    assert!(machine.there("etc/systemd/system/azproxy-alert.service") && machine.there("usr/local/bin/azproxy"), "{said}");
+    assert!(!machine.there("etc/systemd/system/alert-azproxy.service") && !machine.asked().contains("azproxy-alert"), "{}", machine.asked());
 }
 
 /// A disk that is mounted at the folder of the apps cannot be renamed: it is emptied, and only then the programs and the users go.
