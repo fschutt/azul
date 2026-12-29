@@ -15,7 +15,7 @@ use azul_storage::{
     lock::HeldLock,
     meta::RestoreSource,
     ops::list_all,
-    Drive, DriveError, Limit,
+    Drive, DriveError, Limit, ListRequest,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -390,6 +390,21 @@ fn check_drive(host: &Host) -> Result<()> {
     }
 }
 
+/// The folders that only an account has.
+const OF_AN_ACCOUNT: [&str; 3] = ["people/", "s/", "links/"];
+
+/// Asked where the list of the members has no first entry: `NotArrived` when a part of an account lies there. Example: the folder of the account is a synced
+/// one, and is still being copied to this computer. An account that is made now would get into the way of the one that arrives.
+pub(crate) fn check_empty(drive: &dyn Drive) -> Result<()> {
+    for folder in OF_AN_ACCOUNT {
+        let page = drive.list(&ListRequest::recursive(folder).with_max_keys(1).refreshed())?;
+        if !page.objects.is_empty() || page.next.is_some() {
+            return Err(DriveError::NotArrived { key: crate::people::key_of(0), what: "the list of the members of this account" });
+        }
+    }
+    Ok(())
+}
+
 /// Changes what this device has seen, one process at a time.
 fn change_seen(host: &Host, change: impl FnOnce(&mut Seen)) -> Result<()> {
     let _held = host.keyring.hold(&entry_of(&host.service)).map_err(keyring)?;
@@ -483,7 +498,7 @@ impl Service {
     /// # Errors
     ///
     /// `Locked` when the drive holds an account this device has not joined, `Corrupt` when it does
-    /// not hold the account this device knows, and what the drive or the keyring says.
+    /// not hold the account this device knows, `NotArrived` when only a part of an account is there yet, and what the drive or the keyring says.
     pub fn connect(host: Host, login: &str) -> Result<Service> {
         check_name(login)?;
         check_drive(&host)?;
@@ -496,11 +511,17 @@ impl Service {
         let copies = known.as_ref().filter(|stored| !stored.account.is_empty()).map(|stored| kept(&host, stored)).transpose()?;
         let people = People::load(host.drive.as_ref(), copies.unwrap_or_default())?;
         match (known, people) {
-            (None, None) => Service::found(host, login, None),
+            (None, None) => {
+                check_empty(host.drive.as_ref())?;
+                Service::found(host, login, None)
+            }
             (None, Some(_)) => Err(DriveError::Locked { drive: host.service }),
             // A first connection stopped between the keyring and the account. Its keys opened
             // nothing yet, unless the account is the one they made.
-            (Some(stored), None) if stored.account.is_empty() => Service::found(host, login, Some(stored)),
+            (Some(stored), None) if stored.account.is_empty() => {
+                check_empty(host.drive.as_ref())?;
+                Service::found(host, login, Some(stored))
+            }
             (Some(mut stored), Some(people)) if stored.account.is_empty() => {
                 let keys = SecretKeys::from_stored(&stored.keys)?;
                 if people.founder != keys.id {
@@ -711,12 +732,15 @@ impl Service {
     /// # Errors
     ///
     /// `InvalidConfig` for a text that is no code, `Denied` for a code that was used, has expired or
-    /// is of another account, `Conflict` when this device is in an account of this service already.
+    /// is of another account, `Conflict` when this device is in an account of this service already, `NotArrived` when only a part of the account is there yet.
     pub fn join(host: Host, code: &str) -> Result<Service> {
         let (its_account, invite) = opened_code(code)?;
         check_drive(&host)?;
         let _held = hold_connect(&host)?;
-        let mut people = People::load(host.drive.as_ref(), Kept::default())?.ok_or_else(|| missing("the account"))?;
+        let Some(mut people) = People::load(host.drive.as_ref(), Kept::default())? else {
+            check_empty(host.drive.as_ref())?;
+            return Err(missing("the account"));
+        };
         if hex(people.account.as_bytes()) != its_account {
             return Err(denied("this code is of another account"));
         }

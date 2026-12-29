@@ -169,6 +169,7 @@ pub mod oauth_clients;
 pub mod one_program;
 pub mod options;
 pub mod qr;
+pub mod said;
 pub mod sample;
 pub mod settings;
 pub mod shared_endpoint;

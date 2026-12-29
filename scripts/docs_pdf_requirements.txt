@@ -1,0 +1,4 @@
+# What scripts/docs_to_pdf.sh installs to merge the pages into one PDF. pip refuses a file with another sum.
+# pypdf 7.3.1 is of 2026-12-08 (BSD-3-Clause), typing_extensions 4.16.0 of 2026-07-02 (PSF-2.0; pypdf takes it for Python 3.10).
+pypdf==7.3.1 --hash=sha256:2068a8b29c28e498eb1c1fe531c53ef8f9be323252cb42fb9b3d1d3190ea91c3
+typing_extensions==4.16.0 ; python_version < "3.11" --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8

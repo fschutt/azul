@@ -280,19 +280,17 @@ pub fn missing_epochs(
 
 /// The blocks a secret may be sealed to (RCONTROL17 RC1): `(id, box_pubkey)` of each row of
 /// `rows` one of `signers` signed, and the ids of the others. `signers`: the generations that
-/// count now; none for a database before generations, where no row is signed yet and every row
-/// counts (as on the nodes).
+/// count now.
 pub fn sealable_blocks(
     rows: &[(Block, RowSig)],
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
 ) -> (Vec<(i64, String)>, Vec<i64>) {
     let (mut ok, mut refused) = (Vec::new(), Vec::new());
     for (b, sig) in rows {
-        match signers {
-            Some(masters) if !azlin_proto::rowsig::block_signed(masters, b, sig) => {
-                refused.push(b.id)
-            }
-            _ => ok.push((b.id, b.box_pubkey.clone())),
+        if azlin_proto::rowsig::block_signed(signers, b, sig) {
+            ok.push((b.id, b.box_pubkey.clone()));
+        } else {
+            refused.push(b.id);
         }
     }
     (ok, refused)
@@ -304,17 +302,11 @@ pub fn sealable_blocks(
 pub fn sealable_nodes(
     rows: &[(Node, RowSig)],
     blocks: &[i64],
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
 ) -> (Vec<(i64, String)>, Vec<i64>) {
     let (mut ok, mut refused) = (Vec::new(), Vec::new());
     for (n, sig) in rows {
-        let counts = match signers {
-            Some(masters) => {
-                blocks.contains(&n.block_id) && azlin_proto::rowsig::node_signed(masters, n, sig)
-            }
-            None => true,
-        };
-        if counts {
+        if blocks.contains(&n.block_id) && azlin_proto::rowsig::node_signed(signers, n, sig) {
             ok.push((n.id, n.box_pubkey.clone()));
         } else {
             refused.push(n.id);
@@ -339,7 +331,7 @@ async fn blocks_signed<H: HttpPost>(db: &Client<H>) -> Result<Vec<(Block, RowSig
 pub async fn seal_epochs<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
     now: i64,
 ) -> Result<(usize, Vec<i64>), String> {
     let (blocks, refused) = sealable_blocks(&blocks_signed(db).await?, signers);
@@ -375,7 +367,7 @@ pub async fn renew_node_tokens<H: HttpPost, P: HttpPost>(
     db: &Client<H>,
     http: &P,
     p: &TursoPlatform,
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
     now: i64,
 ) -> Result<Renewal, String> {
     use azlin_proto::control::rows::{row_node, row_sig};
@@ -440,7 +432,7 @@ pub async fn renew_export_tokens<H: HttpPost, P: HttpPost>(
     db: &Client<H>,
     http: &P,
     p: &TursoPlatform,
-    signers: Option<&[MasterKey]>,
+    signers: &[MasterKey],
     now: i64,
 ) -> Result<Renewal, String> {
     use azlin_proto::control::rows::{row_node, row_sig};
@@ -1283,20 +1275,16 @@ mod tests {
             signed_block(3, "k3", Some(&theirs)),
             swapped,
         ];
-        let (ok, refused) = sealable_blocks(&rows, Some(std::slice::from_ref(&ours)));
+        let (ok, refused) = sealable_blocks(&rows, std::slice::from_ref(&ours));
         assert_eq!(ok, vec![(1, "k1".to_string())]);
         assert_eq!(
             refused,
             vec![2, 3, 4],
             "unsigned, another master's, its key swapped"
         );
-        let (all, none) = sealable_blocks(&rows, None);
-        assert_eq!(
-            all.len(),
-            4,
-            "before generations every row counts, as on the nodes"
-        );
-        assert!(none.is_empty());
+        let (none, refused) = sealable_blocks(&rows, &[]);
+        assert!(none.is_empty(), "without a master no row counts: {none:?}");
+        assert_eq!(refused.len(), 4);
     }
 
     #[test]
@@ -1311,15 +1299,15 @@ mod tests {
             swapped,
             signed_node(5, 2, "k5", Some(&ours)),
         ];
-        let (ok, refused) = sealable_nodes(&rows, &[1], Some(std::slice::from_ref(&ours)));
+        let (ok, refused) = sealable_nodes(&rows, &[1], std::slice::from_ref(&ours));
         assert_eq!(ok, vec![(1, "k1".to_string())]);
         assert_eq!(
             refused,
             vec![2, 3, 4, 5],
             "node 5's block is not one that counts"
         );
-        let (all, _) = sealable_nodes(&rows, &[], None);
-        assert_eq!(all.len(), 5, "before generations every row counts");
+        let (none, _) = sealable_nodes(&rows, &[1, 2], &[]);
+        assert!(none.is_empty(), "without a master no row counts: {none:?}");
     }
 
     /// A database answering from `answers`, and every statement it was sent.
@@ -1381,7 +1369,7 @@ mod tests {
         ]);
         let api = Platform::new(MINTED, 200);
         let now = 1_791_590_400;
-        let done = ready(renew_node_tokens(&db, &api, &platform(), Some(&[m]), now)).unwrap();
+        let done = ready(renew_node_tokens(&db, &api, &platform(), &[m], now)).unwrap();
         assert_eq!(done.renewed, vec![1]);
         assert_eq!(done.refused, vec![2], "the planted row gets nothing");
         assert_eq!(api.asked.lock().unwrap().len(), 1, "one mint, for node 1");
@@ -1424,7 +1412,7 @@ mod tests {
             ));
             let first = azlin_proto::rowsig::Signer {
                 master: &m,
-                counts: None,
+                counts: std::slice::from_ref(&m),
             };
             ready(azlin_proto::rowsig::update_node(&client, first, 1, 1, |_| {})).unwrap();
             if fenced {
@@ -1436,7 +1424,7 @@ mod tests {
                 &client,
                 &api,
                 &platform(),
-                Some(std::slice::from_ref(&m)),
+                std::slice::from_ref(&m),
                 now,
             ))
             .unwrap();
@@ -1464,7 +1452,7 @@ mod tests {
         ]);
         let api = Platform::new(MINTED, 200);
         let now = 1_791_590_400;
-        let done = ready(renew_node_tokens(&db, &api, &platform(), Some(&[m]), now)).unwrap();
+        let done = ready(renew_node_tokens(&db, &api, &platform(), &[m], now)).unwrap();
         assert_eq!(done.renewed, vec![2], "node 2 renewed after node 1 failed");
         assert_eq!(done.failed.len(), 1, "{:?}", done.failed);
         assert_eq!(done.failed[0].0, 1);

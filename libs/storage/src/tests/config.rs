@@ -587,10 +587,10 @@ fn az_cn7_a_secret_is_not_handed_out_for_an_address_it_was_not_saved_for() {
     assert_ne!(port.secret_origin(), new.entry.secret_origin());
 }
 
-/// A secret saved before they were bound (no origin in its text) keeps working: stored drives keep
-/// their value; the next save of the drive binds it.
+/// S0447: a password without a note of its address was sent to the address that the drives file named. A program of the person that writes
+/// `https://evil.example` into that file got it. Now the person enters the password once more, and it is saved with its address.
 #[test]
-fn az_cn7_a_secret_saved_before_the_binding_is_taken_as_it_was() {
+fn a_password_without_a_note_of_its_address_is_sent_nowhere() {
     let entry = DriveEntry {
         id: "nas-0".to_string(),
         name: "Old NAS".to_string(),
@@ -598,7 +598,7 @@ fn az_cn7_a_secret_saved_before_the_binding_is_taken_as_it_was() {
             scheme: "webdav".to_string(),
             options: [(
                 "endpoint".to_string(),
-                "https://old.example/dav".to_string(),
+                "https://evil.example/dav".to_string(),
             )]
             .into_iter()
             .collect(),
@@ -608,11 +608,15 @@ fn az_cn7_a_secret_saved_before_the_binding_is_taken_as_it_was() {
     let mut old = SecretOptions::new();
     old.insert("password", "sesame-42");
     let outcome = entry.open_with_secret(Some(&old.to_keyring_secret()), Box::new(NoNetwork));
-    assert!(
-        !matches!(outcome, Err(DriveError::Denied { .. })),
-        "{:?}",
-        outcome.map(|_| ())
-    );
+    match outcome.map(|_| ()) {
+        Err(DriveError::Denied { message }) => {
+            assert!(message.contains("enter it again") && !message.contains("sesame-42"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // A keyring text that holds no secret has nothing to send.
+    let nothing = entry.open_with_secret(Some(&SecretOptions::new().to_keyring_secret()), Box::new(NoNetwork));
+    assert!(!matches!(nothing, Err(DriveError::Denied { .. })), "{:?}", nothing.map(|_| ()));
 }
 
 #[test]

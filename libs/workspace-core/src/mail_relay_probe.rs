@@ -114,7 +114,8 @@ fn build(host: &str, port: u16, mode: ProbeMode, login: Option<(&str, &str)>) ->
 }
 
 /// The body of the script. The words of every line it prints are in [`parse_probe`].
-const BODY: &str = r#"out() { printf 'AZ-RELAY=%s\n' "$1"; }
+const BODY: &str = r#"umask 077
+out() { printf 'AZ-RELAY=%s\n' "$1"; }
 out started
 ALL=""
 reply() {

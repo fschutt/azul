@@ -81,7 +81,7 @@ use crate::{
     names::Named,
     older::not_arrived,
     people::{People, PeopleOp},
-    places::{Kept, LOOKED_AT_MAX},
+    places::{numbers, Kept, BLOCK, LOOKED_AT_MAX},
     service::Inner,
     space::{commitment, Ready, Space},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, now, random, read, seal, unb64, unhex, unseal, Result},
@@ -135,6 +135,9 @@ const SEARCH_AGAIN: Duration = Duration::from_secs(60);
 const TOGETHER: u64 = 8;
 /// How long what was read of the lists is good for one more line.
 const FRESH: Duration = Duration::from_secs(4);
+/// How many lines a device remembers the files of, and how often it looks whether these files are still the same.
+const FILES_MAX: usize = 1_000;
+const LOOK_OVER: Duration = Duration::from_secs(60);
 
 /// What somebody may do in a document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -255,8 +258,37 @@ pub(crate) fn key_in(space: &[u8; 16], folder: &[u8; 16], file: &[u8]) -> Option
     Some(serde_json::from_slice::<GuestsBody>(raw).ok()?.key.id(space, folder))
 }
 
-/// The two signed lists as somebody read them: how many entries, and the newest one of each. A device keeps it beside what it made of
-/// the document's lines, to see the next time whether the lists are still those.
+/// The file of a line, as this device has read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LineFile {
+    hash: Hash32,
+    /// A hash of the tag that the drive gave this file. `None`: it is not known, and the next look over the files reads this one.
+    tag: Option<[u8; 8]>,
+}
+
+impl LineFile {
+    const LEN: usize = 48;
+
+    /// The hash of what lies at the place of a line; zeros for something that is larger than any line.
+    fn hash_of(bytes: &std::result::Result<Vec<u8>, ()>) -> Hash32 {
+        bytes.as_ref().map_or(Hash32::ZERO, |b| file_hash(b))
+    }
+
+    fn encode(&self, number: u64) -> Vec<u8> {
+        // (No tag is eight zeros: a tag with that hash is read once more, and nothing else.)
+        [&number.to_le_bytes()[..], self.hash.as_bytes(), &self.tag.unwrap_or_default()].concat()
+    }
+
+    fn decode(bytes: &[u8]) -> Option<(u64, LineFile)> {
+        let (number, rest) = bytes.split_first_chunk::<8>()?;
+        let (hash, tag) = rest.split_first_chunk::<32>()?;
+        let tag: [u8; 8] = tag.try_into().ok()?;
+        Some((u64::from_le_bytes(*number), LineFile { hash: Hash32::from_bytes(*hash), tag: Some(tag).filter(|tag| *tag != [0; 8]) }))
+    }
+}
+
+/// What a device has read a document with: how many entries the two signed lists had, the newest one of each, and the files of the last lines. The device
+/// keeps it beside what it made of the lines, to see the next time whether all of it is still there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lists {
     state: State,
@@ -264,6 +296,7 @@ pub struct Lists {
     chain: Hash32,
     /// The keys that lines name and that were not found: these lines are read again when their key comes.
     lacks: BTreeSet<KeyName>,
+    files: BTreeMap<u64, LineFile>,
 }
 
 impl Lists {
@@ -273,6 +306,8 @@ impl Lists {
         let mut out = [numbers.as_flattened(), self.people.as_bytes(), self.chain.as_bytes()].concat();
         out.push(u8::try_from(self.lacks.len()).unwrap_or(u8::MAX));
         out.extend(self.lacks.iter().take(usize::from(u8::MAX)).flat_map(KeyName::bytes));
+        out.extend(u16::try_from(self.files.len()).unwrap_or(u16::MAX).to_le_bytes());
+        out.extend(self.files.iter().take(usize::from(u16::MAX)).flat_map(|(number, file)| file.encode(*number)));
         out
     }
 
@@ -287,7 +322,10 @@ impl Lists {
         let (names, rest) = rest.split_at_checked(usize::from(*count) * KeyName::LEN)?;
         let state = State { people: u64::from_le_bytes(*people), chain: u64::from_le_bytes(*chain) };
         let lacks = names.chunks(KeyName::LEN).map(KeyName::of_bytes).collect::<Option<_>>()?;
-        Some((Lists { state, people: Hash32::from_bytes(*people_head), chain: Hash32::from_bytes(*chain_head), lacks }, rest))
+        let (count, rest) = rest.split_first_chunk::<2>()?;
+        let (files, rest) = rest.split_at_checked(usize::from(u16::from_le_bytes(*count)) * LineFile::LEN)?;
+        let files = files.chunks(LineFile::LEN).map(LineFile::decode).collect::<Option<_>>()?;
+        Some((Lists { state, people: Hash32::from_bytes(*people_head), chain: Hash32::from_bytes(*chain_head), lacks, files }, rest))
     }
 }
 
@@ -409,6 +447,14 @@ pub struct DocumentLinkInfo {
     pub id: String,
     pub right: Right,
     pub until: u64,
+}
+
+/// What lies behind a line that was read here.
+enum Behind {
+    /// These files.
+    Files(Vec<std::result::Result<Vec<u8>, ()>>),
+    /// The line itself is another one now ([`Document::exchanges`]).
+    Exchanged,
 }
 
 /// What a line names and is not there.
@@ -565,8 +611,13 @@ pub struct Document {
     reached: Option<(u64, State)>,
     /// How often what was read by the lists of before is to be read again ([`Document::histories`]).
     histories: u64,
-    /// The hashes of the last files of lines that were read.
-    files: BTreeMap<u64, Hash32>,
+    /// How often that was because of a line ([`Document::exchanges`]).
+    exchanges: u64,
+    /// The last files of lines that were read.
+    files: BTreeMap<u64, LineFile>,
+    /// The tags of the files of lines at the last look over them, and when that was.
+    tags: BTreeMap<u64, [u8; 8]>,
+    looked_over: Option<Instant>,
     /// The line of this device that the drive gave no answer to, and its number. It may be there, or come while the request is
     /// still on its way.
     unclear: Option<(u64, Vec<u8>)>,
@@ -580,6 +631,10 @@ impl std::fmt::Debug for Document {
 
 fn file_hash(bytes: &[u8]) -> Hash32 {
     hash32(FILE_HASH, &[bytes])
+}
+
+fn short_hash(text: &str) -> [u8; 8] {
+    blake3_256(text.as_bytes()).first_chunk::<8>().copied().unwrap_or_default()
 }
 
 /// A signed file: the length of what is signed, that, and the signature.
@@ -711,7 +766,10 @@ impl Document {
             ends: BTreeMap::new(),
             reached: None,
             histories: 0,
+            exchanges: 0,
             files: BTreeMap::new(),
+            tags: BTreeMap::new(),
+            looked_over: None,
             unclear: None,
         })
     }
@@ -761,25 +819,38 @@ impl Document {
     pub fn lists(&self) -> Option<Lists> {
         let state = self.state();
         let (people, chain) = (self.people.head_as_of(state.people)?, self.chain.head_as_of(state.chain)?);
-        Some(Lists { state, people, chain, lacks: self.lacks.clone() })
+        Some(Lists { state, people, chain, lacks: self.lacks.clone(), files: self.files.clone() })
     }
 
-    /// Whether the lists are those of `lists`, with what was added since: then the keys that were looked for are looked for on. `false`: one of them was
-    /// exchanged for another history, and the numbers in what was read then mean something else.
+    /// Whether the lists are those of `lists`, with what was added since: then the keys that were looked for are looked for on, and the next
+    /// [`Document::refresh`] looks whether the lines are still those. `false`: one of the lists was exchanged for another history, and the numbers in what
+    /// was read then mean something else.
     #[must_use]
     pub fn goes_on_from(&mut self, lists: &Lists) -> bool {
         let goes_on = self.people.head_as_of(lists.state.people) == Some(lists.people) && self.chain.head_as_of(lists.state.chain) == Some(lists.chain);
         if goes_on {
             self.lacks.extend(&lists.lacks);
+            self.files.extend(&lists.files);
+            self.looked_over = None;
         }
         goes_on
     }
 
-    /// Another number than before: the lines are to be read again from the first one. One of the lists was exchanged for another history, or the key of
-    /// lines that had been passed over is here now.
+    /// Another number than before: the lines are to be read again from the first one. One of the lists was exchanged for another history, or a line for
+    /// another one, or the key of lines that had been passed over is here now.
     #[must_use]
     pub fn histories(&self) -> u64 {
         self.histories
+    }
+
+    /// Another number than before: the lines are to be read again because another file lies at the place of a line that was read here.
+    ///
+    /// Example: Anna and Ben share a folder that a program copies between their computers. Both type without a network, and both write the line 5. When
+    /// the folders come together one of the two files stays, say Ben's. Anna's computer has read its own line 5. The line 6 names the file of Ben, so
+    /// without this Anna's computer would pass over the line 6 and all that follow it, and nobody would ever see what Anna typed.
+    #[must_use]
+    pub fn exchanges(&self) -> u64 {
+        self.exchanges
     }
 
     /// How many entries the two logs have, as far as they were read.
@@ -901,6 +972,7 @@ impl Document {
         if self.is_sharing() && !self.links().is_empty() {
             unless_waiting(self.hand_out())?;
         }
+        self.look_over()?;
         self.refreshed = Some(Instant::now());
         Ok(before != (self.state(), self.newest_key(), self.histories))
     }
@@ -1589,20 +1661,82 @@ impl Document {
         if number == 0 {
             return Ok(Some(Hash32::ZERO));
         }
-        if let Some(hash) = self.files.get(&number) {
-            return Ok(Some(*hash));
+        if let Some(file) = self.files.get(&number) {
+            return Ok(Some(file.hash));
         }
         let bytes = read_or_big(self.drive.as_ref(), &self.line_at(number), LINE_LIMIT)?;
         Ok(bytes.map(|bytes| self.note_file(number, &bytes)))
     }
 
     fn note_file(&mut self, number: u64, bytes: &std::result::Result<Vec<u8>, ()>) -> Hash32 {
-        let hash = bytes.as_ref().map_or(Hash32::ZERO, |b| file_hash(b));
-        self.files.insert(number, hash);
-        while self.files.len() > 1_000 {
+        let hash = LineFile::hash_of(bytes);
+        // The tag is from before these bytes were read. When the file was exchanged in between, the next look sees another tag and reads it again.
+        self.files.insert(number, LineFile { hash, tag: self.tags.get(&number).copied() });
+        while self.files.len() > FILES_MAX {
             self.files.pop_first();
         }
         hash
+    }
+
+    /// Another file lies at the place of a line than this device has read there: everything is read again.
+    fn note_exchange(&mut self) {
+        self.files.clear();
+        self.tags.clear();
+        (self.reached, self.whole, self.looked_over) = (None, false, None);
+        self.histories += 1;
+        self.exchanges += 1;
+    }
+
+    /// A line that was read here is not there any more. That is an error and no shorter document: what this device has read is newer than what lies there,
+    /// and nothing is written behind a hole. A program that copies the folder can also take a file away for a moment.
+    fn missing_line(&self, number: u64) -> DriveError {
+        corrupt("a document", format!("its line {number} was read here before and is missing now"))
+    }
+
+    /// Looks now and then whether the files of the lines that were read here are still the same ([`Document::exchanges`]). (The program of a guest does not:
+    /// the folder is on another device. It asks for the last line only.)
+    fn look_over(&mut self) -> Result<()> {
+        if matches!(self.me, Me::Guest { .. }) || self.looked_over.is_some_and(|at| at.elapsed() < LOOK_OVER) {
+            return Ok(());
+        }
+        let folder = self.at("l/");
+        let blocks = match (self.files.first_key_value(), self.files.last_key_value()) {
+            (Some((first, _)), Some((last, _))) => (first / BLOCK..=last / BLOCK + 1).map(|block| format!("{folder}{block:09}")).collect(),
+            _ => vec![folder.clone()],
+        };
+        let mut tags = BTreeMap::new();
+        for prefix in blocks {
+            let there = numbers(self.drive.as_ref(), &folder, &prefix, 1, |number| self.line_at(number))?;
+            tags.extend(there.into_iter().filter_map(|there| Some((there.number, short_hash(&there.tag?)))));
+        }
+        let is_known = |(number, file): &(&u64, &LineFile)| file.tag.is_some() && file.tag.as_ref() == tags.get(*number);
+        let others: Vec<u64> = self.files.iter().filter(|one| !is_known(one)).map(|(number, _)| *number).collect();
+        for some in others.chunks(TOGETHER as usize) {
+            for (number, bytes) in some.iter().zip(self.fetch_all(some)) {
+                let bytes = bytes?.ok_or_else(|| self.missing_line(*number))?;
+                match self.files.get_mut(number) {
+                    Some(file) if file.hash == LineFile::hash_of(&bytes) => file.tag = tags.get(number).copied(),
+                    _ => {
+                        self.note_exchange();
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        (self.tags, self.looked_over) = (tags, Some(Instant::now()));
+        Ok(())
+    }
+
+    /// These files, all at once.
+    fn fetch_all(&self, numbers: &[u64]) -> Vec<Result<Option<std::result::Result<Vec<u8>, ()>>>> {
+        let get = |number: u64| read_or_big(self.drive.as_ref(), &self.line_at(number), LINE_LIMIT);
+        if let [one] = numbers {
+            return vec![get(*one)];
+        }
+        std::thread::scope(|scope| {
+            let all: Vec<_> = numbers.iter().map(|n| scope.spawn(move || get(*n))).collect();
+            all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(DriveError::Io("a reader stopped".into())))).collect()
+        })
     }
 
     /// The lines from the number `from` on, at most `most`. Fewer than `most`: these are all.
@@ -1611,6 +1745,9 @@ impl Document {
     ///
     /// The drive cannot be read; there is no line before `from`; a line is missing in the middle; `Conflict` while
     /// the next line waits for a member ([`Document::settle`]); `NotArrived` while its key is still on its way.
+    ///
+    /// No lines, and [`Document::is_cut_short`]: another line lies there now than was read here before `from`. [`Document::histories`] says that everything
+    /// is to be read again.
     pub fn read(&mut self, from: u64, most: usize) -> Result<Vec<DocumentLine>> {
         let from = from.max(1);
         (self.waited, self.cut_short) = (false, false);
@@ -1621,7 +1758,11 @@ impl Document {
         let mut out: Vec<DocumentLine> = Vec::new();
         let mut at_once = 2.min(most as u64);
         while out.len() < most {
-            let files = self.fetch(from + out.len() as u64, at_once)?;
+            let files = if out.is_empty() { self.fetch_behind(from, at_once)? } else { Behind::Files(self.fetch(from + out.len() as u64, at_once)?) };
+            let Behind::Files(files) = files else {
+                self.cut_short = true;
+                return Ok(Vec::new());
+            };
             let whole = files.len() as u64 == at_once;
             for bytes in files {
                 let number = from + out.len() as u64;
@@ -1649,7 +1790,7 @@ impl Document {
         Ok(out)
     }
 
-    /// Whether the last [`Document::read`] ended before a line that cannot be judged yet, and not at the end.
+    /// Whether the last [`Document::read`] ended before a line that cannot be judged yet, or because the lines before are other ones now, and not at the end.
     #[must_use]
     pub fn is_cut_short(&self) -> bool {
         self.cut_short
@@ -1685,17 +1826,26 @@ impl Document {
         ours && self.right_now(&body.by) >= Some(Right::Comment) && self.verify(&body.by, LINE_DOMAIN, raw, sig)
     }
 
+    /// [`Document::fetch`], and at the same time the line before them: it has to be the one that was read here.
+    fn fetch_behind(&mut self, from: u64, count: u64) -> Result<Behind> {
+        let Some((last, seen)) = from.checked_sub(1).and_then(|last| Some((last, self.files.get(&last)?.hash))) else {
+            return self.fetch(from, count).map(Behind::Files);
+        };
+        let (there, files) = std::thread::scope(|scope| {
+            let there = scope.spawn(|| read_or_big(self.drive.as_ref(), &self.line_at(last), LINE_LIMIT));
+            let files = self.fetch(from, count);
+            (there.join().unwrap_or_else(|_| Err(DriveError::Io("a reader stopped".into()))), files)
+        });
+        if LineFile::hash_of(&there?.ok_or_else(|| self.missing_line(last))?) == seen {
+            return files.map(Behind::Files);
+        }
+        self.note_exchange();
+        Ok(Behind::Exchanged)
+    }
+
     /// The files of the lines from `from` on, until one is missing, `count` at once. A hole among them is an error.
     fn fetch(&self, from: u64, count: u64) -> Result<Vec<std::result::Result<Vec<u8>, ()>>> {
-        let get = |number: u64| read_or_big(self.drive.as_ref(), &self.line_at(number), LINE_LIMIT);
-        let answers: Vec<Result<Option<std::result::Result<Vec<u8>, ()>>>> = if count <= 1 {
-            vec![get(from)]
-        } else {
-            std::thread::scope(|scope| {
-                let all: Vec<_> = (from..from + count).map(|n| scope.spawn(move || get(n))).collect();
-                all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(DriveError::Io("a reader stopped".into())))).collect()
-            })
-        };
+        let answers = self.fetch_all(&(from..from + count.max(1)).collect::<Vec<_>>());
         let mut out = Vec::new();
         let mut answers = (from..).zip(answers);
         for (_, answer) in answers.by_ref() {
@@ -1729,7 +1879,8 @@ impl Document {
     /// # Errors
     ///
     /// `Denied` for somebody who may not comment, and while the document waits for a new key; `NotArrived` while that key is still on its way; what the
-    /// drive says. A line whose answer was lost may be there all the same: the next [`Document::read`] knows.
+    /// drive says. A line whose answer was lost may be there all the same: the next [`Document::read`] knows. `Conflict` when another line lies there now
+    /// than was read here ([`Document::exchanges`]): `text` was written behind that one, and is written anew when everything was read again.
     pub fn add(&mut self, known: u64, text: &[u8]) -> Result<u64> {
         if text.len() > DOCUMENT_LINE_MAX {
             return Err(invalid(format!("a line has at most {DOCUMENT_LINE_MAX} bytes, this one has {}", text.len())));
@@ -1753,7 +1904,9 @@ impl Document {
             let mut prev = self.hash_of_line(known)?.ok_or_else(|| corrupt("a document", "its last lines are gone"))?;
             // (Two at once: that also shows a hole. While many write, the one who asks least often gets the place.)
             loop {
-                let files = self.fetch(known + 1, 2)?;
+                let Behind::Files(files) = self.fetch_behind(known + 1, 2)? else {
+                    return Err(conflict("the document (another line lies there now than was read here, so it is read again)"));
+                };
                 let more = files.len() == 2;
                 for bytes in files {
                     // A line that waits is settled first: what stands behind it must not depend on what it turns out to be.
@@ -1829,6 +1982,10 @@ impl Document {
         }
         // Nobody lets this device wait: its lists were read a moment ago.
         self.waited = true;
+        // The files of now count, and not what was read here once: the guest has read the line before this one a moment ago.
+        match self.fetch_behind(number, 1)? {
+            Behind::Files(_) | Behind::Exchanged => {}
+        }
         let Some(prev) = self.hash_of_line(number - 1)? else { return Ok(false) };
         let Judged::Line(line) = self.judge(number, prev, &Ok(bytes.to_vec()))? else { return Ok(false) };
         Ok(line.said.is_some_and(|said| said.by == *by))

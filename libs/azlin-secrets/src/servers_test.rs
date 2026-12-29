@@ -113,7 +113,9 @@ pub(crate) fn everything(secrets: &Secrets, store: &str) {
     assert_eq!(secrets.get(store, &org, "TOKEN").err(), not_found);
     assert_eq!(secrets.delete_secret(store, &org, "TOKEN").err(), not_found);
     assert_eq!(value(secrets, store, &repo, "TOKEN").1, "repo-value");
-    assert_eq!(secrets.put(store, &org, "TOKEN", "again"), Ok(1));
+    // on a server whose rows this machine remembers the numbers go on, so no old row fits the new version
+    let again = secrets.put(store, &org, "TOKEN", "again").expect("put");
+    assert_eq!(value(secrets, store, &org, "TOKEN"), (again, "again".into()));
 }
 
 /// Runs a competing write just before the first write it is asked for.

@@ -381,7 +381,7 @@ fn the_name_of_a_branch_is_one_argument_of_git() {
     assert_eq!(plan_switch(tmp.path(), &hostile, &Limits::default()), Ok(SwitchPlan::Clean));
 
     let words = crate::ui_git::switch_to(&hostile);
-    let run = crate::command_line::direct(String::from("git"), words, tmp.path());
+    let run = crate::command_line::direct(String::from("git"), words, tmp.path(), crate::command_line::Platform::this());
     assert_eq!((run.program.as_str(), run.args.last()), ("git", Some(&hostile)), "no shell, and the name as it is");
     git(tmp.path(), &run.args.iter().map(String::as_str).collect::<Vec<_>>());
     assert_eq!(git(tmp.path(), &["branch", "--show-current"]), hostile);

@@ -40,7 +40,7 @@ pub mod platform;
 pub mod services;
 pub mod telemetry;
 
-pub use e2e::{E2eSettings, SHOT_DIR_VAR};
+pub use e2e::{E2eSettings, Scenarios, SHOT_DIR_VAR};
 pub use platform::PlatformEnv;
 pub use render::{PaintSwitches, RenderSettings};
 pub use services::ServiceSettings;
@@ -104,6 +104,14 @@ impl LayoutSettings {
             telemetry: TelemetrySettings::from_lookup(env),
             services: ServiceSettings::from_lookup(env),
         }
+    }
+
+    /// These settings for a host whose scenarios are its own: the steps may open files and folders, read keys and call the app's commands
+    /// ([`Scenarios::Own`]).
+    #[must_use]
+    pub fn for_own_scenarios(mut self) -> Self {
+        self.e2e.scenarios = Scenarios::Own;
+        self
     }
 }
 

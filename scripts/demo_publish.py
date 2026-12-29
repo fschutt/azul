@@ -9,7 +9,7 @@
 same names from scripts/demo_apps.toml): a desktop program as <Name>-<os>[.exe].tar.gz (Linux: with the desktop file, the metainfo and the
 icons in share/; macOS: the .app the build job made, with the unquarantine.sh and README the page's "developer cannot be verified" note
 refers to; an app that offers on-device AI (`local_ai` in the manifest) with the runtime library of its platform next to the program,
-taken from --runtime, and on macOS inside the .app already), a phone file as it is,
+taken from --runtime, and on macOS inside the .app already), a phone file as it is (an Android file only with the signature of our release key),
 plus companion.json when AzCompanion's files are there, and release-assets.json listing everything with its
 sha256 and size. Nothing is uploaded here: the publish job of demos.yml runs `gh release upload` on --out, and
 only when the run was asked to publish.
@@ -39,11 +39,13 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "ci"))
+sys.path.insert(0, str(HERE / "android"))
 import app_bundle  # noqa: E402  (the desktop file and the icons of a Linux app)
 import app_icons  # noqa: E402
 import app_meta  # noqa: E402
 import check_localai_bundle  # noqa: E402  (where the runtime library of the on-device AI lives in a bundle)
 import demo_apps  # noqa: E402
+import release_sign  # noqa: E402  (who signed an APK, and the certificate of our release key)
 import speech_engine  # noqa: E402  (the speech engine beside the apps that ship it)
 
 UNQUARANTINE = """#!/bin/bash
@@ -251,6 +253,30 @@ def companion_json(files, manifest, version, sha):
     }
 
 
+def not_ours(path):
+    """Why nobody may download an Android file, None when everybody may. A phone takes an update from whoever signed the installed app. The
+    key of a build for trying stands in the repository, so with it everybody could sign an "update" of our app that reads its data. What is
+    offered carries the certificate of our release key, and no other."""
+    try:
+        signers = release_sign.signers(path.read_bytes())
+        ours = release_sign.pinned()
+    except release_sign.SignError as e:
+        return str(e)
+    if ours is None:
+        return "there is no release key for Android yet"
+    return None if signers == {ours} else "not signed with our release key"
+
+
+def offered(files):
+    """`files` without the Android files that nobody may download, and one line on stderr that names those."""
+    refused = {name: not_ours(path) for name, (_, col, path) in files.items() if col.startswith("android")}
+    refused = {name: why for name, why in refused.items() if why}
+    if refused:
+        print("demo_publish: NOT published, scripts/android/release_sign.py has to sign them first: "
+              + ", ".join(f"{name} ({why})" for name, why in sorted(refused.items())), file=sys.stderr)
+    return {name: file for name, file in files.items() if name not in refused}
+
+
 def assemble(in_dir, out_dir, version, sha, consume=False, runtime_dir=None, speech_dir=None):
     """The release assets of the files of a run, in `out_dir`. `consume`: the input of a file is gone when its asset is made (a desktop
     binary is deleted after it was packed, a phone file is moved), so the publish job never holds the run twice on its disk: 34 apps are
@@ -259,7 +285,7 @@ def assemble(in_dir, out_dir, version, sha, consume=False, runtime_dir=None, spe
     AI; the phone files carry the library already (they were built with it). `speech_dir`: the folder of the speech engine
     (scripts/speech_engine.py fetch), packed beside every desktop app that ships it."""
     manifest = demo_apps.load()
-    files = staged_files(in_dir, manifest)
+    files = offered(staged_files(in_dir, manifest))
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     comp = companion_json(files, manifest, version, sha)     # reads the phone files, so before any of them is moved
@@ -356,7 +382,7 @@ def main(argv):
             print(f"  {x['size']:>12}  {x['name']}")
         return 0
     manifest = demo_apps.load()
-    comp = companion_json(staged_files(args.in_dir, manifest), manifest, args.version, args.sha)
+    comp = companion_json(offered(staged_files(args.in_dir, manifest)), manifest, args.version, args.sha)
     if comp is None:
         print("demo_publish: no AzCompanion file in the run, no companion.json", file=sys.stderr)
         return 1

@@ -66,7 +66,8 @@ use azul_termkit::{
 use crate::{
     actions::{self, Action},
     browse::{self, Place},
-    command_line::{self, direct, invocation, needs_terminal, resolve_cd, shell_line, CdTarget, Invocation, Platform, ShellLine},
+    command_line::{self, direct, invocation, needs_terminal, resolve_cd, shell_line, starts_git, CdTarget, Invocation, Platform, ShellLine},
+    git_start::{Start, Words},
     look::themed,
     ui_git, with_state, DriveState, HOME_ID,
 };
@@ -147,7 +148,8 @@ pub(crate) struct Run {
     pub interrupted: bool,
 }
 
-/// A program that ended with `exit` and left `output` on its screen (lines end in `\n`): what a saved scene shows again. No program runs.
+/// A program that ended with `exit` and left `output` on its screen (lines end in `\n`): what a saved scene shows again, and what `/status`
+/// answers. No program runs.
 #[must_use]
 pub(crate) fn recorded_run(line: &str, cwd: PathBuf, output: &str, exit: Option<i32>) -> Run {
     let screen = output.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -158,6 +160,14 @@ pub(crate) fn recorded_run(line: &str, cwd: PathBuf, output: &str, exit: Option<
         state: RunState::Ended(exit),
         interrupted: false,
     }
+}
+
+/// Shows `output` as the answer to `line`. No program ran.
+pub(crate) fn show_answer(s: &mut DriveState, line: &str, cwd: PathBuf, output: &str) {
+    let bar = &mut s.command_bar;
+    bar.run = Some(recorded_run(line, cwd, output, Some(0)));
+    bar.output_open = true;
+    bar.notice = None;
 }
 
 /// A sentence over the line, and whether "Open in Terminal" goes with it.
@@ -266,9 +276,9 @@ fn folder_to_run_in(s: &mut DriveState) -> Option<PathBuf> {
     Some(cwd)
 }
 
-/// Runs the line that the person typed (or chose, for a micro-action) in the open folder's shell. One program at a time; a full-screen one is refused
-/// with "Open in Terminal". What we put together ourselves runs with [`run_program`].
-pub(crate) fn run_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, line: &str) {
+/// Runs `line` in the open folder's shell: what the person typed, or a line of ours without a value. One program at a time; a full-screen one is refused
+/// with "Open in Terminal". A line with git waits until a worker thread has looked at the folder ([`crate::git_start::may_start`]).
+pub(crate) fn run_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, line: &str, words: Words) {
     let Some(cwd) = folder_to_run_in(s) else { return };
     if let Some(program) = needs_terminal(line) {
         println!("AZDRIVE_CLI_FULL_SCREEN {program}");
@@ -280,31 +290,48 @@ pub(crate) fn run_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState
         });
         return;
     }
-    let shell = if cfg!(windows) {
-        std::env::var("COMSPEC").ok()
+    let start = Start::Line(line.to_string(), words);
+    if starts_git(line) {
+        ui_git::request_start(info, app, s, cwd, start);
     } else {
-        std::env::var("SHELL").ok()
-    };
-    start(info, app, s, line, invocation(line, &cwd, shell.as_deref(), Platform::this()));
+        begin(info, app, s, start, cwd);
+    }
 }
 
-/// Runs the program `name` with these arguments in the open folder. No shell reads them, so an argument may hold a name that somebody else chose.
-pub(crate) fn run_program(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, name: &str, args: Vec<String>) {
+/// Runs git with these words in the open folder, after the same look at the folder. No shell reads them.
+pub(crate) fn run_git(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, words: Vec<String>) {
     let Some(cwd) = folder_to_run_in(s) else { return };
-    // an app that is started from the Finder has a PATH without Homebrew
-    let program = match azlin_run_program::find(name, Places::PathAndUsual) {
-        Ok(path) => path.display().to_string(),
-        Err(why) => {
-            let detail = match why {
-                NotFound::Nowhere => format!("{name} is not on this computer"),
-                NotFound::NeedsDeveloperTools => format!("{name} comes with the command line tools of Apple, and they are not installed"),
-            };
-            say(s, Phrase::new("azdrive-cli-spawn-failed").arg("detail", detail).into());
-            return;
+    ui_git::request_start(info, app, s, cwd, Start::Git(words));
+}
+
+/// Begins `what` in `cwd`, after [`run_line`] or [`run_git`] had no objection.
+pub(crate) fn begin(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, what: Start, cwd: PathBuf) {
+    if s.command_bar.running() {
+        say(s, Text::key("azdrive-cli-busy"));
+        return;
+    }
+    match what {
+        Start::Line(line, _) => {
+            let shell = std::env::var(if cfg!(windows) { "COMSPEC" } else { "SHELL" }).ok();
+            start(info, app, s, &line, invocation(&line, &cwd, shell.as_deref(), Platform::this()));
         }
-    };
-    let line = format!("{name} {}", args.join(" "));
-    start(info, app, s, &line, direct(program, args, &cwd));
+        Start::Git(words) => {
+            // an app that is started from the Finder has a PATH without Homebrew
+            let git = match azlin_run_program::find("git", Places::PathAndUsual) {
+                Ok(path) => path.display().to_string(),
+                Err(why) => {
+                    let detail = match why {
+                        NotFound::Nowhere => "git is not on this computer",
+                        NotFound::NeedsDeveloperTools => "git comes with the command line tools of Apple, and they are not installed",
+                    };
+                    say(s, Phrase::new("azdrive-cli-spawn-failed").arg("detail", detail).into());
+                    return;
+                }
+            };
+            let line = format!("git {}", words.join(" "));
+            start(info, app, s, &line, direct(git, words, &cwd, Platform::this()));
+        }
+    }
 }
 
 /// Starts `run` in the bar's terminal. `line` is what the head of the output shows.
@@ -406,7 +433,7 @@ pub(crate) fn go_command(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
 pub(crate) fn shell_command(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, text: &str) {
     match shell_line(text) {
         ShellLine::ChangeFolder(target) => change_folder(info, app, s, &target),
-        ShellLine::Run(line) => run_line(info, app, s, &line),
+        ShellLine::Run(line) => run_line(info, app, s, &line, Words::Typed),
     }
 }
 

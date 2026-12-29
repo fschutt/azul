@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use azlin_proto::args;
-use azlin_proto::control::Block;
+use azlin_proto::control::{Block, Node};
 use azlin_proto::hrana::Stmt;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
@@ -26,6 +26,7 @@ use super::keychain;
 use super::out::{self, Action, Progress};
 use super::providers::Api;
 use super::secrets;
+use super::signed::Signed;
 use azinit::util::now;
 
 /// The names the environment's certificate covers: the wildcard for every block and node name
@@ -90,7 +91,7 @@ impl CertSigner {
 /// `box_pubkey`, signed at the block's next version (RC25).
 pub fn seal_rows(
     signer: &CertSigner,
-    blocks: &[Block],
+    blocks: &[Signed<Block>],
     chain_pem: &str,
     key_pem: &str,
     not_after: i64,
@@ -212,7 +213,7 @@ pub fn import_command(cert: &Path, key: &Path) -> String {
 /// signed at its next version, the domain signed too (RC25).
 pub fn seal_domain_rows(
     signer: &CertSigner,
-    blocks: &[Block],
+    blocks: &[Signed<Block>],
     domain: &str,
     chain_pem: &str,
     key_pem: &str,
@@ -258,7 +259,12 @@ fn first_der(pem: &str) -> Option<Vec<u8>> {
 
 /// The state of every block's certificate at `now` (`rows`: block id -> chain PEM; `own`: the
 /// blocks [`served_by_own`] found).
-pub fn states(blocks: &[Block], rows: &[(i64, String)], own: &[i64], now: i64) -> Vec<CertState> {
+pub fn states(
+    blocks: &[Signed<Block>],
+    rows: &[(i64, String)],
+    own: &[i64],
+    now: i64,
+) -> Vec<CertState> {
     blocks
         .iter()
         .map(|b| {
@@ -316,7 +322,7 @@ pub fn reseal_rows(
     key_sealed: &str,
     source_key: &azlin_proto::keys::BoxKey,
     not_after: i64,
-    targets: &[Block],
+    targets: &[Signed<Block>],
 ) -> anyhow::Result<Vec<Stmt>> {
     let key = source_key
         .unseal_b64(key_sealed)
@@ -326,7 +332,7 @@ pub fn reseal_rows(
 }
 
 /// Every block with its `tls_certs` chain (none: no row).
-async fn current(ctl: &Ctl) -> anyhow::Result<(Vec<Block>, Vec<(i64, String)>)> {
+async fn current(ctl: &Ctl) -> anyhow::Result<(Vec<Signed<Block>>, Vec<(i64, String)>)> {
     let blocks = ctl.blocks().await?;
     let rows = ctl
         .rows("select block_id, cert_pem from tls_certs", vec![])
@@ -416,7 +422,7 @@ pub struct NodeCertState {
 /// Each node's own certificate (`certs`: node id and `not_after`) and its renewal (`orders`:
 /// node id, phase, transient attempts, error) at `now`.
 pub fn node_states(
-    nodes: &[azlin_proto::control::Node],
+    nodes: &[Signed<Node>],
     certs: &[(i64, i64)],
     orders: &[(i64, String, i64, Option<String>)],
     now: i64,
@@ -819,7 +825,7 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
     let mut spread: Vec<String> = Vec::new();
     if let (true, Some((source, targets))) = (o.only_when_due, spread_plan(&st)) {
         let src = &blocks[source];
-        let to: Vec<Block> = targets.iter().map(|i| blocks[*i].clone()).collect();
+        let to: Vec<Signed<Block>> = targets.iter().map(|i| blocks[*i].clone()).collect();
         spread = to.iter().map(|b| b.name.clone()).collect();
         a.steps.push(format!(
             "{}'s certificate to {} (its key resealed; no new order)",
@@ -1356,8 +1362,8 @@ mod tests {
 
     use super::*;
 
-    fn block(id: i64, key: &BoxKey) -> Block {
-        Block {
+    fn block(id: i64, key: &BoxKey) -> Signed<Block> {
+        Signed::for_test(Block {
             id,
             name: format!("b{id}"),
             endpoint: format!("https://b{id}.s3-trial.azlin.io"),
@@ -1366,7 +1372,7 @@ mod tests {
             m: 0,
             created_at: 0,
             backend: "local".into(),
-        }
+        })
     }
 
     fn text(v: &Value) -> String {
@@ -1562,8 +1568,8 @@ mod tests {
         assert!(late[0].due, "60 of 90 days are over");
     }
 
-    fn node_row(id: i64, name: &str) -> azlin_proto::control::Node {
-        azlin_proto::control::Node {
+    fn node_row(id: i64, name: &str) -> Signed<azlin_proto::control::Node> {
+        Signed::for_test(azlin_proto::control::Node {
             id,
             block_id: 1,
             slot: 0,
@@ -1580,7 +1586,7 @@ mod tests {
             site: None,
             profile: None,
             datacenter: None,
-        }
+        })
     }
 
     #[test]
@@ -1592,8 +1598,15 @@ mod tests {
         let (k1, k2, k3) = (BoxKey::generate(), BoxKey::generate(), BoxKey::generate());
         let blocks = vec![block(1, &k1), block(2, &k2), block(3, &k3)];
         // b1's two nodes serve their own for two months, n3 of b2 has none yet, b3 has no node
-        let mut nodes = vec![node_row(1, "n1"), node_row(2, "n2"), node_row(3, "n3")];
-        nodes[2].block_id = 2;
+        let third = Node {
+            block_id: 2,
+            ..(*node_row(3, "n3")).clone()
+        };
+        let nodes = vec![
+            node_row(1, "n1"),
+            node_row(2, "n2"),
+            Signed::for_test(third),
+        ];
         let certs = vec![(1, now + 60 * day), (2, now + 60 * day)];
         let own = node_states(&nodes, &certs, &[], now);
         let served = served_by_own(&own, &domains, domain, now);

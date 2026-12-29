@@ -10,6 +10,7 @@
 //! The kit lists the commands as the user types and runs the one chosen through [`ACTIONS`]: the number of a command in
 //! [`COMMANDS`] is its place in that table, so the two cannot drift apart. The window turns an [`Outcome`] into work.
 
+use azlin_foreign_folder::start::IN_A_TERMINAL;
 use azul_appkit::command_bar_rules::{Args, Command};
 
 use crate::actions::{Action, Toggle};
@@ -23,7 +24,7 @@ pub(crate) enum BarAction {
     Go,
     /// `/sh <line>`.
     Shell,
-    /// `/status`: git's short status.
+    /// `/status`: how the folder stands, its sync and its repository.
     Status,
     /// `/log`: the last commits as a graph.
     Log,
@@ -46,8 +47,12 @@ pub(crate) enum BarAction {
 pub(crate) enum Outcome {
     /// An action of the window.
     Do(Action),
-    /// A line for the shell, run as if typed (same folder, same rules).
+    /// How the folder stands. AzDrive reads it, and no program starts.
+    ShowStatus,
+    /// A line for the shell that AzDrive wrote.
     Run(String),
+    /// A line for the shell with what the person typed after `/git`.
+    Git(String),
     /// The quick switcher opens with this filter typed.
     OpenSwitcher(String),
     /// The output pane empties.
@@ -68,15 +73,10 @@ pub(crate) fn outcome(action: &BarAction, args: &str) -> Outcome {
         BarAction::Do(action) => Outcome::Do(action.clone()),
         BarAction::Go => Outcome::Go(args.to_string()),
         BarAction::Shell => Outcome::Shell(args.to_string()),
-        BarAction::Status => Outcome::Run(String::from("git status --short --branch")),
-        BarAction::Log => Outcome::Run(String::from("git log --oneline --graph --decorate -n 30")),
-        BarAction::Git => {
-            if args.is_empty() {
-                Outcome::Run(String::from("git status"))
-            } else {
-                Outcome::Run(format!("git {args}"))
-            }
-        }
+        BarAction::Status => Outcome::ShowStatus,
+        BarAction::Log => Outcome::Run(format!("{IN_A_TERMINAL} log --oneline --graph --decorate -n 30")),
+        BarAction::Git if args.is_empty() => Outcome::ShowStatus,
+        BarAction::Git => Outcome::Git(format!("{IN_A_TERMINAL} {args}")),
         BarAction::Switch => Outcome::OpenSwitcher(args.to_string()),
         BarAction::Clear => Outcome::ClearOutput,
         BarAction::Terminal => Outcome::OpenTerminal,

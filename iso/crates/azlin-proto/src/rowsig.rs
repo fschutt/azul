@@ -960,8 +960,8 @@ pub const CAS_TRIES: usize = 5;
 #[derive(Clone, Copy)]
 pub struct Signer<'a> {
     pub master: &'a MasterKey,
-    /// None: a database before generations, whose rows carry no signature yet.
-    pub counts: Option<&'a [MasterKey]>,
+    /// The generations whose signature counts; with none of them no row is signed again.
+    pub counts: &'a [MasterKey],
 }
 
 /// A generation that takes only rows it signed itself.
@@ -969,7 +969,7 @@ impl<'a> From<&'a MasterKey> for Signer<'a> {
     fn from(master: &'a MasterKey) -> Signer<'a> {
         Signer {
             master,
-            counts: Some(std::slice::from_ref(master)),
+            counts: std::slice::from_ref(master),
         }
     }
 }
@@ -978,14 +978,14 @@ impl<'a> From<&'a MasterKey> for Signer<'a> {
 #[derive(Clone)]
 pub struct SignerKeys {
     pub master: MasterKey,
-    pub counts: Option<Vec<MasterKey>>,
+    pub counts: Vec<MasterKey>,
 }
 
 impl SignerKeys {
     pub fn signer(&self) -> Signer<'_> {
         Signer {
             master: &self.master,
-            counts: self.counts.as_deref(),
+            counts: &self.counts,
         }
     }
 }
@@ -1114,10 +1114,7 @@ pub async fn update_share_grant_with<'a, H: HttpPost>(
         };
         let (mut g, version) = (crate::control::rows::row_share_grant(r), r.i64("version"));
         let sig = r.opt_str("sig");
-        if by
-            .counts
-            .is_some_and(|m| !signed_by_any(m, &share_grant_msg(&g, version), sig.as_deref()))
-        {
+        if !signed_by_any(by.counts, &share_grant_msg(&g, version), sig.as_deref()) {
             return Err(not_ours(&format!("share grant {id}")));
         }
         change(&mut g);
@@ -1323,7 +1320,7 @@ pub async fn update_bucket_with<'a, H: HttpPost>(
         let Some(row) = read_bucket(db, name).await? else {
             return Ok(BucketWrite::NoBucket);
         };
-        if by.counts.is_some_and(|m| !row.signed_by(m)) {
+        if !row.signed_by(by.counts) {
             return Err(not_ours(&format!("bucket {name}")));
         }
         let (bucket, stmt) = row.change(by.master, &change)?;
@@ -1358,10 +1355,7 @@ pub async fn update_node<'a, H: HttpPost>(
             return Ok(false);
         };
         let (mut n, version) = (row_node(r), r.i64("version"));
-        if by
-            .counts
-            .is_some_and(|m| !node_signed(m, &n, &crate::control::rows::row_sig(r)))
-        {
+        if !node_signed(by.counts, &n, &crate::control::rows::row_sig(r)) {
             return Err(not_ours(&format!("node {}", n.name)));
         }
         change(&mut n);
@@ -1440,10 +1434,7 @@ pub async fn update_node_with<'a, H: HttpPost>(
             return Ok(NodeWrite::NoNode);
         };
         let (mut n, version) = (row_node(r), r.i64("version"));
-        if by
-            .counts
-            .is_some_and(|m| !node_signed(m, &n, &crate::control::rows::row_sig(r)))
-        {
+        if !node_signed(by.counts, &n, &crate::control::rows::row_sig(r)) {
             return Err(not_ours(&format!("node {}", n.name)));
         }
         change(&mut n);
@@ -1458,6 +1449,55 @@ pub async fn update_node_with<'a, H: HttpPost>(
         }
     }
     Err(conflict(&format!("node {id}")))
+}
+
+/// A new `nodes` row, signed at `version`. It goes in with its signature in one statement: no row of
+/// ours is ever in the table without one, so a row without one is somebody else's. The number `n.id`
+/// is part of what is signed, so the caller picks it.
+pub fn node_insert(master: &MasterKey, n: &Node, version: i64) -> Stmt {
+    let sig = master.sign_row(&node_msg(n, version));
+    Stmt::new(
+        "insert into nodes(id, block_id, slot, name, sign_pubkey, mesh_id, box_pubkey, cluster_addr, public_url, ipv4, ipv6, desired_release, site, profile, datacenter, created_at, version, sig) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        args![
+            n.id,
+            n.block_id,
+            n.slot,
+            n.name.clone(),
+            n.sign_pubkey.clone(),
+            n.mesh_id.clone(),
+            n.box_pubkey.clone(),
+            n.cluster_addr.clone(),
+            n.public_url.clone(),
+            n.ipv4.clone(),
+            n.ipv6.clone(),
+            n.desired_release.clone(),
+            n.site.clone(),
+            n.profile.clone(),
+            n.datacenter.clone(),
+            n.created_at,
+            version,
+            sig
+        ],
+    )
+}
+
+/// A new `blocks` row with its signature, as [`node_insert`].
+pub fn block_insert(master: &MasterKey, b: &Block) -> Stmt {
+    let sig = master.sign_row(&block_msg(b));
+    Stmt::new(
+        "insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at, sig) values(?,?,?,?,?,?,?,?,?)",
+        args![
+            b.id,
+            b.name.clone(),
+            b.endpoint.clone(),
+            b.box_pubkey.clone(),
+            b.k,
+            b.m,
+            b.backend.clone(),
+            b.created_at,
+            sig
+        ],
+    )
 }
 
 /// Signs the `blocks` row of `b` (blocks never change after `block create`): the signature is over
@@ -1514,6 +1554,13 @@ pub const NODE_REMOVED: &str = "node_removed:";
 /// reads it on: whoever can write the database and deletes the word before that keeps it from that node.
 pub fn node_removed_stmt(master: &MasterKey, id: i64, now: UnixSecs<OperatorClock>) -> Stmt {
     config_stmt(master, &format!("{NODE_REMOVED}{id}"), "removed", 0, now.get())
+}
+
+/// The number of the node that a `node_config` row calls removed ([`node_removed_stmt`]), when one of
+/// `pins` signed the row.
+pub fn removed_by_pins(pins: &[crate::master::Pin], key: &str, value: &str, sig: &RowSig) -> Option<i64> {
+    let id = key.strip_prefix(NODE_REMOVED)?.parse().ok()?;
+    signed_by_pins(pins, &config_msg(key, value, sig.version), sig).then_some(id)
 }
 
 /// A new `revocations` row, signed.
@@ -1749,15 +1796,24 @@ pub fn bucket_signed(masters: &[MasterKey], b: &Bucket, sig: &RowSig) -> bool {
     signed_by_any(masters, &bucket_msg(b, sig.version), sig.sig.as_deref())
 }
 
-/// [`node_signed`] with the generations' public keys alone: what checks a row without the
-/// masters themselves.
-pub fn node_signed_by_pins(pins: &[crate::master::Pin], n: &Node, sig: &RowSig) -> bool {
+/// Whether `sig` is the signature of `msg` by one of the generations whose public keys are `pins`.
+fn signed_by_pins(pins: &[crate::master::Pin], msg: &[u8], sig: &RowSig) -> bool {
     let Some(s) = sig.sig.as_deref().filter(|s| !s.is_empty()) else {
         return false;
     };
-    let msg = node_msg(n, sig.version);
     pins.iter()
-        .any(|p| crate::keys::ed::verify_b64(&p.pubkey, &msg, s).is_ok())
+        .any(|p| crate::keys::ed::verify_b64(&p.pubkey, msg, s).is_ok())
+}
+
+/// [`node_signed`] with the generations' public keys alone: what checks a row without the
+/// masters themselves.
+pub fn node_signed_by_pins(pins: &[crate::master::Pin], n: &Node, sig: &RowSig) -> bool {
+    signed_by_pins(pins, &node_msg(n, sig.version), sig)
+}
+
+/// [`block_signed`] with the generations' public keys alone.
+pub fn block_signed_by_pins(pins: &[crate::master::Pin], b: &Block, sig: &RowSig) -> bool {
+    signed_by_pins(pins, &block_msg(b), sig)
 }
 
 /// Signs again, with `master`, every row a node trusts that one of `held` signed (the first
@@ -2319,6 +2375,44 @@ pub struct Remaced {
 /// held master signed is read as set (a writer's, the strictest reading).
 pub const DRIVE_MAC_REQUIRED_KEY: &str = "drive_mac_required";
 
+/// Whether a drive ever had a recovery key. The rows of `recovery_keys` cannot say it: whoever can
+/// write the database deletes them, and a drive without a key takes its first one on the token of a
+/// device alone. The drive's own row says it, under its MAC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryKeys {
+    /// It never had one: its first key takes a device's token and no signature.
+    NeverHad,
+    /// It had one, so there is at least one still (the last one cannot be removed).
+    HasHad,
+}
+
+impl RecoveryKeys {
+    /// The column that holds it.
+    const COLUMN: &'static str = "had_recovery_key";
+
+    /// As `drives.had_recovery_key` holds it.
+    #[must_use]
+    pub fn stored(self) -> i64 {
+        match self {
+            RecoveryKeys::NeverHad => 0,
+            RecoveryKeys::HasHad => 1,
+        }
+    }
+
+    /// What `drives.had_recovery_key` holds.
+    fn of(r: &Row<'_>) -> Result<RecoveryKeys, crate::hrana::ColumnError> {
+        match r.int(Self::COLUMN)? {
+            0 => Ok(RecoveryKeys::NeverHad),
+            1 => Ok(RecoveryKeys::HasHad),
+            _ => Err(crate::hrana::ColumnError::Type {
+                col: Self::COLUMN.into(),
+                want: "0 or 1",
+                found: "another number",
+            }),
+        }
+    }
+}
+
 /// The fields of a `drives` row its MAC covers: who it is (the id and the bucket it names) and what
 /// the token server decides with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2331,21 +2425,27 @@ pub struct DriveFields {
     pub status: String,
     /// Paid until (a day start, D37, which the token server stamps); none while there is none.
     pub period_until: Option<crate::units::UnixSecs<crate::units::WorkerClock>>,
+    /// Whether it ever had a recovery key.
+    pub recovery_keys: RecoveryKeys,
 }
 
 /// What a drive row's MAC covers: its table, [`DriveFields`] and the version it is at. A writer can
 /// neither move a lapsed drive's period out nor make it active, nor change its tier or quota, nor
-/// point it at another bucket.
+/// point it at another bucket, nor make a drive with recovery keys look like one that never had any.
 pub fn drive_msg(d: &DriveFields, version: i64) -> Vec<u8> {
-    Msg::new("drives.entitlement")
+    let msg = Msg::new("drives.entitlement")
         .text(&d.id)
         .text(&d.bucket)
         .text(&d.tier)
         .int(i64::try_from(d.quota_bytes.get()).unwrap_or(i64::MAX))
         .text(&d.status)
         .opt_int(d.period_until.map(|t| t.get()))
-        .int(version)
-        .bytes()
+        .int(version);
+    // a drive that never had a key adds nothing: the rows from before the column keep their MACs
+    match d.recovery_keys {
+        RecoveryKeys::NeverHad => msg.bytes(),
+        RecoveryKeys::HasHad => msg.text(RecoveryKeys::COLUMN).bytes(),
+    }
 }
 
 /// What a drive row's MAC says of it.
@@ -2406,6 +2506,12 @@ impl DriveRow {
                     r.opt_int("period_until")?.map(crate::units::UnixSecs::new)
                 } else {
                     None
+                },
+                // a database from before the column: a drive whose MAC says otherwise does not verify
+                recovery_keys: if present(RecoveryKeys::COLUMN) {
+                    RecoveryKeys::of(r)?
+                } else {
+                    RecoveryKeys::NeverHad
                 },
             },
             version: if present("version") {
@@ -4103,6 +4209,7 @@ mod tests {
             quota_bytes: crate::units::ByteSize::new(1 << 40),
             status: status.into(),
             period_until: until.map(crate::units::UnixSecs::new),
+            recovery_keys: RecoveryKeys::HasHad,
         }
     }
 
@@ -4125,7 +4232,7 @@ mod tests {
         let signed = row(&d, 3, Some(&m));
         assert_eq!(signed.trust(&held), DriveTrust::Signed);
         type Tamper = fn(&mut DriveFields);
-        let tamper: [(&str, Tamper); 7] = [
+        let tamper: [(&str, Tamper); 8] = [
             ("id", |d| d.id = "d_other".into()),
             ("bucket", |d| d.bucket = "d-other".into()),
             ("tier", |d| d.tier = "10TB".into()),
@@ -4137,6 +4244,9 @@ mod tests {
                 d.period_until = Some(crate::units::UnixSecs::new(T0 + 400 * 86_400))
             }),
             ("period_until (none)", |d| d.period_until = None),
+            ("recovery_keys", |d| {
+                d.recovery_keys = RecoveryKeys::NeverHad
+            }),
         ];
         for (field, change) in tamper {
             let mut forged = signed.clone();
@@ -4215,11 +4325,16 @@ mod tests {
         );
         assert_eq!(args[n - 2], &crate::hrana::Value::Text("d_abc".into()));
         assert_eq!(
-            args[n - 4],
+            args[n - 3],
+            &crate::hrana::Value::Integer(1),
+            "whether it had a recovery key is written with the rest"
+        );
+        assert_eq!(
+            args[n - 5],
             &crate::hrana::Value::Integer(8),
             "written at the next version"
         );
-        let crate::hrana::Value::Text(mac) = args[n - 3] else {
+        let crate::hrana::Value::Text(mac) = args[n - 4] else {
             panic!("no MAC: {args:?}")
         };
         assert!(mac_ok(

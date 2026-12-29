@@ -75,6 +75,19 @@ impl AppSettings {
         self
     }
 
+    /// These settings for an app that asks for the debug server `server` in its own config: whose scenarios it runs.
+    ///
+    /// - The scenario of `AZ_E2E` is the person's own, they named the file.
+    /// - An app that wants a key for its server (`AzBuilder`) is a tool of a person, who also runs the tests of projects that others made.
+    /// - Every other app talks to the developer who started it with `AZ_DEBUG`.
+    #[must_use]
+    pub fn for_server(mut self, server: &azul_core::resources::RemoteControlConfig) -> Self {
+        if self.shell.e2e_script.is_some() || !server.require_key {
+            self.layout = self.layout.for_own_scenarios();
+        }
+        self
+    }
+
     /// Installs `azul-css` and `azul-core` environment settings globally (first install wins).
     ///
     /// Called by `App::create` before the first log record, or first thing in child test processes.

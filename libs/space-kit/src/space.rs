@@ -954,7 +954,7 @@ impl Space {
         let (open, missing) = self.keep_key(&mut live, role)?;
         self.note_seen(&mut live, role)?;
         let people = self.svc.people()?;
-        self.look_again((people.next, live.chain.next));
+        self.look_again((people.next, live.chain.judging()));
         let outside = live.chain.known_outside(&people).map(Waits::Outside);
         let waits = missing.map(Waits::OlderKeys).or(outside).or(open.behind.then_some(Waits::Unfinished));
         let index_key = if open.behind { open.older.known().first().unwrap_or(&open.key) } else { &open.key }.clone();
@@ -1713,6 +1713,16 @@ impl Space {
             })?;
         }
         Ok(())
+    }
+
+    /// Says that the uploads `boxes` are in the space, or were refused. None of them is taken in again, whoever puts it back.
+    pub(crate) fn sign_taken_in(&self, boxes: &[String]) -> Result<()> {
+        boxes.chunks(NOTED_MAX).try_for_each(|some| {
+            self.sign_in(&mut self.lock(), |chain, _| {
+                let new: Vec<String> = some.iter().filter(|at| !chain.is_taken_in(at)).cloned().collect();
+                Ok((!new.is_empty()).then_some(ChainOp::TakenIn { boxes: new }))
+            })
+        })
     }
 
     /// Appends what `make` answers to the chain; `None` appends nothing.

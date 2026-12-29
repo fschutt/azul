@@ -333,6 +333,22 @@ fn the_dialog_says_what_can_be_done_in_every_state() {
     has(&shown(&of_scene(None, None, Some(&[]))).1, "No links");
 }
 
+/// S0033: another member writes a record "offer.pdf" whose link leads to a page of theirs. The person copies it and sends it to a customer.
+#[test]
+fn a_link_that_another_member_wrote_for_another_page_cannot_be_copied() {
+    let _words = crate::l10n::in_english();
+    let offer = crate::scene::SceneLink { path: "offer.pdf".into(), files: 1, ends: 1_798_000_000, password: false, since: String::new() };
+    for false_page in ["https://open-azlin.example/#m=x", "https://open.azlin.io@evil.example/#m=x", "http://evil.example/#m=x", "open", ""] {
+        let mut mine = of_scene(None, None, Some(&[offer.clone(), offer.clone()]));
+        let View::Mine(Some(links)) = &mut mine.view else { panic!("the list") };
+        links[0].url = Zeroizing::new(false_page.to_string());
+        let (_, texts) = shown(&mine);
+        assert_eq!(texts.iter().filter(|text| *text == "Copy link").count(), 1, "{false_page}: only the second is the person's");
+        assert!(texts.iter().any(|text| text.contains("Leads to another page")), "{false_page}: {texts:?}");
+        assert_eq!(texts.iter().filter(|text| *text == "Stop").count(), 2, "it can still be ended");
+    }
+}
+
 #[test]
 fn a_folder_ends_in_a_slash_and_a_link_is_called_after_its_file() {
     let link = |paths: &[&str]| MyLink {

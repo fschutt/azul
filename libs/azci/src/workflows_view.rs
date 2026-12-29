@@ -714,21 +714,28 @@ pub enum Program {
     NotInstalled,
 }
 
-/// Looks for azci beside this program (its package brings the azci of its own version), then where the install script puts it, then on the
-/// `PATH`.
+/// Looks for azci beside this program (its package brings the azci of its own version), then where the install script puts it, then where a package manager
+/// does. `PATH` is not asked: the `bin` of a checkout can stand in it, for example `~/src/theirs/bin`, and an `azci` in there is a program of its author.
 #[must_use]
 pub fn program() -> Program {
     let own = std::env::current_exe().and_then(fs::canonicalize).ok();
     program_in(own.as_deref().and_then(Path::parent), &|name| std::env::var_os(name))
 }
 
+/// The folders of Homebrew and of the packages of a system.
+#[cfg(not(windows))]
+static OF_PACKAGES: [&str; 4] = ["/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin", "/usr/bin"];
+
 fn program_in(package: Option<&Path>, variable: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Program {
     let name = format!("azci{}", std::env::consts::EXE_SUFFIX);
     let below = |base: &str, folder: &str| variable(base).map(|base| PathBuf::from(base).join(folder));
     let installed = if cfg!(windows) { below("LOCALAPPDATA", "Programs/azlin") } else { below("HOME", ".local/bin") };
-    let path = variable("PATH").unwrap_or_default();
+    #[cfg(windows)]
+    let managed = [below("USERPROFILE", "scoop/shims"), below("ProgramData", "chocolatey/bin")].into_iter().flatten();
+    #[cfg(not(windows))]
+    let managed = OF_PACKAGES.iter().map(PathBuf::from);
     let installed = variable("AZLIN_INSTALL_DIR").map(PathBuf::from).into_iter().chain(installed);
-    let mut places = package.map(Path::to_path_buf).into_iter().chain(installed).chain(std::env::split_paths(&path));
+    let mut places = package.map(Path::to_path_buf).into_iter().chain(installed).chain(managed);
     // a place that is not named in full is another one in every folder
     places.find_map(|folder| Some(folder.join(&name)).filter(|file| folder.is_absolute() && is_program(file))).map_or(Program::NotInstalled, Program::At)
 }

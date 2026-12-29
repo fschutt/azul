@@ -4,9 +4,9 @@
 //! separately**: the rockspec only ships the Lua glue file (`azul.lua`),
 //! which runs unchanged under LuaJIT (built-in `ffi`) and under PUC Lua
 //! with the `cffi-lua` rock (see `lang_lua/mod.rs`). Users must place the
-//! prebuilt native library somewhere `ffi.load("azul")` can find it
-//! (system library path, `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, `PATH`,
-//! or alongside the executable).
+//! prebuilt native library where `azul.lua` looks for it: next to it, in
+//! the folder that `AZ_LIB_DIR` names, or in a folder of the system
+//! (`LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, `PATH`).
 
 /// Generate the contents of `azul-<version>-1.rockspec` as a String.
 ///
@@ -34,9 +34,9 @@ pub fn generate_rockspec(version: &str) -> String {
 -- loads.
 --
 -- The native shared library (libazul.so / .dylib / azul.dll) must be
--- obtained separately and placed where `ffi.load("azul")` can locate it
--- (system library path, LD_LIBRARY_PATH on Linux, DYLD_LIBRARY_PATH on
--- macOS, or PATH on Windows).
+-- obtained separately and placed next to azul.lua, in the folder that
+-- AZ_LIB_DIR names, or in a folder of the system (LD_LIBRARY_PATH on Linux,
+-- DYLD_LIBRARY_PATH on macOS, PATH on Windows).
 
 package = "azul"
 version = "{version}-1"

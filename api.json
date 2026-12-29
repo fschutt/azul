@@ -18262,6 +18262,39 @@
                         ],
                         "repr": "C"
                     },
+                    "HttpReach": {
+                        "doc": [
+                            "Which servers a request may reach (`HttpRequestConfig::reach`)."
+                        ],
+                        "priority": 20.0,
+                        "external": "azul_layout::http::HttpReach",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Anywhere": {
+                                    "doc": [
+                                        "Every server, also one on this computer or in the network at home."
+                                    ]
+                                },
+                                "PublicInternet": {
+                                    "doc": [
+                                        "Servers on the public internet only.",
+                                        "",
+                                        "- For an address that somebody else wrote (a picture in a mail, a link in a message): loopback, private, link-local and reserved addresses are refused with `HttpError::ConnectionFailed`.",
+                                        "- The addresses are checked after the name is resolved and again for every redirect. A server that has one such address among public ones is refused."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
                     "HttpResponse": {
                         "doc": [
                             "HTTP response with status code, headers, and body"
@@ -18493,6 +18526,14 @@
                                     "doc": [
                                         "Seconds the response body may take to arrive (0, the default: only the",
                                         "overall timeout applies). A ranged download sets it from its range."
+                                    ]
+                                },
+                                "reach": {
+                                    "type": "HttpReach",
+                                    "doc": [
+                                        "Which servers the request may reach (default: `HttpReach::Anywhere`).",
+                                        "",
+                                        "- `HttpReach::PublicInternet` needs a connection of its own: with a `client` the request is refused, as the connections of a client are shared. On web builds the browser decides which servers are reached."
                                     ]
                                 },
                                 "disable_tls_cert_verification": {
@@ -18929,6 +18970,31 @@
                                     ]
                                 },
                                 "fn_body": "object.with_tls_classical_hosts(hosts, reason)"
+                            },
+                            "with_reach": {
+                                "doc": [
+                                    "Set which servers the request may reach"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "reach": "HttpReach"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "reach": [
+                                        "`HttpReach::PublicInternet` for an address that somebody else wrote."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "HttpRequestConfig",
+                                    "doc": [
+                                        "Updated `HttpRequestConfig` with `reach` configured, allowing chained builder calls."
+                                    ]
+                                },
+                                "fn_body": "object.with_reach(reach)"
                             },
                             "with_recv_timeout": {
                                 "doc": [

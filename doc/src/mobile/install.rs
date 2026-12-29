@@ -9,8 +9,8 @@
 use super::{
     plan::{Plan, Step},
     toolchain::{
-        Cmd, HostOs, Toolchain, ANDROID_API, AVD_NAME, BUILD_TOOLS, IMAGE_TAG, JDK_FORMULA,
-        NDK_VERSION,
+        Cmd, HostOs, Toolchain, ANDROID_API, AVD_NAME, BUILD_TOOLS, CARGO_NDK_VERSION, IMAGE_TAG,
+        JDK_FORMULA, NDK_VERSION,
     },
     Opts,
 };
@@ -229,7 +229,7 @@ pub fn android_plan(tc: &Toolchain, opts: &Opts) -> Plan {
         plan.push(
             Step::run(
                 "cargo-ndk",
-                Cmd::new("cargo").arg("install").arg("cargo-ndk"),
+                Cmd::cargo_install("cargo-ndk", CARGO_NDK_VERSION),
             )
             .optional(),
         );
@@ -397,3 +397,7 @@ pub fn ios_plan(tc: &Toolchain, _opts: &Opts) -> Plan {
 
     plan
 }
+
+#[cfg(test)]
+#[path = "install_test.rs"]
+mod install_test;

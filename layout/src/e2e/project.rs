@@ -300,6 +300,11 @@ impl ProjectSession {
             .ok_or_else(|| "no project is open; open a folder first (project_open)".to_string())
     }
 
+    /// The canonical folder of the open project.
+    pub(super) fn folder(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
     /// The manifest's `name`, else the folder's name.
     fn name(&self) -> String {
         let Some(root) = self.root.as_deref() else {

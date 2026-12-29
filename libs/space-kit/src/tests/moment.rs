@@ -7,6 +7,7 @@ use azul_storage::ops::list_all;
 use super::*;
 use crate::{
     chain::{chain_test::forge, ChainOp},
+    held::Why,
     links::links_test::{bring_back, leave_past_the_desk, leave_without_the_key, mark_ended},
     uploads::uploads_test::{leave_as, leave_forged, leave_unchecked, put_box},
 };
@@ -353,10 +354,10 @@ fn what_a_manager_takes_in_is_the_file_that_was_listed() {
     assert_eq!(held(&lab.space), [("eve".to_string(), "in/last.txt".to_string())]);
 }
 
-/// A file through a link is held when the maker of the link went, and says that it came through the link. When
-/// somebody ended the link its visitors were told so.
+/// A file through a link is held when the maker of the link went, and when somebody had ended the link. It says that it came through the link, and why it is
+/// not in the space.
 #[test]
-fn a_file_through_a_link_is_held_only_when_its_maker_went() {
+fn a_file_through_a_link_is_held_and_says_why() {
     for ended in [false, true] {
         let lab = Lab::new(Role::Editor);
         let write = LinkSettings { write: true, ..LinkSettings::default() };
@@ -370,11 +371,90 @@ fn a_file_through_a_link_is_held_only_when_its_maker_went() {
         lab.space.revoke("anna").unwrap();
         leave_past_the_desk(&open, b"late");
         let files = lab.space.held_files().unwrap();
-        assert_eq!(files.len(), usize::from(!ended), "{files:?}");
-        for file in files {
-            assert_eq!((file.by.as_str(), file.path.as_str(), file.link.as_deref()), ("anna", "in/file", Some(&link.id[..])));
-        }
+        let [file] = &files[..] else { panic!("ended: {ended}: {files:?}") };
+        assert_eq!((file.by.as_str(), file.path.as_str(), file.link.as_deref()), ("anna", "in/file", Some(&link.id[..])));
+        assert_eq!(file.why, if ended { Why::LinkHadEnded } else { Why::SenderMayNotSend });
         assert_eq!(names(lab.space.drive().unwrap().as_ref()), ["in/form.txt"]);
+    }
+}
+
+/// A visitor sent a file and heard that it had arrived. The folder is a synced one: the end of the link gets to the others before the file does, and names no
+/// file. The file is not in the space, and a manager sees it and why.
+#[test]
+fn a_file_that_arrives_after_the_end_of_its_link_is_shown_to_a_manager() {
+    let lab = Lab::new(Role::Editor);
+    let write = LinkSettings { write: true, ..LinkSettings::default() };
+    let hers = lab.anna.space("books", false).unwrap();
+    let link = hers.create_link("in/", &write).unwrap();
+    let visitor = Visitor { device: [1; 16], ..Visitor::default() };
+    SharedLink::open(Computer::new(lab.dir.path(), "x").desk(), &link.url, &visitor).unwrap().upload("cv.txt", b"cv").unwrap();
+    let on_its_way = keep_for_later(&lab.space);
+    hers.revoke_link(&link.id).unwrap();
+    on_its_way.iter().for_each(|(at, sealed)| lab.space.bucket.put(at, sealed).unwrap());
+    assert_eq!(names(hers.drive().unwrap().as_ref()), ["in/form.txt"], "an editor does not decide");
+    let files = lab.space.held_files().unwrap();
+    let [file] = &files[..] else { panic!("{files:?}") };
+    assert_eq!((file.path.as_str(), file.link.as_deref(), file.why), ("in/cv.txt", Some(&link.id[..]), Why::LinkHadEnded));
+    assert_eq!(lab.space.take_held(&file.id).unwrap(), "in/cv.txt");
+    assert_eq!(lab.files(), ["in/cv.txt", "in/form.txt"]);
+}
+
+/// The drive keeps a copy of a file as it was sent, and puts it back after somebody replaced or deleted that file.
+#[test]
+fn a_file_that_was_taken_in_once_does_not_come_again() {
+    let lab = Lab::new(Role::Uploader);
+    let write = LinkSettings { write: true, ..LinkSettings::default() };
+    let link = lab.space.create_link("in/", &write).unwrap();
+    let visitor = Visitor { device: [1; 16], ..Visitor::default() };
+    let open = SharedLink::open(Computer::new(lab.dir.path(), "x").desk(), &link.url, &visitor).unwrap();
+    open.upload("offer.txt", b"monday").unwrap();
+    lab.anna.space("books", false).unwrap().drive().unwrap().put("in/hers.txt", b"hers").unwrap();
+    let copies = lab.boxes();
+    assert_eq!(copies.len(), 2);
+    assert_eq!(lab.files(), ["in/form.txt", "in/hers.txt", "in/offer.txt"]);
+    let drive = lab.space.drive().unwrap();
+    drive.put("in/offer.txt", b"tuesday").unwrap();
+    drive.put("in/hers.txt", b"another text").unwrap();
+    let put_back = || copies.iter().for_each(|(at, sealed)| lab.space.bucket.put(at, sealed).unwrap());
+    put_back();
+    // Another start of the program knows nothing but what lies there.
+    assert_eq!(lab.files(), ["in/form.txt", "in/hers.txt", "in/offer.txt"]);
+    assert_eq!(lab.space.drive().unwrap().get("in/offer.txt").unwrap(), b"tuesday");
+    assert_eq!(lab.space.versions("in/offer.txt").unwrap().len(), 2);
+    assert!(lab.boxes().is_empty());
+    let drive = lab.space.drive().unwrap();
+    drive.delete("in/offer.txt").unwrap();
+    drive.delete("in/hers.txt").unwrap();
+    put_back();
+    assert_eq!(lab.files(), ["in/form.txt"]);
+    assert!(held(&lab.space).is_empty());
+    // A new file of the same visitor comes in.
+    open.upload("offer.txt", b"monday").unwrap();
+    assert_eq!(lab.files(), ["in/form.txt", "in/offer.txt"]);
+}
+
+/// A manager refused a file, and took another one in. The drive puts both back, where they were held and where they were sent.
+#[test]
+fn what_a_manager_decided_about_does_not_come_again() {
+    let lab = Lab::new(Role::Uploader);
+    lab.space.revoke("anna").unwrap();
+    leave_as(&lab.space, &lab.anna, "in/one.txt", b"one");
+    leave_as(&lab.space, &lab.anna, "in/two.txt", b"two");
+    let copies = lab.boxes();
+    let files = lab.space.held_files().unwrap();
+    let [one, two] = &files[..] else { panic!("{files:?}") };
+    lab.space.refuse_held(&one.id).unwrap();
+    lab.space.take_held(&two.id).unwrap();
+    lab.space.drive().unwrap().delete("in/two.txt").unwrap();
+    for folder in ["h/", "d/"] {
+        copies.iter().for_each(|(at, sealed)| lab.space.bucket.put(&at.replacen("d/", folder, 1), sealed).unwrap());
+        let again = lab.pc.connect().unwrap().space("books", false).unwrap();
+        assert_eq!(names(again.drive().unwrap().as_ref()), ["in/form.txt"], "{folder}");
+        for space in [&again, &lab.space] {
+            assert!(held(space).is_empty(), "{folder}");
+            gone(space.take_held(&one.id));
+            gone(space.take_held(&two.id));
+        }
     }
 }
 

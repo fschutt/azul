@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use azlin_proto::admin_doc::{OffsiteAudit, OffsiteStatus, RestoreReport, RestoreState};
+use azlin_proto::control::Node;
 use azlin_proto::node_toml::OffsiteToml;
 use azlin_proto::units::{OperatorClock, UnixSecs};
 use serde::Serialize;
@@ -17,6 +18,7 @@ use super::keychain::Read;
 use super::operation::Operation;
 use super::ops::Ops;
 use super::secrets;
+use super::signed::Signed;
 
 /// One of the off-site target's values in the secrets repo (`<env>/offsite.<k>`): none when it is
 /// not stored (no store, no such file or key, an empty value); an error when the store did not
@@ -311,7 +313,7 @@ pub async fn status(ops: &Ops, node: &str) -> anyhow::Result<OffsiteStatus> {
 }
 
 /// Node `n`'s `/admin/offsite`.
-pub async fn status_of(ops: &Ops, n: &azlin_proto::control::Node) -> anyhow::Result<OffsiteStatus> {
+pub async fn status_of(ops: &Ops, n: &Signed<Node>) -> anyhow::Result<OffsiteStatus> {
     let text = ops
         .admin_get(n, "/admin/offsite")
         .await
@@ -372,7 +374,7 @@ pub async fn restore_under(
 
 async fn restore_held(
     ops: &Ops,
-    n: &azlin_proto::control::Node,
+    n: &Signed<Node>,
     node: &str,
     wait: bool,
     op: &Operation,

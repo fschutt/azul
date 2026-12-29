@@ -1029,33 +1029,33 @@ fn c5b_an_offsite_restore_works_under_its_lease_and_a_second_run_is_refused() {
 
 // ---- backup restore ------------------------------------------------------------------------------
 
-/// An export of a one-table database, encrypted to the secrets store this world's run holds (made
-/// by `secrets init --local`): what a restore opens. The table is no table of the control schema,
-/// so a restore of it goes into a database that is "fresh" by the restore's own count.
+/// A backup with one row, signed by this world's computer and encrypted to its secrets store (made
+/// by `secrets init --local`): what a restore opens.
 fn export_in(w: &World) -> String {
-    use azlin_proto::backup::{Export, SchemaRow, TableDump, FORMAT};
+    use azlin_proto::backup::{Export, TableDump, FORMAT};
     use azlin_proto::hrana::Value;
     let init = w.run(&["secrets", "init", "--local"]);
     assert_eq!(init.code, 0, "{}", init.said());
-    let rows = vec![vec![Value::Integer(1), Value::Text("alpha".into())]];
+    let cols = ["at", "bucket", "ok"].map(String::from).to_vec();
+    let row = vec![
+        Value::Integer(1),
+        Value::Text("azlin-canary-a".into()),
+        Value::Integer(1),
+    ];
     let export = Export {
         format: FORMAT.into(),
         env: "trial".into(),
         made_at: 1_760_000_000,
-        schema: vec![SchemaRow {
-            kind: "table".into(),
-            name: "restored_things".into(),
-            sql: "create table restored_things(id integer primary key, name text)".into(),
-        }],
-        tables: vec![TableDump::new(
-            "restored_things",
-            vec!["id".to_string(), "name".to_string()],
-            &rows,
-        )],
+        tables: vec![TableDump::new("canary_runs", cols, &[row])],
     };
+    let packed = super::backup::encode(&export).unwrap();
     let repo = w.dir.path().join("config").join("secrets");
-    let sealed = super::secrets::encrypt(&repo, &super::backup::encode(&export).unwrap())
-        .expect("encrypted to the store");
+    let sealed = {
+        let (io, _out, _err) = w.io();
+        let (_run, _entered) = crate::ctx::begin(io);
+        let signed = super::backup::signed("trial", &packed).expect("signed by this computer");
+        super::secrets::encrypt(&repo, &signed).expect("encrypted to the store")
+    };
     let file = w.dir.path().join("export.azlb");
     std::fs::write(&file, sealed).unwrap();
     file.to_str().unwrap().to_string()
@@ -1066,7 +1066,7 @@ fn restored_rows(w: &World) -> i64 {
     w.rt.block_on(async {
         w.ctl()
             .client
-            .query("select count(*) as n from restored_things", vec![])
+            .query("select count(*) as n from canary_runs", vec![])
             .await
             .unwrap()
             .first()
@@ -1092,7 +1092,7 @@ fn c5b_a_restore_works_under_its_lease_and_a_second_run_is_refused() {
     assert_eq!(ran.code, 0, "{}", ran.said());
     assert_eq!(restored_rows(&w), 1, "{}", ran.said());
     assert!(
-        ran.did_work("restored_things"),
+        ran.did_work("canary_runs"),
         "the restore wrote nothing: {}",
         ran.said()
     );
@@ -1106,7 +1106,7 @@ fn c5b_a_restore_works_under_its_lease_and_a_second_run_is_refused() {
         "the lease is given back: {}",
         ran.said()
     );
-    w.assert_refused(&argv, "restore:database", &["restored_things"]);
+    w.assert_refused(&argv, "restore:database", &["canary_runs"]);
 }
 
 /// A restore into a NEW database - no tables, so no `leases` table to hold a lease in - takes none
@@ -1163,7 +1163,7 @@ fn c5b_the_typed_restore_takes_the_rows_lease_by_the_calls_admission() {
     );
     assert!(f.message.contains(&want), "{f:?}");
     assert!(
-        !glimpses.iter().any(|g| g.sql.contains("restored_things")),
+        !glimpses.iter().any(|g| g.sql.contains("canary_runs")),
         "the restore wrote beside a lease it did not hold"
     );
     w.release("restore:database");
@@ -1172,7 +1172,7 @@ fn c5b_the_typed_restore_takes_the_rows_lease_by_the_calls_admission() {
     assert!(done.done, "{done:?}");
     assert!(
         glimpses.iter().any(|g| {
-            g.sql.contains("restored_things") && g.leases.iter().any(|l| l == "restore:database")
+            g.sql.contains("canary_runs") && g.leases.iter().any(|l| l == "restore:database")
         }),
         "the restore wrote without its lease"
     );

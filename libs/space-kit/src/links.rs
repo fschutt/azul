@@ -59,13 +59,14 @@ use zeroize::Zeroizing;
 
 use crate::{
     chain::{AsOf, Chain, ChainOp, Noted, Whose, NOTED_MAX},
+    held::Why,
     keys::{id16, policy, PublicKeys},
     older::{not_arrived, KeyOf},
     people::People,
     places::Kept,
     service::{Inner, Service},
     space::{Ready, Role, Space},
-    uploads::{boxes, hashes, late_boxes, leave, link_proof, take_back, Sender, BOXES},
+    uploads::{boxes, hashes, late_boxes, leave, link_proof, take_back, Sender, Standing, BOXES},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, missing, now, of_the_drive, random, read, seal, unb64, unhex, unseal, update, Result},
 };
 
@@ -1370,9 +1371,8 @@ struct Verdict {
     by: MemberId,
     /// Whether the link takes the file.
     takes: bool,
-    /// Whether a manager decides about a file it does not take. Not when the link itself had ended: its visitors
-    /// were told so.
-    held: bool,
+    /// Why it does not take one, for the manager who decides then.
+    why: Why,
 }
 
 /// The link takes files while it lives, and while the device that made it may act: one that was removed could make
@@ -1396,13 +1396,13 @@ fn judge(doc: &Doc, people: &People, chain: &Chain, at: &str, notes: &[Noted]) -
     let good: Vec<&Noted> = notes.iter().filter(of_this).filter(|noted| acts(noted.as_of)).collect();
     let noted = good.iter().any(|noted| chain.note_counts(people, noted, Some(&by)));
     let takes = doc.made.write && ((in_time && acts(chain.now(people))) || noted);
-    // The end that somebody signed. It counts against holding when the link took files until then, and when it was
-    // written to its end: else a file that landed in that moment may be named nowhere.
+    // The end that somebody signed. It is the reason when the link took files until then, and when it was written to its end: else a file that landed in
+    // that moment may be named nowhere.
     let told = match chain.link_end(&doc.made.id, &by) {
         Some(end) => acts(end) && marks.revoked.is_some(),
         None => !in_time && marks.with_maker.is_none(),
     };
-    Ok(Verdict { by, takes, held: !takes && (!good.is_empty() || !told) })
+    Ok(Verdict { by, takes, why: if good.is_empty() && told { Why::LinkHadEnded } else { Why::SenderMayNotSend } })
 }
 
 /// The link of an upload.
@@ -1413,10 +1413,8 @@ pub(crate) struct Through {
     pub(crate) path: String,
     /// Who made the link.
     pub(crate) by: MemberId,
-    /// Whether the link takes the file.
-    pub(crate) takes: bool,
-    /// Whether a manager decides about a file the link does not take.
-    pub(crate) held: bool,
+    /// Whether the link takes the file, or a manager decides.
+    pub(crate) standing: Standing,
 }
 
 /// The link `id` as the way of the file `name`, which lies at `at`, into the space.
@@ -1433,12 +1431,12 @@ pub(crate) fn upload_through(
     if !doc.made.write || doc.made.space != hex(space.id.as_bytes()) {
         return Err(denied("this link takes no files"));
     }
-    let Verdict { by, takes, held } = space.with_chain(|chain, people| judge(&doc, people, chain, at, notes))?;
+    let Verdict { by, takes, why } = space.with_chain(|chain, people| judge(&doc, people, chain, at, notes))?;
     let note = open_note(ready, &id, &doc)?;
     let path = if doc.made.folder { format!("{}{name}", note.path) } else { note.path.clone() };
     azul_storage::key::check_key(&path)?;
     let key = blake3_derive_key(UPLOAD_KEY, share_key(&note.share)?.as_bytes());
-    Ok(Through { key, path, by, takes, held })
+    Ok(Through { key, path, by, standing: if takes { Standing::Counts } else { Standing::Waits(why) } })
 }
 
 // ==== The visitor's half ====

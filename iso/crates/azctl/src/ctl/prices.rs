@@ -78,7 +78,7 @@ async fn price_rows(
 /// operator's own key chain ([`map::own_trust`]), and the rows that did not verify.
 pub async fn book(ctl: &Ctl, env: &str) -> anyhow::Result<(Book, Vec<RowRefusal>)> {
     let keys = map::key_rows(ctl).await?;
-    let trust = map::own_trust(env, &keys);
+    let trust = map::own_trust(env, &keys)?;
     let max = i64::try_from(prices::MAX_ROWS).unwrap_or(256);
     let ladders = price_rows(
         ctl,
@@ -153,7 +153,7 @@ pub async fn competitor_tables(
     env: &str,
 ) -> anyhow::Result<(Vec<Competitors>, Vec<RowRefusal>)> {
     let keys = map::key_rows(ctl).await?;
-    let trust = map::own_trust(env, &keys);
+    let trust = map::own_trust(env, &keys)?;
     let rows = price_rows(
         ctl,
         "select version, body, hash, key_gen, sig, created_at from competitor_tables order by version desc limit 32",

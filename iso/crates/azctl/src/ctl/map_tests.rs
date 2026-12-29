@@ -683,8 +683,8 @@ fn confirm_takes_a_vm_s_virtual_disks_and_refuses_the_same_disk_on_hardware() {
     assert_eq!(vm.added.len(), 1, "{:?}", vm.refused);
 }
 
-fn lost_node() -> azlin_proto::control::Node {
-    azlin_proto::control::Node {
+fn lost_node() -> super::signed::Signed<azlin_proto::control::Node> {
+    super::signed::Signed::for_test(azlin_proto::control::Node {
         id: 7,
         block_id: 3,
         slot: 0,
@@ -701,7 +701,7 @@ fn lost_node() -> azlin_proto::control::Node {
         site: Some("ams1".into()),
         profile: None,
         datacenter: None,
-    }
+    })
 }
 
 /// `server add --replace s1` (any provider): the replacement takes the lost node's block and slot,
@@ -1599,6 +1599,7 @@ async fn k5_unreadable_counts_are_errors_not_zero() {
         url,
         drive_mac_setting: None,
         split: false,
+        seen: super::seen::Memory::this_run(),
     };
     let bytes = map::stored_bytes(&ctl).await;
     assert!(bytes.is_err(), "K5: stored bytes read as {bytes:?}");
@@ -1801,4 +1802,34 @@ fn x_delta_ops_cmd_19_a_publish_that_works_keeps_the_row_it_published() {
             "the record is the row that was published"
         );
     });
+}
+
+/// The map key was changed because somebody had the older one. The row in the database says since
+/// when the new key is in use, and the older one ends some hours after that. Whoever writes the table
+/// puts the time far ahead, to keep the older key good: azctl takes the time only with the older
+/// key's vouch over it.
+#[test]
+fn a_changed_time_in_the_table_keeps_no_older_map_key_good() {
+    use azlin_proto::placement::sign::MapKey;
+    let (old, new) = (MapKey::from_seed(0, [1; 32]), MapKey::from_seed(1, [2; 32]));
+    let io = crate::Io::new(std::io::sink(), std::io::sink())
+        .with_var("AZLIN_SECRET_TRIAL_MAP_KEY_G0", old.entry())
+        .with_var("AZLIN_SECRET_TRIAL_MAP_KEY", new.entry());
+    let (_run, _entered) = crate::ctx::begin(io);
+    let ends = |row: azlin_proto::master::GenerationRow| {
+        map::own_trust("trial", &[old.root_row(1), row])
+            .expect("two keys")
+            .retires_at(0, 100)
+    };
+    let row = old.vouch(&new, 5_000);
+    assert_eq!(ends(row.clone()), Some(5_100));
+    let changed = azlin_proto::master::GenerationRow {
+        activated_at: 9_000_000_000,
+        ..row
+    };
+    assert_eq!(
+        ends(changed),
+        Some(100),
+        "a time without a vouch counts as none"
+    );
 }

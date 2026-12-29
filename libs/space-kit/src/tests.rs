@@ -122,6 +122,19 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+/// The files below `from` come to lie in `to`. Where both have one, that of `from` counts, or the one that is there.
+pub(crate) fn come_together(from: &Path, to: &Path, is_from_first: bool) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let (path, target) = entry.map(|entry| (entry.path(), to.join(entry.file_name()))).unwrap();
+        if path.is_dir() {
+            come_together(&path, &target, is_from_first);
+        } else if is_from_first || !target.exists() {
+            std::fs::copy(path, target).unwrap();
+        }
+    }
+}
+
 type Then = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
 /// A folder where something happens right before one write: after everything was looked at, and before it is

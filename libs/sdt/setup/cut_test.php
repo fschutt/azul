@@ -27,7 +27,18 @@ final class DyingDb implements AzlDb
 final class Stand implements AzlApp
 {
     private DyingDb $db;
-    public function open(string $do, array $values): AzlDb { return $this->db = new DyingDb(new AzlPdo(new PDO('sqlite:' . getenv('DB')))); }
+    public function open(string $do, array $values, callable $first): AzlDb
+    {
+        $this->db = new DyingDb(new AzlPdo(new PDO('sqlite:' . getenv('DB'))));
+        if ($do === 'setup') {
+            $first($this->db);
+            // As WordPress does it: the app ends the process by itself when it finds its tables half made.
+            if (in_array('options', $this->db->tables(), true) && $this->db->rows("SELECT 1 FROM options WHERE name = 'title'") === []) {
+                exit;
+            }
+        }
+        return $this->db;
+    }
     public function prefix(): string { return ''; }
     public function own(array $tables): array { return $tables; }
     public function is_site(array $own): bool { return in_array('users', $own, true) && $this->db->rows('SELECT 1 FROM users') !== []; }

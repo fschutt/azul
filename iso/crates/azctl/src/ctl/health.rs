@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 
 use super::ops::{DiskRow, Ops};
 use super::out;
+use super::signed::Signed;
 use super::{map, servers, sites};
 use azinit::util::{human_bytes, human_secs, now};
 
@@ -29,7 +30,7 @@ use azinit::util::{human_bytes, human_secs, now};
 const CHECK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The published map and the nodes of its servers.
-async fn servers_of(ops: &Ops, cluster: &str) -> anyhow::Result<(ClusterMap, Vec<Node>)> {
+async fn servers_of(ops: &Ops, cluster: &str) -> anyhow::Result<(ClusterMap, Vec<Signed<Node>>)> {
     let Some((_, m)) = map::published(&ops.ctl, &ops.env, cluster).await? else {
         return Err(out::err(
             out::NOT_FOUND,
@@ -47,7 +48,11 @@ async fn servers_of(ops: &Ops, cluster: &str) -> anyhow::Result<(ClusterMap, Vec
 }
 
 /// The node that holds `disk` in the map.
-fn owner<'a>(m: &ClusterMap, nodes: &'a [Node], disk: DiskId) -> anyhow::Result<&'a Node> {
+fn owner<'a>(
+    m: &ClusterMap,
+    nodes: &'a [Signed<Node>],
+    disk: DiskId,
+) -> anyhow::Result<&'a Signed<Node>> {
     let server = m
         .disk(disk)
         .map(|d| d.server)
@@ -436,7 +441,7 @@ impl TriggerDoc {
     }
 }
 
-async fn post(ops: &Ops, n: &Node, path: &str, body: Value) -> Result<Value, String> {
+async fn post(ops: &Ops, n: &Signed<Node>, path: &str, body: Value) -> Result<Value, String> {
     let text = sites::admin_post(ops, n, path, body)
         .await
         .map_err(|e| e.to_string())?;
@@ -454,7 +459,7 @@ pub async fn repair_trigger(
     for_secs: Option<azlin_proto::units::Secs>,
 ) -> anyhow::Result<TriggerDoc> {
     let (m, nodes) = servers_of(ops, cluster).await?;
-    let targets: Vec<&Node> = match disk {
+    let targets: Vec<&Signed<Node>> = match disk {
         Some(d) => vec![owner(&m, &nodes, d)?],
         None => nodes.iter().collect(),
     };

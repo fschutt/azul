@@ -127,6 +127,27 @@ struct Request {
     reply: Option<oneshot::Sender<Answer>>,
 }
 
+/// Which request a decision is about.
+#[derive(Clone, Copy)]
+enum Which<'a> {
+    /// The one whose code the person compared.
+    Code(&'a str),
+    /// The one of this machine.
+    Machine(&'a Id),
+    /// The one that has the name.
+    Named,
+}
+
+impl Request {
+    fn is_it(&self, which: Which<'_>) -> Result<(), String> {
+        match which {
+            Which::Code(given) if given.is_empty() || digits_of(given) != digits_of(&self.code) => Err(format!("the code differs from the one that {:?} shows; the request stays open", self.asking.about.name)),
+            Which::Machine(id) if self.asking.joiner_id() != *id => Err(format!("the request to join from {:?} is one of another machine now", self.asking.about.name)),
+            Which::Code(_) | Which::Machine(_) | Which::Named => Ok(()),
+        }
+    }
+}
+
 /// The link of a member.
 pub struct Session {
     pub link: Link,
@@ -409,10 +430,11 @@ impl Server {
     }
 
     /// Takes a request out of the open ones.
-    fn take(&self, handle: &str) -> Result<Request, String> {
+    fn take(&self, handle: &str, which: Which<'_>) -> Result<Request, String> {
         let request = {
             let mut requests = locked(&self.requests);
             let at = requests.iter().position(|r| r.handle == handle).ok_or_else(|| format!("no request to join from {handle:?} is open"))?;
+            requests[at].is_it(which)?;
             requests.remove(at)
         };
         self.unmirror(handle);
@@ -519,7 +541,7 @@ impl Server {
                 let handle = handle.clone();
                 tokio::spawn(async move {
                     let outcome = match me.check_code(&handle, verb, &given) {
-                        Ok(()) => me.decide(&handle, verb).await,
+                        Ok(()) => me.decide_on(&handle, verb, Which::Code(&given)).await,
                         Err(why) => Err(why),
                     };
                     let line = match &outcome {
@@ -549,19 +571,21 @@ impl Server {
             return Ok(());
         }
         let requests = locked(&self.requests);
-        let request = requests.iter().find(|r| r.handle == handle).ok_or_else(|| format!("no request to join from {handle:?} is open"))?;
-        if !given.is_empty() && digits_of(given) == digits_of(&request.code) {
-            Ok(())
-        } else {
-            Err(format!("the code differs from the one that {:?} shows; the request stays open", request.asking.about.name))
-        }
+        requests.iter().find(|r| r.handle == handle).ok_or_else(|| format!("no request to join from {handle:?} is open"))?.is_it(Which::Code(given))
     }
 
-    /// Does what the person decided about a request.
+    /// Decides about whatever request has this name.
+    #[cfg(test)]
     pub async fn decide(self: &Arc<Self>, handle: &str, verb: &str) -> Result<String, String> {
+        self.decide_on(handle, verb, Which::Named).await
+    }
+
+    /// Does what the person decided about a request. The code is compared once more in the moment in which the request is taken: until then its time
+    /// can end, and another machine can ask under the same name.
+    async fn decide_on(self: &Arc<Self>, handle: &str, verb: &str, which: Which<'_>) -> Result<String, String> {
         match verb {
             "refuse" => {
-                let mut request = self.take(handle)?;
+                let mut request = self.take(handle, Which::Named)?;
                 if let Some(reply) = request.reply.take() {
                     let _ = reply.send(Err(format!("refused at {}", self.name)));
                 }
@@ -571,7 +595,7 @@ impl Server {
                 if self.owner.is_none() {
                     return Err(format!("only {}, which holds the owner key, accepts; `azci node ask {handle}` sends the request to it", self.founder_name()));
                 }
-                let mut request = self.take(handle)?;
+                let mut request = self.take(handle, which)?;
                 let member = request.asking.member();
                 match self.edit_list(move |network, owner| network.add(owner, &member).and_then(|(added, view)| Ok((added, view, network.text().ok_or("the list is gone")?)))).await {
                     Ok((added, view, list)) => {
@@ -601,19 +625,20 @@ impl Server {
                     }
                 }
             }
-            "ask" => self.ask(handle).await,
+            "ask" => self.ask(handle, which).await,
             other => Err(format!("no decision called {other:?}")),
         }
     }
 
     /// A member that is not the founder sends the request to the founder: the same code and fingerprint, computed again there.
-    async fn ask(self: &Arc<Self>, handle: &str) -> Result<String, String> {
+    async fn ask(self: &Arc<Self>, handle: &str, which: Which<'_>) -> Result<String, String> {
         if self.owner.is_some() {
             return Err("this machine holds the owner key: it accepts, it has nobody to ask".to_string());
         }
         let (asking, seen, left) = {
             let requests = locked(&self.requests);
             let request = requests.iter().find(|r| r.handle == handle).ok_or_else(|| format!("no request to join from {handle:?} is open"))?;
+            request.is_it(which)?;
             if request.asked {
                 return Err("the request was sent to the machine that holds the owner key already; its answer comes here".to_string());
             }
@@ -635,9 +660,10 @@ impl Server {
             Ok(Heard::Bytes(_) | Heard::End) => return Err("the machine that holds the owner key answered something other than a receipt".to_string()),
             Err(none) => return Err(unreachable(none.to_string())),
         }
+        let joiner = asking.joiner_id();
         let reply = {
             let mut requests = locked(&self.requests);
-            let request = requests.iter_mut().find(|r| r.handle == handle).ok_or("the request is gone")?;
+            let request = requests.iter_mut().find(|r| r.asking.joiner_id() == joiner).ok_or("the request is gone")?;
             request.asked = true;
             self.mirror(request);
             request.reply.take()
@@ -645,7 +671,6 @@ impl Server {
         let me = self.clone();
         let handle = handle.to_string();
         let founder_name = founder.name.clone();
-        let joiner = asking.joiner_id();
         tokio::spawn(async move {
             let outcome: Answer = match talk.whole(MOST_BYTES, left).await {
                 Ok((Said::RelayAccepted { hints }, list)) => {
@@ -662,7 +687,7 @@ impl Server {
             if let Some(reply) = reply {
                 let _ = reply.send(outcome);
             }
-            let _ = me.take(&handle);
+            let _ = me.take(&handle, Which::Machine(&joiner));
         });
         Ok(format!("sent \"{}\" to {}, which holds the owner key: it shows the same code and fingerprint; its answer comes here", asking.about.name, founder.name))
     }
@@ -1364,20 +1389,21 @@ impl Server {
         .inspect_err(|why| self.say(&format!("a request to join from {from} was refused: {why}")))?;
         let (reply, answer) = oneshot::channel();
         let seen = self.dial_address(&asking.joiner_id().to_string(), from, hello.listen);
+        let joiner = asking.joiner_id();
         let handle = self.add_request(asking, None, seen, Some(reply))?;
         self.announce(&handle);
-        let list = self.decided(&handle, answer, conn).await?;
+        let list = self.decided(&handle, &joiner, answer, conn).await?;
         Ok(Tells::Accepted { list, owner: hex(&self.network.owner.to_bytes()), hints: self.hints_now() })
     }
 
     /// Waits for the decision about the request `handle`, for as long as the machine that asked is there and the request lives.
-    async fn decided(&self, handle: &str, answer: oneshot::Receiver<Answer>, conn: &Connection) -> Answer {
+    async fn decided(&self, handle: &str, joiner: &Id, answer: oneshot::Receiver<Answer>, conn: &Connection) -> Answer {
         let waited = tokio::select! {
             waited = tokio::time::timeout(self.request_lifetime, answer) => Some(waited),
             _ = conn.closed() => None,
         };
         // drop: a request that was decided is gone already; one whose machine went away goes with it
-        let _ = self.take(handle);
+        let _ = self.take(handle, Which::Machine(joiner));
         match waited {
             Some(Ok(Ok(decided))) => decided,
             Some(Ok(Err(_)) | Err(_)) => Err("nobody accepted it in time".to_string()),
@@ -1397,10 +1423,11 @@ impl Server {
         let asking = pair::read_relay(ask, code, fp, member)?;
         let (reply, answer) = oneshot::channel();
         let seen = hint.and_then(|text| text.parse::<SocketAddr>().ok());
+        let joiner = asking.joiner_id();
         let handle = self.add_request(asking, Some(member.name.clone()), seen, Some(reply))?;
         self.announce(&handle);
         talk.say(&Said::RelaySeen { handle: handle.clone() }).await.map_err(s)?;
-        let said = match self.decided(&handle, answer, &session.link.conn).await {
+        let said = match self.decided(&handle, &joiner, answer, &session.link.conn).await {
             Ok(list) => return talk.reply(&Said::RelayAccepted { hints: self.hints_now() }, list.as_bytes()).await.map_err(s),
             Err(why) => Said::Refused { why },
         };

@@ -16,7 +16,7 @@ fn token_master() -> azlin_proto::master::MasterKey {
 /// key - the one this computer holds when `holds_key`, else one it does not.
 fn with_nodes<F, Fut>(holds_key: bool, f: F)
 where
-    F: FnOnce(Ctl, Vec<azlin_proto::control::Node>, BoxKey) -> Fut,
+    F: FnOnce(Ctl, Vec<Signed<azlin_proto::control::Node>>, BoxKey) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
     let dir = tempfile::tempdir().unwrap();
@@ -65,7 +65,7 @@ where
     });
 }
 
-fn inventory_of(node: &azlin_proto::control::Node) -> Inventory {
+fn inventory_of(node: &Signed<azlin_proto::control::Node>) -> Inventory {
     Inventory {
         node_id: u64::try_from(node.id).unwrap(),
         reported_at: 1_760_000_000,
@@ -88,7 +88,12 @@ fn inventory_of(node: &azlin_proto::control::Node) -> Inventory {
 
 /// `node`'s report as the node writes it: signed with its seed, `serials` (tag to serial) sealed
 /// to `to`.
-async fn report(ctl: &Ctl, node: &azlin_proto::control::Node, serials: &[&str], to: &BoxKey) {
+async fn report(
+    ctl: &Ctl,
+    node: &Signed<azlin_proto::control::Node>,
+    serials: &[&str],
+    to: &BoxKey,
+) {
     let by_tag: BTreeMap<String, String> = serials
         .iter()
         .enumerate()

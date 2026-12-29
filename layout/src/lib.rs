@@ -182,8 +182,8 @@ use xmlwriter as _;
 // SIMD paths build (see the `jpeg` feature in Cargo.toml); the default features have `jpeg` now.
 #[cfg(feature = "jpeg")]
 use zune_jpeg as _;
-// `libc`: the probe feature's rusage/dladdr calls exist on unix only.
-#[cfg(all(feature = "probe", not(unix)))]
+// `libc`: the probe feature's rusage/dladdr calls and the owner check of `own_folder` exist on unix only.
+#[cfg(all(any(feature = "std", feature = "probe"), not(unix)))]
 use libc as _;
 
 /// Web-lift diagnostic marker: a volatile store of `val` to the absolute wasm
@@ -272,6 +272,9 @@ pub mod image;
 /// Image scaling lives in core (`RawImage::thumbnail` needs it); re-exported
 /// here so `azul_layout::image_scale::*` keeps working.
 pub use azul_core::image_scale;
+/// Folders that only this user can open: a cache that stays, and a new folder for one run.
+#[cfg(feature = "std")]
+pub mod own_folder;
 /// The ACTION JOURNAL: a bounded breadcrumb trail of dispatched callbacks,
 /// for problem reports and crash dumps. Off until enabled.
 #[cfg(feature = "std")]
@@ -393,6 +396,7 @@ pub use fluent::{
 /// MIME types and file-name extensions, both ways (what a share tells a receiver a file is, what a file dialog filters by).
 pub mod mime;
 /// What an Android intent asks of the app (files to copy, links, texts, what the sender wants done), decided without the platform.
+#[cfg(feature = "text_layout")]
 pub mod open_intent;
 /// `Documents`: files and folders the user owns, by locator, with typed failures (a path, an Android tree, an iOS bookmarked folder).
 #[cfg(feature = "text_layout")]
@@ -437,6 +441,9 @@ pub mod http;
 /// again until its deadline.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 mod http_retry;
+/// The requests that reach the public internet only: the check of a server's addresses before a connection is made.
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+mod http_reach;
 /// The TLS layer of the engine's HTTP agents: one client configuration per agent, and the memory of
 /// the key exchange group each host took.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
@@ -451,8 +458,8 @@ pub use azul_core::tls_testing;
 pub use http::{
     download_bytes, download_bytes_with_config, http_get, http_get_with_config, http_post,
     http_post_with_config, http_put_with_config, http_request_with_config, is_url_reachable,
-    HttpError, HttpHeader, HttpMethod, HttpRequestConfig, HttpResponse, HttpResponseTooLargeError,
-    HttpResult, HttpStatusError,
+    HttpError, HttpHeader, HttpMethod, HttpReach, HttpRequestConfig, HttpResponse,
+    HttpResponseTooLargeError, HttpResult, HttpStatusError,
 };
 
 /// JSON parsing and serialization for the C API.

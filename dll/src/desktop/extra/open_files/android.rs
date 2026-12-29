@@ -5,7 +5,8 @@
 //!
 //! 1. the intent's action, type, data, `EXTRA_STREAM`, `ClipData`, `EXTRA_TEXT` and flags are read ([`read_intent`]) and handed to
 //!    the pure classifier ([`azul_layout::open_intent::classify`]): a launch from the launcher, or an action this app does not
-//!    take, ends here;
+//!    take, ends here, and a file that the sender could not open itself (a path, one of our own providers) becomes an item
+//!    with the reason;
 //! 2. where the sender offered a grant that outlives the activity (`FLAG_GRANT_PERSISTABLE_URI_PERMISSION`),
 //!    `ContentResolver.takePersistableUriPermission` is asked for each file (a refusal is logged, not fatal);
 //! 3. a worker thread does the rest: it asks the content resolver for the name, size and type of each file, opens it with
@@ -28,7 +29,7 @@ use azul_css::{AzString, OptionU64};
 use azul_layout::{
     mime,
     open_inbox::{Inbox, OpenLimits},
-    open_intent::{self, IntentInfo, OpenPlan, FLAG_GRANT_WRITE_URI_PERMISSION},
+    open_intent::{self, IntentInfo, OpenPlan, OwnPackage, FLAG_GRANT_WRITE_URI_PERMISSION},
 };
 use jni::{
     objects::{GlobalRef, JObject, JString, JValue},
@@ -164,6 +165,21 @@ pub(crate) fn read_intent(env: &mut JNIEnv<'_>, intent: &JObject<'_>) -> IntentI
     info
 }
 
+/// The package name of this app (`activity.getPackageName()`), which tells our own providers from those of others.
+///
+/// # Errors
+///
+/// When the system does not say it. No file may be taken then.
+pub(crate) fn own_package(env: &mut JNIEnv<'_>, activity: &JObject<'_>) -> Result<OwnPackage, String> {
+    let name = string_of(env, activity, "getPackageName");
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    name.as_deref()
+        .and_then(OwnPackage::new)
+        .ok_or_else(|| "the system does not say the package name of this app".to_string())
+}
+
 /// The most items read off one intent (a hostile sender cannot make the UI thread walk a million of them).
 fn open_intent_limit() -> i32 {
     i32::try_from(azul_core::open_files::MAX_ITEMS * 2).unwrap_or(128)
@@ -192,15 +208,23 @@ pub unsafe extern "system" fn Java_com_azul_open_AzulOpenIntent_nativeOnIntent(
     };
     let activity = unsafe { JObject::from_raw(activity) };
     let intent = unsafe { JObject::from_raw(intent) };
+    let own = match own_package(&mut env, &activity) {
+        Ok(own) => own,
+        Err(why) => {
+            crate::plog_warn!("[open] an intent is dropped: {why}");
+            return;
+        }
+    };
     let info = read_intent(&mut env, &intent);
-    let Some(plan) = open_intent::classify(&info) else {
+    let Some(plan) = open_intent::classify(&info, &own) else {
         // a launch from the launcher, or an action this app does not take: nothing for the app to open
         return;
     };
     crate::plog_info!(
-        "[open] {}: {} file(s), {} link(s), {} text(s){}",
+        "[open] {}: {} file(s), {} refused, {} link(s), {} text(s){}",
         info.action,
         plan.files.len(),
+        plan.refused.len(),
         plan.links.len(),
         plan.texts.len(),
         if launched_app != 0 { " (the intent that started the app)" } else { "" }
@@ -364,6 +388,15 @@ fn build_request(job: &Job) -> Result<OpenRequest, String> {
             items.push(item);
         }
     }
+    items.extend(job.plan.refused.iter().map(|refused| {
+        OpenedItem::file_failed(
+            AzString::from(name_from_uri(&refused.uri)),
+            AzString::from(""),
+            OptionU64::None,
+            AzString::from(refused.uri.as_str()),
+            AzString::from(refused.why.text()),
+        )
+    }));
     items.extend(job.plan.links.iter().map(|u| OpenedItem::url(AzString::from(u.as_str()))));
     items.extend(job.plan.texts.iter().map(|t| OpenedItem::text(AzString::from(t.as_str()))));
     Ok(OpenRequest {

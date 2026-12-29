@@ -313,7 +313,7 @@ use azul::{
 use azul_appkit::{
     azlin_config,
     l10n::{t, t_args, t_text, Arg, Phrase, Text},
-    one_program,
+    one_program, said,
     ui as kit,
 };
 use identity::Describe;
@@ -915,6 +915,10 @@ struct MeetState {
     sync: routes::Sync,
     /// Who sends whose media to whom, from everyone's reports.
     plan: routes::Plan,
+    /// The plan before it, and when (the window's clock, ms) this one took its place
+    /// (`forwarding::passes_on`).
+    plan_before: routes::Plan,
+    plan_since: u64,
     view: ViewMode,
     /// Who is on the stage in speaker view (`AZMEET_STAGE`); empty for the first by name.
     stage_name: String,
@@ -1175,6 +1179,8 @@ impl MeetState {
             on_battery: false,
             sync: routes::Sync::default(),
             plan: routes::Plan::default(),
+            plan_before: routes::Plan::default(),
+            plan_since: 0,
             view: ViewMode::Grid,
             stage_name: String::new(),
             scale: 1.0,
@@ -1285,6 +1291,9 @@ struct Relaying {
     packets: u64,
     frames: u64,
     requests: u64,
+    /// Whose media came over a connection that the plan does not name for it, by (connection,
+    /// origin): each is said once.
+    refused: BTreeSet<(u64, u64)>,
 }
 
 /// The height of a tile's box until it is laid out, by its role: a gallery tile, the stage, a
@@ -2290,7 +2299,10 @@ fn apply_link_event(s: &mut MeetState, event: &IrohEvent) -> bool {
         IrohEventKind::Ready => {
             eprintln!("[azmeet] {}: iroh endpoint ready", s.name);
             // For scripts: how another AzMeet calls this one directly (`direct_call.rs`).
-            println!("AZMEET_DIRECT_ADDRESS {}", event.text.as_str());
+            // The address names this computer's place in the network: no log has it.
+            if said::Reader::now() == said::Reader::Script {
+                println!("AZMEET_DIRECT_ADDRESS {}", event.text.as_str());
+            }
             if let Some(room) = s.room.as_mut() {
                 room.ticket = event.text.as_str().to_string();
             }

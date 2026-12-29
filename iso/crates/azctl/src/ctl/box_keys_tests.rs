@@ -10,7 +10,7 @@ use azlin_proto::node_toml::{Dev, NodeToml, Ports};
 use super::*;
 
 /// One block as it was made before the strong form: an X25519 key, two servers with X25519 keys.
-async fn before(ctl: &Ctl) -> (Block, BoxKey, Vec<(Node, NodeToml)>) {
+async fn before(ctl: &Ctl) -> (Signed<Block>, BoxKey, Vec<(Signed<Node>, NodeToml)>) {
     ctl.apply_schema().await.unwrap();
     let older = BoxKey::generate_x25519();
     keychain::put(
@@ -58,7 +58,7 @@ fn answer(seed: &Seed) -> Result<NodeAdminStatus, String> {
     })
 }
 
-async fn work(ctl: &Ctl, nodes: &[(Node, NodeToml)]) -> Left {
+async fn work(ctl: &Ctl, nodes: &[(Signed<Node>, NodeToml)]) -> Left {
     let mut asked = Vec::new();
     for (n, toml) in nodes {
         let row = ctl.node_by_name(&n.name).await.unwrap();
@@ -233,10 +233,12 @@ fn an_operators_key_that_was_kept_and_never_announced_is_finished_by_the_next_ru
 
 #[test]
 fn a_server_that_names_no_strong_key_is_named_and_stops_the_change() {
-    let node = |name: &str| Node {
-        name: name.into(),
-        box_pubkey: Seed::generate().public_keys().1,
-        ..test_node()
+    let node = |name: &str| {
+        Signed::for_test(Node {
+            name: name.into(),
+            box_pubkey: Seed::generate().public_keys().1,
+            ..(*test_node()).clone()
+        })
     };
     let answers = |key: String| {
         Ok(NodeAdminStatus {
@@ -270,8 +272,8 @@ fn a_server_that_names_no_strong_key_is_named_and_stops_the_change() {
     assert!(shown.warnings.iter().any(|w| w.contains("n1")));
 }
 
-fn test_node() -> Node {
-    Node {
+fn test_node() -> Signed<Node> {
+    Signed::for_test(Node {
         id: 1,
         block_id: 1,
         slot: 0,
@@ -288,7 +290,7 @@ fn test_node() -> Node {
         site: None,
         profile: None,
         datacenter: None,
-    }
+    })
 }
 
 /// A writer of the control database adds a server of his own, changes one of ours and plants a

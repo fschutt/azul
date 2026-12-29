@@ -620,19 +620,6 @@ fn a_line_stays_when_the_list_it_names_is_exchanged_for_another_one() {
     assert_eq!((texts(&mut anna).len(), texts(&mut w.doc(&services[0]))[2].clone()), (3, Some("three".into())));
 }
 
-/// The files below `from` come to lie in `to`. Where both have one, that of `from` counts, or the one that is there.
-fn come_together(from: &std::path::Path, to: &std::path::Path, is_from_first: bool) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let (path, target) = entry.map(|entry| (entry.path(), to.join(entry.file_name()))).unwrap();
-        if path.is_dir() {
-            come_together(&path, &target, is_from_first);
-        } else if is_from_first || !target.exists() {
-            std::fs::copy(path, target).unwrap();
-        }
-    }
-}
-
 /// Anna and Ben are managers, and neither has a network. Anna puts Cleo out and writes in "letter". Ben puts Dora out and writes in "plan". Each of the two
 /// computers has made a new key, and each key was sealed for somebody who is out by the list of the other computer. Then the two folders come together.
 fn two_are_put_out_at_the_same_time(is_ben_first: bool) {
@@ -657,7 +644,7 @@ fn two_are_put_out_at_the_same_time(is_ben_first: bool) {
     space.revoke("Cleo").unwrap();
     doc(&w.anna, "letter").add(1, b"by Anna").unwrap();
 
-    come_together(copy.path(), w.root.path(), is_ben_first);
+    crate::tests::come_together(copy.path(), w.root.path(), is_ben_first);
     let pcs = [w.computers[0].at_copy(w.root.path()), bens.at_copy(w.root.path())];
     // Each of them looks some times, as programs do that are open.
     for _ in 0..3 {
@@ -894,4 +881,101 @@ fn a_document_opens_with_few_ways_to_the_device_it_lies_on() {
     // One of its own at once.
     guest.add(3, b"four").unwrap();
     assert_eq!(guest.read(1, 100).unwrap().len(), 4);
+}
+
+/// Time goes on until this device looks again whether the files of the lines are the same.
+fn a_minute_later(doc: &mut Document) {
+    (doc.looked_over, doc.refreshed) = (None, None);
+}
+
+/// Anna has written "one". Then Ben writes "by Ben" as the line 2, on a copy of the folder that has no way to the other one. Answers what puts his file into
+/// the folder of Anna.
+fn ben_writes_the_line_two_elsewhere(w: &World) -> impl FnOnce() {
+    let copy = TempDir::new("space-kit-copy");
+    crate::tests::copy_tree(w.root.path(), copy.path());
+    let service = w.computers[1].at_copy(copy.path()).connect().unwrap();
+    let mut ben = service.space("team", false).unwrap().document("letter").unwrap();
+    assert_eq!(ben.add(1, b"by Ben").unwrap(), 2);
+    let (at, file, drive) = (ben.line_at(2), ben.drive.get(&ben.line_at(2)).unwrap(), w.drive());
+    move || drive.put(&at, &file).unwrap()
+}
+
+fn some(texts: &[&str]) -> Vec<Option<String>> {
+    texts.iter().map(|text| Some(text.to_string())).collect()
+}
+
+#[test]
+fn a_line_that_another_one_took_the_place_of_is_noticed_also_behind_later_ones() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    anna.add(0, b"one").unwrap();
+    let folders_come_together = ben_writes_the_line_two_elsewhere(&w);
+    for (n, text) in ["by Anna", "more by Anna", "and more"].into_iter().enumerate() {
+        assert_eq!(anna.add(0, text.as_bytes()).unwrap(), n as u64 + 2);
+    }
+    assert_eq!(texts(&mut anna), some(&["one", "by Anna", "more by Anna", "and more"]));
+    let kept = anna.lists().unwrap();
+    assert_eq!(Lists::decode(&kept.encode()), Some((kept.clone(), &[][..])), "a copy on the disk says the same");
+    folders_come_together();
+    let before = (anna.histories(), anna.exchanges());
+    a_minute_later(&mut anna);
+    assert!(anna.refresh().unwrap(), "something is another one");
+    assert_eq!((anna.histories(), anna.exchanges()), (before.0 + 1, before.1 + 1));
+    let want = vec![Some("one".to_string()), Some("by Ben".into()), None, Some("and more".into())];
+    assert_eq!((texts(&mut anna), texts(&mut w.doc(&w.ben))), (want.clone(), want));
+    // The program was closed while the folders came together: the next time it finds out as well.
+    let mut later = w.doc(&w.anna);
+    assert!(later.goes_on_from(&kept), "the lists are the same");
+    later.refresh().unwrap();
+    assert_eq!(later.exchanges(), 1);
+    // And when nothing was exchanged, nothing is read again.
+    let mut same = w.doc(&w.anna);
+    assert!(same.goes_on_from(&anna.lists().unwrap()));
+    same.refresh().unwrap();
+    assert_eq!((same.exchanges(), same.histories()), (0, 0));
+}
+
+#[test]
+fn nobody_goes_on_behind_a_last_line_that_is_another_one_now() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    anna.add(0, b"one").unwrap();
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    let folders_come_together = ben_writes_the_line_two_elsewhere(&w);
+    assert_eq!(anna.add(1, b"by Anna").unwrap(), 2);
+    let (mut window, mut guest) = (w.doc(&w.anna), w.guest(&link, 1));
+    for doc in [&mut window, &mut guest] {
+        assert_eq!(doc.read(1, 9).unwrap().len(), 2);
+    }
+    folders_come_together();
+    // A line that is written behind the one of Anna would be passed over by all who read the one of Ben.
+    assert!(matches!(window.add(2, b"behind my own line"), Err(DriveError::Conflict { .. })));
+    assert_eq!(w.doc(&w.ben).add(0, b"after").unwrap(), 3);
+    for doc in [&mut anna, &mut guest] {
+        assert!(doc.read(3, 9).unwrap().is_empty() && doc.is_cut_short());
+    }
+    for doc in [&mut anna, &mut window, &mut guest] {
+        assert_eq!(doc.exchanges(), 1);
+        assert_eq!(texts(doc), some(&["one", "by Ben", "after"]));
+    }
+    assert_eq!(anna.add(3, b"by Anna").unwrap(), 4);
+    assert_eq!(texts(&mut guest), some(&["one", "by Ben", "after", "by Anna"]));
+}
+
+#[test]
+fn a_line_that_is_gone_is_said_and_nothing_is_written_behind_it() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    anna.add(0, b"one").unwrap();
+    anna.add(1, b"two").unwrap();
+    let (at, file) = (anna.line_at(2), w.drive().get(&anna.line_at(2)).unwrap());
+    w.drive().delete(&at).unwrap();
+    assert!(anna.read(3, 9).is_err() && anna.add(2, b"three").is_err());
+    a_minute_later(&mut anna);
+    assert!(anna.refresh().is_err());
+    assert!(w.drive().head(&anna.line_at(3)).is_err(), "no line behind a hole");
+    assert_eq!(anna.exchanges(), 0, "what she has read is not given up for less");
+    w.drive().put(&at, &file).unwrap();
+    assert_eq!(anna.add(2, b"three").unwrap(), 3);
+    assert_eq!(texts(&mut anna), some(&["one", "two", "three"]));
 }

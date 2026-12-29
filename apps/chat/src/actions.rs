@@ -1249,7 +1249,7 @@ fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, id: &str,
         }
         MsgAction::OpenCall => {
             if let Some(link) = message.call.as_ref() {
-                println!("AZCHAT_CALL {link}");
+                println!("AZCHAT_CALL {}", azul_appkit::said::link(link));
                 open_meeting(s, link, None);
             }
         }

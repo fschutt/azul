@@ -14,6 +14,7 @@
 
 use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff};
 use azworkspace_core::{
+    cloudflare::InTheWay,
     admin_model::{self, Goal, Mailbox, Onboarding, Page, StepStatus, Went, Workspace},
     checks::{Check, Fix, Level},
     dns_records::{self, State},
@@ -469,9 +470,10 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
     }
 }
 
-/// A folder of the scenes' own: nothing of a scene is written to the user's folder.
+/// A folder of the scenes' own, which only this user can open: a scene never writes to the user's folder.
 pub(crate) fn scratch() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("azworkspace-scene-{}", std::process::id()))
+    use azul_storage::scratch::{refused_dir, Scratch};
+    Scratch::new("workspace-scene").keep(&std::process::id().to_string()).unwrap_or_else(|_| refused_dir())
 }
 
 /// The window starts over with `workspace`: everything that was typed, opened or running is gone;
@@ -1180,7 +1182,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             reset(ws, admin_model::sample());
             add_case(ws, CASE_NO_TEMPLATE, 4);
             if let Some(entry) = ws.workspace.domain_mut(CASE_NO_TEMPLATE) {
-                if let Some(record) = entry.records.get_mut(1) {
+                if let Some(record) = entry.records.iter_mut().find(|record| record.role == azworkspace_core::dns_records::Role::Spf) {
                     record.state = State::Wrong("v=spf1 include:_spf.old-provider.example -all".to_string());
                 }
             }
@@ -1197,7 +1199,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let owner = crate::ws_cloudflare::KeyFor { domain: CASE_CONNECT.to_string(), company: crate::ws_cloudflare::Company::Cloudflare };
             ws.drafts.cf_token = crate::ws_cloudflare::PastedKey::typed(&owner, SAMPLE_CF_TOKEN);
             press(ws, Act::CfCheck(CASE_CONNECT.to_string()));
-            press(ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: name == "names-cloudflare-done" });
+            press(ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), in_the_way: if name == "names-cloudflare-done" { InTheWay::Replace } else { InTheWay::Leave } });
         }
         "advanced-table" | "advanced-zone" => {
             reset(ws, admin_model::sample());

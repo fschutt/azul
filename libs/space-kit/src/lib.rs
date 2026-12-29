@@ -143,7 +143,7 @@ pub use codes::{CodeState, SecondUse, UsedCode};
 pub use desk::{Answer, Desk, FarFolder, Question, WhichKey};
 pub use documents::{Document, DocumentLine, DocumentLink, DocumentLinkInfo, FrameKeys, Here, Right, Writer};
 pub use folder::ServiceFolder;
-pub use held::HeldFile;
+pub use held::{HeldFile, Why};
 pub use links::{Audience, LinkDesk, LinkEvent, LinkInfo, LinkSettings, Notify, SharedFile, SharedLink, Visitor};
 pub use log::{Line, Log, Written};
 pub use people::Rank;

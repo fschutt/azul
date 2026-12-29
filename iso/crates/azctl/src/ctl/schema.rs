@@ -73,7 +73,7 @@ pub const SCHEMA_SHA256_OPS: &str =
 /// The same for `accounts`: `common.sql` and `accounts.sql`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const SCHEMA_SHA256_ACCOUNTS: &str =
-    "805761708f0d593bd5f03a98389ecdb60f83ba2ee9ad193a88b639a7db1a68c6";
+    "db2662b0371e525244a4c8ce8bf9600461ec5ed4243d343c0b6a39847b849d9b";
 
 /// The same for `biz`: `common.sql` and `biz.sql` (the five tables of the former tax.sql are in it).
 #[cfg_attr(not(test), allow(dead_code))]
@@ -98,7 +98,7 @@ pub const SCHEMA_PINS: &[(Db, &str, &str)] = &[
 /// higher one (`repin`, in the tests), so no change gets its pin without its version and
 /// migration, or its squash.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 10);
+pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 11);
 
 /// The numbered steps after [`FIRST`]: version `n` is what a database at `n - 1` runs to get there
 /// (`(2, include_str!("../../../../schema/migrations/002.sql"))`, ..).
@@ -112,6 +112,7 @@ pub const STEPS: &[(i64, &str)] = &[
     (8, include_str!("../../../../schema/migrations/008.sql")),
     (9, include_str!("../../../../schema/migrations/009.sql")),
     (10, include_str!("../../../../schema/migrations/010.sql")),
+    (11, include_str!("../../../../schema/migrations/011.sql")),
 ];
 
 /// What a database says about its schema.
@@ -160,9 +161,10 @@ pub fn verdict(found: Found, ours: (i64, i64)) -> Verdict {
 /// first") with the data in it. The export's `schema_meta` row, read the way [`found`] reads the
 /// table and judged by [`verdict`]: a newer version, a later epoch, or an earlier one (made before
 /// a squash, which no migration crosses) is refused before the first write, saying nothing was
-/// written. None: it can be restored - the same version, an older one (the next connect migrates
-/// it), an export without that table or row (made before versions: nothing to judge). A row that
-/// does not read is a refusal and not "nothing to judge".
+/// written. So is an older version: the restore makes the tables of this build, and the rows of an
+/// older one do not fit them. None: it can be restored - the same version, or an export without that
+/// table or row (made before versions: nothing to judge). A row that does not read is a refusal and
+/// not "nothing to judge".
 pub fn export_refusal(ex: &Export) -> Option<String> {
     let table = ex.tables.iter().find(|t| t.name == "schema_meta")?;
     let row = table.rows.first()?;
@@ -202,7 +204,10 @@ pub fn export_refusal(ex: &Export) -> Option<String> {
         Verdict::BeforeSquash { epoch, version } => Some(format!(
             "the export was made before the control schema was squashed (schema version {version}, epoch {epoch}; this AzCtl/azctl knows epoch {EPOCH}): no migration crosses a squash, so nothing was written; take an export made after it"
         )),
-        Verdict::Go | Verdict::Older(_) => None,
+        Verdict::Older(version) => Some(format!(
+            "the export was made by an older AzCtl/azctl (schema version {version}; this one makes the tables of version {VERSION}): nothing was written. Restore it with the azctl of that version; this one brings the database up afterwards"
+        )),
+        Verdict::Go => None,
     }
 }
 

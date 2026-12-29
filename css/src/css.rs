@@ -4979,8 +4979,8 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn from_string_on_deeply_nested_blocks_does_not_stack_overflow() {
-        // Run on a dedicated 64 MiB stack: a recursive-descent parser would blow the
-        // default 2 MiB test stack and take the whole test binary down with it.
+        // A recursive-descent parser would blow the stack and take the whole test binary down with it. It gets 64 MiB,
+        // and the stack of the test itself where a program has only one thread (WASM).
         let depth = 10_000;
         let mut s = String::with_capacity(depth * 8);
         for _ in 0..depth {
@@ -4991,12 +4991,14 @@ mod autotest_generated {
             s.push('}');
         }
 
-        let handle = std::thread::Builder::new()
+        let parse = move || Css::from_string(s.into()).rules.as_ref().len();
+        #[cfg(target_family = "wasm")]
+        let rule_count = parse();
+        #[cfg(not(target_family = "wasm"))]
+        let rule_count = std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
-            .spawn(move || Css::from_string(s.into()).rules.as_ref().len())
-            .expect("spawning the parser thread must succeed");
-
-        let rule_count = handle
+            .spawn(parse)
+            .expect("spawning the parser thread must succeed")
             .join()
             .expect("10_000 nested blocks must not panic or overflow the stack");
         assert!(

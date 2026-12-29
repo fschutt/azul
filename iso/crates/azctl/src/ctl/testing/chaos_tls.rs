@@ -936,6 +936,7 @@ mod tests {
             url,
             drive_mac_setting: None,
             split: false,
+            seen: crate::ctl::seen::Memory::this_run(),
         };
         let errors = renew_errors(&ctl, 0).await;
         assert!(

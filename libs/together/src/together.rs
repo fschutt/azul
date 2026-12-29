@@ -188,9 +188,9 @@ impl Rights for Roles {
     }
 }
 
-/// The first byte behind the person: no lists follow, or they do. (1 was the form of an older version: such a copy is read anew.)
+/// The first byte behind the person: no lists follow, or they do. (1 and 2 were the forms of older versions: such a copy is read anew.)
 const NO_LISTS: u8 = 0;
-const WITH_LISTS: u8 = 2;
+const WITH_LISTS: u8 = 3;
 
 impl Roles {
     /// `lists`: those the document was read with.
@@ -1399,8 +1399,10 @@ impl Together {
             self.roles.then.clear();
             self.window.lines.clear();
             (self.window.first, self.window.next, self.window.whole, self.window.look_at) = (1, 1, false, 0);
-            if let Some(session) = &mut self.session {
-                session.read_anew();
+            match &mut self.session {
+                Some(session) if table.exchanges != self.table.exchanges => session.read_exchanged(),
+                Some(session) => session.read_anew(),
+                None => {}
             }
         }
         self.roles.number = table.state.map_or(0, |s| s.chain);

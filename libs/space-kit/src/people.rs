@@ -289,7 +289,7 @@ pub(crate) struct People {
     locks: Vec<Locked>,
 }
 
-fn key_of(seq: u64) -> String {
+pub(crate) fn key_of(seq: u64) -> String {
     format!("people/{seq:012}.json")
 }
 

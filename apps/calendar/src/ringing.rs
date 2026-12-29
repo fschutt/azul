@@ -109,7 +109,7 @@ fn ring_what_is_due(s: &mut CalState, info: &mut CallbackInfo, now: i64) -> bool
         let Some(event) = s.events.iter().find(|e| e.id == d.ring.event) else {
             continue;
         };
-        println!("AZCAL_REMINDER {}", event.title);
+        println!("AZCAL_REMINDER {}", azul_appkit::said::words(&event.title));
         let given = s.ringer.memory.holds(&d.ring);
         let told = reminders::told(given, s.ringer.keeper, running, d.ring.at_ms, now);
         if told == Told::No && s.ringer.can_notify && notifications < reminders::BUDGET {

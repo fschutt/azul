@@ -84,6 +84,15 @@ enum Lost {
     Twice,
 }
 
+/// Why the log is read again from its first line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Anew {
+    /// The list of members has another history.
+    Lists,
+    /// Somebody else's line lies at the place of one that was read here.
+    Lines,
+}
+
 impl Lost {
     fn once_more(self) -> Lost {
         match self {
@@ -243,6 +252,7 @@ pub struct Session {
     start_over: bool,
     /// Then it begins with its first line. A snapshot was made by whoever read the lines with the list of before.
     from_first: bool,
+    anew_for: Anew,
     /// How far the log is read again, and the snapshot that began with: it may take many ticks until all lines are here.
     anew: Option<(State, Option<Digest>)>,
     /// The document there at the last line this copy had read, and why it does not go on for now.
@@ -258,6 +268,10 @@ pub struct Session {
     said_nothing: Lost,
     /// Lines that counted, and do not by the list of members of now, since the document was opened.
     taken_away: Lost,
+    /// Lines whose places somebody else's lines have now, since everything of this device was in the log.
+    exchanged: Lost,
+    /// The last line when the log was read from its beginning to its end because somebody's copy was another one than this ([`Session::is_compared`]).
+    compared: Option<u64>,
     /// The first own step in the line that was added last.
     tried: Option<Id>,
     /// Own steps go into the log at the next tick, whatever their age (the document is closed).
@@ -324,6 +338,7 @@ impl Session {
             named: Vec::new(),
             start_over: false,
             from_first: false,
+            anew_for: Anew::Lists,
             anew: None,
             anew_there: None,
             anew_stop: None,
@@ -333,6 +348,8 @@ impl Session {
             rejects: Vec::new(),
             said_nothing: Lost::Never,
             taken_away: Lost::Never,
+            exchanged: Lost::Never,
+            compared: None,
             tried: None,
             hurry: false,
             floor: None,
@@ -349,9 +366,19 @@ impl Session {
     /// The members' list is another one than the lines were read with: the log is read again from its beginning.
     pub fn read_anew(&mut self) {
         (self.start_over, self.anew, self.anew_there, self.anew_stop) = (true, None, None, None);
-        self.from_first = true;
+        (self.from_first, self.anew_for) = (true, Anew::Lists);
         self.vain.clear();
         self.barred = None;
+    }
+
+    /// Another line lies at a place that was read here: the log is read again from its beginning, as with [`Session::read_anew`].
+    ///
+    /// Example: Anna and Ben type in a folder that a program copies between their computers, both without a network. Both have written the line 5, and when
+    /// the folders come together the file of Ben stays. Anna's device takes over what Ben wrote, and writes Anna's words into a new line. It does so each
+    /// time that this happens, because each time all of Anna's words were in the log before.
+    pub fn read_exchanged(&mut self) {
+        self.read_anew();
+        self.anew_for = Anew::Lines;
     }
 
     /// Whether the log is still to be read again.
@@ -477,10 +504,20 @@ impl Session {
                 if heard.not_allowed {
                     self.barred = Some(entry.rights);
                 }
-                self.rejects.extend(heard.differs);
+                if let Some(digest) = heard.differs {
+                    if self.is_compared(entry.number) {
+                        self.rejects.push(digest);
+                    } else {
+                        self.read_exchanged();
+                    }
+                }
                 if let Some(digest) = heard.rejected {
+                    let is_same_here = !self.rejects.contains(&digest) && self.named.iter().any(|(_, named)| *named == digest);
                     self.rejects.retain(|d| *d != digest);
                     self.start_over |= self.replica.origin() == Some(&digest);
+                    if is_same_here && !self.is_compared(entry.number) {
+                        self.read_exchanged();
+                    }
                 }
             }
             if !full {
@@ -488,6 +525,19 @@ impl Session {
             }
             page = links.log.read(self.replica.line() + 1, most)?;
         }
+    }
+
+    /// Whether this copy was compared with the log itself not long before `line`. Somebody else's snapshot is another document than this copy, or somebody
+    /// says so of one that is the same. Either the others are wrong or this copy is, and only the log can say it: a file in it can have been damaged or
+    /// exchanged after this device had read it.
+    ///
+    /// Example: Ben's computer has read the line 7, and then the disk damages this line. Cleo opens the document for the first time and does not see the
+    /// line. Without this Ben's and Cleo's computers would call each other's snapshots false for ever. Now Ben's computer reads the log again, comes to the
+    /// same as Cleo's, and whoever wrote the line writes it once more.
+    ///
+    /// It is not done for each snapshot: with false ones somebody could let everybody read the whole log all the time.
+    fn is_compared(&self, line: u64) -> bool {
+        self.compared.is_some_and(|compared| line <= compared.saturating_add(self.pace.snapshot_every))
     }
 
     fn from_snapshot(&mut self, links: &mut Links<'_>) -> Result<bool, LinkError> {
@@ -562,6 +612,9 @@ impl Session {
         let there: BTreeSet<Digest> = links.store.list()?.iter().filter_map(|name| read_name(name)).map(|(_, digest)| digest).collect();
         self.rejects = std::mem::take(&mut self.anew_differs);
         self.rejects.retain(|digest| there.contains(digest));
+        if self.from_first {
+            self.compared = Some(state.line);
+        }
         (self.start_over, self.from_first) = (false, false);
         let was = read(self.replica.settled(), Owner::Root);
         let is = self.anew_there.take().unwrap_or_else(|| read(&state, Owner::Root));
@@ -572,7 +625,10 @@ impl Session {
         }
         match self.replica.start_from(state, origin) {
             Own::Stand => {}
-            Own::DoneAgain => self.taken_away = self.taken_away.once_more(),
+            Own::DoneAgain => match self.anew_for {
+                Anew::Lists => self.taken_away = self.taken_away.once_more(),
+                Anew::Lines => self.exchanged = self.exchanged.once_more(),
+            },
         }
         Ok(())
     }
@@ -695,7 +751,7 @@ impl Session {
         if self.replica.is_saved() {
             self.waiting_since = None;
             (self.hurry, self.needed) = (false, false);
-            self.said_nothing = Lost::Never;
+            (self.said_nothing, self.exchanged) = (Lost::Never, Lost::Never);
             if self.taken_away == Lost::Twice {
                 self.taken_away = Lost::Once;
             }
@@ -704,7 +760,7 @@ impl Session {
                 Err(why) => Standing::Offline(why.0),
             };
         }
-        if self.said_nothing == Lost::Twice || self.taken_away == Lost::Twice {
+        if [self.said_nothing, self.taken_away, self.exchanged].contains(&Lost::Twice) {
             return Standing::NotTaken;
         }
         let since = *self.waiting_since.get_or_insert(now);

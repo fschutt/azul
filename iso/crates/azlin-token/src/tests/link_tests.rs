@@ -207,7 +207,7 @@ fn a_rotation_of_the_token_master_ends_no_link() {
         let vouch = g.vouch.as_deref().map_or("null".into(), |v| format!("'{v}'"));
         let by = g.vouched_by.map_or("null".into(), |v| v.to_string());
         db.exec(&format!(
-            "insert into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values({}, '{}', {by}, {vouch}, {}, {})",
+            "insert or ignore into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values({}, '{}', {by}, {vouch}, {}, {})",
             g.gen, g.pubkey, g.activated_at, g.activated_at
         ));
     }
@@ -239,20 +239,11 @@ fn a_rotation_of_the_token_master_ends_no_link() {
     is_gone(&opens(), "no master that made it");
 }
 
-/// Once there are generations a row that no master signed is no key: whoever writes the database makes no link.
+/// A row that no master signed is no key: whoever writes the database makes no link.
 #[test]
 fn a_planted_key_opens_nothing() {
     let (svc, db) = paid_drive();
     let (ticket, _, key) = link(&svc);
-    db.exec(&format!(
-        "insert into master_generations(gen, pubkey, activated_at, created_at) values(0, '{}', 1, 1)",
-        master().public_b64()
-    ));
-    // The block of this world has no signature, and from now on the server wants one.
-    let rows = ready(svc.dbs.ctl.query("select * from blocks where id = 1", vec![])).unwrap();
-    let block = azlin_proto::control::rows::row_block(rows.first().unwrap());
-    let sig = master().sign_row(&rowsig::block_msg(&block));
-    db.exec(&format!("update blocks set sig = '{sig}' where id = 1"));
     let opens = || stranger(&svc, "GET", &format!("/l/{ticket}"), "", T);
     assert_eq!(opens().status, 200, "the key was signed when it was made");
     db.exec(&format!("update access_keys set expires_at = expires_at + 1 where id = '{key}'"));

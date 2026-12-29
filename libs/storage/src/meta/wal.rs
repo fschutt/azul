@@ -967,6 +967,15 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
 
     // ---- polling ----
 
+    /// What a missing manifest means. For a device that has seen none, the drive is new. One that has seen a manifest is shown a state older than that:
+    /// a new index in its place made the device forget the newest state it knew, and then an old manifest was believed (S0237).
+    fn no_manifest(&self) -> MetaError {
+        match self.seen_revision {
+            0 => MetaError::NoRepository,
+            seen => MetaError::Rollback { seen, served: 0 },
+        }
+    }
+
     /// Brings the state up to the bucket's manifest: one conditional GET when
     /// nothing changed; else the new log entries (or the checkpoint and the log
     /// after it, for a device behind the checkpoint).
@@ -975,11 +984,11 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
         let (bytes, version) = match known {
             Some(known) => match self.bucket.read_if_changed(keys::MANIFEST, &known)? {
                 Fetched::NotModified => return Ok(SyncReport::default()),
-                Fetched::Missing => return Err(MetaError::NoRepository),
+                Fetched::Missing => return Err(self.no_manifest()),
                 Fetched::Changed { bytes, version } => (bytes, Some(version)),
             },
             None => match self.bucket.read(keys::MANIFEST)? {
-                None => return Err(MetaError::NoRepository),
+                None => return Err(self.no_manifest()),
                 Some((bytes, version)) => (bytes, Some(version)),
             },
         };

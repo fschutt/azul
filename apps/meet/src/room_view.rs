@@ -398,6 +398,7 @@ pub(crate) fn leave_meeting(s: &mut MeetState) -> Option<HttpJob> {
     s.drop_video.clear();
     close_devices(s);
     s.plan = routes::Plan::default();
+    s.plan_before = routes::Plan::default();
     s.relay = Relaying::default();
     data_tree::keep_record(s);
     s.speaker = speaker::ActiveSpeaker::new();

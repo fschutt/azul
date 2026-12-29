@@ -198,3 +198,30 @@ fn a_series_with_nothing_left_is_removed() {
     store.compact(T0 + 3 * 365 * 86_400);
     assert!(store.is_empty());
 }
+
+/// 1 January 2100.
+const FAR: u64 = 4_102_444_800;
+
+#[test]
+fn a_point_with_a_time_in_the_future_changes_nothing_about_another_series() {
+    let mut store = Store::standard();
+    let (wrong, right) = (key("wrong"), key("right"));
+    store.push(&right, Kind::Gauge, T0, 1.0).unwrap();
+    store.push(&wrong, Kind::Gauge, FAR, 1.0).unwrap();
+    store.push(&right, Kind::Gauge, T0 + 60, 2.0).unwrap();
+    assert!(!store.needs_compaction(T0 + 60));
+    store.compact(T0 + 60);
+    assert_eq!(store.get(&right).unwrap().raw, vec![Point { t: T0, v: 1.0 }, Point { t: T0 + 60, v: 2.0 }]);
+    assert_eq!(store.newest(T0 + 60), T0 + 60);
+}
+
+#[test]
+fn with_a_clock_a_series_goes_on_after_a_point_in_the_future() {
+    let mut store = Store::standard();
+    let k = key("a");
+    store.push(&k, Kind::Gauge, FAR, 1.0).unwrap();
+    store.set_clock(T0);
+    store.push(&k, Kind::Gauge, T0, 2.0).unwrap();
+    let series = store.get(&k).unwrap();
+    assert_eq!((series.raw_until(T0), series.last_until(T0)), (&[Point { t: T0, v: 2.0 }][..], Some(Point { t: T0, v: 2.0 })));
+}

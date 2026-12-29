@@ -273,6 +273,7 @@ fn read_bytes(data: &[u8], limits: &Limits, retention: Retention) -> Result<Read
     if torn {
         notes.push(Refusal::FileTail);
     }
+    store.set_clock(Time::MAX);
     Ok(Read { store, ids, valid: at, torn, notes })
 }
 
@@ -294,6 +295,8 @@ fn read_samples(c: &mut Cursor<'_>, store: &mut Store, by_id: &BTreeMap<u32, (Ke
         notes.push(Refusal::LineSkipped);
         return;
     };
+    // the clock when these samples were written, so that an earlier line with a wrong time does not make them look old
+    store.set_clock(t);
     for _ in 0..n {
         let (Some(id), Some(v)) = (c.u32(), c.f64()) else {
             notes.push(Refusal::LineSkipped);
@@ -402,6 +405,7 @@ impl Journal {
     /// Adds one look at the machines, taken at `t`. A sample that is refused (a bad name, too many
     /// series) is left out and listed; the others go in the store and into the file.
     pub fn record(&mut self, t: Time, samples: &[Sample]) -> Vec<Refusal> {
+        self.store.set_clock(t);
         let mut notes = Vec::new();
         let mut buffer = Vec::new();
         let mut values: Vec<(u32, f64)> = Vec::with_capacity(samples.len());

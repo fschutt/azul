@@ -202,6 +202,7 @@ mod in_a_shell {
     use azul_storage::testing::TempDir;
 
     use super::*;
+    use crate::mail_admin::mail_admin_test::{table, ADMIN};
 
     /// A computer whose `curl` answers the change of the account with `answer`.
     struct Real {
@@ -216,7 +217,7 @@ mod in_a_shell {
 
         fn run(&self, _target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
             let at = self.dir.path().display().to_string();
-            let script = script.replace("/etc/stalwart/cli.env", &format!("{at}/cli.env"));
+            let script = script.replace("/etc/stalwart/cli.env", &format!("{at}/cli.env")).replace("/proc/net/tcp", &format!("{at}/tcp"));
             if script.contains("x:Account/set") {
                 *self.script.lock().unwrap() = script.clone();
             }
@@ -230,12 +231,15 @@ mod in_a_shell {
         let dir = TempDir::new("new-password");
         fs::create_dir_all(dir.path().join("bin")).unwrap();
         fs::write(dir.path().join("cli.env"), "STALWART_USER=admin\nSTALWART_PASSWORD=x\n").unwrap();
+        // the stand-in for `id` gives this number to every user
+        fs::write(dir.path().join("tcp"), table(&[(ADMIN, 1000)])).unwrap();
         let at = dir.path().display().to_string();
         let account = json!({"methodResponses": [["x:Domain/get", {"list": [{"id": "d1", "name": "one.example"}]}, "d"], ["x:Account/query", {"ids": ["a"]}, "q"], ["x:Account/get", {"list": [{"id": "a", "@type": "User", "name": "anna", "domainId": "d1", "credentials": {"0": {"@type": "Password"}}}]}, "a"]]});
         let grants = json!({"methodResponses": [["x:OAuthGrant/get", {"list": []}, "g"], ["x:MailRule/get", {"list": []}, "r"], ["SieveScript/get", {"list": []}, "s"]]});
         let push = json!({"methodResponses": [["PushSubscription/get", {"list": [{"id": "p1"}]}, "p"], ["PushSubscription/set", {}, "d"], ["PushSubscription/get", {"list": []}, "l"]]});
         let curl = format!(
             "#!/bin/sh\nfor A; do case \"$P\" in -K) K=$A ;; --data-binary) B=${{A#@}} ;; -o) O=$A ;; esac; P=$A; done\n\
+             echo called >> '{at}/called'\n\
              if [ -z \"$O\" ]; then cat \"$K\" >> '{at}/own'; printf '%s' '{push}'; exit 0; fi\n\
              if grep -q x:Account/set \"$B\"; then cp \"$B\" '{at}/sent'; printf '%s' '{set}' > \"$O\"\n\
              elif grep -q x:OAuthGrant \"$B\"; then printf '%s' '{grants}' > \"$O\"\nelse printf '%s' '{account}' > \"$O\"; fi\nprintf 200\n"
@@ -265,6 +269,14 @@ mod in_a_shell {
         assert_eq!(read("own"), format!("user = \"anna@one.example:{}\"\n", secret.expose()));
         assert_eq!(read("stored"), secret.expose());
         assert!(!real.script.lock().unwrap().contains(secret.expose()), "the app does not know it before");
+    }
+
+    #[test]
+    fn somebody_else_on_the_port_of_the_mail_server_is_asked_nothing() {
+        let real = real(DONE, "#!/bin/sh\n");
+        fs::write(real.dir.path().join("tcp"), table(&[(ADMIN, 1001)])).unwrap();
+        assert_eq!(set_new(&real).unwrap_err().why.key, "azworkspace-mail-admin-port");
+        assert!(!real.dir.path().join("called").exists());
     }
 
     #[test]

@@ -33,7 +33,7 @@ use azul::{
     widgets::{AppFrame, FormFactor, SidebarState, TabsInTitlebar},
 };
 
-use crate::{chrome, ids, ui_dialogs, ui_preview, ui_sheet, ui_sidebar, views_ui, CalState};
+use crate::{chrome, ids, join_server, ui_dialogs, ui_preview, ui_sheet, ui_sidebar, views_ui, CalState};
 
 /// The environment variable that asks for the phone's layout (`phone`) or the desktop's
 /// (`desktop`) whatever the window is: what the scenarios and the pictures of a desktop window use
@@ -261,6 +261,9 @@ pub(crate) fn window(s: &CalState, app: &RefAny, info: &LayoutCallbackInfo) -> D
     // Ctrl / Cmd + F, the one key of the search and command bar, from anywhere in the window.
     let mut column = azul_appkit::command_bar::attach_shortcut::<CalState>(column, app);
     if let Some(dialog) = ui_dialogs::file_dialog(s, app, phone) {
+        column.add_child(dialog);
+    }
+    if let Some(dialog) = join_server::dialog(s, app) {
         column.add_child(dialog);
     }
     column

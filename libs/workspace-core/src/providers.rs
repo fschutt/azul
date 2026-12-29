@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    cloudflare::{label_of, plan_records_checking_aliases, CfRecord, Change, Written},
+    cloudflare::{label_of, plan_records_checking_aliases, with_the_mail, CfRecord, Change, InTheWay, Written},
     dns::Kind,
     dns_records::Expected,
     dns_writer::{DnsWriter, Handoff, Wanted, WriteReport, WriterKind},
@@ -748,8 +748,7 @@ impl SavedKey {
 /// The app writes into a provider's zone with the key the user pasted.
 pub struct ProviderWriter<'a> {
     pub api: &'a dyn ProviderApi,
-    /// Replace records of the user that are in the way of ours (the user said so).
-    pub replace_conflicts: bool,
+    pub in_the_way: InTheWay,
 }
 
 impl ProviderWriter<'_> {
@@ -763,7 +762,7 @@ impl ProviderWriter<'_> {
         self.api.check(&wanted.zone)?;
         let existing = self.api.records(&wanted.zone)?;
         let cf: Vec<CfRecord> = existing.iter().map(ProviderRecord::to_cf).collect();
-        let plan = plan_records_checking_aliases(&wanted.records, &cf);
+        let plan = with_the_mail(plan_records_checking_aliases(&wanted.records, &cf), &wanted.records, &cf, self.in_the_way);
         Ok((existing, plan))
     }
 }
@@ -785,13 +784,14 @@ impl DnsWriter for ProviderWriter<'_> {
                     creates.push(record);
                     written.created.push(label_of(record));
                 }
-                Change::Replace(record, ids) | Change::Conflict(record, ids) if self.replace_conflicts || matches!(change, Change::Replace(..)) => {
+                Change::Replace(record, ids) | Change::Conflict(record, ids) if self.in_the_way.replaces() || matches!(change, Change::Replace(..)) => {
                     removals.extend(existing.iter().filter(|e| ids.contains(&e.id)));
                     creates.push(record);
                     written.replaced.push(label_of(record));
                     written.created.push(label_of(record));
                 }
                 Change::Replace(record, _) | Change::Conflict(record, _) => written.conflicts.push(label_of(record)),
+                Change::Held(label) => written.held.push(label.clone()),
             }
         }
         swap(self.api, &wanted.zone, removals, creates)?;

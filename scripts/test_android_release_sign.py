@@ -94,6 +94,32 @@ class Signing(unittest.TestCase):
         once = self.sign(apk())
         self.assertEqual(self.sign(once), once)
 
+    def test_the_signers_of_an_apk(self):
+        once = self.sign(apk())
+        ours, other = hashlib.sha256(b"certificate").hexdigest(), hashlib.sha256(b"another").hexdigest()
+        self.assertEqual(rs.signers(once), {ours})
+        self.assertEqual(rs.signers(apk()), set())
+        # the block as the schemes v3 and v3.1 write it, and one that is no signature (the padding of apksigner)
+        at = rs.places(once)[0] + 16
+        for scheme, found in ((0xF05368C0, {ours}), (0x1B93AD61, {ours}), (0x42726577, set())):
+            self.assertEqual(rs.signers(once[:at] + struct.pack("<I", scheme) + once[at + 4:]), found, hex(scheme))
+        # a second block behind the first one, of somebody else
+        twice = rs.signed(apk(), b"another", self.public, lambda text: b"")
+        (a, end, _), (b, stop, _) = rs.places(once), rs.places(twice)
+        pairs = once[a + 8:end - 24] + twice[b + 8:stop - 24]
+        size = struct.pack("<Q", len(pairs) + 24)
+        block = size + pairs + size + rs.MAGIC
+        entries, directory, tail = rs.sections(once)
+        tail = tail[:16] + struct.pack("<I", len(entries) + len(block)) + tail[20:]
+        self.assertEqual(rs.signers(entries + block + directory + tail), {ours, other})
+
+    def test_a_damaged_signing_block_names_no_signer(self):
+        once = self.sign(apk())
+        at = rs.places(once)[0]
+        for where in (8, 20, 24, 28, 32):
+            with self.subTest(where), self.assertRaises(rs.SignError):
+                rs.signers(once[:at + where] + b"\xff\xff\xff\x7f" + once[at + where + 4:])
+
     def test_what_is_no_plain_apk_is_refused(self):
         whole = apk()
         for bad in (b"", b"PK\x05\x06", whole[:-30], whole + b"x", apk(("META-INF/CERT.RSA",))):

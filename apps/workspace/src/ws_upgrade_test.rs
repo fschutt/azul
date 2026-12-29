@@ -104,7 +104,7 @@ fn the_look_reads_the_server_and_changes_nothing() {
 
 /// What a look at a server that runs `current` found.
 fn found(current: &str) -> Preflight {
-    azworkspace_core::upgrade_run::parse_preflight(&format!("ARCH=x86_64\nCURRENT={current}\nFIREWALL=ufw\n"), &Limits::default()).expect("a look")
+    azworkspace_core::upgrade_run::parse_preflight(&format!("ARCH=x86_64\nCURRENT={current}\nFIREWALL=ufw\nHOLD=works\n"), &Limits::default()).expect("a look")
 }
 
 #[test]

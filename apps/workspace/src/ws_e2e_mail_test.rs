@@ -96,7 +96,7 @@ fn the_sent_scene_has_the_number_of_the_ticket_and_the_failed_scene_has_none_and
 fn a_scene_never_writes_to_the_folder_of_the_user_and_keeps_its_made_up_key_in_memory() {
     for &name in SCENES {
         let (ws, _) = shown_of(name);
-        assert!(ws.dir.to_string_lossy().contains("azworkspace-scene-"), "{name}");
+        assert!(ws.dir.to_string_lossy().contains("workspace-scene"), "{name}");
         assert!(ws.services.sample_dns.is_some(), "{name}: a sample run");
     }
     let (ws, _) = shown_of("sheet-ticket-preview");

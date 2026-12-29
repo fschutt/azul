@@ -15,6 +15,7 @@ use crate::{
     actions::{self, Action},
     bar_commands::{self, looks_like_path, BarAction, Outcome},
     find::SearchScope,
+    git_start::Words,
     keys::{Command as KeyCommand, Step},
     ui_command_bar, ui_git,
     ui_ribbon::RibbonTabKind,
@@ -80,7 +81,9 @@ impl BarHost for DriveState {
         println!("AZDRIVE_CLI_COMMAND {}", command.name);
         match bar_commands::outcome(action, args) {
             Outcome::Do(action) => actions::run_action(info, app, self, action),
-            Outcome::Run(line) => ui_command_bar::run_line(info, app, self, &line),
+            Outcome::ShowStatus => ui_git::request_status(info, app, self),
+            Outcome::Run(line) => ui_command_bar::run_line(info, app, self, &line, Words::Ours),
+            Outcome::Git(line) => ui_command_bar::run_line(info, app, self, &line, Words::Typed),
             Outcome::OpenSwitcher(filter) => ui_git::open_switcher(info, app, self, filter),
             Outcome::ClearOutput => ui_command_bar::clear_output(self),
             Outcome::OpenTerminal => actions::run_action(info, app, self, Action::OpenTerminal { azterm: false }),

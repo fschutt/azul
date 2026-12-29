@@ -709,7 +709,7 @@ pub(crate) fn open_found(
             room.stage = Stage::Start;
             room.created = false;
         }
-        println!("AZMEET_LINK {}", found.share_link());
+        println!("AZMEET_LINK {}", said::link(&found.share_link()));
         if !found.code.is_empty() {
             println!("AZMEET_CODE {}", found.code);
         }
@@ -722,7 +722,7 @@ pub(crate) fn open_found(
         return enter_room(s, info, app, found);
     }
     // For scripts: the waiting room is up, for this link.
-    println!("AZMEET_WAITING {}", found.share_link());
+    println!("AZMEET_WAITING {}", said::link(&found.share_link()));
     if let (Some(a), Some(b)) = (found.starts_at, found.ends_at) {
         println!(
             "AZMEET_TIMES {} {}",

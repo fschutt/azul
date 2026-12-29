@@ -181,19 +181,13 @@ impl StoreList {
             DEFAULT_KEY_ID,
             &Caps::default(),
         )?;
-        let unreadable = |e: io::Error| SecretsError::Other(format!("{}: {e}", path.display()));
-        let text = match fs::metadata(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(StoreList {
-                    path,
-                    stores: vec![local],
-                    active: LOCAL_STORE.to_string(),
-                    saved: false,
-                });
-            }
-            Err(e) => return Err(unreadable(e)),
-            Ok(file) if file.len() > LARGEST_FILE => return Err(SecretsError::Damaged),
-            Ok(_) => fs::read_to_string(&path).map_err(unreadable)?,
+        let Some(text) = read_text(&path, LARGEST_FILE)? else {
+            return Ok(StoreList {
+                path,
+                stores: vec![local],
+                active: LOCAL_STORE.to_string(),
+                saved: false,
+            });
         };
         let json: Json = serde_json::from_str(&text).map_err(|_| SecretsError::Damaged)?;
         if json["version"] != 1 {
@@ -223,27 +217,42 @@ impl StoreList {
     }
 
     pub fn save(&mut self) -> Result<()> {
-        let failed = |e: io::Error| SecretsError::Other(format!("{}: {e}", self.path.display()));
-        let folder = self.path.parent().ok_or(SecretsError::BadAddress)?;
-        private_folder(folder).map_err(failed)?;
         let text = serde_json::to_string_pretty(&json!({
             "version": 1,
             "active": self.active,
             "stores": self.stores.iter().map(StoreEntry::to_json).collect::<Vec<_>>(),
         }))
         .map_err(|e| SecretsError::Other(e.to_string()))?;
-        let new = self.path.with_extension("json.new");
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&new).map_err(failed)?;
-        file.write_all(text.as_bytes()).map_err(failed)?;
-        file.sync_all().map_err(failed)?;
-        fs::rename(&new, &self.path).map_err(failed)?;
+        write_private(&self.path, &text)?;
         self.saved = true;
         Ok(())
     }
+}
+
+/// The text of a file of at most `most` bytes; `None` when there is none. A file that cannot be read is an error.
+pub(crate) fn read_text(path: &Path, most: u64) -> Result<Option<String>> {
+    let unreadable = |e: io::Error| SecretsError::Other(format!("{}: {e}", path.display()));
+    match fs::metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unreadable(e)),
+        Ok(file) if file.len() > most => Err(SecretsError::Damaged),
+        Ok(_) => fs::read_to_string(path).map(Some).map_err(unreadable),
+    }
+}
+
+/// Replaces a file that only this user can read. A reader finds the old text or the new one, never a part.
+pub(crate) fn write_private(path: &Path, text: &str) -> Result<()> {
+    let failed = |e: io::Error| SecretsError::Other(format!("{}: {e}", path.display()));
+    private_folder(path.parent().ok_or(SecretsError::BadAddress)?).map_err(failed)?;
+    let new = path.with_extension("json.new");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&new).map_err(failed)?;
+    file.write_all(text.as_bytes()).map_err(failed)?;
+    file.sync_all().map_err(failed)?;
+    fs::rename(&new, path).map_err(failed)
 }
 
 /// A folder only this user can enter.

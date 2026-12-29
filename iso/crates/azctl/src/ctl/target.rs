@@ -26,6 +26,7 @@ use super::control::Ctl;
 use super::fleet::Server;
 use super::out;
 use super::providers::{self, Api, Configured, RentedServer};
+use super::signed::Signed;
 
 /// What kind of thing a target is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -212,7 +213,7 @@ pub fn check_server(
     provider: &str,
     server: &str,
     listed: Result<&[RentedServer], &str>,
-    nodes: &[Node],
+    nodes: &[Signed<Node>],
     ip_arg: Option<&str>,
     intent: Intent<'_>,
 ) -> ServerCheck {
@@ -265,7 +266,7 @@ pub fn check_server(
         own = nodes
             .iter()
             .any(|n| Some(n.name.as_str()) == intent.allowed && sits_on(n));
-        let other = |n: &&Node| Some(n.name.as_str()) != intent.allowed && sits_on(n);
+        let other = |n: &&Signed<Node>| Some(n.name.as_str()) != intent.allowed && sits_on(n);
         if let Some(n) = nodes.iter().find(other) {
             held_by = Some(n.name.clone());
             refuses.push(format!(
@@ -398,7 +399,7 @@ pub async fn claim_server(
     intent: Intent<'_>,
 ) -> anyhow::Result<Claimed<Server>> {
     let listed = list_for_check(api, p).await;
-    let nodes = ctl.nodes(None).await?;
+    let nodes = ctl.all_nodes(None).await?;
     let check = check_server(
         &p.name,
         server,
@@ -450,7 +451,7 @@ pub fn claim_created(p: &Configured, made: &RentedServer, ip: String) -> Claimed
 /// The server a registered node sits on, found by the node's own address: right by construction,
 /// the node's row names it (`node reset`, `node rescue`).
 #[must_use]
-pub fn claim_of_node(node: &Node, server: Server, ip: String) -> Claimed<Server> {
+pub fn claim_of_node(node: &Signed<Node>, server: Server, ip: String) -> Claimed<Server> {
     Claimed {
         words: format!("{server} (node {}'s own)", node.name),
         what: server,

@@ -25,14 +25,25 @@ pub(crate) struct Announced {
 pub(crate) struct Facts {
     /// The window is in use: nothing is announced, all of it counts as seen.
     pub focused: bool,
-    /// The direct call coming in: what tells it apart, the caller's name.
-    pub call: Option<(String, String)>,
+    /// The question on the screen: a direct call coming in, or a person somebody brings into it.
+    pub call: Option<Asking>,
     /// The devices asking to join: what tells each apart, its name, the room's title.
     pub knocks: Vec<(String, String, String)>,
     /// The rooms: the id, the title, how many messages are unread, the last one ("Ben: Hello").
     pub rooms: Vec<(String, String, usize, String)>,
     /// Who records the call this person is in: the person, the number of the recording and the name.
     pub recorders: Vec<(u64, u32, String)>,
+}
+
+/// A question that waits for an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Asking {
+    /// What tells it apart.
+    pub id: String,
+    /// The key of its title.
+    pub title: &'static str,
+    /// What is asked: "Ben calls you directly".
+    pub body: String,
 }
 
 /// One notification: its id (a later one of the same id takes its place), its title, its words.
@@ -50,12 +61,12 @@ impl Announced {
     /// What is new in `facts` since the last look.
     pub(crate) fn due(&mut self, facts: &Facts) -> Vec<Alert> {
         let mut alerts = Vec::new();
-        let call = facts.call.as_ref().map(|(id, _)| id.clone());
-        if let Some((_, name)) = facts.call.as_ref().filter(|_| call != self.call) {
+        let call = facts.call.as_ref().map(|asking| asking.id.clone());
+        if let Some(asking) = facts.call.as_ref().filter(|_| call != self.call) {
             alerts.push(Alert {
                 id: String::from("azmeet_call"),
-                title: t("azmeet-incoming-title"),
-                body: t_args("azmeet-direct-calls-you", &[("name", Arg::from(name.as_str()))]),
+                title: t(asking.title),
+                body: asking.body.clone(),
             });
         }
         self.call = call;
@@ -97,7 +108,11 @@ impl Announced {
 /// What stands now in `s`; `focused`: the window is in use.
 fn facts(s: &MeetState, focused: bool) -> Facts {
     let mut facts = Facts { focused, ..Facts::default() };
-    facts.call = direct_call::incoming_view(s).map(|call| (format!("{} {}", call.name, call.words), call.name));
+    facts.call = direct_call::incoming_view(s).map(|call| Asking {
+        id: format!("{} {}", call.name, call.words),
+        title: call.title(),
+        body: call.headline(),
+    });
     facts.recorders = record_run::recorders(s);
     for (id, chat) in &s.chats {
         let title = room_title(chat.kind, &chat.code);

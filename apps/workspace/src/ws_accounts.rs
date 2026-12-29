@@ -149,8 +149,9 @@ impl Stays {
             Stays::KeyKept(KeyringError::LockedOut) => Refusal::LockedOut.words(),
             Stays::KeyKept(KeyringError::Denied | KeyringError::NotAsked | KeyringError::Deferred | KeyringError::Unavailable | KeyringError::Failed(_))
             | Stays::KeyThere
-            | Stays::NotItsTurn(_)
+            | Stays::NotItsTurn(LockFailure::Unsupported | LockFailure::Failed)
             | Stays::NotListed => Words::new("azworkspace-forget-failed"),
+            Stays::NotItsTurn(LockFailure::Busy) => Words::new("azworkspace-other-window"),
             Stays::KeyNotKnown(_) => Words::new("azworkspace-forget-key-unknown"),
             Stays::NotMarked(words) => words.clone(),
         }

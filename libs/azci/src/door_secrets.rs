@@ -114,6 +114,8 @@ pub struct Vault {
     /// Those of them that the owner gave to the job in `azci.json`: a step that reads one has no network at all.
     sealed: BTreeSet<String>,
     finder: Finder,
+    /// The values as they look in the name of a host. A stand-in in small letters is no stand-in any more, and worth nothing.
+    names: Finder,
     /// Those that the job holds, for what leaves it as a file: a stand-in there is worth nothing to anybody.
     inside: Finder,
     /// The values that the job has a stand-in for, for the answers of the hosts that get them.
@@ -193,7 +195,8 @@ impl Vault {
         }
         // the longest first: a stand-in that holds another one is replaced whole
         held.sort_by_key(|one| std::cmp::Reverse(one.stand_in.len()));
-        Ok((Vault { held, in_job, sealed, finder, inside, outside, places, logins }, for_job))
+        let names = Finder::for_names(&[&inside, &outside]);
+        Ok((Vault { held, in_job, sealed, finder, names, inside, outside, places, logins }, for_job))
     }
 
     /// Whether a step that reads these secrets gets no network at all.
@@ -243,6 +246,12 @@ impl Vault {
     /// The first secret in a text, however it is written there.
     pub fn found_in(&self, text: &[u8]) -> Option<&str> {
         self.finder.find(text)
+    }
+
+    /// The first secret in the name of a host. Large and small letters are the same there, and a dot can stand between two parts of the secret: a
+    /// wildcard opens `ghp-1.abc2def.evil.example` too, and the server of that name reads the whole name.
+    pub fn found_in_host(&self, name: &str) -> Option<&str> {
+        self.finder.find(name.as_bytes()).or_else(|| self.names.find(&as_a_name(name.as_bytes())))
     }
 
     /// The first secret of the job in a file or in the files of a folder, with the file. A link is not followed.
@@ -403,6 +412,11 @@ struct Finder {
     starts: Vec<u64>,
 }
 
+/// A text as it is compared with the name of a host: small letters, and no dots.
+fn as_a_name(text: &[u8]) -> Vec<u8> {
+    text.iter().filter(|byte| **byte != b'.').map(u8::to_ascii_lowercase).collect()
+}
+
 /// A text without the marks that break it into lines: white space, and `\n` as JSON writes it.
 fn pressed(text: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
@@ -500,13 +514,33 @@ impl Finder {
         forms.push(whole);
         forms.sort();
         forms.dedup();
-        self.starts.resize(1024, 0);
-        for form in forms.into_iter().filter(|form| form.len() >= SHORTEST_SEARCHED) {
-            let start = [form[0], form[1]];
-            let bit = usize::from(u16::from_be_bytes(start));
-            self.starts[bit / 64] |= 1 << (bit % 64);
-            self.texts.entry(start).or_default().push((Zeroizing::new(form), at));
+        for form in forms {
+            self.add_form(at, form);
         }
+    }
+
+    fn add_form(&mut self, at: usize, form: Vec<u8>) {
+        if form.len() < SHORTEST_SEARCHED {
+            return;
+        }
+        self.starts.resize(1024, 0);
+        let start = [form[0], form[1]];
+        let bit = usize::from(u16::from_be_bytes(start));
+        self.starts[bit / 64] |= 1 << (bit % 64);
+        self.texts.entry(start).or_default().push((Zeroizing::new(form), at));
+    }
+
+    /// The texts of these for a search in names of hosts ([`as_a_name`]).
+    fn for_names(finders: &[&Finder]) -> Finder {
+        let mut names = Finder::default();
+        for finder in finders {
+            let first = names.names.len();
+            names.names.extend(finder.names.iter().cloned());
+            for (form, at) in finder.texts.values().flatten() {
+                names.add_form(first + at, as_a_name(form));
+            }
+        }
+        names
     }
 
     /// The name of the first secret in the text.

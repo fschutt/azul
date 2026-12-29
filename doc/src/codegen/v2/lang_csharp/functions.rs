@@ -17,6 +17,7 @@ use super::{
         config::CodegenConfig,
         generator::CodeBuilder,
         ir::{ArgRefKind, CodegenIR, FunctionDef, TypeCategory},
+        library_search,
     },
     map_type_to_csharp, sanitize_identifier, DLL_NAME,
 };
@@ -41,63 +42,10 @@ pub fn generate_native_methods(
     builder.line(&format!("public const string DllName = \"{}\";", DLL_NAME));
     builder.blank();
 
-    // Robust native-library resolution. A bare `[DllImport(\"azul\")]` relies on
-    // the OS loader: Windows/macOS will find the lib next to the app or in the
-    // working directory, but Linux `dlopen` does NOT search the current
-    // directory — so the common "drop libazul.so beside the app" layout fails
-    // there with DllNotFoundException. Register a resolver (once, at module
-    // load) that probes the assembly directory + the working directory for the
-    // platform-specific filename, then falls back to the default search
-    // (system dirs + the NuGet `runtimes/<rid>/native/` payload).
-    builder.line("[global::System.Runtime.CompilerServices.ModuleInitializer]");
-    builder.line("internal static void _RegisterAzulResolver()");
-    builder.line("{");
-    builder.indent();
-    builder.line(
-        "global::System.Runtime.InteropServices.NativeLibrary.SetDllImportResolver(typeof(NativeMethods).\
-         Assembly, _ResolveAzul);",
-    );
-    builder.dedent();
-    builder.line("}");
-    builder.blank();
-    builder.line(
-        "private static global::System.IntPtr _ResolveAzul(string name, global::System.Reflection.Assembly \
-         assembly, global::System.Runtime.InteropServices.DllImportSearchPath? searchPath)",
-    );
-    builder.line("{");
-    builder.indent();
-    builder.line("if (name != DllName) return global::System.IntPtr.Zero;");
-    builder.line(
-        "string file = \
-         global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.\
-         InteropServices.OSPlatform.Windows) ? \"azul.dll\"",
-    );
-    builder.line(
-        "    : global::System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(global::System.Runtime.\
-         InteropServices.OSPlatform.OSX) ? \"libazul.dylib\"",
-    );
-    builder.line("    : \"libazul.so\";");
-    builder.line(
-        "foreach (var dir in new[] { global::System.AppContext.BaseDirectory, \
-         global::System.IO.Directory.GetCurrentDirectory() })",
-    );
-    builder.line("{");
-    builder.indent();
-    builder.line("if (string.IsNullOrEmpty(dir)) continue;");
-    builder.line("var candidate = global::System.IO.Path.Combine(dir, file);");
-    builder.line(
-        "if (global::System.IO.File.Exists(candidate) && \
-         global::System.Runtime.InteropServices.NativeLibrary.TryLoad(candidate, out var handle)) return \
-         handle;",
-    );
-    builder.dedent();
-    builder.line("}");
-    builder.line(
-        "return global::System.Runtime.InteropServices.NativeLibrary.TryLoad(DllName, assembly, \
-         searchPath, out var def) ? def : global::System.IntPtr.Zero;",
-    );
-    builder.dedent();
-    builder.line("}");
+    // A bare `[DllImport("azul")]` leaves the search to the system, which finds no file beside the
+    // program on Linux and looks into the current folder on Windows and macOS. So the class brings
+    // its own search, registered once when the module loads.
+    library_search::csharp_resolver(builder);
     builder.blank();
 
     for func in &ir.functions {

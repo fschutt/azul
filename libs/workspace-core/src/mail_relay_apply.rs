@@ -17,6 +17,7 @@
 
 use crate::{
     limits::Limits,
+    mail_admin::why,
     mail_relay::{relay_plan, RelayEntry, RelayPair},
     mail_relay_probe::{parse_probe, probe_entry_script, ProbeMode, RelayVerdict, PROBE_SECONDS},
     ssh::{SshTransport, Target},
@@ -70,7 +71,7 @@ fn put_plan(ssh: &dyn SshTransport, target: &Target, relays: &[Active<'_>], limi
     let output = ssh.run(target, &script, timeout(limits, APPLY_SECONDS))?;
     if output.code != 0 {
         let secrets: Vec<&str> = relays.iter().map(|r| r.secret.expose()).collect();
-        return Err(Words::new("azworkspace-relay-apply-failed").arg("detail", last_line(&output.stderr, &secrets)));
+        return Err(why(&output, || Words::new("azworkspace-relay-apply-failed").arg("detail", last_line(&output.stderr, &secrets))));
     }
     Ok(parse_state(&output.stdout))
 }

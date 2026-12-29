@@ -11,6 +11,7 @@ use crate::{
     check_name,
     connect::token_item,
     seal,
+    seen::Seen,
     sql::{Database, Sealed},
     stores::StoreList,
     vault::Vault,
@@ -50,10 +51,10 @@ pub(crate) trait Backend {
     fn versions(&self, scope: &Scope, name: &str) -> Result<Vec<VersionInfo>>;
     /// The newest version and its value.
     fn read(&self, scope: &Scope, name: &str) -> Result<Option<(u64, Zeroizing<String>)>>;
-    /// Saves `value` as version `current + 1` if the newest version is still `current`
-    /// (0: there is none), in one step. `None`: it is not, and nothing was written.
+    /// Saves `value` as the next version if the newest one is still `current` (0: there is
+    /// none), in one step. `None`: it is not, and nothing was written.
     fn write(&self, scope: &Scope, name: &str, current: u64, value: &str) -> Result<Option<u64>>;
-    /// Removes every version and says how many there were.
+    /// Removes every version and says how many there were. `NotFound`: there was no such secret.
     fn delete(&self, scope: &Scope, name: &str) -> Result<u64>;
     fn access(&self) -> Result<Access>;
 }
@@ -141,7 +142,8 @@ impl Secrets {
                 self.sealed(Database::File(file), &entry.keyring_id)
             }
             (StoreKind::Libsql, Some(token)) => {
-                self.sealed(Database::Server { url, token }, &entry.keyring_id)
+                let seen = Seen::new(&self.root, &url);
+                self.sealed(Database::Server { url, token, seen }, &entry.keyring_id)
             }
             (StoreKind::Vault, Some(token)) => {
                 Box::new(Vault { url, token, transport: &*self.transport })
@@ -292,14 +294,12 @@ impl Secrets {
         Ok((new, old))
     }
 
-    /// Removes every version of a secret in this scope and says how many there were.
+    /// Removes every version of a secret in this scope and says how many there were. 0: it
+    /// was deleted on another machine before, and this one takes that for right from now on.
     pub fn delete_secret(&self, store: &str, scope: &Scope, name: &str) -> Result<u64> {
         self.check(scope, name)?;
         let backend = self.backend(store)?;
-        match writing(&*backend, backend.delete(scope, name))? {
-            0 => Err(SecretsError::NotFound),
-            removed => Ok(removed),
-        }
+        writing(&*backend, backend.delete(scope, name))
     }
 
     /// The values of the secrets a job names, each from the narrowest scope that has it.

@@ -866,6 +866,30 @@ async fn raw_drive(ctl: &Ctl, id: &str, bucket: &str, status: &str, period_until
     .await;
 }
 
+/// The same row as the token server writes it: with the MAC of `master`, at version 1.
+async fn drive_of(
+    ctl: &Ctl,
+    master: &MasterKey,
+    id: &str,
+    bucket: &str,
+    status: &str,
+    period_until: i64,
+) {
+    raw_drive(ctl, id, bucket, status, period_until).await;
+    let rows = ctl
+        .client
+        .query(&format!("select * from drives where id = '{id}'"), vec![])
+        .await
+        .unwrap();
+    let fields = rowsig::DriveRow::of(&rows.first().unwrap()).unwrap().fields;
+    let mac = rowsig::row_mac(master, &rowsig::drive_msg(&fields, 1));
+    exec(
+        ctl,
+        &format!("update drives set version = 1, mac = '{mac}' where id = '{id}'"),
+    )
+    .await;
+}
+
 /// `d_x`'s row as the database holds it.
 async fn drive_row(ctl: &Ctl) -> rowsig::DriveRow {
     let rows = ctl
@@ -876,8 +900,8 @@ async fn drive_row(ctl: &Ctl) -> rowsig::DriveRow {
     rowsig::DriveRow::of(&rows.first().unwrap()).unwrap()
 }
 
-/// WO-1: `secrets anchor` (a signing run) MACs the drives' entitlement. The rows from before the
-/// MACs are adopted on the first run (version 1), and once every drive row carries a valid MAC the
+/// WO-1: `secrets anchor` (a signing run) checks the MACs of the drives' entitlement. A row
+/// without one is somebody else's and stays as it is; once every drive row carries a valid MAC the
 /// run sets the rollout's knob: from then on a drive row without one is refused by the token
 /// server. A run that finds a row a writer changed after it was MAC'd leaves it as it is - never
 /// MACs it again, which would make the forgery genuine - and does not set the knob.
@@ -887,7 +911,7 @@ fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
         bucket(&ctl).await;
         let m = master();
         let held = vec![m.clone()];
-        raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
+        drive_of(&ctl, &m, "d_x", "d-x", "active", 9_000_000_000).await;
         raw_drive(&ctl, "d_y", "d-y", "read_only", 1).await;
         let required = || async {
             rowsig::drive_mac_required(&ctl.client, rowsig::DriveMacs::knob_only(&held))
@@ -895,11 +919,14 @@ fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
                 .unwrap()
         };
         assert!(!required().await, "not required before the run");
-        let out = ctl.sign_rows(&held, &m, true).await.unwrap();
-        assert_eq!(
-            out.token_rows.adopted, 2,
-            "both drive rows adopted: {out:?}"
-        );
+        // somebody wrote d_y without a MAC: no run vouches for it, and the knob waits
+        let out = ctl.sign_rows(&held, &m).await.unwrap();
+        assert_eq!(out.token_rows.adopted, 0, "{out:?}");
+        assert!(!out.token_rows.drives_ready, "{out:?}");
+        assert!(!required().await, "one row still carries no MAC");
+        exec(&ctl, "delete from drives where id = 'd_y'").await;
+        drive_of(&ctl, &m, "d_y", "d-y", "read_only", 1).await;
+        let out = ctl.sign_rows(&held, &m).await.unwrap();
         assert!(out.token_rows.drives_ready, "{out:?}");
         assert!(
             required().await,
@@ -922,7 +949,7 @@ fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
             ),
         )
         .await;
-        let out = ctl.sign_rows(&held, &m, false).await.unwrap();
+        let out = ctl.sign_rows(&held, &m).await.unwrap();
         assert_eq!(
             (
                 out.token_rows.drives,
@@ -952,13 +979,10 @@ fn wo_1_a_rotation_macs_the_drive_rows_again() {
     with_db(|ctl| async move {
         bucket(&ctl).await;
         let old = master();
-        raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
-        ctl.sign_rows(std::slice::from_ref(&old), &old, true)
-            .await
-            .unwrap();
+        drive_of(&ctl, &old, "d_x", "d-x", "active", 9_000_000_000).await;
         let next = MasterKey::new(1, [4; 32]);
         let held = vec![next.clone(), old.clone()];
-        let out = ctl.sign_rows(&held, &next, false).await.unwrap();
+        let out = ctl.sign_rows(&held, &next).await.unwrap();
         assert_eq!(out.token_rows.drives, 1, "{out:?}");
         let row = drive_row(&ctl).await;
         assert_eq!(
@@ -979,10 +1003,7 @@ fn wo_1_the_operators_lift_keeps_the_unpaid_hold_when_the_drives_record_was_chan
     with_db(|ctl| async move {
         bucket(&ctl).await;
         let m = master();
-        raw_drive(&ctl, "d_x", "d-x", "read_only", 1).await;
-        ctl.sign_rows(std::slice::from_ref(&m), &m, true)
-            .await
-            .unwrap();
+        drive_of(&ctl, &m, "d_x", "d-x", "read_only", 1).await;
         ctl.bucket_set("d-x", Some(true), None, None, None)
             .await
             .unwrap();
@@ -1048,10 +1069,7 @@ fn wo_1_the_archive_s_facts_are_refused_for_a_record_a_writer_changed() {
     with_db(|ctl| async move {
         bucket(&ctl).await;
         let m = master();
-        raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
-        ctl.sign_rows(std::slice::from_ref(&m), &m, true)
-            .await
-            .unwrap();
+        drive_of(&ctl, &m, "d_x", "d-x", "active", 9_000_000_000).await;
         let facts = super::super::archive::facts(&ctl, "d_x").await.unwrap();
         assert_eq!(facts.status, "active", "the control");
         exec(
@@ -1652,8 +1670,8 @@ async fn two_blocks_with_a_bucket(
     ctl: &Ctl,
     one_cluster: bool,
 ) -> (
-    azlin_proto::control::Block,
-    azlin_proto::control::Block,
+    super::super::signed::Signed<azlin_proto::control::Block>,
+    super::super::signed::Signed<azlin_proto::control::Block>,
     MockS3,
     MockS3,
 ) {
@@ -1778,6 +1796,35 @@ fn m9_bucket_move_plans_under_dry_run_and_names_what_the_run_refuses() {
         assert!(format!("{e:#}").contains("already on b1"), "{e:#}");
         // a block that does not exist is an error, plan or run
         assert!(fleet(&ctl, "d-x", "b9", false, false).await.is_err());
+    });
+}
+
+/// Two blocks of one cluster, and somebody deletes the rows of their servers from the control database.
+/// Read as "no server, so no common cluster", the bucket was copied onto itself, and deleting the old
+/// copy deleted the only one.
+#[test]
+fn a_move_whose_servers_somebody_deleted_is_refused() {
+    with_db(|mut ctl| async move {
+        let (_b1, _b2, _on_b1, _on_b2) = two_blocks_with_a_bucket(&ctl, true).await;
+        exec(&ctl, "delete from nodes where name = 'n2'").await;
+        let refused = |e: anyhow::Error| {
+            assert_eq!(
+                super::super::out::kind_of(&e),
+                super::super::out::REFUSED,
+                "{e:#}"
+            );
+            format!("{e:#}")
+        };
+        let e = super::super::fleet::bucket_move_action(&ctl, "d-x", "b2", true)
+            .await
+            .expect_err("this computer saw n2");
+        assert!(refused(e).contains("is gone from the control database"));
+        // a computer that never saw it
+        ctl.seen = super::super::seen::Memory::this_run();
+        let e = super::super::fleet::bucket_move_action(&ctl, "d-x", "b2", true)
+            .await
+            .expect_err("no server says which cluster b2 is in");
+        assert!(refused(e).contains("names no server of block b2"));
     });
 }
 
@@ -2476,6 +2523,7 @@ fn k3_5_a_node_add_that_stopped_after_its_row_is_finished_from_the_kept_seed() {
             )
             .await
             .unwrap();
+        crate::ctl::faulty_db_tests::sign_rows(&ctl).await;
         let (node, toml) = ctl
             .node_add(
                 &block,
