@@ -114,7 +114,7 @@ pub(super) fn set_one(setup: &mut SyncSetup, name: &str, value: &serde_json::Val
     };
     let mut json = serde_json::to_value(&*setup).map_err(|e| e.to_string())?;
     let map = json.as_object_mut().ok_or("the settings are no object")?;
-    if !map.contains_key(name) && !matches!(name, "backup" | "exclude") {
+    if !map.contains_key(name) && !matches!(name, "backup" | "exclude" | "file_servers") {
         return Err(format!("no setting '{name}'"));
     }
     map.insert(name.to_string(), value);
@@ -231,6 +231,9 @@ mod tests {
         assert_eq!(setup.auto_download, AutoDownload::NewUnder(1));
         set_one(&mut setup, "exclude", &serde_json::json!(["big/*"])).unwrap();
         assert_eq!(setup.exclude, vec![String::from("big/*")]);
+        set_one(&mut setup, "file_servers", &serde_json::json!(["Files"])).unwrap();
+        assert_eq!(setup.file_servers.0.iter().map(|server| server.as_str()).collect::<Vec<_>>(), ["files"]);
+        assert!(set_one(&mut setup, "file_servers", &serde_json::json!(["*"])).is_err());
         set_one(&mut setup, "keep_gb", &serde_json::json!(2)).unwrap();
         assert_eq!(setup.keep_gb, Some(2));
         assert!(set_one(&mut setup, "folder", &serde_json::json!("/elsewhere")).is_err());

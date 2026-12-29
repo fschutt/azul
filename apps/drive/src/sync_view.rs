@@ -70,7 +70,7 @@ use azul_appkit::{
     client_health::{client_health, Device},
     l10n::{self, t, t_phrase, t_text, Phrase, Text},
 };
-use azul_storage::{catalog, config::DriveEntry};
+use azul_storage::{catalog, config::DriveEntry, shortcuts::FileServers};
 
 pub(crate) use crate::sync_store::SyncStore;
 use crate::{
@@ -1928,6 +1928,17 @@ pub(crate) fn options_section(s: &DriveState, app: &RefAny) -> Dom {
                     .dom(),
             )
             .with_child(line("azdrive-sync-keep-gb-note").with_css(small))
+            .with_child(label("azdrive-sync-file-servers"))
+            .with_child(
+                TextInput::create()
+                    .with_text(AzString::from(setup.file_servers.to_string()))
+                    .with_on_text_input(
+                        setting_ref(app, id),
+                        on_file_servers as TextInputOnTextInputCallbackType,
+                    )
+                    .dom(),
+            )
+            .with_child(line("azdrive-sync-file-servers-note").with_css(small))
             .with_child(
                 Dom::create_div()
                     .with_css(
@@ -2137,7 +2148,13 @@ fn number_typed(
     state: &TextInputState,
     change: impl FnOnce(&mut SyncSetup, Option<u64>),
 ) -> OnTextInputReturn {
-    let Some(number) = typed_number(state) else {
+    let number = typed_number(state);
+    setting_typed(data, info, number.map(|number| move |setup: &mut SyncSetup| change(setup, number)))
+}
+
+/// A setting's field typed into: `change` keeps the text at once, and is `None` for a text that is not valid.
+fn setting_typed(data: &mut RefAny, info: &mut CallbackInfo, change: Option<impl FnOnce(&mut SyncSetup)>) -> OnTextInputReturn {
+    let Some(change) = change else {
         return OnTextInputReturn {
             update: Update::DoNothing,
             valid: TextInputValid::No,
@@ -2150,7 +2167,7 @@ fn number_typed(
         };
     };
     with_state(&mut app, info, |info, app, s| {
-        change_setup(info, app, s, &drive_id, |setup| change(setup, number));
+        change_setup(info, app, s, &drive_id, change);
     });
     OnTextInputReturn {
         update: Update::DoNothing,
@@ -2170,4 +2187,9 @@ extern "C" fn on_keep_gb(mut data: RefAny, mut info: CallbackInfo, state: TextIn
     number_typed(&mut data, &mut info, &state, |setup, gb| {
         setup.keep_gb = gb.filter(|gb| *gb > 0);
     })
+}
+
+extern "C" fn on_file_servers(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    let servers = FileServers::parse(state.get_text().as_str()).ok();
+    setting_typed(&mut data, &mut info, servers.map(|servers| move |setup: &mut SyncSetup| setup.file_servers = servers))
 }
