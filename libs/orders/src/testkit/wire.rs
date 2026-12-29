@@ -9,7 +9,7 @@ use crate::{
     send::{Command, Door, Input, Reached, Way},
     server,
     testing::Bed,
-    OrderSet,
+    OrderSet, Release,
 };
 
 /// What becomes of the connection.
@@ -23,6 +23,14 @@ pub enum Line {
     Cuts,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Program {
+    There,
+    Missing,
+    /// It is there and ends without a word.
+    Mute,
+}
+
 pub struct Wire {
     pub bed: Bed,
     pub line: Cell<Line>,
@@ -30,6 +38,10 @@ pub struct Wire {
     pub is: Cell<&'static str>,
     /// The version of the list of orders that the program there says it has.
     pub version: Cell<u32>,
+    /// The version that it says of itself.
+    pub release: Cell<Release>,
+    /// Whether it is there. `sudo` ends with 1 when it is not.
+    pub program: Cell<Program>,
     pub commands: RefCell<Vec<String>>,
 }
 
@@ -58,11 +70,20 @@ impl Way for Wire {
                 *machine.file.borrow_mut() = input[..end].to_vec();
                 Vec::new()
             }
-            Door::Claim => crate::answer_line(&server::claim(home, machine, &mut OsRng, &mut &input[..])).unwrap().into_bytes(),
+            Door::Claim => {
+                self.program.set(Program::There);
+                crate::answer_line(&server::claim(home, machine, &mut OsRng, &mut &input[..])).unwrap().into_bytes()
+            }
+            Door::IsThere => match self.program.get() {
+                Program::There | Program::Mute => b"there\n".to_vec(),
+                Program::Missing => b"missing\n".to_vec(),
+            },
+            Door::Order if self.program.get() != Program::There => return Reached::Ran { code: 1, printed: Vec::new() },
             Door::Order => {
                 let answer = server::order(&mut ToyWork::default(), home, machine, &mut &input[..]).line().unwrap();
                 let version = |number: u32| format!("\"orders\":{number},");
-                answer.replace(&version(Toy::VERSION), &version(self.version.get())).into_bytes()
+                let release = |release: Release| format!("\"version\":\"{release}\"");
+                answer.replace(&version(Toy::VERSION), &version(self.version.get())).replace(&release(Toy::RELEASE), &release(self.release.get())).into_bytes()
             }
         };
         if line == Line::LosesTheAnswer { Reached::Broke(()) } else { Reached::Ran { code: 0, printed } }
@@ -75,6 +96,8 @@ pub fn wire(name: &str) -> Wire {
         line: Cell::new(Line::Good),
         is: Cell::new("Linux x86_64"),
         version: Cell::new(Toy::VERSION),
+        release: Cell::new(Toy::RELEASE),
+        program: Cell::new(Program::There),
         commands: RefCell::default(),
     }
 }

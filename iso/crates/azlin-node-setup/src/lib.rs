@@ -30,7 +30,7 @@ pub mod server;
 use std::{collections::BTreeSet, net::IpAddr};
 
 pub use azlin_orders::Seen;
-use azlin_orders::{Attached, Digest, OrderSet};
+use azlin_orders::{Attached, Digest, OrderSet, Release};
 pub use azlin_proto::node_json::{Address, Mac, NodeJson};
 use serde::{Deserialize, Serialize};
 
@@ -606,6 +606,7 @@ pub enum RestartNo {
 impl OrderSet for Order {
     const NAME: &'static str = "azlin-node-setup";
     const VERSION: u32 = 1;
+    const RELEASE: Release = Release::read(env!("CARGO_PKG_VERSION")).unwrap();
     type Done = Done;
     type No = No;
 

@@ -43,6 +43,7 @@ fn a_new_machine_gets_the_program_and_an_owner_and_no_value_is_in_a_command() {
         ]
     );
     assert_eq!(Command::order::<Toy>(Login::of("ubuntu")).text(), "sudo -n /usr/local/bin/toy order");
+    assert_eq!(Command::is_there::<Toy>().text(), "test -x /usr/local/bin/toy && echo there || echo missing");
 }
 
 /// The one command with a shell in it, run by a shell. `/var/lib` is a folder of the test here.
@@ -68,6 +69,26 @@ fn the_copy_is_a_new_file_for_root_alone_also_after_one_that_broke_off() {
     assert!(fs::symlink_metadata(room.join("toy/copied")).unwrap().is_file());
     assert_eq!(fs::read(room.join("toy/copied")).unwrap(), b"the program");
     assert_eq!(fs::read(room.join("victim")).unwrap(), b"kept", "nothing is written through a link");
+}
+
+/// The question for the program, asked by a shell. `/usr/local/bin` is a folder of the test here.
+#[test]
+fn a_shell_says_whether_the_program_is_there() {
+    use std::{fs, os::unix::fs::PermissionsExt as _, process};
+
+    let room = azul_testroom::Room::new("send-look");
+    let text = Command::is_there::<Toy>().text().replace("/usr/local/bin", &room.path().display().to_string());
+    let says = || {
+        let run = process::Command::new("sh").args(["-c", &text]).output().unwrap();
+        assert!(run.status.success());
+        last_line(&run.stdout).unwrap()
+    };
+    assert_eq!(says(), "missing");
+    fs::write(room.join("toy"), "the program").unwrap();
+    fs::set_permissions(room.join("toy"), fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(says(), "missing", "it cannot be started");
+    fs::set_permissions(room.join("toy"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(says(), "there");
 }
 
 #[test]

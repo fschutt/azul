@@ -589,7 +589,6 @@ fn read_note(place: &Place) -> Option<Note> {
 
 impl Work for Setup {
     type Orders = Order;
-    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
     /// The image of a release is about 60 MiB. It lies in the memory of the rescue system until it is written.
     const FILE_MOST: u64 = 1 << 30;
 
