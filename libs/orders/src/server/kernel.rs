@@ -2,7 +2,7 @@
 
 #![allow(unsafe_code)]
 
-use std::{io, time::Duration};
+use std::{fs::File, io, os::fd::AsRawFd as _, time::Duration};
 
 use azlin_known::{Read, Why};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,10 @@ pub enum Right {
     Signals,
     /// See which process has a port open. sshd keeps its own processes closed also for root without it.
     LookIntoOthers,
+    /// Start the machine again.
+    Restart,
+    /// End a RAID, and have the kernel read a partition table again. The kernel has no small right for that: this one covers much more.
+    Disks,
 }
 
 impl Right {
@@ -36,6 +40,8 @@ impl Right {
             Right::Network => &[12, 13],
             Right::Signals => &[5],
             Right::LookIntoOthers => &[2, 19],
+            Right::Restart => &[22],
+            Right::Disks => &[21],
         }
     }
 }
@@ -75,6 +81,24 @@ pub fn harden() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// How many bytes still fit on the disk that `file` is on.
+///
+/// [`Read::NotThere`] when its file system has no size, as one in memory without a limit.
+pub(crate) fn room(file: &File) -> Read<u64> {
+    // SAFETY: a struct of plain numbers, for which zeros are a value. The call fills it and does not keep it.
+    let (done, about) = unsafe {
+        let mut about: libc::statvfs = std::mem::zeroed();
+        (libc::fstatvfs(file.as_raw_fd(), &raw mut about), about)
+    };
+    if done != 0 {
+        return Read::NotKnown(Why::Failed(io::Error::last_os_error().kind()));
+    }
+    // these numbers have 32 bits on a Mac and 64 on Linux
+    #[allow(clippy::unnecessary_cast)]
+    let (all, free, unit) = (about.f_blocks as u64, about.f_bavail as u64, about.f_frsize as u64);
+    if all == 0 { Read::NotThere } else { Read::Known(free.saturating_mul(unit)) }
 }
 
 /// How long the program may still run.

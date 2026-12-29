@@ -715,6 +715,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-known"
+version = "0.1.0"
+
+[[package]]
 name = "azlin-mesh"
 version = "0.1.0"
 dependencies = [
@@ -749,6 +753,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-node-setup"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-orders",
+ "azlin-proto",
+ "azlin-run-program",
+ "crc32fast",
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "zstd",
+]
+
+[[package]]
 name = "azlin-oprows"
 version = "0.1.0"
 dependencies = [
@@ -756,6 +777,20 @@ dependencies = [
  "azlin-keys",
  "azlin-proto",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-orders"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-run-program",
+ "azlin-testroom",
+ "libc",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -975,6 +1010,10 @@ dependencies = [
  "sha2 0.11.0",
  "toml 1.1.6+spec-1.1.0",
 ]
+
+[[package]]
+name = "azlin-testroom"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-timeguard"

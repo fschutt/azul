@@ -92,6 +92,8 @@ impl OwnedServer<'_> {
             Refusal::Busy => self.words("azworkspace-orders-busy"),
             Refusal::Waiting { .. } => self.words("azworkspace-orders-waiting"),
             Refusal::NoRoom => self.words("azworkspace-orders-no-room"),
+            Refusal::ReadOnly => self.words("azworkspace-orders-read-only"),
+            Refusal::DiskFailed => self.words("azworkspace-orders-disk-failed"),
             Refusal::NotRoot
             | Refusal::NotClaimed
             | Refusal::OtherServer
