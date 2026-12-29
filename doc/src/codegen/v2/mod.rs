@@ -133,6 +133,7 @@ pub mod lang_swift;
 pub mod lang_v;
 pub mod managed_host_invoker;
 pub mod managed_lang_helpers;
+pub mod library_search;
 pub mod module_plan;
 pub mod outputs;
 pub mod raw_field_access;
