@@ -399,6 +399,7 @@ extern "C" fn on_join_decide(mut data: RefAny, _info: CallbackInfo) -> Update {
     }
     #[cfg(not(feature = "mesh"))]
     {
+        // drop: a build without the mesh has nobody to send them to, and says so
         let _ = (&request, &code, verb);
         ui.message = "this build has no mesh".to_string();
     }

@@ -5,7 +5,7 @@ use crate::testkit::Scratch;
 
 fn function(name: &str, reach: &[(&str, u16)]) -> Function {
     let reach = reach.iter().map(|(host, port)| ((*host).to_string(), *port)).collect();
-    Function { name: name.to_string(), code: super::super::set::Code::Function("f".to_string()), hook: false, reach, time_ms: 10, memory_bytes: 1 << 20, output_bytes: 2 }
+    Function { name: name.to_string(), code: super::super::set::Code::Function("f".to_string()), hook: false, reach, time_ms: 10, memory_bytes: 1 << 20, output_bytes: 2, env: Vec::new() }
 }
 
 /// Answers each connection with the lines that it gets.
@@ -28,7 +28,7 @@ fn a_sandbox_gets_the_connections_of_its_function_and_no_other() {
     let (database, reach) = (dir.path().join("d"), dir.path().join("r"));
     place(database.clone(), "");
     place(reach.clone(), "ok\n");
-    let open = Arc::new(Open { database: Some(database), reach_socket: Some(reach), site: "a.test".to_string(), version: 3, function: OnceLock::new() });
+    let open = Arc::new(Open { database: Some(database), from: DatabaseFrom::TheStart, reach_socket: Some(reach), site: "a.test".to_string(), version: 3, function: OnceLock::new() });
     let (ours, theirs) = UnixStream::pair().unwrap();
     let served = Arc::clone(&open);
     let serving = thread::spawn(move || served.serve(&ours, &|_| {}));
@@ -46,4 +46,29 @@ fn a_sandbox_gets_the_connections_of_its_function_and_no_other() {
     // Something that is no question ends the way.
     (&theirs).write_all(b"GET / HTTP/1.1\n").unwrap();
     serving.join().unwrap();
+}
+
+#[test]
+fn a_program_of_the_site_reaches_the_database_only_for_a_function_that_uses_it() {
+    let own = |name: &str, env: &[(&str, &str)]| Function {
+        code: super::super::set::Code::Module(name.to_string()),
+        env: env.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect(),
+        ..function(name, &[("pay.test", 443)])
+    };
+    let dir = Scratch::new("doors-own");
+    let database = dir.path().join("d");
+    place(database.clone(), "");
+    for (called, may) in [(own("orders", &[("DATABASE_URL", "")]), true), (own("webhook", &[("HOOK_KEY", "k")]), false)] {
+        let open = Arc::new(Open { database: Some(database.clone()), from: DatabaseFrom::TheCall, reach_socket: None, site: "a.test".to_string(), version: 3, function: OnceLock::new() });
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let served = Arc::clone(&open);
+        let serving = thread::spawn(move || served.serve(&ours, &|_| {}));
+        assert!(open.at_the_start().is_empty());
+        assert_eq!(ask(&theirs, DATABASE_HOST, DATABASE_PORT).unwrap().unwrap_err(), Word::Refused, "before the call");
+        open.for_function(&called).unwrap();
+        assert_eq!(ask(&theirs, DATABASE_HOST, DATABASE_PORT).unwrap().is_ok(), may, "{}", called.name);
+        assert_eq!(open.with_the_call(&called).contains(&(DATABASE_HOST, DATABASE_PORT)), may, "{}", called.name);
+        drop(theirs);
+        serving.join().unwrap();
+    }
 }

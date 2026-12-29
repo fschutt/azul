@@ -461,10 +461,12 @@ dependencies = [
  "azlin-beneath",
  "azlin-content",
  "azlin-creds",
+ "azlin-keys",
  "azlin-known",
  "azlin-mesh",
  "azlin-proto",
  "azlin-regbase",
+ "azlin-seams",
  "azlin-sync-node",
  "azlin-syscalls",
  "azlin-wire",
@@ -573,6 +575,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-chain",
+ "azlin-cluster-map",
  "azlin-content",
  "azlin-contract",
  "azlin-creds",
@@ -581,6 +584,7 @@ dependencies = [
  "azlin-mesh",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-space-log",
  "azlin-sync-node",
  "azlin-wire",
  "bytes",
@@ -609,6 +613,18 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-cluster-map"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
  "zeroize",
 ]
 
@@ -785,6 +801,16 @@ name = "azlin-known"
 version = "0.1.0"
 
 [[package]]
+name = "azlin-links"
+version = "0.1.0"
+dependencies = [
+ "azlin-policy",
+ "azlin-seams",
+ "subtle",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azlin-mesh"
 version = "0.1.0"
 dependencies = [
@@ -921,6 +947,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-policy"
+version = "0.1.0"
+dependencies = [
+ "azlin-seams",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azlin-priceview"
 version = "0.1.0"
 dependencies = [
@@ -1012,6 +1046,18 @@ dependencies = [
  "azlin-keys",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "azlin-space-log"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-chain",
+ "azlin-known",
+ "azlin-regbase",
+ "azlin-seams",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1124,6 +1170,7 @@ dependencies = [
  "azlin-contract",
  "azlin-creds",
  "azlin-known",
+ "azlin-links",
  "azlin-regbase",
  "azlin-seams",
  "azlin-sync-node",

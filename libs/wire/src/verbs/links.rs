@@ -1,0 +1,715 @@
+//! Links to files, for people without an account too: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`.
+//!
+//! The key of a link stands behind the `#` of its address, and no server ever gets it. So the server can say who may fetch the sealed files, and
+//! until when. It cannot read the title of the link.
+//!
+//! The rules behind the options are those of `azlin_links`. Who can open a link changes only when the link gets a new key, and then it has a new id.
+
+use azlin_contract::native::Verb;
+use azlin_links::{PublicLinkId, Slug};
+use azlin_regbase::{LeaderTime, MemberId, SpaceId, UserGroupId};
+use azlin_seams::KeyId;
+
+use crate::{
+    bad::Bad,
+    body::BodyLength,
+    head::Header,
+    ids::{DeviceToken, LogName, LoginId, ObjectName, RequestId},
+    limits::{
+        LINKS_MOST, LINK_CHANGES_MOST, LINK_GRANTS_MOST, LINK_PEOPLE_MOST, LINK_WRAPS_MOST,
+        LOGIN_MOST,
+    },
+    question::{Answer, Ask},
+    values::{
+        Amount, BytesLimit, Count, CountLimit, CredentialBytes, DevicesLimit, Envelope,
+        GuessesLeft, List, PasswordRecord, ReadBytes, ReadLength, Rows, SealedMessage, SealedTitle,
+        Seconds, Setting, Switch,
+    },
+    verbs::data::Rest,
+};
+
+// ---- what a link is ----
+
+choice! {
+    /// For whom a link is.
+    Audience {
+        /// Whoever has the address.
+        1 Anyone,
+        /// Whoever has an account.
+        2 SignedIn,
+        /// The members of these groups.
+        3 Members { groups: List<UserGroupId, 1, LINK_PEOPLE_MOST> },
+        /// These people. The key of the link is wrapped to each of them, so the address alone opens nothing.
+        4 People { people: List<MemberId, 1, LINK_PEOPLE_MOST> },
+        /// Whoever asked, and was let in by the one who made the link.
+        5 Approval,
+    }
+}
+
+impl Audience {
+    /// Groups and people stand there once and in order.
+    fn check(&self) -> Result<(), Bad> {
+        match self {
+            Audience::Members { groups } => groups.rises("groups"),
+            Audience::People { people } => people.rises("people"),
+            Audience::Anyone | Audience::SignedIn | Audience::Approval => Ok(()),
+        }
+    }
+}
+
+words! {
+    /// What a link shows.
+    LinkKind {
+        1 File,
+        2 Selection,
+        /// A folder as it was.
+        3 FolderSnapshot,
+        /// A folder as it is, with every change.
+        4 FolderLive,
+        /// One version of a file.
+        5 Version,
+    }
+}
+
+words! {
+    Rights {
+        1 Download,
+        /// Our apps do not save the file. A changed app could.
+        2 PreviewOnly,
+    }
+}
+
+words! {
+    /// When the one who made a link hears that somebody opened it.
+    Notify {
+        1 Never,
+        2 FirstOpen,
+        3 EveryOpen,
+    }
+}
+
+header! {
+    /// The options of a link. What they mean, and who enforces them, says the plan (5.12).
+    LinkOptions {
+        1 must audience: Audience,
+        2 must app_only: Switch,
+        3 must subfolders: Switch,
+        4 must not_before: Setting<LeaderTime>,
+        5 must expires: Setting<LeaderTime>,
+        6 must expires_after_open: Setting<Seconds>,
+        7 must idle_expiry: Setting<Seconds>,
+        8 must one_time: Switch,
+        9 must most_downloads: Setting<CountLimit>,
+        10 must most_bytes: Setting<BytesLimit>,
+        11 must most_devices: Setting<DevicesLimit>,
+        12 must rights: Rights,
+        13 must upload: Switch,
+        14 must edit: Switch,
+        15 must comment: Switch,
+        16 must reshare: Switch,
+        17 must watermark: Switch,
+        18 must notify: Notify,
+        19 must open_log: Switch,
+        20 must title: Setting<SealedTitle>,
+        21 must message: Setting<SealedMessage>,
+        22 must slug: Setting<Slug>,
+    }
+}
+
+words! {
+    /// The name of an option, for an answer that says which one is the matter.
+    LinkOption {
+        1 Audience,
+        2 Password,
+        3 AppOnly,
+        4 Kind,
+        5 Subfolders,
+        6 NotBefore,
+        7 Expires,
+        8 ExpiresAfterOpen,
+        9 IdleExpiry,
+        10 OneTime,
+        11 MostDownloads,
+        12 MostBytes,
+        13 MostDevices,
+        14 Rights,
+        15 Upload,
+        16 Edit,
+        17 Comment,
+        18 Reshare,
+        19 Watermark,
+        20 Notify,
+        21 OpenLog,
+        22 Title,
+        23 Message,
+        24 Slug,
+    }
+}
+
+/// How many names of options there are.
+const OPTIONS: u32 = 24;
+
+choice! {
+    /// How much of an object a link may read.
+    #[derive(Copy)]
+    PartOfObject {
+        1 Whole,
+        2 Bytes { from: ReadBytes, count: ReadLength },
+    }
+}
+
+header! {
+    /// An object, or a part of it, that a link may read. Nothing else of a pack is given out.
+    LinkGrant {
+        1 must object: ObjectName,
+        2 must part: PartOfObject,
+    }
+}
+
+header! {
+    /// The key of a link, wrapped to one of the people for whom it is.
+    LinkWrap {
+        1 must member: MemberId,
+        2 must key: KeyId,
+        3 must envelope: Envelope,
+    }
+}
+
+header! {
+    /// What belongs to the key of a link and changes with it. It is the body of `link_create`, and of a `link_update` that gives a new key.
+    LinkParts {
+        1 must grants: List<LinkGrant, 0, LINK_GRANTS_MOST>,
+        /// What the server needs to check the password. A link without a password has none.
+        2 must password: Setting<PasswordRecord>,
+        3 must wraps: List<LinkWrap, 0, LINK_WRAPS_MOST>,
+    }
+}
+
+// ---- link_create ----
+
+header! {
+    /// Makes a link. The body is [`LinkParts`].
+    LinkCreate {
+        1 must space: SpaceId,
+        2 must kind: LinkKind,
+        /// The sealed list of what the link shows, with the keys of its pieces.
+        3 must manifest: ObjectName,
+        4 must options: LinkOptions,
+        /// The file request for what people send back, or for asking to be let in.
+        5 must request: Setting<RequestId>,
+        /// The log for comments.
+        6 must comments: Setting<LogName>,
+    }
+}
+
+choice! {
+    /// What became of a new link.
+    LinkMade {
+        /// It has this id. The policy of the account may have made some options stricter, and those stand here.
+        1 Now { link: PublicLinkId, time: LeaderTime, forced: List<LinkOption, 0, OPTIONS> },
+        2 SlugTaken,
+        /// The policy does not allow these options.
+        3 PolicyForbids { options: List<LinkOption, 1, OPTIONS> },
+        /// These options contradict each other, or something that they need is missing. Example: a readable name without a password.
+        4 Contradicts { options: List<LinkOption, 1, OPTIONS> },
+    }
+}
+
+header! {
+    LinkCreateAnswer {
+        1 must outcome: LinkMade,
+    }
+}
+
+impl Ask for LinkCreate {
+    const VERB: Verb = Verb::LinkCreate;
+    type Answer = LinkCreateAnswer;
+
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(LinkParts::MOST)
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        self.options.audience.check()
+    }
+}
+
+impl Answer for LinkCreateAnswer {}
+
+// ---- link_update ----
+
+choice! {
+    /// What a `link_update` does.
+    LinkUpdating {
+        /// Changes options that do not touch the key. The body is [`LinkChanges`]. All of them count, or none.
+        1 Options,
+        /// Changes the groups for which the link is.
+        2 Audience { to: Audience },
+        /// A live folder has a new version. The body is [`LinkGrants`].
+        3 Repoint { manifest: ObjectName },
+        /// Gives the link a new key, because fewer people may open it from now on. The body is [`LinkParts`]. The link gets a new id, and its old
+        /// address opens nothing from this moment on.
+        4 Rotate { kind: LinkKind, subfolders: Switch, audience: Audience, manifest: ObjectName, request: Setting<RequestId> },
+        5 Pause,
+        6 Resume,
+    }
+}
+
+header! {
+    LinkUpdate {
+        1 must link: PublicLinkId,
+        2 must change: LinkUpdating,
+    }
+}
+
+choice! {
+    /// The new value of one option.
+    LinkChange {
+        1 AppOnly { to: Switch },
+        2 NotBefore { to: Setting<LeaderTime> },
+        3 Expires { to: Setting<LeaderTime> },
+        4 ExpiresAfterOpen { to: Setting<Seconds> },
+        5 IdleExpiry { to: Setting<Seconds> },
+        6 OneTime { to: Switch },
+        7 MostDownloads { to: Setting<CountLimit> },
+        8 MostBytes { to: Setting<BytesLimit> },
+        9 MostDevices { to: Setting<DevicesLimit> },
+        10 Rights { to: Rights },
+        11 Upload { to: Switch },
+        12 Edit { to: Switch },
+        13 Comment { to: Switch },
+        14 Reshare { to: Switch },
+        15 Watermark { to: Switch },
+        16 Notify { to: Notify },
+        17 OpenLog { to: Switch },
+        18 Title { to: Setting<SealedTitle> },
+        19 Message { to: Setting<SealedMessage> },
+        20 Slug { to: Setting<Slug> },
+        /// A link that had no file request gets one.
+        21 Request { to: RequestId },
+        /// A link that had no log for comments gets one.
+        22 Comments { to: LogName },
+        /// Lets one more person in.
+        23 Person { wrap: LinkWrap },
+    }
+}
+
+header! {
+    /// The body of a `link_update` that changes options.
+    LinkChanges {
+        1 must changes: List<LinkChange, 1, LINK_CHANGES_MOST>,
+    }
+}
+
+header! {
+    /// The body of a `link_update` for a new version of a live folder.
+    LinkGrants {
+        1 must grants: List<LinkGrant, 0, LINK_GRANTS_MOST>,
+    }
+}
+
+words! {
+    /// Who paused a link.
+    PausedBy {
+        1 Owner,
+        /// Several people reported it. It stays like this until the operator has decided.
+        2 Reports,
+        3 Operator,
+    }
+}
+
+choice! {
+    /// What became of a change.
+    LinkUpdated {
+        1 Now { forced: List<LinkOption, 0, OPTIONS> },
+        /// The link has a new key, and this is its new id.
+        2 Rotated { link: PublicLinkId },
+        /// This would let somebody open the link with a key that he should no longer have. It needs [`LinkUpdating::Rotate`].
+        3 NeedsNewKey { options: List<LinkOption, 1, OPTIONS> },
+        /// Reports or the operator paused it, and nobody changes it now.
+        4 Frozen { by: PausedBy },
+        /// The link was ended.
+        5 Over,
+        6 SlugTaken,
+        7 PolicyForbids { options: List<LinkOption, 1, OPTIONS> },
+        8 Contradicts { options: List<LinkOption, 1, OPTIONS> },
+        /// Only a live folder gets a new version.
+        9 NotLive,
+        /// The link has a file request, a log or this person already.
+        10 Already,
+    }
+}
+
+header! {
+    LinkUpdateAnswer {
+        1 must outcome: LinkUpdated,
+    }
+}
+
+impl Ask for LinkUpdate {
+    const VERB: Verb = Verb::LinkUpdate;
+    type Answer = LinkUpdateAnswer;
+
+    fn body(&self) -> BodyLength {
+        match &self.change {
+            LinkUpdating::Options => BodyLength::UpTo(LinkChanges::MOST),
+            LinkUpdating::Repoint { .. } => BodyLength::UpTo(LinkGrants::MOST),
+            LinkUpdating::Rotate { .. } => BodyLength::UpTo(LinkParts::MOST),
+            LinkUpdating::Audience { .. } | LinkUpdating::Pause | LinkUpdating::Resume => {
+                BodyLength::None
+            }
+        }
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        match &self.change {
+            LinkUpdating::Audience { to: audience } | LinkUpdating::Rotate { audience, .. } => {
+                audience.check()
+            }
+            LinkUpdating::Options
+            | LinkUpdating::Repoint { .. }
+            | LinkUpdating::Pause
+            | LinkUpdating::Resume => Ok(()),
+        }
+    }
+}
+
+impl Answer for LinkUpdateAnswer {}
+
+// ---- link_revoke ----
+
+header! {
+    /// Ends links, one or many at once.
+    LinkRevoke {
+        1 must links: List<PublicLinkId, 1, LINKS_MOST>,
+    }
+}
+
+words! {
+    /// What became of one link of a `link_revoke`.
+    LinkEnded {
+        1 Now,
+        2 Already,
+        3 NotThere,
+        /// The link is somebody else's, and this one may not manage it.
+        4 NotAllowed,
+    }
+}
+
+header! {
+    /// One outcome for each link, in the order of the question.
+    LinkRevokeAnswer {
+        1 must outcomes: List<LinkEnded, 1, LINKS_MOST>,
+    }
+}
+
+impl Ask for LinkRevoke {
+    const VERB: Verb = Verb::LinkRevoke;
+    type Answer = LinkRevokeAnswer;
+}
+
+impl Answer for LinkRevokeAnswer {}
+
+impl LinkRevokeAnswer {
+    /// Each link with its outcome.
+    ///
+    /// # Errors
+    ///
+    /// Another number of outcomes than links. Nobody knows then which belongs to which.
+    pub fn pairs(&self, asked: &LinkRevoke) -> Result<Vec<(PublicLinkId, LinkEnded)>, Bad> {
+        let (links, outcomes) = (asked.links.as_slice(), self.outcomes.as_slice());
+        if links.len() == outcomes.len() {
+            Ok(links
+                .iter()
+                .copied()
+                .zip(outcomes.iter().copied())
+                .collect())
+        } else {
+            Err(Bad::NotAllowed { field: "outcomes" })
+        }
+    }
+}
+
+// ---- link_list ----
+
+choice! {
+    /// Which links.
+    #[derive(Copy)]
+    LinksOf {
+        /// All that the person made, and all that he manages.
+        1 Everything,
+        2 Space { space: SpaceId },
+        3 One { link: PublicLinkId },
+    }
+}
+
+choice! {
+    /// Where a part of the list begins.
+    #[derive(Copy)]
+    AfterLink {
+        1 Start,
+        2 Link { link: PublicLinkId },
+    }
+}
+
+header! {
+    LinkList {
+        1 must of: LinksOf,
+        2 must after: AfterLink,
+        3 must most: Count,
+    }
+}
+
+header! {
+    /// The body is a row of [`Link`], in the order of their ids.
+    LinkListAnswer {
+        /// How many links follow. When fewer come, the answer broke off.
+        1 must rows: Rows,
+        2 must rest: Rest,
+    }
+}
+
+choice! {
+    /// Whether a link works.
+    LinkState {
+        1 Open,
+        2 Paused { by: List<PausedBy, 1, 3> },
+        3 Ended { time: LeaderTime },
+    }
+}
+
+header! {
+    /// How often a link was used. No row says by whom.
+    LinkUse {
+        1 must downloads: Amount,
+        2 must bytes: Amount,
+        3 must devices: Amount,
+        4 must first_open: Setting<LeaderTime>,
+        5 must last_open: Setting<LeaderTime>,
+    }
+}
+
+header! {
+    /// One link of the list.
+    Link {
+        1 must link: PublicLinkId,
+        2 must space: SpaceId,
+        3 must by: MemberId,
+        4 must made: LeaderTime,
+        5 must kind: LinkKind,
+        6 must manifest: ObjectName,
+        7 must options: LinkOptions,
+        8 must password: Switch,
+        9 must state: LinkState,
+        10 must used: LinkUse,
+        11 must request: Setting<RequestId>,
+        12 must comments: Setting<LogName>,
+    }
+}
+
+impl Ask for LinkList {
+    const VERB: Verb = Verb::LinkList;
+    type Answer = LinkListAnswer;
+}
+
+impl Answer for LinkListAnswer {
+    fn body(&self) -> BodyLength {
+        BodyLength::Frames { each: Link::MOST }
+    }
+}
+
+// ---- link_resolve ----
+
+choice! {
+    /// The link as it stands in its address.
+    AskedLink {
+        1 Id { link: PublicLinkId },
+        2 Slug { slug: Slug },
+    }
+}
+
+words! {
+    /// What somebody does with a link.
+    LinkStep {
+        /// Looks at the page in front of it. A mail program that looks at every address does this, and it does not count.
+        1 Look,
+        /// Opens it: a person has pressed the button.
+        2 Open,
+        /// Opens it, and was told before that the one who made the link sees who opened it.
+        3 OpenAndBeNamed,
+        /// Goes on with a link that he opened before, when its credential is about to run out.
+        4 GoOn,
+    }
+}
+
+header! {
+    /// Asks what a link shows. The answer brings a credential for its files.
+    LinkResolve {
+        1 must asked: AskedLink,
+        2 must step: LinkStep,
+        /// For a link that counts devices.
+        3 must device: Setting<DeviceToken>,
+    }
+}
+
+words! {
+    /// By which rule the time of a link is over.
+    LinkExpiry {
+        1 Date,
+        2 AfterOpen,
+        3 Idle,
+    }
+}
+
+choice! {
+    /// What a node says about a link. The cases are those of `azlin_links::resolve::ResolveRefusal`; a link that is not there is `not_found`. A
+    /// stranger who may not open the link gets the same answer whether it works or not.
+    #[derive(Copy)]
+    LinkOpened {
+        /// The body is an [`OpenLink`].
+        1 Open,
+        /// The answer to [`LinkStep::Look`]. The body is a [`LinkFace`].
+        2 Face,
+        3 SignIn,
+        4 NotForYou,
+        /// The one who made it has to let him in. With a request the person can ask there.
+        5 AskFirst { request: Setting<RequestId> },
+        /// `link_login` comes first.
+        6 Password,
+        /// The one who made the link sees who opens it. The person has to be told.
+        7 WillBeNamed,
+        8 Ended,
+        9 Used,
+        10 Blocked,
+        11 Paused,
+        /// The account has no public links at the moment.
+        12 NoPublicLinks,
+        13 NotYet { opens: LeaderTime },
+        14 Expired { by: LinkExpiry },
+        15 NoDownloadsLeft,
+        16 NoBytesLeft,
+        /// The link counts devices, and the question names none.
+        17 WhichDevice,
+        18 TooManyDevices,
+        19 EnoughForToday { wait: Seconds },
+        /// The link has another key by now.
+        20 OldCredential,
+    }
+}
+
+header! {
+    LinkResolveAnswer {
+        1 must outcome: LinkOpened,
+    }
+}
+
+header! {
+    /// What the page in front of a link shows.
+    LinkFace {
+        1 must kind: LinkKind,
+        2 must title: Setting<SealedTitle>,
+        3 must message: Setting<SealedMessage>,
+        4 must password: Switch,
+        5 must app_only: Switch,
+        6 must open_log: Switch,
+    }
+}
+
+header! {
+    /// An open link.
+    OpenLink {
+        1 must link: PublicLinkId,
+        2 must space: SpaceId,
+        3 must kind: LinkKind,
+        4 must manifest: ObjectName,
+        /// It reads what the link shows and nothing else, and it is good for a quarter of an hour.
+        5 must credential: CredentialBytes,
+        6 must until: LeaderTime,
+        7 must rights: Rights,
+        8 must watermark: Switch,
+        9 must title: Setting<SealedTitle>,
+        10 must message: Setting<SealedMessage>,
+        /// The key of the link, wrapped to the one who asks, for a link to named people.
+        11 must key: Setting<Envelope>,
+        /// Where he can put files, when the link takes some.
+        12 must request: Setting<RequestId>,
+        /// Where he can write comments, when the link takes some.
+        13 must comments: Setting<LogName>,
+    }
+}
+
+impl Ask for LinkResolve {
+    const VERB: Verb = Verb::LinkResolve;
+    type Answer = LinkResolveAnswer;
+}
+
+impl Answer for LinkResolveAnswer {
+    fn body(&self) -> BodyLength {
+        match self.outcome {
+            LinkOpened::Open => BodyLength::UpTo(OpenLink::MOST),
+            LinkOpened::Face => BodyLength::UpTo(LinkFace::MOST),
+            _ => BodyLength::None,
+        }
+    }
+}
+
+// ---- link_login ----
+
+choice! {
+    /// The two messages of a check with OPAQUE. The password itself never leaves the device, not even as a hash.
+    #[derive(Copy)]
+    LoginStep {
+        1 First,
+        2 Second { login: LoginId },
+    }
+}
+
+header! {
+    /// Checks the password of a link. The body is the message.
+    LinkLogin {
+        1 must asked: AskedLink,
+        2 must step: LoginStep,
+    }
+}
+
+choice! {
+    #[derive(Copy)]
+    LoginOutcome {
+        /// The body is the message of the server. The second message names `login`.
+        1 GoOn { login: LoginId },
+        /// The password is right. `link_resolve` on this connection opens the link.
+        2 Right,
+        3 Wrong { left: GuessesLeft },
+        /// Too many guesses, by anybody. The link sleeps until then, and the one who made it was told.
+        4 Asleep { until: LeaderTime },
+        /// The link has no password.
+        5 NoPassword,
+    }
+}
+
+header! {
+    LinkLoginAnswer {
+        1 must outcome: LoginOutcome,
+    }
+}
+
+impl Ask for LinkLogin {
+    const VERB: Verb = Verb::LinkLogin;
+    type Answer = LinkLoginAnswer;
+
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(LOGIN_MOST)
+    }
+}
+
+impl Answer for LinkLoginAnswer {
+    fn body(&self) -> BodyLength {
+        match self.outcome {
+            LoginOutcome::GoOn { .. } => BodyLength::UpTo(LOGIN_MOST),
+            LoginOutcome::Right
+            | LoginOutcome::Wrong { .. }
+            | LoginOutcome::Asleep { .. }
+            | LoginOutcome::NoPassword => BodyLength::None,
+        }
+    }
+}

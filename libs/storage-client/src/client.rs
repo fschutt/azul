@@ -1,0 +1,484 @@
+//! The client itself: its start, its stop, and the way of one question.
+
+use std::{
+    fmt,
+    future::Future,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use azlin_cluster_map::open::Refused as NoMap;
+use azlin_content::PackId;
+use azlin_seams::SpaceId;
+use azlin_wire::{
+    ids::MapEpoch,
+    question::{Answered, Ask},
+    refuse::{BadRequest, Leader, Refusal, WhyBad},
+    verbs::{Map, MapBody},
+};
+use azul_crypto::rng::OsRng;
+use bytes::Bytes;
+use tokio::{
+    runtime::Handle,
+    sync::{watch, Semaphore},
+};
+
+use crate::{
+    account::Account,
+    chart::{nodes_of, Chart, NotKept},
+    disk::{Folder, Name, Trouble},
+    fault::{Lost, NoLink, NotDone},
+    link::{Broke, Sending},
+    node::{id_of, NodeAt, NodeId},
+    nodes::{Nodes, Tour, Whom},
+    pool::Pool,
+    repeat::{At, Attempts, Next},
+    settings::{BadLimit, ClientSettings, Limits},
+    tasks::Tasks,
+    tls::NoTls,
+    turns::{held, Turns},
+    uploads::Uploads,
+};
+
+/// A client of one storage. A program has one for each storage that it uses, and shares it between
+/// its tasks in an `Arc`.
+pub struct Client {
+    pub(crate) limits: Limits,
+    pub(crate) tasks: Arc<Tasks>,
+    pub(crate) pool: Pool,
+    pub(crate) nodes: Nodes,
+    pub(crate) chart: Chart,
+    /// None after the stop, so that another client can open the folder.
+    folder: Mutex<Option<Arc<Folder>>>,
+    pub(crate) watcher: Option<Arc<dyn Uploads>>,
+    /// How many packs may be on their way.
+    pub(crate) slots: Semaphore,
+    /// One upload at a time for each pack.
+    pub(crate) packs: Turns<(SpaceId, PackId)>,
+    /// One look at a time for each space, so that two answers are measured in the order in which
+    /// they were given. Otherwise the older of the two would look like a server that went back.
+    pub(crate) heads: Turns<SpaceId>,
+    is_stopped: watch::Sender<bool>,
+}
+
+/// Why a client did not start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoStart {
+    Limit(BadLimit),
+    /// The folder cannot be used: another program has it, or what lies in it cannot be read. A
+    /// client that began anew there would believe an older state of the storage.
+    Folder(Trouble),
+    /// The map in the folder is not one of this storage, or it is newer than this program.
+    Map(NoMap),
+    Tls(NoTls),
+    /// [`Client::start`] was called outside of a tokio runtime.
+    NoRuntime,
+}
+
+impl fmt::Display for NoStart {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoStart::Limit(why) => why.fmt(out),
+            NoStart::Folder(why) => why.fmt(out),
+            NoStart::Map(why) => write!(out, "the kept list of the storage servers: {why}"),
+            NoStart::Tls(why) => why.fmt(out),
+            NoStart::NoRuntime => out.write_str("the storage client needs a tokio runtime"),
+        }
+    }
+}
+
+impl std::error::Error for NoStart {}
+
+/// An answer, and the node that gave it.
+pub(crate) struct Answer<A> {
+    pub(crate) from: NodeId,
+    pub(crate) said: A,
+    pub(crate) body: Vec<u8>,
+}
+
+/// Why a question has no answer that its caller can use as it is.
+pub(crate) enum Unanswered {
+    /// It may have been done, and a repeat could do it twice: read first.
+    Look(Lost),
+    /// The node refused. The body is the head that won, or the refused refresh.
+    Refused(Refusal, Vec<u8>),
+    Over(NotDone),
+}
+
+impl From<NotDone> for Unanswered {
+    fn from(why: NotDone) -> Unanswered {
+        Unanswered::Over(why)
+    }
+}
+
+impl Unanswered {
+    /// For the callers that have no use for the difference.
+    pub(crate) fn into_not_done(self) -> NotDone {
+        match self {
+            Unanswered::Look(lost) => NotDone::Unknown(lost),
+            Unanswered::Refused(why, _) => NotDone::Refused(why),
+            Unanswered::Over(why) => why,
+        }
+    }
+}
+
+/// Where one round of attempts ends.
+enum Stop {
+    /// The nodes go by a newer map. The question goes on after it was fetched.
+    NewMap {
+        wait: Duration,
+    },
+    Unanswered(Unanswered),
+}
+
+impl From<NotDone> for Stop {
+    fn from(why: NotDone) -> Stop {
+        Stop::Unanswered(Unanswered::Over(why))
+    }
+}
+
+impl From<NoLink> for Stop {
+    fn from(why: NoLink) -> Stop {
+        NotDone::NoNode(why).into()
+    }
+}
+
+impl Client {
+    /// Starts a client. It connects to nobody yet: the first question does.
+    ///
+    /// # Errors
+    ///
+    /// The settings cannot be used, or the folder cannot.
+    pub async fn start(settings: ClientSettings) -> Result<Client, NoStart> {
+        settings.limits.check().map_err(NoStart::Limit)?;
+        let runtime = Handle::try_current().map_err(|_| NoStart::NoRuntime)?;
+        let tasks = Arc::new(Tasks::new(runtime));
+        let path = settings.folder.clone();
+        let opened = tasks
+            .blocking(move || {
+                let folder = Folder::open(&path)?;
+                let map = folder.read(Name::Map);
+                Ok::<_, Trouble>((folder, map))
+            })
+            .await;
+        // The set of tasks is new, so nobody has stopped it.
+        let (folder, map) = opened
+            .map_err(|_| NoStart::NoRuntime)?
+            .map_err(NoStart::Folder)?;
+        let pool = Pool::new(&settings, Arc::clone(&tasks)).map_err(NoStart::Tls)?;
+        let (chart, mapped) = Chart::from_kept(settings.anchors, map).map_err(|why| match why {
+            NotKept::Disk(why) => NoStart::Folder(why),
+            NotKept::Map(why) => NoStart::Map(why),
+        })?;
+        let nodes = Nodes::new(settings.nodes);
+        if let Some(mapped) = mapped {
+            nodes.set_mapped(mapped);
+        }
+        Ok(Client {
+            limits: settings.limits,
+            tasks,
+            pool,
+            nodes,
+            chart,
+            folder: Mutex::new(Some(Arc::new(folder))),
+            watcher: settings.uploads,
+            slots: Semaphore::new(settings.limits.uploads as usize),
+            packs: Turns::new(),
+            heads: Turns::new(),
+            is_stopped: watch::Sender::new(false),
+        })
+    }
+
+    /// Stops the client: every question ends with [`NotDone::Stopped`], the nodes hear a goodbye,
+    /// and when this returns no task of the client runs any more and the folder is free. What was on
+    /// its way goes on at the next start, from the journal.
+    pub async fn stop(&self) {
+        self.is_stopped.send_replace(true);
+        self.pool.end().await;
+        self.tasks.end().await;
+        held(&self.folder).take();
+    }
+
+    /// From now on the client speaks for this account.
+    pub fn sign_in(&self, account: Arc<dyn Account>) {
+        self.pool.speak_for(Some(account));
+    }
+
+    /// From now on the client is a stranger again.
+    pub fn sign_out(&self) {
+        self.pool.speak_for(None);
+    }
+
+    /// The device has another network: a phone went from Wi-Fi to the mobile network. The questions
+    /// that are on their way go out again on new connections, and do not wait for the old ones to
+    /// time out.
+    pub fn network_changed(&self) {
+        self.pool.close_links();
+    }
+
+    /// Runs `work` until it is done or the client is stopped.
+    pub(crate) async fn until_stopped<T>(
+        &self,
+        work: impl Future<Output = Result<T, NotDone>> + Send,
+    ) -> Result<T, NotDone> {
+        let mut is_stopped = self.is_stopped.subscribe();
+        tokio::select! {
+            biased;
+            _ = is_stopped.wait_for(|is| *is) => Err(NotDone::Stopped),
+            done = work => done,
+        }
+    }
+
+    /// Does something with the folder, on a thread that may wait for the disk.
+    pub(crate) async fn on_disk<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Folder) -> T + Send + 'static,
+    ) -> Result<T, NotDone> {
+        let folder = held(&self.folder).clone().ok_or(NotDone::Stopped)?;
+        self.tasks
+            .blocking(move || work(&folder))
+            .await
+            .map_err(|_| NotDone::Stopped)
+    }
+
+    /// Asks a question of the storage, with every repeat that is allowed. `make` writes it for the
+    /// map that counts at that moment: it is called again after a newer one has come. `length` is
+    /// how many bytes the answer may have, for the time that it may take.
+    pub(crate) async fn ask<Q>(
+        &self,
+        make: impl Fn(Option<MapEpoch>) -> Result<Q, NotDone> + Send + Sync,
+        body: Bytes,
+        length: u64,
+        whom: Whom,
+    ) -> Result<Answer<Q::Answer>, Unanswered>
+    where
+        Q: Ask + Send + Sync,
+        Q::Answer: Send,
+    {
+        let mut attempts = Attempts::new(&self.limits);
+        self.ask_with(&mut attempts, make, body, length, whom).await
+    }
+
+    /// Like [`Client::ask`], for a caller that asks the same thing several times and counts all of
+    /// the attempts together.
+    pub(crate) async fn ask_with<Q>(
+        &self,
+        attempts: &mut Attempts,
+        make: impl Fn(Option<MapEpoch>) -> Result<Q, NotDone> + Send + Sync,
+        body: Bytes,
+        length: u64,
+        whom: Whom,
+    ) -> Result<Answer<Q::Answer>, Unanswered>
+    where
+        Q: Ask + Send + Sync,
+        Q::Answer: Send,
+    {
+        self.bring_map().await?;
+        let time = self
+            .limits
+            .time_for(length.saturating_add(body.len() as u64));
+        let mut tour = self.nodes.tour(whom, &mut OsRng).map_err(NotDone::NoNode)?;
+        loop {
+            let question = make(self.chart.epoch())?;
+            let sending = Sending::new(question, body.clone()).ok_or_else(unwritable)?;
+            match self.round(attempts, &sending, time, &mut tour).await {
+                Ok(answer) => return Ok(answer),
+                Err(Stop::Unanswered(why)) => return Err(why),
+                Err(Stop::NewMap { wait }) => {
+                    tokio::time::sleep(wait).await;
+                    self.fetch_map().await?;
+                    let went_on = self.nodes.go_on(&mut tour, At::AfterNewMap, &mut OsRng);
+                    went_on.map_err(NotDone::NoNode)?;
+                }
+            }
+        }
+    }
+
+    /// Asks one node after the other until one has answered, or until something else has to happen
+    /// first.
+    async fn round<Q: Ask + Send + Sync>(
+        &self,
+        attempts: &mut Attempts,
+        sending: &Sending<Q>,
+        time: Duration,
+        tour: &mut Tour,
+    ) -> Result<Answer<Q::Answer>, Stop>
+    where
+        Q::Answer: Send,
+    {
+        loop {
+            let node = tour.node()?;
+            let next = match self.once(sending, &node, time).await {
+                Ok((Answered::Done(said), body)) => {
+                    self.nodes.has_answered(node.id);
+                    return Ok(Answer {
+                        from: node.id,
+                        said,
+                        body,
+                    });
+                }
+                Ok((Answered::Refused(why), body)) => {
+                    self.nodes.has_answered(node.id);
+                    self.learn(&why);
+                    match attempts.refused(Q::VERB, why, &mut OsRng) {
+                        Next::Over(NotDone::Refused(why)) => {
+                            return Err(Stop::Unanswered(Unanswered::Refused(why, body)));
+                        }
+                        next => next,
+                    }
+                }
+                Err(NotAsked::NoLink(why)) => attempts.no_link(why, &mut OsRng),
+                Err(NotAsked::Lost(lost)) => attempts.no_answer(Q::VERB, lost, &mut OsRng),
+            };
+            match next {
+                Next::Again {
+                    at: At::AfterNewMap,
+                    wait,
+                } => return Err(Stop::NewMap { wait }),
+                Next::Again { at, wait } => {
+                    tokio::time::sleep(wait).await;
+                    self.nodes.go_on(tour, at, &mut OsRng)?;
+                }
+                Next::Look(lost) => return Err(Stop::Unanswered(Unanswered::Look(lost))),
+                Next::Over(why) => return Err(why.into()),
+            }
+        }
+    }
+
+    async fn once<Q: Ask>(
+        &self,
+        sending: &Sending<Q>,
+        node: &NodeAt,
+        time: Duration,
+    ) -> Result<(Answered<Q::Answer>, Vec<u8>), NotAsked> {
+        let link = self
+            .pool
+            .link(node, self.chart.has())
+            .await
+            .map_err(NotAsked::NoLink)?;
+        self.chart.hear_of(link.node().map);
+        link.ask(sending, time).await.map_err(|why| match why {
+            Broke::NotSent => NotAsked::NoLink(NoLink::Ended),
+            Broke::Lost(lost) => NotAsked::Lost(lost),
+        })
+    }
+
+    /// Takes over what a refusal says about the storage.
+    fn learn(&self, why: &Refusal) {
+        match why {
+            Refusal::MapStale(why) => self.chart.hear_of(why.epoch),
+            Refusal::Lagging(why) => self.nodes.leads(match why.leader {
+                Leader::Node { node } => id_of(&node),
+                Leader::Electing => None,
+            }),
+            // The other nodes that `overloaded` names are nodes of the map, which the question goes
+            // to anyway.
+            _ => {}
+        }
+    }
+
+    /// Fetches the map when there is none yet, or when a node has named a newer one. While there is
+    /// one, a failure is no reason to ask nothing: a node that needs the newer one says so.
+    async fn bring_map(&self) -> Result<(), NotDone> {
+        // A stranger gets no map. He goes by the nodes of the settings.
+        if self.pool.is_stranger() || !self.chart.wants_one() {
+            return Ok(());
+        }
+        match self.fetch_map().await {
+            Err(_) if self.chart.epoch().is_some() => {
+                self.chart.is_newest();
+                Ok(())
+            }
+            done => done,
+        }
+    }
+
+    /// Fetches the newest map that a node has.
+    async fn fetch_map(&self) -> Result<(), NotDone> {
+        let before = self.chart.epoch();
+        let _one = self.chart.fetching.lock().await;
+        if self.chart.epoch() != before {
+            return Ok(());
+        }
+        let mut attempts = Attempts::new(&self.limits);
+        let mut tour = self
+            .nodes
+            .tour(Whom::Anybody, &mut OsRng)
+            .map_err(NotDone::NoNode)?;
+        // A node that sends a map that is no good is passed over, and its reason is kept.
+        let mut last = None;
+        for _ in 0..self.limits.attempts {
+            let question = Map {
+                has: self.chart.has(),
+            };
+            let sending = Sending::new(question, Bytes::new()).ok_or_else(unwritable)?;
+            // The map of a large storage has a few MiB. It counts as one.
+            let time = self.limits.time_for(1 << 20);
+            let answer = match self.round(&mut attempts, &sending, time, &mut tour).await {
+                Ok(answer) => answer,
+                Err(Stop::Unanswered(why)) => return Err(last.unwrap_or(why.into_not_done())),
+                // Nothing that a node may answer to this question.
+                Err(Stop::NewMap { .. }) => return Err(NotDone::Unknown(Lost::Odd)),
+            };
+            match answer.said.body {
+                MapBody::Same | MapBody::Seeds => {
+                    self.chart.is_newest();
+                    return Ok(());
+                }
+                MapBody::Map => match self.take_map(answer.body).await? {
+                    Ok(()) => return Ok(()),
+                    Err(why @ NoMap::NewerThanThisProgram { .. }) => return Err(NotDone::Map(why)),
+                    Err(why) => last = Some(NotDone::Map(why)),
+                },
+            }
+            self.nodes
+                .go_on(&mut tour, At::Other, &mut OsRng)
+                .map_err(NotDone::NoNode)?;
+        }
+        Err(last.unwrap_or(NotDone::NoMapYet))
+    }
+
+    /// Checks a map, writes it down, and goes by it from then on.
+    async fn take_map(&self, bytes: Vec<u8>) -> Result<Result<(), NoMap>, NotDone> {
+        let opened = match self.chart.open(&bytes) {
+            Ok(opened) => opened,
+            Err(why) => return Ok(Err(why)),
+        };
+        self.on_disk(move |folder| folder.write(Name::Map, &bytes))
+            .await??;
+        self.chart.take(&opened);
+        self.nodes.set_mapped(nodes_of(&opened));
+        Ok(Ok(()))
+    }
+}
+
+/// Why one attempt has no answer.
+enum NotAsked {
+    /// It never left this device.
+    NoLink(NoLink),
+    Lost(Lost),
+}
+
+/// A question whose fields contradict each other never leaves. A node would refuse it with the same
+/// word.
+pub(crate) fn unwritable() -> NotDone {
+    NotDone::Refused(
+        BadRequest {
+            why: WhyBad::NotAllowed,
+        }
+        .into(),
+    )
+}
+
+/// A client that was not stopped ends its tasks all the same, without a goodbye to the nodes.
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.tasks.abandon();
+    }
+}
+
+const _: fn() = || {
+    // An app shares its client between tasks.
+    fn is_shared<T: Send + Sync>() {}
+    is_shared::<Client>();
+};

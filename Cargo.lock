@@ -1314,6 +1314,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-chain",
+ "azlin-cluster-map",
  "azlin-content",
  "azlin-contract",
  "azlin-creds",
@@ -1322,6 +1323,7 @@ dependencies = [
  "azlin-mesh",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-space-log",
  "azlin-sync-node",
  "azlin-testroom",
  "azlin-tls",
@@ -1375,6 +1377,18 @@ dependencies = [
  "sha2 0.10.9",
  "turso-azul",
  "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-cluster-map"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
  "zeroize",
 ]
 
@@ -1816,7 +1830,9 @@ dependencies = [
 name = "azlin-fn"
 version = "0.1.0"
 dependencies = [
+ "hmac 0.12.1",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -2705,6 +2721,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-space-log"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-chain",
+ "azlin-known",
+ "azlin-regbase",
+ "azlin-seams",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azlin-spaces"
 version = "0.1.0"
 dependencies = [
@@ -2713,6 +2741,7 @@ dependencies = [
  "azlin-keys",
  "azlin-policy",
  "azlin-seams",
+ "azlin-space-log",
  "subtle",
  "thiserror 2.0.21",
 ]
@@ -3009,13 +3038,17 @@ name = "azlin-wire"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
+ "azlin-chain",
  "azlin-content",
  "azlin-contract",
  "azlin-creds",
  "azlin-known",
+ "azlin-links",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-spaces",
  "azlin-sync-node",
+ "azlin-teamlog",
  "thiserror 2.0.21",
 ]
 

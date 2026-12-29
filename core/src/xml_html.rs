@@ -335,6 +335,7 @@ impl TreeSink for XmlTreeSink {
 ///
 /// Under the [`ContentLimits`] of an ordinary document.
 pub fn parse_html_into(html: &str, sink: &mut dyn TreeSink) {
+    // drop: a document over a limit gives the tree up to there; a caller that has to say so takes `parse_html_into_within`
     let _ = parse_html_into_within(html, sink, &ContentLimits::standard());
 }
 

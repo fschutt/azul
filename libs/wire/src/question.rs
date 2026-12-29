@@ -15,7 +15,7 @@ use azlin_contract::native::{
 
 use crate::{
     bad::{Bad, NotWritten},
-    body::BodyLength,
+    body::{within, BodyLength},
     head::Header,
     refuse::Refusal,
     verbs::*,
@@ -107,7 +107,7 @@ fn length_of(header: &[u8]) -> Result<u32, NotWritten> {
 }
 
 macro_rules! questions {
-    (known { $($verb:ident -> $answer:ident,)+ } later { $($later:ident,)+ }) => {
+    ($($verb:ident -> $answer:ident,)+) => {
         /// A question, whichever verb it has.
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub enum Question {
@@ -124,11 +124,10 @@ macro_rules! questions {
 
             /// # Errors
             ///
-            /// Bytes that are not the header of this verb. [`Bad::NoFields`] for a verb that this version does not know the fields of.
+            /// Bytes that are not the header of this verb.
             pub fn decode(verb: Verb, header: &[u8]) -> Result<Question, Bad> {
                 match verb {
                     $(Verb::$verb => read_question::<$verb>(header).map(Question::$verb),)+
-                    $(Verb::$later)|+ => Err(Bad::NoFields(verb)),
                 }
             }
 
@@ -162,14 +161,10 @@ macro_rules! questions {
         }
 
         /// The most bytes that the header of a question with this verb can have.
-        ///
-        /// # Errors
-        ///
-        /// [`Bad::NoFields`].
-        pub const fn header_most(verb: Verb) -> Result<u64, Bad> {
+        #[must_use]
+        pub const fn header_most(verb: Verb) -> u64 {
             match verb {
-                $(Verb::$verb => Ok(<$verb as Header>::MOST),)+
-                $(Verb::$later)|+ => Err(Bad::NoFields(verb)),
+                $(Verb::$verb => <$verb as Header>::MOST,)+
             }
         }
 
@@ -191,91 +186,76 @@ macro_rules! questions {
 }
 
 questions! {
-    known {
-        Hello -> HelloAnswer,
-        Ping -> PingAnswer,
-        Map -> MapAnswer,
-        Refresh -> RefreshAnswer,
-        PackPut -> PackPutAnswer,
-        PackCommit -> PackCommitAnswer,
-        ObjectGet -> ObjectGetAnswer,
-        Delete -> DeleteAnswer,
-        Cancel -> CancelAnswer,
-        ObjectList -> ObjectListAnswer,
-        HeadGet -> HeadGetAnswer,
-        HeadCas -> HeadCasAnswer,
-    }
-    later {
-        Prices,
-        Watch,
-        Lockdown,
-        DeviceEnrollBegin,
-        DeviceEnrollFinish,
-        DeviceRemove,
-        MemberAssert,
-        PushRegister,
-        ShardPut,
-        ShardForward,
-        Locate,
-        HeadHistory,
-        RestoreAsOf,
-        SpaceKeysGet,
-        SpaceCreate,
-        SpaceRekey,
-        LogAppend,
-        LogRead,
-        RetentionSet,
-        LinkCreate,
-        LinkUpdate,
-        LinkRevoke,
-        LinkList,
-        LinkResolve,
-        LinkLogin,
-        GrantAdd,
-        GrantRemove,
-        RequestCreate,
-        RequestUpload,
-        RequestRevoke,
-        InboxList,
-        TeamLogAppend,
-        TeamLogGet,
-        EntitlementPut,
-        AuditConfig,
-        IsMember,
-        Verify,
-        LockSet,
-        LockGet,
-        LegalHold,
-        ReplicateStream,
-        ReplicaStatus,
-        SpacePromote,
-    }
+    Hello -> HelloAnswer,
+    Ping -> PingAnswer,
+    Map -> MapAnswer,
+    Prices -> PricesAnswer,
+    Refresh -> RefreshAnswer,
+    Watch -> WatchAnswer,
+    Lockdown -> LockdownAnswer,
+    DeviceEnrollBegin -> DeviceEnrollBeginAnswer,
+    DeviceEnrollFinish -> DeviceEnrollFinishAnswer,
+    DeviceRemove -> DeviceRemoveAnswer,
+    MemberAssert -> MemberAssertAnswer,
+    PushRegister -> PushRegisterAnswer,
+    PackPut -> PackPutAnswer,
+    ShardPut -> ShardPutAnswer,
+    ShardForward -> ShardForwardAnswer,
+    PackCommit -> PackCommitAnswer,
+    ObjectGet -> ObjectGetAnswer,
+    Locate -> LocateAnswer,
+    Delete -> DeleteAnswer,
+    Cancel -> CancelAnswer,
+    ObjectList -> ObjectListAnswer,
+    HeadGet -> HeadGetAnswer,
+    HeadCas -> HeadCasAnswer,
+    HeadHistory -> HeadHistoryAnswer,
+    RestoreAsOf -> RestoreAsOfAnswer,
+    SpaceKeysGet -> SpaceKeysGetAnswer,
+    SpaceCreate -> EntryAdded,
+    SpaceRekey -> EntryAdded,
+    LogAppend -> LogAppendAnswer,
+    LogRead -> LogReadAnswer,
+    RetentionSet -> RetentionSetAnswer,
+    SpaceChainGet -> EntriesAnswer,
+    SpaceHistory -> EntryAdded,
+    LinkCreate -> LinkCreateAnswer,
+    LinkUpdate -> LinkUpdateAnswer,
+    LinkRevoke -> LinkRevokeAnswer,
+    LinkList -> LinkListAnswer,
+    LinkResolve -> LinkResolveAnswer,
+    LinkLogin -> LinkLoginAnswer,
+    GrantAdd -> EntryAdded,
+    GrantRemove -> EntryAdded,
+    RequestCreate -> RequestCreateAnswer,
+    RequestUpload -> RequestUploadAnswer,
+    RequestRevoke -> RequestRevokeAnswer,
+    InboxList -> InboxListAnswer,
+    TeamLogAppend -> EntryAdded,
+    TeamLogGet -> EntriesAnswer,
+    EntitlementPut -> EntitlementPutAnswer,
+    AuditConfig -> AuditConfigAnswer,
+    IsMember -> IsMemberAnswer,
+    Verify -> VerifyAnswer,
+    LockSet -> LockSetAnswer,
+    LockGet -> LockGetAnswer,
+    LegalHold -> LegalHoldAnswer,
+    ReplicateStream -> ReplicateStreamAnswer,
+    ReplicaStatus -> ReplicaStatusAnswer,
+    SpacePromote -> SpacePromoteAnswer,
 }
 
 /// How many bytes to read for the header behind `prefix`.
 ///
 /// # Errors
 ///
-/// The verb has no fields here, its flags are not its own, or it says a longer header than its fields can have.
+/// The flags are not those of the verb, or the prefix says a longer header than the fields of the verb can have. The flag for data before the end of
+/// the handshake is refused on every verb: such data would go out before the node has proven who it is.
 pub fn room(prefix: &RequestPrefix) -> Result<usize, Bad> {
-    let most = header_most(prefix.verb)?;
-    if prefix.idempotent() != (flags_of(prefix.verb) == FLAG_IDEMPOTENT) {
+    if prefix.flags != flags_of(prefix.verb) {
         return Err(Bad::Flags);
     }
-    within(prefix.header_len, most)
-}
-
-fn within(length: u32, most: u64) -> Result<usize, Bad> {
-    if u64::from(length) > most {
-        return Err(Bad::TooLong {
-            bytes: u64::from(length),
-            most,
-        });
-    }
-    usize::try_from(length).map_err(|_| Bad::TooLong {
-        bytes: u64::from(length),
-        most,
-    })
+    within(prefix.header_len, header_most(prefix.verb))
 }
 
 /// What a node said to a question: it did it, or it refused.

@@ -2,7 +2,13 @@ use std::{collections::HashSet, path::PathBuf, sync::atomic::{AtomicUsize, Order
 
 use serde_json::json;
 
-use super::{super::{direct::Direct, guest::{self, set}}, *};
+use super::{
+    super::{
+        direct::Direct,
+        guest::{self, set, set_of, Of, BOTH},
+    },
+    *,
+};
 use crate::{limits::Limits, sys, testkit::Scratch};
 
 struct Rig {
@@ -25,8 +31,12 @@ impl Rig {
     }
 
     fn with(limits: PoolLimits) -> Rig {
+        Rig::of(Of::Tools, limits)
+    }
+
+    fn of(of: Of, limits: PoolLimits) -> Rig {
         let rig = Rig::new(limits);
-        rig.announce(set("shop.test", 1, rig.dir.path()));
+        rig.announce(set_of(of, "shop.test", 1, rig.dir.path()));
         rig
     }
 
@@ -63,6 +73,14 @@ impl Drop for Rig {
     }
 }
 
+/// Runs a test for PHP and for a program that the site brings.
+fn for_both(test: impl Fn(Of, Rig)) {
+    for of in BOTH {
+        println!("{of:?}");
+        test(of, Rig::of(of, patient()));
+    }
+}
+
 fn patient() -> PoolLimits {
     // The machines of the tests are busy: a start may take long, and that is not what is tested.
     PoolLimits { queue_wait: Duration::from_secs(60), start_wait: Duration::from_secs(60), ..PoolLimits::default() }
@@ -70,25 +88,27 @@ fn patient() -> PoolLimits {
 
 #[test]
 fn a_call_finds_a_sandbox_that_stands_by_and_gets_its_answer() {
-    let rig = Rig::with(patient());
-    rig.until_ready("shop.test", 1, 1);
-    let done = rig.call_of("shop.test", 1, &json!({ "do": "echo", "cart_id": 7 }), Duration::from_secs(30)).unwrap();
-    assert!(!done.cold);
-    let answer = &done.answer;
-    assert_eq!(answer["input"]["cart_id"], 7);
-    assert_eq!(answer["identity"]["sub"], "u7");
-    assert_eq!(answer["secret_is"], 18);
+    for_both(|_, rig| {
+        rig.until_ready("shop.test", 1, 1);
+        let done = rig.call_of("shop.test", 1, &json!({ "do": "echo", "cart_id": 7 }), Duration::from_secs(30)).unwrap();
+        assert!(!done.cold);
+        let answer = &done.answer;
+        assert_eq!(answer["input"]["cart_id"], 7);
+        assert_eq!(answer["identity"]["sub"], "u7");
+        assert_eq!(answer["secret_is"], 18);
+    });
 }
 
 #[test]
 fn nothing_of_a_call_is_there_for_the_next_one() {
-    let rig = Rig::with(patient());
-    let first = rig.call(&json!({ "do": "leave", "value": 99 })).unwrap();
-    for _ in 0..5 {
-        let next = rig.call(&json!({ "do": "seen" })).unwrap();
-        assert_eq!(next["seen"], 0);
-        assert_ne!(next["pid"], first["pid"]);
-    }
+    for_both(|_, rig| {
+        let first = rig.call(&json!({ "do": "leave", "value": 99 })).unwrap();
+        for _ in 0..5 {
+            let next = rig.call(&json!({ "do": "seen" })).unwrap();
+            assert_eq!(next["seen"], 0);
+            assert_ne!(next["pid"], first["pid"]);
+        }
+    });
 }
 
 #[test]
@@ -173,58 +193,68 @@ fn a_function_that_never_ends_is_ended_and_its_process_with_it() {
 
 #[test]
 fn a_call_that_ended_without_an_answer_is_not_tried_again() {
-    let rig = Rig::with(patient());
-    rig.until_ready("shop.test", 1, 1);
-    assert!(matches!(rig.call(&json!({ "do": "die", "note": rig.file("note") })), Err(Failure::Failed(why)) if why.contains("without an answer")));
-    assert_eq!(note_of(&rig).len(), 1, "a payment is not started twice");
+    for_both(|_, rig| {
+        rig.until_ready("shop.test", 1, 1);
+        assert!(matches!(rig.call(&json!({ "do": "die", "note": rig.file("note") })), Err(Failure::Failed(why)) if why.contains("without an answer")));
+        assert_eq!(note_of(&rig).len(), 1, "a payment is not started twice");
+    });
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn a_function_that_takes_more_memory_than_it_may_is_ended() {
-    let rig = Rig::with(patient());
-    assert_eq!(rig.call(&json!({ "do": "eat", "note": rig.file("note") })), Err(Failure::Memory));
-    wait_gone(note_of(&rig)[0]);
+    for_both(|_, rig| {
+        assert_eq!(rig.call(&json!({ "do": "eat", "note": rig.file("note") })), Err(Failure::Memory));
+        wait_gone(note_of(&rig)[0]);
+    });
 }
 
 #[test]
 fn a_secret_is_neither_in_an_answer_nor_in_the_log() {
-    let rig = Rig::with(patient());
-    assert_eq!(rig.call(&json!({ "do": "tell the secret" })), Err(Failure::Secret));
-    assert!(matches!(rig.call(&json!({ "do": "print" })), Err(Failure::Failed(why)) if why.contains("no answer")));
-    assert!(matches!(rig.call(&json!({ "do": "error" })), Err(Failure::Failed(why)) if why.contains("key *** refused") && why.contains("pay.php:7")));
-    assert!(rig.log().contains("refused"), "{}", rig.log());
-    assert!(!rig.log().contains("sk-test"), "{}", rig.log());
+    for_both(|_, rig| {
+        assert_eq!(rig.call(&json!({ "do": "tell the secret" })), Err(Failure::Secret));
+        assert!(matches!(rig.call(&json!({ "do": "print" })), Err(Failure::Failed(why)) if why.contains("no answer")));
+        assert!(matches!(rig.call(&json!({ "do": "error" })), Err(Failure::Failed(why)) if why.contains("key *** refused") && why.contains("pay.php:7")));
+        assert!(rig.log().contains("refused"), "{}", rig.log());
+        assert!(!rig.log().contains("sk-test"), "{}", rig.log());
+    });
 }
 
 #[test]
 fn an_answer_over_its_limit_and_a_no_are_told_apart() {
-    let rig = Rig::with(patient());
-    assert_eq!(rig.call(&json!({ "do": "too much" })), Err(Failure::TooLarge));
-    assert_eq!(rig.call(&json!({ "do": "no" })), Err(Failure::No("The cart is empty.".to_string())));
+    for_both(|_, rig| {
+        assert_eq!(rig.call(&json!({ "do": "too much" })), Err(Failure::TooLarge));
+        assert_eq!(rig.call(&json!({ "do": "no" })), Err(Failure::No("The cart is empty.".to_string())));
+    });
 }
 
 #[test]
 fn a_webhook_gets_the_raw_bytes_and_its_headers() {
-    let rig = Rig::with(patient());
-    let body: Vec<u8> = (0..=255u8).collect();
-    let call = Call { site: "shop.test", version: 1, name: "test.hook", input: &json!({}), identity: &json!({}), hook: Some((&json!({ "x-signature": "t=1,v1=ab" }), &body)), until: Instant::now() + Duration::from_secs(60) };
-    let done = rig.pools.call(&call).unwrap();
-    assert_eq!(done.answer, json!({ "status": 202, "type": "t=1,v1=ab" }));
-    assert_eq!(done.body, body);
+    for_both(|of, rig| {
+        let body: Vec<u8> = (0..=255u8).collect();
+        let call = Call { site: "shop.test", version: 1, name: "test.hook", input: &json!({}), identity: &json!({}), hook: Some((&json!({ "x-signature": "t=1,v1=ab" }), &body)), until: Instant::now() + Duration::from_secs(60) };
+        let done = rig.pools.call(&call).unwrap();
+        let names = match of {
+            Of::Tools => Value::Null,
+            Of::TheSite => json!(["HOOK_KEY"]),
+        };
+        assert_eq!(done.answer, json!({ "status": 202, "type": "t=1,v1=ab", "names": names }));
+        assert_eq!(done.body, body);
+    });
 }
 
 #[test]
 fn what_a_program_does_after_its_answer_is_done_and_keeps_nobody_waiting() {
-    let rig = Rig::with(patient());
-    rig.until_ready("shop.test", 1, 1);
-    rig.call(&json!({ "do": "after", "after": rig.file("note") })).unwrap();
-    assert!(note_of(&rig).is_empty(), "the answer came before the rest of the program ran");
-    let until = Instant::now() + Duration::from_secs(5);
-    while note_of(&rig).is_empty() {
-        assert!(Instant::now() < until, "the program was ended before it was through");
-        thread::sleep(Duration::from_millis(10));
-    }
+    for_both(|_, rig| {
+        rig.until_ready("shop.test", 1, 1);
+        rig.call(&json!({ "do": "after", "after": rig.file("note") })).unwrap();
+        assert!(note_of(&rig).is_empty(), "the answer came before the rest of the program ran");
+        let until = Instant::now() + Duration::from_secs(5);
+        while note_of(&rig).is_empty() {
+            assert!(Instant::now() < until, "the program was ended before it was through");
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
 }
 
 #[test]
@@ -257,43 +287,46 @@ fn a_site_whose_code_hangs_does_not_keep_the_others_from_starting() {
 
 #[test]
 fn an_old_and_a_new_version_answer_side_by_side_until_the_old_one_is_stopped() {
-    let rig = Rig::with(patient());
-    let version = |number: u64| rig.call_of("shop.test", number, &json!({ "do": "echo" }), Duration::from_secs(60)).map(|done| done.answer["version"].clone());
-    assert_eq!(version(1).unwrap(), "v1");
-    rig.announce(set("shop.test", 2, rig.dir.path()));
-    rig.until_ready("shop.test", 2, 1);
-    assert_eq!((version(1).unwrap(), version(2).unwrap()), (json!("v1"), json!("v2")));
-    thread::scope(|scope| {
-        let runs = scope.spawn(|| rig.call_of("shop.test", 1, &json!({ "do": "slow", "ms": 800 }), Duration::from_secs(60)));
-        thread::sleep(Duration::from_millis(400));
-        assert!(rig.pools.stop("shop.test", 1));
-        assert!(runs.join().unwrap().is_ok(), "a call that runs goes on to its end");
+    for_both(|of, rig| {
+        let version = |number: u64| rig.call_of("shop.test", number, &json!({ "do": "echo" }), Duration::from_secs(60)).map(|done| done.answer["version"].clone());
+        assert_eq!(version(1).unwrap(), "v1");
+        rig.announce(set_of(of, "shop.test", 2, rig.dir.path()));
+        rig.until_ready("shop.test", 2, 1);
+        assert_eq!((version(1).unwrap(), version(2).unwrap()), (json!("v1"), json!("v2")));
+        thread::scope(|scope| {
+            let runs = scope.spawn(|| rig.call_of("shop.test", 1, &json!({ "do": "slow", "ms": 800 }), Duration::from_secs(60)));
+            thread::sleep(Duration::from_millis(400));
+            assert!(rig.pools.stop("shop.test", 1));
+            assert!(runs.join().unwrap().is_ok(), "a call that runs goes on to its end");
+        });
+        assert_eq!(version(1), Err(Failure::Gone));
+        assert_eq!(version(2).unwrap(), "v2");
     });
-    assert_eq!(version(1), Err(Failure::Gone));
-    assert_eq!(version(2).unwrap(), "v2");
 }
 
 #[test]
 fn only_the_live_version_has_sandboxes_that_stand_by() {
-    let rig = Rig::with(patient());
-    rig.until_ready("shop.test", 1, 1);
-    rig.announce(set("shop.test", 2, rig.dir.path()));
-    rig.until_ready("shop.test", 2, 1);
-    assert!(rig.call(&json!({ "do": "echo" })).is_ok());
-    thread::sleep(Duration::from_millis(700));
-    let view = rig.pools.view(Some("shop.test"));
-    let old = view["sites"]["shop.test"]["versions"].as_array().unwrap().iter().find(|one| one["version"] == 1).unwrap().clone();
-    assert_eq!((old["live"].clone(), old["ready"].clone(), old["starting"].clone()), (json!(false), json!(0), json!(0)), "{view}");
+    for_both(|of, rig| {
+        rig.until_ready("shop.test", 1, 1);
+        rig.announce(set_of(of, "shop.test", 2, rig.dir.path()));
+        rig.until_ready("shop.test", 2, 1);
+        assert!(rig.call(&json!({ "do": "echo" })).is_ok());
+        thread::sleep(Duration::from_millis(700));
+        let view = rig.pools.view(Some("shop.test"));
+        let old = view["sites"]["shop.test"]["versions"].as_array().unwrap().iter().find(|one| one["version"] == 1).unwrap().clone();
+        assert_eq!((old["live"].clone(), old["ready"].clone(), old["starting"].clone()), (json!(false), json!(0), json!(0)), "{view}");
+    });
 }
 
 #[test]
 fn a_new_secret_reaches_the_next_call() {
-    let rig = Rig::with(patient());
-    rig.until_ready("shop.test", 1, 1);
-    let mut changed = set("shop.test", 1, rig.dir.path());
-    changed.secrets[0].1 = "another-secret-value".to_string();
-    rig.announce(changed);
-    assert_eq!(rig.call(&json!({ "do": "echo" })).unwrap()["secret_is"], 20);
+    for_both(|of, rig| {
+        rig.until_ready("shop.test", 1, 1);
+        let mut changed = set_of(of, "shop.test", 1, rig.dir.path());
+        changed.secrets[0].1 = "another-secret-value".to_string();
+        rig.announce(changed);
+        assert_eq!(rig.call(&json!({ "do": "echo" })).unwrap()["secret_is"], 20);
+    });
 }
 
 #[test]
@@ -307,23 +340,25 @@ fn a_call_takes_the_place_of_a_sandbox_that_nobody_asked_for() {
 
 #[test]
 fn a_call_for_something_that_is_not_there_is_told_so() {
-    let rig = Rig::with(patient());
-    assert_eq!(rig.call_of("nobody.test", 1, &json!({}), Duration::from_secs(1)), Err(Failure::Gone));
-    assert_eq!(rig.call_of("shop.test", 9, &json!({}), Duration::from_secs(1)), Err(Failure::Gone));
-    let call = Call { site: "shop.test", version: 1, name: "test.other", input: &json!({}), identity: &json!({}), hook: None, until: Instant::now() };
-    assert_eq!(rig.pools.call(&call), Err(Failure::Gone));
+    for_both(|_, rig| {
+        assert_eq!(rig.call_of("nobody.test", 1, &json!({}), Duration::from_secs(1)), Err(Failure::Gone));
+        assert_eq!(rig.call_of("shop.test", 9, &json!({}), Duration::from_secs(1)), Err(Failure::Gone));
+        let call = Call { site: "shop.test", version: 1, name: "test.other", input: &json!({}), identity: &json!({}), hook: None, until: Instant::now() };
+        assert_eq!(rig.pools.call(&call), Err(Failure::Gone));
+    });
 }
 
 #[test]
 fn a_shutdown_ends_every_process() {
-    let rig = Rig::with(patient());
-    rig.call(&json!({ "do": "echo", "note": rig.file("note") })).unwrap();
-    rig.until_ready("shop.test", 1, 1);
-    rig.pools.shutdown();
-    let pid = note_of(&rig)[0];
-    wait_gone(pid);
-    assert_eq!(rig.pools.view(None)["alive"], 0);
-    assert_eq!(rig.call(&json!({ "do": "echo" })), Err(Failure::Gone));
+    for_both(|_, rig| {
+        rig.call(&json!({ "do": "echo", "note": rig.file("note") })).unwrap();
+        rig.until_ready("shop.test", 1, 1);
+        rig.pools.shutdown();
+        let pid = note_of(&rig)[0];
+        wait_gone(pid);
+        assert_eq!(rig.pools.view(None)["alive"], 0);
+        assert_eq!(rig.call(&json!({ "do": "echo" })), Err(Failure::Gone));
+    });
 }
 
 #[test]
@@ -337,4 +372,137 @@ fn many_calls_make_more_sandboxes_stand_by_and_quiet_makes_them_fewer() {
     assert_eq!(entry.ahead(now, 8), 4);
     assert_eq!(entry.ahead(now, 3), 3);
     assert_eq!(entry.ahead(now + RECENT, 3), 1);
+}
+
+#[test]
+fn a_function_gets_only_its_own_variables() {
+    let rig = Rig::of(Of::TheSite, patient());
+    rig.until_ready("shop.test", 1, 1);
+    // `test.hook` holds HOOK_KEY, and nothing of it is here: not its name, and not in what the program had before its call.
+    let seen = rig.call(&json!({ "do": "variables" })).unwrap();
+    assert_eq!(seen, json!({ "names": ["PAY_KEY"], "first_frame": ["functions", "site", "version"], "has_secrets": [false, false] }));
+}
+
+/// Fails each start with the same reason, counts the starts and the versions that are over.
+struct Refusing {
+    why: NoStart,
+    starts: AtomicUsize,
+    over: std::sync::Mutex<Vec<(String, u64)>>,
+}
+
+impl Start for Refusing {
+    fn start(&self, _: &Arc<FunctionSet>, _: &Arc<Logs>) -> Result<Box<dyn Cell>, NoStart> {
+        panic!("a sandbox starts before its program is ready")
+    }
+
+    fn make_ready(&self, _: &Arc<FunctionSet>) -> Result<(), NoStart> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        // As long as a compiler works at least: the calls that wait meanwhile ask for no second one.
+        thread::sleep(Duration::from_millis(100));
+        Err(self.why.clone())
+    }
+
+    fn over(&self, site: &str, version: u64) {
+        self.over.lock().unwrap().push((site.to_string(), version));
+    }
+}
+
+/// Calls a version of whose program no sandbox starts, twenty times at once and then once more. Gives the last answer, the starts and the log.
+fn call_without_a_program(why: NoStart) -> (Failure, usize, String) {
+    let starter = Arc::new(Refusing { why, starts: AtomicUsize::new(0), over: Default::default() });
+    let pools = Pools::start(patient(), Arc::clone(&starter) as Arc<dyn Start>);
+    let rig = Rig { pools, logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    rig.announce(set_of(Of::TheSite, "shop.test", 1, rig.dir.path()));
+    thread::scope(|scope| {
+        for _ in 0..20 {
+            scope.spawn(|| rig.call(&json!({ "do": "echo" })).unwrap_err());
+        }
+    });
+    thread::sleep(Duration::from_millis(1200));
+    let last = rig.call(&json!({ "do": "echo" })).unwrap_err();
+    let starts = starter.starts.load(Ordering::SeqCst);
+    assert!(starter.over.lock().unwrap().is_empty());
+    rig.pools.stop("shop.test", 1);
+    assert_eq!(*starter.over.lock().unwrap(), [("shop.test".to_string(), 1)], "whoever kept something for the version hears of its end");
+    (last, starts, rig.log())
+}
+
+#[test]
+fn a_program_over_a_limit_of_the_server_is_not_compiled_again_for_an_hour() {
+    let (last, starts, log) = call_without_a_program(NoStart::OverLimit("compiling server/own.wasm took longer than the 60 seconds".to_string()));
+    assert!(matches!(last, Failure::Busy { retry_after_s: 3000..=3600 }), "{last:?}");
+    assert_eq!(starts, 1, "{log}");
+    assert!(log.contains("longer than the 60 seconds") && log.contains("in 60 minutes"), "{log}");
+}
+
+#[test]
+fn a_broken_program_is_an_error_with_its_name_and_no_loop_of_starts() {
+    let (last, starts, log) = call_without_a_program(NoStart::Broken("server/own.wasm cannot run: it has no start".to_string()));
+    assert!(matches!(&last, Failure::Failed(why) if why.contains("server/own.wasm")), "{last:?}");
+    assert_eq!(starts, 1, "{log}");
+    assert!(log.contains("server/own.wasm"), "{log}");
+}
+
+#[test]
+fn a_start_that_failed_for_another_reason_is_tried_again() {
+    let (last, starts, log) = call_without_a_program(NoStart::Failed("the disk is full".to_string()));
+    assert!(matches!(&last, Failure::Failed(why) if why.contains("the disk is full")), "{last:?}");
+    assert!(starts >= 2, "{starts} {log}");
+}
+
+/// Has a compiler that begins when the test lets it.
+struct Waits {
+    direct: Direct,
+    begins: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Waits {
+    fn begin(&self) {
+        *self.begins.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
+}
+
+impl Start for Waits {
+    fn start(&self, set: &Arc<FunctionSet>, logs: &Arc<Logs>) -> Result<Box<dyn Cell>, NoStart> {
+        self.direct.start(set, logs)
+    }
+
+    fn make_ready(&self, set: &Arc<FunctionSet>) -> Result<(), NoStart> {
+        match &set.runtime {
+            Runtime::FromTools { .. } => panic!("a package has nothing to compile for one site"),
+            Runtime::OfTheSite { .. } => drop(self.changed.wait_while(self.begins.lock().unwrap(), |begins| !*begins).unwrap()),
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn after_a_restart_a_call_waits_for_its_program() {
+    let starter = Arc::new(Waits { direct: Direct::new(), begins: Mutex::new(false), changed: Condvar::new() });
+    // Two sandboxes for all sites, and five sites that wait for the compiler.
+    let limits = PoolLimits { sandboxes: 2, queue_wait: Duration::from_millis(50), ..patient() };
+    let rig = Rig { pools: Pools::start(limits, Arc::clone(&starter) as Arc<dyn Start>), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    for site in ["a.test", "b.test", "c.test", "d.test", "shop.test"] {
+        let mut set = set_of(Of::TheSite, site, 1, &rig.dir.path().join(site));
+        set.functions.iter_mut().for_each(|function| function.time_ms = if site == "a.test" { 400 } else { 30_000 });
+        rig.announce(set);
+    }
+    // The others notice nothing: a site without a program of its own gets its sandbox.
+    rig.announce(set_of(Of::Tools, "php.test", 1, rig.dir.path()));
+    rig.until_ready("php.test", 1, 1);
+    assert!(rig.call_of("php.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).is_ok());
+    // A call waits as long as its function may run, and longer than one that waits for its turn. Then it is told to come back.
+    let began = Instant::now();
+    let early = rig.call_of("a.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60));
+    assert_eq!(early, Err(Failure::Busy { retry_after_s: PROGRAM_AGAIN_S }));
+    assert!((Duration::from_millis(400)..Duration::from_secs(20)).contains(&began.elapsed()), "{:?}", began.elapsed());
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| rig.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)));
+        thread::sleep(Duration::from_millis(300));
+        assert!(!waits.is_finished());
+        starter.begin();
+        assert!(waits.join().unwrap().unwrap().cold);
+    });
 }

@@ -3,7 +3,12 @@
 //! The text of the unit and the commands that install it are made from plain values, so they can be read without installing
 //! anything. `install` and `remove` take the function that runs the commands. A service opens no port of its own: what it runs says so.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use azlin_run_program::{End, Env, Program, Time, DESKTOP, SYSTEM};
 
 /// The service manager of a system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,16 +293,23 @@ pub fn run_for_real(words: &[String]) -> Result<(), String> {
     ask_for_real(words).map(|_| ())
 }
 
+/// How long one command of a manager may take. `systemctl disable --now` waits until the service has ended, and systemd gives a service 90 seconds.
+static LONGEST: Duration = Duration::from_secs(300);
+
 /// Runs a command for real and returns what it printed; a failure says its first line.
 pub fn ask_for_real(words: &[String]) -> Result<String, String> {
     let (program, args) = words.split_first().ok_or("an empty command")?;
-    let out = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        let said = String::from_utf8_lossy(if out.stderr.is_empty() { &out.stdout } else { &out.stderr }).trim().lines().next().unwrap_or("").to_string();
-        Err(if said.is_empty() { format!("exit {}", out.status.code().map_or("by a signal".to_string(), |c| c.to_string())) } else { said })
+    // `systemctl --user` finds the manager of the user by the variables of the desktop
+    let ran = azlin_run_program::Run::new(Program::named(program), args, Env::ours(&[SYSTEM, DESKTOP]), Time::AtMost(LONGEST)).run().map_err(|why| why.to_string())?;
+    if ran.went_well() {
+        return Ok(ran.out.text().into_owned());
     }
+    let said = if ran.err.bytes.is_empty() { ran.out.text() } else { ran.err.text() };
+    Err(match (said.trim().lines().next(), ran.end) {
+        (Some(line), End::Code(_)) => line.to_string(),
+        (None, End::Code(code)) => format!("exit {code}"),
+        (_, end) => format!("{program} {end}"),
+    })
 }
 
 #[cfg(test)]

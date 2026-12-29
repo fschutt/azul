@@ -1,0 +1,791 @@
+//! The signature over a map, the chain of the maps, and what a server takes when it is offered new ones.
+//!
+//! - **What is signed:** the text of the map as it travels, JSON with the number of its form first. A reader checks the signature over
+//!   exactly the bytes it got, and only then reads them. A map has one text: the reader writes the map again and refuses a text that
+//!   says the same in another way.
+//! - **Chain:** each epoch names the hash of the text before it (`prev`), and a node remembers the newest epoch and hash it took. A map
+//!   at a lower epoch, or a different map at the same epoch (a fork), is refused, whatever the database lists later. The memory lies
+//!   on the node's own disks, not in the database that delivers the maps: a database restored from an old backup changes nothing.
+//! - **Key:** a map key that only the operator holds, never the token master: a stolen token-server secret must not be able to add a
+//!   rogue server that receives shards. The root key vouches for each generation of it ([`crate::keys`]).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub use crate::keys::{
+    key_trust, KeyFault, KeyRefusal, KeyRow, MapKey, MapPin, MapTrust, PublicKeys, Purpose,
+    RootKey, KEY_OVERLAP_SECS,
+};
+use crate::map::{ClusterMap, DiskId, DiskState, MapError, ServerId, ServerState, FORM};
+use crate::names::{LinkId, MapHash};
+use crate::seeds::SeedList;
+
+/// The text of a map may be at most this long (3 datacenters x 3 servers x 12 disks is about 15 KB).
+pub const MAX_BODY: usize = 1 << 20;
+
+/// The signed text of a map.
+#[derive(Serialize)]
+struct Written<'a> {
+    form: u32,
+    map: &'a ClusterMap,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Read {
+    form: u32,
+    map: ClusterMap,
+}
+
+/// The one thing that every form has. What else stands there is for later.
+#[derive(Deserialize)]
+struct Form {
+    form: u32,
+}
+
+/// The text of `map`: what is signed, stored and hashed.
+#[allow(
+    clippy::expect_used,
+    reason = "a map has numbers, texts and lists, and JSON writes each of them"
+)]
+pub(crate) fn text_of(map: &ClusterMap) -> String {
+    serde_json::to_string(&Written { form: FORM, map }).expect("numbers, texts and lists")
+}
+
+fn broken(e: serde_json::Error) -> MapError {
+    MapError::Invalid(format!("the body is not a map: {e}"))
+}
+
+/// Whether `body` has the form that this program reads. Looked at before the rest: a later form may have fields that nobody knows here.
+pub(crate) fn form_of(body: &str) -> Result<(), MapError> {
+    if body.len() > MAX_BODY {
+        return Err(MapError::Invalid(format!(
+            "the body is longer than {MAX_BODY} bytes"
+        )));
+    }
+    let Form { form } = serde_json::from_str(body).map_err(broken)?;
+    if form > FORM {
+        return Err(MapError::Newer { form });
+    }
+    if form < FORM {
+        return Err(MapError::Invalid(format!(
+            "the body has form {form}, and form {FORM} is the oldest that is read"
+        )));
+    }
+    Ok(())
+}
+
+/// Reads the text of a map. The signature is checked before ([`verify_row`]).
+pub(crate) fn read(body: &str) -> Result<ClusterMap, MapError> {
+    form_of(body)?;
+    let Read { form: _, map } = serde_json::from_str(body).map_err(broken)?;
+    map.validate()?;
+    if text_of(&map) != body {
+        return Err(MapError::Invalid(
+            "the body is not written the way a map is written".to_string(),
+        ));
+    }
+    Ok(map)
+}
+
+/// The hash of a map's text: what the next epoch's `prev` names (`cluster_maps.hash`).
+#[must_use]
+pub fn map_hash(map: &ClusterMap) -> MapHash {
+    MapHash::of(&text_of(map))
+}
+
+/// One `cluster_maps` row: append-only, one per (cluster, epoch).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapRow {
+    /// The cluster and epoch, repeated outside the body so a reader can query by them; they
+    /// must match the body's.
+    pub cluster: String,
+    pub epoch: u64,
+    /// The signed text.
+    pub body: String,
+    /// The hash of the body: what the next epoch's `prev` names.
+    pub hash: String,
+    /// The map-key generation whose key signed it.
+    pub key_gen: u32,
+    /// Two signature sets, base64, with a dot between them: over the body, and over the list of the seeds that is made from it
+    /// ([`SeedList`]).
+    pub sig: String,
+    /// When it was signed (the body's created_at).
+    pub created_at: i64,
+}
+
+impl MapRow {
+    /// The map in the row, parsed and checked (not the signature: see [`verify_row`]).
+    ///
+    /// # Errors
+    /// The body is no map, or one that must not be used.
+    pub fn parse(&self) -> Result<ClusterMap, MapError> {
+        read(&self.body)
+    }
+
+    /// The signature of the map and the one of its list of seeds; none when the row does not hold two.
+    #[must_use]
+    pub fn signatures(&self) -> Option<(&str, &str)> {
+        self.sig.split_once('.')
+    }
+
+    /// The hash of the body as it is, whatever the row says.
+    #[must_use]
+    pub fn hash_of_body(&self) -> MapHash {
+        MapHash::of(&self.body)
+    }
+}
+
+impl MapKey {
+    /// The signed row of `map`. The map is checked first: a key never signs a map a node would
+    /// refuse, and none of a cluster with another root.
+    ///
+    /// # Errors
+    /// The map must not be used, names another root key, or is too long; or the random source fails.
+    pub fn sign(&self, map: &ClusterMap) -> Result<MapRow, MapError> {
+        map.validate()?;
+        if map.root != self.root() {
+            return Err(MapError::Invalid(
+                "it names another root key than the one that vouches for this map key".to_string(),
+            ));
+        }
+        let body = text_of(map);
+        if body.len() > MAX_BODY {
+            return Err(MapError::Invalid(format!(
+                "its text is longer than {MAX_BODY} bytes"
+            )));
+        }
+        let hash = MapHash::of(&body);
+        let unsigned = |e| MapError::Invalid(format!("it cannot be signed: {e}"));
+        let over_map = self.sign_map(&body).map_err(unsigned)?;
+        let over_seeds = self
+            .sign_seeds(&SeedList::of(map, hash).text())
+            .map_err(unsigned)?;
+        Ok(MapRow {
+            cluster: map.cluster.clone(),
+            epoch: map.epoch,
+            hash: hash.to_string(),
+            body,
+            key_gen: self.gen,
+            sig: format!("{over_map}.{over_seeds}"),
+            created_at: map.created_at,
+        })
+    }
+}
+
+/// Why a node does not take a map row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "kind")]
+pub enum Refusal {
+    /// The reader knows no root, or the root vouches for no key it was shown: no map counts.
+    NoTrustedKey,
+    Unsigned,
+    UntrustedKey {
+        key_gen: u32,
+    },
+    BadSignature {
+        key_gen: u32,
+    },
+    RetiredKey {
+        key_gen: u32,
+    },
+    /// Signed by the operator, and of a release later than this program: it has to be updated.
+    NewerForm {
+        form: u32,
+    },
+    BadBody {
+        why: String,
+    },
+    /// The row's hash is not the hash of its body.
+    HashMismatch,
+    /// The row's cluster or epoch differs from its body's.
+    WrongRow {
+        why: String,
+    },
+    /// The map names another root key than the one that vouched for its signature.
+    OtherRoot,
+    /// Lower than the epoch this node holds: the newer rows are gone from Turso, or a replay.
+    Older {
+        held: u64,
+    },
+    /// The database lists no map of the cluster at all, and this node holds one.
+    AllGone {
+        held: u64,
+    },
+    /// A different map at an epoch this node already has (or two at one epoch).
+    Fork {
+        held_hash: String,
+        seen_hash: String,
+    },
+    /// `prev` does not name the hash of the epoch before it.
+    BrokenChain {
+        prev_epoch: u64,
+    },
+    /// A disk changes state in a way [`DiskState::may_become`] does not allow against the epoch
+    /// before it: a disk that holds shards sent back to burn-in (which writes the whole disk), or
+    /// one back from `Out`. azctl never signs such a move; a node that took it could wipe data.
+    BadTransition {
+        disk: DiskId,
+        from: DiskState,
+        to: DiskState,
+    },
+    /// A disk of the epoch below is not in the map any more. A map never drops a disk (`Out`
+    /// keeps its seat, its id is never reused): a dropped disk could come back in a later epoch
+    /// as a new one and be sent to burn-in with its data (TESTREVIEW27).
+    DroppedDisk {
+        disk: DiskId,
+        was: DiskState,
+    },
+    /// A server that was removed is a server of the cluster again.
+    ServerBack {
+        server: ServerId,
+    },
+    /// A server of the epoch below is not in the map any more. A removed server stays listed: without
+    /// its row, its key could join again under another number.
+    DroppedServer {
+        server: ServerId,
+    },
+    /// A server has another key than in the epoch below. A machine with new keys joins under a new
+    /// number; with the old one it would take over what the others keep for that server.
+    OtherKeys {
+        server: ServerId,
+    },
+    /// The formats that nodes may write went back.
+    OlderFormats {
+        held: u32,
+        seen: u32,
+    },
+}
+
+impl Refusal {
+    /// Whether the operator must be alerted (someone signs or replays maps they should not),
+    /// rather than a plain warning.
+    #[must_use]
+    pub const fn alerts(&self) -> bool {
+        match self {
+            Refusal::Fork { .. }
+            | Refusal::BrokenChain { .. }
+            | Refusal::BadSignature { .. }
+            | Refusal::Older { .. }
+            | Refusal::AllGone { .. }
+            | Refusal::OtherRoot
+            | Refusal::BadTransition { .. }
+            | Refusal::DroppedDisk { .. }
+            | Refusal::ServerBack { .. }
+            | Refusal::DroppedServer { .. }
+            | Refusal::OtherKeys { .. }
+            | Refusal::OlderFormats { .. } => true,
+            Refusal::NoTrustedKey
+            | Refusal::Unsigned
+            | Refusal::UntrustedKey { .. }
+            | Refusal::RetiredKey { .. }
+            | Refusal::NewerForm { .. }
+            | Refusal::BadBody { .. }
+            | Refusal::HashMismatch
+            | Refusal::WrongRow { .. } => false,
+        }
+    }
+}
+
+impl From<MapError> for Refusal {
+    fn from(e: MapError) -> Refusal {
+        match e {
+            MapError::Newer { form } => Refusal::NewerForm { form },
+            MapError::Invalid(_) => Refusal::BadBody { why: e.to_string() },
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::NoTrustedKey => write!(f, "the root key vouches for no map key known here"),
+            Refusal::Unsigned => write!(f, "the row is not signed"),
+            Refusal::UntrustedKey { key_gen } => {
+                write!(f, "map key generation {key_gen} is not trusted")
+            }
+            Refusal::BadSignature { key_gen } => {
+                write!(
+                    f,
+                    "the signature does not verify under map key generation {key_gen}"
+                )
+            }
+            Refusal::RetiredKey { key_gen } => write!(f, "map key generation {key_gen} is retired"),
+            Refusal::NewerForm { form } => write!(
+                f,
+                "the map has form {form}, and this program reads form {FORM}: it needs an update"
+            ),
+            Refusal::BadBody { why } => write!(f, "{why}"),
+            Refusal::HashMismatch => write!(f, "the row's hash is not its body's"),
+            Refusal::WrongRow { why } => write!(f, "{why}"),
+            Refusal::OtherRoot => write!(f, "the map names another root key"),
+            Refusal::Older { held } => write!(f, "older than epoch {held}, which this node holds"),
+            Refusal::AllGone { held } => write!(
+                f,
+                "the database lists no map of the cluster, and this node holds epoch {held}"
+            ),
+            Refusal::Fork {
+                held_hash,
+                seen_hash,
+            } => write!(
+                f,
+                "a fork: this epoch is held with hash {}, the row has {}",
+                short(held_hash),
+                short(seen_hash)
+            ),
+            Refusal::BrokenChain { prev_epoch } => {
+                write!(f, "its prev does not name the hash of epoch {prev_epoch}")
+            }
+            Refusal::BadTransition { disk, from, to } => write!(
+                f,
+                "disk {disk} cannot go from {} to {} (new -> burn-in -> in -> draining -> out; out is final)",
+                from.as_str(),
+                to.as_str()
+            ),
+            Refusal::DroppedDisk { disk, was } => write!(
+                f,
+                "disk {disk} ({}) is no longer in the map; a map never drops a disk (out keeps its seat, its id is never reused)",
+                was.as_str()
+            ),
+            Refusal::ServerBack { server } => write!(
+                f,
+                "server {server} was removed, and a removed server never comes back: the machine joins as a new server"
+            ),
+            Refusal::DroppedServer { server } => write!(
+                f,
+                "server {server} is no longer in the map; a removed server stays listed as removed"
+            ),
+            Refusal::OtherKeys { server } => write!(
+                f,
+                "server {server} has other keys than before; a machine with new keys joins as a new server"
+            ),
+            Refusal::OlderFormats { held, seen } => write!(
+                f,
+                "the cluster version goes back from {held} to {seen}, and older programs cannot read what was written since"
+            ),
+        }
+    }
+}
+
+fn short(h: &str) -> &str {
+    h.get(..12).unwrap_or(h)
+}
+
+/// A refused row and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapRefusal {
+    /// The refused row's epoch; the held one when the database lists none.
+    pub epoch: u64,
+    /// Why it was refused.
+    pub refusal: Refusal,
+}
+
+/// A server that was taken out: its number and its key are used up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gone {
+    pub server: ServerId,
+    pub link: LinkId,
+}
+
+/// What a node keeps of the newest map it took, on its own disks, so that deleting rows in Turso
+/// cannot roll the node back. It is enough to refuse an older map, a fork, a retired key and a
+/// removed server when the map itself no longer reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapMemory {
+    /// The cluster the memory is of (a node reads one).
+    pub cluster: String,
+    /// The newest epoch taken: nothing lower is taken again.
+    pub epoch: u64,
+    /// Its hash: a different map at this epoch is a fork, and the next epoch's prev must name it.
+    pub hash: MapHash,
+    /// The key generation that signed that map. The generation that signs the chain never goes back
+    /// ([`accept_over`], X-DELTA-EDGE-10).
+    pub key_gen: u32,
+    /// The formats that nodes may write since that map.
+    pub cluster_version: u32,
+    /// The servers that were removed up to that map.
+    pub removed: Vec<Gone>,
+}
+
+impl MapMemory {
+    /// What to keep of `map`, which is the one in `row`.
+    #[must_use]
+    pub fn of(row: &MapRow, map: &ClusterMap) -> MapMemory {
+        MapMemory {
+            cluster: map.cluster.clone(),
+            epoch: map.epoch,
+            hash: row.hash_of_body(),
+            key_gen: row.key_gen,
+            cluster_version: map.cluster_version,
+            removed: map
+                .servers
+                .iter()
+                .filter(|s| match s.state {
+                    ServerState::Removed => true,
+                    ServerState::Member => false,
+                })
+                .map(|s| Gone {
+                    server: s.id,
+                    link: s.link,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Whether `sig` is the signature of `bytes` by the map key `key_gen`, and that key is trusted and
+/// still signs at `now`. For a map and for the operator's other documents.
+///
+/// # Errors
+/// Why it does not count.
+pub fn check_signature(
+    trust: &MapTrust,
+    purpose: Purpose,
+    key_gen: u32,
+    bytes: &[u8],
+    sig: &str,
+    now: i64,
+) -> Result<(), Refusal> {
+    if trust.trusted().is_empty() {
+        return Err(Refusal::NoTrustedKey);
+    }
+    if sig.trim().is_empty() {
+        return Err(Refusal::Unsigned);
+    }
+    let Some(pin) = trust.pin(key_gen) else {
+        return Err(Refusal::UntrustedKey { key_gen });
+    };
+    if pin.key.verify(purpose, bytes, sig).is_err() {
+        return Err(Refusal::BadSignature { key_gen });
+    }
+    if !trust.accepts(key_gen, now) {
+        return Err(Refusal::RetiredKey { key_gen });
+    }
+    Ok(())
+}
+
+/// A row's map, after every check but the chain: the signature by a trusted, not retired key over the
+/// body as it came, then the body's form and content, then the row around it.
+///
+/// # Errors
+/// Why the row does not count.
+pub fn verify_row(trust: &MapTrust, row: &MapRow, now: i64) -> Result<ClusterMap, Refusal> {
+    if row.body.len() > MAX_BODY {
+        return Err(Refusal::BadBody {
+            why: format!("the body is longer than {MAX_BODY} bytes"),
+        });
+    }
+    let key_gen = row.key_gen;
+    // with one signature where two belong, the second one counts as missing
+    let (over_map, over_seeds) = row.signatures().unwrap_or((row.sig.as_str(), ""));
+    let body = row.body.as_bytes();
+    check_signature(trust, Purpose::Map, key_gen, body, over_map, now)?;
+    let map = row.parse()?;
+    let seeds = SeedList::of(&map, row.hash_of_body()).text();
+    let seeds = seeds.as_bytes();
+    check_signature(trust, Purpose::Seeds, key_gen, seeds, over_seeds, now)?;
+    if map.cluster != row.cluster || map.epoch != row.epoch {
+        return Err(Refusal::WrongRow {
+            why: format!(
+                "the row says {} epoch {}, its body {} epoch {}",
+                row.cluster, row.epoch, map.cluster, map.epoch
+            ),
+        });
+    }
+    if row.hash_of_body().to_string() != row.hash.trim() {
+        return Err(Refusal::HashMismatch);
+    }
+    if trust.root() != Some(&map.root) {
+        return Err(Refusal::OtherRoot);
+    }
+    Ok(map)
+}
+
+/// What a poll's rows give a node.
+#[derive(Debug, Clone, Default)]
+pub struct Outcome {
+    /// The newest good map above the one held, to install and remember.
+    pub take: Option<(MapRow, ClusterMap)>,
+    /// Every row not taken for a reason worth an event (older history below the held epoch is
+    /// not listed unless every row is below it).
+    pub refused: Vec<MapRefusal>,
+}
+
+/// What `next`, the epoch right after `below`, changes that no map may change: a disk moves in a way
+/// [`DiskState::may_become`] does not allow or is no longer listed, a removed server is back, a server
+/// has other keys or is no longer listed, the formats go back, the root is another one. A disk or a
+/// server that `below` does not have is new and may enter as the operator gave it.
+#[must_use]
+pub fn bad_transition(below: &ClusterMap, next: &ClusterMap) -> Option<Refusal> {
+    changed(below, next, DiskState::may_become)
+}
+
+/// [`bad_transition`] between `below` and a `next` any number of epochs later, whose epochs
+/// between the node does not have (it was more than one poll behind, or rows were deleted): each
+/// disk's state must be reachable in moves the table allows ([`DiskState::may_reach`]), and no
+/// disk may be gone. A disk dropped and added back in the epochs between is caught here too. For the
+/// servers the same holds over any number of epochs: none leaves the list, none comes back.
+#[must_use]
+pub fn bad_transition_across(below: &ClusterMap, next: &ClusterMap) -> Option<Refusal> {
+    changed(below, next, DiskState::may_reach)
+}
+
+fn changed(
+    below: &ClusterMap,
+    next: &ClusterMap,
+    allowed: fn(DiskState, DiskState) -> bool,
+) -> Option<Refusal> {
+    if below.root != next.root {
+        return Some(Refusal::OtherRoot);
+    }
+    older_formats(below.cluster_version, next)
+        .or_else(|| server_moves(below, next))
+        .or_else(|| disk_moves(below, next, allowed))
+}
+
+fn older_formats(held: u32, next: &ClusterMap) -> Option<Refusal> {
+    (next.cluster_version < held).then_some(Refusal::OlderFormats {
+        held,
+        seen: next.cluster_version,
+    })
+}
+
+fn server_moves(below: &ClusterMap, next: &ClusterMap) -> Option<Refusal> {
+    below.servers.iter().find_map(|was| {
+        let server = was.id;
+        let Some(now) = next.server(server) else {
+            return Some(Refusal::DroppedServer { server });
+        };
+        if now.link != was.link || now.sign_pubkey != was.sign_pubkey {
+            return Some(Refusal::OtherKeys { server });
+        }
+        came_back(server, was.state, now.state)
+    })
+}
+
+fn came_back(server: ServerId, was: ServerState, now: ServerState) -> Option<Refusal> {
+    match (was, now) {
+        (ServerState::Removed, ServerState::Member) => Some(Refusal::ServerBack { server }),
+        (ServerState::Member, ServerState::Member | ServerState::Removed)
+        | (ServerState::Removed, ServerState::Removed) => None,
+    }
+}
+
+/// [`bad_transition_across`] with the memory alone, when the map it is of no longer reads.
+fn against_memory(held: &MapMemory, next: &ClusterMap) -> Option<Refusal> {
+    older_formats(held.cluster_version, next).or_else(|| {
+        held.removed.iter().find_map(|gone| {
+            let server = gone.server;
+            let Some(now) = next.server(server) else {
+                return Some(Refusal::DroppedServer { server });
+            };
+            if now.link != gone.link {
+                return Some(Refusal::OtherKeys { server });
+            }
+            came_back(server, ServerState::Removed, now.state)
+        })
+    })
+}
+
+fn disk_moves(
+    below: &ClusterMap,
+    next: &ClusterMap,
+    allowed: fn(DiskState, DiskState) -> bool,
+) -> Option<Refusal> {
+    let listed: BTreeMap<DiskId, DiskState> = next.disks.iter().map(|k| (k.id, k.state)).collect();
+    below
+        .disks
+        .iter()
+        .find_map(|was| match listed.get(&was.id) {
+            None => Some(Refusal::DroppedDisk {
+                disk: was.id,
+                was: was.state,
+            }),
+            Some(&to) if !allowed(was.state, to) => Some(Refusal::BadTransition {
+                disk: was.id,
+                from: was.state,
+                to,
+            }),
+            Some(_) => None,
+        })
+}
+
+/// [`accept_over`] for a node that knows only the memory of the map it holds.
+#[must_use]
+pub fn accept(
+    trust: &MapTrust,
+    held: Option<&MapMemory>,
+    cluster: &str,
+    rows: &[MapRow],
+    now: i64,
+) -> Outcome {
+    accept_over(trust, held, None, cluster, rows, now)
+}
+
+/// Judges the rows of one poll against what the node holds: every row is verified
+/// ([`verify_row`]); a different map at an epoch already held, or two different good maps at one
+/// epoch, is a fork; a row whose `prev` does not match the epoch below it (when that one is
+/// known) breaks the chain, and so does a map that changes against the one below it what no map may
+/// change ([`bad_transition`]; `held_map` is the held epoch's map, when the node has it). When the
+/// epoch below is missing, the newest map the node knows below is the reference, over any number of
+/// moves ([`bad_transition_across`]), and without any map the memory is ([`MapMemory::removed`]):
+/// nothing at or above a refusal is taken. When every good row is below the held epoch,
+/// the newest of them is reported as older (the newer rows were deleted); when the database lists no
+/// row at all, that is reported ([`Refusal::AllGone`]). The newest row left above the held epoch is
+/// taken.
+///
+/// The generation that signs the chain never goes back (X-DELTA-EDGE-10): a row above the held map
+/// signed by an OLDER generation than the held one ([`MapMemory::key_gen`]) is refused
+/// ([`Refusal::RetiredKey`]) whatever `now` says - and so is one that follows, in the same poll, a
+/// row signed by a newer generation. A retirement decided by the clock alone ([`MapTrust::accepts`])
+/// lets a generation that was retired back in for as long as the node's clock is behind its end: the
+/// epoch chain refused an older EPOCH, but the retired key's NEXT epoch was taken.
+#[must_use]
+pub fn accept_over(
+    trust: &MapTrust,
+    held: Option<&MapMemory>,
+    held_map: Option<&ClusterMap>,
+    cluster: &str,
+    rows: &[MapRow],
+    now: i64,
+) -> Outcome {
+    let mut out = Outcome::default();
+    let held = held.filter(|h| h.cluster == cluster);
+    // the held epoch's map, only when it is the one the memory names
+    let held_map = held_map.filter(|m| {
+        held.is_some_and(|h| m.cluster == h.cluster && m.epoch == h.epoch && map_hash(m) == h.hash)
+    });
+    if let Some(h) = held {
+        if !rows.iter().any(|r| r.cluster == cluster) {
+            out.refused.push(MapRefusal {
+                epoch: h.epoch,
+                refusal: Refusal::AllGone { held: h.epoch },
+            });
+            return out;
+        }
+    }
+    // epoch -> (row, map, hash) of the rows that verify
+    let mut good: BTreeMap<u64, (MapRow, ClusterMap, MapHash)> = BTreeMap::new();
+    let mut forked: Vec<u64> = Vec::new();
+    for row in rows.iter().filter(|r| r.cluster == cluster) {
+        let map = match verify_row(trust, row, now) {
+            Ok(m) => m,
+            Err(refusal) => {
+                out.refused.push(MapRefusal {
+                    epoch: row.epoch,
+                    refusal,
+                });
+                continue;
+            }
+        };
+        let hash = row.hash_of_body();
+        if let Some((_, _, other)) = good.get(&row.epoch) {
+            if *other != hash {
+                out.refused.push(MapRefusal {
+                    epoch: row.epoch,
+                    refusal: Refusal::Fork {
+                        held_hash: other.to_string(),
+                        seen_hash: hash.to_string(),
+                    },
+                });
+                forked.push(row.epoch);
+            }
+            continue;
+        }
+        good.insert(row.epoch, (row.clone(), map, hash));
+    }
+    for e in &forked {
+        good.remove(e);
+    }
+    if let Some(h) = held {
+        if let Some((_, _, hash)) = good.get(&h.epoch) {
+            if *hash != h.hash {
+                out.refused.push(MapRefusal {
+                    epoch: h.epoch,
+                    refusal: Refusal::Fork {
+                        held_hash: h.hash.to_string(),
+                        seen_hash: hash.to_string(),
+                    },
+                });
+                // a fork at the held epoch: nothing above it chains onto what this node has
+                return out;
+            }
+        }
+        let newest = good.keys().next_back().copied();
+        if let Some(n) = newest {
+            if n < h.epoch {
+                out.refused.push(MapRefusal {
+                    epoch: n,
+                    refusal: Refusal::Older { held: h.epoch },
+                });
+            }
+        }
+    }
+    let floor = held.map(|h| h.epoch).unwrap_or(0);
+    // the generation that signed the epoch below the one being judged: the held map's, then each taken
+    let mut last_gen: Option<u32> = held.map(|h| h.key_gen);
+    let mut take: Option<u64> = None;
+    // the newest map this node knows below the epoch being judged: the held one (from the database, when
+    // it lists exactly that one and the node lost it), then each taken
+    let mut last_known: Option<&ClusterMap> =
+        held_map.or_else(|| good.get(&floor).map(|(_, m, _)| m));
+    for (&epoch, (row, map, _)) in good.range(floor.saturating_add(1)..) {
+        // the hash of the epoch below, when this node knows it
+        let below = epoch.saturating_sub(1);
+        let known = match held {
+            Some(h) if h.epoch == below => Some(h.hash),
+            _ => good.get(&below).map(|(_, _, hash)| *hash),
+        };
+        if known.is_some_and(|prev| prev != map.prev) {
+            out.refused.push(MapRefusal {
+                epoch,
+                refusal: Refusal::BrokenChain { prev_epoch: below },
+            });
+            break;
+        }
+        // the map below, when this node knows it: no disk makes a move the table forbids
+        let below_map = match held_map {
+            Some(m) if m.epoch == below => Some(m),
+            _ => good.get(&below).map(|(_, m, _)| m),
+        };
+        let moved = match (below_map, last_known) {
+            (Some(b), _) => bad_transition(b, map),
+            // the epochs between are missing (TESTREVIEW27): the newest map known below, over
+            // any number of moves, so a gap is no way around the table
+            (None, Some(k)) => bad_transition_across(k, map),
+            (None, None) => None,
+        };
+        // the memory as well: it speaks for the held map when that one no longer reads
+        let moved = moved.or_else(|| held.and_then(|h| against_memory(h, map)));
+        if let Some(refusal) = moved {
+            out.refused.push(MapRefusal { epoch, refusal });
+            break;
+        }
+        // the generation never goes back along the chain: no clock brings a retired key's epoch in
+        if last_gen.is_some_and(|g| row.key_gen < g) {
+            out.refused.push(MapRefusal {
+                epoch,
+                refusal: Refusal::RetiredKey {
+                    key_gen: row.key_gen,
+                },
+            });
+            break;
+        }
+        last_gen = Some(row.key_gen);
+        take = Some(epoch);
+        last_known = Some(map);
+    }
+    if let Some(e) = take {
+        if let Some((row, map, _)) = good.remove(&e) {
+            out.take = Some((row, map));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "sign_test.rs"]
+mod tests;

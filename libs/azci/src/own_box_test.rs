@@ -3,8 +3,7 @@ use super::*;
 #[cfg(unix)]
 #[test]
 fn the_wrapper_of_rustc_takes_the_loader_when_there_is_one() {
-    let bed = crate::scratch::Scratch::new(std::env::temp_dir().join(format!("azci-wrapper-{}", std::process::id())));
-    fs::create_dir_all(&*bed).unwrap();
+    let bed = crate::scratch::Scratch::for_test("wrapper");
     assert!(RUSTC.contains(&format!("$own = '{PROGRAMS}';")));
     let say = "#!/bin/sh\nprintf '%s' \"${0##*/}\"\nprintf '<%s>' \"$@\"\n";
     let wrapper = bed.join("rustc");
@@ -83,8 +82,7 @@ fn the_checkout_has_one_path_for_every_job_of_a_repository() {
 
 #[test]
 fn only_a_folder_of_objects_is_read_beside_the_checkout() {
-    let base = std::env::temp_dir().join(format!("azci-objects-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
+    let base = crate::scratch::Scratch::for_test("objects");
     fs::create_dir_all(base.join("clone/.git/objects/pack")).unwrap();
     fs::write(base.join("clone/.git/HEAD"), "ref: refs/heads/master\n").unwrap();
     fs::create_dir_all(base.join("keys/objects")).unwrap();
@@ -98,7 +96,6 @@ fn only_a_folder_of_objects_is_read_beside_the_checkout() {
     fs::create_dir_all(base.join("place/.git/objects/pack")).unwrap();
     // a place gets the objects of its own commit, and none of a clone that something names there
     assert_eq!(objects_of(&base.join("place/.git"), Whose::Azci), [base.join("place/.git/objects")]);
-    fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]
@@ -153,7 +150,7 @@ fn sudo_of_a_box_runs_what_it_is_asked_and_never_nothing() {
 #[test]
 fn the_door_stands_below_a_folder_of_any_length() {
     use std::os::fd::AsRawFd;
-    let base = std::env::temp_dir().join(format!("azci-long-{}", std::process::id()));
+    let base = crate::scratch::Scratch::for_test("long");
     let seen = base.join("a-folder-with-a-long-name-".repeat(4)).join("azci-image-0123456789abcdef/seen");
     fs::create_dir_all(&seen).unwrap();
     assert!(seen.join(SOCKET).as_os_str().len() > 107);
@@ -178,14 +175,12 @@ fn the_door_stands_below_a_folder_of_any_length() {
     // a link in the place of the folder is not followed
     std::os::unix::fs::symlink(&seen, base.join("link")).unwrap();
     assert!(pass_on(&base.join("link").join(SOCKET), &address).is_err());
-    fs::remove_dir_all(&base).unwrap();
 }
 
 /// The check of the box is red when one try got out, when the script stopped on its way, and when tries are missing.
 #[test]
 fn the_check_of_the_box_is_red_when_a_try_gets_out() {
-    let base = std::env::temp_dir().join(format!("azci-box-check-{}", std::process::id()));
-    fs::create_dir_all(&base).unwrap();
+    let base = crate::scratch::Scratch::for_test("box-check");
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native-box-check.sh");
     let red = |name: &str, text: &str, code: &str| {
         let file = base.join(name);
@@ -204,7 +199,6 @@ fn the_check_of_the_box_is_red_when_a_try_gets_out() {
     assert!(red("ended", &good, "1").unwrap().contains("exit 1"));
     assert!(red("stopped", &tries, "0").unwrap().contains("did not come to its end"));
     assert!(red("few", "ok     a try\nVERDICT ok\n", "0").unwrap().contains("1 tries ended as they have to"));
-    fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]

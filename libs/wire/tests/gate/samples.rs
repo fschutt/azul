@@ -3,13 +3,13 @@
 use azlin_content::{PackId, PackName};
 use azlin_contract::native::Status;
 use azlin_regbase::{Challenge, ClientVersion, Features, LeaderTime, LogIndex, SmallText, SpaceId};
-use azlin_seams::RestoreEpoch;
+use azlin_seams::{Epoch, RestoreEpoch};
 use azlin_wire::{
     bad::Bad,
     head::Header,
     ids::{
-        HardwareSignature, HeadHash, HeadNumber, MapEpoch, NodeId, ObjectName, ObjectVersion,
-        RepositoryName, UploadId,
+        HardwareSignature, HeadHash, HeadNumber, LogName, MapEpoch, NodeId, ObjectName,
+        ObjectVersion, RecordNumber, RepositoryName, UploadId,
     },
     question::{Ask, Question},
     refuse::*,
@@ -280,6 +280,10 @@ fn data(rows: &mut Rows) {
         condition: Condition::Replaces {
             version: ObjectVersion::new(2).unwrap(),
         },
+        covers: Covers::Log {
+            log: LogName::from_bytes([8; 16]),
+            through: RecordNumber::new(40).unwrap(),
+        },
     });
     rows.answer::<PackCommit>(
         "",
@@ -291,19 +295,19 @@ fn data(rows: &mut Rows) {
 
     rows.ask(ObjectGet {
         space: space(),
-        object: repository("log/a7-3f9c"),
-        from: ObjectBytes::new(0).unwrap(),
+        object: repository("log/a7-3f9c").into(),
+        from: ReadBytes::new(0).unwrap(),
         much: HowMuch::Bytes {
-            count: ObjectLength::new(65_536).unwrap(),
+            count: ReadLength::new(65_536).unwrap(),
         },
     });
     rows.answer::<ObjectGet>(
         "",
         &ObjectGetAnswer {
-            whole: ObjectLength::new(65_537).unwrap(),
+            whole: ReadLength::new(65_537).unwrap(),
             hash,
             version: ObjectVersion::FIRST,
-            length: ObjectBytes::new(65_536).unwrap(),
+            length: ReadBytes::new(65_536).unwrap(),
         },
     );
 
@@ -399,6 +403,7 @@ fn spaces(rows: &mut Rows) {
             number: HeadNumber::new(6).unwrap(),
             hash: head_hash(),
         },
+        key_epoch: Epoch::new(3).unwrap(),
     });
     rows.answer::<HeadCas>(
         "",

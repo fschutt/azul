@@ -3527,8 +3527,8 @@ pub enum DevCmd {
         no_token: bool,
         #[arg(long)]
         fast_raft: bool,
-        /// Default: 2; for one or two servers on the cluster map 6 or 3, so that no two pieces of a
-        /// chunk share a disk.
+        /// Default: 3 on three servers of the cluster map, so that writes go on while one is down; 6 on
+        /// one server, 3 on two, 2 on more than three and on the block store.
         #[arg(long)]
         disks_per_node: Option<u32>,
         /// Route cluster traffic through the fault proxy (`azctl proxy`) for partition tests.

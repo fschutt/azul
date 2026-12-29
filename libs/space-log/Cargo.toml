@@ -1,0 +1,29 @@
+[package]
+name = "azlin-space-log"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The log of a space: one signed entry for each time its head moves, with the space, the number, the entry before it, the files
+    and who wrote it, and the check that refuses an entry of somebody who may not write there. No file, no clock; builds for wasm32.
+"""
+publish = false
+
+[lib]
+name = "azlin_space_log"
+path = "src/lib.rs"
+
+[dependencies]
+# The one codec of what is signed.
+azlin-cbor = { path = "../cbor" }
+# A signed restore, the one reason why the numbers may have a gap.
+azlin-chain = { path = "../chain" }
+# "Not known" stays an answer of its own.
+azlin-known = { path = "../known" }
+# Who signs, and the check of both signatures.
+azlin-regbase = { path = "../regbase" }
+# The ids of a space, of a member and of a restore, and the hash.
+azlin-seams = { path = "../seams" }
+thiserror = "2"

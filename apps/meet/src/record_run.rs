@@ -228,7 +228,7 @@ fn end_if_cut(sound: &Path, now: SystemTime) -> std::io::Result<()> {
     if about["format"] != 1 || !about["ended_unix_ms"].is_null() {
         return Ok(());
     }
-    // (a time in the future is one that another computer's clock wrote just now)
+    // drop: a time in the future is one that another computer's clock wrote just now, so the file counts as new
     let stood = now.duration_since(std::fs::metadata(sound)?.modified()?).unwrap_or_default();
     if stood < STANDS_STILL {
         return Ok(());

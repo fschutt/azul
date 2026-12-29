@@ -2,19 +2,21 @@
 
 use azlin_content::{PackId, PackName};
 use azlin_contract::native::{
-    RequestPrefix, ResponsePrefix, Status, Verb, FLAG_IDEMPOTENT, REQUEST_PREFIX_BYTES,
-    RESPONSE_PREFIX_BYTES,
+    RequestPrefix, ResponsePrefix, Status, Verb, FLAG_IDEMPOTENT, FLAG_ZERO_RTT,
+    REQUEST_PREFIX_BYTES, RESPONSE_PREFIX_BYTES,
 };
 use azlin_known::{Read, Why};
+use azlin_seams::RestoreEpoch;
 use azlin_wire::{
     bad::{Bad, NotWritten},
     body::BodyLength,
     head::{Header, Worth},
-    ids::{NoName, ObjectName, ObjectVersion, RepositoryName},
+    ids::{DropId, NoName, ObjectName, ObjectVersion, RepositoryName, RequestId},
+    limits::{OBJECT_MOST, RESTORE_MOST},
     open::End,
     question::{room, Answered, Question},
     refuse::{Refusal, WhyBad},
-    values::{Count, List, ObjectBytes, ObjectLength, Told},
+    values::{Count, List, ReadBytes, ReadLength, Told},
     verbs::*,
 };
 
@@ -42,18 +44,40 @@ fn a_node_reads_the_question_that_a_client_wrote() {
 }
 
 #[test]
-fn a_client_cannot_say_that_a_change_of_a_head_may_be_repeated() {
+fn a_client_cannot_say_of_a_change_that_it_may_be_repeated() {
     for question in questions() {
         let mut stream = question.start().unwrap();
         let flags = u16::from_be_bytes([stream[2], stream[3]]);
         assert_eq!(
             flags & FLAG_IDEMPOTENT != 0,
-            question.verb() != Verb::HeadCas,
+            question.verb().repeats_without_reading(),
             "{:?}",
             question.verb()
         );
         stream[3] ^= u8::try_from(FLAG_IDEMPOTENT).unwrap();
         assert_eq!(read(&stream), Err(Bad::Flags), "{:?}", question.verb());
+    }
+}
+
+/// The table of the protocol keeps the bit for data before the end of the handshake. Whoever sends such data sends it to a server that has not
+/// proven yet who it is.
+#[test]
+fn nothing_is_taken_before_the_handshake_is_over() {
+    for verb in Verb::ALL {
+        let prefix = RequestPrefix {
+            verb: *verb,
+            flags: FLAG_ZERO_RTT
+                | if verb.repeats_without_reading() {
+                    FLAG_IDEMPOTENT
+                } else {
+                    0
+                },
+            header_len: 1,
+        };
+        match room(&prefix) {
+            Err(Bad::Flags) => {}
+            answer => panic!("{verb:?}: {answer:?}"),
+        }
     }
 }
 
@@ -102,10 +126,6 @@ fn bytes_that_are_no_question_get_the_refusal_that_says_why() {
         why(Bad::OverLimit { field: "length" }),
         Some(WhyBad::OverLimit)
     );
-    assert_eq!(
-        Refusal::from(Bad::NoFields(Verb::Prices)).status(),
-        Status::UnsupportedVerb
-    );
 }
 
 #[test]
@@ -134,16 +154,90 @@ fn a_pack_has_the_id_that_belongs_to_its_hash() {
 #[test]
 fn a_part_of_an_object_is_not_longer_than_the_object() {
     let answer = |length| ObjectGetAnswer {
-        whole: ObjectLength::new(100).unwrap(),
+        whole: ReadLength::new(100).unwrap(),
         hash: pack().0,
         version: ObjectVersion::FIRST,
-        length: ObjectBytes::new(length).unwrap(),
+        length: ReadBytes::new(length).unwrap(),
     };
     let read =
         |length| Answered::<ObjectGetAnswer>::decode(Status::Ok, &answer(length).encode().unwrap());
     assert!(read(100).is_ok());
     assert_eq!(read(101), Err(Bad::NotAllowed { field: "length" }));
     assert_eq!(read(0).unwrap().body(), BodyLength::None);
+}
+
+#[test]
+fn a_node_cannot_send_more_than_was_asked_for() {
+    let pack = Wanted::Pack { id: pack().1 };
+    let restore = Wanted::Restore {
+        number: RestoreEpoch::new(2),
+    };
+    let asked = |object: &Wanted, from, much| ObjectGet {
+        space: space(),
+        object: object.clone(),
+        from: ReadBytes::new(from).unwrap(),
+        much,
+    };
+    let answer = |whole, length| ObjectGetAnswer {
+        whole: ReadLength::new(whole).unwrap(),
+        hash: self::pack().0,
+        version: ObjectVersion::FIRST,
+        length: ReadBytes::new(length).unwrap(),
+    };
+    let ten = HowMuch::Bytes {
+        count: ReadLength::new(10).unwrap(),
+    };
+    let wrong = Err(Bad::NotAllowed { field: "length" });
+
+    let start = asked(&pack, 0, ten);
+    assert_eq!(answer(100, 10).answers(&start), Ok(()));
+    assert_eq!(
+        answer(100, 11).answers(&start),
+        wrong,
+        "more than asked for"
+    );
+    assert_eq!(answer(100, 9).answers(&start), wrong, "a part of the part");
+    let end = asked(&pack, 95, ten);
+    assert_eq!(
+        answer(100, 5).answers(&end),
+        Ok(()),
+        "the object ends before"
+    );
+    let all = asked(&pack, 95, HowMuch::ToTheEnd);
+    assert_eq!(answer(100, 5).answers(&all), Ok(()));
+    assert_eq!(answer(100, 0).answers(&asked(&pack, 101, ten)), Ok(()));
+
+    // What a restore says about one space is short, and a longer answer is none.
+    let (longest, restore) = (u64::from(RESTORE_MOST), asked(&restore, 0, ten));
+    assert_eq!(answer(longest, 10).answers(&restore), Ok(()));
+    assert_eq!(
+        answer(longest + 1, 10).answers(&restore),
+        Err(Bad::TooLong {
+            bytes: longest + 1,
+            most: longest
+        })
+    );
+    assert_eq!(answer(u64::from(OBJECT_MOST), 10).answers(&start), Ok(()));
+}
+
+/// A file request lets a stranger put files into a space. Such a file comes in with `request_upload` only: the node counts it there.
+#[test]
+fn nobody_commits_a_pack_under_the_name_of_a_file_that_came_in() {
+    let question = questions()
+        .into_iter()
+        .find(|question| question.verb() == Verb::PackCommit)
+        .unwrap();
+    let Question::PackCommit(mut commit) = question else {
+        panic!("another question")
+    };
+    commit.name = ObjectName::Drop {
+        request: RequestId::from_bytes([1; 16]),
+        drop: DropId::from_bytes([2; 16]),
+    };
+    assert_eq!(
+        Question::decode(Verb::PackCommit, &commit.encode().unwrap()),
+        Err(Bad::NotAllowed { field: "name" })
+    );
 }
 
 #[test]
