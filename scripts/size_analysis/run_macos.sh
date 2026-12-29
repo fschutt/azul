@@ -8,7 +8,7 @@ FEATURES="${FEATURES:-dist}"
 PROFILE="${PROFILE:-prod-release}"
 mkdir -p "$OUT"
 export CARGO_PROFILE_PROD_RELEASE_STRIP=none
-cargo install rustfilt --version 0.2.2 --locked >/dev/null 2>&1 || true
+command -v rustfilt >/dev/null || cargo install rustfilt --version 0.2.2 --locked --quiet || exit 1
 start=$(date +%s)
 cargo build --profile "$PROFILE" -p azul-dll --features "$FEATURES" 2>&1 | tail -n 15
 status=${PIPESTATUS[0]}

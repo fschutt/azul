@@ -321,7 +321,7 @@ run contracts contracts
 
 python() {
   local code=0
-  python3 -m pip install --quiet --user tomli==2.2.1 2>/dev/null || true
+  python3 -c 'import tomllib' 2>/dev/null || python3 -m pip install --quiet --user tomli==2.2.1 || code=1
   python3 scripts/test_demo_apps.py || code=1
   if [ -f scripts/test_documents_manifest.py ]; then
     python3 scripts/test_documents_manifest.py || code=1

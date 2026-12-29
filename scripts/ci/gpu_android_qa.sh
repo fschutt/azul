@@ -18,7 +18,7 @@ col=android-x86_64
 variant=mobile-e2e
 
 if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
-  python3 -m pip install --quiet --user tomli==2.2.1 || true   # the runner's Python 3.10 has no tomllib
+  python3 -c 'import tomllib' 2>/dev/null || python3 -m pip install --quiet --user tomli==2.2.1 || exit 1   # the runner's Python 3.10 has no tomllib
 fi
 export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"

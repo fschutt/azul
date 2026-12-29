@@ -68,6 +68,7 @@ roll_back() {
   fi
   for _try in 1 2 3; do
     echo "deploy.sh: going back to $BEFORE" >&2
+    # drop: the next line asks Cloudflare which version is live, and that decides
     cloudflare go-to "$WORKER" "$BEFORE" --message "deploy.sh: ${1:0:80}" || true
     if [ "$(live_version || true)" = "$BEFORE" ]; then
       echo "deploy.sh: $BEFORE is live again" >&2

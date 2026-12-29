@@ -31,7 +31,7 @@ case "$platform" in
     target=x86_64-linux-android; col=android-x86_64
     if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
       sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL 2>/dev/null || true
-      python3 -m pip install --quiet --user tomli==2.2.1 || true
+      python3 -c 'import tomllib' 2>/dev/null || python3 -m pip install --quiet --user tomli==2.2.1 || exit 1
     fi
     export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
     SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"

@@ -33,7 +33,7 @@ AZCI="${AZCI:-azci}"
 WORKER=azci-cache
 
 # no program that is started below finds a token that it was not given: the names stay as variables of this script only
-export -n URL TOKEN READ_TOKEN HITS_URL HITS_TOKEN HIT_MARK_KEY CF_TOKEN CF_ACCOUNT 2> /dev/null || true
+export -n URL TOKEN READ_TOKEN HITS_URL HITS_TOKEN HIT_MARK_KEY CF_TOKEN CF_ACCOUNT
 
 step="${1:?usage: commands.sh test|init-schema|init-hits-db|set-capacity|deploy|key|pool-list|fill|dry|store|evict|remove-entries|check}"
 shift
@@ -62,7 +62,7 @@ cloudflare() {
 # good_answer URL: the live Worker answers as it should, within ten tries
 good_answer() {
   for _try in 1 2 3 4 5 6 7 8 9 10; do
-    if [ "$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$1" || true)" = 200 ]; then return 0; fi
+    if [ "$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$1")" = 200 ]; then return 0; fi
     sleep 5
   done
   return 1
@@ -115,7 +115,7 @@ case "$step" in
     [ -n "$failed" ] || good_answer https://cache.azlin.io/v2/status.json || failed="https://cache.azlin.io/v2/status.json gives no good answer after ten tries"
     if [ -n "$failed" ]; then
       echo "commands.sh deploy: $failed" >&2
-      if [ -n "$before" ] && [ "$(cloudflare live "$WORKER" || true)" != "$before" ]; then cloudflare go-to "$WORKER" "$before" --message "commands.sh deploy: the new version failed"; fi
+      if [ -n "$before" ] && [ "$(cloudflare live "$WORKER")" != "$before" ]; then cloudflare go-to "$WORKER" "$before" --message "commands.sh deploy: the new version failed"; fi
       echo "live now: $(cloudflare live "$WORKER" || echo unknown) (before: ${before:-none})" >&2
       exit 1
     fi
