@@ -29,6 +29,9 @@ pub struct Row {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Register(Vec<Row>);
 
+/// So many lines of a file does a red test print. The number of all places stands in front of them.
+const LINES_SHOWN: usize = 20;
+
 /// How the code differs from its register, a sentence for each file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Judgement {
@@ -70,7 +73,15 @@ impl Register {
     pub fn judge(&self, hits: &[Hit]) -> Judgement {
         let files = by_file(hits);
         let more = files.iter().filter(|(file, hits)| hits.len() > self.allowed(file)).map(|(file, hits)| {
-            let places: String = hits.iter().map(|hit| format!("\n    line {}: {}", hit.line, hit.text)).collect();
+            // a line with a list of names is many places, and is shown once
+            let mut lines: Vec<String> = hits.iter().map(|hit| format!("\n    line {}: {}", hit.line, hit.text)).collect();
+            lines.dedup();
+            let more = lines.len().saturating_sub(LINES_SHOWN);
+            lines.truncate(LINES_SHOWN);
+            if more > 0 {
+                lines.push(format!("\n    and {more} more lines"));
+            }
+            let places = lines.concat();
             format!("{file}: {} places, and the register allows {}:{places}", hits.len(), self.allowed(file))
         });
         let count = |row: &Row| files.get(row.file.as_str()).map_or(0, Vec::len);

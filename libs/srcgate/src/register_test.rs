@@ -44,6 +44,16 @@ fn writing_the_numbers_down_never_raises_one() {
 }
 
 #[test]
+fn a_file_with_many_places_shows_each_line_once_and_twenty_lines_at_most() {
+    let hits: Vec<Hit> = (1..=25).flat_map(|line| [hit("c.rs", line), hit("c.rs", line)]).collect();
+    let judged = Register::parse("").unwrap().judge(&hits);
+    let lines: Vec<&str> = judged.more[0].lines().collect();
+    assert_eq!(lines[0], "c.rs: 50 places, and the register allows 0:");
+    assert_eq!((lines.len(), lines[1], lines[20]), (22, "    line 1: env::var(\"X\")", "    line 20: env::var(\"X\")"));
+    assert_eq!(lines[21], "    and 5 more lines");
+}
+
+#[test]
 fn a_line_that_cannot_be_read_is_an_error() {
     for wrong in ["a.rs", "0 a.rs", "x a.rs", "1 a.rs |", "1 b.rs\n1 a.rs", "1 a.rs\n1 a.rs"] {
         assert!(Register::parse(wrong).is_err(), "{wrong}");
