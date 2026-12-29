@@ -98,11 +98,14 @@ fn a_name_that_looks_like_a_path_is_pointed_to_go_and_sh() {
 }
 
 #[test]
-fn the_git_shortcuts_run_git_in_the_shell() {
-    assert_eq!(run("status", ""), Outcome::Run(String::from("git status --short --branch")));
-    assert_eq!(run("log", ""), Outcome::Run(String::from("git log --oneline --graph --decorate -n 30")));
-    assert_eq!(run("git", "fetch --all"), Outcome::Run(String::from("git fetch --all")));
-    assert_eq!(run("git", ""), Outcome::Run(String::from("git status")));
+fn status_starts_no_program_and_the_other_git_commands_run_in_the_shell() {
+    assert_eq!(run("status", ""), Outcome::ShowStatus);
+    assert_eq!(run("git", ""), Outcome::ShowStatus);
+    let Outcome::Run(log) = run("log", "") else { panic!("the log is a line of ours") };
+    assert!(log.starts_with("git -c ") && log.ends_with(" log --oneline --graph --decorate -n 30"), "{log}");
+    let Outcome::Git(fetch) = run("git", "fetch --all") else { panic!("these words are the person's") };
+    assert!(fetch.starts_with("git -c ") && fetch.ends_with(" fetch --all"), "{fetch}");
+    assert!(crate::command_line::starts_git(&log) && crate::command_line::starts_git(&fetch));
 }
 
 #[test]

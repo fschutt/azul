@@ -141,11 +141,42 @@ const ENV: &[(&str, &str)] = &[
     ("TERM", "xterm-256color"),
     ("COLORTERM", "truecolor"),
     ("CLICOLOR", "1"),
+    // For a git that the person types, over what the folder says: a repository without the name `.git` is none, and git starts no watcher and no hook.
+    ("GIT_CONFIG_COUNT", "3"),
+    ("GIT_CONFIG_KEY_0", "safe.bareRepository"),
+    ("GIT_CONFIG_VALUE_0", "explicit"),
+    ("GIT_CONFIG_KEY_1", "core.fsmonitor"),
+    ("GIT_CONFIG_VALUE_1", "false"),
+    ("GIT_CONFIG_KEY_2", "core.hooksPath"),
+    ("GIT_CONFIG_VALUE_2", "/dev/null"),
 ];
+
+const GIT: &str = "git";
+
+/// On Windows `cmd.exe` looks for a program in the open folder first: with `git.bat` of another member in a synced folder, `git status` ran
+/// that file (S0027). With this variable a program of the folder needs its folder, `.\build.bat`, as in every other shell.
+const WINDOWS_ENV: &[(&str, &str)] = &[("NoDefaultCurrentDirectoryInExePath", "1")];
+
+/// What a shell in the open folder gets besides the person's own variables, whether AzDrive shows it or opens a terminal.
+#[must_use]
+pub fn env_of(platform: Platform) -> &'static [(&'static str, &'static str)] {
+    match platform {
+        Platform::Unix => &[],
+        Platform::Windows => WINDOWS_ENV,
+    }
+}
+
+/// A program of Windows with its folder, `C:\Windows\System32\cmd.exe`. By its name alone Windows takes one that lies beside AzDrive first,
+/// and AzDrive can lie in the Downloads folder.
+#[must_use]
+pub fn windows_program(below_system32: &str) -> String {
+    let root = std::env::var("SystemRoot").ok().filter(|root| Path::new(root).is_absolute());
+    format!("{}\\System32\\{below_system32}", root.as_deref().unwrap_or("C:\\Windows"))
+}
 
 /// How `shell` (the user's: `$SHELL`, `%COMSPEC%`; `None` or empty for the system's) runs
 /// `line` in `cwd` on `platform`: `<shell> -l -c <line>` (csh and tcsh take `-l` only alone, so
-/// they get `-c`), `cmd.exe /C <line>` on Windows.
+/// they get `-c`), `C:\Windows\System32\cmd.exe /C <line>` on Windows.
 #[must_use]
 pub fn invocation(line: &str, cwd: &Path, shell: Option<&str>, platform: Platform) -> Invocation {
     let shell = shell.map(str::trim).filter(|s| !s.is_empty());
@@ -165,7 +196,7 @@ pub fn invocation(line: &str, cwd: &Path, shell: Option<&str>, platform: Platfor
             (program, args)
         }
         Platform::Windows => (
-            shell.unwrap_or("cmd.exe").to_string(),
+            shell.map_or_else(|| windows_program("cmd.exe"), String::from),
             vec![String::from("/C"), line.to_string()],
         ),
     };
@@ -175,6 +206,7 @@ pub fn invocation(line: &str, cwd: &Path, shell: Option<&str>, platform: Platfor
         cwd: cwd.to_path_buf(),
         env: ENV
             .iter()
+            .chain(env_of(platform))
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect(),
     }
@@ -231,10 +263,21 @@ pub fn needs_terminal(line: &str) -> Option<String> {
         .find_map(|part| command_needing_terminal(part.split_whitespace().collect()))
 }
 
-/// [`needs_terminal`] of one simple command's words.
-fn command_needing_terminal(words: Vec<&str>) -> Option<String> {
-    let mut rest = words.as_slice();
-    // Variables set for the command (`EDITOR=x less file`) and launchers with their options.
+/// Whether a program of `line` is git: before it starts, [`crate::git_start::may_start`] looks at the folder.
+#[must_use]
+pub fn starts_git(line: &str) -> bool {
+    line.split(['|', ';', '&', '(', ')', '{', '}', '`', '\n']).any(|part| {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        program_and_words(&words).is_some_and(|(program, _)| {
+            let program = program_name(program).to_ascii_lowercase();
+            program.strip_suffix(".exe").unwrap_or(&program) == GIT
+        })
+    })
+}
+
+/// The program of one simple command as it is typed, and the words after it. Variables set for the command (`EDITOR=x less file`) and launchers with
+/// their options are left out.
+fn program_and_words<'w, 'l>(mut rest: &'w [&'l str]) -> Option<(&'l str, &'w [&'l str])> {
     loop {
         let word = rest.first()?;
         if word.contains('=') && !word.starts_with('-') {
@@ -256,6 +299,12 @@ fn command_needing_terminal(words: Vec<&str>) -> Option<String> {
         }
     }
     let (first, args) = rest.split_first()?;
+    Some((*first, args))
+}
+
+/// [`needs_terminal`] of one simple command's words.
+fn command_needing_terminal(words: Vec<&str>) -> Option<String> {
+    let (first, args) = program_and_words(&words)?;
     let program = program_name(first);
     if FULL_SCREEN.contains(&program) {
         if program == "emacs" && args.iter().any(|a| *a == "--batch" || *a == "-batch") {
@@ -264,7 +313,7 @@ fn command_needing_terminal(words: Vec<&str>) -> Option<String> {
         return Some(program.to_string());
     }
     match program {
-        "git" => git_needing_terminal(args),
+        GIT => git_needing_terminal(args),
         "ssh" => {
             let mut words = 0;
             let mut i = 0;
@@ -289,7 +338,7 @@ fn command_needing_terminal(words: Vec<&str>) -> Option<String> {
 
 /// A git command that opens an editor or asks interactively.
 fn git_needing_terminal(args: &[&str]) -> Option<String> {
-    let (sub, rest) = args.split_first()?;
+    let (sub, rest) = git_command(args)?;
     let has = |options: &[&str]| {
         rest.iter().any(|a| {
             options
@@ -297,7 +346,7 @@ fn git_needing_terminal(args: &[&str]) -> Option<String> {
                 .any(|o| a == o || (o.starts_with("--") && a.starts_with(&format!("{o}="))))
         })
     };
-    match *sub {
+    match sub {
         "commit"
             if !has(&[
                 "-m", "--message", "-F", "--file", "-C", "--reuse-message", "--no-edit",
@@ -310,6 +359,18 @@ fn git_needing_terminal(args: &[&str]) -> Option<String> {
         "add" if has(&["-i", "--interactive"]) => Some(String::from("git add -i")),
         "mergetool" | "difftool" => Some(format!("git {sub}")),
         _ => None,
+    }
+}
+
+/// The command of git and its words, behind the options that stand before it (`-c core.fsmonitor=false`, `-C folder`, `--no-pager`).
+fn git_command<'w, 'l>(mut args: &'w [&'l str]) -> Option<(&'l str, &'w [&'l str])> {
+    loop {
+        let (first, rest) = args.split_first()?;
+        args = match *first {
+            "-c" | "-C" => rest.get(1..)?,
+            option if option.starts_with('-') => rest,
+            command => return Some((command, rest)),
+        };
     }
 }
 

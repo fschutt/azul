@@ -410,6 +410,8 @@ mod website_folder;
 mod sync_jobs;
 /// The window's readings of the clock and the disk, fixed by a test build's script so that a picture is the same twice.
 mod outside;
+/// The other apps that AzDrive starts, and where their programs may lie.
+mod other_app;
 // The E2E commands a scenario drives the folder sync with (e2e/COMMANDS.md): registered only
 // when AZ_E2E or AZ_DEBUG is set.
 mod e2e;
@@ -418,6 +420,8 @@ mod sync_store;
 /// The git side of a folder on this computer: the address row's branch chip, the quick
 /// switcher's branches, the check before a switch.
 mod git_repo;
+/// Whether git starts in a folder that somebody else can have written.
+mod git_start;
 #[cfg(test)]
 mod git_repo_tests;
 /// The repository's page: the forge's views of the folder's remote, in the place of the rows.

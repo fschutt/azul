@@ -196,6 +196,9 @@ pub struct Item {
     pub hash: String,
     /// The spool name; `None` after its end.
     pub object: Option<String>,
+    /// SHA-256 of the sealed file this program made for the name (`v` of the `sealing` line). The spool belongs
+    /// to two programs, so the file that lies there is compared with this. `None`: not sealed yet under this name.
+    pub digest: Option<String>,
     /// Why it ended, for `skipped` and `failed`.
     pub code: Option<String>,
 }
@@ -292,6 +295,7 @@ impl Index {
             verified_at: None,
             hash: String::new(),
             object: None,
+            digest: None,
             code: None,
         });
         // a line may add a mark and never takes one away: with one of them the message stays longer
@@ -309,6 +313,7 @@ impl Index {
             Step::Sealing => {
                 item.step = Step::Sealing;
                 item.hash = ev.h.clone();
+                item.digest = ev.v.clone();
                 if let Some(name) = &ev.o {
                     item.object = Some(name.clone());
                     self.objects.insert(name.clone(), key);
@@ -330,6 +335,7 @@ impl Index {
                     self.objects.remove(&name);
                 }
                 item.hash.clear();
+                item.digest = None;
             }
         }
     }
@@ -691,6 +697,9 @@ impl Journal {
                     .hash(&item.hash);
                 if let Some(name) = &item.object {
                     ev = ev.object(name);
+                }
+                if let Some(digest) = &item.digest {
+                    ev = ev.value(digest);
                 }
                 lines.push(ev);
             }
