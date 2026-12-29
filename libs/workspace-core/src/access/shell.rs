@@ -262,13 +262,14 @@ jobs_aside() {
 }
 # unit_state UNIT: sets STARTS (enabled, disabled, static, transient) and ACTIVE (active, inactive, failed). Fails when systemctl gives no answer
 unit_state() {
-  STARTS=$(limited systemctl is-enabled "$1" || true)
-  ACTIVE=$(limited systemctl is-active "$1" || true)
-  [ -n "$ACTIVE" ]
+  # systemctl also ends with an error after it has printed "disabled" or "inactive". is-enabled ends with 1 and prints no word for a service
+  # without a file, for example after its package was removed. STARTS is then empty
+  STARTS=$(limited systemctl is-enabled "$1") || [ $? = 1 ] || [ -n "$STARTS" ] || return 1
+  ACTIVE=$(limited systemctl is-active "$1") || [ -n "$ACTIVE" ] || return 1
 }
 # end_everything USER UID: stops and disables the services of the user, turns lingering off, moves its cron and at files away and then ends all
-# remaining programs. Fails when one of these steps fails. When the services cannot be listed the programs are ended all the same, and remains
-# says afterwards that the services are not known
+# remaining programs. Fails when a program keeps running, when a command cannot be written into back.sh or when a cron file cannot be moved. The
+# other steps go on after an error, because remains asks for the state again and names each service that still runs or can still start
 end_everything() {
   RUNS=$(services "$1" "$2") || RUNS=''
   for UNIT in $RUNS; do
@@ -281,13 +282,16 @@ end_everything() {
       *" active" | *" activating") note "$1" "systemctl start '$UNIT'" || return 1 ;;
       *) ;;
     esac
+    # drop: remains asks systemctl again and names a service that is still enabled
     case "$STARTS" in enabled*) limited systemctl disable "$UNIT" >/dev/null || true ;; esac
   done
   if lingers "$1"; then
     note "$1" "loginctl enable-linger '$1'" || return 1
+    # drop: remains looks at the linger file again and names it
     limited loginctl disable-linger "$1" >/dev/null || true
   fi
   jobs_aside "$1" "$2" || return 1
+  # drop: end_programs ends what still runs, and remains names a service that is still active
   limited systemctl stop $RUNS "user@$2.service" >/dev/null || true
   end_programs "$1" "$2" || return 1
   # once more, because a program could write a crontab until it ended
@@ -322,7 +326,9 @@ mine() {
   LIST=$(table) || return 1
   printf '%s\n' "$LIST" | awk -v me="$$" '{ up[$1] = $2 } END { for (p = me; p + 0 > 1 && (p in up); p = up[p]) print p }'
 }
+# logs: prints the logins from the journal and from the log files. A server often has only one of them
 logs() {
+  # drop: read_log trusts the output only when our own login is in it, and a session without a login in it is reported as unknown
   { limited journalctl -b --no-pager -o short-unix _COMM=sshd + _COMM=sshd-session || true
     for L in /var/log/auth.log /var/log/secure; do $SUDO cat "$L" 2>/dev/null || true; done; } | grep ' Accepted ' || true
 }
@@ -385,7 +391,8 @@ if read_log; then
     while read -r WHAT P REST; do
       if [ "$WHAT" != end ]; then continue; fi
       BELOW=$(processes | awk -v up="$P" '$2 == up { print $1 }')
-      $SUDO sh -c "$SEND" sh "$ROUND" $BELOW "$P" </dev/null 2>/dev/null || true
+      # 1: a process has ended by itself. Any other error means that no signal was sent: the sessions stay open and are counted below
+      $SUDO sh -c "$SEND" sh "$ROUND" $BELOW "$P" </dev/null 2>/dev/null || [ $? = 1 ] || break 2
     done < "$TMP/found"
     sleep 1
   done
