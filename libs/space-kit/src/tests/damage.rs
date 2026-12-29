@@ -186,7 +186,7 @@ fn who_finds_no_key_because_of_a_damaged_list_is_told_of_the_damage() {
                 "gone" => std::fs::remove_file(&file).unwrap(),
                 _ => std::fs::write(&file, b"rubbish").unwrap(),
             }
-            let answers = [hers.drive().map(|_| ()), hers.log("new").unwrap().append("x").map(|_| ())];
+            let answers = [hers.drive().map(|_| ()), hers.log("new").and_then(|log| log.append("x")).map(|_| ())];
             for refused in answers {
                 assert!(matches!(refused, Err(DriveError::Corrupt { .. })), "{case}: {refused:?}");
             }
