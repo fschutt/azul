@@ -146,7 +146,6 @@ t-52e47ef875 = The channel general with the conversations at the side in three s
 t-531fbf3b7b = The address book with groups at the left, a list with an A to Z bar and a contact card.
 t-61421943c3 = Source files rendered as paper pages with ink tools and the file tree.
 t-85bf8b62a7 = An open note on a phone with a heading, a list and a check list.
-t-863c3337ee = The start screen with New meeting, New chat room, Schedule, Join with a link or a code, and Your rooms.
 t-88dfafc85a = The first page of the setup wizard. It asks for the address of a storage server and a team drive ID.
 t-89b4e88fd7 = The week view with the date navigator and the calendars at the left, and events in colors.
 t-8a3edc0440 = The form to connect a data source, with the fields of an S3 drive filled in with sample values.
