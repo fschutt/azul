@@ -748,6 +748,7 @@ dependencies = [
  "azlin-mesh",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-space-log",
  "azlin-sync-node",
  "azlin-wire",
  "bytes",
@@ -1021,6 +1022,18 @@ dependencies = [
  "azlin-keys",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "azlin-space-log"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-chain",
+ "azlin-known",
+ "azlin-regbase",
+ "azlin-seams",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
