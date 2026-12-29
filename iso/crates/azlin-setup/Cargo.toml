@@ -24,13 +24,14 @@ crc32fast = "1.5"
 libc = { workspace = true }
 rustix = { version = "=1.1.6", features = ["fs"] }
 serde_json = { workspace = true }
-zeroize = { workspace = true }
 # The image is kept compressed. The binding that azctl and azlin-storage use.
 zstd = { version = "=0.14.3", default-features = false }
 
 [dev-dependencies]
 azlin-orders = { workspace = true, features = ["testing"] }
 azlin-proto = { workspace = true, features = ["pins"] }
+# The trial tool starts `ssh`.
+azlin-run-program = { path = "../../../libs/run-program" }
 serde_json = { workspace = true }
 
 [lib]
@@ -40,3 +41,8 @@ path = "src/lib.rs"
 [[bin]]
 name = "azlin-setup"
 path = "src/main.rs"
+
+# Gives the orders to a real rescue system in a virtual machine.
+[[example]]
+name = "setup-trial"
+required-features = ["trial"]

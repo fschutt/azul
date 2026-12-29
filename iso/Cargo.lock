@@ -968,12 +968,12 @@ dependencies = [
  "azlin-known",
  "azlin-orders",
  "azlin-proto",
+ "azlin-run-program",
  "crc32fast",
  "libc",
  "rustix",
  "serde",
  "serde_json",
- "zeroize",
  "zstd",
 ]
 
