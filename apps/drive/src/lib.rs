@@ -410,6 +410,8 @@ mod website_folder;
 mod sync_jobs;
 /// The window's readings of the clock and the disk, fixed by a test build's script so that a picture is the same twice.
 mod outside;
+/// The other apps that AzDrive starts, and where their programs may lie.
+mod other_app;
 // The E2E commands a scenario drives the folder sync with (e2e/COMMANDS.md): registered only
 // when AZ_E2E or AZ_DEBUG is set.
 mod e2e;

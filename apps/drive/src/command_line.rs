@@ -143,9 +143,30 @@ const ENV: &[(&str, &str)] = &[
     ("CLICOLOR", "1"),
 ];
 
+/// On Windows `cmd.exe` looks for a program in the open folder first: with `git.bat` of another member in a synced folder, `git status` ran
+/// that file (S0027). With this variable a program of the folder needs its folder, `.\build.bat`, as in every other shell.
+const WINDOWS_ENV: &[(&str, &str)] = &[("NoDefaultCurrentDirectoryInExePath", "1")];
+
+/// What a shell in the open folder gets besides the person's own variables, whether AzDrive shows it or opens a terminal.
+#[must_use]
+pub fn env_of(platform: Platform) -> &'static [(&'static str, &'static str)] {
+    match platform {
+        Platform::Unix => &[],
+        Platform::Windows => WINDOWS_ENV,
+    }
+}
+
+/// A program of Windows with its folder, `C:\Windows\System32\cmd.exe`. By its name alone Windows takes one that lies beside AzDrive first,
+/// and AzDrive can lie in the Downloads folder.
+#[must_use]
+pub fn windows_program(below_system32: &str) -> String {
+    let root = std::env::var("SystemRoot").ok().filter(|root| Path::new(root).is_absolute());
+    format!("{}\\System32\\{below_system32}", root.as_deref().unwrap_or("C:\\Windows"))
+}
+
 /// How `shell` (the user's: `$SHELL`, `%COMSPEC%`; `None` or empty for the system's) runs
 /// `line` in `cwd` on `platform`: `<shell> -l -c <line>` (csh and tcsh take `-l` only alone, so
-/// they get `-c`), `cmd.exe /C <line>` on Windows.
+/// they get `-c`), `C:\Windows\System32\cmd.exe /C <line>` on Windows.
 #[must_use]
 pub fn invocation(line: &str, cwd: &Path, shell: Option<&str>, platform: Platform) -> Invocation {
     let shell = shell.map(str::trim).filter(|s| !s.is_empty());
@@ -165,7 +186,7 @@ pub fn invocation(line: &str, cwd: &Path, shell: Option<&str>, platform: Platfor
             (program, args)
         }
         Platform::Windows => (
-            shell.unwrap_or("cmd.exe").to_string(),
+            shell.map_or_else(|| windows_program("cmd.exe"), String::from),
             vec![String::from("/C"), line.to_string()],
         ),
     };
@@ -175,6 +196,7 @@ pub fn invocation(line: &str, cwd: &Path, shell: Option<&str>, platform: Platfor
         cwd: cwd.to_path_buf(),
         env: ENV
             .iter()
+            .chain(env_of(platform))
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect(),
     }
