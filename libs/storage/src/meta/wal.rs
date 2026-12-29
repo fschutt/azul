@@ -524,14 +524,14 @@ fn put_sealed_pack<B: Bucket + ?Sized>(
 /// Waits a little before the next attempt after a 409 (another conditional
 /// write of the object was in progress): 1 to 2^attempt ms, at most ~64 ms,
 /// at random, so racing devices do not meet again.
-fn back_off(attempt: u32) {
+pub(super) fn back_off(attempt: u32) {
     let ceiling = 1u64 << attempt.min(6);
     let millis = 1 + crate::ids::random_seed() % ceiling;
     std::thread::sleep(std::time::Duration::from_millis(millis));
 }
 
 /// 128 random bits as 32 hex digits: an attempt id.
-fn attempt_id() -> String {
+pub(super) fn attempt_id() -> String {
     format!(
         "{:016x}{:016x}",
         crate::ids::random_seed(),
@@ -545,7 +545,13 @@ pub struct Packs<'a, B: Bucket, S: Sealer> {
     sealer: &'a S,
 }
 
-impl<B: Bucket, S: Sealer> Packs<'_, B, S> {
+impl<'a, B: Bucket, S: Sealer> Packs<'a, B, S> {
+    /// The packs in `bucket` that are sealed with `sealer`.
+    #[cfg(feature = "encryption")]
+    pub(super) fn new(bucket: &'a B, sealer: &'a S) -> Self {
+        Packs { bucket, sealer }
+    }
+
     /// Opens the index of `pack`.
     pub fn index(&self, pack: &PackRef) -> Result<PackIndex, MetaError> {
         PackIndex::open(self.sealer, &pack.name, &self.idx_bytes(pack)?)
@@ -1099,7 +1105,7 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
     /// A pack or an index that went up and whose attempt then failed (the index refused after the pack
     /// went up, a lost answer) is written down as a leftover before the error is handed on - the entry
     /// that would name it is not even tried (X-DELTA-SYNC9-2).
-    fn put_pack(&mut self, writer: &PackWriter, seq: u64) -> Result<PackRef, MetaError> {
+    pub(super) fn put_pack(&mut self, writer: &PackWriter, seq: u64) -> Result<PackRef, MetaError> {
         let name = writer.salted_name(&self.sealer, attempt_id().as_bytes());
         let sealed = writer.seal_as(&self.sealer, &name)?;
         // Refused before a byte goes up: nothing to write down.
@@ -2620,7 +2626,7 @@ fn live_keys(manifest: &Manifest) -> HashSet<String> {
 
 /// A manifest this code can work with: its format, and a log without gaps from
 /// the checkpoint to the head.
-fn check_manifest(manifest: &Manifest) -> Result<(), MetaError> {
+pub(super) fn check_manifest(manifest: &Manifest) -> Result<(), MetaError> {
     let key = keys::MANIFEST;
     if manifest.format != FORMAT {
         return Err(corrupt(key, format!("manifest format {}", manifest.format)));
