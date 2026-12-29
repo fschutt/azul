@@ -25,6 +25,17 @@ use super::platform::os_var;
 /// messages that tell a person which setting a refusal is about, so the name is written here and nowhere else.
 pub const SHOT_DIR_VAR: &str = "AZ_E2E_SHOT_DIR";
 
+/// Who wrote the scenarios that this app runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Scenarios {
+    /// The developer who started the run: `AZ_E2E=save.json`, or the debug server of their own app.
+    #[default]
+    Own,
+    /// Perhaps somebody else. `AzBuilder` opens projects that other people made, and a project brings its tests with it. A step of such a
+    /// test drives the window and reaches nothing beyond it (`e2e/reach.rs`).
+    OfOthers,
+}
+
 /// What the environment asks of the e2e machinery and the debug server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 // A bag of independent switches, each its own variable: a state machine of enums would only
@@ -67,6 +78,9 @@ pub struct E2eSettings {
     /// text; `0` reads without a limit. Unset, or not a number: [`DEFAULT_FILE_READ_CAP`]. Read it through
     /// [`E2eSettings::file_read_limit`].
     pub file_read_cap: Option<u64>,
+    /// Whose scenarios run here. No variable sets it: the app does, by asking for a debug server with a key
+    /// (`RemoteControlConfig::require_key`).
+    pub scenarios: Scenarios,
 }
 
 /// The bytes of a file `assert_file` reads for a `contains` text when `AZ_E2E_FILE_READ_CAP` says nothing: 16 MiB,
@@ -106,6 +120,7 @@ impl E2eSettings {
                 .filter(|dir| !dir.is_empty())
                 .map(PathBuf::from),
             file_read_cap: env.var("AZ_E2E_FILE_READ_CAP").and_then(|bytes| bytes.trim().parse().ok()),
+            scenarios: Scenarios::Own,
         }
     }
 

@@ -56,6 +56,9 @@ mod builder;
 // into (the `project_*` ops), every path confined to the project root.
 mod project;
 
+// How far an op may reach beyond the window: files, keys, other programs. A test of a stranger's project reaches none of them.
+mod reach;
+
 // What an import may replace: the check, the answer that asks, and files that go in all together.
 mod replace;
 

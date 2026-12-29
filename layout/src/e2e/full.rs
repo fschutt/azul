@@ -6394,6 +6394,8 @@ pub struct E2eScratch {
     /// The `AzBuilder` project folder open in this window (the `project_*`
     /// ops, layout/src/e2e/project.rs).
     project: super::project::ProjectSession,
+    /// The source files that `resolve_function_pointers` has named here: what `open_file` opens for the page of `AzBuilder`.
+    named_sources: alloc::collections::BTreeSet<String>,
     /// The last debug-request announcement this window re-armed its poll for
     /// ([`take_debug_request_wake_for`]).
     #[cfg(feature = "std")]
@@ -6415,6 +6417,13 @@ fn scratch(
         .e2e_scratch
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The files that an op of this window may name.
+#[cfg(feature = "std")]
+fn files_of(callback_info: &azul_layout::callbacks::CallbackInfo) -> super::reach::Files {
+    let scenarios = callback_info.get_layout_window().settings.e2e.scenarios;
+    super::reach::Files::of(scenarios, scratch(callback_info).project.folder())
 }
 
 /// This window's frame report AS AN ASSERTION MUST READ IT — with a pending
@@ -7858,6 +7867,7 @@ const LIFECYCLE_EVENT_NAMES: &str = "paused, resumed, low_memory, will_terminate
 /// The open request a `simulate_open` step describes: the working copies are the files it names (they must exist), the links and
 /// texts ride along as items of their own.
 fn open_request_from_op(
+    may_name: &super::reach::Files,
     action: Option<&str>,
     files: &[String],
     urls: &[String],
@@ -7877,7 +7887,9 @@ fn open_request_from_op(
     };
     let mut items = Vec::new();
     for path in files {
-        let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+        let place = may_name.place("simulate_open", path)?;
+        let path: &str = &place.to_string_lossy();
+        let meta = std::fs::metadata(&place).map_err(|e| format!("{path}: {e}"))?;
         if !meta.is_file() {
             return Err(format!("{path} is not a file"));
         }
@@ -7889,7 +7901,7 @@ fn open_request_from_op(
             AzString::from(name),
             AzString::from(kind),
             OptionU64::Some(meta.len()),
-            AzString::from(path.as_str()),
+            AzString::from(path),
             AzString::from(uri.unwrap_or("")),
             false,
         ));
@@ -10708,6 +10720,16 @@ fn eval_assert_screenshot(
             Some(s) if !s.is_empty() => s,
             _ => return AssertionResult::fail("assert_screenshot: missing 'reference' path"),
         };
+        let files = files_of(callback_info);
+        let save_actual = params.get("save_actual").and_then(|v| v.as_str());
+        let placed = files.place("assert_screenshot", reference_path).and_then(|reference| {
+            let actual = save_actual.map(|path| files.place("assert_screenshot", path)).transpose()?;
+            Ok((reference, actual))
+        });
+        let (reference_file, actual_file) = match placed {
+            Ok(files) => files,
+            Err(why) => return AssertionResult::fail(why),
+        };
         let threshold = params
             .get("threshold")
             .and_then(serde_json::Value::as_u64)
@@ -10716,7 +10738,6 @@ fn eval_assert_screenshot(
             .get("max_diff_ratio")
             .and_then(serde_json::Value::as_f64)
             .unwrap_or(0.0);
-        let save_actual = params.get("save_actual").and_then(|v| v.as_str());
 
         // Take a screenshot of the current frame
         let dom_id = ROOT_DOM_ID;
@@ -10748,11 +10769,11 @@ fn eval_assert_screenshot(
         }
 
         // Save the actual screenshot if requested
-        if let Some(actual_path) = save_actual {
-            drop(std::fs::write(actual_path, &png_bytes));
+        if let Some(actual) = &actual_file {
+            drop(std::fs::write(actual, &png_bytes));
         }
 
-        if let Ok(meta) = std::fs::metadata(reference_path) {
+        if let Ok(meta) = std::fs::metadata(&reference_file) {
             let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
             if let Err(message) = super::limits::check_artifact(
                 "assert_screenshot",
@@ -10764,7 +10785,7 @@ fn eval_assert_screenshot(
         }
 
         // Load and compare against reference
-        let ref_bytes = match std::fs::read(reference_path) {
+        let ref_bytes = match std::fs::read(&reference_file) {
             Ok(b) => b,
             Err(e) => {
                 // A MISSING REFERENCE IS A FAILURE.
@@ -10778,10 +10799,10 @@ fn eval_assert_screenshot(
                 // the PNG and re-run without the env var.
                 if e.kind() == std::io::ErrorKind::NotFound {
                     if e2e_record_mode(callback_info) {
-                        if let Some(parent) = std::path::Path::new(reference_path).parent() {
+                        if let Some(parent) = reference_file.parent() {
                             drop(std::fs::create_dir_all(parent));
                         }
-                        if let Err(we) = std::fs::write(reference_path, &png_bytes) {
+                        if let Err(we) = std::fs::write(&reference_file, &png_bytes) {
                             return AssertionResult::fail(format!(
                                 "assert_screenshot: reference not found and could not record \
                                  baseline: {we}"
@@ -18311,7 +18332,12 @@ fn resume_e2e_continuation_inner(
                     cmd.remove("timeout_ms");
                 }
                 let cmd_json = serde_json::Value::Object(cmd);
-                match parse_debug_event(cmd_json) {
+                let scenarios = callback_info.get_layout_window().settings.e2e.scenarios;
+                let event = parse_debug_event(cmd_json).and_then(|event| {
+                    super::reach::step_may(scenarios, op, &event)?;
+                    Ok(event)
+                });
+                match event {
                     Ok(mut debug_event) => {
                         // A step that names its target by a selector, a text or an accessible name waits for it to be
                         // there ([`OPS_WAITING_FOR_TARGET`]): the loop turns until the op finds its target or the
@@ -22322,6 +22348,13 @@ fn serve_debug_event(
             }
             #[cfg(feature = "cpurender")]
             {
+                let place = match files_of(callback_info).place("capture_damage_png", path) {
+                    Ok(place) => place,
+                    Err(why) => {
+                        send_err(request, why);
+                        return needs_update;
+                    }
+                };
                 match capture_damage_png(callback_info, which.as_deref(), *crop) {
                     // Create the parent directory first. Scenarios write to
                     // `target/e2e/<name>.png`, which does not exist in a fresh
@@ -22333,7 +22366,7 @@ fn serve_debug_event(
                         // The folder the window's settings name for e2e output (`AZ_E2E_SHOT_DIR`, read once by the settings): handed DOWN, the
                         // library asks the process environment for nothing.
                         let fallback = callback_info.get_layout_window().settings.e2e.shot_dir.clone();
-                        match write_e2e_artifact(path, &png, fallback.as_deref()) {
+                        match write_e2e_artifact(&place.to_string_lossy(), &png, fallback.as_deref()) {
                             Ok(_) => send_ok(request, None, None),
                             Err(e) => send_err(
                                 request,
@@ -22851,8 +22884,16 @@ fn serve_debug_event(
             if let Some(title) = title {
                 share_request = share_request.with_title(title.as_str().into());
             }
+            let may_name = files_of(callback_info);
             for file in files {
-                let mut item = ShareItem::file(file.as_str().into());
+                let place = match may_name.place("share", file) {
+                    Ok(place) => place,
+                    Err(why) => {
+                        send_err(request, why);
+                        return needs_update;
+                    }
+                };
+                let mut item = ShareItem::file(place.to_string_lossy().into_owned().into());
                 if let Some(mime) = mime {
                     item = item.with_mime(mime.as_str().into());
                 }
@@ -22893,6 +22934,7 @@ fn serve_debug_event(
             uri,
             launched_app,
         } => match open_request_from_op(
+            &files_of(callback_info),
             action.as_deref(),
             files,
             urls,
@@ -26714,6 +26756,9 @@ fn serve_debug_event(
                     addr_str.parse::<usize>().unwrap_or(0)
                 };
                 let info = resolve_function_pointer(address);
+                if let Some(source) = &info.source_file {
+                    scratch(callback_info).named_sources.insert(source.clone());
+                }
                 resolved.push(ResolvedFunctionPointer {
                     address: addr_str.clone(),
                     symbol_name: info.symbol_name,
@@ -27691,6 +27736,15 @@ fn serve_debug_event(
         }
 
         DebugEvent::OpenFile { file, line } => {
+            // The page of `AzBuilder` shows texts of projects that others made, and `open` starts a program when the file is one.
+            let named_here = scratch(callback_info).named_sources.contains(file.as_str());
+            match callback_info.get_layout_window().settings.e2e.scenarios {
+                azul_layout::settings::Scenarios::OfOthers if !named_here => {
+                    send_err(request, format!("open_file: {file:?} is refused: it is no source file of this program"));
+                    return needs_update;
+                }
+                azul_layout::settings::Scenarios::OfOthers | azul_layout::settings::Scenarios::Own => {}
+            }
             // The file opens in its default app, which is told no line number.
             let whole = std::path::absolute(file.as_str()).unwrap_or_else(|_| file.as_str().into());
             match azul_core::opener::open_file(&whole.to_string_lossy()) {

@@ -145,3 +145,18 @@ fn azul_headless_is_the_headless_backend_of_every_part() {
     let cpu = AppSettings::from_lookup(&MapEnv::new().with("AZUL_HEADLESS", "1").with("AZ_BACKEND", "cpu"));
     assert_eq!(cpu.shell.backend.as_deref(), Some("cpu"));
 }
+
+/// `AzBuilder` asks for a debug server with a key: the tests that run there come with projects of other people. Whoever names a scenario
+/// at the start, or debugs their own app, runs their own.
+#[test]
+fn an_app_with_a_key_for_its_server_runs_the_tests_of_others() {
+    use azul_core::resources::RemoteControlConfig;
+    use azul_layout::settings::Scenarios;
+
+    let with_key = RemoteControlConfig { require_key: true, ..RemoteControlConfig::default() };
+    let whose = |env: &MapEnv, server: &RemoteControlConfig| AppSettings::from_lookup(env).for_server(server).layout.e2e.scenarios;
+    assert_eq!(whose(&MapEnv::new(), &with_key), Scenarios::OfOthers);
+    assert_eq!(whose(&MapEnv::new().with("AZ_DEBUG", "8765"), &with_key), Scenarios::OfOthers);
+    assert_eq!(whose(&MapEnv::new().with("AZ_DEBUG", "8765"), &RemoteControlConfig::default()), Scenarios::Own);
+    assert_eq!(whose(&MapEnv::new().with("AZ_E2E", "save.json"), &with_key), Scenarios::Own);
+}
