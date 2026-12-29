@@ -239,6 +239,149 @@ let candidates () =
   | path -> [path]
 "#;
 
+/// `__az_open()` of `azul.lua`: gives what `ffi.load` gives.
+pub fn lua_open(b: &mut CodeBuilder) {
+    emit(b, &LUA.replace("{MACOS}", &quoted(&MACOS_LIB_DIRS, '\'', ", ")));
+}
+
+const LUA: &str = r#"-- Opens libazul from the folder that AZ_LIB_DIR names, from the one of this
+-- azul.lua, or from those of the system. The current folder is not looked into:
+-- a file that lies there by chance would run with the rights of the person.
+-- (Windows and macOS would look there for a name without a folder.)
+local function __az_open()
+    local windows, macos = ffi.os == 'Windows', ffi.os == 'OSX'
+    local file = windows and 'azul.dll' or macos and 'libazul.dylib' or 'libazul.so'
+    local dirs = { os.getenv('AZ_LIB_DIR') or '' }
+    local here = debug.getinfo(1, 'S').source:match('^@(.*)$')
+    if here then
+        dirs[#dirs + 1] = here:match('^(.*)[/\\]') or '.'
+    end
+    if macos then
+        for dir in (os.getenv('DYLD_LIBRARY_PATH') or ''):gmatch('[^:]+') do
+            dirs[#dirs + 1] = dir
+        end
+        for _, dir in ipairs({ {MACOS} }) do
+            dirs[#dirs + 1] = dir
+        end
+    elseif windows then
+        for dir in (os.getenv('PATH') or ''):gmatch('[^;]+') do
+            if dir:find('^%a:[/\\]') or dir:find('^\\\\') then
+                dirs[#dirs + 1] = dir
+            end
+        end
+    end
+    for _, dir in ipairs(dirs) do
+        local path = dir .. '/' .. file
+        local there = dir ~= '' and io.open(path, 'rb')
+        if there then
+            there:close()
+            return ffi.load(path)
+        end
+    end
+    if windows or macos then
+        error('azul: ' .. file .. ' was not found. Put it next to azul.lua, or name its folder in AZ_LIB_DIR.', 0)
+    end
+    return ffi.load('azul')
+end
+"#;
+
+/// `libraryPath()` of the class in `Azul.php`, which has `libraryName()` already.
+pub fn php_library_path(b: &mut CodeBuilder) {
+    emit(b, &PHP.replace("{MACOS}", &quoted(&MACOS_LIB_DIRS, '\'', ", ")));
+}
+
+const PHP: &str = r#"/**
+ * The library file: in the folder that AZ_LIB_DIR names, next to this file, or
+ * in the folders of the system. The current folder is not looked into: a file
+ * that lies there by chance would run with the rights of the person. (Windows
+ * and macOS would look there for a name without a folder.)
+ *
+ * @return string
+ */
+public static function libraryPath(): string
+{
+    $file = self::libraryName();
+    $dirs = [(string) \getenv('AZ_LIB_DIR'), __DIR__];
+    if (\PHP_OS_FAMILY === 'Darwin') {
+        $dirs = \array_merge($dirs, \explode(':', (string) \getenv('DYLD_LIBRARY_PATH')), [{MACOS}]);
+    } elseif (\PHP_OS_FAMILY === 'Windows') {
+        $path = \explode(';', (string) \getenv('PATH'));
+        $dirs = \array_merge($dirs, \preg_grep('~^(?:[A-Za-z]:[/\\\\]|\\\\\\\\)~', $path));
+    }
+    foreach ($dirs as $dir) {
+        if ($dir !== '' && \is_file($dir . '/' . $file)) {
+            return $dir . '/' . $file;
+        }
+    }
+    if (\PHP_OS_FAMILY === 'Darwin' || \PHP_OS_FAMILY === 'Windows') {
+        throw new \RuntimeException($file . ' was not found. Put it next to Azul.php, or name its folder in AZ_LIB_DIR.');
+    }
+    return $file;
+}
+"#;
+
+/// `_azul_lib_candidates` of `azul.rb`: what `ffi_lib` is given.
+pub fn ruby_candidates(b: &mut CodeBuilder) {
+    emit(b, &RUBY.replace("{MACOS}", &quoted(&MACOS_LIB_DIRS, '\'', ", ")));
+}
+
+const RUBY: &str = r#"# The files that are tried, in this order: in the folder that AZ_LIB_DIR names, next to this
+# azul.rb (in the gem too), in the folders of the system. The current folder is not one of
+# them: a file that lies there by chance would run with the rights of the person. Windows and
+# macOS would look there for a name without a folder, so only the other systems get one.
+_azul_lib_candidates = lambda do
+  windows = FFI::Platform.windows?
+  macos = FFI::Platform.mac?
+  file = windows ? 'azul.dll' : macos ? 'libazul.dylib' : 'libazul.so'
+  dirs = [ENV['AZ_LIB_DIR'].to_s, __dir__]
+  dirs += ENV['DYLD_LIBRARY_PATH'].to_s.split(':') + [{MACOS}] if macos
+  dirs += ENV['PATH'].to_s.split(';').grep(%r{\A(?:[A-Za-z]:[/\\]|\\\\)}) if windows
+  found = dirs.reject(&:empty?).map { |dir| File.expand_path(file, dir) }.select { |path| File.file?(path) }
+  if windows || macos
+    raise LoadError, "azul: #{file} was not found. Put it next to azul.rb, or name its folder in AZ_LIB_DIR." if found.empty?
+  else
+    found << file
+  end
+  found
+end.call
+"#;
+
+/// `azul-lib` of `azul.rkt`.
+pub fn racket_library(b: &mut CodeBuilder) {
+    emit(b, &RACKET.replace("{MACOS}", &quoted(&MACOS_LIB_DIRS, '"', " ")));
+}
+
+const RACKET: &str = r#";; The library is taken from the folder that AZ_LIB_DIR names, from the one of
+;; this azul.rkt, or from those of the system. The current folder is not looked
+;; into: a file that lies there by chance would run with the rights of the
+;; person. `ffi-lib` tries a name without a folder there, on every system, so it
+;; gets whole paths, and the loader of the system is asked directly.
+(require (only-in '#%foreign [ffi-lib system-ffi-lib]))
+(define azul-lib
+  (let* ([system (system-type)]
+         [file (case system
+                 [(macosx) "libazul.dylib"]
+                 [(windows) "azul.dll"]
+                 [else "libazul.so"])]
+         [named (or (getenv "AZ_LIB_DIR") "")]
+         [here (variable-reference->module-source (#%variable-reference))]
+         [base (and (path? here) (let-values ([(base name dir?) (split-path here)]) base))]
+         [listed (lambda (name) (path-list-string->path-list (or (getenv name) "") '()))]
+         [dirs (append
+                (if (string=? named "") '() (list (string->path named)))
+                (if (path? base) (list base) '())
+                (case system
+                  [(macosx) (append (listed "DYLD_LIBRARY_PATH") (map string->path '({MACOS})))]
+                  [(windows) (filter absolute-path? (listed "PATH"))]
+                  [else '()]))])
+    (or (for/or ([dir (in-list dirs)])
+          (let ([path (path->complete-path (build-path dir file))])
+            (and (file-exists? path) (ffi-lib path))))
+        (if (memq system '(macosx windows))
+            (error 'azul "~a was not found. Put it next to azul.rkt, or name its folder in AZ_LIB_DIR." file)
+            (system-ffi-lib file)))))
+"#;
+
 #[cfg(test)]
 #[path = "library_search_test.rs"]
 mod library_search_test;

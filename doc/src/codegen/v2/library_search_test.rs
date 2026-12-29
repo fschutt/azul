@@ -85,6 +85,20 @@ fn macos_and_windows_get_no_bare_name() {
 
     let ocaml = generated("ocaml/azul_loader.ml");
     assert!(ocaml.contains("@ (if windows || macos then [] else [file])"), "{ocaml}");
+
+    for (file, two_systems, stop, bare) in [
+        ("azul.lua", "if windows or macos then", "error('azul: '", "ffi.load('azul')"),
+        ("Azul.php", "if (\\PHP_OS_FAMILY === 'Darwin' || \\PHP_OS_FAMILY === 'Windows') {", "throw new", "return $file;"),
+        ("azul.rb", "if windows || macos", "raise LoadError,", "found << file"),
+        ("azul.rkt", "(if (memq system '(macosx windows))", "(error 'azul", "(system-ffi-lib file)"),
+    ] {
+        let text = generated(file);
+        let guard = text.find(two_systems).unwrap_or_else(|| panic!("{file}: `{two_systems}`"));
+        let after = &text[guard..];
+        let (ends, asks) = (after.find(stop), after.find(bare));
+        assert!(ends.is_some() && ends < asks, "{file}: nothing found is an error on the two systems, and the others ask for `{bare}`");
+        assert_eq!(text.matches(bare).count(), 1, "{file}: one place asks for a name without a folder");
+    }
 }
 
 /// The act itself, with the resolver as `azul.js` has it: somebody stands in an unpacked archive that holds a libazul for each system, and starts a
