@@ -14,7 +14,7 @@ use crate::{
     model::{Block, Grid, Node},
     op::{Attrs, Kind, Owner, Place, Value},
     replica::Replica,
-    session::{Pace, Device, Journal, LinkError, Links, Log, Peers, Session, Standing, Store},
+    session::{Added, Pace, Device, Journal, LinkError, Links, Log, Peers, Session, Standing, Store},
     state::Role,
     Entry, On, Rights,
 };
@@ -80,6 +80,9 @@ pub(crate) struct Shared {
     pub noise: u64,
     /// One call in so many fails; an added line may be there all the same.
     pub faults: u64,
+    /// So many of the next lines of each site say nothing to anybody.
+    pub void: Vec<u64>,
+    pub became: Vec<Added>,
 }
 
 impl Shared {
@@ -117,15 +120,21 @@ impl Log for Wire {
         if !s.log_up[self.site] || s.chance(faults * 2) {
             return Err(LinkError("no log".into()));
         }
-        let entry = Entry {
-            number: s.log.len() as u64 + 1,
-            by: person(self.site as u8),
-            rights: s.members.latest(),
-            body: line.to_vec(),
+        let number = s.log.len() as u64 + 1;
+        let entry = if s.void[self.site] == 0 {
+            Entry { number, by: person(self.site as u8), rights: s.members.latest(), body: line.to_vec() }
+        } else {
+            s.void[self.site] -= 1;
+            s.became[self.site] = Added::SaysNothing;
+            Entry { number, by: Person::default(), rights: 0, body: Vec::new() }
         };
         s.log.push(entry);
         // The line is there, and its author does not learn it.
         if s.chance(faults * 2) { Err(LinkError("no answer".into())) } else { Ok(()) }
+    }
+
+    fn added(&mut self) -> Added {
+        std::mem::take(&mut self.shared.borrow_mut().became[self.site])
     }
 }
 
@@ -381,6 +390,8 @@ impl World {
             inbox: vec![VecDeque::new(); n],
             island: vec![0; n],
             log_up: vec![true; n],
+            void: vec![0; n],
+            became: vec![Added::Counts; n],
             now: 1_700_000_000_000,
             members: members(people),
             rng: Some(Rng(rng.next())),

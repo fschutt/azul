@@ -210,15 +210,46 @@ fn r3e_a_snapshot_by_the_list_of_before_is_found_out_when_the_log_is_read_once_m
     let named = |w: &World| w.shared.borrow().log.iter().filter(|e| matches!(Line::decode(&e.body), Ok(Line::Mark { .. }))).count();
     assert!(named(&w) > 0 && !w.shared.borrow().store.is_empty() && text(w.replica(0)).ends_with("hello gone"));
     w.shared.borrow_mut().log[line].body.clear();
+    // (Else its device writes the word once more.)
+    set_role(&w, 1, Role::None);
     for site in 0..2 {
         w.sites[site].session.read_anew();
     }
     rounds(&mut w, &[2], 4, 5_000);
     w.shared.borrow_mut().log_up[2] = true;
     rounds(&mut w, &[], 4, 5_000);
-    for site in 0..3 {
+    for site in [0, 2] {
         assert_eq!(text(w.replica(site)), "word ".repeat(12) + "hello", "site {site}");
     }
+}
+
+/// A snapshot of site 1 says that site 0 wrote more than it did, under the session of site 0. Then the log is read once more, and these words are not in it.
+/// Site 0 writes again only what it wrote itself.
+#[test]
+fn r3f_words_that_a_snapshot_puts_into_the_mouth_of_somebody_are_never_written_by_them() {
+    let mut w = World::new(43, 2);
+    w.set_pace(Pace { page: 4, ..Pace::default() });
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    let line = w.replica(1).line();
+    let mut state = w.replica(1).settled().clone();
+    let me = w.replica(0).me();
+    let place = body();
+    let at = state.places.get(&place).map(|s| s.at(0)).expect("a text");
+    let start = state.next.get(&me).copied().unwrap_or(0);
+    let ops = vec![Op::Insert { place, at, what: What::Text("I quit ".into()), attrs: Attrs::default(), block: None }];
+    state.apply(&Change { actor: me, start, base: line, extra: Vec::new(), stamp: 6, ops }, line);
+    let bytes = state.encode();
+    let digest = hash_role(HashRole::Content, &bytes);
+    // Site 0 is far behind, so it goes on from the snapshot.
+    let mut replica = w.replica(0).clone();
+    assert!(!replica.adopt(state.clone(), digest.clone()), "it has read as far");
+    state.line += 1;
+    assert!(replica.adopt(state, digest));
+    assert_eq!(text(&replica), "I quit hello");
+    assert_eq!(replica.start_from(w.replica(1).settled().clone(), None), Own::Stand);
+    assert_eq!(text(&replica), "hello");
+    assert!(replica.is_saved(), "nothing waits for a line");
 }
 
 #[test]
