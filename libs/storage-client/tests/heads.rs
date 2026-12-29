@@ -4,12 +4,12 @@
 
 mod common;
 
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 use azlin_chain::{LogEnd, RestoreRefusal, VerifiedRestore};
 use azlin_client::{
-    BadHead, Common, Found, HeadStep, Lost, Moved, NoNotice, NotDone, NotReady, Ours, Refusal,
-    Survivor, Unsure,
+    BadHead, Client, ClientSettings, Common, Found, HeadStep, Limits, Lost, Moved, NoNotice,
+    NotDone, NotReady, Ours, Refusal, Survivor, Unsure,
 };
 use azlin_cluster_map::fixture::{map_key, map_key_of, root};
 use azlin_contract::native::{Status, Verb};
@@ -28,9 +28,10 @@ use azlin_wire::{
     values::Wait,
     verbs::SignedRestore,
 };
+use azul_testroom::Room;
 use common::{
     bytes_of_folder, damage,
-    device::{Device, Shared},
+    device::{settings, Device, Shared},
     storage::{Fate, Head, Storage},
     LIMITS, OTHER_SPACE, SPACE,
 };
@@ -828,6 +829,116 @@ async fn a_restore_does_not_let_the_old_device_of_a_guest_back_in() {
         before: ChainSeq::new(12),
     };
     hears(&carl, Some(&notice), refused(fell)).await;
+}
+
+/// A hacked server shows Carl an entry 4 of Bob that takes `2.txt` away, and all others another entry 4.
+/// The operator sets the storage back to the one of the others. By its number Carl had an entry 4 too.
+/// A client that calls this an ordinary restore makes his program offer the deletion again, and the
+/// file is gone for everybody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_was_shown_another_history_hears_that_and_not_only_of_the_restore() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 3).await;
+    let bob = Device::new(&storage, &shared, BOB).await;
+    let carl = Device::new(&storage, &shared, CARL).await;
+    bob.sync(None).await.unwrap();
+    carl.sync(None).await.unwrap();
+    let HeadStep::Same(base) = bob.look(None).await else {
+        panic!("he has taken it a moment ago");
+    };
+    bob.remove("2.txt");
+    let false_one = bob.make_entry(&base).await.unwrap();
+    storage.state().show(SPACE, 4, value(&false_one), 0);
+    carl.sync(None).await.unwrap();
+    carl.add("carl.txt");
+    carl.sync(None).await.unwrap();
+    assert_eq!(carl.files(), ["1.txt", "3.txt", "carl.txt"]);
+
+    storage.state().heads.insert(SPACE, heads[2].clone());
+    anna.add("4.txt");
+    anna.sync(None).await.unwrap();
+    let copy = head(&storage);
+    set_back(&storage, &copy);
+    let notice = announced(&storage, &carl, SPACE, end_of(&copy)).await;
+    match carl.look(Some(&notice)).await {
+        HeadStep::OnAnotherHistory {
+            epoch,
+            set_back_to,
+            common: Some(common),
+            ours,
+            theirs,
+        } => {
+            assert_eq!(epoch, RestoreEpoch::new(1));
+            assert_eq!(set_back_to, entry_of(&copy).point);
+            assert_eq!(common.entry(), &entry_of(&heads[2]));
+            assert_eq!(Some(ours), carl.ours());
+            assert_eq!(theirs.entry().entry(), &entry_of(&copy));
+        }
+        other => panic!("{other:?}"),
+    }
+    // It is written down that the restore was accepted. The files say all the same where they stand.
+    let step = carl.look(Some(&notice)).await;
+    assert!(
+        matches!(step, HeadStep::OnAnotherHistory { .. }),
+        "{step:?}"
+    );
+
+    carl.sync(Some(&notice)).await.unwrap();
+    let step = carl.look(Some(&notice)).await;
+    assert!(matches!(step, HeadStep::Restored { .. }), "{step:?}");
+    carl.sync(Some(&notice)).await.unwrap();
+    anna.sync(Some(&notice)).await.unwrap();
+    let all = ["1.txt", "2.txt", "3.txt", "4.txt", "carl.txt"];
+    assert_eq!(carl.files(), all);
+    assert_eq!(anna.files(), all);
+}
+
+/// Bob comes into the space at entry 3, and then the storage is set back to entry 2. He has never
+/// taken that one, and still it is what both have: his client has read back once when he came.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_came_before_a_restore_knows_what_both_have() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (_anna, heads) = anna_with(&storage, &shared, 3).await;
+    let bob = Device::new(&storage, &shared, BOB).await;
+    bob.sync(None).await.unwrap();
+    set_back(&storage, &heads[1]);
+    let notice = announced(&storage, &bob, SPACE, end_of(&heads[1])).await;
+    is_restored(&bob.look(Some(&notice)).await, 1, &heads[1]);
+}
+
+/// The same, and for the first entry no answer comes. A person waits for the list of files, so the
+/// client gives it out without that entry. What it has read by then stands in its note.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_does_not_wait_for_an_old_entry() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (_anna, heads) = anna_with(&storage, &shared, 3).await;
+    let bob = Device::new(&storage, &shared, BOB).await;
+    bob.hangs_at(entry_of(&heads[0]));
+    let folder = Room::new("client");
+    let hasty = ClientSettings {
+        limits: Limits {
+            answer: Duration::from_secs(3),
+            ..LIMITS
+        },
+        ..settings(&storage, &folder)
+    };
+    let client = Client::start(hasty).await.unwrap();
+    client.sign_in(Arc::new(storage.person().clone()));
+    client.join(SPACE, None).await.unwrap();
+    let log = bob.log();
+    let look = client.look(SPACE, None, &log);
+    let looked = tokio::time::timeout(Duration::from_secs(60), look).await;
+    let step = looked.expect("it still waits").unwrap();
+    let HeadStep::Forward { theirs } = step else {
+        panic!("{step:?}");
+    };
+    assert_eq!(theirs.entry().entry(), &entry_of(&heads[2]));
+
+    bob.set_ours(theirs.base().entry().cloned().map(Ours::At));
+    set_back(&storage, &heads[1]);
+    let notice = announced(&storage, &bob, SPACE, end_of(&heads[1])).await;
+    let step = client.look(SPACE, Some(&notice), &log).await.unwrap();
+    is_restored(&step, 1, &heads[1]);
 }
 
 /// The storage is set back while a device makes its entry. The entry is not sent, because it stands

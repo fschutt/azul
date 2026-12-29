@@ -13,6 +13,7 @@
 //! | is newer, and this device has new work too | [`HeadStep::Merge`] |
 //! | the storage was set back to a copy, and said so with its signature | [`HeadStep::Restored`] |
 //! | goes on without the entry that this device took last, whose author had lost the right to write | [`HeadStep::OursFell`] |
+//! | was set back to a copy too, and before that a server had shown this device another history than the others | [`HeadStep::OnAnotherHistory`] |
 //! | is not to be believed | [`HeadStep::Refused`] |
 //! | something that decides cannot be read now | [`HeadStep::NotKnown`] |
 //!
@@ -29,7 +30,7 @@ use std::{fmt, future::Future};
 use azlin_known::{Read, Why};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
-    self as log, check::Next, Before, Checked, EntryNumber, EntryRef, FilesRoot, Members,
+    self as log, check::Next, Before, Checked, EntryNumber, EntryRef, FilesRoot, LogPoint, Members,
     Remembered, Unknown,
 };
 use azlin_sync_node::Version;
@@ -252,6 +253,30 @@ pub enum HeadStep {
         ours: Ours,
         theirs: Theirs,
     },
+    /// The storage was set back to a copy, and this device already stood on another history than the
+    /// others before that: a server had shown it something else. What the operator has signed is the
+    /// true history. The person has to hear this.
+    ///
+    /// The caller goes on from `common`, the newest entry that both histories have, and **offers no
+    /// deletion.** A file that is gone here since then can have been taken away by a false entry, so
+    /// it comes back. What was added or changed here since then the person sees before it is offered.
+    /// Without a common entry everything on this device counts as new.
+    ///
+    /// Example: Anna, Bob and Carl have entry 3. A hacked server shows Carl a false entry 4 that takes
+    /// `contract.pdf` away, and the others the true one. The operator sets the storage back to the
+    /// true entry 4. Carl's computer goes on from entry 3, and `contract.pdf` is there again.
+    ///
+    /// Every look says this until the files stand on `theirs`. After that it says
+    /// [`HeadStep::Restored`] until the restore is reported as done.
+    OnAnotherHistory {
+        /// The number of the restore.
+        epoch: RestoreEpoch,
+        /// The entry to which it set the storage back.
+        set_back_to: LogPoint,
+        common: Option<Checked>,
+        ours: Ours,
+        theirs: Theirs,
+    },
     /// The head is not to be believed. Nothing was changed; the person has to know.
     Refused(Refusal),
     /// Something that decides cannot be read now. Nothing was changed.
@@ -397,6 +422,26 @@ pub(crate) struct Fell {
     pub(crate) common: Option<Checked>,
 }
 
+/// An entry that this device took from another history than the one of the others, before the storage
+/// was set back.
+#[derive(Clone, Debug)]
+pub(crate) struct Misled {
+    pub(crate) epoch: RestoreEpoch,
+    pub(crate) set_back_to: LogPoint,
+    /// The newest entry that the history of this device and that of the storage both have.
+    pub(crate) common: Option<Checked>,
+}
+
+/// What the entry on which the files of this device stand is for an accepted head.
+pub(crate) enum Stands {
+    /// It counts, or it was lost with a restore. This is the newest entry that both have.
+    Sound(Common),
+    /// It does not count any more.
+    Fell(Fell),
+    /// It lies on another history.
+    Misled(Misled),
+}
+
 /// A head that was accepted and written down.
 pub(crate) struct Accepted {
     pub(crate) base: Base,
@@ -404,11 +449,7 @@ pub(crate) struct Accepted {
     pub(crate) theirs: Option<Checked>,
     /// A restore that is not made good yet.
     pub(crate) open: Option<RestoreEpoch>,
-    /// The entry on which this device stands does not count any more.
-    pub(crate) fell: Option<Fell>,
-    /// The newest entry that this device and the storage both have. When the entry of this device
-    /// does not count any more, `fell` says it.
-    pub(crate) common: Common,
+    pub(crate) stands: Stands,
     /// The entry that this device tried to send for the work that it has now is in the history of
     /// the head: it has arrived, and only the answer got lost.
     pub(crate) has_arrived: bool,
@@ -420,8 +461,7 @@ pub(crate) fn step(ours: Option<Ours>, accepted: Accepted) -> HeadStep {
         base,
         theirs,
         open,
-        fell,
-        common,
+        stands,
         has_arrived,
     } = accepted;
     let theirs = theirs.map(|entry| Theirs {
@@ -437,8 +477,8 @@ pub(crate) fn step(ours: Option<Ours>, accepted: Accepted) -> HeadStep {
     };
     // Before the restore: what a false entry has changed is no work of this device, and is not to be
     // offered again as if it were.
-    let theirs = match (fell, theirs) {
-        (Some(Fell { why, common }), Some(theirs)) => {
+    let (common, theirs) = match (stands, theirs) {
+        (Stands::Fell(Fell { why, common }), Some(theirs)) => {
             return HeadStep::OursFell {
                 why,
                 common,
@@ -446,7 +486,23 @@ pub(crate) fn step(ours: Option<Ours>, accepted: Accepted) -> HeadStep {
                 theirs,
             };
         }
-        (_, theirs) => theirs,
+        (Stands::Misled(misled), Some(theirs)) => {
+            let Misled {
+                epoch,
+                set_back_to,
+                common,
+            } = misled;
+            return HeadStep::OnAnotherHistory {
+                epoch,
+                set_back_to,
+                common,
+                ours,
+                theirs,
+            };
+        }
+        (Stands::Sound(common), theirs) => (common, theirs),
+        // Without a head there is no history to compare with, and so nothing in common.
+        (Stands::Fell(_) | Stands::Misled(_), None) => (Common::Nothing, None),
     };
     if let Some(epoch) = open {
         let theirs = theirs.map_or(Survivor::Nothing(base), Survivor::Head);
