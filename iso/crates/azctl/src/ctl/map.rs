@@ -751,6 +751,14 @@ pub struct PlanDoc {
     pub warnings: Vec<String>,
 }
 
+/// What `new` changes against `published`, a sentence each: `map plan` and `map show` write the same ones.
+fn change_lines(published: Option<&ClusterMap>, new: &ClusterMap) -> Vec<String> {
+    changes::changes(published, new)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
 /// The plan of `draft` against `published`.
 pub fn plan_doc(
     published: Option<&ClusterMap>,
@@ -811,10 +819,7 @@ pub fn plan_doc(
         from_epoch: published.map(|m| m.epoch).unwrap_or(0),
         to_epoch: new.epoch,
         rule: new.rule().name().to_string(),
-        changes: changes::changes(published, new)
-            .iter()
-            .map(ToString::to_string)
-            .collect(),
+        changes: change_lines(published, new),
         ok: error.is_none() && gate.is_empty() && !unchanged,
         plan,
         error,
@@ -2064,7 +2069,7 @@ pub async fn show(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<ShowDoc
         cluster: cluster.to_string(),
         changes: draft
             .as_ref()
-            .map(|d| changes(published.as_ref().map(|(_, m)| m), &d.map))
+            .map(|d| change_lines(published.as_ref().map(|(_, m)| m), &d.map))
             .unwrap_or_default(),
         servers,
         published_hash: published.as_ref().map(|(r, _)| r.hash.clone()),

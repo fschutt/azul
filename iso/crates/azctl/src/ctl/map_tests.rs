@@ -1276,6 +1276,29 @@ where
     });
 }
 
+/// `map show` says what the draft on this computer changes, in the words of `map plan`: here one server is
+/// emptied. Without a draft it lists no change.
+#[test]
+fn map_show_lists_what_the_draft_changes_as_the_plan_does() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let shown = map::show(&ctl, "trial", "eu1").await.unwrap();
+        assert!(shown.changes.is_empty(), "{:?}", shown.changes);
+        assert!(map::show_text(&shown).ends_with("no draft\n"));
+
+        let mut draft = Draft::on(&first, T0 + 60);
+        map::drain_server(&mut draft.map, 7).unwrap();
+        map::save_draft("trial", &draft).unwrap();
+        let shown = map::show(&ctl, "trial", "eu1").await.unwrap();
+        let line = "server ams1-s1 is emptied: all its disks are draining";
+        assert_eq!(shown.changes, [line]);
+        let plan = map::plan_doc(Some(&first), &draft, &[], 0, 1);
+        assert_eq!(plan.changes, shown.changes);
+        let text = map::show_text(&shown);
+        assert!(text.contains(&format!("\n  {line}\n")), "{text}");
+    });
+}
+
 /// REVIEW28 WO-9: `map key rotate` (the command and the setup window each held a copy) signed the
 /// published map again with the new generation as its next epoch, published it, and kept no copy
 /// of it on this computer as `map apply` does for every epoch. A control database restored from an

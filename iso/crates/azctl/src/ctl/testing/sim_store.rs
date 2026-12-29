@@ -24,7 +24,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azinit::s3d::ec::{self, Layout};
 use azlin_proto::ingest::AckCheck;
-use azlin_proto::master::Trust;
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, Rule, Server, ServerId, ServerState,
@@ -32,7 +31,7 @@ use azlin_proto::placement::map::{
 };
 use azlin_proto::placement::names::{LinkId, MapHash, RootId};
 use azlin_proto::placement::rows::POLL_ROWS;
-use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow, RootKey};
+use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow, MapTrust, RootKey};
 use azlin_proto::placement::{pg_of, Placer, DATA_SHARDS, SHARDS};
 use azlin_proto::raft::ChunkRef;
 use azlin_proto::receipt::Receipt;
@@ -363,7 +362,7 @@ struct Sim {
     meta: Meta,
     /// Turso's `cluster_maps` rows.
     rows: Vec<MapRow>,
-    trust: Trust,
+    trust: MapTrust,
     operator_key: MapKey,
     /// The operator's chain: epoch -> (hash, map).
     chain: BTreeMap<u64, (MapHash, ClusterMap)>,
