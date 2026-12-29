@@ -20,7 +20,7 @@ use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use azlin_client::{NotDone, Ours};
+use azlin_client::{Base, NotDone, Ours};
 use azlin_keys::{ChainSeq, Epoch, UnixTime};
 use azlin_known::{bytes_of, Read, Why};
 use azlin_regbase::{DeviceId, MemberId, SignerPublic, SpaceId};
@@ -145,6 +145,13 @@ pub struct Work {
     pub after: Option<Noted>,
     /// The entry that was made for it.
     pub made: Named,
+}
+
+impl Work {
+    /// Whether the entry was made to come after the head of `base`.
+    pub fn comes_after(&self, base: &Base) -> bool {
+        self.after.as_ref().map(|after| after.0.entry()) == base.entry().map(Remembered::entry)
+    }
 }
 
 /// What one device knows of the log.

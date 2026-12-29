@@ -241,10 +241,9 @@ impl Process {
                 _,
             ) => return Try::Never(ours(format!("the head: {other:?}"))),
         };
-        let after = base.entry().map(Noted);
         let work = match unsent {
             // the entry of the first try, since another signature would make another entry
-            Some(work) if work.after == after => work,
+            Some(work) if work.comes_after(&base) => work,
             Some(_) | None => match self.make(mark, &base) {
                 Ok(work) => work,
                 Err(why) => return Try::Never(ours(why)),
@@ -280,7 +279,7 @@ impl Process {
         let name = name.map_err(|e| format!("the name of an entry: {e:?}"))?;
         let work = Work {
             mark,
-            after: base.entry().map(Noted),
+            after: base.entry().cloned().map(Noted),
             made: Named(written.at(name)),
         };
         self.newest.keep(work.made, written.bytes())?;
@@ -308,7 +307,7 @@ impl Process {
         let Some(now) = now.entry() else {
             return Try::Never(ours("the head was moved, and there is none".to_string()));
         };
-        if let Err(why) = self.newest.is_now(Stands::At(Noted(now))) {
+        if let Err(why) = self.newest.is_now(Stands::At(Noted(now.clone()))) {
             return Try::Never(ours(why));
         }
         let head = entry.head();
@@ -426,7 +425,8 @@ fn object_of(entry: &EntryRef) -> Result<RepositoryName, String> {
 /// What it means for the next try that something about a head cannot be read.
 fn unsure<T>(why: &Unsure) -> Try<T> {
     match why {
-        // too few of its pieces are there now, or no node answered
+        // too few of its pieces are there now, or no node answered. It is the newest entry: a device that only
+        // reads begins with an empty folder, and the one that writes has all of its own at hand
         Unsure::Entry {
             number,
             why: Unknown::NotRead(Why::NoAnswer | Why::Refused),
@@ -436,10 +436,13 @@ fn unsure<T>(why: &Unsure) -> Try<T> {
             },
             text: why.to_string(),
         }),
-        // the storage names an entry that it does not have, or gives other bytes for it
-        Unsure::Entry { .. } | Unsure::Ours(_) | Unsure::Memory(_) | Unsure::NeverJoined => {
-            Try::Never(ours(format!("the head: {why}")))
-        }
+        // the storage names an entry that it does not have, or gives other bytes for it; and the lists of the
+        // test name no entry, so no node can be behind one
+        Unsure::Entry { .. }
+        | Unsure::Behind { .. }
+        | Unsure::Ours(_)
+        | Unsure::Memory(_)
+        | Unsure::NeverJoined => Try::Never(ours(format!("the head: {why}"))),
     }
 }
 
