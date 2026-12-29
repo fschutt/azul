@@ -528,7 +528,7 @@ fn list_files(root: &Path) -> Result<Vec<String>, String> {
 
 fn file_hash(root: &Path, path: &str) -> Result<String, String> {
     match step_read::below(root, path)? {
-        Stands::File(open) => cache::id_of_reader(HashRole::Content, open.bytes()).map_err(|e| io_err(&root.join(path), e)),
+        Stands::File(open) => open.id(),
         Stands::Link(target) => Ok(cache::id_of(HashRole::Content, &[b"link:".as_slice(), target.as_os_str().as_encoded_bytes()])),
         Stands::Folder(_) | Stands::Nothing => Err(format!("{path}: no file is there any more")),
         Stands::Other(shown) => Err(step_read::no_file(&shown)),

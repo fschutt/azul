@@ -200,8 +200,18 @@ fn a_changed_dependency_is_a_miss_and_the_reason_names_the_file() {
     fs::remove_file(root.join("doc/notes.md")).unwrap();
     assert_eq!(restore(&spec, &later, &store, &trust, &root).reason, "doc/notes.md was removed since the entry saved 3 h ago");
 
-    // a file that no pattern names is no dependency
+    // the bytes are the same, and a step that starts the file fails now
     put(&root, "doc/notes.md", "notes");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |bits: u32| fs::set_permissions(root.join("doc/src/gen.rs"), fs::Permissions::from_mode(bits)).unwrap();
+        mode(0o755);
+        assert_eq!(restore(&spec, &later, &store, &trust, &root).reason, "doc/src/gen.rs changed since the entry saved 3 h ago");
+        mode(0o644);
+    }
+
+    // a file that no pattern names is no dependency
     put(&root, "other/readme.txt", "changed, and nobody reads it");
     assert!(restore(&spec, &later, &store, &trust, &root).hit);
 }
