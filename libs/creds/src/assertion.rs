@@ -19,12 +19,12 @@ use core::fmt;
 
 use azlin_cbor::{decode, IntMap, IntMapBuilder};
 use azlin_regbase::{
-    AccountId, AccountRole, AnchorSet, DeviceId, LeaderTime, MemberId, MetaGroupId, Signature64,
-    UserGroupId,
+    document_verifier, AccountId, AccountRole, AnchorSet, DeviceId, LeaderTime, MemberId,
+    MetaGroupId, SignatureSet, UserGroupId,
 };
-use azlin_seams::{Ed25519Verifier, SigAlg, SignatureVerifier};
+use azlin_seams::SignatureVerifier;
 
-use crate::canon::{build, bytes_of, preimage_of, write, Canonical, OUTER_LIMITS};
+use crate::canon::{build, bytes_of, preimage_of, read_set, write, Canonical, OUTER_LIMITS};
 use crate::cert::Certificate;
 use crate::claims::AssertionClaims;
 use crate::error::{AssertError, CanonicalError, WireError};
@@ -48,7 +48,7 @@ const K_SIG: u64 = 3;
 pub struct Assertion {
     claims: AssertionClaims,
     cert: Certificate,
-    sig: Signature64,
+    sig: SignatureSet,
     payload: Vec<u8>,
 }
 
@@ -61,7 +61,7 @@ impl Assertion {
     pub fn from_parts(
         claims: AssertionClaims,
         cert: Certificate,
-        sig: Signature64,
+        sig: SignatureSet,
     ) -> Result<Assertion, CanonicalError> {
         let payload = claims.canonical_bytes()?;
         Ok(Assertion {
@@ -76,7 +76,7 @@ impl Assertion {
     pub(crate) fn assemble(
         claims: AssertionClaims,
         cert: Certificate,
-        sig: Signature64,
+        sig: SignatureSet,
         payload: Vec<u8>,
     ) -> Assertion {
         Assertion {
@@ -97,8 +97,8 @@ impl Assertion {
         &self.cert
     }
 
-    /// The credential key's signature.
-    pub fn signature(&self) -> &Signature64 {
+    /// The credential key's signature set.
+    pub fn signature(&self) -> &SignatureSet {
         &self.sig
     }
 
@@ -130,7 +130,7 @@ impl Assertion {
         let mut map = IntMap::new(&value)?;
         let payload = map.req_bytes(K_CLAIMS)?;
         let cert = Certificate::from_value(map.req_value(K_CERT)?)?;
-        let sig = Signature64::from_bytes(map.req_bytes_n::<64>(K_SIG)?);
+        let sig = read_set(&mut map, K_SIG)?;
         map.finish()?;
         let claims = AssertionClaims::decode_payload(payload)?;
         Ok(Assertion {
@@ -298,7 +298,7 @@ pub fn verify_assertion(
     installed_account: &AccountId,
 ) -> Result<VerifiedAssertion, AssertError> {
     verify_assertion_with(
-        &Ed25519Verifier,
+        &document_verifier(),
         a,
         anchors,
         groups,
@@ -355,16 +355,10 @@ pub(crate) fn verify_chain_with(
     if !cert.window_covers(claims.issued, now) {
         return Err(AssertError::CertWindow);
     }
-    cert.check_identity(anchors, Some(now))?;
-    cert.check_signature(verifier)?;
+    let identity = cert.identity_key(anchors, Some(now))?;
+    cert.check_signature(verifier, identity)?;
     let preimage = preimage_of::<AssertionClaims>(&a.payload);
-    let verdict = verifier.verify(
-        SigAlg::Ed25519,
-        cert.cred_pub.as_bytes(),
-        &preimage,
-        a.sig.as_bytes(),
-    );
-    if verdict.is_err() {
+    if cert.cred_pub.check(verifier, &preimage, &a.sig).is_err() {
         return Err(AssertError::BadSignature);
     }
     Ok((claims, cert.group))

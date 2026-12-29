@@ -4,11 +4,14 @@
 //! credential key rotates every 30 days without a map signature: the identity key certifies the new
 //! one"; DRIFT D-11).
 //!
-//! A [`Certificate`] says: "the identity key `identity_pub` of metadata group `group` certifies that
+//! A [`Certificate`] says: "the identity key `identity` of metadata group `group` certifies that
 //! `cred_pub` is the credential key of epoch `epoch` from `not_before` until `not_after`". The identity
-//! key signs the BODY (everything but the signature) under the domain `azlin-credential-cert-v1`.
+//! key signs the BODY ([`CertBody`]: everything but the signature) under the domain
+//! `azlin-credential-cert-v1`, with every algorithm of its suite.
 //!
-//! The certificate NAMES its signer (`identity_pub`, inside the signed body). That is how a verifier
+//! The certificate carries the credential key whole (2,626 bytes: the verifier has it from nowhere else)
+//! and NAMES its signer by the id of the key (`identity`, 48 bytes, inside the signed body): the
+//! verifier has the identity key in its anchors. The name is how a verifier
 //! tells a certificate signed by a key that is no identity key of the group (`UnknownIdentity`) from one
 //! that was tampered with (`BadSignature`): without the name the two are the same cryptographic fact
 //! (drift row X-DELTA-W1S9E-2). The name grants nothing: the key must still be in the anchors, for the
@@ -20,21 +23,25 @@
 //! is at most [`MAX_CERT_SPAN`] (45 days: the rotation period, the lead and the overlap).
 //!
 //! The wire form is a CLOSED schema: a flat map of keys 1 to 7 (group, epoch, `cred_pub`,
-//! `identity_pub`, `not_before`, `not_after`, signature); a key it does not know, and `crit`, are
+//! `identity`, `not_before`, `not_after`, signature set); a key it does not know, and `crit`, are
 //! refused. A certificate is the one object every verifier must read the same way for a whole rotation,
 //! and a field a newer issuer adds to it would be a constraint, which an older verifier must refuse.
 
 use azlin_cbor::{decode, IntMap, IntMapBuilder, Value};
-use azlin_keys::Span;
-use azlin_regbase::{AnchorSet, KeyEpoch, LeaderTime, MetaGroupId, PublicKey32, Signature64};
-use azlin_seams::{Ed25519Verifier, SigAlg, SignatureVerifier};
+use azlin_keys::{Entropy, Span};
+use azlin_regbase::{
+    document_verifier, AnchorSet, KeyEpoch, LeaderTime, MetaGroupId, SignatureSet, SignerId,
+    SignerPublic,
+};
+use azlin_seams::SignatureVerifier;
 use core::fmt;
 
 use crate::canon::{
-    build, bytes_of, domain_of, finish_closed, preimage_of, read_time, read_u16, read_u32, uint_of,
-    write, Canonical, Short, CREDENTIAL_CERT_V1, OUTER_LIMITS,
+    build, bytes_of, finish_closed, preimage_of, read_set, read_signer_id, read_time, read_u16,
+    read_u32, uint_of, write, Canonical, CREDENTIAL_CERT_V1, OUTER_LIMITS,
 };
 use crate::error::{CanonicalError, CertError, WireError};
+use crate::order::{SignFor, SignOrder};
 use crate::signer::{sign_checked, SignFailure, Signer};
 use crate::verify::{window_holds, NodeTime};
 
@@ -46,10 +53,57 @@ pub const MAX_CERT_SPAN: Span = Span::days(45);
 const K_GROUP: u64 = 1;
 const K_EPOCH: u64 = 2;
 const K_CRED_PUB: u64 = 3;
-const K_IDENTITY_PUB: u64 = 4;
+const K_IDENTITY: u64 = 4;
 const K_NOT_BEFORE: u64 = 5;
 const K_NOT_AFTER: u64 = 6;
 const K_SIG: u64 = 7;
+
+/// What the identity key signs: everything of a [`Certificate`] but the signature.
+///
+/// Caller: `certify`; the tests (a certificate no honest identity key would sign).
+#[derive(Clone, Copy, Debug)]
+pub struct CertBody<'a> {
+    /// The metadata group whose identity key certifies.
+    pub group: MetaGroupId,
+    /// The epoch of the credential key.
+    pub epoch: KeyEpoch,
+    /// The credential key being certified.
+    pub cred_pub: &'a SignerPublic,
+    /// The id of the identity key that signs.
+    pub identity: SignerId,
+    /// The first second the certificate is valid (inclusive).
+    pub not_before: LeaderTime,
+    /// The first second it is no longer valid (exclusive).
+    pub not_after: LeaderTime,
+}
+
+impl CertBody<'_> {
+    /// The map of the body: keys 1 to 6.
+    fn builder(&self) -> IntMapBuilder {
+        IntMapBuilder::new()
+            .put(K_GROUP, uint_of(u64::from(self.group.get())))
+            .put(K_EPOCH, uint_of(u64::from(self.epoch.get())))
+            .put(K_CRED_PUB, bytes_of(&self.cred_pub.to_bytes()))
+            .put(K_IDENTITY, bytes_of(self.identity.as_bytes()))
+            .put(K_NOT_BEFORE, uint_of(self.not_before.as_secs()))
+            .put(K_NOT_AFTER, uint_of(self.not_after.as_secs()))
+    }
+}
+
+impl Canonical for CertBody<'_> {
+    const DOMAIN: azlin_regbase::Domain = CREDENTIAL_CERT_V1;
+
+    fn canonical_bytes(&self) -> Result<Vec<u8>, CanonicalError> {
+        write(&build(self.builder())?, &OUTER_LIMITS)
+    }
+
+    fn signs(&self) -> SignFor {
+        SignFor::Certificate {
+            group: self.group,
+            epoch: self.epoch,
+        }
+    }
+}
 
 /// An identity key's certificate of a credential key.
 ///
@@ -57,32 +111,32 @@ const K_SIG: u64 = 7;
 ///
 /// Caller: `certify` (S9f's rotation makes them), `verify_cert` (S9f's `StageCredential`), every
 /// `Credential` and `Assertion` carries one; S9f reads `group`, `epoch` and `cred_pub`.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Certificate {
     /// The metadata group whose identity key certified.
     pub group: MetaGroupId,
     /// The epoch of the credential key (a credential's `key_epoch` must equal it).
     pub epoch: KeyEpoch,
     /// The credential key being certified.
-    pub cred_pub: PublicKey32,
-    /// The identity key that signed (named inside the signed body).
-    pub identity_pub: PublicKey32,
+    pub cred_pub: SignerPublic,
+    /// The id of the identity key that signed (named inside the signed body).
+    pub identity: SignerId,
     /// The first second the certificate is valid (inclusive).
     pub not_before: LeaderTime,
     /// The first second it is no longer valid (exclusive).
     pub not_after: LeaderTime,
-    /// The identity key's signature over the body, under `azlin-credential-cert-v1`.
-    pub identity_sig: Signature64,
+    /// The identity key's signature set over the body, under `azlin-credential-cert-v1`.
+    pub identity_sig: SignatureSet,
 }
 
-/// Prints the group, the epoch, four bytes of each key and the window: never the signature.
+/// Prints the group, the epoch, four bytes of each key's id and the window: never the signature.
 impl fmt::Debug for Certificate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Certificate")
             .field("group", &self.group)
             .field("epoch", &self.epoch)
-            .field("cred_pub", &Short(self.cred_pub.as_bytes()))
-            .field("identity_pub", &Short(self.identity_pub.as_bytes()))
+            .field("cred_pub", &self.cred_pub.id())
+            .field("identity", &self.identity)
             .field("not_before", &self.not_before)
             .field("not_after", &self.not_after)
             .finish()
@@ -98,15 +152,16 @@ fn window_is_sane(not_before: LeaderTime, not_after: LeaderTime) -> bool {
 }
 
 impl Certificate {
-    /// The map of the body: keys 1 to 6.
-    fn body_builder(&self) -> IntMapBuilder {
-        IntMapBuilder::new()
-            .put(K_GROUP, uint_of(u64::from(self.group.get())))
-            .put(K_EPOCH, uint_of(u64::from(self.epoch.get())))
-            .put(K_CRED_PUB, bytes_of(self.cred_pub.as_bytes()))
-            .put(K_IDENTITY_PUB, bytes_of(self.identity_pub.as_bytes()))
-            .put(K_NOT_BEFORE, uint_of(self.not_before.as_secs()))
-            .put(K_NOT_AFTER, uint_of(self.not_after.as_secs()))
+    /// What the identity key signed.
+    pub fn body(&self) -> CertBody<'_> {
+        CertBody {
+            group: self.group,
+            epoch: self.epoch,
+            cred_pub: &self.cred_pub,
+            identity: self.identity,
+            not_before: self.not_before,
+            not_after: self.not_after,
+        }
     }
 
     /// The certificate as a CBOR map (body and signature), for embedding in a credential.
@@ -114,29 +169,32 @@ impl Certificate {
     /// Caller: `Credential::encode`, `Assertion::encode`, `Certificate::encode`.
     pub fn to_value(&self) -> Result<Value, CanonicalError> {
         build(
-            self.body_builder()
+            self.body()
+                .builder()
                 .put(K_SIG, bytes_of(self.identity_sig.as_bytes())),
         )
     }
 
-    /// The certificate of a CBOR map, STRICTLY: every key present, none unknown, no `crit`.
+    /// The certificate of a CBOR map, STRICTLY: every key present, none unknown, no `crit`, a credential
+    /// key of a suite a document may be signed under, a complete signature set.
     ///
     /// Caller: `Credential::decode`, `Assertion::decode`, `Certificate::decode`.
     pub fn from_value(value: &Value) -> Result<Certificate, WireError> {
         let mut map = IntMap::new(value)?;
         let group = MetaGroupId::new(read_u16(&mut map, K_GROUP)?);
         let epoch = KeyEpoch::new(read_u32(&mut map, K_EPOCH)?);
-        let cred_pub = PublicKey32::from_bytes(map.req_bytes_n::<32>(K_CRED_PUB)?);
-        let identity_pub = PublicKey32::from_bytes(map.req_bytes_n::<32>(K_IDENTITY_PUB)?);
+        let cred_pub = SignerPublic::from_bytes(map.req_bytes(K_CRED_PUB)?)
+            .map_err(|_| WireError::Malformed)?;
+        let identity = read_signer_id(&mut map, K_IDENTITY)?;
         let not_before = read_time(&mut map, K_NOT_BEFORE)?;
         let not_after = read_time(&mut map, K_NOT_AFTER)?;
-        let identity_sig = Signature64::from_bytes(map.req_bytes_n::<64>(K_SIG)?);
+        let identity_sig = read_set(&mut map, K_SIG)?;
         finish_closed(map)?;
         Ok(Certificate {
             group,
             epoch,
             cred_pub,
-            identity_pub,
+            identity,
             not_before,
             not_after,
             identity_sig,
@@ -174,16 +232,16 @@ impl Certificate {
             && window_holds(self.not_before, Some(self.not_after), now)
     }
 
-    /// The anchors' verdict on the signing key: it must be an identity key of THIS group
-    /// (`UnknownIdentity` when it is not, and when the anchors hold none), and a window of that key must
-    /// cover the moment the certificate was made (`not_before`) and, when `now` is given, the moment of
-    /// the check (`IdentityWindow` when it does not). No signature is checked here.
-    pub(crate) fn check_identity(
+    /// The identity key the certificate names, from the anchors: it must be an identity key of THIS
+    /// group (`UnknownIdentity` when it is not, and when the anchors hold none), and a window of that key
+    /// must cover the moment the certificate was made (`not_before`) and, when `now` is given, the moment
+    /// of the check (`IdentityWindow` when it does not). No signature is checked here.
+    pub(crate) fn identity_key<'a>(
         &self,
-        anchors: &AnchorSet,
+        anchors: &'a AnchorSet,
         now: Option<NodeTime>,
-    ) -> Result<(), CertError> {
-        let mut key_known = false;
+    ) -> Result<&'a SignerPublic, CertError> {
+        let mut key: Option<&SignerPublic> = None;
         let mut covers_not_before = false;
         let mut covers_now = now.is_none();
         for (group, window) in &anchors.identity {
@@ -191,10 +249,10 @@ impl Certificate {
             if !same_group && !azlin_seams::mutant!("creds_identity_any_group") {
                 continue;
             }
-            if window.public != self.identity_pub {
+            if window.id() != self.identity {
                 continue;
             }
-            key_known = true;
+            key = Some(&window.public);
             if window.contains(self.not_before) {
                 covers_not_before = true;
             }
@@ -204,31 +262,27 @@ impl Certificate {
                 }
             }
         }
-        if !key_known {
+        let Some(key) = key else {
             return Err(CertError::UnknownIdentity);
-        }
+        };
         if !(covers_not_before && covers_now) {
             return Err(CertError::IdentityWindow);
         }
-        Ok(())
+        Ok(key)
     }
 
-    /// The identity key's signature over the body.
+    /// The signature set of `identity`, the key [`Certificate::identity_key`] found, over the body.
     pub(crate) fn check_signature(
         &self,
         verifier: &dyn SignatureVerifier,
+        identity: &SignerPublic,
     ) -> Result<(), CertError> {
         let body = self
             .canonical_bytes()
             .map_err(|_| CertError::BadSignature)?;
         let preimage = preimage_of::<Certificate>(&body);
-        verifier
-            .verify(
-                SigAlg::Ed25519,
-                self.identity_pub.as_bytes(),
-                &preimage,
-                self.identity_sig.as_bytes(),
-            )
+        identity
+            .check(verifier, &preimage, &self.identity_sig)
             .map_err(|_| CertError::BadSignature)
     }
 }
@@ -238,7 +292,11 @@ impl Canonical for Certificate {
 
     /// The body: keys 1 to 6, without the signature.
     fn canonical_bytes(&self) -> Result<Vec<u8>, CanonicalError> {
-        write(&build(self.body_builder())?, &OUTER_LIMITS)
+        self.body().canonical_bytes()
+    }
+
+    fn signs(&self) -> SignFor {
+        self.body().signs()
     }
 }
 
@@ -253,7 +311,7 @@ impl From<SignFailure> for CertError {
 
 /// The identity key's certificate of a credential key: the window must be sane (`CertError::Malformed`
 /// otherwise); the body is signed through `identity` under `azlin-credential-cert-v1`, and the
-/// signature is checked against the signer's own public key before the certificate is returned.
+/// signature set is checked against the signer's own public key before the certificate is returned.
 ///
 /// Implements planning/architecture.md section 2.4 ("the identity key certifies the new one") and
 /// DRIFT D-11.
@@ -264,25 +322,33 @@ pub fn certify(
     identity: &dyn Signer,
     group: MetaGroupId,
     epoch: KeyEpoch,
-    cred_pub: PublicKey32,
+    cred_pub: SignerPublic,
     not_before: LeaderTime,
     not_after: LeaderTime,
+    ent: &mut dyn Entropy,
 ) -> Result<Certificate, CertError> {
     if !window_is_sane(not_before, not_after) {
         return Err(CertError::Malformed);
     }
-    let mut cert = Certificate {
+    let body = CertBody {
         group,
         epoch,
-        cred_pub,
-        identity_pub: identity.public(),
+        cred_pub: &cred_pub,
+        identity: identity.public().id(),
         not_before,
         not_after,
-        identity_sig: Signature64::from_bytes([0u8; 64]),
     };
-    let body = cert.canonical_bytes().map_err(CertError::Encode)?;
-    cert.identity_sig = sign_checked(identity, &domain_of::<Certificate>(), &body)?;
-    Ok(cert)
+    let order = SignOrder::of(&body).map_err(CertError::Encode)?;
+    let identity_sig = sign_checked(identity, &order, ent)?;
+    Ok(Certificate {
+        group,
+        epoch,
+        identity: body.identity,
+        not_before,
+        not_after,
+        identity_sig,
+        cred_pub,
+    })
 }
 
 /// Whether the certificate is one the anchors vouch for: the window is sane (`Malformed`), its signer
@@ -299,6 +365,6 @@ pub fn verify_cert(c: &Certificate, anchors: &AnchorSet) -> Result<(), CertError
     if !c.shape_ok() {
         return Err(CertError::Malformed);
     }
-    c.check_identity(anchors, None)?;
-    c.check_signature(&Ed25519Verifier)
+    let identity = c.identity_key(anchors, None)?;
+    c.check_signature(&document_verifier(), identity)
 }

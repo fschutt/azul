@@ -361,6 +361,15 @@ impl Scopes {
         self.0.is_empty()
     }
 
+    /// Whether some scope is an app principal's. An app has a key of its own; a link and a request have
+    /// none.
+    pub(crate) fn names_app(&self) -> bool {
+        self.0.iter().any(|scope| match scope {
+            Scope::App(_) => true,
+            Scope::LinkRead { .. } | Scope::RequestUpload { .. } | Scope::LogAppend { .. } => false,
+        })
+    }
+
     /// Whether some scope lets `op` through. Nothing is allowed that no scope names: an `Unscoped`
     /// operation, and any operation of another link, request, log or space, is refused.
     ///
