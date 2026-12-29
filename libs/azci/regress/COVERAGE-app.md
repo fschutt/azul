@@ -3,8 +3,8 @@
 The cases with `owner = "app"` in `cases/` are kept by the app side. This file lists each bug found and fixed on the way, and the case
 that holds it. A line that says "cannot be tested because" gives the reason, and where the fix is held instead.
 
-Run them with `azci regress run --dir libs/azci/regress --engine <wasmer> --case <id>`. A case that needs a guest needs the network of the machine (Wasmer fetches
-its packages), and says so in `[needs]`.
+Run them with `azci regress run --dir libs/azci/regress --engine <wasmer> --case <id>`. A case that needs a guest needs the network of the machine (azci fetches
+the bash and coreutils of a guest from the tool store), and says so in `[needs]`.
 
 ## Cases
 
@@ -18,7 +18,7 @@ its packages), and says so in `[needs]`.
 | azci-reasons-closed-list | a program that cannot run in a guest has one reason of the closed list (`os-sdk`, `kernel`) | learnings 12.8.1 |
 | azci-job-assume-seed | `job --assume JOB=DIR` is reported as assumed, never as a plain pass | learnings 12.8.2 |
 | azci-job-no-seed | an artifact nobody gave stops the job at the download and names the job that makes it | learnings 12.8.2 |
-| azci-job-guest-package | a guest gets the Wasmer package of a program its steps run (python3 gives python/python) | learnings 12.8.3 |
+| azci-job-guest-package | a guest gets the Wasmer package of a program its steps run (python3 gives python/python) where the owner of the machine lets it ask the registry of Wasmer | learnings 12.8.3 |
 | azci-job-github-env | a value one step writes to GITHUB_ENV is there in the next step | learnings 12.8.4 |
 | azci-job-publisher-never | a step that publishes is left out, and the job is no pass | learnings 12.8.5 |
 | azci-job-toolchain-approximated | a toolchain step is not installed in a guest, and the job is no pass | learnings 12.8.6 |

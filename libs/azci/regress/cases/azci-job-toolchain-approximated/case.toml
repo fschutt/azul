@@ -10,8 +10,7 @@ network = true
 [run]
 setup = '''
 set -e
-mkdir -p nomaster repo
-echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
+mkdir -p repo
 cd repo
 git init -q
 git config user.email regress@example.invalid
@@ -27,7 +26,7 @@ cd repo
 echo "azci exit $?"
 '''
 timeout = 600
-env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
+env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs" }
 
 [pass]
 stdout_has = ["no toolchain is installed in a guest", ": left out", "job tc in a guest: partly", "azci exit 3"]
