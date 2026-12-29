@@ -153,6 +153,7 @@ fn a_server_without_the_program_for_a_firewall_gets_it_first() {
     let Ended::Done(Done::LockedDown { open, .. }) = lock_down(&bed, &[]) else { panic!() };
     assert_eq!(open, ports(&[22]));
     assert_eq!(bed.called("systemd-run"), 2, "the list of packages, and the package");
+    keep(&bed, bed.owned.now());
     assert_eq!(around(&bed).firewall, Firewall::On { open });
 
     // nothing is installed on a server whose sign-in cannot be changed
