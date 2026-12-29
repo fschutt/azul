@@ -90,7 +90,7 @@ fn the_caller_reads_a_long_output_while_it_comes() {
     // far more than what waits for the reader, and the other output is full meanwhile
     let (count, ran) = child(&["flood", "10"], LONG).read_by(|out| std::io::copy(out, &mut std::io::sink())).unwrap();
     assert_eq!((count.unwrap(), ran.end, ran.out.bytes.len(), ran.err.bytes.len()), (10 << 20, End::Code(0), 0, 4 << 20));
-    // enough after ten bytes
+    // the caller reads ten bytes and returns, while the program still prints
     let mut ten = [0u8; 10];
     let (said, ran) = child(&["say-and-wait"], LONG).read_by(|out| out.read_exact(&mut ten[..5]).map(|()| 5)).unwrap();
     assert_eq!((said.unwrap(), &ten[..5], ran.end), (5, &b"here\n"[..], End::Stopped));
