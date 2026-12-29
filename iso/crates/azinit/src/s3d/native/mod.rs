@@ -6,15 +6,34 @@
 //! ```
 //!
 //! - [`door`] reads what comes from outside. It has a socket, limits, and nothing else.
-//! - [`verbs`] knows who may do what, and no socket.
+//! - [`verbs`] knows who may do what, and no socket. Its questions are answered in [`session`] (who is there),
+//!   [`packs`], [`objects`] and [`heads`].
 //! - [`keys`] makes the proof of which node this is.
 //! - [`between`] has the types in which they talk, so that each can be a program of its own.
 //! - [`settings`] is what the door is started with.
+//!
+//! What the verbs share: [`credential`] checks who somebody is and [`account`] what his account may do.
+//! [`names`] and [`mark`] say how an object is called in the store, [`uploads`] and [`commit`] bring one there.
+//! [`answer`] and [`reply`] are the way back to the client, and [`store`] is all that they know of the node.
 
+pub mod account;
+pub mod answer;
 pub mod between;
+pub mod commit;
+pub mod counts;
+pub mod credential;
 pub mod door;
+pub mod heads;
 pub mod keys;
+pub mod mark;
+pub mod names;
+pub mod objects;
+pub mod packs;
+pub mod reply;
+pub mod session;
 pub mod settings;
+pub mod store;
+pub mod uploads;
 pub mod verbs;
 
 #[cfg(test)]

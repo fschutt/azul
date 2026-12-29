@@ -21,8 +21,14 @@ use azlin_wire::ids::{HeadHash, HeadNumber, UploadId};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
     /// The bytes of a pack, or of a part of the repository.
-    Pack { hash: PackName, upload: UploadId },
-    Head { number: HeadNumber, hash: HeadHash },
+    Pack {
+        hash: PackName,
+        upload: UploadId,
+    },
+    Head {
+        number: HeadNumber,
+        hash: HeadHash,
+    },
 }
 
 impl Mark {

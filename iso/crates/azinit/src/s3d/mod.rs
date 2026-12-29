@@ -1985,8 +1985,19 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     // the kernel log joins the ring under init only
     crate::util::logging::tail_kmsg();
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
+    // before anything starts: a key in node.toml that is none is a fault of the configuration
+    let judge = match &cfg.native {
+        Some(native) => Some(
+            native::credential::Judge::new(&native.anchors)
+                .map_err(|e| Fault::config(format!("{}: {e}", a.node_toml.display())))?,
+        ),
+        None => None,
+    };
     let node = start(cfg, a).await?;
-    let door = native_door(handed.native, &node)?;
+    let native = match judge {
+        Some(judge) => native_door(handed.native, judge, &node)?,
+        None => None,
+    };
     disks::resume(&node);
     #[cfg(feature = "dev")]
     if let Some(what) = node
@@ -2020,8 +2031,8 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     // the requests already taken get their answers before Raft stops: a proposal after it would
     // answer 500 "raft stopped" (new writes are refused while draining)
     let native = async {
-        if let Some(door) = door {
-            door.close(SHUTDOWN_SETTLE).await;
+        if let Some(native) = native {
+            native.close(SHUTDOWN_SETTLE).await;
         }
     };
     let (settled, ()) = tokio::join!(node.stats.settle(SHUTDOWN_SETTLE), native);
@@ -2038,11 +2049,33 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     Ok(0)
 }
 
-/// Opens the door for `azlin/1` on the sockets that init opened. None: node.toml has no `[native]`.
+/// The door for `azlin/1` and what stands behind it.
+struct NativeDoor {
+    door: native::door::Door,
+    verbs: native::verbs::Verbs<native::store::NodeStore>,
+}
+
+impl NativeDoor {
+    /// Ends the connections, then gives up the uploads that nobody has committed. Raft has to run for that. What
+    /// takes longer than `within` stays, and the metadata group ends it a week later.
+    async fn close(self, within: Duration) {
+        let all = async {
+            // the questions that were taken get most of the time
+            self.door.close(within.mul_f32(0.8)).await;
+            self.verbs.close().await;
+        };
+        if tokio::time::timeout(within, all).await.is_err() {
+            log::warn!(target: "azlin::native", "azlin/1: shutting down with uploads that were not given up");
+        }
+    }
+}
+
+/// Opens the door for `azlin/1` on the sockets that init opened. None: it opened none.
 fn native_door(
     sockets: Vec<std::net::UdpSocket>,
-    node: &Node,
-) -> anyhow::Result<Option<native::door::Door>> {
+    judge: native::credential::Judge,
+    node: &Arc<Node>,
+) -> anyhow::Result<Option<NativeDoor>> {
     if sockets.is_empty() {
         return Ok(None);
     }
@@ -2056,10 +2089,19 @@ fn native_door(
         exporter: azlin_mesh::proof::CLIENT_EXPORTER,
     };
     let prover = native::keys::OwnKeys::new(Arc::clone(node.net.me()));
-    let verbs = native::verbs::Verbs::default();
-    let door = native::door::open(settings, tls, prover, verbs)
+    // the same ones that S3 takes from: an account has one share of the node and not one for each door
+    let shares = native::store::Shares {
+        writes: s3::limits::writes(),
+        reads: s3::limits::reads(),
+        questions: &s3::limits::BUCKET_REQUESTS,
+        rates: s3::limits::rates(),
+    };
+    let store = native::store::NodeStore::new(Arc::clone(node), shares);
+    let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
+    let door = native::door::open(settings, tls, prover, verbs.clone())
         .map_err(|e| anyhow::anyhow!("the door for azlin/1: {e}"))?;
-    Ok(Some(door))
+    tokio::spawn(verbs.clone().clear_away());
+    Ok(Some(NativeDoor { door, verbs }))
 }
 
 /// How long a node that shuts down waits for the requests it is answering.

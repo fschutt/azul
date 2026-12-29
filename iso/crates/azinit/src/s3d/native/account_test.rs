@@ -65,27 +65,15 @@ fn what_an_account_may_do_in_each_state() {
         ),
         (
             read_only(ReadOnlyWhy::LockdownPending),
-            [
-                ok.clone(),
-                Err(Refused::ReadOnly),
-                Err(Refused::ReadOnly),
-            ],
+            [ok.clone(), Err(Refused::ReadOnly), Err(Refused::ReadOnly)],
         ),
         (
             read_only(ReadOnlyWhy::Closing),
-            [
-                ok.clone(),
-                Err(Refused::ReadOnly),
-                Err(Refused::ReadOnly),
-            ],
+            [ok.clone(), Err(Refused::ReadOnly), Err(Refused::ReadOnly)],
         ),
         (
             read_only(ReadOnlyWhy::Unknown),
-            [
-                ok.clone(),
-                Err(Refused::ReadOnly),
-                Err(Refused::ReadOnly),
-            ],
+            [ok.clone(), Err(Refused::ReadOnly), Err(Refused::ReadOnly)],
         ),
         (
             read_only(ReadOnlyWhy::Archived),
@@ -96,11 +84,7 @@ fn what_an_account_may_do_in_each_state() {
                 ban_until: Some(NOW as i64 + 1),
                 ..row()
             },
-            [
-                ok.clone(),
-                Err(Refused::ReadOnly),
-                Err(Refused::ReadOnly),
-            ],
+            [ok.clone(), Err(Refused::ReadOnly), Err(Refused::ReadOnly)],
         ),
         // the second in which the ban's grace ends belongs to the time after
         (

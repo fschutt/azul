@@ -43,7 +43,10 @@ fn the_places_are_those_of_the_plan() {
     let place = Place::object(&account, &space, &drop(0xD1, 0xD2));
     assert_eq!(place.bucket().as_str(), a);
     let (request, dropped) = ("d1".repeat(16), "d2".repeat(16));
-    assert_eq!(place.key(), format!("s/{s}/.azlin/drop/{request}/{dropped}"));
+    assert_eq!(
+        place.key(),
+        format!("s/{s}/.azlin/drop/{request}/{dropped}")
+    );
     let place = Place::head(&account, &space);
     assert_eq!(place.bucket().as_str(), a);
     assert_eq!(place.key(), format!("s/{s}/.azlin/head"));
