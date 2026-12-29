@@ -5948,8 +5948,9 @@ version = "0.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.zbus]]
-version = "5.19.0"
+version = "5.19.1"
 criteria = "safe-to-deploy"
+notes = "D-Bus. Ends RUSTSEC-2026-0724: header fields it does not know no longer close the connection. About two thirds of the change read. Lands from 11 January 2027, when it is 14 days old. Approved by the owner on 2026-12-29."
 
 [[exemptions.zbus-lockstep]]
 version = "0.5.2"
@@ -5960,8 +5961,9 @@ version = "0.5.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.zbus_macros]]
-version = "5.19.0"
+version = "5.19.1"
 criteria = "safe-to-deploy"
+notes = "The macros of zbus: only version numbers changed. Lands with zbus. Approved by the owner on 2026-12-29."
 
 [[exemptions.zbus_names]]
 version = "4.3.5"

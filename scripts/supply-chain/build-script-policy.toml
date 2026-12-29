@@ -3540,7 +3540,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "generates D-Bus proxy/interface/error code from annotated traits; no bus access at expansion"
-reviewed = ["5.19.0:e63177c009758ac1284a0c0d07abf3549bb7207b50c1afa3a8d39e4e0a46f32e"]
+reviewed = ["5.19.1:cfc852a7ebe74c9e07a0581131e9be2150c7142d43647ff7e7639125437aa971"]
 
 [crate."zerocopy"]  # build-script
 allow = true
