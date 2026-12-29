@@ -13,7 +13,10 @@
 use clipboard_win::{formats, raw, Clipboard};
 use rich_clipboard::{ClipboardItem, ClipboardPayload, Flavor, Platform};
 
-use super::super::common::{clipboard::MAX_FLAVOR_BYTES, debug_server::LogCategory};
+use super::super::common::{
+    clipboard::{is_secret_mark, ClipboardCopy, Published, MAX_FLAVOR_BYTES},
+    debug_server::LogCategory,
+};
 use crate::{log_debug, log_warn};
 
 /// Maximum `OpenClipboard` retries (~tens of ms worst case on the UI thread) so transient
@@ -94,29 +97,71 @@ fn format_name(format: u32) -> Option<String> {
     raw::format_name_big(format)
 }
 
-/// Writes all payload flavors to the clipboard, returning `true` if at least one succeeded
-/// (used by `CutToClipboard` before deleting selected text).
-pub fn write_payload(payload: &ClipboardPayload) -> bool {
+/// Writes every flavour of `copy` to the clipboard, and the marks of a secret with them.
+pub fn write_copy(copy: &ClipboardCopy) -> Published {
+    let payload = copy.payload();
     if payload.is_empty() {
-        return false;
+        return Published::Refused;
     }
     with_clipboard(|| {
         // Empty once before writing multiple formats (`raw::set` clears on every call).
         if raw::empty().is_err() {
             return None;
         }
-        let mut written = 0usize;
+        let mut landed = Landed::default();
         for entry in payload.items() {
-            let Some(format) = format_id(&entry.native) else {
-                continue;
-            };
-            if raw::set_without_clear(format, &entry.bytes).is_ok() {
-                written += 1;
-            }
+            let took = format_id(&entry.native)
+                .is_some_and(|format| raw::set_without_clear(format, &entry.bytes).is_ok());
+            landed.count(&entry.native, took);
         }
-        (written > 0).then_some(())
+        Some(landed.answer())
     })
-    .is_some()
+    .unwrap_or(Published::Refused)
+}
+
+/// The plain text among the formats of a copy.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum PlainText {
+    /// A copied picture or file has none.
+    #[default]
+    NotInTheCopy,
+    Landed,
+    Lost,
+}
+
+/// What Windows took of a copy. The marks are formats like the text, but a clipboard with only the marks holds no copy. And a
+/// text without its plain form cannot be pasted into every program: a cut must not delete it, whatever became of the formatted
+/// one.
+#[derive(Default)]
+struct Landed {
+    flavours: usize,
+    lost_marks: usize,
+    plain_text: PlainText,
+}
+
+impl Landed {
+    fn count(&mut self, native: &str, took: bool) {
+        match (is_secret_mark(Platform::Windows, native), took) {
+            (false, true) => self.flavours += 1,
+            (true, false) => self.lost_marks += 1,
+            (false, false) | (true, true) => {}
+        }
+        if Flavor::from_windows_name(native) == Flavor::PlainText {
+            self.plain_text = if took {
+                PlainText::Landed
+            } else {
+                PlainText::Lost
+            };
+        }
+    }
+
+    const fn answer(&self) -> Published {
+        match (self.plain_text, self.flavours, self.lost_marks) {
+            (PlainText::Lost, _, _) | (_, 0, _) => Published::Refused,
+            (PlainText::Landed | PlainText::NotInTheCopy, _, 0) => Published::Done,
+            (PlainText::Landed | PlainText::NotInTheCopy, _, _) => Published::Unmarked,
+        }
+    }
 }
 
 /// Resolves a payload flavor name to its Win32 format ID, registering custom names
@@ -134,20 +179,6 @@ fn format_id(native: &str) -> Option<u32> {
     }
 }
 
-/// Write text to the Windows system clipboard.
-pub fn write_to_clipboard(text: &str) -> Result<(), ()> {
-    let payload = rich_clipboard::encode(
-        &rich_clipboard::RichItem::Text(text.to_owned()),
-        Platform::Windows,
-    )
-    .map_err(|_| ())?;
-    if write_payload(&payload) {
-        Ok(())
-    } else {
-        Err(())
-    }
-}
-
 /// Reads plain text via [`read_payload`] so RTF/`CF_HTML`-only clipboards also decode.
 pub fn get_clipboard_content() -> Option<String> {
     let payload = read_payload()?;
@@ -160,6 +191,50 @@ pub fn get_clipboard_content() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::shell2::common::clipboard::secret_marks;
+
+    /// A cut deletes its text only when the text landed: the marks of a secret alone are no copy. And a secret whose text
+    /// landed without one of the marks is reported, a history may keep it.
+    #[test]
+    fn the_marks_of_a_secret_do_not_count_as_the_copied_text() {
+        let answer = |text: bool, last_mark: bool| {
+            let mut landed = Landed::default();
+            landed.count("CF_UNICODETEXT", text);
+            let marks = secret_marks(Platform::Windows);
+            for (index, (mark, _)) in marks.iter().enumerate() {
+                landed.count(mark, last_mark || index + 1 < marks.len());
+            }
+            landed.answer()
+        };
+        assert_eq!(answer(true, true), Published::Done);
+        assert_eq!(answer(true, false), Published::Unmarked);
+        assert_eq!(answer(false, true), Published::Refused);
+    }
+
+    /// Windows took the formatted text and refused the plain one (no memory for it, for example). Most programs paste the plain
+    /// one, so a cut keeps its text.
+    #[test]
+    fn a_cut_is_refused_when_only_the_formatted_text_landed() {
+        let answer = |formats: &[(&str, bool)]| {
+            let mut landed = Landed::default();
+            for (native, took) in formats {
+                landed.count(native, *took);
+            }
+            landed.answer()
+        };
+        let (rich, html, plain) = ("Rich Text Format", "HTML Format", "CF_UNICODETEXT");
+        assert_eq!(
+            answer(&[(rich, true), (html, true), (plain, false)]),
+            Published::Refused
+        );
+        assert_eq!(
+            answer(&[(rich, false), (html, false), (plain, true)]),
+            Published::Done
+        );
+        // A picture and a list of files have no plain text to wait for.
+        assert_eq!(answer(&[("CF_DIB", true)]), Published::Done);
+        assert_eq!(answer(&[("CF_HDROP", false)]), Published::Refused);
+    }
 
     /// Ensures predefined format names round-trip with `Flavor::from_windows_name`
     /// (fails if `format_name_big` runs before registry lookup, where `CF_DIB` yields `None`).
