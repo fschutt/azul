@@ -150,13 +150,10 @@ fax = "CCITT Group 3/4 fax decompression for the tiff codec."
 image-webp = "WebP codec (via the image crate)."
 weezl = "LZW codec used by the GIF/TIFF decoders."
 color_quant = "Color quantization (NeuQuant) used by the image/gif encoders."
-mozjpeg = "mozjpeg JPEG codec bindings — high-quality JPEG encode/decode."
-mozjpeg-sys = "FFI bindings to the libjpeg-turbo/mozjpeg C library."
 zune-jpeg = "Pure-Rust JPEG decoder used by the image crate."
 zune-core = "Shared core types for the zune image codecs."
 moxcms = "Color management (ICC profile transforms) for correct image color."
 pxfm = "Fast portable float-math primitives used by moxcms color transforms."
-rgb = "RGB/RGBA pixel struct types shared across image/codec crates."
 simd-adler32 = "SIMD Adler-32 checksum for the PNG/zlib (fdeflate) path."
 
 # === Compression ===
@@ -388,7 +385,6 @@ phf_shared = "Shared runtime support for phf maps."
 phf_generator = "Build-time perfect-hash generator for phf."
 phf_macros = "proc-macro front-end for building phf maps."
 fst = "Finite-state-transducer maps/sets for compact key sets."
-nanorand = "Tiny fast RNG used by flume's channel internals (Windows)."
 
 # === Randomness ===
 getrandom = "OS entropy source — seeds RNGs for hashing/crypto/uuid."
@@ -569,8 +565,7 @@ proc-macro-error = "Ergonomic error reporting inside proc-macros (legacy)."
 proc-macro-error-attr = "Attribute-macro half of proc-macro-error."
 
 # === Build-time / sys helpers ===
-cc = "Invokes the system C compiler to build C sources (mozjpeg/sqlite/etc.)."
-nasm-rs = "Assembles .asm SIMD sources via NASM (mozjpeg, Windows)."
+cc = "Invokes the system C compiler to build C sources (SQLite, zstd and others)."
 pkg-config = "Locates system C libraries on Unix for *-sys build scripts."
 vcpkg = "Locates system C libraries via vcpkg on Windows for *-sys crates."
 jobserver = "GNU-make jobserver client to limit parallel C builds (cc)."

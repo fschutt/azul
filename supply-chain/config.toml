@@ -419,10 +419,6 @@ criteria = "safe-to-deploy"
 version = "2.0.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.bindgen]]
-version = "0.65.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.bit-vec]]
 version = "0.10.2"
 criteria = "safe-to-run"
@@ -694,10 +690,6 @@ criteria = "safe-to-deploy"
 notes = "RustCrypto crate under rPGP, the OpenPGP library of AzMail. Not read."
 
 [[exemptions.cfg-if]]
-version = "0.1.10"
-criteria = "safe-to-deploy"
-
-[[exemptions.cfg-if]]
 version = "1.0.5"
 criteria = "safe-to-deploy"
 
@@ -794,10 +786,6 @@ notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.cmov]]
 version = "0.5.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.cocoa-foundation]]
-version = "0.2.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.codepage]]
@@ -913,14 +901,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.core-graphics]]
 version = "0.23.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.core-media-sys]]
-version = "0.1.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.core-video-sys]]
-version = "0.1.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.coreaudio-rs]]
@@ -2985,10 +2965,6 @@ version = "0.1.2"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
-[[exemptions.metal]]
-version = "0.18.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.microdns]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
@@ -3080,14 +3056,6 @@ notes = "embedded engine, 2026-12-16, owner go"
 version = "0.8.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.mozjpeg]]
-version = "0.10.13"
-criteria = "safe-to-deploy"
-
-[[exemptions.mozjpeg-sys]]
-version = "2.2.3"
-criteria = "safe-to-deploy"
-
 [[exemptions.mp4]]
 version = "0.14.0"
 criteria = "safe-to-deploy"
@@ -3148,15 +3116,7 @@ criteria = "safe-to-deploy"
 version = "1.0.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.nanorand]]
-version = "0.7.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.nanospinner]]
-version = "0.3.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.nasm-rs]]
 version = "0.3.2"
 criteria = "safe-to-deploy"
 
@@ -3397,10 +3357,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.objc2-system-configuration]]
 version = "0.3.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.objc_exception]]
-version = "0.1.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.objc_id]]
@@ -4295,10 +4251,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.rfc6979]]
 version = "0.6.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.rgb]]
-version = "0.8.53"
 criteria = "safe-to-deploy"
 
 [[exemptions.rich-clipboard]]
@@ -5443,14 +5395,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.uuid]]
 version = "1.29.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.v4l]]
-version = "0.14.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.v4l2-sys-mit]]
-version = "0.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.v_frame]]
