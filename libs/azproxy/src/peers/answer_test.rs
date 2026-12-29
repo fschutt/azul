@@ -13,6 +13,9 @@ fn what_one_server_asks_is_what_the_other_reads_and_a_visitor_cannot_forge_it() 
     let passed = read_pass(rest).unwrap();
     assert!(passed.signed_in && !read_pass(&rest.replace("signed-in\n", "")).unwrap().signed_in);
     assert_eq!((passed.asked, passed.address, passed.https, passed.body_cap, passed.wait, is_offer(rest)), (Which::OnSite(4), visit.peer, true, 77, visit.wait, true));
+    // A server that does not say from where the visitor comes does not make him one of this computer.
+    let silent = read_pass(&rest.replace("address 203.0.113.9\n", "")).unwrap().address;
+    assert_eq!(silent.to_string(), "0.0.0.0");
     // The time of the server that the visitor is connected to. One of an earlier version does not say it, and then the own time counts.
     assert_eq!((passed.pause, read_pass(&rest.replace("pause 60\n", "")).unwrap().pause), (Some(visit.pause), None));
     // For whom the version is asked goes along.

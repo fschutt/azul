@@ -278,7 +278,7 @@ fn a_request_for_the_app_goes_to_the_runner_and_a_file_of_the_tree_is_answered_b
     assert!(page.starts_with("HTTP/1.1 200") && page.ends_with("app says hi") && page.contains("Set-Cookie: app=1"), "{page} seen={:?}", fake.seen());
     let seen = fake.seen();
     assert_eq!(seen.len(), 1, "{seen:?}");
-    assert!(seen[0].starts_with(&format!("GET /?p=3 site={HOST} version=- proto=http for=127.0.0.1 host={HOST}")), "{}", seen[0]);
+    assert!(seen[0].starts_with(&format!("GET /?p=3 site={HOST} version=- proto=http for=0.0.0.0 host={HOST}")), "{}", seen[0]);
 
     let posted = talk(addr, &format!("POST /wp-login.php HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 5\r\nConnection: close\r\n\r\na=b&c"));
     assert!(posted.starts_with("HTTP/1.1 200") && posted.ends_with("app says hi"), "{posted}");
@@ -911,7 +911,7 @@ fn a_page_of_the_app_is_kept_and_made_again_when_its_time_is_up() {
     assert!(get("/page/admin/x", "").ends_with("page 4") && get("/page/admin/x", "").ends_with("page 5"), "a path of bypass is never kept");
     assert!(get("/page/a?x=2", "").ends_with("page 6"), "another query is another page");
     assert!(get("/who", "").ends_with("for=192.0.2.1 version=1"), "a stranger's page is not made for this computer, and by no other version");
-    assert!(get("/who", "Cookie: login=1\r\n").ends_with("for=127.0.0.1 version=-"), "his own request has his address");
+    assert!(get("/who", "Cookie: login=1\r\n").ends_with("for=0.0.0.0 version=-"), "his own request has his address, which nobody named here");
     let large = |target: &str| get(target, "").split("\r\n\r\n").nth(1).unwrap().len();
     assert_eq!((large("/large"), large("/large-open")), (900 * 1024, 900 * 1024), "what is too large to keep is passed on whole");
     assert_eq!(shared.kept.size().0, 3);
@@ -1235,6 +1235,37 @@ fn with_server(dir: &TempDir, shared: Shared, ask: impl FnOnce(&dyn Fn(&str) -> 
     handle.join().unwrap();
 }
 
+/// Many apps open their debug page, or an admin's page without a password, to `127.0.0.1`: they take whoever comes from there for the person at the
+/// computer. A web server in front of azproxy on the same machine, which `proxy-from` does not name, makes every stranger come from there.
+#[test]
+fn a_visitor_whose_address_nobody_named_is_not_shown_to_the_app_as_this_computer() {
+    let dir = TempDir::new("app");
+    let site = version(&dir, 1);
+    let socket = socket_for(proxy_of(&dir).root());
+    let fake = fake_runner(&socket);
+    let sites = Arc::new(Sites::with_runner(socket));
+    sites.add(HOST, Arc::new(Shared::new(Some(site))));
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    // `behind`: whether `proxy-from` names the server in front.
+    let seen = |behind: bool, start: &[u8]| {
+        let mut server = Server::bind("127.0.0.1", 0, Arc::clone(&sites), Limits::default(), Arc::clone(&clock)).unwrap();
+        if behind {
+            server = server.with_trusted(crate::proxy_protocol::Trusted::parse("127.0.0.1").unwrap());
+        }
+        let (addr, stop) = (server.addr(), server.stop_handle());
+        let handle = thread::spawn(move || server.run());
+        let answer = talk(addr, [start, format!("GET /who HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes()].concat());
+        stop.stop();
+        handle.join().unwrap();
+        answer
+    };
+    let named = |caller: [u8; 4]| [&crate::proxy_protocol::SIGNATURE[..], &[0x21, 0x11, 0, 12], &caller, &[127, 0, 0, 1, 0x9c, 0x40, 0, 80]].concat();
+    assert!(seen(false, b"").contains("for=0.0.0.0 "), "the front says nothing of its visitor");
+    assert!(seen(true, &named([127, 0, 0, 1])).contains("for=0.0.0.0 "), "the front names itself");
+    assert!(seen(true, &named([6, 6, 6, 6])).contains("for=6.6.6.6 "), "the front names the visitor");
+    drop(fake);
+}
+
 /// A person's page at an address that looks like a file of everybody: the app answers `/account/x.css` with the account.
 #[test]
 fn a_page_of_one_person_at_the_address_of_a_file_is_given_to_nobody_else() {
@@ -1352,7 +1383,7 @@ fn no_other_part_of_a_request_names_a_foreign_host_to_the_app_over_http_and_over
         assert!(ask(&format!("GET //evil.example/reset HTTP/1.1\r\nHost: {HOST}\r\n{FRONT}Connection: close\r\n\r\n")).contains("app says hi"), "{proto}");
         let seen = fake.seen();
         assert_eq!(seen.len(), 1, "{proto}: {seen:?}");
-        assert!(seen[0].starts_with("GET /evil.example/reset ") && seen[0].contains(&format!(" proto={proto} for=127.0.0.1 host={HOST} ")), "{seen:?}");
+        assert!(seen[0].starts_with("GET /evil.example/reset ") && seen[0].contains(&format!(" proto={proto} for=0.0.0.0 host={HOST} ")), "{seen:?}");
     };
     let plain = TempDir::new("app-names");
     with_server(&plain, Shared::new(Some(version(&plain, 1))), |ask, fake| check(ask, fake, "http"));
