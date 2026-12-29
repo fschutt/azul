@@ -79,7 +79,7 @@ pub enum Done {
         shut_out: Vec<Listener>,
     },
     /// The firewall lets it in now. `others` are firewalls that this program did not set up. They can still keep it out.
-    PortOpen { others: BTreeSet<OtherFirewall> },
+    PortOpen { others: Seen<BTreeSet<OtherFirewall>> },
     PortClosed,
     UpdatesOn,
     Mail(mail::Done),
