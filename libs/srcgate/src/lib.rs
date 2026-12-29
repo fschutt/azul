@@ -37,6 +37,7 @@ pub mod env;
 pub mod find;
 pub mod gate;
 pub mod lex;
+pub mod manifest;
 pub mod read;
 pub mod register;
 pub mod tree;

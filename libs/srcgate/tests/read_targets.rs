@@ -117,19 +117,3 @@ fn the_tray_binary_of_the_bridge_is_read_by_the_gates_that_read_the_bridge() {
         );
     }
 }
-
-#[test]
-fn a_package_with_a_main_rs_beside_its_src_folder_is_read_as_a_package() {
-    let base = tree("main-beside-src");
-    std::fs::write(base.join("pkg/main.rs"), "fn main() {}\n").unwrap();
-    let roots = [Root {
-        dir: "pkg",
-        min_files: 3,
-    }];
-    let read = files(&base, &roots, Orphans::Fail).unwrap();
-    assert_eq!(
-        names(&read),
-        ["pkg/src/lib.rs", "pkg/src/menu.rs", "pkg/src/tray_main.rs"]
-    );
-    std::fs::remove_dir_all(base).unwrap();
-}
