@@ -13,7 +13,6 @@ release-reads-a-cache | .github/workflows/rust.yml | e2e_native_expensive | a ta
 release-reads-a-cache | .github/workflows/rust.yml | supply_chain | a text about the licences goes to the page and no program
 release-reads-a-cache | .github/workflows/rust.yml | test_heavy | the pictures of the comparison with Chrome go to the page and no program
 release-reads-a-cache | .github/workflows/rust.yml | unsafe_audit | a text about `unsafe` goes to the page and no program
-release-takes-the-newest | .github/workflows/rust.yml | coverage | a report about the tests; the job runs in the mode ci, which publishes nothing
 release-takes-the-newest | .github/workflows/rust.yml | deploy_pages | the install line for apt that the page shows (N813)
 release-takes-the-newest | .github/workflows/rust.yml | e2e_native | a table of results goes to the page and no program
 release-takes-the-newest | .github/workflows/rust.yml | e2e_native_expensive | a table of results goes to the page and no program

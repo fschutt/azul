@@ -197,7 +197,7 @@ def main():
     if a.places: print(f"shell_gate: {len(fresh)} places in {len(all_files)} files: {dict(collections.Counter(f[1] for f in fresh))}"); return
     for rule in sorted({f[1] for f in fresh}): print(f"  {rule}: {RULES[rule]}")
     for glob, rule, word in idle: print(f"{LEFT}: `{glob} | {rule} | {word}` fits no place any more: take it out")
-    if fresh: print(f"shell_gate: {len(fresh)} places. Mend them, or say why each is right: `# shell: <reason>`")
+    if fresh: print(f"shell_gate: {len(fresh)} places. Fix them, or say why each is right: `# shell: <reason>`")
     if fresh or idle: sys.exit(1)
     print(f"shell_gate: {len(all_files)} files, every place fixed or with a reason")
 
