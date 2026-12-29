@@ -220,6 +220,9 @@ fn the_distance_of_two_words_is_the_number_of_letters_to_change() {
 #[test]
 fn the_image_that_says_the_most_comes_first() {
     let file = read(r#"{"version": 1, "images": {"acme/*": ["git"], "node": ["git"], "acme/ci": ["python"], "node:20": ["node"]}}"#).unwrap();
+    // two patterns that say as much as each other: what stands first in the file decides in no build
+    let first = |rows: &str| read(&format!(r#"{{"version": 1, "images": {{{rows}}}}}"#)).unwrap().images[0].tools.clone();
+    assert_eq!((first(r#""a*/ci": ["git"], "*e/ci": ["node"]"#), first(r#""*e/ci": ["node"], "a*/ci": ["git"]"#)), (vec!["node".to_string()], vec!["node".to_string()]));
     assert_eq!(file.images.iter().map(|row| format!("{}:{}", row.names[0], row.tag)).collect::<Vec<_>>(), ["node:20", "acme/ci:", "node:", "acme/*:"]);
 }
 
