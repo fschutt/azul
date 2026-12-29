@@ -2474,6 +2474,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-root"
+version = "0.1.0"
+dependencies = [
+ "azlin-known",
+ "azlin-orders",
+ "azlin-run-program",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-routing"
 version = "0.1.0"
 dependencies = [
@@ -2484,18 +2496,6 @@ dependencies = [
  "flate2",
  "serde_json",
  "ureq",
-]
-
-[[package]]
-name = "azlin-root"
-version = "0.1.0"
-dependencies = [
- "azlin-known",
- "azlin-orders",
- "azlin-run-program",
- "serde",
- "serde_json",
- "zeroize",
 ]
 
 [[package]]
