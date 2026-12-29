@@ -135,6 +135,64 @@ fn a_stopped_link_writes_nothing_reads_nothing_new_and_a_replayed_state_does_not
     assert!(anna.links().is_empty());
 }
 
+/// Anna's phone, with a link of each right that was made on it, and a guest at each.
+fn links_made_on_a_phone(w: &World) -> (Service, Vec<DocumentLink>, Vec<Document>) {
+    let phone = Computer::new(w.root.path(), "Annas phone").join(&w.anna.invite_device().unwrap()).unwrap();
+    let mut there = w.doc(&phone);
+    there.add(0, b"one").unwrap();
+    let links: Vec<DocumentLink> = [Right::Read, Right::Comment, Right::Edit].map(|right| there.make_link(right, 0).unwrap()).into();
+    let guests = links.iter().zip(1..).map(|(link, n)| w.guest(link, n)).collect();
+    (phone, links, guests)
+}
+
+/// Whoever has a stolen phone made links on it before it was removed. No list shows on which device a link was made.
+#[test]
+fn the_links_that_were_made_on_a_stolen_phone_open_nothing_when_it_is_removed() {
+    let w = world(Role::Editor);
+    let (phone, links, mut guests) = links_made_on_a_phone(&w);
+    guests[2].add(0, b"two").unwrap();
+    w.anna.remove_device(&hex(phone.inner.device_id().as_bytes()), true).unwrap();
+    let mut anna = w.doc(&w.anna);
+    assert!(anna.links().is_empty());
+    anna.add(0, b"three").unwrap();
+    for (link, guest) in links.iter().zip(&mut guests) {
+        assert!(matches!(Document::open_link(w.drive(), &link.secret, [9; 16]), Err(DriveError::Denied { .. })));
+        assert!(guest.add(0, b"no").is_err());
+        let newest = anna.newest_key().unwrap();
+        assert!(!guest.keys.contains_key(&newest), "no key for it from now on");
+    }
+    // What was written while the phone was one of Anna's stays.
+    assert_eq!(texts(&mut anna), [Some("one".to_string()), Some("two".into()), Some("three".into())]);
+}
+
+#[test]
+fn the_links_to_a_document_go_on_when_the_phone_is_replaced() {
+    let w = world(Role::Editor);
+    let (phone, links, mut guests) = links_made_on_a_phone(&w);
+    guests[2].add(0, b"two").unwrap();
+    w.anna.remove_device(&hex(phone.inner.device_id().as_bytes()), false).unwrap();
+    let mut anna = w.doc(&w.anna);
+    assert_eq!(anna.links().len(), 3);
+    anna.add(0, b"three").unwrap();
+    assert_eq!(guests[2].add(0, b"four").unwrap(), 4);
+    let all = ["one", "two", "three", "four"].map(|text| Some(text.to_string()));
+    assert_eq!(texts(&mut anna), all);
+    for (link, n) in links.iter().zip(5..) {
+        assert_eq!(texts(&mut w.guest(link, n)), all);
+    }
+    // Another member does not answer for a link of hers, and nobody does for one that has ended.
+    let (ben, mine) = (w.ben.space("team", false).unwrap(), w.anna.inner.device_id());
+    assert!(ben.with_chain(|chain, people| Ok(chain.links_to_take_over(people, &mine, &w.ben.inner.device_id()))).unwrap().is_empty());
+    let again = anna.chain.doors.get(&links[0].id).map(|door| ChainOp::Link {
+        link: links[0].id.clone(),
+        doc: door.doc.clone(),
+        keys: door.keys.clone(),
+        right: door.right.clone(),
+        until: door.until,
+    });
+    assert!(w.doc(&w.ben).append(&again.unwrap()).is_err());
+}
+
 #[test]
 fn a_state_that_never_was_and_bytes_that_are_no_line_are_passed_over() {
     let w = world(Role::Editor);

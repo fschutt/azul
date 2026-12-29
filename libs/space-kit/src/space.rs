@@ -1731,6 +1731,18 @@ impl Space {
         })
     }
 
+    /// Lets the permission links to documents go on that this member made on `device`: this device signs them too. For before `device` is removed, or what a
+    /// guest writes in the meantime counts for nobody.
+    pub(crate) fn take_over_document_links(&self, device: &DeviceId) -> Result<()> {
+        let mine = self.svc.device_id();
+        let links = self.with_chain(|chain, people| Ok(chain.links_to_take_over(people, device, &mine)))?;
+        links.iter().try_for_each(|link| {
+            self.sign_in(&mut self.lock(), |chain, people| {
+                Ok(chain.links_to_take_over(people, device, &mine).contains(link).then(|| link.clone()))
+            })
+        })
+    }
+
     /// Appends what `make` answers to the chain; `None` appends nothing.
     fn sign_in(&self, live: &mut Live, make: impl FnMut(&Chain, &People) -> Result<Option<ChainOp>>) -> Result<()> {
         let before = live.chain.next;
