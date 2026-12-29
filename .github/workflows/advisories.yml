@@ -1,0 +1,40 @@
+# Every day on our own machine: does a security advisory name a crate that this repository locks? An advisory comes out on a day on which nobody
+# pushes, so no other workflow would say it before the next change. The script is scripts/supply-chain/advisories.sh, the same as in rust.yml.
+#
+# vars.CI_HOME: see push.yml. GitHub has no such variable, so its runners get no job.
+name: advisories
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  LC_ALL: C.UTF-8
+
+jobs:
+  advisories:
+    name: No crate has an open security advisory
+    if: vars.CI_HOME == 'azci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      AZCI_PLACE: gates
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cache cargo-deny
+        id: cache-cargo-deny
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-deny-0.20.2
+      - name: Install cargo-deny
+        if: steps.cache-cargo-deny.outputs.cache-hit != 'true'
+        run: cargo install cargo-deny --version 0.20.2 --locked
+      - name: Advisories, and ignored ones that are due
+        run: scripts/supply-chain/advisories.sh

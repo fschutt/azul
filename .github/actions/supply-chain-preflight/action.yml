@@ -69,6 +69,10 @@ runs:
       shell: bash
       run: python3 scripts/supply-chain/osv_guard.py --json sc-reports/osv.json
 
+    - name: Ignored advisories whose last day is over
+      shell: bash
+      run: python3 scripts/supply-chain/ignore_dates.py
+
     # Runs before any builds to prevent credential leakage. It parses workflow
     # files to identify forbidden secret names, meaning it can enforce policies
     # across the repository without needing actual access to those secrets.

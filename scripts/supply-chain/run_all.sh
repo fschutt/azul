@@ -69,6 +69,7 @@ python3 scripts/supply-chain/lockfile_guard.py \
 
 step "1b   Advisories that RustSec does not have (OSV; every tracked Cargo.lock)"
 python3 scripts/supply-chain/osv_guard.py || rc=1
+python3 scripts/supply-chain/ignore_dates.py || rc=1
 
 step "2/4  Environment access from build-time code"
 python3 scripts/supply-chain/env_guard.py \

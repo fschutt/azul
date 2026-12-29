@@ -7834,23 +7834,14 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The same script runs every day in advisories.yml.
       - name: Advisories must be clean
         shell: bash
         run: |
-          set -o pipefail
-          failed=0
-          cargo deny --color never check advisories || failed=1
-          for lock in $(python3 scripts/supply-chain/lockfile_guard.py --list-locks); do
-            [ "$lock" = "Cargo.lock" ] || cargo deny --color never --manifest-path "${lock%Cargo.lock}Cargo.toml" check advisories || failed=1
-          done
-          (cd iso && cargo deny --color never check advisories) || failed=1
-          for w in azworker/token azworker/watcher fuzz; do
-            (cd "iso/$w" && cargo deny --color never check advisories) || failed=1
-          done
-          if [ "$failed" = 1 ]; then
-            echo "::error::cargo-deny found a security advisory in the dependency tree. See the job summary for the full report."
+          scripts/supply-chain/advisories.sh || {
+            echo "::error::a crate has a security advisory, or an ignored one is due. See this step's output."
             exit 1
-          fi
+          }
 
       - name: Upload cargo-deny report
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
