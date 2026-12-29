@@ -35,8 +35,9 @@ use crate::{
     end::{Cause, Full},
     export::Unknown,
     follow::{self, StepLine},
-    git, git_made,
+    git, git_config, git_made, git_place,
     git_read::{At, Order},
+    git_wire::Id,
     job::{Job, Printed, Spec, State, Status, Store},
     job_run::{self, StepReport},
     native_linux, nodejs, own_box,
@@ -311,6 +312,7 @@ pub fn place_of(env: &[(String, String)]) -> Result<String, String> {
 #[derive(Debug)]
 pub struct Place {
     pub dir: PathBuf,
+    git: git_made::New,
     _held: fs::File,
 }
 
@@ -407,11 +409,6 @@ pub fn common_folder(files: &Path) -> Option<PathBuf> {
     git::Repository::at(files).ok().map(|repository| repository.common)
 }
 
-/// git in the place `dir`, whose repository azci has just made.
-fn in_place(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    git::out(git::own(&dir.join(".git"), Some(dir)).args(args)).map_err(String::from)
-}
-
 fn is_commit(sha: &str) -> bool {
     matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -457,10 +454,12 @@ impl Place {
     /// Puts the checkout on the branch of the run, as the checkout of GitHub does: a plain `git push` goes there.
     pub fn on_branch(&self, branch: &str, sha: &str) -> Result<(), String> {
         let full = format!("refs/heads/{branch}");
-        in_place(&self.dir, &["update-ref", &full, sha])?;
-        in_place(&self.dir, &["symbolic-ref", "HEAD", &full])?;
-        in_place(&self.dir, &["config", &format!("branch.{branch}.remote"), "origin"])?;
-        in_place(&self.dir, &["config", &format!("branch.{branch}.merge"), &full]).map(|_| ())
+        self.git.point(&full, Id::read(sha).map_err(|why| why.to_string())?)?;
+        self.git.on_branch(&full)?;
+        let mut settings = git_config::Settings::default();
+        settings.put("branch", Some(branch), "remote", "origin");
+        settings.put("branch", Some(branch), "merge", &full);
+        Ok(self.git.set(&settings)?)
     }
 
     /// Takes the place `name` for `repo` and puts the commit `sha` of the repository at `from` into it. Waits while another job has it, and says so.
@@ -506,16 +505,16 @@ impl Place {
             return Err(format!("the place {} is a link: remove it", dir.display()));
         }
         let source = Source::of(from, sha)?;
-        if let Err(why) = prepare(&dir, &source, sha, say) {
-            // a job can leave a folder that nobody may write, or a repository that git does not read: the place is made anew, once
+        let git = prepare(&dir, &source, sha, say).or_else(|why| {
+            // a job can leave a folder that nobody may write: the place is made anew, once
             say(&format!("the place {} is made anew: {why}", dir.display()));
-            remove_tree(&dir).and_then(|()| prepare(&dir, &source, sha, say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
-        }
+            remove_tree(&dir).and_then(|()| prepare(&dir, &source, sha, say)).map_err(|why| format!("the place {}: {why}", dir.display()))
+        })?;
         let _ = private::write(&used_file(&dir), "");
         for line in make_room(&root.join(PLACES), &dir, Room::here(root).places, Short::of(system::disk_kb(root), system::inodes(root))) {
             say(&line);
         }
-        Ok(Place { dir, _held: held })
+        Ok(Place { dir, git, _held: held })
     }
 }
 
@@ -542,8 +541,9 @@ impl Source {
 }
 
 /// Makes `dir` the checkout of `sha`. The objects are read from the clone, so a new commit costs no copy of the history.
-fn prepare(dir: &Path, source: &Source, sha: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+fn prepare(dir: &Path, source: &Source, sha: &str, say: &mut dyn FnMut(&str)) -> Result<git_made::New, String> {
     let Source { common, url } = source;
+    let commit = Id::read(sha).map_err(|why| why.to_string())?;
     let own = dir.join(".git");
     let there = fs::symlink_metadata(&own);
     // a link leads to the repository of somebody else, and what follows would write there
@@ -552,59 +552,36 @@ fn prepare(dir: &Path, source: &Source, sha: &str, say: &mut dyn FnMut(&str)) ->
     }
     // the repository of the place is made anew: nothing that a job wrote there is obeyed, and no link of it is followed. The list of the files with
     // their times is the one that azci kept beside the place, so that what is the same is not written again
-    let mut index = None;
-    if there.is_ok() {
-        index = fs::read(index_file(dir)).ok();
-        remove_tree(&own)?;
-    }
+    let list = index_file(dir);
+    let last = there.is_ok().then_some(list.as_path());
+    remove_tree(&own)?;
     private::make_folder(dir).map_err(|e| e.to_string())?;
-    git_made::init(dir, git_made::Made::ForFiles, git::Format::of(sha))?;
-    settle(&own, url, sha.len() == 64)?;
-    if let Some(index) = &index {
-        crate::fsio::write_whole(&own.join("index"), index)?;
-    }
-    let info = own.join("objects/info");
-    fs::create_dir_all(&info).map_err(|e| format!("{}: {e}", info.display()))?;
-    let objects = common.join("objects");
-    crate::fsio::write_whole(&info.join("alternates"), format!("{}\n", objects.display()))?;
-    // the history of a clone with a cut history ends where the clone says
-    match fs::read(common.join("shallow")) {
-        Ok(cut) => crate::fsio::write_whole(&own.join("shallow"), cut)?,
-        Err(_) => {
-            let _ = fs::remove_file(own.join("shallow"));
-        }
-    }
-    // a file that a job told git not to look at would stay as that job left it
-    if index.is_some() && in_place(dir, &["ls-files", "-v"])?.split(|b| *b == b'\n').any(|line| line.first().is_some_and(|mark| *mark != b'H')) {
-        fs::remove_file(own.join("index")).map_err(|e| format!("the index: {e}"))?;
-    }
-    in_place(dir, &["checkout", "-q", "--force", "--detach", sha])?;
-    let kept = sweep(dir)?;
-    fs::copy(own.join("index"), index_file(dir)).map_err(|e| crate::fsio::io_error(&own, &e))?;
-    if head_of(dir)? != sha {
-        return Err(format!("it is not at {sha}"));
-    }
+    let new = git_made::init(dir, git_made::Made::ForFiles, git::Format::Sha1)?;
+    new.set(&settings_of_a_place(url)?)?;
+    new.leave_out(crate::repo_steps::OWN_FILES)?;
+    new.lean_on(common)?;
+    // a build folder with something that the next job cannot write would be red in it
+    let kept = git_place::bring(&new, dir, commit, last, &|path| is_marked(path) && walked(path).below == Below::Open)?;
+    fs::copy(own.join("index"), &list).map_err(|e| crate::fsio::io_error(&own, &e))?;
+    let kept: Vec<String> = kept.iter().map(|path| path.display().to_string()).collect();
     let kept = if kept.is_empty() { "nothing is kept from the job before".to_string() } else { format!("kept from the jobs before: {}", kept.join(", ")) };
     say(&format!("{} is at {}; {kept}", dir.display(), crate::textfmt::id8(sha)));
-    Ok(())
+    Ok(new)
 }
 
-/// The settings of the repository of a place, written before each job: a job can set what the next one would obey (hooks, a sparse checkout,
-/// another work tree).
-fn settle(own: &Path, url: &str, sha256: bool) -> Result<(), String> {
+/// The settings of the repository of a place beside those that each new one has: where it comes from. They are written before each job.
+fn settings_of_a_place(url: &str) -> Result<git_config::Settings, String> {
     if url.contains(['\n', '\r', '"', '\\']) {
         return Err("the address of origin holds a sign that no address has".to_string());
     }
-    for left in ["hooks", "info/sparse-checkout", "info/attributes", "info/exclude", "info/grafts", "config.worktree", "config.lock", "index.lock", "HEAD.lock", "commondir", "refs/replace", "refs/heads", "packed-refs", "logs"] {
-        remove_tree(&own.join(left))?;
-    }
-    fs::create_dir_all(own.join("info")).map_err(|e| crate::fsio::io_error(own, &e))?;
-    crate::fsio::write_whole(&own.join("info/exclude"), crate::repo_steps::OWN_FILES)?;
-    let (version, format) = if sha256 { (1, "[extensions]\n\tobjectformat = sha256\n") } else { (0, "") };
+    let mut settings = git_config::Settings::default();
+    settings.put("remote", Some("origin"), "url", url);
     // a push of a job is for the door of azci (`door.rs`), and without the door for nobody
-    let push = crate::github::repository(url).map(|name| format!("\tpushurl = https://{}/{name}\n", crate::door::OWN_GIT)).unwrap_or_default();
-    let text = format!("[core]\n\trepositoryformatversion = {version}\n\tfilemode = {}\n\tbare = false\n{format}[remote \"origin\"]\n\turl = {url}\n{push}\tfetch = +refs/heads/*:refs/remotes/origin/*\n", cfg!(unix));
-    crate::fsio::write_whole(&own.join("config"), text)
+    if let Some(name) = crate::github::repository(url) {
+        settings.put("remote", Some("origin"), "pushurl", &format!("https://{}/{name}", crate::door::OWN_GIT));
+    }
+    settings.put("remote", Some("origin"), "fetch", "+refs/heads/*:refs/remotes/origin/*");
+    Ok(settings)
 }
 
 /// Removes a file, a link or a folder with all that is in it, also one whose folders nobody may write. What is not there is gone already.
@@ -815,17 +792,6 @@ fn changed_at(path: &Path) -> Option<(u64, i64, i64)> {
 fn changed_at(path: &Path) -> Option<(u64, i64, i64)> {
     let time = fs::symlink_metadata(path).and_then(|meta| meta.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some((0, i64::try_from(time.as_secs()).ok()?, i64::from(time.subsec_nanos())))
-}
-
-/// The name of a file as git writes it.
-#[cfg(unix)]
-fn file_name(bytes: &[u8]) -> Result<PathBuf, String> {
-    Ok(PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes)))
-}
-
-#[cfg(not(unix))]
-fn file_name(bytes: &[u8]) -> Result<PathBuf, String> {
-    std::str::from_utf8(bytes).map(PathBuf::from).map_err(|_| "a file name is not UTF-8".to_string())
 }
 
 /// What this lane may hold on the disk, and how it is shared.
@@ -1053,12 +1019,6 @@ fn counts_once(_meta: &fs::Metadata, _seen: &mut std::collections::HashSet<u64>)
     true
 }
 
-/// For a place whose repository azci has just made itself: what it holds besides the files of its commit, below its top: a folder is named once, not each file in it.
-fn others(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let list = in_place(dir, &["ls-files", "--others", "--directory", "-z"])?;
-    list.split(|b| *b == 0).filter(|name| !name.is_empty()).map(|name| file_name(name.strip_suffix(b"/").unwrap_or(name))).collect()
-}
-
 /// Whether this is a `target` that cargo marked as its cache. A link to one is none, and a folder of another name that a job marked goes: the next
 /// job would find it in its checkout (`.cargo`).
 fn is_marked(path: &Path) -> bool {
@@ -1081,21 +1041,6 @@ fn marked(dir: &Path) -> Vec<PathBuf> {
     }
     found.sort();
     found
-}
-
-/// Removes everything that is not a file of the commit, and leaves the folders that a build tool marked as its cache. The names of those.
-fn sweep(dir: &Path) -> Result<Vec<String>, String> {
-    let mut kept = Vec::new();
-    for name in others(dir)? {
-        let path = dir.join(&name);
-        // a build folder with something that the next job cannot write would be red in it
-        if is_marked(&path) && walked(&path).below == Below::Open {
-            kept.push(name.display().to_string());
-            continue;
-        }
-        remove_tree(&path)?;
-    }
-    Ok(kept)
 }
 
 // ---------------------------------------------------------------------------------------------------------------

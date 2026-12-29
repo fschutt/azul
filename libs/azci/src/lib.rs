@@ -81,6 +81,7 @@ mod git_files;
 mod git_packages;
 mod git_made;
 mod git_person;
+mod git_place;
 mod git_read;
 mod git_tree;
 mod git_wire;

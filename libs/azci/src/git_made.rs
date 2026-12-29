@@ -20,7 +20,7 @@ use crate::{
     git_checkout::{is_program, Lies, Looking, Rules},
     git_config::Settings,
     git_read::{disk, At, Head, Named, NotRead, Reader},
-    git_wire::{self, Depth, Files, Id, KIND},
+    git_wire::{self, Depth, Id, KIND},
 };
 
 /// How long a repository may take to be filled.
@@ -33,6 +33,15 @@ pub enum Made {
     ForFiles,
     /// The folder itself is the repository.
     Bare,
+}
+
+/// What is known of the files beside a repository when its index is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Files {
+    /// azci has just written or compared each one.
+    AreOfTheCommit,
+    /// Each one is read.
+    AreUnknown,
 }
 
 /// A repository that was made here.
@@ -159,7 +168,21 @@ impl New {
         let made = git_wire::indexed(&pack, &incoming.0, &limits, until).map_err(|e| wrong(e.to_string()))?;
         // the end of the history first: a reader that sees the new commits has to know where they end
         git_wire::shallow_with(&self.0, &cut, &[]).map_err(|e| wrong(e.to_string()))?;
-        git_wire::placed(&made, &self.0, Files::All).map_err(|e| wrong(e.to_string()))
+        git_wire::placed(&made, &self.0, git_wire::Files::All).map_err(|e| wrong(e.to_string()))
+    }
+
+    /// Lets it read the objects of the clone whose repository is `common`, so that a commit costs no copy. Its history ends where the one of the clone ends.
+    pub fn lean_on(&self, common: &Path) -> Result<(), Trouble> {
+        let objects = common.join("objects");
+        let text = objects.to_str().filter(|text| !text.contains(['\n', '\r']) && !text.starts_with(['#', '"']));
+        let text = text.ok_or_else(|| Trouble::Broken { at: objects.clone(), why: "git cannot be told a folder of this name".to_string() })?;
+        self.write("objects/info/alternates", format!("{text}\n"))?;
+        let cut = common.join("shallow");
+        match fs::read(&cut) {
+            Ok(cut) => self.write("shallow", cut),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(failed(&cut)(e)),
+        }
     }
 
     /// The same repository, open for questions, with its files in `files`.
@@ -169,7 +192,7 @@ impl New {
 
     /// Writes the index: the files of the commit, and for each file in `files` that is the same one its size and its time, so that git needs not read it
     /// again. One that is another file, or that is missing, is a change for git, as in a checkout. An empty folder is made for each submodule.
-    pub fn list(&self, files: &Path, commit: Id) -> Result<(), Trouble> {
+    pub fn list(&self, files: &Path, commit: Id, are: Files) -> Result<(), Trouble> {
         let reader = self.reader(Some(files))?;
         let folder = reader.folder_of(commit)?;
         let mut index = reader.repository.index_from_tree(folder.raw()).map_err(|e| Trouble::Broken { at: self.0.clone(), why: format!("the files of the commit: {e}") })?;
@@ -191,7 +214,7 @@ impl New {
             };
             // the time before the content: a file that is written meanwhile has a later one
             let meta = gix::index::fs::Metadata::from_path_no_follow(&place).map_err(disk(&place))?;
-            if looking.is_same(&path, at, lies)? {
+            if are == Files::AreOfTheCommit || looking.is_same(&path, at, lies)? {
                 if let Ok(stat) = gix::index::entry::Stat::from_fs(&meta) {
                     entry.stat = stat;
                 }

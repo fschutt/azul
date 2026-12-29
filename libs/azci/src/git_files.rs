@@ -60,7 +60,7 @@ pub fn as_they_are(_path: &str, content: Vec<u8>) -> Result<Vec<u8>, String> {
 /// Writes the files of `tree` into the folder `to`, which is made here. A submodule is an empty folder. After an error the folder is gone.
 pub fn write(objects: &Objects, tree: &Tree, to: &Path, time: Duration) -> Result<(), NotWritten> {
     place::make(to).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { NotWritten::Taken(to.to_path_buf()) } else { NotWritten::Disk { at: to.to_path_buf(), why: e.to_string() } })?;
-    write_into(objects, tree, to, time, &mut as_they_are).inspect_err(|_| {
+    write_into(objects, tree, to, time, Folders::AreNew, &mut as_they_are).inspect_err(|_| {
         // drop: the caller hears of the first error, and the folder was made here
         let _ = std::fs::remove_dir_all(to);
     })
@@ -75,8 +75,17 @@ enum Pass {
     LinksAndModules,
 }
 
-/// The same into a folder that is there. What lies in it stays, and none of it is written over or gone into: a name that is taken is an error.
-pub fn write_into(objects: &Objects, tree: &Tree, to: &Path, time: Duration, ends: &mut Ends<'_>) -> Result<(), NotWritten> {
+/// Whether the folders of the files may be there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Folders {
+    /// Each one is made here, and one that is there is an error.
+    AreNew,
+    /// One that is there is gone into. A link to a folder is an error all the same.
+    AreThere,
+}
+
+/// The same into a folder that is there. What lies in it stays, and no file is written over: a name that is taken is an error.
+pub fn write_into(objects: &Objects, tree: &Tree, to: &Path, time: Duration, folders_are: Folders, ends: &mut Ends<'_>) -> Result<(), NotWritten> {
     let until = Instant::now() + time;
     let top = place::Folder::open(to).map_err(|e| NotWritten::Disk { at: to.to_path_buf(), why: e.to_string() })?;
     for pass in [Pass::Files, Pass::LinksAndModules] {
@@ -104,7 +113,7 @@ pub fn write_into(objects: &Objects, tree: &Tree, to: &Path, time: Duration, end
             for folder in &folders[same..] {
                 let above = way.last().map_or(&top, |(_, folder)| folder);
                 match above.make(folder) {
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists && pass == Pass::LinksAndModules => {}
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists && (pass == Pass::LinksAndModules || folders_are == Folders::AreThere) => {}
                     made => made.map_err(failed)?,
                 }
                 let next = above.enter(folder).map_err(failed)?;

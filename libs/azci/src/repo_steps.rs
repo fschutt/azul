@@ -224,7 +224,7 @@ fn made(root: &Path, work: &Path, whole: bool) -> Result<(), String> {
     new.stand_as(&head)?;
     // the index has the files of the commit; a change of the checkout that is not committed shows as one. A submodule that is not fetched is an empty folder on
     // GitHub too
-    Ok(new.list(work, commit)?)
+    Ok(new.list(work, commit, git_made::Files::AreUnknown)?)
 }
 
 /// Fetches another checkout into its folder below `work`, and says which commit it is.
@@ -252,9 +252,9 @@ pub fn fetch(other: &Other, work: &Path) -> Result<String, String> {
         let reader = new.reader(Some(&folder))?;
         let tree = Tree::of(&reader.objects, commit, &git_tree::Limits::default()).map_err(|why| why.to_string())?;
         let mut lines = Lines::of(&reader, commit, Source::IdMapping)?;
-        git_files::write_into(&reader.objects, &tree, &folder, LIMIT, &mut |path, content| lines.on_disk(path, content)).map_err(|why| why.to_string())?;
+        git_files::write_into(&reader.objects, &tree, &folder, LIMIT, git_files::Folders::AreNew, &mut |path, content| lines.on_disk(path, content)).map_err(|why| why.to_string())?;
         new.on_commit(commit)?;
-        new.list(&folder, commit)?;
+        new.list(&folder, commit, git_made::Files::AreOfTheCommit)?;
         Ok(commit.to_string())
     };
     files().map_err(|why| {
