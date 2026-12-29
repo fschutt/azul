@@ -19,7 +19,7 @@
 //! Read at the window's start and by the sync's poll; a change prints
 //! `AZDRIVE_CLIENT_HEALTH <n> transfers=<k> recompress=<allowed|held> index=<allowed|held>`
 //! ([`marker`]). It shows nowhere but one line of Options > Drives > Sync ([`line`]: "This
-//! computer: on battery, 23% - syncing gently"), and it goes nowhere: no peer, no server, no
+//! computer: on battery, 23% - syncing at reduced speed"), and it goes nowhere: no peer, no server, no
 //! file. If AzDrive ever tells a peer, only the number travels, never its parts.
 
 use azul_appkit::{
@@ -76,7 +76,7 @@ pub(crate) fn marker(health: u8) -> String {
 }
 
 /// The Options' line about this computer, in the window's language: its power, what holds the
-/// sync back, and the sync's pace ("This computer: on battery, 23% - syncing gently").
+/// sync back, and the sync's pace ("This computer: on battery, 23% - syncing at reduced speed").
 #[must_use]
 pub(crate) fn line(device: &Device) -> String {
     let mut state = vec![if device.on_mains {
@@ -205,7 +205,7 @@ mod tests {
         );
         assert_eq!(
             line(&on_battery(23)),
-            "This computer: on battery, 23% - syncing gently"
+            "This computer: on battery, 23% - syncing at reduced speed"
         );
         assert_eq!(
             line(&Device {
@@ -237,7 +237,7 @@ mod tests {
         let _language = azul_appkit::l10n::set_locale("de-DE");
         assert_eq!(
             line(&on_battery(23)),
-            "Dieser Computer: im Akkubetrieb, 23 % - synchronisiert schonend"
+            "Dieser Computer: im Akkubetrieb, 23 % - synchronisiert gedrosselt"
         );
         let _words = crate::l10n::in_english();
     }

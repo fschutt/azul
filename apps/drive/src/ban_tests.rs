@@ -133,7 +133,7 @@ fn az_p19_a_clock_past_the_end_does_not_close_a_banned_drive_only_the_server_doe
     assert!(!closed(&ban()), "AzDrive waits for the server");
     let said = refused_words(&ban());
     assert!(
-        said.contains("banned") && !said.contains("closed"),
+        said.contains("banned") && said.contains("before the drive is closed") && !said.contains("was closed"),
         "{said}"
     );
     let paused = azul_appkit::l10n::t_phrase(&sync_text(&ban()));

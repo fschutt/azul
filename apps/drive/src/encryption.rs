@@ -5506,7 +5506,7 @@ pub(crate) mod tests {
         assert!(
             texts
                 .iter()
-                .any(|text| text.contains("type groups") && text.contains("from your copy")),
+                .any(|text| text.contains("check your copy") && text.contains("type groups")),
             "it asks for the groups from the user's copy: {texts:?}"
         );
 
