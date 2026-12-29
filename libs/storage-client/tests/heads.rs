@@ -1651,7 +1651,7 @@ async fn a_late_node_is_no_alarm() {
 }
 
 /// One of three nodes was taken over. It shows an old head and says that it leads. Nobody follows it,
-/// and it does not hold the device up either: another node is asked, and from then on that one.
+/// and it does not hold the device up either: the two others are asked, and from then on one of them.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_node_that_lies_does_not_hold_a_device_up() {
     let (storage, shared) = (Storage::start(3), Shared::default());
@@ -1673,6 +1673,52 @@ async fn one_node_that_lies_does_not_hold_a_device_up() {
         assert!(matches!(step, HeadStep::Same(_)), "{step:?}");
         assert_eq!(asked(), before + 1);
     }
+}
+
+/// One node was taken over, and it has shown Bob an entry 2 that nobody else has. The next node that he
+/// asks has the true one, and the liar still says that all is well. Bob's own note is from the liar, so
+/// he cannot know who is right. A client that takes the one good answer never tells him.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_node_that_lies_does_not_hide_itself() {
+    for nodes in [2, 3] {
+        let (storage, shared) = (Storage::start(nodes), Shared::default());
+        let (_anna, heads) = anna_with(&storage, &shared, 2).await;
+        let bob = Device::new(&storage, &shared, BOB).await;
+        storage.state().heads.insert(SPACE, heads[0].clone());
+        bob.sync(None).await.unwrap();
+        bob.add("bob.txt");
+        bob.sync(None).await.unwrap();
+        {
+            let mut state = storage.state();
+            let of_the_liar = state.heads[&SPACE].clone();
+            assert_eq!(of_the_liar.number, heads[1].number);
+            state.heads.insert(SPACE, heads[1].clone());
+            let asked_next = state.asked.last().unwrap().0;
+            state.leader = asked_next;
+            state.lies.insert((asked_next + 1) % nodes, of_the_liar);
+        }
+        let step = bob.look(None).await;
+        assert_eq!(step, refused(BadHead::TwoHeads), "of {nodes} nodes");
+    }
+}
+
+/// The leading node shows an old head, and the other one does not let this device in. That it says no is
+/// no answer about the head, so the alarm stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_no_of_another_node_does_not_replace_an_alarm() {
+    let (storage, shared) = (Storage::start(2), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 2).await;
+    {
+        let mut state = storage.state();
+        state.leader = state.asked.last().unwrap().0;
+        state.heads.insert(SPACE, heads[0].clone());
+        state.fate(Verb::HeadGet, Fate::AsAlways);
+        let no = Forbidden {
+            why: WhyForbidden::NotProven,
+        };
+        state.fate(Verb::HeadGet, Fate::Refused(no.into()));
+    }
+    assert_eq!(anna.look(None).await, refused(BadHead::Rollback));
 }
 
 /// The member list of the space names entry 2, and the storage shows entry 1. Bob hears that, and not

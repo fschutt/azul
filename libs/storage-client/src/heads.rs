@@ -55,10 +55,22 @@ enum Sent {
     /// It is the head now.
     Yes(Base),
     /// Another head is there.
-    Other(Result<Accepted, Halt>),
+    Other(Looked),
     /// The entry is sealed with a key that does not count any more. This one does.
     OldKey(Epoch),
     Lost(Lost),
+}
+
+/// A head that this device takes, or why it does not.
+type Looked = Result<Box<Accepted>, Halt>;
+/// The same before anything is written down, with the note as it is to be from then on.
+type Measured = Result<(Memory, Box<Accepted>), Halt>;
+
+/// What one node says about the head of a space.
+struct Voice {
+    from: NodeId,
+    seen: Seen,
+    looked: Measured,
 }
 
 /// The most earlier restores for which one look asks, the newest first.
@@ -259,39 +271,74 @@ impl Client {
 
     /// Asks for the head and accepts it or not. The caller has the turn of the space.
     ///
-    /// Before a person hears of a refusal, another node is asked, whatever the first one said about
-    /// itself: it may be late, or it may lie, and one server that lies is not to hold up a device that
-    /// has two honest ones beside it. One is enough. The caller has read the member list before it
-    /// looks, so a node that is not late has every entry that the list names.
+    /// Before a person hears of a refusal, other nodes are asked, until two have said the same: that the
+    /// head is good, or that it is not. One server that lies is not to hold up a device that has two
+    /// honest ones beside it. And it is not to hide itself: the note of this device may come from that
+    /// very server, and then the honest one is refused and the liar still says that all is well. When
+    /// nobody is left to ask, the refusal of a node that leads stays. That of a node that may be late
+    /// does not count against a good head.
+    ///
+    /// The caller has read the member list before it looks, so a node that is not late has every entry
+    /// that the list names.
     async fn look_at<H: History>(
         &self,
         beside: Beside<'_, H>,
         ours: Option<&Ours>,
         first: Whom,
-    ) -> Result<Result<Accepted, Halt>, NotDone> {
+    ) -> Result<Looked, NotDone> {
         let memory = match self.known(beside.space).await? {
             Ok(memory) => memory,
             Err(halt) => return Ok(Err(halt)),
         };
-        let (shown, seen, from) = self.head_get(beside.space, &memory, first).await?;
-        let mut looked = self.accept(beside, &memory, shown, ours).await?;
-        if matches!(looked, Err(Halt::Refused(_))) {
-            let other = Whom::Other(from);
-            match self.head_get(beside.space, &memory, other).await {
-                Ok((shown, ..)) => looked = self.accept(beside, &memory, shown, ours).await?,
-                // Nobody else is there. What the leading node shows is an alarm all the same.
-                Err(NotDone::NoNode(_) | NotDone::Later { .. } | NotDone::Unknown(_))
-                    if seen == Seen::Leader => {}
-                Err(why) => return Err(why),
+        let mut whom = first;
+        let mut asked = Vec::new();
+        let mut refused: Option<(Halt, Seen)> = None;
+        let mut is_good_once = false;
+        loop {
+            let voice = match (self.voice(beside, &memory, ours, whom).await, refused) {
+                (Ok(voice), _) => voice,
+                // Whatever is wrong with the other nodes, what the leading one shows is an alarm.
+                (Err(why), Some((halt, Seen::Leader))) if !is_about_us(&why) => {
+                    return Ok(Err(behind(halt)));
+                }
+                (Err(why), _) => return Err(why),
+            };
+            asked.push(voice.from);
+            whom = Whom::Others(asked.clone());
+            match (voice.looked, refused) {
+                (Err(Halt::Refused(_)), Some((halt, _))) => return Ok(Err(behind(halt))),
+                (Err(halt @ Halt::Refused(_)), None) => refused = Some((halt, voice.seen)),
+                (Ok(_), Some((_, Seen::Leader))) if !is_good_once => is_good_once = true,
+                (Ok((after, accepted)), _) => {
+                    self.keep(beside.space, &memory, after).await?;
+                    return Ok(Ok(accepted));
+                }
+                (Err(halt @ Halt::Unsure(_)), None) => return Ok(Err(halt)),
+                (Err(Halt::Unsure(_)), Some((halt, _)))
+                    if asked.len() >= self.limits.attempts as usize =>
+                {
+                    return Ok(Err(behind(halt)));
+                }
+                // It cannot say anything about the head, so it does not count.
+                (Err(Halt::Unsure(_)), Some(_)) => {}
             }
         }
-        Ok(looked.map_err(|halt| match halt {
-            // The entry that it names is missing. Nothing that was shown is false.
-            Halt::Refused(Refusal::Entry(log::Refusal::Behind { shown, named })) => {
-                Halt::Unsure(Unsure::Behind { shown, named })
-            }
-            halt => halt,
-        }))
+    }
+
+    /// What one node says about the head, measured and not written down.
+    async fn voice<H: History>(
+        &self,
+        beside: Beside<'_, H>,
+        memory: &Memory,
+        ours: Option<&Ours>,
+        whom: Whom,
+    ) -> Result<Voice, NotDone> {
+        let (shown, seen, from) = self.head_get(beside.space, memory, whom).await?;
+        Ok(Voice {
+            from,
+            seen,
+            looked: self.measured(beside, memory, &shown, ours).await?,
+        })
     }
 
     /// Goes the five steps of this file, and writes nothing down before all of them are good.
@@ -299,11 +346,35 @@ impl Client {
         &self,
         beside: Beside<'_, H>,
         memory: &Memory,
-        shown: Shown,
+        shown: &Shown,
         ours: Option<&Ours>,
-    ) -> Result<Result<Accepted, Halt>, NotDone> {
+    ) -> Result<Looked, NotDone> {
+        Ok(match self.measured(beside, memory, shown, ours).await? {
+            Ok((after, accepted)) => {
+                self.keep(beside.space, memory, after).await?;
+                Ok(accepted)
+            }
+            Err(halt) => Err(halt),
+        })
+    }
+
+    async fn keep(&self, space: SpaceId, before: &Memory, after: Memory) -> Result<(), NotDone> {
+        if after == *before {
+            return Ok(());
+        }
+        self.remember(space, after).await
+    }
+
+    /// The first three steps, with the notices of earlier restores when they are needed.
+    async fn measured<H: History>(
+        &self,
+        beside: Beside<'_, H>,
+        memory: &Memory,
+        shown: &Shown,
+        ours: Option<&Ours>,
+    ) -> Result<Measured, NotDone> {
         let earlier = match beside.restore {
-            Some(newest) if needs_earlier_restores(newest, memory, &shown, ours) => {
+            Some(newest) if needs_earlier_restores(newest, memory, shown, ours) => {
                 self.earlier_restores(beside.space, newest).await?
             }
             Some(_) | None => Vec::new(),
@@ -315,15 +386,7 @@ impl Client {
             restores: &restores,
             history: beside.history,
         };
-        let patience = self.limits.answer;
-        let (after, accepted) = match weigh(beside, memory, &shown, ours, patience).await {
-            Ok(good) => good,
-            Err(halt) => return Ok(Err(halt)),
-        };
-        if after != *memory {
-            self.remember(beside.space, after).await?;
-        }
-        Ok(Ok(accepted))
+        Ok(weigh(beside, memory, shown, ours, self.limits.answer).await)
     }
 
     /// The notices of the restores before the newest one. The numbers go through all restores of the
@@ -433,7 +496,7 @@ impl Client {
             )) => {
                 let shown = shown(head, body)?;
                 let looked = self
-                    .accept(beside, &memory, shown, Some(&mine.ours))
+                    .accept(beside, &memory, &shown, Some(&mine.ours))
                     .await
                     .map_err(|why| after_lost(attempts, why))?;
                 Ok(Sent::Other(looked))
@@ -587,11 +650,7 @@ impl Client {
     }
 
     /// The step for the caller, out of what came of a look. The caller has the turn of the space.
-    async fn step(
-        &self,
-        space: SpaceId,
-        looked: Result<Accepted, Halt>,
-    ) -> Result<HeadStep, NotDone> {
+    async fn step(&self, space: SpaceId, looked: Looked) -> Result<HeadStep, NotDone> {
         let accepted = match looked {
             Ok(accepted) => accepted,
             Err(halt) => return Ok(halt.into()),
@@ -600,7 +659,7 @@ impl Client {
             // A device that has nothing in this space has nothing to make good.
             self.heal(space, epoch).await?;
         }
-        Ok(step(accepted))
+        Ok(step(*accepted))
     }
 }
 
@@ -949,7 +1008,7 @@ async fn weigh<H: History>(
     shown: &Shown,
     ours: Option<&Ours>,
     patience: Duration,
-) -> Result<(Memory, Accepted), Halt> {
+) -> Measured {
     let Beside { space, restore, .. } = beside;
     let memory = &memory.settled(ours);
     let mut weighed = memory.weigh(shown, restore, space);
@@ -973,7 +1032,7 @@ async fn weigh<H: History>(
             arrived: None,
             under_way: memory.under_way(ours),
         };
-        return Ok((memory.after(weighed, None), accepted));
+        return Ok((memory.after(weighed, None), Box::new(accepted)));
     };
     // When the note and the entry are both against it, the note is the better reason: it is what
     // this device knows by itself.
@@ -1078,7 +1137,23 @@ async fn weigh<H: History>(
     if let (Some(entry), Some(Ours::At(_))) = (&accepted.arrived, &accepted.ours) {
         after = after.told(entry);
     }
-    Ok((after, accepted))
+    Ok((after, Box::new(accepted)))
+}
+
+/// Whether this device is the reason, and not the storage.
+fn is_about_us(why: &NotDone) -> bool {
+    matches!(why, NotDone::Stopped | NotDone::Disk(_))
+}
+
+/// When the entry that the member list names is missing, nothing that was shown is false. It is only
+/// old.
+fn behind(halt: Halt) -> Halt {
+    match halt {
+        Halt::Refused(Refusal::Entry(log::Refusal::Behind { shown, named })) => {
+            Halt::Unsure(Unsure::Behind { shown, named })
+        }
+        halt => halt,
+    }
 }
 
 /// What the caller hears when the head cannot be looked at after a `head_set`. "No node" alone would

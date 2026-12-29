@@ -17,13 +17,13 @@ use crate::{
 };
 
 /// Who may answer a question.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Whom {
     Anybody,
     Leader,
     Only(NodeId),
-    /// Any but this one, and the leading one first.
-    Other(NodeId),
+    /// Any but these, and the leading one first.
+    Others(Vec<NodeId>),
 }
 
 #[derive(Default)]
@@ -94,9 +94,9 @@ impl Nodes {
     pub(crate) fn tour(&self, whom: Whom, rng: &mut dyn Rng) -> Result<Tour, NoLink> {
         let known = held(&self.known);
         let mut order = self.all(&known);
-        match whom {
-            Whom::Only(id) => order.retain(|node| node.id == id),
-            Whom::Other(id) => order.retain(|node| node.id != id),
+        match &whom {
+            Whom::Only(id) => order.retain(|node| node.id == *id),
+            Whom::Others(ids) => order.retain(|node| !ids.contains(&node.id)),
             Whom::Anybody | Whom::Leader => {}
         }
         // Everybody begins somewhere else, so that a storage whose first node is slow is not slow
@@ -112,7 +112,7 @@ impl Nodes {
         order.rotate_left(turn.unwrap_or(0));
         let good = known.good.map(|node| node.id);
         let first = match whom {
-            Whom::Leader | Whom::Other(_) => known.leader.or(good),
+            Whom::Leader | Whom::Others(_) => known.leader.or(good),
             Whom::Anybody | Whom::Only(_) => good,
         };
         // `false` sorts before `true`, and the others keep their order. Of two addresses of a node the
@@ -136,7 +136,7 @@ impl Nodes {
                     Some(_) | None => tour.go_to_another(),
                 }
             }
-            At::AfterNewMap => *tour = self.tour(tour.whom, rng)?,
+            At::AfterNewMap => *tour = self.tour(tour.whom.clone(), rng)?,
         }
         Ok(())
     }
