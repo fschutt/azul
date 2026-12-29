@@ -98,7 +98,7 @@ pub mod watch;
 pub use access::SpaceAccess;
 pub use cas::{CasOutcome, HeadRegister, ResumeRefusal};
 pub use compact::{CompactRefusal, Freed, PackCovers};
-pub use guard::{baseline, judge, Seen, Served, Standing};
+pub use guard::{baseline, judge, judge_none, NoHead, Seen, Served, Standing};
 pub use head::{
     HeadLimits, HeadRecord, HeadValue, LockTerm, Writer, HEAD_MAX, HEAD_RECORD_OVERHEAD,
     MAX_HISTORY_BYTES, MAX_VERSIONS,
