@@ -16,7 +16,7 @@
 
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::Path,
     process::ExitCode,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -32,6 +32,7 @@ use azul_app_release::{
     text,
 };
 use azul_crypto::{registry::SUITE_STRONG_1024, sig::VerifyKeys};
+use azul_storage::scratch::Scratch;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -260,11 +261,11 @@ fn check(
                 continue;
             }
             for file in &release.files {
-                let into: PathBuf = std::env::temp_dir().join(format!(
-                    "azlin-release-check-{}-{files}",
-                    std::process::id()
-                ));
-                let laid_out = package::lay_out(&folder.join(&file.name), file, &into);
+                let into = Scratch::new("release-check")
+                    .keep(&format!("{}-{files}", std::process::id()))
+                    .map_err(|e| Failure::Refused(format!("no folder to unpack into: {e}")))?;
+                let laid_out =
+                    package::lay_out(&folder.join(&file.name), file, &into.join("files"));
                 // collapse-ok: the folder is this program's own, made a line above
                 let _ = std::fs::remove_dir_all(&into);
                 laid_out?;

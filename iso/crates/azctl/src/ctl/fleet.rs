@@ -925,11 +925,9 @@ pub fn flash(
     let mut copy_image = tools::command(Program::Scp, copy)?;
     let mut copy_toml = tools::command(Program::Scp, copy)?;
     let mut provision = tools::command(Program::Ssh, run)?;
-    let known = std::env::temp_dir().join(format!(
-        "azlin-rescue-{ip}-{}.known_hosts",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&known);
+    // a new folder with a random name, removed when this function returns: another user of the computer cannot put a list of hosts there
+    let folder = tempfile::Builder::new().prefix("azlin-rescue-").tempdir()?;
+    let known = folder.path().join("known_hosts");
     let pinned = !host_keys.is_empty();
     if pinned {
         std::fs::write(&known, known_hosts_text(ip, host_keys))?;
@@ -976,7 +974,6 @@ pub fn flash(
         let seen = fingerprints(&seen);
         match unpinned_key(&seen, host_key) {
             Err(why) => {
-                let _ = std::fs::remove_file(&known);
                 return Err(out::err(
                     out::REFUSED,
                     format!("the rescue system on {ip}: {why}"),
@@ -992,7 +989,6 @@ pub fn flash(
                     seen.join(", ")
                 );
                 if !confirm(&asked, false)? {
-                    let _ = std::fs::remove_file(&known);
                     return Err(out::err(
                         out::REFUSED,
                         format!("the rescue system on {ip} shows a host key you did not confirm: node.toml stayed here (only the public disk image went over)"),
@@ -1034,7 +1030,6 @@ pub fn flash(
         echo: true,
     };
     let ran = tools::run_fed(&mut provision, Program::Ssh, run, PROVISION, feed);
-    let _ = std::fs::remove_file(&known);
     let done = ran?.finished(Program::Ssh, "(the provisioning script)", PROVISION)?;
     anyhow::ensure!(done.status.success(), "provisioning script failed{why}");
     Ok(unverified)

@@ -23,7 +23,7 @@ fn every_scene_of_the_list_can_be_shown_and_a_made_up_one_cannot() {
 fn a_scene_never_writes_to_the_folder_of_the_user() {
     let mut ws = window();
     scene(&mut ws, "overview").expect("a scene");
-    assert!(ws.dir.to_string_lossy().contains("azworkspace-scene-"));
+    assert!(ws.dir.to_string_lossy().contains("workspace-scene"));
 }
 
 #[test]

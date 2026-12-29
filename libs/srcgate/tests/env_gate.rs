@@ -273,22 +273,16 @@ static W3: &[Allow] = &[
         "registered_file: where AzDrive registers its picker is where `dirs` says the config folder is, a platform lookup of the OS (no variable of ours)",
     ),
     Allow::exactly(
-        "layout/src/dialogs/report_problem.rs",
-        DIR,
-        1,
-        "report_dir: the disk fallback of a problem report in a build without the updater is the system's temp folder (`env::temp_dir`)",
-    ),
-    Allow::exactly(
         "layout/src/file.rs",
         DIR,
         20,
         "FilePath::get_*_dir, get_temp_dir and get_current_dir are the C-ABI functions that ask the OS (`dirs`, `std::env`): no context, the platform facade of the crate",
     ),
     Allow::exactly(
-        "layout/src/telemetry/mod.rs",
+        "layout/src/own_folder.rs",
         DIR,
         1,
-        "the panic hook writes the crash dump to the system's temp folder (`env::temp_dir`) for the reporter process it respawns",
+        "NewFolder::in_temp: the one place of the library that makes a name in the system's temp folder, a random one that only this user can open",
     ),
     Allow::exactly(
         "layout/src/tray_icon.rs",
@@ -307,12 +301,6 @@ static W3: &[Allow] = &[
         NAME,
         2,
         "the update facade: InstallKind::detect and detect_for (SNAP) and draw_rollout_bucket (AZ_UPDATE_BUCKET) are the context-free functions of the C API (api.json InstallKind and ReleaseInfo); the app's own update flows take both from AppEnv",
-    ),
-    Allow::exactly(
-        "layout/src/updater.rs",
-        DIR,
-        1,
-        "default_state_dir: the update state falls back to the system's temp folder (`env::temp_dir`) where the user's data folder is not set",
     ),
     Allow::exactly(
         "layout/src/updater.rs",
@@ -525,16 +513,8 @@ static W4: &[Allow] = &[
     ),
 ];
 /// W5: dll linux shell and extras. Everything is wired through `PlatformEnv`, `LinuxSettings`
-/// and `ExtraSettings` (settings files, one place that names the variables) except the OS
-/// facade below.
-static W5: &[Allow] = &[Allow::exactly(
-    "dll/src/desktop/extra/sqlite/mod.rs",
-    DIR,
-    1,
-    "platform facade: the OS temp directory (`std::env::temp_dir`: TMPDIR on Unix, \
-     GetTempPath on Windows) is the last fallback of the local database's folder; it has no \
-     snapshot twin because the OS decides it",
-)];
+/// and `ExtraSettings` (settings files, one place that names the variables).
+static W5: &[Allow] = &[];
 /// W6: tools: doc and the web-lift transpiler (`dll/src/web`).
 static W6: &[Allow] = &[
     Allow::exactly(
@@ -681,13 +661,6 @@ static W7: &[Allow] = &[
     ),
     // The platform's temporary directory is a lookup the OS owns (TMPDIR, GetTempPath, the
     // per-user directory of macOS): a facade, as `layout/src/file.rs` is for the user folders.
-    Allow::exactly(
-        "dll/src/e2e_web_runner.rs",
-        DIR,
-        1,
-        "std::env::temp_dir: where the embedded web harness is extracted (the platform's temporary \
-         directory, which the OS owns)",
-    ),
     Allow::exactly(
         "dll/src/desktop/notifications/apple.rs",
         DIR,

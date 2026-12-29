@@ -57,16 +57,17 @@ pub struct WebLiftSettings {
     /// `AZ_LIFT_JOBS`: worker threads of the transitive lift (at least 1), `None` = by the cores.
     pub lift_jobs: Option<usize>,
     // ---- scratch and caches ----
-    /// The directory scratch files and the default lift cache go to: the platform's answer in the
+    /// The directory the scratch folder is made in, under a random name: the platform's answer in the
     /// process ([`WebLiftSettings::from_process`]), `TMPDIR` or `/tmp` from a lookup.
     pub temp_dir: PathBuf,
     /// `AZ_REMILL_KEEP_SCRATCH`: keep the per-function IR and objects after the transpiler drops.
     pub keep_scratch: bool,
     /// `AZ_LIFT_CACHE`: opt in to the on-disk lift caches.
     pub lift_cache: bool,
-    /// `AZ_NO_LIFT_CACHE`: no object cache even with `AZ_LIFT_CACHE`.
+    /// `AZ_NO_LIFT_CACHE`: no cache even with `AZ_LIFT_CACHE`.
     pub no_lift_cache: bool,
-    /// `AZ_LIFT_CACHE_DIR`: the cache root instead of `<temp_dir>/az-lift-cache` (not when empty).
+    /// `AZ_LIFT_CACHE_DIR`: the cache root (not when empty) instead of `azul-lift` in the cache
+    /// folder of the user.
     pub lift_cache_dir: Option<PathBuf>,
     /// `AZ_RELOC_VERIFY`: lift fresh as well and compare with a cache translation.
     pub reloc_verify: bool,
