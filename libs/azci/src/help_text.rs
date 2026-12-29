@@ -1407,8 +1407,8 @@ pub static COMMANDS: &[Cmd] = &[
             "azci native setup --print --user NAME",
             "azci native allow macos",
             "azci native allow macos --busy-load X --free-memory PERCENT",
-            "azci native allow macos --may-read-my-passwords OWNER/NAME",
-            "azci native forbid macos --may-read-my-passwords OWNER/NAME",
+            "azci native allow macos --run-as-me OWNER/NAME",
+            "azci native forbid macos --run-as-me OWNER/NAME",
             "azci native forbid macos",
         ],
         examples: &[
@@ -1422,7 +1422,7 @@ pub static COMMANDS: &[Cmd] = &[
         flags: &[
             ("--busy-load", "X", "with allow macos: the load above which the Mac refuses a step"),
             ("--free-memory", "PERCENT", "with allow macos: the free memory under which the Mac refuses a step"),
-            ("--may-read-my-passwords", "OWNER/NAME", "with allow macos: the steps of this repository run without a user of their own; only the sandbox keeps them from your files and passwords"),
+            ("--run-as-me", "OWNER/NAME", "with allow macos: the jobs of this repository run as you, and only the macOS sandbox keeps them from your files"),
             ("--print", "", "with setup: print the lines for you to run, and what this node holds"),
             ("--undo", "", "with box: take back what azci changed, the last change first"),
             ("--user", "NAME", "with setup: the user the lines make (azci-node)"),

@@ -25,6 +25,14 @@ fn a_job_of_somebody_else_needs_a_user_of_its_own() {
 }
 
 #[test]
+fn a_job_that_runs_as_the_person_says_so_in_its_first_line() {
+    let (_, gaps) = user_for(Sender::Own(Yes::Said), Err(mac_user::Lack::NoAccount), 501).unwrap();
+    assert_eq!(gaps[0].of_this_job(), "This job runs as you. Only the macOS sandbox keeps it from your files.");
+    let (_, gaps) = user_for(Sender::Own(Yes::Said), Ok(account()), 501).unwrap();
+    assert!(gaps.iter().all(|gap| gap.of_this_job().starts_with("this job has no ")), "{gaps:?}");
+}
+
+#[test]
 fn other_systems_and_intel_run_nothing() {
     match may_start() {
         Ok(_) => assert!(cfg!(all(target_os = "macos", target_arch = "aarch64"))),

@@ -38,7 +38,7 @@ const STEP_LIMIT: Duration = Duration::from_secs(6 * 3600);
 /// The one runner type there is.
 const MACOS: &str = "macos";
 /// The flag by which the person lets the jobs of one repository run without a user of their own. It names what they can do then.
-pub const MAY_READ: &str = "--may-read-my-passwords";
+pub const RUN_AS_ME: &str = "--run-as-me";
 
 /// A step waits while the load per CPU is above this ...
 const BUSY_LOAD: f64 = 0.8;
@@ -164,30 +164,30 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             native_linux::write(&store.root, &list)?;
             crate::say(&format!("{name} is off the list of this node"));
         }
-        ["allow", MACOS, MAY_READ, repo] => {
+        ["allow", MACOS, RUN_AS_ME, repo] => {
             // an agent does not say yes for the person
             if crate::agent::strict_caller().is_agent() {
-                return Err(format!("{MAY_READ} is a yes of the person at this Mac: type it in a terminal"));
+                return Err(format!("{RUN_AS_ME} is a yes of the person at this Mac: type it in a terminal"));
             }
             let (mut list, why) = native_linux::read(&store.root);
             if let Some(why) = why {
                 return Err(format!("the list of this node is refused: {why}"));
             }
             let repo = native_linux::repo_name(repo).ok_or("a repository is named OWNER/NAME")?;
-            list.may_read.insert(repo.clone());
+            list.run_as_me.insert(repo.clone());
             native_linux::write(&store.root, &list)?;
-            crate::say(&format!("@macos steps of {repo} run without a user of their own: only the sandbox keeps them from your files and from the passwords in your other programs"));
+            crate::say(&format!("the jobs of {repo} run as you on this Mac. Only the macOS sandbox keeps them from your files."));
             if list.macos.is_none() {
                 crate::say("this machine runs no @macos steps yet: azci native allow macos");
             }
         }
-        ["forbid", MACOS, MAY_READ, repo] => {
+        ["forbid", MACOS, RUN_AS_ME, repo] => {
             let (mut list, why) = native_linux::read(&store.root);
             if let Some(why) = why {
                 return Err(format!("the list of this node is refused: {why}"));
             }
             let repo = native_linux::repo_name(repo).ok_or("a repository is named OWNER/NAME")?;
-            list.may_read.remove(&repo);
+            list.run_as_me.remove(&repo);
             native_linux::write(&store.root, &list)?;
             crate::say(&format!("@macos steps of {repo} run only with a user of their own"));
         }
@@ -217,7 +217,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
         ["forbid", MACOS] => {
             let (mut list, _) = native_linux::read(&store.root);
             list.macos = None;
-            list.may_read.clear();
+            list.run_as_me.clear();
             native_linux::write(&store.root, &list)?;
             crate::say("this machine runs no @macos steps");
         }
@@ -367,7 +367,7 @@ pub fn run(
 /// Whether the person let the jobs of this repository run without a user of their own.
 pub fn said_for(list: &native_linux::List, repo: Option<&str>) -> Yes {
     match repo.and_then(native_linux::repo_name) {
-        Some(repo) if list.may_read.contains(&repo) => Yes::Said,
+        Some(repo) if list.run_as_me.contains(&repo) => Yes::Said,
         Some(_) | None => Yes::NotSaid,
     }
 }
@@ -387,8 +387,8 @@ pub fn lines_of_lane(list: &native_linux::List) -> Vec<String> {
         Ok(gaps) => {
             let mut lines: Vec<String> = gaps.iter().map(|gap| format!("  less than on Linux: {gap}")).collect();
             if gaps.iter().any(|gap| matches!(gap, mac_box::Gap::NoUser(_))) {
-                let said = if list.may_read.is_empty() { "none".to_string() } else { list.may_read.iter().cloned().collect::<Vec<_>>().join(", ") };
-                lines.push(format!("  so it runs only the steps of these repositories: {said}"));
+                let said = if list.run_as_me.is_empty() { "none".to_string() } else { list.run_as_me.iter().cloned().collect::<Vec<_>>().join(", ") };
+                lines.push(format!("  so it runs only the jobs of these repositories, as you: {said}"));
             }
             lines
         }

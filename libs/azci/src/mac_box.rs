@@ -120,6 +120,16 @@ pub enum Gap {
     NoShare,
 }
 
+impl Gap {
+    /// The line that each job begins with.
+    pub fn of_this_job(&self) -> String {
+        match self {
+            Gap::NoUser(_) => "This job runs as you. Only the macOS sandbox keeps it from your files.".to_string(),
+            Gap::NoMachine | Gap::NoPs | Gap::NoShare => format!("this job has {self}"),
+        }
+    }
+}
+
 impl fmt::Display for Gap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -325,7 +335,7 @@ impl Stand {
             }
         }
         for gap in &gaps {
-            say(&format!("this job has {gap}"));
+            say(&gap.of_this_job());
         }
         let base = match &user {
             User::Separate(user) => user.place.clone(),

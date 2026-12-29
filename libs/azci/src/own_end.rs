@@ -369,7 +369,7 @@ impl fmt::Display for NoBox {
             NoBox::NoYes(lack) => write!(
                 f,
                 "without a user of its own only the sandbox keeps the job from your files and from the passwords in your other programs, and {lack}. To run it all the same: azci native allow macos {} OWNER/NAME",
-                crate::native::MAY_READ
+                crate::native::RUN_AS_ME
             ),
             NoBox::AzciHolds { variable } => write!(f, "only the sandbox would keep the job from {variable} in the environment of this azci: start azci without it"),
             NoBox::Test => write!(f, "{CLOSED} the program of a test makes none"),

@@ -163,11 +163,11 @@ impl Entry {
 pub struct List {
     pub macos: Option<Allowed>,
     pub linux: Vec<Entry>,
-    /// The repositories whose `@macos` steps run without a user of their own (`azci native allow macos --may-read-my-passwords`).
-    pub may_read: BTreeSet<String>,
+    /// The repositories whose `@macos` steps run as the person when this Mac has no user for jobs (`azci native allow macos --run-as-me`).
+    pub run_as_me: BTreeSet<String>,
 }
 
-static MAY_READ: &str = "macos-may-read-passwords ";
+static RUN_AS_ME: &str = "macos-run-as-me ";
 
 /// `owner/name` in small letters, when it is a name of a repository.
 pub fn repo_name(text: &str) -> Option<String> {
@@ -183,7 +183,7 @@ impl List {
             linux.retain(|known| known.name != entry.name);
             linux.push(entry);
         }
-        List { macos: Allowed::parse(text), linux, may_read: text.lines().filter_map(|line| repo_name(line.strip_prefix(MAY_READ)?)).collect() }
+        List { macos: Allowed::parse(text), linux, run_as_me: text.lines().filter_map(|line| repo_name(line.strip_prefix(RUN_AS_ME)?)).collect() }
     }
 
     pub fn to_text(&self) -> String {
@@ -192,8 +192,8 @@ impl List {
             text.push_str(&entry.to_line());
             text.push('\n');
         }
-        for repo in &self.may_read {
-            text.push_str(&format!("{MAY_READ}{repo}\n"));
+        for repo in &self.run_as_me {
+            text.push_str(&format!("{RUN_AS_ME}{repo}\n"));
         }
         text
     }
