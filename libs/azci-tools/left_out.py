@@ -50,7 +50,7 @@ OUT_BY_DAYS = 31
 class Kind(enum.Enum):
     """Why something is left out."""
 
-    REAL_LIMIT = "RealLimit"  # WebAssembly or WASIX cannot do it, whatever we build: machine code made at run time
+    REAL_LIMIT = "RealLimit"  # it cannot work in the engine, whatever we build: machine code made at run time, a window without a screen
     SIZE = "Size"  # it works, and would make the download larger for something few people use
     TIME = "Time"  # it works, and costs a build that nobody has made yet
     ENGINE_GAP = "EngineGap"  # our engine or our C library lacks something today
@@ -383,7 +383,7 @@ def check(tools, folder=HERE, today=None):
 
 def shown(row):
     """The lines that `azci tools show NAME` can print as they are."""
-    words = {Kind.REAL_LIMIT: "cannot work in WebAssembly", Kind.SIZE: "left out for its size", Kind.TIME: "not built yet", Kind.ENGINE_GAP: "our engine lacks something for it",
+    words = {Kind.REAL_LIMIT: "cannot work in the engine", Kind.SIZE: "left out for its size", Kind.TIME: "not built yet", Kind.ENGINE_GAP: "our engine lacks something for it",
              Kind.NOT_TRIED: "not tried yet"}
     for e in row.get("left_out", []):
         waits = f", waits for {e['waits_for']}" if e["waits_for"] else ""

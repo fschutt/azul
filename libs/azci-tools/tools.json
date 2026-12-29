@@ -970,7 +970,25 @@
           "import bz2, ctypes, curses, decimal, hashlib, json, lzma, sqlite3, ssl, threading, zlib; from xml.parsers import expat; print('ok', 6 * 7, ssl.OPENSSL_VERSION.split()[1], sqlite3.sqlite_version, expat.EXPAT_VERSION)"
         ],
         "expect": "ok 42 3.5.10 3.55.0 expat_2.11.0"
-      }
+      },
+      "left_out": [
+        {"what": "pip inside the program: `python -m ensurepip` finds no wheel", "setting": ["--without-ensurepip"], "kind": "Size", "since": "2026-12-23", "waits_for": null},
+        {"what": "the package `test` of the standard library", "setting": ["--disable-test-modules"], "kind": "Size", "since": "2026-12-23", "waits_for": null},
+        {"what": "os.fork, os.forkpty and the start method fork of multiprocessing; subprocess works", "setting": ["ac_cv_func_fork=no", "ac_cv_func_fork1=no", "ac_cv_func_forkpty=no"], "kind": "EngineGap", "since": "2026-12-23", "waits_for": "0065-fork-also-in-a-program-with-exceptions-engine-only.patch", "why": "the recipe is older than fork beside exceptions", "out_by": {"day": "2027-01-25", "who": "ENGINE"}},
+        {"what": "pty.openpty and a terminal for a child process", "setting": ["ac_cv_file__dev_ptmx=no", "ac_cv_file__dev_ptc=no"], "kind": "EngineGap", "since": "2026-12-23", "waits_for": "case:pseudo-terminal"},
+        {"what": "os.memfd_create", "setting": ["ac_cv_func_memfd_create=no"], "kind": "EngineGap", "since": "2026-12-23", "waits_for": "case:memfd-create"},
+        {"what": "os.eventfd", "setting": ["ac_cv_func_eventfd=no"], "kind": "Time", "since": "2026-12-23", "waits_for": null, "why": "it works on the engine since 2026-12-28, the next build of Python can take it in"},
+        {"what": "a stack of its own for a signal handler: faulthandler says less about a stack overflow", "setting": ["ac_cv_func_sigaltstack=no"], "kind": "EngineGap", "since": "2026-12-23", "waits_for": "case:signal-stack"},
+        {"what": "os.execve and os.posix_spawn of an open file (a number in place of a path)", "setting": ["ac_cv_func_fexecve=no"], "kind": "EngineGap", "since": "2026-12-23", "waits_for": "case:run-an-open-file"},
+        {"what": "os.getloadavg", "setting": ["ac_cv_func_getloadavg=no"], "kind": "EngineGap", "since": "2026-12-23", "waits_for": "case:load-average"},
+        {"what": "raw network packets: socket.AF_PACKET", "setting": ["ac_cv_header_netpacket_packet_h=no"], "kind": "RealLimit", "since": "2026-12-23", "waits_for": null, "why": "a job has no network card of its own, and only the door reaches a server"},
+        {"what": "the module resource: limits of a process, and its use of time and memory", "setting": ["py_cv_module_resource=n/a"], "kind": "EngineGap", "since": "2026-12-23", "waits_for": "case:process-limits"},
+        {"what": "the module syslog", "setting": ["py_cv_module_syslog=n/a"], "kind": "Time", "since": "2026-12-23", "waits_for": null, "why": "the call works; nobody reads the log of a job"},
+        {"what": "dbm.ndbm and dbm.gnu; dbm.sqlite3 and dbm.dumb work", "setting": ["py_cv_module__dbm=n/a", "py_cv_module__gdbm=n/a"], "kind": "Size", "since": "2026-12-23", "waits_for": null},
+        {"what": "windows with tkinter", "setting": ["py_cv_module__tkinter=n/a"], "kind": "RealLimit", "since": "2026-12-23", "waits_for": null, "why": "there is no screen in a job, so a program with windows has nothing to draw on"},
+        {"what": "several interpreters in one program: concurrent.interpreters and InterpreterPoolExecutor", "setting": ["py_cv_module__interpreters=n/a", "py_cv_module__interpchannels=n/a", "py_cv_module__interpqueues=n/a"], "kind": "NotTried", "since": "2026-12-23", "waits_for": null},
+        {"what": "elliptic curves and AES with the assembler of OpenSSL: hashlib and ssl are slower than natively", "setting": ["no-asm"], "kind": "RealLimit", "since": "2026-12-23", "waits_for": null, "why": "the assembler files are for x86 and ARM"}
+      ]
     },
     {
       "name": "azci-bash",
@@ -1152,7 +1170,11 @@
           "--version"
         ],
         "expect": "grep (GNU grep) 3.12"
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "the fast path of -P: a pattern is run by the interpreter of PCRE2", "setting": ["--disable-jit"], "kind": "RealLimit", "since": "2026-12-22", "waits_for": null, "why": "a program of WebAssembly cannot make machine code while it runs; the same work is done by the interpreter, only slower"}
+      ]
     },
     {
       "name": "sed",
@@ -1205,7 +1227,11 @@
           "--version"
         ],
         "expect": "sed (GNU sed) 4.10"
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "access lists and SELinux labels of a file that -i writes anew", "setting": ["--disable-acl", "--without-selinux"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "case:file-attributes"}
+      ]
     },
     {
       "name": "tar",
@@ -1259,7 +1285,11 @@
           "--version"
         ],
         "expect": "tar (GNU tar) 1.35"
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "--acls, --selinux and --xattrs", "setting": ["--without-posix-acls", "--without-selinux", "--without-xattrs"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "case:file-attributes"}
+      ]
     },
     {
       "name": "node",
@@ -1741,7 +1771,12 @@
           "--version"
         ],
         "expect": "rustc 1.100.1 (20ddd0171 2026-11-25)"
-      }
+      },
+      "left_out": [
+        {"what": "programs for Linux, macOS and Windows: this rustc writes WebAssembly only (rustc-cross writes x86-64)", "setting": ["RUSTC_LLVM_ONLY_TARGETS=webassembly", "targets = \"WebAssembly;X86\""], "kind": "Time", "since": "2026-12-22", "waits_for": null},
+        {"what": "rustdoc and miri; clippy and rustfmt come from steps of their own", "setting": ["extended = false", "tools = []"], "kind": "Time", "since": "2026-12-22", "waits_for": null},
+        {"what": "llvm-tools (llvm-profdata, llvm-cov, rust-objcopy) and llvm-bitcode-linker", "setting": ["llvm-tools = false", "llvm-bitcode-linker = false"], "kind": "Time", "since": "2026-12-22", "waits_for": null}
+      ]
     },
     {
       "name": "cargo",
@@ -1887,7 +1922,10 @@
           "--version"
         ],
         "expect": "cargo 1.100.1 (3acc79c0c 2026-11-05)"
-      }
+      },
+      "left_out": [
+        {"what": "dependencies from git, and `cargo package` of a crate that lies in a git repository on a server", "setting": ["--no-default-features", "rust-toolchain/cargo/0001-cargo-on-wasi.patch"], "kind": "Time", "since": "2026-12-22", "waits_for": null, "why": "cargo has no libcurl and no libssh2 here; crates of a registry come through the proxy of the host"}
+      ]
     },
     {
       "name": "clang",
@@ -1966,7 +2004,11 @@
           "--version"
         ],
         "expect": "find (GNU findutils) 4.11.0"
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "-context, the SELinux label of a file", "setting": ["--without-selinux"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "case:file-attributes"}
+      ]
     },
     {
       "name": "git",
@@ -2065,7 +2107,17 @@
         ],
         "expect": "tools.json",
         "mount_source": true
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["NO_GETTEXT=1"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "all commands in Perl: git send-email, git svn, git cvsimport, git instaweb", "setting": ["NO_PERL=1"], "kind": "Time", "since": "2026-12-22", "waits_for": "row:perl", "why": "the row perl works; git has to find it", "out_by": {"day": "2027-01-15", "who": "TOOLROWS"}},
+        {"what": "git p4, work with a Perforce server", "setting": ["NO_PYTHON=1"], "kind": "Time", "since": "2026-12-22", "waits_for": null},
+        {"what": "git gui and gitk", "setting": ["NO_TCLTK=1"], "kind": "RealLimit", "since": "2026-12-22", "waits_for": null, "why": "there is no screen in a job, so a program with windows has nothing to draw on"},
+        {"what": "gitweb, the web pages of a repository", "setting": ["NO_GITWEB=1"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "push over plain WebDAV (http-push); push over https to a git server works", "setting": ["NO_EXPAT=1"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "the fast path of `git grep -P`", "setting": ["--disable-jit"], "kind": "RealLimit", "since": "2026-12-22", "waits_for": null, "why": "a program of WebAssembly cannot make machine code while it runs; the same work is done by the interpreter, only slower"},
+        {"what": "clone, fetch and push over ssh", "setting": ["not given: --with-ssh"], "kind": "Time", "since": "2026-12-22", "waits_for": "row:openssh", "why": "git starts the program ssh for it, and the store has none"}
+      ]
     },
     {
       "name": "curl",
@@ -2134,7 +2186,17 @@
           "--version"
         ],
         "expect": "HTTP2"
-      }
+      },
+      "left_out": [
+        {"what": "ldap:// and ldaps:// addresses", "setting": ["--disable-ldap"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "the text of `curl --manual`", "setting": ["--disable-manual"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "the list of public suffixes: a cookie for all of .co.uk is not refused", "setting": ["--without-libpsl"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "downloads compressed with brotli or zstd (--compressed asks for gzip only)", "setting": ["--without-brotli", "--without-zstd"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "host names with letters outside ASCII, as in https://bücher.example (write the xn-- form)", "setting": ["--without-libidn2"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "rtmp:// addresses", "setting": ["--without-librtmp"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "scp:// and sftp:// addresses", "setting": ["--without-libssh2"], "kind": "Time", "since": "2026-12-22", "waits_for": null},
+        {"what": "HTTP/3 (--http3)", "setting": ["not given: --with-ngtcp2"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "case:socket-control-messages"}
+      ]
     },
     {
       "name": "jq",
@@ -2266,7 +2328,10 @@
     {
       "name": "wasix-bash",
       "get": "no",
-      "why": "Withdrawn on 2026-12-21 (list 2026122103): it hides a failure before the last command of a pipeline (pipefail and PIPESTATUS have no effect). The row azci-bash 1.0.26 is the same source with the fix."
+      "why": "Withdrawn on 2026-12-21 (list 2026122103): it hides a failure before the last command of a pipeline (pipefail and PIPESTATUS have no effect). The row azci-bash 1.0.26 is the same source with the fix.",
+      "left_out": [
+        {"what": "the whole package: azci-bash is the same shell with its fault mended", "setting": ["get: no"], "kind": "Time", "since": "2026-12-21", "waits_for": null}
+      ]
     },
     {
       "name": "gzip",
@@ -2424,7 +2489,11 @@
         ],
         "expect": "42 flock ok"
       },
-      "wasixcc_pin": "azlin9"
+      "wasixcc_pin": "azlin9",
+      "left_out": [
+        {"what": "modules with C code from CPAN; those of the release are linked in, and pure Perl works", "setting": ["--no-dynaloader"], "kind": "Time", "since": "2026-12-17", "waits_for": null, "why": "programs load modules at run time in our engine, but this program was built in one piece and has the table of its C functions fixed"},
+        {"what": "`use locale` and POSIX::setlocale: sorting and numbers are those of the locale C", "setting": ["-DNO_LOCALE"], "kind": "Time", "since": "2026-12-17", "waits_for": null, "why": "the C library knows the locales C and C.UTF-8 only"}
+      ]
     },
     {
       "name": "php",
@@ -2622,7 +2691,21 @@
         ],
         "expect": "done",
         "mount_source": true
-      }
+      },
+      "left_out": [
+        {"what": "the JIT of opcache and of PCRE; opcache itself works", "setting": ["--disable-opcache-jit", "--with-pcre-jit=no"], "kind": "RealLimit", "since": "2026-12-19", "waits_for": null, "why": "a program of WebAssembly cannot make machine code while it runs; the same work is done by the interpreter, only slower"},
+        {"what": "php-cgi and phpdbg; the web server is `php -S`, or azproxy", "setting": ["--disable-cgi", "--disable-phpdbg"], "kind": "Size", "since": "2026-12-19", "waits_for": null},
+        {"what": "curl_exec with HTTP/2, brotli, zstd, ldap, scp or sftp, and the cookie list of public suffixes", "setting": ["--without-nghttp2", "--without-brotli", "--without-zstd", "--disable-ldap", "--without-libssh2", "--without-libpsl", "--without-libidn2", "--disable-manual"], "kind": "Size", "since": "2026-12-19", "waits_for": null},
+        {"what": "SQLite3::loadExtension", "setting": ["-DSQLITE_OMIT_LOAD_EXTENSION"], "kind": "Time", "since": "2026-12-19", "waits_for": null, "why": "programs load modules at run time in our engine, but this program was built in one piece and has the table of its C functions fixed"},
+        {"what": "Imagick: TIFF, HEIC, JPEG XL, JPEG 2000, SVG, PDF, RAW, OpenEXR, DjVu, WMF, Ultra HDR and JBIG", "setting": ["--without-tiff", "--without-heic", "--without-jxl", "--without-openjp2", "--without-rsvg", "--without-raw", "--without-openexr", "--without-djvu", "--without-wmf", "--without-uhdr", "--without-jbig", "--without-dps", "--without-gslib", "--without-gvc", "--without-xml", "--without-zip", "--without-bzlib", "--without-lzma"], "kind": "Size", "since": "2026-12-19", "waits_for": null},
+        {"what": "Imagick: colour profiles, text layout for Arabic and Indic scripts, Pango, liquid rescale, Fourier transform and 32-bit float pixels", "setting": ["--without-lcms", "--without-raqm", "--without-pango", "--without-lqr", "--without-fftw", "--disable-hdri", "--without-fontconfig"], "kind": "Size", "since": "2026-12-19", "waits_for": null},
+        {"what": "Imagick: helper programs (Ghostscript, ffmpeg) for further formats", "setting": ["ac_cv_func_execvp=no", "ac_cv_func_fork=no", "ac_cv_func_vfork=no", "--without-modules"], "kind": "Time", "since": "2026-12-19", "waits_for": null, "why": "none of these programs is in the store"},
+        {"what": "Imagick: several threads and the graphics card for one picture", "setting": ["--disable-openmp", "--disable-opencl"], "kind": "Time", "since": "2026-12-19", "waits_for": null},
+        {"what": "the programs magick, convert and identify", "setting": ["--without-utilities", "--without-x", "--without-perl", "--without-magick-plus-plus"], "kind": "Size", "since": "2026-12-19", "waits_for": null},
+        {"what": "ZipArchive with bzip2, xz or zstd inside", "setting": ["-DENABLE_BZIP2=OFF", "-DENABLE_LZMA=OFF", "-DENABLE_ZSTD=OFF"], "kind": "Size", "since": "2026-12-19", "waits_for": null},
+        {"what": "GD: fonts in WOFF2, and the hinting of fonts with HarfBuzz", "setting": ["--with-brotli=no", "--with-bzip2=no", "--with-harfbuzz=no"], "kind": "Size", "since": "2026-12-19", "waits_for": null},
+        {"what": "ICU files read by a formatted stream, and converters loaded as a library", "setting": ["--disable-dyload"], "kind": "Size", "since": "2026-12-19", "waits_for": null}
+      ]
     },
     {
       "name": "sqlite3",
@@ -2673,7 +2756,10 @@
           "-version"
         ],
         "expect": "3.54.1"
-      }
+      },
+      "left_out": [
+        {"what": "the command .load and the function load_extension", "setting": ["-DSQLITE_OMIT_LOAD_EXTENSION"], "kind": "Time", "since": "2026-12-22", "waits_for": null, "why": "programs load modules at run time in our engine, but this program was built in one piece and has the table of its C functions fixed"}
+      ]
     },
     {
       "name": "lua",
@@ -2817,7 +2903,13 @@
           "why": "WASIX has no user database and no getlogin: a ~ in a file name is HOME, or stays"
         }
       ],
-      "wasixcc_pin": "azlin9"
+      "wasixcc_pin": "azlin9",
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "-O and --output-sync: the lines of two recipes that run at the same time stay apart", "setting": ["-DNO_OUTPUT_SYNC"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "file-locks.patch", "why": "it needs a lock between two processes", "out_by": {"day": "2027-01-15", "who": "TOOLROWS"}},
+        {"what": "$(guile ...) in a makefile", "setting": ["--without-guile"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "`load` of a shared object in a makefile", "setting": ["--disable-load"], "kind": "Time", "since": "2026-12-22", "waits_for": null, "why": "programs load modules at run time in our engine, but this program was built in one piece and has the table of its C functions fixed"}
+      ]
     },
     {
       "name": "patch",
@@ -2870,7 +2962,10 @@
           "--version"
         ],
         "expect": "GNU patch 2.8.1"
-      }
+      },
+      "left_out": [
+        {"what": "further attributes of a patched file (security.selinux, user.*) are not kept", "setting": ["--disable-xattr"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "case:file-attributes"}
+      ]
     },
     {
       "name": "diffutils",
@@ -2948,7 +3043,10 @@
           "--version"
         ],
         "expect": "diff (GNU diffutils) 3.12"
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-19", "waits_for": null}
+      ]
     },
     {
       "name": "bzip2",
@@ -3085,7 +3183,10 @@
           "--version"
         ],
         "expect": "xz (XZ Utils) 5.8.5"
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-22", "waits_for": null}
+      ]
     },
     {
       "name": "zip",
@@ -3394,7 +3495,13 @@
           "-a"
         ],
         "expect": "OpenSSL 3.5.10"
-      }
+      },
+      "left_out": [
+        {"what": "the assembler of OpenSSL: AES, SHA and the curves are slower than natively", "setting": ["no-asm"], "kind": "RealLimit", "since": "2026-12-23", "waits_for": null, "why": "the assembler files are for x86 and ARM"},
+        {"what": "DTLS and QUIC: s_client -dtls, s_client -quic", "setting": ["no-dgram", "no-dtls", "no-quic"], "kind": "EngineGap", "since": "2026-12-23", "waits_for": "case:socket-control-messages"},
+        {"what": "memory for keys that is never written to the swap file", "setting": ["no-secure-memory"], "kind": "EngineGap", "since": "2026-12-23", "waits_for": "case:locked-memory"},
+        {"what": "engines and providers from a file: keys in a smart card or an HSM (PKCS#11), and the module legacy.so (RC4, MD4)", "setting": ["no-engine", "no-dso", "no-module"], "kind": "Time", "since": "2026-12-23", "waits_for": null, "why": "programs load modules at run time in our engine, but this program was built in one piece and has the table of its C functions fixed"}
+      ]
     },
     {
       "name": "binutils",
@@ -3497,6 +3604,9 @@
           "upstream": null,
           "why": "gnulib asks for a port of getlocalename_l: WASIX has the C locale only"
         }
+      ],
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-22", "waits_for": null}
       ]
     },
     {
@@ -3609,7 +3719,12 @@
           "--version"
         ],
         "expect": "rsync  version 3.5.2"
-      }
+      },
+      "left_out": [
+        {"what": "-A, -X: access lists and further attributes of files", "setting": ["--disable-acl-support", "--disable-xattr-support"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "case:file-attributes"},
+        {"what": "--compress-choice=zstd or lz4 (zlib works), --checksum-choice=xxh3 (md5 works), fast checksums by OpenSSL", "setting": ["--disable-zstd", "--disable-lz4", "--disable-xxhash", "--disable-openssl"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "--iconv and host names with letters outside ASCII", "setting": ["--disable-iconv", "--disable-idn", "--disable-locale"], "kind": "Size", "since": "2026-12-22", "waits_for": null}
+      ]
     },
     {
       "name": "wget",
@@ -3782,7 +3897,15 @@
           "--version"
         ],
         "expect": "+ssl/openssl"
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-23", "waits_for": null},
+        {"what": "host names with letters outside ASCII, as in https://bücher.example (write the xn-- form)", "setting": ["--disable-iri"], "kind": "Size", "since": "2026-12-23", "waits_for": null},
+        {"what": "--regex-type=pcre; posix works", "setting": ["--disable-pcre", "--disable-pcre2"], "kind": "Size", "since": "2026-12-23", "waits_for": null},
+        {"what": "--input-metalink, --metalink-over-http", "setting": ["--without-metalink"], "kind": "Size", "since": "2026-12-23", "waits_for": null},
+        {"what": "--bind-dns-address, --dns-servers", "setting": ["--without-cares"], "kind": "Size", "since": "2026-12-23", "waits_for": null},
+        {"what": "the list of public suffixes: a cookie for all of .co.uk is not refused", "setting": ["--without-libpsl"], "kind": "Size", "since": "2026-12-23", "waits_for": null}
+      ]
     },
     {
       "name": "tree",
@@ -3909,7 +4032,13 @@
           "why": "Wasmer 7.6.0 gives a pipe no file type in fstat, and gawk refused to read from it: cmd | getline and |& failed"
         }
       ],
-      "wasixcc_pin": "azlin9"
+      "wasixcc_pin": "azlin9",
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "`@load` of an extension (readdir, inplace, filefuncs)", "setting": ["--disable-extensions"], "kind": "Time", "since": "2026-12-22", "waits_for": null, "why": "programs load modules at run time in our engine, but this program was built in one piece and has the table of its C functions fixed"},
+        {"what": "-M, numbers of any size", "setting": ["--disable-mpfr"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "the history and the line editing of `gawk -D`, the debugger", "setting": ["--without-readline"], "kind": "Size", "since": "2026-12-22", "waits_for": null}
+      ]
     },
     {
       "name": "which",
@@ -4156,12 +4285,18 @@
     {
       "name": "miri",
       "get": "no",
-      "why": "Part of the Rust toolchain."
+      "why": "Part of the Rust toolchain.",
+      "left_out": [
+        {"what": "the whole program: `cargo miri test`", "setting": ["get: no"], "kind": "Time", "since": "2026-12-22", "waits_for": null}
+      ]
     },
     {
       "name": "azul-doc",
       "get": "no",
-      "why": "Our codegen. Not tried yet: it has many dependencies, some with C code."
+      "why": "Our codegen. Not tried yet: it has many dependencies, some with C code.",
+      "left_out": [
+        {"what": "the whole program: the generator of our own code", "setting": ["get: no"], "kind": "NotTried", "since": "2026-12-22", "waits_for": null}
+      ]
     },
     {
       "name": "ninja",
@@ -4242,27 +4377,42 @@
     {
       "name": "flex",
       "get": "no",
-      "why": "icedcoffee/flex 2.6.4 needs the package icedcoffee/m4 when it starts, and a job has no registry: `wasmer run` stops with: Unable to find \"icedcoffee/m4@^1.4.21\" in the registry (run 49366796285, no network). It can come when a row may name the packages it uses."
+      "why": "icedcoffee/flex 2.6.4 needs the package icedcoffee/m4 when it starts, and a job has no registry: `wasmer run` stops with: Unable to find \"icedcoffee/m4@^1.4.21\" in the registry (run 49366796285, no network). It can come when a row may name the packages it uses.",
+      "left_out": [
+        {"what": "the package of the Wasmer registry; the row wasix-flex has flex 2.6.4", "setting": ["get: no"], "kind": "Time", "since": "2026-12-19", "waits_for": null}
+      ]
     },
     {
       "name": "openssh",
       "get": "no",
-      "why": "icedcoffee/openssh 9.9.2: `ssh -V` stops with exit 255 and \"No user exists for uid 0\" (run 49366796285, no network): the client asks for a user entry that WASIX does not have. Not tried further."
+      "why": "icedcoffee/openssh 9.9.2: `ssh -V` stops with exit 255 and \"No user exists for uid 0\" (run 49366796285, no network): the client asks for a user entry that WASIX does not have. Not tried further.",
+      "left_out": [
+        {"what": "the whole program: ssh, scp and sftp in a step, and git over ssh", "setting": ["get: no"], "kind": "NotTried", "since": "2026-12-22", "waits_for": null}
+      ]
     },
     {
       "name": "clang-23",
       "get": "no",
-      "why": "icedcoffee/cc 23.0.1 (172.7 MB, clang 23.0.0git built with assertions, with its sysroot) runs `clang --version` and `clang --print-targets` without network (run 49366796285). No C file was compiled with it. The store has clang 0.160000.1. Take it when a job needs clang 23."
+      "why": "icedcoffee/cc 23.0.1 (172.7 MB, clang 23.0.0git built with assertions, with its sysroot) runs `clang --version` and `clang --print-targets` without network (run 49366796285). No C file was compiled with it. The store has clang 0.160000.1. Take it when a job needs clang 23.",
+      "left_out": [
+        {"what": "the package of the Wasmer registry; libs/azci-tools/clang builds clang 23 from the release", "setting": ["get: no"], "kind": "Time", "since": "2026-12-24", "waits_for": "row:clang@23"}
+      ]
     },
     {
       "name": "openssh-server",
       "get": "no",
-      "why": "A system service. Needs a real host."
+      "why": "A system service. Needs a real host.",
+      "left_out": [
+        {"what": "the whole program: sshd", "setting": ["get: no"], "kind": "RealLimit", "since": "2026-12-12", "waits_for": null, "why": "a job has no users to log in, and no port that a client reaches"}
+      ]
     },
     {
       "name": "gix",
       "get": "no",
-      "why": "gitoxide (gix) does not build for WASIX and cannot replace git anyway (no checkout, apply, add, commit or push). Three stops: it always enables gix/interrupt, which needs libc::sigaction (the WASIX libc fork has it, stock libc does not); the crossterm crate is unix-only; the open crate refuses wasi. grit is our git."
+      "why": "gitoxide (gix) does not build for WASIX and cannot replace git anyway (no checkout, apply, add, commit or push). Three stops: it always enables gix/interrupt, which needs libc::sigaction (the WASIX libc fork has it, stock libc does not); the crossterm crate is unix-only; the open crate refuses wasi. grit is our git.",
+      "left_out": [
+        {"what": "the whole program: gix and ein", "setting": ["get: no"], "kind": "NotTried", "since": "2026-12-22", "waits_for": null}
+      ]
     },
     {
       "name": "gh",
@@ -4345,37 +4495,58 @@
     {
       "name": "cross",
       "get": "no",
-      "why": "Drives Docker. Needs a real host."
+      "why": "Drives Docker. Needs a real host.",
+      "left_out": [
+        {"what": "the whole program: `cross build`", "setting": ["get: no"], "kind": "RealLimit", "since": "2026-12-12", "waits_for": null, "why": "it starts containers with Docker, and a job has no Docker"}
+      ]
     },
     {
       "name": "grcov",
       "get": "no",
-      "why": "Reads native coverage data. Not tried."
+      "why": "Reads native coverage data. Not tried.",
+      "left_out": [
+        {"what": "the whole program: reports of code coverage", "setting": ["get: no"], "kind": "NotTried", "since": "2026-12-22", "waits_for": null}
+      ]
     },
     {
       "name": "chrome",
       "get": "no",
-      "why": "No browser under WASIX."
+      "why": "No browser under WASIX.",
+      "left_out": [
+        {"what": "the whole program: a browser, for headless tests of web pages", "setting": ["get: no"], "kind": "RealLimit", "since": "2026-12-12", "waits_for": null, "why": "a browser makes machine code while it runs and wants several processes with their own locks"}
+      ]
     },
     {
       "name": "xvfb",
       "get": "no",
-      "why": "No X server under WASIX."
+      "why": "No X server under WASIX.",
+      "left_out": [
+        {"what": "the whole program: a screen without a monitor (xvfb-run)", "setting": ["get: no"], "kind": "Time", "since": "2026-12-12", "waits_for": null}
+      ]
     },
     {
       "name": "gdb, lldb",
       "get": "no",
-      "why": "No native debugging under WASIX."
+      "why": "No native debugging under WASIX.",
+      "left_out": [
+        {"what": "the whole programs: gdb and lldb", "setting": ["get: no"], "kind": "RealLimit", "since": "2026-12-12", "waits_for": null, "why": "a debugger stops another process and reads its memory (ptrace), which no program in the engine may"}
+      ]
     },
     {
       "name": "mingw, msvc",
       "get": "no",
-      "why": "Windows toolchains."
+      "why": "Windows toolchains.",
+      "left_out": [
+        {"what": "the whole programs: gcc for Windows and the compiler of Visual Studio", "setting": ["get: no"], "kind": "Time", "since": "2026-12-24", "waits_for": "row:clang@23", "why": "clang 23 of libs/azci-tools/clang writes programs for Windows"}
+      ]
     },
     {
       "name": "java, ocaml, nim, odin, dmd, racket, swift",
       "get": "no",
-      "why": "Binding tests that load the native libazul."
+      "why": "Binding tests that load the native libazul.",
+      "left_out": [
+        {"what": "the whole programs: the compilers of seven languages", "setting": ["get: no"], "kind": "Time", "since": "2026-12-19", "waits_for": null}
+      ]
     },
     {
       "name": "wild",
@@ -4412,7 +4583,10 @@
         ],
         "expect": "Wild 0.11.0 0d47817b995e520e15be98486731089770bf6623-modified"
       },
-      "measured": "2026-12-17 on the box with the test engine of the nine non-napi patch files (the store engine of the row wasmer with fd-chmod.patch is not built yet): a static glibc hello linked in a bash step has the mode -rwxr-xr-x and the sha256 92b363cc9142fdd00e8aaae7da5db664e2fd019e5707a1b165d5d7f0c751ebf3 in two runs, and runs natively with no chmod after the link (control without the feature: -rw-rw-r--). The Rust std program of the public rustc-cross.wasm (musl static-pie, 4945904 bytes, sha256 8b92f7b002b8057ea2f4af99bf0a391506a23608e2c8bafeda0264bc1c600829 in two runs) links in 0.3 s warm."
+      "measured": "2026-12-17 on the box with the test engine of the nine non-napi patch files (the store engine of the row wasmer with fd-chmod.patch is not built yet): a static glibc hello linked in a bash step has the mode -rwxr-xr-x and the sha256 92b363cc9142fdd00e8aaae7da5db664e2fd019e5707a1b165d5d7f0c751ebf3 in two runs, and runs natively with no chmod after the link (control without the feature: -rw-rw-r--). The Rust std program of the public rustc-cross.wasm (musl static-pie, 4945904 bytes, sha256 8b92f7b002b8057ea2f4af99bf0a391506a23608e2c8bafeda0264bc1c600829 in two runs) links in 0.3 s warm.",
+      "left_out": [
+        {"what": "debug sections compressed with zstd (gcc -gz=zstd); zlib works", "setting": ["--no-default-features"], "kind": "Time", "since": "2026-12-17", "waits_for": null}
+      ]
     },
     {
       "name": "rustc-cross",
@@ -4509,7 +4683,10 @@
     {
       "name": "clang23-cxx",
       "get": "no",
-      "why": "The program clang of this row came ready built from the registry package icedcoffee/cc 23.0.1 (msorvig/llvm-project-wasi). A package of that publisher in the store, go, reported failing tests as passed, so no new program that somebody else built goes in (2026-12-21). With the exnref-EH sysroot of wasix-libc it compiled C++23 with exceptions in the engine (ticket CLANG23EH, 2026-12-19). It comes back when clang is built here from the LLVM sources."
+      "why": "The program clang of this row came ready built from the registry package icedcoffee/cc 23.0.1 (msorvig/llvm-project-wasi). A package of that publisher in the store, go, reported failing tests as passed, so no new program that somebody else built goes in (2026-12-21). With the exnref-EH sysroot of wasix-libc it compiled C++23 with exceptions in the engine (ticket CLANG23EH, 2026-12-19). It comes back when clang is built here from the LLVM sources.",
+      "left_out": [
+        {"what": "the package that somebody else built; libs/azci-tools/clang builds clang 23 from the release", "setting": ["get: no"], "kind": "Time", "since": "2026-12-21", "waits_for": "row:clang@23"}
+      ]
     },
     {
       "name": "lfortran",
@@ -4580,7 +4757,12 @@
           "/src/libs/azci-tools/lfortran/smoke.f90"
         ],
         "expect": "hello from fortran"
-      }
+      },
+      "left_out": [
+        {"what": "programs for Linux and `lfortran -c` with an object file: only the backends wasm, c, cpp and x86 of LFortran itself", "setting": ["-DWITH_LLVM=no"], "kind": "Time", "since": "2026-12-22", "waits_for": "row:clang@23", "why": "LFortran links the libraries of LLVM; the build of clang makes them"},
+        {"what": "module files that are compressed", "setting": ["-DWITH_ZLIB=no"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "the call stack in the report of an internal error", "setting": ["-DWITH_STACKTRACE=no"], "kind": "RealLimit", "since": "2026-12-22", "waits_for": null, "why": "a program of WebAssembly cannot read its own call stack; the engine prints it when the program ends with a trap"}
+      ]
     },
     {
       "name": "wasix-bison",
@@ -4631,7 +4813,11 @@
           "--version"
         ],
         "expect": "bison (GNU Bison) 3.8.2"
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-19", "waits_for": null},
+        {"what": "the command `yacc` (`bison -y` is the same)", "setting": ["--disable-yacc"], "kind": "Size", "since": "2026-12-19", "waits_for": null}
+      ]
     },
     {
       "name": "wasix-flex",
@@ -4662,7 +4848,10 @@
           "--version"
         ],
         "expect": "flex 2.6.4"
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-19", "waits_for": null}
+      ]
     },
     {
       "name": "wasix-sysroot-azlin1",
@@ -4895,7 +5084,10 @@
           "--version"
         ],
         "expect": "v=9.2.1"
-      }
+      },
+      "left_out": [
+        {"what": "TLS: rediss:// addresses and --tls-port", "setting": ["BUILD_TLS=no"], "kind": "Time", "since": "2026-12-19", "waits_for": null}
+      ]
     },
     {
       "name": "wasix-sysroot-azlin3",
@@ -6192,7 +6384,12 @@
           "/coreutils/bin"
         ],
         "expect": "sha256sum"
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-19", "waits_for": null},
+        {"what": "cp --preserve=xattr, ls -Z, chcon, runcon, access lists in `ls -l`, colours for files with capabilities", "setting": ["--disable-xattr", "--without-selinux", "--disable-acl", "--disable-libcap", "--disable-libsmack"], "kind": "EngineGap", "since": "2026-12-19", "waits_for": "case:file-attributes"},
+        {"what": "fast big numbers in factor and expr, fast checksums by OpenSSL: the own code of coreutils does both, slower", "setting": ["--without-libgmp", "--without-openssl"], "kind": "Size", "since": "2026-12-19", "waits_for": null}
+      ]
     },
     {
       "name": "wasix-sysroot-azlin4",
@@ -6731,7 +6928,11 @@
           "--version"
         ],
         "expect": "stylua 2.6.0"
-      }
+      },
+      "left_out": [
+        {"what": "stylua --lsp (the server for an editor)", "setting": ["--no-default-features"], "kind": "Size", "since": "2026-12-19", "waits_for": null},
+        {"what": "the syntax of CfxLua (`+=`, backticks) in scripts for FiveM", "setting": ["not given: cfxlua"], "kind": "Size", "since": "2026-12-19", "waits_for": null}
+      ]
     },
     {
       "name": "wasix-libxml2",
@@ -6795,7 +6996,13 @@
           "--version"
         ],
         "expect": "using libxml version 21504"
-      }
+      },
+      "left_out": [
+        {"what": "files in other character sets than UTF-8, UTF-16, ISO-8859-1 and ASCII", "setting": ["--without-iconv", "--without-icu"], "kind": "Size", "since": "2026-12-21", "waits_for": null},
+        {"what": "compressed files (.xml.gz, .xml.xz) and addresses with http://", "setting": ["--without-zlib", "--without-lzma", "--without-http"], "kind": "Size", "since": "2026-12-21", "waits_for": null},
+        {"what": "xmllint --shell with history and line editing", "setting": ["--without-readline", "--without-history"], "kind": "Size", "since": "2026-12-21", "waits_for": null},
+        {"what": "the module libxml2 for Python, SGML DocBook, modules from a file", "setting": ["--without-python", "--without-docbook", "--without-modules"], "kind": "Size", "since": "2026-12-21", "waits_for": null}
+      ]
     },
     {
       "name": "wasix-bc",
@@ -6859,7 +7066,10 @@
           "--version"
         ],
         "expect": "bc 1.08.2"
-      }
+      },
+      "left_out": [
+        {"what": "the history and the line editing of an interactive bc", "setting": ["--without-readline", "--without-libedit"], "kind": "Size", "since": "2026-12-21", "waits_for": null}
+      ]
     },
     {
       "name": "wasix-cpio",
@@ -6913,7 +7123,10 @@
           "--version"
         ],
         "expect": "cpio (GNU cpio) 2.15"
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-21", "waits_for": null}
+      ]
     },
     {
       "name": "wasix-dash",
@@ -6974,7 +7187,10 @@
           "echo $((6*7))"
         ],
         "expect": "42"
-      }
+      },
+      "left_out": [
+        {"what": "the history and the line editing of an interactive dash (set -o vi)", "setting": ["--without-libedit"], "kind": "Size", "since": "2026-12-21", "waits_for": null}
+      ]
     },
     {
       "name": "wasix-gperf",
@@ -7028,7 +7244,10 @@
           "--version"
         ],
         "expect": "GNU gperf 3.3"
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-21", "waits_for": null}
+      ]
     },
     {
       "name": "wasix-nasm",
@@ -7274,7 +7493,14 @@
           "/src/libs/azci-tools/cmake/smoke/smoke.cmake"
         ],
         "expect": "cmake 4.5.1 a,b,c exec 0 child 42"
-      }
+      },
+      "left_out": [
+        {"what": "https in CMake itself: file(DOWNLOAD), FetchContent and ExternalProject of an https address, ctest and cpack uploads", "setting": ["-DCMAKE_USE_OPENSSL=OFF"], "kind": "Time", "since": "2026-12-22", "waits_for": null, "why": "OpenSSL is a second source of the build, and the row had none"},
+        {"what": "ccmake, the settings in a terminal", "setting": ["-DBUILD_CursesDialog=OFF"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "cmake-gui", "setting": ["-DBUILD_QtDialog=OFF"], "kind": "RealLimit", "since": "2026-12-22", "waits_for": null, "why": "there is no screen in a job, so a program with windows has nothing to draw on"},
+        {"what": "cmake --debugger", "setting": ["-DCMake_ENABLE_DEBUGGER=OFF"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "file(LOCK): an error in place of a lock", "setting": ["cmake/patches/0004-cmake-filelock-wasix.patch"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "file-locks.patch", "out_by": {"day": "2027-01-15", "who": "TOOLROWS"}}
+      ]
     },
     {
       "name": "autotools",
@@ -7437,7 +7663,14 @@
         ],
         "expect": "automake (GNU automake) 1.20"
       },
-      "wasixcc_pin": "azlin9"
+      "wasixcc_pin": "azlin9",
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "a lock around the cache of autom4te: two `autoconf` in one folder at the same time", "setting": ["ac_cv_perl_flock_implemented=no"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "file-locks.patch", "out_by": {"day": "2027-01-15", "who": "TOOLROWS"}},
+        {"what": "Perl modules with C code", "setting": ["--no-dynaloader"], "kind": "Time", "since": "2026-12-22", "waits_for": null, "why": "programs load modules at run time in our engine, but this program was built in one piece and has the table of its C functions fixed"},
+        {"what": "sorting and numbers of another locale than C in the Perl of the package", "setting": ["-DNO_LOCALE"], "kind": "Time", "since": "2026-12-22", "waits_for": null},
+        {"what": "the library libltdl for `libtoolize --ltdl`", "setting": ["--disable-ltdl-install"], "kind": "Size", "since": "2026-12-22", "waits_for": null}
+      ]
     },
     {
       "name": "postgresql",
@@ -7725,7 +7958,15 @@
           "--version"
         ],
         "expect": "psql (PostgreSQL) 18.7"
-      }
+      },
+      "left_out": [
+        {"what": "the history and the line editing of psql", "setting": ["--without-readline"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "collations of ICU: CREATE COLLATION ... provider = icu", "setting": ["--without-icu"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "compression with zstd and lz4: pg_dump -Z zstd, TOAST with lz4 (pglz and gzip work)", "setting": ["--without-zstd", "--without-lz4"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "the type xml, xpath() and xslt", "setting": ["not given: --with-libxml"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "functions in PL/Perl, PL/Python and PL/Tcl; PL/pgSQL works", "setting": ["not given: --with-perl", "not given: --with-python", "not given: --with-tcl"], "kind": "Time", "since": "2026-12-22", "waits_for": null},
+        {"what": "the just-in-time compiler for long queries", "setting": ["not given: --with-llvm"], "kind": "RealLimit", "since": "2026-12-22", "waits_for": null, "why": "a program of WebAssembly cannot make machine code while it runs; the same work is done by the interpreter, only slower"}
+      ]
     },
     {
       "name": "ruby",
@@ -7855,7 +8096,17 @@
           "t = Thread.new { 6 * 7 }; f = Fiber.new { Fiber.yield 1; 2 }; GC.start; puts \"#{RUBY_VERSION} #{t.value} #{f.resume}#{f.resume} #{YAML.load('a: [1, 2]')}\""
         ],
         "expect": "3.4.13 42 12 {\"a\" => [1, 2]}"
-      }
+      },
+      "left_out": [
+        {"what": "gems with C code; those of the release, bigdecimal and racc are linked in", "setting": ["--disable-dln", "ac_cv_func_dlopen=no"], "kind": "Time", "since": "2026-12-22", "waits_for": "row:clang@23", "why": "programs load modules at run time in our engine, but this program was built in one piece and has the table of its C functions fixed"},
+        {"what": "YJIT and RJIT (--yjit)", "setting": ["--disable-jit-support", "--disable-yjit", "--disable-rjit"], "kind": "RealLimit", "since": "2026-12-22", "waits_for": null, "why": "a program of WebAssembly cannot make machine code while it runs; the same work is done by the interpreter, only slower"},
+        {"what": "Fiddle, calls into a C library", "setting": ["--with-out-ext=-test-,fiddle,pty,win32,win32ole"], "kind": "Time", "since": "2026-12-22", "waits_for": null, "why": "needs dlopen in the program"},
+        {"what": "PTY.spawn, a terminal for a child process", "setting": ["--with-out-ext=-test-,fiddle,pty,win32,win32ole"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "case:pseudo-terminal"},
+        {"what": "`ri String`, the documentation", "setting": ["--disable-install-doc"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "SystemStackError after a very deep recursion in C code", "setting": ["ac_cv_func_sigaltstack=no"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "case:signal-stack"},
+        {"what": "light fibers: each Fiber is a thread here", "setting": ["ac_cv_func_getcontext=no", "ac_cv_func_setcontext=no"], "kind": "EngineGap", "since": "2026-12-22", "waits_for": "case:ucontext"},
+        {"what": "the size of a thread's stack as the system tells it", "setting": ["ac_cv_func_pthread_getattr_np=no"], "kind": "Time", "since": "2026-12-22", "waits_for": null, "why": "it works on the engine since 2026-12-28, the next build of Ruby can take it in"}
+      ]
     },
     {
       "name": "wasix-sysroot-azlin8",
@@ -9508,7 +9759,10 @@
           "6*7"
         ],
         "expect": "42"
-      }
+      },
+      "left_out": [
+        {"what": "mimalloc, another memory allocator, the only default feature of jaq: many threads ask the one of the C library", "setting": ["--no-default-features"], "kind": "Size", "since": "2026-12-22", "waits_for": null}
+      ]
     },
     {
       "name": "gettext",
@@ -9581,7 +9835,11 @@
           "--version"
         ],
         "expect": "1.0"
-      }
+      },
+      "left_out": [
+        {"what": "messages in other languages than English", "setting": ["--disable-nls"], "kind": "Size", "since": "2026-12-22", "waits_for": null},
+        {"what": "xgettext, msgfmt, msgmerge and the other tools for translators: the store has gettext, ngettext and envsubst", "setting": ["envsubst gettext ngettext"], "kind": "Time", "since": "2026-12-22", "waits_for": null}
+      ]
     },
     {
       "name": "node-tools",

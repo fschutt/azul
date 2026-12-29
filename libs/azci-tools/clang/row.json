@@ -589,5 +589,17 @@
    "--version"
   ],
   "expect": "clang version 23.1.7"
- }
+ },
+ "left_out": [
+   {"what": "programs for other processors than x86-64, ARM and WebAssembly", "setting": ["-DLLVM_TARGETS_TO_BUILD=X86;AArch64;WebAssembly"], "kind": "Time", "since": "2026-12-24", "waits_for": null},
+   {"what": "clang --analyze and scan-build", "setting": ["-DCLANG_ENABLE_STATIC_ANALYZER=OFF"], "kind": "Size", "since": "2026-12-24", "waits_for": null},
+   {"what": "plug-ins: -fplugin, -fpass-plugin", "setting": ["-DLLVM_ENABLE_PLUGINS=OFF", "-DCLANG_PLUGIN_SUPPORT=OFF", "-DHAVE_DLOPEN=OFF"], "kind": "Time", "since": "2026-12-24", "waits_for": null, "why": "programs load modules at run time in our engine, but this program was built in one piece and has the table of its C functions fixed"},
+   {"what": "compressed debug sections: -gz, and objects from a compiler that compresses them", "setting": ["-DLLVM_ENABLE_ZLIB=OFF", "-DLLVM_ENABLE_ZSTD=OFF"], "kind": "Time", "since": "2026-12-24", "waits_for": null},
+   {"what": "several threads inside one link (lld --threads=8) and ThinLTO with -flto-jobs", "setting": ["-DLLVM_ENABLE_THREADS=OFF"], "kind": "Time", "since": "2026-12-24", "waits_for": null},
+   {"what": "manifests for Windows programs (/manifest)", "setting": ["-DLLVM_ENABLE_LIBXML2=OFF", "-DCLANG_ENABLE_LIBXML2=OFF"], "kind": "Size", "since": "2026-12-24", "waits_for": null},
+   {"what": "the report of a crash with its call stack", "setting": ["-DLLVM_ENABLE_BACKTRACES=OFF", "-DLLVM_ENABLE_CRASH_OVERRIDES=OFF"], "kind": "RealLimit", "since": "2026-12-24", "waits_for": null, "why": "a program of WebAssembly cannot read its own call stack; the engine prints it when the program ends with a trap"},
+   {"what": "a stack overflow told by clang itself (-ftemplate-depth too large)", "setting": ["-DHAVE_SIGALTSTACK=OFF"], "kind": "EngineGap", "since": "2026-12-24", "waits_for": "case:signal-stack"},
+   {"what": "symbol files from a debuginfod server", "setting": ["-DLLVM_ENABLE_CURL=OFF", "-DLLVM_ENABLE_HTTPLIB=OFF"], "kind": "Size", "since": "2026-12-24", "waits_for": null},
+   {"what": "the further tools of LLVM: opt, llc, llvm-cov, llvm-profdata, clang-format, clang-tidy", "setting": ["-DLLVM_BUILD_TOOLS=OFF", "-DLLVM_BUILD_UTILS=OFF"], "kind": "Time", "since": "2026-12-24", "waits_for": null}
+ ]
 }

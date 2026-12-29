@@ -6,7 +6,8 @@ sha384 equals the one in tools.json (crate_patches too: one crate and one exact 
 (gen_tool_cases.py --check); every row of a package of a third party ("publisher") is complete, names the file that its sha256 pins, and is past the 14-day floor
 of the supply chain (or has an owner's entry in scripts/supply-chain/cooldown-approved.toml); every row name is unique; every `guards` id of a case is a patch of patches.json, a tool or patch of tools.json or a `learnings:` reference
 (an id that is none of them is only listed: workarounds.toml is another file, kept by the app agent); the CA file is the one of its row and holds no
-authority that was dropped (ca-bundle/dropped.json). Exit 1 when a check fails."""
+authority that was dropped (ca-bundle/dropped.json); every switch-off of a recipe (NO_PERL=1, --disable-nls) stands in `left_out` of its row with a reason
+that is not over (left_out.py). Exit 1 when a check fails."""
 import ast, datetime, hashlib, importlib.util, json, pathlib, re, subprocess, sys
 try:
     import tomllib
@@ -451,6 +452,14 @@ if base_rs.exists():
             if target != wanted:
                 fail(f"tool_use.rs BASE {tool}: target {target}, but its row in tools.json says {wanted}")
         print("tool_use.rs BASE: 4 packages, digests real, engine targets as in tools.json")
+
+sys.path.insert(0, str(here))
+import left_out  # noqa: E402  (a file beside this one)
+
+faults, switches, entries = left_out.check(tools)
+for fault in faults:
+    fail(fault)
+print(f"left_out.py: {switches} switches of recipes and {entries} entries of left_out compared")
 
 print("check.py:", "FAILED" if bad else "ok")
 sys.exit(1 if bad else 0)

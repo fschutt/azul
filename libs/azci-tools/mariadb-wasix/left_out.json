@@ -1,0 +1,13 @@
+{
+ "left_out": [
+   {"what": "plug-ins from a file (INSTALL SONAME), and with them the login with ed25519", "setting": ["-DWITHOUT_DYNAMIC_PLUGINS=ON"], "kind": "Time", "since": "2026-12-23", "waits_for": null, "why": "programs load modules at run time in our engine, but this program was built in one piece and has the table of its C functions fixed"},
+   {"what": "Galera: several servers with the same data", "setting": ["-DWITH_WSREP=OFF"], "kind": "Time", "since": "2026-12-23", "waits_for": null},
+   {"what": "mariadb-backup; mariadb-dump works", "setting": ["-DWITH_MARIABACKUP=OFF"], "kind": "Time", "since": "2026-12-23", "waits_for": null},
+   {"what": "performance_schema", "setting": ["PERFSCHEMA"], "kind": "Size", "since": "2026-12-23", "waits_for": null},
+   {"what": "the engines ColumnStore, CONNECT, DuckDB, Federated, FederatedX, Mroonga, OQGraph, RocksDB, S3, Sphinx, Spider and Videx", "setting": ["COLUMNSTORE CONNECT DUCKDB FEDERATED FEDERATEDX MROONGA OQGRAPH", "ROCKSDB S3 SPHINX SPIDER VIDEX"], "kind": "Size", "since": "2026-12-23", "waits_for": null},
+   {"what": "the login with GSSAPI or PAM, keys in HashiCorp Vault or AWS, the check of passwords with cracklib", "setting": ["AUTH_GSSAPI AUTH_PAM CRACKLIB_PASSWORD_CHECK HASHICORP_KEY_MANAGEMENT AWS_KEY_MANAGEMENT"], "kind": "Time", "since": "2026-12-23", "waits_for": null},
+   {"what": "the history and the line editing of the client", "setting": ["-DWITH_READLINE=OFF"], "kind": "Size", "since": "2026-12-23", "waits_for": null},
+   {"what": "the fast path of REGEXP: a pattern is run by the interpreter of PCRE2", "setting": ["--disable-jit"], "kind": "RealLimit", "since": "2026-12-23", "waits_for": null, "why": "a program of WebAssembly cannot make machine code while it runs; the same work is done by the interpreter, only slower"},
+   {"what": "the library libmariadbd, a server inside another program", "setting": ["-DWITH_EMBEDDED_SERVER=OFF"], "kind": "Size", "since": "2026-12-23", "waits_for": null}
+ ]
+}
