@@ -256,10 +256,11 @@ questions! {
 ///
 /// # Errors
 ///
-/// The verb has no fields here, its flags are not its own, or it says a longer header than its fields can have.
+/// The verb has no fields here, its flags are not its own, or it says a longer header than its fields can have. The flag for data before the end
+/// of the handshake is refused on every verb: such data would go out before the node has proven who it is.
 pub fn room(prefix: &RequestPrefix) -> Result<usize, Bad> {
     let most = header_most(prefix.verb)?;
-    if prefix.idempotent() != (flags_of(prefix.verb) == FLAG_IDEMPOTENT) {
+    if prefix.flags != flags_of(prefix.verb) {
         return Err(Bad::Flags);
     }
     within(prefix.header_len, most)

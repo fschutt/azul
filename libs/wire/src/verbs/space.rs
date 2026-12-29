@@ -2,7 +2,7 @@
 
 use azlin_contract::native::Verb;
 use azlin_regbase::{LeaderTime, SpaceId};
-use azlin_seams::RestoreEpoch;
+use azlin_seams::{Epoch, RestoreEpoch};
 
 use crate::{
     body::BodyLength,
@@ -38,7 +38,8 @@ choice! {
         /// Nobody has written one yet.
         1 Never,
         /// The body is the head, a reference to the newest entry of the space's log, and `hash` is `azlin_sync_node::HeadValue::hash` of it. What is
-        /// signed stands in the log and not here. `restores` says how often the metadata was brought back from a copy.
+        /// signed stands in the log and not here. `restores` says how often the metadata was brought back from a copy. It is only the server's word:
+        /// a device that reads a higher number than before asks for the signed record, [`crate::verbs::Wanted::Restore`].
         2 At { number: HeadNumber, hash: HeadHash, restores: RestoreEpoch },
     }
 }
@@ -98,6 +99,9 @@ header! {
     HeadCas {
         1 must space: SpaceId,
         2 must expected: Expected,
+        /// The key with which the new entry of the log is sealed. The node cannot read it there. It refuses an old one with
+        /// [`crate::refuse::Lost::KeyEpoch`], so nobody writes with a key that a former member still has.
+        3 must key_epoch: Epoch,
     }
 }
 
