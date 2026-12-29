@@ -117,8 +117,9 @@ azctl money prices schedule --from-version 1 --to-version 2 --effective 2027-03-
   from AzCtl's Keychain.
 - The canonical bytes are `rowsig::Msg` with the table's name first (`price_versions`, `price_changes`), so a price
   signature can never pass as a map's.
-- Nodes and the payments service check them against the cluster's map-key anchors and follow rotations through the
-  `map_keys` chain. A dev cluster (loopback only) trusts the first root row.
+- Both signatures of the map key (Ed25519 and ML-DSA-87) have to hold. The payments service is told the name of the
+  cluster's root key (`MAP_ROOT`) and takes the map keys in `map_keys` that this key vouches for. A dev cluster
+  (loopback only) takes the root key that the first row names.
 - The payments service never holds the map key, so neither a stolen payments secret nor a write to Turso can change a
   price. **Without a verified version nothing is sold**, and the `prices` answer says `no_price_table`.
 
