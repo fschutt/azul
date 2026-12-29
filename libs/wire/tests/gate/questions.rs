@@ -12,7 +12,7 @@ use azlin_wire::{
     body::BodyLength,
     head::{Header, Worth},
     ids::{DropId, NoName, ObjectName, ObjectVersion, RepositoryName, RequestId},
-    limits::RESTORE_MOST,
+    limits::{OBJECT_MOST, RESTORE_MOST},
     open::End,
     question::{room, Answered, Question},
     refuse::{Refusal, WhyBad},
@@ -75,7 +75,7 @@ fn nothing_is_taken_before_the_handshake_is_over() {
             header_len: 1,
         };
         match room(&prefix) {
-            Err(Bad::Flags | Bad::NoFields(_)) => {}
+            Err(Bad::Flags) => {}
             answer => panic!("{verb:?}: {answer:?}"),
         }
     }
@@ -125,10 +125,6 @@ fn bytes_that_are_no_question_get_the_refusal_that_says_why() {
     assert_eq!(
         why(Bad::OverLimit { field: "length" }),
         Some(WhyBad::OverLimit)
-    );
-    assert_eq!(
-        Refusal::from(Bad::NoFields(Verb::Prices)).status(),
-        Status::UnsupportedVerb
     );
 }
 
@@ -211,18 +207,17 @@ fn a_node_cannot_send_more_than_was_asked_for() {
     assert_eq!(answer(100, 5).answers(&all), Ok(()));
     assert_eq!(answer(100, 0).answers(&asked(&pack, 101, ten)), Ok(()));
 
-    // Only the record of a restore may be longer than a pack.
+    // What a restore says about one space is short, and a longer answer is none.
+    let (longest, restore) = (u64::from(RESTORE_MOST), asked(&restore, 0, ten));
+    assert_eq!(answer(longest, 10).answers(&restore), Ok(()));
     assert_eq!(
-        answer(RESTORE_MOST, 10).answers(&asked(&restore, 0, ten)),
-        Ok(())
-    );
-    assert_eq!(
-        answer(RESTORE_MOST, 10).answers(&start),
+        answer(longest + 1, 10).answers(&restore),
         Err(Bad::TooLong {
-            bytes: RESTORE_MOST,
-            most: pack.most()
+            bytes: longest + 1,
+            most: longest
         })
     );
+    assert_eq!(answer(u64::from(OBJECT_MOST), 10).answers(&start), Ok(()));
 }
 
 /// A file request lets a stranger put files into a space. Such a file comes in with `request_upload` only: the node counts it there.

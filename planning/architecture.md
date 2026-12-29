@@ -856,7 +856,11 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a
     broken upload left, and builds a lost chunk index again.
 - **0x02 space**: `head_get`, `head_cas`, `head_history`, `restore_as_of`, `space_keys_get`, `space_create`,
-  `space_rekey`, `log_append`, `log_read`, `retention_set`.
+  `space_rekey`, `log_append`, `log_read`, `retention_set`, `space_chain_get`, `space_history`.
+  - `space_chain_get` returns the entries of the space's own chain and its signed head (5.9). It is a verb apart from
+    `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
+  - `space_history` says whether somebody who joins gets the older keys (5.4). It is no part of `space_rekey`: an app may
+    be allowed to change the key of a space, and nothing else about it.
 - **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_add`,
   `grant_remove`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
 - **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `audit_config`, `is_member`.
@@ -885,8 +889,10 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
 Retries are bounded: five attempts (est.), with jittered backoff[^jittered-backoff]. After the last attempt the error
 surfaces; in AzDrive it appears as a per-file problem (6.10 O1). For verbs flagged idempotent, a lost connection or a
-timeout counts as **elsewhere**. For the others (`head_cas`, `log_append`, `team_log_append`), the client first reads
-whether the write landed.
+timeout counts as **elsewhere**. For the others (`head_cas`, `log_append`, `team_log_append`, `device_remove`,
+`restore_as_of`, `space_create`, `space_rekey`, `space_history`, `grant_add`, `grant_remove`, `link_create`,
+`link_update`, `space_promote`), the client first reads whether the write landed. Each of them would happen twice, or
+its repeat would get a `conflict` that comes from the client's own write.
 
 **Limits** (1.4 rule 4): `hello` returns them; the values come from the signed `node_config` and are read at start.
 Every default is an estimate (est.). There are eleven limits, each with its own behaviour at the limit:

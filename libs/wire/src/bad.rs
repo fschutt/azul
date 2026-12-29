@@ -1,9 +1,7 @@
 //! Why bytes are no header, and why a header could not be written.
 
-use azlin_contract::native::Verb;
-
-/// Why bytes are not the header, or the body, that a verb asks for. The node answers `bad_request` to each of them (`unsupported_verb` to
-/// [`Bad::NoFields`]), and a client that reads one from a node treats the answer as broken.
+/// Why bytes are not the header, or the body, that a verb asks for. The node answers `bad_request` to each of them, and a client that reads one
+/// from a node treats the answer as broken.
 ///
 /// `field` is a name out of this crate, never text of the other side, so it can go into a log as it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -35,9 +33,6 @@ pub enum Bad {
     /// A body where the header says there is none, or none where it says there is one.
     #[error("the body does not belong to this header")]
     Body,
-    /// The verb is in the table of the protocol, and this version has no fields for it.
-    #[error("the fields of `{}` are not known here", .0.name())]
-    NoFields(Verb),
     /// The status is `ok`, and a refusal was to be read.
     #[error("the status is no refusal")]
     NoRefusal,

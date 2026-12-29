@@ -100,9 +100,13 @@ pub fn starts(bytes: &[u8]) -> Vec<Start> {
     found
 }
 
+/// Letters behind a `0`. Without the digit, twelve letters are the id of a link and no readable name for one.
 fn some_text(length: u64, dice: &mut Dice) -> Vec<u8> {
     (0..length)
-        .map(|_| b'a' + u8::try_from(dice.next() % 26).unwrap())
+        .map(|at| match at {
+            0 => b'0',
+            _ => b'a' + u8::try_from(dice.next() % 26).unwrap(),
+        })
         .collect()
 }
 
@@ -115,7 +119,9 @@ pub fn any(kind: &Kind, dice: &mut Dice, out: &mut Vec<u8>) {
             out.extend((0..*count).map(|_| dice.next().to_be_bytes()[0]));
         }
         Kind::Bytes { least, most } => {
-            let length = dice.within(u64::from(*least), u64::from((*most).min(least + 300)));
+            // Mostly short ones, so that a million headers take seconds.
+            let more = if dice.next() % 8 == 0 { 300 } else { 30 };
+            let length = dice.within(u64::from(*least), u64::from((*most).min(least + more)));
             head(BYTES, length, out);
             out.extend((0..length).map(|_| dice.next().to_be_bytes()[0]));
         }
