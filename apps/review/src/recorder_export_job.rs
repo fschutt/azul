@@ -150,19 +150,21 @@ impl Drop for ExportJob {
 
 // ---- where ffmpeg is ----
 
-/// The folders to look for a program in: the search path's, then where a Mac's package managers put theirs (a
-/// program started from the Finder has a short search path that has none of them).
+/// The folders to look for a program in: the search path's without those that are no full path (they would mean the
+/// folder the app was started in), then where a Mac's package managers put theirs (a program started from the Finder
+/// has a short search path that has none of them).
 #[must_use]
 pub fn program_places(search_path: Option<OsString>) -> Vec<PathBuf> {
-    let mut places: Vec<PathBuf> = search_path.map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let mut places: Vec<PathBuf> = search_path.map(|p| std::env::split_paths(&p).filter(|dir| dir.is_absolute()).collect()).unwrap_or_default();
     places.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].iter().map(PathBuf::from));
     places
 }
 
-/// `name` in the first of `places` that has it as a file that can be run.
+/// `name` in the first of `places` that has it as a file that can be run; on Windows that is `name.exe`.
 #[must_use]
 pub fn find_program(name: &str, places: &[PathBuf]) -> Option<PathBuf> {
-    places.iter().map(|dir| dir.join(name)).find(|p| can_run(p))
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    places.iter().map(|dir| dir.join(&file)).find(|p| can_run(p))
 }
 
 /// The program to run: `wanted` (the one the settings name) when it can be run, else the first of `places` that has

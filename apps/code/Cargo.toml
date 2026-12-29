@@ -34,8 +34,8 @@ description = """
 publish = false
 
 [dependencies]
-# No console window opens for git and the tools it runs (`no_console_window`; Windows).
-azlin-start-mode = { path = "../../libs/start-mode" }
+# Runs git, the compilers and the formatters, and ends what they started.
+azlin-run-program = { path = "../../libs/run-program" }
 # The id, the names and the icon of the app at run time, from its app.toml and icon.png.
 azlin-app-identity = { path = "../../libs/app-identity" }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }

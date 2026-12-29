@@ -90,7 +90,9 @@ azlin-mesh = { path = "../mesh" }
 azlin-watch = { path = "../watch" }
 # The pictures as AVIF and WebP, for `package` and `deploy` on the computer of the owner.
 azlin-optimize = { path = "../optimize", features = ["site"], optional = true }
-# A program that is started for its output (`git`, `tasklist`) opens no console window beside AzWorkspace on Windows.
+# Runs `git` over the history of a repository: a time limit, caps, and the end of what it started.
+azlin-run-program = { path = "../run-program" }
+# A program that is started for its output (`tasklist`) opens no console window beside AzWorkspace on Windows.
 azlin-start-mode = { path = "../start-mode" }
 # The question "who is there?" on the local network, the same for azci and AzWorkspace.
 azlin-lan = { path = "../lan" }
