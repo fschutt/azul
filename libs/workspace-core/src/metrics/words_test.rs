@@ -105,6 +105,7 @@ fn the_codes_of_the_refusals_are_the_codes_that_have_words() {
     let codes: BTreeSet<&str> = all.iter().map(Refusal::code).collect();
     let listed: BTreeSet<&str> = CODES.iter().copied().collect();
     assert_eq!(codes, listed);
+    assert_eq!(CODES.len(), all.len(), "each code once");
     let problems = missing(all.iter().map(|r| refusal_words(r).key));
     assert!(problems.is_empty(), "{problems:#?}");
 }

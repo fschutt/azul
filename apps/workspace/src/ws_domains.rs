@@ -337,7 +337,7 @@ pub(crate) fn move_card(ws: &Ws, app: &RefAny, domain: &str) -> Option<Dom> {
         MayMove::NoMailbox => idle_button(app, "azworkspace-move-go", "workspace-move-mail", act, "azworkspace-move-needs-mailbox"),
         MayMove::Without(_) => idle_button(app, "azworkspace-move-go", "workspace-move-mail", act, "azworkspace-move-needs-mailboxes"),
     };
-    let inside = vec![heading(&t_args("azworkspace-move-title", &[("host", Arg::from(dns_records::first_host(&found)))])), muted(&t("azworkspace-move-text")), controls(vec![go])];
+    let inside = vec![heading(&t_args("azworkspace-move-mail-title", &[("host", Arg::from(dns_records::first_host(&found)))])), muted(&t("azworkspace-move-text")), controls(vec![go])];
     Some(card("workspace-move-card", inside))
 }
 

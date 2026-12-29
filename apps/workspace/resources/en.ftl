@@ -1554,7 +1554,7 @@ azworkspace-cf-conflicts = { $count ->
 }
 azworkspace-cf-replace = Replace DNS records
 azworkspace-cf-held = Added when you move the mail: { $names }
-azworkspace-move-title = Your mail runs at { $host } today
+azworkspace-move-mail-title = Your mail runs at { $host } today
 azworkspace-move-text = After the move, new mail arrives on your server.
 azworkspace-move-go = Move mail
 azworkspace-move-needs-mailbox = Make a mailbox first

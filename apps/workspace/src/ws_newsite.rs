@@ -255,7 +255,8 @@ pub(crate) fn run_in_turn(work: Work, wait: Duration, emit: &mut dyn FnMut(Answe
     match account_remove::turn(&home, wait) {
         Ok(_turn) => run(job, emit),
         Err(error) if error.is_busy() => job.not_begun(PagesError::Refused(Words::new("azworkspace-other-window"))),
-        Err(error) => job.not_begun(PagesError::Failed(format!("{}: {error}", home.display()))),
+        // where no lock can be made, no workspace can be saved: the new site and its password would be lost
+        Err(_) => job.not_begun(PagesError::Refused(Words::new("azworkspace-model-save-failed").arg("path", home.display()))),
     }
 }
 

@@ -173,6 +173,25 @@ fn no_account_is_removed_while_another_window_makes_a_site() {
     assert!(other_window().is_ok(), "the turn ends with the site");
 }
 
+/// The home folder of the window cannot be made or written: the person reads which folder it is, and no server is asked for a site.
+#[test]
+fn no_site_is_made_when_the_folder_of_the_workspace_cannot_be_written() {
+    let place = azul_storage::testing::TempDir::new("newsite-no-folder");
+    let file = place.path().join("a-file");
+    std::fs::write(&file, "").unwrap();
+    let home = file.join("home");
+    let (stage, model, mut st, pages) = world();
+    let _open = update(&mut st, &model, &stage.facts(), None, NewAct::Open);
+    st.set(NewField::Address, "shop.example.org");
+    st.set(NewField::Email, "ada@example.org");
+    let cmds = update(&mut st, &model, &stage.facts(), Some(&NewSheet::Form), NewAct::Make);
+    let job = cmds.into_iter().find_map(|cmd| if let Cmd::Out(Out::Job { job, .. }) = cmd { Some(job) } else { None }).expect("a job");
+    let answer = run_in_turn(Work { home: home.clone(), job }, Duration::ZERO, &mut |_| panic!("nothing is begun"));
+    let Answer::Made { result: Err(PagesError::Refused(why)), .. } = &answer else { panic!("{answer:?}") };
+    assert_eq!((why.key.as_str(), why.get("path")), ("azworkspace-model-save-failed", home.to_str()));
+    assert!(pages.calls().is_empty());
+}
+
 /// The activity list says what happened: only a setup that is over is one, and a site that was there was not made.
 #[test]
 fn each_end_has_its_line_in_the_activity_list() {
