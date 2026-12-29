@@ -1766,17 +1766,15 @@ mod tests {
     /// the image and two providers can never race for `install_default`.
     #[test]
     fn iroh_uses_the_one_crypto_provider() {
-        for c in ["crates/azinit/Cargo.toml", "crates/azlin-client/Cargo.toml"] {
-            let m: toml::Value = toml::from_str(&iso_file(c)).unwrap();
-            let feats: Vec<&str> = m["dependencies"]["iroh"]["features"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|f| f.as_str())
-                .collect();
-            assert!(feats.contains(&"tls-aws-lc-rs"), "{c}: {feats:?}");
-            assert!(!feats.contains(&"tls-ring"), "{c}: {feats:?}");
-        }
+        let m: toml::Value = toml::from_str(&iso_file("crates/azinit/Cargo.toml")).unwrap();
+        let feats: Vec<&str> = m["dependencies"]["iroh"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f.as_str())
+            .collect();
+        assert!(feats.contains(&"tls-aws-lc-rs"), "{feats:?}");
+        assert!(!feats.contains(&"tls-ring"), "{feats:?}");
     }
 
     /// mkfs.xfs links all of libxfs and uses a part of it: built for size, with dead sections

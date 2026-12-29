@@ -109,7 +109,7 @@ of this: `azctl --env dev ...` reads `iso/dev/state/dev.json`.
 What the profile cannot redirect (yet): the OS keyring (every app's secrets are entries of one service;
 run headless or with `AZ_E2E_TEST` to get the in-memory store); AzMail's sending route (per account,
 `sending.json`: the default is direct delivery to the recipients' mail servers); the iroh endpoints of
-the nodes and of azlin-client (n0's public relays, being made configurable); the engine's own folders
+the nodes (n0's public relays, being made configurable); the engine's own folders
 (`~/.azul`, the shader cache) - point `HOME` at a temporary folder to re-root those too.
 
 ## 4. First-time setup for a real environment

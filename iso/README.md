@@ -25,7 +25,6 @@ crates/azlin-token   the token server's logic (native and Worker): drives, token
 crates/azlin-tax     the books: VAT, OSS, jurisdictions, the SKR04 ledger, year-end, ELSTER and DATEV files
 crates/azinit        the node: init (PID 1) and s3d (map, store, meta, ingest, pg, gc, offsite, burn-in, s3, status)
 crates/azctl         the operator tool: ctl (every command), the native token server, the local stack, the test suites
-crates/azlin-client  what AzDrive links: signup, credentials, S3 with failover, CAS, parallel transfers, iroh
 crates/azlin-pair    pairing a phone with a computer and the phone's approvals
 azworker/            the Cloudflare Workers: token/ (the production token server), watcher/ (paging, status page)
 image/               the image build: Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, mkxfs.sh, limine.conf
