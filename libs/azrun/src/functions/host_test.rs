@@ -57,9 +57,10 @@ final class Test {
 "#;
 
 #[test]
-fn one_host_serves_the_trees_of_all_sites() {
+fn the_host_of_php_still_serves_all_sites() {
     let of = |tree: &str| trees_of(Path::new(tree)).display().to_string();
     assert_eq!(of("/var/lib/azproxy/sites/shop.test/versions/3-ab/tree"), "/var/lib/azproxy/sites");
+    assert_eq!(of("/var/lib/azproxy/sites/other.test/versions/7-cd/tree"), "/var/lib/azproxy/sites");
     assert_eq!(of("/var/lib/azproxy/versions/3-ab/tree"), "/var/lib/azproxy/versions");
     assert_eq!(of("/home/me/shop"), "/home/me/shop");
 }

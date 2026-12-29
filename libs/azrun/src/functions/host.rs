@@ -1,7 +1,7 @@
 //! The sandboxes of the engine, seen from the runner.
 //!
-//! `azrun sandbox-host` is one process for each runtime (PHP is one). It loads the engine and the compiled program once and then splits off a
-//! process for each sandbox ([`super::inside`]), so that a sandbox costs its own memory only. The runner speaks with it over its standard
+//! `azrun sandbox-host` is one process for each runtime (PHP is one), and one for each version whose site brings its own program ([`super::own`]). It
+//! loads the engine and the compiled program once and then splits off a process for each sandbox ([`super::inside`]), so that a sandbox costs its own memory only. The runner speaks with it over its standard
 //! input and output, one JSON object in each line:
 //!
 //! | Runner | Host |
@@ -14,13 +14,13 @@
 //! input and output of the program (`i`), its error output (`e`), and the way of the runner to the sandbox itself (`c`), which opens hosts
 //! and sets the memory for the one call.
 //!
-//! The program is a package of the tools folder, which only the owner of the server fills; a site chooses one of them and brings none. The host with all its
-//! sandboxes is in a control group with a memory cap ([`Caps::functions`], one cap for all hosts) from before its program begins, so the compiler has it
-//! too.
+//! A package of the tools folder comes from the owner of the server, so one host serves all sites that chose it. The host with all its sandboxes is in a
+//! control group with a memory cap ([`Caps::functions`], one cap for all hosts) from before its program begins, so the compiler has it too.
 
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
+    ffi::OsString,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     os::unix::{
@@ -30,6 +30,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{channel, Receiver, Sender},
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
     },
@@ -42,10 +43,12 @@ use azlin_syscalls::{Refused, Who};
 use serde_json::{json, Value};
 
 use super::{
-    doors::{Open, DATABASE_HOST},
+    doors::Open,
+    own::{self, Folder, Own, ProgramLimits},
     php_words,
-    pool::{Cell, Start},
-    set::{Function, FunctionSet, DATABASE_PORT},
+    pool::{Cell, NoStart, Start},
+    set::{Function, FunctionSet, Runtime},
+    turns::Turns,
 };
 use crate::{
     cap::{Caps, Group, Place},
@@ -69,7 +72,7 @@ const GRANT_WAIT: Duration = Duration::from_secs(2);
 /// The bytes of a line of the error output.
 const LINE_BYTES: u64 = 8 * 1024;
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -84,8 +87,11 @@ type Processes = Mutex<HashMap<String, Arc<Mutex<Process>>>>;
 type Arrivals = Mutex<HashMap<String, Sender<(u8, UnixStream)>>>;
 
 /// A host that runs.
-struct Host {
-    commands: Mutex<ChildStdin>,
+pub(super) struct Host {
+    /// The way of the orders. The host ends when it is closed.
+    commands: Mutex<Option<ChildStdin>>,
+    /// No sandbox is started any more: the host ends after the last one.
+    leaving: AtomicBool,
     processes: Processes,
     /// The number of the process, which is the parent of all its sandboxes.
     pid: u32,
@@ -100,7 +106,29 @@ impl Host {
     fn send(&self, command: &Value) -> Result<(), String> {
         let mut line = command.to_string();
         line.push('\n');
-        locked(&self.commands).write_all(line.as_bytes()).map_err(|error| format!("the engine of the sandboxes is gone: {error}"))
+        let mut commands = locked(&self.commands);
+        let commands = commands.as_mut().ok_or("the engine of the sandboxes has ended with its version")?;
+        commands.write_all(line.as_bytes()).map_err(|error| format!("the engine of the sandboxes is gone: {error}"))
+    }
+
+    /// Ends the host when its last sandbox is gone, which may be now.
+    pub(super) fn leave(&self) {
+        self.leaving.store(true, Ordering::SeqCst);
+        self.one_less();
+    }
+
+    /// A sandbox may have been the last one.
+    fn one_less(&self) {
+        if self.leaving.load(Ordering::SeqCst) && locked(&self.processes).is_empty() {
+            drop(locked(&self.commands).take());
+        }
+    }
+
+    /// Ends the host with all its sandboxes, now.
+    pub(super) fn end(&self) {
+        if !self.gone() {
+            sys::signal_group(self.pid, true);
+        }
     }
 
     fn set(&self, state: Result<(), String>) {
@@ -108,12 +136,12 @@ impl Host {
         self.changed.notify_all();
     }
 
-    fn gone(&self) -> bool {
+    pub(super) fn gone(&self) -> bool {
         matches!(&*locked(&self.state), Some(Err(_)))
     }
 
-    fn wait_ready(&self) -> Result<(), String> {
-        let until = Instant::now() + COMPILE_WAIT;
+    pub(super) fn wait_ready(&self, wait: Duration) -> Result<(), String> {
+        let until = Instant::now() + wait;
         let mut state = locked(&self.state);
         loop {
             if let Some(found) = &*state {
@@ -121,7 +149,7 @@ impl Host {
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(format!("the engine of the sandboxes was not ready in {} seconds", COMPILE_WAIT.as_secs()));
+                return Err(format!("the engine of the sandboxes was not ready in {} seconds", wait.as_secs()));
             }
             state = self.changed.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
         }
@@ -157,15 +185,28 @@ impl Host {
 /// Starts sandboxes under the engine.
 pub struct Sandboxes {
     /// This program, which is started again as the host.
-    program: PathBuf,
+    pub(super) program: PathBuf,
     tools: PathBuf,
     cache: PathBuf,
-    socket: PathBuf,
+    pub(super) socket: PathBuf,
     arrivals: Arc<Arrivals>,
+    /// The hosts of the packages.
     hosts: Mutex<BTreeMap<String, Arc<Host>>>,
-    caps: Arc<Caps>,
-    refusals: Arc<Refusals>,
-    landlock: Landlock,
+    /// The programs that sites brought, by site and version, and the folder with a folder for each.
+    own: Mutex<BTreeMap<(String, u64), Arc<Own>>>,
+    own_folder: PathBuf,
+    /// The number of the next folder: a version that ended and comes back does not get the one that is being removed.
+    next_folder: AtomicU64,
+    pub(super) turns: Turns,
+    pub(super) limits: ProgramLimits,
+    pub(super) caps: Arc<Caps>,
+    pub(super) refusals: Arc<Refusals>,
+    pub(super) landlock: Landlock,
+}
+
+/// How many programs of sites are compiled at the same moment, each with two threads: a small part of the processors.
+fn turns_at_once() -> usize {
+    thread::available_parallelism().map_or(1, |cores| cores.get() / 8).clamp(1, 4)
 }
 
 impl Sandboxes {
@@ -184,48 +225,164 @@ impl Sandboxes {
         }
         let listener = UnixListener::bind(&socket).map_err(|error| format!("{}: {error}", socket.display()))?;
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(|error| format!("{}: {error}", socket.display()))?;
+        let own_folder = dir.join("own");
+        own::fresh(&own_folder)?;
         let arrivals = Arc::new(Arrivals::default());
         let table = Arc::clone(&arrivals);
         thread::Builder::new().name("azrun-sandbox-door".to_string()).spawn(move || crate::fault::again("azrun", "the door for new sandboxes", &|| false, &mut || arrive(&listener, &table))).map_err(|error| format!("cannot start a thread: {error}"))?;
-        Ok(Sandboxes { program, tools, cache: cache.join("sandbox"), socket, arrivals, hosts: Mutex::new(BTreeMap::new()), caps, refusals, landlock })
+        Ok(Sandboxes {
+            program,
+            tools,
+            cache: cache.join("sandbox"),
+            socket,
+            arrivals,
+            hosts: Mutex::default(),
+            own: Mutex::default(),
+            own_folder,
+            next_folder: AtomicU64::new(0),
+            turns: Turns::new(turns_at_once()),
+            limits: ProgramLimits::default(),
+            caps,
+            refusals,
+            landlock,
+        })
     }
 
-    fn host_of(&self, set: &FunctionSet) -> Result<Arc<Host>, String> {
-        let trees = trees_of(&set.tree);
-        let key = format!("{} {} {}", set.runtime, set.program, trees.display());
+    /// Other limits for the programs that sites bring.
+    #[must_use]
+    pub fn with_limits(mut self, limits: ProgramLimits) -> Sandboxes {
+        self.limits = limits;
+        self
+    }
+
+    /// The host for the sandboxes of `set`, which is ready.
+    fn host_of(&self, set: &FunctionSet) -> Result<Arc<Host>, NoStart> {
+        match &set.runtime {
+            Runtime::FromTools { sha256, program, command: _ } => {
+                let host = self.host_of_a_package(sha256, program, &set.tree)?;
+                host.wait_ready(COMPILE_WAIT)?;
+                Ok(host)
+            }
+            Runtime::OfTheSite { module, called } => self.own_of(set, module, called)?.host(self),
+        }
+    }
+
+    /// The program that the site of `set` brought with this version.
+    pub(super) fn own_of(&self, set: &FunctionSet, module: &str, called: &str) -> Result<Arc<Own>, String> {
+        let mut own = locked(&self.own);
+        let key = (set.site.clone(), set.version);
+        if let Some(have) = own.get(&key).filter(|have| have.is(&set.tree, module)) {
+            return Ok(Arc::clone(have));
+        }
+        let folder = self.own_folder.join(format!("v{}-{}", set.version, self.next_folder.fetch_add(1, Ordering::SeqCst)));
+        let made = Arc::new(Own::new(&set.site, &set.tree, module, called, folder)?);
+        // The same version with other files, which a site under development has.
+        if let Some(before) = own.insert(key, Arc::clone(&made)) {
+            before.over();
+        }
+        Ok(made)
+    }
+
+    fn host_of_a_package(&self, sha256: &str, program: &str, tree: &Path) -> Result<Arc<Host>, String> {
+        let key = format!("{sha256} {program} {}", trees_of(tree).display());
         let mut hosts = locked(&self.hosts);
         if let Some(host) = hosts.get(&key).filter(|host| !host.gone()) {
             return Ok(Arc::clone(host));
         }
-        let package = engine::package_file(&self.tools, &set.runtime);
-        if !package.is_file() {
-            return Err(format!("the runtime {} is not in the tools folder ({} is missing): the proxy fetches it at adopt time", set.runtime, package.display()));
-        }
+        let launch = self.to_serve_a_package(sha256, program, trees_of(tree))?;
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.cache).map_err(|error| format!("{}: {error}", self.cache.display()))?;
-        let (azrun, program, cache, socket) = (self.program.clone(), set.program.clone(), self.cache.clone(), self.socket.clone());
-        // Behind walls of its own: it reads what its sandboxes read (each of them only one tree of it), and the package; it writes the compiled code.
-        let walls = Walls { run: vec![azrun.clone()], read: vec![package.clone(), trees.to_path_buf(), "/proc".into()], write: vec![cache.clone()], bind: Vec::new(), connect: Vec::new() };
-        let without = self.landlock;
-        let start = move |group: Option<&Group>| -> io::Result<(Child, sys::Ear)> {
-            let mut command = Command::new(&azrun);
-            command.arg(HOST_COMMAND_WORD).arg("--package").arg(&package).arg("--program").arg(&program).arg("--cache").arg(&cache).arg("--socket").arg(&socket);
-            match without {
-                Landlock::Needed => {}
-                Landlock::GoWithout => {
-                    command.arg("--landlock").arg("without");
-                }
-            }
-            command.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &cache).env("LANG", "C.UTF-8").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
-            if let Some(group) = group {
-                group.enter(&mut command)?;
-            }
-            let (rules, ear) = sys::rules(&walls, Who::Host)?;
-            sys::own_group(&mut command, Some(rules));
-            Ok((command.spawn()?, ear))
-        };
-        let host = start_host(start, Arc::clone(&self.caps), Arc::clone(&self.refusals))?;
+        let place = self.caps.functions(&|refused| launch.say(refused));
+        let host = start_host(launch, place, Arc::clone(&self.caps), Arc::clone(&self.refusals), None)?;
         hosts.insert(key, Arc::clone(&host));
         Ok(host)
+    }
+
+    fn to_serve_a_package(&self, sha256: &str, program: &str, trees: &Path) -> Result<Launch, String> {
+        let package = engine::package_file(&self.tools, sha256);
+        if !package.is_file() {
+            return Err(format!("the runtime {sha256} is not in the tools folder ({} is missing): the proxy fetches it at adopt time", package.display()));
+        }
+        Ok(Launch {
+            who: "the engine of the sandboxes".to_string(),
+            azrun: self.program.clone(),
+            words: vec!["--package".into(), package.clone().into(), "--program".into(), program.into(), "--cache".into(), self.cache.clone().into(), "--socket".into(), self.socket.clone().into()],
+            home: self.cache.clone(),
+            // Behind walls of its own: it reads what its sandboxes read (each of them only one tree of it), and the package; it writes the compiled code.
+            walls: Walls { run: vec![self.program.clone()], read: vec![package, trees.to_path_buf(), "/proc".into()], write: vec![self.cache.clone()], bind: Vec::new(), connect: Vec::new() },
+            landlock: self.landlock,
+        })
+    }
+}
+
+/// A process of the engine before it begins.
+#[derive(Debug)]
+pub(super) struct Launch {
+    /// What it is, for the log.
+    pub(super) who: String,
+    pub(super) azrun: PathBuf,
+    /// The words after [`HOST_COMMAND_WORD`].
+    pub(super) words: Vec<OsString>,
+    pub(super) home: PathBuf,
+    pub(super) walls: Walls,
+    pub(super) landlock: Landlock,
+}
+
+/// A process of the engine that has begun.
+pub(super) struct Begun {
+    pub(super) child: Child,
+    pub(super) place: Place,
+    /// Kept until the process ends: what it holds counts for every sandbox too.
+    _refused: Option<sys::Watching>,
+}
+
+impl Launch {
+    pub(super) fn say(&self, text: &str) {
+        eprintln!("azrun: {}: {text}", self.who);
+    }
+
+    fn once(&self, group: Option<&Group>) -> io::Result<(Child, sys::Ear)> {
+        let mut command = Command::new(&self.azrun);
+        command.arg(HOST_COMMAND_WORD).args(&self.words);
+        match self.landlock {
+            Landlock::Needed => {}
+            Landlock::GoWithout => {
+                command.arg("--landlock").arg("without");
+            }
+        }
+        command.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &self.home).env("LANG", "C.UTF-8").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        if let Some(group) = group {
+            group.enter(&mut command)?;
+        }
+        let (rules, ear) = sys::rules(&self.walls, Who::Host)?;
+        sys::own_group(&mut command, Some(rules));
+        Ok((command.spawn()?, ear))
+    }
+
+    /// Starts the process in `place`. The thread that calls this stays until the process has ended: the system would end the process with it.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when it cannot be started.
+    pub(super) fn begin(&self, place: Place, caps: &Caps, refusals: Arc<Refusals>) -> Result<Begun, String> {
+        let say = |text: &str| self.say(text);
+        let heard = RefCell::new(None);
+        let start = |group: Option<&Group>| {
+            let (child, ear) = self.once(group)?;
+            *heard.borrow_mut() = Some(ear);
+            Ok(child)
+        };
+        let (child, place) = place.start(caps, start, &say).map_err(|error| format!("{} cannot be started: {error}", self.who))?;
+        let who = self.who.clone();
+        let count = move |refused: Refused| match refusals.heard(refused) {
+            Heard::First => eprintln!("azrun: {who} asked for {refused}, which it never needs, and was refused: somebody may have broken out of a server function"),
+            Heard::Again => {}
+        };
+        let refused = heard.take().map(|ear: sys::Ear| ear.count(child.id(), count)).and_then(|counted| counted.map_err(|error| say(&format!("nobody counts what it is refused by the system: {error}"))).ok());
+        // While it compiles it holds as much as an app, and it is the one to end then, like an app.
+        if let Err(error) = room::ends_first(child.id(), room::Mark::OfAnApp) {
+            say(&format!("process {} is not marked as one that ends when the memory of the server runs out: {error}", child.id()));
+        }
+        Ok(Begun { child, place, _refused: refused })
     }
 }
 
@@ -236,38 +393,22 @@ fn trees_of(tree: &Path) -> &Path {
     above("sites").or_else(|| above("versions")).unwrap_or(tree)
 }
 
-/// Starts the process of a host. The thread that starts it stays: it reads what the host says, and the system would end the host with it.
-fn start_host(start: impl Fn(Option<&Group>) -> io::Result<(Child, sys::Ear)> + Send + 'static, caps: Arc<Caps>, refusals: Arc<Refusals>) -> Result<Arc<Host>, String> {
+/// Starts the process of a host. The thread that starts it stays: it reads what the host says, and the system would end the host with it. `folder` is
+/// kept until the host has ended.
+pub(super) fn start_host(launch: Launch, place: Place, caps: Arc<Caps>, refusals: Arc<Refusals>, folder: Option<Arc<Folder>>) -> Result<Arc<Host>, String> {
     let (tell, told) = channel::<Result<Arc<Host>, String>>();
     thread::Builder::new()
         .name("azrun-sandbox-host".to_string())
         .spawn(move || {
-            let say = |refused: &str| eprintln!("azrun: the engine of the sandboxes: {refused}");
-            let heard = RefCell::new(None);
-            let start = |group: Option<&Group>| {
-                let (child, ear) = start(group)?;
-                *heard.borrow_mut() = Some(ear);
-                Ok(child)
-            };
-            let (mut child, place) = match caps.functions(&say).start(&caps, start, &say) {
-                Ok(started) => started,
-                Err(error) => {
-                    let _ = tell.send(Err(format!("the engine of the sandboxes cannot be started: {error}")));
+            let Begun { mut child, place, _refused } = match launch.begin(place, &caps, refusals) {
+                Ok(begun) => begun,
+                Err(why) => {
+                    let _ = tell.send(Err(why));
                     return;
                 }
             };
-            let count = move |refused: Refused| match refusals.heard(refused) {
-                Heard::First => eprintln!("azrun: the engine of the sandboxes asked for {refused}, which it never needs, and was refused: somebody may have broken out of a server function"),
-                Heard::Again => {}
-            };
-            // Kept until the host ends: what it holds counts for every sandbox too.
-            let _refused = heard.take().map(|ear: sys::Ear| ear.count(child.id(), count)).and_then(|counted| counted.map_err(|error| say(&format!("nobody counts what it is refused by the system: {error}"))).ok());
-            // While it compiles it holds as much as an app, and it is the one to end then, like an app.
-            if let Err(error) = room::ends_first(child.id(), room::Mark::OfAnApp) {
-                say(&format!("process {} is not marked as one that ends when the memory of the server runs out: {error}", child.id()));
-            }
             let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return };
-            let host = Arc::new(Host { commands: Mutex::new(stdin), pid: child.id(), processes: Mutex::new(HashMap::new()), place, state: Mutex::new(None), changed: Condvar::new() });
+            let host = Arc::new(Host { commands: Mutex::new(Some(stdin)), leaving: AtomicBool::new(false), pid: child.id(), processes: Mutex::default(), place, state: Mutex::new(None), changed: Condvar::new() });
             let _ = tell.send(Ok(Arc::clone(&host)));
             crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the engine of the sandboxes", || host.listen(stdout));
             sys::signal_group(child.id(), true);
@@ -276,6 +417,7 @@ fn start_host(start: impl Fn(Option<&Group>) -> io::Result<(Child, sys::Ear)> + 
             for process in locked(&host.processes).values() {
                 locked(process).ended.get_or_insert_with(|| "its engine ended".to_string());
             }
+            drop(folder);
         })
         .map_err(|error| format!("cannot start a thread: {error}"))?;
     told.recv().map_err(|_| "the engine of the sandboxes cannot be started".to_string())?
@@ -338,9 +480,8 @@ fn collect(arrivals: &Receiver<(u8, UnixStream)>, process: &Mutex<Process>) -> R
 }
 
 impl Start for Sandboxes {
-    fn start(&self, set: &Arc<FunctionSet>, logs: &Arc<Logs>) -> Result<Box<dyn Cell>, String> {
+    fn start(&self, set: &Arc<FunctionSet>, logs: &Arc<Logs>) -> Result<Box<dyn Cell>, NoStart> {
         let host = self.host_of(set)?;
-        host.wait_ready()?;
         let mut random = [0u8; ID_DIGITS / 2];
         OsRng.fill(&mut random).map_err(|error| format!("no random bytes: {error}"))?;
         let id = azlin_sdt::text::hex(&random);
@@ -349,24 +490,31 @@ impl Start for Sandboxes {
         let _awaited = Awaited { table: &self.arrivals, id: &id };
         let process = Arc::new(Mutex::new(Process::default()));
         locked(&host.processes).insert(id.clone(), Arc::clone(&process));
-        let mut doors = Vec::new();
-        if set.relay.is_some() {
-            doors.push(json!([DATABASE_HOST, DATABASE_PORT]));
-        }
-        let words = if set.command.is_empty() { php_words() } else { set.command.clone() };
-        host.send(&json!({
-            "start": id, "tree": set.tree.display().to_string(), "guest": set.guest, "words": words, "doors": doors, "memory_bytes": set.most_memory(),
-        }))?;
         // From here on the process is ended when this value goes, whatever fails.
         let owned = Owned { id: id.clone(), host: Arc::clone(&host), process: Arc::clone(&process), over: false };
+        let open = Open::of(set);
+        let words = match &set.runtime {
+            Runtime::FromTools { command, .. } if command.is_empty() => php_words(),
+            Runtime::FromTools { command, .. } => command.clone(),
+            Runtime::OfTheSite { .. } => Vec::new(),
+        };
+        host.send(&json!({
+            "start": id, "tree": set.tree.display().to_string(), "guest": set.guest, "words": words, "doors": open.at_the_start(), "memory_bytes": set.most_memory(),
+        }))?;
         let [io, err, control, asks] = collect(&arrivals, &process)?;
         let said_to = Arc::clone(logs);
         let (logs, secrets) = (Arc::clone(logs), set.secret_values());
         thread::Builder::new().name("azrun-sandbox-err".to_string()).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the log of one sandbox", || pump(err, &logs, &secrets))).map_err(|error| format!("cannot start a thread: {error}"))?;
-        let open = Open::of(set);
         let (served, book) = (Arc::clone(&open), said_to);
         thread::Builder::new().name("azrun-sandbox-doors".to_string()).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the connections of one sandbox", || served.serve(&asks, &|why| book.line("function-err", why)))).map_err(|error| format!("cannot start a thread: {error}"))?;
         Ok(Box::new(Sandbox { owned, io, control, open, settled_kib: 0 }))
+    }
+
+    fn over(&self, site: &str, version: u64) {
+        let own = locked(&self.own).remove(&(site.to_string(), version));
+        if let Some(own) = own {
+            own.over();
+        }
     }
 }
 
@@ -403,6 +551,7 @@ impl Owned {
             // The host ends it: it is the parent, so the number cannot be the one of another process.
             let _ = self.host.send(&json!({ "kill": self.id }));
             locked(&self.host.processes).remove(&self.id);
+            self.host.one_less();
         }
     }
 
@@ -435,8 +584,7 @@ impl Cell for Sandbox {
 
     fn grant(&mut self, function: &Function) -> Result<(), String> {
         self.open.for_function(function)?;
-        let reach: Vec<Value> = function.reach.iter().map(|(host, port)| json!([host, port])).collect();
-        let line = format!("{}\n", json!({ "function": function.name, "reach": reach, "memory_bytes": function.memory_bytes }));
+        let line = format!("{}\n", json!({ "function": function.name, "reach": self.open.with_the_call(function), "memory_bytes": function.memory_bytes }));
         let mut way = &self.control;
         let mut answer = [0u8; 3];
         way.set_read_timeout(Some(GRANT_WAIT))

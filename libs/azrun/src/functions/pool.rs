@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 
 use super::{
     frame::{self, Broken, Frame, Kind},
-    set::{Function, FunctionSet},
+    set::{Function, FunctionSet, Runtime},
 };
 use crate::{
     gate::{Denied, Gate},
@@ -54,6 +54,8 @@ const LAST_WORD: Duration = Duration::from_millis(200);
 const LOOK_EVERY: Duration = Duration::from_millis(25);
 /// The waits after a start that failed, by how many failed in a row.
 static START_AGAIN: [u64; 6] = [1, 2, 4, 8, 16, 60];
+/// The wait after a program of a site went over a limit while it was compiled. It takes as long the next time, so the server does not try it often.
+const OVER_LIMIT_AGAIN: Duration = Duration::from_secs(3600);
 
 /// The caps of the pools.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,14 +110,43 @@ pub trait Cell: Send {
     fn name(&self) -> String;
 }
 
+/// Why there is no sandbox. Each has a sentence for the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoStart {
+    /// It did not work this time. The next try is soon.
+    Failed(String),
+    /// The program of the site is over a limit of the server, which the sentence names. The next try is after [`OVER_LIMIT_AGAIN`], and until then the
+    /// callers are told to come back later.
+    OverLimit(String),
+    /// The program of the site is none that can run. It is not tried again until the site has another one.
+    Broken(String),
+}
+
+impl NoStart {
+    fn why(&self) -> &str {
+        match self {
+            NoStart::Failed(why) | NoStart::OverLimit(why) | NoStart::Broken(why) => why,
+        }
+    }
+}
+
+impl From<String> for NoStart {
+    fn from(why: String) -> NoStart {
+        NoStart::Failed(why)
+    }
+}
+
 /// Starts sandboxes.
 pub trait Start: Send + Sync {
     /// Starts the process of a sandbox. The caller speaks with the program.
     ///
     /// # Errors
     ///
-    /// A sentence when the process cannot be started.
-    fn start(&self, set: &Arc<FunctionSet>, logs: &Arc<Logs>) -> Result<Box<dyn Cell>, String>;
+    /// [`NoStart`] when the process cannot be started.
+    fn start(&self, set: &Arc<FunctionSet>, logs: &Arc<Logs>) -> Result<Box<dyn Cell>, NoStart>;
+
+    /// No sandbox of this version is started any more: what was kept for it alone goes when its last call is over.
+    fn over(&self, _site: &str, _version: u64) {}
 }
 
 /// A call.
@@ -207,10 +238,36 @@ struct Spare {
     since: Instant,
 }
 
+/// When a start is tried again after one that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Again {
+    At(Instant),
+    /// When the site has announced something else.
+    WhenChanged,
+}
+
 struct Trouble {
-    why: String,
-    again: Instant,
+    why: NoStart,
+    again: Again,
     in_a_row: usize,
+}
+
+impl Trouble {
+    /// Whether no start is tried at `now`.
+    fn holds(&self, now: Instant) -> bool {
+        match self.again {
+            Again::At(again) => again > now,
+            Again::WhenChanged => true,
+        }
+    }
+
+    /// What a call is told that finds no sandbox because of it.
+    fn for_a_call(&self, now: Instant) -> Failure {
+        match (&self.why, self.again) {
+            (NoStart::OverLimit(_), Again::At(again)) => Failure::Busy { retry_after_s: again.saturating_duration_since(now).as_secs().max(1) },
+            (NoStart::OverLimit(why) | NoStart::Failed(why) | NoStart::Broken(why), _) => Failure::Failed(format!("no sandbox can be started: {why}")),
+        }
+    }
 }
 
 struct Entry {
@@ -312,8 +369,17 @@ impl Entry {
         }
     }
 
-    fn troubled(&self, now: Instant) -> Option<&str> {
-        self.trouble.as_ref().filter(|trouble| trouble.again > now).map(|trouble| trouble.why.as_str())
+    fn troubled(&self, now: Instant) -> Option<&Trouble> {
+        self.trouble.as_ref().filter(|trouble| trouble.holds(now))
+    }
+
+    /// Whether another sandbox may start beside the ones that start now. The program of a site is compiled before its first sandbox, and more starts
+    /// would only wait for the same.
+    fn may_start_more(&self) -> bool {
+        match &self.set.runtime {
+            Runtime::FromTools { .. } => true,
+            Runtime::OfTheSite { .. } => self.counts.started > 0 || self.starting.is_empty(),
+        }
     }
 }
 
@@ -396,10 +462,11 @@ impl Pools {
             self.tell(state);
             removed
         };
-        if let Some(entry) = &removed {
-            entry.logs.line("function", &format!("v{version}: no page uses this version any more, its sandboxes are ended"));
-        }
-        removed.is_some()
+        let Some(entry) = removed else { return false };
+        entry.logs.line("function", &format!("v{version}: no page uses this version any more, its sandboxes are ended"));
+        drop(entry);
+        self.starter.over(site, version);
+        true
     }
 
     /// Ends every sandbox. No call is taken any more.
@@ -523,16 +590,13 @@ impl Pools {
                 self.tell(state);
                 return Ok(taken);
             }
-            let trouble = if entry.starting.is_empty() { entry.troubled(now).map(str::to_string) } else { None };
+            let trouble = if entry.starting.is_empty() { entry.troubled(now).map(|trouble| trouble.for_a_call(now)) } else { None };
             let left = until.saturating_duration_since(now);
             if trouble.is_some() || left.is_zero() {
                 if waits {
                     entry.wanted = entry.wanted.saturating_sub(1);
                 }
-                return Err(match trouble {
-                    Some(why) => Failure::Failed(format!("no sandbox can be started: {why}")),
-                    None => Failure::Busy { retry_after_s: entry.start_ms.div_ceil(1000).max(1) },
-                });
+                return Err(trouble.unwrap_or(Failure::Busy { retry_after_s: entry.start_ms.div_ceil(1000).max(1) }));
             }
             if !waits {
                 waits = true;
@@ -632,7 +696,7 @@ impl Pools {
                     }
                     let Some(entry) = state.sets.get(key) else { continue };
                     let want = entry.wanted + if ahead { entry.ahead(now, self.limits.ahead) } else { 0 };
-                    if entry.ready.len() + entry.starting.len() >= want || entry.troubled(now).is_some() {
+                    if entry.ready.len() + entry.starting.len() >= want || entry.troubled(now).is_some() || !entry.may_start_more() {
                         continue;
                     }
                     if alive >= self.limits.sandboxes {
@@ -663,16 +727,17 @@ impl Pools {
             Err(why) => {
                 let how = last_word(cell.as_mut());
                 cell.kill();
-                Err(format!("{why}{how}"))
+                Err(NoStart::Failed(format!("{why}{how}")))
             }
         });
         // A fault counts as a start that failed, so the next one comes after a pause.
-        let made = azlin_contain::on_this_thread(start).unwrap_or_else(|fault| Err(format!("azrun has a fault at {}", crate::fault::place(&fault))));
+        let made = azlin_contain::on_this_thread(start).unwrap_or_else(|fault| Err(NoStart::Failed(format!("azrun has a fault at {}", crate::fault::place(&fault)))));
         let took = millis(began.elapsed());
         let id = set.id();
         let mut left_over = None;
         let mut state = self.lock();
         let stopped = state.stopped;
+        let is_there = state.sets.contains_key(key);
         if let Some(entry) = state.sets.get_mut(key) {
             entry.started(planned);
             match made {
@@ -687,9 +752,16 @@ impl Pools {
                 Err(why) => {
                     entry.counts.start_failed += 1;
                     let in_a_row = entry.trouble.as_ref().map_or(1, |trouble| trouble.in_a_row + 1);
-                    let wait = START_AGAIN[(in_a_row - 1).min(START_AGAIN.len() - 1)];
-                    logs.line("function", &format!("v{}: a sandbox did not start: {why}; the next try is in {wait} seconds", key.1));
-                    entry.trouble = Some(Trouble { why, again: Instant::now() + Duration::from_secs(wait), in_a_row });
+                    let (again, next) = match &why {
+                        NoStart::Failed(_) => {
+                            let wait = START_AGAIN[(in_a_row - 1).min(START_AGAIN.len() - 1)];
+                            (Again::At(Instant::now() + Duration::from_secs(wait)), format!("the next try is in {wait} seconds"))
+                        }
+                        NoStart::OverLimit(_) => (Again::At(Instant::now() + OVER_LIMIT_AGAIN), format!("the next try is in {} minutes", OVER_LIMIT_AGAIN.as_secs() / 60)),
+                        NoStart::Broken(_) => (Again::WhenChanged, "it is not tried again until the site has another one".to_string()),
+                    };
+                    logs.line("function", &format!("v{}: a sandbox did not start: {}; {next}", key.1, why.why()));
+                    entry.trouble = Some(Trouble { why, again, in_a_row });
                 }
             }
         } else if let Ok(cell) = made {
@@ -697,6 +769,10 @@ impl Pools {
         }
         self.tell(state);
         drop(left_over);
+        if !is_there {
+            // The version was stopped while this started, and the starter may have made something for it anew.
+            self.starter.over(&key.0, key.1);
+        }
     }
 
     /// What the pools do, for the state of the runner: by site, a list of versions.
@@ -757,7 +833,7 @@ fn view_of(key: &Key, entry: &Entry) -> Value {
         "started": counts.started, "start_failed": counts.start_failed, "ran_ms": counts.ran_ms, "waited_ms": counts.waited_ms,
     });
     if let Some(trouble) = &entry.trouble {
-        value["trouble"] = json!(trouble.why);
+        value["trouble"] = json!(trouble.why.why());
     }
     value
 }
@@ -864,6 +940,15 @@ fn run(cell: &mut dyn Cell, function: &Function, set: &FunctionSet, call: &Call<
     let mut request = json!({ "name": function.name, "input": call.input, "identity": call.identity, "time_ms": millis(until.saturating_duration_since(Instant::now())), "memory_bytes": function.memory_bytes });
     if let Some((headers, _)) = call.hook {
         request["hook"] = json!({ "headers": headers });
+    }
+    match &set.runtime {
+        // PHP has all its variables from its start.
+        Runtime::FromTools { .. } => {}
+        // The variables of this one function, and of no other: the sandbox has its only call now.
+        Runtime::OfTheSite { .. } => {
+            let env: serde_json::Map<String, Value> = set.variables_of(function).map_err(Failure::Failed)?.into_iter().map(|(name, value)| (name, json!(value))).collect();
+            request["env"] = Value::Object(env);
+        }
     }
     let most_kib = function.memory_bytes / 1024;
     let mut over = false;

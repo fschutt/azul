@@ -189,6 +189,29 @@ fn the_server_functions_have_one_cap_that_ends_one_sandbox_and_each_end_is_told_
 }
 
 #[test]
+fn the_program_of_one_site_has_a_cap_of_its_own_below_the_one_of_all() {
+    let scratch = Scratch::new("cap");
+    let write = |file: &str, text: &str| fs::write(scratch.path().join(file), text).unwrap();
+    let read = |file: &str| fs::read_to_string(scratch.path().join(file)).unwrap();
+    let caps = Caps::at(scratch.path().to_path_buf(), 16_384);
+    let never = &|why: &str| panic!("{why}");
+    let php = caps.functions(never);
+    let (one, other) = (caps.functions_of_one_site(caps.one_site_mib(), never), caps.functions_of_one_site(768, never));
+    assert_eq!([php.cap_mib(), one.cap_mib(), other.cap_mib()], [Some(8192), Some(2048), Some(768)]);
+    assert_eq!([read("functions-0/memory.max"), read("functions-0/p-1/memory.max")], [(8192_u64 << 20).to_string(), (2048_u64 << 20).to_string()]);
+    write("functions-0/memory.events.local", "oom 0\n");
+    write("memory.events.local", "oom 0\n");
+    for host in 0..3 {
+        write(&format!("functions-0/p-{host}/memory.events"), "oom 0\noom_kill 0\n");
+    }
+    write("functions-0/p-1/memory.events", "oom 1\noom_kill 1\n");
+    assert_eq!(one.one_ended_for_memory(), Some(End::OwnCap { cap_mib: 2048 }));
+    assert_eq!([php.one_ended_for_memory(), other.one_ended_for_memory()], [None, None], "the others notice nothing");
+    // A small server gives one site no more than all functions have.
+    assert_eq!(Caps::at(scratch.path().to_path_buf(), 512).one_site_mib(), 512);
+}
+
+#[test]
 fn the_cap_of_the_start_goes_down_when_the_process_holds_less_than_the_usual_one() {
     let scratch = Scratch::new("cap");
     let group = Place::Capped(group_of_a_process(scratch.path().join("p"), 1536, 512, Ends::Together, Vec::new()).unwrap());
