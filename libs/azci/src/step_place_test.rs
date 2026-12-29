@@ -329,6 +329,31 @@ fn copies_that_run_at_the_same_time_do_not_take_the_name_of_each_other() {
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1600);
 }
 
+/// `azci.json -> ~/.zshrc` in a checkout, also when the file it names is not there.
+#[cfg(unix)]
+#[test]
+fn a_file_of_azci_itself_is_not_written_where_a_checkout_has_a_link() {
+    let base = folder("own");
+    let theirs = base.join("zshrc");
+    fs::write(&theirs, "theirs").unwrap();
+    for (name, to) in [("azci.json", theirs.clone()), ("baseline.toml", base.join("not-there"))] {
+        let link = base.join(name);
+        std::os::unix::fs::symlink(&to, &link).unwrap();
+        for why in [write_own(&link, "x").unwrap_err(), write_first(&link, "x").unwrap_err()] {
+            assert!(why.contains(&format!("{name} is a link to {}", to.display())) && why.lines().count() == 1, "{why}");
+        }
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    }
+    assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+    assert!(!base.join("not-there").exists());
+    // a file of azci is written anew, and a first one goes over no other
+    let own = base.join("plain.toml");
+    write_first(&own, "1").unwrap();
+    write_own(&own, "2").unwrap();
+    assert!(write_first(&own, "3").is_err());
+    assert_eq!(fs::read(&own).unwrap(), b"2");
+}
+
 /// `--json-to report.json` in a checkout that holds the link `report.json -> ~/.zshrc`.
 #[cfg(unix)]
 #[test]

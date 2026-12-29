@@ -687,6 +687,33 @@ pub fn write_to(to: &Path, text: &str) -> Result<(), String> {
     stream_below(folder, name, &mut text.as_bytes(), mode_of_the_person())
 }
 
+/// Refuses a link in the place of a file of azci itself. `azci.json -> ../../.zshrc` can have come with the checkout: azci neither reads the file it leads to nor
+/// puts a file in the place of the link, and the error names both.
+pub fn no_link(at: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(at) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let to = std::fs::read_link(at).map_or_else(|_| "another place".to_string(), |to| crate::textfmt::one_line(&to.display().to_string(), 200));
+            Err(format!("{} is a link to {to}: azci takes only a file here, so remove the link", at.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Writes a file of azci itself into a checkout, such as `regress/baseline.toml`. A link at its name or in the folder in front of it is an error.
+pub fn write_own(to: &Path, text: &str) -> Result<(), String> {
+    no_link(to)?;
+    write_to(to, text)
+}
+
+/// [`write_own`] for a file that must not be there yet, such as the first `azci.json`: the system makes the file or refuses, and it follows no link.
+pub fn write_first(to: &Path, text: &str) -> Result<(), String> {
+    named_file(&current()?, to)?;
+    no_link(to)?;
+    let failed = |e: io::Error| format!("{}: {e}", to.display());
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(failed)?;
+    io::Write::write_all(&mut file, text.as_bytes()).map_err(failed)
+}
+
 /// The rights of a new file in a folder of the person, by the umask that azci was started with.
 pub fn mode_of_the_person() -> u32 {
     0o666 & !crate::private::user_umask(std::env::var(crate::private::UMASK_VARIABLE).ok().as_deref(), 0o077)

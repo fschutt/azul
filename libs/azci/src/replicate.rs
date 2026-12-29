@@ -1636,7 +1636,7 @@ pub fn list_text_command(args: &[String]) -> Result<(), String> {
         crate::say(&format!("withdrawn: {gone} tools, each with its reason"));
     }
     let text = list.text()?;
-    fs::write(&out, &text).map_err(|e| format!("{out}: {e}"))?;
+    crate::step_place::write_to(Path::new(&out), &text)?;
     let digest = sha384(|input| input.write_all(text.as_bytes()).map_err(|e| e.to_string()))?;
     crate::say(&format!("the list: serial {serial}, issued {issued}, {} tool lines, {} module lines, {} bytes", list.tools.len(), list.modules.len(), text.len()));
     crate::say(&format!("the digest of the text: {digest}"));

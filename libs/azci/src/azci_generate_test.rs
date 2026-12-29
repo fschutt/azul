@@ -151,6 +151,19 @@ fn the_file_is_written_after_a_yes_and_never_over_another() {
     assert_eq!(fs::read_to_string(root.join("azci.json")).unwrap(), written);
 }
 
+/// A repository with the link `azci.json -> ../zshrc`.
+#[cfg(unix)]
+#[test]
+fn the_file_is_not_written_through_a_link_of_the_repository() {
+    let root = repository("link", &[(".github/workflows/build.yml", &flow("      - run: go build ./...\n")), ("theirs", "export A=1\n")]);
+    std::os::unix::fs::symlink(root.join("theirs"), root.join("azci.json")).unwrap();
+    for words in [&["--yes"][..], &["--check"], &[]] {
+        let why = command(&root, words, &mut |_| Some(true)).unwrap_err();
+        assert!(why.contains("azci.json is a link to") && why.contains("theirs") && !why.contains("export"), "{why}");
+    }
+    assert_eq!(fs::read_to_string(root.join("theirs")).unwrap(), "export A=1\n");
+}
+
 #[test]
 fn a_secret_goes_to_no_host_that_the_command_only_mentions() {
     let steps = concat!(
