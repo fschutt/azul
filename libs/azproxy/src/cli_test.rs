@@ -47,6 +47,14 @@ fn the_secrets_that_a_server_takes_with_it_are_named_for_every_kind_of_site() {
         assert!(lines.iter().any(|(order, _)| order.starts_with(&format!("{host}: its file cannot be read here (")) && order.contains("one may know its secrets")), "{host}: {text}");
     }
     assert_eq!(lines.len(), 6, "{text}");
+
+    // One that is damaged, and more than are listed: neither is passed over.
+    std::fs::write(home.folder_file("a.damaged.test"), "azproxy-folder 1\nnetwork main\n").unwrap();
+    let had = 5;
+    (had..=folders::MOST).for_each(|number| remember(&format!("n{number}.test")));
+    let text = secrets_left(&home, "main", "one");
+    assert!(text.lines().any(|line| line.starts_with("One site cannot be read here and may be one of main (") && line.contains("a.damaged.test") && line.contains("one may know its secrets")), "{text}");
+    assert!(text.ends_with("And 2 more sites that are not listed here. one may know the secrets of the ones of main: set new ones.\n"), "{text}");
 }
 
 fn words(line: &str) -> Vec<String> {

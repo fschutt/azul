@@ -2652,13 +2652,14 @@ fn bring_certificate(home: &Home, env: &Env, network: &str, host: &str, from: &s
 /// as well: nobody can say which secrets it has.
 #[cfg(feature = "install")]
 fn secrets_left(home: &Home, network: &str, server: &str) -> String {
-    let sites = match folders::of_network(home, network) {
-        Ok(sites) => sites,
+    let folders::Remembered { sites, unread, more } = match folders::remembered(home) {
+        Ok(remembered) => remembered,
         Err(failure) => return format!("The sites of {network} cannot be listed here ({}). {server} may know their secrets: set new ones.\n", failure.message),
     };
     let limits = Limits::default();
     let kept: Vec<(String, Option<Result<Subject, Failure>>)> = sites
         .into_iter()
+        .filter(|binding| binding.network == network)
         .map(|binding| {
             let file = home.build_file(&binding.host);
             let looked = file.is_file().then(|| look_at(&file.display().to_string(), &limits));
@@ -2693,6 +2694,12 @@ fn secrets_left(home: &Home, network: &str, server: &str) -> String {
         for name in from_elsewhere.iter().filter(|name| !of_the_app.contains(&name.as_str())) {
             text.push_str(&format!("Next: azproxy set --site {host} --secret {name} --network {network}   ({server} knows it: make a new one at the service that it is for, and end the old one there)\n"));
         }
+    }
+    for why in &unread {
+        text.push_str(&format!("One site cannot be read here and may be one of {network} ({why}). {server} may know its secrets: set new ones.\n"));
+    }
+    if more > 0 {
+        text.push_str(&format!("And {more} more sites that are not listed here. {server} may know the secrets of the ones of {network}: set new ones.\n"));
     }
     text
 }
