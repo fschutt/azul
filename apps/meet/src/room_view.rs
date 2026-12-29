@@ -260,8 +260,8 @@ pub(crate) extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Up
         kit::on_window_created(&kit_ref, &mut info);
         azul_appkit::at_login::offer(&kit_ref, &mut info, LOGIN_ITEM);
     }
-    if let Some(holder) = data.downcast_mut::<MeetState>().and_then(|mut s| s.holder.take()) {
-        one_program::watch_wishes(holder, &mut info, data.clone(), crate::wish::on_wish);
+    if let Some(keeper) = data.downcast_mut::<MeetState>().and_then(|mut s| s.keeper.take()) {
+        keeper.watch(&mut info, data.clone());
     }
     // the links the system asks the app to open (one that started the app is delivered now)
     info.set_open_handler(data.clone(), crate::share::on_open);

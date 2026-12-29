@@ -193,10 +193,18 @@ pub fn hold_or_end(name: &str, root: &Path, app: &str) -> Option<Holder> {
 #[cfg(feature = "azul")]
 #[must_use]
 pub fn hold_or_hand_over(name: &str, root: &Path, app: &str, wish: &str) -> Option<Holder> {
+    go_on_or_end(name, root, || begin_with(root, app, wish))
+}
+
+/// Does what `begin` says ([`begin_with`]): this program goes on, or it ends here with words. An app whose test runs its own start without a
+/// window hands that start in.
+#[cfg(feature = "azul")]
+#[must_use]
+pub fn go_on_or_end(name: &str, root: &Path, begin: impl FnOnce() -> Start) -> Option<Holder> {
     if cfg!(any(target_os = "android", target_os = "ios")) {
         return None;
     }
-    match begin_with(root, app, wish) {
+    match begin() {
         Start::First(holder) => Some(holder),
         Start::IsOpen => {
             println!("{name} is open already: its window comes to the front");

@@ -315,7 +315,7 @@ use azul::{
 use azul_appkit::{
     azlin_config,
     l10n::{t, t_args, t_text, Arg, Phrase, Text},
-    one_program, said,
+    said,
     ui as kit,
 };
 use identity::Describe;
@@ -999,7 +999,7 @@ struct MeetState {
     /// category) and `meet/settings.json` - the one copy of the settings, which the kit writes.
     kit: RefAny,
     /// This program alone writes in the data folder; from the start on until the window is up, which keeps it then.
-    holder: Option<one_program::Holder>,
+    keeper: Option<wish::Keeper>,
     /// The On-device AI page's state (azlin-appkit `ai_page`): shown in the settings, kept for the whole run.
     ai: RefAny,
     /// AzMeet's settings changed in the kit since they were written last (`save_prefs`).
@@ -1114,7 +1114,7 @@ impl MeetState {
         MeetState {
             ai,
             kit,
-            holder: None,
+            keeper: None,
             prefs_unsaved: false,
             name: name.to_string(),
             endpoint: None,
@@ -3306,9 +3306,9 @@ fn start_rooms(worker: String, from: &str) {
         rooms::transport_label(&relay, relay_only())
     );
     let wish = wish::Wish::of_start(launch_args(), setting);
-    let holder = files_root().and_then(|root| one_program::hold_or_hand_over("AzMeet", root, "meet", &wish.text()));
+    let keeper = files_root().and_then(|root| wish::keep(root, &wish));
     let mut me = MeetState::new(&name, make_kit());
-    me.holder = holder;
+    me.keeper = keeper;
     let room = room_at_start(worker.clone(), relay.clone(), from);
     if worker.is_empty() {
         me.notice = no_server_notice();

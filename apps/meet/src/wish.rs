@@ -6,6 +6,15 @@
 //!
 //! A link is known only to the meeting server that made it. A start that names another server than the one this window works with is not
 //! asked there: the window says so.
+//!
+//! The start ([`keep`]) and the window ([`Keeper::watch`]) go through this file only. When one of them leaves the link out, what is here has
+//! no user any more, and that does not compile.
+
+#![deny(dead_code)]
+
+use std::path::Path;
+
+use azul_appkit::one_program::{self, Start};
 
 use super::*;
 use crate::{
@@ -93,6 +102,31 @@ impl Wish {
             At::Server(_) | At::OfTheWindow => Step::Open(link),
         }
     }
+}
+
+/// The files of AzMeet in its data folder, for [`one_program`].
+const FILES: &str = "meet";
+
+/// This AzMeet has the data folder. Its window answers the ones that are started later.
+#[derive(Debug)]
+pub(crate) struct Keeper(one_program::Holder);
+
+impl Keeper {
+    /// The window does from now on what a later start is for.
+    pub(crate) fn watch(self, info: &mut CallbackInfo, app: RefAny) {
+        one_program::watch_wishes(self.0, info, app, on_wish);
+    }
+}
+
+/// What becomes of a start for `wish` on the data folder `root`: this program works on it; or the AzMeet that is open has the wish, and this
+/// one ends; or that one does not answer, and this one says so and ends, as two would write over each other's files.
+pub(crate) fn begin(root: &Path, wish: &Wish) -> Start {
+    one_program::begin_with(root, FILES, &wish.text())
+}
+
+/// Does what [`begin`] says. This program ends here when another AzMeet has the folder.
+pub(crate) fn keep(root: &Path, wish: &Wish) -> Option<Keeper> {
+    one_program::go_on_or_end("AzMeet", root, || begin(root, wish)).map(Keeper)
 }
 
 /// Whether both name the same server, or neither names one (`off`).

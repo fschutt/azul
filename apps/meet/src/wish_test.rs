@@ -20,7 +20,8 @@ fn room(link: &str, server: Option<&str>) -> Wish {
     Wish::Room { link: link.to_string(), at: server.map_or(At::OfTheWindow, |server| At::Server(server.to_string())) }
 }
 
-/// The link and the server as AzCalendar gives them (`meeting::join_env`, `meeting::join_args`).
+/// Two starts on one folder, without a window. The link and the server are given as AzCalendar gives them (`meeting::join_env`,
+/// `meeting::join_args`).
 #[test]
 fn the_link_of_a_second_start_reaches_the_window_that_is_open() {
     let calendar = |var: &str| match var {
@@ -30,24 +31,24 @@ fn the_link_of_a_second_start_reaches_the_window_that_is_open() {
     };
     let wish = started(&["--worker", SERVER], calendar);
     let dir = TempDir::new("meet-second-start");
-    let one_program::Start::First(window) = one_program::begin_with(&dir.0, "meet", "") else {
+    let Start::First(window) = begin(&dir.0, &Wish::Window) else {
         panic!("nobody has the folder");
     };
     let asked = std::thread::scope(|scope| {
-        let second = scope.spawn(|| one_program::begin_with(&dir.0, "meet", &wish.text()));
+        let second = scope.spawn(|| begin(&dir.0, &wish));
         let mut asked = Vec::new();
         while asked.is_empty() && !second.is_finished() {
             asked = window.asked();
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert!(matches!(second.join(), Ok(one_program::Start::IsOpen)));
+        assert!(matches!(second.join(), Ok(Start::IsOpen)), "the second one ends");
         asked
     });
     let [one_program::Asked::Wish(text)] = asked.as_slice() else {
         panic!("the window is asked for the room, not only to the front: {asked:?}");
     };
-    let read = Wish::of_text(text).expect("a wish");
-    assert_eq!(read.step(SERVER), Step::Open(LINK.to_string()));
+    assert_eq!(Wish::of_text(text), Some(room(LINK, Some(SERVER))));
+    assert_eq!(wish.step(SERVER), Step::Open(LINK.to_string()));
 }
 
 #[test]
