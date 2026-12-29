@@ -1131,6 +1131,7 @@ dependencies = [
  "azlin-sdt",
  "azlin-service-parent",
  "azlin-syscalls",
+ "azlin-walls",
  "libc",
  "rustix 1.1.6",
  "serde_json",
@@ -1143,6 +1144,7 @@ dependencies = [
  "wasmer-types",
  "wasmer-wasix",
  "webc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2813,6 +2815,15 @@ dependencies = [
  "azul-dll",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "azlin-walls"
+version = "0.1.0"
+dependencies = [
+ "azlin-syscalls",
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
