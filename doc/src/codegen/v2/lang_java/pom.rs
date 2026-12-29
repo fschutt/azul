@@ -10,7 +10,7 @@
 //! - `darwin/libazul.dylib`
 //!
 //! At runtime JNA extracts the right one from the classpath and
-//! resolves `Native.load("azul", ...)` to it.
+//! resolves `AzulLibrary.PATH` to it.
 
 /// Single public function returning the full `pom.xml` body.
 pub fn generate_pom_xml() -> String {
