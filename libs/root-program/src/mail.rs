@@ -87,6 +87,16 @@ impl Address {
     }
 }
 
+impl Order {
+    /// For the record of the orders on the server.
+    #[must_use]
+    pub fn word(&self) -> &'static str {
+        match self {
+            Order::AddMailbox { .. } => "mail-add-mailbox",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Done {
@@ -132,7 +142,9 @@ pub enum No {
     Refused,
     /// The system gives no random bytes for a password.
     NoRandom,
-    /// The mailbox is there. Its password could not be written down for the program that copies its mail into the drive.
+    /// The password from the order is empty, very long, or has a character in it that no keyboard types, for example the end of a line.
+    NoPassword,
+    /// The password could not be written down for the program that copies the mail into the drive, so no mailbox was made.
     NotStored,
 }
 

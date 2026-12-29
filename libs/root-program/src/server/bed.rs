@@ -16,6 +16,7 @@ use azlin_orders::{
 };
 
 use super::{
+    mail::{MailServer, Posted},
     sshd::ADDITION,
     system::{Answered, System},
     Root,
@@ -149,6 +150,15 @@ impl System for Rc<Server> {
     }
 }
 
+/// Nobody listens where a mail server is administered.
+struct NoMail;
+
+impl MailServer for NoMail {
+    fn post(&self, _user: u32, _login: &str, _body: &[u8]) -> Posted {
+        Posted::No(crate::mail::No::NotUp)
+    }
+}
+
 pub struct Bed {
     pub owned: Owned<Root>,
     pub server: Rc<Server>,
@@ -171,7 +181,7 @@ impl Bed {
             missing: RefCell::default(),
             calls: RefCell::default(),
         });
-        let owned = Owned::new(name, Root { system: Box::new(server.clone()), proc: PathBuf::from("/nowhere") });
+        let owned = Owned::new(name, Root { system: Box::new(server.clone()), mail: Box::new(NoMail), proc: PathBuf::from("/nowhere") });
         *server.place.borrow_mut() = Some(owned.bed.home.place().clone());
         let bed = Bed { owned, server };
         for folder in ["/etc/ssh", "/etc/ssh/sshd_config.d", "/etc/systemd", "/etc/systemd/system", "/etc/apt", "/etc/apt/apt.conf.d", "/run"] {

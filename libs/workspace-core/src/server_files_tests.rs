@@ -178,7 +178,7 @@ fn the_deliver_script_makes_the_two_users_the_shared_group_and_the_folders_of_th
     assert!(script.contains("want_user azlin-deliver\nwant_user azlin-sync\n"));
     assert!(script.contains("--user-group") && script.contains("--groups azlin"), "a group of its own and the shared one");
     assert!(script.contains("want_dir 0755 root root /etc/azlin /var/lib/azlin\n"));
-    assert!(script.contains("want_dir 0700 azlin-deliver azlin-deliver /etc/azlin/mailboxes /var/lib/azlin/state\n"));
+    assert!(script.contains("want_dir 0711 root root /etc/azlin/mailboxes\nwant_dir 0700 azlin-deliver azlin-deliver /var/lib/azlin/state\n"));
     assert!(script.contains("want_dir 2770 azlin-deliver azlin /var/lib/azlin/spool\n"));
     assert!(script.contains("want_dir 0700 azlin-sync azlin-sync /var/lib/azlin/sync\n"));
     assert!(!script.contains("useradd --system --home-dir /var/lib/azlin --shell \"$NOLOGIN\" azlin"), "no user called azlin any more");

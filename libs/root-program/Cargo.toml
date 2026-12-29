@@ -18,6 +18,7 @@ serde = { version = "1", features = ["derive"] }
 [target.'cfg(unix)'.dependencies]
 azlin-known = { path = "../known" }
 azlin-run-program = { path = "../run-program" }
+base64 = "0.22"
 serde_json = "1"
 zeroize = { version = "1.8", features = ["alloc"] }
 

@@ -3,6 +3,7 @@
 #[cfg(test)]
 pub(crate) mod bed;
 mod firewall;
+pub mod mail;
 mod packages;
 mod sshd;
 pub mod system;
@@ -20,7 +21,7 @@ use azlin_orders::{
         sockets::{self, Use},
         Again, Carried, CarriedBy, Desk, NoUndo, NotAgain, NotChanged, Place, Right, Work,
     },
-    Left,
+    Left, OsRng,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,9 +35,10 @@ use crate::{Around, Done, FirewallNo, Listener, No, Order, Port, Protocol, Seen,
 /// How long the owner has for the yes to new rules. The timer looks once a minute.
 const LIMIT: Duration = Duration::from_secs(5 * 60);
 
-/// The program. A test gives it another system and another `/proc`.
+/// The program. A test gives it another system, another `/proc` and another mail server.
 pub struct Root {
     pub system: Box<dyn System>,
+    pub mail: Box<dyn mail::MailServer>,
     pub proc: PathBuf,
 }
 
@@ -44,7 +46,8 @@ impl Root {
     /// On the server that this process runs on.
     #[must_use]
     pub fn here() -> Root {
-        Root { system: Box::new(system::Real), proc: PathBuf::from("/proc") }
+        let proc = PathBuf::from("/proc");
+        Root { system: Box::new(system::Real), mail: Box::new(mail::Real { proc: proc.clone() }), proc }
     }
 }
 
@@ -244,6 +247,7 @@ impl Work for Root {
             Order::LookAround | Order::LockDown { .. } | Order::OpenPort { .. } => &[Right::Network, Right::LookIntoOthers],
             Order::ClosePort { .. } => &[Right::Network],
             Order::SecurityUpdates => &[],
+            Order::Mail(order) => mail::rights(order),
         }
     }
 
@@ -258,6 +262,12 @@ impl Work for Root {
                 Ok(()) => Carried::Done(Done::UpdatesOn),
                 Err(no @ (UpdatesNo::OtherSystem | UpdatesNo::NotWritten)) => Carried::No(no.into()),
                 Err(no @ (UpdatesNo::NotInstalled | UpdatesNo::NotOn)) => Carried::Stopped { why: no.into(), left: Left::Changed },
+            },
+            Order::Mail(order) => match mail::carry_out(order, &*self.mail, desk.place(), &mut OsRng) {
+                Carried::Done(done) => Carried::Done(Done::Mail(done)),
+                Carried::No(no) => Carried::No(No::Mail(no)),
+                Carried::Stopped { why, left } => Carried::Stopped { why: No::Mail(why), left },
+                Carried::NotSeen => Carried::NotSeen,
             },
         }
     }

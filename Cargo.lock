@@ -2493,6 +2493,7 @@ dependencies = [
  "azlin-known",
  "azlin-orders",
  "azlin-run-program",
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "zeroize",

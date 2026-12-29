@@ -8,6 +8,10 @@ fn an_order_has_this_form_on_the_way() {
         (Order::LookAround, r#""look-around""#),
         (Order::LockDown { open: BTreeSet::from([port]) }, r#"{"lock-down":{"open":[{"protocol":"tcp","number":443}]}}"#),
         (Order::ClosePort { port }, r#"{"close-port":{"port":{"protocol":"tcp","number":443}}}"#),
+        (
+            Order::Mail(mail::Order::AddMailbox { address: "anna@example.org".to_string().try_into().unwrap(), password: mail::NewPassword::FromServer }),
+            r#"{"mail":{"add-mailbox":{"address":"anna@example.org","password":"from-server"}}}"#,
+        ),
     ] {
         assert_eq!(serde_json::to_string(&order).unwrap(), json);
         assert_eq!(serde_json::from_str::<Order>(json).unwrap(), order);
