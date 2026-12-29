@@ -93,6 +93,7 @@ impl AppIdentity {
     /// program that runs without a package, and with an interface that is no text ([`with_a_frame`]).
     #[must_use]
     pub fn create_app(&self, data: RefAny, config: AppConfig) -> App {
+        look_in_the_system_folder_only();
         // the shared config's word is the last one
         let mut config = with_shared_trust(with_a_frame(config.with_app_id(self.id())));
         let icon = shows_its_own_icon() && self.register_icon(&mut config);

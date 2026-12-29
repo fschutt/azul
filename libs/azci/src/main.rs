@@ -2,7 +2,13 @@
 
 use std::process::ExitCode;
 
+azlin_system_dll::own_imports!();
+
 fn main() -> ExitCode {
+    if let Err(error) = azlin_system_dll::system_folder_only() {
+        eprintln!("azci: Windows refused to take its libraries from its own folder only (error {error})");
+        return ExitCode::FAILURE;
+    }
     // started as the Wasmer inside this program (`azci-wasmer`): the first thing, before the store is opened
     if azci::engine_embedded::is_engine_call(std::env::args_os().next().as_deref()) {
         return azci::engine_embedded::serve();

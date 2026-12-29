@@ -1,0 +1,15 @@
+[package]
+name = "azlin-system-dll"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    A program on Windows takes the libraries of Windows from the folder of Windows only, not from
+    the folder it was started from: at run time, as its first act, and in its import list.
+"""
+publish = false
+
+[lib]
+name = "azlin_system_dll"
+path = "src/lib.rs"

@@ -21,6 +21,8 @@ path = "src/lib.rs"
 azul = { path = "../../dll", package = "azul-dll", default-features = false }
 # The shared config of the Azlin apps: its `trust` section.
 azlin-appkit-config = { path = "../appkit-config" }
+# Windows: the first act of an app, so that no library beside it is loaded in place of one of Windows.
+azlin-system-dll = { path = "../system-dll" }
 
 [features]
 # The unit tests link libazul, as the apps do.
