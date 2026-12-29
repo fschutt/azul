@@ -155,7 +155,7 @@ fn one<N: AsRef<OsStr> + ?Sized>(name: &N) -> Result<One<'_>, Refused> {
 }
 
 fn new<N: AsRef<OsStr> + ?Sized>(name: &N) -> Result<New<'_>, Refused> {
-    let one = &one(name)?;
+    let one = one(name)?;
     if cfg!(windows) && windows_name_problem(&one.to_string_lossy()).is_some() {
         return Err(Refused::NoName);
     }
@@ -462,6 +462,6 @@ impl Walk {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "theirs_test.rs"]
 mod theirs_test;

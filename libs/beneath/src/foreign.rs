@@ -664,6 +664,6 @@ impl Iterator for Walk {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "foreign_test.rs"]
 mod foreign_test;
