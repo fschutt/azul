@@ -57,7 +57,7 @@ const fn def(id: &'static str, metric: &'static str, when: Asks, for_seconds: u6
 }
 
 /// The shipped rules.
-pub static DEFAULTS: [RuleDef; 24] = [
+pub static DEFAULTS: [RuleDef; 27] = [
     RuleDef { group: Some("server-down"), ..def("server-down", "server.reach.down", Asks::Fault(Fault::Broken), 5 * MIN, Severity::Critical) },
     RuleDef { group: Some("disk"), ..def("disk-85", "server.disk.used.pct", Asks::Over(85.0), 10 * MIN, Severity::Warning) },
     RuleDef { group: Some("disk"), ..def("disk-95", "server.disk.used.pct", Asks::Over(95.0), 5 * MIN, Severity::Critical) },
@@ -82,6 +82,10 @@ pub static DEFAULTS: [RuleDef; 24] = [
     RuleDef { group: Some("expiry"), ..def("domain-expiry-7", "domain.expiry.days", Asks::Under(7.0), 0, Severity::Critical) },
     RuleDef { group: Some("pages"), ..def("pages-down", "pages.down", Asks::Fault(Fault::Any), 5 * MIN, Severity::Critical) },
     RuleDef { group: Some("runner"), ..def("runner-offline", "runner.offline", Asks::Fault(Fault::Any), 10 * MIN, Severity::Warning) },
+    // at once: the watch has waited already
+    RuleDef { group: Some("watch"), ..def("server-changed", "watch.alert", Asks::Fault(Fault::Any), 0, Severity::Warning) },
+    RuleDef { group: Some("watch"), ..def("break-in", "watch.alert", Asks::Fault(Fault::Broken), 0, Severity::Critical) },
+    RuleDef { group: Some("watch-silent"), ..def("watch-silent", "watch.silent", Asks::Fault(Fault::Any), 0, Severity::Critical) },
 ];
 
 /// The shipped rule `id`, as it ships.

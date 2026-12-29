@@ -44,7 +44,7 @@ use crate::{
 };
 
 /// The largest program this command copies.
-pub const BINARY_MAX: u64 = 256 * 1024 * 1024;
+pub use crate::server_program::BINARY_MAX;
 
 /// What the command was given.
 #[derive(Clone, Debug, Default)]

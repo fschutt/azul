@@ -3,15 +3,16 @@
 
 use std::sync::Arc;
 
+use azlin_watch::board::Board;
 use azworkspace_core::{
     mesh::MeshBackend,
-    metrics::source_other::{page_readings, runner_readings, PageReading, PagesApi, RunnerReading, RunnersApi},
+    metrics::source_other::{page_readings, runner_readings, PageReading, PagesApi, RunnerReading, RunnersApi, WatchApi},
     networks::NetworkKind,
     runs::RunsBackend,
     words::{Outcome, Words},
 };
 
-use crate::{ws::Ws, ws_site_backend::SiteBackend};
+use crate::{ws::Ws, ws_site_backend::SiteBackend, ws_watch::{Boards, Kept, Origin}};
 
 /// The runs that are read for the numbers of the runners.
 const RUNS: usize = 200;
@@ -75,6 +76,48 @@ impl RunnersApi for Runners {
             (true, Ok(_), Err(error)) => Err(error.words()),
             (true, Ok(_), Ok(_)) => Err(Words::new("azworkspace-gap-runners-none")),
         }
+    }
+}
+
+/// The board of the watch that azci keeps on this computer, or that it is in no network.
+type OwnBoard = fn() -> Result<Option<Board>, String>;
+
+/// What the watch of the servers found: in every network of pages, and in the network of azci that this computer is in.
+pub(crate) struct Watched {
+    pages: Pages,
+    own: OwnBoard,
+    /// Where the page of the alerts reads them.
+    kept: Boards,
+}
+
+impl Watched {
+    pub(crate) fn of(ws: &Ws) -> Watched {
+        let own: OwnBoard = if ws.services.is_real() { azci::mesh::net::alert_net::board } else { || Ok(None) };
+        Watched { pages: Pages::of(ws, 0), own, kept: ws.monitor.boards.clone() }
+    }
+}
+
+impl WatchApi for Watched {
+    fn read(&self) -> Outcome<Vec<Board>> {
+        let (mut out, mut why) = (Vec::new(), Words::new("azworkspace-gap-watch-none"));
+        match (self.own)() {
+            Ok(board) => out.extend(board.map(|board| Kept { from: Origin::Here, board })),
+            Err(error) => why = Words::new("azworkspace-site-failed").arg("why", error),
+        }
+        // nobody opened the keyring: the servers are not asked
+        let networks = if self.pages.waits { &[][..] } else { &self.pages.networks[..] };
+        for network in networks {
+            match self.pages.site.alerts(network) {
+                Ok(board) => out.push(Kept { from: Origin::Network(network.clone()), board }),
+                Err(words) => why = words,
+            }
+        }
+        if out.is_empty() && !self.pages.waits {
+            return Err(why);
+        }
+        let boards = out.iter().map(|one| one.board.clone()).collect();
+        self.kept.keep(out);
+        Ok(boards)
     }
 }
 

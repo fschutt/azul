@@ -86,6 +86,8 @@ azlin-idtoken = { path = "../idtoken" }
 azlin-workspace-core = { path = "../workspace-core", optional = true }
 # What came of a command that several servers got: one row for each, and none can be left out.
 azlin-mesh = { path = "../mesh" }
+# The watch of a server and its alerts (`azproxy alert`), the same crate as in azci.
+azlin-watch = { path = "../watch" }
 # The pictures as AVIF and WebP, for `package` and `deploy` on the computer of the owner.
 azlin-optimize = { path = "../optimize", features = ["site"], optional = true }
 # A program that is started for its output (`git`, `tasklist`) opens no console window beside AzWorkspace on Windows.
