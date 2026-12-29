@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use azinit::util::now;
 
 use super::control::Ctl;
-use super::map::{self, Draft};
+use super::map::{self, same_content, Draft};
 use super::out::{self, Action};
 use super::rebalance::RebalanceDoc;
 
@@ -1205,7 +1205,7 @@ pub fn apply_edit(
         }
         Edit::Discard | Edit::Undo => return Ok(false),
     }
-    if map::same_content(&before, &draft.map) {
+    if same_content(&before, &draft.map) {
         return Ok(false);
     }
     let after_hash = map_hash(&draft.map);
@@ -1224,7 +1224,7 @@ pub fn is_empty(published: Option<&ClusterMap>, draft: &Draft) -> bool {
     draft.steps.is_empty()
         && draft.pending.is_empty()
         && draft.refused.is_empty()
-        && published.is_some_and(|m| map::same_content(m, &draft.map))
+        && published.is_some_and(|m| same_content(m, &draft.map))
 }
 
 /// The server a step concerns, by name.

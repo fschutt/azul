@@ -273,17 +273,19 @@ impl Storage {
         self.state().map = Some((epoch, self.signed_map(key, epoch)));
     }
 
-    /// The operator says with this key that the storage was set back to a copy, and that the log of
+    /// The operator says with these keys that the storage was set back to a copy, and that the log of
     /// this space ends there with `end`.
-    pub fn announce(&self, key: &MapKey, number: u64, space: SpaceId, end: LogEnd) {
+    pub fn announce(&self, keys: &[MapKey], number: u64, space: SpaceId, end: LogEnd) {
         let number = RestoreEpoch::new(number);
         let rows = RestoreRows::new([RestoreRow::Log { space, end }]).unwrap();
         let mut record = rows.record(number, time()).unwrap();
-        record.signatures = vec![RestoreSig {
+        let signed = record.signed_bytes();
+        let signature = |key: &MapKey| RestoreSig {
             by: RestoreSigner::MapKey,
             key: Hash48::from_bytes(*key.public().map_key_id().bytes()),
-            sig: key.sign_restore(&record.signed_bytes()).unwrap(),
-        }];
+            sig: key.sign_restore(&signed).unwrap(),
+        };
+        record.signatures = keys.iter().map(signature).collect();
         let rows = rows.show(|_| true).unwrap();
         let document = SignedRestore::try_from(RestoreNotice { record, rows }).unwrap();
         let bytes = document.encode().unwrap();

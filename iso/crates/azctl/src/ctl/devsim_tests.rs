@@ -69,7 +69,7 @@ fn a_preset_starts_from_the_shape_the_settings_give_it() {
         (c.nodes, c.layout.as_str(), c.disks_per_node),
         (8, "4+2", 3)
     );
-    assert_eq!(c.store, Some(StoreKind::V1));
+    assert_eq!(c.store, StoreKind::V1);
     assert_eq!(Preset::Cluster.plan_in(&cfg).nodes, 8);
     let f = preset_fit_in(&cfg, Preset::Cluster, false, LINUX_16GB);
     assert_eq!(f.need_mb, 8 * PROCESS_NODE_MB + SERVICES_MB);
