@@ -38,7 +38,7 @@ pub extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -
     match s.asked_to_close(&session, &board) {
         MainClose::Close => Update::DoNothing,
         MainClose::Wait => {
-            println!("AZREVIEW_CLOSE_WAITS");
+            println!("AZREVIEW_CLOSE waits");
             info.prevent_window_close();
             Update::DoNothing
         }
