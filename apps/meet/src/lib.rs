@@ -3291,6 +3291,9 @@ fn room_at_start(worker: String, relay: Relay, from: &str) -> RoomSession {
 /// empty; `from`: where its address came from). The server is asked once the window is up
 /// (`startup`); an unreachable or missing one is said on the start screen and, with a Retry
 /// button, under the settings' field: nothing else opens instead.
+// An unused `wish` is a link that the open window never gets. An unused `keeper` frees the data folder at the end of this function, and a
+// second AzMeet writes over the files of this one.
+#[deny(unused_variables)]
 fn start_rooms(worker: String, from: &str) {
     let relay = relay_for(&worker, store::Prefs::read(saved_settings()).relay.as_deref());
     let name = display_name();
