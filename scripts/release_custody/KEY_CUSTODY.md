@@ -94,7 +94,7 @@ If it ends with **NOT FINISHED**, or you did not see **GOOD**: destroy everythin
 
 | When | Question (roughly) | Answer |
 |---|---|---|
-| Reading the key (split) or storing it (restore), mostly not at all | "security" wants to use the "login" keychain or the entry `azlin-release-signing-key-suite3`, up to twice | your login password of this Mac, "Allow" |
+| Reading the key (split) or storing it (restore), each time | "security" wants to use the entry `azlin-release-signing-key-suite3`, up to three times | your login password of this Mac, "Allow", **never "Always Allow"** |
 | First stick | "Terminal" would like to access files on a removable volume | OK |
 | Camera chosen | "Terminal" would like to access the camera | OK |
 | Printing chosen | "Terminal" would like to find devices on your local network | Allow |

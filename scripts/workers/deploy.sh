@@ -19,9 +19,13 @@
 #   --apps DIR            the checkout of azul-apps, for meet and token (default: $AZUL_APPS, or azul-apps beside this checkout)
 #   --forget              with notify: ask for an e-mail address and delete it from the list
 #
-# Before the first deploy, once:  npx wrangler@4.168.0 login   and   turso auth login
+# Before the first deploy, once:  turso auth login   and a token for Cloudflare
+#   (dashboard: My Profile, API Tokens, Create Token), which may do this with the account and the zone azlin.io:
+#   Account / Workers Scripts / Edit, Account / Workers R2 Storage / Edit (downloads), Zone / Workers Routes / Edit, Zone / Zone / Read.
 #
-# The login may also be a token: CLOUDFLARE_API_TOKEN, or CF_API_TOKEN_FILE with the path of a file that holds it.
+# Name the file that holds it for this one command:  CF_API_TOKEN_FILE=FILE scripts/workers/deploy.sh signer
+# (CLOUDFLARE_API_TOKEN works too.) Do not `export` it. The tests, the build, turso and gh do not get it: deploy.sh takes it out of the environment
+# first, and only cloudflare.py, which is one file of this repository without any package, is given it.
 #
 # A deploy: runs the tests of the Worker; finds the account that holds azlin.io; checks that the address is free or ours; builds, and
 # compares the bindings with the live version; makes the database, its tables and its token; asks for what is missing, without

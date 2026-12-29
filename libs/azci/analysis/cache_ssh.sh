@@ -18,6 +18,7 @@
 #   A2  node a builds that commit: the entry c pushed is there
 # Prints SSH lines: seconds, hits (by where they came from), misses, bytes in the stores.
 set -u
+test -n "${CI:-}" || { echo "for CI runners only: it lets a key of its own in by ssh"; exit 1; }
 OUT="$PWD/target/out"
 W="${RUNNER_TEMP:-$HOME}/azci-cachessh"
 mkdir -p "$OUT" "$W"

@@ -7,10 +7,10 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { normalizeEmail } from "../../doc/workers/notify/validate.js";
-import { ZONE, builtBindings, compareBindings, openCloudflare, testOrigin } from "./cloudflare.mjs";
+import { ZONE, compareBindings, openCloudflare, testOrigin } from "./cloudflare.mjs";
 import { endpoint, migrate, openTurso, probe, query, tursoToken } from "./database.mjs";
 import { openClient, openDns } from "./net.mjs";
-import { Stop, ask, holdInterrupts, keychainAdd, keychainGet, openNotes, run, say, step, wrangler } from "./programs.mjs";
+import { Stop, ask, holdInterrupts, keychainAdd, keychainGet, openNotes, run, say, step, uploader } from "./programs.mjs";
 import { applySchema } from "./schema.mjs";
 import { KEY_NAME, isPublishedKey, keyOfRecords, publicOf, signerKey } from "./signer_key.mjs";
 import { WORKERS } from "./workers.mjs";
@@ -101,28 +101,24 @@ function runTests(worker, dir) {
   say(`  ${count("pass")} passed`);
 }
 
-// Always said, also when it is none: Wrangler would take it from CLOUDFLARE_ENV, and add it to the name of the Worker.
-const envFlags = (worker) => ["--env", worker.env ?? ""];
-const varFlags = (vars) => Object.entries(vars).flatMap(([k, v]) => ["--var", `${k}:${v}`]);
+/** The folder, the environment and the settings, as cloudflare.py takes them. */
+const what = (worker, dir, vars) => [dir, ...(worker.env ? ["--env", worker.env] : []), ...Object.entries(vars).flatMap(([k, v]) => ["--var", `${k}=${v}`])];
 
-/** What Wrangler wrote down about its deploy: `worker_name`, `version_id`. */
-function deployed(record) {
-  if (!existsSync(record)) return null;
-  const lines = readFileSync(record, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  return lines.find((line) => line.type === "deploy") ?? null;
+/** Runs the `[build]` command of a Worker that is compiled. It is code of many crates, and it runs without a token of anybody. */
+function compile(worker, dir) {
+  if (!worker.builds) return;
+  const command = /^\[build\]\s*\ncommand = "([^"\\]+)"/m.exec(readFileSync(join(dir, "wrangler.toml"), "utf8"))?.[1];
+  if (!command) throw new Stop("wrangler.toml has no [build] command");
+  const done = run("sh", ["-c", command], { cwd: dir, timeout: 40 * 60_000 });
+  if (!done.ok) throw new Stop(`the build failed:\n${(done.err || done.out).trim().slice(-1500)}`);
 }
 
-/** Builds as a deploy would, without a login, and gives the bindings. */
-function build(worker, dir, vars, temp) {
-  const file = join(temp, "upload.form");
-  const record = join(temp, "build.ndjson");
-  const done = wrangler(["deploy", "--dry-run", "--outfile", file, ...envFlags(worker), ...varFlags(vars)], { cwd: dir, env: { WRANGLER_OUTPUT_FILE_PATH: record } });
-  if (!done.ok || !existsSync(file)) throw new Stop(`the build failed:\n${(done.err || done.out).trim().slice(-1500)}`);
-  // Wrangler goes on after a field it does not know, and the binding is not there.
-  if (/Unexpected fields found/i.test(done.out + done.err)) throw new Stop("wrangler.toml has a field that Wrangler does not know, and a binding would be lost");
-  const name = deployed(record)?.worker_name;
-  if (name !== worker.script) throw new Stop(`Wrangler would deploy ${name}, not ${worker.script}`);
-  const bindings = builtBindings(readFileSync(file));
+/** What a deploy would send, without a login: the bindings. */
+function build(worker, dir, vars) {
+  const done = uploader(["show", ...what(worker, dir, vars)]);
+  if (!done.ok) throw new Stop(done.err.trim().slice(-1500));
+  const { name, bindings } = JSON.parse(done.out);
+  if (name !== worker.script) throw new Stop(`wrangler.toml names the Worker ${name}, not ${worker.script}`);
   for (const [name, value] of Object.entries(worker.must ?? {})) {
     const found = bindings.find((b) => b.name === name)?.text;
     if (found !== value) throw new Stop(`${name} is ${JSON.stringify(found)} in wrangler.toml, and must be ${JSON.stringify(value)} for this deploy`);
@@ -150,7 +146,7 @@ function printPlan(worker, o) {
 
 // ---- the steps of a deploy ---------------------------------------------------------------------
 
-/** Stops when the address belongs to something else. Without a terminal Wrangler would replace it and not ask. */
+/** Stops when the address belongs to something else. */
 async function checkAddress(cloudflare, dns, worker) {
   // Also proves, before anything changes, that this network lets the check ask the name servers.
   const known = await dns.exists(worker.host);
@@ -217,7 +213,7 @@ async function checkSignerKey(key, dns, replaces) {
     return; // records that nobody can read protect nothing
   }
   if (!published.equals(publicOf(key))) {
-    throw new Stop(`the records of ${KEY_NAME}.${ZONE} hold another key than the keychain of this Mac, and the live Worker signs already. With this key every link would be refused.\nDeploy from the Mac that has the right key. To change the key on purpose: npx wrangler@4.168.0 secret delete SIGNER_KEY_V1 --name azlin-workspace-signer, then deploy, then replace the records`);
+    throw new Stop(`the records of ${KEY_NAME}.${ZONE} hold another key than the keychain of this Mac, and the live Worker signs already. With this key every link would be refused.\nDeploy from the Mac that has the right key. To change the key on purpose: python3 -I scripts/workers/cloudflare.py delete-secret azlin-workspace-signer SIGNER_KEY_V1, then deploy, then replace the records`);
   }
 }
 
@@ -249,12 +245,9 @@ async function ownSecrets(worker, have, o, dns) {
 
 function prepareBucket(worker, cloudflare) {
   step(`Bucket ${worker.bucket}`);
-  if (wrangler(["r2", "bucket", "info", worker.bucket, "--json"], { cloudflare }).ok) return say("  exists");
-  say(`  + wrangler r2 bucket create ${worker.bucket}`);
-  const made = wrangler(["r2", "bucket", "create", worker.bucket], { cloudflare });
-  if (made.ok) return;
-  if (/10042|enable R2/i.test(made.out + made.err)) throw new Stop("R2 is not switched on for this account. Cloudflare dashboard: Storage & databases, R2, add the subscription (it asks for a payment method)");
-  throw new Stop(`the bucket was not made:\n${(made.err || made.out).trim().slice(-600)}`);
+  const done = uploader(["bucket", worker.bucket], { cloudflare });
+  if (!done.ok) throw new Stop(done.err.trim().slice(-600));
+  say(`  ${done.err.trim()}`);
 }
 
 /** Asks the live address until the new version answers. */
@@ -320,7 +313,7 @@ function writeAddress(repo, { file, key }, value) {
 
 // ---- the commands ------------------------------------------------------------------------------
 
-async function dryRun(o, repo, dir, temp) {
+async function dryRun(o, repo, dir) {
   const { worker } = o;
   const commit = commitOf(repo, worker, { allowDirty: true });
   say(`${o.name}: ${worker.title}\n  ${worker.dir} at ${commit}${commit.endsWith("-dirty") ? ". A deploy stops at files that are not committed" : ""}`);
@@ -330,7 +323,7 @@ async function dryRun(o, repo, dir, temp) {
   if (worker.builds) say(`  not built in a dry run (${worker.builds})`);
   else {
     const vars = Object.fromEntries([["RELEASE", "dry-run"], ...(worker.settings ?? []).map((s) => [s.name, s.example])]);
-    const bindings = build(worker, dir, vars, temp);
+    const bindings = build(worker, dir, vars);
     const { wrong } = compareBindings(bindings, [], { needed: worker.bindings });
     if (wrong.length > 0) throw new Stop(wrong.join("\n"));
     say(`  ${bindings.map((b) => b.name).join(", ")}`);
@@ -341,7 +334,7 @@ async function dryRun(o, repo, dir, temp) {
   say("\nNothing was changed.");
 }
 
-async function deploy(o, repo, dir, temp) {
+async function deploy(o, repo, dir) {
   const { worker, name } = o;
   const notes = openNotes();
   const commit = commitOf(repo, worker, { allowDirty: o["allow-dirty"] });
@@ -362,8 +355,9 @@ async function deploy(o, repo, dir, temp) {
 
   step("The build, against the live version");
   if (worker.builds) say(`  ${worker.builds}`);
+  compile(worker, dir);
   const secretNames = [...(worker.database ? [worker.database.url, worker.database.token] : []), ...(worker.secrets ?? []).map((s) => s.name)];
-  const built = build(worker, dir, vars, temp);
+  const built = build(worker, dir, vars);
   const live = before ? await cloudflare.bindings(worker.script, before) : [];
   const { wrong, changes } = compareBindings(built, live, { needed: worker.bindings, secrets: secretNames, drop: o.drop });
   if (wrong.length > 0) throw new Stop(`${wrong.join("\n")}\nNothing was deployed. When a binding is meant to go: --drop NAME`);
@@ -399,7 +393,6 @@ async function deploy(o, repo, dir, temp) {
   if (missing.length > 0) throw new Stop(`the Worker still misses ${missing.join(", ")}`);
 
   step(`Deploying to https://${worker.host}`);
-  const record = join(temp, "deploy.ndjson");
   const names = Object.keys(secrets);
   if (names.length > 0) say(`  with the secrets ${names.join(", ")} (not shown)`);
   // From here every way out goes through `goBack`, or notes the version as good.
@@ -407,15 +400,13 @@ async function deploy(o, repo, dir, temp) {
   let version = null;
   let todo = [];
   try {
-    const done = wrangler(
-      ["deploy", ...envFlags(worker), ...varFlags(vars), "--tag", commit.slice(0, 25), "--message", `deploy.sh ${name} ${release}`, ...(names.length > 0 ? ["--secrets-file", "/dev/stdin"] : [])],
-      { cwd: dir, cloudflare, ...(testOrigin() ? { timeout: 4000 } : {}), input: names.length > 0 ? JSON.stringify(secrets) : "", env: { WRANGLER_OUTPUT_FILE_PATH: record } },
+    const done = uploader(
+      ["deploy", ...what(worker, dir, vars), "--tag", commit.slice(0, 25), "--message", `deploy.sh ${name} ${release}`, ...o.drop.flatMap((b) => ["--drop", b]), ...(names.length > 0 ? ["--secrets"] : [])],
+      { cloudflare, ...(testOrigin() ? { timeout: 4000 } : {}), input: names.length > 0 ? JSON.stringify(secrets) : "" },
     );
-    if (!done.ok) throw new Error(`Wrangler stopped:\n${(done.err || done.out).trim().slice(-1200)}`);
-    const wrote = deployed(record);
-    version = wrote?.version_id ?? null;
-    if (!version) throw new Error("Wrangler did not say which version it deployed");
-    if (wrote.worker_name !== worker.script) throw new Error(`Wrangler deployed ${wrote.worker_name}, not ${worker.script}. Look at ${worker.host} in the dashboard`);
+    // It says the version as soon as that is live, also when a later step fails.
+    version = done.out.trim() ? JSON.parse(done.out).version : null;
+    if (!done.ok) throw new Error(done.err.trim().slice(-1200));
     say(`  version ${version}`);
 
     step("The check of the live Worker");
@@ -457,7 +448,7 @@ async function goBack({ cloudflare, dns, worker, name, before, version, failure,
   const ask = () => insist(() => cloudflare.live(worker.script)).catch((error) => Promise.reject(stuck(error)));
   let live = await ask();
   if (live === before) {
-    // A request that Wrangler sent before it ended may still arrive.
+    // A request that was sent before the program ended may still arrive.
     await sleep(20_000);
     live = await ask();
   }
@@ -487,7 +478,7 @@ async function rollback(o) {
   const good = notes.good(name);
   // The list has the newest first. Back is always older: a version that somebody left does not come again.
   const target = o.to ?? good[good.findIndex((g) => g.version === live) + 1]?.version;
-  if (!target) throw new Stop(`no older version of ${name} passed the check on this computer. Name one: --to VERSION (npx wrangler@4.168.0 versions list --name ${worker.script})`);
+  if (!target) throw new Stop(`no older version of ${name} passed the check on this computer. Name one: --to VERSION (python3 -I scripts/workers/cloudflare.py versions ${worker.script})`);
   if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(target)) throw new Stop("a version looks like 01234567-89ab-cdef-0123-456789abcdef");
   if (target === live) throw new Stop(`${target} is live already`);
   say(`  live now: ${live}\n  going to: ${target}${good.some((g) => g.version === target) ? " (it passed the check)" : ""}`);
@@ -571,8 +562,8 @@ async function main() {
     const repo = repoOf(o.worker, o);
     const dir = join(repo, o.worker.dir);
     if (o.mode === "local") return await (await import("./local.mjs")).checkLocally(o, repo, dir, temp, { runCheck });
-    if (o.mode === "dry-run") return await dryRun(o, repo, dir, temp);
-    await deploy(o, repo, dir, temp);
+    if (o.mode === "dry-run") return await dryRun(o, repo, dir);
+    await deploy(o, repo, dir);
   } finally {
     if (basename(temp).startsWith("azlin-worker-")) rmSync(temp, { recursive: true, force: true });
   }

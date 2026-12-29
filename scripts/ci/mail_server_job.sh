@@ -42,7 +42,7 @@ echo "##### servers"
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dovecot-core dovecot-imapd dovecot-pop3d >/dev/null
 sudo systemctl stop dovecot 2>/dev/null
-python3 -m pip install --quiet --user aiosmtpd
+python3 -m pip install --quiet --user aiosmtpd==1.4.6
 python3 scripts/ci/mail_server_setup.py --dir "$work"
 setup=$?
 if [ "$setup" -ne 0 ]; then

@@ -28,6 +28,8 @@ mkdirSync(shots, { recursive: true });
 for (const [from, to] of [
   ["azci-tools/worker", "azci-tools/worker"],
   ["azci-tools/install", "azci-tools/install"],
+  ["azci-tools/tools-withdrawn.json", "azci-tools/tools-withdrawn.json"],
+  ["azci-tools/tools-gone.json", "azci-tools/tools-gone.json"],
   ["azci-cache/worker", "azci-cache/worker"],
   ["azci-site", "azci-site"],
   ["azci/src/artifact.rs", "azci/src/artifact.rs"],
@@ -80,7 +82,7 @@ const limiter = { limit: async () => ({ success: true }) };
 const toolsWorker = (await import(pathToFileURL(join(tools, "worker.mjs")))).default;
 const cacheWorker = (await import(pathToFileURL(join(folder, "libs", "azci-cache", "worker", "worker.mjs")))).default;
 const toolsEnv = { TOOL_STORE_URL: "https://store.invalid", TOOL_STORE_TOKEN: "x", LIMITER: limiter };
-const cacheEnv = { TURSO_READ_URL: "https://cache-db.invalid", TURSO_READ_TOKEN: "x", CACHE_STORE_MAX_BYTES: "", LIMITER: limiter };
+const cacheEnv = { TURSO_READ_URL: "https://cache-db.invalid", TURSO_READ_TOKEN: "x", CACHE_STORE_MAX_BYTES: "", LIMITER: limiter, INDEX_LIMITER: limiter };
 
 // The sentences of the pages that report a state of the request or of the data, with the reason each is allowed.
 const ALLOWED = {

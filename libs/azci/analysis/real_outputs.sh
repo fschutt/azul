@@ -7,6 +7,7 @@
 # an sshd of this runner on the loopback (a real ssh node, not a made-up one); the network of `plan` is the made-up file
 # written below. Everything is under the runner's own folder or target/out.
 set -u
+test -n "${CI:-}" || { echo "for CI runners only: it lets a key of its own in by ssh"; exit 1; }
 test -f "${AZCI_TEST_RELEASE_KEY:-}/release.secret" || { echo "R refuses: AZCI_TEST_RELEASE_KEY names the folder of a test release key: bash libs/azci/release-record.sh key DIR"; exit 1; }
 AZCI=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 HERE="$PWD"

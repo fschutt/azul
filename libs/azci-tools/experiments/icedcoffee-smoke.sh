@@ -10,7 +10,7 @@ set -uo pipefail
 S="${RUNNER_TEMP:-$HOME}/azci-iced"
 mkdir -p "$S/home" "$S/work"
 export WASMER_DIR="$S/home"
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 if [ -n "${WASMER_RUN:-}" ] && gh run download "$WASMER_RUN" --repo fschutt/azul -n remote-Linux -D "$S/patched" >/dev/null 2>&1; then
   W="$(find "$S/patched" -type f -name 'wasmer-7.6.0-*' | head -n 1)"; chmod +x "$W"
 else

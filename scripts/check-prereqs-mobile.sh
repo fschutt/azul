@@ -83,7 +83,7 @@ bold "==> cargo-ndk"
 if command -v cargo-ndk >/dev/null 2>&1; then
   green "  [ok]   cargo-ndk"
 else
-  yellow "  [miss] cargo-ndk (cargo install cargo-ndk)"
+  yellow "  [miss] cargo-ndk (cargo install cargo-ndk --version 4.1.2 --locked)"
   ANDROID_OK=0
 fi
 

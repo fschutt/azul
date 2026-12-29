@@ -41,7 +41,7 @@ async function no(run, words) {
   assert.match(text, words);
 }
 const sign = (dir = folder) => writeFileSync(join(dir, "list.json.sig"), `signed ${readFileSync(join(dir, "list.json"), "utf8").length}`);
-const puts = () => world.calls.filter((c) => c.name === "npx" && c.args[4] === "put").map((c) => c.args[5].replace("azlin-downloads/", ""));
+const puts = () => world.puts;
 
 it("a list is made, signed, uploaded and served, and every file is compared", async () => {
   assert.match(await ok(world.deploy("downloads")), /There is no list of files yet/);
@@ -59,7 +59,7 @@ it("a list is made, signed, uploaded and served, and every file is compared", as
   assert.equal((await world.deploy("downloads", "--check")).code, 0);
 
   // A second list puts only what is new.
-  world.calls.length = 0;
+  world.forgetCalls();
   release("AzWriter-linux.tar.gz", Buffer.from("new bytes"));
   const next = join(world.root, "next");
   await new Promise((r) => setTimeout(r, 1100));
@@ -94,7 +94,7 @@ it("a release with other bytes, and a bucket that fails, leave the live list as 
   assert.ok(!world.bucket.objects.has("list/current.json"));
   // The next run goes on: the files are there already.
   world.putFails = null;
-  world.calls.length = 0;
+  world.forgetCalls();
   await ok(world.downloads("upload", folder, ...flags));
   assert.equal(puts().filter((k) => k.startsWith("sha256/")).length, 0);
   assert.equal((await world.downloads("check", ...flags)).code, 0);
@@ -114,7 +114,7 @@ it("a check finds a file that is wrong", async () => {
 it("an upload in a dry run asks nobody, and R2 that is off is explained", async () => {
   await ok(world.downloads("make", folder));
   sign();
-  world.calls.length = 0;
+  world.forgetCalls();
   assert.match(await ok(world.downloads("upload", folder, "--dry-run", ...flags)), /would put docs\/AzWriter-linux/);
   assert.deepEqual([world.calls.map((c) => c.name), world.api], [["azlin_verify"], []]);
   world.r2 = false;

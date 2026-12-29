@@ -936,7 +936,7 @@ allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["2.0.1:72791aecbc2d9a995618972a8625819c644e401474ee9f808cc7997946d0bb34"]
+reviewed = ["2.0.1:7dc696187cb54a1fbbe117afeddb64007c5caba55b024636b3ccb771457aa43a"]
 
 [crate."slab"]  # build-dependency
 allow = true
@@ -944,6 +944,13 @@ risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.4.12:08d6c7dd750fb4811e07b364128c5df76ad8426e5c84b91ae14475b7965887d2"]
+
+[crate."spez"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "the macro spez! of n0-error (iroh): writes one trait impl per match arm from the tokens it gets; no file, environment, process or network access"
+reviewed = ["0.1.2:7517e77b74f735fe70b7eff48e3f96c1c2b2cdcc33891f70df7fd4a9423450ef"]
 
 [crate."sqlite-wasm-rs"]  # build-script
 allow = true

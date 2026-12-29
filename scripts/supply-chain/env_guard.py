@@ -205,11 +205,6 @@ DYNAMIC_RE = re.compile(r'\benv::var(?:_os)?\s*\(\s*(?!")')
 SCANNABLE = {".rs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".m", ".mm"}
 
 
-def strip_comments(text: str) -> str:
-    """Comments and `#[test]`/`#[cfg(test)]` items are not build-time code."""
-    return sc.normalise_source(text)
-
-
 def scan_crate(crate: sc.VendoredCrate, scope: str,
                build_deps: set[str] | None = None) -> dict | None:
     """Every environment read in this crate's build-time code.
@@ -241,7 +236,7 @@ def scan_crate(crate: sc.VendoredCrate, scope: str,
         if p.suffix not in SCANNABLE:
             continue
         try:
-            text = strip_comments(p.read_text(encoding="utf-8", errors="replace"))
+            text = sc.normalise_source(p.read_text(encoding="utf-8", errors="replace"), p.suffix)
         except OSError:
             continue
         rel = str(p.relative_to(crate.path)).replace(os.sep, "/")
@@ -314,7 +309,7 @@ def main() -> int:
         build_deps = sc.build_dependency_closure(sc.load_metadata(args.metadata))
 
     findings = []
-    for crate in sc.walk_vendor(args.vendor):
+    for crate in sc.read_facts(sc.walk_vendor(args.vendor)):
         f = scan_crate(crate, args.scope, build_deps)
         if f:
             findings.append(f)

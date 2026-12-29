@@ -14,7 +14,7 @@ PFLAG=""; [ "$PROFILE" = release ] && PFLAG="--release"
 want() { case " $SETS " in *" $1 "*) return 0;; esac; return 1; }
 JOBS="${JOBS:-4 1}"
 first() { head -n "${1:-1}" | tr '\n' ' ' | cut -c1-260; }
-get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 export WASMER_DIR="$T/home"
 
 if [ -n "${WASMER_RUN:-}" ] && gh run download "$WASMER_RUN" --repo fschutt/azul -n remote-Linux -D "$T/patched" >/dev/null 2>&1; then
@@ -33,8 +33,8 @@ NCARGO=(env RUSTUP_TOOLCHAIN=1.98.1 cargo)
 RUSTUP_TOOLCHAIN=1.98.1 rustc -vV | head -n 3
 
 # the store's two tools, from the npm packages the store was made of
-(cd "$T/dl" && mkdir -p rust cargo && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
-(cd "$T/dl/cargo" && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/dl" && mkdir -p rust cargo && cd rust && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
+(cd "$T/dl/cargo" && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
 R="$T/dl/rust/package"; C="$T/dl/cargo/package"
 unset GH_TOKEN GITHUB_TOKEN # not for foreign code
 

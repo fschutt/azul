@@ -8,5 +8,5 @@
 # RUNS ON A RUNNER; NEVER ON THE 8 GB MAC: a parse check of the generated stub alone (rustfmt --check) peaked at 8.8 GB there; cargo, rustc and clippy on it are the same class.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-python3 -c 'import tomllib' 2>/dev/null || python3 -m pip install --quiet --user tomli || true
+python3 -c 'import tomllib' 2>/dev/null || python3 -m pip install --quiet --user tomli==2.2.1 || exit 1
 exec python3 "$here/api_stub_check.py" check "$@"

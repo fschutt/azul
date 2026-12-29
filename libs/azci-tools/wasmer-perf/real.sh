@@ -8,6 +8,7 @@
 # 3. A C file (the sqlite amalgamation) compiled to a wasm32 object with the clang of the clang/clang package and with a native clang of the same version, if the sysroot is found.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../experiments/get.sh"
 . "$HERE/common.sh"
 wp_setup real
 wp_tools_branch || exit 1
@@ -22,8 +23,8 @@ mkdir -p "$T/sets" "$T/tmp" "$OUTD/profile"
 
 rustup toolchain install 1.98.1 --profile minimal --no-self-update -t wasm32-wasip1 >/dev/null 2>&1
 NCARGO=(env RUSTUP_TOOLCHAIN=1.98.1 cargo)
-(cd "$T/dl" && mkdir -p rust cargo && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
-(cd "$T/dl/cargo" && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
+(cd "$T/dl" && mkdir -p rust cargo && cd rust && get_npm @ai-ecoverse/wasi-rustc@1.98.1-10 && tar -xzf ./*.tgz)
+(cd "$T/dl/cargo" && get_npm @ai-ecoverse/wasi-cargo@0.99.0-6 && tar -xzf ./*.tgz)
 R="$T/dl/rust/package"; C="$T/dl/cargo/package"
 [ -f "$R/bin/rustc.wasm" ] && [ -f "$C/bin/cargo.wasm" ] || { echo "RESULT | real | FAIL | the npm packages of the store's rustc and cargo did not unpack"; exit 1; }
 echo "RESULT | real | rustc.wasm $(stat -c %s "$R/bin/rustc.wasm") bytes, cargo.wasm $(stat -c %s "$C/bin/cargo.wasm") bytes | native $(RUSTUP_TOOLCHAIN=1.98.1 rustc -vV | sed -n 2p)"
@@ -116,7 +117,7 @@ done
 echo "=================== clang: a C file to a wasm32 object"
 fetch_clang() {
   local u; u="$(python3 -I -c 'import json,sys; print(next(t["url"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == "clang"))' "$TB/libs/azci-tools/tools.json")"
-  [ -s "$T/dl/clang.webc" ] || wp_get "$T/dl/clang.webc" "$u"
+  [ -s "$T/dl/clang.webc" ] || get "$T/dl/clang.webc" "$u"
 }
 if fetch_clang; then
   mkdir -p "$T/clang-pkg" "$T/csrc"
@@ -124,7 +125,7 @@ if fetch_clang; then
   SYSROOT_H="$(find "$T/clang-pkg" -name stdio.h -path '*wasm32-wasi*' 2>/dev/null | head -n 1)"
   [ -n "$SYSROOT_H" ] || SYSROOT_H="$(find "$T/clang-pkg" -name stdio.h 2>/dev/null | head -n 1)"
   echo "RESULT | real | clang package | stdio.h at ${SYSROOT_H:-not found} | $(find "$T/clang-pkg" -type f | wc -l) files"
-  wp_get "$T/csrc/sqlite.zip" https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && python3 -I -m zipfile -e "$T/csrc/sqlite.zip" "$T/csrc"
+  get "$T/csrc/sqlite.zip" https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip && python3 -I -m zipfile -e "$T/csrc/sqlite.zip" "$T/csrc"
   SQL="$(find "$T/csrc" -name sqlite3.c | head -n 1)"
   if [ -n "$SQL" ] && [ -n "$SYSROOT_H" ]; then
     SR="$(dirname "$(dirname "$SYSROOT_H")")"

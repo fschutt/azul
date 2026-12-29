@@ -16,7 +16,6 @@
 # Env vars (optional):
 #   REMILL_INSTALL_DIR  default: third_party/remill-install
 #   CXX_COMMON_DIR      default: third_party/cxx-common
-#   CXX_COMMON_VERSION  default: v0.6.10
 #
 # macOS gotcha: Apple's /Library/Developer/CommandLineTools has libc++
 # headers in $(xcrun --show-sdk-path)/usr/include/c++/v1/ but only
@@ -31,7 +30,8 @@ REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 REMILL_SRC="${REPO_ROOT}/third_party/remill"
 REMILL_INSTALL_DIR="${REMILL_INSTALL_DIR:-${REPO_ROOT}/third_party/remill-install}"
 CXX_COMMON_DIR="${CXX_COMMON_DIR:-${REPO_ROOT}/third_party/cxx-common}"
-CXX_COMMON_VERSION="${CXX_COMMON_VERSION:-v0.6.10}"
+CXX_COMMON_VERSION=v0.6.10   # with the SHA-256 of its four archives below
+. "${REPO_ROOT}/libs/azci-tools/fetch.sh"
 
 UNAME_S=$(uname -s)
 UNAME_M=$(uname -m)
@@ -40,6 +40,7 @@ case "${UNAME_S}-${UNAME_M}" in
     Darwin-arm64)
         CXX_COMMON_ASSET="vcpkg_macos-13_llvm-17-liftingbits-llvm_xcode-15.0_arm64.tar.xz"
         CXX_COMMON_SUBDIR="vcpkg_macos-13_llvm-17-liftingbits-llvm_xcode-15.0_arm64"
+        CXX_COMMON_SHA256=df1ceb033739b1c6285765730056b4709f2306952cdab179c2fa19f37ba70df6
         VCPKG_TARGET_TRIPLET="arm64-osx-rel"
         CMAKE_PRESET="vcpkg-arm64-rel"
         BUILD_PRESET="arm64-rel"
@@ -48,6 +49,7 @@ case "${UNAME_S}-${UNAME_M}" in
     Darwin-x86_64)
         CXX_COMMON_ASSET="vcpkg_macos-13_llvm-17-liftingbits-llvm_xcode-15.0_amd64.tar.xz"
         CXX_COMMON_SUBDIR="vcpkg_macos-13_llvm-17-liftingbits-llvm_xcode-15.0_amd64"
+        CXX_COMMON_SHA256=358197f9da9fce9b37c70ffaa9ad929597099ade26d44c4fd807c543ec4899f0
         VCPKG_TARGET_TRIPLET="x64-osx-rel"
         CMAKE_PRESET="vcpkg-x64-rel"
         BUILD_PRESET="x64-rel"
@@ -56,6 +58,7 @@ case "${UNAME_S}-${UNAME_M}" in
     Linux-x86_64)
         CXX_COMMON_ASSET="vcpkg_ubuntu-22.04_llvm-17-liftingbits-llvm_amd64.tar.xz"
         CXX_COMMON_SUBDIR="vcpkg_ubuntu-22.04_llvm-17-liftingbits-llvm_amd64"
+        CXX_COMMON_SHA256=6f7a06f74734d7fedf3dc37cdb2321ce8be5e2764bb9a16728dff65d0df499fc
         VCPKG_TARGET_TRIPLET="x64-linux-rel"
         CMAKE_PRESET="vcpkg-x64-rel"
         BUILD_PRESET="x64-rel"
@@ -64,6 +67,7 @@ case "${UNAME_S}-${UNAME_M}" in
     Linux-aarch64)
         CXX_COMMON_ASSET="vcpkg_ubuntu-22.04_llvm-17-liftingbits-llvm_arm64.tar.xz"
         CXX_COMMON_SUBDIR="vcpkg_ubuntu-22.04_llvm-17-liftingbits-llvm_arm64"
+        CXX_COMMON_SHA256=6aee08445264e8e9e3a7095569e7c521a1e6de485514107d076aff7c9709d61e
         VCPKG_TARGET_TRIPLET="arm64-linux-rel"
         CMAKE_PRESET="vcpkg-arm64-rel"
         BUILD_PRESET="arm64-rel"
@@ -104,9 +108,8 @@ if [ ! -d "${CXX_COMMON_DIR}/${CXX_COMMON_SUBDIR}" ]; then
     echo "[remill] downloading cxx-common ${CXX_COMMON_VERSION} (${CXX_COMMON_ASSET})"
     mkdir -p "${CXX_COMMON_DIR}"
     cd "${CXX_COMMON_DIR}"
-    if [ ! -f "${CXX_COMMON_ASSET}" ]; then
-        curl -fL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "${CXX_COMMON_ASSET}" "${CXX_COMMON_URL}"
-    fi
+    # an archive that is there already is compared too
+    fetch "${CXX_COMMON_URL}" "${CXX_COMMON_SHA256}" "${CXX_COMMON_ASSET}"
     echo "[remill] extracting cxx-common (~1 GB → ~6 GB)"
     tar -xJf "${CXX_COMMON_ASSET}"
     rm -f "${CXX_COMMON_ASSET}"

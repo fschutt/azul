@@ -86,7 +86,7 @@ if command -v cargo-vet > /dev/null; then
     (cd "$(dirname "$lock")" && cargo vet --locked) || rc=1
   done
 else
-  echo "cargo-vet not installed — skipping (cargo install cargo-vet --locked)"
+  echo "cargo-vet not installed — skipping (cargo install cargo-vet --version 0.10.2 --locked)"
 fi
 
 if [ "$COOLDOWN" = "1" ]; then
