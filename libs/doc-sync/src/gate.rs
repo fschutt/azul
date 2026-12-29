@@ -84,6 +84,15 @@ impl State {
                 self.high = entry.rights;
             }
         }
+        // Whoever opens the document for the first time believes a line that names a snapshot, when somebody who edits signed it (`Session::snapshot_after`).
+        // So the snapshot is compared whatever else is wrong with the line. Example: the line is signed with the list of members from before. It is refused
+        // here, and somebody who comes new would open the snapshot all the same.
+        if let Ok(Line::Mark { covers, digest, .. }) = &line {
+            let is_believed = rights.role(entry.by, entry.rights).is_some_and(|role| role >= Role::Edit);
+            if is_believed && *covers == self.line && self.digest() != *digest {
+                out.differs = Some(digest.clone());
+            }
+        }
         match (role, line) {
             (Err(why), Ok(Line::Changes(changes))) => {
                 out.refused = changes.iter().map(|c| (c.actor, c.start, why)).collect();
@@ -110,15 +119,12 @@ impl State {
                     }
                 }
             }
-            (Ok(role), Ok(Line::Mark { covers, digest, floor })) => {
+            (Ok(role), Ok(Line::Mark { covers, floor, .. })) => {
                 if role < Role::Edit {
                     out.why = Some(Why::NotAllowed);
                 } else if covers > self.line || floor > covers {
                     out.why = Some(Why::Form);
                 } else {
-                    if covers == self.line && self.digest() != digest {
-                        out.differs = Some(digest);
-                    }
                     let before = self.horizon;
                     self.cut(floor);
                     out.cut = self.horizon != before;
