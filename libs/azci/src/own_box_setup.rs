@@ -242,13 +242,15 @@ impl Note {
 
     fn read(text: &str) -> Option<Note> {
         let json: Value = serde_json::from_str(text).ok()?;
-        let changes = json["changes"].as_object()?.iter().map(|(word, value)| {
-            let change = CHANGES.into_iter().find(|change| change.word() == word)?;
-            match value {
-                Value::Null => Some((change, Noted::Before)),
-                Value::String(text) => Some((change, Noted::Made(text.clone()))),
-                Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => None,
-            }
+        let noted = json["changes"].as_object()?;
+        if noted.keys().any(|word| CHANGES.iter().all(|change| change.word() != word)) {
+            return None;
+        }
+        // in the order in which they are made: some builds of azci write them by the alphabet, others as they came
+        let changes = CHANGES.into_iter().filter_map(|change| Some((change, noted.get(change.word())?))).map(|(change, value)| match value {
+            Value::Null => Some((change, Noted::Before)),
+            Value::String(text) => Some((change, Noted::Made(text.clone()))),
+            Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => None,
         });
         Some(Note { user: json["user"].as_str()?.to_string(), changes: changes.collect::<Option<_>>()? })
     }
