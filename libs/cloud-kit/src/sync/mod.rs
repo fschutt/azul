@@ -2616,7 +2616,8 @@ fn local_moves<'a>(
         let Action::Download { key } = action else {
             continue;
         };
-        if scan.files.contains_key(key) {
+        // A text file that somebody renames to a shortcut is looked at like a new one ([`shortcut_refused`]).
+        if scan.files.contains_key(key) || shortcuts::Kind::of(key).is_some() {
             continue;
         }
         let Some(file) = remote.files.get(key) else {
