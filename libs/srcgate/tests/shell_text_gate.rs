@@ -65,6 +65,8 @@ fn rules() -> Vec<Rule> {
                 "const FETCH: &str = \"curl -fsSL @@FROM@@\"; FETCH.replace(\"@@FROM@@\", address)",
                 "format!(\"cat > \\\"$TMP/file\\\" <<'{marker}'\\n{text}\\n{marker}\\n\")",
                 "format!(\"$s = New-Object -ComObject WScript.Shell; $s.Run('{path}')\")",
+                "format!(\"<string>/bin/sh</string>\\n<string>-c</string>\\n<string>{line}</string>\")",
+                "format!(\"[Service]\\nExecStart=/bin/sh -c '{line}'\\n\")",
                 "format!(\"display notification \\\"{text}\\\" with title \\\"AzCI\\\"\")",
                 "format!(\"Set shell = CreateObject(\\\"WScript.Shell\\\")\\nshell.Run \\\"{path}\\\"\\n\")",
             ],

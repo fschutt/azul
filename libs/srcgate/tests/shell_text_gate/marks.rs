@@ -7,7 +7,7 @@
 static ANYWHERE: &[&str] = &[
     "$(", ">/dev/null", "> /dev/null", "2>&1", "2>/dev/null", "|| exit", "|| true", "<<'", "set -e", "set -u", "| sudo ", "| grep ", "| awk ", "| tail ",
     "| head ", "| base64", "$env:", "-ErrorAction", "New-Object ", "Start-Process", "tell application", "display notification", "do shell script",
-    "choose folder", "CreateObject(",
+    "choose folder", "CreateObject(", "/bin/sh -c", "<string>-c</string>",
 ];
 
 /// Found at the beginning of a line.

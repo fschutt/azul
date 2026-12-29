@@ -13,9 +13,7 @@
 1 apps/workspace/src/ws_install_real.rs | SH011
 2 apps/workspace/src/ws_sync.rs | SH021
 3 doc/src/mobile/mod.rs | SH049
-2 iso/crates/azctl/src/ctl/backup.rs | SH044
-2 iso/crates/azctl/src/ctl/cert.rs | SH044
-1 iso/crates/azctl/src/ctl/dev.rs | SH045
+2 iso/crates/azctl/src/ctl/daily.rs | SH075
 1 iso/crates/azctl/src/ctl/devenv.rs | SH075
 2 iso/crates/azctl/src/ctl/fleet.rs | SH035
 6 iso/crates/azctl/src/ctl/keychain.rs | SH003
@@ -36,13 +34,11 @@
 1 libs/azci/src/action_context.rs | SH073
 3 libs/azci/src/cache_cmd.rs | SH049
 5 libs/azci/src/export.rs | SH066
-1 libs/azci/src/git.rs | SH045
 2 libs/azci/src/hook.rs | SH068: stays
 7 libs/azci/src/install.rs | SH033, SH034, SH063
 1 libs/azci/src/install_ask.rs | SH063
 12 libs/azci/src/job_run.rs | SH066
 1 libs/azci/src/kvm.rs | SH075
-2 libs/azci/src/lock_try_linux.rs | SH045
 1 libs/azci/src/mesh/firewall.rs | SH075
 1 libs/azci/src/native_setup.rs | SH065, SH075
 1 libs/azci/src/node.rs | SH063
