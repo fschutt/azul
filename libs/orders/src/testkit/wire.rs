@@ -3,11 +3,10 @@
 use std::cell::{Cell, RefCell};
 
 use azul_crypto::rng::OsRng;
-use zeroize::Zeroizing;
 
 use super::{Toy, ToyWork};
 use crate::{
-    send::{Command, Door, Reached, Way},
+    send::{Command, Door, Input, Reached, Way},
     server,
     testing::Bed,
     OrderSet,
@@ -44,11 +43,12 @@ impl Wire {
 impl Way for Wire {
     type Error = ();
 
-    fn start(&self, command: Command, input: Zeroizing<Vec<u8>>) -> Reached<()> {
+    fn start(&self, command: Command, input: Input<'_>) -> Reached<()> {
         let line = self.line.get();
         if line == Line::Closed {
             return Reached::NotStarted(());
         }
+        let input = input.whole().unwrap();
         self.commands.borrow_mut().push(command.text());
         let (home, machine) = (&self.bed.home, &self.bed.machine);
         let printed = match command.door() {

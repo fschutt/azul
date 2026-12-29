@@ -183,7 +183,7 @@ impl Place {
         self.ours(&about).map(|()| file)
     }
 
-    /// Opens a new file for writing. One that an earlier run left at this name goes first.
+    /// Opens a new file for writing and reading. One that an earlier run left at this name goes first.
     ///
     /// # Errors
     ///
@@ -196,7 +196,18 @@ impl Place {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(why(&error)),
         }
-        OpenOptions::new().write(true).create_new(true).mode(0o600).open(&at).map_err(|error| why(&error))
+        OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&at).map_err(|error| why(&error))
+    }
+
+    /// Opens a new file that has no name. `path` is its name for the moment between the opening and the taking away. The file is gone when this process
+    /// ends, whatever ends it.
+    ///
+    /// # Errors
+    ///
+    /// The folder is not only ours, or the disk refused.
+    pub fn nameless(&self, path: &Path) -> Result<File, Why> {
+        let file = self.new_file(path)?;
+        self.remove(path).map(|()| file)
     }
 
     /// Writes a file in one step: whoever reads it sees the old content or the new one, also after a power cut.

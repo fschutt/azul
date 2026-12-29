@@ -21,6 +21,14 @@ pub enum Ended<D, N> {
     NotKnown(Unsure),
 }
 
+/// Something that was read on the machine, or could not be.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Seen<T> {
+    Known(T),
+    NotKnown,
+}
+
 /// What an order that stopped on the way left behind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

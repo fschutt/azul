@@ -13,7 +13,7 @@
 
 use std::{
     fs::{File, TryLockError},
-    io::{self, Write as _},
+    io::{self, Read as _, Seek as _, Write as _},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -26,11 +26,16 @@ use azul_crypto::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::place::{Content, Place};
+use super::{
+    kernel,
+    place::{Content, Place},
+};
 use crate::{copied_path, frame::LastOrder, home_path, program_path, Digest, Number, OwnerKey, Part, Refusal, ServerId, StatePart};
 
 /// More than a file of the record ever has. The old settings can hold a few files of the system.
 const RECORD_MOST: u64 = 16 << 20;
+/// What stays free on the disk beside an attached file, so that the other programs of the machine can go on.
+const SPARE: u64 = 64 << 20;
 /// How long an order waits for the one before it.
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -59,24 +64,46 @@ pub struct Record {
 /// While it lives, no other order is carried out on this machine. The kernel frees the lock when the process ends, also when it crashes.
 pub struct Held(#[allow(dead_code)] File);
 
-/// The file that came with an order. It goes when this value goes.
-pub struct Attachment<'a> {
-    home: &'a Home,
-    path: PathBuf,
+/// The file that came with an order, with the digest that the order names.
+///
+/// It has no name on the disk, so no other program can open it or put another file in its place, and it is gone when this process ends, also when the
+/// process is ended by force.
+#[derive(Debug)]
+pub struct Attachment {
+    file: File,
+    bytes: u64,
 }
 
-impl Attachment<'_> {
-    /// Where it lies: a file that only root can open, with the digest that the order names.
+impl Attachment {
+    /// How long it is.
     #[must_use]
-    pub fn path(&self) -> &std::path::Path {
-        &self.path
+    pub fn bytes(&self) -> u64 {
+        self.bytes
     }
-}
 
-impl Drop for Attachment<'_> {
-    fn drop(&mut self) {
-        // drop: the next attached file replaces what is left of this one
-        let _ = self.home.place.remove(&self.path);
+    /// The open file, for reading from its start.
+    ///
+    /// # Errors
+    ///
+    /// The disk refused.
+    pub fn from_the_start(&self) -> io::Result<&File> {
+        let mut file = &self.file;
+        file.rewind()?;
+        Ok(file)
+    }
+
+    /// All of it, for a file that fits into memory.
+    ///
+    /// # Errors
+    ///
+    /// The disk refused, or gave back less than was written.
+    pub fn whole(&self) -> io::Result<Zeroizing<Vec<u8>>> {
+        let mut whole = Zeroizing::new(Vec::new());
+        let length = usize::try_from(self.bytes).map_err(|_| io::ErrorKind::OutOfMemory)?;
+        whole.try_reserve_exact(length).map_err(|_| io::ErrorKind::OutOfMemory)?;
+        whole.resize(length, 0);
+        self.from_the_start()?.read_exact(&mut whole)?;
+        Ok(whole)
     }
 }
 
@@ -232,11 +259,14 @@ impl Home {
     /// # Errors
     ///
     /// The connection broke, it is another file, or there is no room.
-    pub(crate) fn receive(&self, from: &mut dyn io::Read, sha384: Digest, bytes: u64) -> Result<Attachment<'_>, Refusal> {
-        let path = self.file("attached");
-        let mut file = self.place.new_file(&path).map_err(|_| Refusal::NoRoom)?;
-        // from here on the file goes again when something fails
-        let attachment = Attachment { home: self, path };
+    pub(crate) fn receive(&self, from: &mut dyn io::Read, sha384: Digest, bytes: u64) -> Result<Attachment, Refusal> {
+        let mut file = self.place.nameless(&self.file("attached")).map_err(|_| Refusal::NoRoom)?;
+        match kernel::room(&file) {
+            Read::Known(room) if room >= bytes.saturating_add(SPARE) => {}
+            // a file system in memory without a limit has no size. When it is full, the writing below says so
+            Read::NotThere => {}
+            Read::Known(_) | Read::NotKnown(_) => return Err(Refusal::NoRoom),
+        }
         let (mut hasher, mut left, mut buffer) = (Hasher::new(HashAlg::Sha384), bytes, vec![0; 1 << 16]);
         while left > 0 {
             let piece = buffer.len().min(usize::try_from(left).unwrap_or(buffer.len()));
@@ -252,7 +282,7 @@ impl Home {
         }
         file.sync_all().map_err(|_| Refusal::NoRoom)?;
         let found = <[u8; 48]>::try_from(hasher.finalize().bytes).map(Digest).map_err(|_| Refusal::Unreadable(Part::File))?;
-        if found == sha384 { Ok(attachment) } else { Err(Refusal::OtherFile { found }) }
+        if found == sha384 { Ok(Attachment { file, bytes }) } else { Err(Refusal::OtherFile { found }) }
     }
 }
 
