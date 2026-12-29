@@ -40,7 +40,7 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::{
-    args::Parsed,
+    args::{self, Parsed},
     around::{self, After, AllWorked, Around, Stored},
     config::{self, Settings},
     dir_backup, dir_restore,
@@ -53,7 +53,7 @@ use super::{
     proc::{ChildReader, ExitInfo, ProcSpec},
     proof,
     server::{self, Server},
-    session,
+    session, spec,
     started::{self, StartsFor},
     status::{self, RunRecord},
     timefmt, Ctx,
@@ -744,7 +744,15 @@ pub(super) fn after_nothing(cx: &mut Ctx<'_, '_>, common: &Common) {
     drop(around::after(cx, common, Stored::NotWhole, ""));
 }
 
-/// A job of the system whose file somebody else can change is not read, so its set is not known. `azdrive hook status` shows the
+/// The config file that a job with these arguments reads. Arguments that are no backup have none: such a job ends before it reads one.
+fn config_of_job(cx: &Ctx<'_, '_>, words_of_job: &[String]) -> Option<PathBuf> {
+    let command = spec::find(&format!("backup {}", words_of_job.get(1)?))?;
+    // the error is told by the run of the job, which reads the same arguments
+    let parsed = args::parse(command, words_of_job.get(2..)?).ok()?;
+    config::file_of(&parsed, &cx.settings.vars)
+}
+
+/// A job of the system whose file, or whose config file, somebody else can change is not read, so its set is not known. `azdrive hook status` shows the
 /// refusal beside the job, and the monitoring gets it too.
 fn job_refused(cx: &mut Ctx<'_, '_>, job: &str, why: String) -> Failure {
     let failure = Failure::new(exit::DENIED, "not-roots", why);
@@ -1563,6 +1571,9 @@ pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let platform = cx.parts.platform.clone();
     let here = platform.logical(&path);
     let starts_for = StartsFor::of_job(&platform, &here, &config::system_config_dir(&cx.settings.vars));
+    // Of a config file that somebody else can change nothing is used: it names the state folder and the address of the monitoring too.
+    let own_config = cx.settings.config_file.as_ref().map(|file| platform.logical(file));
+    started::check_files(&platform, starts_for, own_config.iter().map(PathBuf::as_path))?;
     let bytes = match starts_for {
         StartsFor::Person => {
             perm::check_not_writable(&path, "it says what runs")?;
@@ -1585,7 +1596,6 @@ pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     };
     let text = String::from_utf8_lossy(&bytes).to_string();
     let mut args = job_args(&text, &path)?;
-    cx.parts.starts_for = starts_for;
     // The flags of this run go in front of whatever the job says, right after `backup <command>`:
     // behind a `--` they would be arguments of the command the job runs.
     let mut inherited: Vec<String> = Vec::new();
@@ -1603,6 +1613,11 @@ pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     }
     let at = args.len().min(2);
     args.splice(at..at, inherited);
+    let config = config_of_job(cx, &args).map(|file| platform.logical(&file));
+    if let Err(why) = started::check_files(&platform, starts_for, config.iter().map(PathBuf::as_path)) {
+        return Err(job_refused(cx, &job, why.to_string()));
+    }
+    cx.parts.starts_for = starts_for;
     let code = super::run(&args, &mut *cx.parts, &mut *cx.io);
     cx.parts.starts_for = StartsFor::Person;
     if code == exit::OK {

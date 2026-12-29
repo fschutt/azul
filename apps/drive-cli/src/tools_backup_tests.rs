@@ -919,6 +919,34 @@ fn a_run_without_all_its_commands_starts_none_and_removes_no_old_backup() {
     assert_eq!(files_under(&w.bucket), [there[2].clone(), there[3].clone(), made]);
 }
 
+/// A config file says where the state goes and whom the monitoring calls. Root did both with the file of ada, and refused it after
+/// that (S0040).
+#[cfg(unix)]
+#[test]
+fn a_job_of_root_does_nothing_that_a_config_file_of_a_user_says() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut w = world_with_ada("backup-job-root-config");
+    let theirs = w.path("ada-chose-this");
+    let text = format!("AZDRIVE_STATE_DIR={0}\nAZDRIVE_PROM_DIR={0}\nAZDRIVE_PING_URL=https://ada.example/call\n", text_of(&theirs));
+    let config = w.write("root/home/ada/backup.env", text.as_bytes());
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    job_of_root(&mut w, "nightly", &format!("backup\ncommand\n--set\nshop\n--config\n{}\n--\n/usr/bin/gen\n", text_of(&config)));
+    // no variable of the run stands above what the file says
+    let state = w.parts.vars.remove("AZDRIVE_STATE_DIR").unwrap();
+    let out = w.run(&["backup", "run", "nightly"], b"");
+    assert_eq!(out.code, 77, "{}", out.stderr);
+    assert!(out.stderr.contains("/home/ada/backup.env"), "{}", out.stderr);
+    assert!(!theirs.exists(), "root wrote into the folder that ada chose");
+    assert!(w.pings().is_empty(), "{:?}", w.pings());
+    assert!(w.starts().is_empty() && files_under(&w.bucket).is_empty());
+
+    // the person finds it beside the job
+    w.set("AZDRIVE_STATE_DIR", &state);
+    assert_eq!(w.run(&["backup", "run", "nightly"], b"").code, 77);
+    assert!(fs::read_to_string(w.path("state/status/job+nightly.json")).unwrap().contains("not-roots"));
+    assert!(!theirs.exists() && w.pings().is_empty());
+}
+
 /// ada can put another job file there, so nobody reads the one that is there. The person finds that beside the job.
 #[cfg(unix)]
 #[test]
