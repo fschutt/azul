@@ -1335,6 +1335,10 @@ jobs:
       - name: azci starts git in one place
         run: python3 scripts/ci/git_gate.py
 
+      # The remote desktop client decodes messages of a server that nobody has checked: only AzWorkspace may link it.
+      - name: Some crates are linked by one program only
+        run: python3 scripts/test_linked_crates_gate.py && python3 scripts/ci/linked_crates_gate.py
+
       # The code index inside AzCode: the scanners of Rust and Go, the persistent index, the
       # queries and the parsers of compiler diagnostics. Std only, no libazul. Its tests also read
       # the real files of css/ and core/ and expect no unclosed group in any of them.

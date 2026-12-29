@@ -154,6 +154,27 @@ review = "audited"
 reason = "emits the vulkan link directive and a VULKAN_SDK link-search path under the linked feature"
 reviewed = ["0.38.0+1.3.281:d91b89e509757381ff8dba3559f2361d29807c61f79f77775f5f65f195ab5054"]
 
+[crate."asn1-rs-derive"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "derives the readers and writers of asn1-rs with syn, quote and synstructure; its sources name no file, process, network or environment"
+reviewed = ["0.6.0:6118b6cc2a29e3a717873b3078dac653f3687e49d99fdb4e2f9b643047c2877a"]
+
+[crate."asn1-rs-impl"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "one file, read in full: turns a written object identifier or number into its bytes"
+reviewed = ["0.2.0:2338dd4c7527f2316b7cc528008e10bc5fb237622fe15f9299fecf0e4996161c"]
+
+[crate."async-dnssd"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "macOS and iOS only (sspi names it for these two alone), where it does nothing; on other systems it would ask pkg-config for Avahi or stop without the Bonjour SDK"
+reviewed = ["0.5.1:3c06d38118766a5825961cc62a873dc2356323a95514d8ddebe5f8b7a7aee822"]
+
 [crate."async-io"]  # build-script
 allow = true
 risk = "low"
@@ -728,6 +749,13 @@ review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.1.7:45d820c33deb44a0a8a9fa797a0d87f6078aaf925ec713e89df99e8159f5d893", "0.2.2:f434b62148cbb069d50fc866b7914079541830159dc7dbb5e37cba9c08b8ecdd"]
 
+[crate."cryptoki-sys"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "empty without the feature generate-bindings, which nobody switches on; with it bindgen writes the bindings of PKCS#11 into OUT_DIR"
+reviewed = ["0.5.0:7b8c0460f800e0a507b59c97ab8e3f567df7444dbf7bf4eae2d11731af361a7d"]
+
 [crate."ctutils"]  # build-dependency
 allow = true
 risk = "low"
@@ -811,6 +839,13 @@ risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.7.10:59e52c6da3147bd6282f80ee019e5e1bcff55c667602d1c0132d4ba4452c9fd5", "0.8.3:e73aed4b95b83e206b6dbf938d65e2f1e56652650f0fec797ccb87bc4994cf4f"]
+
+[crate."der_derive"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "derives the readers and writers of der with syn and quote; its sources name no file, process, network or environment"
+reviewed = ["0.8.0:ad40a67181215dd8cb4f710c4aab18eb3640ff255db671b963a4b42d2ea16d3c"]
 
 [crate."deranged"]  # build-dependency
 allow = true
@@ -1756,6 +1791,13 @@ risk = "low"
 review = "audited"
 reason = "links a system sqlite3 (pkg-config, vcpkg or SQLITE3_LIB_DIR) or, under bundled, compiles the shipped sqlite3.c with cc; copies prebuilt bindgen bindings to OUT_DIR (bindgen runs only under buildtime_bindgen); reads build-config env (SQLITE_MAX_*, LIBSQLITE3_FLAGS, OPENSSL_DIR); no net"
 reviewed = ["0.30.1:7c473d1d3decb3c9c65ec1962f6b6cf7bf6dd64a0019b955a97f0878c20f4e2c"]
+
+[crate."libz-sys"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "looks for the zlib of the system (pkg-config, vcpkg, a test link) and links it, or compiles the shipped zlib C sources with cc when LIBZ_SYS_STATIC=1 or none is there; writes into OUT_DIR only, no network"
+reviewed = ["1.1.33:2cff0ad5d0ae0c38781f41c9759530d5433da6a42758cc21748f37c987432113"]
 
 [crate."linkme"]  # build-script
 allow = true
@@ -2981,6 +3023,13 @@ risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.8.5:4d055783a63a3c2dabc3b23ca6a499084151eef040b675b7ab8f6f509dd44a44"]
+
+[crate."tls_codec_derive"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "derives the readers and writers of tls_codec with syn and quote; its sources name no file, process, network or environment"
+reviewed = ["0.4.2:6f3b458a2fa5c87da48df273f4bfb4ec82ac295adf27126fdc08e002501df723"]
 
 [crate."tokio-macros"]  # proc-macro
 allow = true

@@ -255,6 +255,21 @@ criteria = "safe-to-deploy"
 version = "0.1.5"
 criteria = "safe-to-deploy"
 
+[[exemptions.asn1-rs]]
+version = "0.7.2"
+criteria = "safe-to-deploy"
+notes = "ASN.1 reader, through winscard and picky-krb. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-05-18."
+
+[[exemptions.asn1-rs-derive]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "macros of asn1-rs. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2025-01-16."
+
+[[exemptions.asn1-rs-impl]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+notes = "macros of asn1-rs. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2024-02-23."
+
 [[exemptions.assoc]]
 version = "0.1.3"
 criteria = "safe-to-deploy"
@@ -271,6 +286,11 @@ criteria = "safe-to-deploy"
 version = "0.4.54"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
+
+[[exemptions.async-dnssd]]
+version = "0.5.1"
+criteria = "safe-to-deploy"
+notes = "macOS and iOS only: finds a domain controller, through sspi. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2024-09-07."
 
 [[exemptions.async-executor]]
 version = "1.14.1"
@@ -1100,9 +1120,24 @@ criteria = "safe-to-deploy"
 version = "0.2.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.crypto-mac]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "the trait of a MAC, through sspi. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2021-04-28."
+
 [[exemptions.crypto-primes]]
 version = "0.7.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.cryptoki]]
+version = "0.12.1"
+criteria = "safe-to-deploy"
+notes = "PKCS#11, through the smart-card part of sspi, which ironrdp-connector switches on and we do not use. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-09-16."
+
+[[exemptions.cryptoki-sys]]
+version = "0.5.0"
+criteria = "safe-to-deploy"
+notes = "the PKCS#11 types of cryptoki. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2025-12-19."
 
 [[exemptions.csv]]
 version = "1.4.0"
@@ -1302,6 +1337,16 @@ notes = "a proc-macro crate of russh; not read"
 version = "0.8.3"
 criteria = "safe-to-deploy"
 notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
+
+[[exemptions.der-parser]]
+version = "10.0.0"
+criteria = "safe-to-deploy"
+notes = "DER reader, through winscard. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2025-01-21."
+
+[[exemptions.der_derive]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+notes = "macros of der, through x509-cert. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-02-11."
 
 [[exemptions.deranged]]
 version = "0.5.9"
@@ -1672,6 +1717,11 @@ criteria = "safe-to-deploy"
 [[exemptions.fixedbitset]]
 version = "0.5.9"
 criteria = "safe-to-deploy"
+
+[[exemptions.flagset]]
+version = "0.4.7"
+criteria = "safe-to-deploy"
+notes = "bit flags, through x509-cert. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2025-04-04."
 
 [[exemptions.flate2]]
 version = "1.1.11"
@@ -2555,9 +2605,94 @@ version = "0.9.1"
 criteria = "safe-to-deploy"
 notes = "IronCalc's spreadsheet engine, AzSheets' engine (apps/sheets). Not read in full (2026-10-28): 12,300 changed lines from 0.8.3, mostly merged cells, links, new functions and a chunked sheet store; no unsafe, build.rs unchanged (read, build-script-policy.toml), the one env read (IRONCALC_MAX_DEPTH) is under cfg(test), no filesystem, network or process use."
 
+[[exemptions.ironrdp-acceptor]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+notes = "tests only: the server half of the remote desktop handshake. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-14."
+
+[[exemptions.ironrdp-async]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+notes = "tests only, through ironrdp-acceptor. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-14."
+
+[[exemptions.ironrdp-bulk]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+notes = "the remote desktop protocol, for azlin-rdp-setup. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-10-23."
+
+[[exemptions.ironrdp-connector]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+notes = "the remote desktop protocol, for azlin-rdp-setup. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-14."
+
+[[exemptions.ironrdp-core]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+notes = "the remote desktop protocol, for azlin-rdp-setup. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-10-27."
+
+[[exemptions.ironrdp-displaycontrol]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "the remote desktop protocol, for azlin-rdp-setup. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-11."
+
+[[exemptions.ironrdp-dvc]]
+version = "0.10.1"
+criteria = "safe-to-deploy"
+notes = "the remote desktop protocol, for azlin-rdp-setup. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-11."
+
+[[exemptions.ironrdp-egfx]]
+version = "0.5.1"
+criteria = "safe-to-deploy"
+notes = "the remote desktop protocol, for azlin-rdp-setup. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-11."
+
+[[exemptions.ironrdp-error]]
+version = "0.2.1"
+criteria = "safe-to-deploy"
+notes = "the remote desktop protocol, for azlin-rdp-setup. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-10-23."
+
+[[exemptions.ironrdp-graphics]]
+version = "0.11.2"
+criteria = "safe-to-deploy"
+notes = "the remote desktop protocol, for azlin-rdp-setup. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-14."
+
+[[exemptions.ironrdp-pdu]]
+version = "0.11.1"
+criteria = "safe-to-deploy"
+notes = "the remote desktop protocol, for azlin-rdp-setup. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-11."
+
+[[exemptions.ironrdp-rdpdr]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "the remote desktop protocol, for azlin-rdp-setup. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-11."
+
+[[exemptions.ironrdp-rdpei]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+notes = "the remote desktop protocol, for azlin-rdp-setup. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-11."
+
+[[exemptions.ironrdp-session]]
+version = "0.14.1"
+criteria = "safe-to-deploy"
+notes = "the remote desktop protocol, for azlin-rdp-setup. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-14."
+
+[[exemptions.ironrdp-svc]]
+version = "0.10.1"
+criteria = "safe-to-deploy"
+notes = "the remote desktop protocol, for azlin-rdp-setup. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-11."
+
 [[exemptions.is_terminal_polyfill]]
 version = "1.70.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.iso7816]]
+version = "0.1.4"
+criteria = "safe-to-deploy"
+notes = "the commands of a smart card, through winscard. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2025-03-04."
+
+[[exemptions.iso7816-tlv]]
+version = "0.4.4"
+criteria = "safe-to-deploy"
+notes = "the data of a smart card, through winscard. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2024-02-13."
 
 [[exemptions.itanium-demangle]]
 version = "0.1.0"
@@ -2773,6 +2908,11 @@ version = "0.3.0"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
+[[exemptions.libz-sys]]
+version = "1.1.33"
+criteria = "safe-to-deploy"
+notes = "zlib in C, through winscard, which switches the feature `zlib` of flate2 on for the program that links it. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-11-10."
+
 [[exemptions.link-section]]
 version = "0.19.4"
 criteria = "safe-to-deploy"
@@ -2958,6 +3098,11 @@ criteria = "safe-to-deploy"
 [[exemptions.md-5]]
 version = "0.11.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.md4]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "the hash of NTLM, through sspi. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-03-27."
 
 [[exemptions.measure_time]]
 version = "0.9.0"
@@ -3290,6 +3435,11 @@ criteria = "safe-to-deploy"
 version = "0.4.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.num-derive]]
+version = "0.5.1"
+criteria = "safe-to-deploy"
+notes = "macros for numbers, through sspi and winscard. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-07-21."
+
 [[exemptions.num-integer]]
 version = "0.1.47"
 criteria = "safe-to-deploy"
@@ -3458,6 +3608,11 @@ notes = "Decrypts Office files that have a password (Agile and Standard encrypti
 version = "0.1.17"
 criteria = "safe-to-deploy"
 notes = "Word reader of AzWriter (through azlin-office-core, `from_reader_with` on bytes, no features turned on). Not read in full (2026-12-05): 120,000 lines; no build script; 128 of the 132 unsafe lines are its C interface (ffi.rs), which azul never calls; the filesystem use is in its path-taking open and save, which azul never calls; no network or process use. Measured instead on 335 real and 59 hostile files (ledger_wp_c section 38.2): no panic, 135 MB for the largest file."
+
+[[exemptions.oid]]
+version = "0.2.1"
+criteria = "safe-to-deploy"
+notes = "object identifiers, through picky and sspi. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2020-09-19."
 
 [[exemptions.once_cell]]
 version = "1.21.4"
@@ -3804,6 +3959,31 @@ criteria = "safe-to-deploy"
 version = "0.14.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.picky]]
+version = "7.0.0-rc.31"
+criteria = "safe-to-deploy"
+notes = "keys, certificates and Kerberos messages, through ironrdp-connector and sspi. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-09."
+
+[[exemptions.picky-asn1]]
+version = "0.10.2"
+criteria = "safe-to-deploy"
+notes = "keys, certificates and Kerberos messages, through ironrdp-connector and sspi. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-10-26."
+
+[[exemptions.picky-asn1-der]]
+version = "0.5.9"
+criteria = "safe-to-deploy"
+notes = "keys, certificates and Kerberos messages, through ironrdp-connector and sspi. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-09."
+
+[[exemptions.picky-asn1-x509]]
+version = "0.16.0"
+criteria = "safe-to-deploy"
+notes = "keys, certificates and Kerberos messages, through ironrdp-connector and sspi. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-09."
+
+[[exemptions.picky-krb]]
+version = "0.13.3"
+criteria = "safe-to-deploy"
+notes = "keys, certificates and Kerberos messages, through ironrdp-connector and sspi. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-09."
+
 [[exemptions.pin-project]]
 version = "1.2.0"
 criteria = "safe-to-deploy"
@@ -3815,6 +3995,11 @@ criteria = "safe-to-deploy"
 [[exemptions.pin-project-lite]]
 version = "0.2.19"
 criteria = "safe-to-deploy"
+
+[[exemptions.pin-utils]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+notes = "through async-dnssd. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-10-01."
 
 [[exemptions.piper]]
 version = "0.2.5"
@@ -4142,6 +4327,11 @@ criteria = "safe-to-deploy"
 version = "1.12.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.rc2]]
+version = "0.9.0"
+criteria = "safe-to-deploy"
+notes = "a cipher of old key files, through picky. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-04-10."
+
 [[exemptions.rc4]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
@@ -4457,6 +4647,11 @@ criteria = "safe-to-deploy"
 version = "0.3.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.rusticata-macros]]
+version = "4.1.0"
+criteria = "safe-to-deploy"
+notes = "macros of asn1-rs. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2022-02-07."
+
 [[exemptions.rustix]]
 version = "0.38.44"
 criteria = "safe-to-deploy"
@@ -4514,6 +4709,11 @@ notes = "embedded engine, 2026-12-16, owner go"
 version = "1.0.23"
 criteria = "safe-to-deploy"
 
+[[exemptions.safe_arch]]
+version = "0.7.4"
+criteria = "safe-to-deploy"
+notes = "SIMD of wide 0.7. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2024-12-21."
+
 [[exemptions.saffron]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
@@ -4564,6 +4764,11 @@ criteria = "safe-to-deploy"
 [[exemptions.sec1]]
 version = "0.8.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.secrecy]]
+version = "0.10.3"
+criteria = "safe-to-deploy"
+notes = "a text that is wiped, through winscard and cryptoki. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2024-10-09."
 
 [[exemptions.security-framework]]
 version = "3.7.0"
@@ -4876,6 +5081,11 @@ notes = "SSH keys (RustCrypto) for russh: the host key and the Ed25519 key of th
 version = "0.5.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.sspi]]
+version = "0.24.0"
+criteria = "safe-to-deploy"
+notes = "the sign-in of Windows (CredSSP, NTLM), through ironrdp-connector. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-10."
+
 [[exemptions.stable_deref_trait]]
 version = "1.2.1"
 criteria = "safe-to-deploy"
@@ -5003,6 +5213,11 @@ criteria = "safe-to-deploy"
 [[exemptions.syn]]
 version = "3.0.10"
 criteria = "safe-to-deploy"
+
+[[exemptions.synstructure]]
+version = "0.13.2"
+criteria = "safe-to-deploy"
+notes = "through asn1-rs-derive. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2025-04-30."
 
 [[exemptions.synstructure]]
 version = "0.14.0"
@@ -5144,6 +5359,16 @@ criteria = "safe-to-deploy"
 [[exemptions.tinystr]]
 version = "0.8.5"
 criteria = "safe-to-deploy"
+
+[[exemptions.tls_codec]]
+version = "0.4.2"
+criteria = "safe-to-deploy"
+notes = "through x509-cert. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2025-02-10."
+
+[[exemptions.tls_codec_derive]]
+version = "0.4.2"
+criteria = "safe-to-deploy"
+notes = "macros of tls_codec. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2025-02-10."
 
 [[exemptions.tokio]]
 version = "1.54.1"
@@ -5664,6 +5889,11 @@ version = "1.6.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.wide]]
+version = "0.7.33"
+criteria = "safe-to-deploy"
+notes = "SIMD types, through ironrdp-graphics. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2025-06-21."
+
+[[exemptions.wide]]
 version = "1.8.0"
 criteria = "safe-to-deploy"
 notes = "portable SIMD types for Lepton's DCT, through lepton_jpeg 0.5.9 (azlin-compress, the JPEG transform); not read."
@@ -5906,6 +6136,11 @@ version = "0.56.0"
 criteria = "safe-to-deploy"
 notes = "Windows registry bindings (windows-sys; no serde, no transactions): ureq's win-system-proxy feature opens HKEY_CURRENT_USER read-only for the proxy that Internet Options names, in Windows builds only; build = false, no network, process or file access; unsafe only as registry FFI calls; skimmed for those, not audited line by line."
 
+[[exemptions.winscard]]
+version = "0.5.0"
+criteria = "safe-to-deploy"
+notes = "smart cards, through sspi; not used by us. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-10."
+
 [[exemptions.wmi]]
 version = "0.18.4"
 criteria = "safe-to-deploy"
@@ -5950,6 +6185,11 @@ criteria = "safe-to-deploy"
 version = "0.14.0-pre.12"
 criteria = "safe-to-deploy"
 notes = "curve 448 of rPGP (AzMail), a pre-release that rPGP names. azlin-mail-crypt lets no key of this curve through to it. Not read."
+
+[[exemptions.x509-cert]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+notes = "certificates, through ironrdp-connector. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-11-20."
 
 [[exemptions.xattr]]
 version = "1.7.0"
@@ -6003,6 +6243,11 @@ criteria = "safe-to-deploy"
 [[exemptions.yoke-derive]]
 version = "0.8.4"
 criteria = "safe-to-deploy"
+
+[[exemptions.yuv]]
+version = "0.8.23"
+criteria = "safe-to-deploy"
+notes = "colours of the picture, through ironrdp-graphics. For azlin-rdp-setup, which AzWorkspace alone links (scripts/ci/linked_crates_gate.py). Not read. Published 2026-12-14."
 
 [[exemptions.yuvxyb]]
 version = "0.4.2"
