@@ -116,7 +116,9 @@ pub struct DeviceThen<'a> {
     pub keys: &'a PublicKeys,
     /// In its hold, active or revoked.
     pub state: DeviceState,
-    /// When it was taken out, if it was since: the leader's stamp of that entry.
+    /// When it was taken out, if it was since: the leader's stamp of that entry. The time that its signer
+    /// gave can lie days before it, when a phone had no network, and until the stamp the node has taken what
+    /// the device wrote. A later "it never counted" would leave a log that nobody can read past that entry.
     pub taken_out: Option<Stamp>,
 }
 

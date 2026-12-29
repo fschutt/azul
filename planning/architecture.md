@@ -3690,6 +3690,10 @@ that entry (`azlin-space-entry-v1`, suite 3).
   Every device compares that with its own clock, not with a stamp that came from the server, and says "this device is
   in its waiting time until ...". Afterwards it asks again: the entry counts, except when somebody took the device out
   before the hold was over.
+  - For that the leader's stamp of the removal counts, and not the time that its signer gave. Example: Bob says "that is
+    not mine" on a phone without a network, and it arrives an hour after the end of the hold. Until then the node has
+    taken what the device wrote, and others have gone on from it. If these entries were refused afterwards, nobody
+    could read past them. So they stay, the managers see them in the list (5.6), and the new key ends the right.
 - **A server cannot shorten a hold with an old stamp.** The hold is counted from the leader's stamp. Whoever signs an
   entry of the team log writes the time into it, and an entry whose time lies more than 10 minutes after its stamp is
   refused, by the metadata group and by every device that reads the log. An earlier time is fine: an entry that was

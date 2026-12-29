@@ -70,6 +70,11 @@ impl Team {
 
     /// The next entry, signed by the first device of member `by`, stamped `now` by the leader.
     fn adds(&mut self, by: u8, cosigners: &[u8], op: Op, now: u64) {
+        self.adds_signed_at(now, by, cosigners, op, now);
+    }
+
+    /// The same for an entry that was signed at another time than the one at which it reached the leader.
+    fn adds_signed_at(&mut self, signed_at: u64, by: u8, cosigners: &[u8], op: Op, now: u64) {
         let (seq, prev) = match self.state.head() {
             Some(head) => (head.seq.next().expect("a short log"), head.hash),
             None => (ChainSeq::MIN, Hash48::ZERO),
@@ -78,7 +83,7 @@ impl Team {
             account: self.account,
             seq,
             prev,
-            at: at(now),
+            at: at(signed_at),
             epoch: RestoreEpoch::ZERO,
             signer: Signer::Device(device(by)),
             op,
@@ -725,6 +730,7 @@ fn since_when_somebody_may_not_write_is_known() {
 struct InItsHold {
     w: World,
     team: Team,
+    laptop: Laptop,
     shown: Shown,
     until: UnixTime,
 }
@@ -744,6 +750,7 @@ fn entry_from_a_hold() -> InItsHold {
     InItsHold {
         w,
         team,
+        laptop,
         shown,
         until,
     }
@@ -796,4 +803,41 @@ fn an_entry_from_a_hold_that_was_cancelled_never_counts() {
             Err(NotTaken::Refused(Refusal::NoRight { .. }))
         ));
     }
+}
+
+/// Bob says "that is not mine" on his phone in a plane, and the phone gets a network only an hour after the
+/// end of the hold. By then the node has taken what the laptop wrote, and others have gone on from it. Were
+/// it refused now, nobody could read past it, and nobody could write in the space or give it a new key. So
+/// the leader's stamp counts. The right of the laptop ends with the new key.
+#[test]
+fn a_removal_that_arrives_after_the_hold_takes_nothing_out_of_the_log() {
+    let mut it = entry_from_a_hold();
+    let position = places(1, it.team.place());
+    let later = it.laptop.writes(2, Before::After(it.shown.entry), position);
+    let in_the_plane = a_second_before(it.until).as_secs();
+    let arrives = it.until.as_secs() + 3_600;
+    let not_mine = Op::DeviceRemove { device: strong(5) };
+    it.team
+        .adds_signed_at(in_the_plane, 5, &[], not_mine, arrives);
+    assert!(matches!(
+        look(&it.w, &it.team, at(arrives), &it.shown),
+        Ok(Taken::Newest(_))
+    ));
+    // Whoever makes the new key finds that this device may not write any more, for the list of the managers.
+    assert_eq!(
+        Writers::new(&it.w.state, &[&it.team.state], at(arrives)).still(&author(5)),
+        Read::Known(MayWrite::NoMore { since: at(arrives) })
+    );
+    let place = it.team.place();
+    it.w.account.team_log = seq(place);
+    let after = azlin_spaces::UpTo::Entry(it.shown.entry.point);
+    it.w.do_by(1, rekey_after(2, 2, after, place));
+    assert!(matches!(
+        look(&it.w, &it.team, at(arrives), &it.shown),
+        Ok(Taken::Newest(_))
+    ));
+    assert!(matches!(
+        look(&it.w, &it.team, at(arrives), &later),
+        Err(NotTaken::Refused(Refusal::NoRightAtTheNewKey { .. }))
+    ));
 }
