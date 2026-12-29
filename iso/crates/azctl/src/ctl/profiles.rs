@@ -673,6 +673,55 @@ mod tests {
         );
     }
 
+    /// Every image has a screen by itself: the options stand in the platform's file, not in a profile's.
+    /// They came with the profile of the one server that had a screen, and an image without that profile
+    /// left the screen dark. With `SYSFB_SIMPLEFB` the drivers here get no picture from the firmware.
+    #[test]
+    fn every_image_has_a_screen_without_any_profile() {
+        let x86 = [
+            "VT",
+            "VT_CONSOLE",
+            "VGA_CONSOLE",
+            "FB",
+            "FB_EFI",
+            "FRAMEBUFFER_CONSOLE",
+        ];
+        let arm64 = [
+            "VT",
+            "VT_CONSOLE",
+            "DRM",
+            "DRM_VIRTIO_GPU",
+            "DRM_VIRTIO_GPU_KMS",
+            "DRM_FBDEV_EMULATION",
+            "DRM_EFIDRM",
+            "FRAMEBUFFER_CONSOLE",
+        ];
+        for (name, platform, wanted) in [
+            ("x86", X86_CONFIG, &x86[..]),
+            ("arm64", ARM64_CONFIG, &arm64[..]),
+        ] {
+            let (text, set) = merge_parts(&[
+                ("common.config".to_string(), COMMON_CONFIG),
+                (name.to_string(), platform),
+            ])
+            .unwrap();
+            for option in wanted {
+                assert_eq!(
+                    set.get(*option).map(String::as_str),
+                    Some("y"),
+                    "{name}: {option}"
+                );
+            }
+            // the letters are the kernel's: no program draws on the screen itself
+            assert_eq!(
+                set.get("FB_DEVICE").map(String::as_str),
+                Some("n"),
+                "{name}"
+            );
+            assert!(!text.contains("CONFIG_SYSFB_SIMPLEFB=y"), "{name}");
+        }
+    }
+
     /// pstore is in a menu of its own in the kernel's options. Without `MISC_FILESYSTEMS` its two options
     /// have no effect: image/build.sh stops then, so no image could be built, and a kernel's crash would
     /// leave no record.

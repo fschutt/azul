@@ -13,7 +13,10 @@ rm -f "$IMG" "$OUT_ZST" "$ESP"
 truncate -s 256M "$ESP"
 mformat -i "$ESP" -F -v AZLINESP ::
 mmd -i "$ESP" ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/azlin ::/azlin/slot-a ::/azlin/slot-b
-mcopy -i "$ESP" "$(dirname "$0")/limine.conf" ::/boot/limine/limine.conf
+MENU="$IMG.limine.conf"
+bash "$(dirname "$0")/menu.sh" > "$MENU"
+mcopy -i "$ESP" "$MENU" ::/boot/limine/limine.conf
+rm -f "$MENU"
 mcopy -i "$ESP" "$LIMINE/share/limine/limine-bios.sys" ::/boot/limine/
 mcopy -i "$ESP" "$LIMINE/share/limine/BOOTX64.EFI" ::/EFI/BOOT/
 mcopy -i "$ESP" "$KERNEL" ::/azlin/slot-a/kernel

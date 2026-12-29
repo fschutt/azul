@@ -28,10 +28,10 @@ crates/azctl         the operator tool: ctl (every command), the native token se
 crates/azlin-client  what AzDrive links: signup, credentials, S3 with failover, CAS, parallel transfers, iroh
 crates/azlin-pair    pairing a phone with a computer and the phone's approvals
 azworker/            the Cloudflare Workers: token/ (the production token server), watcher/ (paging, status page)
-image/               the image build: Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, mkxfs.sh, limine.conf
+image/               the image build: Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, mkxfs.sh, limine.conf (the boot menu), menu.sh
 kernel/              config fragments per arch, profiles/ (one per hardware model), drivers.toml, probes/
 schema/              control.sql (the control plane's tables), tax.sql (the books'), migrations/
-scripts/             gen_commands_md.py (docs/COMMANDS.md from --help), supply-chain/ checks
+scripts/             gen_commands_md.py (docs/COMMANDS.md from --help), read_screen.py (what a server shows without a serial port), supply-chain/ checks
 supply-chain/        cargo-vet's audits and exemptions
 tests/               chaos-catalogue.sh (a chaos catalogue in shares), s3tests-subset.txt
 fixtures/            recorded provider and Cloudflare answers for `azctl test providers`
