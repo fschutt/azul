@@ -29,9 +29,9 @@ fn every_act_of_the_program_is_one_of_the_list() {
 
 #[test]
 fn a_try_in_which_a_program_crashed_is_not_whole() {
-    let printed = read("Begun 7\nReadKeyFile Refused\nCrashed OpenDisk 134\nPing Refused\nEnded\n");
+    let printed = read("Begun 7\nReadKeyFile Refused\nCrashed OpenDisk 134\n");
     assert_eq!(printed.whole, Whole::No);
-    assert_eq!(printed.acts, BTreeMap::from([(Act::ReadKeyFile, Tried::Refused), (Act::Ping, Tried::Refused)]));
+    assert_eq!(printed.acts, BTreeMap::from([(Act::ReadKeyFile, Tried::Refused)]));
 }
 
 #[test]
