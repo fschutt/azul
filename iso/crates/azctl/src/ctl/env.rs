@@ -422,7 +422,6 @@ pub const VARS: &[EnvVar] = &[
     ),
     test_only("AZLIN_LOCAL_STATE", "the contract test's state folder"),
     test_only("AZLIN_PAY_SANDBOX", "the payment sandbox's address"),
-    test_only("AZLIN_TEST_HOOKS", "the hooks a dev node runs with"),
     test_only("AZLIN_VM_DRILLS", "the VM drills' hot-plugged disks"),
     test_only(
         "AZ_E2E_ALLOW_HTTP",
