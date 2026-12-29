@@ -654,6 +654,12 @@ const ALLOWED: &[Allow] = &[
          (ARCH29 C6c; X-DELTA-STRUCT-DRIVE-1)",
     ),
     Allow::exactly(
+        "libs/beneath/src/ways.rs",
+        MAKE_CHILD,
+        1,
+        "`Ways::make`: the rest of a key that the walk of a `MayMake` key found missing; `There` has no other maker",
+    ),
+    Allow::exactly(
         "libs/storage/src/testing.rs",
         MAKE_CHILD,
         1,
@@ -693,34 +699,13 @@ const ALLOWED: &[Allow] = &[
         "libs/cloud-kit/src/sync/names.rs",
         ADMIT_CALL,
         1,
-        "make_parent_of: the sync's one create (Purpose::Sync, the rows of a synced name)",
-    ),
-    Allow::exactly(
-        "libs/cloud-kit/src/sync/mod.rs",
-        ADMIT_CALL,
-        1,
-        "apply_folders: a folder the plan makes here (Purpose::Sync)",
-    ),
-    Allow::exactly(
-        "libs/cloud-kit/src/sync/mod.rs",
-        DIR_NEW,
-        1,
-        "apply_folders: the folder of an `Admitted` key (Purpose::Sync), made without a link and on the \
-         folder's own disk (ARCH29 C6c)",
+        "admit_synced: the rows of a synced name (Purpose::Sync), asked by every create of the sync (make_parent_of, make_folder)",
     ),
     Allow::exactly(
         "libs/cloud-kit/src/sync/session.rs",
         ADMIT_CALL,
-        2,
-        "the folders of cloud-only files (Purpose::Sync: no folder of a protected name is made for a name \
-         of the drive) and decrypt's name of an opened copy (Purpose::Open)",
-    ),
-    Allow::exactly(
-        "libs/cloud-kit/src/sync/session.rs",
-        DIR_NEW,
         1,
-        "the folders of cloud-only files, made for a key the rows of a synced name admitted \
-         (X-DELTA-STRUCT-DRIVE-1: it was `tree.dir(folder, true)` for the keys of the drive's index)",
+        "decrypt's name of an opened copy (Purpose::Open)",
     ),
     Allow::exactly(
         "libs/cloud-kit/src/sync/movein.rs",
@@ -873,12 +858,6 @@ const ALLOWED: &[Allow] = &[
     ),
     Allow::exactly(
         "libs/cloud-kit/src/sync/names.rs",
-        PARENT_OF_NEW,
-        1,
-        "make_parent_of: the sync's one create, after Policy::admitted (ARCH29 C6c)",
-    ),
-    Allow::exactly(
-        "libs/cloud-kit/src/sync/names.rs",
         PARENT_OF_ADMITTED,
         1,
         "walk_admitted: the walk to a name that is there and passed the rows of a synced name (X-DELTA-STRUCT4-7)",
@@ -930,8 +909,7 @@ const ALLOWED: &[Allow] = &[
         "libs/cloud-kit/src/sync/repositories.rs",
         MAKE_PARENT_OF,
         1,
-        "settle: our own `config`, `objects` and `refs` in a repository that a pass brings, made after the rows of a \
-         synced name (S0616)",
+        "settle: our own `config` in a repository that a pass brings, made after the rows of a synced name (S0616)",
     ),
     Allow::exactly(
         "libs/cloud-kit/src/sync/guard.rs",

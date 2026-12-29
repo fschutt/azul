@@ -166,7 +166,8 @@ fn is_hex(text: &str) -> bool {
     text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn is_name_of_a_ref(way: &str) -> bool {
+/// Whether `way` is in `refs`, with a name that git gives a branch or a folder of branches.
+pub(crate) fn is_name_of_a_ref(way: &str) -> bool {
     is_ref(way) && !way.ends_with('.') && !way.contains("@{")
 }
 

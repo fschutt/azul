@@ -11,14 +11,17 @@
 //! (AZ-U19), never over it and never skipped.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
 
-use azul_storage::beneath::{self, Dir, Kind, Root};
+use azlin_foreign_folder::incoming::{self, can_come, New};
+use azul_storage::beneath::{self, Dir, Kind, OtherName, Root};
 
 use super::{
-    merge, names,
+    merge,
+    names::{self, NoPlace},
     oplog::{OpKind, OpLog},
     remote::RemoteIndex,
     repositories,
@@ -264,6 +267,8 @@ pub enum Stays {
     Name(String),
     /// It would go into a folder that git takes for a repository with it, or already does.
     Repository,
+    /// This disk opens another folder for the name of the file's folder.
+    OtherFolder(OtherName),
 }
 
 impl std::fmt::Display for Stays {
@@ -271,6 +276,8 @@ impl std::fmt::Display for Stays {
         match self {
             Stays::Name(why) => f.write_str(why),
             Stays::Repository => f.write_str("git takes its folder for a repository, and the settings of one can start programs"),
+            Stays::OtherFolder(OtherName { asked, here: Some(here) }) => write!(f, "this disk takes its folder {asked:?} for {here:?}, which is another one"),
+            Stays::OtherFolder(OtherName { asked, here: None }) => write!(f, "this disk takes its folder {asked:?} for another one"),
         }
     }
 }
@@ -305,8 +312,8 @@ fn has_head(here: &BTreeSet<String>, folder: &str) -> bool {
 /// now) and the items left.
 ///
 /// git takes a folder with `HEAD`, `objects` and `refs` for a repository and starts the programs that its settings name, and somebody else can have put
-/// these files into a shared drive. So a `HEAD` that would make one comes back as `HEAD (deleted 2026-10-24)`: the folder is one with files, and the
-/// person can give the file its name again. When a `HEAD` is there already, the files stay in the trash.
+/// these files into a shared drive. So a `HEAD` that would make one, or that would lie beside settings, comes back as `HEAD (deleted 2026-10-24)`: the
+/// folder is one with files, and the person can give the file its name again. When a `HEAD` is there already, the files stay in the trash.
 ///
 /// # Errors
 ///
@@ -336,6 +343,7 @@ pub fn untrash(root: &Path, state_dir: &Path, key: &str) -> CloudResult<Untrashe
     let here = repositories::names_around(&tree, keys())?;
     let after = here.iter().cloned().chain(keys().map(str::to_string)).collect();
     let after = repositories::of(&after, &RemoteIndex::empty());
+    let ways = names::ways(&tree);
     for item in &items {
         // The file in the trash is an entry of the trash's folders: walked to, never made.
         let Ok((source, from)) = names::walk_entry(&tree, &item.path) else {
@@ -352,10 +360,31 @@ pub fn untrash(root: &Path, state_dir: &Path, key: &str) -> CloudResult<Untrashe
             refused.push((item.key.clone(), Stays::Repository));
             continue;
         }
-        let head = repository.is_some() && repositories::is_head(beneath::split_key(&item.key).1);
-        let (target, to) =
-            names::make_parent_of(&tree, &policy, &item.key).with_context(|| item.key.clone())?;
-        let (name, restored) = if !head && target.lstat(&to).is_err() {
+        // A `HEAD` that would make a repository, or that has the settings of one beside it, gets a name that git does not read.
+        let is_head = repositories::is_head(beneath::split_key(&item.key).1);
+        let has_new_name = Cell::new(is_head && repository.is_some());
+        // Then the disk is asked too: it can take the folder for one that has another name here.
+        let asks = |way: &[Dir], missing: &str| match can_come(way, missing, New::Moved) {
+            Err(_) if has_new_name.get() => Ok(()),
+            Err(incoming::Stays::LiesHere(_)) if is_head => {
+                has_new_name.set(true);
+                Ok(())
+            }
+            answer => answer,
+        };
+        let (target, to) = match names::make_parent_of(&ways, &policy, &item.key, &asks) {
+            Ok(found) => found,
+            Err(NoPlace::OneFolder(other)) => {
+                refused.push((item.key.clone(), Stays::OtherFolder(other)));
+                continue;
+            }
+            Err(NoPlace::Repository(why)) if !matches!(why, incoming::Stays::Unreadable(_)) => {
+                refused.push((item.key.clone(), Stays::Repository));
+                continue;
+            }
+            Err(why) => return Err(why).with_context(|| item.key.clone()),
+        };
+        let (name, restored) = if !has_new_name.get() && target.lstat(&to).is_err() {
             (to, item.key.clone())
         } else {
             let label = match stamp_time(&item.path).map(crate::rfc3339) {

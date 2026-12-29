@@ -3,10 +3,13 @@
 //! the administrators (`azul_storage::durable`); one that is there already is not checked.
 
 use std::{
+    ffi::OsStr,
     fs,
     io::{Read, Write},
     path::Path,
 };
+
+use azul_storage::beneath::Dir;
 
 use super::exit::{Failure, CANNOT_CREATE, CONFIG, IO, REFUSED};
 
@@ -345,6 +348,36 @@ impl PartFile {
     /// A failure (74) for an error of the disk; (73) when the target appeared meanwhile and
     /// `replace` is false.
     pub fn commit(mut self) -> Result<(), Failure> {
+        self.finish()?;
+        fs::rename(&self.temp, &self.target)
+            .map_err(|e| Failure::io(&self.target.display().to_string(), &e))?;
+        self.temp = std::path::PathBuf::new();
+        Ok(())
+    }
+
+    /// As [`PartFile::commit`], for a file that somebody else wrote. `asks` hears the open folder and the name that the file gets there, right before it gets it:
+    /// a sync can have brought other files into the folder since the transfer began.
+    ///
+    /// # Errors
+    ///
+    /// As [`PartFile::commit`], and what `asks` answers.
+    pub fn commit_if(mut self, asks: &dyn Fn(&Dir, &str) -> Result<(), Failure>) -> Result<(), Failure> {
+        self.finish()?;
+        let shown = self.target.display().to_string();
+        let parent = self.target.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let folder = Dir::open_following(parent).map_err(|why| Failure::io(&shown, &why))?;
+        let names = (self.temp.file_name().and_then(OsStr::to_str), self.target.file_name().and_then(OsStr::to_str));
+        let (Some(temp), Some(name)) = names else {
+            return Err(Failure::new(CANNOT_CREATE, "bad-name", format!("{shown} is no name for a file here. Give another one")));
+        };
+        asks(&folder, name)?;
+        folder.rename(temp, &folder, name).map_err(|why| Failure::new(IO, "io", format!("{shown}: {why}")))?;
+        self.temp = std::path::PathBuf::new();
+        Ok(())
+    }
+
+    /// Everything is on the disk, and the name is still free when it has to be.
+    fn finish(&self) -> Result<(), Failure> {
         self.file
             .sync_all()
             .map_err(|e| Failure::io(&self.temp.display().to_string(), &e))?;
@@ -355,9 +388,6 @@ impl PartFile {
                 format!("{} appeared while it was written. It is not replaced", self.target.display()),
             ));
         }
-        fs::rename(&self.temp, &self.target)
-            .map_err(|e| Failure::io(&self.target.display().to_string(), &e))?;
-        self.temp = std::path::PathBuf::new();
         Ok(())
     }
 }

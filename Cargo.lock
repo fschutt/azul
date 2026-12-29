@@ -1800,9 +1800,11 @@ dependencies = [
 name = "azlin-foreign-folder"
 version = "0.1.0"
 dependencies = [
+ "azlin-beneath",
  "azlin-run-program",
  "gix",
  "rustix 1.1.6",
+ "unicode-normalization",
 ]
 
 [[package]]

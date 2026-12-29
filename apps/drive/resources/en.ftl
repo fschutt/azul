@@ -736,6 +736,7 @@ azdrive-sync-trash-refused = { $count ->
        *[other] { $count } files stay in the trash: { $why }
     }
 azdrive-sync-trash-repository = git takes the folder for a repository, and its settings can start programs
+azdrive-sync-trash-other-folder = this disk has another folder for the name of its folder
 azdrive-sync-trash-more = …and { $count } more
 azdrive-sync-auto-everything = Everything
 azdrive-sync-auto-new-under = New files under { $mb } MB
