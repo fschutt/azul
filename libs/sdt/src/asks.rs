@@ -677,6 +677,10 @@ fn of_web(web: &Web, list: &mut Vec<Ask>) {
             CodeProgram::Module(file) => {
                 list.push(Ask::new(Group::App, &["own-program", file, name], None));
                 list.extend(function.secrets().iter().map(|secret| Ask::new(Group::Secret, &[secret, "function", name], None)));
+                // A variable such as `DB_HOST` opens the way to the database of the site, and that is more than a value.
+                if function.uses_database() {
+                    list.push(Ask::new(Group::Database, &["site", "function", name], None));
+                }
             }
         }
         let code = match code {
