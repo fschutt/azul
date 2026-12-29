@@ -260,6 +260,89 @@ fn a_list_goes_on_after_an_object_of_its_own_class() {
     );
 }
 
+/// The sample with this verb.
+fn sample(verb: Verb) -> Question {
+    questions()
+        .into_iter()
+        .find(|question| question.verb() == verb)
+        .unwrap()
+}
+
+/// The groups of a `watch`, the people of a link: the same ones in another order would be another question with the same meaning, and one that
+/// stands twice would count twice.
+#[test]
+fn a_set_is_written_in_order_and_each_member_once() {
+    let Question::Watch(watch) = sample(Verb::Watch) else {
+        panic!("another question")
+    };
+    let [first] = watch.cursor.as_slice() else {
+        panic!("the sample has one group")
+    };
+    let second = Position {
+        group: azlin_regbase::MetaGroupId::new(first.group.get() + 1),
+        ..first.clone()
+    };
+    let read = |cursor: Vec<Position>| {
+        let watch = Watch {
+            cursor: List::new(cursor).unwrap(),
+        };
+        Question::decode(Verb::Watch, &watch.encode().unwrap()).map(|_| ())
+    };
+    let wrong = Err(Bad::NotAllowed { field: "cursor" });
+    assert_eq!(read(vec![first.clone(), second.clone()]), Ok(()));
+    assert_eq!(read(vec![second, first.clone()]), wrong);
+    assert_eq!(read(vec![first.clone(), first.clone()]), wrong);
+
+    let Question::LinkCreate(link) = sample(Verb::LinkCreate) else {
+        panic!("another question")
+    };
+    let read = |people: &[u8]| {
+        let people = people
+            .iter()
+            .map(|one| azlin_regbase::MemberId::from_bytes([*one; 16]))
+            .collect();
+        let mut link = link.clone();
+        link.options.audience = Audience::People {
+            people: List::new(people).unwrap(),
+        };
+        Question::decode(Verb::LinkCreate, &link.encode().unwrap()).map(|_| ())
+    };
+    let wrong = Err(Bad::NotAllowed { field: "people" });
+    assert_eq!(read(&[1, 2]), Ok(()));
+    assert_eq!(read(&[2, 1]), wrong);
+    assert_eq!(read(&[1, 1]), wrong);
+}
+
+#[test]
+fn a_shard_is_not_longer_than_its_stripe() {
+    let Question::ShardPut(mut put) = sample(Verb::ShardPut) else {
+        panic!("another question")
+    };
+    let read = |put: &ShardPut| Question::decode(Verb::ShardPut, &put.encode().unwrap());
+    put.shard.length = put.shard.stripe_length;
+    assert!(read(&put).is_ok());
+    put.shard.stripe_length = azlin_wire::values::StripeLength::new(1).unwrap();
+    assert_eq!(read(&put), Err(Bad::NotAllowed { field: "length" }));
+}
+
+#[test]
+fn an_answer_with_another_count_of_links_gives_no_pairs() {
+    let Question::LinkRevoke(asked) = sample(Verb::LinkRevoke) else {
+        panic!("another question")
+    };
+    let answer = |outcomes| LinkRevokeAnswer {
+        outcomes: List::new(outcomes).unwrap(),
+    };
+    assert_eq!(
+        answer(vec![LinkEnded::Now]).pairs(&asked),
+        Ok(vec![(asked.links.as_slice()[0], LinkEnded::Now)])
+    );
+    assert_eq!(
+        answer(vec![LinkEnded::Now, LinkEnded::Now]).pairs(&asked),
+        Err(Bad::NotAllowed { field: "outcomes" })
+    );
+}
+
 #[test]
 fn an_answer_to_delete_with_another_count_gives_no_pairs() {
     let asked = DeleteBody {

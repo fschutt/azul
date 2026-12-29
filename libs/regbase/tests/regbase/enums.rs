@@ -22,8 +22,6 @@ fn s9a_vocabulary_is_defined_once_in_azlin_seams() {
     // the types are azlin-keys' too (ids): one definition for the whole engine
     let _: azlin_keys::AccountId = azlin_regbase::AccountId::from_bytes([1; 16]);
     let _: azlin_keys::GroupId = azlin_regbase::UserGroupId::from_bytes([2; 16]);
-    let _: azlin_keys::VerifyKey = azlin_regbase::PublicKey32::from_bytes([3; 32]);
-    let _: azlin_keys::Signature = azlin_regbase::Signature64::from_bytes([4; 64]);
     let _: azlin_seams::Stamp = azlin_regbase::LeaderTime::from_secs(5);
 }
 

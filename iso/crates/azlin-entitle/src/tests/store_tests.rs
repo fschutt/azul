@@ -154,7 +154,8 @@ fn n22_the_suite_can_fail_each_rule_of_the_contract() {
 
 #[test]
 fn n22_outbox_store_conformance() {
-    assert_eq!(outbox_conformance(&mut MemOutbox::new), Ok(()));
+    let sig = crate::sim::fast_signature(b"any");
+    assert_eq!(outbox_conformance(&sig, &mut MemOutbox::new), Ok(()));
 }
 
 /// A queue that keeps both versions of an account (a second `put` adds a row instead of replacing it).
@@ -247,10 +248,13 @@ impl OutboxStore for Unordered {
 
 #[test]
 fn n22_the_outbox_suite_can_fail_each_rule_of_the_contract() {
-    let rule = broken(outbox_conformance(&mut || TwoRows(Vec::new())));
+    let sig = crate::sim::fast_signature(b"any");
+    let rule = broken(outbox_conformance(&sig, &mut || TwoRows(Vec::new())));
     assert!(rule.contains("one item per account"), "{rule}");
-    let rule = broken(outbox_conformance(&mut || RemovesAny(MemOutbox::new())));
+    let rule = broken(outbox_conformance(&sig, &mut || {
+        RemovesAny(MemOutbox::new())
+    }));
     assert!(rule.contains("another version"), "{rule}");
-    let rule = broken(outbox_conformance(&mut || Unordered(Vec::new())));
+    let rule = broken(outbox_conformance(&sig, &mut || Unordered(Vec::new())));
     assert!(rule.contains("soonest first"), "{rule}");
 }

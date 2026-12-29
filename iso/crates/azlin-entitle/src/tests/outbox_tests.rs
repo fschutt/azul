@@ -2,11 +2,10 @@
 //! same bytes after a lost answer, follows the registry when it is ahead, submits again after a restore and is bounded.
 //! Every test enters through `Outbox` (and `settle_fast_forwards` for N15).
 
-use azlin_keycert::{KeyId, Signature};
 use azlin_proto::units::Secs;
 
 use super::*;
-use crate::sim::{FastSigner, Held, Registry};
+use crate::sim::{fast_signature, FastSigner, Held, Registry, FAST_KEY};
 use crate::{
     backoff, hand_over, settle_fast_forwards, AccountStore, Canon, Enqueued, Jitter, MemOutbox,
     Next, Outbox, OutboxConfig, OutboxError, OutboxStore, ProvisionalCanon, Queued, RefusalCode,
@@ -15,13 +14,14 @@ use crate::{
 
 /// An entitlement with bytes that depend on the account and the version, so two versions differ.
 fn signed(a: u8, version: u64, issued: u32) -> SignedEntitlement {
+    let bytes = vec![a, version as u8, (version >> 8) as u8];
     SignedEntitlement {
         account: acct(a),
         version,
         issued_at: day(issued),
-        bytes: vec![a, version as u8, (version >> 8) as u8],
-        key: KeyId::from_bytes([1; 8]),
-        sig: Signature::from_bytes([version as u8; 64]),
+        key: FAST_KEY,
+        sig: fast_signature(&bytes),
+        bytes,
     }
 }
 
@@ -247,8 +247,8 @@ fn n14_a_lost_ack_resubmits_the_same_bytes() {
         let again = ob.due(secs(100 + 3600), 10).unwrap().pop().unwrap();
         assert_eq!(again, first);
         assert_eq!(
-            (again.version, &again.bytes, again.sig),
-            (6, &sent.bytes, sent.sig)
+            (again.version, &again.bytes, &again.sig),
+            (6, &sent.bytes, &sent.sig)
         );
         // the registry's second answer completes the item: Applied (idempotent) or Stale { current == version }
         let answer = reg.put(&again);

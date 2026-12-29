@@ -3,8 +3,8 @@
 
 use azlin_contract::DriveAccess;
 use azlin_regbase::{
-    sign_key_proof, Challenge, ClientVersion, DeviceId, FamilyId, Generation, KeyProof, MemberKind,
-    ProofPurpose, UsedHashes,
+    Challenge, ClientVersion, DeviceId, DocumentKey, FamilyId, Generation, HardwareChip,
+    HardwareSignature, KeyProof, MemberKind, ProofPurpose, UsedHashes,
 };
 
 use crate::apply::Refusal;
@@ -16,7 +16,7 @@ use crate::rows::{
 };
 use crate::session::{apply_refresh, RefreshCmd, RefreshOutcome, RefreshRefusal};
 use crate::store::{Change, Overlay, RegistryRead};
-use crate::testkit::Fixture;
+use crate::testkit::{key_proof, keys_with, public_point, Fixture};
 
 use super::support::{
     add_app, app_cmd, app_proof, at, changes_nothing, commit, day, edit_account, edit_device,
@@ -28,7 +28,7 @@ use super::support::{
 const NOW: u64 = SCENARIO_NOW;
 
 /// A fixture whose device has a key of its own and a proof for it.
-fn with_device_key(seed: u8) -> (Fixture, azlin_keys::SignKeypair, DeviceId) {
+fn with_device_key(seed: u8) -> (Fixture, DocumentKey, DeviceId) {
     let mut fx = Fixture::personal();
     let key = key_of(seed);
     let device = fx.device;
@@ -37,11 +37,7 @@ fn with_device_key(seed: u8) -> (Fixture, azlin_keys::SignKeypair, DeviceId) {
 }
 
 /// The command of a key refresh: a proof over a challenge byte, a new token and a drawn family.
-fn key_refresh(
-    fx: &mut Fixture,
-    device: DeviceId,
-    key: &azlin_keys::SignKeypair,
-) -> (RefreshCmd, FamilyId) {
+fn key_refresh(fx: &mut Fixture, device: DeviceId, key: &DocumentKey) -> (RefreshCmd, FamilyId) {
     let proof = super::support::device_proof(fx, device, key, 0x51);
     let new = next_token(fx);
     let drawn = next_family(fx);
@@ -263,10 +259,9 @@ fn s9b_14_a_key_proof_must_be_this_devices_signature_over_this_exact_thing() {
     let (other_account, other_account_device, _, _) = second_account(&mut fx);
 
     let good = super::support::device_proof(&fx, device, &key, 0x51);
-    let challenge = Challenge::from_bytes([0x51; 16]);
     let wrong_challenge = KeyProof {
         challenge: Challenge::from_bytes([0x61; 16]),
-        signature: good.signature,
+        ..good.clone()
     };
     let proofs: Vec<(&str, DeviceId, KeyProof)> = vec![
         (
@@ -278,44 +273,44 @@ fn s9b_14_a_key_proof_must_be_this_devices_signature_over_this_exact_thing() {
         (
             "the other device's subject, signed with this key",
             device,
-            sign_key_proof(
+            key_proof(
                 ProofPurpose::Refresh,
                 &account,
                 other_device.as_bytes(),
-                &challenge,
+                0x51,
                 &key,
             ),
         ),
         (
             "another account",
             device,
-            sign_key_proof(
+            key_proof(
                 ProofPurpose::Refresh,
                 &other_account,
                 device.as_bytes(),
-                &challenge,
+                0x51,
                 &key,
             ),
         ),
         (
             "the purpose of an enrollment",
             device,
-            sign_key_proof(
+            key_proof(
                 ProofPurpose::EnrollFinish,
                 &account,
                 device.as_bytes(),
-                &challenge,
+                0x51,
                 &key,
             ),
         ),
         (
             "the purpose of an app principal",
             device,
-            sign_key_proof(
+            key_proof(
                 ProofPurpose::AppRefresh,
                 &account,
                 device.as_bytes(),
-                &challenge,
+                0x51,
                 &key,
             ),
         ),
@@ -327,9 +322,13 @@ fn s9b_14_a_key_proof_must_be_this_devices_signature_over_this_exact_thing() {
         (
             "a device nobody registered",
             DeviceId::from_bytes([0xdd; 16]),
-            good,
+            good.clone(),
         ),
-        ("a device of another account", other_account_device, good),
+        (
+            "a device of another account",
+            other_account_device,
+            good.clone(),
+        ),
     ];
     for (what, subject, proof) in proofs {
         let cmd = key_cmd(&fx, subject, proof, &new, drawn);
@@ -605,6 +604,46 @@ fn s9b_15_concurrent_instances_all_refresh() {
     assert_eq!(registry_digest(&base).unwrap(), digest);
 }
 
+/// A device whose row names a key in a security chip refreshes by its key only with a signature of that
+/// key too. Its token still works: the credential it gets names the chip's key, and `hello` asks for
+/// the signature then.
+#[test]
+fn s9b_14_a_refresh_by_key_needs_the_chips_signature_when_the_row_names_one() {
+    let (mut fx, key, device) = with_device_key(0x39);
+    let chip = public_point(HardwareChip::Tpm);
+    edit_device(&mut fx, device, |row| row.hardware = Some(chip));
+    let new = next_token(&mut fx);
+    let drawn = next_family(&mut fx);
+    let own = super::support::device_proof(&fx, device, &key, 0x5a);
+    let foreign = HardwareSignature::from_bytes([7; HardwareSignature::LEN]);
+    for (what, proof) in [
+        ("missing", own.clone()),
+        ("wrong", own.clone().with_hardware(foreign)),
+    ] {
+        let applied = run(&fx.reg, &fx, NOW, &key_cmd(&fx, device, proof, &new, drawn));
+        assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized, "{what}");
+        assert!(changes_nothing(&applied), "{what}");
+    }
+    let by_token = token_cmd(&fx, fx.family, fx.token.hash, &new);
+    let granted = run(&fx.reg, &fx, NOW, &by_token);
+    assert_eq!(grant_of(&granted).facts.hardware, Some(chip));
+    assert_eq!(grant_of(&granted).facts.holder, key.public().id());
+}
+
+/// A key in a chip that the row does not name proves nothing: the refresh is refused although the
+/// device's own signature is good.
+#[test]
+fn s9b_14_a_chips_signature_that_the_row_does_not_name_is_refused() {
+    let (mut fx, key, device) = with_device_key(0x3a);
+    let new = next_token(&mut fx);
+    let drawn = next_family(&mut fx);
+    let proof = super::support::device_proof(&fx, device, &key, 0x5b)
+        .with_hardware(HardwareSignature::from_bytes([7; HardwareSignature::LEN]));
+    let applied = run(&fx.reg, &fx, NOW, &key_cmd(&fx, device, proof, &new, drawn));
+    assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
+    assert!(changes_nothing(&applied));
+}
+
 /// S9B-15 (who may): a bad signature, another purpose, a person's id, an unknown member and another
 /// account are `Unauthorized`; an attestation policy on the row needs matching facts; the account's
 /// own checks apply (a lock, a ban, an old client) and the single sign-on rule does not.
@@ -614,7 +653,6 @@ fn s9b_15_who_may_refresh_as_an_app() {
     let key = key_of(0x44);
     let member = add_app(&mut fx, &key, day(30), MemberState::Active, None);
     let good = app_proof(&fx, member, &key, 0x73);
-    let challenge = Challenge::from_bytes([0x73; 16]);
     let (account, owner) = (fx.account, fx.owner);
     let proofs: Vec<(&str, azlin_regbase::MemberId, KeyProof)> = vec![
         (
@@ -625,11 +663,11 @@ fn s9b_15_who_may_refresh_as_an_app() {
         (
             "the purpose of a device",
             member,
-            sign_key_proof(
+            key_proof(
                 ProofPurpose::Refresh,
                 &account,
                 member.as_bytes(),
-                &challenge,
+                0x73,
                 &key,
             ),
         ),
@@ -638,13 +676,13 @@ fn s9b_15_who_may_refresh_as_an_app() {
             member,
             KeyProof {
                 challenge: Challenge::from_bytes([0x74; 16]),
-                signature: good.signature,
+                ..good.clone()
             },
         ),
         (
             "an unknown member",
             azlin_regbase::MemberId::from_bytes([0xcc; 16]),
-            good,
+            good.clone(),
         ),
         ("a person's id", owner, good),
     ];
@@ -658,7 +696,7 @@ fn s9b_15_who_may_refresh_as_an_app() {
         MemberKind::Person
     );
     // a person's id with a valid proof of a key the person's row holds: only the member's kind refuses it
-    edit_member(&mut fx, owner, |row| row.sign_pub = key.verify_key());
+    edit_member(&mut fx, owner, |row| row.keys = keys_with(&key));
     let person_proof = app_proof(&fx, owner, &key, 0x78);
     let person = run(&fx.reg, &fx, NOW, &app_cmd(&fx, owner, person_proof));
     assert_eq!(

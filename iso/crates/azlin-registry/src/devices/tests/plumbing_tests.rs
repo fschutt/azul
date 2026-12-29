@@ -125,9 +125,8 @@ fn random_step(
                 pool[0].keys.clone()
             } else {
                 DeviceKeys {
-                    sign_pub: row.sign_pub,
-                    kx_pub: row.kx_pub,
-                    pq_pub: row.pq_pub.clone(),
+                    bundles: row.keys.clone(),
+                    hardware: row.hardware,
                 }
             };
             let facts = DeviceAddFacts {

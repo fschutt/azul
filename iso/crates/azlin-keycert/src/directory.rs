@@ -35,10 +35,11 @@
 use std::collections::BTreeMap;
 
 use azlin_proto::units::{AnyClock, UnixSecs};
-use ed25519_dalek::VerifyingKey;
+use azlin_regbase::{
+    document_verifier, signing_input, Domain, SignatureSet, SignerId, SignerPublic,
+};
 
-use crate::ids::{KeyId, MapKeyId, PublicKey, Signature};
-use crate::signer::signing_input;
+use crate::ids::MapKeyId;
 use crate::statement::{Cert, Revocation, Role, Statement, TextError, CERT_DOMAIN, REVOKE_DOMAIN};
 
 /// The most certificates of one role a [`Directory`] holds (a quarantined one counts): a role has a handful
@@ -75,8 +76,9 @@ pub enum MapKeyRefusal {
 ///
 /// The implementation frames the input with [`signing_input`] (the one signing rule, COMMON-W1R R4), looks up
 /// the generation's public key in the chain the verifier anchors (the offline root vouches for each
-/// generation, architecture 2.11) and checks the Ed25519 signature; an unknown generation is
-/// [`MapKeyRefusal::UnknownKey`], a retired one [`MapKeyRefusal::NotValid`].
+/// generation, architecture 2.11) and checks the set with [`SignerPublic::check`], which accepts it only when
+/// the signature of EVERY algorithm verifies; an unknown generation is [`MapKeyRefusal::UnknownKey`], a retired
+/// one [`MapKeyRefusal::NotValid`].
 ///
 /// Seam: first caller is S42-INT, which implements it over `azlin_proto::placement::sign` (the map key chain,
 /// `KEY_OVERLAP_SECS`) once S42 gives that chain the root's vouching for each generation. The tests of this
@@ -90,9 +92,9 @@ pub trait MapKeys {
     fn verify(
         &self,
         voucher: &MapKeyId,
-        domain: &str,
+        domain: &Domain,
         message: &[u8],
-        sig: &Signature,
+        sig: &SignatureSet,
         at: UnixSecs<AnyClock>,
     ) -> Result<(), MapKeyRefusal>;
 }
@@ -116,9 +118,6 @@ pub enum CertRefusal {
     /// The map key generation that vouches is not valid at this time.
     #[error("the map key generation that vouches is not valid at this time")]
     MapKeyNotValid,
-    /// The key is not a canonical Ed25519 public key, or it is one of small order.
-    #[error("the key is not a canonical, non-weak Ed25519 public key")]
-    BadKey,
     /// Two different statements for one (role, generation): a forked statement, an alarm; neither wins.
     #[error("two different statements for {role} generation {generation}: neither wins")]
     Conflict {
@@ -151,7 +150,7 @@ impl From<MapKeyRefusal> for CertRefusal {
 /// Seam: first caller is S13c, S13a and S45d, which map each variant to their own refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum KeyRefusal {
-    /// The domain is not one a signature may carry ([`BadDomain`](crate::BadDomain)).
+    /// The domain is not one a signature may carry ([`Domain::is_wellformed`]).
     #[error("a signature domain is 1 to 64 visible ASCII characters (no space, no NUL)")]
     BadDomain,
     /// No certificate of this key in this role: an unknown key, or a key certified for another role.
@@ -174,7 +173,7 @@ pub enum KeyRefusal {
     /// A revocation ends the key at or before the time.
     #[error("the key is revoked")]
     Revoked,
-    /// The Ed25519 signature does not verify under the key's certified public key.
+    /// One of the two signatures, or both, does not verify under the key's certified public key.
     #[error("the signature does not verify")]
     BadSignature,
 }
@@ -183,12 +182,10 @@ pub enum KeyRefusal {
 /// (what S9a's `AnchorSet.payments` and `.operator` are filled from, drift row X-DELTA-W1S45A-5).
 ///
 /// Seam: first caller is S9a/S9e (azlin-registry's `AnchorSet`) through S42-INT.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
-    /// The public key.
-    pub key: PublicKey,
-    /// Its id.
-    pub id: KeyId,
+    /// The public key; its id is [`SignerPublic::id`].
+    pub key: SignerPublic,
     /// The generation of the certificate.
     pub generation: u32,
     /// The first second the key is valid (inclusive).
@@ -198,12 +195,10 @@ pub struct Window {
     pub not_after: Option<UnixSecs<AnyClock>>,
 }
 
-/// A certificate the directory holds, with its key decoded once.
+/// A certificate the directory holds.
 #[derive(Clone, Debug)]
 struct Entry {
     statement: Statement,
-    id: KeyId,
-    key: VerifyingKey,
     /// Another statement for the same (role, generation) was offered: neither is trusted.
     forked: bool,
 }
@@ -252,11 +247,12 @@ impl Directory {
     }
 
     /// Takes a certificate: its statement has a valid text, a map key generation that `maps` trusts at `now`
-    /// signed it, its key is a canonical Ed25519 key, and it forks no generation. Adding the same statement
-    /// again is a no-op. Nothing is changed by a refusal, except that a fork marks the generation.
+    /// signed it, and it forks no generation. Adding the same statement again is a no-op. Nothing is changed by
+    /// a refusal, except that a fork marks the generation.
     ///
     /// The order of the checks is the order of the errors: the text, then the voucher's signature (so no
-    /// unsigned certificate can mark a fork or fill a slot), then the key, then conflict and the limit.
+    /// unsigned certificate can mark a fork or fill a slot), then conflict and the limit. That the key has the
+    /// length its suite says is known already: a [`SignerPublic`] cannot be made otherwise.
     ///
     /// # Errors
     ///
@@ -271,10 +267,8 @@ impl Directory {
         cert: Cert,
     ) -> Result<(), CertRefusal> {
         let text = cert.signed_text()?;
-        maps.verify(&cert.voucher, CERT_DOMAIN, text.as_bytes(), &cert.sig, now)?;
+        maps.verify(&cert.voucher, &CERT_DOMAIN, text.as_bytes(), &cert.sig, now)?;
         let statement = cert.statement;
-        let key = decode_key(&statement.key)?;
-        let id = statement.key.id();
         let (role, generation) = (statement.role, statement.generation);
         let same_generation = self
             .entries(role)
@@ -301,8 +295,6 @@ impl Directory {
         }
         self.certs.entry(role).or_default().push(Entry {
             statement,
-            id,
-            key,
             forked: false,
         });
         Ok(())
@@ -326,7 +318,7 @@ impl Directory {
         rev: Revocation,
     ) -> Result<(), CertRefusal> {
         let text = rev.signed_text()?;
-        maps.verify(&rev.voucher, REVOKE_DOMAIN, text.as_bytes(), &rev.sig, now)?;
+        maps.verify(&rev.voucher, &REVOKE_DOMAIN, text.as_bytes(), &rev.sig, now)?;
         if self
             .revocations
             .iter()
@@ -344,7 +336,7 @@ impl Directory {
     }
 
     /// The earliest second the `role` key `key` is revoked from, if any revocation names it.
-    fn revoked_from(&self, role: Role, key: &KeyId) -> Option<UnixSecs<AnyClock>> {
+    fn revoked_from(&self, role: Role, key: &SignerId) -> Option<UnixSecs<AnyClock>> {
         self.revocations
             .iter()
             .filter(|r| r.role == role && r.key == *key)
@@ -357,10 +349,14 @@ impl Directory {
     fn lookup(
         &self,
         role: Role,
-        key: &KeyId,
+        key: &SignerId,
         at: UnixSecs<AnyClock>,
     ) -> Result<&Entry, KeyRefusal> {
-        let mine = || self.entries(role).iter().filter(|e| e.id == *key);
+        let mine = || {
+            self.entries(role)
+                .iter()
+                .filter(|e| e.statement.key.id() == *key)
+        };
         let Some(first) = mine().next() else {
             return Err(KeyRefusal::NoSuchKey);
         };
@@ -398,7 +394,7 @@ impl Directory {
     pub fn check(
         &self,
         role: Role,
-        key: &KeyId,
+        key: &SignerId,
         at: UnixSecs<AnyClock>,
     ) -> Result<&Statement, KeyRefusal> {
         self.lookup(role, key, at).map(|entry| &entry.statement)
@@ -417,26 +413,26 @@ impl Directory {
             .iter()
             .filter(|e| !e.forked)
             .filter_map(|e| {
-                let not_after = earlier(e.statement.not_after, self.revoked_from(role, &e.id));
+                let revoked = self.revoked_from(role, &e.statement.key.id());
+                let not_after = earlier(e.statement.not_after, revoked);
                 let empty = not_after.is_some_and(|end| end <= e.statement.not_before);
                 (!empty).then_some(Window {
-                    key: e.statement.key,
-                    id: e.id,
+                    key: e.statement.key.clone(),
                     generation: e.statement.generation,
                     not_before: e.statement.not_before,
                     not_after,
                 })
             })
             .collect();
-        out.sort_by_key(|w| (w.not_before, w.generation, w.id));
+        out.sort_by_key(|w| (w.not_before, w.generation));
         out
     }
 
-    /// [`Directory::check`] and the Ed25519 signature of `domain || 0x00 || message` under the certified key:
-    /// the only way to a [`Vouched`].
+    /// [`Directory::check`] and the signatures of `domain || 0x00 || message` under the certified key, of which
+    /// every one must verify: the only way to a [`Vouched`].
     ///
     /// `at` is the verifier's trusted time (the leader's stamp, the node's checked clock), never a time the
-    /// signed item claims. The signature is checked with the public key the directory holds, never with a key
+    /// signed item claims. The signatures are checked with the public key the directory holds, never with a key
     /// the signer names.
     ///
     /// # Errors
@@ -448,20 +444,22 @@ impl Directory {
     pub fn verify(
         &self,
         role: Role,
-        key: &KeyId,
+        key: &SignerId,
         at: UnixSecs<AnyClock>,
-        domain: &str,
+        domain: &Domain,
         message: &[u8],
-        sig: &Signature,
+        sig: &SignatureSet,
     ) -> Result<Vouched, KeyRefusal> {
-        let input = signing_input(domain, message).map_err(|_| KeyRefusal::BadDomain)?;
+        if !domain.is_wellformed() {
+            return Err(KeyRefusal::BadDomain);
+        }
         let entry = self.lookup(role, key, at)?;
-        let signature = ed25519_dalek::Signature::from_bytes(sig.as_bytes());
         entry
+            .statement
             .key
-            .verify_strict(&input, &signature)
+            .check(&document_verifier(), &signing_input(domain, message), sig)
             .map_err(|_| KeyRefusal::BadSignature)?;
-        Ok(Vouched::new(role, entry.id, entry.statement.generation))
+        Ok(Vouched::new(role, *key, entry.statement.generation))
     }
 }
 
@@ -475,16 +473,6 @@ fn earlier(
         (Some(x), None) | (None, Some(x)) => Some(x),
         (None, None) => None,
     }
-}
-
-/// The Ed25519 key of `key`, if it is a canonical, non-weak public key: a small-order key verifies almost any
-/// message, and a non-canonical encoding names a point a second way (a second key id for one key).
-fn decode_key(key: &PublicKey) -> Result<VerifyingKey, CertRefusal> {
-    let decoded = VerifyingKey::from_bytes(key.as_bytes()).map_err(|_| CertRefusal::BadKey)?;
-    if decoded.is_weak() || decoded.to_edwards().compress().to_bytes() != *key.as_bytes() {
-        return Err(CertRefusal::BadKey);
-    }
-    Ok(decoded)
 }
 
 /// A witness: "a signature of this role and this key id was checked against a directory, at a time the
@@ -556,7 +544,7 @@ fn decode_key(key: &PublicKey) -> Result<VerifyingKey, CertRefusal> {
 #[derive(Debug)]
 pub struct Vouched {
     role: Role,
-    key: KeyId,
+    key: SignerId,
     generation: u32,
 }
 
@@ -564,7 +552,7 @@ azlin_proto::witness!(Vouched);
 
 /// Seam: first caller of these functions is S13c, S13a and S45d: they read who was vouched for.
 impl Vouched {
-    fn new(role: Role, key: KeyId, generation: u32) -> Vouched {
+    fn new(role: Role, key: SignerId, generation: u32) -> Vouched {
         Vouched {
             role,
             key,
@@ -580,7 +568,7 @@ impl Vouched {
 
     /// The id of the key whose signature was checked.
     #[must_use]
-    pub fn key_id(&self) -> &KeyId {
+    pub fn key_id(&self) -> &SignerId {
         &self.key
     }
 

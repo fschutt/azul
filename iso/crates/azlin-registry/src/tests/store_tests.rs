@@ -4,7 +4,7 @@
 use azlin_keys::UnixTime;
 use azlin_regbase::{
     AccountId, AccountRole, AnchorSet, DayStart, DeviceId, FamilyId, KeyEpoch, KeyWindow,
-    LeaderTime, MemberId, MetaGroupId, PublicKey32, TokenHash, UserGroupId, VoterId,
+    LeaderTime, MemberId, MetaGroupId, TokenHash, UserGroupId, VoterId,
 };
 
 use crate::digest::registry_digest;
@@ -18,7 +18,7 @@ use crate::rows::{
 use crate::store::{
     GroupMemberKey, KeyEpochKey, LogSeq, Overlay, RegistryStore, LOG_LINES_KEPT, PAGE_MAX,
 };
-use crate::testkit::{CountingRead, FaultyRead, Fixture, SeededRng};
+use crate::testkit::{filler_signer, CountingRead, FaultyRead, Fixture, SeededRng};
 use crate::{Change, MemRegistry, PageLimit, RegistryRead, StoreError};
 
 fn day(n: u64) -> DayStart {
@@ -460,7 +460,7 @@ fn busy_registry() -> (MemRegistry, Vec<AccountId>) {
     changes.push(Change::PutAccount(a));
     changes.push(Change::PutAnchors(AnchorSet {
         payments: vec![KeyWindow {
-            public: PublicKey32::from_bytes([1; 32]),
+            public: filler_signer(1),
             not_before: at(0),
             not_after: None,
             revoked_from: None,
@@ -502,7 +502,7 @@ fn key_row(group: MetaGroupId, kind: KeyKind, epoch: u32) -> KeyEpochRow {
         group,
         kind,
         epoch: KeyEpoch::new(epoch),
-        public: PublicKey32::from_bytes([epoch as u8; 32]),
+        public: filler_signer(epoch as u8),
         cert: None,
         not_before: at(1_000 * u64::from(epoch)),
         not_after: at(1_000 * u64::from(epoch) + 500),
@@ -846,7 +846,7 @@ fn s9a_06_a_commit_that_cannot_be_made_writes_nothing() {
     let too_many = AnchorSet {
         payments: vec![
             KeyWindow {
-                public: PublicKey32::from_bytes([1; 32]),
+                public: filler_signer(1),
                 not_before: at(0),
                 not_after: None,
                 revoked_from: None

@@ -1,0 +1,395 @@
+//! From the last entry of a device to the newest one, and the place where two histories part.
+
+use azlin_known::Why;
+use azlin_seams::{Epoch, RestoreEpoch};
+use azlin_space_log::testkit::{at, Person};
+use azlin_space_log::walk::to_list;
+use azlin_space_log::{
+    goes_on, part, Checked, Entries, EntryRef, GoesOn, Kind, Next, NotTaken, Part, Place, Refusal,
+    Remembered, Sealed, Step, Unknown, UpTo, Walk,
+};
+
+use crate::world::{number, restore, second_key, World, SPACE};
+
+impl World {
+    fn goes_on(&self, from: &Remembered, to: &Checked) -> GoesOn {
+        self.in_space(|space| goes_on(space, from, to, &self.log))
+    }
+
+    fn part(&self, ours: &Remembered, theirs: &Checked) -> Result<Part, NotTaken> {
+        self.in_space(|space| part(space, ours, theirs, &self.log))
+    }
+
+    /// A walk to its end, for what it has read.
+    fn walk<T>(&self, from: &Remembered, to: &Checked, with: impl FnOnce(&Walk<'_>) -> T) -> T {
+        self.in_space(|space| {
+            let mut walk = Walk::new(space, from, to);
+            while let Step::Open(entry) = walk.step() {
+                let opened = self.log.opened(&entry);
+                walk.give(opened.as_ref().map(Vec::as_slice));
+            }
+            with(&walk)
+        })
+    }
+
+    /// Anna writes a checkpoint that lists everything after `start`.
+    fn anna_writes_a_checkpoint(&mut self, start: &EntryRef) -> EntryRef {
+        let newest = self.taken(self.log.newest().unwrap());
+        let from = self.taken(start).remember();
+        let listed = self.walk(&from, &newest, |walk| to_list(walk.way(), &start.point));
+        self.anna_writes_with(|body| {
+            body.kind = Kind::Checkpoint {
+                start: *start,
+                listed,
+                origins: Sealed::of(b"which entry brought which version"),
+            };
+        })
+    }
+}
+
+#[test]
+fn an_entry_goes_on_from_those_in_its_history_and_from_no_other() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let third = world.anna_writes(2);
+    let fifth = world.bob_writes_with(|_| {});
+    let last = world.anna_writes(1);
+    let to = world.taken(&last);
+    for from in [&first, &third, &fifth, &last] {
+        let from = world.taken(from).remember();
+        assert_eq!(world.goes_on(&from, &to), GoesOn::Yes);
+    }
+    // Backwards it does not, and neither does one that stands beside it.
+    let newest = to.remember();
+    assert_eq!(world.goes_on(&newest, &world.taken(&third)), GoesOn::No);
+    world.log.go_back_to(&first);
+    let beside = world.anna_writes(1);
+    let beside = world.taken(&beside).remember();
+    assert_eq!(world.goes_on(&beside, &to), GoesOn::No);
+}
+
+/// Anna builds on an entry that she should not have taken. Every other device finds it on the way.
+#[test]
+fn a_wrong_entry_on_the_way_is_refused() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let body = world.log.change(&world.carl);
+    world.log.add(&world.carl, &body).unwrap();
+    let last = world.anna_writes(1);
+    let from = world.taken(&first).remember();
+    let answer = world.goes_on(&from, &world.taken(&last));
+    assert!(matches!(answer, GoesOn::Refused(Refusal::NoRight { .. })));
+}
+
+#[test]
+fn an_entry_on_the_way_that_cannot_be_read_leaves_it_open() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let lost = world.anna_writes(1);
+    let last = world.anna_writes(1);
+    let from = world.taken(&first).remember();
+    let to = world.taken(&last);
+    world.log.lose(&lost);
+    assert_eq!(
+        world.goes_on(&from, &to),
+        GoesOn::NotKnown(Unknown::Missing)
+    );
+    // A device that has read the member list only up to an earlier place cannot judge what came later.
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    world.anna_writes_with(|body| body.position = at(6, 0));
+    let last = world.anna_writes_with(|body| body.position = at(6, 0));
+    let (from, to) = (world.taken(&first).remember(), world.taken(&last));
+    world.people.read_only_to(at(5, 0));
+    assert_eq!(
+        world.goes_on(&from, &to),
+        GoesOn::NotKnown(Unknown::Members(Why::NoAnswer))
+    );
+}
+
+#[test]
+fn a_position_and_a_key_never_fall_along_the_log() {
+    let mut world = World::new();
+    let first = world.anna_writes_with(|body| body.position = at(4, 6));
+    let from = world.taken(&first).remember();
+    for (place, falls) in [
+        (at(4, 6), false),
+        (at(5, 6), false),
+        (at(3, 7), true),
+        (at(5, 5), true),
+    ] {
+        world.log.go_back_to(&first);
+        let second = world.anna_writes_with(|body| body.position = place);
+        let answer = world.goes_on(&from, &world.taken(&second));
+        if falls {
+            assert_eq!(
+                answer,
+                GoesOn::Refused(Refusal::PositionFell {
+                    number: number(2),
+                    named: place,
+                    before: at(4, 6),
+                })
+            );
+        } else {
+            assert_eq!(answer, GoesOn::Yes);
+        }
+    }
+    // The key falls between two entries that a device has both not seen yet.
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    world.anna_writes_with(|body| body.key_epoch = Epoch::new(2).unwrap());
+    let last = world.anna_writes(1);
+    let from = world.taken(&first).remember();
+    assert_eq!(
+        world.goes_on(&from, &world.taken(&last)),
+        GoesOn::Refused(Refusal::KeyEpochFell {
+            number: number(3),
+            used: Epoch::FIRST,
+            before: Epoch::new(2).unwrap(),
+        })
+    );
+}
+
+/// The numbers may leave a gap once after a restore, and not a second time in the same restore epoch.
+#[test]
+fn a_gap_is_allowed_only_where_the_restore_epoch_rises() {
+    let mut world = World::new();
+    world.restores.push(restore(SPACE, 1));
+    let write = |world: &mut World, at: u64| {
+        world.anna_writes_with(|body| {
+            body.number = number(at);
+            body.restore_epoch = RestoreEpoch::new(1);
+        })
+    };
+    let taken = |world: &World, entry: &EntryRef| {
+        let head = world.head(entry.number().get(), 1, entry);
+        world.look_at(&head).unwrap().entry().clone()
+    };
+    let before = {
+        let mut earlier = World::new();
+        std::mem::swap(&mut earlier.log, &mut world.log);
+        let first = earlier.anna_writes(1);
+        let note = earlier.taken(&first).remember();
+        std::mem::swap(&mut earlier.log, &mut world.log);
+        note
+    };
+    let after = write(&mut world, 5);
+    let after = taken(&world, &after);
+    assert_eq!(world.goes_on(&before, &after), GoesOn::Yes);
+    let again = write(&mut world, 9);
+    let again = taken(&world, &again);
+    assert_eq!(
+        world.goes_on(&after.remember(), &again),
+        GoesOn::Refused(Refusal::Numbers {
+            before: 5,
+            number: number(9),
+        })
+    );
+}
+
+/// A guest writes with a device that his own account has taken out, and names an old place of that account's log.
+#[test]
+fn a_guest_cannot_go_back_in_the_log_of_his_own_account() {
+    let mut world = World::new();
+    let new_laptop = Person::guest(4, 6, 12).unwrap();
+    let old_laptop = Person::guest(5, 6, 11).unwrap();
+    let of_another_account = Person::guest(6, 7, 3).unwrap();
+    let first = world.anna_writes(1);
+    let from = world.taken(&first).remember();
+    let write = |world: &mut World, person: &Person| {
+        world.people.let_in(person, 0);
+        let body = world.log.change(person);
+        world.log.add(person, &body).unwrap()
+    };
+    let by_the_new = write(&mut world, &new_laptop);
+    write(&mut world, &of_another_account);
+    let by_the_old = write(&mut world, &old_laptop);
+    let fell = GoesOn::Refused(Refusal::GuestFell {
+        number: number(4),
+        named: azlin_seams::ChainSeq::new(11),
+        before: azlin_seams::ChainSeq::new(12),
+    });
+    // On the way of one walk.
+    assert_eq!(world.goes_on(&from, &world.taken(&by_the_old)), fell);
+    // And after the device has written down that it saw place 12, also when Anna wrote in between.
+    let note = world
+        .walk(&from, &world.taken(&by_the_new), |walk| walk.remember())
+        .unwrap();
+    world.log.go_back_to(&by_the_new);
+    let by_anna = world.anna_writes(1);
+    let note = world
+        .walk(&note, &world.taken(&by_anna), |walk| walk.remember())
+        .unwrap();
+    let by_the_old = write(&mut world, &old_laptop);
+    assert_eq!(world.goes_on(&note, &world.taken(&by_the_old)), fell);
+}
+
+/// 120 entries with a checkpoint after every 20. A device that was away since entry 7 opens the six checkpoints and the few entries after
+/// the last one.
+#[test]
+fn a_device_that_was_away_reads_checkpoints_and_not_every_entry() {
+    let mut world = World::new();
+    let mut start = world.anna_writes(1);
+    let mut seventh = None;
+    let mut inside = None;
+    for round in 0..6 {
+        world.anna_writes(6);
+        if round == 0 {
+            seventh = world.log.newest().copied();
+        }
+        inside = world.log.newest().copied();
+        world.anna_writes(13);
+        start = world.anna_writes_a_checkpoint(&start);
+    }
+    let last = world.anna_writes(3);
+    let from = world.taken(&seventh.unwrap()).remember();
+    let to = world.taken(&last);
+    let before = world.log.opened_so_far();
+    assert_eq!(world.goes_on(&from, &to), GoesOn::Yes);
+    // `to` is there already. The two entries before it and six checkpoints are read, out of 124.
+    assert_eq!(world.log.opened_so_far() - before, 2 + 6);
+    // One that is in no list is not found, and that takes no more.
+    let before_seventh = world.taken(&seventh.unwrap());
+    let (number, before) = (before_seventh.body().number, before_seventh.body().before);
+    let beside = world.anna_writes_with(|body| {
+        body.number = number;
+        body.before = before;
+    });
+    let beside = world.taken(&beside).remember();
+    let before = world.log.opened_so_far();
+    assert_eq!(world.goes_on(&beside, &to), GoesOn::No);
+    assert_eq!(world.log.opened_so_far() - before, 2 + 6);
+    // A device finds its own entry behind a checkpoint too, when the answer to it got lost.
+    let inside = inside.unwrap().point;
+    assert!(world.walk(&from, &to, |walk| walk.has(&inside)));
+    assert!(!world.walk(&from, &to, |walk| walk.has(&beside.entry().point)));
+}
+
+/// A computer has not heard that Bob was taken out, and a server gives it an entry of his that takes a file away. Then the new key comes.
+#[test]
+fn a_device_that_took_a_false_entry_goes_on_from_the_last_true_one() {
+    let mut world = World::new();
+    let named = world.anna_writes(3);
+    let with_the_file = *world.taken(&named).root();
+    let false_one = world.bob_writes_with(|body| body.position = at(5, 0));
+    let ours = world.taken(&false_one).remember();
+    // The person goes on working on top of it: Anna's computer signs, and she may write.
+    let on_top = world.anna_writes_with(|body| body.position = at(5, 0));
+    let ours_on_top = world.taken(&on_top).remember();
+    // The true history.
+    world.log.go_back_to(&named);
+    let true_one = world.anna_writes(2);
+    world.bob_is_out_and_the_new_key_names(&named);
+    let theirs = world.taken(&true_one);
+    assert!(matches!(
+        world.goes_on(&ours, &theirs),
+        GoesOn::OursFell(Refusal::NoRightAtTheNewKey { .. })
+    ));
+    // Her own entry has a true author. What lies under it is found by the second question.
+    assert_eq!(world.goes_on(&ours_on_top, &theirs), GoesOn::No);
+    for ours in [ours, ours_on_top] {
+        let part = world.part(&ours, &theirs).unwrap();
+        let common = part.common.unwrap();
+        assert_eq!(common.entry(), &named);
+        assert_eq!(*common.root(), with_the_file);
+        assert!(matches!(
+            part.ours_fell,
+            Some(Refusal::NoRightAtTheNewKey { .. })
+        ));
+    }
+}
+
+/// The false entry stands below the one that the new key names. Its author may be anybody: the manager has signed which history is the true
+/// one.
+#[test]
+fn an_entry_beside_the_history_that_a_manager_named_falls() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let beside = world.anna_writes(1);
+    let ours = world.taken(&beside).remember();
+    world.log.go_back_to(&first);
+    let named = world.anna_writes(3);
+    let theirs = world.taken(&named);
+    // Without a word of a manager two histories are two histories.
+    assert_eq!(world.goes_on(&ours, &theirs), GoesOn::No);
+    assert_eq!(world.part(&ours, &theirs).unwrap().ours_fell, None);
+    world.people.new_key(second_key(UpTo::Entry(named.point)));
+    let fell = Refusal::OtherHistory { number: number(2) };
+    assert_eq!(world.goes_on(&ours, &theirs), GoesOn::OursFell(fell));
+    let part = world.part(&ours, &theirs).unwrap();
+    assert_eq!(part.common.unwrap().entry(), &first);
+    assert_eq!(part.ours_fell, Some(fell));
+}
+
+#[test]
+fn the_common_entry_is_found_behind_a_checkpoint_and_when_there_is_nothing_new() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let common = world.anna_writes(5);
+    let beside = world.anna_writes(2);
+    let ours = world.taken(&beside).remember();
+    world.log.go_back_to(&common);
+    world.anna_writes(4);
+    let checkpoint = world.anna_writes_a_checkpoint(&first);
+    let last = world.anna_writes(1);
+    let found = |world: &World, ours: &Remembered, theirs: &EntryRef| {
+        let part = world.part(ours, &world.taken(theirs)).unwrap();
+        *part.common.unwrap().entry()
+    };
+    assert_eq!(found(&world, &ours, &last), common);
+    assert_eq!(found(&world, &ours, &checkpoint), common);
+    // Ours is the newest one, and the storage shows one that it goes on from.
+    assert_eq!(found(&world, &ours, &common), common);
+    assert_eq!(found(&world, &ours, &beside), beside);
+}
+
+/// Two computers write into a shared folder at the same moment. A third entry brings both together, and both computers go on from there.
+#[test]
+fn both_sides_go_on_to_the_entry_that_brings_them_together() {
+    let mut world = World::new();
+    world.place = Place::AtTheSameTime;
+    let first = world.anna_writes(1);
+    let by_anna = world.anna_writes(2);
+    world.log.go_back_to(&first);
+    let by_bob = world.bob_writes_with(|_| {});
+    let (anna, bob) = (world.taken(&by_anna), world.taken(&by_bob));
+    assert_eq!(world.goes_on(&anna.remember(), &bob), GoesOn::No);
+    let part = world.part(&anna.remember(), &bob).unwrap();
+    assert_eq!(part.common.unwrap().entry(), &first);
+    let next = Next::after_both(&anna, &bob).unwrap();
+    assert_eq!(next.number, number(4));
+    let both = world.anna_writes_with(|body| {
+        body.number = next.number;
+        body.before = next.before;
+    });
+    let both = world.taken(&both);
+    assert_eq!(world.goes_on(&anna.remember(), &both), GoesOn::Yes);
+    assert_eq!(world.goes_on(&bob.remember(), &both), GoesOn::Yes);
+}
+
+/// The other side of a merge is read as well, although ours was found on this one.
+#[test]
+fn a_wrong_entry_on_the_other_side_of_a_merge_is_refused() {
+    let mut world = World::new();
+    world.place = Place::AtTheSameTime;
+    let first = world.anna_writes(1);
+    let by_anna = world.anna_writes(1);
+    let anna = world.taken(&by_anna);
+    world.log.go_back_to(&first);
+    let body = world.log.change(&world.carl);
+    let by_carl = world.log.add(&world.carl, &body).unwrap();
+    world.anna_writes(1);
+    let on_top = world.taken(world.log.newest().unwrap());
+    assert!(world.look(&by_carl).is_err());
+    let next = Next::after_both(&anna, &on_top).unwrap();
+    let both = world.anna_writes_with(|body| {
+        body.number = next.number;
+        body.before = next.before;
+    });
+    // The device knows entry 1, so it reads both sides.
+    let first = world.taken(&first).remember();
+    assert!(matches!(
+        world.goes_on(&first, &world.taken(&both)),
+        GoesOn::Refused(Refusal::NoRight { .. })
+    ));
+}

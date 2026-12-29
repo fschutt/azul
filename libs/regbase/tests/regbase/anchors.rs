@@ -3,15 +3,17 @@
 //! an empty anchor set is never "no check").
 
 use azlin_regbase::{
-    AnchorSet, BoundError, KeyWindow, LeaderTime, MetaGroupId, PublicKey32, ANCHOR_WINDOWS_MAX,
+    AnchorSet, BoundError, KeyWindow, LeaderTime, MetaGroupId, SignerPublic, ANCHOR_WINDOWS_MAX,
 };
+
+use crate::common::filler_signer;
 
 fn at(secs: u64) -> LeaderTime {
     LeaderTime::from_secs(secs)
 }
 
-fn key(n: u8) -> PublicKey32 {
-    PublicKey32::from_bytes([n; 32])
+fn key(n: u8) -> SignerPublic {
+    filler_signer(n)
 }
 
 fn window(n: u8, from: u64, until: Option<u64>) -> KeyWindow {
@@ -31,7 +33,7 @@ fn revoked(n: u8, from: u64, until: Option<u64>, revoked_from: u64) -> KeyWindow
 }
 
 fn keys(found: Vec<&KeyWindow>) -> Vec<u8> {
-    found.iter().map(|w| w.public.as_bytes()[0]).collect()
+    found.iter().map(|w| w.public.keys()[0]).collect()
 }
 
 #[test]
@@ -173,6 +175,15 @@ fn s9a_30_the_windows_of_a_list_are_bounded() {
     .is_err());
 }
 
+/// A window names its key by the id of the key, and the id is of the whole key: two windows of one key
+/// have one id, whatever their times, and another key has another.
+#[test]
+fn the_id_of_a_window_is_the_id_of_its_key() {
+    assert_eq!(window(1, 0, None).id(), window(1, 7, Some(9)).id());
+    assert_eq!(window(1, 0, None).id(), key(1).id());
+    assert_ne!(window(1, 0, None).id(), window(2, 0, None).id());
+}
+
 /// D-W1S9E3 (drift row X-DELTA-W1S9E-5): the revocation instant is data of the window. `contains` and
 /// the three lookups do not read it (the VERIFIER does: azlin-creds' `verify_entitlement`), and two
 /// windows that differ only in it are two windows.
@@ -200,7 +211,7 @@ fn s9a_30_the_revocation_instant_is_data_the_lookups_do_not_read() {
     assert!(!stolen.contains(at(99)) && !stolen.contains(at(200)));
     // the lookups return the window with its revocation visible; they do not filter it out
     let set = AnchorSet {
-        payments: vec![stolen],
+        payments: vec![stolen.clone()],
         operator: vec![revoked(5, 0, None, 10)],
         identity: vec![(MetaGroupId::FIRST, revoked(9, 0, None, 10))],
         map_epoch: 3,

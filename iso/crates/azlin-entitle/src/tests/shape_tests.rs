@@ -306,7 +306,7 @@ fn n21_no_payer_anywhere() {
         issued_at: day(1),
         bytes: vec![1, 2, 3],
         key: signer(1).key_id(),
-        sig: azlin_keycert::Signature::from_bytes([7; 64]),
+        sig: crate::sim::fast_signature(&[1, 2, 3]),
     };
     clean(
         "SignedEntitlement",
@@ -406,7 +406,10 @@ fn n21_no_payer_anywhere() {
     let shown = format!("{l:?}");
     assert!(!shown.contains("seed") && !shown.contains("sig"), "{shown}");
     let shown = format!("{queued:?}");
-    assert!(!shown.contains(&signed.sig.to_b64()), "{shown}");
+    assert!(
+        !shown.contains(&azlin_keycert::signature_text(&signed.sig)),
+        "{shown}"
+    );
     assert!(
         !shown.contains(&azlin_proto::hex(signed.sig.as_bytes())),
         "{shown}"

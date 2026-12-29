@@ -208,35 +208,27 @@ impl Answer for HeadHistoryAnswer {
 
 // ---- restore_as_of ----
 
-choice! {
-    /// Who signs an order.
-    #[derive(Copy)]
-    OrderedBy {
-        /// Somebody who may do this in the account, with this device.
-        1 Device { device: DeviceId },
-        2 Operator,
-    }
-}
-
 /// What is signed in front of the bytes of a [`RestoreOrder`].
 pub const RESTORE_ORDER_V1: Domain = Domain::new("azlin-restore-order-v1");
 
 header! {
-    /// Brings back what a space was at a time. The bytes of this order, as [`Header::encode`] writes them, are what the signatures sign, under
-    /// [`RESTORE_ORDER_V1`].
+    /// Brings back what a space was at a time. Only the operator can order this. The bytes of the order, as [`Header::encode`] writes them, are what the
+    /// key signs that signs the map of the cluster, under [`RESTORE_ORDER_V1`].
     RestoreOrder {
         1 must space: SpaceId,
         2 must to: LeaderTime,
         /// The head that is there now. The order counts only while it still is, otherwise the answer is `conflict`. So nobody can use an old order a
         /// second time.
         3 must head: Expected,
-        4 must by: OrderedBy,
     }
 }
 
 header! {
     /// Restores a space as it was at a time. The files of today are not lost: the space gets a new head with the old value, and the heads between stay
-    /// in the history.
+    /// in the history. The devices take the new head only with the signed record of the restore ([`crate::verbs::Wanted::Restore`]).
+    ///
+    /// An owner who wants yesterday's files back does not need this. His device reads the old value with `head_history` and writes an ordinary new
+    /// head.
     RestoreAsOf {
         1 must order: RestoreOrder,
         2 must signatures: Signatures,

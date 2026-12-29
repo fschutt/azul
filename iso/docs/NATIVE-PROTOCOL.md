@@ -194,6 +194,27 @@ which the plan names without fields or a domain (X-DELTA-W1S5-5).
 | `azlin-envelope-v2` | an envelope's `sig` (5.5): `signer`, `sig` | proposed (X-DELTA-W1S5-9) |
 | `azlin-pointer-v2` | a pointer's `sig` (5.7): `author_device`, `sig` | proposed (X-DELTA-W1S5-9) |
 | `azlin-log-record-v1` | an append-log record's signature (5.13): `author_device` | proposed (X-DELTA-W1S5-9) |
+| `azlin-refresh-v1` | a device shows its key to renew its credential (2.4) | proposed (X-DELTA-W1S5-9) |
+| `azlin-enroll-finish-v1` | a new device shows its keys to get its first credential (5.3) | proposed (X-DELTA-W1S5-9) |
+| `azlin-app-refresh-v1` | an app shows its key to renew its credential (5.3) | proposed (X-DELTA-W1S5-9) |
+| `azlin-hello-v1` | a device shows its key on a new connection, over the exporter of the connection (2.5) | proposed (X-DELTA-W1S5-9) |
+| `azlin-app-hello-v1` | an app shows its key on a new connection, over the exporter of the connection (2.5) | proposed (X-DELTA-W1S5-9) |
+| `azlin-credential-cert-v1` | the certificate of the key that signs credentials (5.11), signed by the operator | proposed (X-DELTA-W1S5-9) |
+| `azlin-key-v1` | the certificate of a key that signs the map, signed by the offline root | proposed (X-DELTA-W1S5-9) |
+| `azlin-key-revoke-v1` | takes such a certificate back, signed by the offline root | proposed (X-DELTA-W1S5-9) |
+| `azlin-space-entry-v1` | an entry of the log of a space (5.13): the files, and who changed them | proposed (X-DELTA-W1S5-9) |
+| `azlin-restore-order-v1` | the operator's order to set a space back to a time, `restore_as_of` (5.13) | proposed (X-DELTA-W1S5-9) |
+| `azlin-promote-order-v1` | the order that makes another region the home of a space, `space_promote` (2.10) | proposed (X-DELTA-W1S5-9) |
+| `azlin-space-kit-people-v1` | space-kit: a change of who may use a space | proposed (X-DELTA-W1S5-9) |
+| `azlin-space-kit-log-v1` | space-kit: a line of a log | proposed (X-DELTA-W1S5-9) |
+| `azlin-space-kit-upload-v1` | space-kit: an upload that waits for its approval | proposed (X-DELTA-W1S5-9) |
+| `azlin-space-kit-link-v1` | space-kit: a link | proposed (X-DELTA-W1S5-9) |
+| `azlin-space-kit-link-caller-v1` | space-kit: who asks through a link | proposed (X-DELTA-W1S5-9) |
+| `azlin-space-kit-second-use-v1` | space-kit: a code that was used a second time | proposed (X-DELTA-W1S5-9) |
+| `azlin-space-kit-document-line-v1` | space-kit: a change of a document that several people have open | proposed (X-DELTA-W1S5-9) |
+| `azlin-space-kit-document-guests-v1` | space-kit: the guests of such a document | proposed (X-DELTA-W1S5-9) |
+| `azlin-space-kit-document-here-v1` | space-kit: a device says that it has such a document open | proposed (X-DELTA-W1S5-9) |
+| `azlin-space-kit-document-proof-v1` | space-kit: two devices that have such a document open and are connected directly show who they are | proposed (X-DELTA-W1S5-9) |
 
 ## What is not here
 
