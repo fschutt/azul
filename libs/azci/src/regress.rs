@@ -21,7 +21,7 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::{engine::{Runtime, WasmerChild}, job::Store, say, secrets, system::{Ended, LIMIT_EXIT}, textfmt::{cut, id12}, tool_use};
+use crate::{engine::{Runtime, WasmerChild}, job::Store, say, secrets, system::{Ended, LIMIT_EXIT}, textfmt::{cut, id12, one_line}, tool_use};
 
 /// The format of `baseline.toml`.
 const BASELINE_FORMAT: i64 = 1;
@@ -38,6 +38,8 @@ const MOST_CASES: usize = 2000;
 /// Lines of the output kept for a case that failed.
 const TAIL_LINES: usize = 25;
 const MOST_LINE: usize = 240;
+/// So many scripts are listed before the person says that they may run.
+const MOST_SHOWN: usize = 20;
 
 const USAGE: &str = "usage: azci regress VERB (`azci regress --help` lists the verbs)";
 
@@ -1204,18 +1206,53 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-/// The folder of the cases: `--dir`, `$AZCI_REGRESS_DIR`, `./regress`, or that of a checkout of azul (`./libs/azci/regress`).
-fn regress_dir(given: &Option<PathBuf>) -> Result<PathBuf, String> {
-    if let Some(d) = given {
-        return Ok(d.clone());
+/// The folder of the cases, and who chose it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Cases {
+    /// `--dir` or `AZCI_REGRESS_DIR` names it.
+    Named(PathBuf),
+    /// It stands in the folder where azci was started: `./regress`, or `./libs/azci/regress` of a checkout of azul.
+    Here(PathBuf),
+}
+
+impl Cases {
+    fn find(given: Option<&Path>, variable: Option<std::ffi::OsString>, here: &Path) -> Result<Cases, String> {
+        if let Some(named) = given.map(Path::to_path_buf).or_else(|| variable.filter(|v| !v.is_empty()).map(PathBuf::from)) {
+            return Ok(Cases::Named(named));
+        }
+        ["regress", "libs/azci/regress"]
+            .map(|name| here.join(name))
+            .into_iter()
+            .find(|folder| folder.join("cases").is_dir())
+            .map(Cases::Here)
+            .ok_or_else(|| "no folder of cases: --dir or AZCI_REGRESS_DIR names it".to_string())
     }
-    if let Some(d) = std::env::var_os("AZCI_REGRESS_DIR").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(d));
+
+    fn to_read(&self) -> &Path {
+        match self {
+            Cases::Named(folder) | Cases::Here(folder) => folder,
+        }
     }
-    if let Some(here) = ["regress", "libs/azci/regress"].map(PathBuf::from).into_iter().find(|folder| folder.join("cases").is_dir()) {
-        return Ok(here);
+
+    /// The folder whose scripts may start. A case is a script that runs as the person, outside of a box. A checkout of somebody else can bring a folder
+    /// `regress` too, so azci lists the scripts of a folder that nobody named, and the person names it to start them.
+    fn to_start(&self) -> Result<&Path, String> {
+        let folder = match self {
+            Cases::Named(folder) => return Ok(folder),
+            Cases::Here(folder) => folder,
+        };
+        let ids = list_ids(folder)?;
+        let mut text = format!("{} holds {} scripts that would run as you, outside of a box:", folder.display(), ids.len());
+        for id in ids.iter().take(MOST_SHOWN) {
+            let script = load_case(folder, id).map_or_else(|why| why, |case| case.run.setup.into_iter().chain([case.run.command]).collect::<Vec<_>>().join("; "));
+            text.push_str(&format!("\n  {}: {}", cut(&one_line(id, usize::MAX), MOST_LINE), cut(&one_line(&script, usize::MAX), MOST_LINE)));
+        }
+        if ids.len() > MOST_SHOWN {
+            text.push_str(&format!("\n  and {} more", ids.len() - MOST_SHOWN));
+        }
+        text.push_str(&format!("\nNone was started. To run them, name the folder: --dir {}", folder.display()));
+        Err(text)
     }
-    Err("no folder of cases: --dir or AZCI_REGRESS_DIR names it".to_string())
 }
 
 fn engines_of(o: &Options, only_patched: bool) -> Result<Vec<Engine>, String> {
@@ -1313,17 +1350,18 @@ fn list(dir: &Path) -> Result<u8, String> {
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let Some((which, rest)) = args.split_first() else { return Err(USAGE.to_string()) };
     let o = parse_options(rest)?;
-    let dir = regress_dir(&o.dir)?;
+    let cases = Cases::find(o.dir.as_deref(), std::env::var_os("AZCI_REGRESS_DIR"), Path::new(""))?;
     match which.as_str() {
-        "list" => list(&dir),
+        "list" => list(cases.to_read()),
         "run" => {
+            let dir = cases.to_start()?;
             let engines = engines_of(&o, false)?;
-            let ids = chosen(&dir, &o.cases)?;
+            let ids = chosen(dir, &o.cases)?;
             if ids.is_empty() {
                 return Err(format!("no cases in {}", dir.join("cases").display()));
             }
-            let ctx = context(store, &o, &dir)?;
-            let rows = run_all(&dir, &ids, &engines, &ctx);
+            let ctx = context(store, &o, dir)?;
+            let rows = run_all(dir, &ids, &engines, &ctx);
             if o.json {
                 say(&serde_json::to_string_pretty(&rows_json(&rows, &engines, o.strict)).map_err(|e| e.to_string())?);
             } else {
@@ -1341,23 +1379,24 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             Ok(exit_code(&rows, o.strict))
         }
         "tools" => {
+            let dir = cases.to_start()?;
             let engines = engines_of(&o, true)?;
             let ids = if o.cases.is_empty() {
                 let mut tool_ids = Vec::new();
-                for id in list_ids(&dir)? {
-                    if load_case(&dir, &id).map_or(true, |c| c.kind == "tool") {
+                for id in list_ids(dir)? {
+                    if load_case(dir, &id).map_or(true, |c| c.kind == "tool") {
                         tool_ids.push(id);
                     }
                 }
                 tool_ids
             } else {
-                chosen(&dir, &o.cases)?
+                chosen(dir, &o.cases)?
             };
             if ids.is_empty() {
                 return Err(format!("no case of kind tool in {}", dir.join("cases").display()));
             }
-            let ctx = context(store, &o, &dir)?;
-            let rows = run_all(&dir, &ids, &engines, &ctx);
+            let ctx = context(store, &o, dir)?;
+            let rows = run_all(dir, &ids, &engines, &ctx);
             let cases: Vec<Case> = rows.iter().filter_map(|r| r.case.clone()).collect();
             let mut gaps = baseline_gaps(&ctx.baseline, &cases);
             if !o.cases.is_empty() {
@@ -1395,23 +1434,24 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             if !o.yes {
                 return Err("baseline --update changes baseline.toml, the reference of every later run: add --yes to say so. Nothing was run.".to_string());
             }
+            let dir = cases.to_start()?;
             let engines = engines_of(&o, true)?;
-            let ctx = context(store, &o, &dir)?;
+            let ctx = context(store, &o, dir)?;
             let ids = if o.cases.is_empty() {
                 let mut ids = Vec::new();
-                for id in list_ids(&dir)? {
-                    let tool = load_case(&dir, &id).map_or(false, |c| c.kind == "tool");
+                for id in list_ids(dir)? {
+                    let tool = load_case(dir, &id).map_or(false, |c| c.kind == "tool");
                     if tool || ctx.baseline.cases.contains_key(&id) {
                         ids.push(id);
                     }
                 }
                 ids
             } else {
-                chosen(&dir, &o.cases)?
+                chosen(dir, &o.cases)?
             };
             // the new reference is what the case does now: the old one is not held against it
             let fresh = Context { store, work: ctx.work.clone(), azci: ctx.azci.clone(), keep: ctx.keep, baseline: Baseline::default() };
-            let rows = run_all(&dir, &ids, &engines, &fresh);
+            let rows = run_all(dir, &ids, &engines, &fresh);
             let (new, said) = updated(&ctx.baseline, &rows, &machine(), &today());
             for line in &said {
                 say(line);

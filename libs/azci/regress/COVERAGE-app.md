@@ -3,7 +3,7 @@
 The cases with `owner = "app"` in `cases/` are kept by the app side. This file lists each bug found and fixed on the way, and the case
 that holds it. A line that says "cannot be tested because" gives the reason, and where the fix is held instead.
 
-Run them with `azci regress run --engine <wasmer> --case <id>`. A case that needs a guest needs the network of the machine (Wasmer fetches
+Run them with `azci regress run --dir libs/azci/regress --engine <wasmer> --case <id>`. A case that needs a guest needs the network of the machine (Wasmer fetches
 its packages), and says so in `[needs]`.
 
 ## Cases

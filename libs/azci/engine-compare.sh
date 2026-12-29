@@ -14,6 +14,7 @@ fi
 azci="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 binary="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 shift 2
+cases="$(cd "$(dirname "$0")" && pwd)/regress"
 
 base="$PWD/target/engine-compare-$$"
 mkdir -p "$base"
@@ -25,9 +26,9 @@ embedded="$base/azci-wasmer"
 note() { printf '== %s\n' "$1"; }
 
 note "binary engine: $binary"
-"$azci" regress run --json --engine "$binary" "$@" > "$base/binary.json" || true
+"$azci" regress run --json --dir "$cases" --engine "$binary" "$@" > "$base/binary.json" || true
 note "embedded engine: $embedded"
-"$azci" regress run --json --engine "$embedded" "$@" > "$base/embedded.json" || true
+"$azci" regress run --json --dir "$cases" --engine "$embedded" "$@" > "$base/embedded.json" || true
 
 python3 -B -I - "$base/binary.json" "$base/embedded.json" <<'PY'
 import json, sys
