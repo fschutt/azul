@@ -9,7 +9,7 @@ use azul_core::dom::Dom;
 
 use crate::{
     a_measured_label_flows_its_text_only_at_a_new_width::{
-        assert_lays_out_like_a_fresh_window, node_with_class, rebuild, rect,
+        assert_lays_out_like_a_fresh_window, node_with_class, painted_glyphs, rebuild, rect,
     },
     a_one_box_slide_does_not_re_lay_out_the_page::window,
 };
@@ -82,4 +82,20 @@ fn a_row_lays_out_like_a_fresh_one_when_its_content_comes_and_goes() {
 #[test]
 fn a_list_item_lays_out_like_a_fresh_one_when_its_content_comes_and_goes() {
     words_and_blocks_come_and_go("display: list-item;");
+}
+
+/// An item without words has no line for its bullet, so the bullet is laid out as a box of its own. It is painted after
+/// a block has come or gone, as in a window that is opened on the page.
+#[test]
+fn a_list_item_without_words_keeps_its_bullet_when_blocks_come_and_go() {
+    let style = "display: list-item;";
+    let mut lw = window(page(style, Words::Absent, 1));
+    let bullet_and_row_2 = painted_glyphs(&lw).len();
+    assert!(bullet_and_row_2 > "row 2".len(), "premise: the bullet is painted: {bullet_and_row_2} glyphs");
+    for blocks in [2, 1, 0, 2] {
+        rebuild(&mut lw, page(style, Words::Absent, blocks));
+        let what = format!("`{style}`, no words, {blocks} blocks");
+        assert_eq!(painted_glyphs(&lw).len(), bullet_and_row_2, "{what}: the bullet and `row 2`");
+        assert_lays_out_like_a_fresh_window(&lw, page(style, Words::Absent, blocks), &what);
+    }
 }

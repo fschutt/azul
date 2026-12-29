@@ -696,6 +696,12 @@ impl LayoutCacheMap {
     /// other new node starts with an empty entry and is laid out anew - an
     /// anonymous block built around another run of words is such a node,
     /// even though nothing inside it is dirty.
+    ///
+    /// The `::marker` box of a list item is such a node too: it carries the
+    /// item's DOM id, but every reconcile makes a new one, without glyphs.
+    /// With the entry of the old box, layout took the marker's size from the
+    /// entry and left the new box without glyphs. Example: an item that holds
+    /// one empty block gets a second one, and its bullet disappeared.
     #[must_use]
     pub fn remapped(
         mut self,
@@ -718,7 +724,11 @@ impl LayoutCacheMap {
                 continue;
             };
             for (new_idx, old_idx) in new_indices.iter().zip(old_indices) {
-                hand_over(old_idx.index(), new_idx.index());
+                let (new_idx, old_idx) = (new_idx.index(), old_idx.index());
+                if fc::is_marker_box(new_tree, new_idx) || fc::is_marker_box(old_tree, old_idx) {
+                    continue;
+                }
+                hand_over(old_idx, new_idx);
             }
         }
         for (&old_idx, &new_idx) in carried {
