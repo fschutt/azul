@@ -426,14 +426,7 @@ mod windows_impl {
     use super::*;
 
     pub unsafe fn load_library(name: &str) -> Option<HINSTANCE> {
-        use winapi::um::libloaderapi::LoadLibraryW;
-        let mut dll_name = encode_wide(name);
-        let dll = LoadLibraryW(dll_name.as_mut_ptr());
-        if dll.is_null() {
-            None
-        } else {
-            Some(dll as HINSTANCE)
-        }
+        azul_core::system_dll::load(name).ok().map(|dll| dll.as_ptr() as HINSTANCE)
     }
 
     pub unsafe fn get_proc_address(dll: HINSTANCE, name: &str) -> Option<*mut std::ffi::c_void> {
@@ -494,8 +487,7 @@ impl DynamicLibraryTrait for DynamicLibrary {
                     name: name.to_string(),
                     tried: vec![name.to_string()],
                     suggestion: format!(
-                        "LoadLibraryW failed for '{}'. The DLL may be missing or architecturally \
-                         incompatible.",
+                        "Windows has no '{}' in its system folder.",
                         name
                     ),
                 }),
@@ -1347,7 +1339,7 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "windows")]
-    #[cfg_attr(miri, ignore = "Miri does not support LoadLibraryW")]
+    #[cfg_attr(miri, ignore = "Miri does not load libraries")]
     fn test_load_user32() {
         let lib = DynamicLibrary::load("user32.dll").unwrap();
         assert!(lib.handle().is_some());

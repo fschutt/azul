@@ -94,7 +94,6 @@ type CompareStringExFn = unsafe extern "system" fn(
 // ─── Kernel32 bootstrap (always available, no dynamic load needed) ────────────
 
 extern "system" {
-    fn LoadLibraryW(lp_lib_file_name: *const u16) -> HMODULE;
     fn GetProcAddress(h_module: HMODULE, lp_proc_name: *const u8) -> *mut core::ffi::c_void;
 }
 
@@ -116,11 +115,7 @@ static NLS: OnceLock<Option<NlsFns>> = OnceLock::new();
 fn nls() -> Option<&'static NlsFns> {
     NLS.get_or_init(|| {
         // kernel32.dll is always mapped; this just bumps its refcount.
-        let name: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
-        let hmod = unsafe { LoadLibraryW(name.as_ptr()) };
-        if hmod.is_null() {
-            return None;
-        }
+        let hmod = azul_core::system_dll::load("kernel32.dll").ok()?.as_ptr();
         macro_rules! sym {
             ($name:literal) => {{
                 let ptr = unsafe { GetProcAddress(hmod, concat!($name, "\0").as_ptr()) };
