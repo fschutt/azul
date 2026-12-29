@@ -89,6 +89,14 @@ impl Tree {
         false
     }
 
+    /// The others live on after the last handle of the job is closed.
+    pub fn let_go(&self) {
+        if let Some(job) = &self.job {
+            // when the system refuses this, they end with the job
+            drop(job.let_go());
+        }
+    }
+
     pub fn end(&self, child: &mut Child) {
         match &self.job {
             // a job that nobody is in any more has nobody to end

@@ -104,6 +104,9 @@ impl Tree {
         true
     }
 
+    /// The others live on: a group has no end of its own.
+    pub fn let_go(self) {}
+
     /// The end by force.
     pub fn end(self, child: &mut Child) {
         self.signal(child, libc::SIGKILL);

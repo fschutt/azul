@@ -3,14 +3,14 @@
 use std::{
     io,
     path::Path,
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     time::{Duration, Instant},
 };
 
 use crate::{
     pipes::{feed, hand_on, thread, LastWord, Reader},
     sys::{self, Life, Tree},
-    End, Input, Limits, NotStarted, Output, Printed, Ran, Run, Session, Stop, Stream, Time, Why,
+    End, Input, Left, Limits, NotStarted, Output, Printed, Ran, Run, Session, Stop, Stream, Time, Why,
 };
 
 /// How often a program is looked at while it runs: at first often, since most of them end soon.
@@ -30,8 +30,11 @@ pub struct Running {
     child: Option<Child>,
     tree: Tree,
     input: Option<ChildStdin>,
+    output: Option<ChildStdout>,
+    error_output: Option<ChildStderr>,
     out: Option<Reader>,
     err: Option<Reader>,
+    left: Left,
     last_word: LastWord,
     limits: Limits,
 }
@@ -40,6 +43,7 @@ fn into(output: Output) -> (Stdio, Option<crate::Cap>) {
     match output {
         Output::Kept(cap) => (Stdio::piped(), Some(cap)),
         Output::Dropped => (Stdio::null(), None),
+        Output::Read => (Stdio::piped(), None),
         Output::Ours => (Stdio::inherit(), None),
         Output::File(file) => (file.into(), None),
     }
@@ -70,7 +74,7 @@ fn spawn(command: &mut Command, name: &str, start: impl Fn(&mut Command) -> io::
 pub fn start(run: Run, life: Life) -> Result<Running, NotStarted> {
     let (mut command, name) = run.command()?;
     let not = |error: &io::Error| NotStarted { program: name.clone(), why: Why::Other(error.kind()) };
-    let Run { input, out, err, heard, limits, pieces, session, .. } = run;
+    let Run { input, out, err, heard, limits, pieces, session, left, .. } = run;
     let mut bytes = None;
     let life = if session == Session::Ours || matches!(input, Input::Ours) { Life::InOurSession } else { life };
     command.stdin(match input {
@@ -87,15 +91,18 @@ pub fn start(run: Run, life: Life) -> Result<Running, NotStarted> {
     command.stdout(if pieces.is_some() { Stdio::piped() } else { out }).stderr(err);
     let (child, tree) = spawn(&mut command, &name, |command| sys::start(command, life))?;
     // from here on every way out ends the program
-    let mut running = Running { child: Some(child), tree, input: None, out: None, err: None, last_word: LastWord::new(), limits };
-    let (input, out, err) = running.child.as_mut().map_or((None, None, None), |child| (child.stdin.take(), child.stdout.take(), child.stderr.take()));
+    let nothing = (None, None, None);
+    let mut running =
+        Running { child: Some(child), tree, input: None, output: None, error_output: None, out: None, err: None, left, last_word: LastWord::new(), limits };
+    let (input, out, err) = running.child.as_mut().map_or(nothing, |child| (child.stdin.take(), child.stdout.take(), child.stderr.take()));
     match (out, pieces, keep_out) {
         (Some(out), Some(give), _) => hand_on(out, give, running.last_word.clone()).map_err(|e| not(&e))?,
         (Some(out), None, Some(cap)) => running.out = Some(Reader::start(out, Stream::Out, cap, running.last_word.clone(), heard.clone()).map_err(|e| not(&e))?),
-        _ => {}
+        (out, _, _) => running.output = out,
     }
-    if let (Some(err), Some(cap)) = (err, keep_err) {
-        running.err = Some(Reader::start(err, Stream::Err, cap, running.last_word.clone(), heard).map_err(|e| not(&e))?);
+    match (err, keep_err) {
+        (Some(err), Some(cap)) => running.err = Some(Reader::start(err, Stream::Err, cap, running.last_word.clone(), heard).map_err(|e| not(&e))?),
+        (err, _) => running.error_output = err,
     }
     match (input, bytes) {
         (Some(input), Some(bytes)) => feed(input, bytes).map_err(|e| not(&e))?,
@@ -126,6 +133,16 @@ impl Running {
         &mut self.input
     }
 
+    /// Its standard output ([`Output::Read`]). Take it out to read it on another thread. One that is still here at the wait is closed.
+    pub fn output(&mut self) -> &mut Option<ChildStdout> {
+        &mut self.output
+    }
+
+    /// The same for its error output.
+    pub fn error_output(&mut self) -> &mut Option<ChildStderr> {
+        &mut self.error_output
+    }
+
     /// Whether it runs still. Its limits count only in [`Running::wait`].
     #[must_use]
     pub fn runs(&mut self) -> bool {
@@ -141,7 +158,7 @@ impl Running {
     /// As [`Running::wait`], and ends it as soon as `stop` says so.
     #[must_use]
     pub fn wait_until(mut self, stop: &dyn Fn() -> Stop) -> Ran {
-        self.input = None;
+        (self.input, self.output, self.error_output) = (None, None, None);
         let mut look = FIRST_LOOK;
         let end = loop {
             match self.child.as_mut().map(sys::has_ended) {
@@ -193,7 +210,7 @@ impl Running {
 
     /// Ends what is left of the tree, and collects. `end` is `None` when the program ended by itself.
     fn finish(mut self, end: Option<End>) -> Ran {
-        let status = self.end_tree();
+        let status = self.end_tree(if end.is_none() { self.left } else { Left::Ends });
         let until = Instant::now() + self.limits.drain;
         let take = |reader: Option<Reader>| reader.map_or_else(Printed::default, |reader| reader.take(until));
         let (out, err) = (take(self.out.take()), take(self.err.take()));
@@ -201,9 +218,13 @@ impl Running {
     }
 
     /// Ends the tree by force while the number of the first process is still taken, so that no other process can have it. Then waits for that process.
-    fn end_tree(&mut self) -> End {
+    /// With [`Left::Stays`] it has ended already, and the others are left alone.
+    fn end_tree(&mut self, left: Left) -> End {
         let Some(mut child) = self.child.take() else { return End::NotKnown(io::ErrorKind::NotFound) };
-        self.tree.end(&mut child);
+        match left {
+            Left::Ends => self.tree.end(&mut child),
+            Left::Stays => self.tree.let_go(),
+        }
         let until = Instant::now() + GONE_WITHIN;
         loop {
             match child.try_wait() {
@@ -222,6 +243,6 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.end_tree();
+        self.end_tree(Left::Ends);
     }
 }

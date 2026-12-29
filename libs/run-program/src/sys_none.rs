@@ -35,6 +35,8 @@ impl Tree {
         false
     }
 
+    pub fn let_go(&self) {}
+
     pub fn end(&self, child: &mut Child) {
         drop(child.kill());
     }

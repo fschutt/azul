@@ -21,7 +21,7 @@
 //! - Both outputs are read while the program runs, and each is capped. A program that prints more keeps running, and [`Printed::rest`] says how many
 //!   bytes were dropped. Its input is written at the same time, so neither side waits for the other.
 //! - The input is closed. Bytes, a file, or our own input are given with [`Run::input`].
-//! - It ends with everything that it started. `sh -c "server & exit 0"` ends the server too. On Unix the program gets a session of its own: SIGTERM goes
+//! - It ends with everything that it started. `sh -c "server & exit 0"` ends the server too, unless [`Run::what_it_leaves_may_stay`] is called. On Unix the program gets a session of its own: SIGTERM goes
 //!   to its group, and SIGKILL after [`Limits::grace`]. A child that makes a new session for itself leaves this group and lives on; its open pipe holds
 //!   nobody up for longer than [`Limits::drain`] ([`Rest::StillOpen`]). On Windows it is a job object, which no child can leave, and there is no soft end.
 //! - With a session of its own it has no terminal, so `ssh` and `git` cannot stop to ask for a password there: they fail with a sentence.
@@ -141,6 +141,9 @@ pub enum Output {
     /// Into [`Ran`], up to a cap.
     Kept(Cap),
     Dropped,
+    /// What the caller reads from [`Running::output`] or [`Running::error_output`], for example a dump of a database that goes on into a file. Only with
+    /// [`Run::start`]. The silence that [`Run::quiet`] measures does not know of it.
+    Read,
     /// To the same place as our own output.
     Ours,
     File(File),
@@ -236,7 +239,15 @@ pub struct Run {
     /// For [`Run::read_by`].
     pieces: Option<pipes::Give>,
     session: Session,
+    left: Left,
     limits: Limits,
+}
+
+/// What becomes of the programs that it started and left running, when it ends by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    Ends,
+    Stays,
 }
 
 /// What is in the environment besides [`Run::variables`].
@@ -275,6 +286,7 @@ impl Run {
             heard: None,
             pieces: None,
             session: Session::Own,
+            left: Left::Ends,
             limits: Limits { time, quiet: None, grace: Duration::from_secs(3), drain: Duration::from_secs(2) },
         }
     }
@@ -324,6 +336,14 @@ impl Run {
     #[must_use]
     pub fn may_ask_at_the_terminal(mut self) -> Run {
         self.session = Session::Ours;
+        self
+    }
+
+    /// A program that it started and left running lives on when it ends by itself, for example the service that a script of the person starts with `&`.
+    /// When a limit or the caller ends it, that program still ends too.
+    #[must_use]
+    pub fn what_it_leaves_may_stay(mut self) -> Run {
+        self.left = Left::Stays;
         self
     }
 
@@ -386,10 +406,20 @@ impl Run {
     /// It did not start.
     pub fn run_until(mut self, stop: &dyn Fn() -> Stop) -> Result<Ran, NotStarted> {
         self.not_on_the_window_thread()?;
+        self.close_what_only_start_has();
+        Ok(running::start(self, sys::Life::OfThisThread)?.wait_until(stop))
+    }
+
+    /// With [`Run::start`] the caller holds the other end of these pipes. Here nobody does.
+    fn close_what_only_start_has(&mut self) {
         if matches!(self.input, Input::Written) {
             self.input = Input::Closed;
         }
-        Ok(running::start(self, sys::Life::OfThisThread)?.wait_until(stop))
+        for output in [&mut self.out, &mut self.err] {
+            if matches!(output, Output::Read) {
+                *output = Output::Dropped;
+            }
+        }
     }
 
     fn not_on_the_window_thread(&self) -> Result<(), NotStarted> {
@@ -415,9 +445,7 @@ impl Run {
     /// It did not start.
     pub fn read_by<T>(mut self, read: impl FnOnce(&mut dyn BufRead) -> T) -> Result<(T, Ran), NotStarted> {
         self.not_on_the_window_thread()?;
-        if matches!(self.input, Input::Written) {
-            self.input = Input::Closed;
-        }
+        self.close_what_only_start_has();
         let (give, mut pieces) = pipes::Pieces::new(self.limits.drain);
         self.pieces = Some(give);
         let (gone, left, program) = (pieces.gone(), pieces.left(), self.program.name());

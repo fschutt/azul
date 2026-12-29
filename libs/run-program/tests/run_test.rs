@@ -7,7 +7,7 @@ use std::{
 };
 
 use azlin_run_program::{
-    process::{Process, Runs},
+    process::{Process, Runs, What},
     variables::NotSet,
     window_thread, Cap, End, Env, Input, NotStarted, Output, Program, Ran, Rest, Run, Running, Stop, Stream, Time, Why, Zeroizing,
 };
@@ -120,6 +120,32 @@ fn a_child_that_it_leaves_behind_ends_with_it() {
     assert_eq!((ran.end, ran.out.rest), (End::Code(0), Rest::Complete));
     assert!(took < Duration::from_secs(10), "{took:?}");
     assert!(goes(printed(&ran)));
+}
+
+#[test]
+fn a_child_that_it_leaves_behind_may_stay() {
+    // a hook of a backup starts a service and ends
+    let (ran, took) = timed(child(&["leaves-a-child"], LONG).what_it_leaves_may_stay());
+    assert!(matches!((ran.end, ran.out.rest), (End::Code(0), Rest::StillOpen { .. })));
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    let service = Process::of(printed(&ran)).unwrap();
+    assert_eq!(service.runs(), Runs::Yes);
+    drop(service.end(What::TheProcess));
+    assert!(goes(printed(&ran)));
+    // one that a limit ends takes its child with it
+    let ran = child(&["waits-with-a-child"], Time::AtMost(Duration::from_secs(2))).what_it_leaves_may_stay().run().unwrap();
+    assert_eq!(ran.end, End::OverTime(Duration::from_secs(2)));
+    assert!(goes(printed(&ran)));
+}
+
+#[test]
+fn the_caller_reads_an_output_by_itself() {
+    use std::io::Read;
+    let mut running = child(&["flood", "3"], LONG).out(Output::Read).start().unwrap();
+    let mut bytes = Vec::new();
+    running.output().take().unwrap().read_to_end(&mut bytes).unwrap();
+    let ran = running.wait();
+    assert_eq!((bytes.len(), ran.end, ran.out.bytes.len(), ran.err.bytes.len()), (3 << 20, End::Code(0), 0, 3 << 20));
 }
 
 #[test]
@@ -250,7 +276,7 @@ fn the_thread_of_the_window_does_not_wait() {
 mod on_unix {
     use std::io::BufRead;
 
-    use azlin_run_program::process::{Ended, What};
+    use azlin_run_program::process::Ended;
 
     use super::*;
 

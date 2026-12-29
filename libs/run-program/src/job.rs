@@ -91,6 +91,17 @@ impl Job {
         done(unsafe { SetInformationJobObject(self.0.as_raw_handle(), JobObjectExtendedLimitInformation, ptr::from_ref(limits).cast(), SIZE) })
     }
 
+    /// Its processes live on when its last handle closes.
+    ///
+    /// # Errors
+    ///
+    /// The one of the system.
+    pub fn let_go(&self) -> io::Result<()> {
+        let mut limits = self.limits()?;
+        limits.BasicLimitInformation.LimitFlags &= !JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        self.set_limits(&limits)
+    }
+
     /// A second handle. The job ends when both are closed.
     ///
     /// # Errors
