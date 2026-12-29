@@ -807,19 +807,11 @@ fn a_line_whose_answer_was_lost_does_not_turn_up_later() {
     assert_eq!(read(&mut ben).len(), 5);
 }
 
-/// Each question goes to the other device and back: one after the other they are what a person waits for who opens a link.
-#[test]
-fn a_document_opens_with_few_ways_to_the_device_it_lies_on() {
+/// The way to the device a document lies on: each question takes 60 ms there and back. The second value counts how often the first question went out while
+/// no other one was on its way.
+fn far_desk(desk: Desk, by: Writer) -> (crate::desk::Ask, Arc<std::sync::Mutex<(u32, u32)>>) {
     use std::sync::Mutex;
-    let w = world(Role::Editor);
-    let mut anna = w.doc(&w.anna);
-    let link = anna.make_link(Right::Edit, 0).unwrap();
-    anna.refresh().unwrap();
-    anna.add(0, b"one").unwrap();
-    anna.add(1, b"two").unwrap();
-    let by = Writer::Link { link: id16("", &link.id).unwrap(), guest: [3; 16] };
-    let desk = Mutex::new(Desk::new(w.doc(&w.anna)));
-    // Those on their way now, and how often the first one went.
+    let desk = Mutex::new(desk);
     let ways = Arc::new(Mutex::new((0u32, 0u32)));
     let count = Arc::clone(&ways);
     let ask: crate::desk::Ask = Arc::new(move |q: &Question, from| {
@@ -833,6 +825,39 @@ fn a_document_opens_with_few_ways_to_the_device_it_lies_on() {
         count.lock().unwrap().0 -= 1;
         Ok(answer)
     });
+    (ask, ways)
+}
+
+/// A list with many entries (each link is one) is read many at a time.
+#[test]
+fn a_document_in_a_space_with_a_long_list_opens_with_few_ways() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    for _ in 0..15 {
+        let more = anna.make_link(Right::Read, 0).unwrap();
+        anna.stop_link(&more.id).unwrap();
+    }
+    let by = Writer::Link { link: id16("", &link.id).unwrap(), guest: [3; 16] };
+    let (ask, ways) = far_desk(Desk::new(w.doc(&w.anna)), by);
+    let far = FarFolder::of_link(&link.secret, ask).unwrap();
+    let guest = Document::open_link(Arc::new(far), &link.secret, [3; 16]).unwrap();
+    assert!(guest.state().chain > 30, "{:?}", guest.state());
+    let ways = ways.lock().unwrap().1;
+    assert!(ways <= 6, "{ways} ways");
+}
+
+/// Each question goes to the other device and back: one after the other they are what a person waits for who opens a link.
+#[test]
+fn a_document_opens_with_few_ways_to_the_device_it_lies_on() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    anna.refresh().unwrap();
+    anna.add(0, b"one").unwrap();
+    anna.add(1, b"two").unwrap();
+    let by = Writer::Link { link: id16("", &link.id).unwrap(), guest: [3; 16] };
+    let (ask, ways) = far_desk(Desk::new(w.doc(&w.anna)), by);
     let far = FarFolder::of_link(&link.secret, ask).unwrap();
     let mut guest = Document::open_link(Arc::new(far), &link.secret, [3; 16]).unwrap();
     assert_eq!(guest.read(1, 100).unwrap().len(), 2);
@@ -842,4 +867,7 @@ fn a_document_opens_with_few_ways_to_the_device_it_lies_on() {
     anna.add(2, b"three").unwrap();
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(guest.read(1, 100).unwrap().len(), 3);
+    // One of its own at once.
+    guest.add(3, b"four").unwrap();
+    assert_eq!(guest.read(1, 100).unwrap().len(), 4);
 }

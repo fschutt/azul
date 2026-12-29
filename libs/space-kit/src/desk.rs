@@ -388,22 +388,35 @@ pub type Ask = std::sync::Arc<dyn Fn(&Question, u64) -> Result<Answer> + Send + 
 
 /// So many things of each kind are asked for at once when a document is opened.
 const EARLY: u64 = 6;
+/// So many entries of a list are asked for at once while it is read.
+const AHEAD: u64 = 12;
 /// The most bytes of an entry of the lists or of a key that is taken along.
 const EARLY_MAX: u64 = 1 << 20;
 /// How long an answer that came early counts.
 const EARLY_FOR: Duration = Duration::from_secs(2);
 
-/// Answers that came before they were needed: `None` for a thing that is not there.
-type Early = Vec<(Question, Option<Vec<u8>>)>;
+/// An answer that came before it was needed.
+struct Early {
+    question: Question,
+    /// `None` for a thing that is not there.
+    file: Option<Vec<u8>>,
+    at: Instant,
+}
+
+impl Early {
+    fn is_fresh(&self) -> bool {
+        self.at.elapsed() < EARLY_FOR
+    }
+}
 
 /// The folder of a document on somebody else's device, as a drive.
 pub struct FarFolder {
     space: [u8; 16],
     folder: [u8; 16],
     ask: Ask,
-    /// A document is opened by reading one small file after the other, and each would be a way to the other device
-    /// and back: the first question takes the next ones along. Each answer is used once.
-    early: Mutex<Option<(Instant, Early)>>,
+    /// A document is opened by reading one small file after the other, and each would be a way to the other device and back. So the first question takes the
+    /// next ones along, and an entry of a list the ones behind it. Example: a list of 30 entries takes 3 ways and not 30. `None` before the first question.
+    early: Mutex<Option<Vec<Early>>>,
 }
 
 impl std::fmt::Debug for FarFolder {
@@ -423,42 +436,62 @@ impl FarFolder {
         Ok(FarFolder { space: ticket.space, folder: ticket.folder, ask, early: Mutex::new(None) })
     }
 
-    /// The answer to `question` that came early.
+    /// The answer to `question` that came early. It counts for a moment ([`EARLY_FOR`]), also when the same file is read again.
     fn early(&self, question: &Question) -> Option<Option<Vec<u8>>> {
         if !matches!(question, Question::People(_) | Question::Chain(_) | Question::Key(_) | Question::LinkKey(_) | Question::Line(_)) {
             return None;
         }
         let mut early = self.early.lock().unwrap_or_else(PoisonError::into_inner);
-        let (_, there) = early.get_or_insert_with(|| {
-            let few = |from: u64| from..from + EARLY;
-            let mut all: Vec<Question> = few(0).map(Question::People).chain(few(0).map(Question::Chain)).collect();
-            all.extend([Question::Key(WhichKey::Newest), Question::LinkKey(WhichKey::Newest)]);
-            all.extend(few(1).map(Question::Line));
-            let most = |q: &Question| if matches!(q, Question::Line(_)) { LINE_FILE_MAX } else { EARLY_MAX };
-            let answers = std::thread::scope(|scope| {
-                let all: Vec<_> = all.iter().map(|q| scope.spawn(move || self.all("early", q, most(q)))).collect();
-                all.into_iter().map(|t| t.join().ok()).collect::<Vec<_>>()
-            });
-            let there = all.into_iter().zip(answers).filter_map(|(question, answer)| match answer {
-                Some(Ok(bytes)) => Some((question, Some(bytes))),
-                Some(Err(DriveError::NotFound { .. })) => Some((question, None)),
-                _ => None,
-            });
-            (Instant::now(), self.with_number(there.collect()))
+        let there = match early.as_mut() {
+            Some(there) => {
+                there.retain(Early::is_fresh);
+                there
+            }
+            None => {
+                let few = |from: u64| from..from + EARLY;
+                let mut all: Vec<Question> = few(0).map(Question::People).chain(few(0).map(Question::Chain)).collect();
+                all.extend([Question::Key(WhichKey::Newest), Question::LinkKey(WhichKey::Newest)]);
+                all.extend(few(1).map(Question::Line));
+                early.insert(self.with_number(self.at_once(all)))
+            }
+        };
+        let answer = |there: &[Early]| there.iter().find(|early| early.question == *question).map(|early| early.file.clone());
+        if answer(there).is_none() {
+            // The entry before this one was read just now: the list is being read, and there may be many more.
+            let is_read = |before: &Question| there.iter().any(|early| early.question == *before && early.file.is_some());
+            let more: Vec<Question> = match question {
+                Question::People(n) if *n > 0 && is_read(&Question::People(n - 1)) => (*n..n + AHEAD).map(Question::People).collect(),
+                Question::Chain(n) if *n > 0 && is_read(&Question::Chain(n - 1)) => (*n..n + AHEAD).map(Question::Chain).collect(),
+                _ => Vec::new(),
+            };
+            there.extend(self.at_once(more));
+        }
+        answer(there)
+    }
+
+    /// Asks all of this at the same time. What got no answer is not among the answers and is asked again when it is needed.
+    fn at_once(&self, all: Vec<Question>) -> Vec<Early> {
+        let most = |q: &Question| if matches!(q, Question::Line(_)) { LINE_FILE_MAX } else { EARLY_MAX };
+        let answers = std::thread::scope(|scope| {
+            let all: Vec<_> = all.iter().map(|q| scope.spawn(move || self.all("early", q, most(q)))).collect();
+            all.into_iter().map(|t| t.join().ok()).collect::<Vec<_>>()
         });
-        let at = there.iter().position(|(q, _)| q == question)?;
-        let answer = there.swap_remove(at).1;
-        early.as_ref().is_some_and(|(at, _)| at.elapsed() < EARLY_FOR).then_some(answer)
+        let there = all.into_iter().zip(answers).filter_map(|(question, answer)| match answer {
+            Some(Ok(bytes)) => Some((question, Some(bytes))),
+            Some(Err(DriveError::NotFound { .. })) => Some((question, None)),
+            _ => None,
+        });
+        there.map(|(question, file)| Early { question, file, at: Instant::now() }).collect()
     }
 
     /// The same answers, and those about the newest key under its number: it is in the file with the key, and it is what the document asks for next.
-    fn with_number(&self, mut there: Early) -> Early {
-        let number = there.iter().find_map(|answer| match answer {
+    fn with_number(&self, mut there: Vec<Early>) -> Vec<Early> {
+        let number = there.iter().find_map(|early| match (&early.question, &early.file) {
             (Question::Key(WhichKey::Newest), Some(file)) => key_in(&self.space, &self.folder, file),
             _ => None,
         });
-        for (question, _) in &mut there {
-            if let (Question::Key(which) | Question::LinkKey(which), Some(number)) = (question, number) {
+        for early in &mut there {
+            if let (Question::Key(which) | Question::LinkKey(which), Some(number)) = (&mut early.question, number) {
                 *which = WhichKey::Number(number);
             }
         }
@@ -513,7 +546,14 @@ impl FarFolder {
     }
 
     fn write(&self, key: &str, bytes: &[u8]) -> Result<bool> {
-        match (self.ask)(&self.put_question(key, bytes)?, 0)? {
+        let question = self.put_question(key, bytes)?;
+        if matches!(question, Question::AddLine(..)) {
+            // What was not there a moment ago is there now.
+            if let Some(there) = self.early.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+                there.retain(|early| !matches!(early.question, Question::Line(_)));
+            }
+        }
+        match (self.ask)(&question, 0)? {
             Answer::Done => Ok(true),
             Answer::Taken => Ok(false),
             Answer::Later => Err(DriveError::Transport(String::from("too much at once"))),
