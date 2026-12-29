@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::command_line::{
-    invocation, needs_terminal, resolve_cd, shell_line, shell_quote, CdTarget, Platform, ShellLine,
+    invocation, needs_terminal, resolve_cd, shell_line, CdTarget, Platform, ShellLine,
 };
 
 fn run(line: &str) -> ShellLine {
@@ -121,14 +121,3 @@ fn full_screen_programs_are_named_before_they_run() {
     }
 }
 
-/// A branch name in a switch's command line is one word for the shell, whatever it holds
-/// (git allows `$`, `;`, `&` and quotes in branch names).
-#[test]
-fn a_word_is_quoted_for_the_shell_only_when_it_needs_it() {
-    assert_eq!(shell_quote("feature/login-2", Platform::Unix), "feature/login-2");
-    assert_eq!(shell_quote("fix$HOME;rm", Platform::Unix), "'fix$HOME;rm'");
-    assert_eq!(shell_quote("it's", Platform::Unix), "'it'\\''s'");
-    assert_eq!(shell_quote("", Platform::Unix), "''");
-    assert_eq!(shell_quote("a&b", Platform::Windows), "\"a&b\"");
-    assert_eq!(shell_quote("say\"hi", Platform::Windows), "\"say\"\"hi\"");
-}

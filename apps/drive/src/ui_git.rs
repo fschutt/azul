@@ -122,8 +122,8 @@ pub(crate) struct Switcher {
     pub confirm: Option<(String, Option<Result<SwitchPlan, String>>)>,
     /// The listing or check asked last; an older answer is dropped.
     pub serial: u64,
-    /// What the app's window does once the dialog has closed (its close event runs there).
-    pub after_close: Option<String>,
+    /// The git that the app's window starts once the dialog has closed (its close event runs there): the words after `git`.
+    pub after_close: Option<Vec<String>>,
 }
 
 impl GitView {
@@ -918,12 +918,12 @@ fn planned(
     );
     match result {
         Ok(SwitchPlan::Clean) => {
-            s.git.switcher.after_close = Some(switch_line(&branch));
+            s.git.switcher.after_close = Some(switch_to(&branch));
             if !close_from_inside(info, s) {
                 // No dialog to close (it was closed meanwhile): the switch runs from here.
                 s.git.switcher.open = false;
-                if let Some(line) = s.git.switcher.after_close.take() {
-                    ui_command_bar::run_line(info, app, s, &line);
+                if let Some(words) = s.git.switcher.after_close.take() {
+                    ui_command_bar::run_program(info, app, s, "git", words);
                 }
             }
         }
@@ -934,14 +934,17 @@ fn planned(
     }
 }
 
-/// The command line of a switch: `git ... switch --quiet <branch>`, the name quoted for the shell (a
-/// branch name may hold `$`, `;` or quotes). It runs after [`git_repo::plan_switch`] had no objection to the
-/// settings of the repository. Submodules stay as they are: a git that goes into one obeys the settings there.
-fn switch_line(branch: &str) -> String {
-    format!(
-        "{IN_A_TERMINAL} switch --quiet --no-recurse-submodules {}",
-        crate::command_line::shell_quote(branch, crate::command_line::Platform::this())
-    )
+/// The words after `git` for a switch: `... switch --quiet <branch>`. It runs after [`git_repo::plan_switch`] had no objection to the settings of the
+/// repository and to the name. Whoever wrote the repository chose the name of the branch, and it may hold `$`, `;`, `%` or quotes. So it is one
+/// argument of git, and no shell reads it. Submodules stay as they are: a git that goes into one obeys the settings there.
+pub(crate) fn switch_to(branch: &str) -> Vec<String> {
+    in_the_bar(&["switch", "--quiet", "--no-recurse-submodules", branch])
+}
+
+/// The words that come after `git` in the command bar, with those that keep hooks and the watcher of the repository off in front.
+fn in_the_bar(words: &[&str]) -> Vec<String> {
+    let before = IN_A_TERMINAL.split(' ').skip(1);
+    before.chain(words.iter().copied()).map(str::to_string).collect()
 }
 
 /// Closes the switcher from a control inside it or a job's answer: the dialog's close event
@@ -976,8 +979,8 @@ extern "C" fn on_switcher_closed(
         switcher.query.clear();
         switcher.serial += 1;
         println!("AZDRIVE_GIT_SWITCHER closed");
-        if let Some(line) = after {
-            ui_command_bar::run_line(info, app, s, &line);
+        if let Some(words) = after {
+            ui_command_bar::run_program(info, app, s, "git", words);
         }
     })
 }
@@ -1148,11 +1151,11 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     everywhere(with_state(&mut app, &mut info, |info, _app, s| match answer {
         Answer::Carry(branch) => {
-            s.git.switcher.after_close = Some(switch_line(&branch));
+            s.git.switcher.after_close = Some(switch_to(&branch));
             close_from_inside(info, s);
         }
         Answer::ShowChanges => {
-            s.git.switcher.after_close = Some(format!("{IN_A_TERMINAL} status --ignore-submodules=all"));
+            s.git.switcher.after_close = Some(in_the_bar(&["status", "--ignore-submodules=all"]));
             close_from_inside(info, s);
         }
         Answer::Back => {

@@ -272,7 +272,8 @@ pub fn plan_switch(dir: &Path, target: &str, limits: &Limits) -> Result<SwitchPl
     if repository.head.branch() == Some(target) {
         return Ok(SwitchPlan::Current);
     }
-    let Some(theirs) = repository.branch(target) else {
+    // git makes no branch with such a name, but a repository can be written by hand: `git switch` would read it as an option
+    let Some(theirs) = repository.branch(target).filter(|_| !target.starts_with('-')) else {
         return Ok(SwitchPlan::NoSuchBranch);
     };
     let found = match scan(&repository, limits) {

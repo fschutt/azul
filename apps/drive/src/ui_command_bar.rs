@@ -55,6 +55,7 @@ use azul_appkit::{
     command_bar_rules::{BarState, Mode},
     l10n::{label, t, t_args, t_text, Arg, Phrase, Text},
 };
+use azlin_run_program::{NotFound, Places};
 use azul_storage::{config::DriveLocation, Drive, DriveError, LocalDrive};
 use azul_termkit::{
     pane,
@@ -65,7 +66,7 @@ use azul_termkit::{
 use crate::{
     actions::{self, Action},
     browse::{self, Place},
-    command_line::{self, invocation, needs_terminal, resolve_cd, shell_line, CdTarget, Platform, ShellLine},
+    command_line::{self, direct, invocation, needs_terminal, resolve_cd, shell_line, CdTarget, Invocation, Platform, ShellLine},
     look::themed,
     ui_git, with_state, DriveState, HOME_ID,
 };
@@ -251,18 +252,24 @@ pub(crate) fn why_not(s: &DriveState) -> Text {
 
 // ==== Running ====
 
-/// Runs `line` in the open folder's shell (a typed line, a micro-action's, the switcher's
-/// `git switch`). One program at a time; a full-screen one is refused with "Open in Terminal".
-pub(crate) fn run_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, line: &str) {
+/// The open folder, when a program can start in it now: it is on this computer, and no other one runs. Otherwise the bar says why.
+fn folder_to_run_in(s: &mut DriveState) -> Option<PathBuf> {
     let Some(cwd) = ui_git::local_folder(s) else {
         let why = why_not(s);
         say(s, why);
-        return;
+        return None;
     };
     if s.command_bar.running() {
         say(s, Text::key("azdrive-cli-busy"));
-        return;
+        return None;
     }
+    Some(cwd)
+}
+
+/// Runs the line that the person typed (or chose, for a micro-action) in the open folder's shell. One program at a time; a full-screen one is refused
+/// with "Open in Terminal". What we put together ourselves runs with [`run_program`].
+pub(crate) fn run_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, line: &str) {
+    let Some(cwd) = folder_to_run_in(s) else { return };
     if let Some(program) = needs_terminal(line) {
         println!("AZDRIVE_CLI_FULL_SCREEN {program}");
         s.command_bar.notice = Some(Notice {
@@ -278,7 +285,31 @@ pub(crate) fn run_line(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState
     } else {
         std::env::var("SHELL").ok()
     };
-    let run = invocation(line, &cwd, shell.as_deref(), Platform::this());
+    start(info, app, s, line, invocation(line, &cwd, shell.as_deref(), Platform::this()));
+}
+
+/// Runs the program `name` with these arguments in the open folder. No shell reads them, so an argument may hold a name that somebody else chose.
+pub(crate) fn run_program(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, name: &str, args: Vec<String>) {
+    let Some(cwd) = folder_to_run_in(s) else { return };
+    // an app that is started from the Finder has a PATH without Homebrew
+    let program = match azlin_run_program::find(name, Places::PathAndUsual) {
+        Ok(path) => path.display().to_string(),
+        Err(why) => {
+            let detail = match why {
+                NotFound::Nowhere => format!("{name} is not on this computer"),
+                NotFound::NeedsDeveloperTools => format!("{name} comes with the command line tools of Apple, and they are not installed"),
+            };
+            say(s, Phrase::new("azdrive-cli-spawn-failed").arg("detail", detail).into());
+            return;
+        }
+    };
+    let line = format!("{name} {}", args.join(" "));
+    start(info, app, s, &line, direct(program, args, &cwd));
+}
+
+/// Starts `run` in the bar's terminal. `line` is what the head of the output shows.
+fn start(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, line: &str, run: Invocation) {
+    let cwd = run.cwd.clone();
     let spawned = Session::spawn_with(
         "AzDrive",
         Some((run.program, run.args)),

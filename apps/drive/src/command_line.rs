@@ -121,7 +121,7 @@ impl Platform {
     }
 }
 
-/// How the shell runs one line.
+/// How one program is started: the shell with a line, or a program with its arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
     pub program: String,
@@ -169,6 +169,12 @@ pub fn invocation(line: &str, cwd: &Path, shell: Option<&str>, platform: Platfor
             vec![String::from("/C"), line.to_string()],
         ),
     };
+    direct(program, args, cwd)
+}
+
+/// How `program` runs with these arguments, without a shell.
+#[must_use]
+pub fn direct(program: String, args: Vec<String>, cwd: &Path) -> Invocation {
     Invocation {
         program,
         args,
@@ -177,24 +183,6 @@ pub fn invocation(line: &str, cwd: &Path, shell: Option<&str>, platform: Platfor
             .iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect(),
-    }
-}
-
-/// `word` as ONE argument of the shell `platform` runs: in single quotes on Unix (a quote
-/// inside written `'\''`), in double quotes for cmd.exe (a double quote doubled). A word of
-/// plain characters (letters, digits, `-_./+@%=:,`) stays as it is.
-#[must_use]
-pub fn shell_quote(word: &str, platform: Platform) -> String {
-    let plain = !word.is_empty()
-        && word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./+@%=:,".contains(c));
-    if plain {
-        return word.to_string();
-    }
-    match platform {
-        Platform::Unix => format!("'{}'", word.replace('\'', "'\\''")),
-        Platform::Windows => format!("\"{}\"", word.replace('"', "\"\"")),
     }
 }
 

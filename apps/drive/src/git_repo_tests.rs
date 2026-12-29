@@ -366,6 +366,37 @@ fn a_switch_from_a_clean_tree_is_plain_and_to_the_current_branch_is_nothing() {
     assert_eq!(plan_switch(tmp.path(), "no-such", &limits), Ok(SwitchPlan::NoSuchBranch));
 }
 
+/// The name of a branch comes with the repository. It went into a line for the shell of the person, between quotes that `cmd.exe` reads in another way.
+#[test]
+fn the_name_of_a_branch_is_one_argument_of_git() {
+    let tmp = TempDir::new("git-switch-hostile");
+    repo_with_a_commit(tmp.path());
+    // git keeps a branch in a file, and Windows has no `"` and no `>` in the names of files
+    let hostile = String::from(if cfg!(windows) {
+        "x';$(mkdir${IFS}HOSTILE)&mkdir,HOSTILE&%PATH%"
+    } else {
+        "x\"';mkdir${IFS}HOSTILE;$(mkdir${IFS}HOSTILE)&%PATH%"
+    });
+    git(tmp.path(), &["branch", &hostile]);
+    assert_eq!(plan_switch(tmp.path(), &hostile, &Limits::default()), Ok(SwitchPlan::Clean));
+
+    let words = crate::ui_git::switch_to(&hostile);
+    let run = crate::command_line::direct(String::from("git"), words, tmp.path());
+    assert_eq!((run.program.as_str(), run.args.last()), ("git", Some(&hostile)), "no shell, and the name as it is");
+    git(tmp.path(), &run.args.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(git(tmp.path(), &["branch", "--show-current"]), hostile);
+    assert!(!tmp.path().join("HOSTILE").exists(), "a part of the name ran as a command");
+}
+
+/// `git branch` makes no such name, but a repository can be written by hand.
+#[test]
+fn a_branch_whose_name_is_an_option_of_git_is_no_branch() {
+    let tmp = TempDir::new("git-switch-option");
+    repo_with_a_commit(tmp.path());
+    git(tmp.path(), &["update-ref", "refs/heads/--orphan=x", "HEAD"]);
+    assert_eq!(plan_switch(tmp.path(), "--orphan=x", &Limits::default()), Ok(SwitchPlan::NoSuchBranch));
+}
+
 #[test]
 fn changes_to_files_the_branch_leaves_alone_are_carried() {
     let tmp = TempDir::new("git-plan-carry");

@@ -56,6 +56,8 @@ azlin-termkit = { path = "../../libs/termkit" }
 # records azproxy keeps on this computer and the custody of the owner's key are azlin-sdt's, the same code the command
 # line runs (AzDrive depends on the library, not on the azproxy program).
 azlin-sdt = { path = "../../libs/sdt" }
+# starts git with its arguments one by one: a branch of a stranger can have any name
+azlin-run-program = { path = "../../libs/run-program" }
 azlin-page-approval = { path = "../../libs/page-approval" }
 # The pictures, styles and scripts of a page made smaller when it is packaged, as the command line does; the results are kept in the
 # folder that both share.
