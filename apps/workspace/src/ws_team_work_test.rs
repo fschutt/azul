@@ -1,3 +1,4 @@
+use azlin_space_kit::{LinkDesk, LinkSettings, SharedLink, Visitor};
 use azul_storage::{keyring::MemoryKeyring, testing::TempDir};
 use azworkspace_core::{
     admin_model::{self, Workspace},
@@ -68,6 +69,43 @@ fn two_accounts_of_one_computer_are_two_members() {
     assert!(his.waits && his.file.member != found.file.member);
     let hers = work(&computer.job(&place, Call::Look, Some(found.file.clone()), Vec::new(), 1_003)).unwrap();
     assert_eq!((hers.file.me(), hers.arrivals.len()), (found.file.me(), 1));
+}
+
+/// Anna has a second computer and made a link on it, over which customers send files. She has a new computer instead: the customers go on. It was
+/// stolen: whoever has it gets no file over a link of it any more.
+#[test]
+fn the_links_of_a_computer_go_on_when_it_is_replaced_and_end_when_it_is_lost() {
+    for leaves in [Leaves::Replaced, Leaves::Lost] {
+        let (here, second, place) = (Computer::new(), Computer::new(), TempDir::new("team-place"));
+        let (_, found) = shared(&here, &place);
+        let code = work(&here.job(&place, Call::AddComputer, Some(found.file.clone()), Vec::new(), 1_001)).unwrap().code.unwrap().code;
+        let there = work(&second.job(&place, Call::Join { code, account: "anna-key".to_string() }, None, Vec::new(), 1_002)).unwrap();
+        let space = there.service.space("orders", true).unwrap();
+        space.drive().unwrap().put("in/form.txt", b"form").unwrap();
+        let link = space.create_link("in/", &LinkSettings { write: true, ..LinkSettings::default() }).unwrap();
+        let send = |name: &str| {
+            let root = std::fs::canonicalize(place.path()).unwrap().join(FOLDER);
+            let visitor = Visitor { device: [1; 16], ..Visitor::default() };
+            SharedLink::open(LinkDesk::new(Arc::new(ServiceFolder::new(root))), &link.url, &visitor)?.upload(name, b"an order")
+        };
+        send("before.txt").unwrap();
+
+        let look = work(&here.job(&place, Call::Look, Some(found.file.clone()), Vec::new(), 1_003)).unwrap();
+        let device = look.computers.iter().find(|computer| !computer.own).unwrap().id.clone();
+        let after = work(&here.job(&place, Call::RemoveComputer { device, leaves }, Some(found.file.clone()), Vec::new(), 1_004)).unwrap();
+        assert_eq!((after.problem.clone(), after.computers.len()), (None, 1), "{leaves:?}");
+        let old = work(&second.job(&place, Call::Look, Some(there.file.clone()), Vec::new(), 1_005)).unwrap();
+        assert_eq!(old.file.standing, Standing::Out, "{leaves:?}");
+
+        let goes_on = send("after.txt").is_ok();
+        let has = after.service.space("orders", false).unwrap().drive().unwrap().get("in/after.txt").is_ok();
+        let expected = match leaves {
+            Leaves::Replaced => true,
+            Leaves::Lost => false,
+        };
+        assert_eq!((goes_on, has), (expected, expected), "{leaves:?}");
+        assert_eq!(after.service.space("orders", false).unwrap().drive().unwrap().get("in/before.txt").unwrap(), b"an order", "{leaves:?}: what came before stays");
+    }
 }
 
 /// He set his clock back, or she was away for longer than the code worked: her own clock says that it is over, and somebody has to press.

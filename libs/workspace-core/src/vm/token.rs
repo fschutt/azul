@@ -74,9 +74,11 @@ pub enum Swept {
 /// Takes the tokens out of the keyring that were kept for ordering servers only: those of every
 /// provider at which no server of `ordered` can still be deleted. One answer for each provider.
 ///
-/// A token belongs to every account of this computer, so `ordered` is the list of every one of
-/// them, as it was READ ([`super::ordered::lists_in`]). A list that cannot be read is no list
-/// without servers: a caller that misses one does not call this.
+/// `ordered` has the list of every account of this computer, as it was READ
+/// ([`super::ordered::lists_in`]). `keyring` holds the tokens of one account, and still the others
+/// count: the token with which Anna ordered a server may be in Ben's keyring, when she gave the keys
+/// of an earlier version to both. A list that cannot be read is no list without servers: a caller
+/// that misses one does not call this.
 #[must_use]
 pub fn sweep(ordered: &[VmJournalFile], keyring: &dyn KeyringStore) -> Vec<(ProviderId, Swept)> {
     let used: Vec<ProviderId> = ordered.iter().flat_map(VmJournalFile::providers_in_use).collect();

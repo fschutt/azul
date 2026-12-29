@@ -113,6 +113,7 @@ fn waits(job: &WsJob) -> Waits {
         | WsJob::Times(_)
         | WsJob::Watch(_)
         | WsJob::Recovery(_)
+        | WsJob::OldKeys(_)
         | WsJob::LookInstall { .. }
         | WsJob::ApplyStep { .. } => Waits::ToTheEnd,
     }

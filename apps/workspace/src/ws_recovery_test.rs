@@ -1,5 +1,6 @@
 use azul_storage::{
     keyring::{KeyringGate, MemoryKeyring},
+    keyring_places::entry_of,
     testing::TempDir,
 };
 use azworkspace_core::{admin_model::Role, limits::Limits};
@@ -9,8 +10,9 @@ use crate::{
     ws::{Maker, Services},
     ws_actions::reduce as press_one,
     ws_e2e::press,
-    ws_keystore::OfAccount,
+    ws_keystore::Owner,
     ws_login::{LoginAct, Refusal, Step},
+    ws_old_keys::Unnamed,
 };
 
 /// The keyrings of one computer: they outlive the runs of the program.
@@ -28,8 +30,8 @@ impl Computer {
     /// The program as it starts for users on the folder `dir`, with the keyrings of this computer.
     fn start(&self, dir: &TempDir) -> Ws {
         let (shared, owner, ci, person) = (self.shared.clone(), self.owner.clone(), self.ci.clone(), crate::ws_mac_test::somebody());
-        let maker: Maker = Arc::new(move |gate, dir, entry| {
-            let (proven, of_account) = (Proven::default(), OfAccount::new(shared.clone(), entry));
+        let maker: Maker = Arc::new(move |gate, dir, owner_of_it| {
+            let (proven, of_account) = (Proven::default(), OfAccount::new(shared.clone(), shared.clone(), owner_of_it));
             let copy = |keyring, service| WithCopy::new(keyring, service, dir.to_path_buf(), proven.clone());
             Services {
                 sample_dns: None,
@@ -37,6 +39,7 @@ impl Computer {
                 timer_keyring: of_account,
                 owner_keyring: copy(owner.clone(), OWNER),
                 timer_owner: owner.clone(),
+                unnamed: Some(Unnamed { asking: shared.clone(), quiet: shared.clone(), gate: gate.clone(), records: Records { azproxy: Some(dir.join("proxy")), azci: None } }),
                 ci_keyring: Some(ci.clone()),
                 gate: gate.clone(),
                 proven: proven.clone(),
@@ -45,7 +48,7 @@ impl Computer {
                 ..Services::sample()
             }
         });
-        let services = Services { maker: Some(maker.clone()), ..maker(&KeyringGate::closed(), dir.path(), ACCOUNT_KEY_NAME) };
+        let services = Services { maker: Some(maker.clone()), ..maker(&KeyringGate::closed(), dir.path(), &Owner::not_yet()) };
         Ws::open(dir.path().to_path_buf(), services)
     }
 }
@@ -89,6 +92,9 @@ fn the_code_and_a_copy_of_the_folder_bring_the_owner_and_the_keys_back() {
     ws.services.keyring.set("azlin-workspace-ssh-web-1", "login of web").unwrap();
     ws.services.keyring.set("azlin-workspace-ssh-old-1", "login of old").unwrap();
     ws.services.keyring.delete("azlin-workspace-ssh-old-1").unwrap();
+    // a file that names a key of somebody else on the next computer
+    let of_somebody_else = entry_of("77aa00112233445566778899aabbccdd", "azlin-workspace-ssh-web-1");
+    ws.services.keyring.set(&of_somebody_else, "forged").unwrap();
     drop(ws);
 
     let other = Computer::new();
@@ -102,8 +108,9 @@ fn the_code_and_a_copy_of_the_folder_bring_the_owner_and_the_keys_back() {
     press(&mut ws, Act::Login(LoginAct::Recover));
     assert_eq!((ws.login.signed_in_id(), ws.actor_role()), (Some(before.as_str()), Some(Role::Owner)));
     assert!(ws.drafts.recovery_code.is_empty() && ws.recovery_line().is_none());
-    assert_eq!(other.shared.get("azlin-workspace-ssh-web-1").unwrap().as_deref(), Some("login of web"));
-    assert_eq!(other.shared.get("azlin-workspace-ssh-old-1").unwrap(), None);
+    assert_eq!(other.shared.get(&entry_of(&before, "azlin-workspace-ssh-web-1")).unwrap().as_deref(), Some("login of web"));
+    assert_eq!(other.shared.get(&entry_of(&before, "azlin-workspace-ssh-old-1")).unwrap(), None);
+    assert_eq!(other.shared.get(&of_somebody_else).unwrap(), None, "a recovery file writes nothing into another account");
     assert_eq!(other.owner.get(azproxy::keychain::CONTROL_ITEM).unwrap().as_deref(), Some("control"));
 }
 
@@ -145,7 +152,7 @@ fn one_file_and_the_code_bring_everything_back_on_an_empty_computer() {
     press(&mut ws, Act::Login(LoginAct::Recover));
     assert_eq!((ws.login.signed_in_id(), ws.actor_role()), (Some(before.as_str()), Some(Role::Owner)));
     assert_eq!((&ws.workspace.people, ws.domains.len(), ws.running), (&people, 1, 0));
-    assert_eq!(other.shared.get("azlin-workspace-ssh-web-1").unwrap().as_deref(), Some("login of web"));
+    assert_eq!(other.shared.get(&entry_of(&before, "azlin-workspace-ssh-web-1")).unwrap().as_deref(), Some("login of web"));
     assert!(ws.recovery_line().is_none());
     // and it is so after a restart
     drop(ws);
@@ -296,7 +303,7 @@ fn a_new_code_loses_no_copy() {
     let old = write_down(&mut ws);
     ws.services.keyring.set("azlin-workspace-ssh-db-1", "login of db").unwrap();
     // another program took it out of the keyring
-    mac.shared.delete("azlin-workspace-ssh-db-1").unwrap();
+    mac.shared.delete(&entry_of(ws.login.signed_in_id().unwrap(), "azlin-workspace-ssh-db-1")).unwrap();
     let new = write_down(&mut ws);
     let said = ws.notice.clone().unwrap();
     assert_eq!((said.key.as_str(), said.get("keys")), ("azworkspace-recovery-left", Some("azlin-workspace-ssh-db-1")));
@@ -443,7 +450,7 @@ fn an_account_that_was_removed_from_this_computer_comes_back_with_the_code() {
     press(&mut ws, Act::Login(LoginAct::ForgetNow));
     assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-forget-done"));
     assert_eq!(mac.shared.get(ACCOUNT_KEY_NAME).unwrap(), None);
-    assert_eq!(mac.shared.get("azlin-workspace-ssh-web-1").unwrap().as_deref(), Some("login of web"), "no other key went");
+    assert_eq!(mac.shared.get(&entry_of(&id, "azlin-workspace-ssh-web-1")).unwrap().as_deref(), Some("login of web"), "no other key went");
     assert!(ws.login.shown() && ws.recovery.is_there);
     assert!(ws.login.file.is_none());
     ws.drafts.recovery_code = code;

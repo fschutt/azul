@@ -5,6 +5,30 @@ use azworkspace_core::{key_store::MemoryKeyStore, ssh_keys::{generate_in_store, 
 use super::*;
 use crate::ws::Services;
 
+/// Anna and Ben share a computer, and Ben writes the name of Anna's SSH key into the file of his own workspace: his keyring does not have it.
+#[test]
+fn the_keys_of_one_account_are_not_the_ones_of_another() {
+    let (anna, ben) = ("2f55aabbccddeeff00112233445566aa", "77aa00112233445566778899aabbccdd");
+    let below: Arc<dyn KeyringStore> = Arc::new(azul_storage::keyring::MemoryKeyring::new());
+    let of = |id: &str| OfAccount::new(below.clone(), below.clone(), &Owner { entry: azworkspace_core::account::own_entry(id), id: Some(id.to_string()) });
+    let ssh = "azlin-workspace-ssh-vps1-00";
+    of(anna).set(ssh, "login of vps1").unwrap();
+    assert_eq!((of(anna).get(ssh), of(ben).get(ssh)), (Ok(Some("login of vps1".to_string())), Ok(None)));
+    of(ben).set(ssh, "another").unwrap();
+    of(ben).delete(ssh).unwrap();
+    assert_eq!(of(anna).get(ssh), Ok(Some("login of vps1".to_string())), "what he writes and removes is his own");
+    // whoever nobody knows yet has none, also not the ones that an earlier version left
+    below.set(ssh, "login of an earlier version").unwrap();
+    let nobody = OfAccount::new(below.clone(), below.clone(), &Owner::not_yet());
+    assert_eq!((nobody.get(ssh), nobody.set(ssh, "x"), nobody.delete(ssh)), (Err(KeyringError::Deferred), Err(KeyringError::Deferred), Err(KeyringError::Deferred)));
+    // one of an earlier version is not used, and nobody is told that there is none
+    assert_eq!((of(ben).get(ssh), of(ben).delete(ssh)), (Err(KeyringError::NotAsked), Err(KeyringError::NotAsked)));
+    assert_eq!(below.get(ssh), Ok(Some("login of an earlier version".to_string())));
+    // the drives and mailboxes are the computer's
+    of(anna).set("azul-storage/s3/d_1", "sign-in").unwrap();
+    assert_eq!(of(ben).get("azul-storage/s3/d_1"), Ok(Some("sign-in".to_string())));
+}
+
 #[test]
 fn a_refusal_names_the_entry_and_nothing_else() {
     let words = failed("azlin-workspace-page-pag-1");

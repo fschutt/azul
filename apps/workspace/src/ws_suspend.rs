@@ -25,6 +25,16 @@ pub(crate) const STEP: Duration = Duration::from_secs(3);
 /// Whether the clock of a running program goes on while it is held or the computer sleeps.
 pub(crate) const RUNS_ON: bool = cfg!(any(windows, target_os = "android", target_os = "ios"));
 
+/// What a step of the timer finds out about the time since the step before it.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Since {
+    /// The program ran, or was away for no longer than [`MOST_AWAY`].
+    Ran,
+    /// It was away for longer: the computer slept, or the program was held.
+    Slept,
+}
+
 /// The two clocks at the last step of the timer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Watch {
@@ -32,15 +42,16 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    /// One step: the time since 1970, the time the program has run, and whether that clock goes on in a sleep ([`RUNS_ON`]). Answers
-    /// whether the program was away for more than [`MOST_AWAY`] since the step before.
-    pub(crate) fn step(&mut self, wall: Duration, running: Duration, runs_on: bool) -> bool {
-        let before = self.last.replace((wall, running));
-        before.is_some_and(|(then_wall, then_running)| {
-            let passed = wall.saturating_sub(then_wall);
-            let ran = running.saturating_sub(then_running);
-            passed.saturating_sub(ran) > MOST_AWAY || (runs_on && passed > STEP + MOST_AWAY)
-        })
+    /// One step: the time since 1970, the time the program has run, and whether that clock goes on in a sleep ([`RUNS_ON`]).
+    pub(crate) fn step(&mut self, wall: Duration, running: Duration, runs_on: bool) -> Since {
+        let Some((then_wall, then_running)) = self.last.replace((wall, running)) else { return Since::Ran };
+        let passed = wall.saturating_sub(then_wall);
+        let ran = running.saturating_sub(then_running);
+        if passed.saturating_sub(ran) > MOST_AWAY || (runs_on && passed > STEP + MOST_AWAY) {
+            Since::Slept
+        } else {
+            Since::Ran
+        }
     }
 }
 

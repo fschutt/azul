@@ -1530,6 +1530,12 @@ fn broken_in(dir: &Path) -> PathBuf {
     dir.join(format!("{FILE}.broken"))
 }
 
+/// Whether [`load`] put a file aside in `dir` once: a workspace that was saved since does not say what was in the damaged one.
+#[must_use]
+pub fn was_put_aside(dir: &Path) -> bool {
+    broken_in(dir).exists()
+}
+
 /// Reads the saved workspace from `dir` and changes nothing on the disk: for a program without a window, which has nobody to tell
 /// that a file was put aside. What was repaired in the workspace is no error. No file is an empty workspace, except when one was
 /// put aside and none was saved since: then nobody knows what the workspace says.

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::keyring::{GatedKeyring, KeyringError, KeyringGate, KeyringStore, MemoryKeyring};
+use crate::keyring::{AfterProof, GatedKeyring, KeyringError, KeyringGate, KeyringStore, MemoryKeyring};
 
 #[test]
 fn a_keyring_entry_reads_back_what_was_stored_and_debug_shows_no_secret() {
@@ -372,6 +372,60 @@ fn only_an_open_session_leaves_work_behind() {
     let strict = gate.for_this_session(inner);
     assert!(strict.get(SSH).is_ok() && gate.leave());
     assert_eq!(strict.get(SSH), Err(KeyringError::Deferred));
+}
+
+/// The keyring of the question who the person is, for the session of `gate` that runs now.
+fn of_the_question(gate: &KeyringGate, inner: &Arc<MemoryKeyring>) -> GatedKeyring<Arc<MemoryKeyring>> {
+    GatedKeyring::new(inner.clone(), gate.for_proof()).of_this_session()
+}
+
+/// Somebody pressed "Log in" and is asked for the password of the computer. The question reads the key of the account. The rest of the program
+/// gets nothing, also not a keyring that opens the gate by itself, and a press of something else opens nothing. The answer does.
+#[test]
+fn while_the_person_is_asked_only_the_question_reaches_the_keyring() {
+    let gate = KeyringGate::closed();
+    let inner = Arc::new(MemoryKeyring::new());
+    let window = of_a_person(&gate, &inner);
+    let timer = GatedKeyring::new(inner.clone(), gate.clone());
+    gate.open_for_proof("log in");
+    let question = of_the_question(&gate, &inner);
+    assert_eq!(question.get(ACCOUNT).unwrap().as_deref(), Some("sesame"));
+    for entry in [SSH, ACCOUNT] {
+        assert_eq!(window.get(entry), Err(KeyringError::Deferred));
+        assert_eq!(window.set(entry, "x"), Err(KeyringError::Deferred));
+        assert_eq!(window.delete(entry), Err(KeyringError::Deferred));
+        assert_eq!(timer.get(entry), Err(KeyringError::Deferred));
+    }
+    assert!(!gate.open("read the saved keys"), "a press is no answer");
+    assert!(!gate.is_open());
+    assert_eq!(gate.opened_by(), None);
+    assert_eq!(window.get(SSH), Err(KeyringError::Deferred));
+
+    assert_eq!(gate.proven(), AfterProof::Opened);
+    assert_eq!(gate.opened_by(), Some("log in"));
+    assert!(window.get(SSH).is_ok() && timer.get(SSH).is_ok());
+}
+
+/// "Cancel", and then the right password in the dialog that was still on the screen: the gate stays closed, also when somebody else is asked by
+/// then, and the keyring of the first question is shut for good.
+#[test]
+fn an_answer_after_the_gate_was_closed_opens_nothing() {
+    let gate = KeyringGate::closed();
+    let inner = Arc::new(MemoryKeyring::new());
+    let window = of_a_person(&gate, &inner);
+    gate.open_for_proof("log in");
+    let first = of_the_question(&gate, &inner);
+    assert!(first.get(ACCOUNT).is_ok());
+    assert!(!gate.close(), "it was never open");
+    assert_eq!(gate.proven(), AfterProof::TooLate);
+    assert!(!gate.is_open());
+    assert_eq!(window.get(SSH), Err(KeyringError::Deferred));
+    gate.open_for_proof("log in");
+    assert_eq!(first.get(ACCOUNT), Err(KeyringError::Deferred));
+    assert!(of_the_question(&gate, &inner).get(ACCOUNT).is_ok());
+    // whoever goes away before the answer leaves no work that goes on
+    assert!(!gate.leave());
+    assert_eq!(first.get(SSH), Err(KeyringError::Deferred));
 }
 
 /// The system asks for the key of the account, and the person is gone when the answer comes.
