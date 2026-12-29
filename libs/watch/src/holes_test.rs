@@ -80,6 +80,12 @@ fn a_line_that_was_fixed_is_not_touched_by_the_range_of_another_line() {
     // another line than the fixed ones, inside of a range
     let engine = r#"{"vulnerable_version_range":">= 37.0.0, < 48.0.11","patched_versions":"48.0.11"},{"vulnerable_version_range":">= 49.0.0, < 50.0.4","patched_versions":"50.0.4"}"#;
     assert_eq!((of(engine, "49.0.5"), of(engine, "48.0.12"), of(engine, "50.0.4")), (1, 0, 0));
+    // two packages with fixes in the same line: 1.2.5 has one of them
+    let two = r#"{"vulnerable_version_range":"< 1.2.3","patched_versions":"1.2.3"},{"vulnerable_version_range":"< 1.2.9","patched_versions":"1.2.9"}"#;
+    assert_eq!((of(two, "1.2.2"), of(two, "1.2.5"), of(two, "1.2.9"), of(two, "1.3.0")), (1, 1, 0, 0));
+    // one package with two closed ranges in one line: what lies between them has no hole
+    let twice = r#"{"vulnerable_version_range":">= 1.2.0, < 1.2.3","patched_versions":"1.2.3"},{"vulnerable_version_range":">= 1.2.6, < 1.2.9","patched_versions":"1.2.9"}"#;
+    assert_eq!((of(twice, "1.2.1"), of(twice, "1.2.4"), of(twice, "1.2.7")), (1, 0, 1));
     // a range that nobody closed
     let open = r#"{"vulnerable_version_range":">= 29.0.0","patched_versions":"36.0.5, 40.0.3, 41.0.1"}"#;
     assert_eq!((of(open, "49.0.5"), of(open, "39.0.0")), (0, 1));

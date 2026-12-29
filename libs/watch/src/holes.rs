@@ -111,12 +111,14 @@ fn all(parts: impl Iterator<Item = Touches>) -> Touches {
 }
 
 /// Whether the versions that an advisory calls fixed say that `version` has the fix. A project that fixes several lines writes `< 8.3.36` and
-/// `< 8.4.23` beside each other: 8.3.38 is below the second one and has the fix all the same.
+/// `< 8.4.23` beside each other: 8.3.38 is below the second one and has the fix all the same. When an advisory names several fixed versions of one line,
+/// for example 1.2.3 for one package and 1.2.9 for another, only 1.2.9 has them all; for 1.2.5 the ranges decide.
 fn has_the_fix(parts: &[Vulnerable], version: &str) -> bool {
     let line = |text: &str| numbers(text).map(|(numbers, _)| (numbers.first().copied(), numbers.get(1).copied().unwrap_or(0)));
     let is_from = |fixed: &str| order(version, fixed).is_some_and(Ordering::is_ge);
     let named = |part: &Vulnerable| -> Vec<String> { part.patched_versions.iter().flat_map(|text| text.split(',')).map(|one| one.trim().trim_end_matches('.').to_string()).filter(|one| !one.is_empty()).collect() };
-    let of_its_line = parts.iter().flat_map(named).any(|fixed| line(&fixed).is_some() && line(&fixed) == line(version) && is_from(&fixed));
+    let of_this_line: Vec<String> = parts.iter().flat_map(named).filter(|fixed| line(fixed).is_some() && line(fixed) == line(version)).collect();
+    let of_its_line = !of_this_line.is_empty() && of_this_line.iter().all(|fixed| is_from(fixed));
     // a range without an end was written before the fix was there
     let is_open = |part: &Vulnerable| part.vulnerable_version_range.as_deref().is_some_and(|range| range.contains('>') && !range.contains('<'));
     let of_open_ranges = !parts.is_empty() && parts.iter().all(|part| is_open(part) && !named(part).is_empty() && named(part).iter().all(|fixed| is_from(fixed)));
