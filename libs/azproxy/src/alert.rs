@@ -233,7 +233,12 @@ mod here {
         }
 
         fn is_named(&self, service: &Service, words: &str) -> bool {
-            service.program == "azproxy" && (acme::ends_hook(words) || self.hooks().iter().any(|program| acme::runs_hook(words, program)))
+            if service.program != "azproxy" {
+                return false;
+            }
+            // without a hook there is no shell that ends one
+            let hooks = self.hooks();
+            hooks.iter().any(|program| acme::runs_hook(words, program)) || !hooks.is_empty() && acme::ends_hook(words)
         }
 
         fn printer(&self, unit: &Path) -> Option<PathBuf> {
