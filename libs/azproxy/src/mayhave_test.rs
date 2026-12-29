@@ -43,7 +43,7 @@ impl Bed {
         let (here, agency, clinic) = (server(&dir, "here", &public), server(&dir, "agency", &public), server(&dir, "clinic", &public));
         let member = |name: &str, store: &Store, address: &str| proxylist::Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: link_of(store), addresses: vec![address.parse().unwrap()], place: None, port: None };
         for (network, other, address) in [("agency", &agency, AGENCY), ("clinic", &clinic, CLINIC)] {
-            let list = ProxyList { network: network.to_string(), serial: 1, issued: NOW, members: vec![member("here", &here, HERE), member(network, other, address)] };
+            let list = ProxyList { network: network.to_string(), serial: 1, issued: NOW, members: vec![member(network, other, address), member("here", &here, HERE)] };
             let signed = sign(&list, &owner, NOW, &mut OsRng).unwrap();
             accept(&here, &signed, NOW).unwrap();
         }

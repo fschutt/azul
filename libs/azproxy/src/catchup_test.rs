@@ -581,6 +581,7 @@ fn a_version_that_the_owner_took_back_is_not_taken_in_the_mode_auto_either() {
     set_plan(&b, |plan| plan.mode = crate::plan::Mode::Auto);
     let one = root_of(&a, 1);
     let two = two_is_live_on_a(&dir, &a, &keys);
+    on_main(&[&a, &b], &keys, crate::plan::Mode::Staged);
     let back = released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: Some(one), percent: 0, database: released::Database::NotOnAFile, issued: NOW };
     released::accept(&b, &released::sign(&back, &owner, NOW, &mut OsRng).unwrap(), NOW, 30).unwrap();
     let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
