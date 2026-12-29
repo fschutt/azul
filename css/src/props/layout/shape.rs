@@ -948,13 +948,13 @@ mod autotest_generated {
             );
         }
 
-        // i64::MAX survives as an f32 approximation, no overflow panic.
+        // i64::MAX is held at the longest length, no overflow panic.
         match clip_shape("circle(9223372036854775807px)") {
             CssShape::Circle(ShapeCircle {
                 radius: ShapeRadius::Length(radius),
                 ..
             }) => {
-                assert!(radius.number.get() > 9.0e6);
+                assert_eq!(radius.number.get(), crate::props::basic::pixel::MAX_LENGTH_PX);
             }
             other => panic!("expected Circle, got {other:?}"),
         }
