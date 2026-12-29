@@ -101,3 +101,14 @@ fn settings_that_do_not_fit_into_the_pipe_are_refused() {
     let why = settings_text(&StoreSettings::of(&node, &[])).unwrap_err();
     assert!(why.contains("at most 65536"), "{why}");
 }
+
+/// The disks come at the start, and a server can get more of them later.
+#[test]
+fn a_node_toml_fits_only_with_room_for_the_names_of_all_disks() {
+    assert_eq!(fits(&node()), Ok(()));
+    let mut large = node();
+    large.tls.extra_roots = vec!["x".repeat(SETTINGS_MAX - 2048)];
+    assert!(settings_text(&StoreSettings::of(&large, &[])).is_ok());
+    let why = fits(&large).unwrap_err();
+    assert!(why.contains("at most 65536"), "{why}");
+}

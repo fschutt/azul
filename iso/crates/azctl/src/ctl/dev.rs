@@ -1474,7 +1474,7 @@ fn offsite_for_dev(nd: &DevNode, vm: bool) -> anyhow::Result<()> {
     let path = Path::new(&nd.dir).join("node.toml");
     let mut toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(&path)?)?;
     toml.offsite.url = Some(guest_url(&url, vm));
-    super::config::write_private(&path, toml.to_toml().as_bytes())?;
+    super::config::write_node_toml(&path, &toml)?;
     Ok(())
 }
 
@@ -1738,7 +1738,7 @@ pub async fn register_node(
     let (native, native_port) = native_of(spec.vm, spec.idx);
     toml.native = Some(native);
     let shape = shape_of(&toml);
-    super::config::write_private(&ndir.join("node.toml"), toml.to_toml().as_bytes())?;
+    super::config::write_node_toml(&ndir.join("node.toml"), &toml)?;
     ctl.node_toml_written(&spec.name);
     Ok(DevNode {
         id: node.id,
@@ -2284,7 +2284,7 @@ fn before_the_start(path: &Path, dev: &DevJson, disk_bytes: Option<u64>) -> anyh
     if node.native == was.native && node.map == was.map && same_size {
         return Ok(());
     }
-    super::config::write_private(path, node.to_toml().as_bytes())
+    super::config::write_node_toml(path, &node)
 }
 
 /// The role a process-mode node runs as: azinit's own word, which azctl takes too.

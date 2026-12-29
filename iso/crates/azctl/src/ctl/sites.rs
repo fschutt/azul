@@ -1637,7 +1637,7 @@ async fn move_to_server(
         _ => {}
     }
     let moved_path = toml_path.with_extension("moved.toml");
-    super::config::write_private(&moved_path, toml.to_toml().as_bytes())?;
+    super::config::write_node_toml(&moved_path, &toml)?;
     p.did(format!("wrote {}", moved_path.display()));
     let media = super::image::media(ctl, image, "disk").await?;
     let _ = block;

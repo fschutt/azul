@@ -2154,7 +2154,7 @@ async fn provision_steps(
     let toml_path = super::config::config_dir()
         .join("nodes")
         .join(format!("{name}.toml"));
-    super::config::write_private(&toml_path, toml.to_toml().as_bytes())?;
+    super::config::write_node_toml(&toml_path, &toml)?;
     ctl.node_toml_written(&name);
     p.did(format!("wrote {} (0600)", toml_path.display()));
     say!(
