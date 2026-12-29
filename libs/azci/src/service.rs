@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use azlin_run_program::{End, Env, Program, Run, Time, DESKTOP, SYSTEM};
+use azlin_run_program::{End, Env, Program, Time, DESKTOP, SYSTEM};
 
 /// The service manager of a system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,7 +300,7 @@ static LONGEST: Duration = Duration::from_secs(300);
 pub fn ask_for_real(words: &[String]) -> Result<String, String> {
     let (program, args) = words.split_first().ok_or("an empty command")?;
     // `systemctl --user` finds the manager of the user by the variables of the desktop
-    let ran = Run::new(Program::named(program), args, Env::ours(&[SYSTEM, DESKTOP]), Time::AtMost(LONGEST)).run().map_err(|why| why.to_string())?;
+    let ran = azlin_run_program::Run::new(Program::named(program), args, Env::ours(&[SYSTEM, DESKTOP]), Time::AtMost(LONGEST)).run().map_err(|why| why.to_string())?;
     if ran.went_well() {
         return Ok(ran.out.text().into_owned());
     }
