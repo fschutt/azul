@@ -1390,6 +1390,16 @@ fn a_shortcut_of_another_member_to_another_computer_stays_on_the_drive() {
         assert_eq!(b.tree().into_keys().collect::<Vec<_>>(), ["files.url", "mine.url", "web.url"], "pass {pass}");
         assert!(index_of(&store).files.contains_key("evil.url"), "pass {pass}: it is no delete");
     }
+    // The same as a text file, which then gets the name of a shortcut.
+    eve.write("later.txt", icon("evil").as_bytes());
+    eve.sync(&store);
+    sync_folder(&store, &root, &b.index(), &b.opts()).unwrap();
+    assert!(b.read("later.txt").is_some());
+    fs::rename(eve.path().join("later.txt"), eve.path().join("later.url")).unwrap();
+    eve.sync(&store);
+    sync_folder(&store, &root, &b.index(), &b.opts()).unwrap();
+    assert!(b.read("later.url").is_none());
+
     let open = |key: &str| fetch_file(Target::Index(&store), &root, &b.index(), &b.opts(), key);
     let refused = open("evil.url").unwrap_err().to_string();
     assert!(refused.contains("the computer \"evil\""), "{refused}");
