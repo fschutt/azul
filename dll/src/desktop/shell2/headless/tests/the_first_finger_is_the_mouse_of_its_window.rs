@@ -1,0 +1,430 @@
+//! A finger clicks. Wayland and X11 told the page that a finger touched it and pressed no button, so no button of an app could be
+//! tapped there. The way of a finger is one function for every platform (`first_finger::contact`, and its two halves on Android and
+//! iOS), and this file walks it with a page of real nodes: a tap is ONE click, a finger that scrolls, that the system takes away, or
+//! that is not the first clicks nothing, and nothing stays hovered or pressed.
+
+use std::sync::Mutex;
+
+use azul_core::{
+    dom::AttributeType,
+    events::HoverEventFilter,
+    geom::LogicalPosition,
+    window::{CursorPosition, TouchPoint, TouchToolType, PRIMARY_POINTER_SEAT},
+};
+
+use super::*;
+
+/// What the nodes of the page heard, in order.
+#[derive(Debug, Clone, Default)]
+struct Heard(Arc<Mutex<Vec<&'static str>>>);
+
+impl Heard {
+    fn all(&self) -> Vec<&'static str> {
+        self.0
+            .lock()
+            .expect("no test panicked with the lock held")
+            .clone()
+    }
+
+    fn count(&self, what: &str) -> usize {
+        self.all().iter().filter(|heard| **heard == what).count()
+    }
+}
+
+/// The data of one callback: it writes `what` into the page's list.
+#[derive(Debug, Clone)]
+struct Note {
+    heard: Heard,
+    what: &'static str,
+}
+
+extern "C" fn note(
+    mut data: RefAny,
+    _info: azul_layout::callbacks::CallbackInfo,
+) -> azul_core::callbacks::Update {
+    if let Some(note) = data.downcast_ref::<Note>() {
+        note.heard
+            .0
+            .lock()
+            .expect("no test panicked with the lock held")
+            .push(note.what);
+    }
+    azul_core::callbacks::Update::DoNothing
+}
+
+/// A row 200 px wide and `height` px high that writes down what it hears.
+fn row(
+    class: &'static str,
+    height: f32,
+    heard: &Heard,
+    on: &[(HoverEventFilter, &'static str)],
+) -> Dom {
+    use azul_core::{
+        callbacks::{CoreCallback, CoreCallbackData},
+        events::EventFilter,
+        refany::OptionRefAny,
+    };
+    let callbacks: Vec<CoreCallbackData> = on
+        .iter()
+        .map(|&(event, what)| CoreCallbackData {
+            event: EventFilter::Hover(event),
+            callback: CoreCallback {
+                cb: note as usize,
+                ctx: OptionRefAny::None,
+            },
+            refany: RefAny::new(Note {
+                heard: heard.clone(),
+                what,
+            }),
+        })
+        .collect();
+    Dom::create_div()
+        .with_class(class.into())
+        .with_css(&format!("width: 200px; height: {height}px;"))
+        .with_callbacks(callbacks.into())
+}
+
+/// `button` (0 to 40 px from the top), `other` (40 to 80), `card` (80 to 120, it can be dragged), `day` (120 to 280, a card can be
+/// dropped on it).
+extern "C" fn page(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+    let heard = data
+        .downcast_ref::<Heard>()
+        .map(|heard| (*heard).clone())
+        .unwrap_or_default();
+    Dom::create_body()
+        .with_css("margin: 0;")
+        .with_child(row(
+            "button",
+            40.0,
+            &heard,
+            &[
+                (HoverEventFilter::MouseDown, "button pressed"),
+                (HoverEventFilter::MouseUp, "button released"),
+                (HoverEventFilter::Click, "button clicked"),
+                (HoverEventFilter::DoubleClick, "button double-clicked"),
+                (HoverEventFilter::TouchStart, "button touched"),
+                (HoverEventFilter::TouchEnd, "button let go"),
+            ],
+        ))
+        .with_child(row(
+            "other",
+            40.0,
+            &heard,
+            &[(HoverEventFilter::Click, "other clicked")],
+        ))
+        .with_child(
+            row(
+                "card",
+                40.0,
+                &heard,
+                &[
+                    (HoverEventFilter::DragStart, "card drag begins"),
+                    (HoverEventFilter::DragEnd, "card drag ends"),
+                    (HoverEventFilter::Click, "card clicked"),
+                ],
+            )
+            .with_attribute(AttributeType::Draggable(true)),
+        )
+        .with_child(row(
+            "day",
+            160.0,
+            &heard,
+            &[
+                (HoverEventFilter::Drop, "dropped on the day"),
+                (HoverEventFilter::Click, "day clicked"),
+            ],
+        ))
+}
+
+const BUTTON: (f32, f32) = (50.0, 20.0);
+const OTHER: (f32, f32) = (50.0, 60.0);
+const CARD: (f32, f32) = (50.0, 100.0);
+const DAY: (f32, f32) = (50.0, 200.0);
+
+/// The page, laid out, on a clock that only the test moves.
+fn settled_window() -> (Heard, HeadlessWindow) {
+    azul_core::task::reset_test_clock();
+    azul_core::task::freeze_test_clock();
+    let heard = Heard::default();
+    let state = Arc::new(RefCell::new(RefAny::new(heard.clone())));
+    let mut window = make_window_with(&state, page);
+    window.regenerate_layout().expect("initial layout");
+    window.regenerate_layout().expect("settle");
+    let _ = window.common.take_regeneration();
+    (heard, window)
+}
+
+fn point(id: u64, (x, y): (f32, f32)) -> TouchPoint {
+    TouchPoint {
+        id,
+        seat_id: PRIMARY_POINTER_SEAT,
+        position: LogicalPosition { x, y },
+        force: 0.5,
+        major: 0.0,
+        minor: 0.0,
+        orientation_rad: 0.0,
+        tool_type: TouchToolType::Unknown,
+    }
+}
+
+/// The finger `id` lands, moves, lifts or is taken away, 20 ms after what was before.
+fn finger(window: &mut HeadlessWindow, phase: TouchPhase, id: u64, at: (f32, f32)) {
+    let _ = azul_core::task::advance_test_clock_ms(20);
+    window.touch(phase, point(id, at), MouseAfter::IsGone);
+}
+
+/// From `from` to `to` in steps of 10 px or less, as a finger does.
+fn slide(window: &mut HeadlessWindow, id: u64, from: (f32, f32), to: (f32, f32)) {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let steps = ((dx * dx + dy * dy).sqrt() / 10.0).ceil().max(1.0);
+    let mut done = 0.0;
+    while done < steps {
+        done += 1.0;
+        let part = done / steps;
+        finger(
+            window,
+            TouchPhase::Moved,
+            id,
+            (from.0 + dx * part, from.1 + dy * part),
+        );
+    }
+}
+
+/// Nothing is pressed, no finger is down, and no node is under the mouse.
+fn nothing_is_left(window: &HeadlessWindow) {
+    let state = window.common.current_window_state();
+    assert!(!state.mouse_state.left_down, "the button is up");
+    assert!(
+        !matches!(
+            state.mouse_state.cursor_position,
+            CursorPosition::InWindow(_)
+        ),
+        "a finger leaves no pointer behind: {:?}",
+        state.mouse_state.cursor_position
+    );
+    assert_eq!(state.touch_state.num_touches, 0);
+    let lw = window.common.layout_window.as_ref().expect("layout window");
+    assert_eq!(
+        lw.hover_manager.current_hover_node_full(),
+        None,
+        "nothing stays hovered"
+    );
+    assert!(!lw.gesture_drag_manager.is_dragging(), "no drag is left");
+}
+
+/// The fault itself: a tap on a button is a click, one, and the button was pressed and released.
+///
+/// Mutation: a shell that changes the list of the fingers and tells no mouse (Wayland and X11 did): "button touched" and "button
+/// let go" are all the page hears.
+#[test]
+fn a_tap_is_one_click() {
+    let (heard, mut window) = settled_window();
+    finger(&mut window, TouchPhase::Began, 0, BUTTON);
+    assert_eq!(heard.count("button pressed"), 1, "{:?}", heard.all());
+    assert_eq!(
+        heard.count("button clicked"),
+        0,
+        "the click comes with the lift"
+    );
+    finger(&mut window, TouchPhase::Ended, 0, BUTTON);
+    for once in [
+        "button touched",
+        "button pressed",
+        "button released",
+        "button clicked",
+        "button let go",
+    ] {
+        assert_eq!(heard.count(once), 1, "{once}: {:?}", heard.all());
+    }
+    nothing_is_left(&window);
+}
+
+/// The click is where the finger landed, though it trembled over the edge of the button before it lifted.
+#[test]
+fn a_finger_that_trembles_clicks_where_it_landed() {
+    let (heard, mut window) = settled_window();
+    finger(&mut window, TouchPhase::Began, 0, (50.0, 38.0));
+    finger(&mut window, TouchPhase::Moved, 0, (52.0, 41.0));
+    finger(&mut window, TouchPhase::Ended, 0, (52.0, 42.0));
+    assert_eq!(heard.count("button clicked"), 1, "{:?}", heard.all());
+    assert_eq!(heard.count("other clicked"), 0);
+    nothing_is_left(&window);
+}
+
+/// A finger that scrolls lifts without a click, on the row where it landed, on the one where it lifts, and also when it comes back
+/// to where it was. The button it pressed is released.
+#[test]
+fn a_finger_that_scrolls_clicks_nothing() {
+    for back in [false, true] {
+        let (heard, mut window) = settled_window();
+        finger(&mut window, TouchPhase::Began, 0, BUTTON);
+        slide(&mut window, 0, BUTTON, OTHER);
+        let end = if back {
+            slide(&mut window, 0, OTHER, BUTTON);
+            BUTTON
+        } else {
+            OTHER
+        };
+        finger(&mut window, TouchPhase::Ended, 0, end);
+        assert_eq!(
+            heard.count("button clicked"),
+            0,
+            "back: {back}: {:?}",
+            heard.all()
+        );
+        assert_eq!(heard.count("other clicked"), 0, "back: {back}");
+        assert_eq!(
+            heard.count("button released"),
+            1,
+            "back: {back}: what was pressed is released"
+        );
+        nothing_is_left(&window);
+    }
+}
+
+/// The compositor takes the finger away (a swipe with three fingers, the lock screen): no click, and nothing stays pressed.
+#[test]
+fn a_finger_that_the_system_takes_away_clicks_nothing() {
+    let (heard, mut window) = settled_window();
+    finger(&mut window, TouchPhase::Began, 0, BUTTON);
+    finger(&mut window, TouchPhase::Cancelled, 0, BUTTON);
+    assert_eq!(heard.count("button clicked"), 0, "{:?}", heard.all());
+    assert_eq!(
+        heard.count("button released"),
+        1,
+        "what was pressed is released"
+    );
+    nothing_is_left(&window);
+    // Nor is it the first half of a double click.
+    finger(&mut window, TouchPhase::Began, 0, BUTTON);
+    finger(&mut window, TouchPhase::Ended, 0, BUTTON);
+    assert_eq!(heard.count("button clicked"), 1);
+    assert_eq!(heard.count("button double-clicked"), 0);
+}
+
+/// Two taps are two clicks and one double click.
+#[test]
+fn two_taps_are_a_double_click() {
+    let (heard, mut window) = settled_window();
+    for _ in 0..2 {
+        finger(&mut window, TouchPhase::Began, 0, BUTTON);
+        finger(&mut window, TouchPhase::Ended, 0, BUTTON);
+    }
+    assert_eq!(heard.count("button clicked"), 2, "{:?}", heard.all());
+    assert_eq!(heard.count("button double-clicked"), 1);
+}
+
+/// The second finger of a hand presses nothing, wherever it lands, and the first still clicks.
+#[test]
+fn a_second_finger_clicks_nothing() {
+    let (heard, mut window) = settled_window();
+    finger(&mut window, TouchPhase::Began, 0, BUTTON);
+    finger(&mut window, TouchPhase::Began, 1, OTHER);
+    finger(&mut window, TouchPhase::Ended, 1, OTHER);
+    assert_eq!(heard.count("other clicked"), 0, "{:?}", heard.all());
+    finger(&mut window, TouchPhase::Ended, 0, BUTTON);
+    assert_eq!(heard.count("button clicked"), 1);
+    nothing_is_left(&window);
+}
+
+/// What a finger drags is dropped on the node under the finger, and the drop is no click.
+#[test]
+fn a_finger_drags_a_card_onto_a_day() {
+    let (heard, mut window) = settled_window();
+    finger(&mut window, TouchPhase::Began, 0, CARD);
+    slide(&mut window, 0, CARD, DAY);
+    assert_eq!(heard.count("card drag begins"), 1, "{:?}", heard.all());
+    finger(&mut window, TouchPhase::Ended, 0, DAY);
+    assert_eq!(heard.count("card drag ends"), 1, "{:?}", heard.all());
+    assert_eq!(heard.count("dropped on the day"), 1);
+    assert_eq!(heard.count("card clicked") + heard.count("day clicked"), 0);
+    nothing_is_left(&window);
+}
+
+/// A drag that the system takes away drops nothing, and the card hears that it is over.
+#[test]
+fn a_drag_that_the_system_takes_away_drops_nothing() {
+    let (heard, mut window) = settled_window();
+    finger(&mut window, TouchPhase::Began, 0, CARD);
+    slide(&mut window, 0, CARD, DAY);
+    finger(&mut window, TouchPhase::Cancelled, 0, DAY);
+    assert_eq!(heard.count("card drag ends"), 1, "{:?}", heard.all());
+    assert_eq!(heard.count("dropped on the day"), 0);
+    nothing_is_left(&window);
+}
+
+/// The system never told the lift of a finger, and the next one has the same name (Wayland counts from 0 again): the old one is
+/// taken away, the new one taps.
+#[test]
+fn a_lost_lift_does_not_cost_the_next_tap() {
+    let (heard, mut window) = settled_window();
+    finger(&mut window, TouchPhase::Began, 0, OTHER);
+    finger(&mut window, TouchPhase::Began, 0, BUTTON);
+    finger(&mut window, TouchPhase::Ended, 0, BUTTON);
+    assert_eq!(heard.count("other clicked"), 0, "{:?}", heard.all());
+    assert_eq!(heard.count("button clicked"), 1);
+    // The end of a finger that is not down is nothing.
+    finger(&mut window, TouchPhase::Ended, 0, BUTTON);
+    finger(&mut window, TouchPhase::Moved, 7, BUTTON);
+    assert_eq!(heard.count("button clicked"), 1);
+    nothing_is_left(&window);
+}
+
+/// A machine with a mouse of its own: the mouse rests on a row while a finger taps another one. Afterwards the mouse is where it
+/// was, so that its wheel and its buttons work without a move first; and the lift of a finger that scrolled is no click where the
+/// mouse rests.
+///
+/// Mutation: the mouse goes back in the pass that releases the button: the row under it is clicked.
+#[test]
+fn the_mouse_of_the_machine_is_where_it_was_after_a_finger() {
+    let (heard, mut window) = settled_window();
+    let mouse = LogicalPosition {
+        x: OTHER.0,
+        y: OTHER.1,
+    };
+    let put_mouse = |window: &mut HeadlessWindow| {
+        window.snapshot_window_state_baseline("headless.test.mouse");
+        window.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(mouse);
+        window.update_hit_test_at(mouse);
+        let _ = window.process_window_events(0);
+    };
+    put_mouse(&mut window);
+    for (from, to) in [(BUTTON, BUTTON), (OTHER, DAY)] {
+        window.touch(TouchPhase::Began, point(0, from), MouseAfter::GoesBack);
+        for step in [0.25, 0.5, 0.75, 1.0] {
+            let at = (
+                from.0 + (to.0 - from.0) * step,
+                from.1 + (to.1 - from.1) * step,
+            );
+            window.touch(TouchPhase::Moved, point(0, at), MouseAfter::GoesBack);
+        }
+        window.touch(TouchPhase::Ended, point(0, to), MouseAfter::GoesBack);
+        let state = window.common.current_window_state();
+        assert_eq!(
+            state.mouse_state.cursor_position,
+            CursorPosition::InWindow(mouse)
+        );
+        assert!(!state.mouse_state.left_down);
+    }
+    assert_eq!(
+        heard.count("button clicked"),
+        1,
+        "the tap: {:?}",
+        heard.all()
+    );
+    assert_eq!(
+        heard.count("other clicked"),
+        0,
+        "the finger that scrolled, with the mouse on the row where it landed"
+    );
+}
+
+/// The list of the fingers that a test injects goes the same way: a finger that is new lands, one that is gone lifts.
+#[test]
+fn an_injected_finger_taps() {
+    let (heard, mut window) = settled_window();
+    window.inject_touch_points([point(3, BUTTON)]);
+    window.inject_touch_points([]);
+    assert_eq!(heard.count("button clicked"), 1, "{:?}", heard.all());
+    nothing_is_left(&window);
+}
