@@ -2,10 +2,10 @@
 
 ## 1. What AzDrive needs from the server side now
 
-Everything below exists and is exercised by `azctl test e2e` (the AzDrive and metadata-repo profiles)
-and by the client crate `crates/azlin-client` (`azctl test client`). AzDrive links `azlin-client` (or
-copies its 400 lines); it depends only on `azlin-proto`, so the request builder, SigV4 and the credential
-types are the same code the server tests use.
+Everything below exists and is exercised by `azctl test e2e` (the AzDrive and metadata-repo profiles).
+The names in the last column are those of a small S3 client that this workspace had until December 2026;
+no program used it, AzDrive has its own (`libs/cloud-kit`). The client of the protocol azlin/1 is
+`libs/storage-client`.
 
 | Need | Where | Client call |
 |---|---|---|
@@ -22,12 +22,6 @@ types are the same code the server tests use.
 | Errors a client can act on | `x-azlin-error` (the contract's codes: `unavailable`, `quota_exceeded`, `read_only_unpaid`, `read_only_lockdown`, `credentials_revoked`, ...), `Retry-After` with the transient ones, `x-amz-request-id` | surfaced in the `anyhow` messages; map them to the §13.9 codes |
 | Lockdown and restore (§18.7) | `POST /v1/drives/{id}/lockdown`, `POST /v1/drives/{id}/restore` | not wrapped yet (two JSON POSTs with the drive token) |
 
-Tests: `crates/azlin-client/tests/vm.rs` (signup → put/get/list/delete, CAS with one winner, a 23 MiB
-object through multipart and parallel ranges, failover to a direct node URL, and the iroh round trip)
-run against whatever `azctl dev up` started: processes, or `--vms` for the QEMU nodes. `azctl test
-client [--iroh]` sets the environment and runs them; `cargo run -p azlin-client --example azdrive` is the
-first-run flow in 20 lines.
-
 ## 2. "S3 over iroh"
 
 AzDrive already carries iroh 1.2 (`azul/dll`, `iroh` feature) for AzMeet. The question was whether the
@@ -40,7 +34,7 @@ whose secret key is the node's Ed25519 identity, so its **endpoint id is the nod
 every client already has from the credential refresh's node list; `/admin/status` shows it as `iroh_id`.
 ALPN `azlin/s3/1`. Every bi-directional stream carries one HTTP/1.1 request and its response, the exact
 bytes (SigV4 headers, body) that go over TLS today, served by the same `s3s` service. The client
-(`Transport::Iroh` in `azlin-client`) opens one stream per request with a hyper HTTP/1.1 client on the
+(`libs/cloud-kit/src/transport.rs`) opens one stream per request with a hyper HTTP/1.1 client on the
 stream. Nothing in the S3 layer, in auth, or in the data path changes; a bug in one transport cannot be
 a different bug in the other.
 
@@ -79,26 +73,11 @@ speed: reachability without DNS and certificates, NAT'd nodes (own rack behind a
 machines), connection migration on mobile, and later the device-to-device sync and "reach the data
 through a colleague" features (PLAN D16, D56), which need iroh on the client anyway.
 
-### How to measure
-
-`azctl test client --iroh` runs the round trip. A benchmark is `crates/azlin-client/tests/vm.rs
-big_object_multipart_and_parallel_get` with `Transport::Iroh` versus `Transport::http()` on the same
-23 MiB object; run it against the T640 from a laptop on a good and on a bad (tethered) connection and
-record MB/s and CPU of `azinit s3d` in §9. Add `tc qdisc ... netem loss 2% delay 40ms` on the laptop for
-the lossy case.
-
 ### Status
 
-- Verified: `azctl test client` 4/4 over HTTP and `azctl test client --iroh` 5/5 against a node built
-  with `cargo build -p azinit --features dev,iroh` (`AZLIN_AZINIT=` that binary for `dev up`). The round
-  trip signs the request as usual (the Host header must carry the port, as SigV4 signed it), opens one
-  iroh stream, and the node's S3 service answers.
-- `azlin-client`: `Transport::Iroh` behind the `iroh` feature (iroh 1.3 with `presets::N0`; AzDrive is
-  on 1.2, the API used here is the same: `Endpoint::builder(preset).bind()`, `connect(addr, alpn)`,
-  `open_bi`). A 20 s connect timeout per endpoint attempt.
 - `azinit`: `s3_serve_iroh` behind the `iroh` feature; `/admin/status` reports `iroh_id` (the Ed25519
   identity, hex) and `iroh_addrs` (the bound UDP sockets) so a client on the same network dials
-  directly; `azctl test client --iroh` passes them as `AZLIN_IROH_NODE` / `AZLIN_IROH_ADDR`.
+  directly.
 - Not yet: the binary size and idle CPU with the feature on real hardware (the image binaries build with it,
   below); relay or hole-punched reachability from another network (the default stays n0's public relays: no
   Azlin relay is hosted, owner); CPU and MB/s numbers for §9.

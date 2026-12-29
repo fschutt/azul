@@ -99,7 +99,6 @@ agent.
 | ctl/release.rs:203-207; ctl/overflow.rs:171-175; ctl/fleet.rs:683 | 3 s (dev) / 20 s; 3 s | waits for nodes to see a new bucket | med: shorter than the 30 s production poll | derive from the poll interval | OPEN |
 | ctl/voucher.rs:94-112 | `EUR`, `azlin://voucher/<code>`, A4 | voucher PDF | low/med | `voucher issue --currency` | OPEN |
 | ctl/testing/mod.rs:153-159 | 120 s timeout | the one HTTP client, also for providers, ops, release uploads, verify | med: large uploads on slow links | `AZLIN_HTTP_TIMEOUT_SECS` | OPEN |
-| ctl/mod.rs:1800-1829 | `AZLIN_IROH_ADDR=127.0.0.1:<port>`, no relay | `azctl test client --iroh` | med: the local relay (:3340) is never used | `--iroh-relay` | LEAD (iroh relay) |
 | ctl/testing/gui.rs:28-50, 148 | `../azul/target/{release,debug}/azdrive`, tests in `../azul/apps/azdrive/e2e`, `AZLIN_TOKEN_SERVER` | `azctl test gui` | med: the binary is `AzDrive` (only a case-insensitive file system finds it), the test folder does not exist, and the variable is called `AZLIN_TOKEN_URL` everywhere else | `AZDRIVE`, `--azdrive`, `--tests`; one variable name | FIXED (LEAD): `test gui` runs azul's own suites (`--azul`, `$AZUL_DIR`) with the environment's `AZLIN_TOKEN_URL` |
 
 `azctl test ...` suites (TEST): their timings, ports and keys (`differential` on 9301-9303 with static
@@ -118,7 +117,7 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 | init/config.rs:10-13, 29-55 | fw_cfg `opt/azlin/node.toml`, ESP label `AZLINESP`, `169.254.169.254:80` `GET /latest/user-data` (`METADATA_URL`, `METADATA_PATH`; was one provider's own path) | where node.toml comes from | high for clouds without the EC2-style path (AWS IMDSv2 wants a token header, GCP another path and header) | cmdline `azlin.metadata_url=` (not read by this release) | DESIGN (the EC2-style path, no provider's own) / OPEN for other clouds |
 | init/supervisor.rs `RunAs`, contract/started.rs | uid 1000 for s3d, 1001 for logship; an empty environment and no arguments | s3d and logship under init | none: init hands each program its settings over standard input (`StoreSettings`, `LogSettings`); the level of the log is node.toml's `log_level` | - | FIXED |
 | s3d/store/mod.rs `disk_totals` | the size that `statvfs` says; in process mode node.toml's `[dev] disk_total_bytes` | disk total reported to node_status and placement | none | - | FIXED |
-| s3d/mod.rs:1008-1013; azlin-client/src/lib.rs:21, 274-277 | `iroh::endpoint::presets::N0`, UDP port 7001 (`[iroh] port`, DNS17; was random); ALPN `azlin/s3/1` written twice | S3 over iroh: n0's public relays and discovery | high: the local relay on :3340 cannot be used, VMs need the Internet, ids are published to n0 | node.toml `iroh.relay_url`, `iroh.port`; client `AZLIN_IROH_RELAY` | LEAD |
+| s3d/mod.rs:1008-1013 | `iroh::endpoint::presets::N0`, UDP port 7001 (`[iroh] port`, DNS17; was random); ALPN `azlin/s3/1` written twice | S3 over iroh: n0's public relays and discovery | high: the local relay on :3340 cannot be used, VMs need the Internet, ids are published to n0 | node.toml `iroh.relay_url`, `iroh.port`; client `AZLIN_IROH_RELAY` | LEAD |
 | s3d/status.rs:431 | heartbeat 10 s (dev feature) / 30 s | node_status heartbeat | med: release VM images in the `dev` env (30 s threshold) flap | node.toml `heartbeat_secs` | OPEN |
 | s3d/status.rs:123-126, 239, 321; s3d/s3/auth.rs:58-61 | `/admin/*` open when `admin_token_sha256` is unset; `AZLIN_TEST_HOOKS` turns on fault injection, a wildcard key and CreateBucket in release builds | admin / test hooks | med (security): a node started by hand without a token exposes admin on 0.0.0.0 | require the token; hooks only with the `dev` feature | FIXED (REVIEW-2026-10 F26: without `admin_token_sha256` every admin request is refused, and s3d warns at start) |
 | s3d/upgrade.rs:33-41; s3d/repair.rs:118-129; azlin-proto node_toml.rs `Dev` | `dev.release_pubkeys`, `dev.delete_purge_secs`, ... honoured by release builds | "dev-only" knobs | med (security): node.toml can add trusted signing keys or cut retention below 14 days on a production node | gate the `[dev]` table on the `dev` feature | FIXED 06ec722 / 5c420cb (AZLINSEC17 F27: a release build, its control URL compiled in, drops the whole table at start and logs it; `AZLIN_TEST_HOOKS` likewise only in such dev builds) |
@@ -147,7 +146,7 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 | azctl ctl/providers/adapters/ (the DNS adapter) | a second API base for zones, in the adapter module | a provider whose zones moved to its cloud API | `AZLIN_PROVIDER_API`; the provider's field `api` (`legacy` / `cloud`; was a ctl.toml key) |
 | azctl ctl/providers/adapters/ (the DNS adapter) | `CLOUD_PER_PAGE` 50, `MAX_PAGES` 40 | record listings | code |
 
-## 3. Shared crates (azlin-proto, azlin-client)
+## 3. Shared crates (azlin-proto)
 
 | file:line | value | what it is | risk | config key | status |
 |---|---|---|---|---|---|
@@ -155,9 +154,6 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 | azlin-proto/src/creds.rs:18-21, 105, 110 | 12 h credentials, 30-day epochs, 7-day lead; epoch base 2026-01-01 written twice | credential lifetimes | med: a stack nobody rotates (`azctl` writes the sealed rows) stops accepting credentials after about two epochs | token `temp_lifetime_secs`; automatic rotation | OPEN |
 | azlin-proto/src/control.rs:444-447 | fill target 0.80, warn 0.40, order 0.50, stop 0.85 | capacity policy | low/med | `node_config` | OPEN |
 | azlin-proto/src/paging.rs:16 | 120 s | heartbeat age counted as down | low | Worker `DOWN_SECS` | DESIGN |
-| azlin-client/src/lib.rs:156 vs azlin-token/src/lib.rs:279 | `POST /v1/drives/{id}/refresh`; the server routes `/credentials` | credential refresh | high: every refresh 404s (found by AZCLOUD15) | - (a bug) | FIXED: the client posts to `/v1/drives/{id}/credentials` |
-| azlin-client/src/lib.rs:133-255 | token client 30 s, S3 120 s total, iroh connect 20 s, Host fallback `azlin` | client timeouts | low/med | `TokenServer::with_client` | OPEN |
-| azlin-client/examples/azdrive.rs:10 | `http://127.0.0.1:8081` | the example's token URL | low (argv[1] wins) | `AZLIN_TOKEN_URL`, as tests/vm.rs | OPEN |
 
 ## 4. The token server (azlin-token, native and Worker) and the Workers
 
@@ -211,8 +207,6 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
   FIXED (AZLINSEC17 F28): the trial Worker runs `DEV = "0"`, and the token server turns the dev
   switches off whatever `DEV` / `--dev` says unless its `BASE_URL` is a loopback address
   (`azlin_token::dev_allowed`).
-- **azlin-client**: `refresh()` posted to a route the server does not have (FIXED: `/credentials`);
-  `signup()` uses the dev-only `POST /v1/drives`, so the client only works against dev token servers.
 - **`dev up` message**: waits 600 s for VMs but always prints "NOT healthy after 90 s" (dev.rs:563).
 - **Releases bucket**: gone (2026-10-22); images live in the control database.
 - **Retention interval** is read once at start (repair.rs:200-206) although control.sql says

@@ -17,6 +17,10 @@ name = "azlin_client"
 path = "src/lib.rs"
 
 [dependencies]
+# The form of the small files that this device keeps: the journal of an upload and the newest state seen.
+azlin-cbor = { path = "../cbor" }
+# A signed restore, the one exception of the head guard.
+azlin-chain = { path = "../chain" }
 azlin-content = { path = "../content" }
 azlin-contract = { path = "../contract" }
 azlin-creds = { path = "../creds" }
@@ -25,6 +29,8 @@ azlin-known = { path = "../known" }
 # The server proves its key for this one connection.
 azlin-mesh = { path = "../mesh" }
 azlin-regbase = { path = "../regbase" }
+# The ids of a space, of a device and of a restore, and the hash.
+azlin-seams = { path = "../seams" }
 # The newest head that this device has seen.
 azlin-sync-node = { path = "../sync-node" }
 azlin-wire = { path = "../wire" }
@@ -42,3 +48,4 @@ azlin-testroom = { path = "../testroom" }
 # The provider that the apps hand in.
 azlin-tls = { path = "../tls", features = ["quic"] }
 noq = { version = "1.7", default-features = false, features = ["ring"] }
+tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread"] }

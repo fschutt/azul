@@ -116,7 +116,6 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azinit/src/util/logging.rs", 1),
     ("azinit/src/util/safe_fs.rs", 2),
     ("azinit/src/util/sys_raw.rs", 1),
-    ("azlin-client/src/lib.rs", 1),
     ("azlin-proto/src/acme/node.rs", 1), // X-TESTFIX-REST-5: 0 -> 1: `created_at: i64`
     ("azlin-proto/src/acme/order.rs", 5),
     ("azlin-proto/src/admin_doc.rs", 4),
@@ -176,4 +175,4 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-token/src/tax.rs", 3),
     ("azlin-token/src/tiers.rs", 2),
 ];
-pub const WIDER_LEFT: usize = 575;
+pub const WIDER_LEFT: usize = 574;
