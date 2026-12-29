@@ -15,7 +15,7 @@
 //! it (the sign-in of the source strip); its Back button brings the repository back.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -50,7 +50,7 @@ use azul_forge_ui::{
     place::{CopyOpener, Done, ForgeEnv, Job, Place as ForgePlace, Screen, Step},
     place_view::place_dom,
 };
-use azul_storage::keyring::Asking;
+use azul_storage::{keyring::Asking, Drive as _, LocalDrive};
 use azul_storage_azul::azul_transport::AzulTransport;
 
 use crate::{
@@ -497,6 +497,13 @@ fn run_step(
     redraw
 }
 
+/// The file of the working tree in `root` that the forge names `file`. `None`: there is none. The server of the forge chooses the name, so one such as
+/// `../../notes.txt` and one that leads through a link are none.
+fn local_file(root: &Path, file: &str) -> Option<PathBuf> {
+    LocalDrive::without_manifest(root).contained().head(file).ok()?;
+    Some(root.join(file))
+}
+
 /// An action the place leaves to the window: what AzDrive can do with it. Whether the window is built again.
 ///
 /// A file of the repository opens from the working tree when it is there; the clone address goes to the clipboard
@@ -513,8 +520,7 @@ fn outward(s: &mut DriveState, info: &mut CallbackInfo, app: &RefAny, action: Fo
     };
     match action {
         ForgeAction::OpenFile(file) => {
-            let local = s.forge.root.as_ref().map(|root| root.join(&file));
-            match local.filter(|p| p.is_file()) {
+            match s.forge.root.as_ref().and_then(|root| local_file(root, &file)) {
                 Some(local) => say_opened(s, &local.to_string_lossy(), azul_appkit::files::open_file(&local)),
                 None => ui_command_bar::say(
                     s,
