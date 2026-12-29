@@ -405,11 +405,9 @@ pub fn share_out(s: &AppState, info: &mut CallbackInfo, key: &str) -> String {
     azul_appkit::share::share_out(info, &path, key)
 }
 
-/// The file name of an export of `title` with `ext`: the title with what a
-/// file system refuses replaced (azlin-storage's one sanitizer).
+/// The file name of an export of `title` with `ext`.
 fn export_name(title: &str, ext: &str) -> String {
-    azul_storage::key::safe_file_name(&format!("{}.{ext}", title.replace('/', "-")))
-        .unwrap_or_else(|| format!("presentation.{ext}"))
+    azul_storage::file_name::FileName::of_title(title, "presentation", ext).into()
 }
 
 /// The DOM node with the id attribute `id` in the window's DOM.

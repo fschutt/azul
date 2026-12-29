@@ -9,7 +9,7 @@
 //! calls these from an azul `Thread`, never from a callback.
 
 use azul_appkit::safe_write::{Landed, Mark, Seen, Was};
-use azul_storage::{Drive, DriveError};
+use azul_storage::{file_name::FileName, Drive, DriveError};
 use serde::{Deserialize, Serialize};
 
 /// The folder of the workbooks under the data root.
@@ -302,8 +302,8 @@ pub fn list(drive: &dyn Drive) -> Result<Vec<(String, Sidecar)>, DriveError> {
 /// the data tree, through the drive, like every durable file (user ruling
 /// 2026-10-02: no direct writes, the later S3 sync only diffs the tree).
 #[must_use]
-pub fn export_key(name: &str, ext: &str) -> String {
-    format!("{DIR}/exports/{name}.{ext}")
+pub fn export_key(title: &str, ext: &str) -> String {
+    format!("{DIR}/exports/{}", FileName::of_title(title, "workbook", ext))
 }
 
 /// A key as the user reads it: the file on disk for a local drive, else the
@@ -386,6 +386,7 @@ mod tests {
     #[test]
     fn an_export_is_a_file_in_the_apps_folder_of_the_data_tree() {
         assert_eq!(export_key("Budget-2027", "csv"), "sheets/exports/Budget-2027.csv");
+        assert_eq!(export_key("Budget 2027 / Q1", "csv"), "sheets/exports/Budget 2027 _ Q1.csv");
         let t = TempDrive::new();
         let key = export_key("x", "pdf");
         assert_eq!(

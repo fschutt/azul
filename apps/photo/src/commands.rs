@@ -10,6 +10,7 @@ use azul_appkit::{
     args::{ModePref, Theme},
     ui as kit,
 };
+use azul_storage::file_name::FileName;
 
 use azul::{
     dialog::FileDialog,
@@ -683,15 +684,10 @@ fn move_active_layer(app: &mut PhotoApp, up: bool) -> Effects {
     }
 }
 
-/// A file name from the document's name.
+/// The file name of an export of the document `name`.
 #[must_use]
-pub fn file_name(name: &str, extension: &str) -> String {
-    let base: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
-        .collect();
-    let base = base.trim();
-    format!("{}.{extension}", if base.is_empty() { "Untitled" } else { base })
+pub fn file_name(name: &str, extension: &str) -> FileName {
+    FileName::of_title(name, "Untitled", extension)
 }
 
 /// Export the flattened image into the data tree, beside the document
@@ -700,7 +696,7 @@ fn export(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo) {
     let file = file_name(&app.s.name, app.export_format.extension());
     let (width, height, rgba) = app.s.engine.flatten_rgba();
     app.busy += 1;
-    app.status(azul_appkit::l10n::t_args("azphoto-exporting", &[("file", azul_appkit::l10n::Arg::from(&file))]));
+    app.status(azul_appkit::l10n::t_args("azphoto-exporting", &[("file", azul_appkit::l10n::Arg::from(file.as_str()))]));
     jobs::spawn(info, app_ref, Job::Export {
         drive: app.drive.clone(),
         uuid: app.s.uuid.clone(),

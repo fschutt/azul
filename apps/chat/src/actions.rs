@@ -23,6 +23,7 @@ use azul_room_core::{
     entry::{place, Attachment, Entry},
     posting::WayOut,
 };
+use azul_storage::file_name::FileName;
 
 use crate::{
     attach, backup_run, ids,
@@ -1322,7 +1323,8 @@ fn open_file(s: &mut ChatApp, app: &RefAny, file: &Attachment) {
         s.notice = t("azchat-file-not-sent");
         return;
     };
-    azul_appkit::share::save_as(app, attach::save_name(&file.name).as_str(), "", bytes, |app, info, answer| match answer.sentence() {
+    let name = FileName::received(&file.name, "file");
+    azul_appkit::share::save_received(app, "AzChat", &name, "", bytes, |app, info, answer| match answer.sentence() {
         Some(said) => ui::with_app(app, info, |s, _info, _| s.notice = said),
         None => Update::DoNothing,
     });

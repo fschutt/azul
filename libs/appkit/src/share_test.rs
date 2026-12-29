@@ -91,3 +91,14 @@ fn a_cancel_and_a_copy_that_was_not_written_are_two_answers() {
     // something else than the dialog's answer is no cancel
     assert!(matches!(copy_answer(RefAny::new(1_u8)), CopyAnswer::Failed(_)));
 }
+
+#[test]
+fn an_attachment_that_is_a_program_is_saved_with_the_mark() {
+    let folder = azul_storage::testing::TempDir::new("kit-received");
+    let name = FileName::whole("invoice.pdf.exe", "file");
+    let writing = |place: PathBuf| Writing { place, program: "AzMail", bytes: b"MZ".to_vec() };
+    let place = folder.path().join(&name);
+    assert_eq!(write_marked(&writing(place.clone())), CopyAnswer::Saved("invoice.pdf.exe".into()));
+    assert_eq!(quarantine::is_marked(&place), quarantine::supported());
+    assert!(matches!(write_marked(&writing(folder.path().join("gone").join(&name))), CopyAnswer::Failed(_)));
+}

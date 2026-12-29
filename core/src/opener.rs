@@ -9,7 +9,7 @@
 //! - [`open_settings`] is for a settings page of the system. Its address is written in our source, so it is `&'static str`.
 //!
 //! This crate checks. The function that asks the system is in the dll (`desktop/extra/opener`), which installs it here at the start
-//! of the app ([`install`]): Launch Services on a Mac, `ShellExecuteW` on Windows, `xdg-open` on Linux, the shell of a phone. The
+//! of the app ([`install`]): `NSWorkspace` on a Mac, `ShellExecuteW` on Windows, `xdg-open` on Linux, the shell of a phone. The
 //! target is one value for all of them and passes through no command line of a shell.
 
 use alloc::string::{String, ToString};

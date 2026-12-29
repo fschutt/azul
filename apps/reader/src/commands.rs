@@ -26,6 +26,7 @@ use azul_appkit::{
     share,
     ui as kit, FileJob,
 };
+use azul_storage::file_name::FileName;
 
 use crate::{
     app::{AppState, Command, CommandRef, OpenBook, Pane, Screen, Target},
@@ -282,11 +283,8 @@ fn print_chapter(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     let (Some(open), Some(chapter)) = (st.open.as_ref(), st.chapter.as_ref()) else {
         return;
     };
-    let name = format!(
-        "{} - {}.pdf",
-        library::safe_file_stem(&open.info.title),
-        library::safe_file_stem(&open.book.chapter_title(chapter.chapter))
-    );
+    let title = format!("{} - {}", open.info.title, open.book.chapter_title(chapter.chapter));
+    let name = FileName::of_title(&title, "book", "pdf");
     let page = Dom::create_body()
         .with_css(format!(
             "margin: 0px; padding: {PRINT_MARGIN}px; background: #ffffff; color: #1a1a1a;"
@@ -304,7 +302,7 @@ fn print_chapter(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     st.notice = if bytes.is_empty() {
         t("azreader-pdf-failed")
     } else {
-        export_file(st, app, info, &name, "application/pdf", bytes)
+        export_file(st, app, info, name.as_str(), "application/pdf", bytes)
     };
 }
 

@@ -71,6 +71,8 @@ pub mod durable;
 /// A reason at every verb that destroys: [`Drive::delete_for`] and its two siblings take a
 /// [`erase::Why`], made of a witness only the owner of the evidence can make.
 pub mod erase;
+/// The name of a file, made of a text that a person typed or that somebody sent.
+pub mod file_name;
 /// What one drive leaves on a device: the keyring entries' names, the evidence a secret needs
 /// before it is erased, and the removal that takes it all off.
 pub mod footprint;

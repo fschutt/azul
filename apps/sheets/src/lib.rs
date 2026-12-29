@@ -129,7 +129,7 @@ use azul_appkit::{
     shell,
     ui as kit, AboutInfo, Shortcut,
 };
-use azul_storage::{local::LocalDrive, Drive};
+use azul_storage::{file_name::FileName, local::LocalDrive, Drive};
 
 pub use crate::args::Args;
 use crate::{
@@ -989,22 +989,6 @@ struct ReplyMsg {
     posted: Option<Posted>,
     /// The file id of the workbook the reply is for.
     book: String,
-}
-
-/// A name usable as a file name: letters, digits, '-' and '_'; the rest
-/// becomes '-'.
-#[must_use]
-pub fn safe_name(title: &str) -> String {
-    let s: String = title
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-        .collect();
-    let s = s.trim_matches('-').to_string();
-    if s.is_empty() {
-        String::from("workbook")
-    } else {
-        s
-    }
 }
 
 /// A worker's failure `key` with its `$why` (the error's own words), for the UI thread to say.
@@ -4042,13 +4026,13 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         Action::ExportCsv => {
             let post = Post::Csv {
                 drive: Arc::clone(&s.drive),
-                name: safe_name(without_mark(&s.doc.title)),
+                name: without_mark(&s.doc.title).to_string(),
             };
             send(info, app, s, Command::ExportCsv { sheet }, Pending::Exported, post);
         }
         Action::ExportPdf => export_pdf(info, app, s),
         Action::SaveCopyFile => {
-            let name = format!("{}.xlsx", safe_name(without_mark(&s.doc.title)));
+            let name = FileName::of_title(without_mark(&s.doc.title), "workbook", "xlsx").into();
             send(info, app, s, Command::Save, Pending::Copy(name), Post::None);
         }
     }
@@ -4154,7 +4138,7 @@ fn pdf_of_table(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, table: 
         &s.board,
         Job::Write {
             drive: Arc::clone(&s.drive),
-            key: storage::export_key(&safe_name(without_mark(&s.doc.title)), "pdf"),
+            key: storage::export_key(without_mark(&s.doc.title), "pdf"),
             bytes,
         },
     );
@@ -4193,7 +4177,7 @@ fn export_chart_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
         &s.board,
         Job::Write {
             drive: Arc::clone(&s.drive),
-            key: storage::export_key(&format!("{}-chart", safe_name(without_mark(&s.doc.title))), "pdf"),
+            key: storage::export_key(&format!("{}-chart", FileName::whole(without_mark(&s.doc.title), "workbook")), "pdf"),
             bytes,
         },
     );
@@ -5192,8 +5176,6 @@ mod tests {
         assert_eq!(request.rows.first().map(|r| r.0), Some(1));
         assert_eq!(request.selection, vec![CellArea::cell(CellAddr::new(0, 1, 1))]);
         assert!(!s.window_fetched(), "nothing fetched yet");
-        assert_eq!(safe_name("Budget 2027 / Q1"), "Budget-2027---Q1");
-        assert_eq!(safe_name("///"), "workbook");
     }
 
     #[test]
