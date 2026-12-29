@@ -5,7 +5,7 @@
 //! build unit S16, lane W1-S16a).
 //!
 //! NO VERB COMPACTS A LOG (DRIFT X-DELTA-W1S16A-9, the brief's drift 2): the verb table of section 2.5
-//! has `log_append` and `log_read` only. The smallest answer is that `pack_commit` carries
+//! has `log_append` and `log_get` only. The smallest answer is that `pack_commit` carries
 //! `covers_log: (log id, through seq)` and the leader calls [`AppendLog::compact_through`] in the same
 //! batch; the verb table's change is S5's (X-D-03). The leader makes a [`PackCovers`] from the
 //! `pack_commit` it has applied, and compaction needs it: records are dropped only up to what a

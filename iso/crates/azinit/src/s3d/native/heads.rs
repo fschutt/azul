@@ -1,4 +1,4 @@
-//! The head of a space: `head_get` and `head_cas`.
+//! The head of a space: `head_get` and `head_set`.
 //!
 //! The head says which files a space has. Each new one names the one it was built on, by its number and its hash,
 //! and it counts only when that one is still there. So when two devices change the same space at the same time, one
@@ -11,7 +11,7 @@ use azlin_wire::bad::Bad;
 use azlin_wire::ids::{HeadHash, HeadNumber};
 use azlin_wire::limits::HEAD_MOST;
 use azlin_wire::verbs::{
-    Expected, HeadCas, HeadCasAnswer, HeadGet, HeadGetAnswer, HeadNow, Newest, Seen,
+    Expected, HeadGet, HeadGetAnswer, HeadNow, HeadSet, HeadSetAnswer, Newest, Seen,
 };
 use bytes::Bytes;
 
@@ -106,10 +106,10 @@ impl<S: Store> Inner<S> {
         })
     }
 
-    pub(super) async fn head_cas(
+    pub(super) async fn head_set(
         &self,
         guest: &Guest,
-        ask: HeadCas,
+        ask: HeadSet,
         body: &mut impl Body,
     ) -> Result<Reply<S>, Refused> {
         let entered = self.enter(guest, &ask.space, Need::Write, Moves::Little)?;
@@ -163,7 +163,7 @@ impl<S: Store> Inner<S> {
             },
         };
         let Version { time, .. } = version;
-        Reply::header(HeadCasAnswer {
+        Reply::header(HeadSetAnswer {
             number,
             hash: value.hash(),
             restores: RESTORES,

@@ -16,8 +16,8 @@ use azlin_wire::{
     refuse::{Forbidden, Missing, Refusal, RetryAfter, WhyForbidden, WhyWait},
     values::{Count, List, ReadBytes, ReadLength},
     verbs::{
-        After, Delete, DeleteBody, Deleted, Deletions, HowMuch, Listed, ObjectClass, ObjectGet,
-        ObjectList, Objects, Ping, PingAnswer, Refresh, Rest, Wanted,
+        After, Deleted, Deletions, HowMuch, Listed, ObjectClass, ObjectDelete, ObjectDeleteBody,
+        ObjectGet, ObjectList, Objects, Ping, PingAnswer, Rest, SessionRefresh, Wanted,
     },
 };
 use azul_crypto::rng::OsRng;
@@ -212,7 +212,7 @@ impl Client {
         if names.is_empty() {
             return Ok(Vec::new());
         }
-        let question = DeleteBody {
+        let question = ObjectDeleteBody {
             names: List::<ObjectName, 1, NAMES_MOST>::new(names).ok_or_else(unwritable)?,
         };
         let body = Bytes::from(question.encode().map_err(|_| unwritable())?);
@@ -224,7 +224,7 @@ impl Client {
                     self.forget(space, *id).await?;
                 }
             }
-            let make = |_| Ok(Delete { space });
+            let make = |_| Ok(ObjectDelete { space });
             let answer = self.ask(make, body, Deletions::MOST, Whom::Leader).await;
             let answer = answer.map_err(Unanswered::into_not_done)?;
             let odd = |_| NotDone::Unknown(Lost::Odd);
@@ -303,7 +303,7 @@ impl Client {
                     .map_err(|_| NotDone::Stopped)?
                     .map_err(NotDone::NoNode)?;
                 let body = Bytes::copy_from_slice(&body);
-                let sending = Sending::new(Refresh {}, body).ok_or_else(unwritable)?;
+                let sending = Sending::new(SessionRefresh {}, body).ok_or_else(unwritable)?;
                 let answered = link.ask(&sending, self.limits.answer).await;
                 link.close();
                 last = match answered {

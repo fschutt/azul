@@ -1,6 +1,6 @@
 //! The first look at a header: does it have the shape that the verb asks for? Nothing is copied and no memory is taken here.
 //!
-//! Example: a `delete` whose list says "4 billion names" is refused at the number, and a `pack_put` with a key that nobody knows is refused at
+//! Example: an `object_delete` whose list says "4 billion names" is refused at the number, and a `pack_put` with a key that nobody knows is refused at
 //! the key. [`azlin_cbor`] reads the header afterwards, so what it takes memory for was allowed by this look.
 //!
 //! The rules of the one spelling (the shortest numbers, keys that rise, nothing after the end) are checked here as far as the look goes past

@@ -17,9 +17,9 @@ const CHUNK: u64 = 4 << 20;
 async fn delete(bed: &Bed, guest: &Guest, names: &[&ObjectName]) -> Vec<Deleted> {
     let names = names.iter().map(|name| (*name).clone()).collect();
     let names = List::new(names).unwrap();
-    let body = DeleteBody { names }.encode().unwrap();
-    let got = bed.ask(guest, Delete { space: HERS }, &body).await;
-    got.done::<DeleteAnswer>();
+    let body = ObjectDeleteBody { names }.encode().unwrap();
+    let got = bed.ask(guest, ObjectDelete { space: HERS }, &body).await;
+    got.done::<ObjectDeleteAnswer>();
     Deletions::decode(&got.body).unwrap().outcomes.into_vec()
 }
 

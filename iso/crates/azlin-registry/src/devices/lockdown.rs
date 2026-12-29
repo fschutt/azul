@@ -1,4 +1,4 @@
-//! "Lock down from this device" (planning/architecture.md section 2.5 verb `lockdown`; section 5.3
+//! "Lock down from this device" (planning/architecture.md section 2.5 verb `account_lockdown`; section 5.3
 //! `reg_device`, `reg_family`, `reg_revocation`; section 5.13 events `revoked`; section 2.4 "a
 //! stolen credential stops at revocation"; build unit S9, lane W1-S9c).
 //!

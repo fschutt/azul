@@ -34,22 +34,22 @@ struct Row {
 fn all_kinds() -> [ReadKind; 8] {
     let kinds = [
         ReadKind::ObjectGet,
-        ReadKind::Locate,
+        ReadKind::ObjectLocate,
         ReadKind::HeadGet,
-        ReadKind::HeadHistory,
-        ReadKind::LogRead,
-        ReadKind::Verify,
+        ReadKind::HeadList,
+        ReadKind::LogGet,
+        ReadKind::ObjectVerify,
         ReadKind::RegistryCheck,
         ReadKind::Write,
     ];
     for kind in kinds {
         match kind {
             ReadKind::ObjectGet
-            | ReadKind::Locate
+            | ReadKind::ObjectLocate
             | ReadKind::HeadGet
-            | ReadKind::HeadHistory
-            | ReadKind::LogRead
-            | ReadKind::Verify
+            | ReadKind::HeadList
+            | ReadKind::LogGet
+            | ReadKind::ObjectVerify
             | ReadKind::RegistryCheck
             | ReadKind::Write => {}
         }
@@ -65,7 +65,7 @@ fn table() -> Vec<Row> {
     // unless the client's index or its own heartbeat proves absence
     const ABSENT_PROVED: Cells = [R, N, N, P, N, P, G, N, N, P, N, P];
     const ABSENT_DEAF: Cells = [R, N, N, P, N, P, G, N, G, P, N, P];
-    // `verify`: durability evidence, only the leader's; no majority, nobody to ask: possibly stale
+    // `object_verify`: durability evidence, only the leader's; no majority, nobody to ask: possibly stale
     const VERIFY_ROW: Cells = [S, S, S, P, P, P, L, L, L, P, P, P];
     const VERIFY_ABSENT: Cells = [R, N, N, P, P, P, L, L, L, P, P, P];
     // the access check: never without a majority; a replica only when current and not behind the client's commit
@@ -77,10 +77,10 @@ fn table() -> Vec<Row> {
     let mut rows = Vec::new();
     for kind in [
         ReadKind::ObjectGet,
-        ReadKind::Locate,
+        ReadKind::ObjectLocate,
         ReadKind::HeadGet,
-        ReadKind::HeadHistory,
-        ReadKind::LogRead,
+        ReadKind::HeadList,
+        ReadKind::LogGet,
     ] {
         rows.push(Row {
             kind,
@@ -96,13 +96,13 @@ fn table() -> Vec<Row> {
         });
     }
     rows.push(Row {
-        kind: ReadKind::Verify,
+        kind: ReadKind::ObjectVerify,
         found: Found::Row,
         proved: VERIFY_ROW,
         deaf: VERIFY_ROW,
     });
     rows.push(Row {
-        kind: ReadKind::Verify,
+        kind: ReadKind::ObjectVerify,
         found: Found::Absent,
         proved: VERIFY_ABSENT,
         deaf: VERIFY_ABSENT,

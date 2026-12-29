@@ -15,10 +15,10 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
 
-    rows.ask(AuditConfig {});
-    rows.answer::<AuditConfig>(
+    rows.ask(AuditGet {});
+    rows.answer::<AuditGet>(
         "",
-        &AuditConfigAnswer {
+        &AuditGetAnswer {
             level: AuditLevel::AccessFull,
             place: Setting::Is(AuditPlace {
                 space: space(),
@@ -27,13 +27,13 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
 
-    rows.ask(IsMember {
+    rows.ask(MemberGet {
         member: member(),
         group: group(),
     });
-    rows.answer::<IsMember>(
+    rows.answer::<MemberGet>(
         "",
-        &IsMemberAnswer {
+        &MemberGetAnswer {
             membership: Membership::Yes {
                 until: Setting::Is(time(NOW)),
             },

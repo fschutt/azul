@@ -21,7 +21,7 @@ use azlin_wire::{
     ids::{ObjectVersion, RepositoryName, UploadId},
     refuse::{Conflict, Lost as LostTo, Missing, Refusal},
     values::{ObjectLength, ReadBytes},
-    verbs::{Cancel, Condition, Covers, HowMuch, ObjectGet, PackCommit, PackPut},
+    verbs::{Condition, Covers, HowMuch, ObjectGet, PackCancel, PackCommit, PackPut},
 };
 use bytes::Bytes;
 
@@ -209,7 +209,7 @@ impl Client {
                 ..
             }) = self.note(space, pack).await?
             {
-                let make = |_| Ok(Cancel { upload });
+                let make = |_| Ok(PackCancel { upload });
                 let answer = self.ask(make, Bytes::new(), 0, Whom::Only(node)).await;
                 match answer {
                     Ok(_) | Err(Unanswered::Refused(Refusal::NotFound(_), _)) => {}

@@ -1,4 +1,4 @@
-//! The head of a space, the one value that says which files it has now, and how long the old ones stay: `head_get`, `head_cas`, `head_history`,
+//! The head of a space, the one value that says which files it has now, and how long the old ones stay: `head_get`, `head_set`, `head_list`,
 //! `restore_as_of`, `retention_set`.
 
 use azlin_contract::native::Verb;
@@ -94,7 +94,7 @@ impl Answer for HeadGetAnswer {
     }
 }
 
-// ---- head_cas ----
+// ---- head_set ----
 
 choice! {
     /// The head that a device built the new one on.
@@ -108,7 +108,7 @@ choice! {
 header! {
     /// Puts a new head in the place of the expected one. The body is the new head. When another device was faster, the answer is `conflict` with the
     /// head that is there ([`crate::refuse::Lost::Head`]).
-    HeadCas {
+    HeadSet {
         1 must space: SpaceId,
         2 must expected: Expected,
         /// The key with which the new entry of the log is sealed. The node cannot read it there. It refuses an old one with
@@ -119,7 +119,7 @@ header! {
 
 header! {
     /// The number and the hash under which the new head stands now.
-    HeadCasAnswer {
+    HeadSetAnswer {
         1 must number: HeadNumber,
         2 must hash: HeadHash,
         /// The newest restore of this space, as in [`HeadNow`].
@@ -128,22 +128,22 @@ header! {
     }
 }
 
-impl Ask for HeadCas {
-    const VERB: Verb = Verb::HeadCas;
-    type Answer = HeadCasAnswer;
+impl Ask for HeadSet {
+    const VERB: Verb = Verb::HeadSet;
+    type Answer = HeadSetAnswer;
 
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(HEAD_MOST)
     }
 }
 
-impl Answer for HeadCasAnswer {}
+impl Answer for HeadSetAnswer {}
 
-// ---- head_history ----
+// ---- head_list ----
 
 header! {
-    /// Asks for the older heads of a space. Whoever lost the answer to his `head_cas` looks here whether it happened.
-    HeadHistory {
+    /// Asks for the older heads of a space. Whoever lost the answer to his `head_set` looks here whether it happened.
+    HeadList {
         1 must space: SpaceId,
         /// The first one that he wants. When the node has deleted it already, the answer begins with the oldest that is there.
         2 must from: HeadNumber,
@@ -163,7 +163,7 @@ choice! {
 
 header! {
     /// The body is a [`Heads`].
-    HeadHistoryAnswer {
+    HeadListAnswer {
         1 must kept: KeptHeads,
         2 must rest: Rest,
     }
@@ -196,18 +196,18 @@ header! {
 }
 
 header! {
-    /// The body of the answer to `head_history`: heads in the order of their numbers. A number that is missing between two others was deleted.
+    /// The body of the answer to `head_list`: heads in the order of their numbers. A number that is missing between two others was deleted.
     Heads {
         1 must heads: List<PastHead, 0, HEADS_MOST>,
     }
 }
 
-impl Ask for HeadHistory {
-    const VERB: Verb = Verb::HeadHistory;
-    type Answer = HeadHistoryAnswer;
+impl Ask for HeadList {
+    const VERB: Verb = Verb::HeadList;
+    type Answer = HeadListAnswer;
 }
 
-impl Answer for HeadHistoryAnswer {
+impl Answer for HeadListAnswer {
     fn body(&self) -> BodyLength {
         match self.kept {
             KeptHeads::Never => BodyLength::None,
@@ -235,7 +235,7 @@ header! {
     /// [`SignedRestore`], and the devices take the new head only with it. The files of today are not lost, their heads stay in the history.
     ///
     /// Example: the files of a space are to be again what they were on Thursday, with the head 4. `azctl` reads the entry that this head names out of
-    /// `head_history`, makes a restore with the next number and the one row "the log of this space ends with that entry", and signs it with the key that
+    /// `head_list`, makes a restore with the next number and the one row "the log of this space ends with that entry", and signs it with the key that
     /// signs the map.
     ///
     /// The node takes only signatures of keys that sign the map now, anything else is `bad_request`. Then it looks whether it has the record:
@@ -254,7 +254,7 @@ header! {
     /// number either, because the record has no row for one: the list of the members never goes back with this verb. Otherwise somebody who was
     /// removed would be a member again.
     ///
-    /// An owner who wants yesterday's files back does not need this. His device reads the old value with `head_history` and writes an ordinary new
+    /// An owner who wants yesterday's files back does not need this. His device reads the old value with `head_list` and writes an ordinary new
     /// head.
     RestoreAsOf {
         1 must space: SpaceId,

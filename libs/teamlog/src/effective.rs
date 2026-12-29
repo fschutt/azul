@@ -8,7 +8,7 @@
 //! - A member who is not active is in no group.
 //! - An assertion lists at most [`ASSERTION_GROUPS_MAX`] ids, sorted. When there are more, the direct groups
 //!   and the nearest groups above them stay. A service that gets exactly that many ids does not take the
-//!   list for complete: it asks the `is_member` verb for a group that is not in it.
+//!   list for complete: it asks the `member_get` verb for a group that is not in it.
 //!
 //! Everything here reads the state. Nothing is stored and nothing is hashed.
 
@@ -125,9 +125,9 @@ impl TeamState {
 
     /// Whether the member is in the group at `now`, directly or through nesting.
     ///
-    /// Implements planning/architecture.md section 5.11 (the `is_member` verb).
+    /// Implements planning/architecture.md section 5.11 (the `member_get` verb).
     ///
-    /// Caller: the `is_member` verb, the directory glue.
+    /// Caller: the `member_get` verb, the directory glue.
     pub fn is_effective_member(&self, member: &MemberId, group: &GroupId, now: Stamp) -> bool {
         self.ranked_groups(member, now).contains_key(group)
     }

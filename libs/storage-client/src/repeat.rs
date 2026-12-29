@@ -7,7 +7,7 @@
 //! |---|---|
 //! | no connection | another node, or the same after a wait |
 //! | no answer, and a repeat does no harm | another node |
-//! | no answer to `head_cas`, `log_append`, `team_log_append` | the caller first reads whether it was done |
+//! | no answer to `head_set`, `log_append`, `team_log_append` | the caller first reads whether it was done |
 //! | `overloaded`, `lagging` | another node, or the leader |
 //! | `retry_after`, `not_ready` | the same after the wait that the node names |
 //! | `retry_after` because the node itself has to wait | it may have been done: as for no answer |

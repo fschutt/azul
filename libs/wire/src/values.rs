@@ -90,9 +90,9 @@ amount! {
     Amount = 0, u64::MAX;
     /// How many documents follow behind a header.
     Rows = 0, NAMES_MOST as u64;
-    /// The heads that somebody wants in one answer to `head_history`.
+    /// The heads that somebody wants in one answer to `head_list`.
     HeadCount = 1, HEADS_MOST as u64;
-    /// The records that somebody wants in one answer to `log_read`.
+    /// The records that somebody wants in one answer to `log_get`.
     RecordCount = 1, RECORDS_MOST as u64;
     /// The entries of a signed log that somebody wants in one answer.
     EntryCount = 1, ENTRIES_MOST as u64;

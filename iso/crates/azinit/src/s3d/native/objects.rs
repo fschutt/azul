@@ -1,4 +1,4 @@
-//! Objects that are there: `object_get`, `delete`, `object_list`.
+//! Objects that are there: `object_get`, `object_delete`, `object_list`.
 
 use azlin_proto::raft::{ListEntry, ObjectMeta, RaftRequest, RaftResponse};
 use azlin_wire::head::Header;
@@ -6,8 +6,9 @@ use azlin_wire::ids::ObjectName;
 use azlin_wire::refuse::Missing;
 use azlin_wire::values::{List, ObjectLength, ReadBytes, ReadLength, WhyNotKnown};
 use azlin_wire::verbs::{
-    After, Delete, DeleteAnswer, DeleteBody, Deleted, Deletions, Held, HowMuch, Listed, ObjectGet,
-    ObjectGetAnswer, ObjectList, ObjectListAnswer, Objects, Rest, Wanted,
+    After, Deleted, Deletions, Held, HowMuch, Listed, ObjectDelete, ObjectDeleteAnswer,
+    ObjectDeleteBody, ObjectGet, ObjectGetAnswer, ObjectList, ObjectListAnswer, Objects, Rest,
+    Wanted,
 };
 use bytes::Bytes;
 use futures::StreamExt;
@@ -24,7 +25,7 @@ use super::store::{Moves, Store, Way};
 use super::verbs::Inner;
 use crate::s3d::NodeError;
 
-/// How many objects of one `delete` go to the metadata group at the same time.
+/// How many objects of one `object_delete` go to the metadata group at the same time.
 const AT_A_TIME: usize = 16;
 
 impl<S: Store> Inner<S> {
@@ -92,13 +93,13 @@ impl<S: Store> Inner<S> {
     pub(super) async fn delete(
         &self,
         guest: &Guest,
-        ask: Delete,
+        ask: ObjectDelete,
         body: &mut impl Body,
     ) -> Result<Reply<S>, Refused> {
         let entered = self.enter(guest, &ask.space, Need::Write, Moves::Little)?;
         entered.account.may_delete()?;
-        let body = whole(body, DeleteBody::MOST).await?;
-        let names = DeleteBody::decode(&body)?.names;
+        let body = whole(body, ObjectDeleteBody::MOST).await?;
+        let names = ObjectDeleteBody::decode(&body)?.names;
         let account = entered.who.account;
         let outcomes: Vec<Deleted> = match entered.account.deletes_from() {
             Some(time) => {
@@ -125,7 +126,7 @@ impl<S: Store> Inner<S> {
         let outcomes = List::new(outcomes).ok_or(Refused::NotReadable)?;
         let told = Deletions { outcomes }.encode();
         let told = told.map_err(|why| ours("the outcome of a delete", &why))?;
-        Reply::bytes(DeleteAnswer {}, Bytes::from(told))
+        Reply::bytes(ObjectDeleteAnswer {}, Bytes::from(told))
     }
 
     async fn delete_one(&self, place: Place) -> Deleted {

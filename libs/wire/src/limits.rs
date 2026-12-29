@@ -27,7 +27,7 @@ pub const TREE_ROWS_MOST: u64 = MAX_LEAVES.0;
 /// The most hashes in the proof of one row.
 pub const TREE_PATH_MOST: u32 = MAX_PROOF_HASHES as u32;
 
-/// The most names in one `delete`, and the most entries in one answer to `object_list`.
+/// The most names in one `object_delete`, and the most entries in one answer to `object_list`.
 pub const NAMES_MOST: u32 = 1000;
 
 /// The most bytes of the name of an object of the repository, `log/00000000000000a7-3f9c`.
@@ -44,9 +44,9 @@ pub const PUBLIC_KEY_MOST: u32 = 4 * KIB;
 /// A set of signatures. In suite 3 it has 4,765 bytes.
 pub const SIGNATURES_MOST: u32 = 7 * KIB;
 
-/// The most bytes of the question of `refresh`: who asks, and a token or a set of signatures.
+/// The most bytes of the question of `session_refresh`: who asks, and a token or a set of signatures.
 pub const REFRESH_BODY_MOST: u64 = 8 * KIB as u64;
-/// The most bytes of the answer to `refresh`: a credential with its certificate, the next token, a few words.
+/// The most bytes of the answer to `session_refresh`: a credential with its certificate, the next token, a few words.
 pub const REFRESH_ANSWER_MOST: u64 = 32 * KIB as u64;
 
 /// The most bytes of a signed map, and of the signed list of the seeds.
@@ -97,11 +97,11 @@ pub const SESSION_TOKEN_MOST: u32 = KIB;
 /// The signed receipt for one shard.
 pub const RECEIPT_MOST: u64 = 8 * KIB as u64;
 
-/// The heads in one answer to `head_history`.
+/// The heads in one answer to `head_list`.
 pub const HEADS_MOST: u32 = HISTORY_PAGE_MAX as u32;
 /// The bytes of one record of a log, without its signatures.
 pub const RECORD_MOST: u32 = RECORD_MAX.get() as u32;
-/// The records in one answer to `log_read`.
+/// The records in one answer to `log_get`.
 pub const RECORDS_MOST: u32 = READ_PAGE_MAX as u32;
 /// The bytes of such an answer: the page of `azlin_sync_node`, and what CBOR adds to 256 records.
 pub const RECORDS_BODY_MOST: u64 = READ_PAGE_BYTES.get() + 32 * KIB as u64;

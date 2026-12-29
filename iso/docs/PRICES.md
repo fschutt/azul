@@ -38,8 +38,8 @@ offers it for German payers; a prepaid balance; vouchers and gift cards (anonymo
 
 | Part | Does |
 |---|---|
-| the apps (AzDrive, AzWorkspace) | the shop screen; the prices from the seeds (`prices`); the checkout popover; keep the checkout's secrets with the account's; save receipts and notices as documents in the drive |
-| the metadata group | answers `prices` (the signed price table, the changes, the capacity gate, the signup policy); computes sold quota from the registry; applies submitted entitlements |
+| the apps (AzDrive, AzWorkspace) | the shop screen; the prices from the seeds (`price_list`); the checkout popover; keep the checkout's secrets with the account's; save receipts and notices as documents in the drive |
+| the metadata group | answers `price_list` (the signed price table, the changes, the capacity gate, the signup policy); computes sold quota from the registry; applies submitted entitlements |
 | the payments service (`pay.azlin.io`, native, Azlin's own machine) | the checkout API; the return pages; the card-fields page; the providers' webhooks, with polling as the fallback; holds the provider secrets, the issuer keys and the payments key; signs entitlements and submits them over `azlin/1` (`entitlement_put`); writes `accounts` and `biz` |
 | AzCtl | edits and signs the price table and price changes; the Prices and Finance pages; the books, the returns, ELSTER |
 
@@ -50,7 +50,7 @@ operator key from AzCtl's Keychain and checked against the operator keys the map
 the operator's WireGuard link to the payments machine (a WireGuard peer of AzCtl, never of the storage nodes); there is
 no public admin endpoint on `pay.azlin.io`. `azctl money` and AzCtl's Prices and Finance pages use it.
 
-**Signup policies** (each cluster's, signed in its `node_config`, returned by `prices`): `paid` (prices and the
+**Signup policies** (each cluster's, signed in its `node_config`, returned by `price_list`): `paid` (prices and the
 payments service), `free` (every plan at zero, signed by the metadata group within the operator's free plans), `invite`
 (accounts only by invite, signed in AzCtl). Only `paid` involves anything in this document.
 
@@ -86,7 +86,7 @@ One signed version per change. Each version holds:
 
 | Table | Database | What | Written by | Read by |
 |---|---|---|---|---|
-| `price_versions` | `ctl` | one signed version per row (the table above as JSON, hash, key generation, signature) | `azctl money prices apply` | the metadata group (`prices`), AzCtl |
+| `price_versions` | `ctl` | one signed version per row (the table above as JSON, hash, key generation, signature) | `azctl money prices apply` | the metadata group (`price_list`), AzCtl |
 | `price_changes` | `ctl` | signed moves of a version's existing customers to another version's prices | `azctl money prices schedule` | the metadata group, AzCtl |
 | `quota_usage` | `fleet` | per hour and tier: how many accounts, how many bytes stored | the metadata group's leader, hourly | AzCtl |
 | `capacity_status` | `tele` | one row: the gate, the growth alert, the tiers, refused rows | the metadata group's leader, every 5 minutes | AzCtl, the watcher |
@@ -121,7 +121,7 @@ azctl money prices schedule --from-version 1 --to-version 2 --effective 2027-03-
   cluster's root key (`MAP_ROOT`) and takes the map keys in `map_keys` that this key vouches for. A dev cluster
   (loopback only) takes the root key that the first row names.
 - The payments service never holds the map key, so neither a stolen payments secret nor a write to Turso can change a
-  price. **Without a verified version nothing is sold**, and the `prices` answer says `no_price_table`.
+  price. **Without a verified version nothing is sold**, and the `price_list` answer says `no_price_table`.
 
 ### 2.3 The price view and the capacity gate
 
@@ -143,9 +143,9 @@ azctl money prices schedule --from-version 1 --to-version 2 --effective 2027-03-
 - **The tick** writes `capacity_status` every 5 minutes. The watcher opens `capacity-growth` when sold quota passes
   70 % of the limit (order capacity: on one server, servers 2 and 3), and `tier-closed` as a notice.
 
-### 2.4 `prices`: what the apps receive
+### 2.4 `price_list`: what the apps receive
 
-`prices` (an `azlin/1` verb the seeds answer before sign-in) returns the signed version rows themselves, so the app can
+`price_list` (an `azlin/1` verb the seeds answer before sign-in) returns the signed version rows themselves, so the app can
 check them, plus the computed view:
 
 ```json
@@ -698,7 +698,7 @@ UPI INR, Pix BRL, Korean methods KRW) [stripe-pm-support]. Two ways to get there
 So the registry records each route's currencies and whether the provider converts (`adaptive = true`); `offer()` shows
 a method only if the amount exists in a currency the route takes, natively or by conversion (§12.14).
 
-**The second way exists end to end.** `GET /v1/checkout/options` and `prices` answer in the payer's currency where
+**The second way exists end to end.** `GET /v1/checkout/options` and `price_list` answer in the payer's currency where
 the signed price table has a price in it; a checkout charges that currency through
 every adapter (Stripe's ISK and UGX in its hundredfold unit), and a renewal keeps the currency and price it locked.
 The books keep the charged amount and the euros the provider settled it for (§21.1).

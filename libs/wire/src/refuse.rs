@@ -140,11 +140,11 @@ words! {
         2 Role,
         /// Only the operator of the cluster may ask this.
         3 Operator,
-        /// The answer to `refresh`. The body is an `azlin_creds::RefreshAnswerWire`, and its `reason` says why.
+        /// The answer to `session_refresh`. The body is an `azlin_creds::RefreshAnswerWire`, and its `reason` says why.
         4 Refresh,
         /// The credential or a signature in `hello` does not verify, or it is for another connection.
         5 NotProven,
-        /// The credential ran out. A `refresh` helps.
+        /// The credential ran out. A `session_refresh` helps.
         6 Expired,
         /// The paid period of the account is over. It can be read, and its owner can still delete.
         7 Unpaid,

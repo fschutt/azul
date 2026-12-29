@@ -13,11 +13,11 @@ use core::num::NonZeroU64;
 
 /// The version of a head: positive, one above the head it replaced.
 ///
-/// Implements planning/architecture.md section 5.13 (the CAS register of a space: `head_cas` with the
+/// Implements planning/architecture.md section 5.13 (the CAS register of a space: `head_set` with the
 /// expected version) and section 2.16 (`heads`).
 ///
 /// Caller: `HeadRegister` (every record), `resolve_lost_cas`, `judge` (the device's memory of a
-/// head); the verbs `head_get`, `head_cas` and `head_history` of the node (SYNC-APPLY) and of the
+/// head); the verbs `head_get`, `head_set` and `head_list` of the node (SYNC-APPLY) and of the
 /// client (SYNC-CLIENT).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Version(NonZeroU64);

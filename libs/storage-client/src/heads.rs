@@ -25,7 +25,7 @@ use azlin_sync_node::{HeadValue, Version};
 use azlin_wire::{
     ids::HeadNumber,
     refuse::{Conflict, Lost as LostTo, Refusal as Refused},
-    verbs::{Expected, HeadCas, HeadGet, HeadNow, Newest, Seen},
+    verbs::{Expected, HeadGet, HeadNow, HeadSet, Newest, Seen},
 };
 use azul_crypto::rng::OsRng;
 use bytes::Bytes;
@@ -45,7 +45,7 @@ use crate::{
     restored::NoNotice,
 };
 
-/// What came of one `head_cas`.
+/// What came of one `head_set`.
 enum Sent {
     /// It is the head now.
     Yes(Base),
@@ -346,7 +346,7 @@ impl Client {
     }
 
     /// Sends a new head once. The caller has the turn of the space.
-    async fn head_cas<H: History>(
+    async fn head_set<H: History>(
         &self,
         attempts: &mut Attempts,
         beside: Beside<'_, H>,
@@ -377,7 +377,7 @@ impl Client {
         };
         let key_epoch = mine.entry.body().key_epoch;
         let make = |_| {
-            Ok(HeadCas {
+            Ok(HeadSet {
                 space,
                 expected,
                 key_epoch,
@@ -475,7 +475,7 @@ impl Client {
         let mut attempts = Attempts::new(&self.limits);
         loop {
             let _turn = self.heads.take(space).await;
-            let sent = self.head_cas(&mut attempts, beside, base, &mine).await?;
+            let sent = self.head_set(&mut attempts, beside, base, &mine).await?;
             let (looked, lost) = match sent {
                 Sent::Yes(base) => return Ok(Moved::Yes(base)),
                 Sent::OldKey(now) => return Ok(Moved::OldKey { now }),
@@ -540,7 +540,7 @@ impl Client {
     }
 }
 
-/// What a node says about a `head_cas` that it has done.
+/// What a node says about a `head_set` that it has done.
 struct Landed {
     number: HeadNumber,
     hash: Hash48,

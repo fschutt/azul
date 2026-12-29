@@ -330,7 +330,7 @@ pub enum NoHead {
 /// Implements planning/architecture.md section 5.13 (a head never goes backwards) and section 6.10
 /// V3.
 ///
-/// Caller: the storage client, for the answer "never" to `head_get` and for a `head_cas` that
+/// Caller: the storage client, for the answer "never" to `head_get` and for a `head_set` that
 /// expected a head and found none.
 pub fn judge_none(
     seen: &Seen,

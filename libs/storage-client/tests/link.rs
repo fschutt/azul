@@ -262,7 +262,7 @@ async fn a_new_credential_comes_over_a_connection_without_the_old_one() {
     client.stop().await;
 }
 
-/// The answer to a `refresh` got lost. A second question that overtakes the first one would make the
+/// The answer to a `session_refresh` got lost. A second question that overtakes the first one would make the
 /// storage take this device for a thief, so the client does not ask again by itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_refresh_is_not_repeated() {
@@ -270,9 +270,9 @@ async fn a_lost_refresh_is_not_repeated() {
     let folder = Room::new("client");
     let client = Client::start(settings(&storage, &folder)).await.unwrap();
     client.sign_in(Arc::new(storage.person().clone()));
-    storage.state().fate(Verb::Refresh, Fate::AnswerLost);
+    storage.state().fate(Verb::SessionRefresh, Fate::AnswerLost);
     let why = client.refresh().await.unwrap_err();
     assert!(matches!(why, NotDone::Unknown(_)), "{why:?}");
-    assert_eq!(storage.state().count(Verb::Refresh), 1);
+    assert_eq!(storage.state().count(Verb::SessionRefresh), 1);
     client.stop().await;
 }

@@ -8,7 +8,9 @@ use azlin_known::Read;
 use azlin_regbase::{AccountId, Challenge, DeviceId, Features, MemberId, SpaceId};
 use azlin_wire::ids::MapEpoch;
 use azlin_wire::values::NodeTime;
-use azlin_wire::verbs::{Caller, HasMap, Hello, HelloAnswer, HelloBody, Map, MapAnswer, MapBody};
+use azlin_wire::verbs::{
+    Caller, HasMap, Hello, HelloAnswer, HelloBody, MapBody, MapGet, MapGetAnswer,
+};
 use azlin_wire::verbs::{NodeLimits, NodeSays, PingAnswer};
 use azlin_wire::{head::Header, limits::HELLO_BODY_MOST};
 
@@ -174,7 +176,7 @@ impl<S: Store> Inner<S> {
         })
     }
 
-    pub(super) fn map(&self, guest: &Guest, ask: Map) -> Result<Reply<S>, Refused> {
+    pub(super) fn map(&self, guest: &Guest, ask: MapGet) -> Result<Reply<S>, Refused> {
         let (signed, body) = match guest.session() {
             Some(session) => {
                 self.not_expired(&session)?;
@@ -185,12 +187,12 @@ impl<S: Store> Inner<S> {
         let signed = there(signed)?;
         let epoch = number(&signed)?;
         if ask.has == (HasMap::Epoch { epoch }) {
-            return Reply::header(MapAnswer {
+            return Reply::header(MapGetAnswer {
                 epoch,
                 body: MapBody::Same,
             });
         }
-        Reply::bytes(MapAnswer { epoch, body }, signed.bytes.clone())
+        Reply::bytes(MapGetAnswer { epoch, body }, signed.bytes.clone())
     }
 
     /// The caller of a question that is about no space.

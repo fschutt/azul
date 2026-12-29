@@ -8,8 +8,8 @@ use azlin_wire::refuse::{BadRequest, Conflict, Lost, Refusal, WhyBad};
 use super::super::test_bed::*;
 use super::*;
 
-fn cas(expected: Expected) -> HeadCas {
-    HeadCas {
+fn cas(expected: Expected) -> HeadSet {
+    HeadSet {
         space: HERS,
         expected,
         key_epoch: Epoch::new(1).unwrap(),
@@ -62,7 +62,7 @@ async fn a_head_begins_at_one_and_rises_by_one() {
     let mut expected = Expected::Never;
     for (value, number) in values.into_iter().zip(1..) {
         let got = bed.ask(&alice, cas(expected), value).await;
-        let told = got.done::<HeadCasAnswer>();
+        let told = got.done::<HeadSetAnswer>();
         assert_eq!((told.number.get(), told.hash), (number, hash(value)));
         assert_eq!(told.time.as_secs(), NOW);
         let now = read(&bed, &alice).await;
@@ -74,7 +74,7 @@ async fn a_head_begins_at_one_and_rises_by_one() {
 /// Two devices build on the same head at the same time. RED when the metadata group does not compare the mark: the
 /// later one then takes the place of the other, whose files are gone.
 #[tokio::test]
-async fn of_two_head_cas_exactly_one_wins() {
+async fn of_two_new_heads_exactly_one_wins() {
     let bed = Bed::new();
     let (alice, phone) = (bed.alice().await, bed.alice().await);
     let mut expected = Expected::Never;
@@ -106,7 +106,7 @@ async fn the_number_and_the_hash_both_have_to_be_right() {
     let alice = bed.alice().await;
     let value = b"the head that is there";
     let got = bed.ask(&alice, cas(Expected::Never), value).await;
-    got.done::<HeadCasAnswer>();
+    got.done::<HeadSetAnswer>();
     let before = bed.desk.entries();
     for expected in [
         Expected::Never,
@@ -136,7 +136,7 @@ async fn a_lost_answer_is_looked_up() {
     let alice = bed.alice().await;
     bed.desk.around().fault = Some(Fault::LostAfter("Commit"));
     let got = bed.ask(&alice, cas(Expected::Never), b"one").await;
-    assert_eq!(got.done::<HeadCasAnswer>().number, HeadNumber::FIRST);
+    assert_eq!(got.done::<HeadSetAnswer>().number, HeadNumber::FIRST);
     let now = (at(1, b"one"), b"one".to_vec());
     assert_eq!(read(&bed, &alice).await, now);
 
@@ -146,7 +146,7 @@ async fn a_lost_answer_is_looked_up() {
     assert_eq!(bed.desk.entries().last(), Some(&"SessionAbort"));
     assert_eq!(read(&bed, &alice).await, now);
     let got = bed.ask(&alice, cas(on(1, b"one")), b"two").await;
-    assert_eq!(got.done::<HeadCasAnswer>().number.get(), 2);
+    assert_eq!(got.done::<HeadSetAnswer>().number.get(), 2);
 }
 
 /// RED when a node that cannot read says "nobody has written one yet": the device then begins the space anew.
@@ -155,7 +155,7 @@ async fn a_head_that_cannot_be_read_is_not_never() {
     let bed = Bed::new();
     let alice = bed.alice().await;
     let got = bed.ask(&alice, cas(Expected::Never), b"one").await;
-    got.done::<HeadCasAnswer>();
+    got.done::<HeadSetAnswer>();
     let ask = HeadGet {
         space: HERS,
         newest: Newest::Never,
@@ -195,11 +195,11 @@ async fn each_space_has_a_head_of_its_own() {
     let another = SpaceId::from_bytes([3; 16]);
     let alice = bed.authority.app(ALICE, &[(HERS, all), (another, all)]);
     let alice = bed.guest(&alice).await;
-    let there = HeadCas {
+    let there = HeadSet {
         space: another,
         ..cas(Expected::Never)
     };
     let got = bed.ask(&alice, there, b"over there").await;
-    got.done::<HeadCasAnswer>();
+    got.done::<HeadSetAnswer>();
     assert_eq!(read(&bed, &alice).await, (NEVER, vec![]));
 }

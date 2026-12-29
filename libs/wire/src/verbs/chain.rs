@@ -1,5 +1,5 @@
-//! The two signed logs, the team log of an account and the chain of each space: `team_log_append`, `team_log_get`, `space_create`, `space_rekey`,
-//! `space_history`, `space_chain_get`, `grant_add`, `grant_remove`, and the wrapped keys that go with their entries, `space_keys_get`.
+//! The two signed logs, the team log of an account and the chain of each space: `team_log_append`, `team_log_get`, `space_create`, `space_key_rotate`,
+//! `space_history_set`, `space_chain_get`, `grant_set`, `grant_revoke`, and the wrapped keys that go with their entries, `space_key_get`.
 //!
 //! What an entry says stands in its signed bytes, and `azlin_teamlog` and `azlin_spaces` read them. Nothing of it is said a second time in a
 //! header, because then the two could differ.
@@ -230,7 +230,7 @@ impl Ask for SpaceCreate {
 
 header! {
     /// Gives a space its next key. The body is a [`SpaceChange`] with the entry `space_rekey` and the new key, wrapped to everybody who stays.
-    SpaceRekey {
+    SpaceKeyRotate {
         1 must space: SpaceId,
         /// The head of the space that is the last one with the old key. The node takes the entry only while this is still the head; otherwise it answers
         /// `conflict` with the head that is there, and the device tries again. So no honest change is ever stuck behind the new key, and a change
@@ -239,8 +239,8 @@ header! {
     }
 }
 
-impl Ask for SpaceRekey {
-    const VERB: Verb = Verb::SpaceRekey;
+impl Ask for SpaceKeyRotate {
+    const VERB: Verb = Verb::SpaceKeyRotate;
     type Answer = EntryAdded;
 
     fn body(&self) -> BodyLength {
@@ -251,13 +251,13 @@ impl Ask for SpaceRekey {
 header! {
     /// Says whether somebody who joins gets the older keys of the space. The body is a [`SpaceChange`] with the entry `space_history`. It is a verb of
     /// its own: an app may be allowed to change the key of a space, and nothing else about it.
-    SpaceHistory {
+    SpaceHistorySet {
         1 must space: SpaceId,
     }
 }
 
-impl Ask for SpaceHistory {
-    const VERB: Verb = Verb::SpaceHistory;
+impl Ask for SpaceHistorySet {
+    const VERB: Verb = Verb::SpaceHistorySet;
     type Answer = EntryAdded;
 
     fn body(&self) -> BodyLength {
@@ -268,13 +268,13 @@ impl Ask for SpaceHistory {
 header! {
     /// Lets a person, a group or somebody of another account into a space, or changes what he may do there. The body is a [`SpaceChange`] with the
     /// entry `space_grant` and the key of the space, wrapped to him.
-    GrantAdd {
+    GrantSet {
         1 must space: SpaceId,
     }
 }
 
-impl Ask for GrantAdd {
-    const VERB: Verb = Verb::GrantAdd;
+impl Ask for GrantSet {
+    const VERB: Verb = Verb::GrantSet;
     type Answer = EntryAdded;
 
     fn body(&self) -> BodyLength {
@@ -283,15 +283,15 @@ impl Ask for GrantAdd {
 }
 
 header! {
-    /// Takes a right in a space back. The body is a [`SpaceChange`] with the entry `space_revoke`. A `space_rekey` follows, because the one who left
+    /// Takes a right in a space back. The body is a [`SpaceChange`] with the entry `space_revoke`. A `space_key_rotate` follows, because the one who left
     /// still has the old key.
-    GrantRemove {
+    GrantRevoke {
         1 must space: SpaceId,
     }
 }
 
-impl Ask for GrantRemove {
-    const VERB: Verb = Verb::GrantRemove;
+impl Ask for GrantRevoke {
+    const VERB: Verb = Verb::GrantRevoke;
     type Answer = EntryAdded;
 
     fn body(&self) -> BodyLength {
@@ -314,7 +314,7 @@ impl Ask for SpaceChainGet {
     type Answer = EntriesAnswer;
 }
 
-// ---- space_keys_get ----
+// ---- space_key_get ----
 
 choice! {
     /// Which keys a device wants. It gets those that are wrapped to it, to its owner, or to a group in which he is.
@@ -329,7 +329,7 @@ choice! {
 
 header! {
     /// Asks for wrapped keys.
-    SpaceKeysGet {
+    SpaceKeyGet {
         1 must of: KeysOf,
         /// The oldest key that the device still needs.
         2 must from: Epoch,
@@ -338,7 +338,7 @@ header! {
 
 header! {
     /// The body is a [`WrappedKeys`].
-    SpaceKeysGetAnswer {
+    SpaceKeyGetAnswer {
         /// The key that counts now.
         1 must newest: Epoch,
         /// Whether there are more. The next question begins after the last key of this answer.
@@ -347,18 +347,18 @@ header! {
 }
 
 header! {
-    /// The body of the answer to `space_keys_get`.
+    /// The body of the answer to `space_key_get`.
     WrappedKeys {
         1 must keys: List<WrappedKey, 0, ENVELOPES_MOST>,
     }
 }
 
-impl Ask for SpaceKeysGet {
-    const VERB: Verb = Verb::SpaceKeysGet;
-    type Answer = SpaceKeysGetAnswer;
+impl Ask for SpaceKeyGet {
+    const VERB: Verb = Verb::SpaceKeyGet;
+    type Answer = SpaceKeyGetAnswer;
 }
 
-impl Answer for SpaceKeysGetAnswer {
+impl Answer for SpaceKeyGetAnswer {
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(WrappedKeys::MOST)
     }

@@ -2,7 +2,7 @@
 //! limit, the account's cap, compaction behind a pack proof, bounded reads, the author's signature and
 //! the determinism of the state.
 //!
-//! Implements planning/architecture.md section 5.13 (`log_append`, `log_read`: server-sequenced small
+//! Implements planning/architecture.md section 5.13 (`log_append`, `log_get`: server-sequenced small
 //! sealed records, compacted by clients into packs; every record carries `author_device` and a
 //! signature; uncompacted bytes are capped per account), section 2.5 (limits) and section 2.16
 //! (`logs`).

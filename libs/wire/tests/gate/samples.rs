@@ -364,28 +364,28 @@ fn session(rows: &mut Rows) {
         },
     );
 
-    rows.ask(Map { has: HasMap::Never });
-    rows.answer::<Map>(
+    rows.ask(MapGet { has: HasMap::Never });
+    rows.answer::<MapGet>(
         "",
-        &MapAnswer {
+        &MapGetAnswer {
             epoch: MapEpoch::new(25).unwrap(),
             body: MapBody::Seeds,
         },
     );
 
-    rows.ask(Prices {});
-    rows.answer::<Prices>(
+    rows.ask(PriceList {});
+    rows.answer::<PriceList>(
         "",
-        &PricesAnswer {
+        &PriceListAnswer {
             sign_up: SignUp::Paid,
-            list: PriceList::Signed {
+            list: PriceTable::Signed {
                 number: PricesNumber::new(12).unwrap(),
             },
         },
     );
 
-    rows.ask(Refresh {});
-    rows.answer::<Refresh>("", &RefreshAnswer {});
+    rows.ask(SessionRefresh {});
+    rows.answer::<SessionRefresh>("", &SessionRefreshAnswer {});
 }
 
 fn data(rows: &mut Rows) {
@@ -445,17 +445,17 @@ fn data(rows: &mut Rows) {
     );
     rows.add("object_get", "body of the answer for a restore", &restore());
 
-    rows.ask(Delete { space: space() });
+    rows.ask(ObjectDelete { space: space() });
     rows.add(
-        "delete",
+        "object_delete",
         "body",
-        &DeleteBody {
+        &ObjectDeleteBody {
             names: List::new(vec![ObjectName::Pack { id }, repository("log/a7-3f9c")]).unwrap(),
         },
     );
-    rows.answer::<Delete>("", &DeleteAnswer {});
+    rows.answer::<ObjectDelete>("", &ObjectDeleteAnswer {});
     rows.add(
-        "delete",
+        "object_delete",
         "body of the answer",
         &Deletions {
             outcomes: List::new(vec![
@@ -477,10 +477,10 @@ fn data(rows: &mut Rows) {
         },
     );
 
-    rows.ask(Cancel { upload: upload() });
-    rows.answer::<Cancel>(
+    rows.ask(PackCancel { upload: upload() });
+    rows.answer::<PackCancel>(
         "",
-        &CancelAnswer {
+        &PackCancelAnswer {
             outcome: Cancelled::Committed,
         },
     );
@@ -533,7 +533,7 @@ fn spaces(rows: &mut Rows) {
         },
     );
 
-    rows.ask(HeadCas {
+    rows.ask(HeadSet {
         space: space(),
         expected: Expected::Head {
             number: HeadNumber::new(6).unwrap(),
@@ -541,9 +541,9 @@ fn spaces(rows: &mut Rows) {
         },
         key_epoch: Epoch::new(3).unwrap(),
     });
-    rows.answer::<HeadCas>(
+    rows.answer::<HeadSet>(
         "",
-        &HeadCasAnswer {
+        &HeadSetAnswer {
             number: HeadNumber::new(7).unwrap(),
             hash: head_hash(),
             restores: RestoreEpoch::new(1),

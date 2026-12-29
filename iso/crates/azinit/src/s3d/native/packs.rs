@@ -1,4 +1,4 @@
-//! Packs on their way in: `pack_put`, `pack_commit`, `cancel`.
+//! Packs on their way in: `pack_put`, `pack_commit`, `pack_cancel`.
 //!
 //! A pack is on the disks before it has a name, and nobody sees it until then. So a client that dies in the
 //! middle leaves nothing that anybody could take for a file.
@@ -11,7 +11,7 @@ use azlin_wire::bad::Bad;
 use azlin_wire::ids::{ObjectName, UploadId};
 use azlin_wire::refuse::Missing;
 use azlin_wire::verbs::{
-    Cancel, CancelAnswer, Cancelled, Condition, Covers, Kept, PackCommit, PackCommitAnswer,
+    Cancelled, Condition, Covers, Kept, PackCancel, PackCancelAnswer, PackCommit, PackCommitAnswer,
     PackPut, PackPutAnswer,
 };
 use bytes::{Bytes, BytesMut};
@@ -261,13 +261,13 @@ impl<S: Store> Inner<S> {
         }
     }
 
-    pub(super) async fn cancel(&self, guest: &Guest, ask: Cancel) -> Result<Reply<S>, Refused> {
+    pub(super) async fn cancel(&self, guest: &Guest, ask: PackCancel) -> Result<Reply<S>, Refused> {
         let session = self.caller(guest)?;
         let outcome = match self.uploads.find(&ask.upload, &session.who) {
             None => Cancelled::NotThere,
             Some(upload) => self.cancelled(&upload).await?,
         };
-        Reply::header(CancelAnswer { outcome })
+        Reply::header(PackCancelAnswer { outcome })
     }
 
     async fn cancelled(&self, upload: &Upload) -> Result<Cancelled, Refused> {
