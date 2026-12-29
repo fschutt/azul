@@ -16,6 +16,8 @@ use azlin_sdt::{
     sitemeta_web::Runs,
 };
 
+use crate::repofolder::{Readers, RepoFolder};
+
 use super::{
     propose::{propose, Proposal},
     split::{split, Problem},
@@ -142,17 +144,15 @@ pub fn prepare(folder: &Path, meta: &SiteMeta) -> Result<Halves, Failure> {
     if browser {
         let proposals = propose(&files, &meta.web.functions, &secrets);
         if !proposals.is_empty() {
-            let path = folder.join(sitefile::FILE);
+            let site = RepoFolder::open(folder)?;
             let list: Vec<String> = proposals.iter().take(MOST_SHOWN).map(|proposal| format!("{}: {}", proposal.name, proposal.because)).collect();
-            if path.is_file() {
-                let text = fs::read_to_string(&path).map_err(|error| io(&path, &error))?;
-                let new = with_entries(&text, &proposals)?;
-                azdrive_cli::tools::perm::write_file(&path, new.as_bytes(), 0o644, true)?;
+            if let Some(text) = site.text(sitefile::FILE)? {
+                site.write(sitefile::FILE, with_entries(&text, &proposals)?.as_bytes(), Readers::Everybody)?;
             }
             return Err(refuse(format!(
                 "{} functions have to stay on the server and are in no entry of server_functions. They were added to {} as proposals: read each one, correct its input, output and reach, and remove its line \"proposed\":\n  {}",
                 proposals.len(),
-                path.display(),
+                site.path_of(sitefile::FILE).display(),
                 list.join("\n  ")
             )));
         }
@@ -170,20 +170,9 @@ pub fn prepare(folder: &Path, meta: &SiteMeta) -> Result<Halves, Failure> {
 
 /// Writes the browser's half anew. The folder is this program's own: it is made here and nothing else is in it.
 fn write_browser(folder: &Path, files: &BTreeMap<String, Vec<u8>>) -> Result<(), Failure> {
-    let target = folder.join(OUT_DIR).join(BROWSER);
-    match fs::symlink_metadata(&target) {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(&target).map_err(|error| io(&target, &error))?,
-        Ok(_) => return Err(refuse(format!("{} is no folder: remove it", target.display()))),
-        Err(_) => {}
-    }
-    for (path, bytes) in files {
-        let file = target.join(path);
-        if let Some(parent) = file.parent() {
-            fs::create_dir_all(parent).map_err(|error| io(parent, &error))?;
-        }
-        fs::write(&file, bytes).map_err(|error| io(&file, &error))?;
-    }
-    Ok(())
+    let out = RepoFolder::open(folder)?.folder(OUT_DIR)?;
+    out.clear(BROWSER)?;
+    files.iter().try_for_each(|(path, bytes)| out.write(&format!("{BROWSER}/{path}"), bytes, Readers::Everybody))
 }
 
 #[cfg(test)]

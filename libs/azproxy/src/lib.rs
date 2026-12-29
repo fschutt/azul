@@ -149,6 +149,7 @@ pub mod outside;
 pub mod pause;
 pub mod package;
 pub mod packager;
+pub mod repofolder;
 pub mod template_parts;
 pub mod pagefile;
 pub mod pages;

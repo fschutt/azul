@@ -317,6 +317,11 @@ fn put_away(folder: &Folder, at: &theirs::Folder, name: &str, path: &str, most: 
             }
             at.remove_file(name)?;
         }
+        // The app can put a folder or a link in the place of the file at any moment. That is none of the old files, so it goes back.
+        Ok(()) if into.look(&free)?.kind != Kind::File => {
+            into.rename(&free, at, name)?;
+            return Err(Refused::Another.into());
+        }
         done => done?,
     }
     old.bytes += bytes;
