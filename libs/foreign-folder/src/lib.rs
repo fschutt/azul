@@ -15,7 +15,8 @@
 //! - [`start::Before`] is for a fetch or a switch to another branch that the person asks for: the git of the person runs then, after a look at the settings.
 //! - [`repositories_by_content`] is for a sync: git takes a folder for a repository by what it holds, whatever its name is.
 //!
-//! Nothing here opens a connection. The gate `scripts/ci/foreign_folder_gate.py` refuses `gix::open`, the program git and `rustfmt` in the other crates.
+//! Nothing here opens a connection. The gate `libs/srcgate/tests/foreign_folder_gate.rs` refuses `gix::open`, the program git and `rustfmt` in
+//! the other crates.
 //!
 //! ```no_run
 //! use azlin_foreign_folder::Repository;

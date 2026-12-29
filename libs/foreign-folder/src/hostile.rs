@@ -140,6 +140,7 @@ impl Act<'_> {
     /// Sets the trap.
     pub fn set(&self) {
         touch(&self.file);
+        // drop: the marker of an earlier start goes, and there may be none
         let _ = self.started();
     }
 }
