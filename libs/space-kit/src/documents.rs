@@ -1227,7 +1227,9 @@ impl Document {
             }
         })?;
         let found: Vec<KeyName> = absent.into_iter().filter(|name| self.work_out(name)).collect();
-        found.iter().for_each(|name| drop(self.lacks.remove(name)));
+        for name in &found {
+            self.lacks.remove(name);
+        }
         Ok(found)
     }
 
