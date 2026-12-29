@@ -8,6 +8,7 @@ use std::{
 };
 
 /// The MiB of a line `NAME: N kB` of `/proc/meminfo`.
+#[cfg_attr(windows, allow(dead_code))]
 fn field(meminfo: &str, name: &str) -> Option<u64> {
     meminfo.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))?.split_whitespace().next()?.parse::<u64>().ok().map(|kib| kib / 1024)
 }
@@ -47,17 +48,33 @@ fn limit_of(group: &Path) -> Option<u64> {
 /// The memory of the machine in MiB.
 #[must_use]
 pub fn total_mib() -> Option<u64> {
+    #[cfg(windows)]
+    return crate::sys_windows::memory_mib().map(|memory| memory.all);
+    #[cfg(not(windows))]
     field(&fs::read_to_string("/proc/meminfo").ok()?, "MemTotal")
 }
 
 /// The MiB that the server has free, the ones of the swap with them. `None` on a system that does not say it.
 #[must_use]
 pub fn free_with_swap_mib() -> Option<u64> {
-    let meminfo = fs::read_to_string("/proc/meminfo").ok()?;
-    Some(field(&meminfo, "MemAvailable")? + field(&meminfo, "SwapFree")?)
+    #[cfg(windows)]
+    return crate::sys_windows::memory_mib().map(|memory| memory.free_with_swap);
+    #[cfg(not(windows))]
+    {
+        let meminfo = fs::read_to_string("/proc/meminfo").ok()?;
+        Some(field(&meminfo, "MemAvailable")? + field(&meminfo, "SwapFree")?)
+    }
 }
 
 /// The MiB that are free for this program and what it starts. `None` on a system that does not say it.
+#[cfg(windows)]
+#[must_use]
+pub fn free_mib() -> Option<u64> {
+    crate::sys_windows::memory_mib().map(|memory| memory.free)
+}
+
+/// The MiB that are free for this program and what it starts. `None` on a system that does not say it.
+#[cfg(not(windows))]
 #[must_use]
 pub fn free_mib() -> Option<u64> {
     let mut free = field(&fs::read_to_string("/proc/meminfo").ok()?, "MemAvailable")?;
@@ -168,6 +185,10 @@ impl Mark {
 ///
 /// The error of the system: one without this mark has another rule, and a process that has ended already needs none.
 pub fn ends_first(pid: u32, mark: Mark) -> io::Result<()> {
+    if cfg!(windows) {
+        // Windows ends no program when the memory runs out: it gives none any more, and each process of an app has a cap
+        return Ok(());
+    }
     fs::write(format!("/proc/{pid}/oom_score_adj"), mark.number())
 }
 

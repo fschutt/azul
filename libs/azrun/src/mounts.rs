@@ -11,13 +11,13 @@ use std::{
     collections::BTreeMap,
     fs,
     io,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
 use azlin_sdt::sitemeta_run::{MountSource, PreviewMode};
 
 use crate::{
+    os::fs::{set_mode, DirBuilderExt},
     plan::{Mode, Plan},
     quota,
 };
@@ -150,14 +150,13 @@ pub fn drop_preview(home: &Path, site: &str, version: u64) {
 ///
 /// A sentence for a folder or a file that cannot be written.
 pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
-    use std::os::unix::fs::PermissionsExt;
     let dir = run_dir.join("secrets");
     let _ = fs::remove_dir_all(&dir);
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     for (name, value) in &plan.secrets {
         let file = dir.join(name);
         fs::write(&file, value).map_err(|error| format!("{}: {error}", file.display()))?;
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).map_err(|error| format!("{}: {error}", file.display()))?;
+        set_mode(&file, 0o400).map_err(|error| format!("{}: {error}", file.display()))?;
     }
     // The names of the runner stand before the ones of the version.
     let mut own: Vec<(&str, String)> = plan.relay.iter().map(|relay| (crate::engine::DB_PASSWORD_ENV, relay.password.clone())).collect();
@@ -167,7 +166,7 @@ pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
     for (name, value) in own {
         let file = dir.join(name);
         let _ = fs::remove_file(&file);
-        fs::write(&file, value).and_then(|()| fs::set_permissions(&file, fs::Permissions::from_mode(0o400))).map_err(|error| format!("{}: {error}", file.display()))?;
+        fs::write(&file, value).and_then(|()| set_mode(&file, 0o400)).map_err(|error| format!("{}: {error}", file.display()))?;
     }
     // The folder is read by the guest, which runs as the service user: the files are mode 0400 (the guest reads them as the user that owns them) and the folder is not
     // reachable by anybody else.

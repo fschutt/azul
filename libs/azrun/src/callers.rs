@@ -10,17 +10,15 @@
 
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddrV4, TcpStream},
+    path::Path,
+    net::TcpStream,
     ops::RangeInclusive,
-    os::fd::OwnedFd,
-    sync::atomic::{AtomicU16, Ordering},
     time::Duration,
 };
 
-use rustix::{
-    io::{fcntl_setfd, Errno, FdFlags},
-    net::{self, sockopt, AddressFamily, SocketType},
-};
+#[cfg(unix)]
+use crate::os::net::call_from;
+use crate::os::net::is_free;
 
 /// The ports of a row. An app has at most 256 requests at once, and a port calls every app at the same time.
 const WIDTH: u16 = 512;
@@ -33,7 +31,11 @@ static FIRST: [RangeInclusive<u16>; 2] = [30_208..=32_256, 10_000..=19_456];
 pub struct Callers {
     first: u16,
     /// The one that is next; it counts on and on, and is taken modulo [`WIDTH`].
-    next: AtomicU16,
+    #[cfg(unix)]
+    next: std::sync::atomic::AtomicU16,
+    /// Where the socket of each port lies ([`crate::inward`]). A port that is given out again takes the place of the one before, so it grows no further.
+    #[cfg(windows)]
+    folders: std::sync::Mutex<std::collections::HashMap<u16, std::path::PathBuf>>,
 }
 
 /// Where a process of an app listens, and the ports it takes connections from.
@@ -47,16 +49,26 @@ impl Callers {
     /// A row of ports that nobody listens on, beside the ports of the apps.
     #[must_use]
     pub fn find(apps: &RangeInclusive<u16>) -> Option<Callers> {
-        let is_free = |first: &u16| {
+        let has_room = |first: &u16| {
             let mut row = *first..=*first + (WIDTH - 1);
-            (row.end() < apps.start() || row.start() > apps.end()) && row.all(|port| socket_at(port).is_ok())
+            (row.end() < apps.start() || row.start() > apps.end()) && row.all(is_free)
         };
-        FIRST.iter().cloned().flat_map(|firsts| firsts.step_by(usize::from(WIDTH))).find(is_free).map(|first| Callers { first, next: AtomicU16::new(0) })
+        FIRST.iter().cloned().flat_map(|firsts| firsts.step_by(usize::from(WIDTH))).find(has_room).map(|first| Callers {
+            first,
+            #[cfg(unix)]
+            next: std::sync::atomic::AtomicU16::new(0),
+            #[cfg(windows)]
+            folders: Default::default(),
+        })
     }
 
-    /// The process that listens on `port` for the calls from here.
+    /// The process that listens on `port` for the calls from here, of the version with the folder `run_dir`.
     #[must_use]
-    pub fn listens(&self, port: u16) -> Listens {
+    pub fn listens(&self, port: u16, run_dir: &Path) -> Listens {
+        #[cfg(windows)]
+        self.folders.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(port, crate::inward::folder(run_dir));
+        #[cfg(unix)]
+        let _ = run_dir;
         Listens { port, from: self.first..=self.first + (WIDTH - 1) }
     }
 
@@ -65,9 +77,21 @@ impl Callers {
     /// # Errors
     ///
     /// The one of the system; [`io::ErrorKind::ConnectionRefused`] when nobody listens there, [`io::ErrorKind::TimedOut`] after `wait`.
+    #[cfg(windows)]
+    pub fn call(&self, port: u16, _wait: Duration) -> io::Result<TcpStream> {
+        let folder = self.folders.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&port).cloned().ok_or(io::ErrorKind::ConnectionRefused)?;
+        crate::inward::call(port, &folder)
+    }
+
+    /// Opens a connection to the app on `port`.
+    ///
+    /// # Errors
+    ///
+    /// The one of the system; [`io::ErrorKind::ConnectionRefused`] when nobody listens there, [`io::ErrorKind::TimedOut`] after `wait`.
+    #[cfg(unix)]
     pub fn call(&self, port: u16, wait: Duration) -> io::Result<TcpStream> {
         for _ in 0..WIDTH {
-            let from = self.first + self.next.fetch_add(1, Ordering::Relaxed) % WIDTH;
+            let from = self.first + self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % WIDTH;
             match call_from(from, port, wait) {
                 // Another connection to this app has the port, or had it a moment ago.
                 Err(error) if matches!(error.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::AddrNotAvailable) => {}
@@ -76,28 +100,6 @@ impl Callers {
         }
         Err(io::Error::new(io::ErrorKind::AddrNotAvailable, "every port of the runner has a connection to this app"))
     }
-}
-
-/// A socket at a port of the loopback, which several sockets have side by side as long as none of them listens.
-fn socket_at(port: u16) -> io::Result<OwnedFd> {
-    let socket = net::socket(AddressFamily::INET, SocketType::STREAM, None)?;
-    fcntl_setfd(&socket, FdFlags::CLOEXEC)?;
-    sockopt::set_socket_reuseaddr(&socket, true)?;
-    net::bind(&socket, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))?;
-    Ok(socket)
-}
-
-fn call_from(from: u16, port: u16, wait: Duration) -> io::Result<TcpStream> {
-    let socket = socket_at(from)?;
-    // The time to send is also the time to connect; zero would be no limit.
-    sockopt::set_socket_timeout(&socket, sockopt::Timeout::Send, Some(wait.max(Duration::from_millis(1))))?;
-    net::connect(&socket, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).map_err(|error| match error {
-        Errno::INPROGRESS => io::Error::from(io::ErrorKind::TimedOut),
-        error => error.into(),
-    })?;
-    let stream = TcpStream::from(socket);
-    stream.set_write_timeout(None)?;
-    Ok(stream)
 }
 
 #[cfg(test)]

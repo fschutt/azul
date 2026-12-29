@@ -127,7 +127,13 @@ fn secret_name_ok(name: &str) -> bool {
 /// A path that is absolute and has no `.` or `..` part.
 #[must_use]
 pub fn plain_absolute(path: &Path) -> bool {
-    path.is_absolute() && path.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+    path.is_absolute()
+        && path.components().all(|part| match part {
+            Component::RootDir | Component::Normal(_) => true,
+            // A letter of Windows, and no name of a device or of another computer.
+            Component::Prefix(prefix) => matches!(prefix.kind(), std::path::Prefix::Disk(_)),
+            Component::CurDir | Component::ParentDir => false,
+        })
 }
 
 impl Announce {

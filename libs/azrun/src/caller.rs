@@ -2,9 +2,7 @@
 //! of that user. The filter of the system calls gives an engine no socket for it ([`azlin_syscalls`]), and this is the second wall: a process that the
 //! runner started gets no answer.
 
-use std::os::unix::net::UnixStream;
-
-use crate::unit::Began;
+use crate::{os::net::UnixStream, unit::Began};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
@@ -22,6 +20,7 @@ pub enum Caller {
 }
 
 /// A process: its user, its number, and how many filters of system calls stand around it (on a Mac 1 for what the runner started, 0 for all else).
+#[cfg(any(test, not(windows)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Process {
     user: u32,
@@ -41,6 +40,7 @@ impl Caller {
 
     /// As a service the runner has a user for itself and its apps. By hand it shares him with the proxy: then the filters tell them apart, which each
     /// process of an app has over the ones of the runner and cannot take off.
+    #[cfg(any(test, not(windows)))]
     fn told_from(own: Process, other: Process, began: Began) -> Caller {
         if other.user != own.user {
             return Caller::Another;
@@ -74,7 +74,22 @@ impl Caller {
         Caller::told_from(Process { user, number: own, filters: Some(0) }, Process { user: peer.user, number: peer.number, filters }, began)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    /// Windows: an app runs in a container that may not open the socket, and may start no process. So whatever the runner itself started is an app, and
+    /// what got through the rights of the socket and was started by somebody else is the proxy or a person.
+    #[cfg(windows)]
+    pub fn of(stream: &UnixStream, began: Began) -> Caller {
+        let own = std::process::id();
+        let Ok(number) = stream.peer_process() else { return Caller::NotKnown };
+        match (crate::sys_windows::parent(number), began) {
+            _ if number == own => Caller::Itself,
+            (None, _) => Caller::NotKnown,
+            (Some(parent), _) if parent == own => Caller::OfAnApp,
+            (Some(_), Began::ByHand) => Caller::ByHand,
+            (Some(_), Began::Service) => Caller::Another,
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub fn of(_stream: &UnixStream, _began: Began) -> Caller {
         Caller::NotKnown
     }

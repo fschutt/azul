@@ -25,6 +25,18 @@ pub fn signal_group(pid: u32, kill: bool) {
 #[cfg(not(unix))]
 pub fn signal_group(_pid: u32, _kill: bool) {}
 
+/// The signal that ended a process; `None` for one that ended by itself, and on Windows, which has none.
+#[must_use]
+pub fn ended_by(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    return std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
+}
+
 /// Whether a process with this pid exists (signal 0).
 #[cfg(unix)]
 #[must_use]
@@ -99,11 +111,18 @@ pub fn wait_shutdown_signal() -> i32 {
     }
 }
 
-#[cfg(not(unix))]
+/// Windows has no signals: the service manager or the console asks, and 15 stands for both.
+#[cfg(windows)]
 #[must_use]
 pub fn wait_shutdown_signal() -> i32 {
-    std::thread::park();
-    0
+    crate::os::service::wait_until_asked();
+    15
+}
+
+/// The last words of a program that was asked to end. Only the service manager of Windows wants to hear them.
+pub fn say_ended() {
+    #[cfg(windows)]
+    crate::os::service::ended();
 }
 
 /// Whether the process group that `pid` leads, or led, has a process.

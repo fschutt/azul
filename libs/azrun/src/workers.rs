@@ -568,7 +568,7 @@ impl Instance {
     fn work(self: &Arc<Instance>, id: u64, port: u16) -> Why {
         let (plan, limits) = (&self.plan, &self.ctx.limits);
         let began = Instant::now();
-        let line = match self.line(Some(&self.ctx.callers.listens(port)), &plan.run.command) {
+        let line = match self.line(Some(&self.ctx.callers.listens(port, &self.run_dir)), &plan.run.command) {
             Ok(line) => line,
             Err(error) => {
                 self.note(&format!("worker {id}: cannot start: {error}"));

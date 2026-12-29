@@ -36,6 +36,7 @@ use crate::{
     engine::{self, Engine, Line, NoLine},
     gate::Gate,
     http,
+    inward::Inward,
     jobs::JobStand,
     limits::Limits,
     logs::Logs,
@@ -210,6 +211,8 @@ pub struct Instance {
     waits_for_rest: AtomicBool,
     /// The ports to the database of the site and to its other ways out; they close with the instance. The jobs of the version use them too.
     _doors: Vec<DbDoor>,
+    /// After the doors: they lie in it.
+    _inward: Inward,
     desk: Desk,
     inner: Mutex<Live>,
     changed: Condvar,
@@ -318,14 +321,15 @@ impl Instance {
 
     /// [`Instance::start_as`] with `supervise` as the work of the supervisor.
     fn start_with(mut plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>, many: bool, supervise: impl Fn(Arc<Instance>) + Send + 'static) -> Result<Arc<Instance>, String> {
+        let run_dir = ctx.home.join("run").join(&plan.site).join(format!("v{}", plan.version));
+        let inward = Inward::open(&run_dir).map_err(|error| format!("the folder for the connections of the app: {error}"))?;
         let mut doors = Vec::new();
         let ways = plan.relay.iter_mut().map(|relay| (&relay.socket, &mut relay.port)).chain(plan.outside.iter_mut().flat_map(Outside::doors).map(|door| (&door.socket, &mut door.port)));
         for (socket, port) in ways {
-            let door = DbDoor::open(&ctx.ports, socket)?;
+            let door = DbDoor::open(&ctx.ports, socket, &run_dir)?;
             *port = Some(door.port());
             doors.push(door);
         }
-        let run_dir = ctx.home.join("run").join(&plan.site).join(format!("v{}", plan.version));
         mounts::make_private_dir(&run_dir.join("tmp")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         mounts::make_private_dir(&run_dir.join("sessions")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         // What this version compiled when it ran before is not taken over: it may be of somebody who broke into it.
@@ -352,6 +356,7 @@ impl Instance {
             no_room: AtomicBool::new(false),
             waits_for_rest: AtomicBool::new(false),
             _doors: doors,
+            _inward: inward,
             desk: Desk::default(),
             inner: Mutex::new(live),
             changed: Condvar::new(),
@@ -920,7 +925,7 @@ impl Instance {
                 return;
             };
             let port = lease.port();
-            let line = match self.line(Some(&self.ctx.callers.listens(port)), &self.plan.run.command) {
+            let line = match self.line(Some(&self.ctx.callers.listens(port, &self.run_dir)), &self.plan.run.command) {
                 Ok(line) => Ok(line),
                 Err(NoLine::Wrong(why)) => {
                     self.fail(format!("cannot start: {why}"));

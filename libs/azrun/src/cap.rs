@@ -30,7 +30,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus},
+    process::{Command, ExitStatus},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, PoisonError,
@@ -40,6 +40,11 @@ use std::{
 };
 
 use azlin_sdt::sitemeta_run::RunLimits;
+
+#[cfg(unix)]
+use std::process::Child;
+#[cfg(windows)]
+use crate::walls_windows::Child;
 
 use crate::{child, room, sys, unit, words::Standing};
 
@@ -252,6 +257,9 @@ pub enum Place {
     /// The caps are not in force on this server ([`Caps::standing`] says why).
     NoCaps,
     Capped(Group),
+    /// Windows: the cap is in the job object that the process begins in.
+    #[cfg(windows)]
+    Job(JobCap),
     /// The system refused a group: the process runs, and the state says that some run without.
     Without(Without),
 }
@@ -290,6 +298,12 @@ impl Place {
                     Ok((child, caps.without()))
                 }
             },
+            #[cfg(windows)]
+            Place::Job(cap) => {
+                let child = start(None)?;
+                let job = child.job();
+                Ok((child, Place::Job(JobCap { job, ..cap })))
+            }
             place @ (Place::NoCaps | Place::Without(_)) => Ok((start(None)?, place)),
         }
     }
@@ -298,6 +312,8 @@ impl Place {
     pub fn one_ended_for_memory(&self) -> Option<End> {
         match self {
             Place::Capped(group) => group.one_ended_for_memory(),
+            #[cfg(windows)]
+            Place::Job(_) => None,
             Place::NoCaps | Place::Without(_) => None,
         }
     }
@@ -306,6 +322,8 @@ impl Place {
     pub fn how(&self, status: Option<ExitStatus>) -> End {
         match self {
             Place::Capped(group) => group.how(status),
+            #[cfg(windows)]
+            Place::Job(cap) => cap.how(status),
             Place::NoCaps | Place::Without(_) => status.map_or(End::NotKnown, End::Status),
         }
     }
@@ -315,6 +333,8 @@ impl Place {
     pub fn cap_mib(&self) -> Option<u64> {
         match self {
             Place::Capped(group) => Some(group.cap_mib.load(Ordering::SeqCst)),
+            #[cfg(windows)]
+            Place::Job(cap) => Some(cap.cap_mib.load(Ordering::SeqCst)),
             Place::NoCaps | Place::Without(_) => None,
         }
     }
@@ -327,6 +347,8 @@ impl Place {
     pub fn narrow(&self, cap_mib: u64) -> io::Result<Narrowed> {
         match self {
             Place::Capped(group) => group.narrow(cap_mib),
+            #[cfg(windows)]
+            Place::Job(cap) => cap.narrow(cap_mib),
             Place::NoCaps | Place::Without(_) => Ok(Narrowed::Done),
         }
     }
@@ -335,7 +357,56 @@ impl Place {
     pub fn is_there(&self) {
         match self {
             Place::Capped(group) => group.is_there(),
+            #[cfg(windows)]
+            Place::Job(_) => {}
             Place::NoCaps | Place::Without(_) => {}
+        }
+    }
+}
+
+/// The place of a process where the runner has no control groups.
+fn no_group(cap_mib: u64) -> Place {
+    #[cfg(windows)]
+    return Place::Job(JobCap { job: None, cap_mib: AtomicU64::new(cap_mib) });
+    #[cfg(not(windows))]
+    {
+        let _ = cap_mib;
+        Place::NoCaps
+    }
+}
+
+/// The cap of a process on Windows. It gets no more memory than that; the system does not end it.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct JobCap {
+    /// `None` until the process is there, and for one without walls.
+    job: Option<azlin_walls::Job>,
+    cap_mib: AtomicU64,
+}
+
+#[cfg(windows)]
+impl JobCap {
+    fn narrow(&self, cap_mib: u64) -> io::Result<Narrowed> {
+        let Some(job) = &self.job else { return Ok(Narrowed::Done) };
+        if cap_mib >= self.cap_mib.load(Ordering::SeqCst) {
+            return Ok(Narrowed::Done);
+        }
+        // the system says the most that it ever held, which is no less than what it holds now
+        if job.most()?.0 >> 20 >= cap_mib {
+            return Ok(Narrowed::HoldsMore);
+        }
+        job.hold_to(cap_mib << 20)?;
+        self.cap_mib.store(cap_mib, Ordering::SeqCst);
+        Ok(Narrowed::Done)
+    }
+
+    /// A program that is given no more memory ends by itself, each in its own way. One that failed and held more than half of its cap may have ended for that.
+    fn how(&self, status: Option<ExitStatus>) -> End {
+        let failed = status.is_some_and(|status| !status.success());
+        match self.job.as_ref().map(azlin_walls::Job::most) {
+            Some(Ok((most, limit))) if failed && most > limit / 2 => End::CauseNotRead(status),
+            Some(Ok(_)) | None => status.map_or(End::NotKnown, End::Status),
+            Some(Err(_)) => End::CauseNotRead(status),
         }
     }
 }
@@ -350,6 +421,9 @@ impl Caps {
     /// processes hands nothing on. Groups that an earlier runner left are removed. The error is what the system said, for the log.
     pub fn take(var: &dyn Fn(&str) -> Option<String>) -> (Caps, Option<io::Error>) {
         let service = room::service();
+        if cfg!(windows) {
+            return (Caps::new(Err(Standing::EachProcess), service), None);
+        }
         match unit::began(var) {
             unit::Began::ByHand => return (Caps::new(Err(Standing::ByHand), service), None),
             unit::Began::Service => {}
@@ -456,7 +530,7 @@ impl Caps {
 
     /// The place for one more process in the group `all`, which is made when it is not there.
     fn one_more(&self, all: &mut Option<AppGroup>, kind: &str, numbers: &Numbers, ends: Ends, say: &dyn Fn(&str)) -> Place {
-        let Ok(home) = &self.home else { return Place::NoCaps };
+        let Ok(home) = &self.home else { return no_group(numbers.cap_mib) };
         let made = || -> io::Result<Group> {
             if all.is_none() {
                 *all = Some(self.group_of_all(home, kind, numbers, ends)?);
@@ -481,7 +555,7 @@ impl Caps {
     /// The place of a job. It has its own group beside the app: a job that takes too much ends no page.
     #[must_use]
     pub fn job(&self, allowance: &Allowance, say: &dyn Fn(&str)) -> Place {
-        let Ok(home) = &self.home else { return Place::NoCaps };
+        let Ok(home) = &self.home else { return no_group(allowance.start_cap) };
         self.place(|| group_of_a_process(home.join(self.name(home, JOB)), allowance.start_cap, allowance.process, Ends::Together, self.above_all(home).into_iter().collect()), say)
     }
 

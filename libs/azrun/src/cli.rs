@@ -42,7 +42,11 @@ pub fn first(args: &[String]) -> Option<i32> {
     match args.first().map(String::as_str) {
         Some("serve") => match azlin_service_parent::begin("azrun", &[]) {
             azlin_service_parent::Part::Over(code) => return Some(code),
-            azlin_service_parent::Part::Service => crate::fault::others_end("azrun"),
+            azlin_service_parent::Part::Service => {
+                #[cfg(windows)]
+                crate::os::service::log_beside(args, "--home", "azrun");
+                crate::fault::others_end("azrun");
+            }
         },
         Some(crate::functions::host::HOST_COMMAND_WORD) => crate::fault::others_end("azrun"),
         _ => {}
@@ -366,6 +370,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     server.wait();
     // The accept loop ended: the thread that ended it stops the apps. This call waits for the same end, so the process ends after the apps do.
     runner.shutdown();
+    sys::say_ended();
     Ok(())
 }
 

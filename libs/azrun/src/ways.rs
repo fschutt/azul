@@ -5,6 +5,8 @@
 //! - **Takes:** connections to its own port, on any address that it chooses, from the ports of the runner ([`crate::callers`]).
 //! - **Opens:** connections to the doors that the proxy has for it, on the loopback of the runner. [`Way`] names them all.
 
+use std::path::Path;
+
 use crate::{callers::Listens, plan::Plan};
 
 /// Where a door of the proxy leads.
@@ -52,6 +54,28 @@ pub fn rules(listens: Option<&Listens>, doors: &[u16]) -> String {
     // A program with one kind of socket for IPv4 and IPv6 writes the address the second way.
     rules.extend(doors.iter().flat_map(|door| [format!("ipv4:allow=127.0.0.1:{door}/out"), format!("ipv6:allow=[::ffff:127.0.0.1]:{door}/out")]));
     rules.join(",")
+}
+
+/// The word of the engine for the connections of an app whose version has the folder `run_dir`. On Windows the ports of the version are in a folder
+/// ([`crate::inward`]), and whatever is not in there does not exist: the engine opens no other connection, and its container has no network.
+#[must_use]
+pub fn word(listens: Option<&Listens>, doors: &[u16], run_dir: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let _ = (listens, doors);
+        format!("--net-loopback={}", crate::inward::folder(run_dir).display())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = run_dir;
+        format!("--net={}", rules(listens, doors))
+    }
+}
+
+/// The word for a process that connects nowhere. On Windows there is none: the engine has no connections then.
+#[must_use]
+pub fn none() -> Option<String> {
+    (!cfg!(windows)).then(|| format!("--net={}", rules(None, &[])))
 }
 
 #[cfg(test)]

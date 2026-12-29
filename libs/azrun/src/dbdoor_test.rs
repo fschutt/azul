@@ -8,7 +8,7 @@ fn a_connection_of_the_app_reaches_the_socket_of_the_relay_and_ends_with_it() {
     let scratch = Scratch::new("door");
     let socket = scratch.path().join("r.sock");
     let ports = PortPool::new(39_310, 39_330);
-    let door = DbDoor::open(&ports, &socket).unwrap();
+    let door = DbDoor::open(&ports, &socket, scratch.path()).unwrap();
     let mut buffer = [0u8; 64];
     // No relay yet: the connection ends at once and the door stays open.
     let mut early = TcpStream::connect(("127.0.0.1", door.port())).unwrap();

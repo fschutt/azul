@@ -7,9 +7,8 @@
 
 use std::{
     io::{Read, Write},
-    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
-    os::unix::net::UnixStream,
-    path::Path,
+    net::{Shutdown, TcpStream},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
@@ -20,7 +19,11 @@ use std::{
 
 use azlin_contain::Wall;
 
-use crate::ports::{Lease, PortPool};
+use crate::{
+    inward::{wake, Listener},
+    os::net::UnixStream,
+    ports::{Lease, PortPool},
+};
 
 /// The most connections of one app through one door at once.
 const MOST: usize = 128;
@@ -31,23 +34,25 @@ const TRIES: usize = 5;
 #[derive(Debug)]
 pub struct DbDoor {
     lease: Lease,
+    /// The folder of the version whose door it is.
+    run_dir: PathBuf,
     stop: Arc<AtomicBool>,
 }
 
 impl DbDoor {
-    /// Opens a port of `ports` that leads to `socket`.
+    /// Opens a port of `ports` that leads to `socket`, for the version with the folder `run_dir`.
     ///
     /// # Errors
     ///
     /// A sentence when no port is free or no thread can be started.
-    pub fn open(ports: &Arc<PortPool>, socket: &Path) -> Result<DbDoor, String> {
+    pub fn open(ports: &Arc<PortPool>, socket: &Path, run_dir: &Path) -> Result<DbDoor, String> {
         for _ in 0..TRIES {
             let lease = ports.lease().ok_or("no free port for a door of the app")?;
-            let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, lease.port())) else { continue };
+            let Ok(listener) = Listener::bind(lease.port(), run_dir) else { continue };
             let stop = Arc::new(AtomicBool::new(false));
             let (flag, socket) = (Arc::clone(&stop), socket.to_path_buf());
             thread::Builder::new().name(format!("azrun-db-{}", lease.port())).spawn(move || crate::fault::again("azrun", "a door to a database", &|| flag.load(Ordering::SeqCst), &mut || accept(&listener, &socket, &flag))).map_err(|error| format!("cannot start a thread: {error}"))?;
-            return Ok(DbDoor { lease, stop });
+            return Ok(DbDoor { lease, run_dir: run_dir.to_path_buf(), stop });
         }
         Err("no port for a door of the app can be opened".to_string())
     }
@@ -62,7 +67,7 @@ impl Drop for DbDoor {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         // Wakes the thread that waits in `accept`, which then closes the port.
-        let _ = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, self.port()).into(), Duration::from_secs(1));
+        wake(self.port(), &self.run_dir);
     }
 }
 
@@ -74,9 +79,10 @@ impl Drop for Open {
     }
 }
 
-fn accept(listener: &TcpListener, socket: &Path, stop: &AtomicBool) {
+fn accept(listener: &Listener, socket: &Path, stop: &AtomicBool) {
     let count = Arc::new(AtomicUsize::new(0));
-    for stream in listener.incoming() {
+    loop {
+        let stream = listener.accept();
         if stop.load(Ordering::SeqCst) {
             return;
         }

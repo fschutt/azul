@@ -2,7 +2,6 @@
 //! pool (one call, the time, the memory) and none of a sandbox: it sees the files and the network of the machine.
 
 use std::{
-    os::{fd::OwnedFd, unix::net::UnixStream},
     process::{Child, Command, Stdio},
     sync::{
         mpsc::{channel, Receiver, Sender},
@@ -15,7 +14,12 @@ use super::{
     pool::{Cell, Start},
     set::{Function, FunctionSet},
 };
-use crate::{child, logs::Logs, sys};
+use crate::{
+    child,
+    logs::Logs,
+    os::net::{stdio_pair, UnixStream},
+    sys,
+};
 
 type Job = (Command, Sender<std::io::Result<Child>>);
 
@@ -56,10 +60,9 @@ struct Program {
 impl Start for Direct {
     fn start(&self, set: &Arc<FunctionSet>, _logs: &Arc<Logs>) -> Result<Box<dyn Cell>, String> {
         let (program, args) = set.command.split_first().ok_or("a program without a sandbox needs its command")?;
-        let (ours, theirs) = UnixStream::pair().map_err(|error| format!("no pair of sockets: {error}"))?;
-        let fd = |stream: &UnixStream| -> Result<Stdio, String> { Ok(Stdio::from(OwnedFd::from(stream.try_clone().map_err(|error| error.to_string())?))) };
+        let (ours, input, output) = stdio_pair().map_err(|error| format!("no pair of sockets: {error}"))?;
         let mut command = Command::new(program);
-        command.args(args).env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin").envs(set.variables()?).stdin(fd(&theirs)?).stdout(fd(&theirs)?).stderr(Stdio::null());
+        command.args(args).env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin").envs(set.variables()?).stdin(input).stdout(output).stderr(Stdio::null());
         if set.tree.is_dir() {
             command.current_dir(&set.tree);
         }

@@ -18,8 +18,8 @@
 
 #![deny(unsafe_code)]
 
-#[cfg(all(feature = "runner", not(unix)))]
-compile_error!("the app runner (feature `runner`) starts programs of a server with Linux: take this crate with `default-features = false` for another system");
+#[cfg(all(feature = "runner", not(any(unix, windows))))]
+compile_error!("the app runner (feature `runner`) starts programs of a server: take this crate with `default-features = false` for another system");
 
 pub mod address;
 #[cfg(feature = "runner")]
@@ -62,6 +62,8 @@ pub mod http;
 #[cfg(feature = "runner")]
 pub mod instance;
 #[cfg(feature = "runner")]
+pub mod inward;
+#[cfg(feature = "runner")]
 pub mod jobs;
 #[cfg(feature = "runner")]
 pub mod leftover;
@@ -71,6 +73,8 @@ pub mod limits;
 pub mod logs;
 #[cfg(feature = "runner")]
 pub mod mounts;
+#[cfg(feature = "runner")]
+pub mod os;
 #[cfg(feature = "runner")]
 pub mod outside;
 #[cfg(feature = "runner")]
@@ -99,6 +103,8 @@ pub mod setup;
 pub mod sys;
 #[cfg(all(feature = "runner", target_os = "macos"))]
 mod sys_mac;
+#[cfg(all(feature = "runner", windows))]
+mod sys_windows;
 pub mod unit;
 #[cfg(feature = "runner")]
 pub mod stands;
@@ -106,6 +112,8 @@ pub mod stands;
 pub mod walls;
 #[cfg(all(feature = "runner", any(test, target_os = "macos")))]
 mod walls_mac;
+#[cfg(all(feature = "runner", windows))]
+mod walls_windows;
 #[cfg(feature = "runner")]
 pub mod watchdog;
 #[cfg(feature = "runner")]

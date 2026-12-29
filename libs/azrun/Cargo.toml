@@ -16,11 +16,6 @@ publish = false
 azlin-sdt = { path = "../sdt" }
 # The state of the runner and its answers are JSON, as they are in azproxy (same version, same features).
 serde_json = { version = "1", optional = true }
-# kill(2) for a process group and the signal mask: the only unsafe code of this crate, in src/sys.rs. The same crate and
-# version as azci (libs/azci/Cargo.toml); it is in Cargo.lock already.
-libc = { version = "0.2", optional = true }
-# How much of the disk is free (statvfs), and connections from a port that is chosen, without unsafe code. The same version as libs/azproxy.
-rustix = { version = "1", default-features = false, features = ["std", "fs", "net", "process"], optional = true }
 # The process above `azrun serve`, which starts it again after a crash, and the names of the signals.
 azlin-service-parent = { path = "../service-parent", optional = true }
 # A panic in the work for one visitor or one site is an error of that work and not the end of the runner.
@@ -28,10 +23,25 @@ azlin-contain = { path = "../contain", optional = true }
 # The list of the system calls that an engine may make, and the watch over what it is refused. azci has it for its native jobs.
 azlin-syscalls = { path = "../syscalls", optional = true }
 
+[target.'cfg(unix)'.dependencies]
+# kill(2) for a process group and the signal mask, in src/sys.rs. The same crate and version as azci (libs/azci/Cargo.toml).
+libc = { version = "0.2", optional = true }
+# How much of the disk is free (statvfs), and connections from a port that is chosen, without unsafe code. The same version as libs/azproxy.
+rustix = { version = "1", default-features = false, features = ["std", "fs", "net", "process"], optional = true }
+
+# The container, the job object and the switches around an app on Windows.
+[target.'cfg(windows)'.dependencies.azlin-walls]
+path = "../walls"
+optional = true
+
+# The same on Windows: local sockets, the identity and the rights of a file (src/os/). The same version as azlin-start-mode.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_ProcessStatus", "Win32_System_Services", "Win32_System_SystemInformation", "Win32_System_Threading"], optional = true }
+
 [features]
 default = ["runner"]
-# The runner itself, for a server (Unix only). Without it the crate is the words that a program for a desktop or a phone reads: `words`, `http`, `unit`.
-runner = ["dep:libc", "dep:rustix", "dep:serde_json", "dep:azlin-service-parent", "dep:azlin-contain", "dep:azlin-syscalls"]
+# The runner itself, for a server. Without it the crate is the words that a program for a desktop or a phone reads: `words`, `http`, `unit`.
+runner = ["dep:libc", "dep:rustix", "dep:windows-sys", "dep:serde_json", "dep:azlin-service-parent", "dep:azlin-contain", "dep:azlin-syscalls", "dep:azlin-walls"]
 # The tests of the server functions that start the real engine (`functions/host_test.rs`, `AZRUN_TEST_PROGRAM`) run; off, they are ignored.
 real-engine-tests = []
 # The engine for server functions, in this program (`azrun sandbox-host`): one process loads it and splits off a process for each sandbox.
