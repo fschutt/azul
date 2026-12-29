@@ -10,7 +10,10 @@ fn a_colour_with_a_letter_of_two_bytes_is_refused() {
     for text in ["#aé123", "#12345é"] {
         assert!(parse_default_value(text, &colour).is_err(), "{text}");
         let json = serde_json::Value::from(text);
-        assert!(parse_json_to_default_value(&colour, &json).is_err(), "{text}");
+        assert!(
+            parse_json_to_default_value(&colour, &json).is_err(),
+            "{text}"
+        );
     }
 
     let read = parse_default_value("#0c0d0e", &colour);

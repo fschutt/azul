@@ -9546,6 +9546,100 @@ fn render_border(
     );
 }
 
+/// The most dashes of a border that are stroked in one path around the box. A border with more is
+/// longer than any screen: only its dashes in the picture are made ([`border_dashes_in`]).
+const MAX_STROKED_BORDER_DASHES: f64 = 16_384.0;
+
+/// The dashes of a border that lie in `seen`, as rectangles.
+///
+/// `centre` is the line in the middle of the border (x, y, width, height), `half` half the border's
+/// width. The pattern (`dash`, `gap`) begins at the top left corner and runs clockwise around the
+/// box; a dash that reaches a corner fills it. Where a dash lies depends on its number alone, so
+/// two pictures with different clips have it at the same place.
+///
+/// The work is that of the dashes in `seen`, not of those around the box: a page can ask for a box
+/// of thirty million pixels.
+fn border_dashes_in(
+    centre: (f64, f64, f64, f64),
+    half: f64,
+    (dash, gap): (f64, f64),
+    seen: &AzRect,
+) -> PathStorage {
+    let (x, y, width, height) = centre;
+    let period = dash + gap;
+    let (seen_left, seen_top) = (f64::from(seen.x), f64::from(seen.y));
+    let (seen_right, seen_bottom) = (
+        seen_left + f64::from(seen.width),
+        seen_top + f64::from(seen.height),
+    );
+    // Per side: where it begins on the way around the box, its length, the part of it that is seen
+    // (counted from its beginning), and whether the picture reaches it at all.
+    let across = [
+        (seen_top, seen_bottom, y),
+        (seen_left, seen_right, x + width),
+        (seen_top, seen_bottom, y + height),
+        (seen_left, seen_right, x),
+    ]
+    .map(|(from, to, line)| line + half >= from && line - half <= to);
+    let sides = [
+        (0.0, width, seen_left - x, seen_right - x),
+        (width, height, seen_top - y, seen_bottom - y),
+        (width + height, width, x + width - seen_right, x + width - seen_left),
+        (
+            2.0 * width + height,
+            height,
+            y + height - seen_bottom,
+            y + height - seen_top,
+        ),
+    ];
+
+    let mut path = PathStorage::new();
+    for (side, (begins, length, from, to)) in sides.into_iter().enumerate() {
+        let from = (from - half).max(0.0);
+        let to = (to + half).min(length);
+        if !across[side] || from > to {
+            continue;
+        }
+        let mut number = ((begins + from) / period).floor();
+        while number * period <= begins + to {
+            let start = number * period - begins;
+            let end = start + dash;
+            number += 1.0;
+            if end <= 0.0 {
+                continue;
+            }
+            // Over the corner it reaches, else the part of it on this side.
+            let start = if start <= 0.0 { -half } else { start };
+            let end = if end >= length { length + half } else { end };
+            let (left, top, right, bottom) = match side {
+                0 => (x + start, y - half, x + end, y + half),
+                1 => (x + width - half, y + start, x + width + half, y + end),
+                2 => (
+                    x + width - end,
+                    y + height - half,
+                    x + width - start,
+                    y + height + half,
+                ),
+                _ => (x - half, y + height - end, x + half, y + height - start),
+            };
+            // Within the picture: the rasterizer counts in 24 bits before the point.
+            let left = left.max(seen_left - 1.0);
+            let top = top.max(seen_top - 1.0);
+            let right = right.min(seen_right + 1.0);
+            let bottom = bottom.min(seen_bottom + 1.0);
+            if left >= right || top >= bottom {
+                continue;
+            }
+            path.move_to(left, top);
+            path.line_to(right, top);
+            path.line_to(right, bottom);
+            path.line_to(left, bottom);
+            path.close_polygon(PATH_FLAGS_NONE);
+        }
+    }
+    path
+}
+
 /// [`render_border`] with a horizontal (`border_radius`) and a vertical (`radius_y`) radius
 /// for each corner: an elliptical corner, which a percentage radius of a box that is not
 /// square is (CSS resolves the horizontal radius against the box's width and the vertical one
@@ -9627,15 +9721,40 @@ fn render_border_xy(
         path.concat_path(&mut inner, 0);
     }
 
+    // The dash and the gap after it. A pattern finer than a pixel cannot be seen: it is a solid line.
+    let pattern = match border_style {
+        BorderStyle::Dashed => Some((sw * 3.0, sw)),
+        BorderStyle::Dotted => Some((sw, sw)),
+        _ => None,
+    }
+    .filter(|(dash, gap)| dash + gap >= 1.0);
+
     // 3. Render based on border style
-    match border_style {
-        BorderStyle::Dashed | BorderStyle::Dotted => {
+    match pattern {
+        Some((dash, gap)) => {
             // For dashed/dotted: stroke the border path with dash pattern
             use agg_rust::{conv_dash::ConvDash, conv_stroke::ConvStroke};
 
             let half = sw / 2.0;
             let mut stroke_path = PathStorage::new();
             let (cx, cy, cw, ch) = (x + half, y + half, w - sw, h - sw);
+            if 2.0 * (cw + ch) / (dash + gap) > MAX_STROKED_BORDER_DASHES {
+                let seen = clip.unwrap_or(AzRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: pixmap.width as f32,
+                    height: pixmap.height as f32,
+                });
+                let mut dashes = border_dashes_in((cx, cy, cw, ch), half, (dash, gap), &seen);
+                agg_fill_path_clipped(
+                    pixmap,
+                    &mut dashes,
+                    &agg_color,
+                    FillingRule::NonZero,
+                    clip,
+                );
+                return;
+            }
             stroke_path.move_to(cx, cy);
             stroke_path.line_to(cx + cw, cy);
             stroke_path.line_to(cx + cw, cy + ch);
@@ -9643,18 +9762,14 @@ fn render_border_xy(
             stroke_path.close_polygon(PATH_FLAGS_NONE);
 
             let mut dashed = ConvDash::new(stroke_path);
-            if border_style == BorderStyle::Dashed {
-                dashed.add_dash(sw * 3.0, sw);
-            } else {
-                dashed.add_dash(sw, sw);
-            }
+            dashed.add_dash(dash, gap);
 
             let mut stroked = ConvStroke::new(dashed);
             stroked.set_width(sw);
 
             agg_fill_path_clipped(pixmap, &mut stroked, &agg_color, FillingRule::NonZero, clip);
         }
-        _ if border_radius.is_zero() => {
+        None if border_radius.is_zero() => {
             // Fast path: solid border without rounding — use blend_bar strips
             let pw = pixmap.width;
             let ph = pixmap.height;
@@ -9687,7 +9802,7 @@ fn render_border_xy(
             // Right strip
             rb.blend_bar(x2i - swi + 1, yi + swi, x2i, y2i - swi, &agg_color, 255);
         }
-        _ => {
+        None => {
             // Rounded solid border: fill double-path with EvenOdd
             agg_fill_path_clipped(pixmap, &mut path, &agg_color, FillingRule::EvenOdd, clip);
         }
@@ -16541,6 +16656,44 @@ mod autotest_generated {
             [255, 255, 255, 255],
             "the middle stays clear"
         );
+    }
+
+    /// The dashes of a long border, made one by one, lie where the stroke around the box has them.
+    #[test]
+    fn the_dashes_in_the_picture_lie_where_the_stroked_ones_do() {
+        for (dash, gap) in [(6.0, 2.0), (2.0, 2.0)] {
+            // A box of 60 by 40 at (4, 4) with a border of 2.
+            let centre = (5.0, 5.0, 58.0, 38.0);
+            let seen = AzRect { x: 0.0, y: 0.0, width: 70.0, height: 50.0 };
+            let mut one_by_one = pixmap(70, 50);
+            let mut dashes = border_dashes_in(centre, 1.0, (dash, gap), &seen);
+            let red = Rgba8::new(255, 0, 0, 255);
+            agg_fill_path_clipped(&mut one_by_one, &mut dashes, &red, FillingRule::NonZero, None);
+
+            let mut stroked = pixmap(70, 50);
+            let style = if dash > gap { BorderStyle::Dashed } else { BorderStyle::Dotted };
+            render_border(
+                &mut stroked,
+                &lrect(4.0, 4.0, 60.0, 40.0),
+                RED,
+                2.0,
+                style,
+                &BorderRadius::default(),
+                None,
+                1.0,
+            );
+            // Away from the corners, where the stroke has a miter and a cut dash ends.
+            for x in 12..56 {
+                for y in [4, 5, 42, 43] {
+                    assert_eq!(px_at(&one_by_one, x, y), px_at(&stroked, x, y), "{style:?} {x},{y}");
+                }
+            }
+            for y in 12..36 {
+                for x in [4, 5, 62, 63] {
+                    assert_eq!(px_at(&one_by_one, x, y), px_at(&stroked, x, y), "{style:?} {x},{y}");
+                }
+            }
+        }
     }
 
     /// A box whose side borders lie outside the clip that was cut to a damage rect: the clip is a
