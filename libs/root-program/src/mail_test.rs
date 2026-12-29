@@ -29,3 +29,14 @@ fn an_order_with_a_bad_address_does_not_read() {
     assert!(serde_json::from_str::<Order>(&text.replace("anna@", "../anna@")).is_err());
     assert!(!format!("{:?}", NewPassword::Is { password: SecretText::new("hunter2".into()) }).contains("hunter2"));
 }
+
+#[test]
+fn a_mark_has_one_form() {
+    let mark = Mark::made(&[0, 1, 2, 3, 4, 5, 6, 255]);
+    assert_eq!(mark.as_str(), "azlin-locked-00010203040506ff");
+    assert_eq!(serde_json::from_str::<Mark>(&serde_json::to_string(&mark).unwrap()).unwrap(), mark);
+    assert_eq!(Mark::of("azlin-locked-00010203040506ff Anna Berg"), Some(mark));
+    for bad in ["", " ", "Anna azlin-locked-00010203040506ff", "azlin-locked-", "azlin-locked-00010203040506FF", "azlin-locked-00010203040506ff0", "azlin-locked-$(reboot)"] {
+        assert_eq!(Mark::of(bad), None, "{bad:?}");
+    }
+}

@@ -2,7 +2,7 @@
 
 use azlin_orders::{Ended, Left};
 use azlin_root::{
-    mail::{Address, Done, DriveCopy, NewPassword, No, Order, Others, Password, Renewed, WaysIn},
+    mail::{Address, Done, DriveCopy, Locked, NewPassword, No, Order, Others, Password, Renewed, WaysIn},
     Seen,
 };
 
@@ -109,7 +109,7 @@ impl OwnedServer<'_> {
         match self.mail_done(address, sent)? {
             Done::Added(Password::Made { password }) => Ok(Made::ByTheServer(Secret::new(password.expose()))),
             Done::Added(Password::AsTyped) => Ok(Made::AsTyped),
-            Done::Renewed(_) | Done::NewAdministrator => Err(self.no_answer()),
+            Done::Renewed(_) | Done::Locked(_) | Done::NewAdministrator => Err(self.no_answer()),
         }
     }
 
@@ -126,7 +126,23 @@ impl OwnedServer<'_> {
         }
         match self.mail_done(address, sent)? {
             Done::Renewed(renewed) => Ok((Secret::new(renewed.password.expose()), ended(address, &renewed))),
-            Done::Added(_) | Done::NewAdministrator => Err(self.no_answer()),
+            Done::Added(_) | Done::Locked(_) | Done::NewAdministrator => Err(self.no_answer()),
+        }
+    }
+
+    /// Locks the mailbox of somebody who is gone. The answer says what may still be open; the order can be given again.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnedServer::new_password`].
+    pub fn lock_mailbox(&self, known: &mut Known, address: &str, rng: &mut dyn Rng) -> Outcome<Locked> {
+        let sent = self.mail(known, Order::LockMailbox { address: address_of(address)? }, rng);
+        if let Sent::Ended(Ended::NotKnown(_)) = sent {
+            return Err(Words::new(UNSURE).arg("address", address));
+        }
+        match self.mail_done(address, sent)? {
+            Done::Locked(locked) => Ok(locked),
+            Done::Added(_) | Done::Renewed(_) | Done::NewAdministrator => Err(self.no_answer()),
         }
     }
 
@@ -142,7 +158,7 @@ impl OwnedServer<'_> {
         }
         match self.mail_done("", sent)? {
             Done::NewAdministrator => Ok(()),
-            Done::Added(_) | Done::Renewed(_) => Err(self.no_answer()),
+            Done::Added(_) | Done::Renewed(_) | Done::Locked(_) => Err(self.no_answer()),
         }
     }
 }

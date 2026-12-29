@@ -12,6 +12,9 @@ pub enum Order {
     AddMailbox { address: Address, password: NewPassword },
     /// Gives a mailbox a new password that the server makes, and ends what was signed in with the old one.
     NewPassword { address: Address, others: Others },
+    /// Locks the mailbox of somebody who is gone. Every way into it ends, nobody is told its new password, and nothing sends its mail elsewhere any more.
+    /// The mail stays, and the copy of it into the drive goes on.
+    LockMailbox { address: Address },
     /// Gives the administrator of the mail server a new password that no person sees, and ends every sign-in from before. All programs that read or send
     /// mail here sign in again.
     NewAdministrator,
@@ -109,6 +112,7 @@ impl Order {
         match self {
             Order::AddMailbox { .. } => "mail-add-mailbox",
             Order::NewPassword { .. } => "mail-new-password",
+            Order::LockMailbox { .. } => "mail-lock-mailbox",
             Order::NewAdministrator => "mail-new-administrator",
         }
     }
@@ -119,7 +123,78 @@ impl Order {
 pub enum Done {
     Added(Password),
     Renewed(Renewed),
+    Locked(Locked),
     NewAdministrator,
+}
+
+/// What a lock did. The old password is out in any case, also when another part could not be done.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Locked {
+    pub mark: Mark,
+    /// Not known: an app password, an API key or a passkey may still be there.
+    pub ways_in: Seen<WaysIn>,
+    /// Not known: a program may still be signed in.
+    pub programs: Seen<usize>,
+    /// Not known: an address may still be told about new mail.
+    pub notices: Seen<usize>,
+    /// How many rules, scripts and vacation answers were on and are off now. Not known: one may still send the mail elsewhere.
+    pub sends: Seen<usize>,
+    pub copy: DriveCopy,
+}
+
+/// What a lock writes in front of the description of a mailbox: `azlin-locked-` and 16 random digits.
+///
+/// Later it tells the locked mailbox from one that came back from an old copy of the mail server. The numbers of the mail server cannot do that, because
+/// it uses them again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Mark(String);
+
+/// A text that is no mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoMark;
+
+impl std::fmt::Display for NoMark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no mark of a locked mailbox")
+    }
+}
+
+impl std::error::Error for NoMark {}
+
+impl Mark {
+    const BEGINS: &'static str = "azlin-locked-";
+
+    #[must_use]
+    pub fn made(random: &[u8; 8]) -> Mark {
+        Mark(format!("{}{:016x}", Mark::BEGINS, u64::from_be_bytes(*random)))
+    }
+
+    /// The mark at the beginning of a description.
+    #[must_use]
+    pub fn of(description: &str) -> Option<Mark> {
+        Mark::try_from(description.split_whitespace().next()?.to_string()).ok()
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Mark {
+    type Error = NoMark;
+
+    fn try_from(text: String) -> Result<Mark, NoMark> {
+        let digits = text.strip_prefix(Mark::BEGINS).ok_or(NoMark)?;
+        if digits.len() == 16 && digits.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) { Ok(Mark(text)) } else { Err(NoMark) }
+    }
+}
+
+impl From<Mark> for String {
+    fn from(mark: Mark) -> String {
+        mark.0
+    }
 }
 
 /// What a new password did. The password is in force in any case, also when another part could not be done.

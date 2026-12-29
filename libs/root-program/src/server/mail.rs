@@ -11,8 +11,12 @@
 //! ```
 
 mod administrator;
+#[cfg(test)]
+mod fake;
 mod link;
+mod lock;
 mod password;
+mod sending;
 
 use std::{
     collections::BTreeMap,
@@ -88,7 +92,7 @@ struct Request<C> {
 }
 
 /// The parts of the interface that the administrator uses.
-const ADMINISTRATION: &[&str] = &["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:sieve", "urn:stalwart:jmap"];
+const ADMINISTRATION: &[&str] = &["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:sieve", "urn:ietf:params:jmap:vacationresponse", "urn:stalwart:jmap"];
 
 #[derive(Deserialize)]
 struct Answers {
@@ -136,6 +140,9 @@ struct Named {
     domain: String,
     #[serde(rename = "@type")]
     kind: String,
+    /// The name of the person, for example.
+    #[serde(default)]
+    description: Option<String>,
     /// The ways to sign in, each with a number. The mail server leaves the secrets out. A group has none.
     #[serde(default)]
     credentials: Option<BTreeMap<String, WayIn>>,
@@ -307,7 +314,7 @@ impl<'a> Administered<'a> {
             ["x:Account/query", { "filter": { "name": address.local() } }, "q"],
             ["x:Account/get", {
                 "#ids": { "resultOf": "q", "name": "x:Account/query", "path": "/ids" },
-                "properties": ["name", "domainId", "credentials", "@type"],
+                "properties": ["name", "domainId", "description", "credentials", "@type"],
             }, "a"],
         ]))?;
         let domains: Vec<Domain> = answers.list("x:Domain/get", "d")?;
@@ -417,7 +424,7 @@ fn add_mailbox(server: &dyn MailServer, place: &Place, address: &Address, passwo
 pub fn rights(order: &Order) -> &'static [Right] {
     match order {
         // a file with a password belongs to the program that reads it, or to its group
-        Order::AddMailbox { .. } | Order::NewPassword { .. } | Order::NewAdministrator => &[Right::Files],
+        Order::AddMailbox { .. } | Order::NewPassword { .. } | Order::LockMailbox { .. } | Order::NewAdministrator => &[Right::Files],
     }
 }
 
@@ -426,6 +433,7 @@ pub fn carry_out(order: Order, server: &dyn MailServer, system: &dyn System, pla
     match order {
         Order::AddMailbox { address, password } => add_mailbox(server, place, &address, password, rng),
         Order::NewPassword { address, others } => password::renew(server, place, &address, others, rng),
+        Order::LockMailbox { address } => lock::lock(server, place, &address, rng),
         Order::NewAdministrator => administrator::renew(server, system, place, rng),
     }
 }

@@ -1,151 +1,21 @@
-use std::{
-    cell::{Cell, RefCell},
-    path::Path,
-    rc::Rc,
-};
+use std::{collections::BTreeSet, path::Path};
 
 use azlin_orders::{Ended, Unsure};
-use serde_json::Value;
-use zeroize::Zeroizing;
 
 use super::*;
 use crate::{
     mail::{DriveCopy, Order},
     server::{
         bed::Bed,
-        mail::{mail_test, Posted, SECRETS},
+        mail::{
+            fake::{bed, Fails, ADMIN},
+            SECRETS,
+        },
     },
     No as RootNo, Order as RootOrder,
 };
 
 const ANNA: &str = "/etc/azlin/mailboxes/anna@one.example.secret";
-/// `Basic admin:...`
-const ADMIN: &str = "Basic YWRtaW46";
-
-/// What goes wrong at the mail server.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Fails {
-    Nothing,
-    /// The address belongs to a group.
-    Group,
-    /// It refuses the change.
-    Change,
-    /// The connection ends before the answer to the change.
-    Line,
-    /// It says that it changed the password, and an app password is still there.
-    WaysIn,
-    /// Programs stay signed in, also when they are ended by their names.
-    Programs,
-    /// It does not list the programs.
-    ProgramList,
-    Notices,
-    Rules,
-}
-
-/// A mail server with `anna` at two domains.
-struct Stalwart {
-    fails: Cell<Fails>,
-    ways: RefCell<Vec<&'static str>>,
-    programs: RefCell<Vec<&'static str>>,
-    notices: Cell<usize>,
-    /// Whether the programs end with the password by themselves.
-    ends_programs: Cell<bool>,
-    changes: RefCell<Vec<Value>>,
-    /// Who signed in and what was called.
-    calls: RefCell<Vec<(String, String)>>,
-}
-
-fn numbered(ways: &[&str]) -> Value {
-    Value::Object(ways.iter().enumerate().map(|(number, kind)| (number.to_string(), json!({ "@type": kind, "credentialId": number, "secret": "***" }))).collect())
-}
-
-impl Stalwart {
-    fn answer(&self, method: &str, asked: &Value) -> Value {
-        let fails = self.fails.get();
-        match method {
-            "x:Domain/get" => json!({ "list": [{ "id": "d1", "name": "one.example" }, { "id": "d2", "name": "two.example" }] }),
-            "x:Account/query" => json!({ "ids": ["a", "b"] }),
-            "x:Account/get" => json!({ "list": [
-                { "id": "b", "@type": "User", "name": "anna", "domainId": "d2", "credentials": numbered(&["Password", "AppPassword"]) },
-                { "id": "a", "@type": if fails == Fails::Group { "Group" } else { "User" }, "name": "anna", "domainId": "d1", "credentials": numbered(&self.ways.borrow()) },
-            ] }),
-            "x:Account/set" if fails == Fails::Change => json!({ "notUpdated": { "a": { "type": "forbidden" } } }),
-            "x:Account/set" => {
-                let change = &asked["update"]["a"];
-                self.changes.borrow_mut().push(change.clone());
-                if change.get("credentials").is_none() {
-                    let mut ways = self.ways.borrow_mut();
-                    if !ways.contains(&"Password") {
-                        ways.push("Password");
-                    }
-                } else if fails != Fails::WaysIn {
-                    *self.ways.borrow_mut() = vec!["Password"];
-                }
-                if self.ends_programs.get() {
-                    self.programs.borrow_mut().clear();
-                }
-                json!({ "updated": { "a": null } })
-            }
-            "x:OAuthGrant/get" => json!({ "list": self.programs.borrow().iter().map(|id| json!({ "id": id })).collect::<Vec<_>>() }),
-            "x:OAuthGrant/set" => {
-                assert_eq!(asked["accountId"], "a");
-                if fails != Fails::Programs {
-                    self.programs.borrow_mut().retain(|id| !asked["destroy"].as_array().unwrap().contains(&json!(id)));
-                }
-                json!({})
-            }
-            "PushSubscription/get" => json!({ "list": (0..self.notices.get()).map(|id| json!({ "id": id.to_string() })).collect::<Vec<_>>() }),
-            "PushSubscription/set" => {
-                if fails != Fails::Notices {
-                    self.notices.set(0);
-                }
-                json!({})
-            }
-            "x:MailRule/get" if fails == Fails::Rules => json!({ "list": [{ "id": "r1", "isEnabled": true }, { "id": "r2", "isEnabled": false }, { "id": "r3" }] }),
-            "SieveScript/get" if fails == Fails::Rules => json!({ "list": [{ "id": "s1", "isActive": true }, { "id": "s2", "isActive": false }] }),
-            "x:MailRule/get" | "SieveScript/get" => json!({ "list": [] }),
-            other => panic!("{other} was not expected"),
-        }
-    }
-}
-
-impl MailServer for Rc<Stalwart> {
-    fn post(&self, _user: u32, login: &str, body: &[u8]) -> Posted {
-        let request: Value = serde_json::from_slice(body).unwrap();
-        let mut answers = Vec::new();
-        for call in request["methodCalls"].as_array().unwrap() {
-            let method = call[0].as_str().unwrap();
-            self.calls.borrow_mut().push((login.to_string(), method.to_string()));
-            // only the mailbox itself sees who is told about its mail
-            assert_eq!(method.starts_with("PushSubscription"), !login.starts_with(ADMIN), "{method}");
-            let answer = self.answer(method, &call[1]);
-            if method == "x:Account/set" && self.fails.get() == Fails::Line {
-                return Posted::NotKnown;
-            }
-            if method == "x:OAuthGrant/get" && self.fails.get() == Fails::ProgramList {
-                answers.push(json!(["error", { "type": "forbidden" }, call[2]]));
-            } else {
-                answers.push(json!([method, answer, call[2]]));
-            }
-        }
-        Posted::Answer(Zeroizing::new(json!({ "methodResponses": answers }).to_string().into_bytes()))
-    }
-}
-
-fn bed(name: &str, fails: Fails) -> (Bed, Rc<Stalwart>) {
-    let bed = Bed::new(name);
-    let stalwart = Rc::new(Stalwart {
-        fails: Cell::new(fails),
-        ways: RefCell::new(vec!["Password", "AppPassword", "AppPassword", "ApiKey"]),
-        programs: RefCell::new(vec!["g1", "g2"]),
-        notices: Cell::new(3),
-        ends_programs: Cell::new(true),
-        changes: RefCell::default(),
-        calls: RefCell::default(),
-    });
-    mail_test::with(&bed, Box::new(stalwart.clone()));
-    (bed, stalwart)
-}
 
 fn renew(bed: &Bed, others: Others) -> Ended<crate::Done, RootNo> {
     bed.owned.own(RootOrder::Mail(Order::NewPassword { address: "anna@one.example".to_string().try_into().unwrap(), others }))
@@ -209,6 +79,9 @@ fn what_could_not_be_ended_is_said_beside_the_password() {
     for (at, fails) in [Fails::WaysIn, Fails::Programs, Fails::ProgramList, Fails::Notices, Fails::Rules].into_iter().enumerate() {
         let (bed, stalwart) = bed("mail-renew-part", fails);
         stalwart.ends_programs.set(fails != Fails::Programs);
+        if fails == Fails::Rules {
+            *stalwart.sends.borrow_mut() = BTreeSet::from(["r1", "r3", "script", "vacation"]);
+        }
         let new = renewed(&bed, Others::End);
         // the password is in force and is told in each of these cases
         assert_eq!((new.password.expose().len(), new.copy), (48, DriveCopy::Written), "{at}");

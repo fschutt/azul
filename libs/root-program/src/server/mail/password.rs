@@ -21,7 +21,7 @@ use serde_json::json;
 
 use super::{basic, copy_file, made, write_copy, Administered, Changed, Credential, Credentials, Holder, MailServer, Named};
 use crate::{
-    mail::{Address, Done, No, Others, Renewed, WaysIn},
+    mail::{Address, Done, DriveCopy, No, Others, Renewed, WaysIn},
     Seen,
 };
 
@@ -30,18 +30,19 @@ const AT_ONCE: usize = 100;
 
 /// `{"update": {"a": {"credentials/0/secret": "..."}}}`
 #[derive(Serialize)]
-struct Update<'a> {
-    update: BTreeMap<&'a str, BTreeMap<String, Part<'a>>>,
+pub(super) struct Update<'a> {
+    pub(super) update: BTreeMap<&'a str, BTreeMap<String, Part<'a>>>,
 }
 
 #[derive(Serialize)]
 #[serde(untagged)]
-enum Part<'a> {
+pub(super) enum Part<'a> {
     /// This password alone.
     Only(Credentials<'a>),
     /// This password beside the others.
     Beside(Credential<'a>),
     Secret(&'a str),
+    Text(&'a str),
     /// `null`
     Nothing,
 }
@@ -51,21 +52,12 @@ struct Id {
     id: String,
 }
 
-/// A rule is on when it does not say otherwise.
-#[derive(Deserialize)]
-struct Rule {
-    #[serde(rename = "isEnabled", default = "on")]
-    on: bool,
-}
-
-fn on() -> bool {
-    true
-}
-
-#[derive(Deserialize)]
-struct Script {
-    #[serde(rename = "isActive")]
-    on: bool,
+/// What ended with the old password.
+pub(super) struct After {
+    pub(super) ways_in: Seen<WaysIn>,
+    pub(super) programs: Seen<usize>,
+    pub(super) notices: Seen<usize>,
+    pub(super) copy: DriveCopy,
 }
 
 impl Named {
@@ -109,7 +101,7 @@ impl Administered<'_> {
     }
 
     /// The programs that are signed in at this account without a password of their own.
-    fn programs(&self, account: &str) -> Result<Vec<String>, No> {
+    pub(super) fn programs(&self, account: &str) -> Result<Vec<String>, No> {
         let mut answers = self.ask(&json!([["x:OAuthGrant/get", { "accountId": account, "ids": null }, "g"]]))?;
         Ok(answers.list::<Id>("x:OAuthGrant/get", "g")?.into_iter().map(|grant| grant.id).collect())
     }
@@ -137,14 +129,6 @@ impl Administered<'_> {
         if left.is_empty() { Ok(had.len()) } else { Err(No::Refused) }
     }
 
-    /// How many rules and scripts of the mailbox are on.
-    fn rules(&self, account: &str) -> Result<usize, No> {
-        let mut answers = self.ask(&json!([["x:MailRule/get", { "accountId": account, "ids": null }, "r"], ["SieveScript/get", { "accountId": account, "ids": null }, "s"]]))?;
-        let rules: Vec<Rule> = answers.list("x:MailRule/get", "r")?;
-        let scripts: Vec<Script> = answers.list("SieveScript/get", "s")?;
-        Ok(rules.iter().filter(|rule| rule.on).count() + scripts.iter().filter(|script| script.on).count())
-    }
-
     /// Reads the mailbox again and compares it with what it was before.
     fn ways_in(&self, address: &Address, before: &Named, others: Others) -> Result<WaysIn, No> {
         let now = self.mailbox(address)?;
@@ -158,15 +142,25 @@ impl Administered<'_> {
         let ended = |kind: &str| before.count(kind).saturating_sub(now.count(kind));
         Ok(WaysIn { app_passwords: ended("AppPassword"), api_keys: ended("ApiKey"), passkeys: ended("Passkey"), kept: now.ways() - 1 })
     }
+
+    /// The rest, once the mailbox has `password`. `before` is how it was, and `had` how many programs were signed in.
+    pub(super) fn after(&self, place: &Place, address: &Address, before: &Named, others: Others, had: usize, password: &str) -> After {
+        After {
+            copy: write_copy(place, &copy_file(address), password),
+            ways_in: seen(self.ways_in(address, before, others)),
+            programs: seen(self.end_programs(&before.id, had)),
+            notices: seen(self.end_notices(address, password)),
+        }
+    }
 }
 
 /// A part that failed is not known: nobody can say that it ended.
-fn seen<T>(part: Result<T, No>) -> Seen<T> {
+pub(super) fn seen<T>(part: Result<T, No>) -> Seen<T> {
     part.map_or(Seen::NotKnown, Seen::Known)
 }
 
 /// Everything that can refuse, before anything is changed.
-fn ready<'a>(server: &'a dyn MailServer, place: &Place, address: &Address, rng: &mut dyn Rng) -> Result<(SecretText, Administered<'a>, Named), No> {
+pub(super) fn ready<'a>(server: &'a dyn MailServer, place: &Place, address: &Address, rng: &mut dyn Rng) -> Result<(SecretText, Administered<'a>, Named), No> {
     let mail = Administered::new(server, place)?;
     let mailbox = mail.mailbox(address)?;
     Ok((made(rng)?, mail, mailbox))
@@ -186,14 +180,9 @@ pub(super) fn renew(server: &dyn MailServer, place: &Place, address: &Address, o
         Changed::NotKnown => return Carried::NotSeen,
     }
     // The new password is in force. Whatever fails from here on is said beside it, so that the person gets the password in any case.
-    Carried::Done(Done::Renewed(Renewed {
-        copy: write_copy(place, &copy_file(address), password.expose()),
-        ways_in: seen(mail.ways_in(address, &mailbox, others)),
-        programs: seen(mail.end_programs(id, had)),
-        notices: seen(mail.end_notices(address, password.expose())),
-        rules: seen(mail.rules(id)),
-        password,
-    }))
+    let After { ways_in, programs, notices, copy } = mail.after(place, address, &mailbox, others, had, password.expose());
+    let rules = seen(mail.sending(id).map(|on| on.rules()));
+    Carried::Done(Done::Renewed(Renewed { password, ways_in, programs, notices, rules, copy }))
 }
 
 #[cfg(test)]

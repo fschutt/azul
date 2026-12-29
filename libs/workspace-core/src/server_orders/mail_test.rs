@@ -1,4 +1,5 @@
 use azlin_orders::{OsRng, SecretText, Unsure};
+use azlin_root::mail::Mark;
 
 use super::*;
 use crate::server_orders::server_orders_test::{key, own, with, Answer};
@@ -93,6 +94,23 @@ fn a_change_without_an_answer_is_not_called_a_failure() {
     // an answer to another question
     assert_eq!(key(new_password(mail(Done::NewAdministrator))), "azworkspace-orders-no-answer");
     assert_eq!(key(new_administrator(Ended::Done(azlin_root::Done::PortClosed))), "azworkspace-orders-no-answer");
+}
+
+#[test]
+fn a_lock_says_what_the_server_said() {
+    let lock = |answer| with(vec![own(answer)], |owned, known| owned.lock_mailbox(known, ANNA, &mut OsRng));
+    let locked = Locked {
+        mark: Mark::made(&[1; 8]),
+        ways_in: Seen::Known(WaysIn { app_passwords: 2, api_keys: 1, passkeys: 0, kept: 0 }),
+        programs: Seen::NotKnown,
+        notices: Seen::Known(6),
+        sends: Seen::Known(1),
+        copy: DriveCopy::Written,
+    };
+    assert_eq!(lock(mail(Done::Locked(locked.clone()))), Ok(locked));
+    assert_eq!(lock(no(No::NoMailbox)).unwrap_err().key, GONE);
+    assert_eq!(lock(Ended::NotKnown(Unsure::NotSeen)).unwrap_err().key, UNSURE);
+    assert_eq!(key(lock(mail(Done::NewAdministrator))), "azworkspace-orders-no-answer");
 }
 
 #[test]
