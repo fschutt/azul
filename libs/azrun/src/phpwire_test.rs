@@ -51,11 +51,11 @@ fn an_app_of_php_reads_the_file_of_the_runner_and_then_its_own_first_file() {
     let scratch = Scratch::new("php");
     let plan = plan_in(scratch.path(), Processes::Several, "; settings\nopen_basedir = /app:/data\nauto_prepend_file = /app/old prepend.php\n");
     let (words, env) = argv(&plan, scratch.path(), &plan.run.command.clone());
-    assert!(words.contains("--entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -c /app/azrun.ini -S 127.0.0.1:20001 -d display_errors=0 -d display_startup_errors=0 -d log_errors=1 -d auto_prepend_file=/run/secrets/azl-prepend.php -d azl.first=\"/app/old prepend.php\" -d open_basedir=\"/app:/data:/run/secrets/azl-prepend.php:/run/secrets/azl-router.php\" /run/secrets/azl-router.php"), "the two files, and not the folder of the secrets: {words}");
+    assert!(words.contains("--entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -c /app/azrun.ini -S 127.0.0.1:20001 -d display_errors=0 -d display_startup_errors=0 -d log_errors=1 -d auto_prepend_file=/run/secrets/azl-prepend.php -d azl.first=\"/app/old prepend.php\" -d open_basedir=\"/app:/data:/run/secrets/azl-prepend.php:/run/secrets/azl-router.php:/run/full\" /run/secrets/azl-router.php"), "the two files and the notes about full folders, and not the folder of the secrets: {words}");
     assert!(words.contains("--env AZL_DB_HOST=127.0.0.1:20009") && words.contains("--env AZL_DB_NAME=wp") && words.contains("--env AZL_DB_USER=azl") && words.contains("--env AZL_CLIENT_JS=/_azl/client.js"), "{words}");
     assert!(!words.contains("the-password-of-the-app") && !words.contains("disable_functions"), "the password is no word of the line, and mail stays as it is without a door: {words}");
     assert!(env.lines().any(|line| line == "AZL_DB_PASSWORD=\"the-password-of-the-app\""), "{env}");
-    let text = fs::read_to_string(scratch.path().join("run/secrets").join(PREPEND_FILE)).unwrap();
+    let text = fs::read_to_string(scratch.path().join("run/given/secrets").join(PREPEND_FILE)).unwrap();
     assert!(text.ends_with(THEN) && !text.contains("the-password") && !text.contains("function mail("), "{text}");
     assert!(text.starts_with(ONCE) && text.contains("error_log(sprintf('the database cannot be reached: error %d, %s'"), "the log names what a visitor does not see: {text}");
     assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/AZL_DB_PASSWORD")).unwrap(), "the-password-of-the-app");

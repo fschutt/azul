@@ -75,7 +75,7 @@ class H(BaseHTTPRequestHandler):
 ThreadingHTTPServer.daemon_threads = True
 ThreadingHTTPServer.request_queue_size = 128
 if __name__ == "__main__":
-    # a mount is a folder of the runner: its place on this server is found from TMPDIR (HOME/run/SITE/vN/tmp)
-    home = os.environ.get("TMPDIR", "/tmp").split("/run/app.mesh-bed.test/")[0]
+    # a mount is a folder of the runner: its place on this server is found from TMPDIR (HOME/apps/SITE/vN/own/tmp)
+    home = os.environ.get("TMPDIR", "/tmp").split("/apps/app.mesh-bed.test/")[0]
     UP = os.path.join(home, "mounts", "app.mesh-bed.test", "uploads")
     ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve_forever()

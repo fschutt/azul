@@ -710,7 +710,11 @@ pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> 
         Mail::ThroughTheDoor { without } if plan.outside.is_some() => own.extend([format!("disable_functions=\"{without}\""), format!("{OWN_MAIL}=1")]),
         Mail::ThroughTheDoor { .. } | Mail::TakenOut | Mail::Unread => {}
     }
-    // The list of the version gets these files, which hold no secret, and not the folder of the secrets.
+    // Where the app reads which of its folders are full.
+    if plan.run.mounts.iter().any(|mount| matches!(mount.source, MountSource::Persist { .. })) {
+        files.push(crate::notes::GUEST_FULL.to_string());
+    }
+    // The list of the version gets these places, which hold no secret, and not the folder of the secrets.
     match &found.basedir {
         Value::Text(dirs) if files.iter().all(|file| covers(dirs, file)) => {}
         Value::Text(dirs) | Value::Filled(dirs) => own.push(format!("open_basedir=\"{dirs}:{}\"", files.join(":"))),

@@ -76,7 +76,7 @@ fn an_app_ends_when_its_runner_is_killed() {
 #[cfg(target_os = "linux")]
 fn the_next_runner_ends_what_an_earlier_one_left_and_nothing_else() {
     let scratch = Scratch::new("sweep");
-    let run_dir = scratch.path().join("run/blog.test/v1");
+    let run_dir = scratch.path().join("apps/blog.test/v1");
     // Started without this crate's care, as something that an app started itself would be.
     let start = |script: &str| Command::new("/bin/sh").args(["-c", script]).process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let mut left = start("sleep 300 & sleep 300");

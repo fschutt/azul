@@ -16,7 +16,7 @@ use std::{
 
 use crate::sys;
 
-/// The folder of the notes, in the folder of a version.
+/// The folder of the notes, in the folder of a version, where no app writes ([`crate::mounts::run_dir`]).
 static NOTES: &str = "processes";
 
 /// The moment a process started, in ticks since the machine did; `None` when it is gone, or on a system without `/proc`.
@@ -76,7 +76,7 @@ pub fn claim(home: &Path) -> Result<File, String> {
 pub fn sweep(home: &Path) -> usize {
     let dirs = |path: &Path| fs::read_dir(path).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<PathBuf>>();
     let mut ended = 0;
-    for version in dirs(&home.join("run")).iter().flat_map(|site| dirs(site)) {
+    for version in dirs(&home.join("apps")).iter().flat_map(|site| dirs(site)) {
         for note in dirs(&version.join(NOTES)) {
             let pid = note.file_name().and_then(|name| name.to_str()).and_then(|name| name.parse::<u32>().ok());
             let started = fs::read_to_string(&note).ok().and_then(|text| text.trim().parse::<u64>().ok());
@@ -95,6 +95,8 @@ pub fn sweep(home: &Path) -> usize {
             let _ = fs::remove_file(&note);
         }
     }
+    // Earlier releases had the folders of the versions here, with their secrets, and an app could write all of its own. Nothing reads them now.
+    let _ = fs::remove_dir_all(home.join("run"));
     ended
 }
 

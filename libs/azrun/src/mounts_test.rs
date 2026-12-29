@@ -117,10 +117,11 @@ fn the_quota_check_looks_at_the_live_folders_only() {
     let scratch = Scratch::new("mounts7");
     let live = prepare(&home(&scratch), &plan(&scratch, Mode::Live, PreviewMode::Copy), false, 1000).unwrap();
     fs::write(live[1].host.join("big"), vec![0u8; 2 * 1024 * 1024]).unwrap();
-    let found = check_quotas(&live, 1000);
+    let found = check_quotas(&home(&scratch), "blog.test", &live, 1000);
     assert_eq!(found.len(), 1);
     assert!(found[0].1.over);
-    assert!(live[1].host.join(quota::FULL_MARKER).is_file());
+    let full = live.iter().find(|path| path.guest == notes::GUEST_FULL).unwrap();
+    assert!(full.host.join("db").is_file() && full.persist.is_none(), "the app reads there that its folder db is full");
 }
 
 #[test]
@@ -160,7 +161,6 @@ fn a_folder_holds_files_when_one_lies_anywhere_in_it_and_nobody_takes_an_unreada
     let folder = scratch.path().join("uploads");
     assert!(!has_files(&folder, 100).unwrap(), "it is not there");
     fs::create_dir_all(folder.join("2026/12")).unwrap();
-    fs::write(folder.join(quota::FULL_MARKER), "").unwrap();
     assert!(!has_files(&folder, 100).unwrap(), "folders and the mark of the runner are no files");
     fs::write(folder.join("2026/12/a.png"), "x").unwrap();
     assert!(has_files(&folder, 100).unwrap());

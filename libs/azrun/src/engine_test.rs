@@ -58,7 +58,7 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     assert!(text.contains(&format!("{} --entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -S 127.0.0.1:20007 -t /app", tools.join(hex).display())), "{text}");
     assert!(!text.contains("the-secret-value") && !text.contains("AZRUN_TEST_SECRET"), "a secret is never a word of the command line: {text}");
     // The engine reads it from a file that nobody else reads, and gives it to the guest; its own environment has none.
-    let file = scratch.path().join("run/env-server");
+    let file = scratch.path().join("run/given/env-server");
     assert!(text.contains(&format!("--env-file {}", file.display())), "{text}");
     let held = std::fs::read_to_string(&file).unwrap();
     assert!(held.lines().any(|line| line == "AZRUN_TEST_SECRET=\"the-secret-value\""));
@@ -197,10 +197,10 @@ fn a_job_and_the_server_have_a_file_each() {
     // A second start writes it again, over a file that cannot be written.
     assert_eq!(env_file(&run, &[("A".to_string(), "2".to_string())], None).unwrap(), job);
     assert_eq!((std::fs::read_to_string(&server).unwrap(), std::fs::read_to_string(&job).unwrap()), ("A=\"1\"\n".to_string(), "A=\"2\"\n".to_string()));
-    assert_eq!(std::fs::read_dir(&run).unwrap().count(), 2, "nothing else is left");
+    assert_eq!(std::fs::read_dir(mounts::given(&run)).unwrap().count(), 2, "nothing else is left");
     std::fs::create_dir_all(code_folder(&run).join("compiled")).unwrap();
     forget(&run);
-    assert_eq!(std::fs::read_dir(&run).unwrap().count(), 0);
+    assert_eq!([mounts::given(&run), mounts::own(&run)].map(|at| std::fs::read_dir(at).unwrap().count()), [0, 0]);
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn what_an_app_puts_in_the_place_of_its_compiled_code_goes_and_nothing_else() {
     let scratch = Scratch::new("engine-clear");
     let (run, other) = (scratch.path().join("run"), scratch.path().join("other"));
     let own = code_folder(&run);
-    std::fs::create_dir_all(&run).unwrap();
+    std::fs::create_dir_all(mounts::own(&run)).unwrap();
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("AB.bin"), "of another site").unwrap();
     clear_code(&run).unwrap();

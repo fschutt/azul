@@ -20,7 +20,12 @@ use std::path::{Path, PathBuf};
 
 use azlin_sdt::sitemeta_run::Program;
 
-use crate::{engine::package_file, mounts::MountPath, plan::Plan, ways};
+use crate::{
+    engine::package_file,
+    mounts::{self, MountPath},
+    plan::Plan,
+    ways,
+};
 
 /// The walls of one process.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -66,8 +71,10 @@ pub fn of(program: &Path, tools: &Path, plan: &Plan, mounts: &[MountPath], run_d
     if let Program::Package { sha256, .. } = &plan.run.program {
         read.push(package_file(tools, sha256));
     }
-    // Nothing inside of `run_dir` has a rule of its own: the app may put a link in its place, and the rule would be for the folder it leads to.
-    let mut write = vec![run_dir.to_path_buf()];
+    // Both lie in a folder of the runner. Nothing inside of `own` has a rule of its own: the app may put a link in its place, and the rule would be for
+    // the folder it leads to.
+    let mut write = vec![mounts::own(run_dir)];
+    read.push(mounts::given(run_dir));
     for mount in mounts {
         if mount.persist.is_some() { write.push(mount.host.clone()) } else { read.push(mount.host.clone()) }
     }

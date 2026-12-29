@@ -325,9 +325,10 @@ impl Instance {
             *port = Some(door.port());
             doors.push(door);
         }
-        let run_dir = ctx.home.join("run").join(&plan.site).join(format!("v{}", plan.version));
-        mounts::make_private_dir(&run_dir.join("tmp")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
-        mounts::make_private_dir(&run_dir.join("sessions")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+        let run_dir = mounts::run_dir(&ctx.home, &plan.site, plan.version);
+        for name in ["tmp", "sessions"] {
+            mounts::make_private_dir(&mounts::own(&run_dir).join(name)).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+        }
         // What this version compiled when it ran before is not taken over: it may be of somebody who broke into it.
         engine::clear_code(&run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
@@ -705,7 +706,7 @@ impl Instance {
         engine::may_start(engine::kept(&self.ctx.engine))?;
         self.linked.call_once(|| {
             if let Some((line, store)) = engine::compile_line(&self.ctx.engine, &self.plan) {
-                self.ctx.compiled.give(&self.ctx, &line, &store, &engine::code_folder(&self.run_dir), &self.site.logs);
+                self.ctx.compiled.give(&self.ctx, &line, &store, &self.run_dir, &self.site.logs);
             }
         });
         engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, listens, command)

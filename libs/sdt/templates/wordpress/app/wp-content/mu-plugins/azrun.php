@@ -35,9 +35,9 @@ add_filter('upload_mimes', function () {
     ];
 });
 
-// The runner writes this file when the folder of the uploads is over its quota.
+// The runner makes this file when the folder "uploads" is over its quota. It is no file of the site: the site can read it and not change it.
 add_filter('wp_handle_upload_prefilter', function ($file) {
-    if (file_exists(rtrim((string) getenv('WP_UPLOADS_DIR'), '/') . '/.azrun-full')) {
+    if (file_exists('/run/full/uploads')) {
         $file['error'] = 'The folder of the uploads is full.';
     }
     return $file;
